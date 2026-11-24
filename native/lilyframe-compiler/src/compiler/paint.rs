@@ -16,13 +16,13 @@ use std::sync::OnceLock;
 pub const PAINT: &[&str] = &[
     "color", "background-color", "background", "background-image", "border-color", "border-left-color", "border-top-color",
     "border-right-color", "border-bottom-color", "border-radius", "border-top-left-radius", "border-top-right-radius",
-    "border-bottom-right-radius", "border-bottom-left-radius", "text-decoration", "text-decoration-line", "opacity", "visibility",
-    "box-shadow", "text-shadow", "filter", "backdrop-filter", "mix-blend-mode", "clip-path", "mask", "mask-image", "border-image",
-    "transition", "transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior", "list-style", "list-style-type", "list-style-image",
+    "border-bottom-right-radius", "border-bottom-left-radius", "text-decoration", "text-decoration-line", "-webkit-text-decoration", "-webkit-text-decoration-line", "text-decoration-color", "-webkit-text-decoration-color", "text-decoration-style", "-webkit-text-decoration-style", "opacity", "visibility",
+    "box-shadow", "text-shadow", "filter", "backdrop-filter", "-webkit-backdrop-filter", "mix-blend-mode", "clip-path", "mask", "mask-image", "border-image", "background-clip", "-webkit-background-clip",
+    "transition", "transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior", "list-style", "list-style-type", "list-style-position", "list-style-image",
     "background-size", "background-position", "background-repeat", "scrollbar-color", "z-index", "user-select", "appearance",
     "-webkit-appearance", "outline", "outline-style", "outline-width", "outline-color", "outline-offset", "caret-color", "cursor",
     "clip", "-webkit-mask", "-webkit-mask-image", "-webkit-mask-size", "-webkit-mask-position", "-webkit-mask-repeat", "mask-size",
-    "mask-position", "mask-repeat",
+    "mask-position", "mask-repeat", "-webkit-text-fill-color", "text-overflow",
 ];
 
 const BORDER_STYLE_WORDS: &[&str] = &["none", "hidden", "solid", "dashed", "dotted", "double", "groove", "ridge", "inset", "outset"];
@@ -63,15 +63,21 @@ impl Compilation {
                         c.background_size = parent.background_size.clone();
                         c.background_position = parent.background_position.clone();
                         c.background_repeat = parent.background_repeat.clone();
+                        c.background_layers = parent.background_layers.clone();
+                        c.background_sizes = parent.background_sizes.clone();
+                        c.background_positions = parent.background_positions.clone();
+                        c.background_repeats = parent.background_repeats.clone();
                     } else {
                         c.background_url = None;
                         c.background_size = "auto".into();
                         c.background_position = "0% 0%".into();
                         c.background_repeat = "repeat".into();
+                        (c.background_layers, c.background_sizes, c.background_positions, c.background_repeats) = (None, None, None, None);
                     }
                     return;
                 }
-                // Layers separated by commas, the first on top; the colour is the last layer's.
+                // Layers separated by commas, the first on top; the colour is the last layer's. Each layer's image (a
+                // url() or a gradient) is drawn with its own position, size and repeat (backdrop).
                 let layers = split_top_level(value, ',');
                 let mut found = Some(0);
                 for token in tokens(layers.last().unwrap()) {
@@ -85,11 +91,32 @@ impl Compilation {
                 }
                 c.background = found;
                 c.background_url = url(cased, not_drawn);
+                // Its bottom layer's boxes: one is the origin and the clip, two the origin then the clip.
+                let boxes: Vec<String> = tokens(layers.last().unwrap())
+                    .into_iter()
+                    .filter(|t| matches!(t.as_str(), "border-box" | "padding-box" | "content-box" | "text"))
+                    .collect();
+                c.background_clip = boxes.last().cloned();
                 let top = layers.iter().find(|l| l.contains("url(")).unwrap_or(&layers[0]).clone();
                 let (position, size, repeat) = layer(&top);
                 c.background_repeat = repeat;
                 c.background_position = self.units(&position, c);
                 c.background_size = self.units(&size, c);
+                let cased_layers = split_top_level(cased, ',');
+                let (mut images, mut sizes, mut positions, mut repeats) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+                for l in 0..layers.len().min(cased_layers.len()) {
+                    let image = tokens(&cased_layers[l]).into_iter().find(|t| {
+                        let lower = t.to_lowercase();
+                        lower.contains("url(") || lower.contains("gradient(")
+                    });
+                    images.push(image.unwrap_or_else(|| "none".into()));
+                    let (position, size, repeat) = layer(&layers[l]);
+                    positions.push(self.units(&position, c));
+                    sizes.push(self.units(&size, c));
+                    repeats.push(repeat);
+                }
+                (c.background_layers, c.background_sizes, c.background_positions, c.background_repeats) =
+                    (Some(images), Some(sizes), Some(positions), Some(repeats));
             }
             "background-image" => {
                 c.background_image = if wide { inherit && parent.background_image } else { image_of(value, not_drawn) };
@@ -97,6 +124,11 @@ impl Compilation {
                     if inherit { parent.background_url.clone() } else { None }
                 } else {
                     url(cased, not_drawn)
+                };
+                c.background_layers = if wide {
+                    if inherit { parent.background_layers.clone() } else { None }
+                } else {
+                    Some(split_top_level(cased, ','))
                 };
             }
             "cursor" => {
@@ -214,6 +246,11 @@ impl Compilation {
                     let first = split_top_level(value, ',').remove(0);
                     self.units(&first, c)
                 };
+                c.background_sizes = if wide {
+                    if inherit { parent.background_sizes.clone() } else { None }
+                } else {
+                    Some(self.units_of(value, c))
+                };
             }
             "background-position" => {
                 c.background_position = if wide {
@@ -222,12 +259,22 @@ impl Compilation {
                     let first = split_top_level(value, ',').remove(0);
                     self.units(&first, c)
                 };
+                c.background_positions = if wide {
+                    if inherit { parent.background_positions.clone() } else { None }
+                } else {
+                    Some(self.units_of(value, c))
+                };
             }
             "background-repeat" => {
                 c.background_repeat = if wide {
                     if inherit { parent.background_repeat.clone() } else { "repeat".into() }
                 } else {
                     split_top_level(value, ',').remove(0)
+                };
+                c.background_repeats = if wide {
+                    if inherit { parent.background_repeats.clone() } else { None }
+                } else {
+                    Some(split_top_level(value, ','))
                 };
             }
             "border-color" => {
@@ -330,18 +377,42 @@ impl Compilation {
                 c.radii = with_corner(c.radii, property, r.0);
                 c.radii_percent = with_corner(c.radii_percent, property, r.1);
             }
-            "text-decoration" | "text-decoration-line" => {
+            "text-decoration" | "text-decoration-line" | "-webkit-text-decoration" | "-webkit-text-decoration-line" => {
                 if wide {
-                    c.underline_own = inherit && parent.underline_own;
+                    (c.underline_own, c.overline_own, c.line_through_own) =
+                        if inherit { (parent.underline_own, parent.overline_own, parent.line_through_own) } else { (false, false, false) };
                     return;
                 }
                 let words = tokens(value);
-                c.underline_own = words.iter().any(|w| w == "underline");
-                for line in words.iter().filter(|w| matches!(w.as_str(), "overline" | "line-through" | "blink")) {
-                    not_drawn.insert(format!("text-decoration: {line}"));
+                // Underline, overline and line-through drawn by the host (blink is not, nor in Chromium).
+                let has = |line: &str| words.iter().any(|w| w == line);
+                (c.underline_own, c.overline_own, c.line_through_own) = (has("underline"), has("overline"), has("line-through"));
+                // The shorthand's colour, currentcolor when it names none; its style, solid when it names none.
+                if property == "text-decoration" || property == "-webkit-text-decoration" {
+                    c.decoration_color = words.iter().filter(|w| *w != "currentcolor").filter_map(|w| try_color(w).flatten()).last();
+                    c.decoration_style = words
+                        .iter()
+                        .rfind(|w| matches!(w.as_str(), "solid" | "double" | "dotted" | "dashed" | "wavy"))
+                        .filter(|w| *w != "solid")
+                        .cloned();
                 }
-                if c.underline_own && words.iter().any(|w| matches!(w.as_str(), "dotted" | "dashed" | "wavy" | "double")) {
-                    not_drawn.insert("text-decoration-style other than solid".into());
+            }
+            "text-decoration-style" | "-webkit-text-decoration-style" => {
+                if wide || value == "solid" {
+                    c.decoration_style = if wide && inherit { parent.decoration_style.clone() } else { None };
+                } else if matches!(value, "double" | "dotted" | "dashed" | "wavy") {
+                    c.decoration_style = Some(value.to_string());
+                } else {
+                    self.invalid(property, value);
+                }
+            }
+            "text-decoration-color" | "-webkit-text-decoration-color" => {
+                if wide || value == "currentcolor" {
+                    c.decoration_color = if inherit { parent.decoration_color } else { None };
+                } else if let Some(decoration) = try_color(value) {
+                    c.decoration_color = Some(decoration.unwrap_or(BLACK));
+                } else {
+                    self.invalid(property, value);
                 }
             }
             "box-shadow" => {
@@ -412,23 +483,64 @@ impl Compilation {
                     _ => parent.visible,
                 };
             }
-            "list-style" | "list-style-type" => {
-                c.list_markers = match value {
-                    "inherit" | "unset" => parent.list_markers,
-                    "initial" => true,
-                    _ => {
-                        let t = tokens(value);
-                        !t.iter().any(|x| x == "none") || t.iter().any(|x| x.starts_with("url("))
+            "list-style" | "list-style-type" | "list-style-position" => {
+                // Inherited: whether a list item has a marker, its counter style (or string), inside its box or not.
+                if wide {
+                    let from = matches!(value, "inherit" | "unset");
+                    if property != "list-style-position" {
+                        (c.list_style_type, c.list_markers) = if from { (parent.list_style_type.clone(), parent.list_markers) } else { ("disc".into(), true) };
                     }
-                };
-                if value.contains("url(") {
-                    not_drawn.insert("list-style-image".into());
+                    if property == "list-style" {
+                        c.list_style_image = if from { parent.list_style_image.clone() } else { None };
+                    }
+                    if property != "list-style-type" {
+                        c.list_inside = from && parent.list_inside;
+                    }
+                    return;
                 }
+                if property == "list-style-position" {
+                    if value == "inside" || value == "outside" {
+                        c.list_inside = value == "inside";
+                    } else {
+                        self.invalid(property, value);
+                    }
+                    return;
+                }
+                let mut ty: Option<String> = None;
+                let mut inside: Option<bool> = None;
+                let mut image = false;
+                // A string keeps its case and its spaces (list-style-type: "- ").
+                let all = if property == "list-style" { tokens(cased) } else { vec![cased.trim().to_string()] };
+                for token in all {
+                    let t = super::lower_invariant(&token);
+                    if t == "inside" || t == "outside" {
+                        inside = Some(t == "inside");
+                    } else if t.starts_with("url(") {
+                        image = true;
+                        c.list_style_image = url(&token, not_drawn);
+                    } else if t != "none" || ty.is_none() {
+                        ty = Some(if token.starts_with(['"', '\'']) { token } else { t });
+                    }
+                }
+                c.list_style_type = ty.unwrap_or_else(|| "disc".into());
+                if property == "list-style" {
+                    c.list_inside = inside.unwrap_or(false);
+                    if !image {
+                        c.list_style_image = None;
+                    }
+                }
+                c.list_markers = c.list_style_type != "none" || image;
             }
             "list-style-image" => {
-                if !wide && value != "none" {
-                    not_drawn.insert("list-style-image".into());
-                }
+                // Inherited: the marker's picture (marker), none or a url().
+                c.list_style_image = if wide {
+                    if inherit || value == "unset" { parent.list_style_image.clone() } else { None }
+                } else if value == "none" {
+                    None
+                } else {
+                    url(cased, not_drawn)
+                };
+                c.list_markers = c.list_style_type != "none" || c.list_style_image.is_some();
             }
             "clip" => {
                 // CSS 2 §11.1.2: an absolutely positioned box shows only the rectangle; one of no area (the visually
@@ -504,6 +616,242 @@ impl Compilation {
                 });
             }
             "transition-behavior" => {}
+            "background-clip" | "-webkit-background-clip" => {
+                // The colour is clipped as the bottom layer is (CSS Backgrounds 3 §3.10); its images all so too here.
+                if wide {
+                    c.background_clip = if inherit { parent.background_clip.clone() } else { None };
+                    return;
+                }
+                let clip = split_top_level(value, ',').last().map(|s| s.trim().to_string()).unwrap_or_default();
+                if !matches!(clip.as_str(), "border-box" | "padding-box" | "content-box" | "text") {
+                    self.invalid(property, value);
+                    return;
+                }
+                c.background_clip = Some(clip);
+            }
+            "text-shadow" => {
+                // Inherited: none, or shadows <x> <y> <blur>? with a colour before or after (CSS Text Decoration 3 §4):
+                // the text's silhouette blurred (its standard deviation half the blur radius), tinted and offset under it,
+                // the first shadow on top. A shadow without a colour takes its text's (currentcolor, kept None).
+                if wide {
+                    c.text_shadows = if value == "initial" { None } else { parent.text_shadows.clone() };
+                    return;
+                }
+                if value == "none" {
+                    c.text_shadows = None;
+                    return;
+                }
+                let mut shadows = Vec::new();
+                for layer in split_top_level(value, ',') {
+                    let (mut colored, mut color, mut lengths, mut before_color) = (false, None, Vec::<f64>::new(), 0usize);
+                    for token in tokens(layer.trim()) {
+                        let px = self.units(&token, c);
+                        let length = if matches!(px.as_str(), "0" | "+0" | "-0") {
+                            Some(0.0)
+                        } else {
+                            px.strip_suffix("px").and_then(crate::number::parse_double)
+                        };
+                        if let Some(l) = length
+                            && !(colored && before_color > 0)
+                        {
+                            lengths.push(l);
+                            continue;
+                        }
+                        if length.is_none()
+                            && !colored
+                            && let Some(rgba) = try_color(&token)
+                        {
+                            (color, colored, before_color) = (rgba, true, lengths.len());
+                            continue;
+                        }
+                        self.invalid(property, value);
+                        return;
+                    }
+                    if lengths.len() < 2 || lengths.len() > 3 || lengths.len() == 3 && lengths[2] < 0.0 {
+                        self.invalid(property, value);
+                        return;
+                    }
+                    let blur = if lengths.len() > 2 { lengths[2] } else { 0.0 };
+                    shadows.push(Shadow { x: lengths[0], y: lengths[1], blur, spread: 0.0, rgba: color, inset: false });
+                }
+                c.text_shadows = Some(std::rc::Rc::new(shadows));
+            }
+            "-webkit-text-fill-color" => {
+                // Inherited; the text's own fill over its colour (currentcolor, the initial value, is its colour):
+                // transparent text over a background-clip: text background.
+                if matches!(value, "inherit" | "unset") {
+                    c.text_fill_color = parent.text_fill_color;
+                } else if matches!(value, "initial" | "currentcolor" | "revert" | "revert-layer") {
+                    c.text_fill_color = None;
+                } else if let Some(fill) = try_color(value) {
+                    c.text_fill_color = fill;
+                } else {
+                    self.invalid(property, value);
+                }
+            }
+            "mask-image" | "-webkit-mask-image" => {
+                // Its first layer drawn (the others reported): a url() or a gradient, through which the background shows.
+                let layers = split_top_level(cased, ',');
+                c.mask_image = if wide || value == "none" { None } else { Some(layers[0].trim().to_string()) };
+                if !wide && layers.len() > 1 {
+                    not_drawn.insert("mask-image: its layers past the first".into());
+                }
+            }
+            "mask-size" | "-webkit-mask-size" => {
+                c.mask_size = if wide { None } else { Some(self.units(split_top_level(value, ',')[0].trim(), c)) };
+            }
+            "mask-position" | "-webkit-mask-position" => {
+                c.mask_position = if wide { None } else { Some(self.units(split_top_level(value, ',')[0].trim(), c)) };
+            }
+            "mask-repeat" | "-webkit-mask-repeat" => {
+                c.mask_repeat = if wide { None } else { Some(split_top_level(value, ',')[0].trim().to_string()) };
+            }
+            "mask" | "-webkit-mask" => {
+                if wide || value == "none" {
+                    (c.mask_image, c.mask_size, c.mask_position, c.mask_repeat) = (None, None, None, None);
+                    return;
+                }
+                let layers = split_top_level(cased, ',');
+                let first = &layers[0];
+                c.mask_image = tokens(first).into_iter().find(|t| {
+                    let lower = t.to_ascii_lowercase();
+                    lower.contains("url(") || lower.contains("gradient(")
+                });
+                // Its position, size and repeat as a background layer's (its mode, composite and boxes left out).
+                let words: Vec<String> = tokens(&super::lower_invariant(first))
+                    .into_iter()
+                    .filter(|t| {
+                        !t.contains('(')
+                            && !matches!(
+                                t.as_str(),
+                                "alpha" | "luminance" | "match-source" | "add" | "subtract" | "intersect" | "exclude" | "border-box"
+                                    | "padding-box" | "content-box" | "no-clip"
+                            )
+                    })
+                    .collect();
+                let (position, size, repeat) = layer(&words.join(" "));
+                (c.mask_position, c.mask_size, c.mask_repeat) = (Some(self.units(&position, c)), Some(self.units(&size, c)), Some(repeat));
+                if layers.len() > 1 {
+                    not_drawn.insert("mask-image: its layers past the first".into());
+                }
+            }
+            "clip-path" => {
+                // A shape that leaves nothing (inset(50%) or more across, a polygon of no area): nothing of the box
+                // shows, as with clip: rect(0 0 0 0). Another basic shape (polygon, circle, ellipse, inset, xywh, rect,
+                // path) is drawn: the element and all it holds as one picture through the shape's coverage, its lengths'
+                // units in pixels here and its percentages of the border box when drawn; url() and shape() are reported
+                // (the C# host's 9f49e900).
+                if inherit {
+                    (c.clip_path_empty, c.clip_path) = (parent.clip_path_empty, parent.clip_path.clone());
+                    return;
+                }
+                c.clip_path_empty = !wide && empty_clip_path(value);
+                c.clip_path = None;
+                if !wide && value != "none" && !c.clip_path_empty {
+                    let at = c.clone();
+                    let resolved = crate::clip_path::resolve_shape_units(value, &mut |token| self.units(token, &at));
+                    c.clip_path = crate::clip_path::ClipPath::parse(&resolved, Some(cased)).map(std::rc::Rc::new);
+                    if c.clip_path.is_none() {
+                        not_drawn.insert(property.to_string());
+                    }
+                }
+            }
+            "text-overflow" => {
+                // Not inherited: clip, or ellipsis (Chromium takes one value, neither a string nor two; the C# host's
+                // 6453d461).
+                if wide {
+                    c.text_overflow_ellipsis = inherit && parent.text_overflow_ellipsis;
+                } else if value == "ellipsis" || value == "clip" {
+                    c.text_overflow_ellipsis = value == "ellipsis";
+                } else {
+                    self.invalid(property, value);
+                }
+            }
+            "mix-blend-mode" => {
+                // Compositing and Blending 1 §3.2: the element, one picture, blended with what is under it (not
+                // inherited); plus-darker and plus-lighter are reported (the C# host's 75fb4adb).
+                if wide {
+                    c.mix_blend = if inherit { parent.mix_blend } else { 0 };
+                    return;
+                }
+                let blend = match value {
+                    "normal" => Some(0),
+                    "multiply" => Some(1),
+                    "screen" => Some(2),
+                    "overlay" => Some(3),
+                    "darken" => Some(4),
+                    "lighten" => Some(5),
+                    "color-dodge" => Some(6),
+                    "color-burn" => Some(7),
+                    "hard-light" => Some(8),
+                    "soft-light" => Some(9),
+                    "difference" => Some(10),
+                    "exclusion" => Some(11),
+                    "hue" => Some(12),
+                    "saturation" => Some(13),
+                    "color" => Some(14),
+                    "luminosity" => Some(15),
+                    _ => None,
+                };
+                match blend {
+                    Some(mode) => c.mix_blend = mode,
+                    None if matches!(value, "plus-darker" | "plus-lighter") => {
+                        not_drawn.insert(property.to_string());
+                    }
+                    None => self.invalid(property, value),
+                }
+            }
+            "backdrop-filter" | "-webkit-backdrop-filter" => {
+                // Filter Effects 2 §3: what is drawn under the element, within its border box, through the same
+                // functions as filter (its opacity() the filtered picture's alpha); not inherited (the C# host's
+                // db85b9ba).
+                if wide || value == "none" {
+                    c.backdrop_filter = if inherit { parent.backdrop_filter.clone() } else { None };
+                    return;
+                }
+                let units = c.clone();
+                let mut length = |token: &str| -> Option<f64> {
+                    let px = self.units(token, &units);
+                    if matches!(px.as_str(), "0" | "+0" | "-0") {
+                        return Some(0.0);
+                    }
+                    crate::number::parse_double(px.strip_suffix("px")?)
+                };
+                let parsed = crate::filter::Filter::parse_with(value, &mut length, &mut |token| try_color(token));
+                let Some(backdrop) = parsed else {
+                    self.invalid(property, value);
+                    return;
+                };
+                if let Some(missing) = &backdrop.not_drawn {
+                    not_drawn.insert(format!("backdrop-{missing}"));
+                }
+                c.backdrop_filter = Some(std::rc::Rc::new(backdrop));
+            }
+            "filter" => {
+                // Its functions drawn in order on its layer (colour matrices, blur(), drop-shadow()), its opacity() its
+                // alpha; url() reported. Lengths in this element's units (em, rem, calc()).
+                if wide || value == "none" {
+                    c.filter = if inherit { parent.filter.clone() } else { None };
+                    return;
+                }
+                let units = c.clone();
+                let mut length = |token: &str| -> Option<f64> {
+                    let px = self.units(token, &units);
+                    if matches!(px.as_str(), "0" | "+0" | "-0") {
+                        return Some(0.0);
+                    }
+                    crate::number::parse_double(px.strip_suffix("px")?)
+                };
+                let parsed = crate::filter::Filter::parse_with(value, &mut length, &mut |token| try_color(token));
+                let Some(filter) = parsed else {
+                    self.invalid(property, value);
+                    return;
+                };
+                if let Some(missing) = &filter.not_drawn {
+                    not_drawn.insert(missing.clone());
+                }
+                c.filter = Some(std::rc::Rc::new(filter));
+            }
             _ => {
                 // Shadows, filters, blending, clipping, masks, border images: drawn by a browser, not by the host yet.
                 if !wide && value != "none" && value != "normal" {
@@ -518,10 +866,15 @@ impl Compilation {
     }
 
     /// A background's size or position in pixels (em, rem, viewport units, calc() of one kind).
-    fn units(&mut self, value: &str, c: &Computed) -> String {
+    pub(crate) fn units(&mut self, value: &str, c: &Computed) -> String {
         let rem = self.root_font_size;
         let resolved = self.resolve_units(value, c.font_size, rem, c);
         resolve_math(&resolved)
+    }
+
+    /// Each layer's value of a list (comma-separated), its units resolved.
+    fn units_of(&mut self, value: &str, c: &Computed) -> Vec<String> {
+        split_top_level(value, ',').iter().map(|v| self.units(v, c)).collect()
     }
 
     /// A radius: pixels, or a percentage of the box's size.
@@ -637,8 +990,9 @@ impl Compilation {
         }
     }
 
-    /// A border the core's one colour cannot draw, side by side; None when it is one solid colour.
-    pub(crate) fn sides_of(&mut self, c: &Computed, s: &UiStyle, not_drawn: &mut HashSet<String>) -> Option<BorderSides> {
+    /// A border the core's one colour cannot draw, side by side; None when it is one solid colour. With rounded corners
+    /// too: the host rasterizes the ring then, its sides cut on the corners (the C# compiler's SidesOf).
+    pub(crate) fn sides_of(&mut self, c: &Computed, s: &UiStyle, _not_drawn: &mut HashSet<String>) -> Option<BorderSides> {
         let alpha = if c.visible { c.group_opacity() } else { 0.0 };
         let colour = |own: Option<u32>, style: &str| {
             fade(own.unwrap_or(if matches!(style, "inset" | "outset" | "groove" | "ridge") { 0xEEEEEEFF } else { c.color }), alpha)
@@ -651,15 +1005,6 @@ impl Compilation {
         ];
         let shown: Vec<&(bool, &str, u32)> = sides.iter().filter(|x| x.0).collect();
         if shown.is_empty() || shown.iter().all(|x| x.1 == "solid" && x.2 == shown[0].2) {
-            return None;
-        }
-        if s.radii != UiCorners::default() || c.radii_percent != UiCorners::default() {
-            for side in shown.iter().filter(|x| x.1 != "solid") {
-                not_drawn.insert(format!("border-style: {} on rounded corners (drawn solid)", side.1));
-            }
-            if shown.iter().any(|x| x.2 != shown[0].2) {
-                not_drawn.insert("border colours that differ per side on rounded corners (drawn in one)".into());
-            }
             return None;
         }
         Some(BorderSides {
@@ -741,9 +1086,6 @@ pub fn fade(rgba: u32, alpha: f64) -> u32 {
 fn image_of(layer: &str, not_drawn: &mut HashSet<String>) -> bool {
     let gradient = layer.contains("gradient(");
     let has_url = layer.contains("url(");
-    if gradient {
-        not_drawn.insert("background gradient (a grey fill where no colour is under it)".into());
-    }
     if layer.contains("image-set(") {
         not_drawn.insert("background image-set() (a grey fill where no colour is under it)".into());
     }
@@ -813,11 +1155,8 @@ fn url_matches(value: &str) -> Vec<String> {
 }
 
 /// The address of a value's first `url()` (the top layer's), as written; None when it has none.
-fn url(value: &str, not_drawn: &mut HashSet<String>) -> Option<String> {
+pub(crate) fn url(value: &str, _not_drawn: &mut HashSet<String>) -> Option<String> {
     let urls = url_matches(value);
-    if urls.len() > 1 {
-        not_drawn.insert("several background images (the top one drawn)".into());
-    }
     let address = urls.first()?.trim().to_string();
     (!address.is_empty()).then_some(address)
 }
@@ -918,6 +1257,40 @@ pub fn split_top_level(value: &str, separator: char) -> Vec<String> {
 /// `Math.Round(x, 4)`: scaled, rounded half to even, scaled back.
 fn round4(x: f64) -> f64 {
     (x * 10000.0).round_ties_even() / 10000.0
+}
+
+/// inset() whose percentages leave no width or no height, or a polygon whose points are all the same (the C# host's
+/// `EmptyClipPath`, 9f85adda).
+fn empty_clip_path(value: &str) -> bool {
+    if let Some(inner) = value.strip_prefix("inset(").and_then(|v| v.strip_suffix(')')) {
+        let inner = match inner.find(" round ") {
+            Some(round) => &inner[..round],
+            None => inner,
+        };
+        let parts: Vec<&str> = inner.split(' ').filter(|p| !p.is_empty()).collect();
+        let percent = |p: &str| -> Option<f64> {
+            if p == "0" {
+                return Some(0.0);
+            }
+            crate::number::parse_double(p.strip_suffix('%')?)
+        };
+        if parts.is_empty() || parts.len() > 4 || parts.iter().any(|p| percent(p).is_none()) {
+            return false;
+        }
+        let v: Vec<f64> = parts.iter().map(|p| percent(p).unwrap()).collect();
+        let (top, right, bottom, left) = match v.len() {
+            1 => (v[0], v[0], v[0], v[0]),
+            2 => (v[0], v[1], v[0], v[1]),
+            3 => (v[0], v[1], v[2], v[1]),
+            _ => (v[0], v[1], v[2], v[3]),
+        };
+        return top + bottom >= 100.0 || left + right >= 100.0;
+    }
+    if let Some(inner) = value.strip_prefix("polygon(").and_then(|v| v.strip_suffix(')')) {
+        let points: Vec<String> = inner.split(',').map(|p| p.split(' ').filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")).collect();
+        return !points.is_empty() && points.iter().all(|p| *p == points[0]);
+    }
+    false
 }
 
 /// A CSS colour (lower case) as straight 0xRRGGBBAA: a named or system colour, hex, and every CSS Color 4 and 5

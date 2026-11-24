@@ -29,6 +29,81 @@ pub struct CompiledScrollbar {
     pub thumb_active: Option<u32>,
 }
 
+/// An element's custom properties (`--name: value`): what it declares itself over what it inherits, the inherited ones
+/// shared rather than copied. VS Code's workbench declares some 700 `--vscode-*` colours on one element; copied into
+/// every element under it that declares one more, and compared value by value at each restyle, they took a third of a
+/// click's time.
+#[derive(Clone, Debug, Default)]
+pub struct CustomProperties {
+    /// The element's own declarations: a value, or None where it made the property invalid (`initial`, or `inherit`
+    /// of a property its parent does not have).
+    own: BTreeMap<String, Option<String>>,
+    inherited: Option<Rc<CustomProperties>>,
+    /// How many layers there are under this one.
+    depth: u16,
+}
+
+impl CustomProperties {
+    /// A property's value: the nearest layer that declares it.
+    pub fn get(&self, name: &str) -> Option<&str> {
+        let mut layer = self;
+        loop {
+            if let Some(v) = layer.own.get(name) {
+                return v.as_deref();
+            }
+            layer = layer.inherited.as_deref()?;
+        }
+    }
+
+    /// The properties `own` declares over `inherited` (a chain deeper than 16 is flattened into one layer).
+    pub fn over(inherited: &Rc<CustomProperties>, own: BTreeMap<String, Option<String>>) -> CustomProperties {
+        if inherited.is_empty() {
+            return CustomProperties { own, inherited: None, depth: 0 };
+        }
+        if inherited.depth < 16 {
+            return CustomProperties { own, inherited: Some(inherited.clone()), depth: inherited.depth + 1 };
+        }
+        let mut flat = inherited.flattened();
+        flat.extend(own);
+        CustomProperties { own: flat, inherited: None, depth: 0 }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.own.is_empty() && self.inherited.is_none()
+    }
+
+    /// Every layer's declarations in one, the nearest winning.
+    fn flattened(&self) -> BTreeMap<String, Option<String>> {
+        let mut out = self.inherited.as_ref().map(|i| i.flattened()).unwrap_or_default();
+        out.extend(self.own.iter().map(|(k, v)| (k.clone(), v.clone())));
+        out
+    }
+
+    /// The layer's own declarations and the layer it is over (for interning: `Compilation::custom_layer`).
+    pub fn own(&self) -> &BTreeMap<String, Option<String>> {
+        &self.own
+    }
+
+    pub fn inherited(&self) -> Option<&Rc<CustomProperties>> {
+        self.inherited.as_ref()
+    }
+}
+
+/// Layer by layer: two chains of the same declarations over the same layers are equal (a chain of another shape that
+/// holds the same values may compare unequal: what inherits from it is restyled, no more).
+impl PartialEq for CustomProperties {
+    fn eq(&self, other: &Self) -> bool {
+        self.own == other.own
+            && match (&self.inherited, &other.inherited) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a == b,
+                _ => false,
+            }
+    }
+}
+
+impl Eq for CustomProperties {}
+
 /// transform, translate, rotate, scale, transform-origin as computed (folded in finish), the animation-* lists (None:
 /// none) and the transition-* lists (None: initial), apart: most elements have none of them.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -76,6 +151,9 @@ pub struct Computed {
     pub line_height: f64,
     pub line_height_kind: LineHeightKind,
     pub font_family: String,
+    /// The element's language (its lang attribute, else its parent's): CSS's generic families and the fallback font of
+    /// Han are chosen by it, as Edge chooses them.
+    pub lang: Option<String>,
     pub font_weight: i32,
     pub font_style: String,
     pub letter_spacing: f64,
@@ -84,7 +162,7 @@ pub struct Computed {
     pub writing_mode: String,
     pub white_space: String,
     pub text_other: Rc<BTreeMap<String, String>>,
-    pub custom: Rc<BTreeMap<String, String>>,
+    pub custom: Rc<CustomProperties>,
     // Paint.
     pub color: u32,
     pub background: Option<u32>,
@@ -96,10 +174,27 @@ pub struct Computed {
     pub radii_percent: UiCorners,
     pub underline_own: bool,
     pub underline_inherited: bool,
+    /// Overline and line-through, as underline: the element's own, and its ancestors' (they propagate to its text).
+    pub overline_own: bool,
+    pub overline_inherited: bool,
+    pub line_through_own: bool,
+    pub line_through_inherited: bool,
+    /// text-decoration-color (not inherited; None: currentcolor), and the colour of the lines its ancestors give its
+    /// text (the box that decorates paints them in its colour, CSS Text Decoration 3 §2).
+    pub decoration_color: Option<u32>,
+    pub decoration_inherited_rgba: u32,
+    /// text-decoration-style the same way (not inherited; None: solid), and the style of the lines its ancestors give.
+    pub decoration_style: Option<String>,
+    pub decoration_inherited_style: Option<String>,
     pub opacity: f64,
     pub inherited_opacity: f64,
     pub visible: bool,
+    /// `pointer-events: none` (inherited): never the target of the pointer.
+    pub pointer_none: bool,
     pub list_markers: bool,
+    /// list-style-type (a counter style's name, or a quoted string) and list-style-position: inside (inherited).
+    pub list_style_type: String,
+    pub list_inside: bool,
     pub background_image: bool,
     pub scrollbar_thumb: Option<u32>,
     pub scrollbar_track: Option<u32>,
@@ -123,12 +218,32 @@ pub struct Computed {
     pub background_size: String,
     pub background_position: String,
     pub background_repeat: String,
+    /// Every background layer's image (url(), a gradient, none; as written), size, position and repeat, the first on
+    /// top (the C# `BackgroundLayers`…).
+    pub background_layers: Option<Vec<String>>,
+    pub background_sizes: Option<Vec<String>>,
+    pub background_positions: Option<Vec<String>>,
+    pub background_repeats: Option<Vec<String>>,
+    /// background-clip's bottom layer (None: border-box).
+    pub background_clip: Option<String>,
     pub appearance: String,
     pub outline_style: String,
     pub outline_width: f64,
     pub outline_offset: f64,
     pub outline_color: Option<u32>,
     pub box_shadows: Option<Vec<Shadow>>,
+    /// text-shadow (inherited): its shadows, a None colour its text's (currentcolor); None for none.
+    pub text_shadows: Option<std::rc::Rc<Vec<Shadow>>>,
+    /// Its filter (not inherited): drawn as a layer through its colour matrix, its opacity() its group opacity.
+    pub filter: Option<std::rc::Rc<crate::filter::Filter>>,
+    /// Its backdrop-filter (not inherited): what is under its border box drawn through it, under the element.
+    pub backdrop_filter: Option<std::rc::Rc<crate::filter::Filter>>,
+    /// Its mix-blend-mode (not inherited): 0 normal, else the bundle's BLEND byte (1 multiply … 15 luminosity).
+    pub mix_blend: u8,
+    /// text-overflow: ellipsis (not inherited).
+    pub text_overflow_ellipsis: bool,
+    /// Another clip-path shape than one that leaves nothing (not inherited): drawn as a layer through its coverage.
+    pub clip_path: Option<std::rc::Rc<crate::clip_path::ClipPath>>,
     pub border_style_top: String,
     pub border_style_right: String,
     pub border_style_bottom: String,
@@ -150,8 +265,26 @@ pub struct Computed {
     pub grid_column_start: GridLine,
     pub grid_column_end: GridLine,
     pub justify_keyword: Option<String>,
+    /// justify-items' and justify-self's physical keyword (left, right): resolved against the direction
+    /// (`logical_alignment`).
+    pub justify_items_side: Option<&'static str>,
+    pub justify_self_side: Option<&'static str>,
     pub caret_color: Option<u32>,
     pub clip_empty: bool,
+    /// A clip-path that leaves nothing of the box (inset(50%), the visually hidden pattern; a polygon of no area).
+    pub clip_path_empty: bool,
+    /// list-style-image's address as the page wrote it (inherited; None: none).
+    pub list_style_image: Option<String>,
+    /// mask-image's first layer as written, and its size, position and repeat (not inherited; None: none, initial).
+    pub mask_image: Option<String>,
+    pub mask_size: Option<String>,
+    pub mask_position: Option<String>,
+    pub mask_repeat: Option<String>,
+    /// -webkit-text-fill-color (inherited; None: the text's colour).
+    pub text_fill_color: Option<u32>,
+    /// Inside an element whose background is clipped to its text (background-clip: text, its own or an ancestor's): its
+    /// transparent text still goes to the core, which paints no transparent text, as the mask.
+    pub in_text_clip: bool,
 }
 
 pub const LOGICAL_JUSTIFY: i32 = 1;
@@ -162,7 +295,7 @@ pub const LOGICAL_CONTENT: i32 = 8;
 impl Computed {
     /// The element's opacity with its ancestors'.
     pub fn group_opacity(&self) -> f64 {
-        if self.clipped_away() { 0.0 } else { self.opacity * self.inherited_opacity }
+        if self.clipped_away() || self.clip_path_empty { 0.0 } else { self.opacity * self.inherited_opacity }
     }
 
     /// clip: rect() of no area on an absolutely positioned box (CSS 2 §11.1.2; Bootstrap's visually hidden text).
@@ -214,6 +347,7 @@ impl Computed {
             line_height: 0.0,
             line_height_kind: LineHeightKind::Normal,
             font_family: "times new roman".into(),
+            lang: None,
             font_weight: 400,
             font_style: "normal".into(),
             letter_spacing: 0.0,
@@ -222,7 +356,7 @@ impl Computed {
             writing_mode: "horizontal-tb".into(),
             white_space: "normal".into(),
             text_other: Rc::new(BTreeMap::new()),
-            custom: Rc::new(BTreeMap::new()),
+            custom: Rc::new(CustomProperties::default()),
             color: BLACK,
             background: Some(0),
             border_color_top: None,
@@ -233,10 +367,21 @@ impl Computed {
             radii_percent: UiCorners::default(),
             underline_own: false,
             underline_inherited: false,
+            overline_own: false,
+            overline_inherited: false,
+            line_through_own: false,
+            line_through_inherited: false,
+            decoration_color: None,
+            decoration_inherited_rgba: 0,
+            decoration_style: None,
+            decoration_inherited_style: None,
             opacity: 1.0,
             inherited_opacity: 1.0,
             visible: true,
+            pointer_none: false,
             list_markers: true,
+            list_style_type: "disc".into(),
+            list_inside: false,
             background_image: false,
             scrollbar_thumb: None,
             scrollbar_track: None,
@@ -256,12 +401,19 @@ impl Computed {
             background_size: "auto".into(),
             background_position: "0% 0%".into(),
             background_repeat: "repeat".into(),
+            background_layers: None,
+            background_sizes: None,
+            background_positions: None,
+            background_repeats: None,
+            background_clip: None,
             appearance: "none".into(),
             outline_style: "none".into(),
             outline_width: 3.0,
             outline_offset: 0.0,
             outline_color: None,
             box_shadows: None,
+            text_shadows: None,
+            filter: None,
             border_style_top: "none".into(),
             border_style_right: "none".into(),
             border_style_bottom: "none".into(),
@@ -281,8 +433,22 @@ impl Computed {
             grid_column_start: GridLine::default(),
             grid_column_end: GridLine::default(),
             justify_keyword: None,
+            justify_items_side: None,
+            justify_self_side: None,
             caret_color: None,
             clip_empty: false,
+            clip_path_empty: false,
+            clip_path: None,
+            backdrop_filter: None,
+            mix_blend: 0,
+            text_overflow_ellipsis: false,
+            list_style_image: None,
+            mask_image: None,
+            mask_size: None,
+            mask_position: None,
+            mask_repeat: None,
+            text_fill_color: None,
+            in_text_clip: false,
         }
     }
 
@@ -309,6 +475,7 @@ impl Computed {
         c.line_height = parent.line_height;
         c.line_height_kind = parent.line_height_kind;
         c.font_family = parent.font_family.clone();
+        c.lang = parent.lang.clone();
         c.font_weight = parent.font_weight;
         c.font_style = parent.font_style.clone();
         c.letter_spacing = parent.letter_spacing;
@@ -320,7 +487,13 @@ impl Computed {
         c.custom = parent.custom.clone();
         c.color = parent.color;
         c.visible = parent.visible;
+        c.pointer_none = parent.pointer_none;
         c.list_markers = parent.list_markers;
+        c.list_style_type = parent.list_style_type.clone();
+        c.list_inside = parent.list_inside;
+        c.list_style_image = parent.list_style_image.clone();
+        c.text_fill_color = parent.text_fill_color;
+        c.in_text_clip = parent.in_text_clip || parent.background_clip.as_deref() == Some("text");
         c.scrollbar_thumb = parent.scrollbar_thumb;
         c.scrollbar_track = parent.scrollbar_track;
         c.selectable = parent.selectable;
@@ -328,6 +501,19 @@ impl Computed {
         c.selection_text = parent.selection_text;
         c.cursor = parent.cursor.clone();
         c.underline_inherited = parent.underline_inherited || parent.underline_own;
+        c.overline_inherited = parent.overline_inherited || parent.overline_own;
+        c.line_through_inherited = parent.line_through_inherited || parent.line_through_own;
+        c.text_shadows = parent.text_shadows.clone();
+        c.decoration_inherited_rgba = if parent.underline_own || parent.overline_own || parent.line_through_own {
+            parent.decoration_color.unwrap_or(parent.color)
+        } else {
+            parent.decoration_inherited_rgba
+        };
+        c.decoration_inherited_style = if parent.underline_own || parent.overline_own || parent.line_through_own {
+            parent.decoration_style.clone()
+        } else {
+            parent.decoration_inherited_style.clone()
+        };
         c.inherited_opacity = parent.group_opacity();
         c.caret_color = parent.caret_color;
         c.border_collapse = parent.border_collapse;

@@ -33,11 +33,16 @@ pub static DOM_SOURCE: &str = concat!(
     include_str!("dom/js/04-document.js"),
     include_str!("dom/js/05-events.js"),
     include_str!("dom/js/06-observers.js"),
+    // The machine the bridge was built for, as navigator says it (a page's scripts pick their keys and fonts by it).
+    "  const lilyMacintosh = ",
+    cfg!(target_os = "macos"),
+    ";\n",
     include_str!("dom/js/07-window.js"),
     include_str!("dom/js/075-streams.js"),
     include_str!("dom/js/08-range.js"),
     include_str!("dom/js/085-insertion.js"),
     include_str!("dom/js/086-frames.js"),
+    include_str!("dom/js/0865-workers.js"),
     include_str!("dom/js/087-observable.js"),
     include_str!("dom/js/088-xpath.js"),
     include_str!("dom/js/089-opaque-range.js"),
@@ -46,6 +51,13 @@ pub static DOM_SOURCE: &str = concat!(
     "\0"
 );
 
+// The engine's side: lilyjs.c (QuickJS) or v8world.rs (V8), the same functions.
+#[cfg(feature = "v8")]
+mod v8world;
+#[cfg(feature = "v8")]
+use v8world::*;
+
+#[cfg(not(feature = "v8"))]
 unsafe extern "C" {
     fn lilyjs_engine_version() -> *const c_char;
     fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize, stack_size: usize) -> *mut Lfjs;
@@ -241,8 +253,12 @@ pub unsafe extern "C" fn lfjs_load_bytecode(js: *mut Lfjs, data: *const u8, leng
 /// system, not the world's own memory; the functions not yet called read their bodies from it. Prefer it for a site's
 /// `.lily/bytecode` files: VS Code's workbench is a 24 MB envelope.
 ///
+/// Only quickjs-ng's bridge has it: a host that finds it answers markers for the scripts whose envelopes it gives by
+/// file, and a site's envelopes are quickjs-ng's (another engine's bridge gets the sources).
+///
 /// # Safety
 /// `js` is a live world; `path` is NUL-terminated.
+#[cfg(not(any(feature = "bellard", feature = "v8")))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfjs_load_bytecode_file(js: *mut Lfjs, path: *const c_char) -> c_int {
     unsafe { lilyjs_add_bytecode_file(js, path) }

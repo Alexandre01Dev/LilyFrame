@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::ffi::{CString, c_char, c_void};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use lilyframe_host::draw::Rect;
 use lilyframe_host::page::Node;
@@ -85,7 +86,13 @@ struct Frame {
     rgba: Vec<u8>,
     /// Its page has loaded (or failed to): input reaches a page, not the blank one before it.
     loaded: bool,
+    /// When it was started: a capture waits for its first picture from then (`PENDING_AT_MOST`), not from the start of
+    /// the program (a view a script adds late is waited for as long as the first ones).
+    started: Instant,
 }
+
+/// How long a started view's page and first picture are waited for.
+const PENDING_AT_MOST: Duration = Duration::from_secs(15);
 
 /// The web views of a page: which iframes they show, and those started.
 pub struct WebViews {
@@ -301,7 +308,10 @@ impl WebViews {
         let size = (content.w.round().max(1.0) as i32, content.h.round().max(1.0) as i32, scale.to_bits());
         if !self.live.contains_key(&node) {
             let view = self.start(&info, (size.0, size.1), scale);
-            self.live.insert(node, Frame { view, texture: 0, picture: (0, 0), size, content, rgba: Vec::new(), loaded: false });
+            self.live.insert(
+                node,
+                Frame { view, texture: 0, picture: (0, 0), size, content, rgba: Vec::new(), loaded: false, started: Instant::now() },
+            );
         }
         let api = &self.api;
         let f = self.live.get_mut(&node)?;
@@ -371,9 +381,10 @@ impl WebViews {
         true
     }
 
-    /// Whether a view started has not loaded its page or shows no picture yet (a capture and scripted input wait).
+    /// Whether a view started has not loaded its page or shows no picture yet, for at most `PENDING_AT_MOST` from its
+    /// start (a capture and scripted input wait).
     pub fn pending(&self) -> bool {
-        self.live.values().any(|f| f.texture == 0 || !f.loaded)
+        self.live.values().any(|f| (f.texture == 0 || !f.loaded) && f.started.elapsed() < PENDING_AT_MOST)
     }
 
     /// Whether pictures may still come (a load, a resize or input lately): frames keep being drawn.

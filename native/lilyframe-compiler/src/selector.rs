@@ -220,6 +220,66 @@ pub fn parse(text: &str, forgiving: bool) -> Result<SelectorList, ParseError> {
 }
 
 /// Whether `selector` matches `element`; the reason when it cannot tell goes to `unknown`.
+/// What a selector requires of its subject's ancestors: the types, ids and classes of its compounds reached from the
+/// subject through descendant and child combinators only (left of a sibling combinator they are a sibling's ancestors:
+/// not collected). Kinds: 0 a type, 1 an id, 2 a class.
+pub fn ancestor_keys(selector: &Complex) -> Box<[(u8, Name)]> {
+    let mut keys = Vec::new();
+    for i in (0..selector.compounds.len().saturating_sub(1)).rev() {
+        if !matches!(selector.combinators[i], b' ' | b'>') {
+            break;
+        }
+        for part in selector.compounds[i].parts.iter() {
+            match part {
+                Simple::Type(n) if &**n != "*" => keys.push((0, n.clone())),
+                Simple::Id(n) => keys.push((1, n.clone())),
+                Simple::Class(n) => keys.push((2, n.clone())),
+                _ => {}
+            }
+        }
+    }
+    keys.into_boxed_slice()
+}
+
+/// The keys of an element's ancestors (its parent up to the document): their types, ids and classes, as
+/// `ancestor_keys` names them.
+pub fn ancestors_of(dom: &Dom, element: ElementId) -> std::collections::HashSet<(u8, &str), std::hash::BuildHasherDefault<Fnv>> {
+    let mut set = std::collections::HashSet::with_hasher(Default::default());
+    let mut at = dom[element].parent;
+    while let Some(a) = at {
+        let e = &dom[a];
+        set.insert((0, e.local_name()));
+        if let Some(id) = e.id() {
+            set.insert((1, id));
+        }
+        if let Some(classes) = e.attr("class") {
+            for c in class_words(classes) {
+                set.insert((2, c));
+            }
+        }
+        at = e.parent;
+    }
+    set
+}
+
+/// FNV-1a, for the ancestor filter's small sets of short names (SipHash's strength is not needed there).
+#[derive(Default)]
+pub struct Fnv(u64);
+
+impl std::hash::Hasher for Fnv {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = if self.0 == 0 { 0xcbf29ce484222325 } else { self.0 };
+        for &b in bytes {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        self.0 = h;
+    }
+}
+
 pub fn matches(dom: &Dom, selector: &Complex, element: ElementId, unknown: &mut Option<String>) -> Match {
     match_from(dom, selector, selector.compounds.len() - 1, element, unknown)
 }
@@ -316,7 +376,7 @@ pub fn match_list(dom: &Dom, list: &SelectorList, element: ElementId, unknown: &
 
 fn match_simple(dom: &Dom, part: &Simple, element: ElementId, unknown: &mut Option<String>) -> Match {
     match part {
-        Simple::Type(name) => of(&**name == "*" || dom[element].tag.as_str() == &**name),
+        Simple::Type(name) => of(&**name == "*" || dom[element].local_name() == &**name),
         Simple::Id(name) => of(dom[element].id() == Some(&**name)),
         Simple::Class(name) => of(dom[element].has_class(name)),
         Simple::Attribute(a) => of(match_attribute(dom, element, &a.name, a.op.as_deref(), &a.value, a.ignore_case)),

@@ -31,8 +31,16 @@ pub fn full_path(path: &str) -> String {
     out
 }
 
+/// A path this module builds (Windows' form: `\` separators, as `full_path` gives it) as this platform opens it: as it is
+/// on Windows; elsewhere its separators as `/` (`\Users\a\site\x.svg` is `/Users/a/site/x.svg` on macOS, where a
+/// backslash names no folder). Addresses keep their Windows form (bundles stay byte for byte the C# host's); only the
+/// file system sees this one.
+pub fn os_path(path: &str) -> std::borrow::Cow<'_, str> {
+    if cfg!(windows) { std::borrow::Cow::Borrowed(path) } else { std::borrow::Cow::Owned(path.replace('\\', "/")) }
+}
+
 /// `Path.Combine(a, b)`: `b` when it is rooted, else the two joined by one separator.
-fn combine(a: &str, b: &str) -> String {
+pub fn combine(a: &str, b: &str) -> String {
     let rooted = b.starts_with('\\') || b.starts_with('/') || (b.len() >= 2 && b.as_bytes()[1] == b':');
     if rooted || a.is_empty() {
         return b.to_string();
@@ -99,6 +107,38 @@ pub fn resolve(root: &str, directory: &str, href: &str) -> Option<String> {
         combine(directory, &path)
     });
     starts_with_ignore_case(&full, root).then_some(full)
+}
+
+/// The path a `file:` URL names on this machine (`file:///C:/a/b%20c.woff`, VS Code's `file:///c:/…`): unescaped as
+/// `Uri.UnescapeDataString` does, its query and fragment cut; None for another address or a file on another host.
+pub fn file_url_path(address: &str) -> Option<String> {
+    let address = address.trim();
+    if !address.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("file://")) {
+        return None;
+    }
+    let rest = address[7..].split(['?', '#']).next().unwrap_or("");
+    let rest = if rest.get(..9).is_some_and(|s| s.eq_ignore_ascii_case("localhost")) { &rest[9..] } else { rest };
+    let path = unescape(rest.strip_prefix('/')?);
+    let drive = path.len() >= 2 && path.as_bytes()[0].is_ascii_alphabetic() && path.as_bytes()[1] == b':';
+    // The drive in upper case (VS Code writes file:///c:/…): Path.GetFullPath keeps its case, full_path does not.
+    Some(if drive { format!("{}{}", path[..1].to_ascii_uppercase(), &path[1..]) } else { format!("/{path}") })
+}
+
+/// The font file an `@font-face` source names in the site (a path from its root or the page's folder, or a `file:`
+/// URL into it), as the host reads it (`woff::font_file`: a WOFF 1.0 decoded to its sfnt in the cache); None for a
+/// source outside the site, missing, or that the host cannot read.
+pub fn font_source(root: &str, directory: &str, address: &str) -> Option<String> {
+    let file = match file_url_path(address) {
+        Some(path) => Some(full_path(&path)).filter(|f| starts_with_ignore_case(f, root)),
+        None => resolve(root, directory, address),
+    }?;
+    // Opened in the platform's form: on macOS `\Users\…\codicon.ttf` names no file, `/Users/…/codicon.ttf` does (the
+    // face's file is then that path, as the engine and the host open it).
+    let file = os_path(&file);
+    if !std::path::Path::new(&*file).is_file() {
+        return None;
+    }
+    crate::woff::font_file(&file)
 }
 
 /// An image's address: a data: URL as it is, a file of the site, None for the web (offline).
@@ -277,7 +317,7 @@ pub fn read_image(address: &str) -> Option<Vec<u8>> {
             Some(unescape(data).into_bytes())
         };
     }
-    let bytes = std::fs::read(address).ok()?;
+    let bytes = std::fs::read(&*os_path(address)).ok()?;
     (bytes.len() <= 32 * 1024 * 1024).then_some(bytes)
 }
 
@@ -426,6 +466,31 @@ pub fn platform_faces() -> &'static HashMap<String, String> {
     FACES.get_or_init(read_faces)
 }
 
+/// The sites' own faces (@font-face with a local TrueType or OpenType file), by name as the platform's are: they come
+/// before the platform's (a site's "codicon" is its own).
+fn site_face_table() -> &'static Mutex<HashMap<String, String>> {
+    static SITE_FACES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    SITE_FACES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Registers a site's face (its file's full path).
+pub fn register_site_face(face: &str, file: &str) {
+    site_face_table().lock().unwrap().insert(face.to_string(), file.to_string());
+}
+
+/// The sites' faces registered so far.
+pub fn site_faces() -> Vec<(String, String)> {
+    site_face_table().lock().unwrap().iter().map(|(f, p)| (f.clone(), p.clone())).collect()
+}
+
+/// The file of a face: a site's own, else the platform's.
+pub fn face_file(face: &str) -> Option<String> {
+    if let Some(file) = site_face_table().lock().unwrap().get(face) {
+        return Some(file.clone());
+    }
+    platform_faces().get(face).cloned()
+}
+
 /// The families of the platform's faces (" bold", " italic" taken off).
 pub fn platform_families() -> HashSet<String> {
     platform_faces().keys().map(|f| f.replace(" bold italic", "").replace(" bold", "").replace(" italic", "")).collect()
@@ -440,20 +505,62 @@ fn loaded_font(path: &str) -> Option<std::sync::Arc<TrueType>> {
 
 /// The width of `0` and the normal line height of a face at a size.
 pub fn font_metrics(face: &str, size: f64) -> Option<(f64, f64)> {
-    let path = platform_faces().get(face)?;
-    let font = loaded_font(path)?;
+    let path = face_file(face)?;
+    let font = loaded_font(&path)?;
     let (ascent, descent, gap) = font.line_metrics(size);
     Some((font.advance('0' as u32, size).unwrap_or(size / 2.0), ascent + descent + gap))
 }
 
-/// A text's width in a face at a size: its characters' advances and kerning.
+/// The platform's interface language, two letters (.NET's CultureInfo.CurrentUICulture.TwoLetterISOLanguageName): on
+/// Windows the user's UI language (GetUserDefaultUILanguage's primary language), elsewhere LANG's first two letters.
+pub fn ui_language() -> &'static str {
+    static LANGUAGE: OnceLock<&'static str> = OnceLock::new();
+    LANGUAGE.get_or_init(|| {
+        #[cfg(windows)]
+        {
+            #[link(name = "kernel32")]
+            unsafe extern "system" {
+                fn GetUserDefaultUILanguage() -> u16;
+            }
+            // SAFETY: no arguments, a language identifier back.
+            let primary = unsafe { GetUserDefaultUILanguage() } & 0x3FF;
+            match primary {
+                0x0C => "fr",
+                0x07 => "de",
+                0x0A => "es",
+                0x09 => "en",
+                _ => "",
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let lang = std::env::var("LANG").unwrap_or_default().to_ascii_lowercase();
+            match lang.get(..2) {
+                Some("fr") => "fr",
+                Some("de") => "de",
+                Some("es") => "es",
+                _ => "en",
+            }
+        }
+    })
+}
+
+/// A face's ascent at a size, read from its file (what `CompileOptions::font_ascent` takes).
+pub fn font_ascent(face: &str, size: f64) -> Option<f64> {
+    let path = face_file(face)?;
+    let font = loaded_font(&path)?;
+    Some(font.line_metrics(size).0)
+}
+
+/// A text's width in a face at a size: its characters' advances (by code point: an emoji or a Han character of plane 2
+/// is one glyph) and kerning.
 pub fn text_width(face: &str, size: f64, text: &str) -> Option<f64> {
-    let path = platform_faces().get(face)?;
-    let font = loaded_font(path)?;
+    let path = face_file(face)?;
+    let font = loaded_font(&path)?;
     let units: Vec<u32> = text.encode_utf16().map(u32::from).collect();
     let mut width = 0.0;
-    for &c in &units {
-        width += font.advance(c, size).unwrap_or(0.0);
+    for c in text.chars() {
+        width += font.advance(c as u32, size).unwrap_or(0.0);
     }
     if units.len() > 1 {
         let kerning: HashMap<(u32, u32), f64> = font.kerning_pairs(&units, size).into_iter().map(|(l, r, a)| ((l, r), a)).collect();
@@ -462,6 +569,101 @@ pub fn text_width(face: &str, size: f64, text: &str) -> Option<f64> {
         }
     }
     Some(width)
+}
+
+/// The faces of a font collection (.ttc, .otc: 'ttcf'), each named by its full name (the name table's name 4, the Windows
+/// English record, else the Macintosh one) in lower case, a closing " regular" dropped, with its index in the file (what
+/// "path#index" names: msgothic.ttc holds MS Gothic, MS UI Gothic and MS PGothic). Empty for a file that is not one.
+pub fn collection_faces(path: &str) -> Vec<(String, usize)> {
+    sfnt_faces(path).into_iter().filter_map(|(name, index)| Some((name, index?))).collect()
+}
+
+/// The faces of a font file, each named as [`collection_faces`] names them: a collection's with their index in it, a
+/// single TrueType or OpenType face's with None. Empty for a file that is neither.
+fn sfnt_faces(path: &str) -> Vec<(String, Option<usize>)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut faces = Vec::new();
+    let Ok(mut file) = std::fs::File::open(&*os_path(path)) else { return faces };
+    let length = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut read = |at: u64, n: usize| -> Option<Vec<u8>> {
+        file.seek(SeekFrom::Start(at)).ok()?;
+        let mut buffer = vec![0u8; n];
+        file.read_exact(&mut buffer).ok()?;
+        Some(buffer)
+    };
+    let be32 = |b: &[u8], i: usize| u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    let be16 = |b: &[u8], i: usize| u16::from_be_bytes([b[i], b[i + 1]]) as usize;
+    let Some(header) = read(0, 12) else { return faces };
+    // A collection's faces start where its offsets say; a single face's at the file's start.
+    let starts: Vec<(u64, Option<usize>)> = if be32(&header, 0) == 0x7474_6366 {
+        let count = be32(&header, 8).min(64) as usize;
+        let Some(offsets) = read(12, count * 4) else { return faces };
+        (0..count).map(|i| (be32(&offsets, i * 4) as u64, Some(i))).collect()
+    } else {
+        vec![(0, None)]
+    };
+    for (start, index) in starts {
+        let name = (|| -> Option<String> {
+            let head = read(start, 12)?;
+            if !matches!(be32(&head, 0), 0x0001_0000 | 0x7472_7565 | 0x4F54_544F) {
+                return None;
+            }
+            let tables = be16(&head, 4);
+            let directory = read(start + 12, tables * 16)?;
+            for t in 0..tables {
+                let entry = &directory[t * 16..t * 16 + 16];
+                if be32(entry, 0) != 0x6E61_6D65 {
+                    continue;
+                }
+                let offset = be32(entry, 8) as u64;
+                let size = be32(entry, 12).min(1 << 20) as usize;
+                if size < 6 || offset + size as u64 > length {
+                    return None;
+                }
+                return full_name(&read(offset, size)?);
+            }
+            None
+        })();
+        if let Some(name) = name {
+            faces.push((name, index));
+        }
+    }
+    faces
+}
+
+/// A name table's full name (name 4) as a face's name: the Windows English record, else the Macintosh one; lower case,
+/// a closing " regular" dropped; None when empty or hidden (a leading dot).
+fn full_name(table: &[u8]) -> Option<String> {
+    let be16 = |i: usize| u16::from_be_bytes([table[i], table[i + 1]]) as usize;
+    let (count, storage) = (be16(2), be16(4));
+    let mut macintosh: Option<String> = None;
+    let face = |full: &str| -> Option<String> {
+        let mut face = crate::compiler::lower_invariant(full.trim());
+        if face.ends_with(" regular") {
+            face.truncate(face.len() - " regular".len());
+        }
+        if face.is_empty() || face.starts_with('.') { None } else { Some(face) }
+    };
+    for i in 0..count {
+        let record = 6 + i * 12;
+        if record + 12 > table.len() {
+            break;
+        }
+        let (platform, encoding, language, id) = (be16(record), be16(record + 2), be16(record + 4), be16(record + 6));
+        let (size, start) = (be16(record + 8), storage + be16(record + 10));
+        if id != 4 || start + size > table.len() {
+            continue;
+        }
+        let text = &table[start..start + size];
+        if platform == 3 && (encoding == 0 || encoding == 1) && language == 0x409 {
+            let wide: Vec<u16> = text.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+            return face(&String::from_utf16_lossy(&wide));
+        }
+        if platform == 1 && encoding == 0 && language == 0 && macintosh.is_none() {
+            macintosh = Some(text.iter().map(|&b| b as char).collect());
+        }
+    }
+    macintosh.and_then(|m| face(&m))
 }
 
 #[cfg(windows)]
@@ -517,13 +719,21 @@ fn read_faces() -> HashMap<String, String> {
                     }
                 }
                 let extension = file.rfind('.').map(|i| file[i..].lower_invariant()).unwrap_or_default();
+                let rooted = file.starts_with('\\') || (file.len() >= 2 && file.as_bytes()[1] == b':');
+                let path = if rooted { file.clone() } else { format!("{system}\\{file}") };
+                // A collection (msyh.ttc, msgothic.ttc, cambria.ttc: the CJK fonts Edge falls back to): each face as its
+                // file names it, as "path#index" (the engine's and TrueType's way of naming a face in one).
+                if extension == ".ttc" || extension == ".otc" {
+                    for (collected, index) in collection_faces(&path) {
+                        faces.entry(collected).or_insert(format!("{path}#{index}"));
+                    }
+                    continue;
+                }
                 if name.contains('&') || (extension != ".ttf" && extension != ".otf") {
                     continue;
                 }
                 let face = strip_font_kind(&name).trim().to_string();
                 let face = crate::compiler::lower_invariant(&face);
-                let rooted = file.starts_with('\\') || (file.len() >= 2 && file.as_bytes()[1] == b':');
-                let path = if rooted { file.clone() } else { format!("{system}\\{file}") };
                 if std::path::Path::new(&path).exists() {
                     faces.entry(face).or_insert(path);
                 }
@@ -536,10 +746,111 @@ fn read_faces() -> HashMap<String, String> {
 
 #[cfg(not(windows))]
 fn read_faces() -> HashMap<String, String> {
-    HashMap::new()
+    let home = std::env::var("HOME").ok().filter(|h| !h.is_empty());
+    let mut folders: Vec<String> = Vec::new();
+    if cfg!(target_os = "macos") {
+        // The user's first: Font Book has the user's face win over the machine's and the system's.
+        folders.extend(home.iter().map(|h| format!("{h}/Library/Fonts")));
+        folders.extend(["/Library/Fonts", "/System/Library/Fonts/Supplemental", "/System/Library/Fonts"].map(String::from));
+    } else {
+        folders.extend(home.iter().flat_map(|h| [format!("{h}/.local/share/fonts"), format!("{h}/.fonts")]));
+        folders.extend(["/usr/local/share/fonts", "/usr/share/fonts"].map(String::from));
+    }
+    let mut faces = HashMap::new();
+    for folder in folders {
+        read_font_folder(&folder, &mut faces, 0);
+    }
+    add_stand_ins(&mut faces);
+    faces
+}
+
+/// The faces macOS lacks that pages ask for, each taken from a family it has (the C# `PlatformFonts.MacStandIns`, the
+/// system font first): Segoe UI from San Francisco, Consolas from Menlo; San Francisco itself from Helvetica Neue on a
+/// macOS without SFNS.ttf. A face the machine has keeps its own file.
+#[cfg(not(windows))]
+pub fn add_stand_ins(faces: &mut HashMap<String, String>) {
+    for (family, stand_ins) in [
+        ("system-ui", &["helvetica neue", "helvetica", "arial"][..]),
+        ("-apple-system", &["system-ui"][..]),
+        ("blinkmacsystemfont", &["system-ui"][..]),
+        ("segoe ui", &["system-ui", "arial"][..]),
+        ("consolas", &["menlo", "courier new"][..]),
+    ] {
+        if faces.contains_key(family) {
+            continue;
+        }
+        let Some(stand_in) = stand_ins.iter().find(|s| faces.contains_key(**s)) else { continue };
+        for style in ["", " bold", " italic", " bold italic"] {
+            if let Some(file) = faces.get(&format!("{stand_in}{style}")).cloned() {
+                faces.entry(format!("{family}{style}")).or_insert(file);
+            }
+        }
+    }
+}
+
+/// The faces of the font files in `folder` (and, on Linux, its sub-folders: /usr/share/fonts/truetype/…), added to
+/// `faces` unless a folder read before has them; see [`add_font_file`].
+#[cfg(not(windows))]
+pub fn read_font_folder(folder: &str, faces: &mut HashMap<String, String>, depth: u32) {
+    let Ok(entries) = std::fs::read_dir(folder) else { return };
+    let mut paths: Vec<std::path::PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    // In a fixed order, whatever order the file system lists them in: the same faces win on every run.
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            if depth < 4 && !cfg!(target_os = "macos") {
+                read_font_folder(&path.to_string_lossy(), faces, depth + 1);
+            }
+            continue;
+        }
+        add_font_file(&path.to_string_lossy(), faces);
+    }
+}
+
+/// The faces of one font file (.ttf, .otf, a collection's .ttc and .otc), named as the Windows registry names faces
+/// (their full name in lower case, a closing " regular" dropped: "arial bold italic"), a collection's as "path#index";
+/// a face named already keeps its file. A face macOS names otherwise than the compiler asks for is also added under the
+/// compiler's name: "oblique" is "italic" ("helvetica bold oblique"), and Times' "times roman" is "times". The system
+/// font (San Francisco, SFNS.ttf) is what `-apple-system`, `BlinkMacSystemFont` and `system-ui` name, as in Chromium.
+#[cfg(not(windows))]
+pub fn add_font_file(path: &str, faces: &mut HashMap<String, String>) {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let extension = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    if !matches!(extension.as_str(), "ttf" | "otf" | "ttc" | "otc") {
+        return;
+    }
+    // San Francisco: its faces' names start with a dot or say "System Font", which no page names.
+    let system = match name {
+        "SFNS.ttf" => Some(""),
+        "SFNSItalic.ttf" => Some(" italic"),
+        _ => None,
+    };
+    if let Some(style) = system {
+        for family in ["-apple-system", "blinkmacsystemfont", "system-ui"] {
+            faces.entry(format!("{family}{style}")).or_insert_with(|| path.to_string());
+        }
+        return;
+    }
+    for (face, index) in sfnt_faces(path) {
+        let file = match index {
+            Some(i) => format!("{path}#{i}"),
+            None => path.to_string(),
+        };
+        let mut names = vec![face.clone()];
+        if face.contains(" oblique") {
+            names.push(face.replace(" oblique", " italic"));
+        }
+        if let Some(rest) = face.strip_prefix("times roman") {
+            names.push(format!("times{rest}"));
+        }
+        for name in names {
+            faces.entry(name).or_insert_with(|| file.clone());
+        }
+    }
 }
 
 /// `\s*\((TrueType|OpenType)\)\s*$` taken off a registry name.
+#[cfg(windows)]
 fn strip_font_kind(name: &str) -> &str {
     let t = name.trim_end();
     for kind in ["(TrueType)", "(OpenType)"] {
@@ -556,7 +867,16 @@ pub fn site_options(folder: &str, page: &str, options: CompileOptions) -> (Compi
     let root = full_path(folder);
     let file = full_path(&combine(&root, page));
     let directory = directory_of(&file);
+    // An .xht or .xhtml page is read as XML (the C# StaticSite.Compile, a7577b4c).
+    let options = CompileOptions { xhtml: options.xhtml || is_xhtml(&file), ..options };
     (page_options(&root, &directory, options), file)
+}
+
+/// Whether a file of a site is an XHTML page: an `.xht` or `.xhtml` file, which a web server serves as
+/// `application/xhtml+xml` and a browser reads as XML (the C# `StaticSite.IsXhtml`).
+pub fn is_xhtml(file: &str) -> bool {
+    let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
+    name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("xht") || ext.eq_ignore_ascii_case("xhtml"))
 }
 
 /// The options a page in `directory` of the site in `root` (both full paths) is compiled with: its style sheets,
@@ -570,7 +890,7 @@ pub fn page_options(root: &str, directory: &str, options: CompileOptions) -> Com
     CompileOptions {
         load_stylesheet: Some(Rc::new(move |href: &str| {
             Some(match resolve(&r1, &d1, href) {
-                Some(css) => match std::fs::read(&css).map(|b| decode_text(&b)) {
+                Some(css) => match std::fs::read(&*os_path(&css)).map(|b| decode_text(&b)) {
                     Ok(text) => rebase_urls(&text, &directory_of(&css), &r1),
                     Err(_) => String::new(),
                 },
@@ -580,6 +900,7 @@ pub fn page_options(root: &str, directory: &str, options: CompileOptions) -> Com
         image_size: Some(Rc::new(move |src: &str| image_address(&r2, &d2, src).and_then(|a| image_size(&a)))),
         font_metrics: options.font_metrics.clone().or_else(|| Some(Rc::new(font_metrics))),
         text_width: options.text_width.clone().or_else(|| Some(Rc::new(text_width))),
+        font_ascent: options.font_ascent.clone().or_else(|| Some(Rc::new(font_ascent))),
         resolve_image: Some(Rc::new(move |src: &str| image_address(&r3, &d3, src))),
         site: Some((root, directory)),
         ..options
@@ -589,7 +910,7 @@ pub fn page_options(root: &str, directory: &str, options: CompileOptions) -> Com
 /// Compiles the page `page` of the site in `folder` with `options` (as `StaticSite.Compile`, offline).
 pub fn compile_site(folder: &str, page: &str, options: CompileOptions) -> std::io::Result<CompiledPage> {
     let (options, file) = site_options(folder, page, options);
-    let html = decode_text(&std::fs::read(&file)?);
+    let html = decode_text(&std::fs::read(&*os_path(&file))?);
     Ok(compile(&html, options))
 }
 
@@ -622,15 +943,29 @@ pub fn platform_dark() -> bool {
     })
 }
 
+/// The platforms a desktop page is compiled for (MOSS's `@windows`, `@windows11`, `@macos`, `@linux` blocks): the
+/// machine's own.
+pub fn desktop_platforms() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(windows) {
+        "windows windows11"
+    } else {
+        "linux"
+    }
+}
+
 pub fn desktop_options(width: f64, height: f64) -> CompileOptions {
     CompileOptions {
         viewport_width: width,
         viewport_height: height,
         scrollbar_width: 15.0,
         thin_scrollbar_width: 10.0,
-        platform: Some(Platform { platforms: "windows windows11".into(), target: "native".into() }),
+        platform: Some(Platform { platforms: desktop_platforms().into(), target: "native".into() }),
         font_faces: Some(platform_faces().keys().cloned().collect()),
         installed_families: Some(platform_families()),
+        // Characters a face lacks drawn from the fonts Edge falls back to (the engine picks them, as Chromium does).
+        font_fallback: crate::fallback::platform(),
         best_effort: true,
         states: true,
         ..Default::default()

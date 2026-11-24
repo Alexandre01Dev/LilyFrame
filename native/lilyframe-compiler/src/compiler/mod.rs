@@ -4,11 +4,12 @@
 mod apply;
 mod build;
 mod compute;
+mod counter_styles;
 mod finish;
 mod grid;
 mod hints;
-mod paint;
-mod pseudo;
+pub(crate) mod paint;
+pub(crate) mod pseudo;
 mod states;
 mod structure;
 
@@ -31,6 +32,7 @@ use std::rc::Rc;
 pub type ImageSizeFn = Rc<dyn Fn(&str) -> Option<(f64, f64)>>;
 pub type FontMetricsFn = Rc<dyn Fn(&str, f64) -> Option<(f64, f64)>>;
 pub type TextWidthFn = Rc<dyn Fn(&str, f64, &str) -> Option<f64>>;
+pub type FontAscentFn = Rc<dyn Fn(&str, f64) -> Option<f64>>;
 pub type ResolveFn = Rc<dyn Fn(&str) -> Option<String>>;
 
 /// The platform a page is compiled for (`LilyPlatform`): its attributes on the root element.
@@ -42,6 +44,18 @@ pub struct Platform {
 
 pub const PLATFORM_ATTRIBUTE: &str = "data-lily-platform";
 pub const TARGET_ATTRIBUTE: &str = "data-lily-target";
+
+/// How a family's face is picked for a weight among the weights it has (the C# `LilyWeightMatching`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WeightMatching {
+    /// CSS Fonts 4 §5.2: between 400 and 500, up to 500 then down then up; below 400, down then up; above 500, up then
+    /// down.
+    Css,
+    /// DirectWrite's, as Edge 158 draws installed fonts on Windows (measured on Segoe UI: 500 is Semibold, 750 Bold, where
+    /// CSS takes Regular and Black): the nearest weight, on a tie the lighter below 400 (325 is Light) and the heavier
+    /// from it (650 is Bold, 800 Black).
+    DirectWrite,
+}
 
 /// `CompileOptions`.
 #[derive(Clone)]
@@ -69,12 +83,22 @@ pub struct CompileOptions {
     pub image_size: Option<ImageSizeFn>,
     pub font_metrics: Option<FontMetricsFn>,
     pub text_width: Option<TextWidthFn>,
+    /// Font fallback by character (`crate::fallback`; `fallback::platform` asks the engine, as Edge 158 picks fonts on
+    /// Windows): a text whose face lacks some of its characters is split into runs, each with the family that draws it,
+    /// and becomes leaves of their own in an anonymous inline box. None: a text is in its face only.
+    pub font_fallback: Option<crate::fallback::FontFallbackFn>,
+    /// A face's ascent at a size, rounded as Blink rounds it (its FontMetrics' ascent): where a list item's disc, circle
+    /// or square goes and how big it is; None when the face is not known (0.9 em is taken then).
+    pub font_ascent: Option<FontAscentFn>,
     pub resolve_image: Option<ResolveFn>,
     /// The static site the page belongs to (its folder, the page's folder): an iframe's `src` names a file of it.
     /// None: only `srcdoc` iframes have a page.
     pub site: Option<(String, String)>,
     /// Whether iframes' scripts may run; true by default.
     pub iframe_scripts: bool,
+    /// How an installed family's weights are matched: as DirectWrite does on Windows, where Edge leaves the choice to it,
+    /// as CSS Fonts 4 says elsewhere.
+    pub weight_matching: WeightMatching,
     /// The page's stylesheets as its last compilation parsed them (a live page compiled again after its scripts changed
     /// its DOM): the same ones are not parsed again. None: each compilation parses them.
     pub cascade_seed: Option<Rc<RefCell<CascadeSeed>>>,
@@ -105,9 +129,12 @@ impl Default for CompileOptions {
             image_size: None,
             font_metrics: None,
             text_width: None,
+            font_fallback: None,
+            font_ascent: None,
             resolve_image: None,
             site: None,
             iframe_scripts: true,
+            weight_matching: if cfg!(windows) { WeightMatching::DirectWrite } else { WeightMatching::Css },
             cascade_seed: None,
             keep_compilation: false,
         }
@@ -150,10 +177,10 @@ pub struct CompiledPage {
 }
 
 /// Properties that do not move a box: paint, interaction, and what only other layout modes read.
-pub const IGNORED: &[&str] = &["background", "background-color", "background-image", "background-position", "background-size", "background-repeat", "background-clip", "background-origin", "background-attachment", "background-blend-mode", "color", "border-color", "border-left-color", "border-top-color", "border-right-color", "border-bottom-color", "border-inline-color", "border-block-color", "border-radius", "border-top-left-radius", "border-top-right-radius", "border-bottom-left-radius", "border-bottom-right-radius", "border-image", "outline", "outline-color", "outline-style", "outline-width", "outline-offset", "cursor", "box-shadow", "text-shadow", "text-decoration", "text-decoration-line", "text-decoration-color", "text-decoration-style", "text-decoration-thickness", "text-underline-offset", "opacity", "z-index", "filter", "backdrop-filter", "mix-blend-mode", "isolation", "visibility", "pointer-events", "user-select", "-webkit-user-select", "will-change", "caret-color", "accent-color", "appearance", "-webkit-appearance", "list-style", "list-style-type", "list-style-image", "quotes", "counter-reset", "counter-increment", "counter-set", "font-variant", "font-kerning", "font-feature-settings", "font-variant-ligatures", "font-variant-numeric", "font-synthesis", "-webkit-font-smoothing", "-moz-osx-font-smoothing", "text-rendering", "image-rendering", "object-fit", "object-position", "resize", "scroll-behavior", "scroll-snap-type", "scroll-snap-align", "scroll-margin", "scroll-padding", "scrollbar-color", "scrollbar-gutter", "overscroll-behavior", "touch-action", "mask", "mask-image", "clip-path", "print-color-adjust", "-webkit-print-color-adjust", "color-scheme", "forced-color-adjust", "unicode-bidi", "text-orientation", "text-overflow", "content", "overflow-clip-margin", "-webkit-tap-highlight-color", "tab-size", "orphans", "widows", "page-break-before", "page-break-after", "page-break-inside", "break-before", "break-after", "break-inside", "speak", "fill", "stroke", "stroke-width", "font-optical-sizing", "font-palette", "text-size-adjust", "-webkit-text-size-adjust", "-webkit-text-fill-color", "-webkit-text-stroke", "empty-cells", "column-rule", "column-fill", "scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left", "scroll-margin-block", "scroll-margin-inline", "scroll-margin-block-start", "scroll-margin-block-end", "scroll-margin-inline-start", "scroll-margin-inline-end", "scroll-padding-top", "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-left", "scroll-padding-block", "scroll-padding-inline", "overflow-anchor", "overscroll-behavior-x", "overscroll-behavior-y", "overscroll-behavior-block", "overscroll-behavior-inline", "backface-visibility", "-webkit-backface-visibility", "text-anchor", "text-underline-position", "font-variant-alternates", "text-decoration-skip-ink", "column-span", "-webkit-box-align", "-webkit-box-pack", "-webkit-box-flex", "-webkit-box-ordinal-group", "-webkit-box-direction", "-webkit-box-lines", "-webkit-box-flex-group"];
+pub const IGNORED: &[&str] = &["background", "background-color", "background-image", "background-position", "background-size", "background-repeat", "background-clip", "background-origin", "background-attachment", "background-blend-mode", "color", "border-color", "border-left-color", "border-top-color", "border-right-color", "border-bottom-color", "border-inline-color", "border-block-color", "border-radius", "border-top-left-radius", "border-top-right-radius", "border-bottom-left-radius", "border-bottom-right-radius", "border-image", "outline", "outline-color", "outline-style", "outline-width", "outline-offset", "cursor", "box-shadow", "text-shadow", "text-decoration", "text-decoration-line", "text-decoration-color", "text-decoration-style", "text-decoration-thickness", "-webkit-text-decoration", "-webkit-text-decoration-line", "-webkit-text-decoration-color", "-webkit-text-decoration-style", "text-underline-offset", "opacity", "z-index", "filter", "backdrop-filter", "mix-blend-mode", "isolation", "visibility", "pointer-events", "user-select", "-webkit-user-select", "will-change", "caret-color", "accent-color", "appearance", "-webkit-appearance", "list-style", "list-style-type", "list-style-image", "quotes", "counter-reset", "counter-increment", "counter-set", "font-variant", "font-feature-settings", "font-variant-ligatures", "font-variant-numeric", "font-synthesis", "-webkit-font-smoothing", "-moz-osx-font-smoothing", "text-rendering", "image-rendering", "object-fit", "object-position", "resize", "scroll-behavior", "scroll-snap-type", "scroll-snap-align", "scroll-margin", "scroll-padding", "scrollbar-color", "scrollbar-gutter", "overscroll-behavior", "touch-action", "mask", "mask-image", "clip-path", "print-color-adjust", "-webkit-print-color-adjust", "color-scheme", "forced-color-adjust", "unicode-bidi", "text-orientation", "content", "overflow-clip-margin", "-webkit-tap-highlight-color", "tab-size", "orphans", "widows", "page-break-before", "page-break-after", "page-break-inside", "break-before", "break-after", "break-inside", "speak", "fill", "stroke", "stroke-width", "font-optical-sizing", "font-palette", "text-size-adjust", "-webkit-text-size-adjust", "-webkit-text-fill-color", "-webkit-text-stroke", "empty-cells", "column-rule", "column-fill", "scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left", "scroll-margin-block", "scroll-margin-inline", "scroll-margin-block-start", "scroll-margin-block-end", "scroll-margin-inline-start", "scroll-margin-inline-end", "scroll-padding-top", "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-left", "scroll-padding-block", "scroll-padding-inline", "overflow-anchor", "overscroll-behavior-x", "overscroll-behavior-y", "overscroll-behavior-block", "overscroll-behavior-inline", "backface-visibility", "-webkit-backface-visibility", "text-anchor", "text-underline-position", "font-variant-alternates", "text-decoration-skip-ink", "column-span", "-webkit-box-align", "-webkit-box-pack", "-webkit-box-flex", "-webkit-box-ordinal-group", "-webkit-box-direction", "-webkit-box-lines", "-webkit-box-flex-group"];
 
 /// Inherited properties the compiler reads.
-pub const INHERITED: &[&str] = &["font-size", "line-height", "font-family", "font-weight", "font-style", "text-align", "direction", "white-space", "letter-spacing", "word-spacing", "writing-mode", "text-transform", "text-indent", "word-break", "overflow-wrap", "word-wrap", "line-break", "hyphens", "text-wrap", "text-wrap-mode", "white-space-collapse", "font-stretch"];
+pub const INHERITED: &[&str] = &["font-size", "line-height", "font-family", "font-weight", "font-style", "text-align", "direction", "white-space", "letter-spacing", "word-spacing", "writing-mode", "text-transform", "text-indent", "word-break", "overflow-wrap", "word-wrap", "line-break", "hyphens", "text-wrap", "text-wrap-mode", "white-space-collapse", "font-stretch", "font-kerning"];
 
 pub const INVALID_PREFIX: &str = "ignored, invalid CSS: ";
 
@@ -258,12 +285,26 @@ pub struct Compilation {
     pub(crate) hidden_elements: HashSet<ElementId>,
     pub(crate) moved_to_viewport: HashMap<NodeId, (bool, bool)>,
     /// What the viewport was made from: the html element's and the body's overflow and background before it took them.
-    pub(crate) viewport_inputs: HashMap<NodeId, (crate::ui::UiOverflow, u32)>,
+    pub(crate) viewport_inputs: HashMap<NodeId, (crate::ui::UiOverflow, u32, Option<Box<crate::node::Image>>)>,
     pub(crate) pass: Option<states::RestylePass>,
     pub(crate) state_rules: HashMap<ElementId, Vec<usize>>,
     pub(crate) page_state: states::PageState,
     pub(crate) conditions_of: HashMap<ElementId, Vec<Rc<[String]>>>,
     pub(crate) unapplied: u32,
+    /// How many times a change took a box out of the layout (`states::withdraw`, the C# Withdrawn).
+    pub(crate) withdrawn: u32,
+    /// Whether a change that gives an element other boxes adds the new ones and takes the old ones out of the tree (the
+    /// C# Restructures, true there: its view takes the tree as it is then). False by default here: the bundle writer's
+    /// tree is the compiled page's, and the host's live states patch its nodes by their places (a resize that leaves
+    /// boxes unapplied compiles the page again).
+    pub(crate) restructures: bool,
+    /// How many changes added or took out boxes.
+    pub(crate) restructured: u32,
+    /// The counters where the page's build met each element (true: its ::after), once it uses counters (the C#
+    /// countersAt): a change builds an element again from its own.
+    pub(crate) counters_at: HashMap<(ElementId, bool), Rc<[pseudo::Counter]>>,
+    pub(crate) last_counters: Rc<[pseudo::Counter]>,
+    pub(crate) counters_used: bool,
     pub(crate) viewport_width: f64,
     pub(crate) viewport_height: f64,
     pub(crate) viewport_elements: HashSet<ElementId>,
@@ -274,15 +315,19 @@ pub struct Compilation {
     pub(crate) natural: Option<(f64, f64)>,
     /// The node each element became when the page was built (not by a restyling pass).
     pub(crate) built: HashMap<ElementId, NodeId>,
+    /// The custom properties' layers made (`custom_layer`), by their declarations and the layer they are over.
+    pub(crate) custom_layers: HashMap<u64, Vec<Rc<crate::computed::CustomProperties>>>,
 }
 
 impl Compilation {
     pub fn new(options: CompileOptions, dom: Dom) -> Compilation {
+        let mut options = options;
         let dark = options.color_scheme_dark.unwrap_or_else(crate::site::platform_dark);
         let media = Media { width: options.viewport_width, height: options.viewport_height, dark, scripting: options.scripting };
         let mut cascade = Cascade::new(media, options.load_stylesheet.clone());
         let (inputs, unsupported) = sheet_inputs(&options, &dom);
         cascade.add_all(inputs, options.cascade_seed.as_deref());
+        add_site_faces(&mut options, &cascade);
         Compilation {
             viewport_width: options.viewport_width,
             viewport_height: options.viewport_height,
@@ -309,12 +354,19 @@ impl Compilation {
             page_state: (None, None, None, false),
             conditions_of: HashMap::new(),
             unapplied: 0,
+            withdrawn: 0,
+            restructures: false,
+            restructured: 0,
+            counters_at: HashMap::new(),
+            last_counters: Rc::from(Vec::new()),
+            counters_used: false,
             viewport_elements: HashSet::new(),
             counters: Vec::new(),
             elements_by_id: None,
             uses_viewport: false,
             natural: None,
             built: HashMap::new(),
+            custom_layers: HashMap::new(),
         }
     }
 
@@ -426,6 +478,29 @@ pub(crate) fn sheet_inputs(options: &CompileOptions, dom: &Dom) -> (Vec<SheetInp
         }
     }
     (inputs, unsupported)
+}
+
+/// The site's @font-face fonts (its own TrueType, OpenType or WOFF 1.0 files, a WOFF as its decoded sfnt) registered as
+/// faces the host has: chosen by font-family as the platform's installed faces are, measured, loaded by the host.
+pub(crate) fn add_site_faces(options: &mut CompileOptions, cascade: &Cascade) {
+    if let Some((root, directory)) = options.site.clone() {
+        for (face, addresses) in &cascade.font_faces {
+            // The first source the host reads (a WOFF 2.0 that does not decode gives way to the next).
+            if let Some(file) = addresses.iter().find_map(|address| crate::site::font_source(&root, &directory, address)) {
+                crate::site::register_site_face(face, &file);
+            }
+        }
+    }
+    let faces = crate::site::site_faces();
+    if faces.is_empty() {
+        return;
+    }
+    if let Some(known) = options.font_faces.as_mut() {
+        known.extend(faces.iter().map(|(f, _)| f.clone()));
+    }
+    if let Some(installed) = options.installed_families.as_mut() {
+        installed.extend(faces.iter().map(|(f, _)| f.replace(" bold italic", "").replace(" bold", "").replace(" italic", "")));
+    }
 }
 
 /// `StringComparer.Ordinal`: UTF-16 code unit order.

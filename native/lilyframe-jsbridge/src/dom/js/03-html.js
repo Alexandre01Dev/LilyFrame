@@ -332,10 +332,17 @@
     const decl = makeDeclaration({
       readOnly: true,
       computed: () => {
+        // What the host's layout resolves (used margins, borders, paddings: the page laid out first, as for the boxes)
+        // wins over the element's own style, which says the rest.
+        forceLayout();
         const answer = hostJson('style', String(N.hostId(id)));
         const own = getA(id, 'style') ? parseDeclarations(getA(id, 'style')) : [];
         if (answer && typeof answer === 'object') {
-          for (const [k, v] of Object.entries(answer)) if (!own.some((d) => d[0] === k)) own.push([k, String(v), false]);
+          for (const [k, v] of Object.entries(answer)) {
+            const at = own.findIndex((d) => d[0] === k);
+            if (at >= 0) own[at] = [k, String(v), false];
+            else own.push([k, String(v), false]);
+          }
         }
         if (!own.some((d) => d[0] === 'display')) own.push(['display', defaultDisplay(id), false]);
         if (!own.some((d) => d[0] === 'visibility')) own.push(['visibility', 'visible', false]);
@@ -800,6 +807,8 @@
   }
   // A property the host shows but no attribute carries (a control's value, checkedness, selectedness).
   let hostProperty = () => {};
+  // A text control's selection (start, end) changed: the host's field shows its caret there.
+  let hostSelection = () => {};
   function validityOf(id) {
     void id;
     return { valid: true, valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false,
@@ -1153,11 +1162,211 @@
     Object.defineProperty(c.prototype, 'areas', { get() { const id = this[ID]; return cachedCollection(id + '\u0004areas', () => liveList(HTMLCollection.prototype, () => N.elements(id, 1, 'area'))); }, configurable: true });
   });
   iface('HTMLAreaElement', 'area', (c) => { reflect(c, 'alt coords shape noHref:b:nohref'); anchor(c); });
+  // ---- Canvas 2D: a software context. Its bitmap is a pixel buffer (rectangles, image data and other canvases drawn
+  // into it, through translation and scale); paths, text and the rest of the state are kept and answer as a
+  // browser's would, without pixels. Scripts that draw (VS Code's minimap, its rulers) run; the host does not show the
+  // bitmap yet. ----
+  class ImageData {
+    constructor(a, b, c) {
+      if (a instanceof Uint8ClampedArray) {
+        const w = b >>> 0;
+        if (!w || a.length % (4 * w)) throw new DOMException('The input data length is not a multiple of (4 * width).', 'IndexSizeError');
+        this.data = a;
+        this.width = w;
+        this.height = c === undefined ? a.length / 4 / w : c >>> 0;
+      } else {
+        const w = a >>> 0, h = b >>> 0;
+        if (!w || !h) throw new DOMException(`The source ${w ? 'height' : 'width'} is 0.`, 'IndexSizeError');
+        this.data = new Uint8ClampedArray(w * h * 4);
+        this.width = w;
+        this.height = h;
+      }
+      this.colorSpace = 'srgb';
+    }
+  }
+  class CanvasGradient { addColorStop() {} }
+  class CanvasPattern { setTransform() {} }
+  class TextMetrics {}
+  class Path2D {
+    constructor() {}
+    addPath() {} closePath() {} moveTo() {} lineTo() {} bezierCurveTo() {} quadraticCurveTo() {} arc() {} arcTo() {}
+    ellipse() {} rect() {} roundRect() {}
+  }
+  const NAMED_COLORS = { black: [0, 0, 0, 255], white: [255, 255, 255, 255], red: [255, 0, 0, 255], green: [0, 128, 0, 255],
+    blue: [0, 0, 255, 255], transparent: [0, 0, 0, 0], gray: [128, 128, 128, 255], grey: [128, 128, 128, 255] };
+  function canvasColor(s) {
+    if (typeof s !== 'string') return [0, 0, 0, 0];
+    const v = s.trim().toLowerCase();
+    if (NAMED_COLORS[v]) return NAMED_COLORS[v];
+    let m = /^#([0-9a-f]{3,8})$/.exec(v);
+    if (m) {
+      const h = m[1];
+      const x = (i, n) => parseInt(h.substr(i, n), 16) * (n === 1 ? 17 : 1);
+      if (h.length === 3 || h.length === 4) return [x(0, 1), x(1, 1), x(2, 1), h.length === 4 ? x(3, 1) : 255];
+      if (h.length === 6 || h.length === 8) return [x(0, 2), x(2, 2), x(4, 2), h.length === 8 ? x(6, 2) : 255];
+    }
+    m = /^rgba?\(([^)]*)\)$/.exec(v);
+    if (m) {
+      const p = m[1].split(/[\s,/]+/).filter(Boolean).map((t) => (t.endsWith('%') ? parseFloat(t) * 2.55 : parseFloat(t)));
+      const a = p.length > 3 ? (m[1].includes('%') && String(p[3]).length ? p[3] : p[3]) : 1;
+      return [p[0] | 0, p[1] | 0, p[2] | 0, Math.round((a > 1 ? a / 255 : a) * 255)];
+    }
+    return [0, 0, 0, 255];
+  }
+  const canvasContexts = new WeakMap();
+  // The contexts drawn into since the host was last given their pixels.
+  const dirtyCanvases = new Set();
+  let takeCanvases = () => { const all = [...dirtyCanvases]; dirtyCanvases.clear(); return all; };
+  class CanvasRenderingContext2D {
+    constructor(canvas, alpha) {
+      this.canvas = canvas;
+      Object.defineProperty(this, '_alpha', { value: alpha !== false, writable: true });
+      this._state = { fillStyle: '#000000', strokeStyle: '#000000', globalAlpha: 1, globalCompositeOperation: 'source-over', lineWidth: 1,
+        lineCap: 'butt', lineJoin: 'miter', miterLimit: 10, lineDashOffset: 0, dash: [], font: '10px sans-serif', textAlign: 'start',
+        textBaseline: 'alphabetic', direction: 'inherit', imageSmoothingEnabled: true, imageSmoothingQuality: 'low', shadowBlur: 0,
+        shadowColor: 'rgba(0, 0, 0, 0)', shadowOffsetX: 0, shadowOffsetY: 0, filter: 'none', letterSpacing: '0px', fontKerning: 'auto',
+        m: [1, 0, 0, 1, 0, 0] };
+      this._stack = [];
+    }
+    // The bitmap, made again when the canvas's size changed (as setting width or height clears it).
+    _bitmap() {
+      // (Drawn into: the host is given its pixels at the end of the call, `takeCanvases`.)
+      dirtyCanvases.add(this);
+      const w = this.canvas.width | 0, h = this.canvas.height | 0;
+      if (!this._pixels || this._w !== w || this._h !== h) {
+        this._pixels = new Uint8ClampedArray(Math.max(0, w * h * 4));
+        this._w = w;
+        this._h = h;
+      }
+      return this._pixels;
+    }
+    _rect(x, y, w, h, rgba) {
+      const [a, , , d, e, f] = this._state.m;
+      const px = this._bitmap();
+      let x0 = Math.round(a * x + e), y0 = Math.round(d * y + f), x1 = Math.round(a * (x + w) + e), y1 = Math.round(d * (y + h) + f);
+      if (x0 > x1) [x0, x1] = [x1, x0];
+      if (y0 > y1) [y0, y1] = [y1, y0];
+      x0 = Math.max(0, x0); y0 = Math.max(0, y0); x1 = Math.min(this._w, x1); y1 = Math.min(this._h, y1);
+      const alpha = rgba ? (rgba[3] / 255) * this._state.globalAlpha : 0;
+      for (let yy = y0; yy < y1; yy++) {
+        for (let xx = x0, i = (yy * this._w + x0) * 4; xx < x1; xx++, i += 4) {
+          if (!rgba) { px[i] = px[i + 1] = px[i + 2] = px[i + 3] = 0; continue; }
+          if (alpha >= 1) { px[i] = rgba[0]; px[i + 1] = rgba[1]; px[i + 2] = rgba[2]; px[i + 3] = 255; continue; }
+          const inv = 1 - alpha;
+          px[i] = rgba[0] * alpha + px[i] * inv; px[i + 1] = rgba[1] * alpha + px[i + 1] * inv; px[i + 2] = rgba[2] * alpha + px[i + 2] * inv;
+          px[i + 3] = 255 * alpha + px[i + 3] * inv;
+        }
+      }
+    }
+    save() { this._stack.push(Object.assign({}, this._state, { m: this._state.m.slice(), dash: this._state.dash.slice() })); }
+    restore() { if (this._stack.length) this._state = this._stack.pop(); }
+    reset() { this._stack = []; this._state.m = [1, 0, 0, 1, 0, 0]; this._pixels = null; }
+    scale(x, y) { const m = this._state.m; m[0] *= x; m[1] *= x; m[2] *= y; m[3] *= y; }
+    translate(x, y) { const m = this._state.m; m[4] += m[0] * x + m[2] * y; m[5] += m[1] * x + m[3] * y; }
+    rotate() {}
+    transform(a, b, c, d, e, f) { const m = this._state.m; this._state.m = [m[0] * a + m[2] * b, m[1] * a + m[3] * b, m[0] * c + m[2] * d, m[1] * c + m[3] * d, m[0] * e + m[2] * f + m[4], m[1] * e + m[3] * f + m[5]]; }
+    setTransform(a, b, c, d, e, f) {
+      if (typeof a === 'object' && a) this._state.m = [a.a ?? a.m11 ?? 1, a.b ?? a.m12 ?? 0, a.c ?? a.m21 ?? 0, a.d ?? a.m22 ?? 1, a.e ?? a.m41 ?? 0, a.f ?? a.m42 ?? 0];
+      else this._state.m = [a ?? 1, b ?? 0, c ?? 0, d ?? 1, e ?? 0, f ?? 0];
+    }
+    resetTransform() { this._state.m = [1, 0, 0, 1, 0, 0]; }
+    getTransform() { const [a, b, c, d, e, f] = this._state.m; return new G.DOMMatrix([a, b, c, d, e, f]); }
+    clearRect(x, y, w, h) { this._rect(x, y, w, h, null); }
+    fillRect(x, y, w, h) { const s = this._state.fillStyle; if (typeof s === 'string') this._rect(x, y, w, h, canvasColor(s)); }
+    strokeRect() {}
+    beginPath() {} closePath() {} moveTo() {} lineTo() {} bezierCurveTo() {} quadraticCurveTo() {} arc() {} arcTo() {}
+    ellipse() {} rect() {} roundRect() {} fill() {} stroke() {} clip() {}
+    isPointInPath() { return false; }
+    isPointInStroke() { return false; }
+    fillText() {} strokeText() {}
+    measureText(text) {
+      const m = /(\d+(?:\.\d+)?)px/.exec(this._state.font);
+      const size = m ? +m[1] : 10;
+      const t = new TextMetrics();
+      const width = String(text).length * size * 0.55;
+      Object.assign(t, { width, actualBoundingBoxLeft: 0, actualBoundingBoxRight: width, actualBoundingBoxAscent: size * 0.8,
+        actualBoundingBoxDescent: size * 0.2, fontBoundingBoxAscent: size * 0.9, fontBoundingBoxDescent: size * 0.25,
+        emHeightAscent: size * 0.8, emHeightDescent: size * 0.2, alphabeticBaseline: 0, hangingBaseline: size * 0.8, ideographicBaseline: -size * 0.2 });
+      return t;
+    }
+    setLineDash(d) { this._state.dash = Array.from(d || [], Number); }
+    getLineDash() { return this._state.dash.slice(); }
+    createLinearGradient() { return new CanvasGradient(); }
+    createRadialGradient() { return new CanvasGradient(); }
+    createConicGradient() { return new CanvasGradient(); }
+    createPattern() { return new CanvasPattern(); }
+    createImageData(w, h) { return w instanceof ImageData ? new ImageData(w.width, w.height) : new ImageData(Math.abs(w | 0) || 1, Math.abs(h | 0) || 1); }
+    getImageData(x, y, w, h) {
+      const out = new ImageData(Math.abs(w | 0) || 1, Math.abs(h | 0) || 1);
+      const px = this._bitmap();
+      for (let yy = 0; yy < out.height; yy++) {
+        const sy = (y | 0) + yy;
+        if (sy < 0 || sy >= this._h) continue;
+        for (let xx = 0; xx < out.width; xx++) {
+          const sx = (x | 0) + xx;
+          if (sx < 0 || sx >= this._w) continue;
+          const i = (sy * this._w + sx) * 4, o = (yy * out.width + xx) * 4;
+          out.data[o] = px[i]; out.data[o + 1] = px[i + 1]; out.data[o + 2] = px[i + 2]; out.data[o + 3] = px[i + 3];
+        }
+      }
+      return out;
+    }
+    putImageData(img, dx, dy, dirtyX = 0, dirtyY = 0, dirtyW = img.width, dirtyH = img.height) {
+      const px = this._bitmap();
+      for (let yy = Math.max(0, dirtyY | 0); yy < Math.min(img.height, (dirtyY | 0) + (dirtyH | 0)); yy++) {
+        const ty = (dy | 0) + yy;
+        if (ty < 0 || ty >= this._h) continue;
+        const x0 = Math.max(0, dirtyX | 0), x1 = Math.min(img.width, (dirtyX | 0) + (dirtyW | 0));
+        for (let xx = x0; xx < x1; xx++) {
+          const tx = (dx | 0) + xx;
+          if (tx < 0 || tx >= this._w) continue;
+          const i = (ty * this._w + tx) * 4, s = (yy * img.width + xx) * 4;
+          px[i] = img.data[s]; px[i + 1] = img.data[s + 1]; px[i + 2] = img.data[s + 2]; px[i + 3] = img.data[s + 3];
+        }
+      }
+    }
+    // Another canvas of ours, scaled to the nearest pixel through the translation and scale; any other source draws nothing.
+    drawImage(src, ...a) {
+      const from = src && canvasContexts.get(src);
+      if (!from || !from._pixels) return;
+      let [sx, sy, sw, sh, dx, dy, dw, dh] = a.length >= 8 ? a : a.length >= 4 ? [0, 0, from._w, from._h, a[0], a[1], a[2], a[3]] : [0, 0, from._w, from._h, a[0], a[1], from._w, from._h];
+      const [ma, , , md, me, mf] = this._state.m;
+      dx = ma * dx + me; dy = md * dy + mf; dw *= ma; dh *= md;
+      const px = this._bitmap(), spx = from._pixels;
+      for (let yy = Math.max(0, Math.round(dy)); yy < Math.min(this._h, Math.round(dy + dh)); yy++) {
+        const syy = Math.floor(sy + ((yy - dy) / dh) * sh);
+        if (syy < 0 || syy >= from._h) continue;
+        for (let xx = Math.max(0, Math.round(dx)); xx < Math.min(this._w, Math.round(dx + dw)); xx++) {
+          const sxx = Math.floor(sx + ((xx - dx) / dw) * sw);
+          if (sxx < 0 || sxx >= from._w) continue;
+          const i = (yy * this._w + xx) * 4, s = (syy * from._w + sxx) * 4;
+          const alpha = (spx[s + 3] / 255) * this._state.globalAlpha;
+          if (alpha <= 0) continue;
+          const inv = 1 - alpha;
+          px[i] = spx[s] * alpha + px[i] * inv; px[i + 1] = spx[s + 1] * alpha + px[i + 1] * inv; px[i + 2] = spx[s + 2] * alpha + px[i + 2] * inv;
+          px[i + 3] = 255 * alpha + px[i + 3] * inv;
+        }
+      }
+    }
+    getContextAttributes() { return { alpha: this._alpha, colorSpace: 'srgb', desynchronized: false, willReadFrequently: false }; }
+    isContextLost() { return false; }
+  }
+  for (const k of ['fillStyle', 'strokeStyle', 'globalAlpha', 'globalCompositeOperation', 'lineWidth', 'lineCap', 'lineJoin', 'miterLimit',
+    'lineDashOffset', 'font', 'textAlign', 'textBaseline', 'direction', 'imageSmoothingEnabled', 'imageSmoothingQuality', 'shadowBlur',
+    'shadowColor', 'shadowOffsetX', 'shadowOffsetY', 'filter', 'letterSpacing', 'fontKerning']) {
+    Object.defineProperty(CanvasRenderingContext2D.prototype, k, { get() { return this._state[k]; }, set(v) { this._state[k] = v; }, enumerable: true, configurable: true });
+  }
   iface('HTMLCanvasElement', 'canvas', (c) => {
     reflect(c, 'width:n height:n', { width: 300, height: 150 });
-    c.prototype.getContext = function () { return null; };
+    c.prototype.getContext = function (type, options) {
+      if (String(type) !== '2d') return null;
+      let ctx = canvasContexts.get(this);
+      if (!ctx) canvasContexts.set(this, (ctx = new CanvasRenderingContext2D(this, options && options.alpha)));
+      return ctx;
+    };
     c.prototype.toDataURL = function () { return 'data:,'; };
     c.prototype.toBlob = function (cb) { setTimeout(() => cb(null), 0); };
+    c.prototype.transferControlToOffscreen = function () { throw new DOMException('Offscreen canvases are not available.', 'NotSupportedError'); };
   });
   iface('HTMLTemplateElement', 'template', (c) => {
     Object.defineProperty(c.prototype, 'content', { get() { return wrap(N.templateContent(this[ID])); }, configurable: true });
@@ -1507,12 +1716,13 @@
       selectionDirection: { get() { return selectionOf(this[ID])[2]; }, set(v) { const s = selectionOf(this[ID]); this.setSelectionRange(s[0], s[1], v); }, configurable: true },
     });
     Object.assign(c.prototype, {
-      select() { const v = inputValue(this[ID]); control(this[ID]).selection = [0, v.length, 'none']; fireSimple(this[ID], 'select', { bubbles: true }); },
+      select() { const v = inputValue(this[ID]); control(this[ID]).selection = [0, v.length, 'none']; hostSelection(this[ID], 0, v.length); fireSimple(this[ID], 'select', { bubbles: true }); },
       setSelectionRange(start, end, direction = 'none') {
         const len = inputValue(this[ID]).length;
         start = Math.min(Number(start) >>> 0, len);
         end = Math.min(Number(end) >>> 0, len);
         control(this[ID]).selection = [Math.min(start, end), end, ['forward', 'backward'].includes(direction) ? direction : 'none'];
+        hostSelection(this[ID], Math.min(start, end), end);
       },
       setRangeText(text, start, end) {
         const v = inputValue(this[ID]);
@@ -1668,12 +1878,13 @@
       selectionDirection: { get() { return selectionOf(this[ID])[2]; }, configurable: true },
     });
     Object.assign(c.prototype, {
-      select() { control(this[ID]).selection = [0, textareaValue(this[ID]).length, 'none']; },
+      select() { const n = textareaValue(this[ID]).length; control(this[ID]).selection = [0, n, 'none']; hostSelection(this[ID], 0, n); },
       setSelectionRange(start, end, direction = 'none') {
         const len = textareaValue(this[ID]).length;
         start = Math.min(Number(start) >>> 0, len);
         end = Math.min(Number(end) >>> 0, len);
         control(this[ID]).selection = [Math.min(start, end), end, direction];
+        hostSelection(this[ID], Math.min(start, end), end);
       },
       setRangeText(text, start, end) {
         const v = textareaValue(this[ID]);

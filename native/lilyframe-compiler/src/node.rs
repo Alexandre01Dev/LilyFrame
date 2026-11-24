@@ -56,6 +56,17 @@ pub struct TextStyle {
     pub letter_spacing: f64,
     pub face: Option<String>,
     pub underline: bool,
+    /// A line over each text line (text-decoration: overline), drawn by the host.
+    pub overline: bool,
+    /// A line through each text line (text-decoration: line-through), drawn by the host over the text.
+    pub line_through: bool,
+    /// The lines' colour (the decorating box's text-decoration-color), 0 for the text's own.
+    pub decoration_rgba: u32,
+    /// Its text-shadow (CSS Text Decoration 3 §4): shadows of its glyphs and lines under them, the first on top (text
+    /// shadow steps); None for none. Drawn by the host; it moves nothing.
+    pub shadow: Option<crate::filter::NodeFilter>,
+    /// The lines' style (the decorating box's text-decoration-style): 0 solid, 1 double, 2 dotted, 3 dashed, 4 wavy.
+    pub decoration_style: u8,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -413,6 +424,14 @@ pub struct GridPlacement {
     pub column_end: GridLine,
 }
 
+/// An element's backdrop-filter as the view draws it: its functions (as filter's, possibly none), and its opacity()
+/// functions multiplied, the alpha the filtered picture is drawn at (the C# `LilyBackdrop`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Backdrop {
+    pub filter: crate::filter::NodeFilter,
+    pub opacity: f64,
+}
+
 /// A picture (`LilyImage`): an image element's, or a background.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Image {
@@ -422,6 +441,8 @@ pub struct Image {
     pub position: String,
     pub repeat: String,
     pub alpha: f64,
+    /// The background layer under this one (CSS Backgrounds 3 §2.2: the first listed is on top), and so on down.
+    pub under: Option<Box<Image>>,
 }
 
 impl Image {
@@ -433,6 +454,7 @@ impl Image {
             position: "0% 0%".into(),
             repeat: "repeat".into(),
             alpha: 1.0,
+            under: None,
         }
     }
 }
@@ -491,6 +513,9 @@ pub struct Node {
     pub corner_radius: f32,
     pub image: Option<Box<Image>>,
     pub background: Option<Box<Image>>,
+    /// Its mask (CSS mask-image, its first layer, sized, placed and repeated): its background shows only through the
+    /// picture's alpha (bundle prop MASK 41).
+    pub mask: Option<Box<Image>>,
     /// A drop-down list's options' texts; None for anything else.
     pub options: Option<Vec<String>>,
     /// The chosen option of a drop-down list.
@@ -499,6 +524,8 @@ pub struct Node {
     pub disabled: bool,
     pub radio_name: Option<String>,
     pub label_for: Option<String>,
+    /// A date or time input's fields as Chromium edits them (bundle prop DATE_INPUT 44).
+    pub date_input: Option<Box<crate::dates::DateInput>>,
     pub shadows: Option<Vec<Shadow>>,
     pub radii_percent: UiCorners,
     pub hover_rgba: u32,
@@ -511,6 +538,12 @@ pub struct Node {
     pub href: Option<String>,
     pub fixed: bool,
     pub selectable: bool,
+    /// Never the pointer's target (`pointer-events: none`, `visibility: hidden`): hit-testing passes through it to
+    /// what is under it (its children may still be targets).
+    pub no_pointer: bool,
+    /// A form control the page draws (`appearance: none`): its own border and background, no arrow; it still acts as
+    /// the control.
+    pub page_look: bool,
     pub selection_rgba: u32,
     pub selection_text_rgba: u32,
     pub z_index: Option<i32>,
@@ -531,6 +564,24 @@ pub struct Node {
     /// An element drawn as one picture faded as a whole (CSS's group opacity: its opacity under 1, or moved by an
     /// animation): its own opacity, everything inside it compiled unfaded (the C# `LilyNode.GroupOpacity`).
     pub group_opacity: Option<f64>,
+    /// An element's filter's colour functions as one matrix: drawn as a layer through it, a stacking context (the C#
+    /// `LilyNode.Filter`); its opacity() is in `group_opacity`.
+    pub filter: Option<crate::filter::NodeFilter>,
+    /// An element's clip-path shape (CSS Masking 1 §3; not one that leaves nothing): drawn, with all it holds, as one
+    /// picture through the shape's coverage in its border box, a stacking context (the C# `LilyNode.ClipPath`).
+    pub clip_path: Option<Box<crate::clip_path::ClipPath>>,
+    /// An element's backdrop-filter (Filter Effects 2 §3): what is under its border box drawn through it first, in its
+    /// layer, a stacking context (the C# `LilyNode.Backdrop`).
+    pub backdrop: Option<Box<Backdrop>>,
+    /// An element's mix-blend-mode: 0 normal, else the bundle's BLEND byte; drawn, with all it holds, as one picture
+    /// blended with what is under it, a stacking context (the C# `LilyNode.Blend`).
+    pub blend: u8,
+    /// text-overflow: ellipsis on a block container that clips its overflow (CSS Overflow 4 §4): on each of its lines, the
+    /// text past its content edge hidden and an ellipsis drawn after what still fits (the C# `LilyNode.TextOverflowEllipsis`).
+    pub text_overflow: bool,
+    /// How far its background (colour and images) reaches (background-clip, its bottom layer's): its border box (0),
+    /// inside its border (1), inside its padding (2); the C# `LilyBackgroundClip`.
+    pub background_clip: u8,
     /// A text leaf whose line height is a length: it keeps its pixels while a transition moves its size.
     pub line_height_fixed: bool,
     pub children: Vec<NodeId>,
@@ -569,6 +620,8 @@ impl Node {
             corner_radius: 0.0,
             image: None,
             background: None,
+            mask: None,
+            date_input: None,
             options: None,
             selected_index: 0,
             checked: false,
@@ -587,6 +640,8 @@ impl Node {
             href: None,
             fixed: false,
             selectable: true,
+            no_pointer: false,
+            page_look: false,
             selection_rgba: 0,
             selection_text_rgba: 0,
             z_index: None,
@@ -597,6 +652,12 @@ impl Node {
             iframe: None,
             motion: None,
             group_opacity: None,
+            filter: None,
+            clip_path: None,
+            backdrop: None,
+            blend: 0,
+            text_overflow: false,
+            background_clip: BACKGROUND_CLIP_BORDER_BOX,
             line_height_fixed: false,
             children: Vec::new(),
             parent: None,
@@ -628,6 +689,13 @@ impl Node {
             || self.tag.as_deref() == Some("label")
     }
 }
+
+/// background-clip: border-box (the initial value), padding-box, content-box (the C# `LilyBackgroundClip`).
+pub const BACKGROUND_CLIP_BORDER_BOX: u8 = 0;
+pub const BACKGROUND_CLIP_PADDING_BOX: u8 = 1;
+pub const BACKGROUND_CLIP_CONTENT_BOX: u8 = 2;
+/// Its text (background-clip: text, 3fd9d1de): seen only through the glyphs of its text and its descendants'.
+pub const BACKGROUND_CLIP_TEXT: u8 = 3;
 
 /// The nodes a compilation makes.
 #[derive(Clone, Debug, Default)]

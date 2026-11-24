@@ -218,6 +218,8 @@ pub const CONTENT_BREAK: u32 = 3;
 /// A replaced element (document ABI 35): measured by the host as CONTENT_MEASURED, sized as CSS sizes replaced boxes.
 pub const CONTENT_REPLACED: u32 = 4;
 pub const LINE_HEIGHT_NORMAL: u32 = 0;
+/// A line height given as a length (document ABI 11): the core rounds it to 1/64 px, as Chromium.
+pub const LINE_HEIGHT_LENGTH: u32 = 2;
 pub const LENGTH_AUTO: u32 = 0;
 pub const LENGTH_POINTS: u32 = 1;
 pub const LENGTH_PERCENT: u32 = 2;
@@ -341,8 +343,33 @@ impl Style {
         t != [0.0; 10] && t != [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     }
 
+    /// What decides where its box is painted, of the Position field: that field's members but the transformation's
+    /// numbers (the position scheme, z-index, float), and whether it is transformed. A Position patch keeping them only
+    /// turns a transformation (the painting order holds).
+    pub fn paint_position(&self) -> ([u8; 20], bool) {
+        let mut out = [0u8; 20];
+        let mut at = 0;
+        for &(a, b) in FIELD_RANGES[7] {
+            if a == 824 {
+                continue;
+            }
+            out[at..at + b - a].copy_from_slice(&self.0[a..b]);
+            at += b - a;
+        }
+        debug_assert_eq!(at, out.len());
+        (out, self.transformed())
+    }
+
     pub fn position(&self) -> u32 {
         self.u32_at(28)
+    }
+    /// A text's word spacing (document ABI 38): added after each space and no-break space.
+    pub fn word_spacing(&self) -> f64 {
+        self.f64_at(920)
+    }
+    /// No text-indent (document ABI 38: a box sent without a font has no lines of its own to indent).
+    pub fn clear_text_indent(&mut self) {
+        self.set_length(904, Length::Auto);
     }
     pub fn overflow(&self) -> u32 {
         self.u32_at(32)

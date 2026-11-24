@@ -7,7 +7,7 @@
 
 use super::states::{set_states, RestylePass};
 use super::{CompiledPage, Compilation};
-use crate::cascade::Cascade;
+use crate::cascade::{Cascade, Invalidation};
 use crate::html::{ElementId, DOCUMENT};
 use crate::node::{Node, NodeId};
 use std::collections::{HashMap, HashSet};
@@ -21,12 +21,48 @@ pub struct DomChanges {
     pub attributes: HashSet<ElementId>,
     /// A style sheet changed: a `<style>`'s text, a `<style>` or `<link rel=stylesheet>` added, removed or changed.
     pub sheets: bool,
+    /// For elements of `attributes`: each attribute changed and its value before the batch (None: it had none). An
+    /// element whose changes are all told here restyles only what a rule can reach from what changed (its classes, its
+    /// id, an inline style, a `data-` or `aria-` attribute: `Cascade::invalidation`); without it (or with another
+    /// attribute), its subtree and its next siblings' are restyled.
+    pub previous: HashMap<ElementId, Vec<(String, Option<String>)>>,
 }
 
 impl DomChanges {
     pub fn is_empty(&self) -> bool {
         self.parents.is_empty() && self.attributes.is_empty() && !self.sheets
     }
+
+    /// Notes an attribute's value before it changes (the first one in the batch is kept).
+    pub fn note_previous(&mut self, element: ElementId, name: &str, value: Option<&str>) {
+        let list = self.previous.entry(element).or_default();
+        if !list.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
+            list.push((name.to_ascii_lowercase(), value.map(str::to_string)));
+        }
+    }
+}
+
+/// What an element's attribute changes can be matched by in a selector (kind 1 an id, 2 a class, 3 an attribute's
+/// name), when they are all of the kinds the invalidation knows; None otherwise (a field's `checked`, a `lang`, a `dir`,
+/// an `href`: pseudo-classes read them).
+fn changed_features(element: &crate::html::Element, previous: &[(String, Option<String>)]) -> Option<Vec<(u8, String)>> {
+    let mut features = Vec::new();
+    for (name, before) in previous {
+        let now = element.attr(name);
+        match name.as_str() {
+            "class" => {
+                let was: HashSet<&str> = before.as_deref().map(|c| crate::html::class_words(c).collect()).unwrap_or_default();
+                let is: HashSet<&str> = now.map(|c| crate::html::class_words(c).collect()).unwrap_or_default();
+                features.extend(was.symmetric_difference(&is).map(|c| (2, c.to_string())));
+            }
+            "id" => features.extend(before.as_deref().into_iter().chain(now).map(|i| (1, i.to_string()))),
+            "style" | "role" | "title" | "tabindex" | "draggable" => {}
+            n if n.starts_with("data-") || n.starts_with("aria-") => {}
+            _ => return None,
+        }
+        features.push((3, name.clone()));
+    }
+    Some(features)
 }
 
 /// What compiling a change into the tree did.
@@ -75,7 +111,7 @@ impl Compilation {
     }
 
     /// The nearest element at or above `e` that has a node; None when nothing of it is drawn (the head's elements).
-    fn with_node(&self, e: ElementId) -> Option<ElementId> {
+    pub(super) fn with_node(&self, e: ElementId) -> Option<ElementId> {
         let mut at = Some(e);
         while let Some(x) = at {
             if x == DOCUMENT {
@@ -89,15 +125,19 @@ impl Compilation {
         None
     }
 
-    /// The cascade made again from the DOM's style sheets as they are now (the seed parses only what changed).
-    fn reload_sheets(&mut self) {
+    /// The cascade made again from the DOM's style sheets as they are now (the seed parses only what changed); what
+    /// the rules that changed can restyle (`Cascade::changed_since`).
+    fn reload_sheets(&mut self) -> Invalidation {
         let mut cascade = Cascade::new(self.cascade.media(), self.options.load_stylesheet.clone());
         let (inputs, unsupported) = super::sheet_inputs(&self.options, &self.dom);
         cascade.add_all(inputs, self.options.cascade_seed.as_deref());
+        super::add_site_faces(&mut self.options, &cascade);
         self.unsupported.extend(unsupported);
+        let reach = cascade.changed_since(&self.cascade);
         self.cascade = cascade;
         self.state_rules.clear();
         self.conditions_of.clear();
+        reach
     }
 
     /// Compiles the DOM's changes into the tree (the DOM changed already). Err (why) when it cannot: the page must then
@@ -107,12 +147,13 @@ impl Compilation {
         if !self.in_document(root) || !self.node_of.contains_key(&root) {
             return Err("the root element replaced");
         }
-        if changes.sheets {
-            self.reload_sheets();
-        }
+        let started = std::time::Instant::now();
+        let sheets = changes.sheets.then(|| self.reload_sheets());
         // The elements to build again from: each changed one's nearest element with a node (none: nothing of it is drawn).
         let mut tops: HashSet<ElementId> = HashSet::new();
-        if changes.sheets {
+        // Elements whose attributes alone changed, in ways the invalidation knows: what changed in each.
+        let mut narrow: Vec<(ElementId, Vec<(u8, String)>)> = Vec::new();
+        if sheets.as_ref().is_some_and(|s| s.all) {
             tops.insert(root);
         } else {
             for &e in changes.parents.iter().chain(&changes.attributes) {
@@ -122,8 +163,28 @@ impl Compilation {
                 if !self.in_document(e) {
                     continue;
                 }
+                if !changes.parents.contains(&e)
+                    && self.node_of.contains_key(&e)
+                    && let Some(features) = changes.previous.get(&e).and_then(|p| changed_features(&self.dom[e], p))
+                {
+                    narrow.push((e, features));
+                    continue;
+                }
                 if let Some(t) = self.with_node(e) {
                     tops.insert(t);
+                }
+            }
+            // Style sheets changed: the elements the changed rules' subjects may be (one not drawn: from its nearest
+            // element that is).
+            if let Some(reach) = &sheets {
+                for e in self.dom.descendants_and_self(root) {
+                    if reach.may_match(&self.dom[e]) {
+                        if self.node_of.contains_key(&e) {
+                            narrow.push((e, Vec::new()));
+                        } else if let Some(t) = self.with_node(e) {
+                            tops.insert(t);
+                        }
+                    }
                 }
             }
         }
@@ -136,6 +197,28 @@ impl Compilation {
                 region.extend(self.dom.descendants_and_self(sibling));
             }
         }
+        // An element whose classes, id or such changed: itself, the elements under it a rule naming what changed before
+        // a descendant or child combinator may now match (as a browser's invalidation sets: `.nopanel .part.panel`
+        // restyles the `.part` and `.panel` under it, not the whole workbench), its next siblings' subtrees for a
+        // sibling combinator. What inherits from a restyled element is restyled with it (`Compilation::kept`).
+        for (e, features) in narrow {
+            region.insert(e);
+            let reach = self.cascade.invalidation(&features);
+            if reach.siblings {
+                for sibling in self.dom.next_elements(e) {
+                    region.extend(self.dom.descendants_and_self(sibling));
+                }
+            }
+            if reach.all {
+                region.extend(self.dom.descendants_and_self(e));
+            } else if !reach.is_empty() {
+                for d in self.dom.descendants_and_self(e).into_iter().skip(1) {
+                    if reach.may_match(&self.dom[d]) {
+                        region.insert(d);
+                    }
+                }
+            }
+        }
         self.elements_by_id = None;
         for &e in &region {
             self.state_rules.remove(&e);
@@ -143,21 +226,71 @@ impl Compilation {
             self.cascade.forget(e);
         }
         let restyled: HashSet<ElementId> = region.into_iter().filter(|e| self.node_of.contains_key(e)).collect();
-        if restyled.is_empty() {
+        let verify = std::env::var_os("LF_VERIFY_RESTYLE").is_some();
+        if restyled.is_empty() && !verify {
             return Ok(Restructured::default());
         }
-        self.rebuild_reconciling(restyled)
+        let r = if restyled.is_empty() { Restructured::default() } else { self.rebuild_reconciling(restyled.clone())? };
+        // LF_TRACE_REGION=1: what each change built again, and in how long (VS Code's start: 66 changes, 1.9 s).
+        if std::env::var_os("LF_TRACE_REGION").is_some() {
+            eprintln!(
+                "trace: restyled {} of {} drawn elements ({} changed parents, {} attributes, style sheets {}) in {:.1} ms",
+                restyled.len(),
+                self.node_of.len(),
+                changes.parents.len(),
+                changes.attributes.len(),
+                sheets.is_some(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        if verify && r.remap.is_none() {
+            self.verify_restyle(&restyled)?;
+        }
+        Ok(r)
+    }
+
+    /// LF_VERIFY_RESTYLE=1 (debugging, slow): after each change compiled in place, every element built again; what
+    /// that still changes, the change missed: each such element and how its first nodes differ on stderr, then Err (the
+    /// page compiled again).
+    fn verify_restyle(&mut self, restyled: &HashSet<ElementId>) -> Result<(), &'static str> {
+        let all: HashSet<ElementId> = self.node_of.keys().copied().filter(|&e| self.in_document(e)).collect();
+        for &e in &all {
+            self.state_rules.remove(&e);
+            self.conditions_of.remove(&e);
+            self.cascade.forget(e);
+        }
+        let before = self.tree.nodes.clone();
+        let check = self.rebuild_reconciling(all)?;
+        // (Compacted: the change's node ids no longer hold; the page is compiled again.)
+        if check.remap.is_some() {
+            return Err("verify: the tree compacted by the check");
+        }
+        if check.patched.is_empty() {
+            return Ok(());
+        }
+        for (i, n) in check.patched.iter().enumerate() {
+            let Some(&e) = self.element_of.get(n) else { continue };
+            eprintln!("verify: missed <{} class={:?}> (restyled: {})", self.dom[e].tag, self.dom[e].attr("class"), restyled.contains(&e));
+            if i < 3 {
+                let (mut a, mut b) = (before[*n].clone(), self.tree[*n].clone());
+                (a.parent, a.children, b.parent, b.children) = (None, Vec::new(), None, Vec::new());
+                let (a, b) = (format!("{a:?}"), format!("{b:?}"));
+                let at = a.bytes().zip(b.bytes()).position(|(x, y)| x != y).unwrap_or(0).saturating_sub(60);
+                let cut = |s: &str| s.chars().skip(at).take(300).collect::<String>();
+                eprintln!("verify:   was {}\nverify:   now {}", cut(&a), cut(&b));
+            }
+        }
+        Err("verify: the change compiled in place missed nodes")
     }
 
     /// Each element built again from the outermost, its fresh nodes reconciled with the tree's.
     fn rebuild_reconciling(&mut self, restyled: HashSet<ElementId>) -> Result<Restructured, &'static str> {
         set_states(self.page_state);
-        let mut ordered: Vec<(Vec<usize>, ElementId)> = restyled.iter().map(|&e| (self.document_path(e), e)).collect();
-        ordered.sort();
+        let ordered = self.document_order(&restyled);
         self.pass = Some(RestylePass { restyled, ..Default::default() });
         let arena = self.tree.nodes.len();
         let mut st = Reconcile::default();
-        for (_, element) in ordered {
+        for element in ordered {
             if self.pass.as_ref().unwrap().visited.contains(&element) || !self.node_of.contains_key(&element) {
                 continue;
             }
@@ -273,8 +406,8 @@ impl Compilation {
         let mut content = self.tree[fresh].clone();
         // The viewport took the html element's or the body's overflow and background: it keeps them, unless they changed
         // (the page is then compiled again, its viewport made again).
-        if let Some(&(overflow, rgba)) = self.viewport_inputs.get(&old) {
-            if content.style.overflow != overflow || content.style.rgba != rgba {
+        if let Some((overflow, rgba, background)) = self.viewport_inputs.get(&old) {
+            if content.style.overflow != *overflow || content.style.rgba != *rgba || content.background != *background {
                 st.failed = Some("the html element's or the body's overflow or background (the viewport's)");
                 return;
             }
@@ -285,6 +418,8 @@ impl Compilation {
                 }
                 if canvas_moved {
                     style.rgba = self.tree[old].style.rgba;
+                    // The canvas's images stay where the viewport put them (the root element's).
+                    content.background = self.tree[old].background.clone();
                 }
                 content.style = style.into();
             }
@@ -305,11 +440,11 @@ impl Compilation {
         st.matched.push((old, before));
     }
 
-    fn key_of_old(&self, o: NodeId) -> Option<ElementId> {
+    pub(super) fn key_of_old(&self, o: NodeId) -> Option<ElementId> {
         self.element_of.get(&o).copied()
     }
 
-    fn key_of_fresh(&self, f: NodeId) -> Option<ElementId> {
+    pub(super) fn key_of_fresh(&self, f: NodeId) -> Option<ElementId> {
         let pass = self.pass.as_ref().unwrap();
         match pass.stand_ins.get(&f) {
             Some(o) => self.element_of.get(o).copied(),
@@ -414,7 +549,7 @@ impl Compilation {
         self.node_of = self.node_of.iter().filter_map(|(&e, &n)| map[n].map(|m| (e, m))).collect();
         self.element_of = self.element_of.iter().filter_map(|(&n, &e)| map[n].map(|m| (m, e))).collect();
         self.moved_to_viewport = self.moved_to_viewport.iter().filter_map(|(&n, &v)| map[n].map(|m| (m, v))).collect();
-        self.viewport_inputs = self.viewport_inputs.iter().filter_map(|(&n, &v)| map[n].map(|m| (m, v))).collect();
+        self.viewport_inputs = self.viewport_inputs.iter().filter_map(|(&n, v)| map[n].map(|m| (m, v.clone()))).collect();
         map
     }
 }

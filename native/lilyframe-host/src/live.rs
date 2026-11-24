@@ -211,14 +211,25 @@ pub struct LiveSite {
     changes: DomChanges,
 }
 
+
+/// A file's address: `file:///` and its path in forward slashes, `file:///C:/site/page.html` on Windows and
+/// `file:///Users/me/site/page.html` on macOS and Linux (a path there starts with its slash: `file:///` and it made
+/// `file:////Users/...`, whose addresses the host's site files did not match, so a site's bytecode was never used).
+pub fn file_href(file: &str) -> String {
+    let path = file.replace('\\', "/");
+    format!("file://{}{path}", if path.starts_with('/') { "" } else { "/" })
+}
+
 impl LiveSite {
     /// Reads the page `page` of the site in `folder` for a window of `width` by `height`.
     pub fn open(folder: &str, page: &str, width: f64, height: f64) -> Result<LiveSite, String> {
+        // A page with a query or a fragment (`workbench.html?folder=...`): its file, and its address with them.
+        let (page, rest) = page.find(['?', '#']).map_or((page, ""), |i| page.split_at(i));
         let (options, file) = site_options(folder, page, desktop_options(width, height));
-        let bytes = std::fs::read(&file).map_err(|e| format!("{file}: {e}"))?;
+        let bytes = std::fs::read(&*lilyframe_compiler::site::os_path(&file)).map_err(|e| format!("{file}: {e}"))?;
         let root = lilyframe_compiler::site::full_path(folder);
         let directory = file.rsplit_once('\\').map_or("", |d| d.0).to_string();
-        let href = format!("file:///{}", file.replace('\\', "/"));
+        let href = format!("{}{rest}", file_href(&file));
         Ok(LiveSite::from_html(options, root, directory, href, &decode_text(&bytes), None, width, height))
     }
 
@@ -244,10 +255,12 @@ impl LiveSite {
         }
         let Some(file) = file else { return Ok(None) };
         let file = lilyframe_compiler::site::full_path(file);
-        let bytes = std::fs::read(&file).map_err(|e| format!("{file}: {e}"))?;
+        let bytes = std::fs::read(&*lilyframe_compiler::site::os_path(&file)).map_err(|e| format!("{file}: {e}"))?;
         let directory = file.rsplit_once('\\').map_or("", |d| d.0).to_string();
-        let options = page_options(&root, &directory, base);
-        let href = format!("file:///{}", file.replace('\\', "/"));
+        // An XHTML file is read as XML; a srcdoc is HTML, whatever the page around it (the C# LilyIframePages, a7577b4c).
+        let xhtml = lilyframe_compiler::site::is_xhtml(&file);
+        let options = CompileOptions { xhtml, ..page_options(&root, &directory, base) };
+        let href = file_href(&file);
         Ok(Some(LiveSite::from_html(options, root, directory, href, &decode_text(&bytes), Some(no_scrolling), width, height)))
     }
 
@@ -301,6 +314,12 @@ impl LiveSite {
     /// The site's folder.
     pub fn root(&self) -> &str {
         &self.root
+    }
+
+    /// Whether the page is compiled for a dark colour scheme (`prefers-color-scheme`): its options' choice, else the
+    /// system's, as the compiler answers its media queries.
+    pub fn color_scheme_dark(&self) -> bool {
+        self.options.color_scheme_dark.unwrap_or_else(lilyframe_compiler::site::platform_dark)
     }
 
     /// The page's folder (an iframe's srcdoc page: its parent page's).
@@ -362,8 +381,9 @@ impl LiveSite {
             }
         }
         for face in used {
-            if let Some(file) = faces.get(&face) {
-                bundle.faces.push((face, file.clone()));
+            // a site's own face (@font-face) before the platform's
+            if let Some(file) = lilyframe_compiler::site::face_file(&face) {
+                bundle.faces.push((face, file));
             }
         }
         bundle.meta.insert("viewport.width".into(), lilyframe_compiler::number::format_double(self.width));
@@ -384,7 +404,7 @@ impl LiveSite {
             if e.tag == "script" {
                 if let Some(src) = e.attr("src").filter(|s| !s.contains("://") && !s.starts_with("//")) {
                     let path = lilyframe_compiler::site::full_path(&format!("{directory}\\{}", lilyframe_compiler::site::unescape(src.split(['?', '#']).next().unwrap_or(""))));
-                    if let Ok(text) = std::fs::read(&path) {
+                    if let Ok(text) = std::fs::read(&*lilyframe_compiler::site::os_path(&path)) {
                         sources.insert(src.to_string(), decode_text(&text));
                     }
                 }
@@ -456,6 +476,9 @@ impl LiveSite {
                 if !name.starts_with("on") {
                     self.changes.attributes.insert(e);
                     self.changes.sheets |= self.is_sheet(e);
+                    // Its value before: what a rule can reach from the change (a class, an id…) is restyled, no more.
+                    let before = self.dom[e].attr(name).map(str::to_string);
+                    self.changes.note_previous(e, name, before.as_deref());
                 }
                 match m.get("v").and_then(Json::str) {
                     Some(v) => self.dom[e].set_attr(name, v.to_string()),
@@ -470,6 +493,8 @@ impl LiveSite {
             "prop" => {
                 let (Some(e), Some(name)) = (get(self, "i"), m.get("n").and_then(Json::str)) else { return false };
                 self.changes.attributes.insert(e);
+                // (A property the invalidation does not know: its subtree and next siblings are restyled.)
+                self.changes.note_previous(e, "\0prop", None);
                 let value = m.get("v");
                 match name {
                     "value" => {
@@ -589,6 +614,7 @@ impl LiveSite {
     fn materialize(&mut self, n: &Json) -> ElementId {
         let id = n.get("i").and_then(Json::int).unwrap_or(-1) as i32;
         if let Some(&existing) = self.by_id.get(&id) {
+            self.sync(existing, n);
             return existing;
         }
         let Some(tag) = n.get("t").and_then(Json::str) else {
@@ -616,6 +642,62 @@ impl LiveSite {
         }
         node
     }
+
+    /// A node the page had, sent again as the DOM has it now (moved, or put back after it was out of the document, where
+    /// the DOM records nothing: VS Code's terminal group emptied while its panel was detached came back with its old
+    /// child, a ghost that pushed the new terminal out of sight): its text, attributes and children made what is sent,
+    /// what differs noted as changed.
+    fn sync(&mut self, node: ElementId, n: &Json) {
+        if n.get("t").and_then(Json::str).is_none() {
+            let text = n.get("x").and_then(Json::str).unwrap_or("");
+            if self.dom[node].text.as_deref() != Some(text) {
+                self.dom[node].text = Some(text.to_string());
+                if let Some(p) = self.dom[node].parent {
+                    self.changes.parents.insert(p);
+                    self.changes.sheets |= self.is_sheet(p);
+                }
+            }
+            return;
+        }
+        let sent: Vec<(&String, &str)> = match n.get("a") {
+            Some(Json::Object(a)) => a.iter().map(|(k, v)| (k, v.str().unwrap_or(""))).collect(),
+            _ => Vec::new(),
+        };
+        let same = self.dom[node].attributes.len() == sent.len() && sent.iter().all(|(k, v)| self.dom[node].attr(k) == Some(*v));
+        if !same {
+            self.changes.attributes.insert(node);
+            // (Any attribute may have changed: its subtree restyled.)
+            self.changes.note_previous(node, "\0prop", None);
+            self.changes.sheets |= self.is_sheet(node);
+            self.dom[node].attributes.clear();
+            for (k, v) in sent {
+                self.dom[node].set_attr(k, v.to_string());
+            }
+        }
+        if let Some(raw) = n.get("r").and_then(Json::str) {
+            if self.dom[node].text.as_deref() != Some(raw) {
+                self.dom[node].text = Some(raw.to_string());
+                self.changes.sheets |= self.is_sheet(node);
+            }
+            return;
+        }
+        let kids: Vec<ElementId> = n.get("c").map(Json::array).unwrap_or(&[]).iter().map(|c| self.materialize(c)).collect();
+        if self.dom[node].children != kids {
+            self.changes.parents.insert(node);
+            for old in std::mem::take(&mut self.dom[node].children) {
+                if self.dom[old].parent == Some(node) {
+                    self.dom[old].parent = None;
+                }
+            }
+            for k in kids {
+                // A node moved in from elsewhere leaves its parent.
+                if let Some(from) = self.dom[k].parent {
+                    self.changes.parents.insert(from);
+                }
+                self.dom.insert_before(node, k, None);
+            }
+        }
+    }
 }
 
 /// This node and every node under it, text included, in document order.
@@ -629,4 +711,18 @@ fn nodes_and_self(dom: &Dom, n: ElementId) -> Vec<ElementId> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::file_href;
+
+    #[test]
+    fn a_files_address_has_three_slashes_on_every_system() {
+        assert_eq!(file_href(r"C:\site\workbench.html"), "file:///C:/site/workbench.html");
+        assert_eq!(file_href("C:/site/workbench.html"), "file:///C:/site/workbench.html");
+        // macOS and Linux: the path's own slash is the third.
+        assert_eq!(file_href("/Users/me/site/workbench.html"), "file:///Users/me/site/workbench.html");
+        assert_eq!(file_href(r"\Users\me\site\workbench.html"), "file:///Users/me/site/workbench.html");
+    }
 }

@@ -72,20 +72,32 @@ struct HostData {
     markers: bool,
     /// Envelopes for the host to give by file before it answers (`take_bytecode_files`).
     bytecode_files: Vec<String>,
+    /// Where the page asked to go (`location`: another page, the same one again), for the host to open.
+    navigation: Option<String>,
 }
 
 thread_local! {
     // While a world is called: what its host operations answer from (the page's view and the scripts' data).
-    static HOST: RefCell<Option<(Rc<RefCell<HostData>>, *mut View)>> = const { RefCell::new(None) };
+    static HOST: RefCell<Option<(Rc<RefCell<HostData>>, *mut View, *mut Scripts)>> = const { RefCell::new(None) };
 }
 
 /// A host operation the DOM asked for (`__lily_host(op, arg)`), answered from the view being run; `None`: no answer.
 /// A host's `lfjs_host` callback calls this.
 pub fn host_op(op: &str, arg: &str) -> Option<String> {
-    let (data, view) = HOST.with(|h| h.borrow().clone())?;
-    // SAFETY: the pointer is set only for the duration of a call made by `Scripts` with an exclusive borrow of the
-    // view, which uses the view for nothing else meanwhile.
+    let (data, view, scripts) = HOST.with(|h| h.borrow().clone())?;
+    // SAFETY: the pointers are set only for the duration of a call made by `Scripts` with an exclusive borrow of the
+    // view, which uses the view and itself for nothing else meanwhile.
     let view = unsafe { &mut *view };
+    if op == "reflow" {
+        // A script asks where something is after changing the page (a forced reflow, as a browser does it): what it
+        // changed applied now (the records it gives) and the page laid out, before the question it asks next.
+        let scripts = unsafe { &mut *scripts };
+        if arg.len() > 2 {
+            scripts.apply(view, arg);
+        }
+        view.reflow();
+        return Some("1".into());
+    }
     let mut data = data.borrow_mut();
     match op {
         "console" => {
@@ -126,6 +138,24 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             values.extend([b.client_width, b.client_height, b.scroll_width, b.scroll_height, b.scroll_x, b.scroll_y, parent as f64, b.offset_x, b.offset_y]);
             Some(format!("[{}]", values.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",")))
         }
+        "style" => {
+            // getComputedStyle's resolved values that the layout knows, for an element with a box: its margins, border
+            // widths and paddings (used values, in px as Chromium writes them). What it does not answer is read from the
+            // element's own style. (xterm.js and VS Code's terminal add the paddings up: '' made them NaN.)
+            let node = *data.element_node.get(&arg.trim().parse::<i32>().ok()?)?;
+            let (b, _) = view.doc.read_box(node)?;
+            let px = |v: f64| {
+                let v = (v * 1000.0).round() / 1000.0;
+                format!("\"{}px\"", if v == 0.0 { 0.0 } else { v })
+            };
+            let mut out = Vec::new();
+            for (i, side) in ["left", "top", "right", "bottom"].iter().enumerate() {
+                out.push(format!("\"margin-{side}\":{}", px(b.margin[i])));
+                out.push(format!("\"border-{side}-width\":{}", px(b.border[i])));
+                out.push(format!("\"padding-{side}\":{}", px(b.padding[i])));
+            }
+            Some(format!("{{{}}}", out.join(",")))
+        }
         "script.load" => {
             let src = arg.trim_matches('"');
             let known = data
@@ -145,7 +175,121 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 data.bytecode_files.push(envelope);
                 return Some(marker);
             }
-            std::fs::read(&file).ok().map(|b| lilyframe_compiler::site::decode_text(&b))
+            std::fs::read(&*lilyframe_compiler::site::os_path(&file)).ok().map(|b| lilyframe_compiler::site::decode_text(&b))
+        }
+        "textrects" => {
+            // A text range's boxes, one for each line it is on (`Range.getClientRects`): the element's id, and the range's
+            // start and end in the element's text (the characters of its text leaves in order). [x, y, width, height]
+            // each, in the viewport; [] when none of it is drawn.
+            let mut parts = arg.split_whitespace();
+            let element = parts.next()?.parse::<i32>().ok()?;
+            let (start, end) = (parts.next()?.parse::<usize>().ok()?, parts.next()?.parse::<usize>().ok()?);
+            let node = *data.element_node.get(&element)?;
+            view.measure_current_lines();
+            let (ox, oy) = (view.bounds.x, view.bounds.y);
+            let mut rects: Vec<String> = Vec::new();
+            let mut at = 0usize;
+            for leaf in text_leaves(&view.page, node) {
+                let length = view.page.nodes[leaf].text.as_deref().map_or(0, |t| t.chars().count());
+                let (from, to) = (start.max(at), end.min(at + length));
+                if from <= to && from <= at + length && to >= at {
+                    for line in view.selection.lines_of(leaf) {
+                        let (first, last) = (line.start, line.start + line.characters.len());
+                        let (a, b) = (from - at, to - at);
+                        // The line's part of the range (a collapsed range: where its caret is).
+                        if b < first || a > last || (a == last && b > a && last > first) {
+                            continue;
+                        }
+                        let x = |i: usize| {
+                            let i = i.clamp(first, last) - first;
+                            if i < line.starts.len() { line.starts[i] } else { line.end }
+                        };
+                        let (x0, x1) = (x(a), x(b));
+                        rects.push(format!("[{},{},{},{}]", x0 - ox, line.top - oy, (x1 - x0).max(0.0), line.bottom - line.top));
+                    }
+                }
+                at += length;
+            }
+            Some(format!("[{}]", rects.join(",")))
+        }
+        // The local files (`lilyframe.fs`, `fetch` of `file:` URLs): for a site compiled from a folder here only (an
+        // application), not for a bundle from elsewhere.
+        op if op.starts_with("fs.") => data.site_root.as_ref().and_then(|_| crate::files::operate(op, arg)),
+        // Shells on pseudo-terminals (`lilyframe.pty`, VsCompiled's integrated terminal): the same applications only.
+        op if op.starts_with("pty.") => data.site_root.as_ref().and_then(|_| crate::pty::operate(op, arg)),
+        "canvas" => {
+            // A canvas drawn into: its element's id, its bitmap's width and height, its RGBA pixels in base64.
+            let mut parts = arg.splitn(4, ' ');
+            let id = parts.next()?.parse::<i32>().ok()?;
+            let (w, h) = (parts.next()?.parse::<u32>().ok()?, parts.next()?.parse::<u32>().ok()?);
+            let rgba = crate::files::base64_decode(parts.next()?)?;
+            if rgba.len() != w as usize * h as usize * 4 {
+                return Some("0".into());
+            }
+            let node = *data.element_node.get(&id)?;
+            view.set_canvas(id, node, w, h, rgba);
+            Some("1".into())
+        }
+        "navigate" => {
+            // {url, replace} or {url, reload}: the host opens it after the call (the page is replaced).
+            let request = json::parse(arg)?;
+            data.navigation = request.get("url").and_then(Json::str).map(str::to_owned);
+            Some("1".into())
+        }
+        "fetch" => {
+            data.site_root.as_ref()?;
+            let request = json::parse(arg)?;
+            crate::files::fetch(request.get("url")?.str()?)
+        }
+        "hit" => {
+            // The element at a point of the viewport (`elementFromPoint`), as the core hit-tests: its id.
+            let p = json::parse(arg)?;
+            let (x, y) = (p.array().first()?.num()?, p.array().get(1)?.num()?);
+            let node = view.node_at(x as f32 + view.bounds.x, y as f32 + view.bounds.y)?;
+            element_of(&view.page, &data.node_element, node).map(|e| e.to_string())
+        }
+        "caret" => {
+            // The text place at a point of the viewport (`caretPositionFromPoint`): [element id, offset in its text], the
+            // line's character nearest the point on the line at its height in the element under it; null where no text.
+            let mut parts = arg.split_whitespace();
+            let (x, y) = (parts.next()?.parse::<f32>().ok()?, parts.next()?.parse::<f32>().ok()?);
+            view.measure_current_lines();
+            let (wx, wy) = (x + view.bounds.x, y + view.bounds.y);
+            let hit = view.doc.hit_test(x as f64, (y + view.scroll_y) as f64);
+            let within = |leaf: usize| {
+                let mut at = Some(leaf);
+                while let Some(n) = at {
+                    if Some(n) == hit {
+                        return true;
+                    }
+                    at = view.page.nodes.get(n).and_then(|x| x.parent);
+                }
+                false
+            };
+            // The lines at the point's height: those of the element hit first, the nearest across.
+            let line = view
+                .selection
+                .lines
+                .iter()
+                .filter(|l| wy >= l.top && wy < l.bottom)
+                .min_by(|a, b| {
+                    let d = |l: &crate::selection::Line| {
+                        let gap = if wx < l.left() { l.left() - wx } else if wx > l.end { wx - l.end } else { 0.0 };
+                        (!within(l.leaf) as u8, gap)
+                    };
+                    let (da, db) = (d(a), d(b));
+                    da.0.cmp(&db.0).then(da.1.total_cmp(&db.1))
+                })?
+                .clone();
+            let element = element_of(&view.page, &data.node_element, line.leaf)?;
+            let element_node = *data.element_node.get(&element)?;
+            let before: usize = text_leaves(&view.page, element_node)
+                .into_iter()
+                .take_while(|&l| l != line.leaf)
+                .map(|l| view.page.nodes.get(l).and_then(|x| x.text.as_deref()).map_or(0, |t| t.chars().count()))
+                .sum();
+            let offset = before + line.start + crate::selection::TextSelection::index_at(&line, wx);
+            Some(format!("[{element},{offset}]"))
         }
         "focus" => {
             let node = *data.element_node.get(&arg.trim().parse::<i32>().ok()?)?;
@@ -160,15 +304,48 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
     }
 }
 
+/// An element's text leaves in order (the text of its subtree, as the page has it).
+fn text_leaves(page: &crate::page::Page, node: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut stack = vec![node];
+    while let Some(n) = stack.pop() {
+        let Some(node) = page.nodes.get(n) else { continue };
+        if node.text.is_some() {
+            out.push(n);
+        }
+        stack.extend(node.children.iter().rev().copied());
+    }
+    out
+}
+
+/// The element a node is or is in. A node the page does not have (the core's answer about a tree the page has moved on
+/// from: VS Code's workbench brought FrogLight down here, node 1366 of a page of 894) has none.
 pub(crate) fn element_of(page: &crate::page::Page, node_element: &HashMap<usize, i32>, node: usize) -> Option<i32> {
+    if node >= page.nodes.len() {
+        if crate::trace::enabled() {
+            eprintln!("trace: element_of({node}): the page has {} nodes", page.nodes.len());
+        }
+        return None;
+    }
     let mut at = Some(node);
     while let Some(n) = at {
         if let Some(&e) = node_element.get(&n) {
             return Some(e);
         }
-        at = page.nodes[n].parent;
+        at = page.nodes.get(n).and_then(|x| x.parent);
     }
     None
+}
+
+/// A key as the page gets it (KeyboardEvent): "keydown" or "keyup", its `key` (what it types or names), its `code` (the
+/// physical key), its `keyCode` (Windows' virtual key, as browsers give it), held down (repeat), the modifiers (GLFW's).
+pub struct KeyInput<'a> {
+    pub kind: &'a str,
+    pub key: &'a str,
+    pub code: &'a str,
+    pub key_code: u32,
+    pub repeat: bool,
+    pub mods: i32,
 }
 
 /// The scripts of a page, running.
@@ -263,6 +440,7 @@ impl Scripts {
                 messages: Vec::new(),
                 markers: world.loads_bytecode_files(),
                 bytecode_files: Vec::new(),
+                navigation: None,
             })),
             text_parent,
             styles,
@@ -282,12 +460,17 @@ impl Scripts {
                 scripts.bytecode_given += 1;
             }
         }
+        // The colour scheme the page is compiled for (a bundle's: the platform's), for matchMedia to answer as its style
+        // sheets do: a page that picks its theme in script (Bootstrap's color-modes.js) follows the system's dark theme
+        // as Edge does (the C# host's LilyFrameScripts sends it the same way).
+        let dark = scripts.live.as_ref().map_or_else(lilyframe_compiler::site::platform_dark, |l| l.color_scheme_dark());
         let load = format!(
-            "{{\"href\":{},\"name\":{},\"viewport\":[{},{},1],\"document\":{}}}",
+            "{{\"href\":{},\"name\":{},\"viewport\":[{},{},1],\"colorScheme\":\"{}\",\"document\":{}}}",
             json::quote(&dom.href),
             json::quote(name),
             viewport.0,
             viewport.1,
+            if dark { "dark" } else { "light" },
             dom.document
         );
         scripts.call(world, view, "__lily_load", &load);
@@ -296,11 +479,26 @@ impl Scripts {
     }
 
     fn call(&mut self, world: &mut dyn JsWorld, view: &mut View, name: &str, arg: &str) -> String {
-        HOST.with(|h| *h.borrow_mut() = Some((self.data.clone(), view as *mut View)));
+        let started = std::time::Instant::now();
+        let me = self as *mut Scripts;
+        HOST.with(|h| *h.borrow_mut() = Some((self.data.clone(), view as *mut View, me)));
         let result = world.call(name, arg);
         let jobs = world.run_jobs();
         let changes = world.call("__lily_mutations", "");
+        // What the call asked for next (an event's handler requesting an animation frame, a timer): the host wakes for
+        // it, not at the time the last pump gave (a click's frame waited for the next timer, seconds later).
+        if name != "__lily_pump"
+            && let Ok(next) = world.call("__lily_next", "")
+        {
+            let due: Option<f64> = next.trim().parse().ok();
+            self.next_due = match (self.next_due, due) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+        }
         HOST.with(|h| *h.borrow_mut() = None);
+        let js = started.elapsed();
+        let records = changes.as_ref().map(|r| r.len()).unwrap_or(0);
         if let Err(e) = &result {
             eprintln!("script: Uncaught {e}");
         }
@@ -312,6 +510,20 @@ impl Scripts {
         {
             self.apply(view, &records);
         }
+        // FROG_TRACE_SCRIPTS=1: each call to the JS world over 8 ms, its script's time and its changes' (compiled into
+        // the page) apart.
+        let total = started.elapsed();
+        if total.as_secs_f64() > 0.008 && std::env::var_os("FROG_TRACE_SCRIPTS").is_some() {
+            let what = if name == "__lily_event" { arg.split(',').find(|p| p.contains("\"type\"")).unwrap_or(arg) } else { name };
+            eprintln!(
+                "trace: {} {:.0} ms: script {:.0} ms, changes {:.0} ms ({} bytes of records)",
+                what.chars().take(60).collect::<String>(),
+                total.as_secs_f64() * 1000.0,
+                js.as_secs_f64() * 1000.0,
+                (total - js).as_secs_f64() * 1000.0,
+                records
+            );
+        }
         result.unwrap_or_default()
     }
 
@@ -322,6 +534,10 @@ impl Scripts {
             view.recompile_wanted = false;
             self.recompile(view);
         }
+        // What the page's shells wrote (or that one ended): to its listeners first, as a task of its own.
+        if let Some(events) = crate::pty::take_events() {
+            self.call(world, view, "__lily_pty", &events);
+        }
         let now = view.script_clock().unwrap_or_else(|| self.started.elapsed().as_secs_f64() * 1000.0);
         if self.next_due.is_some_and(|due| due > now) {
             return;
@@ -330,9 +546,43 @@ impl Scripts {
         self.next_due = next.trim().parse().ok();
     }
 
+    /// Whether something waits for the page other than its timers (a shell's output): the host draws a frame for it.
+    pub fn io_pending(&self) -> bool {
+        crate::pty::pending()
+    }
+
+    /// The window resized while the user drags its border (the system's resize loop, where the host's own loop does not
+    /// run): the scripts given the new viewport and run at once, its resize event and then the animation frame it asks
+    /// for (where VS Code lays its parts out), as a browser lays a page out while its window is resized.
+    pub fn resize_now(&mut self, world: &mut dyn JsWorld, view: &mut View, width: f64, height: f64) {
+        self.viewport(world, view, width, height);
+        let now = self.started.elapsed().as_secs_f64() * 1000.0;
+        self.call(world, view, "__lily_pump", &format!("{now:.3}"));
+        let next = self.call(world, view, "__lily_pump", &format!("{:.3}", now + 17.0));
+        self.next_due = next.trim().parse().ok();
+    }
+
+    /// Where the page asked to go since the last call (a `file:` address, a web address), for the host to open: None
+    /// when it stays.
+    pub fn take_navigation(&mut self) -> Option<String> {
+        self.data.borrow_mut().navigation.take()
+    }
+
+    /// The site's folder, for a page compiled from one.
+    pub fn site_root(&self) -> Option<String> {
+        self.data.borrow().site_root.clone()
+    }
+
     /// When the next timer is due, for the host to wake then.
     pub fn next_wake(&self) -> Option<Instant> {
         self.next_due.map(|ms| self.started + std::time::Duration::from_secs_f64(ms.max(0.0) / 1000.0))
+    }
+
+    /// Whether a timer is due within `within` from now. A capture waits for those only, as the C# host's
+    /// `LilyTopFrame.Idle`: a timer further away (a carousel's 5 s interval, a clock's minute) is not waited for, as
+    /// Edge's screenshot after the page loads does not wait for it, and an interval never ends.
+    pub fn wakes_within(&self, within: std::time::Duration) -> bool {
+        self.next_wake().is_some_and(|due| due.saturating_duration_since(Instant::now()) <= within)
     }
 
     /// A mouse event on the node under the pointer (mousedown, mouseup, click…); true when a handler cancelled it.
@@ -363,11 +613,26 @@ impl Scripts {
     /// §6): an `AnimationEvent` or a `TransitionEvent`, which bubbles and cannot be cancelled (the C# host's
     /// `LilyFrameScripts.Css`); dropped when its element is not the DOM's.
     pub fn css(&mut self, world: &mut dyn JsWorld, view: &mut View, e: &crate::motion::CssEvent) {
-        let target = {
+        self.css_events(world, view, std::slice::from_ref(e));
+    }
+
+    /// The events of a frame's CSS animations and transitions (`View::take_css_events`), in their order, each on its
+    /// element: the elements are found first, all of them, from the nodes the events were given on. A handler may change
+    /// the page (VS Code removes what it faded out at its transitionend) and move the nodes the next events name: a node
+    /// 1366 of a page cut down to 894 brought FrogLight down.
+    pub fn css_events(&mut self, world: &mut dyn JsWorld, view: &mut View, events: &[crate::motion::CssEvent]) {
+        let targets: Vec<Option<i32>> = {
             let data = self.data.borrow();
-            element_of(&view.page, &data.node_element, e.target)
+            events.iter().map(|e| element_of(&view.page, &data.node_element, e.target)).collect()
         };
-        let Some(target) = target else { return };
+        for (e, target) in events.iter().zip(targets) {
+            if let Some(target) = target {
+                self.css_on(world, view, e, target);
+            }
+        }
+    }
+
+    fn css_on(&mut self, world: &mut dyn JsWorld, view: &mut View, e: &crate::motion::CssEvent, target: i32) {
         let (class, name) = if e.is_animation() { ("animation", "animationName") } else { ("transition", "propertyName") };
         let elapsed = if e.elapsed == 0.0 { 0.0 } else { e.elapsed };
         let event = format!(
@@ -378,21 +643,85 @@ impl Scripts {
         self.call(world, view, "__lily_event", &event);
     }
 
-    /// A key event on the focused element (or the document's body).
-    pub fn key(&mut self, world: &mut dyn JsWorld, view: &mut View, kind: &str, key: &str, mods: i32) -> bool {
+    /// The user changed a control's value in the view (a date input's field): its value set as by the user, then an input
+    /// and a change event, as Chromium sends them (the C# host's `LilyFrameScripts.FormInput`).
+    pub fn form_input(&mut self, world: &mut dyn JsWorld, view: &mut View, node: usize, value: &str) {
         let target = {
             let data = self.data.borrow();
-            view.doc.focused().0.and_then(|n| element_of(&view.page, &data.node_element, n))
+            element_of(&view.page, &data.node_element, node)
         };
-        let target = target.map(|t| t.to_string()).unwrap_or_else(|| "\"document\"".into());
+        let Some(target) = target else { return };
+        let event = format!("{{\"target\":{target},\"type\":\"change\",\"class\":\"input\",\"init\":{{\"value\":{}}}}}", json::quote(value));
+        self.call(world, view, "__lily_event", &event);
+    }
+
+    /// A key event on the focused element (or the document's body).
+    pub fn key(&mut self, world: &mut dyn JsWorld, view: &mut View, kind: &str, key: &str, mods: i32) -> bool {
+        self.key_event(world, view, &KeyInput { kind, key, code: "", key_code: 0, repeat: false, mods })
+    }
+
+    /// A key as a browser gives it to the page: on what has the focus in the page's DOM (its body when nothing has),
+    /// with its `key`, `code` and `keyCode` (VS Code's keybindings read them); true when the page cancelled it or its
+    /// default action (typing in a text control, Tab…) took it: the host does nothing more with it.
+    pub fn key_event(&mut self, world: &mut dyn JsWorld, view: &mut View, k: &KeyInput) -> bool {
         let event = format!(
-            "{{\"target\":{target},\"type\":{},\"class\":\"keyboard\",\"bubbles\":true,\"cancelable\":true,\"init\":{{\"key\":{},\"shiftKey\":{},\"ctrlKey\":{},\"altKey\":{},\"metaKey\":{}}}}}",
+            "{{\"target\":\"active\",\"type\":{},\"class\":\"keyboard\",\"bubbles\":true,\"cancelable\":true,\"init\":{{\"key\":{},\"code\":{},\"keyCode\":{},\"which\":{},\"repeat\":{},\"location\":{},\"shiftKey\":{},\"ctrlKey\":{},\"altKey\":{},\"metaKey\":{}}}}}",
+            json::quote(k.kind),
+            json::quote(k.key),
+            json::quote(k.code),
+            k.key_code,
+            k.key_code,
+            k.repeat,
+            if k.code.ends_with("Right") && k.key_code < 32 { 2 } else if k.code.ends_with("Left") && k.key_code < 32 { 1 } else if k.code.starts_with("Numpad") { 3 } else { 0 },
+            k.mods & 1 != 0,
+            k.mods & 2 != 0,
+            k.mods & 4 != 0,
+            k.mods & 8 != 0
+        );
+        self.call(world, view, "__lily_event", &event) == "prevented"
+    }
+
+    /// Text typed (after its key): into the text control that has the focus in the page's DOM; true when it took it.
+    pub fn text_input(&mut self, world: &mut dyn JsWorld, view: &mut View, text: &str) -> bool {
+        let event = format!("{{\"class\":\"text\",\"init\":{{\"data\":{}}}}}", json::quote(text));
+        self.call(world, view, "__lily_event", &event) == "handled"
+    }
+
+    /// The pointer as a browser's input: what it does ("move", "down", "up", "wheel", "leave") where it is (the node under
+    /// it); the DOM makes the events (over, out, enter, leave, pointer and mouse events, clicks, double clicks, the context
+    /// menu, the wheel). `button` is the DOM's (0 left, 1 middle, 2 right); `delta` the wheel's, in CSS pixels. True when
+    /// the page cancelled it (a press: no focus, no selection; the wheel: no scroll).
+    pub fn pointer_input(
+        &mut self,
+        world: &mut dyn JsWorld,
+        view: &mut View,
+        kind: &str,
+        node: Option<usize>,
+        at: (f32, f32),
+        button: u32,
+        mods: i32,
+        delta: (f64, f64),
+    ) -> bool {
+        let target = {
+            let data = self.data.borrow();
+            node.and_then(|n| element_of(&view.page, &data.node_element, n))
+        };
+        if kind != "move" && std::env::var_os("FROG_TRACE_POINTER").is_some() {
+            let core = view.doc.hit_test((at.0 - view.bounds.x) as f64, (at.1 - view.bounds.y + view.scroll_y()) as f64);
+            eprintln!("pointer {kind} at {at:?}: node {node:?} -> element {target:?}; core hit {core:?}; bounds {:?}", (view.bounds.x, view.bounds.y));
+        }
+        let target = target.map(|t| t.to_string()).unwrap_or_else(|| "\"none\"".into());
+        let event = format!(
+            "{{\"class\":\"pointer\",\"type\":{},\"target\":{target},\"init\":{{\"x\":{},\"y\":{},\"button\":{button},\"shiftKey\":{},\"ctrlKey\":{},\"altKey\":{},\"metaKey\":{},\"deltaX\":{},\"deltaY\":{}}}}}",
             json::quote(kind),
-            json::quote(key),
+            at.0,
+            at.1,
             mods & 1 != 0,
             mods & 2 != 0,
             mods & 4 != 0,
-            mods & 8 != 0
+            mods & 8 != 0,
+            delta.0,
+            delta.1
         );
         self.call(world, view, "__lily_event", &event) == "prevented"
     }
@@ -400,6 +729,8 @@ impl Scripts {
     /// The window resized: the DOM's viewport (media queries and innerWidth in scripts).
     pub fn viewport(&mut self, world: &mut dyn JsWorld, view: &mut View, width: f64, height: f64) {
         self.call(world, view, "__lily_viewport", &format!("[{width},{height},1]"));
+        // its resize event is a task: the next frame runs it, whatever timer was due later
+        self.next_due = None;
     }
 
     /// Calls one of the page's functions by name (`--eval runScenario`), what it changes applied.
@@ -436,8 +767,10 @@ impl Scripts {
         if !simple(&before) || !simple(after) || !before.chars().any(|c| c.to_uppercase().ne(c.to_lowercase())) {
             return false;
         }
+        // As the compiler's text leaf takes it: its Arabic letters in their joined forms.
+        let after = lilyframe_compiler::arabic::shape(after);
         if before != after {
-            view.page.nodes[leaf].text = Some(after.to_owned());
+            view.page.nodes[leaf].text = Some(after.into_owned());
             view.doc.text_changed(&view.page, leaf);
             self.texts_in_place += 1;
         }
@@ -454,6 +787,7 @@ impl Scripts {
                 if let Some(dom) = dom {
                     self.bind(&dom);
                 }
+                self.remap_canvases(view);
             }
             Err(e) => eprintln!("scripts: {e}"),
         }
@@ -486,6 +820,7 @@ impl Scripts {
         data.element_node = change.element_places.iter().filter_map(|&(e, n)| live.js_id(e).map(|id| (id, n))).collect();
         data.node_element = data.element_node.iter().map(|(&e, &n)| (n, e)).collect();
         drop(data);
+        self.remap_canvases(view);
         self.structures_in_place += 1;
         if crate::trace::enabled() {
             let added = change.was.iter().filter(|w| w.is_none()).count();
@@ -503,6 +838,15 @@ impl Scripts {
         true
     }
 
+    /// The canvases' nodes after the page's tree changed (their elements' ids stay).
+    fn remap_canvases(&self, view: &mut View) {
+        if view.canvases.is_empty() {
+            return;
+        }
+        let data = self.data.borrow();
+        view.canvas_at = view.canvases.keys().filter_map(|id| data.element_node.get(id).map(|&n| (n, *id))).collect();
+    }
+
     /// The element and text maps of a DOM (after the page is compiled again).
     fn bind(&mut self, dom: &Dom) {
         let mut data = self.data.borrow_mut();
@@ -513,7 +857,37 @@ impl Scripts {
         }
     }
 
+    /// The records of a batch applied (`apply_records`), then what the page's scripts did to its text controls shown in
+    /// the view's fields: a value set (typed in the page's DOM, or set by a script), a selection moved.
     fn apply(&mut self, view: &mut View, records: &str) {
+        let Some(list) = json::parse(records) else { return };
+        let mut fields: Vec<(i32, Option<String>, Option<(usize, usize)>)> = Vec::new();
+        for m in list.array() {
+            let id = |k: &str| m.get(k).and_then(Json::int).map(|v| v as i32);
+            match m.get("o").and_then(Json::str) {
+                Some("prop") if m.get("n").and_then(Json::str) == Some("value") => {
+                    if let (Some(e), Some(v)) = (id("i"), m.get("v").and_then(Json::str)) {
+                        fields.push((e, Some(v.to_string()), None));
+                    }
+                }
+                Some("sel") => {
+                    if let (Some(e), Some(s), Some(end)) = (id("i"), id("s"), id("e")) {
+                        fields.push((e, None, Some((s.max(0) as usize, end.max(0) as usize))));
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.apply_records(view, records);
+        for (element, value, selection) in fields {
+            let node = self.data.borrow().element_node.get(&element).copied();
+            if let Some(n) = node {
+                view.script_field(n, value.as_deref(), selection);
+            }
+        }
+    }
+
+    fn apply_records(&mut self, view: &mut View, records: &str) {
         let Some(list) = json::parse(records) else { return };
         let before = self.needs_compile;
         let mut compile = false;
@@ -628,7 +1002,7 @@ fn bytecode_of_file(root: &str, file: &str) -> Option<(String, String)> {
     if !folder.is_dir() {
         return None;
     }
-    let mut f = std::fs::File::open(file).ok()?;
+    let mut f = std::fs::File::open(&*lilyframe_compiler::site::os_path(file)).ok()?;
     let mut buffer = vec![0u8; 64 * 1024];
     let mut hash: u64 = 0xcbf29ce484222325;
     let mut first = true;
@@ -658,5 +1032,5 @@ fn bytecode_of_file(root: &str, file: &str) -> Option<(String, String)> {
 /// The envelopes script.load named in its answer, for the host to give the world by file (`lfjs_load_bytecode_file`)
 /// before it hands the answer over.
 pub fn take_bytecode_files() -> Vec<String> {
-    HOST.with(|h| h.borrow().as_ref().map(|(data, _)| std::mem::take(&mut data.borrow_mut().bytecode_files))).unwrap_or_default()
+    HOST.with(|h| h.borrow().as_ref().map(|(data, _, _)| std::mem::take(&mut data.borrow_mut().bytecode_files))).unwrap_or_default()
 }

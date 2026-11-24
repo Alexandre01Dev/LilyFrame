@@ -135,3 +135,87 @@ fn scripts_insert_remove_and_restyle_nodes_compiled_in_place() {
     draw(&mut opened.view);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A world whose first event's handler takes nodes out of the page (as VS Code removes what it faded out at its
+/// transitionend): the events it is given, in order.
+struct EventWorld {
+    batches: Vec<String>,
+    events: Vec<String>,
+    on_first_event: Option<String>,
+}
+
+impl lilyframe_host::scripts::JsWorld for EventWorld {
+    fn call(&mut self, name: &str, arg: &str) -> Result<String, String> {
+        if name == "__lily_event" {
+            self.events.push(arg.to_owned());
+            if let Some(batch) = self.on_first_event.take() {
+                self.batches.push(batch);
+            }
+        }
+        Ok(if name == "__lily_mutations" { self.batches.pop().unwrap_or_else(|| "[]".into()) } else { String::new() })
+    }
+    fn run_jobs(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn load_bytecode(&mut self, _: &[u8]) -> bool {
+        true
+    }
+}
+
+#[test]
+fn css_events_of_a_frame_reach_their_elements_when_a_handler_changes_the_page() {
+    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-css-events-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), PAGE).unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    let mut opened = lilyframe_host::open_site(&folder, "index.html", 400.0, 300.0, Some(ViewOptions::default())).unwrap();
+    draw(&mut opened.view);
+    let dom = opened.dom.take().unwrap();
+    let tree = json::parse(&dom.document).unwrap();
+    let (u, a, b, c) = (js_id(&tree, "u"), js_id(&tree, "a"), js_id(&tree, "b"), js_id(&tree, "c"));
+    let leaf = |view: &lilyframe_host::view::View, text: &str| view.page.nodes.iter().position(|n| n.text.as_deref() == Some(text)).unwrap();
+    let (alpha, gamma) = (leaf(&opened.view, "alpha"), leaf(&opened.view, "gamma"));
+    let mut world = EventWorld {
+        batches: vec!["[]".into()],
+        events: Vec::new(),
+        on_first_event: Some(format!(r#"[{{"o":"remove","p":{u},"i":{a}}},{{"o":"remove","p":{u},"i":{b}}}]"#)),
+    };
+    let mut scripts = lilyframe_host::scripts::Scripts::start_with(&mut world, &mut opened.view, &dom, &[], (400.0, 300.0), opened.live.take());
+    let event = |target: usize| lilyframe_host::motion::CssEvent { target, kind: "transitionend", name: "opacity".into(), elapsed: 0.2 };
+    // Two transitions ending in the same frame; the first one's handler takes #a and #b out, which moves gamma's node.
+    scripts.css_events(&mut world, &mut opened.view, &[event(alpha), event(gamma)]);
+    assert_eq!(scripts.structures_in_place, 1, "the handler's removals compiled in place");
+    assert_ne!(leaf(&opened.view, "gamma"), gamma, "gamma's node moved");
+    let targets: Vec<i64> =
+        world.events.iter().map(|e| json::parse(e).unwrap().get("target").and_then(Json::int).unwrap()).collect();
+    assert_eq!(targets, vec![a as i64, c as i64], "each event on the element it was given for");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_page_written_as_a_bundle_reads_back_and_draws_the_same() {
+    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-write-page-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), PAGE).unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    let options = ViewOptions::default();
+    let mut opened = lilyframe_host::open_site(&folder, "index.html", 400.0, 300.0, Some(options.clone())).unwrap();
+    let shown = draw(&mut opened.view);
+    // The page compiled from its DOM, written as FrogLight's start-up snapshot writes it, then read back.
+    let bundle = opened.live.as_mut().unwrap().compile().unwrap();
+    let bytes = bundle.write_page();
+    let read = lilyframe_host::bundle::Bundle::parse(&bytes).unwrap();
+    assert_eq!(read.nodes, bundle.nodes, "the same records");
+    assert_eq!(read.faces, bundle.faces, "the same faces");
+    assert_eq!(read.meta, bundle.meta, "the same meta");
+    assert_eq!(bytes, read.write_page(), "written again, the same bytes");
+    let mut snapshot = lilyframe_host::open_bundle(read, Some(options)).unwrap();
+    assert_eq!(draw(&mut snapshot.view), shown, "drawn as the page");
+    std::fs::remove_dir_all(&dir).ok();
+}

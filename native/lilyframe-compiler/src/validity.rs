@@ -18,6 +18,8 @@ fn keywords(property: &str) -> Option<Vec<&'static str>> {
             "flow", "-webkit-box", "-webkit-inline-box",
         ],
         "position" => vec!["static", "relative", "absolute", "fixed", "sticky"],
+        // Inherited, laid out by the core (document ABI 39): without its keywords font-kerning: none would be dropped.
+        "font-kerning" => vec!["auto", "normal", "none"],
         "box-sizing" => vec!["content-box", "border-box"],
         "margin-trim" => vec!["none", "block", "inline", "block-start", "block-end", "inline-start", "inline-end"],
         "flex-direction" => vec!["row", "row-reverse", "column", "column-reverse"],

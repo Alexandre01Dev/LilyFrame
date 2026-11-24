@@ -37,6 +37,10 @@ impl Rect {
     }
 }
 
+/// A layer's colour matrix (CSS's filter functions) and filter (its steps: matrices, blurs, drop shadows), as the
+/// compiler builds them.
+pub use lilyframe_compiler::filter::{ColorMatrix, FilterOp, FilterOpKind, NodeFilter};
+
 /// The kinds the renderer knows (the `ui` shader's modes 2, 3, 0 and 1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
@@ -50,18 +54,29 @@ pub enum ItemKind {
     /// A glyph: the texture's red channel is its coverage.
     Glyph = 3,
     /// A layer opens (`DrawList::push_layer`): what follows, to its end, is one picture drawn at its alpha (in
-    /// `thickness`). Not a quad.
+    /// `thickness`), through its colour matrix when `texture` is not 0 (`DrawList::filters`[texture - 1]). Not a quad.
     LayerBegin = 4,
     /// The layer opened last closes (`DrawList::pop_layer`). Not a quad.
     LayerEnd = 5,
+    /// Inside a layer opened with `DrawList::push_mask_layer` (`begin_masked_content`): what was drawn in it before is
+    /// the mask (glyphs as coverage, a picture's alpha), what follows to its end is shown only through it. Not a quad.
+    LayerMask = 6,
+    /// CSS backdrop-filter (`DrawList::add_backdrop`): what was drawn before under `rect`, through its filter
+    /// (`DrawList::filters`[texture - 1]), drawn back within `rect` (its corners rounded: `radius` at the top,
+    /// `bottom_radius` at the bottom) at its alpha (in `thickness`). Not a quad.
+    Backdrop = 7,
 }
 
 impl ItemKind {
     /// A layer's mark rather than a quad.
     pub fn is_layer_mark(self) -> bool {
-        matches!(self, ItemKind::LayerBegin | ItemKind::LayerEnd)
+        matches!(self, ItemKind::LayerBegin | ItemKind::LayerEnd | ItemKind::LayerMask)
     }
 }
+
+/// How a layer's picture blends with what is under it (CSS mix-blend-mode), as the bundle's BLEND byte and UI shader
+/// mode 10 number them: 0 normal, 1 multiply … 15 luminosity. A LayerBegin carries it in `uv.x` (FrogUI's UIBlendMode).
+pub type BlendMode = u8;
 
 /// One quad (64 bytes, the C ABI's `lfh_draw_item`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -98,6 +113,16 @@ pub struct DrawList {
     /// Layers open, and whether one was pushed since the list was cleared.
     layers: u32,
     pub has_layers: bool,
+    /// The filters of the layers pushed with one (`push_layer_filtered`): a LayerBegin's `texture` - 1 indexes them (0:
+    /// none), as FrogUI's DrawList.LayerFilters.
+    pub filters: Vec<NodeFilter>,
+    /// Whether each open layer was pushed with a filter (an empty one included), and how many of them are open.
+    layer_filtered: Vec<bool>,
+    filtered_layers: u32,
+    /// Whether the list holds a backdrop (`add_backdrop`) or a layer pushed with a blend mode (`push_blend_layer`): the
+    /// renderer then draws the page into a target of its own, to read what is under them.
+    pub has_backdrops: bool,
+    pub has_blends: bool,
 }
 
 impl DrawList {
@@ -112,6 +137,11 @@ impl DrawList {
             current_matrix: -1,
             layers: 0,
             has_layers: false,
+            filters: Vec::new(),
+            layer_filtered: Vec::new(),
+            filtered_layers: 0,
+            has_backdrops: false,
+            has_blends: false,
         }
     }
 
@@ -125,6 +155,18 @@ impl DrawList {
         self.current_matrix = -1;
         self.layers = 0;
         self.has_layers = false;
+        self.filters.clear();
+        self.layer_filtered.clear();
+        self.filtered_layers = 0;
+        self.has_backdrops = false;
+        self.has_blends = false;
+    }
+
+    /// Whether what is drawn now is inside a layer pushed with a filter, an empty one included (CSS's filter, any function):
+    /// Edge draws the text of such a layer in grayscale, where group opacity alone keeps its subpixel text (FrogUI's
+    /// DrawList.InFilteredLayer, e7a4bfaa).
+    pub fn in_filtered_layer(&self) -> bool {
+        self.filtered_layers > 0
     }
 
     /// Draws what follows, until `pop_layer`, as one picture laid over what is under it at `alpha` (CSS's group opacity):
@@ -132,6 +174,91 @@ impl DrawList {
     /// renderer draws it into a target of its own, or folds the alpha into the items when none of them overlaps another
     /// (the same picture), or without render targets (FrogUI's DrawList.PushLayer).
     pub fn push_layer(&mut self, alpha: f32) {
+        self.push_layer_filtered(alpha, None);
+    }
+
+    /// `push_layer` with the picture through a filter (CSS's filter list): a colour matrix goes into its items' colours
+    /// when the layer is folded into them, into its target when it is drawn into one (an image's pixels cannot be folded:
+    /// a layer holding one needs a target, and an engine that composes through a matrix); a blur or a drop shadow draws
+    /// the layer into a target grown by how far they reach and filters that picture step by step (on an engine without
+    /// the blur pass, UI shader mode 8, only its colours). FrogUI's DrawList.PushLayer(alpha, UIFilter).
+    pub fn push_layer_filtered(&mut self, alpha: f32, filter: Option<&NodeFilter>) {
+        self.push_layer_as(alpha, filter, false);
+    }
+
+    /// `push_layer_filtered` drawn into a target of its own whatever it holds (never folded into its items): what it holds
+    /// becomes one picture first, as inside a mask layer, whose masked part multiplies that picture by the mask once (CSS
+    /// clip-path: the element and all it holds, through the shape). FrogUI's DrawList.PushIsolatedLayer (9f49e900).
+    pub fn push_isolated_layer(&mut self, alpha: f32, filter: Option<&NodeFilter>) {
+        self.push_layer_as(alpha, filter, true);
+    }
+
+    /// `push_isolated_layer` whose picture blends with what is under it (CSS mix-blend-mode, `blend` 1 to 15) instead of
+    /// covering it: the renderer copies what is under the layer beside its picture and blends the two (UI shader mode
+    /// 10); on an engine without it, laid over as usual. Its text drawn in grayscale, as in a filtered layer (FrogUI's
+    /// DrawList.PushBlendLayer, 75fb4adb).
+    pub fn push_blend_layer(&mut self, alpha: f32, filter: Option<&NodeFilter>, blend: BlendMode) {
+        self.push_layer_as(alpha, filter, true);
+        if blend != 0 {
+            if let Some(begin) = self.items.last_mut() {
+                begin.uv.x = f32::from(blend);
+            }
+            self.has_blends = true;
+            if self.layer_filtered.pop() != Some(true) {
+                self.filtered_layers += 1;
+            }
+            self.layer_filtered.push(true);
+        }
+    }
+
+    /// The blend mode a LayerBegin was pushed with (0 normal).
+    pub fn blend_of(item: &Item) -> BlendMode {
+        if item.kind == ItemKind::LayerBegin { item.uv.x.clamp(0.0, 15.0) as BlendMode } else { 0 }
+    }
+
+    /// Whether a LayerBegin was pushed isolated (`push_isolated_layer`, `push_blend_layer`): a target whatever it holds.
+    pub fn is_isolated(item: &Item) -> bool {
+        item.kind == ItemKind::LayerBegin && item.radius > 0.0
+    }
+
+    /// CSS backdrop-filter: what was drawn before under `rect` (since the layer it is drawn in began, or the one around it
+    /// when it is the first thing in its element's own layer), through `filter`, its edges mirrored (only what is under the
+    /// box is filtered, as Chromium does), drawn back within the box at `alpha`, its corners rounded. The renderer draws
+    /// the page into a target to read it back; on an engine without the mirrored blur (UI shader mode 9) nothing is
+    /// drawn (FrogUI's DrawList.AddBackdrop, db85b9ba).
+    pub fn add_backdrop(&mut self, rect: Rect, filter: &NodeFilter, alpha: f32, corner: f32, bottom_corner: Option<f32>) {
+        if rect.is_empty() || alpha <= 0.0 {
+            return;
+        }
+        self.has_layers = true;
+        self.has_backdrops = true;
+        self.filters.push(filter.clone());
+        let (clip, matrix) = (self.current, (self.current_matrix + 1) as u32);
+        self.items.push(Item {
+            kind: ItemKind::Backdrop,
+            rgba: 0,
+            rect,
+            uv: Rect::default(),
+            radius: corner,
+            bottom_radius: bottom_corner.unwrap_or(corner),
+            thickness: alpha.clamp(0.0, 1.0),
+            texture: self.filters.len() as u32,
+            clip,
+            matrix,
+        });
+    }
+
+    fn push_layer_as(&mut self, alpha: f32, filter: Option<&NodeFilter>, isolated: bool) {
+        let mut filter_index = 0u32;
+        let drawn = |f: &&NodeFilter| !f.is_empty() && !(f.is_color_only() && f.color_matrix().is_none_or(|m| m.is_identity()));
+        if let Some(f) = filter.filter(drawn) {
+            self.filters.push(f.clone());
+            filter_index = self.filters.len() as u32;
+        }
+        self.layer_filtered.push(filter.is_some());
+        if filter.is_some() {
+            self.filtered_layers += 1;
+        }
         self.has_layers = true;
         self.layers += 1;
         let (clip, matrix) = (self.current, (self.current_matrix + 1) as u32);
@@ -140,9 +267,37 @@ impl DrawList {
             rgba: 0,
             rect: Rect::default(),
             uv: Rect::default(),
-            radius: 0.0,
+            // 1: isolated (push_isolated_layer), a target whatever it holds.
+            radius: if isolated { 1.0 } else { 0.0 },
             bottom_radius: 0.0,
             thickness: alpha.clamp(0.0, 1.0),
+            texture: filter_index,
+            clip,
+            matrix,
+        });
+    }
+
+    /// CSS's background-clip: text and mask-image: a layer whose picture is what is drawn after `begin_masked_content` (an
+    /// element's background), shown only through what is drawn before it (its text's glyphs in white, drawn with the
+    /// black text's coverage table; a mask's picture in white, its alpha the coverage), as Chromium paints the background
+    /// and then the text in black with destination-in. The renderer draws it into a target: the mask first, then what
+    /// follows multiplied by it (engine blend mode 2). Close it with `pop_layer` (FrogUI's DrawList.PushMaskLayer,
+    /// 3fd9d1de).
+    pub fn push_mask_layer(&mut self) {
+        self.push_layer_filtered(1.0, None);
+    }
+
+    /// What follows, to the mask layer's end, is shown only through what was drawn in it before.
+    pub fn begin_masked_content(&mut self) {
+        let (clip, matrix) = (self.current, (self.current_matrix + 1) as u32);
+        self.items.push(Item {
+            kind: ItemKind::LayerMask,
+            rgba: 0,
+            rect: Rect::default(),
+            uv: Rect::default(),
+            radius: 0.0,
+            bottom_radius: 0.0,
+            thickness: 0.0,
             texture: 0,
             clip,
             matrix,
@@ -155,6 +310,9 @@ impl DrawList {
             return;
         }
         self.layers -= 1;
+        if self.layer_filtered.pop() == Some(true) {
+            self.filtered_layers -= 1;
+        }
         let (clip, matrix) = (self.current, (self.current_matrix + 1) as u32);
         self.items.push(Item {
             kind: ItemKind::LayerEnd,
@@ -331,4 +489,29 @@ pub fn multiply(a: &[f32; 6], b: &[f32; 6]) -> [f32; 6] {
         a[4] * b[0] + a[5] * b[2] + b[4],
         a[4] * b[1] + a[5] * b[3] + b[5],
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // FrogUI's DrawListFilterTests (5e096178): a layer's matrix kept beside the list, its LayerBegin naming it.
+    #[test]
+    fn a_filtered_layer_names_its_matrix_and_an_identity_none() {
+        let mut list = DrawList::new();
+        let invert = ColorMatrix::linear(-1.0, 1.0);
+        let filter = |m: ColorMatrix| NodeFilter { ops: vec![FilterOp::colors(m)] };
+        list.push_layer_filtered(0.5, Some(&filter(invert)));
+        list.pop_layer();
+        list.push_layer_filtered(1.0, Some(&filter(ColorMatrix::IDENTITY)));
+        list.pop_layer();
+        list.push_layer(0.25);
+        list.pop_layer();
+        let begins: Vec<&Item> = list.items.iter().filter(|i| i.kind == ItemKind::LayerBegin).collect();
+        assert_eq!(begins.iter().map(|i| i.texture).collect::<Vec<_>>(), [1, 0, 0]);
+        assert_eq!(list.filters, [filter(invert)]);
+        assert_eq!(invert.apply(0x0064FFFF), 0xFF9B00FF);
+        list.clear();
+        assert!(list.filters.is_empty());
+    }
 }

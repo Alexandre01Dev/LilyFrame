@@ -35,6 +35,35 @@ enum Source {
 
 static SOURCE: OnceLock<Source> = OnceLock::new();
 
+/// The window's clipboard for the scripts (navigator.clipboard: writeText, readText, write, read), the engine's GLFW
+/// clipboard of the window, given once the window exists.
+static CLIPBOARD: OnceLock<(unsafe extern "C" fn(i32) -> *const c_char, unsafe extern "C" fn(i32, *const c_char), i32)> = OnceLock::new();
+
+/// Gives the scripts the window's clipboard.
+pub fn set_clipboard(get: unsafe extern "C" fn(i32) -> *const c_char, set: unsafe extern "C" fn(i32, *const c_char), window: i32) {
+    let _ = CLIPBOARD.set((get, set, window));
+}
+
+/// The scripts' clipboard operations: `clipboard.write` (its text) answers nothing, `clipboard.read` the text.
+fn clipboard_op(op: &str, arg: &str) -> Option<Option<String>> {
+    let &(get, set, window) = CLIPBOARD.get()?;
+    match op {
+        "clipboard.write" => {
+            let text = std::ffi::CString::new(arg.replace('\0', "")).ok()?;
+            // SAFETY: the engine's GLFW clipboard of a live window; the string lives through the call.
+            unsafe { set(window, text.as_ptr()) };
+            Some(None)
+        }
+        "clipboard.read" => {
+            // SAFETY: as above.
+            let p = unsafe { get(window) };
+            // SAFETY: GLFW owns the string until the next clipboard call; it is copied at once.
+            Some(Some(if p.is_null() { String::new() } else { unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned() }))
+        }
+        _ => None,
+    }
+}
+
 /// The project's word on the bridge, before the first world (`lilyframe_host::project::load_project`): listed and
 /// installed, the package's library (the application's own copy when the package has none for this platform); not
 /// listed, none; no project, looked for as before. True unless the project leaves the bridge out.
@@ -82,6 +111,12 @@ fn search() -> Option<std::path::PathBuf> {
         && let Some(dir) = exe.parent()
     {
         candidates.push(dir.join("lilyframe_jsbridge.dll"));
+        // macOS and Linux: beside it too, then the bridge's own build in the same repository (native/froglight/target/
+        // release -> native/lilyframe-jsbridge/target/release).
+        for name in ["liblilyframe_jsbridge.dylib", "liblilyframe_jsbridge.so"] {
+            candidates.push(dir.join(name));
+            candidates.push(dir.join("../../../lilyframe-jsbridge/target/release").join(name));
+        }
     }
     if let Ok(home) = std::env::var("USERPROFILE") {
         let home = PathBuf::from(home);
@@ -137,7 +172,41 @@ fn load() -> Option<Api> {
         eprintln!("scripts: the JS bridge from {}", path.display());
         (((api.abi_version)()) == 1).then_some(api)
     }
-    #[cfg(not(windows))]
+    // macOS and Linux: dlopen, as the engine's library (engine.rs), kept for the process.
+    #[cfg(unix)]
+    unsafe {
+        let path = find()?;
+        let library = match crate::engine::os::Library::open(&path) {
+            Ok(library) => library,
+            Err(why) => {
+                eprintln!("scripts: {why}");
+                return None;
+            }
+        };
+        let sym = |name: &[u8]| library.symbol(name);
+        macro_rules! f {
+            ($name:literal) => {
+                std::mem::transmute(sym(concat!($name, "\0").as_bytes())?)
+            };
+        }
+        let api = Api {
+            abi_version: f!("lfjs_abi_version"),
+            new: f!("lfjs_new"),
+            free: f!("lfjs_free"),
+            set_budget: f!("lfjs_set_budget"),
+            call: f!("lfjs_call"),
+            run_jobs: f!("lfjs_run_jobs"),
+            text: f!("lfjs_text"),
+            error: f!("lfjs_error"),
+            result: f!("lfjs_result"),
+            load_bytecode: f!("lfjs_load_bytecode"),
+            load_bytecode_file: sym(b"lfjs_load_bytecode_file\0")
+                .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char) -> i32>(p)),
+        };
+        eprintln!("scripts: the JS bridge from {}", path.display());
+        (((api.abi_version)()) == 1).then_some(api)
+    }
+    #[cfg(not(any(windows, unix)))]
     None
 }
 
@@ -158,7 +227,10 @@ unsafe extern "C" fn host(
         String::from_utf8_lossy(std::slice::from_raw_parts(p.cast::<u8>(), n)).into_owned()
     };
     let (op, arg) = (text(op, op_len), if arg.is_null() { String::new() } else { text(arg, arg_len) });
-    let answer = std::panic::catch_unwind(|| lilyframe_host::scripts::host_op(&op, &arg)).ok().flatten();
+    let answer = match clipboard_op(&op, &arg) {
+        Some(answer) => answer,
+        None => std::panic::catch_unwind(|| lilyframe_host::scripts::host_op(&op, &arg)).ok().flatten(),
+    };
     // The envelopes the answer's markers name, given by file before the bridge reads the answer.
     if let Some(load_file) = api().and_then(|a| a.load_bytecode_file) {
         for path in lilyframe_host::scripts::take_bytecode_files() {
@@ -250,6 +322,51 @@ impl JsWorld for JsBridge {
 }
 
 /// A GLFW key as the DOM names it (KeyboardEvent.key), for the keys a page listens to.
-pub fn key_name(key: i32, mods: i32) -> String {
-    lilyframe_host::keys::name(key, mods)
+/// A printable key on the user's keyboard layout: its virtual key (KeyboardEvent.keyCode, as browsers give it on
+/// Windows) and the character it types without Shift (KeyboardEvent.key for Ctrl+A on an AZERTY keyboard is "a",
+/// though GLFW names the key by its US place, Q). GLFW's keys are places: their scan codes (set 1) on the layout.
+pub fn layout_key(key: i32) -> Option<(u32, Option<char>)> {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn MapVirtualKeyW(code: u32, map: u32) -> u32;
+        }
+        const LETTERS: [u32; 26] = [
+            0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32, 0x31, 0x18, 0x19, 0x10, 0x13, 0x1F,
+            0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C,
+        ];
+        let scan = match key {
+            k @ 65..=90 => LETTERS[(k - 65) as usize],
+            48 => 0x0B,
+            k @ 49..=57 => (k - 49 + 2) as u32,
+            39 => 0x28,
+            44 => 0x33,
+            45 => 0x0C,
+            46 => 0x34,
+            47 => 0x35,
+            59 => 0x27,
+            61 => 0x0D,
+            91 => 0x1A,
+            92 => 0x2B,
+            93 => 0x1B,
+            96 => 0x29,
+            161 | 162 => 0x56,
+            _ => return None,
+        };
+        // SAFETY: plain lookups in the current keyboard layout.
+        let vk = unsafe { MapVirtualKeyW(scan, 1) };
+        if vk == 0 {
+            return None;
+        }
+        let ch = unsafe { MapVirtualKeyW(vk, 2) };
+        // (A dead key has its top bit set: it types nothing by itself.)
+        let typed = (ch & 0x8000_0000 == 0).then(|| char::from_u32(ch & 0xFFFF)).flatten().filter(|c| !c.is_control());
+        Some((vk, typed))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = key;
+        None
+    }
 }

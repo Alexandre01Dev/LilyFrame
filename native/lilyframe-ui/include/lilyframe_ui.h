@@ -1,6 +1,7 @@
 #ifndef LILYFRAME_UI_H
 #define LILYFRAME_UI_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #if UINTPTR_MAX != UINT64_MAX
@@ -1619,6 +1620,28 @@ typedef struct lf_ui_access_info {
 uint32_t lf_ui_document_read_accessibility(lf_ui_document *document, lf_ui_access_node *nodes,
                                            uint32_t node_capacity, uint8_t *names, uint32_t name_capacity,
                                            lf_ui_access_info *out_info);
+
+/* ---- SVG images (src/ffi/svg.rs): LilyFrame's SVG engine, native/lilyframe-svg ----
+ * The engine FrogLight links directly, exported for hosts that link only this core (the C# host), so that every host
+ * draws a picture with one code. Stateless; safe to call from several threads at once. SVG ABI version 1.
+ * Statuses: LF_UI_OK, LF_UI_INVALID_ARGUMENT (null, misaligned or overlapping ranges), LF_UI_BUFFER_TOO_SMALL,
+ * LF_UI_PANIC, 33 (the text is not UTF-8), and: */
+#define LF_SVG_NOT_SVG 48u      /* not an SVG document the engine reads (no svg root element, malformed XML) */
+#define LF_SVG_NO_SIZE 49u      /* an SVG document with neither width and height nor a view box */
+#define LF_SVG_INVALID_SIZE 50u /* a side of 0 or over 8192 pixels; a negative, NaN or infinite viewport */
+
+uint32_t lf_svg_abi_version(void);
+
+/* The natural size in CSS pixels: width and height, or with only a view box its ratio fitted in 300x150 (CSS Images 3
+ * section 5.2). Writes the outputs only on LF_UI_OK; LF_SVG_NO_SIZE for an SVG with neither (it still draws). */
+uint32_t lf_svg_natural_size(const uint8_t *svg, size_t svg_length, double *out_width, double *out_height);
+
+/* Draws the image at width x height pixels into out_rgba (at least width * height * 4 bytes): straight RGBA, top row
+ * first, fully transparent pixels given their visible neighbours' colour two pixels deep (no dark fringe when a GPU
+ * filters it). A document with no view box nor size takes its user units from viewport_width x viewport_height (the
+ * CSS pixels of the box it fills; 0 for the pixels). out_rgba is written only on LF_UI_OK. */
+uint32_t lf_svg_render(const uint8_t *svg, size_t svg_length, uint32_t width, uint32_t height, double viewport_width,
+                       double viewport_height, uint8_t *out_rgba, size_t out_length);
 
 #ifdef __cplusplus
 }

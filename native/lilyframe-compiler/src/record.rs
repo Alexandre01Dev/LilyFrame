@@ -43,6 +43,34 @@ pub mod prop {
     pub const ANIMATIONS: u16 = 35;
     /// An element's group opacity (format 12).
     pub const GROUP_OPACITY: u16 = 36;
+    /// An element's filter's colour matrix (format 13 too: an older reader skips it).
+    pub const FILTER: u16 = 37;
+    /// How far an element's background reaches: a byte, 1 its padding box, 2 its content box (format 13 too).
+    pub const BACKGROUND_CLIP: u16 = 38;
+    /// Format 13 too: a text leaf's lines' colour when it is not its text's (four bytes), skipped by older readers.
+    pub const DECORATION_RGBA: u16 = 39;
+    /// Format 13 too: a filter with a blur or a drop shadow, its steps in order; FILTER still holds its colour matrices
+    /// multiplied, for a reader that predates this one.
+    pub const FILTER_STEPS: u16 = 40;
+    /// Format 13 too: an element's clip-path shape, skipped by older readers (drawn unclipped).
+    pub const CLIP_PATH: u16 = 44;
+    /// Format 13 too: an element's backdrop-filter, skipped by older readers (not drawn).
+    pub const BACKDROP: u16 = 45;
+    /// Format 13 too: an element's mix-blend-mode, a byte, skipped by older readers (laid over as usual).
+    pub const BLEND: u16 = 46;
+    /// Format 13 too (47: 46 is BLEND): a block container whose lines end in an ellipsis (text-overflow: ellipsis), no
+    /// payload; skipped by older readers (its text clipped without one).
+    pub const TEXT_OVERFLOW: u16 = 47;
+    /// Format 13 too: an element's mask (its picture as an image's record), skipped by older readers.
+    pub const MASK: u16 = 41;
+    /// Format 13 too: a text leaf's text-shadow, skipped by older readers (no shadow drawn).
+    pub const TEXT_SHADOW: u16 = 42;
+    /// Format 13 too: a text leaf's lines' style when not solid (a byte: 1 double, 2 dotted, 3 dashed, 4 wavy),
+    /// skipped by older readers.
+    pub const DECORATION_STYLE: u16 = 43;
+    /// Format 13 too: a date or time input's fields as Chromium edits them (its type, read-only, value, then each field's
+    /// kind, range, step, value, placeholder and symbols), skipped by older readers (not editable then).
+    pub const DATE_INPUT: u16 = 48;
 }
 
 /// .NET's `BinaryWriter`, little-endian.
@@ -87,6 +115,10 @@ const FLAG_FIXED: u32 = 4;
 const FLAG_CLICK: u32 = 8;
 /// A text leaf whose line height is a length (format 12).
 const FLAG_LINE_HEIGHT_FIXED: u32 = 16;
+/// Never the pointer's target (`pointer-events: none`, `visibility: hidden`); a reader without it ignores the bit.
+const FLAG_NO_POINTER: u32 = 32;
+/// A form control the page draws (`appearance: none`): its own frame, no arrow.
+const FLAG_PAGE_LOOK: u32 = 64;
 
 /// The node's record; `index` gives a node's place in the bundle's list (for a field's leaf, a counter's label).
 pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> {
@@ -101,6 +133,27 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
     if let Some(text) = &n.text {
         add(prop::TEXT, &|b| b.raw(text.as_bytes()));
         add(prop::TEXT_STYLE, &|b| text_style(b, &n.text_style));
+        if n.text_style.decoration_rgba != 0 {
+            add(prop::DECORATION_RGBA, &|b| b.u32(n.text_style.decoration_rgba));
+        }
+        // TEXT_SHADOW (42): a byte, how many shadows, then each, the first on top: its offset x and y and its standard
+        // deviation (half its blur radius), floats in CSS pixels, then its colour, a u32 (straight 0xRRGGBBAA, currentcolor
+        // resolved, faded as the text is).
+        if let Some(shadow) = n.text_style.shadow.as_ref() {
+            add(prop::TEXT_SHADOW, &|b| {
+                b.u8(shadow.ops.len() as u8);
+                for op in &shadow.ops {
+                    b.f32(op.dx);
+                    b.f32(op.dy);
+                    b.f32(op.sigma);
+                    b.u32(op.rgba);
+                }
+            });
+        }
+        // DECORATION_STYLE (43), after TEXT_SHADOW as the C# writes them.
+        if n.text_style.decoration_style != 0 {
+            add(prop::DECORATION_STYLE, &|b| b.u8(n.text_style.decoration_style));
+        }
     }
     if let Some(strut) = &n.strut {
         add(prop::STRUT, &|b| text_style(b, strut));
@@ -109,7 +162,9 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
         | if n.selectable { FLAG_SELECTABLE } else { 0 }
         | if n.fixed { FLAG_FIXED } else { 0 }
         | if n.click { FLAG_CLICK } else { 0 }
-        | if n.line_height_fixed { FLAG_LINE_HEIGHT_FIXED } else { 0 };
+        | if n.line_height_fixed { FLAG_LINE_HEIGHT_FIXED } else { 0 }
+        | if n.no_pointer { FLAG_NO_POINTER } else { 0 }
+        | if n.page_look { FLAG_PAGE_LOOK } else { 0 };
     add(prop::FLAGS, &|b| b.u32(flags));
     if n.cursor.keyword != crate::node::CursorKind::Auto || !n.cursor.images.is_empty() {
         add(prop::CURSOR, &|b| {
@@ -196,6 +251,10 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
     if let Some(background) = &n.background {
         add(prop::BACKGROUND, &|b| image(b, background));
     }
+    // Its mask (MASK, 41): its picture as an image's record.
+    if let Some(mask) = &n.mask {
+        add(prop::MASK, &|b| image(b, mask));
+    }
     if n.radii_percent != Default::default() {
         let pct = n.radii_percent;
         add(prop::RADII_PERCENT, &|b| {
@@ -256,8 +315,8 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
         });
     }
     // A list box's, option's, checkbox's, radio button's or drop-down list's choice: chosen (checked), disabled, multiple, and the list's
-    // text colour (format 9 for the toggles).
-    if matches!(
+    // text colour (format 9 for the toggles); any other disabled control's, its frame drawn at 0.3 opacity.
+    if n.disabled && n.control != crate::node::Control::None || matches!(
         n.control,
         crate::node::Control::ListBox
             | crate::node::Control::ListOption
@@ -318,6 +377,66 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
     if let Some(group) = n.group_opacity {
         add(prop::GROUP_OPACITY, &|b| b.f64(group));
     }
+    // How far its background reaches (BACKGROUND_CLIP, 38), but its border box: before its filter.
+    if n.background_clip != crate::node::BACKGROUND_CLIP_BORDER_BOX {
+        add(prop::BACKGROUND_CLIP, &|b| b.u8(n.background_clip));
+    }
+    // TEXT_OVERFLOW (47): its lines ellipsized where they pass its content edge; no payload.
+    if n.text_overflow {
+        add(prop::TEXT_OVERFLOW, &|_| {});
+    }
+    // CLIP_PATH (44): a byte, the shape (1 polygon: x, y each point; 2 circle: radius, centre x, y; 3 ellipse: radii x, y,
+    // centre x, y; 4 inset: top, right, bottom, left, then each corner's radii x, y from the top left; 5 path), a byte (1:
+    // fill-rule evenodd), a u16, how many lengths, then each length as two floats, pixels and a percentage of the border
+    // box (a radius of percentage -1 is closest-side, -2 farthest-side), then for a path its SVG data in UTF-8 to the end.
+    if let Some(clip) = n.clip_path.as_deref() {
+        add(prop::CLIP_PATH, &|b| {
+            b.u8(clip.kind);
+            b.u8(clip.even_odd as u8);
+            b.u16(clip.values.len() as u16);
+            for length in &clip.values {
+                b.f32(length.px as f32);
+                b.f32(length.percent as f32);
+            }
+            if let Some(path) = &clip.path {
+                b.bytes.extend_from_slice(path.as_bytes());
+            }
+        });
+    }
+    // Its filter's colour functions (FILTER, 37): its layer's colour matrix, red's row, green's, blue's (weights of red,
+    // green and blue, then the offset), twelve floats; its opacity() is in its group opacity.
+    // With a blur or a drop shadow, its colour matrices multiplied (what a reader that predates FILTER_STEPS draws).
+    if let Some(filter) = n.filter.as_ref() {
+        if let Some(matrix) = filter.color_matrix() {
+            add(prop::FILTER, &|b| {
+                for f in matrix.0 {
+                    b.f32(f);
+                }
+            });
+        }
+        // FILTER_STEPS (40), for a filter with a blur or a drop shadow only: a byte, how many steps, then each step left
+        // to right, a byte its kind and then
+        //   1, colour functions: their matrix, twelve floats as FILTER's;
+        //   2, blur(): its standard deviation, a float (CSS pixels);
+        //   3, drop-shadow(): its offset x and y and its standard deviation, floats (CSS pixels), then its colour, a u32
+        //      (straight 0xRRGGBBAA, currentcolor resolved).
+        // Each step applies to the picture the previous one made; a reader that knows it ignores FILTER.
+        if !filter.is_color_only() {
+            add(prop::FILTER_STEPS, &|b| steps(b, filter));
+        }
+    }
+    // BACKDROP (45), an element's backdrop-filter: a float, the alpha its filtered picture is drawn at (its opacity()
+    // functions), then its steps as FILTER_STEPS writes them (a byte, how many, possibly none, then each).
+    if let Some(backdrop) = n.backdrop.as_deref() {
+        add(prop::BACKDROP, &|b| {
+            b.f32(backdrop.opacity as f32);
+            steps(b, &backdrop.filter);
+        });
+    }
+    // BLEND (46), an element's mix-blend-mode: a byte, 1 multiply … 15 luminosity (not written for normal).
+    if n.blend != 0 {
+        add(prop::BLEND, &|b| b.u8(n.blend));
+    }
     if let Some(motion) = n.motion.as_deref()
         && let Some(animations) = motion.animations.as_ref().filter(|a| !a.is_empty())
     {
@@ -372,6 +491,30 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
             }
         });
     }
+    // A date or time input's fields (DATE_INPUT, 44): FrogLight edits them as the C# view does.
+    if let Some(date) = n.date_input.as_deref() {
+        add(prop::DATE_INPUT, &|b| {
+            b.u8(crate::dates::date_type_code(&date.ty));
+            b.u8(date.read_only as u8);
+            b.str(Some(&date.value));
+            b.i32(date.fields.len() as i32);
+            for f in &date.fields {
+                b.u8(crate::dates::date_kind_code(f.kind));
+                b.i32(f.minimum);
+                b.i32(f.maximum);
+                b.i32(f.step);
+                b.i32(f.step_base);
+                b.u8(f.value.is_some() as u8);
+                b.i32(f.value.unwrap_or(0));
+                b.str(Some(&f.placeholder));
+                let symbols = f.symbols.as_deref().unwrap_or(&[]);
+                b.i32(symbols.len() as i32);
+                for symbol in symbols {
+                    b.str(Some(symbol));
+                }
+            }
+        });
+    }
     let mut w = Writer::default();
     w.u16(props.len() as u16);
     for (tag, bytes) in props {
@@ -413,7 +556,8 @@ fn text_style(b: &mut Writer, t: &TextStyle) {
     b.u32(t.rgba);
     b.f64(t.line_height);
     b.f64(t.letter_spacing);
-    b.u8(t.underline as u8);
+    // Its lines (format 13: 1 under, 2 over, 4 through; a reader of the underline alone took any bit as it).
+    b.u8(t.underline as u8 | (t.overline as u8) << 1 | (t.line_through as u8) << 2);
     b.str(t.face.as_deref());
 }
 
@@ -432,6 +576,11 @@ fn image(b: &mut Writer, image: &Image) {
     b.str(Some(&image.position));
     b.str(Some(&image.repeat));
     b.f64(image.alpha);
+    // The background layer under it (format 13), and the ones under that.
+    b.u8(image.under.is_some() as u8);
+    if let Some(under) = &image.under {
+        self::image(b, under);
+    }
 }
 
 /// The bundle's `NODE` section body: the count, then each node in pre-order with its parent's place (-1 for the
@@ -526,4 +675,26 @@ pub fn describe_differences(ours: &[u8], theirs: &[u8], max: usize) -> Vec<Strin
         }
     }
     lines
+}
+
+/// A filter's steps (FILTER_STEPS): a byte, how many, then each, a byte its kind and its numbers (the C# `Steps`).
+fn steps(b: &mut Writer, filter: &crate::filter::NodeFilter) {
+    b.u8(filter.ops.len() as u8);
+    for op in &filter.ops {
+        b.u8(op.kind as u8);
+        match op.kind {
+            crate::filter::FilterOpKind::Matrix => {
+                for f in op.matrix.0 {
+                    b.f32(f);
+                }
+            }
+            crate::filter::FilterOpKind::Blur => b.f32(op.sigma),
+            crate::filter::FilterOpKind::DropShadow | crate::filter::FilterOpKind::TextShadow => {
+                b.f32(op.dx);
+                b.f32(op.dy);
+                b.f32(op.sigma);
+                b.u32(op.rgba);
+            }
+        }
+    }
 }

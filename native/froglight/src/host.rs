@@ -13,6 +13,8 @@ use crate::engine::{Engine, c};
 
 const GL_RGBA: i32 = 0x1908;
 const LINEAR: i32 = 1;
+/// The largest physical size whose ASCII is rasterized when its face is made (UIFontCache.PrecacheAsciiUpTo).
+const PRECACHE_ASCII_UP_TO: f32 = 48.0;
 
 pub struct EngineHost<'a> {
     pub e: &'a Engine,
@@ -23,12 +25,19 @@ pub struct EngineHost<'a> {
     pub glyphs: HashMap<(i32, u32), Option<Glyph>>,
     /// Glyphs at quarter-pixel offsets of their pen (1..3), and whether each face is drawn corrected.
     pub offset_glyphs: HashMap<(i32, u32, i32), Option<Glyph>>,
+    /// Grayscale glyphs (a filtered layer's text), by face, character and quarter-pixel offset.
+    pub gray_glyphs: HashMap<(i32, u32, i32), Option<Glyph>>,
     pub corrected: HashMap<i32, bool>,
     pub textures: HashMap<String, u32>,
     pub images: ImageStore,
     pub texture_bytes: usize,
     /// The web view module, when the project turned it on: the iframes it shows.
     pub webviews: Option<crate::webview::WebViews>,
+    /// Two views drawn each frame (the start-up snapshot over the page starting under it): no face given back, as each
+    /// view reports only its own and would give back the other's, made again (its glyphs rasterized again) at once.
+    pub keep_fonts: bool,
+    /// The faces loaded that the last frames did not draw, since when (`fonts_in_use`).
+    unused_since: HashMap<(String, u32), std::time::Instant>,
 }
 
 impl<'a> EngineHost<'a> {
@@ -40,11 +49,14 @@ impl<'a> EngineHost<'a> {
             fonts: HashMap::new(),
             glyphs: HashMap::new(),
             offset_glyphs: HashMap::new(),
+            gray_glyphs: HashMap::new(),
             corrected: HashMap::new(),
             textures: HashMap::new(),
             images,
             texture_bytes: 0,
             webviews: None,
+            keep_fonts: false,
+            unused_since: HashMap::new(),
         }
     }
 
@@ -74,8 +86,9 @@ impl<'a> EngineHost<'a> {
                 _ => (self.e.font_load)(name.as_ptr(), (physical.round_ties_even() as i32).max(1), self.window),
             }
         };
-        if handle >= 0 {
-            // FrogUI's CacheCommonCharacters: ASCII rasterized up front.
+        if handle >= 0 && physical <= PRECACHE_ASCII_UP_TO {
+            // FrogUI's CacheCommonCharacters: ASCII rasterized up front, only at a text size (UIFontCache.Get): a
+            // heading's face at 210 px would rasterize 95 glyphs, two atlas pages, for the three letters it draws.
             unsafe { (self.e.font_cache_char_range)(handle, 32, 126, self.window) };
         }
         self.fonts.insert(key, handle);
@@ -117,6 +130,32 @@ impl<'a> EngineHost<'a> {
         g
     }
 
+    /// A glyph in grayscale at a quarter-pixel offset (0..3) of its pen, in logical pixels (the C# host's
+    /// Font.GetGlyphInfo(c, subpixel, grayscale: true), e7a4bfaa).
+    fn gray_glyph(&mut self, font: i32, codepoint: u32, quarter: i32) -> Option<Glyph> {
+        if let Some(g) = self.gray_glyphs.get(&(font, codepoint, quarter)) {
+            return *g;
+        }
+        let f = self.e.optional.font_get_glyph_info_variant?;
+        let (mut tex, mut w, mut h, mut bx, mut by, mut adv) = (0u32, 0, 0, 0, 0, 0);
+        let (mut u0, mut v0, mut u1, mut v1) = (0f32, 0f32, 0f32, 0f32);
+        // SAFETY: the out pointers are valid.
+        let status = unsafe {
+            f(font, codepoint, quarter, crate::engine::FONT_GLYPH_GRAYSCALE, &mut tex, &mut w, &mut h, &mut bx, &mut by, &mut adv, &mut u0, &mut v0, &mut u1, &mut v1)
+        };
+        let s = self.scale;
+        let g = (status >= 0).then(|| Glyph {
+            texture: tex,
+            width: w as f32 / s,
+            height: h as f32 / s,
+            bearing_x: bx as f32 / s,
+            bearing_y: by as f32 / s,
+            uv: Rect::new(u0, v0, u1 - u0, v1 - v0),
+        });
+        self.gray_glyphs.insert((font, codepoint, quarter), g);
+        g
+    }
+
     pub fn upload(&mut self, width: u32, height: u32, rgba: &[u8]) -> u32 {
         if width == 0 || height == 0 || rgba.len() < (width * height * 4) as usize {
             return 0;
@@ -139,17 +178,56 @@ impl Textures for EngineHost<'_> {
         self.textures.insert(key.to_owned(), t);
         t
     }
+
+    fn forget_texture(&mut self, key: &str) {
+        if let Some(old) = self.textures.remove(key)
+            && old != 0
+        {
+            // SAFETY: a texture this host made; the draw list being made no longer uses it.
+            unsafe { (self.e.texture_delete)(old, self.window) };
+        }
+    }
+
+    fn replace_texture(&mut self, key: &str, width: u32, height: u32, rgba: &[u8]) -> u32 {
+        if let Some(old) = self.textures.remove(key)
+            && old != 0
+        {
+            // SAFETY: a texture this host made; the draw list being made no longer uses it.
+            unsafe { (self.e.texture_delete)(old, self.window) };
+        }
+        let t = self.upload(width, height, rgba);
+        self.textures.insert(key.to_owned(), t);
+        t
+    }
 }
 
 impl Host for EngineHost<'_> {
     fn fonts_in_use(&mut self, fonts: &[(String, f32)]) {
+        if self.keep_fonts {
+            return;
+        }
         let Some(unload) = self.e.optional.font_unload else { return };
         // The keys `font` makes for them.
         let keep: std::collections::HashSet<(String, u32)> =
             fonts.iter().map(|(file, size)| (file.clone(), (size * self.scale).max(1.0).to_bits())).collect();
-        let gone: Vec<(String, u32)> = self.fonts.keys().filter(|k| !keep.contains(*k)).cloned().collect();
+        // A face given back only after ten seconds without being drawn: one a tooltip or a hover draws now and then was
+        // made again each time, its glyphs rasterized again and its atlas page made again.
+        let now = std::time::Instant::now();
+        self.unused_since.retain(|k, _| !keep.contains(k));
+        for k in self.fonts.keys().filter(|k| !keep.contains(*k)) {
+            self.unused_since.entry(k.clone()).or_insert(now);
+        }
+        let gone: Vec<(String, u32)> = self
+            .unused_since
+            .iter()
+            .filter(|(_, since)| now.duration_since(**since) >= std::time::Duration::from_secs(10))
+            .map(|(k, _)| k.clone())
+            .collect();
         if gone.is_empty() {
             return;
+        }
+        for key in &gone {
+            self.unused_since.remove(key);
         }
         for key in gone {
             if let Some(handle) = self.fonts.remove(&key)
@@ -164,6 +242,7 @@ impl Host for EngineHost<'_> {
         let live: std::collections::HashSet<i32> = self.fonts.values().copied().collect();
         self.glyphs.retain(|(font, _), _| live.contains(font));
         self.offset_glyphs.retain(|(font, _, _), _| live.contains(font));
+        self.gray_glyphs.retain(|(font, _, _), _| live.contains(font));
     }
 
     fn snap(&self, v: f32) -> f32 {
@@ -186,9 +265,40 @@ impl Host for EngineHost<'_> {
         Some((g, whole + g.bearing_x))
     }
 
+    fn blurs_layers(&self) -> bool {
+        // The engine's UI shader blurs (mode 8: engine_ui_shader_modes 9 or more), as the renderer decides it.
+        std::env::var("FROG_UI_FILTER_COMPOSITE").as_deref() != Ok("0")
+            && self.e.optional.engine_ui_shader_modes.is_some_and(|modes| unsafe { modes() } >= 9)
+    }
+
+    fn place_glyph_variant(&mut self, font_file: &str, size: f32, codepoint: u32, pen_x: f32, grayscale: bool) -> Option<(Glyph, f32)> {
+        // In grayscale inside a filtered layer, as Edge draws it (the C# host's CachedFont.PlaceGlyph(c, pen, grayscale));
+        // a face not drawn corrected is grayscale already, and an engine without glyph variants gives the glyph itself.
+        let font = if grayscale { self.font(font_file, size) } else { -1 };
+        if font < 0 || !self.is_corrected(font) || self.e.optional.font_get_glyph_info_variant.is_none() {
+            return self.place_glyph(font_file, size, codepoint, pen_x);
+        }
+        let quarter_pens = self.scale == 1.0;
+        let (mut pixel, mut offset) = (0f32, 0i32);
+        if quarter_pens {
+            let pen = pen_x + 0.125;
+            pixel = pen.floor();
+            offset = (((pen - pixel) * 4.0) as i32).clamp(0, 3);
+        }
+        let g = self.gray_glyph(font, codepoint, offset)?;
+        Some((g, if quarter_pens { pixel + g.bearing_x } else { self.snap(pen_x + g.bearing_x) }))
+    }
+
     fn text_corrected(&mut self, font_file: &str, size: f32) -> bool {
         let font = self.font(font_file, size);
         font >= 0 && self.is_corrected(font)
+    }
+
+    fn texture_is_color(&mut self, texture: u32) -> bool {
+        // Asked of the engine each time (a lock and a lookup): a coverage page given back may lend its texture to a colour
+        // page later, which a cache would miss.
+        // SAFETY: any texture name may be asked.
+        texture != 0 && self.e.optional.font_texture_is_color.is_some_and(|f| unsafe { f(texture) } == 1)
     }
 
     fn glyph(&mut self, font_file: &str, size: f32, codepoint: u32) -> Option<Glyph> {
@@ -232,6 +342,17 @@ impl Host for EngineHost<'_> {
 
     fn image_size(&self, key: &str) -> Option<(u32, u32)> {
         self.images.size(key)
+    }
+
+    fn image_pending(&self, key: &str) -> bool {
+        self.images.pending(key)
+    }
+
+    fn forget_image(&mut self, key: &str) {
+        for texture in self.images.forget(key) {
+            // SAFETY: a texture this host uploaded, drawn from no more (the draw list is being made without it).
+            unsafe { (self.e.texture_delete)(texture, self.window) };
+        }
     }
 
     fn has_image(&self, key: &str) -> bool {

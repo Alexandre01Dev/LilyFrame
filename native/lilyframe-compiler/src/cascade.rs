@@ -41,6 +41,8 @@ pub struct Cascaded {
 
 struct Entry {
     selector: Complex,
+    /// What the selector requires of the subject's ancestors (`selector::ancestor_keys`): the ancestor filter.
+    ancestor_keys: Box<[(u8, selector::Name)]>,
     declarations: Rc<Vec<Rc<Declaration>>>,
     origin: Origin,
     layer: Rc<[i32]>,
@@ -71,6 +73,8 @@ struct SheetState {
     order: i32,
     unsupported: HashSet<String>,
     warnings: Vec<String>,
+    /// How many of the cascade's @font-face faces it had (they are only added to).
+    font_faces: usize,
 }
 
 /// What a page's stylesheets made in its cascade, kept from one compilation of the page to the next (a page compiled
@@ -82,6 +86,7 @@ pub struct CascadeSeed {
     /// The cascade's state after each input.
     states: Vec<SheetState>,
     entries: Vec<Rc<Entry>>,
+    font_faces: Vec<(String, Vec<String>)>,
     index: Option<Rc<RuleIndex>>,
     stateful: Option<Rc<RuleIndex>>,
     conditional: Option<Rc<RuleIndex>>,
@@ -111,12 +116,128 @@ pub struct Cascade {
     /// its next siblings', as before.
     state_reach_unbounded: bool,
     state_reach: HashMap<ElementId, (bool, bool)>,
+    /// The rules naming each id, class and attribute (kinds 1, 2, 3 at 0, 1, 2) in a compound (`invalidation`); None
+    /// until first asked.
+    invalidation_index: Option<[HashMap<selector::Name, Vec<u32>>; 3]>,
+    /// What a change of each reaches, found once asked.
+    invalidation_cache: [HashMap<selector::Name, Rc<Invalidation>>; 3],
     /// Valid CSS the compiler cannot evaluate yet, once in the stylesheets.
     pub unsupported: HashSet<String>,
     /// What the browser drops: invalid selectors and the like.
     pub warnings: Vec<String>,
     /// The page's @keyframes by name: their keyframes as style rules (selectors, declarations) whose selectors are offsets.
     pub keyframes: HashMap<String, Vec<(String, Vec<crate::css_parser::Declaration>)>>,
+    /// The page's @counter-style rules by name, in the order first met (the last of a name wins, in its place), their
+    /// descriptors as written (the C# `CounterStyles`).
+    pub counter_styles: Vec<(String, Vec<crate::css_parser::Declaration>)>,
+    /// The style sheets' @font-face fonts: (face as the platform's are named, e.g. "codicon" or "inter bold italic",
+    /// its sources' addresses in order, as the sheet wrote them, rebased to the site's root).
+    pub font_faces: Vec<(String, Vec<String>)>,
+}
+
+/// What a change on an element can restyle under it (`Cascade::invalidation`): every element (`all`), or those of
+/// these types, ids or classes; and whether its next siblings and what is under them too.
+#[derive(Default, Debug, Clone)]
+pub struct Invalidation {
+    pub all: bool,
+    pub siblings: bool,
+    pub tags: HashSet<selector::Name>,
+    pub ids: HashSet<selector::Name>,
+    pub classes: HashSet<selector::Name>,
+}
+
+impl Invalidation {
+    /// Nothing under the element.
+    pub fn is_empty(&self) -> bool {
+        !self.all && self.tags.is_empty() && self.ids.is_empty() && self.classes.is_empty()
+    }
+
+    fn add(&mut self, other: &Invalidation) {
+        if self.all {
+            return;
+        }
+        if other.all {
+            self.all = true;
+            (self.tags, self.ids, self.classes) = Default::default();
+            return;
+        }
+        self.tags.extend(other.tags.iter().cloned());
+        self.ids.extend(other.ids.iter().cloned());
+        self.classes.extend(other.classes.iter().cloned());
+    }
+
+    /// Whether an element under the changed one may be restyled (a type in capitals, an SVG one, is not compared).
+    pub fn may_match(&self, element: &crate::html::Element) -> bool {
+        self.all
+            || self.tags.contains(element.local_name())
+            || element.tag.bytes().any(|b| b.is_ascii_uppercase())
+            || element.id().is_some_and(|i| self.ids.contains(i))
+            || element.attr("class").is_some_and(|c| crate::html::class_words(c).any(|w| self.classes.contains(w)))
+    }
+}
+
+/// The elements a selector's subject may be: by its type, id or class; any element when it names none.
+fn subject_of(selector: &Complex) -> Invalidation {
+    let mut subject = Invalidation::default();
+    for part in selector.compounds[selector.compounds.len() - 1].parts.iter() {
+        match part {
+            Simple::Type(n) if &**n != "*" => {
+                subject.tags.insert(n.clone());
+            }
+            Simple::Id(n) => {
+                subject.ids.insert(n.clone());
+            }
+            Simple::Class(n) => {
+                subject.classes.insert(n.clone());
+            }
+            _ => {}
+        }
+    }
+    subject.all = subject.is_empty();
+    subject
+}
+
+/// A rule's content, its place among the others aside: two rules alike (a style sheet parsed again) hash the same.
+fn content_hash(entry: &Entry) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    entry.source.hash(&mut h);
+    (entry.origin as u8).hash(&mut h);
+    entry.layer.hash(&mut h);
+    entry.conditions.hash(&mut h);
+    entry.unknown.hash(&mut h);
+    format!("{:?}", entry.selector.specificity).hash(&mut h);
+    entry.selector.compounds.len().hash(&mut h);
+    for d in entry.declarations.iter() {
+        (&d.property, &d.value, d.important).hash(&mut h);
+    }
+    h.finish()
+}
+
+/// The ids, classes and attributes' names a compound names (`compiler::structure`'s kinds 1, 2 and 3), those of the
+/// selector lists inside its pseudo-classes included; `unbounded` when one of those lists has a combinator or counts
+/// siblings (what it names may then be anywhere around the element).
+fn compound_features(compound: &selector::Compound, out: &mut Vec<(u8, selector::Name)>, unbounded: &mut bool) {
+    for part in compound.parts.iter() {
+        match part {
+            Simple::Id(n) => out.push((1, n.clone())),
+            Simple::Class(n) => out.push((2, n.clone())),
+            Simple::Attribute(a) => out.push((3, selector::intern(&a.name.to_ascii_lowercase()))),
+            Simple::Pseudo(p) => {
+                if let Some(list) = &p.selectors {
+                    for complex in &list.selectors {
+                        if complex.compounds.len() > 1 || p.name.starts_with("nth-") {
+                            *unbounded = true;
+                        }
+                        for inner in complex.compounds.iter() {
+                            compound_features(inner, out, unbounded);
+                        }
+                    }
+                }
+            }
+            Simple::Type(_) => {}
+        }
+    }
 }
 
 fn unlayered() -> Rc<[i32]> {
@@ -174,9 +295,13 @@ impl Cascade {
             state_ancestors: None,
             state_reach_unbounded: false,
             state_reach: HashMap::new(),
+            invalidation_index: None,
+            invalidation_cache: Default::default(),
             unsupported: HashSet::new(),
             warnings: Vec::new(),
             keyframes: HashMap::new(),
+            counter_styles: Vec::new(),
+            font_faces: Vec::new(),
         }
     }
 
@@ -201,6 +326,8 @@ impl Cascade {
             self.order = at.order;
             self.unsupported = at.unsupported.clone();
             self.warnings = at.warnings.clone();
+            // The faces of the stylesheets it shares, as when they were added (else the fonts would seem to change).
+            self.font_faces = seed.font_faces[..at.font_faces].to_vec();
             if common == inputs.len() && common == seed.inputs.len() {
                 (self.index, self.stateful, self.conditional) = (seed.index.clone(), seed.stateful.clone(), seed.conditional.clone());
             }
@@ -217,6 +344,7 @@ impl Cascade {
                 order: self.order,
                 unsupported: self.unsupported.clone(),
                 warnings: self.warnings.clone(),
+                font_faces: self.font_faces.len(),
             });
         }
         if common < inputs.len() || common < seed.inputs.len() {
@@ -225,6 +353,7 @@ impl Cascade {
         seed.inputs = inputs;
         seed.states = states;
         seed.entries = self.entries.clone();
+        seed.font_faces = self.font_faces.clone();
     }
 
     /// Gives the seed this cascade's rule indexes (built while the page was compiled), for the next compilation that
@@ -362,7 +491,80 @@ impl Cascade {
                     self.unsupported.insert("@property (registered custom properties)".into());
                 }
                 Rule::At { .. } => {}
+                Rule::FontFace { declarations } => self.font_face(declarations),
+                Rule::CounterStyle { name, descriptors } => {
+                    // A name of its own (CSS Counter Styles 3 §3): not none, not a CSS-wide keyword, not decimal or disc.
+                    let name = name.trim();
+                    let lower = crate::compiler::lower_invariant(name);
+                    if !name.is_empty()
+                        && !name.contains(' ')
+                        && !matches!(
+                            lower.as_str(),
+                            "none" | "decimal" | "disc" | "initial" | "inherit" | "unset" | "default" | "revert" | "revert-layer"
+                        )
+                    {
+                        match self.counter_styles.iter_mut().find(|(key, _)| key == name) {
+                            Some(entry) => entry.1 = descriptors.clone(),
+                            None => self.counter_styles.push((name.to_string(), descriptors.clone())),
+                        }
+                    }
+                }
             }
+        }
+    }
+
+    /// An @font-face rule: its family, weight and style named as the platform's faces are, and its first TrueType,
+    /// OpenType, WOFF 1.0 or WOFF 2.0 source, its CSS escapes read (VS Code's `CSS.escape`d `file\:\/\/\/…`): a WOFF
+    /// is decoded to its sfnt when the site's faces are registered (`woff::font_file`).
+    fn font_face(&mut self, declarations: &[crate::css_parser::Declaration]) {
+        let value = |name: &str| declarations.iter().rev().find(|d| d.property == name).map(|d| d.value.trim().to_string());
+        let Some(family) = value("font-family") else { return };
+        let family = crate::compiler::lower_invariant(family.trim_matches(['"', '\'']).trim());
+        let Some(src) = value("src") else { return };
+        let weight = value("font-weight")
+            .map(|w| match w.split_whitespace().next().unwrap_or("400") {
+                "bold" | "bolder" => 700,
+                "normal" | "lighter" => 400,
+                n => n.parse::<i32>().unwrap_or(400),
+            })
+            .unwrap_or(400);
+        let italic = value("font-style").is_some_and(|s| s.starts_with("italic") || s.starts_with("oblique"));
+        // Every source of a format the host reads, in order: the first that loads is the face's (as a browser falls
+        // back to the next source when one fails).
+        let mut files = Vec::new();
+        for part in src.split(',') {
+            let part = part.trim();
+            let Some(open) = part.find("url(") else { continue };
+            let Some(close) = part[open..].find(')') else { continue };
+            let address = css_unescape(part[open + 4..open + close].trim().trim_matches(['"', '\'']));
+            let format = part.to_ascii_lowercase();
+            let lower = address.to_ascii_lowercase();
+            let path = lower.split(['?', '#']).next().unwrap_or("");
+            // Its format() by its exact name: truetype, opentype, woff (WOFF 1.0) or woff2 (WOFF 2.0), their -variations
+            // too; embedded-opentype (an .eot, which only names "opentype" inside it) and svg are not read. Without
+            // format(), by its file's extension: .ttf, .otf, .woff or .woff2 (the C# host's CssCascade).
+            let named = format.find("format(").map(|at| {
+                let rest = &format[at + 7..];
+                rest[..rest.find(')').unwrap_or(rest.len())].trim().trim_matches(['"', '\'']).trim().to_string()
+            });
+            let readable = match &named {
+                Some(name) => matches!(
+                    name.as_str(),
+                    "truetype" | "opentype" | "truetype-variations" | "opentype-variations" | "woff" | "woff-variations" | "woff2"
+                        | "woff2-variations"
+                ),
+                None => path.ends_with(".ttf") || path.ends_with(".otf") || path.ends_with(".woff") || path.ends_with(".woff2"),
+            };
+            if readable {
+                files.push(address);
+            }
+        }
+        if files.is_empty() {
+            return;
+        }
+        let face = format!("{family}{}{}", if weight >= 600 { " bold" } else { "" }, if italic { " italic" } else { "" });
+        if !self.font_faces.iter().any(|(f, _)| *f == face) {
+            self.font_faces.push((face, files));
         }
     }
 
@@ -384,6 +586,7 @@ impl Cascade {
         let entry_source: Rc<str> = Rc::from(format!("{source}: {selectors}"));
         for selector in list.selectors {
             self.entries.push(Rc::new(Entry {
+                ancestor_keys: selector::ancestor_keys(&selector),
                 selector,
                 declarations: declarations.clone(),
                 origin,
@@ -398,6 +601,8 @@ impl Cascade {
         self.stateful = None;
         self.conditional = None;
         self.all_conditions = None;
+        self.invalidation_index = None;
+        self.invalidation_cache = Default::default();
     }
 
     fn import(&mut self, prelude: &str, origin: Origin, layer_name: Option<&str>) {
@@ -440,9 +645,22 @@ impl Cascade {
             self.index = Some(Rc::new(RuleIndex::new(&self.entries, (0..self.entries.len()).collect())));
         }
         let candidates = self.index.as_ref().unwrap().candidates(dom, element);
+        // The ancestor filter: the element's ancestors' keys once, each rule needing one they lack passed over.
+        let mut ancestors = None;
         for candidate in candidates {
+            let keys = &self.entries[candidate].ancestor_keys;
+            if !keys.is_empty() {
+                let set = ancestors.get_or_insert_with(|| selector::ancestors_of(dom, element));
+                if keys.iter().any(|(kind, name)| !set.contains(&(*kind, &**name))) {
+                    continue;
+                }
+            }
             let conditions = self.entries[candidate].conditions.clone();
             if !conditions.is_empty() && !self.holds(&conditions) {
+                continue;
+            }
+            // The browser's stylesheet styles HTML (and SVG, MathML) elements, not an XML page's foreign ones.
+            if self.entries[candidate].origin == Origin::UserAgent && dom[element].is_foreign() {
                 continue;
             }
             let entry = &self.entries[candidate];
@@ -880,11 +1098,116 @@ impl Cascade {
         reach
     }
 
+    /// What a change of these (kind 1 an id, 2 a class, 3 an attribute's name, as `compiler::structure` finds them) on an
+    /// element can restyle besides the element itself, as a browser's invalidation sets: for every rule naming one in a
+    /// compound before a descendant or child combinator, the elements under it its subject may be (by its type, id or
+    /// class; any of them when it names none); before a sibling combinator, the next siblings and what is under them.
+    /// Named in a selector list inside a pseudo-class with a combinator or a sibling count (`:is(.a .b)`,
+    /// `:nth-child(2 of .a)`), anything around it.
+    pub fn invalidation(&mut self, features: &[(u8, String)]) -> Invalidation {
+        if self.invalidation_index.is_none() {
+            let mut index: [HashMap<selector::Name, Vec<u32>>; 3] = Default::default();
+            let mut found = Vec::new();
+            for (i, entry) in self.entries.iter().enumerate() {
+                if entry.unknown.is_some() {
+                    continue;
+                }
+                for compound in entry.selector.compounds.iter() {
+                    found.clear();
+                    compound_features(compound, &mut found, &mut false);
+                    for (kind, name) in found.drain(..) {
+                        let rules = index[kind as usize - 1].entry(name).or_default();
+                        if rules.last() != Some(&(i as u32)) {
+                            rules.push(i as u32);
+                        }
+                    }
+                }
+            }
+            self.invalidation_index = Some(index);
+        }
+        let mut out = Invalidation::default();
+        for (kind, name) in features {
+            let k = *kind as usize - 1;
+            // A name no rule has reaches nothing.
+            let Some((key, rules)) = self.invalidation_index.as_ref().unwrap()[k].get_key_value(name.as_str()) else { continue };
+            let reach = match self.invalidation_cache[k].get(name.as_str()) {
+                Some(r) => r.clone(),
+                None => {
+                    let (key, rules) = (key.clone(), rules.clone());
+                    let r = Rc::new(self.reach_of(*kind, &key, &rules));
+                    self.invalidation_cache[k].insert(key, r.clone());
+                    r
+                }
+            };
+            out.siblings |= reach.siblings;
+            out.add(&reach);
+        }
+        out
+    }
+
+    /// What going from `before`'s rules to this cascade's can restyle (its style sheets changed): the elements the
+    /// subjects of the rules added, removed, changed or moved may be, by their types, ids and classes (every element
+    /// when such a subject names none, or when the keyframes or the fonts changed). The rules the same in both, in the
+    /// same order, before and after what changed (shared through the seed, or parsed again alike) restyle nothing: an
+    /// element no other rule matches has the same rules in the same order. A `<style>` VS Code adds restyles what its
+    /// rules are about, not the page.
+    pub fn changed_since(&self, before: &Cascade) -> Invalidation {
+        let mut out = Invalidation::default();
+        if self.keyframes != before.keyframes || self.font_faces != before.font_faces {
+            out.all = true;
+            return out;
+        }
+        let (new, old) = (&self.entries, &before.entries);
+        let same = |a: &Rc<Entry>, b: &Rc<Entry>| Rc::ptr_eq(a, b) || content_hash(a) == content_hash(b);
+        let mut first = 0;
+        while first < new.len() && first < old.len() && same(&new[first], &old[first]) {
+            first += 1;
+        }
+        let mut last = 0;
+        while last < new.len() - first && last < old.len() - first && same(&new[new.len() - 1 - last], &old[old.len() - 1 - last]) {
+            last += 1;
+        }
+        for e in new[first..new.len() - last].iter().chain(&old[first..old.len() - last]) {
+            out.add(&subject_of(&e.selector));
+            if out.all {
+                return out;
+            }
+        }
+        out
+    }
+
+    /// What a change of one id, class or attribute reaches, from the rules naming it.
+    fn reach_of(&self, kind: u8, name: &str, rules: &[u32]) -> Invalidation {
+        let mut out = Invalidation::default();
+        let mut found = Vec::new();
+        for &i in rules {
+            let selector = &self.entries[i as usize].selector;
+            let last = selector.compounds.len() - 1;
+            for (c, compound) in selector.compounds.iter().enumerate() {
+                found.clear();
+                let mut unbounded = false;
+                compound_features(compound, &mut found, &mut unbounded);
+                if !found.iter().any(|(k, n)| *k == kind && &**n == name) {
+                    continue;
+                }
+                if unbounded {
+                    (out.all, out.siblings) = (true, true);
+                    return out;
+                }
+                out.siblings |= c < last && selector.combinators[c..].iter().any(|&k| k == b'+' || k == b'~');
+                if c < last && selector.combinators[c..].iter().any(|&k| k == b' ' || k == b'>') {
+                    out.add(&subject_of(selector));
+                }
+            }
+        }
+        out
+    }
+
     /// Whether the state rule `rule` applies to `element` in the current state and viewport.
     pub fn state_rule_matches(&mut self, rule: usize, dom: &Dom, element: ElementId) -> bool {
         let entry_index = self.stateful().rules[rule];
         let conditions = self.entries[entry_index].conditions.clone();
-        if !conditions.is_empty() && !self.holds(&conditions) {
+        if !conditions.is_empty() && !self.holds(&conditions) || (self.entries[entry_index].origin == Origin::UserAgent && dom[element].is_foreign()) {
             return false;
         }
         let mut why = None;
@@ -992,6 +1315,17 @@ fn find_word(text: &str, word: &str, from: usize) -> Option<usize> {
         }
     }
     None
+}
+
+/// An address with its CSS escapes read as a CSS string's are (`\:` is `:`, `\2F ` is `/`); as it is without any.
+pub fn css_unescape(address: &str) -> String {
+    if !address.contains('\\') {
+        return address.to_string();
+    }
+    let mut text = String::new();
+    // Read as a string between two NULs (a character no address holds).
+    crate::compiler::pseudo::read_string(&format!("\0{address}\0"), 0, &mut text);
+    text
 }
 
 /// `^\s*(?:url\(\s*(?<q>['"]?)(?<url>[^'")]*)\k<q>\s*\)|(?<q2>['"])(?<url>[^'"]*)\k<q2>)`, ignoring case: the url
@@ -1294,7 +1628,7 @@ impl RuleIndex {
                 found.extend_from_slice(named);
             }
         }
-        if let Some(tagged) = self.by_tag.get(dom[element].tag.as_str()) {
+        if let Some(tagged) = self.by_tag.get(dom[element].local_name()) {
             found.extend_from_slice(tagged);
         }
         found.extend_from_slice(&self.anywhere);
@@ -1326,7 +1660,7 @@ impl RuleIndex {
             for name in Self::distinct_classes(dom, element) {
                 try_bucket(self.by_class.get(name));
             }
-            try_bucket(self.by_tag.get(dom[element].tag.as_str()));
+            try_bucket(self.by_tag.get(dom[element].local_name()));
             try_bucket(Some(&self.anywhere));
         });
         found.sort_unstable();

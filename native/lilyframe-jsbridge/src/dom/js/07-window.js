@@ -126,6 +126,41 @@
     if (!frameCallbacks.size && !renderingWanted) frameDue = null;
   }
 
+  // ---- atob and btoa (HTML's forgiving base64), the same on every engine (V8 and Bellard's QuickJS have none). ----
+
+  const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const BASE64_VALUES = new Int16Array(128).fill(-1);
+  for (let i = 0; i < 64; i++) BASE64_VALUES[BASE64.charCodeAt(i)] = i;
+  function btoaImpl(data) {
+    const s = String(data);
+    let out = '';
+    for (let i = 0; i < s.length; i += 3) {
+      const a = s.charCodeAt(i), b = s.charCodeAt(i + 1), c = s.charCodeAt(i + 2);
+      if (a > 255 || b > 255 || c > 255) throw fail('InvalidCharacterError', 'The string to be encoded contains characters outside of the Latin1 range.');
+      const n = (a << 16) | ((b || 0) << 8) | (c || 0);
+      out += BASE64[n >> 18] + BASE64[(n >> 12) & 63] + (i + 1 < s.length ? BASE64[(n >> 6) & 63] : '=') + (i + 2 < s.length ? BASE64[n & 63] : '=');
+    }
+    return out;
+  }
+  function atobImpl(data) {
+    let s = String(data).replace(/[\t\n\f\r ]/g, '');
+    if (s.length % 4 === 0) s = s.replace(/==?$/, '');
+    if (s.length % 4 === 1 || /[^A-Za-z0-9+/]/.test(s)) throw fail('InvalidCharacterError', 'The string to be decoded is not correctly encoded.');
+    const parts = [];
+    let acc = 0, bits = 0, chunk = '';
+    for (let i = 0; i < s.length; i++) {
+      acc = (acc << 6) | BASE64_VALUES[s.charCodeAt(i)];
+      bits += 6;
+      if (bits >= 8) {
+        bits -= 8;
+        chunk += String.fromCharCode((acc >> bits) & 255);
+        if (chunk.length >= 8192) { parts.push(chunk); chunk = ''; }
+      }
+    }
+    parts.push(chunk);
+    return parts.join('');
+  }
+
   // ---- structuredClone (the serializable types). ----
 
   function structuredCloneValue(value, memory = new Map()) {
@@ -187,25 +222,28 @@
   // ---- MessageChannel, MessagePort, BroadcastChannel, window.postMessage. ----
 
   const portState = new WeakMap();
+  // A message cloned for the realm that receives it (the workers' module sets it; within one realm, a clone).
+  let messageInto = (message, transfer) => ({ data: structuredCloneValue(message), ports: [] });
+  // The realm a port is used in (a worker's when it was transferred to it, or made there): what it receives is that realm's.
+  const portRealm = (port, realm) => { const s = portState.get(port); if (s) s.realm = realm; };
   class MessagePort extends EventTarget {
     constructor() {
       if (!allowConstruct) throw new TypeError('Illegal constructor');
       super();
-      portState.set(this, { other: null, started: false, queue: [], closed: false });
+      portState.set(this, { other: null, started: false, queue: [], closed: false, realm: G });
     }
     postMessage(message, transfer) {
-      void transfer;
       const s = portState.get(this);
       if (s.closed || !s.other) return;
-      const data = structuredCloneValue(message);
       const target = s.other;
-      queueTask(() => deliverPort(target, data));
+      const { data, ports } = messageInto(message, transfer, portState.get(target).realm || G);
+      queueTask(() => deliverPort(target, data, ports));
     }
     start() {
       const s = portState.get(this);
       if (s.started) return;
       s.started = true;
-      for (const data of s.queue.splice(0)) queueTask(() => deliverPort(this, data));
+      for (const [data, ports] of s.queue.splice(0)) queueTask(() => deliverPort(this, data, ports));
     }
     close() { const s = portState.get(this); s.closed = true; if (s.other) portState.get(s.other).other = null; s.other = null; }
     get onmessage() { return handlerOf(this, 'message'); }
@@ -213,11 +251,11 @@
     get onmessageerror() { return handlerOf(this, 'messageerror'); }
     set onmessageerror(v) { setHandler(this, 'messageerror', v); }
   }
-  function deliverPort(port, data) {
+  function deliverPort(port, data, ports = []) {
     const s = portState.get(port);
     if (s.closed) return;
-    if (!s.started) { s.queue.push(data); return; }
-    fireEvent(port, new MessageEvent('message', { data }));
+    if (!s.started) { s.queue.push([data, ports]); return; }
+    fireEvent(port, new MessageEvent('message', { data, ports }));
   }
   const channelPorts = new WeakMap();
   class MessageChannel {
@@ -882,7 +920,7 @@
       queueTask(() => {
         const bytes = blobData.get(blob).bytes;
         this.result = how === 'text' ? new TextDecoderImpl().decode(bytes) : how === 'buffer' ? bytes.slice().buffer
-          : how === 'url' ? `data:${blob.type || 'application/octet-stream'};base64,` + btoa(String.fromCharCode(...bytes)) : String.fromCharCode(...bytes);
+          : how === 'url' ? `data:${blob.type || 'application/octet-stream'};base64,` + btoaImpl(String.fromCharCode(...bytes)) : String.fromCharCode(...bytes);
         this.readyState = 2;
         fireEvent(this, new ProgressEvent('load', { lengthComputable: true, loaded: bytes.length, total: bytes.length }));
         fireEvent(this, new ProgressEvent('loadend', { lengthComputable: true, loaded: bytes.length, total: bytes.length }));
@@ -901,6 +939,42 @@
     set onerror(v) { setHandler(this, 'error', v); }
   }
   constants(FileReader, { EMPTY: 0, LOADING: 1, DONE: 2 });
+
+  // ---- ClipboardItem (the Async Clipboard API): its text goes through the host's clipboard. ----
+  const clipboardItems = new WeakMap();
+  class ClipboardItem {
+    constructor(items, options = {}) {
+      if (items === null || typeof items !== 'object')
+        throw new TypeError("Failed to construct 'ClipboardItem': The provided value is not of type 'record<DOMString, (Blob or DOMString or Promise)>'.");
+      const entries = Object.entries(items);
+      if (entries.length === 0) throw new TypeError("Failed to construct 'ClipboardItem': Empty dictionary argument");
+      const style = options && options.presentationStyle !== undefined ? String(options.presentationStyle) : 'unspecified';
+      clipboardItems.set(this, { items: new Map(entries), presentationStyle: style });
+    }
+    get types() { return Object.freeze([...clipboardItems.get(this).items.keys()]); }
+    get presentationStyle() { return clipboardItems.get(this).presentationStyle; }
+    getType(type) {
+      const items = clipboardItems.get(this).items;
+      if (!items.has(type)) return Promise.reject(new DOMException(`The type '${type}' was not found`, 'NotFoundError'));
+      return Promise.resolve(items.get(type)).then((v) => (v instanceof Blob ? v : new Blob([String(v)], { type })));
+    }
+    static supports(type) { return ['text/plain', 'text/html', 'image/png'].includes(type) || String(type).startsWith('web '); }
+  }
+  Object.defineProperty(ClipboardItem.prototype, Symbol.toStringTag, { value: 'ClipboardItem', configurable: true });
+  // write: the first item's text/plain to the host's clipboard (the host keeps text); read: that text as one item.
+  const clipboardWrite = async (items) => {
+    for (const item of items || []) {
+      if (item instanceof ClipboardItem && item.types.includes('text/plain')) {
+        // A data promise rejected (VS Code cancels the one it makes on each key press): NotAllowedError, as browsers say.
+        let text;
+        try { text = await (await item.getType('text/plain')).text(); } catch { throw new DOMException('Write permission denied.', 'NotAllowedError'); }
+        hostCall('clipboard.write', text);
+        return;
+      }
+    }
+  };
+  const clipboardRead = async () => [new ClipboardItem({ 'text/plain': new Blob([hostCall('clipboard.read') ?? ''], { type: 'text/plain' }) })];
+
   const formEntries = new WeakMap();
   class FormData {
     constructor(form, submitter) {
@@ -1161,14 +1235,14 @@
     if (url.startsWith('data:')) {
       const m = /^data:([^,]*?)(;base64)?,(.*)$/s.exec(url);
       if (!m) return null;
-      const data = m[2] ? Uint8Array.from(atob(m[3]), (c) => c.charCodeAt(0)) : percentDecodeBytes(m[3]);
+      const data = m[2] ? Uint8Array.from(atobImpl(m[3]), (c) => c.charCodeAt(0)) : percentDecodeBytes(m[3]);
       return { status: 200, statusText: 'OK', headers: { 'content-type': m[1] || 'text/plain;charset=US-ASCII' }, bytes: data };
     }
     const h = {};
     for (const [k, v] of headers) h[k] = v;
     const r = hostJson('fetch', { url, method, headers: h, body: bytes === null ? null : new TextDecoderImpl().decode(bytes) });
     if (!r) return null;
-    const body = r.body64 !== undefined ? Uint8Array.from(atob(r.body64), (c) => c.charCodeAt(0)) : new TextEncoderImpl().encode(r.body ?? '');
+    const body = r.body64 !== undefined ? Uint8Array.from(atobImpl(r.body64), (c) => c.charCodeAt(0)) : new TextEncoderImpl().encode(r.body ?? '');
     return { status: r.status ?? 200, statusText: r.statusText ?? '', headers: r.headers || {}, bytes: body, url: r.url };
   }
   function fetch(input, init) {
@@ -2128,15 +2202,16 @@
   };
 
   const navigatorObject = Object.freeze(Object.create(Object.create(Object.prototype, { [Symbol.toStringTag]: { value: 'Navigator', configurable: true } }), Object.getOwnPropertyDescriptors({
-    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) LilyFrame/1.0 Safari/537.36',
-    appName: 'Netscape', appCodeName: 'Mozilla', appVersion: '5.0 (Windows NT 10.0; Win64; x64)', product: 'Gecko', productSub: '20030107',
-    vendor: '', vendorSub: '', platform: 'Win32', language: 'fr-FR', languages: Object.freeze(['fr-FR', 'fr', 'en']), onLine: true,
+    // As Chromium says it on the machine (macOS keeps "Intel Mac OS X 10_15_7" on every Mac, Apple silicon included).
+    userAgent: `Mozilla/5.0 (${lilyMacintosh ? 'Macintosh; Intel Mac OS X 10_15_7' : 'Windows NT 10.0; Win64; x64'}) AppleWebKit/537.36 (KHTML, like Gecko) LilyFrame/1.0 Safari/537.36`,
+    appName: 'Netscape', appCodeName: 'Mozilla', appVersion: `5.0 (${lilyMacintosh ? 'Macintosh; Intel Mac OS X 10_15_7' : 'Windows NT 10.0; Win64; x64'})`, product: 'Gecko', productSub: '20030107',
+    vendor: '', vendorSub: '', platform: lilyMacintosh ? 'MacIntel' : 'Win32', language: 'fr-FR', languages: Object.freeze(['fr-FR', 'fr', 'en']), onLine: true,
     cookieEnabled: true, hardwareConcurrency: 4, maxTouchPoints: 0, doNotTrack: null, webdriver: false, pdfViewerEnabled: false,
     deviceMemory: 8,
     clipboard: Object.freeze({
       writeText: (t) => { hostCall('clipboard.write', String(t)); return Promise.resolve(); },
       readText: () => Promise.resolve(hostCall('clipboard.read') ?? ''),
-      write: () => Promise.resolve(), read: () => Promise.resolve([]),
+      write: clipboardWrite, read: clipboardRead,
     }),
     permissions: Object.freeze({ query: (d) => Promise.resolve({ name: d && d.name, state: 'prompt', onchange: null, addEventListener() {}, removeEventListener() {} }) }),
     storage: Object.freeze({ estimate: () => Promise.resolve({ usage: 0, quota: 0 }), persist: () => Promise.resolve(false), persisted: () => Promise.resolve(false) }),

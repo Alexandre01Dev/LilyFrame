@@ -47,7 +47,11 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
             display = "none";
         }
     }
-    if blockify {
+    // An absolute or fixed box that was inline or inline-block goes as inline-block: the core places its static position
+    // on its line (the C# host's 529e75d5).
+    if (c.position == "absolute" || c.position == "fixed") && matches!(display, "inline" | "inline-block") {
+        display = "inline-block";
+    } else if blockify {
         display = match display {
             "inline" | "inline-block" | "list-item" => "block",
             "inline-flex" => "flex",
@@ -128,11 +132,14 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
             s.inset = UiEdgeLengths::Auto;
         }
     }
+    // Border widths snapped as Edge 158 snaps them at a device pixel ratio of 1: over 0 and under 1 px is 1, more is
+    // floored.
+    let snap = |w: f64| if w <= 0.0 { 0.0 } else if w < 1.0 { 1.0 } else { (w + 1e-9).floor() };
     s.border = UiEdges::new(
-        if c.styled_left { c.border_left } else { 0.0 },
-        if c.styled_top { c.border_top } else { 0.0 },
-        if c.styled_right { c.border_right } else { 0.0 },
-        if c.styled_bottom { c.border_bottom } else { 0.0 },
+        snap(if c.styled_left { c.border_left } else { 0.0 }),
+        snap(if c.styled_top { c.border_top } else { 0.0 }),
+        snap(if c.styled_right { c.border_right } else { 0.0 }),
+        snap(if c.styled_bottom { c.border_bottom } else { 0.0 }),
     );
     // Paint containment clips what overflows its padding box, as overflow: clip (here hidden, which the core clips).
     if c.paint_contained && c.overflow_x == "visible" && c.overflow_y == "visible" {
@@ -184,13 +191,18 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
     {
         s.transform = transform.to_ui();
     }
+    // text-indent (document ABI 38), inherited: the core indents the first line of a block container's content by it.
+    // It goes with the strut fields; a box sent without a font sends none (the host's document).
+    s.text_indent = super::build::text_indent_of(c).unwrap_or(UiLength::Auto);
     c.style = s.into();
     s
 }
 
 /// `start` and `end` follow the writing mode, `flex-start` and `flex-end` the flex lines: a logical keyword on a
 /// reversed axis is the other flex one (start on row-reverse is flex-end); on a column's main axis, left and right are
-/// start (CSS Box Alignment 3 §6.1).
+/// start (CSS Box Alignment 3 §6.1). Left and right are physical: in a right-to-left row, left is the end (and in a grid,
+/// justify-items' and justify-self's left and right are the end and the start); in a vertical writing mode they are
+/// start.
 fn logical_alignment(c: &Computed, s: &mut UiStyle, parent: &Computed) {
     let flipped = |a: UiAlign| {
         if a == UiAlign::FlexStart {
@@ -202,8 +214,12 @@ fn logical_alignment(c: &Computed, s: &mut UiStyle, parent: &Computed) {
         }
     };
     if c.has(LOGICAL_JUSTIFY) {
-        if (s.direction == UiFlexDirection::Column || s.direction == UiFlexDirection::ColumnReverse) && c.justify_keyword.as_deref() == Some("right") {
+        let across = s.direction == UiFlexDirection::Column || s.direction == UiFlexDirection::ColumnReverse || c.writing_mode != "horizontal-tb";
+        let keyword = c.justify_keyword.as_deref();
+        if across && keyword == Some("right") {
             s.justify_content = UiJustifyContent::FlexStart;
+        } else if !across && c.direction == "rtl" && matches!(keyword, Some("left" | "right")) {
+            s.justify_content = if keyword == Some("left") { UiJustifyContent::FlexEnd } else { UiJustifyContent::FlexStart };
         }
         if s.direction == UiFlexDirection::RowReverse || s.direction == UiFlexDirection::ColumnReverse {
             s.justify_content = if s.justify_content == UiJustifyContent::FlexStart { UiJustifyContent::FlexEnd } else { UiJustifyContent::FlexStart };
@@ -211,6 +227,17 @@ fn logical_alignment(c: &Computed, s: &mut UiStyle, parent: &Computed) {
     }
     if c.has(LOGICAL_ITEMS) && s.wrap == UiFlexWrap::WrapReverse {
         s.align_items = flipped(s.align_items);
+    }
+    // left or right on the inline axis of the alignment container (its writing mode and direction), safe kept.
+    let physical = |justify: UiJustify, side: &str, writing_mode: &str, direction: &str| {
+        let start = writing_mode != "horizontal-tb" || (side == "left") != (direction == "rtl");
+        UiJustify((if start { UiJustify::Start } else { UiJustify::End }).0 | (justify.0 & UiJustify::Safe.0))
+    };
+    if let Some(items) = c.justify_items_side {
+        s.justify_items = physical(s.justify_items, items, &c.writing_mode, &c.direction);
+    }
+    if let Some(side) = c.justify_self_side {
+        s.justify_self = physical(s.justify_self, side, &parent.writing_mode, &parent.direction);
     }
     if c.has(LOGICAL_CONTENT) && s.wrap == UiFlexWrap::WrapReverse {
         s.align_content = if s.align_content == UiAlignContent::FlexStart {

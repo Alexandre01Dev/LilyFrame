@@ -2,7 +2,7 @@
 //! `ResolveUnits`, `FontSizeKind`, `GenericFamilyChange`, and `ApplyDeclarations` from the pseudo-elements file).
 
 use super::{lower_invariant, Compilation, IGNORED, INHERITED, INVALID_PREFIX};
-use crate::computed::{Computed, LineHeightKind, LOGICAL_CONTENT, LOGICAL_ITEMS, LOGICAL_JUSTIFY, LOGICAL_SELF};
+use crate::computed::{Computed, CustomProperties, LineHeightKind, LOGICAL_CONTENT, LOGICAL_ITEMS, LOGICAL_JUSTIFY, LOGICAL_SELF};
 use crate::css_parser::Declaration;
 use crate::node::GridLine;
 use crate::number::parse_double;
@@ -50,27 +50,40 @@ impl Compilation {
         not_drawn: &mut HashSet<String>,
         is_root_element: bool,
     ) {
+        // Custom properties inherit: unset is inherit; initial is the guaranteed-invalid value (none). The element's own
+        // declarations are a layer over what it inherits (shared, not copied).
+        let mut own: Option<BTreeMap<String, Option<String>>> = None;
         for d in list.iter().filter(|d| d.property.starts_with("--")) {
-            // Custom properties inherit: unset is inherit; initial is the guaranteed-invalid value (none).
             let value = d.value.trim();
-            let custom = Rc::make_mut(&mut c.custom);
-            match lower_invariant(value).as_str() {
-                "initial" => {
-                    custom.remove(&d.property);
-                }
-                "inherit" | "unset" => match parent.custom.get(&d.property) {
-                    Some(inherited) => {
-                        custom.insert(d.property.clone(), inherited.clone());
-                    }
-                    None => {
-                        custom.remove(&d.property);
-                    }
-                },
-                _ => {
-                    custom.insert(d.property.clone(), value.to_string());
-                }
-            }
+            let own = own.get_or_insert_with(BTreeMap::new);
+            let now = match lower_invariant(value).as_str() {
+                "initial" => None,
+                "inherit" | "unset" => parent.custom.get(&d.property).map(str::to_string),
+                _ => Some(value.to_string()),
+            };
+            own.insert(d.property.clone(), now);
         }
+        if let Some(own) = own {
+            c.custom = self.custom_layer(&c.custom, own);
+        }
+        // A font shorthand with a var() (expand kept it whole): split now that the custom properties are known, in its
+        // place, so that a longhand after it still wins (font: var(--body); font-size: 10px). Invalid at computed-value
+        // time: unset (CSS Variables 1 §3).
+        let split: Vec<Declaration>;
+        let list: &[Declaration] = if list.iter().any(|d| d.property == "font") {
+            let mut out = Vec::with_capacity(list.len() + 8);
+            for d in list {
+                if d.property != "font" {
+                    out.push(d.clone());
+                    continue;
+                }
+                out.extend(self.font_longhands_now(c, d, sink));
+            }
+            split = out;
+            &split
+        } else {
+            list
+        };
         // The writing mode before anything (the logical properties map in it), the family before the size, the size's
         // change with the generic family, then the line height.
         for d in list.iter().filter(|d| d.property == "writing-mode" || d.property == "direction") {
@@ -92,8 +105,35 @@ impl Compilation {
         }
     }
 
+    /// A font shorthand's longhands with its var() substituted from the element's custom properties; invalid at
+    /// computed-value time, unset's.
+    fn font_longhands_now(&mut self, c: &Computed, d: &Declaration, sink: &mut HashSet<String>) -> Vec<Declaration> {
+        let value = self.substitute(&d.value, &c.custom, 0).unwrap_or_else(|| "unset".into());
+        super::compute::font_longhands(d, &value, sink, &mut self.warnings)
+            .or_else(|| super::compute::font_longhands(d, "unset", sink, &mut self.warnings))
+            .unwrap_or_default()
+    }
+
     pub(crate) fn apply(&mut self, c: &mut Computed, parent: &Computed, d: &Declaration, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>, is_root_element: bool) {
         let property = crate::values::logical_to_physical_in(&d.property, &c.writing_mode, &c.direction);
+        // pointer-events (inherited): none keeps the box from the pointer (its children still may be its targets); the
+        // SVG keywords other than none are auto for a box.
+        if property == "pointer-events" {
+            c.pointer_none = match lower_invariant(d.value.trim()).as_str() {
+                "none" => true,
+                "inherit" | "unset" | "revert" | "revert-layer" => parent.pointer_none,
+                _ => false,
+            };
+            return;
+        }
+        // A font shorthand with a var() (expand kept it whole): its values substituted, then its longhands applied in its
+        // place (CSS Variables 1 §3: a shorthand's pending substitution). Invalid at computed-value time: unset.
+        if property == "font" {
+            for longhand in self.font_longhands_now(c, d, sink) {
+                self.apply(c, parent, &longhand, sink, not_drawn, is_root_element);
+            }
+            return;
+        }
         // visibility hides without moving a box, but collapse takes a flex item out of its line.
         if property == "visibility" && d.value.to_ascii_lowercase().contains("collapse") {
             sink.insert("visibility: collapse".into());
@@ -190,8 +230,32 @@ impl Compilation {
     }
 
     /// Replaces every `var(--name, fallback)`; None when one cannot be (no value, no fallback, a cycle).
-    pub(crate) fn substitute(&self, value: &str, custom: &BTreeMap<String, String>, depth: i32) -> Option<String> {
+    pub(crate) fn substitute(&self, value: &str, custom: &CustomProperties, depth: i32) -> Option<String> {
         substitute(value, custom, depth)
+    }
+
+    /// An element's custom properties: its own declarations over what it inherits, the same layer as before when they
+    /// are the same over the same layer (an element restyled keeps it: what inherits from it compares equal at once).
+    pub(crate) fn custom_layer(&mut self, inherited: &Rc<CustomProperties>, own: BTreeMap<String, Option<String>>) -> Rc<CustomProperties> {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (Rc::as_ptr(inherited) as usize).hash(&mut h);
+        own.hash(&mut h);
+        let key = h.finish();
+        let over = |layer: &CustomProperties| match layer.inherited() {
+            Some(i) => Rc::ptr_eq(i, inherited),
+            None => inherited.is_empty(),
+        };
+        if let Some(found) = self.custom_layers.get(&key).and_then(|v| v.iter().find(|l| *l.own() == own && over(l))) {
+            return found.clone();
+        }
+        // Layers no element has any more go with the table, now and then.
+        if self.custom_layers.len() >= 4096 {
+            self.custom_layers.clear();
+        }
+        let layer = Rc::new(CustomProperties::over(inherited, own));
+        self.custom_layers.entry(key).or_default().push(layer.clone());
+        layer
     }
 
     /// A length in viewport units: the element being computed depends on the viewport's size.
@@ -446,8 +510,14 @@ impl Compilation {
                     && self.apply_one(c, parent, "align-self", parts[0])
                     && self.apply_one(c, parent, "justify-self", parts[parts.len() - 1])
             }
-            "justify-items" => set!(c.style.justify_items, justify(value, false)),
-            "justify-self" => set!(c.style.justify_self, justify(value, true)),
+            "justify-items" => {
+                c.justify_items_side = side_of(value);
+                set!(c.style.justify_items, justify(value, false))
+            }
+            "justify-self" => {
+                c.justify_self_side = side_of(value);
+                set!(c.style.justify_self, justify(value, true))
+            }
             "order" => set!(c.style.order, signed_int(value)),
             "flex-grow" => set!(c.style.grow, number(value).filter(|&g| g >= 0.0)),
             "flex-shrink" => set!(c.style.shrink, number(value).filter(|&g| g >= 0.0)),
@@ -640,6 +710,16 @@ impl Compilation {
                 set!(c.letter_spacing, px(value))
             }
             "text-align" => {
+                // -webkit-match-parent (Bootstrap's th): the parent's alignment, its start and end taken in the parent's
+                // direction (Chromium's ComputedStyle::MatchParent).
+                if value == "-webkit-match-parent" {
+                    c.text_align = match parent.text_align.as_str() {
+                        "start" => if parent.direction == "rtl" { "right" } else { "left" }.to_string(),
+                        "end" => if parent.direction == "rtl" { "left" } else { "right" }.to_string(),
+                        inherited => inherited.to_string(),
+                    };
+                    return true;
+                }
                 if value.starts_with("-webkit-") {
                     return false;
                 }
@@ -818,6 +898,8 @@ impl Compilation {
                 }
                 false
             }
+            // Inherited; auto and normal both kern (Edge 158), so only none is recorded (document ABI 39).
+            "font-kerning" => text(c, property, value, &["auto", "normal"]),
             "word-spacing" | "text-transform" | "text-indent" | "word-break" | "overflow-wrap" | "word-wrap" | "line-break" | "hyphens"
             | "text-wrap" | "text-wrap-mode" | "white-space-collapse" => {
                 text(c, property, value, &["normal", "none", "0", "0px", "manual", "wrap", "collapse"])
@@ -957,7 +1039,7 @@ impl Compilation {
                 true
             }
             "container-type" | "content-visibility" | "zoom" | "columns" | "column-count" | "column-width" | "container"
-            | "container-name" | "list-style-position" | "box-decoration-break" | "shape-outside" => {
+            | "container-name" | "box-decoration-break" | "shape-outside" => {
                 matches!(value, "none" | "normal" | "visible" | "auto" | "1" | "100%" | "outside" | "slice")
             }
             _ => false,
@@ -1016,7 +1098,7 @@ pub fn first_family(families: &str) -> String {
 }
 
 /// Replaces every `var(--name, fallback)`; None when one cannot be.
-pub fn substitute(value: &str, custom: &BTreeMap<String, String>, depth: i32) -> Option<String> {
+pub fn substitute(value: &str, custom: &CustomProperties, depth: i32) -> Option<String> {
     if depth > 32 {
         return None;
     }
@@ -1051,12 +1133,23 @@ pub fn substitute(value: &str, custom: &BTreeMap<String, String>, depth: i32) ->
         let comma = inside.find(',');
         let name = comma.map_or(inside, |k| &inside[..k]).trim();
         let fallback = comma.map(|k| inside[k + 1..].trim());
-        let replacement = custom.get(name).map(String::as_str).or(fallback)?;
+        let replacement = custom.get(name).or(fallback)?;
         let expanded = substitute(replacement, custom, depth + 1)?;
         result.push_str(&expanded);
         i = end + 1;
     }
     Some(result.trim().to_string())
+}
+
+/// justify-items' and justify-self's physical keyword, when the value ends with one.
+fn side_of(value: &str) -> Option<&'static str> {
+    if value.ends_with("left") {
+        Some("left")
+    } else if value.ends_with("right") {
+        Some("right")
+    } else {
+        None
+    }
 }
 
 /// A CSS-wide keyword's value copied from `source` (the parent's or the initial values); false when it cannot be.
@@ -1088,8 +1181,14 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
             s.align_content = from.align_content;
             c.set_logical(LOGICAL_CONTENT, source.has(LOGICAL_CONTENT));
         }
-        "justify-items" => s.justify_items = from.justify_items,
-        "justify-self" => s.justify_self = from.justify_self,
+        "justify-items" => {
+            s.justify_items = from.justify_items;
+            c.justify_items_side = source.justify_items_side;
+        }
+        "justify-self" => {
+            s.justify_self = from.justify_self;
+            c.justify_self_side = source.justify_self_side;
+        }
         "order" => s.order = from.order,
         "flex-grow" => s.grow = from.grow,
         "flex-shrink" => s.shrink = from.shrink,

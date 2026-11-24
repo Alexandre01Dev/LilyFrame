@@ -8,10 +8,12 @@
 pub mod bundle;
 pub mod bytecode;
 pub mod core;
+mod dates;
 pub mod document;
 pub mod draw;
 pub mod ffi;
 pub mod field;
+pub mod files;
 pub mod frames;
 pub mod images;
 pub mod inflate;
@@ -22,18 +24,24 @@ pub mod motion;
 pub mod page;
 pub mod paint;
 pub mod paint_order;
+pub mod pinch;
 pub mod project;
+pub mod pty;
 pub mod raster;
+pub mod rounded;
 pub mod scripts;
 pub mod scroll;
 pub mod scrollbar;
 pub mod selection;
 pub mod style;
 pub mod svg;
+pub mod text_lines;
 pub mod trace;
 pub mod truetype;
 pub mod view;
 
+/// Font fallback by character (the compiler's): the host that loads the engine installs its `font_fallback_runs` here.
+pub use lilyframe_compiler::fallback as font_fallback;
 pub use input::{Pointer, PointerKind, keys, pinch_phase, scroll_phase};
 
 use std::collections::HashMap;

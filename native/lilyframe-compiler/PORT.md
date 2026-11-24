@@ -1,21 +1,25 @@
 # The C# compiler, file by file
 
-Reference: FrogEngine-Csharp `lf-lily-desktop-host` f8936d9f (merged into `lily/froglight-bundle`), the core at
-document ABI 37 (`lily/css-transforms` f7e5e0e merged here: transforms, rotations drawn; justify-self baseline at 36; direction, size containment, sticky, last
+Reference: FrogEngine-Csharp `lf-lily-unified` 3b738d28 (`lily/froglight-bundle` fast-forwarded to it: the C# host's
+ABIs 38 to 40 at 5c5d5bcb), the core at document ABI 40 (text-indent and word-spacing at 38, font-kerning at 39,
+font-size 0 at 40; `lily/css-transforms` f7e5e0e: transforms, rotations drawn; justify-self baseline at 36; direction, size containment, sticky, last
 baseline, subgrids, line clamping, flex-wrap balance since ABI 33; writing modes since ABI 25). Pages are
 compiled as Edge shows them: scripting on (a noscript not rendered), prefers-color-scheme from the platform (the
 Windows apps' theme, `site::platform_dark`). Oracle: `LilyFrameDesktop --site <dir> --size 1000x1000 --bundle x.lfb` (bundle
-format 12: the core's 904-byte style, a text's font size a double, a replaced element's natural size as tag 28, a
+format 13: the core's 936-byte style (904 before ABI 38), a text's font size a double, a replaced element's natural size as tag 28, a
 gauge as tag 29, a list box's, option's, checkbox's, radio button's or drop-down list's choice as tag 30, an iframe as
 tag 31, a radio button's group as tag 32, a label's for as tag 33, an element's transitions as tag 34 and animations
 as tag 35, with the lengths they move since 11 and the keyframes' fonts since 12, an element's group opacity as tag 36
-and a text leaf's fixed line height as FLAGS 16 since 12), built
+and a text leaf's fixed line height as FLAGS 16 since 12, every background layer chained under an image since 13), built
 with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in release (the .NET build copies that
 `lilyframe_ui.dll`, it does not build it).
 
 | C# | Rust | State |
 |---|---|---|
-| `Html/HtmlDocument.cs` | `html.rs`, `entities.rs` (.NET's HtmlDecode table, dumped from the runtime) | ported |
+| `Html/HtmlDocument.cs` | `html.rs` | ported |
+| `Html/HtmlEntities.cs` | `entities.rs` (WHATWG's 2 231 names: a copy of the JS bridge's table, which the C# one is generated from) | ported |
+| `Html/XhtmlReader.cs` | `xhtml.rs` | ported |
+| `LilyFilters.cs`, FrogUI's `UIColorMatrix.cs` | `filter.rs` | ported |
 | `Css/CssParser.cs` | `css_parser.rs` | ported |
 | `Css/CssSelector.cs` | `selector.rs` (thread-local match state for the C# `[ThreadStatic]` fields) | ported |
 | `Css/CssCascade.cs`, `Css/CssCascade.States.cs` | `cascade.rs` (regexes written by hand) | ported |
@@ -28,17 +32,381 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `HtmlCssCompiler.Paint.cs`, `.Grid.cs`, `.Hints.cs`, `.PseudoElements.cs` | `compiler/{paint,grid,hints,pseudo}.rs` | ported |
 | `HtmlCssCompiler.States.cs` (restyling for states and the viewport) | `compiler/states.rs` (`CompiledPage::apply_states`, `resize`, `media_breaks`) | ported (the restyled elements ordered by their path of child indices, as lf-lily-desktop-host 7b326284) |
 | `StaticSite.cs`, `PlatformFonts`, `TrueTypeMetrics` | `site.rs`, `truetype.rs` (FrogLight's) | ported |
+| `Woff.cs` (a site's @font-face WOFF 1.0 decoded to its sfnt, cached by FNV-1a of its bytes) | `woff.rs` (inflate: `zlib.rs`) | ported (same bytes, same cache path; WOFF 2.0 not read) |
+| `Woff2.cs` (WOFF 2.0: directory, glyf/loca and hmtx transforms, checksums; .NET's BrotliDecoder) | `woff2.rs`, `brotli.rs` (RFC 7932 in Rust, dictionary and transforms the reference library's) | ported (same sfnt bytes: KaTeX's 20 and the corpus's 5 fonts; collections not read) |
 | `LilyNode.cs` and the node's parts | `node.rs` | ported |
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
 
-## Checked (at 1a33e6d0, document ABI 37)
+## Checked (with the C# host's 9c0e2153, `lf-lily-restyle-exact`)
+
+- A restyle can give the page compiled in that state or at that width (`CompiledPage::set_restructures`, the C#
+  Restructures; false by default here: the bundle writer's tree is the compiled page's, and the host's live states
+  patch its nodes by their places, compiling the page again when a resize leaves boxes unapplied): boxes added are
+  adopted, those gone taken out of the tree (`rearrange`, `rebased`; the C# Rearrange, Rebased), and an element whose
+  box is another thing to its parent's (`outer_kind`) has its parent built again (`parents_built_again`): the spaces
+  between list items inline-block, a button's content box, a hidden button's spaces. The tree then keeps the pass's
+  nodes (unused ones with them) until a DOM change compacts it.
+- Restructuring or not: children between elements paired skipping old boxes of another kind (`pair_between`); a
+  field's text in the field's look and its colours followed (`field_rearranged` when its children change); what only a
+  shown box has patched (address, tab order, control, gauge, options, shadows, line break, cursor, selectable, a text
+  leaf's pointer flags); `changes()` covers float, clear, writing mode, containment, line clamp, table and grid
+  placement fields, margin-trim; a style differing only outside them taken; a ::before's or ::after's viewport units
+  register its element (`generated`).
+- `examples/restyle_props.rs`: each page of a sites folder compiled at 1000x700, resized (restructuring) through 390,
+  768, 1280, 1920 and 1000 px, each node's record against the page compiled there. Conformance sites (171, big- left
+  out): no tree differs; the records differ only in a hidden field keeping its field (33 nodes: its value kept, as a
+  hidden input's). `compile_site --restructure` for one page and width.
+- Tests: `tests/changing_boxes.rs` (9; the C# ChangingBoxesTests, 8).
+- Hidden table parts get their anonymous boxes too (`build`: `anonymous_table_boxes` no longer only outside hidden
+  subtrees; the C# host's de39bbcf): the core takes no table cell outside a row, shown or not. fx-media-queries under
+  768 px (rows and cells blocks, thead hidden, its th still cells) was refused by the core compiled there, and resized
+  to it. Test: `a_hidden_tables_cells_outside_a_row_get_their_anonymous_boxes`.
+
+## Checked (at e85a4016, lf-lily-font-fallback)
+
+- Font fallback by character as Edge 158 picks it on Windows (e85a4016): `fallback.rs` (the C# `LilyFontFallback`:
+  `FallbackRequest`, `FallbackRun`, `script_of`, `generic`, `standard`; the engine's `font_fallback_runs`, installed by
+  FrogLight from its Engine.dll, else loaded from `FROG_ENGINE`; `CompileOptions::font_fallback`, set by
+  `desktop_options`), `Computed::lang` (inherited, the element's lang or xml:lang), `family_of` by the language's
+  script, `font_group`, `fallback_runs`, `fallback_face`, `width_of` (a marker measured run by run), `text_leaf_split`
+  (a "#text-runs" inline box of no strut holding a leaf a run; an editable field's value in one leaf). `site.rs`: a
+  collection's faces (.ttc, .otc) each as "path#index" (`collection_faces`), widths by code point; `truetype.rs` (both
+  copies): `split_face`, `parse_face`.
+- FrogLight: `froglight/src/engine.rs` installs `font_fallback_runs`; `lilyframe-host` `document.rs` (`text_key`: a run
+  of an explicit line height keyed "face\u{1}element face", its element's metrics; glyphs beyond the BMP),
+  `view.rs` (astral glyphs drawn).
+- Tests: `tests/font_fallback.rs` (the C# FontFallbackTests).
+- Against LilyFrameDesktop at e85a4016 (FROG_ENGINE: FrogEngine-CPP lf-font-fallback f276ccd): the counter styles
+  page, typo-cjk and typo-emoji NODE, STAT and MDIA identical; big-wikipedia-ja-earth differs by FLAGS bit 32 alone
+  (1,750 nodes, `no_pointer`, the known Rust-only output).
+
+## Checked before (at 4469254f)
+
+- text-overflow (6453d461, ccb989f2): not inherited, clip or ellipsis (another value invalid); `node.text_overflow` on a
+  block container that clips its overflow (not inline, not contents); TEXT_OVERFLOW 47 (46 is BLEND), no payload, after
+  BACKGROUND_CLIP; restyles carry it; no longer an ignored property.
+- srcset chosen again on resize (84973f1a): an image whose choice follows the viewport (a source's media, width
+  descriptors) is recorded with the viewport-dependent elements (`chosen_by_viewport`); restyles patch a replaced
+  element's natural size; sizes' viewport units no longer mark the element on their own.
+- `lily/unified` 299712d merged (date inputs with Edge's own icons and Chromium's widths, 900a6f25).
+- Tests: `tests/text_overflow.rs` (the C# TextOverflowTests), `tests/picture.rs` (a resize chooses again).
+- Against LilyFrameDesktop at 4469254f: an ellipsis page, the external-link page, orig-forms-complex and html5-test-page
+  (date inputs) and every earlier page NODE, STAT and MDIA identical (the usual exceptions); WPT 15,208 identical, none
+  differs.
+
+## Checked before (at 349dd915, lf-lily-clip-backdrop)
+
+- srcset with width descriptors and sizes (324aa4bc): `image_choice` (a <picture>'s source, else the img's srcset with
+  its src a 1x candidate where it counts, else its src), `srcset_candidates` (HTML's parser: w, x, h), `source_size` and
+  `size_length` (px, vw, vh, vmin, vmax, em, rem; 100vw without), Chromium's SelectionLogic at a scale of 1; the
+  natural size the file's over the chosen density.
+- clip-path shapes (9f49e900): `clip_path.rs`, the C# LilyClipPath (polygon, circle, ellipse, inset, xywh, rect, path),
+  `resolve_shape_units` (the C# ShapeLengthUnits regex); CLIP_PATH 44 before FILTER.
+- backdrop-filter and -webkit-backdrop-filter (db85b9ba): `node.backdrop`, a fill marker on a transparent box, BACKDROP 45
+  after the filter's props (the steps writer shared with FILTER_STEPS).
+- mix-blend-mode (75fb4adb, 41466609, 349dd915): BLEND 46 after BACKDROP, on pseudo-elements too.
+- Tests: `tests/clip_backdrop_blend.rs` (the C# ClipPathTests, BackdropFilterTests, MixBlendModeTests), `tests/picture.rs`.
+- Against LilyFrameDesktop at 349dd915: lily-tests clippath, backdrop and blend, fx-clip-mask, orig-portfolio-masonry,
+  tw3-ecommerce, tw3-saas-landing and every earlier page NODE, STAT and MDIA identical (the two big pages' STAT and
+  h5up-stellar's icons as before; lily/unified's FrogLight-only outputs left out); WPT 15,208 identical, none differs.
+
+## Checked before (at 72060ac9)
+
+- @counter-style (72060ac9): `Rule::CounterStyle`, `Cascade::counter_styles` (the last of a name wins, in its place;
+  none, decimal, disc and the CSS-wide keywords passed over); `compiler/counter_styles.rs` as the C#
+  HtmlCssCompiler.CounterStyles (`represent`: the page's rule, else cjk-decimal, else the predefined styles; systems
+  cyclic, fixed, symbolic, alphabetic, numeric, additive, extends; symbols, additive-symbols, negative, prefix, suffix,
+  range, pad, fallback). A marker is prefix + representation + suffix, counter() the representation alone. pad counts
+  text elements as characters, a combining mark with the one before it (.NET's StringInfo also joins other clusters).
+- content: a token ends at a string outside its parentheses; content: url() in ::before and ::after is an inline-block of
+  the image's natural size among the generated text ("::before image", its picture its background).
+- `lily/unified` d34cfaf merged (date and time inputs, the core's N1 fixes).
+- Tests: `tests/counter_styles.rs` (the C# CounterStyleTests, and content: url()).
+- Against LilyFrameDesktop at 72060ac9: a counters page (every system, a negative sign, a style named in another case,
+  counter() in a custom style, Wikipedia's " ("counter(list-item)"\a0 ", a breadcrumb of url() chevrons, a clearfix
+  with an image), orig-forms-complex (date inputs) and every earlier page NODE, STAT and MDIA identical (the two big
+  pages' STAT and h5up-stellar's icons as before; lily/unified's FrogLight-only outputs left out); WPT 15,208 identical,
+  none differs.
+
+## Checked before (at d3979b61)
+
+- The canvas (d3979b61, CSS Backgrounds 3 §2.11): the root element's background, or the body's when the root's is none
+  (`Compilation::viewport`: a colour that is not the fill marker, or images). Its colour is the viewport's (never the
+  marker); its images move to the root element (its fill the marker); `viewport_inputs` keep the background (a
+  structure patch fails when it changed), and restyles and structure patches keep a canvas node's images in place.
+- An inline svg with a view box alone and an auto size: width stretch, its ratio, a natural size of 0 by 0; every outer
+  svg counts as sized.
+- The font shorthand's size and line height may be calc(), clamp(), min() or max() (`math_function_end`); the line
+  height is taken only when the family can follow it, as the regex backtracks.
+- Tests: `tests/root_background_and_svg.rs` (the C# RootBackgroundTests and InlineSvgSizeTests).
+- Against LilyFrameDesktop at d3979b61: body and html gradient pages, a short page repeating a vertical gradient,
+  view-box svgs (block, inline-block, flex, grid, absolute, table, float), font math, tw2-landing-page, h5up-stellar,
+  sb-admin2-login, orig-error-404, mdl-dashboard and every earlier page NODE, STAT and MDIA identical (the two big
+  pages' STAT as before; lily/unified's FrogLight-only outputs left out, as at 8df79e55), except h5up-stellar's icons:
+  'Font Awesome 5 Free' here, Times New Roman in C# (as before this change). WPT 15,202 identical, none differs.
+
+## Checked before (with the C# host's 9cdf4e0b and 5e2e2055, `lf-lily-unapplied`)
+
+- A restyle's children paired, not zipped (`compiler/states.rs` `pair_children`, `pair_between`, `withdraw`; the C#
+  PairChildren, PairBetween, Withdraw): an element's node by its element (`key_of_old`, `key_of_fresh` of
+  `structure.rs`), text and generated or anonymous boxes in order between elements; pairs patched, an old box with no
+  pair taken out of the layout (display none, `withdrawn`; a field's own text never), a fresh one with none counted in
+  `unapplied`. bootstrap-cheatsheet's h2 text is 32 px from 1200 px (it kept 30.2 px: the h2 gains a ::before there).
+- An element whose display: none above it came or went builds what is under it again both ways (`build`:
+  `hidden_elements.contains(&element) != hidden`, as before 43ee119, now the C# host's too): a navbar's collapsed items
+  hidden as the page compiled at that width builds them, shown again as at rest, whatever widths came before.
+- Counters noted at each element and its ::after while the page is first built (`counters_at_place`; the C#
+  CountersAt), a rebuild starting from them: big-wikipedia-earth's cite notes and list items no longer count on at each
+  restyle.
+- Tests: `tests/changing_boxes.rs` (the C# ChangingBoxesTests).
+- Against LilyFrameDesktop at a1e6cc76 with the same fix (this machine): a test page of both defects and bs5-album
+  identical (NODE, STAT, MDIA) before and after; on pages that already differ here (html5-test-page,
+  bootstrap-cheatsheet, agency, bulma-admin) the differences are the same before and after.
+
+## Checked before (at 8df79e55)
+
+- <picture> and srcset (c3bb5009): a <picture> is an inline box around its img, no longer a replaced element (nor
+  reported); the img's address, for its natural size and its picture, is `Compilation::image_source`: in a <picture>,
+  the first <source> before it whose media holds and whose type is decoded (WebP, AVIF, JPEG XL, HEIC passed over), by
+  its srcset (a .webp, .avif or .jxl candidate passed over); else its src (trimmed); else its own srcset
+  (`srcset_candidate`: the 1x candidate, else the first; a data: URL whole).
+- `lily/unified` df369b7 merged: text-decoration-style (DECORATION_STYLE 43, written after TEXT_SHADOW 42 as the C#
+  writes them) and the rounded borders of several colours (7c2d2d9a, a1e6cc76).
+- Tests: `tests/picture.rs` (the C# PictureTests, and srcset candidates).
+- Against LilyFrameDesktop at 8df79e55 (lf-lily-unified: c3bb5009, paint-styles, bundle speed): a picture page (media
+  sources, AVIF/WebP passed over, srcset in x and w, an empty src, SVG sources, an inline picture), a decoration styles
+  page, fx-media-queries, media-images, media-svg and every earlier page NODE, STAT and MDIA identical (the two big
+  pages' STAT as before); WPT 15,171 pages identical, none differs. All this with three outputs of \`lily/unified\`
+  the C# writer does not have left out: FLAGS bit 32 (\`no_pointer\`, 929c201) and bit 64 (\`page_look\`, 82577ac), and a
+  canvas's fill marker (dfdc8af). With them, 19 pages and 133 WPT pages differ by those alone (pointer-events: none,
+  visibility: hidden, appearance: none, canvas).
+
+## Checked before (at f0f72ca6)
+
+- Gradients dithered as Edge's GPU raster dithers them (4baaf022, a host's raster; the bundle unchanged):
+  `Gradient::render_dithered` (`resolve_all` keeps the stops premultiplied, a hint's mixed as floats; `Ramp` as the
+  C# Ramp, positions rounded ties-even to 1e-9), `raster_tiles`, `tile_coordinate`, `next_tile`, `dither_phase` and
+  `dither_indices` (the C# LilyImagePainter.Phase and LilyGradient.Dither), `dither_at` (Skia's make_dither_lut).
+- Tests: `tests/gradient_dither.rs` (the C# LilyGradientTests' three, on Edge's pixels, and the tiles and table).
+- Against LilyFrameDesktop at f0f72ca6, hidden captures (bundle and `--site`): a dither page (ramps fast and slow,
+  angled, three stops, a hint, radial, conic, translucent, repeated tiles, repeating stripes, a gradient 700 px tall
+  across the tiles) 100 % at 1000×600 and 1000×1200, 99.99 % scrolled 650 (50 px of the scrollbar's thumb, as before);
+  lily-tests gradients 100 %; fx-gradients-backgrounds scrolled 1500 100 %. The corpus at 1000×1000 as close dithered
+  as not (fx-gradients-backgrounds 76.5 %, sb-grayscale 99.89 %, orig-pricing 94.7 %: rounded boxes with a box-shadow).
+## Checked before (at ef0ca364)
+
+- text-shadow (bc2aa088, b9074c47, d1c4ea8b): inherited, posed on each text leaf (`TextStyle::shadow`, a `NodeFilter` of
+  text shadow steps: offset, standard deviation half the blur radius, the colour or the text's, faded as the text, the
+  transparent ones left out); compared by states with what children inherit; bundle prop TEXT_SHADOW (42) after
+  DECORATION_RGBA. `FilterOpKind::TextShadow` (4) and the reach of text shadows next to one another (the farthest).
+- text-transform: capitalize (59e1c552): each word's first letter in upper case (punctuation passed over, a digit first
+  leaving the word); "list-item markers" not reported for a list item in visibility: hidden.
+- ::first-letter (c3519fa1): the first letter of the first line (the leading punctuation and its marks with it) in a box
+  of its own, "::first-letter", styled by the element's rules (`Compilation::first_letter`, before the marker is placed):
+  inline unless floated, a float before the outermost inline box holding it; "::first-letter styles" no longer reported.
+  Characters classed as .NET 10 classes them (`unicode_classes`, generated from char.IsPunctuation, IsLetterOrDigit,
+  IsLetter, IsDigit and the combining marks).
+- File inputs (ef0ca364): the platform's button ("::file-selector-button") 4 px before its text, both in the interface's
+  language (`site::ui_language`: French, German, Spanish, English), side by side on their baseline; the UA sheet's rule.
+- Tests: `tests/text_effects.rs` (TextShadowTests, TextTransformTests, FirstLetterTests).
+- Against LilyFrameDesktop at ef0ca364: a text effects page (drop caps, capitalize, sharp, soft and stacked shadows) and
+  the corpus's pages NODE, STAT and MDIA identical (the two big pages' STAT as before); WPT 15,170 pages identical, none
+  differs (380 more compiled on both sides: ::first-letter is drawn).
+
+## Checked before (at 63d40d8b)
+
+- CSS filter's steps (d44241af, 11e49de4): `filter::Filter` keeps its steps left to right (colour matrices next to one
+  another one, blur() its standard deviation, drop-shadow() its offset, standard deviation and colour, before or after
+  its lengths), lengths in the element's units (`Compilation::units`), `drawn` when it lists a function the view draws;
+  the node's `filter` a `NodeFilter` (FrogUI's UIFilter: identity matrices and blurs of 0 dropped, matrices merged;
+  currentcolor the element's colour; an empty one for brightness(1) or opacity() alone). Bundle: FILTER (37) the colour
+  matrices multiplied when there is one, FILTER_STEPS (40) when the filter has a blur or a shadow. "filter: blur()" and
+  "filter: drop-shadow()" no longer reported.
+- list-style-image (1cd87641): inherited, from the longhand or the shorthand's url() (the shorthand without one clears
+  it); the marker is the picture at its natural size (`resolve_image`, `image_size`) as a background image, 7 px before
+  the content edge outside, 7 px before the text inside; list-style without a type is disc. No longer reported.
+- clip-path that leaves nothing (9f85adda): inset() whose percentages leave no width or height, a polygon whose points
+  are one: the group opacity 0 (`clip_path_empty`); other shapes reported "clip-path".
+- background-clip: text (3fd9d1de): BACKGROUND_CLIP 3, no longer reported; -webkit-text-fill-color (inherited) over the
+  colour for a text leaf; transparent text in a text-clipped element an alpha of 1, the mask's.
+- mask-image (188d523e, ahead of its relay): mask-image, -webkit-mask-image, mask-size, -position, -repeat and the mask
+  shorthands' first layer give the node its `mask` (an image, from its border box); bundle prop MASK (41).
+- Tests: `filter.rs`'s and `tests/filter.rs` (the C# FilterTests), `tests/background_clip.rs`,
+  `tests/clip_path_and_list_image.rs` (ClipPathTests, list-style-image, MaskTests).
+- Against LilyFrameDesktop at 63d40d8b: a blur and drop-shadow page, an effects page (clip-path, list-style-image, background-clip: text,
+  -webkit-text-fill-color, masks) and the corpus's other pages, lily-tests layerblur and textshadow included, NODE, STAT
+  and MDIA identical (the two big pages' STAT as before); WPT 14,790 pages identical, none differs.
+
+## Checked before (at 529e75d5)
+
+- What the core asked of the host (529e75d5): a line height given as a length is sent with LF_UI_LINE_HEIGHT_LENGTH
+  (the box's and the text leaf's `line_height_unit`; the host sends ratio × size); border widths snapped as Edge at a
+  device pixel ratio of 1 (≤ 0 is 0, under 1 is 1, more floored); an absolute or fixed box that was inline or
+  inline-block goes as inline-block (before blockification); justify-content left and right in a right-to-left row
+  (left the end, right the start; right the start in a vertical writing mode), justify-items' and justify-self's left
+  and right against the container's direction (`justify_items_side`, `justify_self_side`; start in a vertical writing
+  mode, safe kept). Tests: `tests/core_requests.rs`.
+- Against LilyFrameDesktop at 529e75d5, both on the core of lily/unified cf042cc: the corpus's 65 pages NODE, STAT and MDIA identical (the two big pages' STAT as before); WPT 14,790 pages
+  identical, none differs.
+
+## Checked before (at e44dbf9b)
+
+- Arabic shaping (365e63fc): a text leaf's text goes through `arabic::shape` first (before text-transform): with a
+  character of U+0600-U+06FF, each letter takes its presentation form (Forms-B, Forms-A for the Persian and Urdu
+  letters), isolated, final, initial or medial as it joins its neighbours (the transparent marks skipped; tatweel and ZWJ
+  join both ways), lam then alef their ligature (final when the lam joins the letter before; the marks between kept
+  after it). Other text unchanged (borrowed); fields untouched; still in logical order. Tests: `arabic.rs`'s (the C#
+  ArabicShapingTests' cases), `tests/text_decoration.rs` (a compiled Arabic text).
+- Text decorations (e44dbf9b): overline and line-through propagate as underline (Computed's `overline_own`,
+  `overline_inherited`, `line_through_own`, `line_through_inherited`, compared by states with underline), no longer
+  reported; text-decoration-color and its -webkit- alias are paint (`decoration_color`, None for currentcolor; the
+  shorthand takes its colour or currentcolor); `decoration_inherited_rgba` the decorating box's colour; a text leaf's
+  `TextStyle::{overline, line_through, decoration_rgba}` (its own lines' colour, else the inherited one, faded as its
+  text; 0 when it is the text's). Bundle: the text style's line byte bits (1 under, 2 over, 4 through), prop
+  DECORATION_RGBA (39) after TEXT_STYLE when not 0. Tests: `tests/text_decoration.rs` (the C# TextDecorationTests).
+- Against LilyFrameDesktop at e44dbf9b: a text decoration page (the three lines in Arial, Times New Roman, Segoe UI and Georgia from 14 to 32 px,
+  colours, the -webkit- shorthand, a decorated box's colour over a span, opacity, links, a :hover), an Arabic page
+  (Arabic, Persian, Urdu, lam-alef, marks, mixed text) and the corpus's 63 other pages NODE, STAT and MDIA identical (the
+  two big pages' STAT as before); WPT 14,790 pages identical, none differs.
+
+## Checked before (at cb1285f7)
+
+- List markers (CSS Lists 3, as Chromium lays out ::marker): a list item's marker compiled into its first line, a node
+  named "::marker", not selectable. disc, circle and square are shapes: an inline-block (offset + 1) / 2 wide, offset
+  two thirds of the face's rounded ascent (`CompileOptions::font_ascent`, the site's from the face's file,
+  `site::font_ascent`; else 0.9 em), outside offset + 7 before the content edge and of no advance, its bottom margin on
+  the baseline; a circle a ring of 1 px, its margins half a pixel out. Numbers in their counter style with ". ", a quoted
+  type and a ::marker content as text, ending at the content edge outside; inside, the first box of the line (a shape
+  then offset + 13 wide with its margins). ::marker declarations over the item's (colour, font); content none drops it.
+  The list-item counter: ol, ul, menu and dir reset it (start, reversed: their li children's count, a step of -1), unless
+  their counter-reset names it; a list item steps it unless its counter-increment names it; li value sets it in an ol.
+  `place_marker`: before the first in-flow box of the item, or of its first block (li > p, a nested list), the spaces
+  at the line's start out of its first text; a flex, grid, table or replaced box first is reported ("list-item markers
+  (the item's first line is not in its lines)"), an unknown type too ("list-style-type: name"). list-style,
+  list-style-type and list-style-position are paint (the type keeps a string's case and spaces); the UA sheet's list
+  types (nested circle and square, the type attributes). "::marker content" no longer refused.
+  Tests: `tests/list_markers.rs` (the C# ListMarkerTests' compiled boxes).
+- Against LilyFrameDesktop at cb1285f7: a lists page (discs at three sizes and two faces, nested circles and squares,
+  ol start, reversed and value, the type attributes, ::marker colour and content, a string type, inside, the shorthand,
+  none, li > p, an empty item, a flex first, rtl) and the corpus's 61 other pages NODE, STAT and MDIA identical (the
+  two big pages' STAT differing as before: `--states off` against `--no-states`); WPT 14,790 pages identical, none
+  differs (35 more compiled on both sides: list-style-position is no longer refused).
+
+## Checked before (at 89a4d633)
+
+- background-clip and -webkit-background-clip are paint: the bottom layer's value (border-box, padding-box,
+  content-box, text; another invalid, the earlier declaration standing; the wide keywords inherit, else none); the
+  background shorthand's bottom layer's box keywords (one the origin and the clip, two the origin then the clip, none
+  back to border-box); text not drawn ("background-clip: text"), as border-box. The node's `background_clip` (0, 1, 2),
+  copied by states with the filter; the record's BACKGROUND_CLIP (38), a byte unless border-box, right before FILTER.
+  Tests: `tests/background_clip.rs` (the C# BackgroundClipTests).
+- Against LilyFrameDesktop at 89a4d633: a background-clip page (padding-box, content-box, the shorthand, rounded
+  corners, a thick border, images, a percentage padding, text, a :hover, carousel indicators), bs5-carousel,
+  bootstrap-cheatsheet, bs5-product and bs5-checkout NODE, STAT and MDIA identical.
+
+## Checked before (at 5e096178)
+
+- CSS filter (`filter.rs`): not inherited; the wide keywords and none no filter; an invalid list (an unknown function,
+  a negative amount, a length for an amount, an angle without unit but 0, an unclosed parenthesis) an invalid
+  declaration. invert, brightness, contrast, grayscale, sepia, saturate and hue-rotate one 3×4 matrix, left to right,
+  Filter Effects 1 §13's, in single precision as FrogUI's (an identity none); opacity() multiplied into the group
+  opacity; blur(), drop-shadow() and url() not drawn ("filter: blur()", distinct, joined by ", "). The node's `filter`;
+  states copy it at once. Record: FILTER (37), twelve f32, right after GROUP_OPACITY (format 13). Tests: `filter::tests`
+  and `tests/filter.rs` (the C# FilterTests).
+- Against LilyFrameDesktop at 5e096178: a filter page (every colour function, chains through var(), opacity(), blur
+  and drop-shadow, an invalid list, none, a :hover, nested filters, a translucent filtered layer of overlapping boxes),
+  fx-filters-shadows, bootstrap-cheatsheet, bs5-modals and bs5-album NODE, STAT and MDIA identical.
+
+## Checked before (at b09b54a9 and 41f7bb51)
+
+- A font shorthand with a var() is no longer dropped: `expand` keeps it whole; `apply_declarations` splits it right
+  after the custom properties (`compute::font_longhands`, shared with `expand`), in its place in the cascade, so a
+  longhand after it still wins; `apply` splits one it is given; invalid at computed-value time, it is unset. Logical
+  corner radii (`border-start-start-radius`…) are their physical corners, rtl swapping them. Tests:
+  `tests/font_shorthand_var.rs` (the C# FontShorthandVarTests).
+- Against LilyFrameDesktop at 41f7bb51: a page of logical radii (ltr, rtl, vertical-rl) and font shorthands with var(),
+  fx-variables-colors, orig-chat, orig-docs-code, orig-blog-longread, bulma-admin and bulma-kanban NODE, STAT and MDIA
+  identical.
+
+## Checked before (at 3b967bbd)
+
+- The browser's sheet (`ua.rs`) has HTML §15.3.5's `[dir]:dir(ltr), bdi:dir(ltr) { direction: ltr }` and the rtl rule:
+  dir="rtl" gives direction: rtl, not only :dir() selectors. `text-align: -webkit-match-parent` takes the parent's
+  alignment, its start and end in the parent's direction. `-webkit-text-decoration` and `-webkit-text-decoration-line`
+  read as `text-decoration(-line)`, the four prefixed properties ignored for layout. Tests: `tests/direction.rs` (the
+  C# HtmlCssBestEffortTests' two cases).
+- Against LilyFrameDesktop at 3b967bbd: typo-rtl, bs5-album-rtl, bs5-blog-rtl, bs5-cheatsheet-rtl and bs5-checkout-rtl
+  NODE, STAT and MDIA identical; bs5-dashboard-rtl's MDIA differs as bs5-dashboard's (the mobile buttons shown again
+  under 768 px, the C# host's to fix).
+
+## Checked before (at b233c516)
+
+- `compiler::compute::inline_svg` resolves `var()` in an inline svg's attributes and its CSS fill with the svg's custom
+  properties (the C# InlineSvg's `Resolved`, 0e5a24f9); "not drawn: inline <svg> pictures" is no longer noted (b233c516).
+  Tests: `tests/inline_svg.rs` (the C# InlineSvgTests' compiler cases).
+- Against LilyFrameDesktop at b233c516: bs5-carousel, bs4-album, bs5-album, bs5-album-rtl, bs5-masonry and bs5-blog
+  NODE, STAT and MDIA identical.
+
+## Checked before (at 497f28bf)
+
+- An installed family's weights matched as DirectWrite does on Windows (`CompileOptions::weight_matching`,
+  `WeightMatching::DirectWrite` by default there, `Css` elsewhere): the nearest weight, on a tie the lighter below 400
+  and the heavier from it (Segoe UI 500 is Semibold, 750 Bold). Tests: the C# FontWeightTests' cases
+  (`tests/font_weight.rs`).
+- Against LilyFrameDesktop at 497f28bf: a page of Segoe UI's weights from 1 to 1000 (system-ui, Arial and Georgia
+  between their faces), bootstrap-cheatsheet, bs5-checkout and bs5-pricing NODE, STAT and MDIA identical.
+- bs5-dashboard's MDIA differs, NODE and STAT identical: its navbar's mobile buttons (under `d-md-none`, built hidden at
+  1000 px) shown again under 768 px are built again here (their strut, their icons' size), where the C# host's width
+  pass keeps the hidden nodes (LilyFrameDesktop compiled at 1000 px and narrowed to 600 px loses them; compiled at 600
+  px it has them). The C# host's to fix (rebuild what is under an element shown again, as `build` does here).
+
+## Checked before (at 500e0526, lf-lily-unified 1f8a37c9)
+
+- Character references as the HTML Standard reads them (`html::decode`, `decode_with` for attributes; §13.2.5.72-80):
+  the longest name of WHATWG's table, legacy names without their semicolon except in an attribute before a letter, a
+  digit or `=`, numbers with an optional semicolon, Windows-1252's characters for 0x80-0x9F, U+FFFD for 0, surrogates
+  and past U+10FFFF. Tests: the C# HtmlCharacterReferenceTests' 18 cases (`html::tests`).
+- Against LilyFrameDesktop at 1f8a37c9: a character reference page (names old and new, legacy ones in text and in
+  attributes, numbers, astral and invisible characters, a selector naming an attribute with one) and bs5-masonry
+  (`&lcub;`, `&rcub;`) NODE, STAT and MDIA identical.
+
+## Checked before (at a7577b4c, lf-lily-unified a3397ec2)
+
+- XHTML (`.xht`, `.xhtml`: `site::is_xhtml`, a file iframe too, a srcdoc never) read as XML (`xhtml.rs`): the tree as
+  written, `/>` closing any element, a style's or script's text its character data (entities decoded, CDATA as
+  written, comments out), attribute values normalized; elements outside XHTML, SVG and MathML foreign (`Element::tag`
+  `{ns}local`, `local_name`, `namespace`): type selectors, the rule index and the ancestor filter read the local name,
+  the browser's stylesheet and the style attribute skip them; a pre's first line break kept. Tables: a display: none
+  child no longer ends a run of anonymous cells or rows, text directly in a table, row or row group collapsed as in a
+  line. Tests: `xhtml::tests` (3).
+- Against LilyFrameDesktop at a3397ec2: an XHTML test page (a doctype with an internal subset, entities and CDATA in
+  style sheets, an XML comment in one, a foreign element with a style attribute, one in no namespace, prefixed SVG, an
+  empty div that does not close its paragraph, a script between two cells, text in a table, a pre's first line break,
+  normalized attributes) NODE, STAT and MDIA identical.
+
+## Checked before (at 5c5d5bcb, document ABI 40)
+
+- `UiStyle` at 936 bytes (`text_indent`, `word_spacing`, `font_kerning`, `text_reserved`). text-indent on every box
+  (`compiler::build::text_indent_of`: points or a percentage, any sign; a calc() or a keyword refused), word-spacing on
+  text leaves (`word_spacing_of`: pixels; a percentage refused), font-kerning inherited with its keywords valid, reset
+  by the font shorthand, none on a leaf as `UiFontKerning::None`; a font size of 0 sent as it is (leaf and strut);
+  states count the three under Content. Tests: `tests/text_spacing.rs`.
+- Against LilyFrameDesktop at 3b738d28 (bundles with 936-byte styles): 15 sites, 19 lily-tests pages and a text
+  spacing page (indents in px, em inherited, %, negative, calc; word spacing in px, em, negative, %, no-break spaces,
+  pre; kerning none, normal, reset by font; font-size 0 between inline-blocks; a :hover changing all three) NODE, STAT
+  and MDIA identical; the two big pages NODE identical.
+
+## Checked before (at 1a33e6d0, document ABI 37)
 
 - A rotation, a skew or a flip is drawn (no longer reported as drawn untransformed); `lily-tests/rotate` NODE, STAT and
   MDIA identical.
 
 ## Checked before (at 421d29ed, document ABI 36)
 
+- `LilyGradient.cs` is `gradient.rs` (read for the compiler, drawn by the host); `Backdrop` and `LayerImage` are
+  `compiler::compute::backdrop` and `layer_image`. `StaticSite.cs`'s macOS fonts (PlatformFonts.ReadMac) are not ported:
+  the Rust compiler reads Windows' fonts.
 - `CssTransform.cs` is `compiler/transform.rs`; `LilyTransitions.cs` and `LilyAnimations.cs` are `motion.rs` for what
   the compiler builds (transition specs, timing functions, animation lists, keyframes computed as the element with
   their declarations over it) and `lilyframe_host::motion` for the runners.

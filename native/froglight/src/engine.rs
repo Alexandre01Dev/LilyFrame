@@ -59,9 +59,10 @@ mod os {
     }
 }
 
-/// The engine's library on macOS and Linux, through dlopen (libSystem / libc: nothing to link).
+/// The engine's library on macOS and Linux, through dlopen (libSystem / libc: nothing to link). The JS bridge is opened
+/// the same way there (js.rs).
 #[cfg(unix)]
-mod os {
+pub(crate) mod os {
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
     unsafe extern "C" {
         fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
@@ -114,8 +115,15 @@ pub struct Optional {
     pub font_is_corrected: Option<unsafe extern "C" fn(i32) -> i32>,
     /// A glyph at a quarter-pixel offset of its pen (0..3), as font_get_glyph_info_uv.
     pub font_get_glyph_info_subpixel: Option<GlyphInfoSubpixelFn>,
+    pub font_get_glyph_info_variant: Option<GlyphInfoVariantFn>,
+    /// Whether a glyph's texture is a colour page (an emoji face's COLR glyph composed in its palette's colours, straight
+    /// RGBA drawn as an image): 1 yes, 0 no (FrogEngine-CPP lf-color-emoji on).
+    pub font_texture_is_color: Option<unsafe extern "C" fn(u32) -> i32>,
     /// A face given back (its FreeType face, its glyphs).
     pub font_unload: Option<unsafe extern "C" fn(i32, i32)>,
+    /// The text options of every font made from now on, as FROG_TEXT_RENDERING spells them ("edge": DirectWrite ClearType
+    /// with Skia's gamma tables, as Edge draws text): 0 when taken.
+    pub font_set_render_preset: Option<unsafe extern "C" fn(*const c_char) -> i32>,
     /// The scroll event being delivered, as the platform gives it (macOS: precise deltas in points, the gesture's
     /// phases): window_scroll_event(dx, dy, flags) -> 1, or 0 where only wheel notches are known.
     pub window_scroll_event: Option<ScrollEventFn>,
@@ -131,6 +139,9 @@ pub struct Optional {
     /// Draws into a target until it is popped (its size, what it is cleared to), on the render thread's order.
     pub render_target_push_rt: Option<unsafe extern "C" fn(u32, i32, i32, u32, f32, f32, f32, f32, f32)>,
     pub render_target_pop_rt: Option<unsafe extern "C" fn()>,
+    /// Present when the engine's UI shader composes a layer's target through a colour matrix (mode 7): only its being
+    /// there is read.
+    pub engine_ui_shader_modes: Option<unsafe extern "C" fn() -> u32>,
 }
 
 /// A trackpad's pinch: (window, magnification, x, y, phase), the zoom growing by 1 + magnification.
@@ -146,6 +157,16 @@ pub type CreateTargetExFn = unsafe extern "C" fn(i32, i32, i32, i32, i32, *mut u
 pub type GlyphInfoSubpixelFn = unsafe extern "C" fn(
     i32, u32, i32, *mut u32, *mut i32, *mut i32, *mut i32, *mut i32, *mut i32, *mut f32, *mut f32, *mut f32, *mut f32,
 ) -> i32;
+
+/// font_get_glyph_info_variant(font, codepoint, quarter, flags, texture, width, height, bearing x, bearing y, advance, u0,
+/// v0, u1, v1): a subpixel font's glyph in grayscale (flags FONT_GLYPH_GRAYSCALE), as Edge draws the text of a filtered
+/// layer (FrogEngine-CPP lf-text-layers e1cb943 on).
+pub type GlyphInfoVariantFn = unsafe extern "C" fn(
+    i32, u32, i32, i32, *mut u32, *mut i32, *mut i32, *mut i32, *mut i32, *mut i32, *mut f32, *mut f32, *mut f32, *mut f32,
+) -> i32;
+
+/// font_get_glyph_info_variant's flag: the glyph in grayscale.
+pub const FONT_GLYPH_GRAYSCALE: i32 = 1;
 
 macro_rules! engine {
     ($($name:ident : fn($($arg:ty),*) $(-> $ret:ty)?;)*) => {
@@ -177,8 +198,14 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32) -> i32>(p)),
                         font_get_glyph_info_subpixel: find(b"font_get_glyph_info_subpixel\0")
                             .map(|p| std::mem::transmute::<*mut c_void, GlyphInfoSubpixelFn>(p)),
+                        font_get_glyph_info_variant: find(b"font_get_glyph_info_variant\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, GlyphInfoVariantFn>(p)),
+                        font_texture_is_color: find(b"font_texture_is_color\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u32) -> i32>(p)),
                         font_unload: find(b"font_unload\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, i32)>(p)),
+                        font_set_render_preset: find(b"font_set_render_preset\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const c_char) -> i32>(p)),
                         window_scroll_event: find(b"window_scroll_event\0")
                             .map(|p| std::mem::transmute::<*mut c_void, ScrollEventFn>(p)),
                         engine_debug_post_scroll: find(b"engine_debug_post_scroll\0")
@@ -196,7 +223,15 @@ macro_rules! engine {
                         }),
                         render_target_pop_rt: find(b"render_target_pop_rt\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn()>(p)),
+                        engine_ui_shader_modes: find(b"engine_ui_shader_modes\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> u32>(p)),
                     };
+                    // Font fallback by character (FrogEngine-CPP lf-font-fallback on): the engine's choice, as Edge's on
+                    // Windows, for the pages compiled in the process (the compiler's runs and "#text-runs" boxes).
+                    lilyframe_host::font_fallback::install(
+                        find(b"font_fallback_runs\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, lilyframe_host::font_fallback::RunsFn>(p)),
+                    );
                     let engine = Engine {
                         optional,
                         $($name: {
@@ -268,6 +303,9 @@ engine! {
     texture_create_from_pixels: fn(*const u8, i32, i32, i32, i32, i32, i32) -> u32;
     texture_delete: fn(u32, i32);
     render_set_viewport: fn(i32);
+    // Starts the window's frame: under Direct3D 11, 12 and Vulkan it reads the window's size and resizes the swap
+    // chain to it (render_set_viewport and render_swap_buffers do not), then binds and clears the back buffer.
+    window_clear: fn(i32);
     render_make_context_current: fn(i32) -> i32;
     bind_pipeline_rt: fn(u32);
     use_shader_rt: fn(i32);

@@ -1,6 +1,7 @@
-//! The SVG renderer (`lilyframe_host::svg`) against the C# host's LilySvg: each SVG image a bundle carries drawn at a
-//! size (`address|WxH`, rasterized by LilyFrameDesktop when it wrote the bundle) drawn again here at that size, and the
-//! pixels compared.
+//! One SVG engine for both hosts, checked: each SVG image a bundle carries drawn at a size (`address|WxH`, rasterized
+//! by LilyFrameDesktop when it wrote the bundle, through the core's `lf_svg_*` exports) drawn again here by the engine
+//! FrogLight links (`lilyframe_host::svg`, the `lilyframe_svg` crate), and the pixels compared: they differ only when
+//! the bundle was written with another version of the engine.
 //!
 //! `cargo run --release --example svg_check -- page.lfb [more.lfb…]`
 

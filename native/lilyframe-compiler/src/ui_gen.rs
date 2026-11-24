@@ -283,6 +283,15 @@ impl UiTextDirection {
 
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiFontKerning(pub u32);
+impl UiFontKerning {
+    pub const Auto: Self = Self(0);
+    pub const Normal: Self = Self(1);
+    pub const None: Self = Self(2);
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct UiWritingMode(pub u32);
 impl UiWritingMode {
     pub const HorizontalTb: Self = Self(0);
@@ -469,7 +478,7 @@ impl UiLengthUnit {
     pub const Stretch: Self = Self(6);
 }
 
-/// `lf_ui_style`, as the C# `UiStyle` lays it out (document ABI 37: 904 bytes).
+/// `lf_ui_style`, as the C# `UiStyle` lays it out (document ABI 40: 936 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct UiStyle {
@@ -565,8 +574,12 @@ pub struct UiStyle {
     pub contain_intrinsic_width: UiLength,
     pub contain_intrinsic_height: UiLength,
     pub transform: UiTransform,
+    pub text_indent: UiLength,
+    pub word_spacing: f64,
+    pub font_kerning: UiFontKerning,
+    pub text_reserved: u32,
 }
-const _: () = assert!(core::mem::size_of::<UiStyle>() == 904);
+const _: () = assert!(core::mem::size_of::<UiStyle>() == 936);
 
 impl UiStyle {
     /// Its negative zeros made positive: .NET compares doubles so (-0.0 equals 0.0), and the C# compiler shares equal
@@ -599,6 +612,8 @@ impl UiStyle {
         self.contain_intrinsic_width.zeroes_positive();
         self.contain_intrinsic_height.zeroes_positive();
         self.transform.zeroes_positive();
+        self.text_indent.zeroes_positive();
+        if self.word_spacing == 0.0 { self.word_spacing = 0.0; }
     }
 }
 
@@ -696,4 +711,8 @@ pub const STYLE_FIELDS: &[(&str, usize)] = &[
     ("contain_intrinsic_width", core::mem::offset_of!(UiStyle, contain_intrinsic_width)),
     ("contain_intrinsic_height", core::mem::offset_of!(UiStyle, contain_intrinsic_height)),
     ("transform", core::mem::offset_of!(UiStyle, transform)),
+    ("text_indent", core::mem::offset_of!(UiStyle, text_indent)),
+    ("word_spacing", core::mem::offset_of!(UiStyle, word_spacing)),
+    ("font_kerning", core::mem::offset_of!(UiStyle, font_kerning)),
+    ("text_reserved", core::mem::offset_of!(UiStyle, text_reserved)),
 ];

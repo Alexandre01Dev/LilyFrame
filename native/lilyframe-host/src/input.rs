@@ -5,6 +5,7 @@
 use std::time::Instant;
 
 use crate::page::Control;
+use crate::scrollbar::Geometry;
 use crate::selection::{Line, Place, TextSelection};
 use crate::style::{
     DISPLAY_FLEX, DISPLAY_GRID, DISPLAY_INLINE, DISPLAY_INLINE_BLOCK, DISPLAY_INLINE_FLEX, DISPLAY_INLINE_GRID,
@@ -94,29 +95,223 @@ pub mod keys {
     pub const PRESS: i32 = 1;
     pub const REPEAT: i32 = 2;
 
-    /// A key as the DOM names it (KeyboardEvent.key), for the keys a page listens to.
+    /// A key as the DOM names it (KeyboardEvent.key) on a US layout: what a printable key types (a host with the user's
+    /// layout gives its own: `printable`), the name of any other.
     pub fn name(key: i32, mods: i32) -> String {
+        if let Some(named) = named(key) {
+            return named.into();
+        }
+        let shift = mods & MOD_SHIFT != 0;
         match key {
-            ENTER | KP_ENTER => "Enter".into(),
-            ESCAPE => "Escape".into(),
-            TAB => "Tab".into(),
-            BACKSPACE => "Backspace".into(),
-            DELETE => "Delete".into(),
-            LEFT => "ArrowLeft".into(),
-            RIGHT => "ArrowRight".into(),
-            UP => "ArrowUp".into(),
-            DOWN => "ArrowDown".into(),
-            HOME => "Home".into(),
-            END => "End".into(),
-            PAGE_UP => "PageUp".into(),
-            PAGE_DOWN => "PageDown".into(),
-            SPACE => " ".into(),
             k if (65..=90).contains(&k) => {
                 let c = k as u8 as char;
-                if mods & MOD_SHIFT != 0 { c.to_string() } else { c.to_ascii_lowercase().to_string() }
+                if shift { c.to_string() } else { c.to_ascii_lowercase().to_string() }
             }
-            k if (48..=57).contains(&k) => (k as u8 as char).to_string(),
-            _ => "Unidentified".into(),
+            k => match us_printable(k) {
+                Some((plain, shifted)) => (if shift { shifted } else { plain }).to_string(),
+                None => "Unidentified".into(),
+            },
+        }
+    }
+
+    /// Whether a key types a character (a letter, a digit, punctuation, space, the keypad's digits and signs).
+    pub fn printable(key: i32) -> bool {
+        key == SPACE || (65..=90).contains(&key) || us_printable(key).is_some() || (320..=334).contains(&key) && key != 335
+    }
+
+    /// The name of a key that types nothing (KeyboardEvent.key), or a keypad key's.
+    fn named(key: i32) -> Option<&'static str> {
+        Some(match key {
+            ENTER | KP_ENTER => "Enter",
+            ESCAPE => "Escape",
+            TAB => "Tab",
+            BACKSPACE => "Backspace",
+            260 => "Insert",
+            DELETE => "Delete",
+            LEFT => "ArrowLeft",
+            RIGHT => "ArrowRight",
+            UP => "ArrowUp",
+            DOWN => "ArrowDown",
+            HOME => "Home",
+            END => "End",
+            PAGE_UP => "PageUp",
+            PAGE_DOWN => "PageDown",
+            SPACE => " ",
+            280 => "CapsLock",
+            281 => "ScrollLock",
+            282 => "NumLock",
+            283 => "PrintScreen",
+            284 => "Pause",
+            340 | 344 => "Shift",
+            341 | 345 => "Control",
+            342 | 346 => "Alt",
+            343 | 347 => "Meta",
+            348 => "ContextMenu",
+            k @ 290..=313 => F_KEYS[(k - 290) as usize],
+            _ => return None,
+        })
+    }
+
+    const F_KEYS: [&str; 24] = [
+        "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "F13", "F14", "F15", "F16", "F17", "F18",
+        "F19", "F20", "F21", "F22", "F23", "F24",
+    ];
+
+    /// What a punctuation or digit key types on a US layout, without and with Shift; the keypad's.
+    fn us_printable(key: i32) -> Option<(&'static str, &'static str)> {
+        Some(match key {
+            39 => ("'", "\""),
+            44 => (",", "<"),
+            45 => ("-", "_"),
+            46 => (".", ">"),
+            47 => ("/", "?"),
+            48 => ("0", ")"),
+            49 => ("1", "!"),
+            50 => ("2", "@"),
+            51 => ("3", "#"),
+            52 => ("4", "$"),
+            53 => ("5", "%"),
+            54 => ("6", "^"),
+            55 => ("7", "&"),
+            56 => ("8", "*"),
+            57 => ("9", "("),
+            59 => (";", ":"),
+            61 => ("=", "+"),
+            91 => ("[", "{"),
+            92 => ("\\", "|"),
+            93 => ("]", "}"),
+            96 => ("`", "~"),
+            162 => ("\\", "|"),
+            k @ 320..=329 => (DIGITS[(k - 320) as usize], DIGITS[(k - 320) as usize]),
+            330 => (".", "."),
+            331 => ("/", "/"),
+            332 => ("*", "*"),
+            333 => ("-", "-"),
+            334 => ("+", "+"),
+            336 => ("=", "="),
+            _ => return None,
+        })
+    }
+
+    const DIGITS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+
+    /// The physical key (KeyboardEvent.code), as the DOM names its place on a US layout.
+    pub fn code(key: i32) -> &'static str {
+        match key {
+            k @ 65..=90 => LETTER_CODES[(k - 65) as usize],
+            k @ 48..=57 => DIGIT_CODES[(k - 48) as usize],
+            k @ 320..=329 => NUMPAD_CODES[(k - 320) as usize],
+            k @ 290..=313 => F_KEYS[(k - 290) as usize],
+            SPACE => "Space",
+            39 => "Quote",
+            44 => "Comma",
+            45 => "Minus",
+            46 => "Period",
+            47 => "Slash",
+            59 => "Semicolon",
+            61 => "Equal",
+            91 => "BracketLeft",
+            92 => "Backslash",
+            93 => "BracketRight",
+            96 => "Backquote",
+            161 | 162 => "IntlBackslash",
+            ESCAPE => "Escape",
+            ENTER => "Enter",
+            TAB => "Tab",
+            BACKSPACE => "Backspace",
+            260 => "Insert",
+            DELETE => "Delete",
+            RIGHT => "ArrowRight",
+            LEFT => "ArrowLeft",
+            DOWN => "ArrowDown",
+            UP => "ArrowUp",
+            PAGE_UP => "PageUp",
+            PAGE_DOWN => "PageDown",
+            HOME => "Home",
+            END => "End",
+            280 => "CapsLock",
+            281 => "ScrollLock",
+            282 => "NumLock",
+            283 => "PrintScreen",
+            284 => "Pause",
+            330 => "NumpadDecimal",
+            331 => "NumpadDivide",
+            332 => "NumpadMultiply",
+            333 => "NumpadSubtract",
+            334 => "NumpadAdd",
+            335 => "NumpadEnter",
+            336 => "NumpadEqual",
+            340 => "ShiftLeft",
+            341 => "ControlLeft",
+            342 => "AltLeft",
+            343 => "MetaLeft",
+            344 => "ShiftRight",
+            345 => "ControlRight",
+            346 => "AltRight",
+            347 => "MetaRight",
+            348 => "ContextMenu",
+            _ => "",
+        }
+    }
+
+    const LETTER_CODES: [&str; 26] = [
+        "KeyA", "KeyB", "KeyC", "KeyD", "KeyE", "KeyF", "KeyG", "KeyH", "KeyI", "KeyJ", "KeyK", "KeyL", "KeyM", "KeyN", "KeyO",
+        "KeyP", "KeyQ", "KeyR", "KeyS", "KeyT", "KeyU", "KeyV", "KeyW", "KeyX", "KeyY", "KeyZ",
+    ];
+    const DIGIT_CODES: [&str; 10] = ["Digit0", "Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7", "Digit8", "Digit9"];
+    const NUMPAD_CODES: [&str; 10] =
+        ["Numpad0", "Numpad1", "Numpad2", "Numpad3", "Numpad4", "Numpad5", "Numpad6", "Numpad7", "Numpad8", "Numpad9"];
+
+    /// The key's KeyboardEvent.keyCode on a US layout (Windows' virtual key, as browsers give it); 0 for none.
+    pub fn key_code(key: i32) -> u32 {
+        match key {
+            k @ (48..=57 | 65..=90) => k as u32,
+            k @ 320..=329 => 96 + (k - 320) as u32,
+            k @ 290..=313 => 112 + (k - 290) as u32,
+            SPACE => 32,
+            39 => 222,
+            44 => 188,
+            45 => 189,
+            46 => 190,
+            47 => 191,
+            59 => 186,
+            61 => 187,
+            91 => 219,
+            92 => 220,
+            93 => 221,
+            96 => 192,
+            161 | 162 => 226,
+            ESCAPE => 27,
+            ENTER | KP_ENTER => 13,
+            TAB => 9,
+            BACKSPACE => 8,
+            260 => 45,
+            DELETE => 46,
+            RIGHT => 39,
+            LEFT => 37,
+            DOWN => 40,
+            UP => 38,
+            PAGE_UP => 33,
+            PAGE_DOWN => 34,
+            HOME => 36,
+            END => 35,
+            280 => 20,
+            281 => 145,
+            282 => 144,
+            283 => 44,
+            284 => 19,
+            330 => 110,
+            331 => 111,
+            332 => 106,
+            333 => 109,
+            334 => 107,
+            340 | 344 => 16,
+            341 | 345 => 17,
+            342 | 346 => 18,
+            343 => 91,
+            347 => 92,
+            348 => 93,
+            _ => 0,
         }
     }
 }
@@ -135,8 +330,15 @@ fn distance(a: (f32, f32), b: (f32, f32)) -> f32 {
 impl View {
     /// A pointer event; returns whether the view used it. `cursor` is what the pointer looks like afterwards.
     pub fn pointer(&mut self, host: &mut dyn Host, e: Pointer) -> bool {
-        // Zoomed: the pointer in the page's units (the window's corner fixed).
+        // Magnified by a pinch, then zoomed: the pointer in the page's units (the window's corner fixed). The window's
+        // own bars are not magnified: they read where it is before the magnification (`window_pointer`).
         let mut e = e;
+        let origin = (self.bounds.x * self.zoom, self.bounds.y * self.zoom);
+        self.window_pointer = (e.x, e.y);
+        if self.pinch.magnified() {
+            let at = self.pinch.unmagnify((e.x - origin.0, e.y - origin.1));
+            (e.x, e.y) = (origin.0 + at.0, origin.1 + at.1);
+        }
         if self.zoom != 1.0 {
             e.x = self.bounds.x + (e.x - self.bounds.x * self.zoom) / self.zoom;
             e.y = self.bounds.y + (e.y - self.bounds.y * self.zoom) / self.zoom;
@@ -158,8 +360,16 @@ impl View {
         if self.field_wheel(&e, local) {
             return true;
         }
+        // A scrolling box's bars: their thumbs dragged, their arrows and tracks pressed.
+        if self.box_bar_pointer(&e) {
+            return true;
+        }
         // The wheel scrolls the innermost page under the pointer that can scroll that way: an iframe's first.
         if e.kind == PointerKind::Scroll && self.iframe_pointer(host, &e, local) {
+            return true;
+        }
+        // Then a box of the page that scrolls (overflow: auto, scroll), the innermost that can go that way.
+        if matches!(e.kind, PointerKind::Scroll | PointerKind::Pixels) && self.box_wheel(local, e.notches as f64, e.kind == PointerKind::Pixels, false) {
             return true;
         }
         if self.scroll_pointer(&e, local) {
@@ -175,6 +385,10 @@ impl View {
             return true;
         }
         let over = self.hit_at(local.0, local.1);
+        // Where the keys scroll from: the node pressed, up to the page (Chromium's scroller of the last click).
+        if e.kind == PointerKind::Down && e.button == 0 {
+            self.keys_scroll_from = self.deepest_at(local.0, local.1);
+        }
         // Over an iframe the host shows itself (a web view): its page's pointer.
         if let Some(frame) = self.deepest_at(local.0, local.1)
             && self.page.nodes[frame].tag.as_deref() == Some("iframe")
@@ -183,6 +397,9 @@ impl View {
             return true;
         }
         if self.field_pointer(host, &e, (e.x, e.y), over) {
+            return true;
+        }
+        if e.kind == PointerKind::Down && e.button == 0 && self.date_press(local.0, local.1) {
             return true;
         }
         if self.select_pointer(&e, local, over) {
@@ -377,7 +594,7 @@ impl View {
     /// text commands' boxes (the C# LilyTextSelection.Over).
     fn over_text(&self, x: f32, y: f32) -> bool {
         let origin = (self.bounds.x, self.bounds.y);
-        if self.selection.is_current(self.doc.paint_revision(), origin) {
+        if self.selection.is_current(self.doc.paint_read(), origin) {
             return self.selection.over(&self.page, x, y);
         }
         self.doc.paint.iter().any(|c| {
@@ -404,10 +621,194 @@ impl View {
         CursorShape::Keyword(keyword)
     }
 
+    /// The wheel over a box that scrolls (the C# host's `BoxWheel`, 90a02fdd): the innermost under the pointer that can
+    /// still go that way moves (a notch as the window's: lines, or a share of its scrollport; a precise scroll's pixels as
+    /// they come), the others and the page staying; at its end, the next one out (scroll chaining, as Chromium).
+    /// `across`: `amount` is sideways. A precise gesture latched to the window stays there.
+    pub(crate) fn box_wheel(&mut self, local: (f32, f32), amount: f64, pixels: bool, across: bool) -> bool {
+        if amount == 0.0 || pixels && self.scroll_latch == Some(ScrollLatch::Window) {
+            return false;
+        }
+        let mut at = self.deepest_at(local.0, local.1);
+        while let Some(n) = at {
+            if n == self.page.root() {
+                break;
+            }
+            at = self.page.nodes[n].parent;
+            if !self.user_scrolls(n) {
+                continue;
+            }
+            let Some(state) = self.doc.scroll_state(n) else { continue };
+            if state.max_x <= 0.0 && state.max_y <= 0.0 {
+                continue;
+            }
+            let port = self.scrollports.get(&n).map_or(self.bounds, |p| p.0);
+            // As far on the screen as the fingers (already in the page's units as shown) or the notch went, magnified or not.
+            let delta = if pixels {
+                amount
+            } else {
+                self.options.behavior.wheel_delta(amount, if across { port.w } else { port.h } as f64) / self.pinch.scale() as f64
+            };
+            let (x, y) = if across {
+                ((state.x + delta).clamp(0.0, state.max_x), state.y)
+            } else {
+                (state.x, (state.y + delta).clamp(0.0, state.max_y))
+            };
+            if x == state.x && y == state.y {
+                continue;
+            }
+            self.doc.scroll(n, x, y);
+            if let Some((down, sideways)) = self.box_bars.get_mut(&n) {
+                down.touch();
+                sideways.touch();
+            }
+            return true;
+        }
+        false
+    }
+
+    /// An arrow, Page Up or Down, Home or End on a box that scrolls (the C# host's `BoxKey`, b81b94c1): the innermost
+    /// around the last pressed node (or the focused one, after Tab) that can still go that way moves (a step, a page of
+    /// its scrollport, to an end); false when none can.
+    fn box_key(&mut self, key: i32) -> bool {
+        use keys::*;
+        let mut at = self.keys_scroll_from.filter(|&n| n < self.page.nodes.len()).or_else(|| self.doc.focused().0);
+        while let Some(n) = at {
+            if n == self.page.root() {
+                break;
+            }
+            at = self.page.nodes[n].parent;
+            if !self.user_scrolls(n) {
+                continue;
+            }
+            let Some(state) = self.doc.scroll_state(n).filter(|s| s.max_y > 0.0) else { continue };
+            let b = &self.options.behavior;
+            let page = self.scrollports.get(&n).map_or(self.bounds.h, |p| p.0.h) as f64 * b.page_fraction;
+            let y = match key {
+                DOWN => state.y + b.arrow_step,
+                UP => state.y - b.arrow_step,
+                PAGE_DOWN => state.y + page,
+                PAGE_UP => state.y - page,
+                HOME => 0.0,
+                _ => state.max_y,
+            }
+            .clamp(0.0, state.max_y);
+            if y == state.y {
+                continue;
+            }
+            self.doc.scroll(n, state.x, y);
+            if let Some(bars) = self.box_bars.get_mut(&n) {
+                bars.0.touch();
+            }
+            return true;
+        }
+        false
+    }
+
+    /// The pointer on a scrolling box's bars, as on the window's (the C# host's `BoxBarPointer`): its thumb dragged (the
+    /// box following it), an arrow a step, the track a page of the box towards the pointer; over a bar, the bar lights up
+    /// and the page's hover is left.
+    fn box_bar_pointer(&mut self, e: &Pointer) -> bool {
+        if !matches!(e.kind, PointerKind::Down | PointerKind::Move | PointerKind::Up) {
+            return false;
+        }
+        let p = (e.x, e.y);
+        let inside = |r: &crate::draw::Rect| r.w > 0.0 && r.h > 0.0 && r.contains(p.0, p.1);
+        if let Some((n, across, from, scroll)) = self.box_drag {
+            if e.kind == PointerKind::Move {
+                let at = self.box_geometry.iter().find(|g| g.0 == n).copied();
+                if let (Some((_, upright, sideways, _)), Some(now)) = (at, self.doc.scroll_state(n)) {
+                    let g = if across { sideways } else { upright };
+                    let room = if across { g.bar.w - g.up.w - g.down.w - g.thumb.w } else { g.bar.h - g.up.h - g.down.h - g.thumb.h };
+                    let max = if across { now.max_x } else { now.max_y };
+                    let to = scroll + ((if across { p.0 } else { p.1 }) - from) as f64 * if room > 0.0 { max / room as f64 } else { 0.0 };
+                    self.doc.scroll(n, if across { to } else { now.x }, if across { now.y } else { to });
+                    if let Some(bars) = self.box_bars.get_mut(&n) {
+                        if across { bars.1.touch() } else { bars.0.touch() }
+                    }
+                }
+            } else if e.kind == PointerKind::Up && e.button == 0 {
+                if let Some(bars) = self.box_bars.get_mut(&n) {
+                    (bars.0.dragging, bars.1.dragging) = (false, false);
+                }
+                self.box_drag = None;
+            }
+            return true;
+        }
+        // The bar under the pointer: the last drawn over it.
+        let mut hit = None;
+        for &(n, upright, sideways, port) in &self.box_geometry {
+            if upright.shown && inside(&upright.bar) {
+                hit = Some((n, false, upright, port));
+            } else if sideways.shown && inside(&sideways.bar) {
+                hit = Some((n, true, sideways, port));
+            }
+        }
+        if e.kind == PointerKind::Move {
+            for (&n, (down, sideways)) in self.box_bars.iter_mut() {
+                let on = hit.filter(|h| h.0 == n);
+                let over_down = on.is_some_and(|h| !h.1);
+                let over_across = on.is_some_and(|h| h.1);
+                let arrow = |g: &Geometry| if inside(&g.up) { -1 } else if inside(&g.down) { 1 } else { 0 };
+                (down.hot, down.over_thumb) = (over_down, over_down && on.is_some_and(|h| inside(&h.2.thumb)));
+                (sideways.hot, sideways.over_thumb) = (over_across, over_across && on.is_some_and(|h| inside(&h.2.thumb)));
+                down.over_arrow = if over_down { on.map_or(0, |h| arrow(&h.2)) } else { 0 };
+                sideways.over_arrow = if over_across { on.map_or(0, |h| arrow(&h.2)) } else { 0 };
+                if over_down {
+                    down.touch();
+                } else if over_across {
+                    sideways.touch();
+                }
+            }
+            if hit.is_none() {
+                return false;
+            }
+            self.hover(None);
+            self.cursor = CursorShape::Default;
+            return true;
+        }
+        let Some((n, across, g, port)) = hit else { return false };
+        if e.kind == PointerKind::Down
+            && e.button == 0
+            && let Some(state) = self.doc.scroll_state(n)
+        {
+            let along = if across { p.0 } else { p.1 };
+            let from = if across { state.x } else { state.y };
+            if inside(&g.thumb) {
+                if let Some(bars) = self.box_bars.get_mut(&n) {
+                    if across { bars.1.dragging = true } else { bars.0.dragging = true }
+                }
+                self.box_drag = Some((n, across, along, from));
+                return true;
+            }
+            let delta = if inside(&g.up) || inside(&g.down) {
+                (if inside(&g.up) { -1.0 } else { 1.0 }) * self.options.behavior.arrow_step
+            } else {
+                // The track: a page of the box towards the pointer, as a browser does.
+                (if along < (if across { g.thumb.x } else { g.thumb.y }) { -1.0 } else { 1.0 })
+                    * (if across { port.w } else { port.h }) as f64
+                    * self.options.behavior.page_fraction
+            };
+            self.doc.scroll(n, if across { from + delta } else { state.x }, if across { state.y } else { from + delta });
+            if let Some(bars) = self.box_bars.get_mut(&n) {
+                if across { bars.1.touch() } else { bars.0.touch() }
+            }
+        }
+        true
+    }
+
     /// The wheel, and the scrollbar's arrows, thumb and track.
     fn scroll_pointer(&mut self, e: &Pointer, local: (f32, f32)) -> bool {
         let g = self.bar_geometry();
-        let p = (e.x, e.y);
+        // The bars' units (the page's at its zoom), from where the pointer is before a pinch's magnification: the bars are
+        // drawn at their own size over a magnified page, and their thumbs follow the pointer as it moves on the screen.
+        let (p, local) = if self.pinch.magnified() {
+            let w = self.window_pointer;
+            let p = (self.bounds.x + (w.0 - self.bounds.x * self.zoom) / self.zoom, self.bounds.y + (w.1 - self.bounds.y * self.zoom) / self.zoom);
+            (p, (p.0 - self.bounds.x, p.1 - self.bounds.y))
+        } else {
+            ((e.x, e.y), local)
+        };
         let on_bar = g.shown && g.bar.contains(p.0, p.1);
         // The sideways bar (a page wider than its window).
         let gx = self.hbar_geometry();
@@ -428,8 +829,12 @@ impl View {
         };
         match e.kind {
             PointerKind::Scroll if self.scrolls() => {
-                let delta = self.options.behavior.wheel_delta(e.notches as f64, self.bounds.h as f64);
-                self.scroll_by(delta, true);
+                // A notch as much on the screen magnified or not (Chromium's): the magnified view moves first.
+                let delta = self.options.behavior.wheel_delta(e.notches as f64, self.bounds.h as f64) as f32;
+                let (_, rest) = self.pan_magnified(0.0, delta / self.pinch.scale());
+                if rest != 0.0 {
+                    self.scroll_by(rest as f64, true);
+                }
                 true
             }
             PointerKind::Pixels if self.scrolls() => {
@@ -437,8 +842,11 @@ impl View {
                     self.scroll_latch = Some(ScrollLatch::Window);
                 }
                 // As the fingers move: at once, from where the page is (a wheel's animation still running stops), on the
-                // elastic band past an end.
-                self.scroll_pixels(e.notches);
+                // elastic band past an end. Magnified by a pinch, the magnified view moves over the page first.
+                let (_, rest) = self.pan_magnified(0.0, e.notches);
+                if rest != 0.0 {
+                    self.scroll_pixels(rest);
+                }
                 true
             }
             PointerKind::Down if e.button == 0 && on_hbar => {
@@ -870,7 +1278,8 @@ impl View {
         let max = self.field_max_scroll_y(n);
         let now = self.field_scroll_y.get(&n).copied().unwrap_or(0.0);
         let height = self.field_inner(n, true).map(|r| r.h).unwrap_or(0.0);
-        let delta = if pixels { e.notches } else { self.options.behavior.wheel_delta(e.notches as f64, height as f64) as f32 };
+        // As far on the screen as the fingers (already in the page's units as shown) or the notch went, magnified or not.
+        let delta = if pixels { e.notches } else { self.options.behavior.wheel_delta(e.notches as f64, height as f64) as f32 / self.pinch.scale() };
         let next = (now + delta).clamp(0.0, max);
         if next == now {
             // Latched to it, the field keeps the gesture even at its end.
@@ -964,6 +1373,13 @@ impl View {
         if std::mem::take(&mut self.swallow_text) {
             return;
         }
+        if self.editing.is_none() {
+            self.sync_date_focus(false);
+            if let Some(c) = char::from_u32(codepoint) {
+                self.date_text(c);
+            }
+            return;
+        }
         let Some(n) = self.editing else { return };
         let Some(c) = char::from_u32(codepoint).filter(|&c| (c as u32) >= 0x20 && c != '\u{7F}') else { return };
         if let Some(f) = self.fields.get_mut(&n)
@@ -988,7 +1404,11 @@ impl View {
         }
         self.swallow_text = false;
         self.sync_field_focus();
+        self.sync_date_focus(false);
         if self.editing.is_some() && self.field_key(host, key, action, mods) {
+            return;
+        }
+        if self.date_key(key, mods) {
             return;
         }
         if self.list_box_key(key) {
@@ -1008,7 +1428,9 @@ impl View {
         }
         match key {
             TAB => {
+                self.keys_scroll_from = None;
                 self.doc.move_focus(shift);
+                self.sync_date_focus(shift);
             }
             ENTER | KP_ENTER | SPACE if action == PRESS => {
                 let (focused, _) = self.doc.focused();
@@ -1021,6 +1443,8 @@ impl View {
                     self.swallow_text = true;
                 }
             }
+            // A box that scrolls, around the focus or the last press, before the page.
+            DOWN | UP | PAGE_DOWN | PAGE_UP | HOME | END if self.box_key(key) => {}
             DOWN | UP | PAGE_DOWN | PAGE_UP | HOME | END if self.scrolls() => {
                 let from = if self.motion.running { self.motion.target() } else { self.scroll_y as f64 };
                 let b = &self.options.behavior;
@@ -1174,6 +1598,13 @@ impl View {
     /// Types into the field being edited (for captures).
     pub fn type_text(&mut self, text: &str) {
         self.measure_lines();
+        if self.editing.is_none() {
+            self.sync_date_focus(false);
+            for c in text.chars() {
+                self.date_text(c);
+            }
+            return;
+        }
         let Some(n) = self.editing else { return };
         for c in text.chars() {
             if let Some(f) = self.fields.get_mut(&n) {

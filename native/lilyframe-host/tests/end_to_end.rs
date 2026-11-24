@@ -324,8 +324,14 @@ fn the_c_abi_opens_draws_and_scrolls() {
         };
         1
     }
-    let host =
-        LfhHost { context: std::ptr::null_mut(), glyph: Some(glyph), texture: None, clipboard_set: None, clipboard_get: None };
+    let host = LfhHost {
+        context: std::ptr::null_mut(),
+        glyph: Some(glyph),
+        texture: None,
+        clipboard_set: None,
+        clipboard_get: None,
+        texture_is_color: None,
+    };
     let c_path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
     let mut view = std::ptr::null_mut();
     unsafe {
@@ -345,6 +351,79 @@ fn the_c_abi_opens_draws_and_scrolls() {
     std::fs::remove_file(path).ok();
 }
 
+/// ABI 2 (plan §2.3b, H4.1): a filtered, faded box comes through the C ABI as the renderer reads it in Rust: its
+/// LAYER_BEGIN (alpha, filter index), the filter's steps flattened in order, and the frame's flags and counts.
+#[test]
+fn the_c_abi_gives_the_whole_draw_list() {
+    use lilyframe_host::draw::{DrawList, ItemKind};
+    use lilyframe_host::ffi::*;
+    // A box with group opacity 0.5 and filter: blur(4px) drop-shadow(2px 3px 5px #11223344) (bundle props 36 and 40).
+    let mut steps = vec![2u8];
+    steps.push(2);
+    steps.extend(4.0f32.to_le_bytes());
+    steps.push(3);
+    for v in [2.0f32, 3.0, 5.0] {
+        steps.extend(v.to_le_bytes());
+    }
+    steps.extend(0x1122_3344u32.to_le_bytes());
+    let mut root = block(0xFFFFFFFF);
+    root.set_u32(32, 3);
+    let mut card = block(0x3366FFFF);
+    card.set_length(104, Length::Points(100.0));
+    let nodes = vec![
+        box_node(-1, root, Some("#viewport"), vec![]),
+        box_node(0, card, Some("card"), vec![(36, 0.5f64.to_le_bytes().to_vec()), (40, steps)]),
+    ];
+    let bytes = bundle(&nodes, &[], &[]);
+    // LFH_FIXTURE_DIR (scripts/test-host-abi.sh): the same bundle left for the C# binding's test to read back.
+    if let Some(dir) = std::env::var_os("LFH_FIXTURE_DIR") {
+        std::fs::write(std::path::Path::new(&dir).join("abi2.lfb"), &bytes).unwrap();
+    }
+    let path = write("abi2", &bytes);
+    let host = LfhHost {
+        context: std::ptr::null_mut(),
+        glyph: None,
+        texture: None,
+        clipboard_set: None,
+        clipboard_get: None,
+        texture_is_color: None,
+    };
+    let c_path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+    let mut view = std::ptr::null_mut();
+    unsafe {
+        assert_eq!(lfh_abi_version(), 2);
+        assert_eq!(lfh_view_open(1, c_path.as_ptr(), &mut view), LFH_ABI_MISMATCH, "ABI 1 hosts are refused");
+        assert_eq!(lfh_view_open(HOST_ABI_VERSION, c_path.as_ptr(), &mut view), LFH_OK);
+        let (mut items, mut clips) = (0u32, 0u32);
+        assert_eq!(lfh_view_frame(view, &host, 0.0, 0.0, 400.0, 300.0, 1.0, &mut items, &mut clips), LFH_OK);
+        let mut info = LfhFrameInfo::default();
+        assert_eq!(lfh_view_frame_info(view, &mut info), LFH_OK);
+        assert_eq!(lfh_view_frame_info(view, std::ptr::null_mut()), LFH_INVALID_ARGUMENT);
+        assert!(info.flags & LFH_FRAME_LAYERS != 0, "{info:?}");
+        assert_eq!(info.flags & (LFH_FRAME_BACKDROPS | LFH_FRAME_BLENDS), 0);
+        assert_eq!((info.filter_count, info.filter_op_count), (1, 2), "{info:?}");
+        let list = std::slice::from_raw_parts(lfh_view_items(view), items as usize);
+        let begin = list.iter().find(|i| i.kind == ItemKind::LayerBegin).expect("the box's layer");
+        assert_eq!(begin.thickness, 0.5);
+        assert_eq!(begin.texture, 1, "its filter, 1 + index");
+        assert!(!DrawList::is_isolated(begin));
+        assert_eq!(list.iter().filter(|i| i.kind == ItemKind::LayerEnd).count(), 1);
+        let filter = *lfh_view_filters(view);
+        assert_eq!(filter, LfhFilter { first_op: 0, op_count: 2 });
+        let ops = std::slice::from_raw_parts(lfh_view_filter_ops(view), 2);
+        assert_eq!((ops[0].kind, ops[0].sigma), (2, 4.0));
+        assert_eq!((ops[1].kind, ops[1].dx, ops[1].dy, ops[1].sigma, ops[1].rgba), (3, 2.0, 3.0, 5.0, 0x1122_3344));
+        assert_eq!(info.matrix_count, 0);
+        // A second frame of the same page gives the same tables (they are rebuilt, not appended to).
+        assert_eq!(lfh_view_frame(view, &host, 0.0, 0.0, 400.0, 300.0, 1.0, &mut items, &mut clips), LFH_OK);
+        let mut again = LfhFrameInfo::default();
+        lfh_view_frame_info(view, &mut again);
+        assert_eq!(again, info);
+        lfh_view_destroy(view);
+    }
+    std::fs::remove_file(path).ok();
+}
+
 /// A world that answers as the JS bridge would: its mutation records are the ones given.
 struct FakeWorld {
     records: Vec<String>,
@@ -353,7 +432,8 @@ struct FakeWorld {
 
 impl lilyframe_host::scripts::JsWorld for FakeWorld {
     fn call(&mut self, name: &str, arg: &str) -> Result<String, String> {
-        self.calls.push(format!("{name} {}", arg.len()));
+        // The load's argument kept whole (its colour scheme, its viewport), the others' lengths.
+        self.calls.push(if name == "__lily_load" { format!("{name} {arg}") } else { format!("{name} {}", arg.len()) });
         Ok(if name == "__lily_mutations" { self.records.pop().unwrap_or_else(|| "[]".into()) } else { String::new() })
     }
     fn run_jobs(&mut self) -> Result<(), String> {
@@ -386,6 +466,9 @@ fn scripts_change_a_text_in_place_and_count_what_needs_the_compiler() {
     };
     let scripts = lilyframe_host::scripts::Scripts::start(&mut world, &mut opened.view, &dom, &[], (400.0, 300.0));
     assert!(world.calls[0].starts_with("__lily_load"));
+    // The scripts' prefers-color-scheme: the system's for a bundle, as LilyFrameDesktop compiled it (the C# 8fc8de90).
+    let scheme = if lilyframe_compiler::site::platform_dark() { "dark" } else { "light" };
+    assert!(world.calls[0].contains(&format!("\"colorScheme\":\"{scheme}\"")), "{}", &world.calls[0][..120.min(world.calls[0].len())]);
     assert!(world.calls.iter().any(|c| c.starts_with("__lily_run")));
     assert_eq!(opened.view.page.nodes[3].text.as_deref(), Some("Bonjour wide world"));
     assert_eq!(scripts.texts_in_place, 1);
@@ -521,18 +604,32 @@ fn the_page_zooms_by_levels_by_ctrl_and_the_wheel_and_by_a_pinch_when_the_option
     view.set_zoom(40.0);
     assert_eq!(view.zoom(), View::ZOOM_LEVELS[16]);
     view.set_zoom(1.0);
-    // A pinch: drawn scaled around the fingers while they move, the zoom applied when they lift.
-    assert!(!view.pinch(1.5, 200.0, 150.0, BEGAN | CHANGED));
-    assert_eq!(view.pinch_scale(), (1.5, 200.0, 150.0));
+    // A pinch magnifies the page as a browser's does: around the fingers, the page's zoom (its layout) untouched, the
+    // magnification kept once they lift.
+    assert!(view.pinch(1.5, 200.0, 150.0, BEGAN | CHANGED));
+    let (s, x, y) = view.pinch_scale();
+    assert_eq!(s, 1.5);
+    // The point under the fingers stays there: the part shown starts at (200 - 200 / 1.5, 150 - 150 / 1.5).
+    assert!((x - (200.0 - 200.0 / 1.5)).abs() < 1e-3 && (y - (150.0 - 150.0 / 1.5)).abs() < 1e-3, "{x}, {y}");
     assert_eq!(view.zoom(), 1.0);
-    assert!(!view.pinch(1.2, 200.0, 150.0, CHANGED));
-    assert!(view.pinch(1.0, 200.0, 150.0, ENDED));
-    assert!((view.zoom() - 1.8).abs() < 1e-4, "{}", view.zoom());
-    assert_eq!(view.pinch_scale().0, 1.0);
-    // Past the limits the pinch stops at them.
+    assert!(view.pinch(1.2, 200.0, 150.0, CHANGED));
+    view.pinch(1.0, 200.0, 150.0, ENDED);
+    assert!((view.pinch_scale().0 - 1.8).abs() < 1e-4, "{:?}", view.pinch_scale());
+    assert_eq!(view.zoom(), 1.0);
+    // Laid out as before: the frame lays the page out for the same viewport.
+    list.clear();
+    view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    assert_eq!(view.zoom(), 1.0);
+    // Past the limit the pinch stops at it; pinched back below 1, the page is as it was.
     view.pinch(100.0, 200.0, 150.0, BEGAN | CHANGED | ENDED);
-    assert_eq!(view.zoom(), 5.0);
-    view.set_zoom(1.0);
+    assert_eq!(view.pinch_scale().0, lilyframe_host::pinch::MAX_SCALE);
+    view.pinch(0.01, 200.0, 150.0, BEGAN | CHANGED | ENDED);
+    assert_eq!(view.pinch_scale(), (1.0, 0.0, 0.0));
+    // The page's own zoom options also govern the pinch.
+    view.options.pinch_zoom = false;
+    assert!(!view.pinch(2.0, 200.0, 150.0, BEGAN | CHANGED));
+    assert_eq!(view.pinch_scale().0, 1.0);
+    view.options.pinch_zoom = true;
     // Ctrl and the wheel: a level up (the page does not scroll).
     view.key(&mut host, 341, keys::PRESS, keys::MOD_CONTROL);
     view.pointer(&mut host, Pointer { kind: PointerKind::Scroll, x: 50.0, y: 50.0, button: 0, notches: -1.0, shift: false });
@@ -577,7 +674,10 @@ fn a_page_wider_than_its_window_scrolls_sideways_and_a_straight_swipe_keeps_its_
     strip.set_height(Length::Points(2000.0));
     let nodes = vec![box_node(-1, root, Some("#viewport"), vec![]), box_node(0, strip, Some("strip"), vec![])];
     let path = write("wide", &bundle(&nodes, &[], &[]));
-    let mut opened = lilyframe_host::open(&path, Some(options())).unwrap();
+    // Three lines a wheel notch, whatever the machine's setting (Windows' SPI_GETWHEELSCROLLLINES may be 7).
+    let mut behavior = ScrollBehavior::instant();
+    behavior.lines_per_notch = Some(3);
+    let mut opened = lilyframe_host::open(&path, Some(ViewOptions { behavior, ..ViewOptions::default() })).unwrap();
     let (mut host, mut list) = (FakeHost::default(), DrawList::new());
     let bounds = Rect::new(0.0, 0.0, 400.0, 300.0);
     opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
@@ -624,4 +724,76 @@ fn a_zoomed_page_keeps_its_scrollbar_at_its_own_size_unless_the_bars_zoom() {
         assert_eq!(track(&list), Some(expected), "bars zoom: {zooms}");
         std::fs::remove_file(&path).ok();
     }
+}
+
+/// A 200 px card translated by `rest` (no transformation for None), by `hovered` when hovered, a 2000 px spacer.
+fn translated_card(rest: Option<f64>, hovered: f64) -> Option<std::path::PathBuf> {
+    if !std::path::Path::new(ARIAL).exists() {
+        return None;
+    }
+    let translated = |style: &mut Style, x: f64| style.set_transform(&[1.0, 0.0, 0.0, 1.0, x, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    let mut root = block(0xFFFFFFFF);
+    root.set_u32(32, 3); // overflow auto
+    let mut card = block(0xEEEEEEFF);
+    card.set_length(104, Length::Points(200.0));
+    if let Some(x) = rest {
+        translated(&mut card, x);
+    }
+    let mut spacer = block(0);
+    spacer.set_length(104, Length::Points(2000.0));
+    let nodes = vec![
+        box_node(-1, root, Some("#viewport"), vec![]),
+        box_node(0, card.clone(), Some("card"), vec![]),
+        box_node(0, spacer, None, vec![]),
+    ];
+    let mut over = card;
+    translated(&mut over, hovered);
+    let delta = vec![(1, record(&[(1, over.0.to_vec()), (5, 2u32.to_le_bytes().to_vec()), (21, b"card".to_vec())]))];
+    Some(write("translated", &bundle(&nodes, &[delta], &[(1, 0)])))
+}
+
+#[test]
+fn a_transformation_that_only_changes_its_numbers_keeps_the_paint_plan() {
+    // (translated at rest, plans made by hovering, leaving and hovering again after the first)
+    for (rest, again) in [(Some(5.0), 0), (None, 3)] {
+        let Some(path) = translated_card(rest, 10.0) else { return };
+        let mut opened = lilyframe_host::open(&path, Some(options())).unwrap();
+        let (mut host, mut list) = (FakeHost::default(), DrawList::new());
+        let bounds = Rect::new(0.0, 0.0, 400.0, 300.0);
+        opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+        let mut moves = |view: &mut lilyframe_host::view::View, y: f32| {
+            view.pointer(&mut host, Pointer { kind: PointerKind::Move, x: 50.0, y, button: 0, notches: 0.0, shift: false });
+            list.clear();
+            view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+        };
+        // The first hover: the card sent under Position for the first time, planned again.
+        moves(&mut opened.view, 50.0);
+        let (reads, plans) = (opened.view.paint_reads(), opened.view.plans);
+        for y in [250.0, 50.0, 250.0] {
+            moves(&mut opened.view, y);
+        }
+        // Each move read the display list again; a card staying translated kept the plan, one becoming translated and no
+        // longer made it again each time.
+        assert_eq!(opened.view.paint_reads() - reads, 3, "rest {rest:?}");
+        assert_eq!(opened.view.plans - plans, again, "rest {rest:?}");
+        std::fs::remove_file(&path).ok();
+    }
+}
+
+#[test]
+fn a_text_at_font_size_zero_draws_nothing() {
+    if !std::path::Path::new(ARIAL).exists() {
+        return;
+    }
+    // "Seen" at 16 px, "Gone" at 0 (CSS font-size: 0, document ABI 40: set in Arial's 1 px font, scaled by 0).
+    let mut zero = text_node(0, "Gone");
+    zero.props.retain(|p| p.0 != 3);
+    prop(&mut zero.props, 3, text_style(0.0, 0x000000FF));
+    let nodes = vec![box_node(-1, block(0xFFFFFFFF), Some("#viewport"), vec![]), text_node(0, "Seen"), zero];
+    let path = write("zero", &bundle(&nodes, &[], &[]));
+    let mut opened = lilyframe_host::open(&path, Some(options())).unwrap();
+    let (mut host, mut list) = (FakeHost::default(), DrawList::new());
+    opened.view.frame(&mut host, &mut list, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap();
+    assert_eq!(list.items.iter().filter(|i| i.kind == ItemKind::Glyph).count(), 4, "only \"Seen\"'s glyphs");
+    std::fs::remove_file(path).ok();
 }
