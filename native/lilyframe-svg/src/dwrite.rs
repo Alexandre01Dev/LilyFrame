@@ -138,8 +138,10 @@ fn direct_write() -> Option<&'static DirectWrite> {
             }
             let create: unsafe extern "system" fn(u32, *const Guid, *mut *mut c_void) -> Hresult = std::mem::transmute(create);
             let mut factory: *mut c_void = std::ptr::null_mut();
-            // DWRITE_FACTORY_TYPE_SHARED.
-            if create(0, &IID_IDWRITE_FACTORY2, &mut factory) < 0 || factory.is_null() {
+            // DWRITE_FACTORY_TYPE_ISOLATED: a factory of our own, sharing no cache with the host's text in the same process
+            // (its engine draws HTML text through DirectWrite too: with a shared factory a glyph came back a few levels off
+            // when the host had drawn the same face).
+            if create(1, &IID_IDWRITE_FACTORY2, &mut factory) < 0 || factory.is_null() {
                 return None;
             }
             let factory = Com(factory);
