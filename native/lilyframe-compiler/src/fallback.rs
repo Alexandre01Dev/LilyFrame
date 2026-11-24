@@ -78,6 +78,24 @@ pub fn generic(name: &str, script: &str) -> Option<&'static str> {
     })
 }
 
+/// A generic family's font on macOS for the Latin scripts, as Chromium has its default font settings there (serif
+/// Times, sans-serif Helvetica, monospace Courier) and the system font (San Francisco, which the platform's faces name
+/// `system-ui`, see `site::add_font_file`); None for another name or script, [`generic`]'s families then standing.
+/// The compiler asks it for a page compiled for macOS (`Platform::platforms` holding `macos`).
+pub fn mac_generic(name: &str, script: &str) -> Option<&'static str> {
+    if !script.is_empty() {
+        return None;
+    }
+    Some(match name {
+        "serif" => "times",
+        "sans-serif" => "helvetica",
+        "monospace" => "courier",
+        "system-ui" | "-apple-system" | "blinkmacsystemfont" | "ui-sans-serif" => "system-ui",
+        "ui-monospace" => "menlo",
+        _ => return None,
+    })
+}
+
 /// The standard font of a language's script (what a list none of whose families is installed falls to).
 pub fn standard(script: &str) -> &'static str {
     match script {

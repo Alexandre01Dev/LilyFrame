@@ -132,7 +132,10 @@ pub fn font_source(root: &str, directory: &str, address: &str) -> Option<String>
         Some(path) => Some(full_path(&path)).filter(|f| starts_with_ignore_case(f, root)),
         None => resolve(root, directory, address),
     }?;
-    if !std::path::Path::new(&file).is_file() {
+    // Opened in the platform's form: on macOS `\Users\…\codicon.ttf` names no file, `/Users/…/codicon.ttf` does (the
+    // face's file is then that path, as the engine and the host open it).
+    let file = os_path(&file);
+    if !std::path::Path::new(&*file).is_file() {
         return None;
     }
     crate::woff::font_file(&file)
@@ -579,6 +582,12 @@ pub fn text_width(face: &str, size: f64, text: &str) -> Option<f64> {
 /// English record, else the Macintosh one) in lower case, a closing " regular" dropped, with its index in the file (what
 /// "path#index" names: msgothic.ttc holds MS Gothic, MS UI Gothic and MS PGothic). Empty for a file that is not one.
 pub fn collection_faces(path: &str) -> Vec<(String, usize)> {
+    sfnt_faces(path).into_iter().filter_map(|(name, index)| Some((name, index?))).collect()
+}
+
+/// The faces of a font file, each named as [`collection_faces`] names them: a collection's with their index in it, a
+/// single TrueType or OpenType face's with None. Empty for a file that is neither.
+fn sfnt_faces(path: &str) -> Vec<(String, Option<usize>)> {
     use std::io::{Read, Seek, SeekFrom};
     let mut faces = Vec::new();
     let Ok(mut file) = std::fs::File::open(&*os_path(path)) else { return faces };
@@ -592,13 +601,15 @@ pub fn collection_faces(path: &str) -> Vec<(String, usize)> {
     let be32 = |b: &[u8], i: usize| u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
     let be16 = |b: &[u8], i: usize| u16::from_be_bytes([b[i], b[i + 1]]) as usize;
     let Some(header) = read(0, 12) else { return faces };
-    if be32(&header, 0) != 0x7474_6366 {
-        return faces;
-    }
-    let count = be32(&header, 8).min(64) as usize;
-    let Some(offsets) = read(12, count * 4) else { return faces };
-    for i in 0..count {
-        let start = be32(&offsets, i * 4) as u64;
+    // A collection's faces start where its offsets say; a single face's at the file's start.
+    let starts: Vec<(u64, Option<usize>)> = if be32(&header, 0) == 0x7474_6366 {
+        let count = be32(&header, 8).min(64) as usize;
+        let Some(offsets) = read(12, count * 4) else { return faces };
+        (0..count).map(|i| (be32(&offsets, i * 4) as u64, Some(i))).collect()
+    } else {
+        vec![(0, None)]
+    };
+    for (start, index) in starts {
         let name = (|| -> Option<String> {
             let head = read(start, 12)?;
             if !matches!(be32(&head, 0), 0x0001_0000 | 0x7472_7565 | 0x4F54_544F) {
@@ -621,7 +632,7 @@ pub fn collection_faces(path: &str) -> Vec<(String, usize)> {
             None
         })();
         if let Some(name) = name {
-            faces.push((name, i));
+            faces.push((name, index));
         }
     }
     faces
@@ -743,10 +754,111 @@ fn read_faces() -> HashMap<String, String> {
 
 #[cfg(not(windows))]
 fn read_faces() -> HashMap<String, String> {
-    HashMap::new()
+    let home = std::env::var("HOME").ok().filter(|h| !h.is_empty());
+    let mut folders: Vec<String> = Vec::new();
+    if cfg!(target_os = "macos") {
+        // The user's first: Font Book has the user's face win over the machine's and the system's.
+        folders.extend(home.iter().map(|h| format!("{h}/Library/Fonts")));
+        folders.extend(["/Library/Fonts", "/System/Library/Fonts/Supplemental", "/System/Library/Fonts"].map(String::from));
+    } else {
+        folders.extend(home.iter().flat_map(|h| [format!("{h}/.local/share/fonts"), format!("{h}/.fonts")]));
+        folders.extend(["/usr/local/share/fonts", "/usr/share/fonts"].map(String::from));
+    }
+    let mut faces = HashMap::new();
+    for folder in folders {
+        read_font_folder(&folder, &mut faces, 0);
+    }
+    add_stand_ins(&mut faces);
+    faces
+}
+
+/// The faces macOS lacks that pages ask for, each taken from a family it has (the C# `PlatformFonts.MacStandIns`, the
+/// system font first): Segoe UI from San Francisco, Consolas from Menlo; San Francisco itself from Helvetica Neue on a
+/// macOS without SFNS.ttf. A face the machine has keeps its own file.
+#[cfg(not(windows))]
+pub fn add_stand_ins(faces: &mut HashMap<String, String>) {
+    for (family, stand_ins) in [
+        ("system-ui", &["helvetica neue", "helvetica", "arial"][..]),
+        ("-apple-system", &["system-ui"][..]),
+        ("blinkmacsystemfont", &["system-ui"][..]),
+        ("segoe ui", &["system-ui", "arial"][..]),
+        ("consolas", &["menlo", "courier new"][..]),
+    ] {
+        if faces.contains_key(family) {
+            continue;
+        }
+        let Some(stand_in) = stand_ins.iter().find(|s| faces.contains_key(**s)) else { continue };
+        for style in ["", " bold", " italic", " bold italic"] {
+            if let Some(file) = faces.get(&format!("{stand_in}{style}")).cloned() {
+                faces.entry(format!("{family}{style}")).or_insert(file);
+            }
+        }
+    }
+}
+
+/// The faces of the font files in `folder` (and, on Linux, its sub-folders: /usr/share/fonts/truetype/…), added to
+/// `faces` unless a folder read before has them; see [`add_font_file`].
+#[cfg(not(windows))]
+pub fn read_font_folder(folder: &str, faces: &mut HashMap<String, String>, depth: u32) {
+    let Ok(entries) = std::fs::read_dir(folder) else { return };
+    let mut paths: Vec<std::path::PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    // In a fixed order, whatever order the file system lists them in: the same faces win on every run.
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            if depth < 4 && !cfg!(target_os = "macos") {
+                read_font_folder(&path.to_string_lossy(), faces, depth + 1);
+            }
+            continue;
+        }
+        add_font_file(&path.to_string_lossy(), faces);
+    }
+}
+
+/// The faces of one font file (.ttf, .otf, a collection's .ttc and .otc), named as the Windows registry names faces
+/// (their full name in lower case, a closing " regular" dropped: "arial bold italic"), a collection's as "path#index";
+/// a face named already keeps its file. A face macOS names otherwise than the compiler asks for is also added under the
+/// compiler's name: "oblique" is "italic" ("helvetica bold oblique"), and Times' "times roman" is "times". The system
+/// font (San Francisco, SFNS.ttf) is what `-apple-system`, `BlinkMacSystemFont` and `system-ui` name, as in Chromium.
+#[cfg(not(windows))]
+pub fn add_font_file(path: &str, faces: &mut HashMap<String, String>) {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let extension = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    if !matches!(extension.as_str(), "ttf" | "otf" | "ttc" | "otc") {
+        return;
+    }
+    // San Francisco: its faces' names start with a dot or say "System Font", which no page names.
+    let system = match name {
+        "SFNS.ttf" => Some(""),
+        "SFNSItalic.ttf" => Some(" italic"),
+        _ => None,
+    };
+    if let Some(style) = system {
+        for family in ["-apple-system", "blinkmacsystemfont", "system-ui"] {
+            faces.entry(format!("{family}{style}")).or_insert_with(|| path.to_string());
+        }
+        return;
+    }
+    for (face, index) in sfnt_faces(path) {
+        let file = match index {
+            Some(i) => format!("{path}#{i}"),
+            None => path.to_string(),
+        };
+        let mut names = vec![face.clone()];
+        if face.contains(" oblique") {
+            names.push(face.replace(" oblique", " italic"));
+        }
+        if let Some(rest) = face.strip_prefix("times roman") {
+            names.push(format!("times{rest}"));
+        }
+        for name in names {
+            faces.entry(name).or_insert_with(|| file.clone());
+        }
+    }
 }
 
 /// `\s*\((TrueType|OpenType)\)\s*$` taken off a registry name.
+#[cfg(windows)]
 fn strip_font_kind(name: &str) -> &str {
     let t = name.trim_end();
     for kind in ["(TrueType)", "(OpenType)"] {
@@ -841,13 +953,25 @@ pub fn platform_dark() -> bool {
     })
 }
 
+/// The platforms a desktop page is compiled for (MOSS's `@windows`, `@windows11`, `@macos`, `@linux` blocks): the
+/// machine's own.
+pub fn desktop_platforms() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(windows) {
+        "windows windows11"
+    } else {
+        "linux"
+    }
+}
+
 pub fn desktop_options(width: f64, height: f64) -> CompileOptions {
     CompileOptions {
         viewport_width: width,
         viewport_height: height,
         scrollbar_width: 15.0,
         thin_scrollbar_width: 10.0,
-        platform: Some(Platform { platforms: "windows windows11".into(), target: "native".into() }),
+        platform: Some(Platform { platforms: desktop_platforms().into(), target: "native".into() }),
         font_faces: Some(platform_faces().keys().cloned().collect()),
         installed_families: Some(platform_families()),
         // Characters a face lacks drawn from the fonts Edge falls back to (the engine picks them, as Chromium does).

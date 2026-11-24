@@ -58,12 +58,14 @@ fn a_woff_source_is_drawn_from_its_decoded_sfnt() {
     let woff = stored_woff(&sfnt);
     std::fs::write(folder.join("fonts").join("icons.woff"), &woff).unwrap();
     std::fs::write(folder.join("fonts").join("icons.woff2"), b"wOF2 not read").unwrap();
+    // An .eot (Font Awesome's first source): never a face, whatever "opentype" its format names.
+    std::fs::write(folder.join("fonts").join("icons.eot"), [0x10u8, 0x20, 0, 0, 1, 0, 2, 0]).unwrap();
     let root = folder.to_string_lossy().replace('\\', "/");
     // VS Code's address: its drive in lower case, every character escaped.
     let url = format!("file:///{}{}/fonts/icons.woff", root[..1].to_ascii_lowercase(), &root[1..]);
     let html = format!(
         "<!DOCTYPE html><html><head><style>\n\
-         @font-face {{ src: url('fonts/icons.woff2') format('woff2'), url('{}') format('woff'); font-family: 'Lily Icons'; font-weight: normal; font-style: normal; }}\n\
+         @font-face {{ src: url('fonts/icons.eot?#iefix') format('embedded-opentype'), url('fonts/icons.woff2') format('woff2'), url('{}') format('woff'); font-family: 'Lily Icons'; font-weight: normal; font-style: normal; }}\n\
          @font-face {{ font-family: Plain; src: url(fonts/icons.woff); }}\n\
          .i {{ font-family: 'Lily Icons', serif; font-size: 16px; }}\n\
          .p {{ font-family: Plain; font-size: 16px; }}\n\
