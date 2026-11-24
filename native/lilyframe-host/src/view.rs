@@ -62,6 +62,12 @@ pub trait Host: Textures {
     fn text_corrected(&mut self, _font_file: &str, _size: f32) -> bool {
         false
     }
+    /// Whether a glyph's texture is a colour page: an emoji face's colour glyph (COLR/CPAL, Segoe UI Emoji), its layers
+    /// composed by the engine in their palette's colours, drawn as an image at the text's alpha instead of as coverage in
+    /// the text's colour (FrogLight's EngineHost: font_texture_is_color; the C# host's GlyphInfo.IsColor). None by default.
+    fn texture_is_color(&mut self, _texture: u32) -> bool {
+        false
+    }
     /// The glyph for a pen at `pen_x` (logical px) and the x of its quad: rounded to the device pixel by default, as the
     /// C# host's CachedFont.Snap; a host whose engine draws text as Edge does places it at a quarter-pixel pen instead
     /// (FrogLight's EngineHost, the C# host's CachedFont.PlaceGlyph).
@@ -2942,8 +2948,9 @@ impl View {
         // glyphs in grayscale (Skia blurs a text shadow from its glyphs' A8 mask).
         let shadow = owner.filter(|_| !mask).and_then(|n| self.page.nodes[n].text_style.shadow.clone());
         let blurred = shadow.as_ref().is_some_and(|s| s.ops.iter().any(|op| op.sigma > 0.0)) && host.blurs_layers();
-        let mut quads: Vec<(u32, Rect, Rect, u32)> = Vec::new();
-        let mut silhouette: Option<Vec<(u32, Rect, Rect)>> = (blurred && !turned).then(Vec::new);
+        // Each glyph's atlas, rect, texels, colour and whether it is a colour glyph (an emoji's, drawn as a picture).
+        let mut quads: Vec<(u32, Rect, Rect, u32, bool)> = Vec::new();
+        let mut silhouette: Option<Vec<(u32, Rect, Rect, bool)>> = (blurred && !turned).then(Vec::new);
         let (mut at, mut glyph_index) = (0usize, 0usize);
         for placed in glyphs {
             let character = line.as_ref().and_then(|l| l.glyphs.get(glyph_index).copied()).unwrap_or(at);
@@ -2952,9 +2959,7 @@ impl View {
             }
             glyph_index += 1;
             at += 1;
-            if placed.codepoint > 0xFFFF {
-                continue;
-            }
+            // Beyond the BMP too: an emoji or a Han character of plane 2 drawn from its fallback face.
             let pen = self.bounds.x + placed.x + field_dx;
             let rect = if turned {
                 let Some(g) = host.glyph(&file, size * turned_scale, placed.codepoint) else { continue };
@@ -2964,7 +2969,7 @@ impl View {
                 let (k, texture, uv) = (1.0 / turned_scale, g.texture, g.uv);
                 let chosen = selected.is_some_and(|(s, e)| character >= s && character < e);
                 let rect = Rect::new(pen + g.bearing_x * k, baseline - g.bearing_y * k, g.width * k, g.height * k);
-                quads.push((texture, rect, uv, if chosen { selected_color } else { rgba }));
+                quads.push((texture, rect, uv, if chosen { selected_color } else { rgba }, host.texture_is_color(texture)));
                 if let Some(inks) = inks.as_mut() {
                     inks.push(rect);
                 }
@@ -2981,7 +2986,7 @@ impl View {
             };
             let (rect, g) = rect;
             let chosen = selected.is_some_and(|(s, e)| character >= s && character < e);
-            quads.push((g.texture, rect, g.uv, if chosen { selected_color } else { rgba }));
+            quads.push((g.texture, rect, g.uv, if chosen { selected_color } else { rgba }, host.texture_is_color(g.texture)));
             if let Some(inks) = inks.as_mut() {
                 inks.push(rect);
             }
@@ -2990,7 +2995,8 @@ impl View {
                 && gray.width > 0.0
                 && gray.height > 0.0
             {
-                silhouette.push((gray.texture, Rect::new(gx, host.snap(baseline - gray.bearing_y), gray.width, gray.height), gray.uv));
+                let color = host.texture_is_color(gray.texture);
+                silhouette.push((gray.texture, Rect::new(gx, host.snap(baseline - gray.bearing_y), gray.width, gray.height), gray.uv, color));
             }
         }
         // The ellipsis (U+2026) in its block's style (the block's own text's font and colour, as Chromium draws it), right
@@ -3010,7 +3016,8 @@ impl View {
                 && d.width > 0.0
                 && d.height > 0.0
             {
-                quads.push((d.texture, Rect::new(x, host.snap(baseline - d.bearing_y), d.width, d.height), d.uv, dots_rgba));
+                let color = host.texture_is_color(d.texture);
+                quads.push((d.texture, Rect::new(x, host.snap(baseline - d.bearing_y), d.width, d.height), d.uv, dots_rgba, color));
             }
         }
         let mut lines: Vec<Rect> = Vec::new();
@@ -3059,8 +3066,8 @@ impl View {
             if blurred {
                 list.push_layer_filtered(1.0, Some(shadow));
                 match silhouette.as_ref() {
-                    Some(s) => s.iter().for_each(|&(t, r, uv)| list.glyph(t, r, uv, SILHOUETTE)),
-                    None => quads.iter().for_each(|&(t, r, uv, _)| list.glyph(t, r, uv, SILHOUETTE)),
+                    Some(s) => s.iter().for_each(|&(t, r, uv, color)| glyph_quad(list, t, r, uv, SILHOUETTE, color, false)),
+                    None => quads.iter().for_each(|&(t, r, uv, _, color)| glyph_quad(list, t, r, uv, SILHOUETTE, color, false)),
                 }
                 for &l in &lines {
                     list.rect(l, SILHOUETTE, 0.0, None);
@@ -3068,8 +3075,8 @@ impl View {
                 list.pop_layer();
             } else {
                 for op in shadow.ops.iter().rev().filter(|op| op.sigma <= 0.0) {
-                    for &(t, r, uv, _) in &quads {
-                        list.glyph(t, Rect::new(r.x + op.dx, r.y + op.dy, r.w, r.h), uv, op.rgba);
+                    for &(t, r, uv, _, color) in &quads {
+                        glyph_quad(list, t, Rect::new(r.x + op.dx, r.y + op.dy, r.w, r.h), uv, op.rgba, color, false);
                     }
                     for &l in &lines {
                         list.rect(Rect::new(l.x + op.dx, l.y + op.dy, l.w, l.h), op.rgba, 0.0, None);
@@ -3077,8 +3084,8 @@ impl View {
                 }
             }
         }
-        for &(t, r, uv, color) in &quads {
-            list.glyph(t, r, uv, color);
+        for &(t, r, uv, rgba, color) in &quads {
+            glyph_quad(list, t, r, uv, rgba, color, true);
         }
         for &l in &lines {
             list.rect(l, line_rgba, 0.0, None);
@@ -3713,6 +3720,17 @@ fn pixel_apart(a: &str, b: &str, address: &str) -> bool {
         Some((w.parse().ok()?, h.parse().ok()?))
     };
     matches!((size(a), size(b)), (Some(x), Some(y)) if (x.0 - y.0).abs() <= 1 && (x.1 - y.1).abs() <= 1)
+}
+
+/// A glyph's quad: an emoji face's colour glyph (its COLR layers composed by the engine) drawn as the picture it is, white
+/// tint at the text's alpha for the text itself (`text`), a shadow's or silhouette's colour for those (its colours
+/// multiplied: black makes the silhouette); the others as coverage in their colour. The C# host's `AddQuad` (lf-lily-color-emoji).
+fn glyph_quad(list: &mut DrawList, texture: u32, rect: Rect, uv: Rect, rgba: u32, color: bool, text: bool) {
+    if color {
+        list.image(texture, rect, uv, if text { 0xFFFF_FF00 | (rgba & 0xFF) } else { rgba });
+    } else {
+        list.glyph(texture, rect, uv, rgba);
+    }
 }
 
 /// An underline or an overline leaving a gap where a glyph's ink crosses it, its thickness on each side

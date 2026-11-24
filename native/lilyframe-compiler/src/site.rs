@@ -549,14 +549,15 @@ pub fn font_ascent(face: &str, size: f64) -> Option<f64> {
     Some(font.line_metrics(size).0)
 }
 
-/// A text's width in a face at a size: its characters' advances and kerning.
+/// A text's width in a face at a size: its characters' advances (by code point: an emoji or a Han character of plane 2
+/// is one glyph) and kerning.
 pub fn text_width(face: &str, size: f64, text: &str) -> Option<f64> {
     let path = face_file(face)?;
     let font = loaded_font(&path)?;
     let units: Vec<u32> = text.encode_utf16().map(u32::from).collect();
     let mut width = 0.0;
-    for &c in &units {
-        width += font.advance(c, size).unwrap_or(0.0);
+    for c in text.chars() {
+        width += font.advance(c as u32, size).unwrap_or(0.0);
     }
     if units.len() > 1 {
         let kerning: HashMap<(u32, u32), f64> = font.kerning_pairs(&units, size).into_iter().map(|(l, r, a)| ((l, r), a)).collect();
@@ -565,6 +566,93 @@ pub fn text_width(face: &str, size: f64, text: &str) -> Option<f64> {
         }
     }
     Some(width)
+}
+
+/// The faces of a font collection (.ttc, .otc: 'ttcf'), each named by its full name (the name table's name 4, the Windows
+/// English record, else the Macintosh one) in lower case, a closing " regular" dropped, with its index in the file (what
+/// "path#index" names: msgothic.ttc holds MS Gothic, MS UI Gothic and MS PGothic). Empty for a file that is not one.
+pub fn collection_faces(path: &str) -> Vec<(String, usize)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut faces = Vec::new();
+    let Ok(mut file) = std::fs::File::open(&*os_path(path)) else { return faces };
+    let length = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut read = |at: u64, n: usize| -> Option<Vec<u8>> {
+        file.seek(SeekFrom::Start(at)).ok()?;
+        let mut buffer = vec![0u8; n];
+        file.read_exact(&mut buffer).ok()?;
+        Some(buffer)
+    };
+    let be32 = |b: &[u8], i: usize| u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    let be16 = |b: &[u8], i: usize| u16::from_be_bytes([b[i], b[i + 1]]) as usize;
+    let Some(header) = read(0, 12) else { return faces };
+    if be32(&header, 0) != 0x7474_6366 {
+        return faces;
+    }
+    let count = be32(&header, 8).min(64) as usize;
+    let Some(offsets) = read(12, count * 4) else { return faces };
+    for i in 0..count {
+        let start = be32(&offsets, i * 4) as u64;
+        let name = (|| -> Option<String> {
+            let head = read(start, 12)?;
+            if !matches!(be32(&head, 0), 0x0001_0000 | 0x7472_7565 | 0x4F54_544F) {
+                return None;
+            }
+            let tables = be16(&head, 4);
+            let directory = read(start + 12, tables * 16)?;
+            for t in 0..tables {
+                let entry = &directory[t * 16..t * 16 + 16];
+                if be32(entry, 0) != 0x6E61_6D65 {
+                    continue;
+                }
+                let offset = be32(entry, 8) as u64;
+                let size = be32(entry, 12).min(1 << 20) as usize;
+                if size < 6 || offset + size as u64 > length {
+                    return None;
+                }
+                return full_name(&read(offset, size)?);
+            }
+            None
+        })();
+        if let Some(name) = name {
+            faces.push((name, i));
+        }
+    }
+    faces
+}
+
+/// A name table's full name (name 4) as a face's name: the Windows English record, else the Macintosh one; lower case,
+/// a closing " regular" dropped; None when empty or hidden (a leading dot).
+fn full_name(table: &[u8]) -> Option<String> {
+    let be16 = |i: usize| u16::from_be_bytes([table[i], table[i + 1]]) as usize;
+    let (count, storage) = (be16(2), be16(4));
+    let mut macintosh: Option<String> = None;
+    let face = |full: &str| -> Option<String> {
+        let mut face = crate::compiler::lower_invariant(full.trim());
+        if face.ends_with(" regular") {
+            face.truncate(face.len() - " regular".len());
+        }
+        if face.is_empty() || face.starts_with('.') { None } else { Some(face) }
+    };
+    for i in 0..count {
+        let record = 6 + i * 12;
+        if record + 12 > table.len() {
+            break;
+        }
+        let (platform, encoding, language, id) = (be16(record), be16(record + 2), be16(record + 4), be16(record + 6));
+        let (size, start) = (be16(record + 8), storage + be16(record + 10));
+        if id != 4 || start + size > table.len() {
+            continue;
+        }
+        let text = &table[start..start + size];
+        if platform == 3 && (encoding == 0 || encoding == 1) && language == 0x409 {
+            let wide: Vec<u16> = text.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+            return face(&String::from_utf16_lossy(&wide));
+        }
+        if platform == 1 && encoding == 0 && language == 0 && macintosh.is_none() {
+            macintosh = Some(text.iter().map(|&b| b as char).collect());
+        }
+    }
+    macintosh.and_then(|m| face(&m))
 }
 
 #[cfg(windows)]
@@ -620,13 +708,21 @@ fn read_faces() -> HashMap<String, String> {
                     }
                 }
                 let extension = file.rfind('.').map(|i| file[i..].lower_invariant()).unwrap_or_default();
+                let rooted = file.starts_with('\\') || (file.len() >= 2 && file.as_bytes()[1] == b':');
+                let path = if rooted { file.clone() } else { format!("{system}\\{file}") };
+                // A collection (msyh.ttc, msgothic.ttc, cambria.ttc: the CJK fonts Edge falls back to): each face as its
+                // file names it, as "path#index" (the engine's and TrueType's way of naming a face in one).
+                if extension == ".ttc" || extension == ".otc" {
+                    for (collected, index) in collection_faces(&path) {
+                        faces.entry(collected).or_insert(format!("{path}#{index}"));
+                    }
+                    continue;
+                }
                 if name.contains('&') || (extension != ".ttf" && extension != ".otf") {
                     continue;
                 }
                 let face = strip_font_kind(&name).trim().to_string();
                 let face = crate::compiler::lower_invariant(&face);
-                let rooted = file.starts_with('\\') || (file.len() >= 2 && file.as_bytes()[1] == b':');
-                let path = if rooted { file.clone() } else { format!("{system}\\{file}") };
                 if std::path::Path::new(&path).exists() {
                     faces.entry(face).or_insert(path);
                 }
@@ -744,6 +840,8 @@ pub fn desktop_options(width: f64, height: f64) -> CompileOptions {
         platform: Some(Platform { platforms: "windows windows11".into(), target: "native".into() }),
         font_faces: Some(platform_faces().keys().cloned().collect()),
         installed_families: Some(platform_families()),
+        // Characters a face lacks drawn from the fonts Edge falls back to (the engine picks them, as Chromium does).
+        font_fallback: crate::fallback::platform(),
         best_effort: true,
         states: true,
         ..Default::default()
