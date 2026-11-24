@@ -629,6 +629,42 @@ fn scripted_move(world: &mut World, scripts: &mut PageScripts, view: &mut lilyfr
     script_input(world, scripts, view, Input::Move(at, 0));
 }
 
+/// The page asked to go elsewhere (`location`): a page of the same site (another one, the same with another query, the
+/// same again) opens in its place, FrogLight started again on it with the same arguments; a web address opens in the
+/// system's browser. (In the same process later: the page and its scripts replaced in the window.)
+fn navigate(url: &str, site_root: Option<&str>) {
+    if url.starts_with("http://") || url.starts_with("https://") {
+        let _ = std::process::Command::new("explorer").arg(url).spawn();
+        return;
+    }
+    let Some(root) = site_root else {
+        eprintln!("navigate: {url}: FrogLight opens another page of a site compiled from its folder only");
+        return;
+    };
+    let (address, rest) = url.find(['?', '#']).map_or((url, ""), |i| url.split_at(i));
+    let path = lilyframe_host::files::path_of(address).to_string_lossy().replace('\\', "/");
+    let root = root.replace('\\', "/");
+    let root = root.trim_end_matches('/');
+    let inside = path.len() > root.len()
+        && path.as_bytes()[..root.len()].eq_ignore_ascii_case(root.as_bytes())
+        && path.as_bytes()[root.len()] == b'/';
+    if !inside {
+        eprintln!("navigate: {url} is not a page of the site {root}");
+        return;
+    }
+    let page = format!("{}{rest}", path[root.len() + 1..].trim_start_matches('/'));
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    match args.iter().position(|a| a == "--page") {
+        Some(i) if i + 1 < args.len() => args[i + 1] = page.clone(),
+        _ => args.extend(["--page".to_owned(), page.clone()]),
+    }
+    eprintln!("navigate: {page}");
+    match std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args(&args).spawn()) {
+        Ok(_) => std::process::exit(0),
+        Err(e) => eprintln!("navigate: FrogLight could not be started again: {e}"),
+    }
+}
+
 /// A scripted press and release of a button (GLFW's) at a point, the pointer moved there first, as the user's.
 fn scripted_click(world: &mut World, scripts: &mut PageScripts, view: &mut lilyframe_host::view::View, host: &mut host::EngineHost, at: (f32, f32), button: u32) {
     scripted_move(world, scripts, view, host, at);
@@ -837,7 +873,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let mut host = host::EngineHost::new(e, window, scale, ImageStore::new(std::mem::take(&mut opened.images)));
     host.images.displayed = args.images_displayed;
     let mut view = opened.view;
-    view.frame_site = frame_site(args.site.as_deref(), &args.page, bundle, &opened.meta);
+    // (The page's file: a query or a fragment is its address's only.)
+    let page_file = args.page.split(['?', '#']).next().unwrap_or(&args.page).to_owned();
+    view.frame_site = frame_site(args.site.as_deref(), &page_file, bundle, &opened.meta);
     // A capture runs transitions and animations on a clock of its own, a 60th of a second a frame (as LilyFrameDesktop).
     view.motion_virtual_clock = capture.is_some();
     // The iframes' pages run their scripts each in a world of the JS bridge, when it is there (as the page's own).
@@ -878,7 +916,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         let bundle_folder = std::path::Path::new(bundle).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         let (root, directory) = match &args.site {
             Some(site) => {
-                let page = std::path::Path::new(site).join(&args.page);
+                let page = std::path::Path::new(site).join(&page_file);
                 (site.clone(), page.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| site.clone()))
             }
             None => (bundle_folder.clone(), bundle_folder),
@@ -1331,6 +1369,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         if args.self_test {
             self_test(&mut test, &view, &title, view.frames);
+        }
+        if let Some(url) = scripts.as_mut().and_then(|s| s.take_navigation()) {
+            let root = scripts.as_ref().and_then(|s| s.site_root());
+            navigate(&url, root.as_deref());
         }
         list.clear();
         let frame_started = Instant::now();

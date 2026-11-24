@@ -72,6 +72,8 @@ struct HostData {
     markers: bool,
     /// Envelopes for the host to give by file before it answers (`take_bytecode_files`).
     bytecode_files: Vec<String>,
+    /// Where the page asked to go (`location`: another page, the same one again), for the host to open.
+    navigation: Option<String>,
 }
 
 thread_local! {
@@ -191,6 +193,20 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 at += length;
             }
             Some(format!("[{}]", rects.join(",")))
+        }
+        // The local files (`lilyframe.fs`, `fetch` of `file:` URLs): for a site compiled from a folder here only (an
+        // application), not for a bundle from elsewhere.
+        op if op.starts_with("fs.") => data.site_root.as_ref().and_then(|_| crate::files::operate(op, arg)),
+        "navigate" => {
+            // {url, replace} or {url, reload}: the host opens it after the call (the page is replaced).
+            let request = json::parse(arg)?;
+            data.navigation = request.get("url").and_then(Json::str).map(str::to_owned);
+            Some("1".into())
+        }
+        "fetch" => {
+            data.site_root.as_ref()?;
+            let request = json::parse(arg)?;
+            crate::files::fetch(request.get("url")?.str()?)
         }
         "hit" => {
             // The element at a point of the viewport (`elementFromPoint`), as the core hit-tests: its id.
@@ -382,6 +398,7 @@ impl Scripts {
                 messages: Vec::new(),
                 markers: world.loads_bytecode_files(),
                 bytecode_files: Vec::new(),
+                navigation: None,
             })),
             text_parent,
             styles,
@@ -421,6 +438,17 @@ impl Scripts {
         let result = world.call(name, arg);
         let jobs = world.run_jobs();
         let changes = world.call("__lily_mutations", "");
+        // What the call asked for next (an event's handler requesting an animation frame, a timer): the host wakes for
+        // it, not at the time the last pump gave (a click's frame waited for the next timer, seconds later).
+        if name != "__lily_pump"
+            && let Ok(next) = world.call("__lily_next", "")
+        {
+            let due: Option<f64> = next.trim().parse().ok();
+            self.next_due = match (self.next_due, due) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+        }
         HOST.with(|h| *h.borrow_mut() = None);
         let js = started.elapsed();
         let records = changes.as_ref().map(|r| r.len()).unwrap_or(0);
@@ -476,6 +504,17 @@ impl Scripts {
         self.call(world, view, "__lily_pump", &format!("{now:.3}"));
         let next = self.call(world, view, "__lily_pump", &format!("{:.3}", now + 17.0));
         self.next_due = next.trim().parse().ok();
+    }
+
+    /// Where the page asked to go since the last call (a `file:` address, a web address), for the host to open: None
+    /// when it stays.
+    pub fn take_navigation(&mut self) -> Option<String> {
+        self.data.borrow_mut().navigation.take()
+    }
+
+    /// The site's folder, for a page compiled from one.
+    pub fn site_root(&self) -> Option<String> {
+        self.data.borrow().site_root.clone()
     }
 
     /// When the next timer is due, for the host to wake then.

@@ -211,11 +211,13 @@ pub struct LiveSite {
 impl LiveSite {
     /// Reads the page `page` of the site in `folder` for a window of `width` by `height`.
     pub fn open(folder: &str, page: &str, width: f64, height: f64) -> Result<LiveSite, String> {
+        // A page with a query or a fragment (`workbench.html?folder=...`): its file, and its address with them.
+        let (page, rest) = page.find(['?', '#']).map_or((page, ""), |i| page.split_at(i));
         let (options, file) = site_options(folder, page, desktop_options(width, height));
         let bytes = std::fs::read(&file).map_err(|e| format!("{file}: {e}"))?;
         let root = lilyframe_compiler::site::full_path(folder);
         let directory = file.rsplit_once('\\').map_or("", |d| d.0).to_string();
-        let href = format!("file:///{}", file.replace('\\', "/"));
+        let href = format!("file:///{}{rest}", file.replace('\\', "/"));
         Ok(LiveSite::from_html(options, root, directory, href, &decode_text(&bytes), None, width, height))
     }
 
