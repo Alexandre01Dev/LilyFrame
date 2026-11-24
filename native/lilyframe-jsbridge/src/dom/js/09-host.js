@@ -209,6 +209,9 @@
     let top = typeof x === 'object' && x ? x.top : y;
     if (by) { left = windowScroll.x + finite(left); top = windowScroll.y + finite(top); }
     const to = [left === undefined ? windowScroll.x : Math.max(0, finite(left)), top === undefined ? windowScroll.y : Math.max(0, finite(top))];
+    // How far it scrolls is the layout's: what the page changed is laid out first (a script that adds content, then
+    // scrolls to it).
+    forceLayout();
     const r = hostJson('scroll', JSON.stringify([null, to[0], to[1]]));
     windowScrolledTo(...(Array.isArray(r) ? r : to));
   }
@@ -1139,10 +1142,13 @@
     // The host scrolled the window or a box ([host id or null for the window, x, y]): what the user scrolled, or where
     // the host put it. Once a frame at most, with what changed.
     __lily_scrolled(text) {
-      const [h, x, y] = JSON.parse(text);
-      if (h === null) { windowScrolledTo(+x || 0, +y || 0); return; }
-      const id = N.byHostId(+h);
-      if (id) boxScrolledTo(id, +x || 0, +y || 0);
+      const r = JSON.parse(text);
+      // One [host id or null, x, y], or a list of them (the window and the boxes the user scrolled in the same frame).
+      for (const [h, x, y] of Array.isArray(r[0]) ? r : [r]) {
+        if (h === null) { windowScrolledTo(finite(x), finite(y)); continue; }
+        const id = N.byHostId(+h);
+        if (id) boxScrolledTo(id, finite(x), finite(y));
+      }
     },
     __lily_viewport(text) {
       viewport = JSON.parse(text);

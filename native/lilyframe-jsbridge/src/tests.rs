@@ -23,7 +23,9 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             state.console.push(arg.to_string());
             None
         }
-        "box" => Some("[10,20,30,40]".to_string()),
+        // #outer (host id 7) a box 60 px tall that scrolls, #go (8) below its bottom in the layout; others anywhere.
+        "box" => Some(match arg { "7" => "[0,100,200,60]", "8" => "[10,180,30,20]", _ => "[10,20,30,40]" }.to_string()),
+        "layout" => (arg == "7").then(|| "[0,100,200,60,1,0,0,0,0,0,0,0,0,0,0,0,0,200,60,200,300,0,0,-1,0,100]".to_string()),
         // A scroll asked by a script: where it got, the window clamped at 1000, a box at 50.
         "scroll" => {
             let v: Vec<&str> = arg.trim_matches(['[', ']']).split(',').collect();
@@ -658,4 +660,28 @@ fn the_users_scrolling_and_the_scripts_reach_scroll_y_and_one_scroll_event_a_fra
     assert_eq!(w.eval("box.scrollTop + ' ' + box.scrollLeft"), "50 0");
     w.call("__lily_pump", "100");
     assert_eq!(w.eval("seen.slice(6).join()"), "box 50 false");
+}
+
+#[test]
+fn the_root_scrolls_the_window_and_scroll_into_view_scrolls_the_boxes_around_then_the_window() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    // The scrolling element (the root element in standards mode) is the window's, read and set.
+    w.eval("document.documentElement.scrollTop = 300");
+    assert_eq!(w.eval("scrollY + ' ' + document.documentElement.scrollTop + ' ' + document.scrollingElement.scrollTop + ' ' + document.body.scrollTop"), "300 300 300 0");
+    // The host's report of what the user scrolled in a frame: the window and a box at once.
+    w.call("__lily_scrolled", "[[null,0,200],[7,0,10]]");
+    assert_eq!(w.eval("scrollY + ' ' + document.getElementById('outer').scrollTop"), "200 10");
+    // #go (180 to 200 in the layout) inside #outer (a box 60 px tall from 100, at 10): #outer scrolls it to its top
+    // as far as it goes (50 of 80), then the window brings what is left (180 - 50) to its top.
+    w.eval("document.getElementById('go').scrollIntoView()");
+    assert_eq!(w.eval("document.getElementById('outer').scrollTop + ' ' + scrollY"), "50 330");
+    // Already in view: 'nearest' leaves the window where it is.
+    w.eval("document.getElementById('go').scrollIntoView({ block: 'nearest' })");
+    assert_eq!(w.eval("scrollY"), "330");
+    // At the bottoms (false: 'end'): #outer's (its 150 to 160: up 10, to 40), then the window's (its 140 + 20 to 300:
+    // up 140).
+    w.eval("document.getElementById('go').scrollIntoView(false)");
+    assert_eq!(w.eval("document.getElementById('outer').scrollTop + ' ' + scrollY"), "40 190");
 }
