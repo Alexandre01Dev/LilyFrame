@@ -43,6 +43,15 @@ impl FontFiles {
         }
     }
 
+    /// The font file of a face the texts name, `None` for the page's font or a face without a file of its own (the C#
+    /// host's faceFiles): what the engine shapes emoji sequences in (clusters).
+    pub fn face_file(&self, face: &str) -> Option<&str> {
+        if face.is_empty() {
+            return None;
+        }
+        self.faces.get(face).map(String::as_str).filter(|f| !f.is_empty())
+    }
+
     /// The face read as a browser reads it.
     pub fn metrics(&mut self, face: &str) -> Option<std::rc::Rc<TrueType>> {
         let file = self.file_of(face).to_owned();
@@ -331,10 +340,12 @@ impl Document {
         let (ascent, descent, gap) = line_source.line_metrics(measured);
         let metrics =
             core::FontMetrics { pixel_size: size, ascent, descent: -descent, line_gap: gap, missing_advance: 0.0 };
+        // A stand-in of an emoji sequence takes its cluster's advance, a continuation none (clusters).
+        let cluster_file = self.fonts.face_file(glyph_face).map(str::to_owned).unwrap_or_default();
         let glyphs: Vec<core::GlyphAdvance> = characters
             .iter()
             .filter_map(|&c| {
-                let advance = source.advance(c, measured)?;
+                let advance = crate::clusters::advance(&cluster_file, c, measured).or_else(|| source.advance(c, measured))?;
                 (advance.is_finite() && advance >= 0.0).then_some(core::GlyphAdvance { codepoint: c, reserved: 0, advance })
             })
             .collect();
@@ -396,6 +407,19 @@ impl Document {
             return (format!("{face}\u{1}{element}"), size);
         }
         (face, size)
+    }
+
+    // A text leaf's text as the core is given it: its emoji sequences as its face shapes them, each a stand-in the engine
+    // draws as the shaped cluster (clusters; the C# LilyDocument.CoreText). As many characters, and as long in UTF-16, as
+    // the leaf's own text.
+    fn core_text(&self, page: &Page, n: usize) -> Option<String> {
+        let text = page.nodes[n].text.as_deref()?;
+        let (face, _) = Self::text_key(page, n);
+        let glyph_face = face.split_once('\u{1}').map_or(face.as_str(), |(glyph, _)| glyph);
+        Some(match self.fonts.face_file(glyph_face) {
+            Some(file) => crate::clusters::shaped(file, text),
+            None => text.to_owned(),
+        })
     }
 
     // The face of the element a text is in: its nearest box with a font of its own (a strut).
@@ -542,7 +566,7 @@ impl Document {
         let label = node.label.clone().filter(|l| !l.is_empty());
         let grid = node.grid.clone();
         let placement = node.grid_placement.clone();
-        let text = node.text.clone();
+        let text = self.core_text(page, n);
         let text_style = node.text_style.clone();
         let unit = node.style.line_height_unit();
         let (lo, ll) = match label {
@@ -618,8 +642,10 @@ impl Document {
         keys.sort();
         for key in keys {
             let nodes = groups.remove(&key).unwrap();
-            let used: Vec<u32> =
-                nodes.iter().flat_map(|&n| page.nodes[n].text.as_deref().unwrap_or("").chars().map(|c| c as u32)).collect();
+            let used: Vec<u32> = nodes
+                .iter()
+                .flat_map(|&n| self.core_text(page, n).unwrap_or_default().chars().map(|c| c as u32).collect::<Vec<_>>())
+                .collect();
             self.create_font(&key.0, f64::from_bits(key.1), used.into_iter())?;
             self.by_size.get_mut(&key).unwrap().nodes.extend(nodes);
         }
@@ -879,9 +905,8 @@ impl Document {
 
     /// A text leaf's text or look changed: sent again (with a new font when it has a character the old one lacks).
     pub fn text_changed(&mut self, page: &Page, n: usize) {
-        let node = &page.nodes[n];
         let key = Self::text_key(page, n);
-        let text = node.text.clone().unwrap_or_default();
+        let text = self.core_text(page, n).unwrap_or_default();
         let missing = match self.by_size.get(&key) {
             Some(entry) => text.chars().any(|c| !entry.characters.contains(&(c as u32))),
             None => true,
