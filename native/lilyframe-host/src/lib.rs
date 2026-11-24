@@ -8,6 +8,7 @@
 pub mod bundle;
 pub mod bytecode;
 pub mod core;
+mod date_picker;
 mod dates;
 pub mod document;
 pub mod draw;

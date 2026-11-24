@@ -54,7 +54,7 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
-    fn new(iframe: Iframe) -> Frame {
+    pub(crate) fn new(iframe: Iframe) -> Frame {
         Frame { iframe, painted_in: u64::MAX, started: false, view: None, error: None, content: Rect::default(), scripts: None }
     }
 
@@ -125,7 +125,7 @@ impl View {
         self.iframes.insert(n, f);
     }
 
-    fn draw_frame(&mut self, host: &mut dyn Host, list: &mut DrawList, f: &mut Frame, scale: f32) {
+    pub(crate) fn draw_frame(&mut self, host: &mut dyn Host, list: &mut DrawList, f: &mut Frame, scale: f32) {
         // Its CSS animations' and transitions' events of the last frame, to its scripts (dropped without any); then its
         // timers due, and what its scripts changed compiled (its scroll kept), before it is drawn.
         if let Some(view) = f.view.as_mut() {
@@ -167,7 +167,7 @@ impl View {
 
     /// The frame's page compiled for its content box and a view made for it (laid out when it is drawn), its scripts
     /// run when it has any and may run them.
-    fn start_frame(&self, f: &mut Frame) {
+    pub(crate) fn start_frame(&self, f: &mut Frame) {
         f.started = true;
         f.view = None;
         f.scripts = None;
