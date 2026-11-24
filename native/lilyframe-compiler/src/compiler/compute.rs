@@ -270,7 +270,14 @@ impl Compilation {
         // The page's fill on the svg, from the cascade (presentation attributes lose to it).
         let inline = self.dom[svg].attr("style").map(str::to_string);
         let cascaded = self.cascade.cascade(&self.dom, svg, inline.as_deref(), &mut Vec::new());
-        let fill = cascaded.iter().rev().find(|d| d.declaration.property == "fill").map(|d| d.declaration.value.trim().to_string());
+        // A value naming the page's custom properties (fill="var(--bs-secondary-color)", Bootstrap's theme colours) takes
+        // their values here, as Edge resolves them: the SVG renderer reads plain colours (the C# host's 0e5a24f9).
+        let custom = c.custom.clone();
+        let fill = cascaded
+            .iter()
+            .rev()
+            .find(|d| d.declaration.property == "fill")
+            .map(|d| resolved(d.declaration.value.trim(), &custom));
         let by_id = self.elements_by_id.as_ref().unwrap();
         let mut markup = String::new();
         fn write(
@@ -282,6 +289,7 @@ impl Compilation {
             color: &str,
             fill: &Option<String>,
             referenced: &[String],
+            custom: &crate::computed::CustomProperties,
             markup: &mut String,
         ) {
             let el = &dom[e];
@@ -315,7 +323,7 @@ impl Compilation {
                 markup.push(' ');
                 markup.push_str(attribute);
                 markup.push_str("=\"");
-                markup.push_str(&html_encode(&replace_current_color(value, color)));
+                markup.push_str(&html_encode(&replace_current_color(&resolved(value, custom), color)));
                 markup.push('"');
             }
             if root {
@@ -331,20 +339,20 @@ impl Compilation {
                 for id in referenced {
                     if let Some(&target) = by_id.get(id) {
                         if !is_inside(dom, target, svg) {
-                            write(dom, by_id, target, false, svg, color, fill, referenced, markup);
+                            write(dom, by_id, target, false, svg, color, fill, referenced, custom, markup);
                         }
                     }
                 }
                 markup.push_str("</defs>");
             }
             for &child in &el.children {
-                write(dom, by_id, child, false, svg, color, fill, referenced, markup);
+                write(dom, by_id, child, false, svg, color, fill, referenced, custom, markup);
             }
             markup.push_str("</");
             markup.push_str(tag);
             markup.push('>');
         }
-        write(&self.dom, by_id, svg, true, svg, &color, &fill, &referenced, &mut markup);
+        write(&self.dom, by_id, svg, true, svg, &color, &fill, &referenced, &custom, &mut markup);
         let address = format!("data:image/svg+xml,{}", escape_data_string(&markup));
         let mut image = Image::new(&address);
         image.size = "100% 100%".into();
@@ -844,6 +852,16 @@ fn is_inside(dom: &crate::html::Dom, e: ElementId, ancestor: ElementId) -> bool 
         at = dom[x].parent;
     }
     false
+}
+
+/// A value with its `var()` replaced by the custom properties' values (unchanged when one is missing), as the C# InlineSvg's
+/// `Resolved`.
+fn resolved(value: &str, custom: &crate::computed::CustomProperties) -> String {
+    if value.to_ascii_lowercase().contains("var(") {
+        super::apply::substitute(value, custom, 0).unwrap_or_else(|| value.to_string())
+    } else {
+        value.to_string()
+    }
 }
 
 /// `Regex.Replace(value, "currentcolor", color, RegexOptions.IgnoreCase)`.

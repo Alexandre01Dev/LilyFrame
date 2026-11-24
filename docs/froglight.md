@@ -444,6 +444,13 @@ in double, rounding half to even), transparent pixels bled from their neighbours
 - **SVG images of a page compiled in the process** (`--site`, an iframe's page): read from their file or `data:` URL
   the first time (`ImageStore`), drawn at each size they are shown at; a bundle's page takes the bundle's pictures
   first and draws a size the bundle does not carry the same way.
+- **Inline svgs sized by CSS** (the C# host's 0e5a24f9): an SVG with no width, height nor view box (Bootstrap's
+  placeholders) is kept, 300×150 where a natural size is needed, and drawn in the box it fills, a user unit to a CSS
+  pixel (`svg::render_in`: an SVG image is asked for as `address|PWxPH|WxH`, its pixels and that box); a shape's
+  lengths in percent are of the viewport (SVG 2 §8.9: `<rect width="100%" height="100%">` was empty); the compiler
+  resolves `var()` in an inline svg's attributes and CSS fill with the svg's custom properties. bs5-carousel 45.72 to
+  97.07 % against LilyFrameDesktop with `--site`, bs4-album 73.41 to 97.42, bs5-album 76.17 to 98.76, bs5-masonry 83.60
+  to 100.00.
 - **Checkboxes and radio buttons** (the C# LilyTogglePainter): their SVG at rest, under the pointer or pressed, checked
   or not, disabled or not, drawn at the device's density (`Host::texture`); a click toggles a checkbox, checks a radio
   button and unchecks the others of its group, and a click on a label does it to its control (its `for`'s, else the

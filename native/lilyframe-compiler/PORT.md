@@ -35,7 +35,15 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
 
-## Checked (at 497f28bf)
+## Checked (at b233c516)
+
+- `compiler::compute::inline_svg` resolves `var()` in an inline svg's attributes and its CSS fill with the svg's custom
+  properties (the C# InlineSvg's `Resolved`, 0e5a24f9); "not drawn: inline <svg> pictures" is no longer noted (b233c516).
+  Tests: `tests/inline_svg.rs` (the C# InlineSvgTests' compiler cases).
+- Against LilyFrameDesktop at b233c516: bs5-carousel, bs4-album, bs5-album, bs5-album-rtl, bs5-masonry and bs5-blog
+  NODE, STAT and MDIA identical.
+
+## Checked before (at 497f28bf)
 
 - An installed family's weights matched as DirectWrite does on Windows (`CompileOptions::weight_matching`,
   `WeightMatching::DirectWrite` by default there, `Css` elsewhere): the nearest weight, on a tie the lighter below 400

@@ -192,9 +192,6 @@ impl Compilation {
             if sized && tag == "canvas" {
                 paint.insert("<canvas> pictures (drawn by scripts)".into());
             }
-            if sized && tag == "svg" {
-                paint.insert("inline <svg> pictures".into());
-            }
         }
         // A replaced element is sent as one (the core's REPLACED content, document ABI 35): the core gives a block-level one its
         // natural width rather than its line, keeps an absolute one at its natural size, does not stretch it in a grid, and
