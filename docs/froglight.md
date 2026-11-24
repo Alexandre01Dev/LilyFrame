@@ -489,6 +489,25 @@ As the C# host since d3bc279a:
   beside it (a scroll by a fraction of a pixel moves its snapped edges), the others let go here and on the GPU
   (`View::show_raster`, `Host::forget_image`); `LILY_GRADIENT_TRACE=1` prints each one made (the C# host's d42c1e0c).
   fx-gradients-backgrounds scrolls with its paint at p99 7-8 ms (24-71 before), at most 39-52 ms (87-157).
+- **clip-path, backdrop-filter, mix-blend-mode** (the C# host's 9f49e900, db85b9ba, 75fb4adb, 41466609; bundle props
+  CLIP_PATH 44, BACKDROP 45, BLEND 46; Engine.dll with UI shader modes 9 and 10, `engine_ui_shader_modes` 11):
+  - clip-path: the shape (`lilyframe_compiler::clip_path`) rasterized as a white coverage image on the pixel grid
+    (`View::paint_clip_shape`: its SVG through `svg::render`, twice its size under a million pixels and averaged, the
+    last 48 kept as textures), then a mask layer holding it and an isolated layer (`DrawList::push_isolated_layer`: the
+    element and all it holds, one picture) multiplied once by the mask;
+  - the page's root: as soon as a backdrop or a blending layer has a target, the whole page is drawn into a target of
+    the surface's size, laid down at the end;
+  - backdrop-filter (`DrawList::add_backdrop`, item kind 7): the target drawn into set aside (`Batch::Suspend`), what lies
+    under the box copied into the backdrop's first target, its steps applied with blurs mirrored at the box's edges
+    (mode 9), its corners multiplied in, the target taken up again (`Batch::Resume`), the picture laid under the element;
+  - mix-blend-mode (`DrawList::push_blend_layer`, its mode in the LayerBegin's `uv.x`): an isolated layer with a second
+    target twice as wide; at its end its picture is copied to the left (through its colour matrix when it has one), what
+    is under it to the right, and a mode 10 instance blends the two in place (blend mode 10: ONE, ZERO). Its text is in
+    grayscale, as in a filtered layer.
+- **The canvas's images** (the C# host's d3979b61): the compiler moves the body's background images to the root element
+  when the root has no background (the canvas's colour is the viewport's); the view paints the root element's
+  background images over the whole canvas that is seen (the window's area, moved by the sideways scroll), positioned in
+  its box (`paint_image_list`'s `canvas`: it clips and bounds the repeats).
 - **Dithered gradients** (the C# host's 4baaf022): drawn as Edge's GPU raster draws them
   (`Gradient::render_dithered`): each pixel's exact premultiplied colour (a linear gradient's position plus Skia's
   1e-5), plus Skia's 8×8 ordered dither (`dither_at`) at its place on the page's raster tiles, clamped to its alpha and

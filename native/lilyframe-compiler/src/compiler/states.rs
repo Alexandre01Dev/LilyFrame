@@ -326,8 +326,10 @@ impl Compilation {
                 changed = true;
             }
             let (o, f) = (&self.tree[old], &self.tree[fresh]);
-            if o.image != f.image || o.background != f.background || o.radii_percent != f.radii_percent || o.mask != f.mask {
-                let (image, background, radii, mask) = (f.image.clone(), f.background.clone(), f.radii_percent, f.mask.clone());
+            // The canvas's images stay where the viewport put them (the root element's).
+            let background = if self.moved_to_viewport.get(&old).is_some_and(|m| m.1) { &o.background } else { &f.background };
+            if o.image != f.image || o.background != *background || o.radii_percent != f.radii_percent || o.mask != f.mask {
+                let (image, background, radii, mask) = (f.image.clone(), background.clone(), f.radii_percent, f.mask.clone());
                 let o = &mut self.tree[old];
                 (o.image, o.background, o.radii_percent, o.mask) = (image, background, radii, mask);
                 changed = true;
@@ -342,8 +344,11 @@ impl Compilation {
                 changed = true;
             }
             // Its filter (a state changing it: img:hover { filter: none }), at once (filter transitions are not run).
-            if self.tree[old].filter != self.tree[fresh].filter || self.tree[old].background_clip != self.tree[fresh].background_clip {
-                (self.tree[old].filter, self.tree[old].background_clip) = (self.tree[fresh].filter.clone(), self.tree[fresh].background_clip);
+            let (o, f) = (&self.tree[old], &self.tree[fresh]);
+            if o.filter != f.filter || o.background_clip != f.background_clip || o.clip_path != f.clip_path || o.backdrop != f.backdrop || o.blend != f.blend {
+                let (filter, clip, clip_path, backdrop, blend) = (f.filter.clone(), f.background_clip, f.clip_path.clone(), f.backdrop.clone(), f.blend);
+                let o = &mut self.tree[old];
+                (o.filter, o.background_clip, o.clip_path, o.backdrop, o.blend) = (filter, clip, clip_path, backdrop, blend);
                 changed = true;
             }
             // A state giving it animations or taking them away (CSS Animations 1 §3): the host starts the new ones, carries

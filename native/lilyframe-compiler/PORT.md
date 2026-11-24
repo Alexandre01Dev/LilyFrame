@@ -36,7 +36,58 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
 
-## Checked (at 8df79e55)
+## Checked (at 349dd915, lf-lily-clip-backdrop)
+
+- srcset with width descriptors and sizes (324aa4bc): `image_choice` (a <picture>'s source, else the img's srcset with
+  its src a 1x candidate where it counts, else its src), `srcset_candidates` (HTML's parser: w, x, h), `source_size` and
+  `size_length` (px, vw, vh, vmin, vmax, em, rem; 100vw without), Chromium's SelectionLogic at a scale of 1; the
+  natural size the file's over the chosen density.
+- clip-path shapes (9f49e900): `clip_path.rs`, the C# LilyClipPath (polygon, circle, ellipse, inset, xywh, rect, path),
+  `resolve_shape_units` (the C# ShapeLengthUnits regex); CLIP_PATH 44 before FILTER.
+- backdrop-filter and -webkit-backdrop-filter (db85b9ba): `node.backdrop`, a fill marker on a transparent box, BACKDROP 45
+  after the filter's props (the steps writer shared with FILTER_STEPS).
+- mix-blend-mode (75fb4adb, 41466609, 349dd915): BLEND 46 after BACKDROP, on pseudo-elements too.
+- Tests: `tests/clip_backdrop_blend.rs` (the C# ClipPathTests, BackdropFilterTests, MixBlendModeTests), `tests/picture.rs`.
+- Against LilyFrameDesktop at 349dd915: lily-tests clippath, backdrop and blend, fx-clip-mask, orig-portfolio-masonry,
+  tw3-ecommerce, tw3-saas-landing and every earlier page NODE, STAT and MDIA identical (the two big pages' STAT and
+  h5up-stellar's icons as before; lily/unified's FrogLight-only outputs left out); WPT 15,208 identical, none differs.
+
+## Checked before (at 72060ac9)
+
+- @counter-style (72060ac9): `Rule::CounterStyle`, `Cascade::counter_styles` (the last of a name wins, in its place;
+  none, decimal, disc and the CSS-wide keywords passed over); `compiler/counter_styles.rs` as the C#
+  HtmlCssCompiler.CounterStyles (`represent`: the page's rule, else cjk-decimal, else the predefined styles; systems
+  cyclic, fixed, symbolic, alphabetic, numeric, additive, extends; symbols, additive-symbols, negative, prefix, suffix,
+  range, pad, fallback). A marker is prefix + representation + suffix, counter() the representation alone. pad counts
+  text elements as characters, a combining mark with the one before it (.NET's StringInfo also joins other clusters).
+- content: a token ends at a string outside its parentheses; content: url() in ::before and ::after is an inline-block of
+  the image's natural size among the generated text ("::before image", its picture its background).
+- `lily/unified` d34cfaf merged (date and time inputs, the core's N1 fixes).
+- Tests: `tests/counter_styles.rs` (the C# CounterStyleTests, and content: url()).
+- Against LilyFrameDesktop at 72060ac9: a counters page (every system, a negative sign, a style named in another case,
+  counter() in a custom style, Wikipedia's " ("counter(list-item)"\a0 ", a breadcrumb of url() chevrons, a clearfix
+  with an image), orig-forms-complex (date inputs) and every earlier page NODE, STAT and MDIA identical (the two big
+  pages' STAT and h5up-stellar's icons as before; lily/unified's FrogLight-only outputs left out); WPT 15,208 identical,
+  none differs.
+
+## Checked before (at d3979b61)
+
+- The canvas (d3979b61, CSS Backgrounds 3 §2.11): the root element's background, or the body's when the root's is none
+  (`Compilation::viewport`: a colour that is not the fill marker, or images). Its colour is the viewport's (never the
+  marker); its images move to the root element (its fill the marker); `viewport_inputs` keep the background (a
+  structure patch fails when it changed), and restyles and structure patches keep a canvas node's images in place.
+- An inline svg with a view box alone and an auto size: width stretch, its ratio, a natural size of 0 by 0; every outer
+  svg counts as sized.
+- The font shorthand's size and line height may be calc(), clamp(), min() or max() (`math_function_end`); the line
+  height is taken only when the family can follow it, as the regex backtracks.
+- Tests: `tests/root_background_and_svg.rs` (the C# RootBackgroundTests and InlineSvgSizeTests).
+- Against LilyFrameDesktop at d3979b61: body and html gradient pages, a short page repeating a vertical gradient,
+  view-box svgs (block, inline-block, flex, grid, absolute, table, float), font math, tw2-landing-page, h5up-stellar,
+  sb-admin2-login, orig-error-404, mdl-dashboard and every earlier page NODE, STAT and MDIA identical (the two big
+  pages' STAT as before; lily/unified's FrogLight-only outputs left out, as at 8df79e55), except h5up-stellar's icons:
+  'Font Awesome 5 Free' here, Times New Roman in C# (as before this change). WPT 15,202 identical, none differs.
+
+## Checked before (at 8df79e55)
 
 - <picture> and srcset (c3bb5009): a <picture> is an inline box around its img, no longer a replaced element (nor
   reported); the img's address, for its natural size and its picture, is `Compilation::image_source`: in a <picture>,

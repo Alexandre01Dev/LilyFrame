@@ -1,0 +1,120 @@
+//! Counter styles (CSS Counter Styles 3): the page's @counter-style rules and the predefined cjk-decimal, in list markers
+//! (prefix, representation, suffix) and in content's counter() (the representation alone); content's url() images (the
+//! C# host's CounterStyleTests, 72060ac9).
+use lilyframe_compiler::compiler::{CompileOptions, CompiledPage, compile};
+use std::rc::Rc;
+
+const STYLES: &str = r##"
+    @counter-style etoiles { system: cyclic; symbols: "*" "+" "#"; suffix: "  "; }
+    @counter-style chapitre { system: extends upper-roman; prefix: "Chap. "; suffix: " - "; }
+    @counter-style etapes { system: fixed; symbols: "A" "B" "C"; suffix: " "; }
+    @counter-style parenthese { system: extends decimal; prefix: "("; suffix: ") "; }
+    @counter-style bin { system: numeric; symbols: "0" "1"; }
+    @counter-style add { system: additive; additive-symbols: 10 "X", 5 "V", 1 "I"; }
+    @counter-style pad3 { system: extends decimal; pad: 3 "0"; }
+    @counter-style lettres { system: alphabetic; symbols: a b; }
+    @counter-style sym { system: symbolic; symbols: "*"; }
+    "##;
+
+fn page(body: &str, options: CompileOptions) -> CompiledPage {
+    compile(&format!("<!DOCTYPE html><html><head><style>{STYLES}</style></head><body>{body}</body></html>"), options)
+}
+
+fn options() -> CompileOptions {
+    CompileOptions { best_effort: true, viewport_width: 800.0, viewport_height: 600.0, ..CompileOptions::default() }
+}
+
+fn text_under(page: &CompiledPage, n: usize) -> String {
+    page.tree.descendants_and_self(n).into_iter().filter_map(|c| page.tree[c].text.clone()).collect()
+}
+
+/// The markers' texts of a page's list items, in order.
+fn markers(page: &CompiledPage) -> Vec<String> {
+    let root = page.root.unwrap();
+    page.tree
+        .descendants_and_self(root)
+        .into_iter()
+        .filter(|&n| page.tree[n].name.as_deref() == Some("::marker"))
+        .map(|m| text_under(page, m))
+        .collect()
+}
+
+#[test]
+fn a_lists_markers_are_its_counter_styles_representations() {
+    let cases: [(&str, i32, usize, &str); 10] = [
+        ("etoiles", 1, 4, "*  |+  |#  |*  "),
+        // Out of its symbols: the fallback's representation, inside this style's suffix (Edge 158: "4 d").
+        ("etapes", 1, 4, "A |B |C |4 "),
+        ("parenthese", 1, 2, "(1) |(2) "),
+        ("bin", 5, 2, "101. |110. "),
+        ("add", 14, 1, "XIIII. "),
+        ("pad3", 1, 1, "001. "),
+        ("lettres", 1, 4, "a. |b. |aa. |ab. "),
+        ("sym", 1, 3, "*. |**. |***. "),
+        ("chapitre", 3, 1, "Chap. III - "),
+        ("cjk-decimal", 9, 2, "九、|一〇、"),
+    ];
+    for (style, start, count, expected) in cases {
+        let items = "<li>x</li>".repeat(count);
+        let page = page(&format!("<ol style=\"list-style-type: {style}\" start=\"{start}\">{items}</ol>"), options());
+        assert_eq!(markers(&page).join("|"), expected, "{style}");
+        assert!(!page.elements.iter().any(|e| e.unsupported.iter().any(|r| r.starts_with("list-style-type"))), "{style}");
+    }
+}
+
+#[test]
+fn counter_takes_the_representation_alone_and_a_string_may_touch_it() {
+    let page = page(
+        r#"<style>.c { counter-reset: chap; } .c h3 { counter-increment: chap; } .c h3::before { content: counter(chap, chapitre); }
+        ol li::before { content:" ("counter(list-item)"\a0 "; }</style>
+        <div class="c"><h3 id="one">Un</h3><h3 id="two">Deux</h3></div><ol style="list-style: none"><li id="li">x</li></ol>"#,
+        options(),
+    );
+    let before = |id: &str| -> String {
+        let n = page.tree.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap_or_else(|| panic!("no #{id}"));
+        page.tree[n].children.iter().filter(|&&c| page.tree[c].name.as_deref() == Some("::before")).map(|&c| text_under(&page, c)).collect()
+    };
+    assert_eq!(before("one"), "I");
+    assert_eq!(before("two"), "II");
+    assert_eq!(before("li"), " (1\u{a0}");
+    assert!(!page.elements.iter().any(|e| e.unsupported.iter().any(|r| r.starts_with("generated content"))));
+}
+
+#[test]
+fn a_content_url_is_an_inline_block_of_the_images_natural_size_among_the_text() {
+    let page = page(
+        r#"<style>.crumb::before { content: "a " url(chevron.svg) " b"; } .clear::after { content: url(chevron.svg); display: table; }
+        .missing::before { content: url(missing.png); }</style>
+        <p class="crumb" id="crumb">x</p><div class="clear" id="clear"></div><p class="missing" id="missing">y</p>"#,
+        CompileOptions {
+            resolve_image: Some(Rc::new(|src: &str| (src == "chevron.svg").then(|| "C:/site/chevron.svg".to_string()))),
+            image_size: Some(Rc::new(|src: &str| (src == "chevron.svg").then_some((8.0, 12.0)))),
+            ..options()
+        },
+    );
+    let named = |id: &str| page.tree.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+    let pseudo = |id: &str, which: &str| {
+        let n = named(id);
+        *page.tree[n].children.iter().find(|&&c| page.tree[c].name.as_deref() == Some(which)).expect("the pseudo-element")
+    };
+    let before = pseudo("crumb", "::before");
+    let kids = &page.tree[before].children;
+    assert_eq!(kids.len(), 3);
+    assert_eq!(page.tree[kids[0]].text.as_deref(), Some("a "));
+    let image = &page.tree[kids[1]];
+    assert_eq!(image.name.as_deref(), Some("::before image"));
+    assert_eq!((image.style.width.value, image.style.height.value), (8.0, 12.0));
+    assert_eq!(image.style.rgba, 0x0000_0001);
+    assert!(!image.selectable);
+    let background = image.background.as_ref().unwrap();
+    assert_eq!((background.address.as_str(), background.size.as_str(), background.repeat.as_str()), ("C:/site/chevron.svg", "100% 100%", "no-repeat"));
+    assert!(background.is_background);
+    assert_eq!(page.tree[kids[2]].text.as_deref(), Some(" b"));
+    // A table with an image is not an empty clearfix.
+    let after = pseudo("clear", "::after");
+    assert_eq!(page.tree[page.tree[after].children[0]].name.as_deref(), Some("::after image"));
+    // An image not known: reported, no box.
+    let missing = pseudo("missing", "::before");
+    assert!(page.tree[missing].children.is_empty());
+    assert!(page.elements.iter().any(|e| e.unsupported.iter().any(|r| r.starts_with("generated content: url("))));
+}

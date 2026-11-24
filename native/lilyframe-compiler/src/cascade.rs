@@ -124,6 +124,9 @@ pub struct Cascade {
     pub warnings: Vec<String>,
     /// The page's @keyframes by name: their keyframes as style rules (selectors, declarations) whose selectors are offsets.
     pub keyframes: HashMap<String, Vec<(String, Vec<crate::css_parser::Declaration>)>>,
+    /// The page's @counter-style rules by name, in the order first met (the last of a name wins, in its place), their
+    /// descriptors as written (the C# `CounterStyles`).
+    pub counter_styles: Vec<(String, Vec<crate::css_parser::Declaration>)>,
     /// The style sheets' @font-face fonts: (face as the platform's are named, e.g. "codicon" or "inter bold italic",
     /// the file's address as the sheet wrote it, rebased to the site's root).
     pub font_faces: Vec<(String, String)>,
@@ -294,6 +297,7 @@ impl Cascade {
             unsupported: HashSet::new(),
             warnings: Vec::new(),
             keyframes: HashMap::new(),
+            counter_styles: Vec::new(),
             font_faces: Vec::new(),
         }
     }
@@ -481,6 +485,23 @@ impl Cascade {
                 }
                 Rule::At { .. } => {}
                 Rule::FontFace { declarations } => self.font_face(declarations),
+                Rule::CounterStyle { name, descriptors } => {
+                    // A name of its own (CSS Counter Styles 3 §3): not none, not a CSS-wide keyword, not decimal or disc.
+                    let name = name.trim();
+                    let lower = crate::compiler::lower_invariant(name);
+                    if !name.is_empty()
+                        && !name.contains(' ')
+                        && !matches!(
+                            lower.as_str(),
+                            "none" | "decimal" | "disc" | "initial" | "inherit" | "unset" | "default" | "revert" | "revert-layer"
+                        )
+                    {
+                        match self.counter_styles.iter_mut().find(|(key, _)| key == name) {
+                            Some(entry) => entry.1 = descriptors.clone(),
+                            None => self.counter_styles.push((name.to_string(), descriptors.clone())),
+                        }
+                    }
+                }
             }
         }
     }

@@ -175,7 +175,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 data.bytecode_files.push(envelope);
                 return Some(marker);
             }
-            std::fs::read(&file).ok().map(|b| lilyframe_compiler::site::decode_text(&b))
+            std::fs::read(&*lilyframe_compiler::site::os_path(&file)).ok().map(|b| lilyframe_compiler::site::decode_text(&b))
         }
         "textrects" => {
             // A text range's boxes, one for each line it is on (`Range.getClientRects`): the element's id, and the range's
@@ -990,7 +990,7 @@ fn bytecode_of_file(root: &str, file: &str) -> Option<(String, String)> {
     if !folder.is_dir() {
         return None;
     }
-    let mut f = std::fs::File::open(file).ok()?;
+    let mut f = std::fs::File::open(&*lilyframe_compiler::site::os_path(file)).ok()?;
     let mut buffer = vec![0u8; 64 * 1024];
     let mut hash: u64 = 0xcbf29ce484222325;
     let mut first = true;

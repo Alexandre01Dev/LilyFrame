@@ -296,6 +296,15 @@ pub struct Node {
     pub filter: Option<lilyframe_compiler::filter::NodeFilter>,
     /// Its mask (MASK, CSS mask-image's first layer): its background shows only through the picture's alpha.
     pub mask: Option<Box<Image>>,
+    /// Its clip-path shape (CLIP_PATH): drawn, with all it holds, as one picture through the shape's coverage in its
+    /// border box; a stacking context (the C# `LilyNode.ClipPath`).
+    pub clip_path: Option<Box<lilyframe_compiler::clip_path::ClipPath>>,
+    /// Its backdrop-filter (BACKDROP): what is under its border box, filtered, the first thing in its layer; a stacking
+    /// context (the C# `LilyNode.Backdrop`).
+    pub backdrop: Option<Box<lilyframe_compiler::node::Backdrop>>,
+    /// Its mix-blend-mode (BLEND: 1 multiply … 15 luminosity; 0 normal): drawn, with all it holds, as one picture blended
+    /// with what is under it; a stacking context (the C# `LilyNode.Blend`).
+    pub blend: u8,
     /// How far its background reaches (BACKGROUND_CLIP): 0 its border box, 1 inside its border, 2 inside its padding.
     pub background_clip: u8,
     /// A text leaf whose line height is a length: it keeps its pixels while its size moves (bundle format 12).
@@ -362,7 +371,32 @@ pub mod prop {
     pub const TEXT_SHADOW: u16 = 42;
     /// A text leaf's lines' style when not solid (a byte: 1 double, 2 dotted, 3 dashed, 4 wavy).
     pub const DECORATION_STYLE: u16 = 43;
+    /// Format 13 too: an element's clip-path shape (its kind, its fill rule, its lengths, a path's data).
+    pub const CLIP_PATH: u16 = 44;
+    /// Format 13 too: an element's backdrop-filter (its alpha, then its steps as FILTER_STEPS).
+    pub const BACKDROP: u16 = 45;
+    /// Format 13 too: an element's mix-blend-mode (a byte).
+    pub const BLEND: u16 = 46;
     pub const COUNT: usize = 28;
+}
+
+/// A filter's steps (FILTER_STEPS, BACKDROP): a byte, how many, then each, a byte its kind and its numbers.
+fn filter_steps(r: &mut Reader) -> Option<lilyframe_compiler::filter::NodeFilter> {
+    use lilyframe_compiler::filter::{FilterOp, NodeFilter};
+    let count = r.u8()?;
+    let mut ops = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        ops.push(match r.u8()? {
+            1 => FilterOp::colors(matrix(r)?),
+            2 => FilterOp::blur(r.f32()?),
+            3 => {
+                let (dx, dy, sigma) = (r.f32()?, r.f32()?, r.f32()?);
+                FilterOp::drop_shadow(dx, dy, sigma, r.u32()?)
+            }
+            _ => return None,
+        });
+    }
+    Some(NodeFilter { ops })
 }
 
 /// A timing function as the bundle writes it: 0 linear (its points), 1 cubic-bezier, 2 steps.
@@ -672,24 +706,25 @@ impl Node {
                     self.filter = Some(lilyframe_compiler::filter::NodeFilter { ops: vec![lilyframe_compiler::filter::FilterOp::colors(matrix)] });
                 }
             }
-            prop::FILTER_STEPS => {
-                use lilyframe_compiler::filter::{FilterOp, NodeFilter};
-                let count = r.u8()?;
-                let mut ops = Vec::with_capacity(count as usize);
-                for _ in 0..count {
-                    ops.push(match r.u8()? {
-                        1 => FilterOp::colors(matrix(&mut r)?),
-                        2 => FilterOp::blur(r.f32()?),
-                        3 => {
-                            let (dx, dy, sigma) = (r.f32()?, r.f32()?, r.f32()?);
-                            FilterOp::drop_shadow(dx, dy, sigma, r.u32()?)
-                        }
-                        _ => return None,
-                    });
-                }
-                self.filter = Some(NodeFilter { ops });
-            }
+            prop::FILTER_STEPS => self.filter = Some(filter_steps(&mut r)?),
             prop::MASK => self.mask = Some(Box::new(image(&mut r)?)),
+            prop::CLIP_PATH => {
+                use lilyframe_compiler::clip_path::{ClipLength, ClipPath, PATH};
+                let (kind, even_odd, count) = (r.u8()?, r.u8()? == 1, r.u16()? as usize);
+                let mut values = Vec::with_capacity(count);
+                for _ in 0..count {
+                    values.push(ClipLength::new(f64::from(r.f32()?), f64::from(r.f32()?)));
+                }
+                // A path's data: the rest of the record.
+                let path = (kind == PATH).then(|| String::from_utf8_lossy(bytes.get(4 + 8 * count..).unwrap_or(&[])).into_owned());
+                self.clip_path = Some(Box::new(ClipPath { kind, even_odd, values, path }));
+            }
+            prop::BACKDROP => {
+                let opacity = f64::from(r.f32()?);
+                let filter = filter_steps(&mut r)?;
+                self.backdrop = Some(Box::new(lilyframe_compiler::node::Backdrop { filter, opacity }));
+            }
+            prop::BLEND => self.blend = r.u8()?,
             prop::BACKGROUND_CLIP => self.background_clip = r.u8()?,
             // After TEXT_STYLE: its lines' colour, part of the text style (compared and copied with it).
             prop::DECORATION_RGBA => self.text_style.decoration_rgba = r.u32()?,
@@ -821,6 +856,9 @@ impl Node {
             prop::IMAGE => self.image = from.image.clone(),
             prop::BACKGROUND => self.background = from.background.clone(),
             prop::MASK => self.mask = from.mask.clone(),
+            prop::CLIP_PATH => self.clip_path = from.clip_path.clone(),
+            prop::BACKDROP => self.backdrop = from.backdrop.clone(),
+            prop::BLEND => self.blend = from.blend,
             prop::RADII_PERCENT => self.radii_percent = from.radii_percent,
             prop::HOVER => self.hover_rgba = from.hover_rgba,
             prop::PRESSED => self.pressed_rgba = from.pressed_rgba,
@@ -907,12 +945,16 @@ impl Node {
         check(prop::GROUP_OPACITY, self.group_opacity == other.group_opacity);
         check(prop::FILTER, self.filter == other.filter);
         check(prop::BACKGROUND_CLIP, self.background_clip == other.background_clip);
+        check(prop::CLIP_PATH, self.clip_path == other.clip_path);
+        check(prop::BACKDROP, self.backdrop == other.backdrop);
+        check(prop::BLEND, self.blend == other.blend);
         out
     }
 
-    /// Whether it is drawn as one picture (its group opacity or its filter): a stacking context.
+    /// Whether it is drawn as one picture (its group opacity, its filter, its clip-path, its backdrop-filter or its blend
+    /// mode): a stacking context (the C# `LilyNode.IsLayer`).
     pub fn is_layer(&self) -> bool {
-        self.group_opacity.is_some() || self.filter.is_some()
+        self.group_opacity.is_some() || self.filter.is_some() || self.clip_path.is_some() || self.backdrop.is_some() || self.blend != 0
     }
 
     pub fn is_clickable(&self) -> bool {

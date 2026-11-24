@@ -424,6 +424,14 @@ pub struct GridPlacement {
     pub column_end: GridLine,
 }
 
+/// An element's backdrop-filter as the view draws it: its functions (as filter's, possibly none), and its opacity()
+/// functions multiplied, the alpha the filtered picture is drawn at (the C# `LilyBackdrop`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Backdrop {
+    pub filter: crate::filter::NodeFilter,
+    pub opacity: f64,
+}
+
 /// A picture (`LilyImage`): an image element's, or a background.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Image {
@@ -557,6 +565,15 @@ pub struct Node {
     /// An element's filter's colour functions as one matrix: drawn as a layer through it, a stacking context (the C#
     /// `LilyNode.Filter`); its opacity() is in `group_opacity`.
     pub filter: Option<crate::filter::NodeFilter>,
+    /// An element's clip-path shape (CSS Masking 1 §3; not one that leaves nothing): drawn, with all it holds, as one
+    /// picture through the shape's coverage in its border box, a stacking context (the C# `LilyNode.ClipPath`).
+    pub clip_path: Option<Box<crate::clip_path::ClipPath>>,
+    /// An element's backdrop-filter (Filter Effects 2 §3): what is under its border box drawn through it first, in its
+    /// layer, a stacking context (the C# `LilyNode.Backdrop`).
+    pub backdrop: Option<Box<Backdrop>>,
+    /// An element's mix-blend-mode: 0 normal, else the bundle's BLEND byte; drawn, with all it holds, as one picture
+    /// blended with what is under it, a stacking context (the C# `LilyNode.Blend`).
+    pub blend: u8,
     /// How far its background (colour and images) reaches (background-clip, its bottom layer's): its border box (0),
     /// inside its border (1), inside its padding (2); the C# `LilyBackgroundClip`.
     pub background_clip: u8,
@@ -630,6 +647,9 @@ impl Node {
             motion: None,
             group_opacity: None,
             filter: None,
+            clip_path: None,
+            backdrop: None,
+            blend: 0,
             background_clip: BACKGROUND_CLIP_BORDER_BOX,
             line_height_fixed: false,
             children: Vec::new(),

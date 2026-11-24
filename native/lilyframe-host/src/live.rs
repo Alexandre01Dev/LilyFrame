@@ -217,7 +217,7 @@ impl LiveSite {
         // A page with a query or a fragment (`workbench.html?folder=...`): its file, and its address with them.
         let (page, rest) = page.find(['?', '#']).map_or((page, ""), |i| page.split_at(i));
         let (options, file) = site_options(folder, page, desktop_options(width, height));
-        let bytes = std::fs::read(&file).map_err(|e| format!("{file}: {e}"))?;
+        let bytes = std::fs::read(&*lilyframe_compiler::site::os_path(&file)).map_err(|e| format!("{file}: {e}"))?;
         let root = lilyframe_compiler::site::full_path(folder);
         let directory = file.rsplit_once('\\').map_or("", |d| d.0).to_string();
         let href = format!("file:///{}{rest}", file.replace('\\', "/"));
@@ -246,7 +246,7 @@ impl LiveSite {
         }
         let Some(file) = file else { return Ok(None) };
         let file = lilyframe_compiler::site::full_path(file);
-        let bytes = std::fs::read(&file).map_err(|e| format!("{file}: {e}"))?;
+        let bytes = std::fs::read(&*lilyframe_compiler::site::os_path(&file)).map_err(|e| format!("{file}: {e}"))?;
         let directory = file.rsplit_once('\\').map_or("", |d| d.0).to_string();
         // An XHTML file is read as XML; a srcdoc is HTML, whatever the page around it (the C# LilyIframePages, a7577b4c).
         let xhtml = lilyframe_compiler::site::is_xhtml(&file);
@@ -395,7 +395,7 @@ impl LiveSite {
             if e.tag == "script" {
                 if let Some(src) = e.attr("src").filter(|s| !s.contains("://") && !s.starts_with("//")) {
                     let path = lilyframe_compiler::site::full_path(&format!("{directory}\\{}", lilyframe_compiler::site::unescape(src.split(['?', '#']).next().unwrap_or(""))));
-                    if let Ok(text) = std::fs::read(&path) {
+                    if let Ok(text) = std::fs::read(&*lilyframe_compiler::site::os_path(&path)) {
                         sources.insert(src.to_string(), decode_text(&text));
                     }
                 }
