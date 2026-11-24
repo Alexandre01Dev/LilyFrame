@@ -250,6 +250,17 @@ pub const BOX_SCROLLS: u32 = 2;
 pub const BOX_FIXED: u32 = 4;
 pub const BOX_INLINE: u32 = 8;
 
+/// `lf_ui_scroll` (document ABI 18): a scroll container, where it is scrolled and how far it scrolls.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[repr(C)]
+pub struct Scroll {
+    pub node: NodeId,
+    pub x: f64,
+    pub y: f64,
+    pub max_x: f64,
+    pub max_y: f64,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 #[repr(C)]
 pub struct PointerResult {
@@ -342,6 +353,7 @@ const _: () = {
     assert!(size_of::<KeyInput>() == 40);
     assert!(size_of::<KeyEvent>() == 48);
     assert!(size_of::<PointerResult>() == 24);
+    assert!(size_of::<Scroll>() == 48);
     assert!(size_of::<LayoutBox>() == 232);
     assert!(size_of::<FontMetrics>() == 40);
     assert!(size_of::<GlyphAdvance>() == 16);
@@ -372,6 +384,22 @@ unsafe extern "C" {
         out: *mut BatchResult,
     ) -> u32;
     pub fn lf_ui_document_read_scene(document: *mut Document, items: *mut SceneItem, capacity: u32, out: *mut SceneInfo) -> u32;
+    pub fn lf_ui_document_set_scroll(
+        document: *mut Document,
+        scrolls: *const Scroll,
+        scroll_count: u32,
+        states: *mut Scroll,
+        state_capacity: u32,
+        out: *mut PointerResult,
+    ) -> u32;
+    pub fn lf_ui_document_scroll_states(
+        document: *mut Document,
+        nodes: *const NodeId,
+        node_count: u32,
+        states: *mut Scroll,
+        state_capacity: u32,
+        out: *mut PointerResult,
+    ) -> u32;
     pub fn lf_ui_document_read_boxes(
         document: *mut Document,
         nodes: *const NodeId,

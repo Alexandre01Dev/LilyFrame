@@ -108,7 +108,7 @@ impl TextSelection {
     /// Reads the lines of every text leaf from the display list (window coordinates: origin, and each leaf's shift).
     pub fn measure(&mut self, page: &Page, document: &mut Document, origin: (f32, f32), shift: &dyn Fn(usize) -> f32) {
         // The same display list at the same origin: only the shifts may have changed (a scroll), each line moved by its own.
-        if self.measured == Some((document.paint_revision(), origin)) {
+        if self.measured == Some((document.paint_read(), origin)) {
             for line in &mut self.lines {
                 let dy = shift(line.leaf);
                 if dy != line.shift {
@@ -118,7 +118,7 @@ impl TextSelection {
             }
             return;
         }
-        self.measured = Some((document.paint_revision(), origin));
+        self.measured = Some((document.paint_read(), origin));
         if self.order.is_none() {
             let mut order = HashMap::new();
             for (i, n) in (0..page.nodes.len()).filter(|&n| page.nodes[n].text.is_some()).enumerate() {

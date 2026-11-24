@@ -329,6 +329,18 @@ As the C# host since 4e8b440d, e9973449, 421d29ed, 1a33e6d0, 0693f6fb, f8936d9f 
   before the context, outside its transformation and its layer. The composite quad is drawn in shader mode 6 (a
   premultiplied picture, texture × colour as it is; engine f684537, the C# host's 2ff21a71): in mode 0, text drawn as
   Edge (ui_lcd.frag) premultiplied the layer's colour again, a card at opacity 0.4 coming out at 0.16.
+- **Boxes of the page that scroll** (overflow auto or scroll; the C# host's 90a02fdd): the wheel over one moves the
+  innermost under the pointer that can still go that way (`View::box_wheel`: a notch as the window's, from its
+  scrollport's height; a precise scroll's pixels; the sideways wheel too), then the next one out and the page (scroll
+  chaining, as Chromium; a precise gesture latched to the window stays there). It goes through the core's offsets
+  (`Document::scroll` and `scroll_state`, document ABI 18): the display list is read again although the document's
+  revision stays, and what was made from it (the paint plan while the list keeps its shape, the text's lines) follows
+  the reads (`Document::paint_read`), not the revision. Its bars are drawn in the window's style in its scrollport right
+  after its content (at its POP_CLIP: over its content, under what follows; `View::paint_box_bars`), and the pointer
+  drags their thumbs, presses their arrows (a step) and tracks (a page of the box), lights them and leaves the page's
+  hover (`box_bar_pointer`). An auto box takes no gutter yet (the core reserves one only for scroll): its bar lies over
+  its content's edge, as in the C# host. Hit-testing reads the scene, which keeps a scrolled box's content where it is
+  laid out (both hosts).
 - **List markers** (the C# host's cb1285f7): the compiler puts a list item's marker in its first line (a node named
   "::marker": a disc, circle or square as a shape, a number or a string as text); the view leaves a marker's fills and
   borders unsnapped (`View::frame`), a circle's ring then stroked half a pixel off the grid about its square's edge,
@@ -685,7 +697,9 @@ The difference left is the text's rasterization.
   page's, not the scripts').
 - **Script changes in a bundle's page**: structural changes and restyling need the compiler; with `--site` the page is
   compiled again at each such change (the whole page: fast for small pages, not incremental yet).
-- **List markers**: drawn by neither host.
+- **Inside a box that scrolls**: what the pointer is over is found in the scene, where the box's content stays as laid
+  out (hovers and clicks inside a scrolled box land where it was; the C# host the same); an auto box's bar has no
+  gutter (the core's layout); a page compiled again starts its boxes at the top.
 - **The C# host's drawing since lf-lily-desktop-host 534fa760**: border corners and dashes as Chromium draws them,
   select menus, iframes (rectangles now snap half up, as its SnapToPixels): 99.85-100 % against LilyFrameDesktop at
   6768379a (same Engine.dll), what is left in dashed and dotted borders and field corners.

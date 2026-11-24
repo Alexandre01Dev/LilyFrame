@@ -5,6 +5,7 @@
 use std::time::Instant;
 
 use crate::page::Control;
+use crate::scrollbar::Geometry;
 use crate::selection::{Line, Place, TextSelection};
 use crate::style::{
     DISPLAY_FLEX, DISPLAY_GRID, DISPLAY_INLINE, DISPLAY_INLINE_BLOCK, DISPLAY_INLINE_FLEX, DISPLAY_INLINE_GRID,
@@ -158,8 +159,16 @@ impl View {
         if self.field_wheel(&e, local) {
             return true;
         }
+        // A scrolling box's bars: their thumbs dragged, their arrows and tracks pressed.
+        if self.box_bar_pointer(&e) {
+            return true;
+        }
         // The wheel scrolls the innermost page under the pointer that can scroll that way: an iframe's first.
         if e.kind == PointerKind::Scroll && self.iframe_pointer(host, &e, local) {
+            return true;
+        }
+        // Then a box of the page that scrolls (overflow: auto, scroll), the innermost that can go that way.
+        if matches!(e.kind, PointerKind::Scroll | PointerKind::Pixels) && self.box_wheel(local, e.notches as f64, e.kind == PointerKind::Pixels, false) {
             return true;
         }
         if self.scroll_pointer(&e, local) {
@@ -377,7 +386,7 @@ impl View {
     /// text commands' boxes (the C# LilyTextSelection.Over).
     fn over_text(&self, x: f32, y: f32) -> bool {
         let origin = (self.bounds.x, self.bounds.y);
-        if self.selection.is_current(self.doc.paint_revision(), origin) {
+        if self.selection.is_current(self.doc.paint_read(), origin) {
             return self.selection.over(&self.page, x, y);
         }
         self.doc.paint.iter().any(|c| {
@@ -402,6 +411,143 @@ impl View {
             return if self.page.nodes[n].click { CursorShape::Keyword(CURSOR_POINTER) } else { CursorShape::Default };
         }
         CursorShape::Keyword(keyword)
+    }
+
+    /// The wheel over a box that scrolls (the C# host's `BoxWheel`, 90a02fdd): the innermost under the pointer that can
+    /// still go that way moves (a notch as the window's: lines, or a share of its scrollport; a precise scroll's pixels as
+    /// they come), the others and the page staying; at its end, the next one out (scroll chaining, as Chromium).
+    /// `across`: `amount` is sideways. A precise gesture latched to the window stays there.
+    pub(crate) fn box_wheel(&mut self, local: (f32, f32), amount: f64, pixels: bool, across: bool) -> bool {
+        if amount == 0.0 || pixels && self.scroll_latch == Some(ScrollLatch::Window) {
+            return false;
+        }
+        let mut at = self.deepest_at(local.0, local.1);
+        while let Some(n) = at {
+            if n == self.page.root() {
+                break;
+            }
+            at = self.page.nodes[n].parent;
+            if !self.user_scrolls(n) {
+                continue;
+            }
+            let Some(state) = self.doc.scroll_state(n) else { continue };
+            if state.max_x <= 0.0 && state.max_y <= 0.0 {
+                continue;
+            }
+            let port = self.scrollports.get(&n).map_or(self.bounds, |p| p.0);
+            let delta = if pixels {
+                amount
+            } else {
+                self.options.behavior.wheel_delta(amount, if across { port.w } else { port.h } as f64)
+            };
+            let (x, y) = if across {
+                ((state.x + delta).clamp(0.0, state.max_x), state.y)
+            } else {
+                (state.x, (state.y + delta).clamp(0.0, state.max_y))
+            };
+            if x == state.x && y == state.y {
+                continue;
+            }
+            self.doc.scroll(n, x, y);
+            if let Some((down, sideways)) = self.box_bars.get_mut(&n) {
+                down.touch();
+                sideways.touch();
+            }
+            return true;
+        }
+        false
+    }
+
+    /// The pointer on a scrolling box's bars, as on the window's (the C# host's `BoxBarPointer`): its thumb dragged (the
+    /// box following it), an arrow a step, the track a page of the box towards the pointer; over a bar, the bar lights up
+    /// and the page's hover is left.
+    fn box_bar_pointer(&mut self, e: &Pointer) -> bool {
+        if !matches!(e.kind, PointerKind::Down | PointerKind::Move | PointerKind::Up) {
+            return false;
+        }
+        let p = (e.x, e.y);
+        let inside = |r: &crate::draw::Rect| r.w > 0.0 && r.h > 0.0 && r.contains(p.0, p.1);
+        if let Some((n, across, from, scroll)) = self.box_drag {
+            if e.kind == PointerKind::Move {
+                let at = self.box_geometry.iter().find(|g| g.0 == n).copied();
+                if let (Some((_, upright, sideways, _)), Some(now)) = (at, self.doc.scroll_state(n)) {
+                    let g = if across { sideways } else { upright };
+                    let room = if across { g.bar.w - g.up.w - g.down.w - g.thumb.w } else { g.bar.h - g.up.h - g.down.h - g.thumb.h };
+                    let max = if across { now.max_x } else { now.max_y };
+                    let to = scroll + ((if across { p.0 } else { p.1 }) - from) as f64 * if room > 0.0 { max / room as f64 } else { 0.0 };
+                    self.doc.scroll(n, if across { to } else { now.x }, if across { now.y } else { to });
+                    if let Some(bars) = self.box_bars.get_mut(&n) {
+                        if across { bars.1.touch() } else { bars.0.touch() }
+                    }
+                }
+            } else if e.kind == PointerKind::Up && e.button == 0 {
+                if let Some(bars) = self.box_bars.get_mut(&n) {
+                    (bars.0.dragging, bars.1.dragging) = (false, false);
+                }
+                self.box_drag = None;
+            }
+            return true;
+        }
+        // The bar under the pointer: the last drawn over it.
+        let mut hit = None;
+        for &(n, upright, sideways, port) in &self.box_geometry {
+            if upright.shown && inside(&upright.bar) {
+                hit = Some((n, false, upright, port));
+            } else if sideways.shown && inside(&sideways.bar) {
+                hit = Some((n, true, sideways, port));
+            }
+        }
+        if e.kind == PointerKind::Move {
+            for (&n, (down, sideways)) in self.box_bars.iter_mut() {
+                let on = hit.filter(|h| h.0 == n);
+                let over_down = on.is_some_and(|h| !h.1);
+                let over_across = on.is_some_and(|h| h.1);
+                let arrow = |g: &Geometry| if inside(&g.up) { -1 } else if inside(&g.down) { 1 } else { 0 };
+                (down.hot, down.over_thumb) = (over_down, over_down && on.is_some_and(|h| inside(&h.2.thumb)));
+                (sideways.hot, sideways.over_thumb) = (over_across, over_across && on.is_some_and(|h| inside(&h.2.thumb)));
+                down.over_arrow = if over_down { on.map_or(0, |h| arrow(&h.2)) } else { 0 };
+                sideways.over_arrow = if over_across { on.map_or(0, |h| arrow(&h.2)) } else { 0 };
+                if over_down {
+                    down.touch();
+                } else if over_across {
+                    sideways.touch();
+                }
+            }
+            if hit.is_none() {
+                return false;
+            }
+            self.hover(None);
+            self.cursor = CursorShape::Default;
+            return true;
+        }
+        let Some((n, across, g, port)) = hit else { return false };
+        if e.kind == PointerKind::Down
+            && e.button == 0
+            && let Some(state) = self.doc.scroll_state(n)
+        {
+            let along = if across { p.0 } else { p.1 };
+            let from = if across { state.x } else { state.y };
+            if inside(&g.thumb) {
+                if let Some(bars) = self.box_bars.get_mut(&n) {
+                    if across { bars.1.dragging = true } else { bars.0.dragging = true }
+                }
+                self.box_drag = Some((n, across, along, from));
+                return true;
+            }
+            let delta = if inside(&g.up) || inside(&g.down) {
+                (if inside(&g.up) { -1.0 } else { 1.0 }) * self.options.behavior.arrow_step
+            } else {
+                // The track: a page of the box towards the pointer, as a browser does.
+                (if along < (if across { g.thumb.x } else { g.thumb.y }) { -1.0 } else { 1.0 })
+                    * (if across { port.w } else { port.h }) as f64
+                    * self.options.behavior.page_fraction
+            };
+            self.doc.scroll(n, if across { from + delta } else { state.x }, if across { state.y } else { from + delta });
+            if let Some(bars) = self.box_bars.get_mut(&n) {
+                if across { bars.1.touch() } else { bars.0.touch() }
+            }
+        }
+        true
     }
 
     /// The wheel, and the scrollbar's arrows, thumb and track.

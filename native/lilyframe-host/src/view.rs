@@ -256,6 +256,14 @@ pub struct View {
     pub(crate) field_scroll_y: HashMap<usize, f32>,
     /// The scroller the current precise gesture is latched to (see `precise_scroll`).
     pub(crate) scroll_latch: Option<crate::input::ScrollLatch>,
+    /// Boxes of the page that scroll (overflow auto, scroll; the C# host's 90a02fdd): each one's bars (the window's style,
+    /// their own pointer and fade), its scrollport where it was last drawn (as laid out, and where it is seen once the
+    /// page's sideways scroll moved it), its bars where they were drawn this frame in painting order (the last over a
+    /// point is on top), and the thumb being dragged (box, sideways, the pointer's start, the box's scroll then).
+    pub(crate) box_bars: HashMap<usize, (Scrollbar, Scrollbar)>,
+    pub(crate) scrollports: HashMap<usize, (Rect, Rect)>,
+    pub box_geometry: Vec<(usize, Geometry, Geometry, Rect)>,
+    pub(crate) box_drag: Option<(usize, bool, f32, f64)>,
     /// The current precise scroll's phases (the fingers', the momentum's), as `precise_scroll` was given them.
     pub(crate) precise_phase: (u8, u8),
     /// The window's elastic band past an end (macOS's rubber band): pixels the page is drawn past its scroll (negative:
@@ -603,6 +611,10 @@ impl View {
             field_scroll: HashMap::new(),
             field_scroll_y: HashMap::new(),
             scroll_latch: None,
+            box_bars: HashMap::new(),
+            scrollports: HashMap::new(),
+            box_geometry: Vec::new(),
+            box_drag: None,
             precise_phase: (0, 0),
             stretch: 0.0,
             stretch_raw: 0.0,
@@ -1218,6 +1230,12 @@ impl View {
 
     /// A horizontal wheel (a tilting wheel, Shift and the wheel on a Mac): `notches` sideways (positive: right), at once.
     pub fn wheel_sideways(&mut self, notches: f32) {
+        // Over a box that scrolls across (where the pointer last was): the box first, as the vertical wheel.
+        if let Some(local) = self.states_at
+            && self.box_wheel(local, notches as f64, false, true)
+        {
+            return;
+        }
         let delta = self.options.behavior.wheel_delta(notches as f64, self.bounds.w as f64) as f32;
         self.set_scroll_x(self.scroll_x + delta);
     }
@@ -1708,7 +1726,7 @@ impl View {
 
         let commands = std::mem::take(&mut self.doc.paint);
         // The paint order, made again only when the display list changed (not while the page only scrolls).
-        let (revision, order) = (self.doc.paint_revision(), self.doc.order_revision());
+        let (revision, order) = (self.doc.paint_read(), self.doc.order_revision());
         let Plan { owners, kinds, steps, .. } = match self.plan.take() {
             Some(plan) if plan.revision == revision => plan,
             // A list read again whose commands are the same boxes' and kinds' as the plan's, and no batch that may reorder
@@ -1742,6 +1760,7 @@ impl View {
         let sideways = if self.scrolls() { round(self.scroll_x * scale) / scale } else { 0.0 };
         let (first_item, first_clip) = (list.items.len(), list.clips.len());
         let mut still: Vec<(usize, usize, usize, usize)> = Vec::new();
+        self.box_geometry.clear();
         for step in steps.iter().copied() {
             // A box faded as a whole (its group opacity): what it draws, one picture at its opacity.
             if let Some(faded) = step.layer {
@@ -1812,10 +1831,19 @@ impl View {
                 core::PAINT_PUSH_CLIP => {
                     list.push_clip(rect);
                     clips += 1;
+                    // A box that scrolls: its scrollport, where its bars go once its content is drawn.
+                    if let Some(n) = owner.filter(|&n| self.user_scrolls(n)) {
+                        self.scrollports.insert(n, (rect, seen));
+                    }
                 }
                 core::PAINT_POP_CLIP if clips > 0 => {
                     list.pop_clip();
                     clips -= 1;
+                    if let Some(n) = owner.filter(|&n| self.user_scrolls(n))
+                        && let Some(&(port, seen_port)) = self.scrollports.get(&n)
+                    {
+                        self.paint_box_bars(host, list, n, port, seen_port, scale);
+                    }
                 }
                 _ => {}
             }
@@ -2310,7 +2338,7 @@ impl View {
         let turned = list.has_matrix();
         let turned_scale = if turned { self.turned_text_scale(host, &file, size) } else { 1.0 };
         let baseline = if turned { self.bounds.y + c.baseline + dy + field_dy } else { round(self.bounds.y + c.baseline + dy) + field_dy };
-        let current = self.selection.is_current(self.doc.paint_revision(), (self.bounds.x, self.bounds.y));
+        let current = self.selection.is_current(self.doc.paint_read(), (self.bounds.x, self.bounds.y));
         let line = if current { self.selection.line_of(index).cloned() } else { None };
         let selected = line.as_ref().and_then(|l| self.selection.range(&self.page, l).or_else(|| self.field_range(owner, l)));
         let rgba = self.doc.text_rgba(c);
@@ -2366,6 +2394,61 @@ impl View {
             let y = baseline + round(size * 0.1).max(1.0);
             list.rect(Rect::new(round(self.bounds.x + c.rect.x), y, c.rect.width, thickness), rgba, 0.0, None);
         }
+    }
+
+    /// A box the reader scrolls: overflow auto or scroll (hidden clips and scrolls only by script; the page is the
+    /// window's).
+    pub(crate) fn user_scrolls(&self, n: usize) -> bool {
+        n != self.page.root()
+            && self.page.nodes.get(n).is_some_and(|node| node.text.is_none() && matches!(node.style.overflow(), OVERFLOW_AUTO | OVERFLOW_SCROLL))
+    }
+
+    /// A scrolling box's bars in its scrollport `port`, over what it drew and under what comes after it: the vertical one
+    /// when it scrolls down, the sideways one when it scrolls across (short of the corner), in the window's style; noted
+    /// where they are seen (`seen`, the port moved by the page's sideways scroll) for the pointer. The C# host's
+    /// `PaintBoxBars`.
+    fn paint_box_bars(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, port: Rect, seen: Rect, scale: f32) {
+        let Some(state) = self.doc.scroll_state(n) else { return };
+        if state.max_x <= 0.0 && state.max_y <= 0.0 {
+            return;
+        }
+        let (style, hstyle) = (&self.bar.style, &self.hbar.style);
+        let (down, across) =
+            self.box_bars.entry(n).or_insert_with(|| (Scrollbar::new(style.clone()), Scrollbar::new_horizontal(hstyle.clone())));
+        if down.style != *style {
+            down.style = style.clone();
+        }
+        if across.style != *hstyle {
+            across.style = hstyle.clone();
+        }
+        let thick = if down.style.gutter > 0.0 { down.style.gutter } else { down.style.width };
+        let wide = if across.style.gutter > 0.0 { across.style.gutter } else { across.style.width };
+        let both = state.max_x > 0.0 && state.max_y > 0.0;
+        let upright = if state.max_y > 0.0 {
+            let bounds = Rect::new(port.x, port.y, port.w, port.h - if both { wide } else { 0.0 });
+            down.measure(bounds, down.style.gutter, port.h + state.max_y as f32, state.y as f32, state.max_y as f32)
+        } else {
+            Geometry::default()
+        };
+        let sideways = if state.max_x > 0.0 {
+            let bounds = Rect::new(port.x, port.y, port.w - if both { thick } else { 0.0 }, port.h);
+            across.measure(bounds, across.style.gutter, port.w + state.max_x as f32, state.x as f32, state.max_x as f32)
+        } else {
+            Geometry::default()
+        };
+        down.paint(list, &upright, host, scale);
+        across.paint(list, &sideways, host, scale);
+        if both && across.style.track != 0 {
+            list.rect(Rect::new(port.x + port.w - thick, port.y + port.h - wide, thick, wide), across.style.track, 0.0, None);
+        }
+        // Where they are seen this frame, for the pointer (the last drawn over a point is the one on top).
+        let shift = seen.x - port.x;
+        let moved = |g: Geometry| {
+            let m = |r: Rect| Rect::new(r.x + shift, r.y, r.w, r.h);
+            Geometry { bar: m(g.bar), up: m(g.up), down: m(g.down), thumb: m(g.thumb), shown: g.shown }
+        };
+        self.box_geometry.retain(|g| g.0 != n);
+        self.box_geometry.push((n, moved(upright), moved(sideways), seen));
     }
 
     fn paint_scrollbar(&mut self, host: &mut dyn Host, list: &mut DrawList, scale: f32) {
