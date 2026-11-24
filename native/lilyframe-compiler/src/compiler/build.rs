@@ -56,9 +56,11 @@ impl Compilation {
             if let Some(kept) = self.kept(element) {
                 return kept;
             }
-            // Under an element now shown or no longer (display: none), what is under it is built again: it was built
-            // hidden, or must be now, whatever its own values.
-            if self.hidden_elements.contains(&element) != hidden {
+            // Under an element shown again (no display: none above it any more), what is under it is built again whatever
+            // its own values: it was built hidden (no struts, nothing noted). Under one now hidden, what nothing else
+            // changes keeps its node, as the C# host keeps it: it is not drawn, and a width pass rebuilding it hidden
+            // gave a navbar's collapsed items records without their strut (sb-grayscale's MDIA no longer the C#'s).
+            if self.hidden_elements.contains(&element) && !hidden {
                 self.pass.as_mut().unwrap().inherit_changed.insert(element);
             }
         }
