@@ -10615,3 +10615,26 @@ fn a_flexed_item_s_ratio_transfers_no_limit_to_its_main_size() {
         assert_eq!((rect.2, rect.3), expected, "{max_width:?} {max_height:?}");
     }
 }
+
+/// A `stretch` width with both inline insets automatic fills from the static position to the containing block's far
+/// edge (Edge 158, WPT css-sizing `stretch/stretch-inline-size-001`): in a 60 wide padding box with 5 of padding on
+/// each side, a box with margins of 2 and 3 is 50 wide at 7, where zero insets make it 55.
+#[test]
+fn an_absolute_stretch_width_fills_from_the_static_position() {
+    use crate::flex::Position;
+    let (mut document, _) = document();
+    let mut parent = sized(60.0, 40.0);
+    parent.layout.display = Display::Block;
+    parent.layout.position = Position::Relative;
+    parent.layout.padding.left = Length::Points(5.0);
+    parent.layout.padding.right = Length::Points(5.0);
+    let mut child = sized(0.0, 20.0);
+    child.layout.display = Display::Block;
+    child.layout.position = Position::Absolute;
+    child.layout.width = Length::Stretch;
+    child.layout.margin.left = Length::Points(2.0);
+    child.layout.margin.right = Length::Points(3.0);
+    let ids = apply(&mut document, &[insert(None, parent), insert(Some(0), child)], "");
+    let rect = rects_of(&document, &ids)[1];
+    assert_eq!((rect.0, rect.2), (7.0, 50.0));
+}

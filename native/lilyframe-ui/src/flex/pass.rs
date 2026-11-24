@@ -5273,6 +5273,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         {
             forced_height = Some((cb_height - block_y - margins.vertical()).max(0.0));
         }
+        // So does a `stretch` width with both inline insets automatic, from the static position's inline offset (Edge
+        // 158, WPT css-sizing `stretch/stretch-inline-size-001`: 50 where zero insets make 55, 5 of padding before
+        // it). Left to right only for now.
+        if let (true, Length::Stretch, None, None) = (stretches, style.width, left, right)
+            && parent_style.text_direction == crate::flex::Direction::Ltr
+        {
+            forced_width = Some((cb_width - frame.x - margins.horizontal()).max(0.0));
+        }
         // With both pairs of insets and both sizes auto, the insets give the width and the ratio the height. With one
         // size given, the ratio gives the other, whatever the insets (Edge 158: a 100 wide box with a 1/1 ratio
         // between a top and a bottom inset 500 apart is 100 high, WPT css-sizing `aspect-ratio/abspos-005`).
