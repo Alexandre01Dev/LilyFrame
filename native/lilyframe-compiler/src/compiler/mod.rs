@@ -9,7 +9,7 @@ mod finish;
 mod grid;
 mod hints;
 pub(crate) mod paint;
-mod pseudo;
+pub(crate) mod pseudo;
 mod states;
 mod structure;
 
@@ -466,12 +466,12 @@ pub(crate) fn sheet_inputs(options: &CompileOptions, dom: &Dom) -> (Vec<SheetInp
     (inputs, unsupported)
 }
 
-/// The site's @font-face fonts (its own TrueType or OpenType files) registered as faces the host has: chosen by
-/// font-family as the platform's installed faces are, measured, loaded by the host.
+/// The site's @font-face fonts (its own TrueType, OpenType or WOFF 1.0 files, a WOFF as its decoded sfnt) registered as
+/// faces the host has: chosen by font-family as the platform's installed faces are, measured, loaded by the host.
 pub(crate) fn add_site_faces(options: &mut CompileOptions, cascade: &Cascade) {
     if let Some((root, directory)) = options.site.clone() {
         for (face, address) in &cascade.font_faces {
-            if let Some(file) = crate::site::resolve(&root, &directory, address).filter(|f| std::path::Path::new(f).is_file()) {
+            if let Some(file) = crate::site::font_source(&root, &directory, address) {
                 crate::site::register_site_face(face, &file);
             }
         }

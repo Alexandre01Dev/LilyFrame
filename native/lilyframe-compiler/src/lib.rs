@@ -30,5 +30,6 @@ pub mod unicode_classes;
 mod ui_gen;
 pub mod validity;
 pub mod values;
+pub mod woff;
 pub mod xhtml;
 pub mod zlib;

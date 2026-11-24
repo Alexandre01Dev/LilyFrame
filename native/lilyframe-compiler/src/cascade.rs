@@ -73,6 +73,8 @@ struct SheetState {
     order: i32,
     unsupported: HashSet<String>,
     warnings: Vec<String>,
+    /// How many of the cascade's @font-face faces it had (they are only added to).
+    font_faces: usize,
 }
 
 /// What a page's stylesheets made in its cascade, kept from one compilation of the page to the next (a page compiled
@@ -84,6 +86,7 @@ pub struct CascadeSeed {
     /// The cascade's state after each input.
     states: Vec<SheetState>,
     entries: Vec<Rc<Entry>>,
+    font_faces: Vec<(String, String)>,
     index: Option<Rc<RuleIndex>>,
     stateful: Option<Rc<RuleIndex>>,
     conditional: Option<Rc<RuleIndex>>,
@@ -323,6 +326,8 @@ impl Cascade {
             self.order = at.order;
             self.unsupported = at.unsupported.clone();
             self.warnings = at.warnings.clone();
+            // The faces of the stylesheets it shares, as when they were added (else the fonts would seem to change).
+            self.font_faces = seed.font_faces[..at.font_faces].to_vec();
             if common == inputs.len() && common == seed.inputs.len() {
                 (self.index, self.stateful, self.conditional) = (seed.index.clone(), seed.stateful.clone(), seed.conditional.clone());
             }
@@ -339,6 +344,7 @@ impl Cascade {
                 order: self.order,
                 unsupported: self.unsupported.clone(),
                 warnings: self.warnings.clone(),
+                font_faces: self.font_faces.len(),
             });
         }
         if common < inputs.len() || common < seed.inputs.len() {
@@ -347,6 +353,7 @@ impl Cascade {
         seed.inputs = inputs;
         seed.states = states;
         seed.entries = self.entries.clone();
+        seed.font_faces = self.font_faces.clone();
     }
 
     /// Gives the seed this cascade's rule indexes (built while the page was compiled), for the next compilation that
@@ -506,8 +513,10 @@ impl Cascade {
         }
     }
 
-    /// An @font-face rule: its family, weight and style named as the platform's faces are, and its first TrueType or
-    /// OpenType source (a WOFF the host cannot read is passed over).
+    /// An @font-face rule: its family, weight and style named as the platform's faces are, and its first TrueType,
+    /// OpenType or WOFF 1.0 source, its CSS escapes read (VS Code's `CSS.escape`d `file\:\/\/\/…`): a WOFF is decoded
+    /// to its sfnt when the site's faces are registered (`woff::font_file`); a WOFF 2.0 the host cannot read is passed
+    /// over.
     fn font_face(&mut self, declarations: &[crate::css_parser::Declaration]) {
         let value = |name: &str| declarations.iter().rev().find(|d| d.property == name).map(|d| d.value.trim().to_string());
         let Some(family) = value("font-family") else { return };
@@ -526,12 +535,21 @@ impl Cascade {
             let part = part.trim();
             let Some(open) = part.find("url(") else { continue };
             let Some(close) = part[open..].find(')') else { continue };
-            let address = part[open + 4..open + close].trim().trim_matches(['"', '\'']).to_string();
+            let address = css_unescape(part[open + 4..open + close].trim().trim_matches(['"', '\'']));
             let format = part.to_ascii_lowercase();
             let lower = address.to_ascii_lowercase();
             let path = lower.split(['?', '#']).next().unwrap_or("");
+            // format("woff"): WOFF 1.0 (not "woff2"); without format(), a .woff file.
+            let named = format.find("format(").map(|at| {
+                let rest = &format[at + 7..];
+                rest[..rest.find(')').unwrap_or(rest.len())].trim().trim_matches(['"', '\'']).trim().to_string()
+            });
+            let woff = match &named {
+                Some(name) => name == "woff",
+                None => path.ends_with(".woff"),
+            };
             let readable = format.contains("truetype") || format.contains("opentype")
-                || ((path.ends_with(".ttf") || path.ends_with(".otf")) && !format.contains("format("));
+                || ((path.ends_with(".ttf") || path.ends_with(".otf")) && !format.contains("format(")) || woff;
             if readable {
                 file = Some(address);
                 break;
@@ -1291,6 +1309,17 @@ fn find_word(text: &str, word: &str, from: usize) -> Option<usize> {
         }
     }
     None
+}
+
+/// An address with its CSS escapes read as a CSS string's are (`\:` is `:`, `\2F ` is `/`); as it is without any.
+pub fn css_unescape(address: &str) -> String {
+    if !address.contains('\\') {
+        return address.to_string();
+    }
+    let mut text = String::new();
+    // Read as a string between two NULs (a character no address holds).
+    crate::compiler::pseudo::read_string(&format!("\0{address}\0"), 0, &mut text);
+    text
 }
 
 /// `^\s*(?:url\(\s*(?<q>['"]?)(?<url>[^'")]*)\k<q>\s*\)|(?<q2>['"])(?<url>[^'"]*)\k<q2>)`, ignoring case: the url
