@@ -628,3 +628,57 @@ fn a_zoomed_page_keeps_its_scrollbar_at_its_own_size_unless_the_bars_zoom() {
         std::fs::remove_file(&path).ok();
     }
 }
+
+/// A 200 px card translated by `rest` (no transformation for None), by `hovered` when hovered, a 2000 px spacer.
+fn translated_card(rest: Option<f64>, hovered: f64) -> Option<std::path::PathBuf> {
+    if !std::path::Path::new(ARIAL).exists() {
+        return None;
+    }
+    let translated = |style: &mut Style, x: f64| style.set_transform(&[1.0, 0.0, 0.0, 1.0, x, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    let mut root = block(0xFFFFFFFF);
+    root.set_u32(32, 3); // overflow auto
+    let mut card = block(0xEEEEEEFF);
+    card.set_length(104, Length::Points(200.0));
+    if let Some(x) = rest {
+        translated(&mut card, x);
+    }
+    let mut spacer = block(0);
+    spacer.set_length(104, Length::Points(2000.0));
+    let nodes = vec![
+        box_node(-1, root, Some("#viewport"), vec![]),
+        box_node(0, card.clone(), Some("card"), vec![]),
+        box_node(0, spacer, None, vec![]),
+    ];
+    let mut over = card;
+    translated(&mut over, hovered);
+    let delta = vec![(1, record(&[(1, over.0.to_vec()), (5, 2u32.to_le_bytes().to_vec()), (21, b"card".to_vec())]))];
+    Some(write("translated", &bundle(&nodes, &[delta], &[(1, 0)])))
+}
+
+#[test]
+fn a_transformation_that_only_changes_its_numbers_keeps_the_paint_plan() {
+    // (translated at rest, plans made by hovering, leaving and hovering again after the first)
+    for (rest, again) in [(Some(5.0), 0), (None, 3)] {
+        let Some(path) = translated_card(rest, 10.0) else { return };
+        let mut opened = lilyframe_host::open(&path, Some(options())).unwrap();
+        let (mut host, mut list) = (FakeHost::default(), DrawList::new());
+        let bounds = Rect::new(0.0, 0.0, 400.0, 300.0);
+        opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+        let mut moves = |view: &mut lilyframe_host::view::View, y: f32| {
+            view.pointer(&mut host, Pointer { kind: PointerKind::Move, x: 50.0, y, button: 0, notches: 0.0, shift: false });
+            list.clear();
+            view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+        };
+        // The first hover: the card sent under Position for the first time, planned again.
+        moves(&mut opened.view, 50.0);
+        let (reads, plans) = (opened.view.paint_reads(), opened.view.plans);
+        for y in [250.0, 50.0, 250.0] {
+            moves(&mut opened.view, y);
+        }
+        // Each move read the display list again; a card staying translated kept the plan, one becoming translated and no
+        // longer made it again each time.
+        assert_eq!(opened.view.paint_reads() - reads, 3, "rest {rest:?}");
+        assert_eq!(opened.view.plans - plans, again, "rest {rest:?}");
+        std::fs::remove_file(&path).ok();
+    }
+}

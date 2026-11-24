@@ -219,8 +219,11 @@ pub struct View {
     /// When the page last scrolled (the hover waits for the scroll to end, as Chromium's) and where.
     scrolled_at: Option<Instant>,
     scrolled_y: f32,
-    /// The paint order of the display list read at this revision: its commands' nodes and steps.
-    plan: Option<(u64, Vec<Option<usize>>, Vec<crate::paint_order::Step>)>,
+    /// The paint order of the display list read at a revision.
+    plan: Option<Plan>,
+    /// How many times the paint order was planned, and the time it took in all in milliseconds (for measures and tests).
+    pub plans: u64,
+    pub plans_ms: f64,
     states_width: f32,
     states_height: f32,
     /// A page compiled in the process that a resize could not restyle in place (it adds or removes boxes): to be
@@ -341,6 +344,16 @@ struct Previous {
     nodes: Vec<crate::page::Node>,
     transitions: crate::motion::Transitions,
     animations: crate::motion::Animations,
+}
+
+/// The paint order planned for a display list: the list's revision and the document's order revision it stands at, its
+/// commands' nodes and kinds (a list read again of the same shape keeps it), and the steps.
+struct Plan {
+    revision: u64,
+    order: u64,
+    owners: Vec<Option<usize>>,
+    kinds: Vec<u8>,
+    steps: Vec<crate::paint_order::Step>,
 }
 
 /// A page compiled again (its scripts changed it): the previous page's animations, this page's nodes to the previous
@@ -566,6 +579,8 @@ impl View {
             scrolled_at: None,
             scrolled_y: 0.0,
             plan: None,
+            plans: 0,
+            plans_ms: 0.0,
             states_width: -1.0,
             states_height: -1.0,
             recompile_wanted: false,
@@ -1546,6 +1561,11 @@ impl View {
         true
     }
 
+    /// How many times the display list was read (for measures).
+    pub fn paint_reads(&self) -> u64 {
+        self.doc.paint_reads
+    }
+
     /// Whether the window has to be drawn again although nothing happened.
     pub fn animating(&self) -> bool {
         self.motion.running
@@ -1673,15 +1693,24 @@ impl View {
 
         let commands = std::mem::take(&mut self.doc.paint);
         // The paint order, made again only when the display list changed (not while the page only scrolls).
-        let revision = self.doc.paint_revision();
-        let (owners, steps) = match self.plan.take() {
-            Some((at, owners, steps)) if at == revision => (owners, steps),
+        let (revision, order) = (self.doc.paint_revision(), self.doc.order_revision());
+        let Plan { owners, kinds, steps, .. } = match self.plan.take() {
+            Some(plan) if plan.revision == revision => plan,
+            // A list read again whose commands are the same boxes' and kinds' as the plan's, and no batch that may reorder
+            // the page since (a transformation only turning, a hover's colour): the plan holds (the C# host's a0c04e7e:
+            // the cheatsheet's spinners planned the whole page every frame). Its fonts are those of the list read now.
+            Some(plan) if plan.order == order && self.same_shape(&commands, &plan) => {
+                self.report_fonts(host, &commands, &plan.owners);
+                plan
+            }
             _ => {
                 let owners: Vec<Option<usize>> = commands.iter().map(|c| self.doc.node_of(c.node)).collect();
                 let kinds: Vec<u32> = commands.iter().map(|c| c.kind).collect();
+                let planning = Instant::now();
                 let steps = paint_order::plan(&self.page, &owners, &kinds, &self.motion_core_transformed);
+                (self.plans, self.plans_ms) = (self.plans + 1, self.plans_ms + planning.elapsed().as_secs_f64() * 1000.0);
                 self.report_fonts(host, &commands, &owners);
-                (owners, steps)
+                Plan { revision, order, owners, kinds: kinds.iter().map(|&k| k.min(255) as u8).collect(), steps }
             }
         };
         // What is drawn: the commands in the window (and a margin), the clips all kept.
@@ -1785,7 +1814,7 @@ impl View {
             list.pop_layer();
         }
         self.doc.paint = commands;
-        self.plan = Some((revision, owners, steps));
+        self.plan = Some(Plan { revision, order, owners, kinds, steps });
         self.paint_caret(list, scale);
         let (bar_items, bar_clips) = (list.items.len(), list.clips.len());
         self.paint_scrollbar(host, list, scale);
@@ -2125,6 +2154,13 @@ impl View {
         }
         let corrected = *self.text_corrected.get_or_insert_with(|| host.text_corrected(font_file, size));
         if corrected { 2.0 } else { 3.0 }
+    }
+
+    // Whether a display list's commands are, one by one, the same nodes' and kinds' as those a plan was made for.
+    fn same_shape(&self, commands: &[core::PaintCommand], plan: &Plan) -> bool {
+        commands.len() == plan.owners.len()
+            && commands.iter().zip(&plan.kinds).all(|(c, &k)| u32::from(k) == c.kind)
+            && commands.iter().zip(&plan.owners).all(|(c, &o)| self.doc.node_of(c.node) == o)
     }
 
     fn report_fonts(&mut self, host: &mut dyn Host, commands: &[core::PaintCommand], owners: &[Option<usize>]) {

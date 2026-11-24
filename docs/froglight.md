@@ -361,6 +361,14 @@ As the C# host since 4e8b440d, e9973449, 421d29ed, 1a33e6d0, 0693f6fb, f8936d9f 
   that became transformed or stopped being so, what the core has (`paint_order::plan`'s `core_transformed`), so that its
   stacking contexts stay the core's: bootstrap-cheatsheet, with 16 spinners running, scrolls from rest in 4.9 MB as a
   bundle and 6.5 MB with `--site` (4.6 and 6.3 before animations ran).
+- **Turning keeps the plan**: the document notes what it last sent of a box under Position (that field's members but
+  the transformation's numbers, transformed or not, its z-index: `Document::same_paint_position`). A Position patch
+  that keeps them neither reorders the paint nor moves a box (the C# host's a0c04e7e): the order revision and the
+  geometry revision stay, so the view keeps its paint plan for a display list read again whose commands are the same
+  nodes' and kinds' (`View::same_shape`), and its sticky boxes and content height. Becoming transformed, or no longer,
+  still plans again. bootstrap-cheatsheet scrolled from its spinners with the pointer away: the list read 45 times in
+  50 frames, the plan made once instead of 45 times (1.3-2.1 ms each: as much less on each of those frames).
+  `--bench` prints both counts and the time planning took.
 - **Clock**: the system's, or for a capture a 60th of a second a frame (`View::motion_virtual_clock`), as
   LilyFrameDesktop's; a capture is taken at its frame whatever transitions and animations still run. A capture's
   scripts run on that clock too (`View::script_clock`: their timers as LilyFrameDesktop's, which draws at the screen's

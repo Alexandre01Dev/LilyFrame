@@ -341,6 +341,23 @@ impl Style {
         t != [0.0; 10] && t != [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     }
 
+    /// What decides where its box is painted, of the Position field: that field's members but the transformation's
+    /// numbers (the position scheme, z-index, float), and whether it is transformed. A Position patch keeping them only
+    /// turns a transformation (the painting order holds).
+    pub fn paint_position(&self) -> ([u8; 20], bool) {
+        let mut out = [0u8; 20];
+        let mut at = 0;
+        for &(a, b) in FIELD_RANGES[7] {
+            if a == 824 {
+                continue;
+            }
+            out[at..at + b - a].copy_from_slice(&self.0[a..b]);
+            at += b - a;
+        }
+        debug_assert_eq!(at, out.len());
+        (out, self.transformed())
+    }
+
     pub fn position(&self) -> u32 {
         self.u32_at(28)
     }

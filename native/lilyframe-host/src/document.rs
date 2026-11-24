@@ -135,6 +135,8 @@ pub struct Document {
     width: f64,
     height: f64,
     pub batches: u32,
+    /// How many times the display list was read (for measures).
+    pub paint_reads: u64,
     // The display list, read again when the document changed.
     paint_revision: u64,
     pub paint: Vec<core::PaintCommand>,
@@ -151,6 +153,13 @@ pub struct Document {
     /// boxes' places and sizes (the scene, the content's height) is read again only when this changes.
     geometry_revision: u64,
     scene_geometry: u64,
+    /// Bumped by every batch that may change the painting order (a node added or removed, a box's position, display,
+    /// overflow, size…), not by one that only recolours or turns a transformation (the C# `OrderRevision`): the view
+    /// plans the order again only when this or the display list's shape changed.
+    order_revision: u64,
+    /// What decides where a box is painted, as last sent under Position (by node): that field's members but the
+    /// transformation's numbers (its position scheme, z-index, float), whether it is transformed, its z-index.
+    sent_position: HashMap<NodeId, (([u8; 20], bool), Option<i32>)>,
     /// The colours given since the display list was read (a fill's, a text's, by node), while every batch since was
     /// colours only and the list current before them: the list stands, drawn with them (`fill_rgba`, `text_rgba`).
     recoloured: HashMap<NodeId, (Option<u32>, Option<u32>)>,
@@ -238,12 +247,15 @@ impl Document {
             width: -1.0,
             height: -1.0,
             batches: 0,
+            paint_reads: 0,
             paint_revision: u64::MAX,
             paint: Vec::new(),
             glyphs: Vec::new(),
             scene_revision: u64::MAX,
             geometry_revision: 0,
             scene_geometry: u64::MAX,
+            order_revision: 0,
+            sent_position: HashMap::new(),
             recoloured: HashMap::new(),
             recolour_current: false,
             deferred: Vec::new(),
@@ -620,11 +632,18 @@ impl Document {
     }
 
     fn apply_batch(&mut self, ops: &[Op], ids: &mut [NodeId]) -> Result<(), (String, Option<u32>)> {
-        self.apply_batch_moving(ops, ids, true)
+        // A document built or its tree changed: what was sent of positions is forgotten (each node's next Position patch
+        // counts as one that may reorder).
+        self.sent_position.clear();
+        self.apply_batch_moving(ops, ids, true, true)
     }
 
-    /// A batch; `moves`: whether it may move boxes (false for one that only recolours).
-    fn apply_batch_moving(&mut self, ops: &[Op], ids: &mut [NodeId], moves: bool) -> Result<(), (String, Option<u32>)> {
+    /// A batch; `reorders`: whether it may change the painting order, `moves`: whether it may move boxes (both false for
+    /// one that only recolours; `reorders` false too for one that only turns transformations).
+    fn apply_batch_moving(&mut self, ops: &[Op], ids: &mut [NodeId], reorders: bool, moves: bool) -> Result<(), (String, Option<u32>)> {
+        if reorders {
+            self.order_revision += 1;
+        }
         if moves {
             self.geometry_revision += 1;
         }
@@ -752,6 +771,20 @@ impl Document {
     /// The boxes' revision: changed by every batch that may move them, not by one that only recolours.
     pub fn geometry_revision(&self) -> u64 {
         self.geometry_revision
+    }
+
+    /// The painting order's revision: changed by every batch that may reorder the page, not by one that only recolours
+    /// or turns transformations.
+    pub fn order_revision(&self) -> u64 {
+        self.order_revision
+    }
+
+    // Whether a node sent again under Position keeps the position scheme, z-index and transformed-or-not it was last sent
+    // with (only its transformation's numbers changed); notes what it is sent with now.
+    fn same_paint_position(&mut self, page: &Page, n: usize) -> bool {
+        let node = &page.nodes[n];
+        let now = (node.style.paint_position(), node.z_index);
+        self.sent_position.insert(self.ids[n], now) == Some(now)
     }
 
     /// The core's document revision as it is now (a probe of its scene, nothing read).
@@ -982,7 +1015,20 @@ impl Document {
         let mut pending = std::mem::take(&mut self.pending);
         self.pending_index.clear();
         const COLOURS: u32 = field::RGBA | field::TEXT_RGBA | field::BORDER_RGBA;
-        let moves = pending.iter().any(|(_, p)| p.fields & !COLOURS != 0 || p.semantics != 0);
+        // What a batch may patch without changing the painting order: colours, corners, a text's content.
+        const PAINT_ONLY: u32 = COLOURS | field::RADII | field::CONTENT;
+        // A transformation that only changes its numbers (a spinner turning: the box stays transformed, at the same
+        // position scheme and z-index) neither reorders the paint nor moves a box: the plan and the boxes read hold
+        // (the C# host's a0c04e7e). Every frame of a page's running animations otherwise planned its whole paint again.
+        let (mut reorders, mut moves) = (false, false);
+        for (n, p) in &pending {
+            let mut fields = p.fields;
+            if fields & field::POSITION != 0 && self.same_paint_position(page, *n) {
+                fields &= !field::POSITION;
+            }
+            reorders |= fields & !PAINT_ONLY != 0 || p.semantics != 0;
+            moves |= fields & !COLOURS != 0 || p.semantics != 0;
+        }
         // Colours only, on a list read and current: drawn from here with them (see refresh_paint), and kept from the core
         // until a batch that does more.
         let current = self.paint_revision != u64::MAX && (self.paint_revision == self.revision || self.recolour_current);
@@ -1047,7 +1093,7 @@ impl Document {
             });
         }
         let places: Vec<usize> = ops.iter().map(|op| self.nodes_by_id.get(&op.target.id).copied().unwrap_or(usize::MAX)).collect();
-        self.apply_batch_moving(&ops, &mut [], moves).map_err(|e| {
+        self.apply_batch_moving(&ops, &mut [], reorders, moves).map_err(|e| {
             let which = e.1.and_then(|i| places.get(i as usize)).map(|p| format!(" (node {p})")).unwrap_or_default();
             CoreError(format!("{}{which}", e.0))
         })?;
@@ -1104,6 +1150,7 @@ impl Document {
         self.paint.truncate(info.command_count as usize);
         self.glyphs.truncate(info.glyph_count as usize);
         self.paint_revision = self.revision;
+        self.paint_reads += 1;
         Ok(())
     }
 

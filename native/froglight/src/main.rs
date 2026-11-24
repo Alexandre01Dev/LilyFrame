@@ -126,6 +126,9 @@ struct Bench {
     peak_private_ws: usize,
     /// The private working set at rest when the bench started (after the at-rest trim, unless `--trim off`).
     rest_private_ws: Option<usize>,
+    /// How many times the view had read its display list and planned its paint order when the bench started, and the
+    /// time planning had taken.
+    plans_at_start: (u64, u64, f64),
 }
 
 impl Bench {
@@ -909,6 +912,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         height: 0,
         peak_private_ws: 0,
         rest_private_ws: None,
+        plans_at_start: (0, 0, 0.0),
     });
     // `--viewport`: the size the page is laid out at, in place of the window's.
     let mut viewport: Option<(f32, f32)> = None;
@@ -1130,6 +1134,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         if let Some(b) = bench.as_mut() {
             if !b.started && frames >= 5 && !view.animating() || !b.started && frames >= 600 {
                 b.started = true;
+                b.plans_at_start = (view.paint_reads(), view.plans, view.plans_ms);
                 // From rest, as a page opened a few seconds ago is: its at-rest trim done (the startup's garbage given
                 // back, what the frames touch comes back), as LilyFrameDesktop's reference figures are measured.
                 if args.trim {
@@ -1381,6 +1386,13 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             b.last_start = Some(frame_started);
             if b.paint.len() >= b.frames {
                 println!("{}", b.report((fb_w, fb_h)));
+                println!(
+                    "  display list read {} times, paint order planned {} times ({:.2} ms in all) in {} frames",
+                    view.paint_reads() - b.plans_at_start.0,
+                    view.plans - b.plans_at_start.1,
+                    view.plans_ms - b.plans_at_start.2,
+                    b.paint.len()
+                );
                 println!("  engine faces loaded: {} ({} glyphs cached)", host.fonts.len(), host.glyphs.len() + host.offset_glyphs.len());
                 unsafe { (e.window_destroy)(window) };
                 std::process::exit(0);
