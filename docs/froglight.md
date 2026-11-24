@@ -489,6 +489,16 @@ As the C# host since d3bc279a:
   beside it (a scroll by a fraction of a pixel moves its snapped edges), the others let go here and on the GPU
   (`View::show_raster`, `Host::forget_image`); `LILY_GRADIENT_TRACE=1` prints each one made (the C# host's d42c1e0c).
   fx-gradients-backgrounds scrolls with its paint at p99 7-8 ms (24-71 before), at most 39-52 ms (87-157).
+- **Dithered gradients** (the C# host's 4baaf022): drawn as Edge's GPU raster draws them
+  (`Gradient::render_dithered`): each pixel's exact premultiplied colour (a linear gradient's position plus Skia's
+  1e-5), plus Skia's 8×8 ordered dither (`dither_at`) at its place on the page's raster tiles, clamped to its alpha and
+  cut to a half float before its byte. The tiles are those Chromium cuts a view of that size into (`raster_tiles`:
+  1022×254 at 1000×600, so rows 255 and 509 start tiles and the table steps back there; `tile_coordinate`). The view
+  passes each box's place on the page (`Placement`: less the view's corner and the box's scroll shift); a gradient's key
+  carries its phase (`address|PWxPH|WxH|d…`: `V` or `H` and `start.next.tile` for a band, `F` for a full raster,
+  `L` for a repeated tile, a picture of its own dithered from its corner). An axis-aligned background is a band of 8
+  to 32 table columns (or rows) drawn in runs that each start on their table index (`add_band`); masks are not
+  dithered. `LILY_GRADIENT_DITHER=0` keeps the undithered strips.
 - **Sideways range**: the vertical bar's gutter counts only while the page is taller than its view, or with
   `overflow: scroll` (`View::vertical_gutter`, the C# host's 49435a85): a page as wide as its window does not scroll
   sideways by the bar's width.

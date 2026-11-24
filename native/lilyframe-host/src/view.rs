@@ -1994,7 +1994,7 @@ impl View {
         if let Some(n) = masked {
             list.push_mask_layer();
             let image = self.page.nodes[n].mask.as_deref().cloned().into_iter().collect();
-            self.paint_image_list(host, list, n, image, rect, 0.0, scale, true);
+            self.paint_image_list(host, list, n, image, rect, 0.0, scale, true, None);
             list.begin_masked_content();
         }
         let (mut fill_top, mut fill_bottom) = (top, bottom);
@@ -2128,11 +2128,17 @@ impl View {
         if let Some(picture) = self.page.nodes[n].image.as_deref() {
             images.push(picture.clone());
         }
-        self.paint_image_list(host, list, n, images, border, radius, scale, false);
+        // Its gradients dithered at their place on the page (the document's coordinates: less the view's corner and the
+        // box's scroll shift), on the tiles Edge would cut a view this size into (the C# host's PaintImages, 4baaf022).
+        let (tile_width, tile_height) =
+            lilyframe_compiler::gradient::raster_tiles(round(self.bounds.w * scale) as i32, round(self.bounds.h * scale) as i32);
+        let placement = Placement { x: -self.bounds.x, y: -self.bounds.y - self.shift(Some(n)), tile_width, tile_height };
+        self.paint_image_list(host, list, n, images, border, radius, scale, false, Some(placement));
     }
 
     /// A node's images drawn in its border box; with `mask`, a mask's picture in white (its alpha the coverage the mask
-    /// layer multiplies the background by), without the grey of a picture not there yet.
+    /// layer multiplies the background by), without the grey of a picture not there yet. With `placement`, its gradients
+    /// dithered as Edge's GPU raster dithers them (not a mask's).
     #[allow(clippy::too_many_arguments)]
     fn paint_image_list(
         &mut self,
@@ -2144,6 +2150,7 @@ impl View {
         radius: f32,
         scale: f32,
         mask: bool,
+        placement: Option<Placement>,
     ) {
         for image in images {
             // A gradient: drawn at the size it is shown at, as an image without a natural size (its area's).
@@ -2198,16 +2205,60 @@ impl View {
             }
             let mut key = image.address.clone();
             let mut sized = false;
+            let start_x = if repeat_x { x - ((x - clip.x) / w).ceil() * w } else { x };
+            let start_y = if repeat_y { y - ((y - clip.y) / h).ceil() * h } else { y };
+            let end_x = if repeat_x { clip.x + clip.w } else { start_x + w };
+            let end_y = if repeat_y { clip.y + clip.h } else { start_y + h };
+            // A dithered gradient's strip: a band of whole dither-table periods across (its width), drawn in runs.
+            let (mut band, mut band_vertical, mut local) = (0i32, false, false);
             if let Some(gradient) = &gradient {
                 sized = true;
                 // At the screen's density, a pixel for a pixel; along an axis, a strip one pixel thick stretched across.
                 let (mut pw, mut ph) = (round(w * density).max(1.0) as u32, round(h * density).max(1.0) as u32);
-                match gradient.axis_aligned() {
-                    Some(true) => pw = 1,
-                    Some(false) => ph = 1,
-                    None => {}
+                let strip = gradient.axis_aligned();
+                let mut phase = String::new();
+                if let Some(place) = placement.filter(|_| gradient_dithers() && !mask) {
+                    use lilyframe_compiler::gradient::dither_phase;
+                    let text = |(s, n, t): (i32, i32, i32)| format!("{s}.{n}.{t}");
+                    // Dithered as Edge's GPU raster dithers it, at its place on the page's tiles; a background repeated
+                    // over more than one tile is a picture of its own (Blink's tiled image), dithered from its corner.
+                    local = ((end_x - start_x) / w - 0.001).ceil() * ((end_y - start_y) / h - 0.001).ceil() > 1.0;
+                    let (ox, oy) = if local { (0, 0) } else { (round((x + place.x) * density) as i32, round((y + place.y) * density) as i32) };
+                    let (tw, th) = if local { (0, 0) } else { (place.tile_width, place.tile_height) };
+                    match strip {
+                        Some(vertical) if image.is_background => {
+                            band = ((if vertical { pw } else { ph }) as i32 + 14) / 8 * 8;
+                            band = band.clamp(8, 32);
+                            band_vertical = vertical;
+                            if vertical {
+                                pw = band as u32;
+                            } else {
+                                ph = band as u32;
+                            }
+                            phase = if local {
+                                "|dL".to_owned()
+                            } else if vertical {
+                                format!("|dV{}", text(dither_phase(oy, ph as i32, th)))
+                            } else {
+                                format!("|dH{}", text(dither_phase(ox, pw as i32, tw)))
+                            };
+                        }
+                        _ => {
+                            phase = if local {
+                                "|dL".to_owned()
+                            } else {
+                                format!("|dF{},{}", text(dither_phase(ox, pw as i32, tw)), text(dither_phase(oy, ph as i32, th)))
+                            };
+                        }
+                    }
+                } else {
+                    match strip {
+                        Some(true) => pw = 1,
+                        Some(false) => ph = 1,
+                        None => {}
+                    }
                 }
-                key = format!("{}|{pw}x{ph}|{w}x{h}", image.address);
+                key = format!("{}|{pw}x{ph}|{w}x{h}{phase}", image.address);
             } else if host.is_svg(&image.address) {
                 let (pw, ph) = (round(w * density).max(1.0) as u32, round(h * density).max(1.0) as u32);
                 // Its pixels and the CSS size of the box it fills: an svg with no view box nor size is drawn in that box, a
@@ -2234,10 +2285,6 @@ impl View {
                 self.show_raster(host, n, &tracked, &key);
             }
             let Some(texture) = texture.filter(|t| t.texture != 0) else { continue };
-            let start_x = if repeat_x { x - ((x - clip.x) / w).ceil() * w } else { x };
-            let start_y = if repeat_y { y - ((y - clip.y) / h).ceil() * h } else { y };
-            let end_x = if repeat_x { clip.x + clip.w } else { start_x + w };
-            let end_y = if repeat_y { clip.y + clip.h } else { start_y + h };
             if std::env::var_os("LILYFRAME_DEBUG_IMAGES").is_some() {
                 eprintln!(
                     "image {key} {}x{} at {x},{y} {w}x{h} clip {clip:?} area {area:?} repeat {repeat:?} size {} pos {}",
@@ -2250,7 +2297,12 @@ impl View {
             while ty < end_y && tiles < 4096 {
                 let mut tx = start_x;
                 while tx < end_x && tiles < 4096 {
-                    list.image(texture.texture, Rect::new(tx, ty, w, h), Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFFFF00 | alpha);
+                    let tile = Rect::new(tx, ty, w, h);
+                    if band > 0 {
+                        add_band(list, texture.texture, tile, band, band_vertical, if local { None } else { placement }, density, 0xFFFFFF00 | alpha);
+                    } else {
+                        list.image(texture.texture, tile, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFFFF00 | alpha);
+                    }
                     tx += w;
                     tiles += 1;
                 }
@@ -3111,6 +3163,53 @@ impl View {
 }
 
 /// Whether two rasters of an address (keys `address|WxH…`) are a pixel apart at most on each side.
+/// Where the boxes being painted are on the page's layer, for a gradient's dither: what turns a drawn coordinate into the
+/// document's (`x`, `y`, CSS pixels: less the view's corner, plus the scroll), and the inner size of the tiles Edge would
+/// rasterize that layer in, in device pixels (`lilyframe_compiler::gradient::raster_tiles`). The C# host's
+/// LilyImagePainter.GradientPlacement.
+#[derive(Clone, Copy, Debug)]
+struct Placement {
+    x: f32,
+    y: f32,
+    tile_width: i32,
+    tile_height: i32,
+}
+
+/// LILY_GRADIENT_DITHER=0: gradients as before, undithered (a strip one pixel thick stretched along an axis).
+fn gradient_dithers() -> bool {
+    static DITHERS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DITHERS.get_or_init(|| std::env::var("LILY_GRADIENT_DITHER").map_or(true, |v| v != "0"))
+}
+
+/// A dithered gradient's strip drawn over `tile`: its rows (or columns, `vertical`) are the dither table's, `band` of
+/// them; the box's rows are drawn in runs, each from the row its first one's place on the page's tiles calls for (from
+/// its own corner for a repeated tile, `placement` None). The C# host's LilyImagePainter.AddBand.
+#[allow(clippy::too_many_arguments)]
+fn add_band(list: &mut DrawList, texture: u32, tile: Rect, band: i32, vertical: bool, placement: Option<Placement>, density: f32, tint: u32) {
+    use lilyframe_compiler::gradient::{next_tile, tile_coordinate};
+    let count = (round((if vertical { tile.w } else { tile.h }) * density) as i32).max(1);
+    let origin = placement.map_or(0, |p| round((if vertical { tile.x + p.x } else { tile.y + p.y }) * density) as i32);
+    let tile_size = placement.map_or(0, |p| if vertical { p.tile_width } else { p.tile_height });
+    let mut i = 0;
+    while i < count {
+        let c = origin + i;
+        let start = tile_coordinate(c, tile_size) & 7;
+        let mut run = (band - start).min(count - i);
+        if tile_size > 0 {
+            run = run.min(next_tile(c, tile_size) - c);
+        }
+        let (from, length) = (i as f32 / density, run as f32 / density);
+        let (b, s, r) = (band as f32, start as f32, run as f32);
+        let (rect, uv) = if vertical {
+            (Rect::new(tile.x + from, tile.y, length, tile.h), Rect::new(s / b, 0.0, r / b, 1.0))
+        } else {
+            (Rect::new(tile.x, tile.y + from, tile.w, length), Rect::new(0.0, s / b, 1.0, r / b))
+        };
+        list.image(texture, rect, uv, tint);
+        i += run;
+    }
+}
+
 fn pixel_apart(a: &str, b: &str, address: &str) -> bool {
     let size = |key: &str| -> Option<(i64, i64)> {
         let rest = key.strip_prefix(address)?.strip_prefix('|')?;

@@ -36,7 +36,19 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
 
-## Checked (at ef0ca364)
+## Checked (at f0f72ca6)
+
+- Gradients dithered as Edge's GPU raster dithers them (4baaf022, a host's raster; the bundle unchanged):
+  `Gradient::render_dithered` (`resolve_all` keeps the stops premultiplied, a hint's mixed as floats; `Ramp` as the
+  C# Ramp, positions rounded ties-even to 1e-9), `raster_tiles`, `tile_coordinate`, `next_tile`, `dither_phase` and
+  `dither_indices` (the C# LilyImagePainter.Phase and LilyGradient.Dither), `dither_at` (Skia's make_dither_lut).
+- Tests: `tests/gradient_dither.rs` (the C# LilyGradientTests' three, on Edge's pixels, and the tiles and table).
+- Against LilyFrameDesktop at f0f72ca6, hidden captures (bundle and `--site`): a dither page (ramps fast and slow,
+  angled, three stops, a hint, radial, conic, translucent, repeated tiles, repeating stripes, a gradient 700 px tall
+  across the tiles) 100 % at 1000×600 and 1000×1200, 99.99 % scrolled 650 (50 px of the scrollbar's thumb, as before);
+  lily-tests gradients 100 %; fx-gradients-backgrounds scrolled 1500 100 %. The corpus at 1000×1000 as close dithered
+  as not (fx-gradients-backgrounds 76.5 %, sb-grayscale 99.89 %, orig-pricing 94.7 %: rounded boxes with a box-shadow).
+## Checked before (at ef0ca364)
 
 - text-shadow (bc2aa088, b9074c47, d1c4ea8b): inherited, posed on each text leaf (`TextStyle::shadow`, a `NodeFilter` of
   text shadow steps: offset, standard deviation half the blur radius, the colour or the text's, faded as the text, the
