@@ -936,6 +936,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             (inner_width, inner_height),
             Sizing::Layout,
         )?;
+        // What the runs laid out inside its atomic inlines left is not this run's.
+        self.ws.run_block_margins = [None, None];
         if run.first == NONE {
             self.end_run(start);
             return Ok(inline::Lines::default());
@@ -1367,8 +1369,59 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             };
             entry = stop;
         }
+        self.note_block_margins(start, lines.count);
         self.end_run(start);
         Ok(lines)
+    }
+
+    /// What collapses at a laid out run's ends: a block on its first line, its top margin and what collapses through
+    /// its top; a block on its last line, its bottom margin and what collapses through its bottom. Its container
+    /// collapses them as a block child's (Edge 158, probed: in `<div><span><div style="margin: 10px">` the block is
+    /// at the top of the div, its margin above the div).
+    #[inline(never)]
+    fn note_block_margins(&mut self, start: usize, count: usize) {
+        self.ws.run_block_margins = [None, None];
+        let Some(last) = count.checked_sub(1) else {
+            return;
+        };
+        for index in start..self.ws.inline_entries.len() {
+            let entry = self.ws.inline_entries[index];
+            let extent = self.ws.inline_extents[index];
+            if entry.kind != InlineKind::Block
+                || entry.record == NONE
+                || !extent.placed
+                || extent.line == NONE
+            {
+                continue;
+            }
+            let collapse = self.collapse_of(&self.ws.records[entry.record as usize]);
+            if extent.line == 0 {
+                self.ws.run_block_margins[0] =
+                    Some((entry.margins.top, collapse.top.with(entry.margins.top)));
+            }
+            if extent.line as usize == last {
+                self.ws.run_block_margins[1] =
+                    Some((entry.margins.bottom, collapse.bottom.with(entry.margins.bottom)));
+            }
+        }
+    }
+
+    /// Where a run whose first line is a block goes, its top margin collapsing as a block child's would: with the
+    /// margins pending before it (`active`), or with its container's top margin (`into_first`); trimmed by a
+    /// block-start `margin-trim` (`trim`; Edge 158, WPT css-box `margin-trim/block-container-block-in-inline-001`).
+    /// `None` when its first line is not a block.
+    #[inline(never)]
+    pub(super) fn run_collapsed_top(
+        &self,
+        committed: f64,
+        active: MarginSet,
+        into_first: bool,
+        trim: bool,
+    ) -> Option<f64> {
+        let (margin, top) = self.ws.run_block_margins[0]?;
+        let top = if trim { MarginSet::ZERO } else { top };
+        let border_top = committed + if into_first { 0.0 } else { active.join(top).resolve() };
+        Some(border_top - margin)
     }
 
     /// A text run's content area above and below its baseline (its font's ascent and descent, scaled).

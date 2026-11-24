@@ -618,6 +618,10 @@ pub(crate) struct Workspace {
     /// container's coordinates), for the run's next layout.
     nested_floats: Vec<(u32, u32)>,
     run_lines: Vec<[f64; 3]>,
+    /// What a run's last layout left at its ends of its blocks' margins (`note_block_margins`): a block's on its first
+    /// line, its top margin and all that collapses with it; a block's on its last line, its bottom margin and all that
+    /// collapses with it.
+    run_block_margins: [Option<(f64, MarginSet)>; 2],
     /// `flex-wrap: balance`'s least costs and the breaks that give them, per line count and item (`collect_lines`).
     balance_costs: Vec<f64>,
     balance_breaks: Vec<u32>,
@@ -4904,7 +4908,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 } else {
                     active.resolve()
                 };
-                let run_top = committed + offset;
+                let mut run_top = committed + offset;
                 // The run's floats go where they come: at the top of the line the content before them ends on when
                 // they fit beside it, else below it (at the run's top before any content); then its lines are
                 // broken around them (CSS 2.1 §9.5.1).
@@ -4961,6 +4965,27 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         true,
                     )?;
                     self.ws.float_anchors.truncate(anchors);
+                    // With floats, a block at the run's ends keeps its margins in the run.
+                    self.ws.run_block_margins = [None, None];
+                } else if let Some(top) = self.run_collapsed_top(
+                    committed,
+                    active,
+                    collapsing_first && own_top,
+                    collapsing_first && style.margin_trim & margin_trim::BLOCK_START != 0,
+                ) && (top - run_top).abs() > 1e-9
+                {
+                    // A block on its first line: its top margin collapses as a block child's would.
+                    self.ws.run_statics.truncate(statics_mark);
+                    run_top = top;
+                    lines = self.lay_out_run(
+                        node,
+                        depth,
+                        (child_base, index, end),
+                        result_base,
+                        (Some(inner_width), inner_height),
+                        (content_left, run_top),
+                        true,
+                    )?;
                 }
                 self.ws.nested_floats.truncate(nested);
                 for entry in &mut self.ws.run_statics[statics_mark..] {
@@ -4995,11 +5020,21 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     if let Some(baseline) = lines.last_baseline {
                         last_baseline = Some(run_top + baseline);
                     }
+                    // A block at its ends: its top margin joins its container's when nothing comes before it, its
+                    // bottom one stays pending.
+                    let [top, bottom] = self.ws.run_block_margins;
+                    if collapsing_first
+                        && style.margin_trim & margin_trim::BLOCK_START == 0
+                        && let Some((_, top)) = top
+                    {
+                        first = first.join(top);
+                    }
                     collapsing_first = false;
                     all_through = false;
-                    committed = run_top + lines.height;
-                    active = MarginSet::ZERO;
-                    static_y = committed;
+                    let (margin, after) = bottom.unwrap_or((0.0, MarginSet::ZERO));
+                    committed = run_top + lines.height - margin;
+                    active = after;
+                    static_y = committed + active.resolve();
                 }
                 continue;
             }
