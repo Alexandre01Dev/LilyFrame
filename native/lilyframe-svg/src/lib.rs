@@ -650,7 +650,7 @@ fn rules(root: &Element) -> Vec<Rule> {
     rules
 }
 
-const PAINT_PROPERTIES: [&str; 34] = [
+const PAINT_PROPERTIES: [&str; 35] = [
     "fill",
     "fill-opacity",
     "fill-rule",
@@ -685,6 +685,7 @@ const PAINT_PROPERTIES: [&str; 34] = [
     "flood-color",
     "flood-opacity",
     "color-interpolation-filters",
+    "overflow",
 ];
 
 /// An element's properties: presentation attributes, then the style rules that match it, then its style attribute.
@@ -900,7 +901,7 @@ pub fn render_in(svg: &str, width: u32, height: u32, viewport_width: f64, viewpo
         }
     }
     let legacy_stroke = root.attr("data-lily-stroke").map(str::trim) == Some("legacy");
-    let context = Context { rules: &rules, ids: &ids, legacy_stroke, nesting: std::cell::Cell::new(0) };
+    let context = Context { rules: &rules, ids: &ids, legacy_stroke, nesting: std::cell::Cell::new(0), root: &root };
     context.draw(&root, &Paint::initial(), &view, &mut canvas, v2(b[2] as f32, b[3] as f32), 0, None);
     let mut rgba = canvas.rgba;
     bleed(width as usize, height as usize, &mut rgba);
@@ -912,6 +913,8 @@ struct Context<'a> {
     ids: &'a HashMap<&'a str, &'a Element>,
     /// The first stroker (stroke.rs): the form controls the hosts draw through the engine ask for it.
     legacy_stroke: bool,
+    /// The document's svg element (a nested svg is a viewport of its own).
+    root: &'a Element,
     /// How deep in patterns and masks drawing is (a pattern drawing itself stops).
     nesting: std::cell::Cell<u32>,
 }
@@ -1044,6 +1047,53 @@ impl Context<'_> {
     fn draw_content(&self, e: &Element, paint: &Paint, local: &M, canvas: &mut Canvas, viewport: V2, depth: u32, clip: Option<&Mask>) {
         let name = e.name.as_str();
         let (paint, local) = (paint.clone(), *local);
+        if name == "svg" && !std::ptr::eq(e, self.root) {
+            // A nested svg (SVG 2 §5.1.2): a viewport at x, y of its width and height (100 % by default), its view box
+            // fitted in it, what overflows it clipped unless overflow is visible.
+            let (vw, vh) = (viewport.x as f64, viewport.y as f64);
+            let size = |name: &str, of: f64, default: f64| -> f64 {
+                match e.attr(name).map(str::trim) {
+                    Some(t) if t.ends_with('%') => number(Some(t)).map_or(default, |f| f * of),
+                    Some(t) => length(Some(t)).unwrap_or(default),
+                    None => default,
+                }
+            };
+            let (x, y, w, h) = (size("x", vw, 0.0), size("y", vh, 0.0), size("width", vw, vw), size("height", vh, vh));
+            if !(w > 0.0 && h > 0.0) {
+                return;
+            }
+            let corner = M::translation(x as f32, y as f32).then(&local);
+            let (inner, inner_viewport) = match view_box(e).filter(|b| b[2] > 0.0 && b[3] > 0.0) {
+                Some(b) => (pattern::fit(b, w, h, e.attr("preserveAspectRatio")).then(&corner), v2(b[2] as f32, b[3] as f32)),
+                None => (corner, v2(w as f32, h as f32)),
+            };
+            let overflow = properties(e, self.rules);
+            let visible = matches!(get(&overflow, "overflow").or_else(|| e.attr("overflow")).map(str::trim), Some("visible") | Some("auto"));
+            let own = if visible {
+                None
+            } else {
+                let rect = [v2(x as f32, y as f32), v2((x + w) as f32, y as f32), v2((x + w) as f32, (y + h) as f32), v2(x as f32, (y + h) as f32)];
+                let contour: Vec<Vec<V2>> = vec![rect.iter().map(|&c| local.apply(c)).collect()];
+                let mut mask = Mask::around(contour.iter().flatten(), canvas.width, canvas.height());
+                let width = canvas.width;
+                canvas.raster.rows(&contour, false, |row, coverage| {
+                    for (x, &covered) in coverage.iter().enumerate().take(width) {
+                        if let Some(v) = mask.get_mut(x, row) {
+                            *v = covered.min(1.0);
+                        }
+                    }
+                });
+                Some(match clip {
+                    Some(o) => mask.intersect(o),
+                    None => mask,
+                })
+            };
+            let clip = own.as_ref().or(clip);
+            for child in &e.children {
+                self.draw(child, &paint, &inner, canvas, inner_viewport, depth, clip);
+            }
+            return;
+        }
         if is_container(name) {
             for child in &e.children {
                 self.draw(child, &paint, &local, canvas, viewport, depth, clip);
@@ -2375,6 +2425,16 @@ mod tests {
         assert!((29..=32).contains(&l2), "{l2}");
         let lowered = "<svg width='10' height='1'><linearGradient id='g' gradienttransform='rotate(180 .5 .5)'><stop offset='0' stop-color='#000'/><stop offset='1' stop-color='#ff0000'/></linearGradient><rect width='10' height='1' fill='url(#g)'/></svg>";
         assert_eq!(render(lowered, 10, 1).unwrap()[0], 242);
+    }
+
+    #[test]
+    fn a_nested_svg_is_a_viewport() {
+        // At (5, 0), 5 by 5, its 1 by 1 view box scaled 5 times: a 2 by 2 rect fills it, clipped to it.
+        let svg = "<svg width='10' height='10'><svg x='5' y='0' width='5' height='5' viewBox='0 0 1 1'><rect width='2' height='2' fill='#ff0000'/></svg></svg>";
+        let rgba = render(svg, 10, 10).unwrap();
+        assert_eq!(pixel(&rgba, 10, 6, 1), [255, 0, 0, 255]);
+        assert_eq!(pixel(&rgba, 10, 6, 7)[3], 0);
+        assert_eq!(pixel(&rgba, 10, 1, 1)[3], 0);
     }
 
     #[test]

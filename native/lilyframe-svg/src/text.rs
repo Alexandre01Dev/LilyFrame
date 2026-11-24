@@ -441,6 +441,9 @@ fn edge_glyph(g: &Placed, local: &M, canvas: &mut Canvas, fill: &Source, opacity
         return false;
     }
     let pen = local.apply(v2(g.x as f32, g.y as f32));
+    if std::env::var_os("LF_SVG_NO_DWRITE").is_some() {
+        return false;
+    }
     let shifted = pen.x + 0.125;
     let whole = shifted.floor();
     let quarter = (((shifted - whole) * 4.0) as i32).clamp(0, 3) as u8;

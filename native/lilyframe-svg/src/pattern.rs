@@ -83,7 +83,7 @@ fn region_value(text: Option<&str>, default: f64, bbox_units: bool, of: f64) -> 
 
 /// The view box mapped into a `w`×`h` viewport by `preserveAspectRatio` (none, else contained and centred, as the
 /// root's).
-fn fit(view: [f64; 4], w: f64, h: f64, aspect: Option<&str>) -> M {
+pub(crate) fn fit(view: [f64; 4], w: f64, h: f64, aspect: Option<&str>) -> M {
     let (mut sx, mut sy, mut tx, mut ty) = (w / view[2], h / view[3], 0.0, 0.0);
     if !aspect.is_some_and(|v| v.trim().starts_with("none")) {
         let s = sx.min(sy);
