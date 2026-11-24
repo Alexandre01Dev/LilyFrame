@@ -10813,6 +10813,120 @@ fn a_transformed_box_contains_its_fixed_and_absolute_descendants() {
     }
 }
 
+/// A right-to-left line is reordered by the bidi algorithm: Latin text in it reads left to right and a period after it
+/// goes to its left, as Edge 158 lays out `<span>abc</span> <span>def</span>.` in an `rtl` block (`abc` left of
+/// `def`, the period left of both); Hebrew words in a left-to-right line read right to left.
+#[test]
+fn a_line_is_reordered_by_the_bidi_algorithm() {
+    use crate::flex::Direction;
+    use crate::retained::Strut;
+    for (rtl, words, expected) in [
+        // In 300, "abc def." is 52 wide (the test font has no period: it takes nothing): right-aligned from 248, the
+        // period first (left of "abc", where it would be at the right end without the bidi algorithm).
+        (true, ["abc", "def", "."], [248.0, 276.0, 248.0]),
+        // "ab", then two words that start with a Hebrew letter (right to left; the test font draws only their Latin
+        // letters): they swap places.
+        (false, ["ab", "אcd", "בef"], [0.0, 0.0, 0.0]),
+    ] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(300.0, 100.0);
+        block.layout.display = Display::Block;
+        block.layout.text_direction = if rtl { Direction::Rtl } else { Direction::Ltr };
+        block.strut = Some(Strut { font, style: SET });
+        let span = || {
+            let mut span = sized(0.0, 0.0);
+            span.layout.display = Display::Block;
+            (span.layout.width, span.layout.height) = (Length::Auto, Length::Auto);
+            span.layout.text_direction = if rtl { Direction::Rtl } else { Direction::Ltr };
+            inline_level(span)
+        };
+        let leaf = |text: &mut String, string: &str| inline_level(text_leaf(Style::default(), font, text, string));
+        let mut operations = vec![insert(None, block)];
+        let mut spans = vec![];
+        for (index, word) in words.iter().enumerate() {
+            if index == 1 {
+                operations.push(insert(Some(0), leaf(&mut text, " ")));
+            }
+            spans.push(operations.len());
+            operations.push(insert(Some(0), span()));
+            let parent = operations.len() - 1;
+            operations.push(insert(Some(parent), leaf(&mut text, word)));
+        }
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        let xs: Vec<f64> = spans.iter().map(|&span| rects[span].0).collect();
+        if rtl {
+            assert_eq!(xs, expected.to_vec(), "rtl");
+        } else {
+            // The Hebrew words: the second left of the first.
+            assert!(xs[2] < xs[1], "ltr: {xs:?}");
+        }
+    }
+}
+
+/// An inline box is rebuilt around its own content once a line is reordered, its borders with it (as Chromium; WPT
+/// CSS2 `bidi-span-003`): in an `rtl` block, `<span>abc</span><span>de</span>` with 5 px borders on the first span
+/// keeps the first span left of the second with both its borders (250 to 284, then 284), with a space between them too
+/// (246 to 280, then 284), and around the second when it holds it (250 to 300, the second at 279 against its right
+/// border). A period after Latin text goes to its left alone, not with the end edge of the box before it.
+#[test]
+fn an_inline_box_is_rebuilt_around_its_reordered_content() {
+    use crate::flex::Direction;
+    use crate::retained::Strut;
+    let span = |border: f64| {
+        let mut span = sized(0.0, 0.0);
+        span.layout.display = Display::Block;
+        (span.layout.width, span.layout.height) = (Length::Auto, Length::Auto);
+        span.layout.text_direction = Direction::Rtl;
+        span.layout.border = edges(border);
+        inline_level(span)
+    };
+    // (space between the spans, the second inside the first) -> the first span's x and width, the second's x.
+    for (space, nested, expected) in [
+        (false, false, (250.0, 34.0, 284.0)),
+        (true, false, (246.0, 34.0, 284.0)),
+        (false, true, (250.0, 50.0, 279.0)),
+    ] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(300.0, 100.0);
+        block.layout.display = Display::Block;
+        block.layout.text_direction = Direction::Rtl;
+        block.strut = Some(Strut { font, style: SET });
+        let leaf = |text: &mut String, string: &str| inline_level(text_leaf(Style::default(), font, text, string));
+        let mut operations = vec![insert(None, block), insert(Some(0), span(5.0)), insert(Some(1), leaf(&mut text, "abc"))];
+        if space {
+            operations.push(insert(Some(0), leaf(&mut text, " ")));
+        }
+        let second = operations.len();
+        operations.push(insert(Some(if nested { 1 } else { 0 }), span(0.0)));
+        operations.push(insert(Some(second), leaf(&mut text, "de")));
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[1].0, rects[1].2, rects[second].0), expected, "space {space}, nested {nested}");
+    }
+    // "ab " + <span>cd</span> + ".": the span keeps its content's extent, the period goes left of the line.
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut block = sized(300.0, 100.0);
+    block.layout.display = Display::Block;
+    block.layout.text_direction = Direction::Rtl;
+    block.strut = Some(Strut { font, style: SET });
+    let leaf = |text: &mut String, string: &str| inline_level(text_leaf(Style::default(), font, text, string));
+    let operations = vec![
+        insert(None, block),
+        insert(Some(0), leaf(&mut text, "ab ")),
+        insert(Some(0), span(0.0)),
+        insert(Some(2), leaf(&mut text, "cd")),
+        insert(Some(0), leaf(&mut text, ".")),
+    ];
+    let ids = apply(&mut document, &operations, &text);
+    let rects = rects_of(&document, &ids);
+    // "ab cd" is 36 wide (the test font has no period): from 264, the span at 284, 16 wide.
+    assert_eq!((rects[2].0, rects[2].2, rects[4].0), (284.0, 16.0, 264.0));
+}
+
 /// An absolute box among a block's lines has its static position on the line the content before it ends: below it
 /// when the box is block-level, at its top when it is inline-level (as Chromium; Edge 158 puts a block-level one after
 /// "Line 4" of a pre-formatted block at the top of the fifth line, WPT css-overflow `line-clamp-with-abspos-018`):
@@ -11211,3 +11325,4 @@ fn grid_rows_see_the_columns_as_justify_content_spreads_them() {
     let rects = rects_of(&document, &ids);
     assert_eq!((rects[1].2, rects[1].3), (200.0, 18.0));
 }
+

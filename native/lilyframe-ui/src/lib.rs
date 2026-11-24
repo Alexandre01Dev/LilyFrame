@@ -5,6 +5,7 @@
 #[cfg(not(target_pointer_width = "64"))]
 compile_error!("The experimental LilyFrame UI ABI requires a 64-bit target");
 
+mod bidi;
 mod ffi;
 pub mod flex;
 pub mod grid;

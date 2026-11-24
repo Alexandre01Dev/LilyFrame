@@ -589,6 +589,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             Some(strut) if self.starts_content(container, run.first) => strut.indent.resolve(width),
             _ => 0.0,
         };
+        let rtl = self.style(container).text_direction == crate::flex::Direction::Rtl;
         let ws = &mut *self.ws;
         let source = RunSource {
             source: self.source,
@@ -615,6 +616,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             align,
             em,
             indent,
+            rtl,
         };
         let len = ws.inline_entries.len();
         ws.run_lines.clear();
@@ -700,6 +702,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 align: TextAlign::Start,
                 em: Em::default(),
                 indent,
+                rtl: false,
             }
             .widest_segment()
         } else {
