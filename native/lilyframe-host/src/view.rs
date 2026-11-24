@@ -2062,7 +2062,10 @@ impl View {
         // bars stay where they are (drawn at their own size, see paint_scrollbar).
         if self.pinch.magnified() {
             let (s, (ox, oy)) = (self.pinch.scale(), self.pinch.offset());
-            let (tx, ty) = (bounds.x * (1.0 - 1.0 / s) + ox / self.zoom, bounds.y * (1.0 - 1.0 / s) + oy / self.zoom);
+            // On whole device pixels (`scale` of them a page unit here): the glyphs the host snapped to its grid land on
+            // the screen's pixels (less than a pixel from the exact corner, which the pointer reads).
+            let device = |t: f32| round(t * scale) / scale;
+            let (tx, ty) = (device(bounds.x * (1.0 - 1.0 / s) + ox / self.zoom), device(bounds.y * (1.0 - 1.0 / s) + oy / self.zoom));
             for (i, item) in list.items.iter_mut().enumerate().skip(first_item) {
                 if item.matrix == 0 && !(bar_items..bar_items_end).contains(&i) {
                     (item.rect.x, item.rect.y) = (item.rect.x - tx, item.rect.y - ty);
