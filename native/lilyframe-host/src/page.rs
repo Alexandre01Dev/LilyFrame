@@ -296,10 +296,25 @@ pub struct Node {
     pub filter: Option<lilyframe_compiler::filter::NodeFilter>,
     /// Its mask (MASK, CSS mask-image's first layer): its background shows only through the picture's alpha.
     pub mask: Option<Box<Image>>,
+    /// Its clip-path shape (CLIP_PATH): drawn, with all it holds, as one picture through the shape's coverage in its
+    /// border box; a stacking context (the C# `LilyNode.ClipPath`).
+    pub clip_path: Option<Box<lilyframe_compiler::clip_path::ClipPath>>,
+    /// Its backdrop-filter (BACKDROP): what is under its border box, filtered, the first thing in its layer; a stacking
+    /// context (the C# `LilyNode.Backdrop`).
+    pub backdrop: Option<Box<lilyframe_compiler::node::Backdrop>>,
+    /// Its mix-blend-mode (BLEND: 1 multiply … 15 luminosity; 0 normal): drawn, with all it holds, as one picture blended
+    /// with what is under it; a stacking context (the C# `LilyNode.Blend`).
+    pub blend: u8,
+    /// text-overflow: ellipsis on a block container that clips its overflow (TEXT_OVERFLOW): its lines that pass its
+    /// content edge end in an ellipsis (the C# `LilyNode.TextOverflowEllipsis`).
+    pub text_overflow: bool,
     /// How far its background reaches (BACKGROUND_CLIP): 0 its border box, 1 inside its border, 2 inside its padding.
     pub background_clip: u8,
     /// A text leaf whose line height is a length: it keeps its pixels while its size moves (bundle format 12).
     pub line_height_fixed: bool,
+    /// A date or time input's fields as Chromium edits them (bundle prop DATE_INPUT 44), their boxes found when the page
+    /// is put together (the edit area's fields, in order).
+    pub date_input: Option<Box<lilyframe_compiler::dates::DateInput>>,
 }
 
 /// What ties a form control to others: a radio button's group (its name: checking it unchecks the others of the group),
@@ -362,7 +377,35 @@ pub mod prop {
     pub const TEXT_SHADOW: u16 = 42;
     /// A text leaf's lines' style when not solid (a byte: 1 double, 2 dotted, 3 dashed, 4 wavy).
     pub const DECORATION_STYLE: u16 = 43;
+    /// Format 13 too: an element's clip-path shape (its kind, its fill rule, its lengths, a path's data).
+    pub const CLIP_PATH: u16 = 44;
+    /// Format 13 too: an element's backdrop-filter (its alpha, then its steps as FILTER_STEPS).
+    pub const BACKDROP: u16 = 45;
+    /// Format 13 too: an element's mix-blend-mode (a byte).
+    pub const BLEND: u16 = 46;
+    /// Format 13 too: a block whose lines end in an ellipsis (text-overflow: ellipsis), no payload.
+    pub const TEXT_OVERFLOW: u16 = 47;
+    pub const DATE_INPUT: u16 = 48;
     pub const COUNT: usize = 28;
+}
+
+/// A filter's steps (FILTER_STEPS, BACKDROP): a byte, how many, then each, a byte its kind and its numbers.
+fn filter_steps(r: &mut Reader) -> Option<lilyframe_compiler::filter::NodeFilter> {
+    use lilyframe_compiler::filter::{FilterOp, NodeFilter};
+    let count = r.u8()?;
+    let mut ops = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        ops.push(match r.u8()? {
+            1 => FilterOp::colors(matrix(r)?),
+            2 => FilterOp::blur(r.f32()?),
+            3 => {
+                let (dx, dy, sigma) = (r.f32()?, r.f32()?, r.f32()?);
+                FilterOp::drop_shadow(dx, dy, sigma, r.u32()?)
+            }
+            _ => return None,
+        });
+    }
+    Some(NodeFilter { ops })
 }
 
 /// A timing function as the bundle writes it: 0 linear (its points), 1 cubic-bezier, 2 steps.
@@ -672,24 +715,26 @@ impl Node {
                     self.filter = Some(lilyframe_compiler::filter::NodeFilter { ops: vec![lilyframe_compiler::filter::FilterOp::colors(matrix)] });
                 }
             }
-            prop::FILTER_STEPS => {
-                use lilyframe_compiler::filter::{FilterOp, NodeFilter};
-                let count = r.u8()?;
-                let mut ops = Vec::with_capacity(count as usize);
-                for _ in 0..count {
-                    ops.push(match r.u8()? {
-                        1 => FilterOp::colors(matrix(&mut r)?),
-                        2 => FilterOp::blur(r.f32()?),
-                        3 => {
-                            let (dx, dy, sigma) = (r.f32()?, r.f32()?, r.f32()?);
-                            FilterOp::drop_shadow(dx, dy, sigma, r.u32()?)
-                        }
-                        _ => return None,
-                    });
-                }
-                self.filter = Some(NodeFilter { ops });
-            }
+            prop::FILTER_STEPS => self.filter = Some(filter_steps(&mut r)?),
             prop::MASK => self.mask = Some(Box::new(image(&mut r)?)),
+            prop::CLIP_PATH => {
+                use lilyframe_compiler::clip_path::{ClipLength, ClipPath, PATH};
+                let (kind, even_odd, count) = (r.u8()?, r.u8()? == 1, r.u16()? as usize);
+                let mut values = Vec::with_capacity(count);
+                for _ in 0..count {
+                    values.push(ClipLength::new(f64::from(r.f32()?), f64::from(r.f32()?)));
+                }
+                // A path's data: the rest of the record.
+                let path = (kind == PATH).then(|| String::from_utf8_lossy(bytes.get(4 + 8 * count..).unwrap_or(&[])).into_owned());
+                self.clip_path = Some(Box::new(ClipPath { kind, even_odd, values, path }));
+            }
+            prop::BACKDROP => {
+                let opacity = f64::from(r.f32()?);
+                let filter = filter_steps(&mut r)?;
+                self.backdrop = Some(Box::new(lilyframe_compiler::node::Backdrop { filter, opacity }));
+            }
+            prop::BLEND => self.blend = r.u8()?,
+            prop::TEXT_OVERFLOW => self.text_overflow = true,
             prop::BACKGROUND_CLIP => self.background_clip = r.u8()?,
             // After TEXT_STYLE: its lines' colour, part of the text style (compared and copied with it).
             prop::DECORATION_RGBA => self.text_style.decoration_rgba = r.u32()?,
@@ -706,6 +751,38 @@ impl Node {
             prop::DECORATION_STYLE => self.text_style.decoration_style = r.u8()?,
             prop::RADIO => self.form.get_or_insert_with(Default::default).radio = Some(text()?),
             prop::LABEL_FOR => self.form.get_or_insert_with(Default::default).label_for = Some(text()?),
+            prop::DATE_INPUT => {
+                use lilyframe_compiler::dates::{date_kind_of, date_type_of, DateField, DateInput};
+                let ty = date_type_of(r.u8()?).to_string();
+                let read_only = r.u8()? != 0;
+                let value = r.str()?;
+                let count = r.i32()?.max(0) as usize;
+                let mut fields = Vec::with_capacity(count.min(16));
+                for _ in 0..count {
+                    let kind = date_kind_of(r.u8()?);
+                    let (minimum, maximum, step, step_base) = (r.i32()?, r.i32()?, r.i32()?, r.i32()?);
+                    let has = r.u8()? != 0;
+                    let v = r.i32()?;
+                    let placeholder = r.str()?;
+                    let symbol_count = r.i32()?.max(0) as usize;
+                    let mut symbols = Vec::with_capacity(symbol_count.min(16));
+                    for _ in 0..symbol_count {
+                        symbols.push(r.str()?);
+                    }
+                    fields.push(DateField {
+                        kind,
+                        minimum,
+                        maximum,
+                        step,
+                        step_base,
+                        placeholder,
+                        symbols: (symbol_count > 0).then_some(symbols),
+                        value: has.then_some(v),
+                        node: None,
+                    });
+                }
+                self.date_input = Some(Box::new(DateInput { ty, read_only, value, fields }));
+            }
             _ => {}
         }
         Some(())
@@ -821,6 +898,10 @@ impl Node {
             prop::IMAGE => self.image = from.image.clone(),
             prop::BACKGROUND => self.background = from.background.clone(),
             prop::MASK => self.mask = from.mask.clone(),
+            prop::CLIP_PATH => self.clip_path = from.clip_path.clone(),
+            prop::BACKDROP => self.backdrop = from.backdrop.clone(),
+            prop::BLEND => self.blend = from.blend,
+            prop::TEXT_OVERFLOW => self.text_overflow = from.text_overflow,
             prop::RADII_PERCENT => self.radii_percent = from.radii_percent,
             prop::HOVER => self.hover_rgba = from.hover_rgba,
             prop::PRESSED => self.pressed_rgba = from.pressed_rgba,
@@ -907,12 +988,17 @@ impl Node {
         check(prop::GROUP_OPACITY, self.group_opacity == other.group_opacity);
         check(prop::FILTER, self.filter == other.filter);
         check(prop::BACKGROUND_CLIP, self.background_clip == other.background_clip);
+        check(prop::CLIP_PATH, self.clip_path == other.clip_path);
+        check(prop::BACKDROP, self.backdrop == other.backdrop);
+        check(prop::BLEND, self.blend == other.blend);
+        check(prop::TEXT_OVERFLOW, self.text_overflow == other.text_overflow);
         out
     }
 
-    /// Whether it is drawn as one picture (its group opacity or its filter): a stacking context.
+    /// Whether it is drawn as one picture (its group opacity, its filter, its clip-path, its backdrop-filter or its blend
+    /// mode): a stacking context (the C# `LilyNode.IsLayer`).
     pub fn is_layer(&self) -> bool {
-        self.group_opacity.is_some() || self.filter.is_some()
+        self.group_opacity.is_some() || self.filter.is_some() || self.clip_path.is_some() || self.backdrop.is_some() || self.blend != 0
     }
 
     pub fn is_clickable(&self) -> bool {
@@ -1062,6 +1148,24 @@ impl Page {
         for i in 0..nodes.len() {
             if let Some(p) = nodes[i].parent {
                 nodes[p].children.push(i);
+            }
+        }
+        // A date or time input's fields: the boxes of its edit area (its first child) named as fields, in order.
+        for i in 0..nodes.len() {
+            if nodes[i].date_input.is_none() {
+                continue;
+            }
+            let boxes: Vec<usize> = nodes[i]
+                .children
+                .first()
+                .map(|&edit| {
+                    nodes[edit].children.iter().copied().filter(|&c| nodes[c].name.as_deref() == Some("::-webkit-datetime-edit-field")).collect()
+                })
+                .unwrap_or_default();
+            if let Some(date) = nodes[i].date_input.as_deref_mut() {
+                for (field, b) in date.fields.iter_mut().zip(boxes) {
+                    field.node = Some(b);
+                }
             }
         }
         // One copy of each distinct style (the nodes share it until one changes its own), and child lists no larger
@@ -1334,9 +1438,15 @@ impl Page {
             let current = &self.nodes[n];
             // What the host keeps for itself (a field's text as typed) is not the state's.
             let in_field = current.parent.is_some_and(|p| self.nodes[p].field.is_some()) && current.text.is_some();
-            if in_field {
+            // A date input's fields as the user changed them, and their texts (the host's too).
+            let in_date_field = current.text.is_some()
+                && current.parent.is_some_and(|p| self.nodes[p].name.as_deref() == Some("::-webkit-datetime-edit-field"));
+            if in_field || in_date_field {
                 value.text = current.text.clone();
                 value.text_style = current.text_style.clone();
+            }
+            if current.date_input.is_some() {
+                value.date_input = current.date_input.clone();
             }
             let differing = current.differing(&value);
             if differing.is_empty() {

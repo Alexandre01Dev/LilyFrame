@@ -175,7 +175,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 data.bytecode_files.push(envelope);
                 return Some(marker);
             }
-            std::fs::read(&file).ok().map(|b| lilyframe_compiler::site::decode_text(&b))
+            std::fs::read(&*lilyframe_compiler::site::os_path(&file)).ok().map(|b| lilyframe_compiler::site::decode_text(&b))
         }
         "textrects" => {
             // A text range's boxes, one for each line it is on (`Range.getClientRects`): the element's id, and the range's
@@ -643,6 +643,18 @@ impl Scripts {
         self.call(world, view, "__lily_event", &event);
     }
 
+    /// The user changed a control's value in the view (a date input's field): its value set as by the user, then an input
+    /// and a change event, as Chromium sends them (the C# host's `LilyFrameScripts.FormInput`).
+    pub fn form_input(&mut self, world: &mut dyn JsWorld, view: &mut View, node: usize, value: &str) {
+        let target = {
+            let data = self.data.borrow();
+            element_of(&view.page, &data.node_element, node)
+        };
+        let Some(target) = target else { return };
+        let event = format!("{{\"target\":{target},\"type\":\"change\",\"class\":\"input\",\"init\":{{\"value\":{}}}}}", json::quote(value));
+        self.call(world, view, "__lily_event", &event);
+    }
+
     /// A key event on the focused element (or the document's body).
     pub fn key(&mut self, world: &mut dyn JsWorld, view: &mut View, kind: &str, key: &str, mods: i32) -> bool {
         self.key_event(world, view, &KeyInput { kind, key, code: "", key_code: 0, repeat: false, mods })
@@ -990,7 +1002,7 @@ fn bytecode_of_file(root: &str, file: &str) -> Option<(String, String)> {
     if !folder.is_dir() {
         return None;
     }
-    let mut f = std::fs::File::open(file).ok()?;
+    let mut f = std::fs::File::open(&*lilyframe_compiler::site::os_path(file)).ok()?;
     let mut buffer = vec![0u8; 64 * 1024];
     let mut hash: u64 = 0xcbf29ce484222325;
     let mut first = true;
