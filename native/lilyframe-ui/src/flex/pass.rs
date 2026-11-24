@@ -2545,9 +2545,23 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         {
             return Err(self.fail(node, FlexError::InvalidMeasurement(id)));
         }
-        let size = Size {
-            width: constrain(size.width, request.width),
-            height: constrain(size.height, request.height),
+        // A replaced element keeps its natural size past the room it is offered (CSS 2.1 §10.3.2, §10.3.4; Edge 158 lays
+        // an `<svg height="50">` without a width out 300 wide in a 288 wide block, WPT CSS2
+        // `normal-flow/block-replaced-width-002`): a limit bounds only content that fits itself to it.
+        let size = if self.source.is_replaced(source) {
+            let natural = |value: f64, axis: MeasureAxis| match axis.mode {
+                MeasureMode::AtMost => value,
+                _ => constrain(value, axis),
+            };
+            Size {
+                width: natural(size.width, request.width),
+                height: natural(size.height, request.height),
+            }
+        } else {
+            Size {
+                width: constrain(size.width, request.width),
+                height: constrain(size.height, request.height),
+            }
         };
         let slots = self.ws.sources[source as usize];
         let mut count = slots.measure_count;

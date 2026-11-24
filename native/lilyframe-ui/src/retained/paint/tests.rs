@@ -8544,6 +8544,51 @@ fn a_block_level_replaced_box_keeps_its_natural_width() {
     assert_eq!(rects_of(&document, &ids)[1], (88.5, 0.0, 15.0, 13.0));
 }
 
+/// A replaced box keeps its natural width past the room its block offers (CSS 2.1 §10.3.2, §10.3.4; Edge 158 lays an
+/// `<svg height="50">` out 300 wide in a 288 wide block, WPT CSS2 `normal-flow/block-replaced-width-002`), its
+/// automatic margins 0 when it does not fit; the measurer's answer is not cut to the width the request allows.
+#[test]
+fn a_replaced_box_keeps_its_natural_width_past_its_block() {
+    use crate::flex::Position;
+    fn natural(_key: u64, _request: MeasureRequest) -> flex::Size {
+        flex::Size {
+            width: 300.0,
+            height: 50.0,
+        }
+    }
+    struct Natural;
+    impl Measurer for Natural {
+        fn measure(&mut self, _node: NodeId, key: u64, request: MeasureRequest) -> Option<flex::Size> {
+            Some(natural(key, request))
+        }
+    }
+    for height in [Length::Points(50.0), Length::Auto] {
+        let mut document = UiDocument::new().unwrap();
+        document.verify_measurer = Some(natural);
+        let mut root = sized(288.0, 288.0);
+        root.layout.display = Display::Block;
+        let mut image = Style {
+            content: Some(7),
+            ..Style::default()
+        };
+        image.layout.display = Display::Block;
+        image.layout.position = Position::Static;
+        image.layout.margin.left = Length::Auto;
+        image.layout.margin.right = Length::Auto;
+        image.layout.height = height;
+        image.layout.replaced = true;
+        let revision = document.document_revision();
+        let ids: Vec<NodeId> = document
+            .apply_batch_text(revision, &[insert(None, root), insert(Some(0), image)], "", Some(&mut Natural))
+            .unwrap()
+            .inserted_ids
+            .into_iter()
+            .flatten()
+            .collect();
+        assert_eq!(rects_of(&document, &ids)[1], (0.0, 0.0, 300.0, 50.0), "{height:?}");
+    }
+}
+
 /// A replaced box's automatic height follows its used width through its ratio, its width's limits included (CSS 2.1
 /// §10.4, as Edge 158), whatever its measurer answers: 200 × 200 under max-width 100 is 100 × 100, 200 × 100 under it
 /// 100 × 50, 20 × 10 over min-width 60 is 60 × 30.
