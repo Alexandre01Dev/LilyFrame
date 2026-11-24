@@ -180,6 +180,9 @@ pub struct Computed {
     /// text (the box that decorates paints them in its colour, CSS Text Decoration 3 §2).
     pub decoration_color: Option<u32>,
     pub decoration_inherited_rgba: u32,
+    /// text-decoration-style the same way (not inherited; None: solid), and the style of the lines its ancestors give.
+    pub decoration_style: Option<String>,
+    pub decoration_inherited_style: Option<String>,
     pub opacity: f64,
     pub inherited_opacity: f64,
     pub visible: bool,
@@ -342,6 +345,8 @@ impl Computed {
             line_through_inherited: false,
             decoration_color: None,
             decoration_inherited_rgba: 0,
+            decoration_style: None,
+            decoration_inherited_style: None,
             opacity: 1.0,
             inherited_opacity: 1.0,
             visible: true,
@@ -457,6 +462,11 @@ impl Computed {
             parent.decoration_color.unwrap_or(parent.color)
         } else {
             parent.decoration_inherited_rgba
+        };
+        c.decoration_inherited_style = if parent.underline_own || parent.overline_own || parent.line_through_own {
+            parent.decoration_style.clone()
+        } else {
+            parent.decoration_inherited_style.clone()
         };
         c.inherited_opacity = parent.group_opacity();
         c.caret_color = parent.caret_color;

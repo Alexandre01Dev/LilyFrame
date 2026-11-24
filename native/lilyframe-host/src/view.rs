@@ -2166,7 +2166,18 @@ impl View {
                 return;
             }
             if let Some(sides) = &self.page.nodes[n].border_sides {
-                paint::border_sides(list, rect, [top, right, bottom, left], sides);
+                // Rounded corners: the ring rasterized, its sides cut on the corners as Chromium cuts them.
+                let node = &self.page.nodes[n];
+                let radii = if node.radii_percent != [0.0; 4] {
+                    node.radii_in(rect.w as f64, rect.h as f64).map(|r| r as f32)
+                } else {
+                    c.radii
+                };
+                if radii != [0.0; 4] {
+                    crate::rounded::rounded_border(list, rect, [top, right, bottom, left], radii, sides, scale);
+                } else {
+                    paint::border_sides(list, rect, [top, right, bottom, left], sides);
+                }
                 return;
             }
         }
@@ -2560,14 +2571,16 @@ impl View {
             // In the decorating box's colour (text-decoration-color), else the text's.
             let color = if t.decoration_rgba != 0 { t.decoration_rgba } else { rgba };
             let inks = inks.as_deref();
+            // In its text-decoration-style (the C# host's LilyTextLines).
+            let line = crate::text_lines::Line { x, width: c.rect.width, thickness, exact, style: t.decoration_style, rgba: color };
             if t.underline {
-                skipping_ink(list, x, c.rect.width, baseline + (exact / 2.0).ceil(), thickness, inks, color);
+                crate::text_lines::paint(list, &line, baseline + (exact / 2.0).ceil(), 1, inks);
             }
             if t.overline {
-                skipping_ink(list, x, c.rect.width, baseline - ascent - thickness, thickness, inks, color);
+                crate::text_lines::paint(list, &line, baseline - ascent - thickness, -1, inks);
             }
             if t.line_through {
-                list.rect(Rect::new(x, round(baseline - ascent / 3.0 - exact / 2.0), c.rect.width, thickness), color, 0.0, None);
+                crate::text_lines::paint(list, &line, round(baseline - ascent / 3.0 - exact / 2.0), 0, None);
             }
         }
     }
@@ -3123,27 +3136,3 @@ fn pixel_apart(a: &str, b: &str, address: &str) -> bool {
     matches!((size(a), size(b)), (Some(x), Some(y)) if (x.0 - y.0).abs() <= 1 && (x.1 - y.1).abs() <= 1)
 }
 
-/// An underline or an overline leaving a gap where a glyph's ink crosses it, its thickness on each side
-/// (text-decoration-skip-ink: auto, Chromium's default; the ink taken as the glyph's bitmap). The C# host's
-/// `SkippingInk` (e44dbf9b).
-fn skipping_ink(list: &mut DrawList, x: f32, width: f32, y: f32, thickness: f32, inks: Option<&[Rect]>, rgba: u32) {
-    let end = x + width;
-    let mut x = x;
-    if let Some(inks) = inks {
-        let mut crossing: Vec<&Rect> = inks.iter().filter(|i| i.y < y + thickness && i.y + i.h > y).collect();
-        crossing.sort_by(|a, b| a.x.total_cmp(&b.x));
-        for ink in crossing {
-            let (from, to) = (ink.x - thickness, ink.x + ink.w + thickness);
-            if from > x {
-                list.rect(Rect::new(x, y, from.min(end) - x, thickness), rgba, 0.0, None);
-            }
-            x = x.max(to);
-            if x >= end {
-                return;
-            }
-        }
-    }
-    if end > x {
-        list.rect(Rect::new(x, y, end - x, thickness), rgba, 0.0, None);
-    }
-}

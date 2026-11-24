@@ -16,7 +16,7 @@ use std::sync::OnceLock;
 pub const PAINT: &[&str] = &[
     "color", "background-color", "background", "background-image", "border-color", "border-left-color", "border-top-color",
     "border-right-color", "border-bottom-color", "border-radius", "border-top-left-radius", "border-top-right-radius",
-    "border-bottom-right-radius", "border-bottom-left-radius", "text-decoration", "text-decoration-line", "-webkit-text-decoration", "-webkit-text-decoration-line", "text-decoration-color", "-webkit-text-decoration-color", "opacity", "visibility",
+    "border-bottom-right-radius", "border-bottom-left-radius", "text-decoration", "text-decoration-line", "-webkit-text-decoration", "-webkit-text-decoration-line", "text-decoration-color", "-webkit-text-decoration-color", "text-decoration-style", "-webkit-text-decoration-style", "opacity", "visibility",
     "box-shadow", "text-shadow", "filter", "backdrop-filter", "mix-blend-mode", "clip-path", "mask", "mask-image", "border-image", "background-clip", "-webkit-background-clip",
     "transition", "transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior", "list-style", "list-style-type", "list-style-position", "list-style-image",
     "background-size", "background-position", "background-repeat", "scrollbar-color", "z-index", "user-select", "appearance",
@@ -390,14 +390,23 @@ impl Compilation {
                 // Underline, overline and line-through drawn by the host (blink is not, nor in Chromium).
                 let has = |line: &str| words.iter().any(|w| w == line);
                 (c.underline_own, c.overline_own, c.line_through_own) = (has("underline"), has("overline"), has("line-through"));
-                // The shorthand's colour, currentcolor when it names none.
+                // The shorthand's colour, currentcolor when it names none; its style, solid when it names none.
                 if property == "text-decoration" || property == "-webkit-text-decoration" {
                     c.decoration_color = words.iter().filter(|w| *w != "currentcolor").filter_map(|w| try_color(w).flatten()).last();
+                    c.decoration_style = words
+                        .iter()
+                        .rfind(|w| matches!(w.as_str(), "solid" | "double" | "dotted" | "dashed" | "wavy"))
+                        .filter(|w| *w != "solid")
+                        .cloned();
                 }
-                if (c.underline_own || c.overline_own || c.line_through_own)
-                    && words.iter().any(|w| matches!(w.as_str(), "dotted" | "dashed" | "wavy" | "double"))
-                {
-                    not_drawn.insert("text-decoration-style other than solid".into());
+            }
+            "text-decoration-style" | "-webkit-text-decoration-style" => {
+                if wide || value == "solid" {
+                    c.decoration_style = if wide && inherit { parent.decoration_style.clone() } else { None };
+                } else if matches!(value, "double" | "dotted" | "dashed" | "wavy") {
+                    c.decoration_style = Some(value.to_string());
+                } else {
+                    self.invalid(property, value);
                 }
             }
             "text-decoration-color" | "-webkit-text-decoration-color" => {
@@ -770,8 +779,9 @@ impl Compilation {
         }
     }
 
-    /// A border the core's one colour cannot draw, side by side; None when it is one solid colour.
-    pub(crate) fn sides_of(&mut self, c: &Computed, s: &UiStyle, not_drawn: &mut HashSet<String>) -> Option<BorderSides> {
+    /// A border the core's one colour cannot draw, side by side; None when it is one solid colour. With rounded corners
+    /// too: the host rasterizes the ring then, its sides cut on the corners (the C# compiler's SidesOf).
+    pub(crate) fn sides_of(&mut self, c: &Computed, s: &UiStyle, _not_drawn: &mut HashSet<String>) -> Option<BorderSides> {
         let alpha = if c.visible { c.group_opacity() } else { 0.0 };
         let colour = |own: Option<u32>, style: &str| {
             fade(own.unwrap_or(if matches!(style, "inset" | "outset" | "groove" | "ridge") { 0xEEEEEEFF } else { c.color }), alpha)
@@ -784,15 +794,6 @@ impl Compilation {
         ];
         let shown: Vec<&(bool, &str, u32)> = sides.iter().filter(|x| x.0).collect();
         if shown.is_empty() || shown.iter().all(|x| x.1 == "solid" && x.2 == shown[0].2) {
-            return None;
-        }
-        if s.radii != UiCorners::default() || c.radii_percent != UiCorners::default() {
-            for side in shown.iter().filter(|x| x.1 != "solid") {
-                not_drawn.insert(format!("border-style: {} on rounded corners (drawn solid)", side.1));
-            }
-            if shown.iter().any(|x| x.2 != shown[0].2) {
-                not_drawn.insert("border colours that differ per side on rounded corners (drawn in one)".into());
-            }
             return None;
         }
         Some(BorderSides {

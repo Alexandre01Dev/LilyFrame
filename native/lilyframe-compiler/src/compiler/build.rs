@@ -649,6 +649,21 @@ impl Compilation {
         } else {
             fade(if own_lines { c.decoration_color.unwrap_or(c.color) } else { c.decoration_inherited_rgba }, if c.visible { c.group_opacity() } else { 0.0 })
         };
+        // Their style, the same way (solid when none is named: 0; 1 double, 2 dotted, 3 dashed, 4 wavy).
+        let line_style = if !any_lines {
+            None
+        } else if own_lines {
+            c.decoration_style.as_deref()
+        } else {
+            c.decoration_inherited_style.as_deref()
+        };
+        let decoration_style = match line_style {
+            Some("double") => 1,
+            Some("dotted") => 2,
+            Some("dashed") => 3,
+            Some("wavy") => 4,
+            _ => 0,
+        };
         let ts = TextStyle {
             font_size: size,
             rgba: color,
@@ -659,6 +674,7 @@ impl Compilation {
             overline: c.overline_own || c.overline_inherited,
             line_through: c.line_through_own || c.line_through_inherited,
             decoration_rgba: if lines == color { 0 } else { lines },
+            decoration_style,
         };
         let mut n = Node::text(&text, ts, Some(leaf));
         n.name = Some("#text".into());

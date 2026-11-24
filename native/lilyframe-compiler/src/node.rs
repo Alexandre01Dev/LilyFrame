@@ -62,6 +62,8 @@ pub struct TextStyle {
     pub line_through: bool,
     /// The lines' colour (the decorating box's text-decoration-color), 0 for the text's own.
     pub decoration_rgba: u32,
+    /// The lines' style (the decorating box's text-decoration-style): 0 solid, 1 double, 2 dotted, 3 dashed, 4 wavy.
+    pub decoration_style: u8,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
