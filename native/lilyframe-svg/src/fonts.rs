@@ -260,15 +260,28 @@ fn families() -> HashMap<String, Vec<(u32, bool, String)>> {
     if let Ok(faces) = registered().lock() {
         all.extend(faces.iter().map(|(f, p)| (f.clone(), p.clone())));
     }
+    // In a fixed order, the shorter names first: where two faces would give a family the same weight and style
+    // ("Segoe UI" and "Segoe UI Regular"), the one named by the family alone is kept, whatever order the registry and the
+    // maps hand them over in. A host's registered faces come first.
+    let registered: Vec<(String, String)> = registered().lock().map(|r| r.iter().map(|(f, p)| (f.clone(), p.clone())).collect()).unwrap_or_default();
+    all.retain(|(f, _)| !registered.iter().any(|(r, _)| r == f));
+    all.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(&b.0)).then_with(|| a.1.cmp(&b.1)));
+    let mut ordered = registered;
+    ordered.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(&b.0)));
+    ordered.extend(all);
     let mut families: HashMap<String, Vec<(u32, bool, String)>> = HashMap::new();
-    for (face, file) in all {
+    for (face, file) in ordered {
         let (family, weight, italic) = split_face(&face);
         let entries = families.entry(family).or_default();
-        entries.retain(|e| !(e.0 == weight && e.1 == italic));
-        entries.push((weight, italic, file.clone()));
+        if !entries.iter().any(|e| e.0 == weight && e.1 == italic) {
+            entries.push((weight, italic, file.clone()));
+        }
         // A face is a family of its own name too ("Arial Black").
         if face.contains(' ') {
-            families.entry(face).or_default().push((400, false, file));
+            let own = families.entry(face).or_default();
+            if !own.iter().any(|e| e.0 == 400 && !e.1) {
+                own.push((400, false, file));
+            }
         }
     }
     families

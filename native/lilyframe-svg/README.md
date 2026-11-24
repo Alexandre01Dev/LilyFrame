@@ -27,10 +27,18 @@ the hosts draw through it: `toggle_svg` (checkboxes, radio buttons) and `chevron
 See the crate's documentation (`src/lib.rs`, `src/gradient.rs`, `src/text.rs`): shapes and paths, fills and strokes,
 solid colours, `currentColor`, linear and radial gradients, clip paths, text and tspans in the platform's fonts (the
 files HTML text is set in; on Windows each glyph drawn by DirectWrite as Edge draws an image's text, elsewhere from its
-outline), transforms, `use`, `<style>` rules. Not yet: patterns, masks, group opacity as a layer, stroke caps, joins and
-dashes, images, filters, text on a path, a site's own fonts (`register_face` exists, no host calls it yet).
+outline), strokes with caps, joins and dashes, group opacity as a layer, patterns, masks, filters (blur, offset, flood, colour matrix, blend,
+composite, merge, drop shadow), transforms, `use`, `<style>`
+rules. Not yet: images, the other filter primitives (turbulence, morphology, lighting, component transfer), markers,
+text on a path, a site's own fonts (`register_face` exists, no host calls it yet).
 
 ## Checking it
+
+- Switches for measuring: `LF_SVG_DWRITE_GRAY=1` (DirectWrite's own grayscale antialiasing instead of ClearType's
+  averaged), `LF_SVG_NO_DWRITE=1` (glyphs from their outlines, as on other platforms), `LF_SVG_DWRITE_TRACE=1` (each glyph
+  DirectWrite draws: its mode, size, box and a sum of its bytes). Trap: while another process rasterizes the same fonts
+  (a bench's Edge or LilyFrameDesktop), DirectWrite can hand back a glyph a few levels off (seen on Segoe UI 21 px and
+  Arial Bold Italic 18 px); on an idle machine five runs are identical.
 
 - `cargo test --release` (unit tests: shapes, gradients, clips, the form controls).
 - `cargo run --release --example hashes -- <folders>`: a hash per SVG file and form control; diff two runs to see what
