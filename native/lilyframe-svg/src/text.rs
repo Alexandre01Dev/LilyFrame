@@ -280,13 +280,13 @@ impl Context<'_> {
         }
         // Positions: each element's lists over its first characters, the inner ones last.
         let (vw, vh) = (viewport.x as f64, viewport.y as f64);
-        let list = |text: Option<&str>, of: f64| -> Vec<f64> {
+        let list = |text: Option<&str>, of: f64, font_size: f64| -> Vec<f64> {
             text.map(|t| {
                 t.split(|c: char| c == ',' || c.is_whitespace())
                     .filter(|s| !s.is_empty())
                     .map(|s| match s.strip_suffix('%') {
                         Some(p) => parse_float(p).map_or(0.0, |p| p / 100.0 * of),
-                        None => text_length(s, 16.0).unwrap_or(0.0),
+                        None => text_length(s, font_size).unwrap_or(0.0),
                     })
                     .collect()
             })
@@ -295,22 +295,22 @@ impl Context<'_> {
         let (mut abs_x, mut abs_y) = (vec![None; n], vec![None; n]);
         let (mut dx, mut dy) = (vec![0.0; n], vec![0.0; n]);
         for o in &owners {
-            for (k, v) in list(o.element.attr("x"), vw).into_iter().enumerate() {
+            for (k, v) in list(o.element.attr("x"), vw, o.paint.font_size).into_iter().enumerate() {
                 if o.start + k < o.end {
                     abs_x[o.start + k] = Some(v);
                 }
             }
-            for (k, v) in list(o.element.attr("y"), vh).into_iter().enumerate() {
+            for (k, v) in list(o.element.attr("y"), vh, o.paint.font_size).into_iter().enumerate() {
                 if o.start + k < o.end {
                     abs_y[o.start + k] = Some(v);
                 }
             }
-            for (k, v) in list(o.element.attr("dx"), vw).into_iter().enumerate() {
+            for (k, v) in list(o.element.attr("dx"), vw, o.paint.font_size).into_iter().enumerate() {
                 if o.start + k < o.end {
                     dx[o.start + k] = v;
                 }
             }
-            for (k, v) in list(o.element.attr("dy"), vh).into_iter().enumerate() {
+            for (k, v) in list(o.element.attr("dy"), vh, o.paint.font_size).into_iter().enumerate() {
                 if o.start + k < o.end {
                     dy[o.start + k] = v;
                 }
