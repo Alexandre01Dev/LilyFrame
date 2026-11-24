@@ -22,3 +22,6 @@ version = "0.1.0"
 [[package]]
 name = "lilyframe_ui"
 version = "0.1.0"
+dependencies = [
+ "lilyframe_svg",
+]
