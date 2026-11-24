@@ -20,6 +20,7 @@ mod host;
 mod js;
 mod webview;
 mod renderer;
+mod resident;
 mod snapshot;
 mod sys;
 
@@ -273,6 +274,10 @@ struct Args {
     type_text: Option<String>,
     stats: bool,
     hidden: bool,
+    /// --resident: the page kept when its window closes, shown again by the next start (resident.rs); --quit-resident:
+    /// the FrogLight kept for this site and page ended.
+    resident: bool,
+    quit_resident: bool,
     /// Run the page's scripts through the JS bridge (--scripts off: the page as compiled).
     scripts: bool,
     self_test: bool,
@@ -370,6 +375,8 @@ fn parse() -> Result<Args, String> {
         type_text: None,
         stats: false,
         hidden: false,
+        resident: false,
+        quit_resident: false,
         scripts: true,
         self_test: false,
         exit_after: None,
@@ -535,6 +542,8 @@ fn parse() -> Result<Args, String> {
             "--stats" => a.stats = true,
             "--steps-after" => a.steps_after = value(&mut i)?.parse().map_err(|_| "--steps-after ms")?,
             "--hidden" => a.hidden = true,
+            "--resident" => a.resident = true,
+            "--quit-resident" => a.quit_resident = true,
             "--scripts" => a.scripts = value(&mut i)? != "off",
             "--renderer" => {
                 a.renderer = Some(match value(&mut i)?.to_ascii_lowercase().as_str() {
@@ -632,6 +641,21 @@ fn main() {
         );
         std::process::exit(64);
     };
+    // A FrogLight kept for this site and page (--resident): told to show its window (or to end), and this one is done.
+    if args.resident || args.quit_resident {
+        let key = resident::key(&bundle, &args.page);
+        if resident::signal(&key, args.quit_resident) {
+            println!("froglight: {} the FrogLight kept for {bundle}", if args.quit_resident { "ended" } else { "showed" });
+            std::process::exit(0);
+        }
+        if args.quit_resident {
+            println!("froglight: no FrogLight kept for {bundle}");
+            std::process::exit(0);
+        }
+        if args.capture.is_none() && !resident::become_resident(&key) {
+            eprintln!("froglight: another FrogLight is starting for {bundle}: not kept");
+        }
+    }
     if let Err(e) = run(args, &bundle) {
         eprintln!("froglight: {e}");
         std::process::exit(1);
@@ -1131,6 +1155,14 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let mut structure = (0usize, Instant::now());
     let mut splash_bounds: Option<(f32, f32)> = None;
     let mut snapshot_saved = false;
+    // --resident (resident.rs): the window's closing caught (it hides, the page goes on), whether it is hidden now, and
+    // when another start asked for it (to tell how long showing it again took).
+    let resident_window = if resident::active() { sys::find_window(&title) } else { None };
+    if let Some(w) = resident_window {
+        resident::catch_close(w);
+    }
+    let mut hidden_window = false;
+    let mut shown_at: Option<Instant> = None;
     // The viewport the scripts last saw: a window resized gives them the new one (innerWidth, media queries, and a
     // resize event, on which VS Code lays its parts out again).
     let mut script_viewport: Option<(f64, f64)> = None;
@@ -1275,6 +1307,39 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         if unsafe { (e.window_should_close)(window) } != 0 {
             break;
         }
+        if resident::active() {
+            if resident::take_quit() {
+                break;
+            }
+            if resident::take_close() && !hidden_window {
+                hidden_window = true;
+                // The page as it is now, for a start after this FrogLight ends; what the hidden window does not touch
+                // given back.
+                if splash.is_none()
+                    && scripts_started_at.is_some_and(|t| t.elapsed() >= Duration::from_secs(3))
+                    && let Some(l) = scripts.as_mut().and_then(|s| s.live.as_mut())
+                    && let Some(p) = snapshot_for(width, height)
+                {
+                    let _ = snapshot::save(l, &p);
+                }
+                renderer.release();
+                list = DrawList::new();
+                sys::trim();
+                println!("froglight: window hidden, the page kept (--resident)");
+            }
+            if resident::take_show() {
+                shown_at = Some(Instant::now());
+                // (A run whose windows stay hidden, FROG_WINDOW_HIDDEN_ON_CREATE, keeps it hidden: drawn, not shown.)
+                if let Some(w) = resident_window
+                    && std::env::var_os("FROG_WINDOW_HIDDEN_ON_CREATE").is_none()
+                {
+                    resident::show_window(w);
+                }
+                hidden_window = false;
+                shown = None;
+                settle = 3;
+            }
+        }
         let events: Vec<Event> = EVENTS.with(|q| std::mem::take(&mut *q.borrow_mut()));
         let dirty = !events.is_empty();
         let traced: Vec<String> = if std::env::var_os("FROGLIGHT_TRACE_FRAMES").is_some() {
@@ -1416,17 +1481,23 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         let woken = view.wake_at().is_some_and(|t| now >= t)
             || script_wake.is_some_and(|t| now >= t)
             || scripts.as_ref().is_some_and(|s| s.io_pending());
-        let heartbeat = now.duration_since(last_frame) >= heartbeat_every;
-        let asked = capture.is_some()
-            || bench.is_some()
-            || args.self_test
-            || args.redraw_always
-            || dirty
-            || settle > 0
-            || splash.is_some()
-            || view.animating()
-            || host.webviews.as_ref().is_some_and(|w| w.animating())
-            || woken;
+        // The window hidden (--resident): no frame for its animations or its heartbeat (a caret's blink would spin the
+        // loop, nothing presented to wait on), only for what the page's scripts are due to do or were given.
+        let heartbeat = now.duration_since(last_frame) >= heartbeat_every && !hidden_window;
+        let asked = if hidden_window {
+            woken || dirty
+        } else {
+            capture.is_some()
+                || bench.is_some()
+                || args.self_test
+                || args.redraw_always
+                || dirty
+                || settle > 0
+                || splash.is_some()
+                || view.animating()
+                || host.webviews.as_ref().is_some_and(|w| w.animating())
+                || woken
+        };
         let want = asked || heartbeat;
         let heartbeat_only = heartbeat && !asked;
         if want && !heartbeat_only && std::env::var_os("FROGLIGHT_TRACE_FRAMES").is_some() {
@@ -1809,6 +1880,12 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         // screen is not drawn again: it would cost the GPU and, on Metal, the window's spare drawable, which rest gives
         // back (13.6 MB at 2000x1704).
         let picture = picture_key(&list, fb_w, fb_h, draw_scale);
+        // Hidden: laid out for its scripts, not drawn.
+        if hidden_window {
+            last_frame = Instant::now();
+            skipped += 1;
+            continue;
+        }
         if heartbeat_only && target.is_none() && shown == Some(picture) {
             last_frame = Instant::now();
             skipped += 1;
@@ -1928,6 +2005,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         // Presented even while capturing off screen: a frame never presented leaves its buffers queued in the driver.
         unsafe { (e.render_swap_buffers)(window) };
         shown = Some(picture);
+        if let Some(t) = shown_at.take() {
+            println!("froglight: window shown again, its first frame in {:.1} ms (--resident)", t.elapsed().as_secs_f64() * 1000.0);
+        }
     }
     // The page as the window closes on it, for the next start in a window of this size: once it is complete (a window
     // closed while its page still starts would leave half a page to the next start).

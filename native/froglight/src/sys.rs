@@ -193,13 +193,14 @@ pub fn trim() {
     }
 }
 
-/// Sleeps until a window message arrives for this thread or `ms` pass.
+/// Sleeps until a window message arrives for this thread or `ms` pass (or, resident, another FrogLight signals it).
 pub fn wait_for_input(ms: u32) {
     #[cfg(windows)]
     unsafe {
         const QS_ALLINPUT: u32 = 0x04FF;
         const MWMO_INPUTAVAILABLE: u32 = 0x0004;
-        win::MsgWaitForMultipleObjectsEx(0, std::ptr::null(), ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        let handles = crate::resident::handles();
+        win::MsgWaitForMultipleObjectsEx(handles.len() as u32, handles.as_ptr(), ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
     }
     #[cfg(not(windows))]
     std::thread::sleep(std::time::Duration::from_millis(ms as u64));
