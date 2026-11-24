@@ -3526,3 +3526,73 @@ fn a_column_item_not_stretched_fits_in_the_width_its_margins_leave() {
     let bounds = bounds(&layout, item);
     assert_eq!((bounds.x, bounds.width, bounds.height), (20.0, 80.0, 30.0));
 }
+
+/// A column item's automatic minimum height measures its content with its own height indefinite for its children's
+/// percentages (Chromium): a `height: 100%` child of an item `height: 200px; flex-basis: 100px` makes no minimum of
+/// 200 (Taffy `blockflex_min_content_ignores_own_height_as_percentage_basis`: the column is 100 high), and an item
+/// `height: 100%; flex: 0.9` around such a child in a 100 high column leaves its `flex: 0.1` sibling 10 (WPT
+/// css-flexbox `flex-minimum-height-flex-items-012`).
+#[test]
+fn a_column_item_s_minimum_ignores_its_own_height_for_its_children_s_percentages() {
+    let full = Style {
+        display: Display::Block,
+        height: Length::Percent(100.0),
+        ..Style::default()
+    };
+    let mut tree = FlexTree::new(Style {
+        direction: FlexDirection::Column,
+        width: p(100.0),
+        height: Length::Auto,
+        ..Style::default()
+    });
+    let item = tree
+        .add(
+            NodeId::ROOT,
+            Style {
+                display: Display::Block,
+                basis: p(100.0),
+                height: p(200.0),
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    let child = tree.add(item, full).unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(
+        [NodeId::ROOT, item, child].map(|node| bounds(&layout, node).height),
+        [100.0, 100.0, 100.0]
+    );
+
+    let mut tree = FlexTree::new(Style {
+        direction: FlexDirection::Column,
+        width: p(100.0),
+        height: p(100.0),
+        ..Style::default()
+    });
+    let small = tree
+        .add(
+            NodeId::ROOT,
+            Style {
+                height: p(10.0),
+                grow: 0.1,
+                basis: p(0.0),
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    let large = tree
+        .add(
+            NodeId::ROOT,
+            Style {
+                height: Length::Percent(100.0),
+                grow: 0.9,
+                basis: p(0.0),
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    tree.add(large, Style { display: Display::Flex, ..full }).unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    let heights = [small, large].map(|node| bounds(&layout, node).height);
+    assert!((heights[0] - 10.0).abs() < 0.02 && (heights[1] - 90.0).abs() < 0.02, "{heights:?}");
+}

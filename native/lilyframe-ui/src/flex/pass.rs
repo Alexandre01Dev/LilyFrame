@@ -51,6 +51,9 @@ const CONTENT: u8 = 1 << 2;
 /// than from its style: a block box sized by its parent (a stretched flex item) gives it to its children's
 /// percentages.
 const KNOWN_HEIGHT: u8 = 1 << 3;
+/// The `known_height` of a content size measured with the box's own height indefinite for its children's percentages,
+/// whatever its style says (NaN: no inner height; its own key).
+const OWN_HEIGHT_INDEFINITE: Option<f64> = Some(f64::NAN);
 /// Layout cache keys with this bit are for a block box whose vertical margins may collapse with its children's.
 const COLLAPSE: u16 = 1 << 6;
 /// Layout cache keys with this bit are for the layout root, the containing block of last resort.
@@ -2912,10 +2915,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     - scroll_gutter(&style))
                 .max(0.0)
             });
-        let inner_height = known_height.or_else(|| {
-            dimension(style.height, cb_height, extra_height, &style)
-                .map(|height| (height - extra_height - scroll_gutter(&style)).max(0.0))
-        });
+        let inner_height = match known_height {
+            Some(known) if known.is_nan() => None,
+            Some(known) => Some(known),
+            None => dimension(style.height, cb_height, extra_height, &style)
+                .map(|height| (height - extra_height - scroll_gutter(&style)).max(0.0)),
+        };
         if style.display == Display::Table {
             let value = self.table_content(node, depth, row, minimum, cb_width, cb_height)?;
             self.store_intrinsic(node, flags, bits, present, value)?;
@@ -3334,8 +3339,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         {
             return Ok(extra);
         }
+        // In the block axis its content is measured with its own height indefinite for its children's percentages
+        // (Chromium: a `height: 100%` child of an item `height: 200px; flex-basis: 100px` in a column makes no
+        // minimum of 200, Taffy `blockflex_min_content_ignores_own_height_as_percentage_basis`, WPT css-flexbox
+        // `flex-minimum-height-flex-items-012`).
+        let own = if row { None } else { OWN_HEIGHT_INDEFINITE };
         let mut content =
-            self.intrinsic_content(child, depth, row, true, cb_width, cb_height, None)? + extra;
+            self.intrinsic_content(child, depth, row, true, cb_width, cb_height, own)? + extra;
         let specified = dimension(
             if row { style.width } else { style.height },
             reference,

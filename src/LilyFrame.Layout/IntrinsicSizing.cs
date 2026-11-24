@@ -63,8 +63,10 @@ internal sealed partial class LayoutPass
         double? outerW = Dimension(style.Width, cbWidth, extraW, style)
             ?? (!row && cbWidth is double fill ? Math.Max(extraW, fill - Sum(style.Margin.Resolve(cbWidth), true)) : null);
         double? innerW = outerW is double width ? ClampDimension(width, style, true, cbWidth, extraW) - extraW : null;
-        double? innerH = knownHeight
-            ?? (Dimension(style.Height, cbHeight, extraH, style) is double height ? height - extraH : null);
+        // NaN: the box's own height is indefinite for its children (an automatic minimum's block-axis content).
+        double? innerH = knownHeight is double known
+            ? double.IsNaN(known) ? null : known
+            : Dimension(style.Height, cbHeight, extraH, style) is double height ? height - extraH : null;
         LayoutNode[] children = node.Children.Where(child => child.Style.Position != Position.Absolute
             && child.Style.Display != Display.None).ToArray();
         // A column-wrap container's max-content width with a definite height (or maximum height): its columns side
@@ -181,7 +183,9 @@ internal sealed partial class LayoutPass
         if (minimum.Unit != LengthUnit.Auto || style.Overflow is Overflow.Hidden or Overflow.Scroll or Overflow.Auto) {
             return extra;
         }
-        double content = IntrinsicContent(child, row, true, cbWidth, cbHeight) + extra;
+        // In the block axis its content is measured with its own height indefinite for its children's percentages (as
+        // the Rust core, Chromium).
+        double content = IntrinsicContent(child, row, true, cbWidth, cbHeight, row ? null : double.NaN) + extra;
         double? specified = Dimension(row ? style.Width : style.Height, reference, extra, style);
         double maximum = Dimension(row ? style.MaxWidth : style.MaxHeight, reference, extra, style)
             ?? double.PositiveInfinity;
