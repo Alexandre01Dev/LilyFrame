@@ -471,6 +471,13 @@ pub fn font_metrics(face: &str, size: f64) -> Option<(f64, f64)> {
     Some((font.advance('0' as u32, size).unwrap_or(size / 2.0), ascent + descent + gap))
 }
 
+/// A face's ascent at a size, read from its file (what `CompileOptions::font_ascent` takes).
+pub fn font_ascent(face: &str, size: f64) -> Option<f64> {
+    let path = face_file(face)?;
+    let font = loaded_font(&path)?;
+    Some(font.line_metrics(size).0)
+}
+
 /// A text's width in a face at a size: its characters' advances and kerning.
 pub fn text_width(face: &str, size: f64, text: &str) -> Option<f64> {
     let path = face_file(face)?;
@@ -581,7 +588,16 @@ pub fn site_options(folder: &str, page: &str, options: CompileOptions) -> (Compi
     let root = full_path(folder);
     let file = full_path(&combine(&root, page));
     let directory = directory_of(&file);
+    // An .xht or .xhtml page is read as XML (the C# StaticSite.Compile, a7577b4c).
+    let options = CompileOptions { xhtml: options.xhtml || is_xhtml(&file), ..options };
     (page_options(&root, &directory, options), file)
+}
+
+/// Whether a file of a site is an XHTML page: an `.xht` or `.xhtml` file, which a web server serves as
+/// `application/xhtml+xml` and a browser reads as XML (the C# `StaticSite.IsXhtml`).
+pub fn is_xhtml(file: &str) -> bool {
+    let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
+    name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("xht") || ext.eq_ignore_ascii_case("xhtml"))
 }
 
 /// The options a page in `directory` of the site in `root` (both full paths) is compiled with: its style sheets,
@@ -605,6 +621,7 @@ pub fn page_options(root: &str, directory: &str, options: CompileOptions) -> Com
         image_size: Some(Rc::new(move |src: &str| image_address(&r2, &d2, src).and_then(|a| image_size(&a)))),
         font_metrics: options.font_metrics.clone().or_else(|| Some(Rc::new(font_metrics))),
         text_width: options.text_width.clone().or_else(|| Some(Rc::new(text_width))),
+        font_ascent: options.font_ascent.clone().or_else(|| Some(Rc::new(font_ascent))),
         resolve_image: Some(Rc::new(move |src: &str| image_address(&r3, &d3, src))),
         site: Some((root, directory)),
         ..options

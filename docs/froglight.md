@@ -329,6 +329,47 @@ As the C# host since 4e8b440d, e9973449, 421d29ed, 1a33e6d0, 0693f6fb, f8936d9f 
   before the context, outside its transformation and its layer. The composite quad is drawn in shader mode 6 (a
   premultiplied picture, texture × colour as it is; engine f684537, the C# host's 2ff21a71): in mode 0, text drawn as
   Edge (ui_lcd.frag) premultiplied the layer's colour again, a card at opacity 0.4 coming out at 0.16.
+- **Text decorations** (the C# host's e44dbf9b): underline, overline and line-through, placed as Edge 158 places them
+  (`View::paint_glyphs`): with s the size, t = max(1, s/10), a thickness of max(1, ⌊t⌋) and a the document font's
+  ascent rounded (`Document::ascent_of`), the underline's top at the baseline + ⌈t/2⌉, the overline's at the baseline
+  − a − the thickness, the line-through's at round(baseline − a/3 − t/2); the underline and the overline leave a gap
+  where a glyph's box crosses them, the thickness on each side (skip-ink, `skipping_ink`); in the text style's
+  `decoration_rgba` (bundle prop DECORATION_RGBA 39) when not 0, else the text's colour.
+- **Arabic shaping** (the C# host's 365e63fc): the compiler gives a text leaf's Arabic letters their contextual
+  presentation forms (`lilyframe_compiler::arabic`), so the text drawn a character at a time joins; a text a script
+  changes in place is shaped the same (`Scripts::in_place`). Still in logical order (the core's bidi will order it).
+- **Boxes of the page that scroll** (overflow auto or scroll; the C# host's 90a02fdd): the wheel over one moves the
+  innermost under the pointer that can still go that way (`View::box_wheel`: a notch as the window's, from its
+  scrollport's height; a precise scroll's pixels; the sideways wheel too), then the next one out and the page (scroll
+  chaining, as Chromium; a precise gesture latched to the window stays there). It goes through the core's offsets
+  (`Document::scroll` and `scroll_state`, document ABI 18): the display list is read again although the document's
+  revision stays, and what was made from it (the paint plan while the list keeps its shape, the text's lines) follows
+  the reads (`Document::paint_read`), not the revision. Its bars are drawn in the window's style in its scrollport right
+  after its content (at its POP_CLIP: over its content, under what follows; `View::paint_box_bars`), and the pointer
+  drags their thumbs, presses their arrows (a step) and tracks (a page of the box), lights them and leaves the page's
+  hover (`box_bar_pointer`). The arrows, Page Up and Down, Home and End move the innermost box that scrolls around the
+  node last pressed (or the focused one after Tab) before the page (`box_key`, the C# host's b81b94c1: Chromium scrolls
+  the scroller of the last click). An auto box takes no gutter yet (the core reserves one only for scroll): its bar lies over
+  its content's edge, as in the C# host. Hit-testing reads the scene, which keeps a scrolled box's content where it is
+  laid out (both hosts).
+- **List markers** (the C# host's cb1285f7): the compiler puts a list item's marker in its first line (a node named
+  "::marker": a disc, circle or square as a shape, a number or a string as text); the view leaves a marker's fills and
+  borders unsnapped (`View::frame`), a circle's ring then stroked half a pixel off the grid about its square's edge,
+  as Chromium.
+- **background-clip** (the C# host's 89a4d633, bundle prop BACKGROUND_CLIP 38): a padding-box background is filled inside
+  the border box less its border widths, a content-box one less its pixel paddings too (a percentage counts 0); the
+  fill's corners are the outer radius less the larger of the left and top borders; the background images are drawn in
+  a clip of that box (`View::clip_background`).
+- **Filters** (CSS filter's colour functions, the C# host's 5e096178): the compiler makes an element's invert, brightness,
+  contrast, grayscale, sepia, saturate and hue-rotate one colour matrix (`page::Node::filter`, bundle prop FILTER 37), its
+  opacity() its group opacity. A filtered element is a stacking context drawn as a layer (`Node::is_layer`,
+  `DrawList::push_layer_filtered`). The renderer folds a filtered layer into its items' colours (an image's tint left as
+  it is; nested ones the inner matrix first); one holding images or an inner target layer is drawn into a target
+  composed through the matrix in UI shader mode 7, only when Engine.dll exports `engine_ui_shader_modes` (else folded,
+  images unfiltered; `FROG_UI_FILTER_COMPOSITE=0` folds anyway); Engine.dll from FrogEngine-CPP lf-unified 80c5c81 (the
+  C# host's e0eff7d7) does: lily-tests/layerfilter 100.00 % against LilyFrameDesktop as a bundle. Edge draws a filtered
+  layer's text in grayscale (with opacity alone it keeps ClearType): neither host does yet. blur(), drop-shadow() and
+  url() are not drawn.
 - **Text spacing** (document ABIs 38 to 40, the C# host's 5c5d5bcb): text-indent on every box with a font (the
   compiler sets it on boxes; `Document::style_of` clears it on a replaced leaf and on a box sent without a strut font,
   whose text fields the core refuses), word-spacing and font-kerning on text leaves, a selection measuring a space or a
@@ -444,6 +485,13 @@ in double, rounding half to even), transparent pixels bled from their neighbours
 - **SVG images of a page compiled in the process** (`--site`, an iframe's page): read from their file or `data:` URL
   the first time (`ImageStore`), drawn at each size they are shown at; a bundle's page takes the bundle's pictures
   first and draws a size the bundle does not carry the same way.
+- **Inline svgs sized by CSS** (the C# host's 0e5a24f9): an SVG with no width, height nor view box (Bootstrap's
+  placeholders) is kept, 300×150 where a natural size is needed, and drawn in the box it fills, a user unit to a CSS
+  pixel (`svg::render_in`: an SVG image is asked for as `address|PWxPH|WxH`, its pixels and that box); a shape's
+  lengths in percent are of the viewport (SVG 2 §8.9: `<rect width="100%" height="100%">` was empty); the compiler
+  resolves `var()` in an inline svg's attributes and CSS fill with the svg's custom properties. bs5-carousel 45.72 to
+  97.07 % against LilyFrameDesktop with `--site`, bs4-album 73.41 to 97.42, bs5-album 76.17 to 98.76, bs5-masonry 83.60
+  to 100.00.
 - **Checkboxes and radio buttons** (the C# LilyTogglePainter): their SVG at rest, under the pointer or pressed, checked
   or not, disabled or not, drawn at the device's density (`Host::texture`); a click toggles a checkbox, checks a radio
   button and unchecks the others of its group, and a click on a label does it to its control (its `for`'s, else the
@@ -495,7 +543,10 @@ what is left being checkboxes, radio buttons and SVG images. The `iframe` page a
 Then, through `lilyframe_host::scripts` (shared, behind the `JsWorld` trait a host implements):
 
 - **After the first frame**: the DOM goes to `__lily_load`, the bundle's bytecode envelopes to `lfjs_load_bytecode`,
-  then `__lily_run` runs the scripts.
+  then `__lily_run` runs the scripts. The load gives the colour scheme the page was compiled for (`colorScheme`: a
+  `--site` page's options, else the system's; a bundle, the system's, as LilyFrameDesktop compiles one; the C# host's
+  8fc8de90): `matchMedia('(prefers-color-scheme: dark)')` answers as the style sheets, and a page that picks its theme
+  in script (Bootstrap's color-modes.js: bs5-album) is drawn dark on a dark system, as Edge draws it.
 - **Each frame**: `__lily_pump(now)` runs the timers due, `requestAnimationFrame` among them; the window wakes when the
   next one is due.
 - **Input**: presses and releases become `mousedown`, `mouseup` and `click` on the element under the pointer; keys
@@ -657,7 +708,9 @@ The difference left is the text's rasterization.
   page's, not the scripts').
 - **Script changes in a bundle's page**: structural changes and restyling need the compiler; with `--site` the page is
   compiled again at each such change (the whole page: fast for small pages, not incremental yet).
-- **List markers**: drawn by neither host.
+- **Inside a box that scrolls**: what the pointer is over is found in the scene, where the box's content stays as laid
+  out (hovers and clicks inside a scrolled box land where it was; the C# host the same); an auto box's bar has no
+  gutter (the core's layout); a page compiled again starts its boxes at the top.
 - **The C# host's drawing since lf-lily-desktop-host 534fa760**: border corners and dashes as Chromium draws them,
   select menus, iframes (rectangles now snap half up, as its SnapToPixels): 99.85-100 % against LilyFrameDesktop at
   6768379a (same Engine.dll), what is left in dashed and dotted borders and field corners.

@@ -37,6 +37,9 @@ impl Rect {
     }
 }
 
+/// A layer's colour matrix (CSS's filter functions), as the compiler builds it.
+pub use lilyframe_compiler::filter::ColorMatrix;
+
 /// The kinds the renderer knows (the `ui` shader's modes 2, 3, 0 and 1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
@@ -50,7 +53,7 @@ pub enum ItemKind {
     /// A glyph: the texture's red channel is its coverage.
     Glyph = 3,
     /// A layer opens (`DrawList::push_layer`): what follows, to its end, is one picture drawn at its alpha (in
-    /// `thickness`). Not a quad.
+    /// `thickness`), through its colour matrix when `texture` is not 0 (`DrawList::filters`[texture - 1]). Not a quad.
     LayerBegin = 4,
     /// The layer opened last closes (`DrawList::pop_layer`). Not a quad.
     LayerEnd = 5,
@@ -98,6 +101,9 @@ pub struct DrawList {
     /// Layers open, and whether one was pushed since the list was cleared.
     layers: u32,
     pub has_layers: bool,
+    /// The colour matrices of the layers pushed with one (`push_layer_filtered`): a LayerBegin's `texture` - 1 indexes
+    /// them (0: none), as FrogUI's DrawList.LayerFilters.
+    pub filters: Vec<lilyframe_compiler::filter::ColorMatrix>,
 }
 
 impl DrawList {
@@ -112,6 +118,7 @@ impl DrawList {
             current_matrix: -1,
             layers: 0,
             has_layers: false,
+            filters: Vec::new(),
         }
     }
 
@@ -125,6 +132,7 @@ impl DrawList {
         self.current_matrix = -1;
         self.layers = 0;
         self.has_layers = false;
+        self.filters.clear();
     }
 
     /// Draws what follows, until `pop_layer`, as one picture laid over what is under it at `alpha` (CSS's group opacity):
@@ -132,6 +140,19 @@ impl DrawList {
     /// renderer draws it into a target of its own, or folds the alpha into the items when none of them overlaps another
     /// (the same picture), or without render targets (FrogUI's DrawList.PushLayer).
     pub fn push_layer(&mut self, alpha: f32) {
+        self.push_layer_filtered(alpha, None);
+    }
+
+    /// `push_layer` with the picture through a colour matrix (CSS's filter functions): its items' colours go through it
+    /// when the layer is folded into them, its target when it is drawn into one (an image's pixels cannot be folded: a
+    /// layer holding one needs a target, and an engine that composes through a matrix). FrogUI's
+    /// DrawList.PushLayer(alpha, filter).
+    pub fn push_layer_filtered(&mut self, alpha: f32, filter: Option<lilyframe_compiler::filter::ColorMatrix>) {
+        let mut filter_index = 0u32;
+        if let Some(m) = filter.filter(|m| !m.is_identity()) {
+            self.filters.push(m);
+            filter_index = self.filters.len() as u32;
+        }
         self.has_layers = true;
         self.layers += 1;
         let (clip, matrix) = (self.current, (self.current_matrix + 1) as u32);
@@ -143,7 +164,7 @@ impl DrawList {
             radius: 0.0,
             bottom_radius: 0.0,
             thickness: alpha.clamp(0.0, 1.0),
-            texture: 0,
+            texture: filter_index,
             clip,
             matrix,
         });
@@ -331,4 +352,28 @@ pub fn multiply(a: &[f32; 6], b: &[f32; 6]) -> [f32; 6] {
         a[4] * b[0] + a[5] * b[2] + b[4],
         a[4] * b[1] + a[5] * b[3] + b[5],
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // FrogUI's DrawListFilterTests (5e096178): a layer's matrix kept beside the list, its LayerBegin naming it.
+    #[test]
+    fn a_filtered_layer_names_its_matrix_and_an_identity_none() {
+        let mut list = DrawList::new();
+        let invert = ColorMatrix::linear(-1.0, 1.0);
+        list.push_layer_filtered(0.5, Some(invert));
+        list.pop_layer();
+        list.push_layer_filtered(1.0, Some(ColorMatrix::IDENTITY));
+        list.pop_layer();
+        list.push_layer(0.25);
+        list.pop_layer();
+        let begins: Vec<&Item> = list.items.iter().filter(|i| i.kind == ItemKind::LayerBegin).collect();
+        assert_eq!(begins.iter().map(|i| i.texture).collect::<Vec<_>>(), [1, 0, 0]);
+        assert_eq!(list.filters, [invert]);
+        assert_eq!(invert.apply(0x0064FFFF), 0xFF9B00FF);
+        list.clear();
+        assert!(list.filters.is_empty());
+    }
 }

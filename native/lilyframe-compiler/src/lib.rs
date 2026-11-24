@@ -2,6 +2,7 @@
 //! and cascade, the user-agent style sheet) ported so a host without .NET compiles pages itself. What it makes is the
 //! C# compiler's node tree, written as the page bundle's node records (`NODE`), so both compare byte for byte.
 
+pub mod arabic;
 pub mod cascade;
 pub mod casing;
 pub mod compiler;
@@ -9,6 +10,7 @@ pub mod computed;
 pub mod css_color;
 pub mod css_parser;
 pub mod entities;
+pub mod filter;
 pub mod ffi;
 pub mod gradient;
 pub mod html;
@@ -25,4 +27,5 @@ pub mod ui;
 mod ui_gen;
 pub mod validity;
 pub mod values;
+pub mod xhtml;
 pub mod zlib;

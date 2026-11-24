@@ -256,6 +256,17 @@ pub struct View {
     pub(crate) field_scroll_y: HashMap<usize, f32>,
     /// The scroller the current precise gesture is latched to (see `precise_scroll`).
     pub(crate) scroll_latch: Option<crate::input::ScrollLatch>,
+    /// Boxes of the page that scroll (overflow auto, scroll; the C# host's 90a02fdd): each one's bars (the window's style,
+    /// their own pointer and fade), its scrollport where it was last drawn (as laid out, and where it is seen once the
+    /// page's sideways scroll moved it), its bars where they were drawn this frame in painting order (the last over a
+    /// point is on top), and the thumb being dragged (box, sideways, the pointer's start, the box's scroll then).
+    pub(crate) box_bars: HashMap<usize, (Scrollbar, Scrollbar)>,
+    pub(crate) scrollports: HashMap<usize, (Rect, Rect)>,
+    pub box_geometry: Vec<(usize, Geometry, Geometry, Rect)>,
+    pub(crate) box_drag: Option<(usize, bool, f32, f64)>,
+    /// The node the keys scroll from (the last pressed; the C# host's b81b94c1): its innermost box that scrolls that way
+    /// moves before the page.
+    pub(crate) keys_scroll_from: Option<usize>,
     /// The current precise scroll's phases (the fingers', the momentum's), as `precise_scroll` was given them.
     pub(crate) precise_phase: (u8, u8),
     /// The window's elastic band past an end (macOS's rubber band): pixels the page is drawn past its scroll (negative:
@@ -603,6 +614,11 @@ impl View {
             field_scroll: HashMap::new(),
             field_scroll_y: HashMap::new(),
             scroll_latch: None,
+            box_bars: HashMap::new(),
+            scrollports: HashMap::new(),
+            box_geometry: Vec::new(),
+            box_drag: None,
+            keys_scroll_from: None,
             precise_phase: (0, 0),
             stretch: 0.0,
             stretch_raw: 0.0,
@@ -1218,6 +1234,12 @@ impl View {
 
     /// A horizontal wheel (a tilting wheel, Shift and the wheel on a Mac): `notches` sideways (positive: right), at once.
     pub fn wheel_sideways(&mut self, notches: f32) {
+        // Over a box that scrolls across (where the pointer last was): the box first, as the vertical wheel.
+        if let Some(local) = self.states_at
+            && self.box_wheel(local, notches as f64, false, true)
+        {
+            return;
+        }
         let delta = self.options.behavior.wheel_delta(notches as f64, self.bounds.w as f64) as f32;
         self.set_scroll_x(self.scroll_x + delta);
     }
@@ -1469,6 +1491,12 @@ impl View {
         self.sticky_for = (u64::MAX, u64::MAX);
         self.hovered = self.hovered.and_then(place);
         self.pressed = self.pressed.and_then(place);
+        // The boxes that scroll: their bars, scrollports and the thumb dragged on their new nodes; where the keys scroll from.
+        self.box_bars = std::mem::take(&mut self.box_bars).into_iter().filter_map(|(n, v)| place(n).map(|p| (p, v))).collect();
+        self.scrollports = std::mem::take(&mut self.scrollports).into_iter().filter_map(|(n, v)| place(n).map(|p| (p, v))).collect();
+        self.box_geometry.clear();
+        self.box_drag = self.box_drag.and_then(|(n, across, from, scroll)| place(n).map(|p| (p, across, from, scroll)));
+        self.keys_scroll_from = self.keys_scroll_from.and_then(place);
         self.states_active = self.states_active.and_then(place);
         self.states_hover = self.states_hover.and_then(place);
         self.editing = self.editing.and_then(place);
@@ -1565,6 +1593,10 @@ impl View {
             self.fixed = None;
             self.clipped = None;
             self.subtrees_version += 1;
+        }
+        // A box that gained or lost a filter: a stacking context more or less, the paint order planned again.
+        if changes.iter().any(|c| c.filter_layer) {
+            self.plan = None;
         }
         if outlines {
             self.outlined = None;
@@ -1704,7 +1736,7 @@ impl View {
 
         let commands = std::mem::take(&mut self.doc.paint);
         // The paint order, made again only when the display list changed (not while the page only scrolls).
-        let (revision, order) = (self.doc.paint_revision(), self.doc.order_revision());
+        let (revision, order) = (self.doc.paint_read(), self.doc.order_revision());
         let Plan { owners, kinds, steps, .. } = match self.plan.take() {
             Some(plan) if plan.revision == revision => plan,
             // A list read again whose commands are the same boxes' and kinds' as the plan's, and no batch that may reorder
@@ -1738,6 +1770,7 @@ impl View {
         let sideways = if self.scrolls() { round(self.scroll_x * scale) / scale } else { 0.0 };
         let (first_item, first_clip) = (list.items.len(), list.clips.len());
         let mut still: Vec<(usize, usize, usize, usize)> = Vec::new();
+        self.box_geometry.clear();
         for step in steps.iter().copied() {
             // A box faded as a whole (its group opacity): what it draws, one picture at its opacity.
             if let Some(faded) = step.layer {
@@ -1747,7 +1780,8 @@ impl View {
                         layers -= 1;
                     }
                 } else {
-                    list.push_layer(self.page.nodes[faded].group_opacity.unwrap_or(1.0) as f32);
+                    let node = &self.page.nodes[faded];
+                    list.push_layer_filtered(node.group_opacity.unwrap_or(1.0) as f32, node.filter);
                     layers += 1;
                 }
                 continue;
@@ -1780,7 +1814,10 @@ impl View {
                 continue;
             }
             let mut rect = Rect::new(bounds.x + c.rect.x, bounds.y + c.rect.y + dy, c.rect.width, c.rect.height);
-            if (step.clip || c.kind == core::PAINT_FILL || c.kind == core::PAINT_BORDER) && matrices == 0 {
+            // A list item's marker keeps its place between pixels (a circle's ring stroked about its square's edge, as
+            // Chromium).
+            let marker = owner.is_some_and(|n| self.page.nodes.get(n).is_some_and(|node| node.name.as_deref() == Some("::marker")));
+            if (step.clip || c.kind == core::PAINT_FILL || c.kind == core::PAINT_BORDER) && matrices == 0 && !marker {
                 rect = snap(rect, scale);
             }
             let fixed_here = sideways != 0.0
@@ -1804,10 +1841,19 @@ impl View {
                 core::PAINT_PUSH_CLIP => {
                     list.push_clip(rect);
                     clips += 1;
+                    // A box that scrolls: its scrollport, where its bars go once its content is drawn.
+                    if let Some(n) = owner.filter(|&n| self.user_scrolls(n)) {
+                        self.scrollports.insert(n, (rect, seen));
+                    }
                 }
                 core::PAINT_POP_CLIP if clips > 0 => {
                     list.pop_clip();
                     clips -= 1;
+                    if let Some(n) = owner.filter(|&n| self.user_scrolls(n))
+                        && let Some(&(port, seen_port)) = self.scrollports.get(&n)
+                    {
+                        self.paint_box_bars(host, list, n, port, seen_port, scale);
+                    }
                 }
                 _ => {}
             }
@@ -1911,11 +1957,20 @@ impl View {
         scale: f32,
     ) {
         let (top, bottom) = self.corners(c, owner, rect);
-        let fill = if owner == Some(self.page.root()) && top == 0.0 && bottom == 0.0 {
+        let mut fill = if owner == Some(self.page.root()) && top == 0.0 && bottom == 0.0 {
             Rect::new(rect.x - 1.0, rect.y - 1.0, rect.w + 2.0, rect.h + 2.0)
         } else {
             rect
         };
+        // Its background inside its border, or inside its padding too (background-clip), its corners rounded inside them
+        // (CSS Backgrounds 3 §5.2: the outer radius less the border; the C# host's 89a4d633).
+        let clipped = owner.filter(|&n| self.page.nodes[n].background_clip != 0);
+        let (mut fill_top, mut fill_bottom) = (top, bottom);
+        if let Some(n) = clipped {
+            let (b, inset) = self.clip_background(n, rect);
+            fill = b;
+            (fill_top, fill_bottom) = ((top - inset).max(0.0), (bottom - inset).max(0.0));
+        }
         match owner {
             Some(n) if self.page.nodes[n].is_toggle() => self.paint_toggle(host, list, rect, n, scale),
             Some(n)
@@ -1931,13 +1986,20 @@ impl View {
                 let rgba = self.doc.fill_rgba(c);
                 self.paint_control_face(list, rect, n, rgba)
             }
-            _ if c.rgba != FILL_MARKER => list.rect(fill, self.doc.fill_rgba(c), top, (bottom != top).then_some(bottom)),
+            _ if c.rgba != FILL_MARKER => list.rect(fill, self.doc.fill_rgba(c), fill_top, (fill_bottom != fill_top).then_some(fill_bottom)),
             _ => {}
         }
+        // Its images (a background's within its clip).
         if let Some(n) = owner
             && (self.page.nodes[n].background.is_some() || self.page.nodes[n].image.is_some())
         {
-            self.paint_images(host, list, n, rect, top, scale);
+            if clipped.is_some() {
+                list.push_clip(fill);
+            }
+            self.paint_images(host, list, n, rect, fill_top, scale);
+            if clipped.is_some() {
+                list.pop_clip();
+            }
         }
         // An iframe showing a page of ours: its page in the content box, where the page paints the iframe.
         if let Some(n) = owner
@@ -1962,6 +2024,20 @@ impl View {
 
     /// A node's content box from its border box `rect`: less its borders and padding (whatever the padding's units, as
     /// the C# host reads them).
+    // A background's box inside the border box (background-clip: padding-box, content-box), and by how much its corners
+    // shrink: its border, its padding too where it is in pixels (a percentage of padding is left in it).
+    fn clip_background(&self, n: usize, rect: Rect) -> (Rect, f32) {
+        let node = &self.page.nodes[n];
+        let [mut left, mut top, mut right, mut bottom] = node.style.border();
+        if node.background_clip == 2 {
+            let px = |l: crate::style::Length| if let crate::style::Length::Points(p) = l { p } else { 0.0 };
+            let p = node.style.padding();
+            (left, top, right, bottom) = (left + px(p[0]), top + px(p[1]), right + px(p[2]), bottom + px(p[3]));
+        }
+        let (w, h) = ((rect.w - (left + right) as f32).max(0.0), (rect.h - (top + bottom) as f32).max(0.0));
+        (Rect::new(rect.x + left as f32, rect.y + top as f32, w, h), left.max(top) as f32)
+    }
+
     pub(crate) fn content_box(&self, rect: Rect, n: usize) -> Rect {
         let node = &self.page.nodes[n];
         let b = node.style.border();
@@ -2080,7 +2156,9 @@ impl View {
                 key = format!("{}|{pw}x{ph}|{w}x{h}", image.address);
             } else if host.is_svg(&image.address) {
                 let (pw, ph) = (round(w * density).max(1.0) as u32, round(h * density).max(1.0) as u32);
-                let at_size = format!("{}|{pw}x{ph}", image.address);
+                // Its pixels and the CSS size of the box it fills: an svg with no view box nor size is drawn in that box, a
+                // user unit to a CSS pixel.
+                let at_size = format!("{}|{pw}x{ph}|{w}x{h}", image.address);
                 if host.has_image(&at_size) {
                     (key, sized) = (at_size, true);
                 }
@@ -2270,7 +2348,7 @@ impl View {
         let turned = list.has_matrix();
         let turned_scale = if turned { self.turned_text_scale(host, &file, size) } else { 1.0 };
         let baseline = if turned { self.bounds.y + c.baseline + dy + field_dy } else { round(self.bounds.y + c.baseline + dy) + field_dy };
-        let current = self.selection.is_current(self.doc.paint_revision(), (self.bounds.x, self.bounds.y));
+        let current = self.selection.is_current(self.doc.paint_read(), (self.bounds.x, self.bounds.y));
         let line = if current { self.selection.line_of(index).cloned() } else { None };
         let selected = line.as_ref().and_then(|l| self.selection.range(&self.page, l).or_else(|| self.field_range(owner, l)));
         let rgba = self.doc.text_rgba(c);
@@ -2287,6 +2365,11 @@ impl View {
             }
         }
         let glyphs = self.doc.glyphs_of(c).to_vec();
+        // Its lines (underline, overline, line-through), and an underlined or overlined line's glyphs where they are
+        // drawn: those lines leave a gap where their ink crosses them.
+        let decorated =
+            owner.map(|n| &self.page.nodes[n].text_style).filter(|t| t.underline || t.overline || t.line_through).cloned();
+        let mut inks: Option<Vec<Rect>> = decorated.as_ref().filter(|t| t.underline || t.overline).map(|_| Vec::new());
         let (mut at, mut glyph_index) = (0usize, 0usize);
         for placed in glyphs {
             let character = line.as_ref().and_then(|l| l.glyphs.get(glyph_index).copied()).unwrap_or(at);
@@ -2303,7 +2386,11 @@ impl View {
                 }
                 let (k, texture, uv) = (1.0 / turned_scale, g.texture, g.uv);
                 let chosen = selected.is_some_and(|(s, e)| character >= s && character < e);
-                list.glyph(texture, Rect::new(pen + g.bearing_x * k, baseline - g.bearing_y * k, g.width * k, g.height * k), uv, if chosen { selected_color } else { rgba });
+                let rect = Rect::new(pen + g.bearing_x * k, baseline - g.bearing_y * k, g.width * k, g.height * k);
+                list.glyph(texture, rect, uv, if chosen { selected_color } else { rgba });
+                if let Some(inks) = inks.as_mut() {
+                    inks.push(rect);
+                }
                 continue;
             } else {
                 let Some((g, x)) = host.place_glyph(&file, size, placed.codepoint, pen) else {
@@ -2317,15 +2404,88 @@ impl View {
             let (rect, g) = rect;
             let chosen = selected.is_some_and(|(s, e)| character >= s && character < e);
             list.glyph(g.texture, rect, g.uv, if chosen { selected_color } else { rgba });
+            if let Some(inks) = inks.as_mut() {
+                inks.push(rect);
+            }
         }
-        if let Some(n) = owner
-            && self.page.nodes[n].text_style.underline
-        {
-            let size = self.page.nodes[n].text_style.font_size as f32;
-            let thickness = round(size / 14.0).max(1.0);
-            let y = baseline + round(size * 0.1).max(1.0);
-            list.rect(Rect::new(round(self.bounds.x + c.rect.x), y, c.rect.width, thickness), rgba, 0.0, None);
+        if let Some(t) = decorated {
+            // As Edge 158 places them (the C# host's e44dbf9b, measured in Arial, Times New Roman, Segoe UI and Georgia
+            // from 14 to 32 px): a tenth of the size thick (at least one pixel, whole pixels), the underline half of that
+            // below the baseline (rounded up), the overline just over the font's ascent, the line-through a third of the
+            // ascent over the baseline less half its thickness.
+            let size = t.font_size as f32;
+            let exact = (size / 10.0).max(1.0);
+            let thickness = exact.floor().max(1.0);
+            let ascent = round(self.doc.ascent_of(c.font) as f32);
+            let x = round(self.bounds.x + c.rect.x);
+            // In the decorating box's colour (text-decoration-color), else the text's.
+            let color = if t.decoration_rgba != 0 { t.decoration_rgba } else { rgba };
+            let inks = inks.as_deref();
+            if t.underline {
+                skipping_ink(list, x, c.rect.width, baseline + (exact / 2.0).ceil(), thickness, inks, color);
+            }
+            if t.overline {
+                skipping_ink(list, x, c.rect.width, baseline - ascent - thickness, thickness, inks, color);
+            }
+            if t.line_through {
+                list.rect(Rect::new(x, round(baseline - ascent / 3.0 - exact / 2.0), c.rect.width, thickness), color, 0.0, None);
+            }
         }
+    }
+
+    /// A box the reader scrolls: overflow auto or scroll (hidden clips and scrolls only by script; the page is the
+    /// window's).
+    pub(crate) fn user_scrolls(&self, n: usize) -> bool {
+        n != self.page.root()
+            && self.page.nodes.get(n).is_some_and(|node| node.text.is_none() && matches!(node.style.overflow(), OVERFLOW_AUTO | OVERFLOW_SCROLL))
+    }
+
+    /// A scrolling box's bars in its scrollport `port`, over what it drew and under what comes after it: the vertical one
+    /// when it scrolls down, the sideways one when it scrolls across (short of the corner), in the window's style; noted
+    /// where they are seen (`seen`, the port moved by the page's sideways scroll) for the pointer. The C# host's
+    /// `PaintBoxBars`.
+    fn paint_box_bars(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, port: Rect, seen: Rect, scale: f32) {
+        let Some(state) = self.doc.scroll_state(n) else { return };
+        if state.max_x <= 0.0 && state.max_y <= 0.0 {
+            return;
+        }
+        let (style, hstyle) = (&self.bar.style, &self.hbar.style);
+        let (down, across) =
+            self.box_bars.entry(n).or_insert_with(|| (Scrollbar::new(style.clone()), Scrollbar::new_horizontal(hstyle.clone())));
+        if down.style != *style {
+            down.style = style.clone();
+        }
+        if across.style != *hstyle {
+            across.style = hstyle.clone();
+        }
+        let thick = if down.style.gutter > 0.0 { down.style.gutter } else { down.style.width };
+        let wide = if across.style.gutter > 0.0 { across.style.gutter } else { across.style.width };
+        let both = state.max_x > 0.0 && state.max_y > 0.0;
+        let upright = if state.max_y > 0.0 {
+            let bounds = Rect::new(port.x, port.y, port.w, port.h - if both { wide } else { 0.0 });
+            down.measure(bounds, down.style.gutter, port.h + state.max_y as f32, state.y as f32, state.max_y as f32)
+        } else {
+            Geometry::default()
+        };
+        let sideways = if state.max_x > 0.0 {
+            let bounds = Rect::new(port.x, port.y, port.w - if both { thick } else { 0.0 }, port.h);
+            across.measure(bounds, across.style.gutter, port.w + state.max_x as f32, state.x as f32, state.max_x as f32)
+        } else {
+            Geometry::default()
+        };
+        down.paint(list, &upright, host, scale);
+        across.paint(list, &sideways, host, scale);
+        if both && across.style.track != 0 {
+            list.rect(Rect::new(port.x + port.w - thick, port.y + port.h - wide, thick, wide), across.style.track, 0.0, None);
+        }
+        // Where they are seen this frame, for the pointer (the last drawn over a point is the one on top).
+        let shift = seen.x - port.x;
+        let moved = |g: Geometry| {
+            let m = |r: Rect| Rect::new(r.x + shift, r.y, r.w, r.h);
+            Geometry { bar: m(g.bar), up: m(g.up), down: m(g.down), thumb: m(g.thumb), shown: g.shown }
+        };
+        self.box_geometry.retain(|g| g.0 != n);
+        self.box_geometry.push((n, moved(upright), moved(sideways), seen));
     }
 
     fn paint_scrollbar(&mut self, host: &mut dyn Host, list: &mut DrawList, scale: f32) {
@@ -2804,4 +2964,29 @@ fn pixel_apart(a: &str, b: &str, address: &str) -> bool {
         Some((w.parse().ok()?, h.parse().ok()?))
     };
     matches!((size(a), size(b)), (Some(x), Some(y)) if (x.0 - y.0).abs() <= 1 && (x.1 - y.1).abs() <= 1)
+}
+
+/// An underline or an overline leaving a gap where a glyph's ink crosses it, its thickness on each side
+/// (text-decoration-skip-ink: auto, Chromium's default; the ink taken as the glyph's bitmap). The C# host's
+/// `SkippingInk` (e44dbf9b).
+fn skipping_ink(list: &mut DrawList, x: f32, width: f32, y: f32, thickness: f32, inks: Option<&[Rect]>, rgba: u32) {
+    let end = x + width;
+    let mut x = x;
+    if let Some(inks) = inks {
+        let mut crossing: Vec<&Rect> = inks.iter().filter(|i| i.y < y + thickness && i.y + i.h > y).collect();
+        crossing.sort_by(|a, b| a.x.total_cmp(&b.x));
+        for ink in crossing {
+            let (from, to) = (ink.x - thickness, ink.x + ink.w + thickness);
+            if from > x {
+                list.rect(Rect::new(x, y, from.min(end) - x, thickness), rgba, 0.0, None);
+            }
+            x = x.max(to);
+            if x >= end {
+                return;
+            }
+        }
+    }
+    if end > x {
+        list.rect(Rect::new(x, y, end - x, thickness), rgba, 0.0, None);
+    }
 }

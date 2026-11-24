@@ -95,6 +95,8 @@ pub fn platform_font_file(path: &str) -> String {
 
 struct FontEntry {
     size: f64,
+    /// Its face's ascent at its size (where its text's lines go).
+    ascent: f64,
     font: *mut core::TextFont,
     number: u32,
     characters: BTreeSet<u32>,
@@ -164,6 +166,9 @@ pub struct Document {
     /// colours only and the list current before them: the list stands, drawn with them (`fill_rgba`, `text_rgba`).
     recoloured: HashMap<NodeId, (Option<u32>, Option<u32>)>,
     recolour_current: bool,
+    /// A scroll container moved since the display list was read (the core's offsets leave the document's revision as it
+    /// is): read again at the next paint.
+    scrolled_since_read: bool,
     /// Those colours' patches, not sent to the core yet: they go with the next batch that does more (the core applying
     /// even a colour patch walked its whole document, all of it back in memory).
     deferred: Vec<(usize, Pending)>,
@@ -258,6 +263,7 @@ impl Document {
             sent_position: HashMap::new(),
             recoloured: HashMap::new(),
             recolour_current: false,
+            scrolled_since_read: false,
             deferred: Vec::new(),
             filled: None,
             scene: Vec::new(),
@@ -279,6 +285,12 @@ impl Document {
     /// The font size of a document font a text command names.
     pub fn font_size_of(&self, number: u32) -> f64 {
         self.by_size.values().find(|e| e.number == number).map(|e| e.size).unwrap_or(16.0)
+    }
+
+    /// The ascent of the document font a text command names (its face's, at its size): where its lines go (the C# host's
+    /// `AscentOf`; 0.9 of its size for a font not known).
+    pub fn ascent_of(&self, number: u32) -> f64 {
+        self.by_size.values().find(|e| e.number == number).map(|e| e.ascent).unwrap_or_else(|| self.font_size_of(number) * 0.9)
     }
 
     /// The face a document font was made for.
@@ -349,7 +361,7 @@ impl Document {
             unsafe { core::lf_ui_text_font_destroy(old.font) };
             old.nodes
         });
-        self.by_size.insert(key, FontEntry { size, font, number, characters, nodes: nodes.unwrap_or_default() });
+        self.by_size.insert(key, FontEntry { size, ascent: ascent.abs(), font, number, characters, nodes: nodes.unwrap_or_default() });
         Ok(())
     }
 
@@ -1121,16 +1133,21 @@ impl Document {
     }
 
     pub fn refresh_paint(&mut self) -> Result<(), CoreError> {
-        if self.paint_revision == self.revision {
+        // A box scrolled since (`scroll`): the list is read again, the document's revision having stayed.
+        let scrolled = std::mem::take(&mut self.scrolled_since_read);
+        if !scrolled && self.paint_revision == self.revision {
             return Ok(());
         }
         // Only colours changed since the list was read (a hover's), and nothing else in the core: the list stands, drawn
         // with them. Reading a big page's list again walked its whole document in the core, all of it back in memory.
-        if self.recolour_current && self.core_revision() == self.revision {
+        if !scrolled && self.recolour_current && self.core_revision() == self.revision {
             return Ok(());
         }
-        self.recolour_current = false;
-        self.recoloured.clear();
+        // Read again for a scroll alone, the colours given since and held from the core still stand over it.
+        if !(scrolled && self.recolour_current && self.core_revision() == self.revision) {
+            self.recolour_current = false;
+            self.recoloured.clear();
+        }
         self.filled = None;
         let mut info = core::PaintInfo::default();
         let read = |doc: &mut Document, info: &mut core::PaintInfo| unsafe {
@@ -1164,6 +1181,41 @@ impl Document {
         self.paint_revision = self.revision;
         self.paint_reads += 1;
         Ok(())
+    }
+
+    /// How many times the display list was read: what the view's plan and the text's lines were made from (the list
+    /// read again at the same revision after a box scrolled).
+    pub fn paint_read(&self) -> u64 {
+        self.paint_reads
+    }
+
+    /// Scrolls a scroll container of the page (document ABI 18) to (`x`, `y`), clamped to how far it scrolls: hit-testing
+    /// in the core and the display list then see its content moved (the scene and `box_of` keep the boxes where they are
+    /// laid out). Its state after; None for a node with no box. The C# `LilyDocument.Scroll`.
+    pub fn scroll(&mut self, n: usize, x: f64, y: f64) -> Option<core::Scroll> {
+        let id = *self.ids.get(n)?;
+        let entry = core::Scroll { node: id, x, y, max_x: 0.0, max_y: 0.0 };
+        let mut state = core::Scroll::default();
+        let mut out = core::PointerResult::default();
+        // SAFETY: one entry and room for one state, as passed.
+        let status = unsafe { core::lf_ui_document_set_scroll(self.doc, &entry, 1, &mut state, 1, &mut out) };
+        if status != core::OK || state.node == core::NodeId::default() {
+            return None;
+        }
+        // The commands' places changed, not their order: the list is read again (the plan holds while its shape does).
+        self.scrolled_since_read = true;
+        Some(state)
+    }
+
+    /// A scroll container's state: where it is scrolled and how far it scrolls (zeros for a box that does not); None for a
+    /// node with no box. The C# `LilyDocument.ScrollStateOf`.
+    pub fn scroll_state(&self, n: usize) -> Option<core::Scroll> {
+        let id = *self.ids.get(n)?;
+        let mut state = core::Scroll::default();
+        let mut out = core::PointerResult::default();
+        // SAFETY: one node and room for one state, as passed.
+        let status = unsafe { core::lf_ui_document_scroll_states(self.doc, &id, 1, &mut state, 1, &mut out) };
+        (status == core::OK && state.node != core::NodeId::default()).then_some(state)
     }
 
     /// The committed scene, in painter order: every node's border box.

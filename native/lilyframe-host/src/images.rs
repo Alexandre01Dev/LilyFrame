@@ -20,7 +20,8 @@ pub struct ImageStore {
     /// Textures uploaded, for memory reports.
     pub textures: usize,
     pub texture_bytes: usize,
-    /// SVG images read from their address (None: not there, or not SVG this draws), with their natural size.
+    /// SVG images read from their address (None: not there, or not SVG this draws), with their natural size (300×150
+    /// for one with none).
     svg_texts: RefCell<HashMap<String, Option<(Rc<str>, (u32, u32))>>>,
     /// The large gradient rasters being made on a worker, by key: drawn once made.
     rendering: HashMap<String, std::thread::JoinHandle<Vec<u8>>>,
@@ -60,16 +61,14 @@ impl ImageStore {
         self.svgs.contains(address) || lower.ends_with(".svg") || lower.starts_with("data:image/svg+xml")
     }
 
-    /// An SVG image the bundle does not carry, by its address or a sized key (`address|WxH`): its text and natural size
-    /// (rounded up, as the bundle's), read from its address the first time.
+    /// An SVG image the bundle does not carry, by its address or a sized key (`address|PWxPH|WxH`): its text and natural
+    /// size (rounded up, as the bundle's; 300×150 for one with none, CSS Images 3 §5.2), read from its address the first
+    /// time.
     fn svg_of(&self, key: &str) -> Option<(Rc<str>, (u32, u32))> {
         if self.images.contains_key(key) {
             return None;
         }
-        let address = match key.rsplit_once('|') {
-            Some((address, size)) if size.contains('x') && size.bytes().all(|b| b.is_ascii_digit() || b == b'x') => address,
-            _ => key,
-        };
+        let (address, _, _) = svg_key(key);
         if !self.is_svg(address) {
             return None;
         }
@@ -82,7 +81,13 @@ impl ImageStore {
                 if !crate::svg::is_svg_text(&text) {
                     return None;
                 }
-                let (w, h) = crate::svg::natural_size(&text)?;
+                // No natural size (an inline svg sized by CSS, Bootstrap's placeholders): 300 by 150 where one is needed,
+                // else the box it fills (the C# host's LilyImageResult.SvgSizeless, 0e5a24f9).
+                let (w, h) = match crate::svg::natural_size(&text) {
+                    Some(size) => size,
+                    None if crate::svg::is_svg(&text) => (300.0, 150.0),
+                    None => return None,
+                };
                 let size = ((if w > 0.0 { w } else { 32.0 }).ceil() as u32, (if h > 0.0 { h } else { 32.0 }).ceil() as u32);
                 Some((Rc::from(text.as_str()), size))
             })
@@ -149,10 +154,9 @@ impl ImageStore {
         upload: &mut dyn FnMut(&str, u32, u32, &[u8]) -> u32,
     ) -> Option<ImageTexture> {
         let (text, natural) = self.svg_of(key)?;
-        let (w, h) = match key.rsplit_once('|').and_then(|(_, s)| s.split_once('x')) {
-            Some((w, h)) => (w.parse().ok()?, h.parse().ok()?),
-            None => natural,
-        };
+        let (_, pixels, box_size) = svg_key(key);
+        let (w, h) = pixels.unwrap_or(natural);
+        let (vw, vh) = box_size.unwrap_or((0.0, 0.0));
         let cache_key = match rounded {
             Some((rw, rh, r)) => format!("{key}|{rw:.0}x{rh:.0}|{r:.1}"),
             None => key.to_owned(),
@@ -160,7 +164,8 @@ impl ImageStore {
         if let Some(t) = self.uploaded.get(&cache_key) {
             return Some(*t);
         }
-        let mut rgba = crate::svg::render(&text, w, h)?;
+        // One with no view box nor size takes its user units from the box it fills.
+        let mut rgba = crate::svg::render_in(&text, w, h, vw, vh)?;
         if let Some((rw, rh, r)) = rounded {
             crate::paint::round_corners(&mut rgba, w as usize, h as usize, rw, rh, r);
         }
@@ -251,6 +256,31 @@ impl ImageStore {
             None => self.svg_of(key).map(|s| s.1),
         }
     }
+}
+
+/// An SVG image's key: its address, the pixels it is drawn at and the CSS size of the box it fills (`address|PWxPH|WxH`;
+/// `address|PWxPH` and the bare address too).
+fn svg_key(key: &str) -> (&str, Option<(u32, u32)>, Option<(f64, f64)>) {
+    let pixels = |s: &str| -> Option<(u32, u32)> {
+        let (w, h) = s.split_once('x')?;
+        (s.bytes().all(|b| b.is_ascii_digit() || b == b'x')).then_some(())?;
+        Some((w.parse().ok()?, h.parse().ok()?))
+    };
+    let size = |s: &str| -> Option<(f64, f64)> {
+        let (w, h) = s.split_once('x')?;
+        Some((w.parse().ok()?, h.parse().ok()?))
+    };
+    if let Some((rest, last)) = key.rsplit_once('|') {
+        if let Some((address, first)) = rest.rsplit_once('|')
+            && let (Some(p), Some(b)) = (pixels(first), size(last))
+        {
+            return (address, Some(p), Some(b));
+        }
+        if let Some(p) = pixels(last) {
+            return (rest, Some(p), None);
+        }
+    }
+    (key, None, None)
 }
 
 /// A gradient's address, or a sized key of one (`address|PWxPH|WxH`), when it reads as one.
