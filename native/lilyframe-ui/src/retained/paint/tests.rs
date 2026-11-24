@@ -11085,6 +11085,31 @@ fn a_fixed_table_s_excess_goes_to_its_fixed_width_columns() {
     assert_eq!(widths, [180.0, 90.0, 30.0]);
 }
 
+/// A table deals its room among its columns and rows in 64ths as Chromium does: each its share truncated, the last
+/// what is left (Edge 158, WPT CSS2 `tables/border-conflict-element-001`): 187 among three empty columns, or rows, is
+/// 62.328125, 62.328125 and 62.34375.
+#[test]
+fn a_table_deals_its_room_to_columns_and_rows_in_64ths() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 0.0);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+        (style.layout.width, style.layout.height) = (Length::Points(187.0), Length::Points(187.0));
+    }
+    let mut cells = vec![];
+    for _ in 0..3 {
+        let row = tables.part(table, Display::TableRow);
+        for _ in 0..3 {
+            cells.push(tables.cell(row, "", 0, 0));
+        }
+    }
+    let (document, ids) = table_rects(&tables);
+    let widths: Vec<f64> = cells[..3].iter().map(|&cell| rect_in(&document, &ids, cell).2).collect();
+    let heights: Vec<f64> = [cells[0], cells[3], cells[6]].iter().map(|&cell| rect_in(&document, &ids, cell).3).collect();
+    assert_eq!(widths, [62.328125, 62.328125, 62.34375]);
+    assert_eq!(heights, [62.328125, 62.328125, 62.34375]);
+}
+
 /// In a fixed table layout a column's `min-width` is its width when larger, its `max-width` nothing, and a first-row
 /// cell's width is within its `min-width` and `max-width`, its minimum alone a width (Edge 158; WPT CSS2
 /// `normal-flow/min-width-applies-to-005` to `-007`, `max-width-applies-to-007`): in a 300 wide table, the first of
