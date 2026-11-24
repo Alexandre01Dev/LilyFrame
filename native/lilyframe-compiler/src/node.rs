@@ -516,6 +516,8 @@ pub struct Node {
     pub disabled: bool,
     pub radio_name: Option<String>,
     pub label_for: Option<String>,
+    /// A date or time input's fields as Chromium edits them (bundle prop DATE_INPUT 44).
+    pub date_input: Option<Box<crate::dates::DateInput>>,
     pub shadows: Option<Vec<Shadow>>,
     pub radii_percent: UiCorners,
     pub hover_rgba: u32,
@@ -599,6 +601,7 @@ impl Node {
             image: None,
             background: None,
             mask: None,
+            date_input: None,
             options: None,
             selected_index: 0,
             checked: false,

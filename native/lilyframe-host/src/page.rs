@@ -300,6 +300,9 @@ pub struct Node {
     pub background_clip: u8,
     /// A text leaf whose line height is a length: it keeps its pixels while its size moves (bundle format 12).
     pub line_height_fixed: bool,
+    /// A date or time input's fields as Chromium edits them (bundle prop DATE_INPUT 44), their boxes found when the page
+    /// is put together (the edit area's fields, in order).
+    pub date_input: Option<Box<lilyframe_compiler::dates::DateInput>>,
 }
 
 /// What ties a form control to others: a radio button's group (its name: checking it unchecks the others of the group),
@@ -362,6 +365,7 @@ pub mod prop {
     pub const TEXT_SHADOW: u16 = 42;
     /// A text leaf's lines' style when not solid (a byte: 1 double, 2 dotted, 3 dashed, 4 wavy).
     pub const DECORATION_STYLE: u16 = 43;
+    pub const DATE_INPUT: u16 = 48;
     pub const COUNT: usize = 28;
 }
 
@@ -706,6 +710,38 @@ impl Node {
             prop::DECORATION_STYLE => self.text_style.decoration_style = r.u8()?,
             prop::RADIO => self.form.get_or_insert_with(Default::default).radio = Some(text()?),
             prop::LABEL_FOR => self.form.get_or_insert_with(Default::default).label_for = Some(text()?),
+            prop::DATE_INPUT => {
+                use lilyframe_compiler::dates::{date_kind_of, date_type_of, DateField, DateInput};
+                let ty = date_type_of(r.u8()?).to_string();
+                let read_only = r.u8()? != 0;
+                let value = r.str()?;
+                let count = r.i32()?.max(0) as usize;
+                let mut fields = Vec::with_capacity(count.min(16));
+                for _ in 0..count {
+                    let kind = date_kind_of(r.u8()?);
+                    let (minimum, maximum, step, step_base) = (r.i32()?, r.i32()?, r.i32()?, r.i32()?);
+                    let has = r.u8()? != 0;
+                    let v = r.i32()?;
+                    let placeholder = r.str()?;
+                    let symbol_count = r.i32()?.max(0) as usize;
+                    let mut symbols = Vec::with_capacity(symbol_count.min(16));
+                    for _ in 0..symbol_count {
+                        symbols.push(r.str()?);
+                    }
+                    fields.push(DateField {
+                        kind,
+                        minimum,
+                        maximum,
+                        step,
+                        step_base,
+                        placeholder,
+                        symbols: (symbol_count > 0).then_some(symbols),
+                        value: has.then_some(v),
+                        node: None,
+                    });
+                }
+                self.date_input = Some(Box::new(DateInput { ty, read_only, value, fields }));
+            }
             _ => {}
         }
         Some(())
@@ -1064,6 +1100,24 @@ impl Page {
                 nodes[p].children.push(i);
             }
         }
+        // A date or time input's fields: the boxes of its edit area (its first child) named as fields, in order.
+        for i in 0..nodes.len() {
+            if nodes[i].date_input.is_none() {
+                continue;
+            }
+            let boxes: Vec<usize> = nodes[i]
+                .children
+                .first()
+                .map(|&edit| {
+                    nodes[edit].children.iter().copied().filter(|&c| nodes[c].name.as_deref() == Some("::-webkit-datetime-edit-field")).collect()
+                })
+                .unwrap_or_default();
+            if let Some(date) = nodes[i].date_input.as_deref_mut() {
+                for (field, b) in date.fields.iter_mut().zip(boxes) {
+                    field.node = Some(b);
+                }
+            }
+        }
         // One copy of each distinct style (the nodes share it until one changes its own), and child lists no larger
         // than their children.
         let mut styles: std::collections::HashMap<Style, SharedStyle> = std::collections::HashMap::new();
@@ -1334,9 +1388,15 @@ impl Page {
             let current = &self.nodes[n];
             // What the host keeps for itself (a field's text as typed) is not the state's.
             let in_field = current.parent.is_some_and(|p| self.nodes[p].field.is_some()) && current.text.is_some();
-            if in_field {
+            // A date input's fields as the user changed them, and their texts (the host's too).
+            let in_date_field = current.text.is_some()
+                && current.parent.is_some_and(|p| self.nodes[p].name.as_deref() == Some("::-webkit-datetime-edit-field"));
+            if in_field || in_date_field {
                 value.text = current.text.clone();
                 value.text_style = current.text_style.clone();
+            }
+            if current.date_input.is_some() {
+                value.date_input = current.date_input.clone();
             }
             let differing = current.differing(&value);
             if differing.is_empty() {
