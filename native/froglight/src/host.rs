@@ -13,6 +13,8 @@ use crate::engine::{Engine, c};
 
 const GL_RGBA: i32 = 0x1908;
 const LINEAR: i32 = 1;
+/// The largest physical size whose ASCII is rasterized when its face is made (UIFontCache.PrecacheAsciiUpTo).
+const PRECACHE_ASCII_UP_TO: f32 = 48.0;
 
 pub struct EngineHost<'a> {
     pub e: &'a Engine,
@@ -77,8 +79,9 @@ impl<'a> EngineHost<'a> {
                 _ => (self.e.font_load)(name.as_ptr(), (physical.round_ties_even() as i32).max(1), self.window),
             }
         };
-        if handle >= 0 {
-            // FrogUI's CacheCommonCharacters: ASCII rasterized up front.
+        if handle >= 0 && physical <= PRECACHE_ASCII_UP_TO {
+            // FrogUI's CacheCommonCharacters: ASCII rasterized up front, only at a text size (UIFontCache.Get): a
+            // heading's face at 210 px would rasterize 95 glyphs, two atlas pages, for the three letters it draws.
             unsafe { (self.e.font_cache_char_range)(handle, 32, 126, self.window) };
         }
         self.fonts.insert(key, handle);
