@@ -25,6 +25,13 @@ li:nth-child(2n) { background: #eee }
 .list > li + li { border-top: 1px solid #ccc }
 div:empty { height: 7px; background: navy }
 .row { display: flex; gap: 4px }
+.deep .leaf { color: maroon }
+.k :not(.z) > em { text-decoration: underline }
+.wrap > * { margin-top: 1px }
+[aria-x='1'] .leaf { padding: 1px }
+#named .leaf { letter-spacing: 1px }
+.sib ~ div .leaf { color: olive }
+.outer.on > .mid .leaf::after { content: '!' }
 </style>";
 
 /// As FrogLight compiles a page (best effort: what the compiler cannot do yet is approximated, the page still shown).
@@ -112,6 +119,55 @@ fn attributes_restyle_what_is_under_them_and_their_next_siblings() {
     same("<input id=c type=checkbox>", |dom| attributes(&[set(dom, "c", "checked", Some(""))]));
     // What is not drawn changes nothing.
     same("<p>p</p>", |dom| attributes(&[set(dom, "m", "content", Some("z"))]));
+}
+
+/// An attribute changed with its value before noted (as FrogLight's live DOM notes it): only what a rule can reach
+/// from what changed is restyled (`Cascade::invalidation`).
+fn noted(dom: &mut Dom, name: &str, attr: &str, value: Option<&str>) -> DomChanges {
+    let e = id(dom, name);
+    let mut changes = DomChanges::default();
+    changes.note_previous(e, attr, dom[e].attr(attr));
+    set(dom, name, attr, value);
+    changes.attributes.insert(e);
+    changes
+}
+
+#[test]
+fn attributes_restyle_what_their_rules_reach() {
+    let cases: &[(&str, &str, Option<&str>)] = &[
+        // A class named before a descendant combinator: the elements under it its rules' subjects may be.
+        ("<div id=d><section><p><span class=leaf>x</span></p></section><span>other</span></div>", "class", Some("deep")),
+        ("<div id=d class=deep><section><p><span class=leaf>x</span></p></section></div>", "class", None),
+        ("<div id=d class='a deep'><b class=leaf>x</b></div>", "class", Some("deep a")),
+        ("<div id=d><span class=child>one</span><p>two</p></div>", "class", Some("open")),
+        // Inside :not(), with a child combinator after it; a universal subject (every child).
+        ("<div id=d><p><em>e</em></p><em>f</em></div>", "class", Some("k")),
+        ("<div id=d><p>a</p><span>b <i>c</i></span></div>", "class", Some("wrap")),
+        // An attribute's name, an id, a sibling combinator, a generated box on what it reaches.
+        ("<div id=d><b class=leaf>l</b></div>", "aria-x", Some("1")),
+        ("<div id=d><b class=leaf>l</b></div>", "id", Some("named")),
+        ("<p id=d>p</p><div><b class=leaf>l</b></div><div>no</div>", "class", Some("sib")),
+        ("<div id=d class=outer><div class=mid><p><b class=leaf>l</b></p></div></div>", "class", Some("outer on")),
+        ("<div id=d>a</div><div class=b>b</div><div class=c>c</div>", "class", Some("a")),
+        ("<div id=d>x<i>y</i></div>", "data-on", Some("")),
+        // What is inherited (the size), what the element alone shows (an inline style, a display).
+        ("<section id=d><p>inherits <b>the size</b></p></section>", "class", Some("big x")),
+        ("<div id=d style='width:100px'><p>x</p></div>", "style", Some("width:200px; color: green")),
+        ("<div id=d><b>y</b></div><p>p</p>", "class", Some("hide")),
+        // Shown again: what is under it, built hidden, built shown (deep down, whatever its own values).
+        ("<div id=d class=hide><section><p>deep <b>down</b></p><div><span>more</span></div></section></div><p>p</p>", "class", None),
+        ("<div id=d style='display: none'><section><p>deep <b>down</b></p></section></div>", "style", Some("color: red")),
+        ("<p id=d>text</p>", "class", Some("pre")),
+        // A change no rule names: the element alone.
+        ("<div id=d><p>x</p></div>", "class", Some("nothing-names-this")),
+    ];
+    for (body, attr, value) in cases {
+        same(body, |dom| noted(dom, "d", attr, *value));
+    }
+    // A class whose rules reach a deep subject leaves the rest of the subtree: fewer nodes than the subtree's.
+    let many = format!("<div id=d><b class=leaf>l</b>{}</div>", "<p>p</p>".repeat(40));
+    let restyled = same(&many, |dom| noted(dom, "d", "class", Some("deep")));
+    assert!(restyled < 10, "{restyled} nodes restyled");
 }
 
 #[test]
@@ -259,6 +315,66 @@ fn texts_and_style_sheets() {
         let style = dom.find(DOCUMENT, "style").unwrap();
         dom.detach(style);
         DomChanges { sheets: true, ..Default::default() }
+    });
+}
+
+#[test]
+fn a_style_sheet_restyles_what_its_rules_are_about() {
+    // A <style> added after the page's (as VS Code adds them): its rules' subjects restyled, what inherits from them,
+    // and nothing else; one whose rule names no type, id or class: the page.
+    let add = |css: &'static str| {
+        move |dom: &mut Dom| {
+            let head = dom.find(DOCUMENT, "head").unwrap();
+            let style = element(dom, "style", &[], None);
+            dom[style].text = Some(css.into());
+            dom.add(head, style);
+            DomChanges { sheets: true, parents: [head].into_iter().collect(), ..Default::default() }
+        }
+    };
+    let body = format!("<section class=y><p>inherits <b>this</b></p></section><div class=z>z</div>{}", "<p>p</p>".repeat(30));
+    let restyled = same(&body, add(".y { color: orange; font-size: 20px } .open .z { width: 50px }"));
+    assert!(restyled < 12, "{restyled} nodes restyled");
+    same(&body, add("* { letter-spacing: 1px }"));
+    same(&body, add("@media (min-width: 100px) { section p { padding: 3px } }"));
+    same(&body, add(".y::after { content: '!' } .z:hover { color: red }"));
+    same(&body, add("@keyframes k { from { opacity: 0 } } .z { animation: k 1s }"));
+    // The page's sheet changed in place, one rule of it: the others parsed again alike restyle nothing.
+    same("<p class=x>x</p><div class=wide>w</div>", |dom| {
+        let style = dom.find(DOCUMENT, "style").unwrap();
+        let old = dom[style].text.clone().unwrap();
+        dom[style].text = Some(old.replace(".wide { width: 300px }", ".wide { width: 310px }"));
+        DomChanges { sheets: true, ..Default::default() }
+    });
+    // A sheet moved after another (its rules the same, their precedence not).
+    same("<p class=y>y</p><div class=z>z</div>", |dom| {
+        let head = dom.find(DOCUMENT, "head").unwrap();
+        let first = element(dom, "style", &[], None);
+        dom[first].text = Some(".y { color: orange } .z { width: 40px }".into());
+        dom.add(head, first);
+        let second = element(dom, "style", &[], None);
+        dom[second].text = Some(".y { color: teal } .z { width: 60px }".into());
+        dom.add(head, second);
+        DomChanges { sheets: true, parents: [head].into_iter().collect(), ..Default::default() }
+    });
+    let mut page = page_of("<p class=y>y</p><div class=z>z</div>");
+    let head = page.dom.find(DOCUMENT, "head").unwrap();
+    for css in [".y { color: orange } .z { width: 40px }", ".y { color: teal } .z { width: 60px }"] {
+        let style = element(&mut page.dom, "style", &[], None);
+        page.dom[style].text = Some(css.into());
+        page.dom.add(head, style);
+    }
+    page.restructure(&DomChanges { sheets: true, parents: [head].into_iter().collect(), ..Default::default() }).unwrap();
+    let first_added = page.dom[head].children.iter().copied().filter(|&c| page.dom[c].tag == "style").nth(1).unwrap();
+    page.dom.insert_before(head, first_added, None);
+    page.restructure(&DomChanges { sheets: true, parents: [head].into_iter().collect(), ..Default::default() }).unwrap();
+    assert_eq!(records(&page), records(&compile_dom(page.dom.clone(), options())), "a sheet moved after another");
+    // A sheet taken out, in the same batch as an attribute changed.
+    same("<p id=d class=x>x</p><li>li</li>", |dom| {
+        let style = dom.find(DOCUMENT, "style").unwrap();
+        dom.detach(style);
+        let mut changes = noted(dom, "d", "class", Some("big"));
+        changes.sheets = true;
+        changes
     });
 }
 

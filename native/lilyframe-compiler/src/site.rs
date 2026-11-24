@@ -426,6 +426,31 @@ pub fn platform_faces() -> &'static HashMap<String, String> {
     FACES.get_or_init(read_faces)
 }
 
+/// The sites' own faces (@font-face with a local TrueType or OpenType file), by name as the platform's are: they come
+/// before the platform's (a site's "codicon" is its own).
+fn site_face_table() -> &'static Mutex<HashMap<String, String>> {
+    static SITE_FACES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    SITE_FACES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Registers a site's face (its file's full path).
+pub fn register_site_face(face: &str, file: &str) {
+    site_face_table().lock().unwrap().insert(face.to_string(), file.to_string());
+}
+
+/// The sites' faces registered so far.
+pub fn site_faces() -> Vec<(String, String)> {
+    site_face_table().lock().unwrap().iter().map(|(f, p)| (f.clone(), p.clone())).collect()
+}
+
+/// The file of a face: a site's own, else the platform's.
+pub fn face_file(face: &str) -> Option<String> {
+    if let Some(file) = site_face_table().lock().unwrap().get(face) {
+        return Some(file.clone());
+    }
+    platform_faces().get(face).cloned()
+}
+
 /// The families of the platform's faces (" bold", " italic" taken off).
 pub fn platform_families() -> HashSet<String> {
     platform_faces().keys().map(|f| f.replace(" bold italic", "").replace(" bold", "").replace(" italic", "")).collect()
@@ -440,16 +465,16 @@ fn loaded_font(path: &str) -> Option<std::sync::Arc<TrueType>> {
 
 /// The width of `0` and the normal line height of a face at a size.
 pub fn font_metrics(face: &str, size: f64) -> Option<(f64, f64)> {
-    let path = platform_faces().get(face)?;
-    let font = loaded_font(path)?;
+    let path = face_file(face)?;
+    let font = loaded_font(&path)?;
     let (ascent, descent, gap) = font.line_metrics(size);
     Some((font.advance('0' as u32, size).unwrap_or(size / 2.0), ascent + descent + gap))
 }
 
 /// A text's width in a face at a size: its characters' advances and kerning.
 pub fn text_width(face: &str, size: f64, text: &str) -> Option<f64> {
-    let path = platform_faces().get(face)?;
-    let font = loaded_font(path)?;
+    let path = face_file(face)?;
+    let font = loaded_font(&path)?;
     let units: Vec<u32> = text.encode_utf16().map(u32::from).collect();
     let mut width = 0.0;
     for &c in &units {

@@ -10,6 +10,7 @@
 //!             [--edit name=text] [--type text] [--stats] [--project <folder>]
 //!   froglight --diff a.bmp b.png [--diff-out d.bmp] [--rows y0,y1]
 
+mod cpuprof;
 mod diff;
 mod engine;
 mod heapprof;
@@ -191,6 +192,8 @@ enum Step {
 }
 
 struct Args {
+    /// `--steps-after ms`: the scripted steps wait until this long after the start (a page's scripts setting up).
+    steps_after: f64,
     bundle: Option<String>,
     size: Option<(i32, i32)>,
     scroll: Option<f32>,
@@ -272,6 +275,7 @@ fn floats(s: &str) -> Vec<f32> {
 
 fn parse() -> Result<Args, String> {
     let mut a = Args {
+        steps_after: 0.0,
         bundle: None,
         size: None,
         scroll: None,
@@ -430,6 +434,7 @@ fn parse() -> Result<Args, String> {
             }
             "--type" => a.type_text = Some(value(&mut i)?),
             "--stats" => a.stats = true,
+            "--steps-after" => a.steps_after = value(&mut i)?.parse().map_err(|_| "--steps-after ms")?,
             "--hidden" => a.hidden = true,
             "--scripts" => a.scripts = value(&mut i)? != "off",
             "--renderer" => {
@@ -674,6 +679,8 @@ fn trace(stage: &str) {
 
 fn run(args: Args, bundle: &str) -> Result<(), String> {
     let started = Instant::now();
+    // FROG_CPU_PROFILE=<seconds>: where the main thread's time goes from then on (cpuprof.rs).
+    cpuprof::start();
     trace("start");
     let path = engine::find()
         .ok_or_else(|| format!("{} not found: set FROG_ENGINE or put it beside froglight", engine::LIBRARY))?;
@@ -752,6 +759,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
     }
     let window = unsafe { (e.window_create)(width, height, c(&title).as_ptr(), 0) };
+    js::set_clipboard(e.glfw_get_clipboard, e.glfw_set_clipboard, window);
     if window < 0 {
         return Err("the engine could not open a window".into());
     }
@@ -857,6 +865,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
     }
     let mut scripts: Option<lilyframe_host::scripts::Scripts> = None;
+    // The viewport the scripts last saw: a window resized gives them the new one (innerWidth, media queries, and a
+    // resize event, on which VS Code lays its parts out again).
+    let mut script_viewport: Option<(f64, f64)> = None;
     // Without a JS bridge the page's DOM and bytecode are of no use, nor is the site's DOM kept to be compiled again as
     // scripts change it: given back now (a page compiled here is read again from its file if a resize needs it).
     let mut reopen: Option<lilyframe_host::live::Reopen> = None;
@@ -932,6 +943,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 view.zoom() * 100.0,
                 view.pinch_scale().0
             );
+            cpuprof::report();
             break;
         }
         if target.is_none() {
@@ -953,11 +965,24 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     Some((w, h)) => Rect::new(0.0, 0.0, w / z, h / z),
                     None => Rect::new(0.0, 0.0, fw as f32 / scale, fh as f32 / scale),
                 };
+                // The scripts lay the page out for the new size before it is drawn (VS Code sizes its parts in JS).
+                if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
+                    let size = (bounds.w as f64, bounds.h as f64);
+                    if script_viewport != Some(size) {
+                        s.resize_now(w, &mut view, size.0, size.1);
+                        script_viewport = Some(size);
+                    }
+                }
                 list.clear();
                 if view.frame(&mut host, &mut list, bounds, scale).is_err() {
                     return;
                 }
-                unsafe { (e.render_set_viewport)(window) };
+                // The window's frame started (its swap chain resized to the window: otherwise Windows shows the
+                // old size's buffer stretched), then its viewport.
+                unsafe {
+                    (e.window_clear)(window);
+                    (e.render_set_viewport)(window);
+                }
                 renderer.draw(e, &list, fw, fh, scale, 0xFFFFFFFF);
                 unsafe { (e.render_swap_buffers)(window) };
                 LIVE_FRAMES.with(|n| n.set(n.get() + 1));
@@ -1206,6 +1231,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             // (Held while a web view has no picture yet, up to 15 s: what a person sees before acting.)
             let web_first = host.webviews.as_ref().is_some_and(|w| w.pending()) && started.elapsed().as_secs() < 15;
             if !web_first && frames >= 2 && (frames - 2) % 2 == 0 && ((frames - 2) / 2) as usize >= steps_done && steps_done < args.steps.len()
+                && started.elapsed().as_secs_f64() * 1000.0 >= args.steps_after
             {
                 let step = args.steps[steps_done].clone();
                 last_step_at = Instant::now();
@@ -1304,6 +1330,13 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     for ev in view.take_css_events() {
                         s.css(w, &mut view, &ev);
                     }
+                    let size = (bounds.w as f64, bounds.h as f64);
+                    if script_viewport != Some(size) {
+                        if script_viewport.is_some() {
+                            s.viewport(w, &mut view, size.0, size.1);
+                        }
+                        script_viewport = Some(size);
+                    }
                     s.frame(w, &mut view)
                 }
                 None if view.frames >= 1 => {
@@ -1366,7 +1399,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         unsafe {
             match target {
                 Some(fbo) => (e.engine_bind_render_target)(fbo, fb_w, fb_h),
-                None => (e.render_set_viewport)(window),
+                None => {
+                    // The window's frame started: its swap chain follows the window's size (see the live resize).
+                    (e.window_clear)(window);
+                    (e.render_set_viewport)(window);
+                }
             }
         }
         renderer.draw(e, &list, fb_w, fb_h, scale, 0xFFFFFFFF);
@@ -1452,6 +1489,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         println!("selected: {:?}", view.selected_text());
                     }
                     let ok = unsafe { (e.engine_debug_capture_framebuffer)(c(shot).as_ptr(), fb_w, fb_h) } == 0;
+                    cpuprof::report();
                     heapprof::report();
                     unsafe { (e.window_destroy)(window) };
                     std::process::exit(if ok && std::path::Path::new(shot).exists() { 0 } else { 3 });
