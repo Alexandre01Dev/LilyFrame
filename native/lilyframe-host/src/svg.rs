@@ -15,6 +15,9 @@ use std::collections::HashMap;
 
 const SUB_ROWS: usize = 5;
 
+/// Direct3D's standard 4x pattern, in sixteenths of a pixel from its centre: (x, y) for each of its rows.
+const SAMPLES: [(f32, f32); 4] = [(-2.0 / 16.0, -6.0 / 16.0), (6.0 / 16.0, -2.0 / 16.0), (-6.0 / 16.0, 2.0 / 16.0), (2.0 / 16.0, 6.0 / 16.0)];
+
 // ---- Single-precision vectors and matrices, as System.Numerics computes them. ----
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -724,6 +727,7 @@ pub fn render_in(svg: &str, width: u32, height: u32, viewport_width: f64, viewpo
     }
     let view = M::new(sx as f32, 0.0, 0.0, sy as f32, (tx - b[0] * sx) as f32, (ty - b[1] * sy) as f32);
     let mut canvas = Canvas::new(width as usize, height as usize);
+    canvas.msaa = root.attr("data-lily-msaa").is_some_and(|v| v.trim() == "4");
     let rules = rules(&root);
     let mut all = Vec::new();
     root.descendants(&mut all);
@@ -1043,13 +1047,16 @@ struct Canvas {
     width: usize,
     height: usize,
     rgba: Vec<u8>,
+    /// data-lily-msaa="4": Direct3D's four samples a pixel instead of the antialiased coverage (the date inputs' icons,
+    /// which Edge rasterizes on the GPU with 4x MSAA).
+    msaa: bool,
     coverage: Vec<f32>,
     crossings: Vec<(f32, i32)>,
 }
 
 impl Canvas {
     fn new(width: usize, height: usize) -> Canvas {
-        Canvas { width, height, rgba: vec![0; width * height * 4], coverage: vec![0.0; width], crossings: Vec::with_capacity(64) }
+        Canvas { width, height, rgba: vec![0; width * height * 4], msaa: false, coverage: vec![0.0; width], crossings: Vec::with_capacity(64) }
     }
 
     /// Fills `contours` (pixel space) in `rgba` at `opacity`.
@@ -1072,8 +1079,8 @@ impl Canvas {
         let mut row = first;
         while row <= last {
             self.coverage.iter_mut().for_each(|c| *c = 0.0);
-            for sub in 0..SUB_ROWS {
-                let y = row as f32 + (sub as f32 + 0.5) / SUB_ROWS as f32;
+            for sub in 0..(if self.msaa { SAMPLES.len() } else { SUB_ROWS }) {
+                let y = if self.msaa { row as f32 + 0.5 + SAMPLES[sub].1 } else { row as f32 + (sub as f32 + 0.5) / SUB_ROWS as f32 };
                 self.crossings.clear();
                 for contour in contours {
                     let n = contour.len();
@@ -1101,7 +1108,11 @@ impl Canvas {
                     let inside = if even_odd { (i + 1) % 2 == 1 } else { winding != 0 };
                     if inside {
                         let (x0, x1) = (self.crossings[i].0, self.crossings[i + 1].0);
-                        self.span(x0, x1);
+                        if self.msaa {
+                            self.sampled(x0, x1, 0.5 + SAMPLES[sub].0);
+                        } else {
+                            self.span(x0, x1);
+                        }
                     }
                 }
             }
@@ -1125,6 +1136,15 @@ impl Canvas {
                 px[3] = round_even(result * 255.0) as u8;
             }
             row += 1;
+        }
+    }
+
+    /// A sample row's span: a quarter for each pixel whose sample (at `offset` in it) is inside.
+    fn sampled(&mut self, x0: f32, x1: f32, offset: f32) {
+        let first = ((x0 - offset).ceil() as i64).max(0) as usize;
+        let end = ((x1 - offset).ceil() as i64).min(self.width as i64).max(0) as usize;
+        for x in first..end {
+            self.coverage[x] += 0.25;
         }
     }
 
