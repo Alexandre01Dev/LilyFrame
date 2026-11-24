@@ -246,7 +246,9 @@ impl LiveSite {
         let file = lilyframe_compiler::site::full_path(file);
         let bytes = std::fs::read(&file).map_err(|e| format!("{file}: {e}"))?;
         let directory = file.rsplit_once('\\').map_or("", |d| d.0).to_string();
-        let options = page_options(&root, &directory, base);
+        // An XHTML file is read as XML; a srcdoc is HTML, whatever the page around it (the C# LilyIframePages, a7577b4c).
+        let xhtml = lilyframe_compiler::site::is_xhtml(&file);
+        let options = CompileOptions { xhtml, ..page_options(&root, &directory, base) };
         let href = format!("file:///{}", file.replace('\\', "/"));
         Ok(Some(LiveSite::from_html(options, root, directory, href, &decode_text(&bytes), Some(no_scrolling), width, height)))
     }
@@ -303,8 +305,8 @@ impl LiveSite {
         &self.root
     }
 
-    /// Whether the page is compiled for the dark colour scheme (the page's choice, else the platform's): what its
-    /// scripts' `matchMedia('(prefers-color-scheme: dark)')` answers, as its style sheets do.
+    /// Whether the page is compiled for a dark colour scheme (`prefers-color-scheme`): its options' choice, else the
+    /// system's, as the compiler answers its media queries.
     pub fn color_scheme_dark(&self) -> bool {
         self.options.color_scheme_dark.unwrap_or_else(lilyframe_compiler::site::platform_dark)
     }

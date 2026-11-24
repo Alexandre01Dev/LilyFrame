@@ -25,4 +25,5 @@ pub mod ui;
 mod ui_gen;
 pub mod validity;
 pub mod values;
+pub mod xhtml;
 pub mod zlib;

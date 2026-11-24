@@ -444,6 +444,13 @@ in double, rounding half to even), transparent pixels bled from their neighbours
 - **SVG images of a page compiled in the process** (`--site`, an iframe's page): read from their file or `data:` URL
   the first time (`ImageStore`), drawn at each size they are shown at; a bundle's page takes the bundle's pictures
   first and draws a size the bundle does not carry the same way.
+- **Inline svgs sized by CSS** (the C# host's 0e5a24f9): an SVG with no width, height nor view box (Bootstrap's
+  placeholders) is kept, 300×150 where a natural size is needed, and drawn in the box it fills, a user unit to a CSS
+  pixel (`svg::render_in`: an SVG image is asked for as `address|PWxPH|WxH`, its pixels and that box); a shape's
+  lengths in percent are of the viewport (SVG 2 §8.9: `<rect width="100%" height="100%">` was empty); the compiler
+  resolves `var()` in an inline svg's attributes and CSS fill with the svg's custom properties. bs5-carousel 45.72 to
+  97.07 % against LilyFrameDesktop with `--site`, bs4-album 73.41 to 97.42, bs5-album 76.17 to 98.76, bs5-masonry 83.60
+  to 100.00.
 - **Checkboxes and radio buttons** (the C# LilyTogglePainter): their SVG at rest, under the pointer or pressed, checked
   or not, disabled or not, drawn at the device's density (`Host::texture`); a click toggles a checkbox, checks a radio
   button and unchecks the others of its group, and a click on a label does it to its control (its `for`'s, else the
@@ -495,7 +502,10 @@ what is left being checkboxes, radio buttons and SVG images. The `iframe` page a
 Then, through `lilyframe_host::scripts` (shared, behind the `JsWorld` trait a host implements):
 
 - **After the first frame**: the DOM goes to `__lily_load`, the bundle's bytecode envelopes to `lfjs_load_bytecode`,
-  then `__lily_run` runs the scripts.
+  then `__lily_run` runs the scripts. The load gives the colour scheme the page was compiled for (`colorScheme`: a
+  `--site` page's options, else the system's; a bundle, the system's, as LilyFrameDesktop compiles one; the C# host's
+  8fc8de90): `matchMedia('(prefers-color-scheme: dark)')` answers as the style sheets, and a page that picks its theme
+  in script (Bootstrap's color-modes.js: bs5-album) is drawn dark on a dark system, as Edge draws it.
 - **Each frame**: `__lily_pump(now)` runs the timers due, `requestAnimationFrame` among them; the window wakes when the
   next one is due.
 - **Input**: presses and releases become `mousedown`, `mouseup` and `click` on the element under the pointer; keys

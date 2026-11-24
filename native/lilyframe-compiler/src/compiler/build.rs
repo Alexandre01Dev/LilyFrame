@@ -56,9 +56,11 @@ impl Compilation {
             if let Some(kept) = self.kept(element) {
                 return kept;
             }
-            // Under an element now shown or no longer (display: none), what is under it is built again: it was built
-            // hidden, or must be now, whatever its own values.
-            if self.hidden_elements.contains(&element) != hidden {
+            // Under an element shown again (no display: none above it any more), what is under it is built again whatever
+            // its own values: it was built hidden (no struts, nothing noted). Under one now hidden, what nothing else
+            // changes keeps its node, as the C# host keeps it: it is not drawn, and a width pass rebuilding it hidden
+            // gave a navbar's collapsed items records without their strut (sb-grayscale's MDIA no longer the C#'s).
+            if self.hidden_elements.contains(&element) && !hidden {
                 self.pass.as_mut().unwrap().inherit_changed.insert(element);
             }
         }
@@ -189,9 +191,6 @@ impl Compilation {
             }
             if sized && tag == "canvas" {
                 paint.insert("<canvas> pictures (drawn by scripts)".into());
-            }
-            if sized && tag == "svg" {
-                paint.insert("inline <svg> pictures".into());
             }
         }
         // A replaced element is sent as one (the core's REPLACED content, document ABI 35): the core gives a block-level one its
@@ -326,6 +325,13 @@ impl Compilation {
             laid_out,
             UiDisplay::Block | UiDisplay::FlowRoot | UiDisplay::Inline | UiDisplay::InlineBlock | UiDisplay::TableCell | UiDisplay::TableCaption | UiDisplay::Contents
         );
+        // Text in a table, a row or a row group flows in the lines of the anonymous cell around it (CSS 2.1 §17.2.1): its
+        // spaces kept at its ends, and white space beside it with it ("Cell 1 <script/> Cell 2" is "Cell 1 Cell 2", as in
+        // Edge).
+        let in_table = matches!(
+            laid_out,
+            UiDisplay::Table | UiDisplay::InlineTable | UiDisplay::TableRow | UiDisplay::TableRowGroup | UiDisplay::TableHeaderGroup | UiDisplay::TableFooterGroup
+        );
         // In lines, even white space alone between elements is a run.
         let runs = has_elements && (has_text || flows && !inside && children_ids.iter().any(|&ch| self.dom[ch].is_text()));
         if has_text && (!has_elements || runs) && !inside {
@@ -438,7 +444,7 @@ impl Compilation {
         }
         if has_text && !has_elements {
             let joined: String = children_ids.iter().map(|&ch| text_of_child(&self.dom, ch)).collect();
-            let t = text_of(pre_text(&tag, &joined), &c.white_space, flows);
+            let t = text_of(pre_text(&tag, &joined, self.options.xhtml), &c.white_space, flows || in_table);
             children.push(self.text_leaf(&t, &c));
         }
         for (k, &child) in children_ids.iter().enumerate() {
@@ -448,10 +454,10 @@ impl Compilation {
             } else if runs {
                 // In lines, a space between elements is a space; in a flex container, white space alone makes no item.
                 let t = text_of_child(&self.dom, child);
-                let keep = if flows || preserves { !t.is_empty() } else { !is_collapsible(&t) };
+                let keep = if flows || in_table || preserves { !t.is_empty() } else { !is_collapsible(&t) };
                 if keep {
-                    let raw = if k == 0 { pre_text(&tag, &t).to_string() } else { t };
-                    let shown = text_of(&raw, &c.white_space, flows);
+                    let raw = if k == 0 { pre_text(&tag, &t, self.options.xhtml).to_string() } else { t };
+                    let shown = text_of(&raw, &c.white_space, flows || in_table);
                     children.push(self.text_leaf(&shown, &c));
                 }
             }
@@ -1065,7 +1071,8 @@ fn anonymous_table_boxes(tree: &mut Tree, parent: UiDisplay, children: &mut Vec<
     }
 }
 
-/// Each run of children that pass the test (white space between them included) in one anonymous box.
+/// Each run of children that pass the test in one anonymous box, with the white space and the hidden elements between
+/// them: a display: none element (a <script>) makes no box, so it does not end a run (CSS 2.1 §17.2.1).
 fn wrap(tree: &mut Tree, children: &mut Vec<NodeId>, part: &dyn Fn(&Tree, NodeId) -> bool, display: UiDisplay, name: &str) {
     let mut i = 0;
     while i < children.len() {
@@ -1077,7 +1084,10 @@ fn wrap(tree: &mut Tree, children: &mut Vec<NodeId>, part: &dyn Fn(&Tree, NodeId
         for j in i + 1..children.len() {
             if part(tree, children[j]) {
                 end = j;
-            } else if !tree[children[j]].text.as_deref().is_some_and(is_collapsible) {
+            } else if match tree[children[j]].text.as_deref() {
+                Some(blank) => !is_collapsible(blank),
+                None => tree[children[j]].style.display != UiDisplay::None,
+            } {
                 break;
             }
         }

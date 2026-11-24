@@ -353,7 +353,8 @@ struct FakeWorld {
 
 impl lilyframe_host::scripts::JsWorld for FakeWorld {
     fn call(&mut self, name: &str, arg: &str) -> Result<String, String> {
-        self.calls.push(format!("{name} {}", arg.len()));
+        // The load's argument kept whole (its colour scheme, its viewport), the others' lengths.
+        self.calls.push(if name == "__lily_load" { format!("{name} {arg}") } else { format!("{name} {}", arg.len()) });
         Ok(if name == "__lily_mutations" { self.records.pop().unwrap_or_else(|| "[]".into()) } else { String::new() })
     }
     fn run_jobs(&mut self) -> Result<(), String> {
@@ -386,6 +387,9 @@ fn scripts_change_a_text_in_place_and_count_what_needs_the_compiler() {
     };
     let scripts = lilyframe_host::scripts::Scripts::start(&mut world, &mut opened.view, &dom, &[], (400.0, 300.0));
     assert!(world.calls[0].starts_with("__lily_load"));
+    // The scripts' prefers-color-scheme: the system's for a bundle, as LilyFrameDesktop compiled it (the C# 8fc8de90).
+    let scheme = if lilyframe_compiler::site::platform_dark() { "dark" } else { "light" };
+    assert!(world.calls[0].contains(&format!("\"colorScheme\":\"{scheme}\"")), "{}", &world.calls[0][..120.min(world.calls[0].len())]);
     assert!(world.calls.iter().any(|c| c.starts_with("__lily_run")));
     assert_eq!(opened.view.page.nodes[3].text.as_deref(), Some("Bonjour wide world"));
     assert_eq!(scripts.texts_in_place, 1);

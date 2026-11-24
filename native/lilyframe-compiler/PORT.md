@@ -16,7 +16,9 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 
 | C# | Rust | State |
 |---|---|---|
-| `Html/HtmlDocument.cs` | `html.rs`, `entities.rs` (.NET's HtmlDecode table, dumped from the runtime) | ported |
+| `Html/HtmlDocument.cs` | `html.rs` | ported |
+| `Html/HtmlEntities.cs` | `entities.rs` (WHATWG's 2 231 names: a copy of the JS bridge's table, which the C# one is generated from) | ported |
+| `Html/XhtmlReader.cs` | `xhtml.rs` | ported |
 | `Css/CssParser.cs` | `css_parser.rs` | ported |
 | `Css/CssSelector.cs` | `selector.rs` (thread-local match state for the C# `[ThreadStatic]` fields) | ported |
 | `Css/CssCascade.cs`, `Css/CssCascade.States.cs` | `cascade.rs` (regexes written by hand) | ported |
@@ -33,7 +35,74 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
 
-## Checked (at 5c5d5bcb, document ABI 40)
+## Checked (at b09b54a9 and 41f7bb51)
+
+- A font shorthand with a var() is no longer dropped: `expand` keeps it whole; `apply_declarations` splits it right
+  after the custom properties (`compute::font_longhands`, shared with `expand`), in its place in the cascade, so a
+  longhand after it still wins; `apply` splits one it is given; invalid at computed-value time, it is unset. Logical
+  corner radii (`border-start-start-radius`…) are their physical corners, rtl swapping them. Tests:
+  `tests/font_shorthand_var.rs` (the C# FontShorthandVarTests).
+- Against LilyFrameDesktop at 41f7bb51: a page of logical radii (ltr, rtl, vertical-rl) and font shorthands with var(),
+  fx-variables-colors, orig-chat, orig-docs-code, orig-blog-longread, bulma-admin and bulma-kanban NODE, STAT and MDIA
+  identical.
+
+## Checked before (at 3b967bbd)
+
+- The browser's sheet (`ua.rs`) has HTML §15.3.5's `[dir]:dir(ltr), bdi:dir(ltr) { direction: ltr }` and the rtl rule:
+  dir="rtl" gives direction: rtl, not only :dir() selectors. `text-align: -webkit-match-parent` takes the parent's
+  alignment, its start and end in the parent's direction. `-webkit-text-decoration` and `-webkit-text-decoration-line`
+  read as `text-decoration(-line)`, the four prefixed properties ignored for layout. Tests: `tests/direction.rs` (the
+  C# HtmlCssBestEffortTests' two cases).
+- Against LilyFrameDesktop at 3b967bbd: typo-rtl, bs5-album-rtl, bs5-blog-rtl, bs5-cheatsheet-rtl and bs5-checkout-rtl
+  NODE, STAT and MDIA identical; bs5-dashboard-rtl's MDIA differs as bs5-dashboard's (the mobile buttons shown again
+  under 768 px, the C# host's to fix).
+
+## Checked before (at b233c516)
+
+- `compiler::compute::inline_svg` resolves `var()` in an inline svg's attributes and its CSS fill with the svg's custom
+  properties (the C# InlineSvg's `Resolved`, 0e5a24f9); "not drawn: inline <svg> pictures" is no longer noted (b233c516).
+  Tests: `tests/inline_svg.rs` (the C# InlineSvgTests' compiler cases).
+- Against LilyFrameDesktop at b233c516: bs5-carousel, bs4-album, bs5-album, bs5-album-rtl, bs5-masonry and bs5-blog
+  NODE, STAT and MDIA identical.
+
+## Checked before (at 497f28bf)
+
+- An installed family's weights matched as DirectWrite does on Windows (`CompileOptions::weight_matching`,
+  `WeightMatching::DirectWrite` by default there, `Css` elsewhere): the nearest weight, on a tie the lighter below 400
+  and the heavier from it (Segoe UI 500 is Semibold, 750 Bold). Tests: the C# FontWeightTests' cases
+  (`tests/font_weight.rs`).
+- Against LilyFrameDesktop at 497f28bf: a page of Segoe UI's weights from 1 to 1000 (system-ui, Arial and Georgia
+  between their faces), bootstrap-cheatsheet, bs5-checkout and bs5-pricing NODE, STAT and MDIA identical.
+- bs5-dashboard's MDIA differs, NODE and STAT identical: its navbar's mobile buttons (under `d-md-none`, built hidden at
+  1000 px) shown again under 768 px are built again here (their strut, their icons' size), where the C# host's width
+  pass keeps the hidden nodes (LilyFrameDesktop compiled at 1000 px and narrowed to 600 px loses them; compiled at 600
+  px it has them). The C# host's to fix (rebuild what is under an element shown again, as `build` does here).
+
+## Checked before (at 500e0526, lf-lily-unified 1f8a37c9)
+
+- Character references as the HTML Standard reads them (`html::decode`, `decode_with` for attributes; §13.2.5.72-80):
+  the longest name of WHATWG's table, legacy names without their semicolon except in an attribute before a letter, a
+  digit or `=`, numbers with an optional semicolon, Windows-1252's characters for 0x80-0x9F, U+FFFD for 0, surrogates
+  and past U+10FFFF. Tests: the C# HtmlCharacterReferenceTests' 18 cases (`html::tests`).
+- Against LilyFrameDesktop at 1f8a37c9: a character reference page (names old and new, legacy ones in text and in
+  attributes, numbers, astral and invisible characters, a selector naming an attribute with one) and bs5-masonry
+  (`&lcub;`, `&rcub;`) NODE, STAT and MDIA identical.
+
+## Checked before (at a7577b4c, lf-lily-unified a3397ec2)
+
+- XHTML (`.xht`, `.xhtml`: `site::is_xhtml`, a file iframe too, a srcdoc never) read as XML (`xhtml.rs`): the tree as
+  written, `/>` closing any element, a style's or script's text its character data (entities decoded, CDATA as
+  written, comments out), attribute values normalized; elements outside XHTML, SVG and MathML foreign (`Element::tag`
+  `{ns}local`, `local_name`, `namespace`): type selectors, the rule index and the ancestor filter read the local name,
+  the browser's stylesheet and the style attribute skip them; a pre's first line break kept. Tables: a display: none
+  child no longer ends a run of anonymous cells or rows, text directly in a table, row or row group collapsed as in a
+  line. Tests: `xhtml::tests` (3).
+- Against LilyFrameDesktop at a3397ec2: an XHTML test page (a doctype with an internal subset, entities and CDATA in
+  style sheets, an XML comment in one, a foreign element with a style attribute, one in no namespace, prefixed SVG, an
+  empty div that does not close its paragraph, a script between two cells, text in a table, a pre's first line break,
+  normalized attributes) NODE, STAT and MDIA identical.
+
+## Checked before (at 5c5d5bcb, document ABI 40)
 
 - `UiStyle` at 936 bytes (`text_indent`, `word_spacing`, `font_kerning`, `text_reserved`). text-indent on every box
   (`compiler::build::text_indent_of`: points or a percentage, any sign; a calc() or a keyword refused), word-spacing on

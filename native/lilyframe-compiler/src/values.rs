@@ -49,6 +49,12 @@ pub fn logical_to_physical_in(property: &str, writing_mode: &str, direction: &st
 /// Logical properties in a horizontal, left-to-right page, and Chromium's aliases.
 pub fn logical_to_physical(property: &str) -> &str {
     match property {
+        // Logical corner radii (CSS Logical 1 §4.6): border-<block>-<inline>-radius (rtl swaps them above; the C# host's
+        // 41f7bb51).
+        "border-start-start-radius" => "border-top-left-radius",
+        "border-start-end-radius" => "border-top-right-radius",
+        "border-end-start-radius" => "border-bottom-left-radius",
+        "border-end-end-radius" => "border-bottom-right-radius",
         // Chromium's alias of the decoration shorthand.
         "-webkit-text-decoration" => "text-decoration",
         // Chromium's aliases of transforms, animations and transitions.
@@ -522,9 +528,10 @@ pub fn text_of(text: &str, white_space: &str, flows: bool) -> String {
     }
 }
 
-/// The text of a `<pre>` or `<listing>`: a line break right after the start tag is dropped.
-pub fn pre_text<'a>(tag: &str, text: &'a str) -> &'a str {
-    if tag != "pre" && tag != "listing" {
+/// The text of a `<pre>` or `<listing>`: a line break right after the start tag is dropped (HTML's parsing rule; an
+/// XHTML page read as XML keeps it, as Edge's XML parser does).
+pub fn pre_text<'a>(tag: &str, text: &'a str, xml: bool) -> &'a str {
+    if xml || tag != "pre" && tag != "listing" {
         return text;
     }
     text.strip_prefix("\r\n").or_else(|| text.strip_prefix('\n')).unwrap_or(text)

@@ -2080,7 +2080,9 @@ impl View {
                 key = format!("{}|{pw}x{ph}|{w}x{h}", image.address);
             } else if host.is_svg(&image.address) {
                 let (pw, ph) = (round(w * density).max(1.0) as u32, round(h * density).max(1.0) as u32);
-                let at_size = format!("{}|{pw}x{ph}", image.address);
+                // Its pixels and the CSS size of the box it fills: an svg with no view box nor size is drawn in that box, a
+                // user unit to a CSS pixel.
+                let at_size = format!("{}|{pw}x{ph}|{w}x{h}", image.address);
                 if host.has_image(&at_size) {
                     (key, sized) = (at_size, true);
                 }

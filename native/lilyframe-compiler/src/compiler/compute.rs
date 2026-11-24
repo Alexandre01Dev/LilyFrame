@@ -270,7 +270,14 @@ impl Compilation {
         // The page's fill on the svg, from the cascade (presentation attributes lose to it).
         let inline = self.dom[svg].attr("style").map(str::to_string);
         let cascaded = self.cascade.cascade(&self.dom, svg, inline.as_deref(), &mut Vec::new());
-        let fill = cascaded.iter().rev().find(|d| d.declaration.property == "fill").map(|d| d.declaration.value.trim().to_string());
+        // A value naming the page's custom properties (fill="var(--bs-secondary-color)", Bootstrap's theme colours) takes
+        // their values here, as Edge resolves them: the SVG renderer reads plain colours (the C# host's 0e5a24f9).
+        let custom = c.custom.clone();
+        let fill = cascaded
+            .iter()
+            .rev()
+            .find(|d| d.declaration.property == "fill")
+            .map(|d| resolved(d.declaration.value.trim(), &custom));
         let by_id = self.elements_by_id.as_ref().unwrap();
         let mut markup = String::new();
         fn write(
@@ -282,6 +289,7 @@ impl Compilation {
             color: &str,
             fill: &Option<String>,
             referenced: &[String],
+            custom: &crate::computed::CustomProperties,
             markup: &mut String,
         ) {
             let el = &dom[e];
@@ -315,7 +323,7 @@ impl Compilation {
                 markup.push(' ');
                 markup.push_str(attribute);
                 markup.push_str("=\"");
-                markup.push_str(&html_encode(&replace_current_color(value, color)));
+                markup.push_str(&html_encode(&replace_current_color(&resolved(value, custom), color)));
                 markup.push('"');
             }
             if root {
@@ -331,20 +339,20 @@ impl Compilation {
                 for id in referenced {
                     if let Some(&target) = by_id.get(id) {
                         if !is_inside(dom, target, svg) {
-                            write(dom, by_id, target, false, svg, color, fill, referenced, markup);
+                            write(dom, by_id, target, false, svg, color, fill, referenced, custom, markup);
                         }
                     }
                 }
                 markup.push_str("</defs>");
             }
             for &child in &el.children {
-                write(dom, by_id, child, false, svg, color, fill, referenced, markup);
+                write(dom, by_id, child, false, svg, color, fill, referenced, custom, markup);
             }
             markup.push_str("</");
             markup.push_str(tag);
             markup.push('>');
         }
-        write(&self.dom, by_id, svg, true, svg, &color, &fill, &referenced, &mut markup);
+        write(&self.dom, by_id, svg, true, svg, &color, &fill, &referenced, &custom, &mut markup);
         let address = format!("data:image/svg+xml,{}", escape_data_string(&markup));
         let mut image = Image::new(&address);
         image.size = "100% 100%".into();
@@ -485,6 +493,12 @@ impl Compilation {
         if available.is_empty() {
             return fallback;
         }
+        // On Windows, as DirectWrite matches them (Edge leaves installed fonts to it): the nearest weight, on a tie the
+        // lighter below 400 and the heavier from it (the first of equals, as LINQ's stable OrderBy).
+        if self.options.weight_matching == super::WeightMatching::DirectWrite {
+            let nearest = available.iter().min_by_key(|w| ((w.1 - weight).abs(), if weight < 400 { w.1 } else { -w.1 }));
+            return nearest.map_or(fallback, |w| w.0.clone());
+        }
         // Stable orderings, as LINQ's OrderBy and OrderByDescending.
         let up = |filter: &dyn Fn(i32) -> bool| {
             let mut v: Vec<&(String, i32)> = available.iter().filter(|w| filter(w.1)).collect();
@@ -555,7 +569,8 @@ impl Compilation {
         let mut c = Computed::inherit(parent);
         self.uses_viewport = false;
         let mut pseudo: Vec<(String, Cascaded)> = Vec::new();
-        let inline = self.dom[element].attr("style").map(str::to_string);
+        // A foreign element's style attribute is no style (only HTML, SVG and MathML elements take one).
+        let inline = if self.dom[element].is_foreign() { None } else { self.dom[element].attr("style").map(str::to_string) };
         let declarations = self.cascade.cascade(&self.dom, element, inline.as_deref(), &mut pseudo);
         check_pseudo_elements(&pseudo, sink);
         let webkit_scrollbar = webkit_scrollbar_width(&pseudo, sink);
@@ -736,7 +751,6 @@ fn check_pseudo_elements(pseudo: &[(String, Cascaded)], sink: &mut HashSet<Strin
 /// The `font` shorthand into its longhands, and the two-sided logical borders into the physical sides.
 pub(crate) fn expand(declarations: Vec<Declaration>, sink: &mut HashSet<String>, warnings: &mut HashSet<String>) -> Vec<Declaration> {
     let mut list = Vec::with_capacity(declarations.len());
-    let with = |d: &Declaration, property: &str, value: &str| Declaration { property: property.to_string(), value: value.to_string(), important: d.important };
     for d in declarations {
         if let Some(sides) = logical_border(&d) {
             list.extend(sides);
@@ -746,42 +760,51 @@ pub(crate) fn expand(declarations: Vec<Declaration>, sink: &mut HashSet<String>,
             list.push(d);
             continue;
         }
-        let value = super::lower_invariant(d.value.trim());
-        if value.contains("var(") {
-            sink.insert("font: var(…)".into());
+        // With a var(), split once its values are known (when applied, in the cascade's order: font_longhands).
+        if d.value.to_ascii_lowercase().contains("var(") {
+            list.push(d);
             continue;
         }
-        if WIDE_KEYWORDS.contains(&value.as_str()) {
-            for p in ["font-style", "font-weight", "font-size", "line-height", "font-family", "font-kerning"] {
-                list.push(with(&d, p, &value));
-            }
-            continue;
+        if let Some(longhands) = font_longhands(&d, &d.value, sink, warnings) {
+            list.extend(longhands);
         }
-        let Some(m) = font_shorthand(&value) else {
-            if font_shorthand(&format!("{value} a")).is_some() {
-                warnings.insert(format!("{}font: {value}", super::INVALID_PREFIX));
-            } else {
-                sink.insert(format!("font: {value}"));
-            }
-            continue;
-        };
-        let (mut style, mut weight) = ("normal".to_string(), "normal".to_string());
-        for word in m.pre.split(' ').filter(|w| !w.is_empty()) {
-            if word == "italic" || word == "oblique" {
-                style = word.to_string();
-            } else if matches!(word, "bold" | "bolder" | "lighter") || crate::number::parse_int(word).is_some() {
-                weight = word.to_string();
-            }
-        }
-        list.push(with(&d, "font-style", &style));
-        list.push(with(&d, "font-weight", &weight));
-        list.push(with(&d, "font-size", m.size));
-        list.push(with(&d, "line-height", m.line_height.unwrap_or("normal")));
-        list.push(with(&d, "font-family", m.family.trim()));
-        // The shorthand resets its other longhands too (CSS Fonts 4 §2.8): font-kerning among those compiled.
-        list.push(with(&d, "font-kerning", "auto"));
     }
     list
+}
+
+/// The font shorthand's longhands (CSS Fonts 4 §2.8), every one of them set (the shorthand resets the others too:
+/// font-kerning among those compiled); None when the value is not one (reported: a size without a family is invalid,
+/// dropped as Edge drops it, font: 20px/1). The C# `FontLonghands` (b09b54a9).
+pub(crate) fn font_longhands(d: &Declaration, text: &str, sink: &mut HashSet<String>, warnings: &mut HashSet<String>) -> Option<Vec<Declaration>> {
+    let with = |property: &str, value: &str| Declaration { property: property.to_string(), value: value.to_string(), important: d.important };
+    let value = super::lower_invariant(text.trim());
+    if WIDE_KEYWORDS.contains(&value.as_str()) {
+        return Some(["font-style", "font-weight", "font-size", "line-height", "font-family", "font-kerning"].iter().map(|p| with(p, &value)).collect());
+    }
+    let Some(m) = font_shorthand(&value) else {
+        if font_shorthand(&format!("{value} a")).is_some() {
+            warnings.insert(format!("{}font: {value}", super::INVALID_PREFIX));
+        } else {
+            sink.insert(format!("font: {value}"));
+        }
+        return None;
+    };
+    let (mut style, mut weight) = ("normal".to_string(), "normal".to_string());
+    for word in m.pre.split(' ').filter(|w| !w.is_empty()) {
+        if word == "italic" || word == "oblique" {
+            style = word.to_string();
+        } else if matches!(word, "bold" | "bolder" | "lighter") || crate::number::parse_int(word).is_some() {
+            weight = word.to_string();
+        }
+    }
+    Some(vec![
+        with("font-style", &style),
+        with("font-weight", &weight),
+        with("font-size", m.size),
+        with("line-height", m.line_height.unwrap_or("normal")),
+        with("font-family", m.family.trim()),
+        with("font-kerning", "auto"),
+    ])
 }
 
 /// border-inline is border-left and border-right; border-block-width: 1px 3px the top's 1px and the bottom's 3px.
@@ -837,6 +860,16 @@ fn is_inside(dom: &crate::html::Dom, e: ElementId, ancestor: ElementId) -> bool 
         at = dom[x].parent;
     }
     false
+}
+
+/// A value with its `var()` replaced by the custom properties' values (unchanged when one is missing), as the C# InlineSvg's
+/// `Resolved`.
+fn resolved(value: &str, custom: &crate::computed::CustomProperties) -> String {
+    if value.to_ascii_lowercase().contains("var(") {
+        super::apply::substitute(value, custom, 0).unwrap_or_else(|| value.to_string())
+    } else {
+        value.to_string()
+    }
 }
 
 /// `Regex.Replace(value, "currentcolor", color, RegexOptions.IgnoreCase)`.
