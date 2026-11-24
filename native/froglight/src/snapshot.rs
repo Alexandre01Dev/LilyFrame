@@ -4,8 +4,9 @@
 //! The page's DOM as its scripts left it is compiled into a bundle (its picture only: `Bundle::write_page`) once it has
 //! settled the first time and when the window closes, in a cache folder, one file per site, page and window size. At
 //! the next start of the same page in a window of the same size, FrogLight opens that bundle (no scripts: a static
-//! page, tens of milliseconds) and draws it in place of the page until the page is as complete (nine tenths of the
-//! snapshot's nodes, then 300 ms without a structural change), the window resized, or 30 s gone. A capture never uses
+//! page, a few milliseconds) and draws it in place of the page until the page has settled (nine tenths of the
+//! snapshot's nodes and 300 ms without a structural change, or half and a second), a key or a press, the window
+//! resized, or 20 s gone. A capture never uses
 //! it. FROGLIGHT_STARTUP_SNAPSHOT=0 turns it off; LILYFRAME_CACHE sets the cache folder.
 
 use std::path::{Path, PathBuf};

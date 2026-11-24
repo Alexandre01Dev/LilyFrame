@@ -983,6 +983,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             (e.window_set_hidden_hint)(1);
         }
     }
+    sys::keep_window_while_busy();
     let window = unsafe { (e.window_create)(width, height, c(&title).as_ptr(), 0) };
     js::set_clipboard(e.glfw_get_clipboard, e.glfw_set_clipboard, window);
     if window < 0 {
@@ -1284,6 +1285,15 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         // The input goes to the page's DOM first, as a browser's does (its scripts may cancel it); the view gets what the
         // page did not take. Pointer moves reach the page once per frame (the last one), before anything else it does.
         let mut moved = false;
+        // A key or a press while the start-up snapshot is shown, once the page's scripts run: the page itself shown for
+        // it, and given it (before they run, a press over the snapshot is dropped below).
+        if splash.is_some()
+            && scripts.is_some()
+            && events.iter().any(|e| matches!(e, Event::Key(..) | Event::Char(..) | Event::Button(_, 1, _)))
+        {
+            println!("froglight: start-up snapshot shown until {:.2} s (input)", started.elapsed().as_secs_f64());
+            splash = None;
+        }
         for (index, &ev) in events.iter().enumerate() {
             if moved && !matches!(ev, Event::Move(..)) {
                 moved = false;
@@ -1739,15 +1749,21 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         if nodes != structure.0 {
             structure = (nodes, Instant::now());
         }
-        // The start-up snapshot drawn in place of the page until the page is as complete (its structure then settled),
-        // the window resized, or 30 s gone.
+        // The start-up snapshot drawn in place of the page until the page has settled, the window is resized, a key or
+        // a press comes, or 20 s have gone.
         let mut snapshot_done = None;
         if let Some(sp) = splash.as_mut() {
             let first = *splash_bounds.get_or_insert((bounds.w, bounds.h));
-            let complete =
-                scripts.is_some() && nodes * 10 >= sp.page.nodes.len() * 9 && structure.1.elapsed() >= Duration::from_millis(300);
+            // As complete as the snapshot and settled, or settled for a second at half of it: a snapshot taken with more
+            // open (an editor, a list) than the page starts with must not stay over it (VS Code: 1331 nodes against
+            // 906, the snapshot shown its whole 30 s).
+            let of = sp.page.nodes.len();
+            let settled = structure.1.elapsed();
+            let complete = scripts.is_some()
+                && ((nodes * 10 >= of * 9 && settled >= Duration::from_millis(300))
+                    || (nodes * 2 >= of && settled >= Duration::from_secs(1)));
             let resized = first != (bounds.w, bounds.h);
-            if complete || resized || started.elapsed() >= Duration::from_secs(30) {
+            if complete || resized || started.elapsed() >= Duration::from_secs(20) {
                 snapshot_done = Some((sp.page.nodes.len(), resized));
             } else {
                 list.clear();
