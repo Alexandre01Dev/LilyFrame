@@ -282,8 +282,34 @@ impl Compilation {
             .rev()
             .find(|d| d.declaration.property == "fill")
             .map(|d| resolved(d.declaration.value.trim(), &custom));
+        // The page's rules on what the svg holds (and on what its uses point to elsewhere): their SVG properties, as a
+        // style before the element's own, since Edge cascades the page's CSS into an inline svg and presentation
+        // attributes lose to it (sb-new-age's gradient stops take their stop-color from the page).
+        let mut walk: Vec<ElementId> = self.dom[svg].children.clone();
+        {
+            let by_id = self.elements_by_id.as_ref().unwrap();
+            walk.extend(referenced.iter().filter_map(|id| by_id.get(id).copied()).filter(|&t| !is_inside(&self.dom, t, svg)));
+        }
+        let mut page_styles: std::collections::HashMap<ElementId, String> = std::collections::HashMap::new();
+        while let Some(e) = walk.pop() {
+            if self.dom[e].is_text() || self.dom[e].tag == "script" || self.dom[e].tag == "foreignobject" {
+                continue;
+            }
+            walk.extend(self.dom[e].children.iter().copied());
+            let cascaded = self.cascade.cascade(&self.dom, e, None, &mut Vec::new());
+            let mut parts: Vec<String> = Vec::new();
+            for property in SVG_PAGE_PROPERTIES {
+                if let Some(d) = cascaded.iter().rev().find(|d| d.declaration.property == property) {
+                    parts.push(format!("{property}:{}", replace_current_color(&resolved(d.declaration.value.trim(), &custom), &color)));
+                }
+            }
+            if !parts.is_empty() {
+                page_styles.insert(e, parts.join(";"));
+            }
+        }
         let by_id = self.elements_by_id.as_ref().unwrap();
         let mut markup = String::new();
+        #[allow(clippy::too_many_arguments)]
         fn write(
             dom: &crate::html::Dom,
             by_id: &std::collections::HashMap<String, ElementId>,
@@ -294,9 +320,11 @@ impl Compilation {
             fill: &Option<String>,
             referenced: &[String],
             custom: &crate::computed::CustomProperties,
+            page_styles: &std::collections::HashMap<ElementId, String>,
             markup: &mut String,
         ) {
             let el = &dom[e];
+            let page_style = if root { None } else { page_styles.get(&e) };
             if el.is_text() {
                 markup.push_str(&html_encode(el.text.as_deref().unwrap_or("")));
                 return;
@@ -319,6 +347,9 @@ impl Compilation {
                 if root && matches!(name.as_str(), "xmlns" | "style" | "width" | "height" | "class") {
                     continue;
                 }
+                if page_style.is_some() && name == "style" {
+                    continue;
+                }
                 let attribute = match name.as_str() {
                     "viewbox" => "viewBox",
                     "preserveaspectratio" => "preserveAspectRatio",
@@ -337,26 +368,37 @@ impl Compilation {
                     markup.push('"');
                 }
             }
+            if let Some(page) = page_style {
+                // The page's declarations, then the element's own style (which wins over them).
+                let own = el.attr("style").map(|s| replace_current_color(&resolved(s, custom), color));
+                let style = match own {
+                    Some(own) => format!("{page};{own}"),
+                    None => page.clone(),
+                };
+                markup.push_str(" style=\"");
+                markup.push_str(&html_encode(&style));
+                markup.push('"');
+            }
             markup.push('>');
             if root && !referenced.is_empty() {
                 markup.push_str("<defs>");
                 for id in referenced {
                     if let Some(&target) = by_id.get(id) {
                         if !is_inside(dom, target, svg) {
-                            write(dom, by_id, target, false, svg, color, fill, referenced, custom, markup);
+                            write(dom, by_id, target, false, svg, color, fill, referenced, custom, page_styles, markup);
                         }
                     }
                 }
                 markup.push_str("</defs>");
             }
             for &child in &el.children {
-                write(dom, by_id, child, false, svg, color, fill, referenced, custom, markup);
+                write(dom, by_id, child, false, svg, color, fill, referenced, custom, page_styles, markup);
             }
             markup.push_str("</");
             markup.push_str(tag);
             markup.push('>');
         }
-        write(&self.dom, by_id, svg, true, svg, &color, &fill, &referenced, &custom, &mut markup);
+        write(&self.dom, by_id, svg, true, svg, &color, &fill, &referenced, &custom, &page_styles, &mut markup);
         let address = format!("data:image/svg+xml,{}", escape_data_string(&markup));
         let mut image = Image::new(&address);
         image.size = "100% 100%".into();
@@ -865,6 +907,34 @@ fn view_box_ratio(view_box: Option<&str>) -> f64 {
         _ => 0.0,
     }
 }
+
+/// The SVG properties an inline svg's elements take from the page's rules (`inline_svg`), in the order they are written.
+const SVG_PAGE_PROPERTIES: [&str; 24] = [
+    "fill",
+    "fill-opacity",
+    "fill-rule",
+    "stroke",
+    "stroke-width",
+    "stroke-opacity",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "stroke-miterlimit",
+    "stop-color",
+    "stop-opacity",
+    "opacity",
+    "display",
+    "visibility",
+    "clip-rule",
+    "font-family",
+    "font-size",
+    "font-weight",
+    "font-style",
+    "text-anchor",
+    "dominant-baseline",
+    "letter-spacing",
+];
 
 fn is_inside(dom: &crate::html::Dom, e: ElementId, ancestor: ElementId) -> bool {
     let mut at = Some(e);
