@@ -268,6 +268,16 @@ pub struct View {
     pub(crate) drag_start_scroll: f32,
     pub(crate) arrow_pressed: Instant,
     pub(crate) arrow_repeated: Instant,
+    // Date and time inputs (dates.rs): the one the keyboard is in, its part (a field's index, -1 its indicator), the part a
+    // press chose before the focus reached it, the highlighted field's text colour, what is being typed, the values to
+    // tell the page's scripts.
+    pub(crate) date_node: Option<usize>,
+    pub(crate) date_part: i32,
+    pub(crate) date_pressed_part: Option<i32>,
+    pub(crate) date_text_rgba: u32,
+    pub(crate) date_typing: lilyframe_compiler::dates::DateTyping,
+    pub(crate) form_inputs: Vec<(usize, String)>,
+    pub(crate) dates_touched: Vec<usize>,
     // Fields.
     pub(crate) editing: Option<usize>,
     pub(crate) caret_shown: Instant,
@@ -630,6 +640,13 @@ impl View {
             drag_start_scroll: 0.0,
             arrow_pressed: now,
             arrow_repeated: now,
+            date_node: None,
+            date_part: 0,
+            date_pressed_part: None,
+            date_text_rgba: 0,
+            date_typing: Default::default(),
+            form_inputs: Vec::new(),
+            dates_touched: Vec::new(),
             editing: None,
             caret_shown: now,
             reveal_caret: false,
@@ -1691,6 +1708,10 @@ impl View {
         }
         if outlines {
             self.outlined = None;
+        }
+        // Date inputs the user changed or focused: their fields' texts and highlight back over what was restyled.
+        if !self.dates_touched.is_empty() {
+            self.redo_dates();
         }
         true
     }
@@ -2970,14 +2991,30 @@ impl View {
         if node.control == Control::Select {
             self.paint_chevron(host, list, rect, if node.disabled { 0x1010104D } else { 0x000000FF }, scale);
         }
-        let ring = if Some(n) == self.editing {
-            node.field.as_ref().and_then(|f| f.focus).is_some_and(|f| f.3)
+        // A field's focus ring two pixels inside its border box, over its frame (Edge 158); a button's or a list's outside;
+        // a date input's indicator's inside the indicator (outline: 2px solid, offset -2px) when it has the focus.
+        if node.date_input.is_some() {
+            if let Some((_, part)) = self.date_focus().filter(|&(d, _)| d == n) {
+                if part >= 0 {
+                    list.ring(rect, FOCUS_RING, 2.0, CONTROL_RADIUS);
+                } else if let Some(i) = node.children.iter().copied().find(|&c| self.page.nodes[c].name.as_deref() == Some("::-webkit-calendar-picker-indicator"))
+                    && let (Some(ib), Some(nb)) = (self.doc.box_of(i), self.doc.box_of(n))
+                {
+                    // On whole pixels (C#'s MathF.Round: half away from zero, as f32::round).
+                    let (x0, y0) = ((rect.x + (ib.x - nb.x) as f32).round(), (rect.y + (ib.y - nb.y) as f32).round());
+                    let (x1, y1) = ((rect.x + (ib.x - nb.x + ib.width) as f32).round(), (rect.y + (ib.y - nb.y + ib.height) as f32).round());
+                    list.ring(Rect::new(x0, y0, x1 - x0, y1 - y0), FOCUS_RING, 2.0, 0.0);
+                }
+            }
+        } else if Some(n) == self.editing {
+            if node.field.as_ref().and_then(|f| f.focus).is_some_and(|f| f.3) {
+                list.ring(rect, FOCUS_RING, 2.0, CONTROL_RADIUS);
+            }
         } else {
             let (focused, visible) = self.doc.focused();
-            matches!(node.control, Control::Button | Control::Select) && !node.page_look && focused == Some(n) && visible
-        };
-        if ring {
-            list.ring(Rect::new(rect.x - 2.0, rect.y - 2.0, rect.w + 4.0, rect.h + 4.0), FOCUS_RING, 2.0, CONTROL_RADIUS + 2.0);
+            if matches!(node.control, Control::Button | Control::Select) && !node.page_look && focused == Some(n) && visible {
+                list.ring(Rect::new(rect.x - 2.0, rect.y - 2.0, rect.w + 4.0, rect.h + 4.0), FOCUS_RING, 2.0, CONTROL_RADIUS + 2.0);
+            }
         }
     }
 

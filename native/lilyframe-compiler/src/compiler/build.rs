@@ -468,7 +468,6 @@ impl Compilation {
                 shrink: 1.0,
                 min_width: px(0.0),
                 overflow: UiOverflow::Hidden,
-                padding: UiEdgeLengths::new(px(0.0), px(1.0), px(0.0), px(1.0)),
                 ..UiStyle::initial()
             });
             edit.name = Some("::-webkit-datetime-edit".into());
@@ -487,7 +486,9 @@ impl Compilation {
                 date_pattern,
                 time_pattern,
                 e.attr("max").unwrap_or("").trim(),
+                e.attr("min").unwrap_or("").trim(),
             );
+            let mut date_fields: Vec<crate::dates::DateField> = Vec::new();
             for part in parts {
                 let mut widest: f64 = 0.0;
                 for candidate in &part.widths {
@@ -501,7 +502,8 @@ impl Compilation {
                 }
                 let mut field = Node::new(UiStyle {
                     display: UiDisplay::InlineBlock,
-                    padding: UiEdgeLengths::new(px(1.0), px(0.0), px(1.0), px(0.0)),
+                    // 1 px around its text, its focus highlight's box (Edge's shadow tree), the line 1 px above and below.
+                    padding: UiEdgeLengths::new(px(1.0), px(1.0), px(1.0), px(1.0)),
                     ..UiStyle::initial()
                 });
                 field.name = Some("::-webkit-datetime-edit-field".into());
@@ -509,6 +511,17 @@ impl Compilation {
                 let field = self.tree.add_node(field);
                 self.tree.add(field, &[leaf]);
                 self.tree.add(edit, &[field]);
+                date_fields.push(crate::dates::DateField {
+                    kind: part.field.unwrap_or("day"),
+                    minimum: part.minimum,
+                    maximum: part.maximum,
+                    step: part.step,
+                    step_base: part.step_base,
+                    placeholder: part.placeholder.clone(),
+                    symbols: part.symbols.clone(),
+                    value: part.value,
+                    node: Some(field),
+                });
             }
             // The indicator (Edge 158's shadow tree, at 10, 13.33, 20 and 26.67 px): a calendar's content box 1em, a clock's
             // 1.2em and 8 px from the fields, both 2 px of padding; its Fluent icon drawn in a square of whole pixels at its
@@ -543,6 +556,15 @@ impl Compilation {
             });
             let indicator = self.tree.add_node(indicator);
             self.tree.add(node, &[edit, indicator]);
+            // Its fields as Chromium edits them, and its value as they make it.
+            let mut date = crate::dates::DateInput {
+                ty: date_type.clone(),
+                read_only: self.dom[element].has_attr("readonly"),
+                value: String::new(),
+                fields: date_fields,
+            };
+            date.value = date.value_of_fields();
+            self.tree[node].date_input = Some(Box::new(date));
             return node;
         }
         if !inside && tag == "input" && is_button(&self.dom, element) {
