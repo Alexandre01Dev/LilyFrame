@@ -10732,3 +10732,33 @@ fn an_inline_absolute_child_starts_where_its_line_s_content_before_it_ends() {
         assert_eq!(rects[2].0, x, "inline: {inline}");
     }
 }
+
+/// A space at the end of the last line goes, even before an inline box's end padding (as Chromium; Edge 158, WPT
+/// CSS2 `inline-formatting-context-007`): a span with 100 of end padding holding "ab " at the block's end is 116 wide,
+/// not 120.
+#[test]
+fn a_space_before_an_inline_box_s_end_edges_at_the_run_s_end_goes() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut block = sized(400.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.position = Position::Static;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let mut span = Style::default();
+    span.layout.display = Display::Block;
+    span.layout.inline = true;
+    span.layout.padding.right = Length::Points(100.0);
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, block),
+            insert(Some(0), span),
+            insert(Some(1), inline_level(text_leaf(Style::default(), font, &mut text, "ab "))),
+        ],
+        &text,
+    );
+    assert_eq!(rects_of(&document, &ids)[1].2, 116.0);
+}
