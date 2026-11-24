@@ -111,7 +111,7 @@ impl Compilation {
     }
 
     /// The nearest element at or above `e` that has a node; None when nothing of it is drawn (the head's elements).
-    fn with_node(&self, e: ElementId) -> Option<ElementId> {
+    pub(super) fn with_node(&self, e: ElementId) -> Option<ElementId> {
         let mut at = Some(e);
         while let Some(x) = at {
             if x == DOCUMENT {

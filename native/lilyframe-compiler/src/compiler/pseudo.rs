@@ -48,7 +48,14 @@ impl Compilation {
         let mut not_drawn = HashSet::new();
         let mut p = Computed::inherit(c);
         let expanded = expand(declarations.clone(), &mut sink, &mut self.warnings);
+        // Its lengths in viewport units are its element's (a resize restyles it: h5up-forty's `width: calc(100vw + 3em)`
+        // kept the width it had at the last width a media condition flipped at). The C# Generated.
+        let before = std::mem::replace(&mut self.uses_viewport, false);
         self.apply_declarations(&mut p, c, &expanded, &mut sink, &mut not_drawn, false);
+        if self.uses_viewport && self.options.states {
+            self.viewport_elements.insert(element);
+        }
+        self.uses_viewport |= before;
         if p.display == "none" {
             return None;
         }
