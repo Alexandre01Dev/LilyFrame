@@ -3429,8 +3429,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         let style = self.style(entry.node);
         let preferred = if axis == 0 { style.width } else { style.height };
-        let value = if kind == 0 && matches!(preferred, Length::Points(_)) {
-            // A definite preferred size: the minimum contribution is the min-content one (§6.6).
+        let value = if kind == 0 && matches!(preferred, Length::Points(_) | Length::MinContent | Length::MaxContent) {
+            // A preferred size that needs no track size (a length, min-content or max-content, in either axis as in
+            // Chromium): the minimum contribution is the min-content one (§6.6).
             self.raw_contribution(frame, item, axis, 1, gaps, depth)?
         } else if kind == 0 {
             // The minimum contribution: its minimum size; with an automatic one (not a scroll container), its

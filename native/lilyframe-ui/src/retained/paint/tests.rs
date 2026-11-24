@@ -10532,6 +10532,48 @@ fn the_free_space_goes_to_the_tracks_in_64ths_as_chromium() {
     }
 }
 
+/// A grid item whose width or height is `min-content` or `max-content` contributes its min-content size as its
+/// minimum, as a length does, not its automatic minimum within the fixed maximum it spans (Chromium; Edge 158 makes a
+/// `minmax(auto, 50px)` track 100 for an item of that size, Taffy `grid_minmax_auto_fixed_item_*_content`).
+#[test]
+fn an_item_sized_by_a_content_keyword_contributes_its_min_content_size_as_its_minimum() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let auto = (GridLine::Auto, GridLine::Auto);
+    for (row, keyword) in [(true, Length::MaxContent), (true, Length::MinContent), (false, Length::MaxContent)] {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let part = if row { grid_part::TEMPLATE_COLUMNS } else { grid_part::TEMPLATE_ROWS };
+        let mut grid = grid_container(&mut text, 200.0, (0.0, 0.0), &[(part, "minmax(auto, 50px)")]);
+        if !row {
+            grid.layout.height = Length::Points(200.0);
+        }
+        let mut first = grid_item(0.0, auto, auto);
+        if row {
+            first.layout.width = keyword;
+            first.layout.height = Length::Auto;
+        } else {
+            first.layout.height = keyword;
+        }
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, grid),
+                insert(Some(0), first),
+                insert(Some(1), sized(100.0, if row { 25.0 } else { 100.0 })),
+                insert(Some(0), grid_item(0.0, auto, auto)),
+            ],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        if row {
+            assert_eq!((rects[3].1, rects[3].2), (25.0, 100.0), "{keyword:?}");
+        } else {
+            assert_eq!((rects[1].3, rects[3].1), (100.0, 100.0), "{keyword:?}");
+        }
+    }
+}
+
 /// An absolute box among a block's lines has its static position on the line the content before it ends: below it
 /// when the box is block-level, at its top when it is inline-level (as Chromium; Edge 158 puts a block-level one after
 /// "Line 4" of a pre-formatted block at the top of the fifth line, WPT css-overflow `line-clamp-with-abspos-018`):
