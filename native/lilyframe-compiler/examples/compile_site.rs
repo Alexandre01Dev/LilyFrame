@@ -2,10 +2,12 @@
 //! `MDIA` unpacked), with a C# bundle's.
 //!
 //! `cargo run --release --example compile_site -- <site folder> [--page index.html] [--size 1000x1000]
-//!  [--oracle page.lfb] [--out nodes.bin] [--show N] [--resize WxH] [--no-states] [--like-csharp]`
+//!  [--oracle page.lfb] [--out nodes.bin] [--show N] [--resize WxH] [--restructure] [--no-states] [--like-csharp]`
 //!
 //! `--resize`: the page compiled at `--size`, then resized (its media queries and viewport units restyled in place, as
-//! a window resized), against the page compiled at that size.
+//! a window resized), against the page compiled at that size; with `--restructure`, the boxes the resize gives the
+//! elements added and those gone taken out of the tree (`CompiledPage::set_restructures`, as the C# host's live window),
+//! otherwise withdrawn and not added (as the bundle writer).
 //!
 //! `--like-csharp`: the outputs of `lily/unified` the C# writer does not have left out of the records (FLAGS bits 32,
 //! `no_pointer`, and 64, `page_look`), so that a page differs from the C# only by what the port does otherwise.
@@ -133,6 +135,7 @@ fn main() {
     let mut resize = None;
     let mut with_states = true;
     let mut like_csharp = false;
+    let mut restructure = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -159,6 +162,7 @@ fn main() {
             }
             "--no-states" => with_states = false,
             "--like-csharp" => like_csharp = true,
+            "--restructure" => restructure = true,
             "--resize" => {
                 let (w, h) = args[i + 1].split_once('x').unwrap();
                 resize = Some((w.parse::<f64>().unwrap(), h.parse::<f64>().unwrap()));
@@ -204,6 +208,7 @@ fn main() {
         println!("  the page did not come back to rest after its states");
     }
     if let Some((w, h)) = resize {
+        compiled.set_restructures(restructure);
         let clock = Instant::now();
         let (count, _) = compiled.resize(w, h);
         let elapsed = clock.elapsed();

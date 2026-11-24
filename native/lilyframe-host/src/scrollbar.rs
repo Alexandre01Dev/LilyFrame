@@ -247,6 +247,8 @@ pub trait Textures {
     fn replace_texture(&mut self, key: &str, width: u32, height: u32, rgba: &[u8]) -> u32 {
         self.texture(key, width, height, &mut || rgba.to_vec())
     }
+    /// Lets go of the texture under `key` (a clip-path's coverage no longer drawn); a host that keeps none does nothing.
+    fn forget_texture(&mut self, _key: &str) {}
 }
 
 impl Scrollbar {

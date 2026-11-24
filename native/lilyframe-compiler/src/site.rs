@@ -31,8 +31,16 @@ pub fn full_path(path: &str) -> String {
     out
 }
 
+/// A path this module builds (Windows' form: `\` separators, as `full_path` gives it) as this platform opens it: as it is
+/// on Windows; elsewhere its separators as `/` (`\Users\a\site\x.svg` is `/Users/a/site/x.svg` on macOS, where a
+/// backslash names no folder). Addresses keep their Windows form (bundles stay byte for byte the C# host's); only the
+/// file system sees this one.
+pub fn os_path(path: &str) -> std::borrow::Cow<'_, str> {
+    if cfg!(windows) { std::borrow::Cow::Borrowed(path) } else { std::borrow::Cow::Owned(path.replace('\\', "/")) }
+}
+
 /// `Path.Combine(a, b)`: `b` when it is rooted, else the two joined by one separator.
-fn combine(a: &str, b: &str) -> String {
+pub fn combine(a: &str, b: &str) -> String {
     let rooted = b.starts_with('\\') || b.starts_with('/') || (b.len() >= 2 && b.as_bytes()[1] == b':');
     if rooted || a.is_empty() {
         return b.to_string();
@@ -99,6 +107,35 @@ pub fn resolve(root: &str, directory: &str, href: &str) -> Option<String> {
         combine(directory, &path)
     });
     starts_with_ignore_case(&full, root).then_some(full)
+}
+
+/// The path a `file:` URL names on this machine (`file:///C:/a/b%20c.woff`, VS Code's `file:///c:/…`): unescaped as
+/// `Uri.UnescapeDataString` does, its query and fragment cut; None for another address or a file on another host.
+pub fn file_url_path(address: &str) -> Option<String> {
+    let address = address.trim();
+    if !address.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("file://")) {
+        return None;
+    }
+    let rest = address[7..].split(['?', '#']).next().unwrap_or("");
+    let rest = if rest.get(..9).is_some_and(|s| s.eq_ignore_ascii_case("localhost")) { &rest[9..] } else { rest };
+    let path = unescape(rest.strip_prefix('/')?);
+    let drive = path.len() >= 2 && path.as_bytes()[0].is_ascii_alphabetic() && path.as_bytes()[1] == b':';
+    // The drive in upper case (VS Code writes file:///c:/…): Path.GetFullPath keeps its case, full_path does not.
+    Some(if drive { format!("{}{}", path[..1].to_ascii_uppercase(), &path[1..]) } else { format!("/{path}") })
+}
+
+/// The font file an `@font-face` source names in the site (a path from its root or the page's folder, or a `file:`
+/// URL into it), as the host reads it (`woff::font_file`: a WOFF 1.0 decoded to its sfnt in the cache); None for a
+/// source outside the site, missing, or that the host cannot read.
+pub fn font_source(root: &str, directory: &str, address: &str) -> Option<String> {
+    let file = match file_url_path(address) {
+        Some(path) => Some(full_path(&path)).filter(|f| starts_with_ignore_case(f, root)),
+        None => resolve(root, directory, address),
+    }?;
+    if !std::path::Path::new(&file).is_file() {
+        return None;
+    }
+    crate::woff::font_file(&file)
 }
 
 /// An image's address: a data: URL as it is, a file of the site, None for the web (offline).
@@ -277,7 +314,7 @@ pub fn read_image(address: &str) -> Option<Vec<u8>> {
             Some(unescape(data).into_bytes())
         };
     }
-    let bytes = std::fs::read(address).ok()?;
+    let bytes = std::fs::read(&*os_path(address)).ok()?;
     (bytes.len() <= 32 * 1024 * 1024).then_some(bytes)
 }
 
@@ -517,7 +554,8 @@ pub fn font_ascent(face: &str, size: f64) -> Option<f64> {
     Some(font.line_metrics(size).0)
 }
 
-/// A text's width in a face at a size: its characters' advances and kerning (the C# `PlatformFonts.Width`).
+/// A text's width in a face at a size: its characters' advances (by code point: an emoji or a Han character of plane 2
+/// is one glyph) and kerning.
 pub fn text_width(face: &str, size: f64, text: &str) -> Option<f64> {
     let path = face_file(face)?;
     let font = loaded_font(&path)?;
@@ -535,6 +573,93 @@ pub fn text_width(face: &str, size: f64, text: &str) -> Option<f64> {
         }
     }
     Some(width)
+}
+
+/// The faces of a font collection (.ttc, .otc: 'ttcf'), each named by its full name (the name table's name 4, the Windows
+/// English record, else the Macintosh one) in lower case, a closing " regular" dropped, with its index in the file (what
+/// "path#index" names: msgothic.ttc holds MS Gothic, MS UI Gothic and MS PGothic). Empty for a file that is not one.
+pub fn collection_faces(path: &str) -> Vec<(String, usize)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut faces = Vec::new();
+    let Ok(mut file) = std::fs::File::open(&*os_path(path)) else { return faces };
+    let length = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut read = |at: u64, n: usize| -> Option<Vec<u8>> {
+        file.seek(SeekFrom::Start(at)).ok()?;
+        let mut buffer = vec![0u8; n];
+        file.read_exact(&mut buffer).ok()?;
+        Some(buffer)
+    };
+    let be32 = |b: &[u8], i: usize| u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    let be16 = |b: &[u8], i: usize| u16::from_be_bytes([b[i], b[i + 1]]) as usize;
+    let Some(header) = read(0, 12) else { return faces };
+    if be32(&header, 0) != 0x7474_6366 {
+        return faces;
+    }
+    let count = be32(&header, 8).min(64) as usize;
+    let Some(offsets) = read(12, count * 4) else { return faces };
+    for i in 0..count {
+        let start = be32(&offsets, i * 4) as u64;
+        let name = (|| -> Option<String> {
+            let head = read(start, 12)?;
+            if !matches!(be32(&head, 0), 0x0001_0000 | 0x7472_7565 | 0x4F54_544F) {
+                return None;
+            }
+            let tables = be16(&head, 4);
+            let directory = read(start + 12, tables * 16)?;
+            for t in 0..tables {
+                let entry = &directory[t * 16..t * 16 + 16];
+                if be32(entry, 0) != 0x6E61_6D65 {
+                    continue;
+                }
+                let offset = be32(entry, 8) as u64;
+                let size = be32(entry, 12).min(1 << 20) as usize;
+                if size < 6 || offset + size as u64 > length {
+                    return None;
+                }
+                return full_name(&read(offset, size)?);
+            }
+            None
+        })();
+        if let Some(name) = name {
+            faces.push((name, i));
+        }
+    }
+    faces
+}
+
+/// A name table's full name (name 4) as a face's name: the Windows English record, else the Macintosh one; lower case,
+/// a closing " regular" dropped; None when empty or hidden (a leading dot).
+fn full_name(table: &[u8]) -> Option<String> {
+    let be16 = |i: usize| u16::from_be_bytes([table[i], table[i + 1]]) as usize;
+    let (count, storage) = (be16(2), be16(4));
+    let mut macintosh: Option<String> = None;
+    let face = |full: &str| -> Option<String> {
+        let mut face = crate::compiler::lower_invariant(full.trim());
+        if face.ends_with(" regular") {
+            face.truncate(face.len() - " regular".len());
+        }
+        if face.is_empty() || face.starts_with('.') { None } else { Some(face) }
+    };
+    for i in 0..count {
+        let record = 6 + i * 12;
+        if record + 12 > table.len() {
+            break;
+        }
+        let (platform, encoding, language, id) = (be16(record), be16(record + 2), be16(record + 4), be16(record + 6));
+        let (size, start) = (be16(record + 8), storage + be16(record + 10));
+        if id != 4 || start + size > table.len() {
+            continue;
+        }
+        let text = &table[start..start + size];
+        if platform == 3 && (encoding == 0 || encoding == 1) && language == 0x409 {
+            let wide: Vec<u16> = text.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+            return face(&String::from_utf16_lossy(&wide));
+        }
+        if platform == 1 && encoding == 0 && language == 0 && macintosh.is_none() {
+            macintosh = Some(text.iter().map(|&b| b as char).collect());
+        }
+    }
+    macintosh.and_then(|m| face(&m))
 }
 
 #[cfg(windows)]
@@ -621,110 +746,6 @@ fn read_faces() -> HashMap<String, String> {
     HashMap::new()
 }
 
-/// The faces of a font collection (.ttc, .otc: 'ttcf'), each named as the registry names a single font's (its full
-/// name), with its index in the file (what "path#index" names: msgothic.ttc holds MS Gothic, MS UI Gothic and MS
-/// PGothic); empty for a file that is not a collection (the C# `PlatformFonts.CollectionFaces`). What a read error
-/// leaves is what was found before it.
-pub fn collection_faces(path: &str) -> Vec<(String, usize)> {
-    use std::io::Read;
-    let mut faces = Vec::new();
-    let Ok(mut file) = std::fs::File::open(path) else { return faces };
-    let mut header = [0u8; 12];
-    if file.read_exact(&mut header).is_err() || u32::from_be_bytes(header[0..4].try_into().unwrap()) != 0x7474_6366 {
-        return faces;
-    }
-    let count = u32::from_be_bytes(header[8..12].try_into().unwrap()).min(64) as usize;
-    let mut offsets = vec![0u8; count * 4];
-    if file.read_exact(&mut offsets).is_err() {
-        return faces;
-    }
-    for i in 0..count {
-        let start = u32::from_be_bytes(offsets[i * 4..i * 4 + 4].try_into().unwrap()) as u64;
-        match name_table_at(&mut file, start) {
-            Err(_) => return faces,
-            Ok(Some(table)) => {
-                if let Some(face) = full_name(&table) {
-                    faces.push((face, i));
-                }
-            }
-            Ok(None) => {}
-        }
-    }
-    faces
-}
-
-/// The name table of the font whose table directory starts at `start` (0 for a single font, a collection's offset);
-/// None for a font that is not TrueType or OpenType, or without one.
-fn name_table_at(file: &mut std::fs::File, start: u64) -> std::io::Result<Option<Vec<u8>>> {
-    use std::io::{Read, Seek, SeekFrom};
-    file.seek(SeekFrom::Start(start))?;
-    let mut header = [0u8; 12];
-    file.read_exact(&mut header)?;
-    if !matches!(u32::from_be_bytes(header[0..4].try_into().unwrap()), 0x0001_0000 | 0x7472_7565 | 0x4F54_544F) {
-        return Ok(None);
-    }
-    let tables = u16::from_be_bytes([header[4], header[5]]) as usize;
-    let mut directory = vec![0u8; tables * 16];
-    file.read_exact(&mut directory)?;
-    let length_of_file = file.metadata()?.len();
-    for entry in directory.chunks_exact(16) {
-        if &entry[0..4] != b"name" {
-            continue;
-        }
-        let offset = u32::from_be_bytes(entry[8..12].try_into().unwrap()) as u64;
-        let length = u32::from_be_bytes(entry[12..16].try_into().unwrap()).min(1 << 20) as u64;
-        if length < 6 || offset + length > length_of_file {
-            return Ok(None);
-        }
-        let mut table = vec![0u8; length as usize];
-        file.seek(SeekFrom::Start(offset))?;
-        file.read_exact(&mut table)?;
-        return Ok(Some(table));
-    }
-    Ok(None)
-}
-
-/// A name table's full name (name 4: the Windows English record, else the Macintosh one) in lower case, a closing
-/// " regular" dropped; None for none, or for a name macOS hides (starting with a dot).
-fn full_name(table: &[u8]) -> Option<String> {
-    let u16_at = |at: usize| u16::from_be_bytes([table[at], table[at + 1]]) as usize;
-    let count = u16_at(2);
-    let storage = u16_at(4);
-    let mut macintosh: Option<String> = None;
-    let face = |full: &str| -> Option<String> {
-        let mut face = crate::compiler::lower_invariant(full.trim());
-        if face.ends_with(" regular") {
-            face.truncate(face.len() - " regular".len());
-        }
-        (!face.is_empty() && !face.starts_with('.')).then_some(face)
-    };
-    let mut i = 0;
-    while i < count && 6 + (i + 1) * 12 <= table.len() {
-        let record = 6 + i * 12;
-        i += 1;
-        let (platform, encoding, language, id) = (u16_at(record), u16_at(record + 2), u16_at(record + 4), u16_at(record + 6));
-        let length = u16_at(record + 8);
-        let start = storage + u16_at(record + 10);
-        if id != 4 || start + length > table.len() {
-            continue;
-        }
-        let text = &table[start..start + length];
-        if platform == 3 && (encoding == 0 || encoding == 1) && language == 0x409 {
-            // Encoding.BigEndianUnicode: an odd byte left over, or a lone surrogate, as U+FFFD.
-            let units: Vec<u16> = text.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
-            let mut full = String::from_utf16_lossy(&units);
-            if text.len() % 2 == 1 {
-                full.push('\u{FFFD}');
-            }
-            return face(&full);
-        }
-        if platform == 1 && encoding == 0 && language == 0 && macintosh.is_none() {
-            macintosh = Some(text.iter().map(|&b| b as char).collect());
-        }
-    }
-    macintosh.and_then(|m| face(&m))
-}
-
 /// `\s*\((TrueType|OpenType)\)\s*$` taken off a registry name.
 fn strip_font_kind(name: &str) -> &str {
     let t = name.trim_end();
@@ -765,7 +786,7 @@ pub fn page_options(root: &str, directory: &str, options: CompileOptions) -> Com
     CompileOptions {
         load_stylesheet: Some(Rc::new(move |href: &str| {
             Some(match resolve(&r1, &d1, href) {
-                Some(css) => match std::fs::read(&css).map(|b| decode_text(&b)) {
+                Some(css) => match std::fs::read(&*os_path(&css)).map(|b| decode_text(&b)) {
                     Ok(text) => rebase_urls(&text, &directory_of(&css), &r1),
                     Err(_) => String::new(),
                 },
@@ -787,7 +808,7 @@ pub fn page_options(root: &str, directory: &str, options: CompileOptions) -> Com
 /// Compiles the page `page` of the site in `folder` with `options` (as `StaticSite.Compile`, offline).
 pub fn compile_site(folder: &str, page: &str, options: CompileOptions) -> std::io::Result<CompiledPage> {
     let (options, file) = site_options(folder, page, options);
-    let html = decode_text(&std::fs::read(&file)?);
+    let html = decode_text(&std::fs::read(&*os_path(&file))?);
     Ok(compile(&html, options))
 }
 
@@ -829,6 +850,8 @@ pub fn desktop_options(width: f64, height: f64) -> CompileOptions {
         platform: Some(Platform { platforms: "windows windows11".into(), target: "native".into() }),
         font_faces: Some(platform_faces().keys().cloned().collect()),
         installed_families: Some(platform_families()),
+        // Characters a face lacks drawn from the fonts Edge falls back to (the engine picks them, as Chromium does).
+        font_fallback: crate::fallback::platform(),
         best_effort: true,
         states: true,
         ..Default::default()

@@ -306,18 +306,29 @@ impl Document {
         // nothing.
         let measured = platform_size(size);
         let key = (face.to_owned(), size.to_bits());
+        // A fallback run's font of an explicit line height (text_key: "face\u{1}element face"): its face's glyphs and
+        // kerning, its element's line metrics (the C# MixedFontSource).
+        let (glyph_face, metrics_face) = face.split_once('\u{1}').unwrap_or((face, face));
         let source = self
             .fonts
-            .metrics(face)
-            .ok_or_else(|| CoreError(format!("the font file of '{face}' ({}) cannot be read", self.fonts.file_of(face))))?;
+            .metrics(glyph_face)
+            .ok_or_else(|| CoreError(format!("the font file of '{glyph_face}' ({}) cannot be read", self.fonts.file_of(glyph_face))))?;
+        let line_source = if metrics_face == glyph_face {
+            source.clone()
+        } else {
+            self.fonts
+                .metrics(metrics_face)
+                .ok_or_else(|| CoreError(format!("the font file of '{metrics_face}' ({}) cannot be read", self.fonts.file_of(metrics_face))))?
+        };
         // Printable ASCII and what the page uses (a character typed later rebuilds the font): the C# host adds Latin-1
         // too, which measures nothing differently but multiplies the kerning pairs the core keeps per font.
         let mut characters: BTreeSet<u32> = common_characters().into_iter().filter(|&c| c <= 0x7E).collect();
-        characters.extend(used.filter(|&c| !(0xD800..=0xDFFF).contains(&c) && c <= 0x10_FFFF));
+        // Beyond the BMP too (emoji, plane 2's Han): the core keys glyphs by code point.
+        characters.extend(used.filter(|&c| !(0xD800..=0xDFFF).contains(&c)));
         if let Some(old) = self.by_size.get(&key) {
             characters.extend(old.characters.iter().copied());
         }
-        let (ascent, descent, gap) = source.line_metrics(measured);
+        let (ascent, descent, gap) = line_source.line_metrics(measured);
         let metrics =
             core::FontMetrics { pixel_size: size, ascent, descent: -descent, line_gap: gap, missing_advance: 0.0 };
         let glyphs: Vec<core::GlyphAdvance> = characters
@@ -369,6 +380,34 @@ impl Document {
     // font (the C# LilyDocument.KeyOf and StrutKey).
     fn key_of(t: &TextStyle) -> (String, u64) {
         (t.face.clone(), t.font_size.max(1.0).to_bits())
+    }
+
+    // A text leaf's font: key_of its text style; a run of a text in a fallback face (a leaf of an anonymous "#text-runs"
+    // box) of an explicit line height takes its element's metrics, as Blink lets a fallback font lift a line only when
+    // line-height is normal: "face\u{1}element face" (the C# LilyDocument.KeyOf).
+    fn text_key(page: &Page, n: usize) -> (String, u64) {
+        let node = &page.nodes[n];
+        let (face, size) = Self::key_of(&node.text_style);
+        if node.text_style.line_height > 0.0
+            && node.parent.is_some_and(|p| page.nodes[p].name.as_deref() == Some("#text-runs"))
+            && let Some(element) = Self::element_face(page, n)
+            && element != face
+        {
+            return (format!("{face}\u{1}{element}"), size);
+        }
+        (face, size)
+    }
+
+    // The face of the element a text is in: its nearest box with a font of its own (a strut).
+    fn element_face(page: &Page, n: usize) -> Option<String> {
+        let mut at = page.nodes[n].parent;
+        while let Some(p) = at {
+            if let Some(strut) = &page.nodes[p].strut {
+                return Some(strut.face.clone());
+            }
+            at = page.nodes[p].parent;
+        }
+        None
     }
 
     fn append_text(&mut self, s: &str) -> (u32, u32) {
@@ -531,7 +570,7 @@ impl Document {
             }
         }
         if let Some(t) = text {
-            let number = self.by_size.get(&Self::key_of(&text_style)).map(|e| e.number).unwrap_or(0);
+            let number = self.by_size.get(&Self::text_key(page, n)).map(|e| e.number).unwrap_or(0);
             style.set_u32(460, text_style.rgba);
             let (o, l) = self.append_text(&t);
             style.set_u32(440, CONTENT_TEXT);
@@ -572,7 +611,7 @@ impl Document {
         let mut groups: HashMap<(String, u64), Vec<usize>> = HashMap::new();
         for n in 0..page.nodes.len() {
             if page.nodes[n].text.is_some() {
-                groups.entry(Self::key_of(&page.nodes[n].text_style)).or_default().push(n);
+                groups.entry(Self::text_key(page, n)).or_default().push(n);
             }
         }
         let mut keys: Vec<_> = groups.keys().cloned().collect();
@@ -843,7 +882,7 @@ impl Document {
     /// A text leaf's text or look changed: sent again (with a new font when it has a character the old one lacks).
     pub fn text_changed(&mut self, page: &Page, n: usize) {
         let node = &page.nodes[n];
-        let key = Self::key_of(&node.text_style);
+        let key = Self::text_key(page, n);
         let text = node.text.clone().unwrap_or_default();
         let missing = match self.by_size.get(&key) {
             Some(entry) => text.chars().any(|c| !entry.characters.contains(&(c as u32))),
@@ -932,7 +971,7 @@ impl Document {
         for &p in recorded {
             let n = &page.nodes[p];
             match (&n.text, &n.strut) {
-                (Some(t), _) => wanted.entry(Self::key_of(&n.text_style)).or_default().extend(t.chars().map(|c| c as u32)),
+                (Some(t), _) => wanted.entry(Self::text_key(page, p)).or_default().extend(t.chars().map(|c| c as u32)),
                 (None, Some(s)) => { wanted.entry(Self::key_of(s)).or_default(); }
                 _ => {}
             };
@@ -966,7 +1005,7 @@ impl Document {
         }
         for n in 0..count {
             if page.nodes[n].text.is_some()
-                && let Some(entry) = self.by_size.get_mut(&Self::key_of(&page.nodes[n].text_style))
+                && let Some(entry) = self.by_size.get_mut(&Self::text_key(page, n))
             {
                 entry.nodes.push(n);
             }

@@ -44,38 +44,35 @@ pub fn glyph_code_point(c: u32) -> Option<u32> {
     (0x10_0000..=0x10_FFFD).contains(&c).then(|| c - 0x10_0000)
 }
 
-/// A font file and its face: "path#index" is a collection's (.ttc) face `index`, as the C# SplitFace reads it.
-pub fn split_face(path: &str) -> (&str, usize) {
-    match path.rsplit_once('#') {
-        Some((file, index)) if !file.is_empty() && !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()) => {
-            (file, index.parse().unwrap_or(0))
-        }
-        _ => (path, 0),
-    }
-}
-
 impl TrueType {
+    /// A font file, or a collection's face named "path#index" (msyh.ttc#1: the C# host's TrueTypeMetrics.Load).
     pub fn load(path: &str) -> Option<TrueType> {
         let (file, face) = split_face(path);
-        Self::parse_face(&std::fs::read(file).ok()?, face)
+        Self::parse_face(&std::fs::read(&*lilyframe_compiler::site::os_path(&file)).ok()?, face)
     }
 
     pub fn parse(font: &[u8]) -> Option<TrueType> {
         Self::parse_face(font, 0)
     }
 
-    /// A face of a font file: its own, or a collection's (`ttcf`: the face's table directory from its header; the
-    /// tables' offsets are from the file's start either way).
+    /// A single font, or face `face` of a collection ('ttcf': its tables at the face's offset).
     pub fn parse_face(font: &[u8], face: usize) -> Option<TrueType> {
-        let directory = if font.get(0..4)? == b"ttcf" { u32_at(font, 12 + 4 * face)? as usize } else { 0 };
-        let version = u32_at(font, directory)?;
+        let at = if u32_at(font, 0)? == 0x7474_6366 {
+            if face >= u32_at(font, 8)? as usize {
+                return None;
+            }
+            u32_at(font, 12 + 4 * face)? as usize
+        } else {
+            0
+        };
+        let version = u32_at(font, at)?;
         if !matches!(version, 0x0001_0000 | 0x7472_7565 | 0x4F54_544F) {
             return None;
         }
-        let count = u16_at(font, directory + 4)? as usize;
+        let count = u16_at(font, at + 4)? as usize;
         let mut tables: HashMap<[u8; 4], (usize, usize)> = HashMap::new();
         for i in 0..count {
-            let record = directory + 12 + 16 * i;
+            let record = at + 12 + 16 * i;
             let tag: [u8; 4] = font.get(record..record + 4)?.try_into().ok()?;
             tables.insert(tag, (u32_at(font, record + 8)? as usize, u32_at(font, record + 12)? as usize));
         }
@@ -513,4 +510,15 @@ mod tests {
         let pairs = arial.kerning_pairs(&['A' as u32, 'V' as u32], 16.0);
         assert!(pairs.iter().any(|&(l, r, a)| l == 'A' as u32 && r == 'V' as u32 && a < 0.0));
     }
+}
+
+/// A font file and the face in it: "path#index" (1 to 4 digits) is a collection's face, a plain path face 0.
+pub fn split_face(path: &str) -> (String, usize) {
+    if let Some(hash) = path.rfind('#') {
+        let digits = &path[hash + 1..];
+        if (1..=4).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()) {
+            return (path[..hash].to_string(), digits.parse().unwrap_or(0));
+        }
+    }
+    (path.to_string(), 0)
 }

@@ -10,7 +10,7 @@ use crate::computed::Computed;
 use crate::html::ElementId;
 use crate::node::{Node, NodeId};
 use crate::selector::{self, MatchState};
-use crate::ui::UiStyle;
+use crate::ui::{UiDisplay, UiFloat, UiPosition, UiStyle};
 use std::collections::{HashMap, HashSet};
 
 /// One change of state being applied: what it restyles, and what it found on the way.
@@ -24,6 +24,11 @@ pub struct RestylePass {
     pub(super) fresh: HashMap<NodeId, ElementId>,
     /// Each stand-in and the node it stands for.
     pub(super) stand_ins: HashMap<NodeId, NodeId>,
+    /// The fresh subtrees a change added in their places, and the old ones it took out (`rearrange`).
+    pub(super) inserted: Vec<NodeId>,
+    pub(super) removed: Vec<NodeId>,
+    /// The nodes the stand-ins stand for (none may leave the tree), once a change takes boxes out.
+    pub(super) kept: Option<HashSet<NodeId>>,
 }
 
 /// A node the pass keeps as it is (it and what is under it): nothing changed for it.
@@ -212,60 +217,243 @@ impl Compilation {
         breaks
     }
 
-    /// An element's place in the document: its index among its parent's children, at every level from the top (compared
-    /// as a list, an ancestor comes before what is under it: document order).
-    pub(super) fn document_path(&self, element: ElementId) -> Vec<usize> {
-        let mut path = Vec::new();
-        let mut e = element;
-        while let Some(parent) = self.dom[e].parent {
-            path.push(self.dom[parent].children.iter().position(|&c| c == e).unwrap_or(0));
-            e = parent;
+    /// Elements in document order (an ancestor before what is under it, siblings in their order): each element's place
+    /// found from its ancestors, its index among its parent's children at every level from the top. Each parent's
+    /// children are indexed once for all the elements under it: a long list of siblings scanned again for every element
+    /// under it (VS Code's) took a fifth of VS Code's start. (A map of the whole document, made at the first change,
+    /// walked every element of a big page and brought it all back in memory: only the parents met are indexed.)
+    pub(super) fn document_order(&self, elements: &HashSet<ElementId>) -> Vec<ElementId> {
+        let mut index_of: HashMap<ElementId, usize> = HashMap::new();
+        let mut indexed: HashSet<ElementId> = HashSet::new();
+        let mut keyed: Vec<(Vec<usize>, ElementId)> = Vec::with_capacity(elements.len());
+        for &element in elements {
+            let mut path = Vec::new();
+            let mut e = element;
+            while let Some(parent) = self.dom[e].parent {
+                if indexed.insert(parent) {
+                    for (i, &c) in self.dom[parent].children.iter().enumerate() {
+                        index_of.entry(c).or_insert(i);
+                    }
+                }
+                path.push(index_of.get(&e).copied().unwrap_or(0));
+                e = parent;
+            }
+            path.reverse();
+            keyed.push((path, element));
         }
-        path.reverse();
-        path
+        keyed.sort();
+        keyed.into_iter().map(|(_, e)| e).collect()
     }
 
     /// Each element built again in the current state and viewport, from the outermost, its node patched with what changed.
     fn rebuild(&mut self, restyled: HashSet<ElementId>, patched: &mut HashSet<NodeId>) -> usize {
         set_states(self.page_state);
-        // In document order, each element's place found from its ancestors (a map of the whole document, made at the
-        // first change, walked every element of a big page and brought it all back in memory).
-        let mut ordered: Vec<(Vec<usize>, ElementId)> = restyled.iter().map(|&e| (self.document_path(e), e)).collect();
-        ordered.sort();
-        let ordered: Vec<ElementId> = ordered.into_iter().map(|(_, e)| e).collect();
+        let ordered = self.document_order(&restyled);
         self.pass = Some(RestylePass { restyled, ..Default::default() });
         // The nodes built for the pass go after the page's, and are dropped once it is patched.
         let arena = self.tree.nodes.len();
         let mut count = 0;
+        // Restructuring, every element built before any is patched (a parent may have to be built again).
+        let mut tops: Vec<(ElementId, NodeId)> = Vec::new();
         for element in ordered {
             if self.pass.as_ref().unwrap().visited.contains(&element) || !self.node_of.contains_key(&element) {
                 continue;
             }
-            let is_root = Some(element) == self.root_element;
-            let parent = if is_root {
-                self.root_parent.clone()
-            } else if let Some(p) = self.dom[element].parent.and_then(|p| self.computed.get(&p)) {
-                // As a parent, an element faded as a whole (group opacity) gives what is under it its values at opacity 1,
-                // as the build compiles it (the C# TryComputedOf).
-                let mut p = p.clone();
-                let animates = p.motion.as_ref().and_then(|m| m.animations.as_ref()).is_some_and(|l| self.animates_opacity(l));
-                if p.opacity < 1.0 || animates {
-                    p.opacity = 1.0;
-                }
-                p
+            let Some(fresh) = self.build_top(element) else { continue };
+            if self.restructures {
+                tops.push((element, fresh));
             } else {
-                continue;
-            };
-            let hidden = self.hidden_elements.contains(&element);
-            let fresh = self.build(element, &parent, is_root, hidden, &mut Vec::new());
-            let old = self.node_of[&element];
-            count += self.patch(old, fresh, patched);
+                let old = self.node_of[&element];
+                count += self.patch(old, fresh, patched);
+            }
         }
-        self.pass = None;
+        if self.restructures {
+            self.parents_built_again(&mut tops);
+            for (element, fresh) in tops {
+                let old = self.node_of[&element];
+                count += self.patch(old, fresh, patched);
+            }
+        }
+        let pass = self.pass.take().unwrap();
+        let adopted = !pass.inserted.is_empty();
+        if adopted || !pass.removed.is_empty() {
+            count += self.rebased(&pass);
+        }
         set_states((None, None, None, false));
         self.trim();
-        self.tree.nodes.truncate(arena);
+        // The pass's nodes: none adopted, all dropped; otherwise kept (unused ones with them) until a DOM change compacts
+        // the tree (`structure.rs`).
+        if !adopted {
+            self.tree.nodes.truncate(arena);
+        }
         count
+    }
+
+    /// An element built again where it is (its parent's values as they are now); None outside the compiled page.
+    fn build_top(&mut self, element: ElementId) -> Option<NodeId> {
+        let is_root = Some(element) == self.root_element;
+        let parent = if is_root {
+            self.root_parent.clone()
+        } else if let Some(p) = self.dom[element].parent.and_then(|p| self.computed.get(&p)) {
+            // As a parent, an element faded as a whole (group opacity) gives what is under it its values at opacity 1, as
+            // the build compiles it (the C# TryComputedOf).
+            let mut p = p.clone();
+            let animates = p.motion.as_ref().and_then(|m| m.animations.as_ref()).is_some_and(|l| self.animates_opacity(l));
+            if p.opacity < 1.0 || animates {
+                p.opacity = 1.0;
+            }
+            p
+        } else {
+            return None;
+        };
+        let hidden = self.hidden_elements.contains(&element);
+        Some(self.build(element, &parent, is_root, hidden, &mut Vec::new()))
+    }
+
+    /// The elements built whose box is now another thing to their parent's (`outer_kind`): the parent built again with
+    /// them (its boxes then other: the spaces kept between list items now inline-block, an anonymous block around a run
+    /// of inline boxes), outermost first, until none is; those it builds again are in it, those under what it keeps as
+    /// it is are patched as they were built. The C# ParentsBuiltAgain.
+    fn parents_built_again(&mut self, tops: &mut Vec<(ElementId, NodeId)>) {
+        for _ in 0..16 {
+            let mut parents: Vec<ElementId> = Vec::new();
+            for &(element, fresh) in tops.iter() {
+                if Some(element) != self.root_element
+                    && self.tree[fresh].name.as_deref() != Some(KEPT_NAME)
+                    && outer_kind(&self.tree[self.node_of[&element]]) != outer_kind(&self.tree[fresh])
+                    && let Some(p) = self.dom[element].parent
+                    && let Some(parent) = self.with_node(p)
+                    && !parents.contains(&parent)
+                {
+                    parents.push(parent);
+                }
+            }
+            if parents.is_empty() {
+                return;
+            }
+            let ordered = self.document_order(&parents.iter().copied().collect());
+            for parent in ordered {
+                let pass = self.pass.as_mut().unwrap();
+                pass.restyled.insert(parent);
+                if pass.visited.contains(&parent) {
+                    continue;
+                }
+                let Some(fresh) = self.build_top(parent) else { continue };
+                let pass = self.pass.as_ref().unwrap();
+                let rebuilt: HashSet<ElementId> = self.tree.descendants_and_self(fresh).iter().filter_map(|n| pass.fresh.get(n).copied()).collect();
+                tops.retain(|t| !rebuilt.contains(&t.0));
+                tops.push((parent, fresh));
+            }
+            // In document order again (a stable sort: an element's place, `document_order`).
+            let rank: HashMap<ElementId, usize> =
+                self.document_order(&tops.iter().map(|t| t.0).collect()).into_iter().enumerate().map(|(i, e)| (e, i)).collect();
+            tops.sort_by_key(|t| rank[&t.0]);
+        }
+    }
+
+    /// The boxes a change added and took out (`rearrange`): what is taken out is no element's node any more, what is
+    /// added is its elements' nodes (as a DOM change's, `rebuild_reconciling`). How many nodes were added. The C#
+    /// Rebased.
+    fn rebased(&mut self, pass: &RestylePass) -> usize {
+        let mut adopted: HashSet<ElementId> = HashSet::new();
+        let mut owners: Vec<(NodeId, ElementId)> = Vec::new();
+        let mut added = 0;
+        for &root in &pass.inserted {
+            for n in self.tree.descendants_and_self(root) {
+                added += 1;
+                if let Some(&e) = pass.fresh.get(&n) {
+                    adopted.insert(e);
+                    owners.push((n, e));
+                }
+            }
+        }
+        for &root in &pass.removed {
+            for n in self.tree.descendants_and_self(root) {
+                // An element whose node moves (a button's content now in its content box) keeps what it was built with.
+                if let Some(e) = self.element_of.remove(&n)
+                    && !adopted.contains(&e)
+                    && self.node_of.get(&e) == Some(&n)
+                {
+                    self.node_of.remove(&e);
+                    self.computed.remove(&e);
+                    self.hidden_elements.remove(&e);
+                    self.viewport_elements.remove(&e);
+                }
+                self.moved_to_viewport.remove(&n);
+                self.viewport_inputs.remove(&n);
+            }
+        }
+        for (n, e) in owners {
+            self.node_of.insert(e, n);
+            self.element_of.insert(n, e);
+        }
+        self.restructured += 1;
+        added
+    }
+
+    /// A field's box whose children a change rearranged: hidden, a field has no text (its value kept); shown again, the
+    /// fresh text leaf is its, showing its value in the look it has now; compiled hidden and shown, the box is the fresh
+    /// field (with its leaf, adopted). The C# FieldRearranged.
+    fn field_rearranged(&mut self, old: NodeId, fresh: NodeId) {
+        if self.tree[old].field.is_none() {
+            self.tree[old].field = self.tree[fresh].field.clone();
+            return;
+        }
+        let Some((leaf, compiled)) = self.tree[fresh].field.as_deref().and_then(|f| f.leaf.map(|l| (l, f.shown()))) else { return };
+        if self.tree[leaf].parent != Some(old) {
+            return;
+        }
+        let field = self.tree[old].field.as_deref_mut().unwrap();
+        field.leaf = Some(leaf);
+        // What it shows, where it is not what the page compiled shows (whose text is shaped as compiled:
+        // bs5-cheatsheet-rtl's Arabic placeholder).
+        let (shown, rgba) = (field.shown(), if field.shows_placeholder() { field.placeholder_rgba } else { field.value_rgba });
+        if shown != compiled {
+            self.tree[leaf].text = Some(shown);
+            self.tree[leaf].text_style.rgba = rgba;
+        }
+    }
+
+    /// A node's children as the fresh node's: those paired kept (patched already), the fresh ones new adopted, the old
+    /// ones gone taken out (`rebased` at the end of the change). False, nothing done, when it cannot be done in place: a
+    /// fresh box new holds a stand-in (an element kept as it is whose node is elsewhere), or an old one gone holds a node
+    /// a stand-in keeps. The C# Rearrange.
+    fn rearrange(&mut self, old: NodeId, was: &[NodeId], now: &[NodeId], pairs: &[(usize, usize)], paired: &[bool]) -> bool {
+        let mut old_of: Vec<Option<usize>> = vec![None; now.len()];
+        for &(o, f) in pairs {
+            old_of[f] = Some(o);
+        }
+        let pass = self.pass.as_mut().unwrap();
+        if !pass.stand_ins.is_empty() {
+            for (f, &n) in now.iter().enumerate() {
+                if old_of[f].is_none() && self.tree.descendants_and_self(n).iter().any(|d| pass.stand_ins.contains_key(d)) {
+                    return false;
+                }
+            }
+            let kept = pass.kept.get_or_insert_with(|| pass.stand_ins.values().copied().collect());
+            for (o, &n) in was.iter().enumerate() {
+                if !paired[o] && self.tree.descendants_and_self(n).iter().any(|d| kept.contains(d)) {
+                    return false;
+                }
+            }
+        }
+        let children: Vec<NodeId> = (0..now.len()).map(|f| old_of[f].map_or(now[f], |o| was[o])).collect();
+        for f in 0..now.len() {
+            if old_of[f].is_none() {
+                pass.inserted.push(now[f]);
+            }
+        }
+        for (o, &n) in was.iter().enumerate() {
+            if !paired[o] {
+                pass.removed.push(n);
+                self.tree[n].parent = None;
+            }
+        }
+        for &c in &children {
+            self.tree[c].parent = Some(old);
+        }
+        self.tree[old].children = children;
+        true
     }
 
     /// Keeps between changes only what a change reads: the computed values of the elements with elements under them;
@@ -306,18 +494,71 @@ impl Compilation {
         // Its animations changed alone: reported, not counted (the C#'s Patched).
         let mut animated = false;
         if self.tree[old].text.is_some() {
-            // A field's own text is the field's.
-            if self.tree[old].parent.is_some_and(|p| self.tree[p].field.is_some()) {
-                return 0;
+            // A field's own text is its value as typed (or its placeholder): kept, in the look the field's text has now
+            // (its font, its value's colour or its placeholder's, whichever it shows). The C# Patch.
+            let mut look = self.tree[fresh].text_style.clone();
+            let mut text = self.tree[fresh].text.clone();
+            if let Some(field) = self.tree[old].parent.and_then(|p| self.tree[p].field.as_deref()) {
+                if self.tree[old].text != text
+                    && let Some(now) = self.tree[fresh].parent.and_then(|p| self.tree[p].field.as_deref())
+                {
+                    look.rgba = if field.shows_placeholder() { now.placeholder_rgba } else { now.value_rgba };
+                }
+                text = self.tree[old].text.clone();
             }
-            if self.tree[old].text != self.tree[fresh].text || self.tree[old].text_style != self.tree[fresh].text_style {
-                let (text, text_style) = (self.tree[fresh].text.clone(), self.tree[fresh].text_style.clone());
+            if self.tree[old].text != text
+                || self.tree[old].text_style != look
+                || self.tree[old].line_height_fixed != self.tree[fresh].line_height_fixed
+                || self.tree[old].selectable != self.tree[fresh].selectable
+                || self.tree[old].no_pointer != self.tree[fresh].no_pointer
+                || self.tree[old].page_look != self.tree[fresh].page_look
+            {
                 self.tree[old].text = text;
                 self.tree[old].line_height_fixed = self.tree[fresh].line_height_fixed;
-                self.tree[old].text_style = text_style;
+                // Whether it is selectable, and hit (pointer-events, visibility: a text leaf shown again by a width).
+                (self.tree[old].selectable, self.tree[old].no_pointer) = (self.tree[fresh].selectable, self.tree[fresh].no_pointer);
+                self.tree[old].page_look = self.tree[fresh].page_look;
+                self.tree[old].text_style = look;
                 changed = true;
             }
         } else {
+            // What a box has only while it is shown (a hidden one has none: its link's address, its place in the tab order,
+            // its control, its gauge, a select's options, its outer shadows, a line break; its natural size below), and its
+            // cursor and whether its text is selectable: a box one width hides and another shows takes them (a navbar's
+            // links compiled collapsed had no address once shown), a state changing its cursor or its shadows too. The C#
+            // Patch.
+            let (o, f) = (&self.tree[old], &self.tree[fresh]);
+            if o.tab_index != f.tab_index
+                || o.href != f.href
+                || o.control != f.control
+                || o.line_break != f.line_break
+                || o.selectable != f.selectable
+                || o.gauge != f.gauge
+                || o.cursor != f.cursor
+                || o.options != f.options
+                || o.shadows != f.shadows
+            {
+                let (tab, href, control, line_break, selectable) = (f.tab_index, f.href.clone(), f.control, f.line_break, f.selectable);
+                let (gauge, cursor, shadows) = (f.gauge.clone(), f.cursor.clone(), f.shadows.clone());
+                // A select's options, its choice kept while they are the same.
+                let options = (o.options != f.options).then(|| (f.options.clone(), f.selected_index));
+                let o = &mut self.tree[old];
+                (o.tab_index, o.href, o.control, o.line_break, o.selectable) = (tab, href, control, line_break, selectable);
+                (o.gauge, o.cursor, o.shadows) = (gauge, cursor, shadows);
+                if let Some((options, selected)) = options {
+                    (o.options, o.selected_index) = (options, selected);
+                }
+                changed = true;
+            }
+            // A field's colours (its value's, its placeholder's, its caret's, with the focus): what typing shows next.
+            if let (Some(o), Some(f)) = (self.tree[old].field.as_deref(), self.tree[fresh].field.as_deref())
+                && (o.value_rgba != f.value_rgba || o.placeholder_rgba != f.placeholder_rgba || o.caret_rgba != f.caret_rgba || o.focus != f.focus)
+            {
+                let (value, placeholder, caret, focus) = (f.value_rgba, f.placeholder_rgba, f.caret_rgba, f.focus.clone());
+                let o = self.tree[old].field.as_deref_mut().unwrap();
+                (o.value_rgba, o.placeholder_rgba, o.caret_rgba, o.focus) = (value, placeholder, caret, focus);
+                changed = true;
+            }
             let (o, f) = (&self.tree[old], &self.tree[fresh]);
             if o.outline != f.outline || o.border_sides != f.border_sides || o.fixed != f.fixed || o.z_index != f.z_index || o.no_pointer != f.no_pointer || o.page_look != f.page_look {
                 let (outline, sides, fixed, z, no_pointer, page_look) = (f.outline.clone(), f.border_sides.clone(), f.fixed, f.z_index, f.no_pointer, f.page_look);
@@ -326,8 +567,10 @@ impl Compilation {
                 changed = true;
             }
             let (o, f) = (&self.tree[old], &self.tree[fresh]);
-            if o.image != f.image || o.background != f.background || o.radii_percent != f.radii_percent || o.mask != f.mask {
-                let (image, background, radii, mask) = (f.image.clone(), f.background.clone(), f.radii_percent, f.mask.clone());
+            // The canvas's images stay where the viewport put them (the root element's).
+            let background = if self.moved_to_viewport.get(&old).is_some_and(|m| m.1) { &o.background } else { &f.background };
+            if o.image != f.image || o.background != *background || o.radii_percent != f.radii_percent || o.mask != f.mask {
+                let (image, background, radii, mask) = (f.image.clone(), background.clone(), f.radii_percent, f.mask.clone());
                 let o = &mut self.tree[old];
                 (o.image, o.background, o.radii_percent, o.mask) = (image, background, radii, mask);
                 changed = true;
@@ -336,14 +579,27 @@ impl Compilation {
                 self.tree[old].strut = self.tree[fresh].strut.clone();
                 fields |= FIELD_CONTENT;
             }
+            // A replaced element's natural size (a srcset candidate chosen again at another width, at its density; the C#
+            // host's 84973f1a).
+            if self.tree[old].natural != self.tree[fresh].natural {
+                self.tree[old].natural = self.tree[fresh].natural.clone();
+                fields |= FIELD_CONTENT;
+            }
             // Its group opacity (a state fading it; the host moves it over its opacity transition).
             if self.tree[old].group_opacity != self.tree[fresh].group_opacity {
                 self.tree[old].group_opacity = self.tree[fresh].group_opacity;
                 changed = true;
             }
             // Its filter (a state changing it: img:hover { filter: none }), at once (filter transitions are not run).
-            if self.tree[old].filter != self.tree[fresh].filter || self.tree[old].background_clip != self.tree[fresh].background_clip {
-                (self.tree[old].filter, self.tree[old].background_clip) = (self.tree[fresh].filter.clone(), self.tree[fresh].background_clip);
+            if self.tree[old].text_overflow != self.tree[fresh].text_overflow {
+                self.tree[old].text_overflow = self.tree[fresh].text_overflow;
+                changed = true;
+            }
+            let (o, f) = (&self.tree[old], &self.tree[fresh]);
+            if o.filter != f.filter || o.background_clip != f.background_clip || o.clip_path != f.clip_path || o.backdrop != f.backdrop || o.blend != f.blend {
+                let (filter, clip, clip_path, backdrop, blend) = (f.filter.clone(), f.background_clip, f.clip_path.clone(), f.backdrop.clone(), f.blend);
+                let o = &mut self.tree[old];
+                (o.filter, o.background_clip, o.clip_path, o.backdrop, o.blend) = (filter, clip, clip_path, backdrop, blend);
                 changed = true;
             }
             // A state giving it animations or taking them away (CSS Animations 1 §3): the host starts the new ones, carries
@@ -377,17 +633,42 @@ impl Compilation {
                 (o.grid, o.grid_placement) = (grid, placement);
                 fields |= FIELD_DISPLAY;
             }
+            // Its children, each patched with the fresh box it is (`pair_children`). Where a state or a width gives the
+            // element other boxes, those still there take what they have now (zipped by place, none did: the text of
+            // bootstrap-cheatsheet's h2 kept its size where 1200 px gives the h2 a ::before), those it adds are added and
+            // those gone taken out (`rearrange`); where that cannot be done (or is not, `restructures`), those gone are
+            // taken out of the layout (`withdraw`), and those it adds are not added (`unapplied`). A field hidden has no
+            // text (`field_rearranged`). The C# Patch.
             let (old_children, fresh_children) = (self.tree[old].children.clone(), self.tree[fresh].children.clone());
-            if old_children.len() == fresh_children.len() {
-                for (o, f) in old_children.into_iter().zip(fresh_children) {
-                    count += self.patch(o, f, patched);
+            let pairs = self.pair_children(&old_children, &fresh_children);
+            let mut paired = vec![false; old_children.len()];
+            for &(o, f) in &pairs {
+                paired[o] = true;
+                count += self.patch(old_children[o], fresh_children[f], patched);
+            }
+            if pairs.len() == old_children.len() && pairs.len() == fresh_children.len() {
+            } else if self.restructures && self.rearrange(old, &old_children, &fresh_children, &pairs, &paired) {
+                changed = true;
+                if self.tree[old].field.is_some() || self.tree[fresh].field.is_some() {
+                    self.field_rearranged(old, fresh);
                 }
             } else {
-                self.unapplied += 1;
+                for (o, &was) in paired.iter().enumerate() {
+                    if !was {
+                        count += self.withdraw(old_children[o], patched);
+                    }
+                }
+                if pairs.len() < fresh_children.len() {
+                    self.unapplied += 1;
+                }
             }
         }
         fields |= changes(&self.tree[old].style, &style);
         if fields != 0 {
+            self.tree[old].style = style.into();
+            changed = true;
+        } else if *self.tree[old].style != style {
+            // What differs is none of the core's style fields (a cursor, a role, what the box selects): the node takes it.
             self.tree[old].style = style.into();
             changed = true;
         }
@@ -395,6 +676,106 @@ impl Compilation {
             patched.insert(old);
         }
         count + changed as usize
+    }
+
+    /// Which of a node's fresh children each old one is, as a DOM change reconciles them (`match_children`): an
+    /// element's node by its element, in order; between two, text, generated and anonymous boxes in order, a text by a
+    /// text and a box by one of its name. The pairs (old place, fresh place); an old child in none is gone, a fresh one
+    /// in none new. The C# PairChildren.
+    fn pair_children(&self, old: &[NodeId], fresh: &[NodeId]) -> Vec<(usize, usize)> {
+        let mut pairs = Vec::with_capacity(fresh.len());
+        if old.len() == fresh.len() {
+            let same = old.iter().zip(fresh).all(|(&o, &f)| {
+                let (ko, kf) = (self.key_of_old(o), self.key_of_fresh(f));
+                ko == kf && (ko.is_some() || (self.tree[o].text.is_some() == self.tree[f].text.is_some() && self.tree[o].name == self.tree[f].name))
+            });
+            if same {
+                pairs.extend((0..old.len()).map(|i| (i, i)));
+                return pairs;
+            }
+        }
+        let mut place: HashMap<ElementId, usize> = HashMap::new();
+        for (j, &o) in old.iter().enumerate() {
+            if let Some(e) = self.key_of_old(o) {
+                place.insert(e, j);
+            }
+        }
+        let mut from = 0;
+        let mut between: Vec<usize> = Vec::new();
+        for (fi, &f) in fresh.iter().enumerate() {
+            match self.key_of_fresh(f).and_then(|e| place.get(&e).copied()).filter(|&j| j >= from) {
+                Some(j) => {
+                    self.pair_between(old, from, j, fresh, &between, &mut pairs);
+                    between.clear();
+                    pairs.push((j, fi));
+                    from = j + 1;
+                }
+                None => between.push(fi),
+            }
+        }
+        self.pair_between(old, from, old.len(), fresh, &between, &mut pairs);
+        pairs
+    }
+
+    /// Between two elements' nodes: the old boxes that are no element's, in order, each fresh one the next old one of its
+    /// kind (a text a text, a box one of its name), those of another kind before it passed over (a heading's ::before
+    /// gone, its text after it is its text still). The C# PairBetween.
+    fn pair_between(&self, old: &[NodeId], from: usize, to: usize, fresh: &[NodeId], between: &[usize], pairs: &mut Vec<(usize, usize)>) {
+        let rest: Vec<usize> = (from..to).filter(|&j| self.key_of_old(old[j]).is_none()).collect();
+        let mut k = 0;
+        for &fi in between {
+            let f = fresh[fi];
+            if self.key_of_fresh(f).is_some() {
+                continue;
+            }
+            let alike = |o: NodeId| self.tree[o].text.is_some() == self.tree[f].text.is_some() && self.tree[o].name == self.tree[f].name;
+            if let Some(r) = (k..rest.len()).find(|&r| alike(old[rest[r]])) {
+                pairs.push((rest[r], fi));
+                k = r + 1;
+            }
+        }
+    }
+
+    /// A box its element no longer has in this state or at this width: out of the layout (display: none), what it and
+    /// what is under it hold kept as it was, for it to come back with when the box is there again. The C# Withdraw.
+    fn withdraw(&mut self, node: NodeId, patched: &mut HashSet<NodeId>) -> usize {
+        // A field's own text is the field's, which no restyle patches (nor would bring it back).
+        let field_text = self.tree[node].text.is_some() && self.tree[node].parent.is_some_and(|p| self.tree[p].field.is_some());
+        if self.tree[node].style.display == UiDisplay::None || field_text {
+            return 0;
+        }
+        let mut style = *self.tree[node].style;
+        style.display = UiDisplay::None;
+        self.tree[node].style = style.into();
+        self.withdrawn += 1;
+        patched.insert(node);
+        1
+    }
+}
+
+/// What a box is to its parent's build: hidden (whatever its position), its children its parent's, out of the flow,
+/// floated, inline-level, block-level, or a table's part (each its own). The C# OuterKind.
+fn outer_kind(n: &Node) -> u32 {
+    if n.text.is_some() || n.line_break {
+        return 0;
+    }
+    let s = &n.style;
+    if s.display == UiDisplay::None {
+        return 3;
+    }
+    if s.display == UiDisplay::Contents {
+        return 4;
+    }
+    if s.position == UiPosition::Absolute || s.position == UiPosition::Fixed {
+        return 1;
+    }
+    if s.float != UiFloat::None {
+        return 2;
+    }
+    match s.display {
+        UiDisplay::Inline | UiDisplay::InlineBlock | UiDisplay::InlineFlex | UiDisplay::InlineTable | UiDisplay::InlineGrid => 5,
+        UiDisplay::Block | UiDisplay::FlowRoot | UiDisplay::Flex | UiDisplay::Table | UiDisplay::Grid => 6,
+        d => 10 + d.0,
     }
 }
 
@@ -445,14 +826,37 @@ pub fn changes(a: &UiStyle, b: &UiStyle) -> u32 {
             f |= 1 << i;
         }
     };
-    bit(0, a.display != b.display);
+    // Each field with the mask the core patches it with (the C# UiStyle.Masked): a box's float only, a table's layout,
+    // its writing mode, its containment… changed nothing before.
+    bit(
+        0,
+        a.display != b.display
+            || a.writing_mode != b.writing_mode
+            || a.text_direction != b.text_direction
+            || a.contain != b.contain
+            || a.contain_intrinsic_width != b.contain_intrinsic_width
+            || a.contain_intrinsic_height != b.contain_intrinsic_height
+            || a.line_clamp != b.line_clamp
+            || a.table_layout != b.table_layout
+            || a.border_collapse != b.border_collapse
+            || a.border_spacing_x != b.border_spacing_x
+            || a.border_spacing_y != b.border_spacing_y
+            || a.caption_side != b.caption_side
+            || a.column_span != b.column_span
+            || a.row_span != b.row_span
+            || a.grid_auto_flow != b.grid_auto_flow
+            || a.grid_row_start != b.grid_row_start
+            || a.grid_row_end != b.grid_row_end
+            || a.grid_column_start != b.grid_column_start
+            || a.grid_column_end != b.grid_column_end,
+    );
     bit(1, a.direction != b.direction);
     bit(2, a.wrap != b.wrap);
     bit(3, a.justify_content != b.justify_content);
     bit(4, a.align_items != b.align_items || a.justify_items != b.justify_items);
     bit(5, a.align_self != b.align_self || a.justify_self != b.justify_self || a.vertical_align != b.vertical_align || a.vertical_align_value != b.vertical_align_value);
     bit(6, a.align_content != b.align_content);
-    bit(7, a.position != b.position || a.zindex_kind != b.zindex_kind || a.zindex != b.zindex || a.transform != b.transform);
+    bit(7, a.position != b.position || a.float != b.float || a.clear != b.clear || a.zindex_kind != b.zindex_kind || a.zindex != b.zindex || a.transform != b.transform);
     bit(8, a.overflow != b.overflow || a.scrollbar_width != b.scrollbar_width);
     bit(9, a.box_sizing != b.box_sizing);
     bit(10, a.order != b.order);
@@ -470,7 +874,7 @@ pub fn changes(a: &UiStyle, b: &UiStyle) -> u32 {
     bit(22, a.row_gap != b.row_gap);
     bit(23, a.column_gap != b.column_gap);
     bit(24, a.padding != b.padding);
-    bit(25, a.margin != b.margin);
+    bit(25, a.margin != b.margin || a.margin_trim != b.margin_trim);
     bit(26, a.inset != b.inset);
     bit(27, a.border != b.border);
     bit(
@@ -564,8 +968,27 @@ impl CompiledPage {
         self.compilation.as_ref().is_some_and(|c| !c.viewport_elements.is_empty())
     }
 
-    /// The boxes states should have added or removed, which are not.
+    /// How many times a state or a width should have added boxes, which it could not.
     pub fn unapplied(&self) -> u32 {
         self.compilation.as_ref().map_or(0, |c| c.unapplied)
+    }
+
+    /// How many times a change took a box out of the layout because its element no longer has it (the C# Withdrawn).
+    pub fn withdrawn(&self) -> u32 {
+        self.compilation.as_ref().map_or(0, |c| c.withdrawn)
+    }
+
+    /// Whether a change that gives an element other boxes adds the new ones and takes the old ones out of the tree
+    /// (false by default: see `Compilation::restructures`); a page whose tree is restructured so is the one compiled in
+    /// that state or at that width.
+    pub fn set_restructures(&mut self, on: bool) {
+        if let Some(c) = self.compilation.as_mut() {
+            c.restructures = on;
+        }
+    }
+
+    /// How many changes added or took out boxes since the page was compiled.
+    pub fn restructured(&self) -> u32 {
+        self.compilation.as_ref().map_or(0, |c| c.restructured)
     }
 }

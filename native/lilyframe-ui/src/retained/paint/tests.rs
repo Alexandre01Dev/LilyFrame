@@ -2645,6 +2645,36 @@ fn tables_lay_out_without_allocating_with(collapse: bool) {
     assert_eq!(allocations(), before);
 }
 
+/// A cell of a fixed table is as wide as its column, narrower than its padding if it is (Edge 158, WPT CSS2
+/// `fixed-table-layout-003a01`): in a 400 wide table, cells with 60 px side padding and the middle one 80 wide make
+/// columns of 100, 200 and 100; the empty side cells are 100 wide, not 120.
+#[test]
+fn a_fixed_table_s_cell_is_as_wide_as_its_column() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 1000.0);
+    let table = tables.table(0, 0.0);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+        style.layout.table.fixed = true;
+        style.layout.width = Length::Points(400.0);
+    }
+    let row = tables.part(table, Display::TableRow);
+    let cells = [tables.cell(row, "", 0, 0), tables.cell(row, "a", 0, 0), tables.cell(row, "", 0, 0)];
+    for (index, &cell) in cells.iter().enumerate() {
+        if let Mutation::Insert { style, .. } = &mut tables.operations[cell] {
+            (style.layout.padding.left, style.layout.padding.right) = (Length::Points(60.0), Length::Points(60.0));
+            if index == 1 {
+                style.layout.width = Length::Points(80.0);
+            }
+        }
+    }
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(
+        cells.map(|cell| (at(cell).0, at(cell).2)),
+        [(0.0, 100.0), (100.0, 200.0), (300.0, 100.0)]
+    );
+}
+
 /// `table-layout: fixed` with a width: the first row's cell widths and the columns' own, the others sharing the rest
 /// evenly whatever their content; fixed columns falling short grow in proportion; columns wider than the table widen
 /// it; without a width, the table is laid out as auto.
@@ -3668,6 +3698,36 @@ fn an_absolute_child_of_a_grid_sits_in_its_area() {
 /// `align-items: baseline` in a grid (CSS Grid 1 §10.6, §11.5): two `auto` columns of 50 high grids without a baseline
 /// (their bottom, 50) and 20 high grids whose baseline is their 10 high item's bottom. The first row shares 50, so the
 /// 20 high grid goes down 40 and the row is 60 (its shim counted); the second row starts there, its 20 high grid at 100.
+/// A percentage row gap in a grid of indefinite height is none for the grid's height, then that height's between the
+/// rows (as Chromium; Edge 158, WPT css-grid `alignment/grid-gutters-014`): two rows of 50 make a grid 100 high, 15%
+/// then opens 15 between them, the second row at 65, overflowing.
+#[test]
+fn a_percentage_row_gap_resolves_against_the_height_it_gives() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut grid = grid_container(
+        &mut text,
+        100.0,
+        (0.0, 0.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "100px"), (grid_part::TEMPLATE_ROWS, "auto auto")],
+    );
+    grid.layout.row_gap = Length::Percent(15.0);
+    let line = |number: i32| GridLine::Line { number, named: false };
+    let item = |row: i32| grid_item(50.0, (line(1), GridLine::Auto), (line(row), GridLine::Auto));
+    let ids = apply(
+        &mut document,
+        &[insert(None, root), insert(Some(0), grid), insert(Some(1), item(1)), insert(Some(1), item(2))],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[1].3, 100.0);
+    assert_eq!((rects[2].1, rects[3].1), (0.0, 65.0));
+}
+
 #[test]
 fn grid_items_share_their_row_baseline() {
     use crate::flex::GridLine;
@@ -7848,6 +7908,43 @@ fn a_run_s_min_content_breaks_an_anywhere_word() {
         );
         let rects = rects_of(&document, &ids);
         assert_eq!((rects[2].2, rects[2].3), expected, "{overflow:?}");
+    }
+}
+
+/// A box whose width comes from its height through its ratio is never narrower than its min-content size (CSS Sizing 4
+/// §5.1, its automatic minimum; Edge 158, WPT css-sizing `aspect-ratio/block-aspect-ratio-015`): `height: 100px;
+/// aspect-ratio: 1/2` is 50 wide alone, 100 wide around a 100 wide child; `min-width: 0` or overflow keeps it at 50.
+#[test]
+fn a_ratio_width_is_never_below_the_min_content_size() {
+    use crate::flex::Position;
+    for (child, min_zero, overflow, expected) in [
+        (false, false, Overflow::Visible, 50.0),
+        (true, false, Overflow::Visible, 100.0),
+        (true, true, Overflow::Visible, 50.0),
+        (true, false, Overflow::Hidden, 50.0),
+    ] {
+        let (mut document, _) = document();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut ratio = sized(0.0, 100.0);
+        ratio.layout.display = Display::Block;
+        ratio.layout.position = Position::Static;
+        ratio.layout.width = Length::Auto;
+        ratio.layout.aspect_ratio = Some(0.5);
+        ratio.layout.overflow = overflow;
+        if min_zero {
+            ratio.layout.min_width = Length::Points(0.0);
+        }
+        let mut inner = sized(100.0, 10.0);
+        inner.layout.display = Display::Block;
+        inner.layout.position = Position::Static;
+        let mut operations = vec![insert(None, root), insert(Some(0), ratio)];
+        if child {
+            operations.push(insert(Some(1), inner));
+        }
+        let ids = apply(&mut document, &operations, "");
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[1].2, expected, "child {child}, min-width 0 {min_zero}, {overflow:?}");
     }
 }
 

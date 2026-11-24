@@ -156,6 +156,9 @@ pub struct Computed {
     pub line_height: f64,
     pub line_height_kind: LineHeightKind,
     pub font_family: String,
+    /// The element's language (its lang attribute, else its parent's): CSS's generic families and the fallback font of
+    /// Han are chosen by it, as Edge chooses them.
+    pub lang: Option<String>,
     pub font_weight: i32,
     pub font_style: String,
     pub letter_spacing: f64,
@@ -238,6 +241,14 @@ pub struct Computed {
     pub text_shadows: Option<std::rc::Rc<Vec<Shadow>>>,
     /// Its filter (not inherited): drawn as a layer through its colour matrix, its opacity() its group opacity.
     pub filter: Option<std::rc::Rc<crate::filter::Filter>>,
+    /// Its backdrop-filter (not inherited): what is under its border box drawn through it, under the element.
+    pub backdrop_filter: Option<std::rc::Rc<crate::filter::Filter>>,
+    /// Its mix-blend-mode (not inherited): 0 normal, else the bundle's BLEND byte (1 multiply … 15 luminosity).
+    pub mix_blend: u8,
+    /// text-overflow: ellipsis (not inherited).
+    pub text_overflow_ellipsis: bool,
+    /// Another clip-path shape than one that leaves nothing (not inherited): drawn as a layer through its coverage.
+    pub clip_path: Option<std::rc::Rc<crate::clip_path::ClipPath>>,
     pub border_style_top: String,
     pub border_style_right: String,
     pub border_style_bottom: String,
@@ -344,6 +355,7 @@ impl Computed {
             line_height: 0.0,
             line_height_kind: LineHeightKind::Normal,
             font_family: "times new roman".into(),
+            lang: None,
             font_weight: 400,
             font_style: "normal".into(),
             letter_spacing: 0.0,
@@ -434,6 +446,10 @@ impl Computed {
             caret_color: None,
             clip_empty: false,
             clip_path_empty: false,
+            clip_path: None,
+            backdrop_filter: None,
+            mix_blend: 0,
+            text_overflow_ellipsis: false,
             list_style_image: None,
             mask_image: None,
             mask_size: None,
@@ -468,6 +484,7 @@ impl Computed {
         c.line_height = parent.line_height;
         c.line_height_kind = parent.line_height_kind;
         c.font_family = parent.font_family.clone();
+        c.lang = parent.lang.clone();
         c.font_weight = parent.font_weight;
         c.font_style = parent.font_style.clone();
         c.letter_spacing = parent.letter_spacing;

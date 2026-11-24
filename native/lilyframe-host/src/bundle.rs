@@ -230,6 +230,64 @@ impl Bundle {
     pub fn meta_rgba(&self, key: &str) -> Option<u32> {
         u32::from_str_radix(self.meta.get(key)?, 16).ok()
     }
+
+    /// The page as a bundle file, its picture only: `META`, `FACE`, `NODE` and the images' pixels (`IMGS`) as `parse`
+    /// reads them; no states, media ranges, scripts or DOM (a page shown while its own starts: FrogLight's start-up
+    /// snapshot). Meta keys in their sorted order, so that the same page writes the same bytes.
+    pub fn write_page(&self) -> Vec<u8> {
+        fn str(out: &mut Vec<u8>, s: &str) {
+            out.extend_from_slice(&(s.len() as i32).to_le_bytes());
+            out.extend_from_slice(s.as_bytes());
+        }
+        fn section(out: &mut Vec<u8>, tag: &[u8; 4], body: &[u8]) {
+            out.extend_from_slice(tag);
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&(body.len() as u64).to_le_bytes());
+            out.extend_from_slice(body);
+        }
+        let mut out = Vec::with_capacity(self.nodes.iter().map(|n| n.1.len() + 4).sum::<usize>() + 4096);
+        out.extend_from_slice(b"LFBUNDLE");
+        out.extend_from_slice(&VERSION.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        let mut body = Vec::new();
+        let mut keys: Vec<&String> = self.meta.keys().collect();
+        keys.sort();
+        body.extend_from_slice(&(keys.len() as i32).to_le_bytes());
+        for k in keys {
+            str(&mut body, k);
+            str(&mut body, &self.meta[k]);
+        }
+        section(&mut out, b"META", &body);
+        body.clear();
+        body.extend_from_slice(&(self.faces.len() as i32).to_le_bytes());
+        for (face, file) in &self.faces {
+            str(&mut body, face);
+            str(&mut body, file);
+        }
+        section(&mut out, b"FACE", &body);
+        body.clear();
+        body.extend_from_slice(&(self.nodes.len() as i32).to_le_bytes());
+        for (parent, record) in &self.nodes {
+            body.extend_from_slice(&parent.to_le_bytes());
+            body.extend_from_slice(record);
+        }
+        section(&mut out, b"NODE", &body);
+        body.clear();
+        let mut images: Vec<(&String, &BundleImage)> = self.images.iter().filter(|(_, i)| !i.packed.is_empty() || !i.error.is_empty()).collect();
+        images.sort_by(|a, b| a.0.cmp(b.0));
+        body.extend_from_slice(&(images.len() as i32).to_le_bytes());
+        for (address, image) in images {
+            str(&mut body, address);
+            body.extend_from_slice(&(image.width as i32).to_le_bytes());
+            body.extend_from_slice(&(image.height as i32).to_le_bytes());
+            str(&mut body, &image.error);
+            body.extend_from_slice(&(image.packed.len() as i32).to_le_bytes());
+            body.extend_from_slice(&image.packed);
+        }
+        section(&mut out, b"IMGS", &body);
+        section(&mut out, b"END\0", &[]);
+        out
+    }
 }
 
 fn read_meta(s: &mut Reader, b: &mut Bundle) -> Option<()> {
