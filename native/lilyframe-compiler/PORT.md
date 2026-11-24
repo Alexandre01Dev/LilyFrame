@@ -56,6 +56,10 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
   out): no tree differs; the records differ only in a hidden field keeping its field (33 nodes: its value kept, as a
   hidden input's). `compile_site --restructure` for one page and width.
 - Tests: `tests/changing_boxes.rs` (9; the C# ChangingBoxesTests, 8).
+- Hidden table parts get their anonymous boxes too (`build`: `anonymous_table_boxes` no longer only outside hidden
+  subtrees; the C# host's de39bbcf): the core takes no table cell outside a row, shown or not. fx-media-queries under
+  768 px (rows and cells blocks, thead hidden, its th still cells) was refused by the core compiled there, and resized
+  to it. Test: `a_hidden_tables_cells_outside_a_row_get_their_anonymous_boxes`.
 
 ## Checked before (at 4469254f)
 
