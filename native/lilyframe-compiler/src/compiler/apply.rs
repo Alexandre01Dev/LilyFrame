@@ -818,6 +818,8 @@ impl Compilation {
                 }
                 false
             }
+            // Inherited; auto and normal both kern (Edge 158), so only none is recorded (document ABI 39).
+            "font-kerning" => text(c, property, value, &["auto", "normal"]),
             "word-spacing" | "text-transform" | "text-indent" | "word-break" | "overflow-wrap" | "word-wrap" | "line-break" | "hyphens"
             | "text-wrap" | "text-wrap-mode" | "white-space-collapse" => {
                 text(c, property, value, &["normal", "none", "0", "0px", "manual", "wrap", "collapse"])

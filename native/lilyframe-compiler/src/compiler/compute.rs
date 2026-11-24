@@ -455,7 +455,16 @@ impl Compilation {
             sink.insert(format!("white-space: {} on text", c.white_space));
         }
         for (property, value) in c.text_other.iter() {
-            if property != "text-transform" || !(value == "uppercase" || value == "lowercase") {
+            // Upper and lower case are the text's own characters changed, which the leaf carries; a first line's
+            // indent, the room after spaces (document ABI 38) and kerning off (39) are the core's text fields.
+            let compiled = match property.as_str() {
+                "text-transform" => value == "uppercase" || value == "lowercase",
+                "text-indent" => super::build::text_indent_of(c).is_some(),
+                "word-spacing" => super::build::word_spacing_of(c).is_some(),
+                "font-kerning" => value == "none",
+                _ => false,
+            };
+            if !compiled {
                 sink.insert(format!("{property}: {value} on text"));
             }
         }
@@ -743,7 +752,7 @@ pub(crate) fn expand(declarations: Vec<Declaration>, sink: &mut HashSet<String>,
             continue;
         }
         if WIDE_KEYWORDS.contains(&value.as_str()) {
-            for p in ["font-style", "font-weight", "font-size", "line-height", "font-family"] {
+            for p in ["font-style", "font-weight", "font-size", "line-height", "font-family", "font-kerning"] {
                 list.push(with(&d, p, &value));
             }
             continue;
@@ -769,6 +778,8 @@ pub(crate) fn expand(declarations: Vec<Declaration>, sink: &mut HashSet<String>,
         list.push(with(&d, "font-size", m.size));
         list.push(with(&d, "line-height", m.line_height.unwrap_or("normal")));
         list.push(with(&d, "font-family", m.family.trim()));
+        // The shorthand resets its other longhands too (CSS Fonts 4 §2.8): font-kerning among those compiled.
+        list.push(with(&d, "font-kerning", "auto"));
     }
     list
 }
