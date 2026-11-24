@@ -2185,7 +2185,8 @@ impl View {
                 match c.kind {
                     core::PAINT_PUSH_TRANSFORM => depth += 1,
                     core::PAINT_POP_TRANSFORM => depth = depth.saturating_sub(1),
-                    core::PAINT_TEXT => {
+                    // A text at size 0 draws nothing: no font for it.
+                    core::PAINT_TEXT if c.font_size > 0.0 => {
                         let face = owner.map_or("", |n| self.page.nodes[n].text_style.face.as_str());
                         if seen.insert((face, c.font, c.font_size.to_bits(), depth > 0)) {
                             faces_and_fonts.push((face.to_owned(), c.font, c.font_size, depth > 0));
@@ -2248,6 +2249,11 @@ impl View {
         dy: f32,
         index: usize,
     ) {
+        // A text at a font size of 0 (document ABI 40: set in the face's 1 px font, scaled by 0) draws nothing (the C#
+        // host's 5c5d5bcb); drawn at its font's own size it would show at 1 px.
+        if c.font_size <= 0.0 {
+            return;
+        }
         let face = owner.map(|n| self.page.nodes[n].text_style.face.clone()).unwrap_or_default();
         let file = self.font_file(&face);
         // At the size of the font the browser makes for the text's (an h3's 18.72px is drawn at 18.71, a control's 13.333px

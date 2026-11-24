@@ -287,6 +287,9 @@ impl Document {
     }
 
     fn create_font(&mut self, face: &str, size: f64, used: impl Iterator<Item = u32>) -> Result<(), CoreError> {
+        // A font's pixel size stays positive: a text or strut of size 0 (document ABI 40) is set in the face's 1 px font,
+        // which the core scales by 0 (as key_of keys it).
+        let size = size.max(1.0);
         // Measured at the font the browser makes for the size (platform_size), set at the size itself: the core scales
         // nothing.
         let measured = platform_size(size);
@@ -350,8 +353,10 @@ impl Document {
         Ok(())
     }
 
+    // A text's or strut's font: its face at its size, a size of 0 (CSS font-size: 0, document ABI 40) the face's 1 px
+    // font (the C# LilyDocument.KeyOf and StrutKey).
     fn key_of(t: &TextStyle) -> (String, u64) {
-        (t.face.clone(), t.font_size.to_bits())
+        (t.face.clone(), t.font_size.max(1.0).to_bits())
     }
 
     fn append_text(&mut self, s: &str) -> (u32, u32) {
@@ -446,15 +451,22 @@ impl Document {
             style.set_u32(568, 0);
             style.set_u32(572, 0);
             style.set_u32(576, 0);
+            style.clear_text_indent();
         } else if node.text.is_none()
             && let Some(strut) = node.strut.clone()
             && let Some(number) = self.by_size.get(&Self::key_of(&strut)).map(|e| e.number)
         {
+            // The box's own font: its lines' strut, or an inline box's content area (a size of 0 included, document
+            // ABI 40: its font is the face's 1 px one, scaled by 0).
             let unit = page.nodes[n].style.line_height_unit();
             set_strut(&mut style, number, Some(&strut));
             if strut.line_height == 0.0 && unit != LINE_HEIGHT_NORMAL {
                 style.set_u32(576, unit);
             }
+        } else if node.text.is_none() {
+            // A box sent without a font has no lines of its own to indent (document ABI 38: the indent goes with the strut
+            // fields; the core refuses text fields on a box without one).
+            style.clear_text_indent();
         }
         let node = &page.nodes[n];
         let label = node.label.clone().filter(|l| !l.is_empty());
@@ -1286,9 +1298,16 @@ impl Document {
         }
     }
 
-    /// How far a character advances in a text leaf: its face at its size, plus its letter spacing.
-    pub fn advance(&mut self, t: &TextStyle, c: char) -> f64 {
-        self.fonts.metrics(&t.face).and_then(|f| f.advance(c as u32, platform_size(t.font_size))).unwrap_or(0.0) + t.letter_spacing
+    /// How far a character advances in a text leaf, as the core measures it: its face at its size, its letter spacing
+    /// (after every character, spaces included) and, after a space or a no-break space, its word spacing (document ABI
+    /// 38).
+    pub fn advance(&mut self, t: &TextStyle, word_spacing: f64, c: char) -> f64 {
+        let own = if t.font_size > 0.0 {
+            self.fonts.metrics(&t.face).and_then(|f| f.advance(c as u32, platform_size(t.font_size))).unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        own + t.letter_spacing + if c == ' ' || c == '\u{A0}' { word_spacing } else { 0.0 }
     }
 
     /// The height of one line, measured by the core.

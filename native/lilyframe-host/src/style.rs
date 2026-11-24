@@ -361,6 +361,14 @@ impl Style {
     pub fn position(&self) -> u32 {
         self.u32_at(28)
     }
+    /// A text's word spacing (document ABI 38): added after each space and no-break space.
+    pub fn word_spacing(&self) -> f64 {
+        self.f64_at(920)
+    }
+    /// No text-indent (document ABI 38: a box sent without a font has no lines of its own to indent).
+    pub fn clear_text_indent(&mut self) {
+        self.set_length(904, Length::Auto);
+    }
     pub fn overflow(&self) -> u32 {
         self.u32_at(32)
     }

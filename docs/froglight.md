@@ -133,8 +133,8 @@ What `froglight` does:
 
 All numbers are little-endian. A file is:
 
-- the magic `LFBUNDLE`, then the version (u32, 13: the core's style at document ABI 36, 904 bytes, its transformation
-  at 824; a text style's font size a double, fractional as CSS computes it; a replaced element's natural size, tag 28;
+- the magic `LFBUNDLE`, then the version (u32, 13: the core's style, 936 bytes at document ABI 40 (904 before ABI 38,
+  read zero-extended), its transformation at 824, its text-indent at 904, word spacing at 920, font-kerning at 928; a text style's font size a double, fractional as CSS computes it; a replaced element's natural size, tag 28;
   align normal as at ABI 24; a gauge, tag 29; a list box's choice, tag 30, and since 9 a checkbox's, radio button's and
   drop-down list's; an iframe, tag 31; a radio button's group, tag 32, and a label's `for`, tag 33, since 9; an
   element's transitions, tag 34, and animations, tag 35, since 10, with their lengths since 11 and their fonts since 12;
@@ -326,7 +326,15 @@ As the C# host since 4e8b440d, e9973449, 421d29ed, 1a33e6d0, 0693f6fb, f8936d9f 
   over what is under it premultiplied at its alpha (mode 4); a layer whose items do not overlap gets its alpha folded
   into them, an empty or invisible one is not drawn, and an engine without render targets folds every layer
   (`FROG_UI_LAYER_TRACE=1` prints the decisions). Another node's drawing inside a positioned context's run is drawn
-  before the context, outside its transformation and its layer.
+  before the context, outside its transformation and its layer. The composite quad is drawn in shader mode 6 (a
+  premultiplied picture, texture × colour as it is; engine f684537, the C# host's 2ff21a71): in mode 0, text drawn as
+  Edge (ui_lcd.frag) premultiplied the layer's colour again, a card at opacity 0.4 coming out at 0.16.
+- **Text spacing** (document ABIs 38 to 40, the C# host's 5c5d5bcb): text-indent on every box with a font (the
+  compiler sets it on boxes; `Document::style_of` clears it on a replaced leaf and on a box sent without a strut font,
+  whose text fields the core refuses), word-spacing and font-kerning on text leaves, a selection measuring a space or a
+  no-break space with its word spacing (`Document::advance`). A text or strut of font size 0 is sent as it is, set in
+  its face's 1 px font (`Document::key_of`, `create_font`), and its text commands draw nothing (`paint_glyphs`; drawn at
+  the font's own size it showed at 1 px).
 - **Transitions** (`lilyframe_host::motion::Transitions`, the C# `LilyTransitionRunner`): a change of state (or a resize)
   that gives an element's background, border or text colour, its transformation, a length, its group opacity
   (`intercept_opacity`) or a text leaf's font size, letter spacing or line height another value where its transitions

@@ -682,3 +682,21 @@ fn a_transformation_that_only_changes_its_numbers_keeps_the_paint_plan() {
         std::fs::remove_file(&path).ok();
     }
 }
+
+#[test]
+fn a_text_at_font_size_zero_draws_nothing() {
+    if !std::path::Path::new(ARIAL).exists() {
+        return;
+    }
+    // "Seen" at 16 px, "Gone" at 0 (CSS font-size: 0, document ABI 40: set in Arial's 1 px font, scaled by 0).
+    let mut zero = text_node(0, "Gone");
+    zero.props.retain(|p| p.0 != 3);
+    prop(&mut zero.props, 3, text_style(0.0, 0x000000FF));
+    let nodes = vec![box_node(-1, block(0xFFFFFFFF), Some("#viewport"), vec![]), text_node(0, "Seen"), zero];
+    let path = write("zero", &bundle(&nodes, &[], &[]));
+    let mut opened = lilyframe_host::open(&path, Some(options())).unwrap();
+    let (mut host, mut list) = (FakeHost::default(), DrawList::new());
+    opened.view.frame(&mut host, &mut list, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap();
+    assert_eq!(list.items.iter().filter(|i| i.kind == ItemKind::Glyph).count(), 4, "only \"Seen\"'s glyphs");
+    std::fs::remove_file(path).ok();
+}
