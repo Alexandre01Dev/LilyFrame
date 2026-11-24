@@ -362,8 +362,9 @@ impl LiveSite {
             }
         }
         for face in used {
-            if let Some(file) = faces.get(&face) {
-                bundle.faces.push((face, file.clone()));
+            // a site's own face (@font-face) before the platform's
+            if let Some(file) = lilyframe_compiler::site::face_file(&face) {
+                bundle.faces.push((face, file));
             }
         }
         bundle.meta.insert("viewport.width".into(), lilyframe_compiler::number::format_double(self.width));
@@ -456,6 +457,9 @@ impl LiveSite {
                 if !name.starts_with("on") {
                     self.changes.attributes.insert(e);
                     self.changes.sheets |= self.is_sheet(e);
+                    // Its value before: what a rule can reach from the change (a class, an id…) is restyled, no more.
+                    let before = self.dom[e].attr(name).map(str::to_string);
+                    self.changes.note_previous(e, name, before.as_deref());
                 }
                 match m.get("v").and_then(Json::str) {
                     Some(v) => self.dom[e].set_attr(name, v.to_string()),
@@ -470,6 +474,8 @@ impl LiveSite {
             "prop" => {
                 let (Some(e), Some(name)) = (get(self, "i"), m.get("n").and_then(Json::str)) else { return false };
                 self.changes.attributes.insert(e);
+                // (A property the invalidation does not know: its subtree and next siblings are restyled.)
+                self.changes.note_previous(e, "\0prop", None);
                 let value = m.get("v");
                 match name {
                     "value" => {

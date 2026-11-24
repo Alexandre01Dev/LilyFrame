@@ -29,6 +29,81 @@ pub struct CompiledScrollbar {
     pub thumb_active: Option<u32>,
 }
 
+/// An element's custom properties (`--name: value`): what it declares itself over what it inherits, the inherited ones
+/// shared rather than copied. VS Code's workbench declares some 700 `--vscode-*` colours on one element; copied into
+/// every element under it that declares one more, and compared value by value at each restyle, they took a third of a
+/// click's time.
+#[derive(Clone, Debug, Default)]
+pub struct CustomProperties {
+    /// The element's own declarations: a value, or None where it made the property invalid (`initial`, or `inherit`
+    /// of a property its parent does not have).
+    own: BTreeMap<String, Option<String>>,
+    inherited: Option<Rc<CustomProperties>>,
+    /// How many layers there are under this one.
+    depth: u16,
+}
+
+impl CustomProperties {
+    /// A property's value: the nearest layer that declares it.
+    pub fn get(&self, name: &str) -> Option<&str> {
+        let mut layer = self;
+        loop {
+            if let Some(v) = layer.own.get(name) {
+                return v.as_deref();
+            }
+            layer = layer.inherited.as_deref()?;
+        }
+    }
+
+    /// The properties `own` declares over `inherited` (a chain deeper than 16 is flattened into one layer).
+    pub fn over(inherited: &Rc<CustomProperties>, own: BTreeMap<String, Option<String>>) -> CustomProperties {
+        if inherited.is_empty() {
+            return CustomProperties { own, inherited: None, depth: 0 };
+        }
+        if inherited.depth < 16 {
+            return CustomProperties { own, inherited: Some(inherited.clone()), depth: inherited.depth + 1 };
+        }
+        let mut flat = inherited.flattened();
+        flat.extend(own);
+        CustomProperties { own: flat, inherited: None, depth: 0 }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.own.is_empty() && self.inherited.is_none()
+    }
+
+    /// Every layer's declarations in one, the nearest winning.
+    fn flattened(&self) -> BTreeMap<String, Option<String>> {
+        let mut out = self.inherited.as_ref().map(|i| i.flattened()).unwrap_or_default();
+        out.extend(self.own.iter().map(|(k, v)| (k.clone(), v.clone())));
+        out
+    }
+
+    /// The layer's own declarations and the layer it is over (for interning: `Compilation::custom_layer`).
+    pub fn own(&self) -> &BTreeMap<String, Option<String>> {
+        &self.own
+    }
+
+    pub fn inherited(&self) -> Option<&Rc<CustomProperties>> {
+        self.inherited.as_ref()
+    }
+}
+
+/// Layer by layer: two chains of the same declarations over the same layers are equal (a chain of another shape that
+/// holds the same values may compare unequal: what inherits from it is restyled, no more).
+impl PartialEq for CustomProperties {
+    fn eq(&self, other: &Self) -> bool {
+        self.own == other.own
+            && match (&self.inherited, &other.inherited) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a == b,
+                _ => false,
+            }
+    }
+}
+
+impl Eq for CustomProperties {}
+
 /// transform, translate, rotate, scale, transform-origin as computed (folded in finish), the animation-* lists (None:
 /// none) and the transition-* lists (None: initial), apart: most elements have none of them.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -84,7 +159,7 @@ pub struct Computed {
     pub writing_mode: String,
     pub white_space: String,
     pub text_other: Rc<BTreeMap<String, String>>,
-    pub custom: Rc<BTreeMap<String, String>>,
+    pub custom: Rc<CustomProperties>,
     // Paint.
     pub color: u32,
     pub background: Option<u32>,
@@ -228,7 +303,7 @@ impl Computed {
             writing_mode: "horizontal-tb".into(),
             white_space: "normal".into(),
             text_other: Rc::new(BTreeMap::new()),
-            custom: Rc::new(BTreeMap::new()),
+            custom: Rc::new(CustomProperties::default()),
             color: BLACK,
             background: Some(0),
             border_color_top: None,

@@ -1015,3 +1015,28 @@ fn a_nowrap_space_at_the_end_of_a_line_collapses() {
         assert_eq!((lines.widest, collect.edges[1].2), (end, end), "{text:?}");
     }
 }
+
+/// The collapsible space after a text's last word kerns with that word's last character, whatever follows it (as Edge
+/// 158 sets "A " before an inline-flex): "a " then an atomic inline puts it at 8 - 0.25 + 4.
+#[test]
+fn a_trailing_space_kerns_with_the_last_character() {
+    let mut tree = Tree::new();
+    tree.add(0, Node::Kerned("a "));
+    let atomic = tree.add(0, Node::Atomic(10.0, 10.0, 10.0));
+    let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!(collect.atomics[0].0, atomic);
+    assert_eq!(collect.atomics[0].1, 8.0 - 0.25 + 4.0);
+}
+
+/// The collapsible space at a text's end kerns with the next text's first character too, when that text goes on right
+/// after it in the same font (as one text's space between words does): "a " then a span with "A" puts the span's word
+/// at 8 - 0.25 + 4 - 0.5.
+#[test]
+fn a_trailing_space_kerns_with_the_next_text_s_first_character() {
+    let mut tree = Tree::new();
+    tree.add(0, Node::Kerned("a "));
+    let span = tree.add(0, Node::Inline);
+    let a = tree.add(span, Node::Kerned("A"));
+    let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!(collect.words[1], word(a, "A", 8.0 - 0.25 + 4.0 - 0.5, 13.0));
+}

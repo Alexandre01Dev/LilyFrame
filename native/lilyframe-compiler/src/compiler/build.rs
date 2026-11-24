@@ -56,6 +56,11 @@ impl Compilation {
             if let Some(kept) = self.kept(element) {
                 return kept;
             }
+            // Under an element now shown or no longer (display: none), what is under it is built again: it was built
+            // hidden, or must be now, whatever its own values.
+            if self.hidden_elements.contains(&element) != hidden {
+                self.pass.as_mut().unwrap().inherit_changed.insert(element);
+            }
         }
         if hidden {
             self.hidden_elements.insert(element);

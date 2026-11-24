@@ -2,7 +2,7 @@
 //! `ResolveUnits`, `FontSizeKind`, `GenericFamilyChange`, and `ApplyDeclarations` from the pseudo-elements file).
 
 use super::{lower_invariant, Compilation, IGNORED, INHERITED, INVALID_PREFIX};
-use crate::computed::{Computed, LineHeightKind, LOGICAL_CONTENT, LOGICAL_ITEMS, LOGICAL_JUSTIFY, LOGICAL_SELF};
+use crate::computed::{Computed, CustomProperties, LineHeightKind, LOGICAL_CONTENT, LOGICAL_ITEMS, LOGICAL_JUSTIFY, LOGICAL_SELF};
 use crate::css_parser::Declaration;
 use crate::node::GridLine;
 use crate::number::parse_double;
@@ -50,26 +50,21 @@ impl Compilation {
         not_drawn: &mut HashSet<String>,
         is_root_element: bool,
     ) {
+        // Custom properties inherit: unset is inherit; initial is the guaranteed-invalid value (none). The element's own
+        // declarations are a layer over what it inherits (shared, not copied).
+        let mut own: Option<BTreeMap<String, Option<String>>> = None;
         for d in list.iter().filter(|d| d.property.starts_with("--")) {
-            // Custom properties inherit: unset is inherit; initial is the guaranteed-invalid value (none).
             let value = d.value.trim();
-            let custom = Rc::make_mut(&mut c.custom);
-            match lower_invariant(value).as_str() {
-                "initial" => {
-                    custom.remove(&d.property);
-                }
-                "inherit" | "unset" => match parent.custom.get(&d.property) {
-                    Some(inherited) => {
-                        custom.insert(d.property.clone(), inherited.clone());
-                    }
-                    None => {
-                        custom.remove(&d.property);
-                    }
-                },
-                _ => {
-                    custom.insert(d.property.clone(), value.to_string());
-                }
-            }
+            let own = own.get_or_insert_with(BTreeMap::new);
+            let now = match lower_invariant(value).as_str() {
+                "initial" => None,
+                "inherit" | "unset" => parent.custom.get(&d.property).map(str::to_string),
+                _ => Some(value.to_string()),
+            };
+            own.insert(d.property.clone(), now);
+        }
+        if let Some(own) = own {
+            c.custom = self.custom_layer(&c.custom, own);
         }
         // The writing mode before anything (the logical properties map in it), the family before the size, the size's
         // change with the generic family, then the line height.
@@ -190,8 +185,32 @@ impl Compilation {
     }
 
     /// Replaces every `var(--name, fallback)`; None when one cannot be (no value, no fallback, a cycle).
-    pub(crate) fn substitute(&self, value: &str, custom: &BTreeMap<String, String>, depth: i32) -> Option<String> {
+    pub(crate) fn substitute(&self, value: &str, custom: &CustomProperties, depth: i32) -> Option<String> {
         substitute(value, custom, depth)
+    }
+
+    /// An element's custom properties: its own declarations over what it inherits, the same layer as before when they
+    /// are the same over the same layer (an element restyled keeps it: what inherits from it compares equal at once).
+    pub(crate) fn custom_layer(&mut self, inherited: &Rc<CustomProperties>, own: BTreeMap<String, Option<String>>) -> Rc<CustomProperties> {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (Rc::as_ptr(inherited) as usize).hash(&mut h);
+        own.hash(&mut h);
+        let key = h.finish();
+        let over = |layer: &CustomProperties| match layer.inherited() {
+            Some(i) => Rc::ptr_eq(i, inherited),
+            None => inherited.is_empty(),
+        };
+        if let Some(found) = self.custom_layers.get(&key).and_then(|v| v.iter().find(|l| *l.own() == own && over(l))) {
+            return found.clone();
+        }
+        // Layers no element has any more go with the table, now and then.
+        if self.custom_layers.len() >= 4096 {
+            self.custom_layers.clear();
+        }
+        let layer = Rc::new(CustomProperties::over(inherited, own));
+        self.custom_layers.entry(key).or_default().push(layer.clone());
+        layer
     }
 
     /// A length in viewport units: the element being computed depends on the viewport's size.
@@ -1016,7 +1035,7 @@ pub fn first_family(families: &str) -> String {
 }
 
 /// Replaces every `var(--name, fallback)`; None when one cannot be.
-pub fn substitute(value: &str, custom: &BTreeMap<String, String>, depth: i32) -> Option<String> {
+pub fn substitute(value: &str, custom: &CustomProperties, depth: i32) -> Option<String> {
     if depth > 32 {
         return None;
     }
@@ -1051,7 +1070,7 @@ pub fn substitute(value: &str, custom: &BTreeMap<String, String>, depth: i32) ->
         let comma = inside.find(',');
         let name = comma.map_or(inside, |k| &inside[..k]).trim();
         let fallback = comma.map(|k| inside[k + 1..].trim());
-        let replacement = custom.get(name).map(String::as_str).or(fallback)?;
+        let replacement = custom.get(name).or(fallback)?;
         let expanded = substitute(replacement, custom, depth + 1)?;
         result.push_str(&expanded);
         i = end + 1;

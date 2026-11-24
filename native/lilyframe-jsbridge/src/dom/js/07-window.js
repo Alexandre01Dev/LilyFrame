@@ -901,6 +901,42 @@
     set onerror(v) { setHandler(this, 'error', v); }
   }
   constants(FileReader, { EMPTY: 0, LOADING: 1, DONE: 2 });
+
+  // ---- ClipboardItem (the Async Clipboard API): its text goes through the host's clipboard. ----
+  const clipboardItems = new WeakMap();
+  class ClipboardItem {
+    constructor(items, options = {}) {
+      if (items === null || typeof items !== 'object')
+        throw new TypeError("Failed to construct 'ClipboardItem': The provided value is not of type 'record<DOMString, (Blob or DOMString or Promise)>'.");
+      const entries = Object.entries(items);
+      if (entries.length === 0) throw new TypeError("Failed to construct 'ClipboardItem': Empty dictionary argument");
+      const style = options && options.presentationStyle !== undefined ? String(options.presentationStyle) : 'unspecified';
+      clipboardItems.set(this, { items: new Map(entries), presentationStyle: style });
+    }
+    get types() { return Object.freeze([...clipboardItems.get(this).items.keys()]); }
+    get presentationStyle() { return clipboardItems.get(this).presentationStyle; }
+    getType(type) {
+      const items = clipboardItems.get(this).items;
+      if (!items.has(type)) return Promise.reject(new DOMException(`The type '${type}' was not found`, 'NotFoundError'));
+      return Promise.resolve(items.get(type)).then((v) => (v instanceof Blob ? v : new Blob([String(v)], { type })));
+    }
+    static supports(type) { return ['text/plain', 'text/html', 'image/png'].includes(type) || String(type).startsWith('web '); }
+  }
+  Object.defineProperty(ClipboardItem.prototype, Symbol.toStringTag, { value: 'ClipboardItem', configurable: true });
+  // write: the first item's text/plain to the host's clipboard (the host keeps text); read: that text as one item.
+  const clipboardWrite = async (items) => {
+    for (const item of items || []) {
+      if (item instanceof ClipboardItem && item.types.includes('text/plain')) {
+        // A data promise rejected (VS Code cancels the one it makes on each key press): NotAllowedError, as browsers say.
+        let text;
+        try { text = await (await item.getType('text/plain')).text(); } catch { throw new DOMException('Write permission denied.', 'NotAllowedError'); }
+        hostCall('clipboard.write', text);
+        return;
+      }
+    }
+  };
+  const clipboardRead = async () => [new ClipboardItem({ 'text/plain': new Blob([hostCall('clipboard.read') ?? ''], { type: 'text/plain' }) })];
+
   const formEntries = new WeakMap();
   class FormData {
     constructor(form, submitter) {
@@ -2136,7 +2172,7 @@
     clipboard: Object.freeze({
       writeText: (t) => { hostCall('clipboard.write', String(t)); return Promise.resolve(); },
       readText: () => Promise.resolve(hostCall('clipboard.read') ?? ''),
-      write: () => Promise.resolve(), read: () => Promise.resolve([]),
+      write: clipboardWrite, read: clipboardRead,
     }),
     permissions: Object.freeze({ query: (d) => Promise.resolve({ name: d && d.name, state: 'prompt', onchange: null, addEventListener() {}, removeEventListener() {} }) }),
     storage: Object.freeze({ estimate: () => Promise.resolve({ usage: 0, quota: 0 }), persist: () => Promise.resolve(false), persisted: () => Promise.resolve(false) }),

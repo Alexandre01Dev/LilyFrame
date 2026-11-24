@@ -232,8 +232,9 @@ pub struct View {
     /// The node to focus once the page is laid out (the element that had the focus before the page was compiled
     /// again), and whether visibly.
     pub refocus: Option<(usize, bool)>,
-    /// How many times the page was replaced by one compiled again (`replace_page`): what a host keeps by node, such as
-    /// its iframes' web views, is read again when it changes.
+    /// How many times the page changed its nodes: replaced by one compiled again (`replace_page`) or its scripts'
+    /// changes compiled into it (`rebase`). What a host keeps by node, such as its iframes' web views, is read again
+    /// when it changes.
     pub page_serial: u64,
     // Selecting with the mouse.
     pub(crate) selecting: bool,
@@ -1401,8 +1402,15 @@ impl View {
     }
 
     fn restyle(&mut self, state: StateKey) -> bool {
+        let started = Instant::now();
         let changes = self.page.set_state(state);
-        self.restyled(changes)
+        let count = changes.len();
+        let restyled = self.restyled(changes);
+        // FROG_TRACE_COMPILES=1: a change of state (the pointer's, the focus's, the viewport's) that took a while.
+        if crate::trace::enabled() && started.elapsed().as_secs_f64() > 0.004 {
+            eprintln!("trace: states restyled in {:.1} ms ({count} nodes changed)", started.elapsed().as_secs_f64() * 1000.0);
+        }
+        restyled
     }
 
     /// The page's tree changed (its scripts' changes compiled into it, `LiveStates::restructure`): the page's nodes in
@@ -1474,6 +1482,9 @@ impl View {
         self.selection = TextSelection::default();
         (self.fixed, self.clipped, self.outlined, self.plan, self.height_for) = (None, None, None, None, None);
         self.subtrees_version += 1;
+        // What a host keeps by node (the web view's iframes) is read again: nodes moved, and an iframe's record may
+        // have changed in place (a srcdoc or src set by a script).
+        self.page_serial += 1;
         // The hover found again where the pointer is.
         self.states_key = (None, -1.0, u64::MAX);
         let now = self.motion_now();

@@ -9679,3 +9679,257 @@ fn a_line_is_as_narrow_as_the_floats_beside_its_height_leave_it() {
     assert_eq!((rects[3].0, rects[3].1), (50.0, 0.0));
     assert_eq!((rects[4].0, rects[4].1), (100.0, 50.0));
 }
+
+/// A float inside an inline box counts in its container's intrinsic sizes as the container's own floats do: beside
+/// the lines in a max-content width (an inline-block holding a span with a 50 x 20 left float and "ab" is 66 wide,
+/// the float and the text on one line).
+#[test]
+fn a_float_inside_an_inline_box_counts_in_its_container_s_intrinsic_sizes() {
+    use crate::flex::{Float, Position};
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut block = sized(400.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.position = Position::Static;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let mut inline_block = Style::default();
+    inline_block.layout.display = Display::FlowRoot;
+    inline_block.layout.inline = true;
+    inline_block.strut = Some(Strut { font, style: SET });
+    let mut span = inline_level(Style::default());
+    span.layout.display = Display::Block;
+    let mut float = sized(50.0, 20.0);
+    float.layout.display = Display::Block;
+    float.layout.float = Float::Left;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, block),
+            insert(Some(0), inline_block),
+            insert(Some(1), span),
+            insert(Some(2), float),
+            insert(
+                Some(2),
+                inline_level(text_leaf(Style::default(), font, &mut text, "ab")),
+            ),
+        ],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[1].2, 66.0);
+    assert_eq!((rects[4].0, rects[4].1), (50.0, 1.0));
+}
+
+/// A float of no height narrows the lines whose band holds it (as Edge 158 lays out WPT CSS2
+/// `floats-zero-height-wrap-002`): under a 10 x 30 left float and a 100 wide zero-height one clearing it (at 30),
+/// three 300 x 20 bottom-aligned inline-blocks in a 500 wide block go at 10 on the first line, at 100 on the second
+/// (20 to 40 high, the zero-height float inside it) and at 0 on the third.
+#[test]
+fn a_float_of_no_height_narrows_the_lines_beside_it() {
+    use crate::flex::{Clear, Float, Position, VerticalAlign};
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut block = sized(500.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.position = Position::Static;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let float = |width: f64, height: f64, clear: Clear| {
+        let mut style = sized(width, height);
+        style.layout.display = Display::Block;
+        style.layout.float = Float::Left;
+        style.layout.clear = clear;
+        style
+    };
+    let inline_block = || {
+        let mut style = sized(300.0, 20.0);
+        style.layout.display = Display::FlowRoot;
+        style.layout.inline = true;
+        style.layout.vertical_align = VerticalAlign::Bottom;
+        style
+    };
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, block),
+            insert(Some(0), float(10.0, 30.0, Clear::None)),
+            insert(Some(0), float(100.0, 0.0, Clear::Left)),
+            insert(Some(0), inline_block()),
+            insert(Some(0), inline_block()),
+            insert(Some(0), inline_block()),
+        ],
+        "",
+    );
+    let rects = rects_of(&document, &ids);
+    let at = |index: usize| (rects[index].0, rects[index].1);
+    assert_eq!(
+        (at(2), at(3), at(4), at(5)),
+        ((0.0, 30.0), (10.0, 0.0), (100.0, 20.0), (0.0, 40.0))
+    );
+}
+
+/// A box that avoids floats keeps its border box clear of them, but its margins may overlap them (CSS 2.1 §9.5, as
+/// Edge 158 lays out WPT CSS2 `float-avoids-float-with-margin-012` and `new-fc-beside-float-with-margin`): between a
+/// 20 px left float and a 20 px right one in a 100 wide block, a 30 wide flow root with a 40 left margin is at 40 on
+/// their line; beside a 50 px left float, a 50 wide one with a 1 right margin is at 50, its margin past the block. A
+/// negative margin is the box's own where no float reaches into the block: beside a zero-width float, an automatic
+/// width with margins of -50 is 200 wide from -50 (`zero-width-floats`).
+#[test]
+fn a_box_that_avoids_floats_may_overlap_them_with_its_margins() {
+    use crate::flex::{Float, Position};
+    let lay_out = |floats: &[(Float, f64)], margins: (f64, f64), width: Option<f64>| {
+        let (mut document, _) = document();
+        let mut block = sized(100.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.height = Length::Auto;
+        let mut operations = vec![insert(None, block)];
+        for &(side, float_width) in floats {
+            let mut float = sized(float_width, 20.0);
+            float.layout.display = Display::Block;
+            float.layout.float = side;
+            operations.push(insert(Some(0), float));
+        }
+        let mut root = sized(width.unwrap_or(0.0), 20.0);
+        root.layout.display = Display::FlowRoot;
+        if width.is_none() {
+            root.layout.width = Length::Auto;
+        }
+        root.layout.margin.left = Length::Points(margins.0);
+        root.layout.margin.right = Length::Points(margins.1);
+        operations.push(insert(Some(0), root));
+        let ids = apply(&mut document, &operations, "");
+        let rects = rects_of(&document, &ids);
+        let last = rects[rects.len() - 1];
+        (last.0, last.1, last.2)
+    };
+    assert_eq!(
+        lay_out(
+            &[(Float::Left, 20.0), (Float::Right, 20.0)],
+            (40.0, 0.0),
+            Some(30.0)
+        ),
+        (40.0, 0.0, 30.0)
+    );
+    assert_eq!(
+        lay_out(&[(Float::Left, 50.0)], (0.0, 1.0), Some(50.0)),
+        (50.0, 0.0, 50.0)
+    );
+    assert_eq!(
+        lay_out(&[(Float::Left, 0.0)], (-50.0, -50.0), None),
+        (-50.0, 0.0, 200.0)
+    );
+    // A float that reaches into the block keeps a negative margin from pulling the box over it
+    // (`flexbox_fbfc2`).
+    assert_eq!(
+        lay_out(&[(Float::Left, 50.0)], (-50.0, 0.0), Some(40.0)),
+        (50.0, 0.0, 40.0)
+    );
+}
+
+/// A box that avoids floats goes beside them over its whole height, not only its top (as Edge 158 lays out WPT CSS2
+/// `floats-wrap-top-below-bfc-001l`): under a 50 x 75 left float and a 100 x 75 one that clears it, two 200 x 50 flow
+/// roots in a 400 wide block go at 50 (beside the first float) and at 100 (50 to 100 high, beside both).
+#[test]
+fn a_box_that_avoids_floats_goes_beside_them_over_its_height() {
+    use crate::flex::{Clear, Float, Position};
+    let (mut document, _) = document();
+    let mut block = sized(400.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.position = Position::Static;
+    block.layout.height = Length::Auto;
+    let float = |width: f64| {
+        let mut style = sized(width, 75.0);
+        style.layout.display = Display::Block;
+        style.layout.float = Float::Left;
+        style.layout.clear = Clear::Left;
+        style
+    };
+    let root = || {
+        let mut style = sized(200.0, 50.0);
+        style.layout.display = Display::FlowRoot;
+        style
+    };
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, block),
+            insert(Some(0), float(50.0)),
+            insert(Some(0), float(100.0)),
+            insert(Some(0), root()),
+            insert(Some(0), root()),
+        ],
+        "",
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[3].0, rects[3].1), (50.0, 0.0));
+    assert_eq!((rects[4].0, rects[4].1), (100.0, 50.0));
+}
+
+/// A table beside floats is as wide as its content within the room they leave (as Edge 158 lays out WPT CSS2
+/// `floats-wrap-bfc-002-left-table`): beside a 100 x 100 left float in a 300 wide block, a table holding two 150 x 50
+/// inline-blocks is 200 wide at 100, the second one on its second line.
+#[test]
+fn a_table_beside_floats_fits_the_room_they_leave() {
+    use crate::flex::{Float, Position, VerticalAlign};
+    use crate::retained::Strut;
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 300.0);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[0] {
+        style.layout.position = Position::Static;
+        style.strut = Some(Strut { font, style: SET });
+    }
+    let mut float = sized(100.0, 100.0);
+    float.layout.display = Display::Block;
+    float.layout.float = Float::Left;
+    tables.add(0, float);
+    let table = tables.table(0, 0.0);
+    let row = tables.part(table, Display::TableRow);
+    let cell = tables.part(row, Display::TableCell);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[cell] {
+        style.strut = Some(Strut { font, style: SET });
+    }
+    let inline_block = || {
+        let mut style = sized(150.0, 50.0);
+        style.layout.display = Display::FlowRoot;
+        style.layout.inline = true;
+        style.layout.vertical_align = VerticalAlign::Bottom;
+        style
+    };
+    tables.add(cell, inline_block());
+    let second = tables.add(cell, inline_block());
+    let (laid, ids) = table_rects(&tables);
+    let table_rect = rect_in(&laid, &ids, table);
+    assert_eq!(
+        (table_rect.0, table_rect.1, table_rect.2),
+        (100.0, 0.0, 200.0)
+    );
+    assert_eq!(rect_in(&laid, &ids, second).0, 100.0);
+}
+
+/// A scroller's end padding goes after its last child's margin box in the block axis, a negative margin pulling it
+/// in (as Edge 158 lays out WPT css-overflow `overflow-negative-margin`): a 100 high child with a -10 bottom margin
+/// and 10 of padding after it fill a 100 x 100 `overflow: auto` box without a scrollbar, the child 100 wide.
+#[test]
+fn a_scroller_s_end_padding_goes_after_its_child_s_margin_box() {
+    use crate::flex::{Overflow, Position};
+    let (mut document, _) = document();
+    let mut scroller = sized(100.0, 100.0);
+    scroller.layout.display = Display::Block;
+    scroller.layout.position = Position::Static;
+    scroller.layout.overflow = Overflow::Auto;
+    scroller.layout.scrollbar_width = 15.0;
+    scroller.layout.padding.bottom = Length::Points(10.0);
+    let mut child = sized(0.0, 100.0);
+    child.layout.display = Display::Block;
+    child.layout.width = Length::Auto;
+    child.layout.margin.bottom = Length::Points(-10.0);
+    let ids = apply(
+        &mut document,
+        &[insert(None, scroller), insert(Some(0), child)],
+        "",
+    );
+    assert_eq!(rects_of(&document, &ids)[1].2, 100.0);
+}
