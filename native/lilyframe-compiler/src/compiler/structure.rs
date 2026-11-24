@@ -147,6 +147,7 @@ impl Compilation {
         if !self.in_document(root) || !self.node_of.contains_key(&root) {
             return Err("the root element replaced");
         }
+        let started = std::time::Instant::now();
         let sheets = changes.sheets.then(|| self.reload_sheets());
         // The elements to build again from: each changed one's nearest element with a node (none: nothing of it is drawn).
         let mut tops: HashSet<ElementId> = HashSet::new();
@@ -230,6 +231,18 @@ impl Compilation {
             return Ok(Restructured::default());
         }
         let r = if restyled.is_empty() { Restructured::default() } else { self.rebuild_reconciling(restyled.clone())? };
+        // LF_TRACE_REGION=1: what each change built again, and in how long (VS Code's start: 66 changes, 1.9 s).
+        if std::env::var_os("LF_TRACE_REGION").is_some() {
+            eprintln!(
+                "trace: restyled {} of {} drawn elements ({} changed parents, {} attributes, style sheets {}) in {:.1} ms",
+                restyled.len(),
+                self.node_of.len(),
+                changes.parents.len(),
+                changes.attributes.len(),
+                sheets.is_some(),
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+        }
         if verify && r.remap.is_none() {
             self.verify_restyle(&restyled)?;
         }
@@ -273,12 +286,11 @@ impl Compilation {
     /// Each element built again from the outermost, its fresh nodes reconciled with the tree's.
     fn rebuild_reconciling(&mut self, restyled: HashSet<ElementId>) -> Result<Restructured, &'static str> {
         set_states(self.page_state);
-        let mut ordered: Vec<(Vec<usize>, ElementId)> = restyled.iter().map(|&e| (self.document_path(e), e)).collect();
-        ordered.sort();
+        let ordered = self.document_order(&restyled);
         self.pass = Some(RestylePass { restyled, ..Default::default() });
         let arena = self.tree.nodes.len();
         let mut st = Reconcile::default();
-        for (_, element) in ordered {
+        for element in ordered {
             if self.pass.as_ref().unwrap().visited.contains(&element) || !self.node_of.contains_key(&element) {
                 continue;
             }

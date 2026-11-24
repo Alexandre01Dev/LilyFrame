@@ -33,6 +33,11 @@ pub struct EngineHost<'a> {
     pub texture_bytes: usize,
     /// The web view module, when the project turned it on: the iframes it shows.
     pub webviews: Option<crate::webview::WebViews>,
+    /// Two views drawn each frame (the start-up snapshot over the page starting under it): no face given back, as each
+    /// view reports only its own and would give back the other's, made again (its glyphs rasterized again) at once.
+    pub keep_fonts: bool,
+    /// The faces loaded that the last frames did not draw, since when (`fonts_in_use`).
+    unused_since: HashMap<(String, u32), std::time::Instant>,
 }
 
 impl<'a> EngineHost<'a> {
@@ -50,6 +55,8 @@ impl<'a> EngineHost<'a> {
             images,
             texture_bytes: 0,
             webviews: None,
+            keep_fonts: false,
+            unused_since: HashMap::new(),
         }
     }
 
@@ -196,13 +203,31 @@ impl Textures for EngineHost<'_> {
 
 impl Host for EngineHost<'_> {
     fn fonts_in_use(&mut self, fonts: &[(String, f32)]) {
+        if self.keep_fonts {
+            return;
+        }
         let Some(unload) = self.e.optional.font_unload else { return };
         // The keys `font` makes for them.
         let keep: std::collections::HashSet<(String, u32)> =
             fonts.iter().map(|(file, size)| (file.clone(), (size * self.scale).max(1.0).to_bits())).collect();
-        let gone: Vec<(String, u32)> = self.fonts.keys().filter(|k| !keep.contains(*k)).cloned().collect();
+        // A face given back only after ten seconds without being drawn: one a tooltip or a hover draws now and then was
+        // made again each time, its glyphs rasterized again and its atlas page made again.
+        let now = std::time::Instant::now();
+        self.unused_since.retain(|k, _| !keep.contains(k));
+        for k in self.fonts.keys().filter(|k| !keep.contains(*k)) {
+            self.unused_since.entry(k.clone()).or_insert(now);
+        }
+        let gone: Vec<(String, u32)> = self
+            .unused_since
+            .iter()
+            .filter(|(_, since)| now.duration_since(**since) >= std::time::Duration::from_secs(10))
+            .map(|(k, _)| k.clone())
+            .collect();
         if gone.is_empty() {
             return;
+        }
+        for key in &gone {
+            self.unused_since.remove(key);
         }
         for key in gone {
             if let Some(handle) = self.fonts.remove(&key)

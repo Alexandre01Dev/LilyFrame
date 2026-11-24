@@ -1734,6 +1734,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         // The magnification as it is now (a pinch handled since the scale was set above).
         host.scale = scale * view.pinch_raster_scale();
+        // The snapshot and the page both drawn: neither gives back the other's faces.
+        host.keep_fonts = splash.is_some();
         if let Err(err) = view.frame(&mut host, &mut list, bounds, scale) {
             if first_error.is_none() {
                 eprintln!("froglight: {err}");
