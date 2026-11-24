@@ -5,12 +5,13 @@
 //!
 //! What it draws: paths (every command, curves flattened as FrogUI flattens them), `rect` (rounded too), `circle`,
 //! `ellipse`, `line`, `polyline`, `polygon`; fill and stroke with their opacities and `opacity`, `fill-rule`,
-//! `stroke-width` (butt caps, round joins); solid colours, `currentColor` (the `color` property), and linear and radial
+//! `stroke-width` with caps, joins, miter limit and dashes (stroke.rs); group opacity as a layer when a group paints
+//! more than once (as Skia folds it otherwise); solid colours, `currentColor` (the `color` property), and linear and radial
 //! gradients (gradient.rs); `clip-path` with clipPath elements (`clipPathUnits`, `clip-rule`, the clipPath's transform
 //! and its own clip-path); `text` and `tspan` in the platform's fonts (text.rs, fonts.rs; on Windows Edge's glyphs
 //! through DirectWrite, dwrite.rs); `transform`; groups; `use`; the document's `<style>` rules by element, class and
 //! id, and `style` attributes, over presentation attributes; the root's `viewBox` and `preserveAspectRatio` (`none`, or
-//! centred and contained). Patterns, masks, filters and embedded images are left out. Coverage is antialiased: five
+//! centred and contained); patterns and masks (pattern.rs). Filters and embedded images are left out. Coverage is antialiased: five
 //! samples down each pixel row, exact spans across. The arithmetic is the C#'s: points and transforms in single
 //! precision (System.Numerics), opacities and compositing in double, rounding half to even; gradients in double.
 //!
@@ -24,6 +25,7 @@ pub mod color;
 mod dwrite;
 mod fonts;
 mod gradient;
+mod pattern;
 mod stroke;
 mod text;
 mod truetype;
@@ -646,7 +648,7 @@ fn rules(root: &Element) -> Vec<Rule> {
     rules
 }
 
-const PAINT_PROPERTIES: [&str; 28] = [
+const PAINT_PROPERTIES: [&str; 30] = [
     "fill",
     "fill-opacity",
     "fill-rule",
@@ -675,6 +677,8 @@ const PAINT_PROPERTIES: [&str; 28] = [
     "stroke-miterlimit",
     "stroke-dasharray",
     "stroke-dashoffset",
+    "mask",
+    "mask-type",
 ];
 
 /// An element's properties: presentation attributes, then the style rules that match it, then its style attribute.
@@ -890,7 +894,7 @@ pub fn render_in(svg: &str, width: u32, height: u32, viewport_width: f64, viewpo
         }
     }
     let legacy_stroke = root.attr("data-lily-stroke").map(str::trim) == Some("legacy");
-    let context = Context { rules: &rules, ids: &ids, legacy_stroke };
+    let context = Context { rules: &rules, ids: &ids, legacy_stroke, nesting: std::cell::Cell::new(0) };
     context.draw(&root, &Paint::initial(), &view, &mut canvas, v2(b[2] as f32, b[3] as f32), 0, None);
     let mut rgba = canvas.rgba;
     bleed(width as usize, height as usize, &mut rgba);
@@ -902,6 +906,8 @@ struct Context<'a> {
     ids: &'a HashMap<&'a str, &'a Element>,
     /// The first stroker (stroke.rs): the form controls the hosts draw through the engine ask for it.
     legacy_stroke: bool,
+    /// How deep in patterns and masks drawing is (a pattern drawing itself stops).
+    nesting: std::cell::Cell<u32>,
 }
 
 type Shape = Vec<(Vec<V2>, bool)>;
@@ -954,9 +960,74 @@ impl Context<'_> {
         };
         let own = self.clip_within(&p, e, &local, viewport, &mut canvas.raster, clip, depth);
         let clip = own.as_ref().or(clip);
+        let masked = self.mask_within(&p, e, &local, viewport, canvas, clip, depth);
+        let clip = masked.as_ref().or(clip);
         if clip.is_some_and(Mask::is_empty) {
             return;
         }
+        // Group opacity: a layer faded as a whole when the element paints more than once (Skia folds the alpha of a
+        // layer holding a single draw into that draw, as the inherited opacity does).
+        let opacity = number(get(&p, "opacity")).unwrap_or(1.0).clamp(0.0, 1.0);
+        if opacity < 1.0 && opacity > 0.0 && self.paints(e, &paint, depth) > 1 {
+            let mut faded = paint.clone();
+            faded.opacity = inherited.opacity;
+            let mut layer = Canvas::new(canvas.width, canvas.height());
+            self.draw_content(e, &faded, &local, &mut layer, viewport, depth, None);
+            canvas.composite(&layer, opacity, clip);
+            return;
+        }
+        self.draw_content(e, &paint, &local, canvas, viewport, depth, clip);
+    }
+
+    /// How many times an element paints (0, 1, or 2 for more): each shape's fill and stroke, each text's, through
+    /// groups and uses.
+    fn paints(&self, e: &Element, paint: &Paint, depth: u32) -> u32 {
+        if depth > 16 {
+            return 2;
+        }
+        let name = e.name.as_str();
+        let count_children = |children: &[Element], paint: &Paint| -> u32 {
+            let mut n = 0;
+            for child in children {
+                if is_unrendered(&child.name) && child.name != "use" {
+                    continue;
+                }
+                let p = properties(child, self.rules);
+                if get(&p, "display") == Some("none") {
+                    continue;
+                }
+                n += self.paints(child, &paint.with(&p), depth + 1);
+                if n > 1 {
+                    break;
+                }
+            }
+            n
+        };
+        if is_container(name) {
+            return count_children(&e.children, paint).min(2);
+        }
+        if name == "use" {
+            let href = e.attr("href").or_else(|| e.attr("xlink:href")).map(str::trim).unwrap_or("");
+            let Some(&target) = href.strip_prefix('#').and_then(|h| self.ids.get(h)) else { return 0 };
+            if target.name == "symbol" || target.name == "svg" {
+                return count_children(&target.children, &paint.with(&properties(target, self.rules))).min(2);
+            }
+            let p = properties(target, self.rules);
+            return self.paints(target, &paint.with(&p), depth + 1);
+        }
+        if !paint.visible {
+            return 0;
+        }
+        let fills = name != "line" && solid(&paint.fill, &paint.color).is_some() || paint.fill.trim().starts_with("url(");
+        let strokes = paint.stroke_width > 0.0 && (solid(&paint.stroke, &paint.color).is_some() || paint.stroke.trim().starts_with("url("));
+        u32::from(fills) + u32::from(strokes)
+    }
+
+    /// Draws what `e` is (a group's children, a text, a shape's fill and stroke) with its paint resolved.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_content(&self, e: &Element, paint: &Paint, local: &M, canvas: &mut Canvas, viewport: V2, depth: u32, clip: Option<&Mask>) {
+        let name = e.name.as_str();
+        let (paint, local) = (paint.clone(), *local);
         if is_container(name) {
             for child in &e.children {
                 self.draw(child, &paint, &local, canvas, viewport, depth, clip);
@@ -1033,6 +1104,11 @@ impl Context<'_> {
                     gradient::Resolved::Solid(c) => Some(Source::Solid(c)),
                     gradient::Resolved::Gradient(g) => g.shader(bbox, local).map(Source::Gradient).or_else(fallback),
                 };
+            }
+            if let Some(&pattern) = self.ids.get(id)
+                && pattern.name == "pattern"
+            {
+                return self.pattern(pattern, bbox, local, viewport).map(Source::Pattern).or_else(fallback);
             }
             return fallback();
         }
@@ -1197,7 +1273,7 @@ impl Context<'_> {
     /// viewport of the use's width and height (100% of the viewport without them), its view box contained and centred in
     /// it (or stretched for preserveAspectRatio none). A use of something that uses it back is not followed.
     #[allow(clippy::too_many_arguments)]
-    fn use_(&self, e: &Element, inherited: &Paint, transform: &M, canvas: &mut Canvas, mut viewport: V2, depth: u32, clip: Option<&Mask>) {
+    fn use_(&self, e: &Element, inherited: &Paint, transform: &M, canvas: &mut Canvas, viewport: V2, depth: u32, clip: Option<&Mask>) {
         let href = e.attr("href").or_else(|| e.attr("xlink:href")).map(str::trim);
         let Some(href) = href.filter(|h| h.len() > 1 && h.starts_with('#')) else { return };
         if depth > 16 {
@@ -1216,11 +1292,28 @@ impl Context<'_> {
         local = M::translation(length(e.attr("x")).unwrap_or(0.0) as f32, length(e.attr("y")).unwrap_or(0.0) as f32).then(&local);
         let own = self.clip_within(&p, e, &local, viewport, &mut canvas.raster, clip, depth);
         let clip = own.as_ref().or(clip);
+        let masked = self.mask_within(&p, e, &local, viewport, canvas, clip, depth);
+        let clip = masked.as_ref().or(clip);
         if clip.is_some_and(Mask::is_empty) {
             return;
         }
+        let opacity = number(get(&p, "opacity")).unwrap_or(1.0).clamp(0.0, 1.0);
+        if opacity < 1.0 && opacity > 0.0 && self.paints(e, &paint, depth) > 1 {
+            let mut faded = paint.clone();
+            faded.opacity = inherited.opacity;
+            let mut layer = Canvas::new(canvas.width, canvas.height());
+            self.use_content(e, target, &faded, local, &mut layer, viewport, depth, None);
+            canvas.composite(&layer, opacity, clip);
+            return;
+        }
+        self.use_content(e, target, &paint, local, canvas, viewport, depth, clip);
+    }
+
+    /// A use's target drawn (a symbol or an svg as a viewport).
+    #[allow(clippy::too_many_arguments)]
+    fn use_content(&self, e: &Element, target: &Element, paint: &Paint, mut local: M, canvas: &mut Canvas, mut viewport: V2, depth: u32, clip: Option<&Mask>) {
         if target.name != "symbol" && target.name != "svg" {
-            self.draw(target, &paint, &local, canvas, viewport, depth + 1, clip);
+            self.draw(target, paint, &local, canvas, viewport, depth + 1, clip);
             return;
         }
         let width = length(e.attr("width")).or_else(|| length(target.attr("width"))).unwrap_or(viewport.x as f64);
@@ -1355,6 +1448,7 @@ fn solid(paint: &str, current: &str) -> Option<u32> {
 enum Source {
     Solid(u32),
     Gradient(gradient::Shader),
+    Pattern(pattern::PatternShader),
 }
 
 /// A `transform` list, the first the outermost.
@@ -1434,6 +1528,26 @@ impl Canvas {
         Canvas { width, rgba: vec![0; width * height * 4], raster: Raster::new(width, height) }
     }
 
+    fn height(&self) -> usize {
+        self.raster.height
+    }
+
+    /// A layer's pixels composited over these at `opacity`, within `clip` when there is one.
+    fn composite(&mut self, layer: &Canvas, opacity: f64, clip: Option<&Mask>) {
+        for (i, px) in layer.rgba.as_chunks::<4>().0.iter().enumerate() {
+            if px[3] == 0 {
+                continue;
+            }
+            let mut source = px[3] as f64 / 255.0 * opacity;
+            if let Some(m) = clip {
+                source *= m.at(i % self.width, i / self.width) as f64;
+            }
+            if source > 0.0 {
+                blend(&mut self.rgba[i * 4..i * 4 + 4], px[0] as f64, px[1] as f64, px[2] as f64, source);
+            }
+        }
+    }
+
     /// Fills `contours` (pixel space) with `source` at `opacity`, within `clip` when there is one.
     fn paint(&mut self, contours: &[Vec<V2>], even_odd: bool, source: &Source, opacity: f64, clip: Option<&Mask>) {
         let opacity = opacity.clamp(0.0, 1.0);
@@ -1442,7 +1556,7 @@ impl Canvas {
                 let channel = |shift: u32| (rgba >> shift) as u8 as f64;
                 Some((channel(24), channel(16), channel(8), (rgba & 0xFF) as f64 / 255.0 * opacity))
             }
-            Source::Gradient(_) => None,
+            Source::Gradient(_) | Source::Pattern(_) => None,
         };
         if solid.is_some_and(|s| s.3 <= 0.0) || opacity <= 0.0 || contours.is_empty() {
             return;
@@ -1465,6 +1579,10 @@ impl Canvas {
                 let (r, g, b, alpha) = match (solid, source) {
                     (Some(s), _) => s,
                     (None, Source::Gradient(shader)) => {
+                        let c = shader.at(x, row);
+                        (c[0], c[1], c[2], c[3] * opacity)
+                    }
+                    (None, Source::Pattern(shader)) => {
                         let c = shader.at(x, row);
                         (c[0], c[1], c[2], c[3] * opacity)
                     }
@@ -1500,6 +1618,10 @@ impl Canvas {
                         (r as f64, g as f64, b as f64, (c & 0xFF) as f64 / 255.0, dwrite::coverage_table(r, g, b))
                     }
                     Source::Gradient(shader) => {
+                        let c = shader.at(x as usize, y as usize);
+                        (c[0], c[1], c[2], c[3], grey)
+                    }
+                    Source::Pattern(shader) => {
                         let c = shader.at(x as usize, y as usize);
                         (c[0], c[1], c[2], c[3], grey)
                     }
@@ -2237,6 +2359,29 @@ mod tests {
         assert!((29..=32).contains(&l2), "{l2}");
         let lowered = "<svg width='10' height='1'><linearGradient id='g' gradienttransform='rotate(180 .5 .5)'><stop offset='0' stop-color='#000'/><stop offset='1' stop-color='#ff0000'/></linearGradient><rect width='10' height='1' fill='url(#g)'/></svg>";
         assert_eq!(render(lowered, 10, 1).unwrap()[0], 242);
+    }
+
+    #[test]
+    fn group_opacity_masks_and_patterns() {
+        // Two overlapping squares in a faded group fade together: the overlap is as light as the rest.
+        let svg = "<svg width='3' height='1'><g opacity='0.5'><rect width='2' height='1' fill='#ff0000'/><rect x='1' width='2' height='1' fill='#ff0000'/></g></svg>";
+        let rgba = render(svg, 3, 1).unwrap();
+        assert_eq!(pixel(&rgba, 3, 0, 0), pixel(&rgba, 3, 1, 0));
+        assert_eq!(pixel(&rgba, 3, 1, 0)[3], 128);
+        // A shape alone keeps the opacity folded into its paint.
+        let one = "<svg width='1' height='1'><rect width='1' height='1' fill='#ff0000' opacity='0.5'/></svg>";
+        assert_eq!(pixel(&render(one, 1, 1).unwrap(), 1, 0, 0), [255, 0, 0, 128]);
+        // A mask of white on the left half.
+        let svg = "<svg width='4' height='1'><mask id='m'><rect width='2' height='1' fill='#fff'/></mask><rect width='4' height='1' fill='#0000ff' mask='url(#m)'/></svg>";
+        let rgba = render(svg, 4, 1).unwrap();
+        assert_eq!(pixel(&rgba, 4, 0, 0), [0, 0, 255, 255]);
+        assert_eq!(pixel(&rgba, 4, 3, 0)[3], 0);
+        // A pattern of 2 by 2 tiles, red on its left column.
+        let svg = "<svg width='4' height='2'><pattern id='p' width='2' height='2' patternUnits='userSpaceOnUse'><rect width='1' height='2' fill='#ff0000'/></pattern>\
+                   <rect width='4' height='2' fill='url(#p)'/></svg>";
+        let rgba = render(svg, 4, 2).unwrap();
+        assert_eq!(pixel(&rgba, 4, 2, 1), [255, 0, 0, 255]);
+        assert_eq!(pixel(&rgba, 4, 3, 1)[3], 0);
     }
 
     // The C# host's InlineSvgTests.AnSvgWithNoSizeFillsItsBoxAndItsPercentagesAreOfIt (0e5a24f9).

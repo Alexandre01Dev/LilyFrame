@@ -1,0 +1,232 @@
+//! Paint and masks drawn from other elements' content, in a layer (SVG 2 §14.4, CSS Masking 1 §7):
+//!
+//! - `pattern`: its tile (x, y, width, height in the painted element's box for patternUnits="objectBoundingBox", the
+//!   default, else in user space), its content (in user space, the default, or in the box with
+//!   patternContentUnits="objectBoundingBox"; a viewBox fitted into the tile by preserveAspectRatio), patternTransform,
+//!   attributes and content inherited along href; the tile drawn at the canvas's scale, then repeated, sampled
+//!   bilinearly at each pixel's centre as Skia samples an image shader.
+//! - `mask`: its content drawn in a layer (maskContentUnits, userSpaceOnUse by default) within its region (x, y,
+//!   width, height: -10 %, -10 %, 120 %, 120 % of the box by default, maskUnits), each pixel's luminance times its
+//!   alpha (sRGB values, Skia's luma coefficients) or its alpha alone (`mask-type: alpha`) masking the element.
+
+use super::*;
+use crate::gradient::D6;
+
+/// A pattern's tile drawn, and where it lies on the canvas.
+pub(crate) struct PatternShader {
+    tile: Vec<u8>,
+    width: usize,
+    height: usize,
+    /// From the canvas's pixels to the tile's pixels (repeating).
+    inverse: D6,
+}
+
+impl PatternShader {
+    /// The colour at the centre of pixel (x, y): straight r, g, b in 0..255, alpha in 0..1.
+    pub fn at(&self, x: usize, y: usize) -> [f64; 4] {
+        let (u, v) = self.inverse.apply(x as f64 + 0.5, y as f64 + 0.5);
+        // Bilinear between the four texels around the point, premultiplied, wrapping around the tile.
+        let (u, v) = (u - 0.5, v - 0.5);
+        let (u0, v0) = (u.floor(), v.floor());
+        let (fu, fv) = (u - u0, v - v0);
+        let (w, h) = (self.width as i64, self.height as i64);
+        let texel = |i: i64, j: i64| -> [f64; 4] {
+            let (i, j) = (i.rem_euclid(w) as usize, j.rem_euclid(h) as usize);
+            let p = &self.tile[(j * self.width + i) * 4..(j * self.width + i) * 4 + 4];
+            let a = p[3] as f64 / 255.0;
+            [p[0] as f64 * a, p[1] as f64 * a, p[2] as f64 * a, a]
+        };
+        let (i, j) = (u0 as i64, v0 as i64);
+        let (c00, c10, c01, c11) = (texel(i, j), texel(i + 1, j), texel(i, j + 1), texel(i + 1, j + 1));
+        let mut c = [0.0; 4];
+        for k in 0..4 {
+            c[k] = (c00[k] * (1.0 - fu) + c10[k] * fu) * (1.0 - fv) + (c01[k] * (1.0 - fu) + c11[k] * fu) * fv;
+        }
+        if c[3] <= 0.0 {
+            return [0.0; 4];
+        }
+        [c[0] / c[3], c[1] / c[3], c[2] / c[3], c[3]]
+    }
+}
+
+fn chain<'a>(first: &'a Element, ids: &HashMap<&str, &'a Element>) -> Vec<&'a Element> {
+    let mut chain: Vec<&Element> = vec![first];
+    while chain.len() < 16 {
+        let last = chain[chain.len() - 1];
+        let Some(href) = last.attr("href").or_else(|| last.attr("xlink:href")).map(str::trim) else { break };
+        let Some(&next) = href.strip_prefix('#').and_then(|h| ids.get(h)) else { break };
+        if next.name != "pattern" || chain.iter().any(|g| std::ptr::eq(*g, next)) {
+            break;
+        }
+        chain.push(next);
+    }
+    chain
+}
+
+fn inherited<'a>(chain: &[&'a Element], name: &str) -> Option<&'a str> {
+    chain.iter().find_map(|g| g.attr(name))
+}
+
+/// A rectangle's attribute: a fraction of the box (numbers and percentages) for objectBoundingBox, else a length or a
+/// percentage of the viewport's width (x, width) or height (y, height).
+fn region_value(text: Option<&str>, default: f64, bbox_units: bool, of: f64) -> f64 {
+    let text = text.map(str::trim);
+    if bbox_units {
+        return text.and_then(|t| number(Some(t))).unwrap_or(default);
+    }
+    match text {
+        Some(t) if t.ends_with('%') => number(Some(t)).map_or(default * of, |f| f * of),
+        Some(t) => length(Some(t)).unwrap_or(default * of),
+        None => default * of,
+    }
+}
+
+/// The view box mapped into a `w`×`h` viewport by `preserveAspectRatio` (none, else contained and centred, as the
+/// root's).
+fn fit(view: [f64; 4], w: f64, h: f64, aspect: Option<&str>) -> M {
+    let (mut sx, mut sy, mut tx, mut ty) = (w / view[2], h / view[3], 0.0, 0.0);
+    if !aspect.is_some_and(|v| v.trim().starts_with("none")) {
+        let s = sx.min(sy);
+        (tx, ty) = ((w - view[2] * s) / 2.0, (h - view[3] * s) / 2.0);
+        (sx, sy) = (s, s);
+    }
+    M::new(sx as f32, 0.0, 0.0, sy as f32, (tx - view[0] * sx) as f32, (ty - view[1] * sy) as f32)
+}
+
+impl Context<'_> {
+    /// The pattern `first` painting an element whose box is `bbox`, drawn in `local`; None when it paints nothing.
+    pub(crate) fn pattern(&self, first: &Element, bbox: Option<[f32; 4]>, local: &M, viewport: V2) -> Option<PatternShader> {
+        if self.nesting.get() > 6 {
+            return None;
+        }
+        let chain = chain(first, self.ids);
+        let units_bbox = inherited(&chain, "patternUnits").map(str::trim) != Some("userSpaceOnUse");
+        let content_bbox = inherited(&chain, "patternContentUnits").map(str::trim) == Some("objectBoundingBox");
+        let b = bbox.map(|b| [b[0] as f64, b[1] as f64, (b[2] - b[0]) as f64, (b[3] - b[1]) as f64]);
+        if (units_bbox || content_bbox) && !b.is_some_and(|b| b[2] > 0.0 && b[3] > 0.0) {
+            return None;
+        }
+        let bb = b.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+        let (vw, vh) = (viewport.x as f64, viewport.y as f64);
+        let value = |name: &str, of: f64| region_value(inherited(&chain, name), 0.0, units_bbox, of);
+        let (mut x, mut y, mut w, mut h) = (value("x", vw), value("y", vh), value("width", vw), value("height", vh));
+        if units_bbox {
+            (x, y, w, h) = (bb[0] + x * bb[2], bb[1] + y * bb[3], w * bb[2], h * bb[3]);
+        }
+        if !(w > 0.0 && h > 0.0) {
+            return None;
+        }
+        let pattern_transform = inherited(&chain, "patternTransform").map(parse_transform).unwrap_or(IDENTITY);
+        // Pattern space to the canvas; the tile's pixels at the canvas's scale along each of its axes.
+        let total = D6::from(&pattern_transform).then(&D6::from(local));
+        let (scale_x, scale_y) = ((total.a * total.a + total.b * total.b).sqrt(), (total.c * total.c + total.d * total.d).sqrt());
+        let tile_w = ((w * scale_x).ceil() as usize).clamp(1, 2048);
+        let tile_h = ((h * scale_y).ceil() as usize).clamp(1, 2048);
+        let (kx, ky) = (tile_w as f64 / w, tile_h as f64 / h);
+        // The content's space to the tile's pixels.
+        let content = if let Some(view) = inherited(&chain, "viewBox").map(numbers).filter(|v| v.len() == 4 && v[2] > 0.0 && v[3] > 0.0) {
+            fit([view[0], view[1], view[2], view[3]], w, h, inherited(&chain, "preserveAspectRatio"))
+        } else if content_bbox {
+            M::new(bb[2] as f32, 0.0, 0.0, bb[3] as f32, 0.0, 0.0)
+        } else {
+            IDENTITY
+        };
+        let to_tile = content.then(&M::scale(kx as f32, ky as f32));
+        let owner = chain.iter().find(|g| !g.children.is_empty())?;
+        let mut tile = Canvas::new(tile_w, tile_h);
+        let paint = Paint::initial().with(&properties(owner, self.rules));
+        self.nesting.set(self.nesting.get() + 1);
+        for child in &owner.children {
+            self.draw(child, &paint, &to_tile, &mut tile, v2(w as f32, h as f32), 1, None);
+        }
+        self.nesting.set(self.nesting.get() - 1);
+        // The canvas's pixels to the tile's: back through the canvas map, then from the tile's corner.
+        let to_tile_pixels = D6 { a: kx, b: 0.0, c: 0.0, d: ky, e: -x * kx, f: -y * ky };
+        let inverse = total.inverse()?.then(&to_tile_pixels);
+        Some(PatternShader { tile: tile.rgba, width: tile_w, height: tile_h, inverse })
+    }
+
+    /// The mask `mask: url(#id)` makes on `e` drawn in `local`, the canvas being `width`×`height`; None when it names
+    /// no mask element (the element is then drawn unmasked).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn mask(&self, value: &str, e: &Element, local: &M, viewport: V2, width: usize, height: usize, depth: u32) -> Option<Mask> {
+        let (id, _) = url_reference(value.trim())?;
+        let &m = self.ids.get(id)?;
+        if m.name != "mask" || self.nesting.get() > 6 {
+            return None;
+        }
+        let units_bbox = m.attr("maskUnits").map(str::trim) != Some("userSpaceOnUse");
+        let content_bbox = m.attr("maskContentUnits").map(str::trim) == Some("objectBoundingBox");
+        let b = self.object_bbox(e, viewport, depth).map(|b| [b[0] as f64, b[1] as f64, (b[2] - b[0]) as f64, (b[3] - b[1]) as f64]);
+        if (units_bbox || content_bbox) && !b.is_some_and(|b| b[2] > 0.0 && b[3] > 0.0) {
+            return Some(Mask::empty());
+        }
+        let bb = b.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+        let (vw, vh) = (viewport.x as f64, viewport.y as f64);
+        let region = |name: &str, default: f64, of: f64| region_value(m.attr(name), default, units_bbox, of);
+        let (mut x, mut y, mut w, mut h) = (region("x", -0.1, vw), region("y", -0.1, vh), region("width", 1.2, vw), region("height", 1.2, vh));
+        if units_bbox {
+            (x, y, w, h) = (bb[0] + x * bb[2], bb[1] + y * bb[3], w * bb[2], h * bb[3]);
+        }
+        if !(w > 0.0 && h > 0.0) {
+            return Some(Mask::empty());
+        }
+        let content = if content_bbox { M::new(bb[2] as f32, 0.0, 0.0, bb[3] as f32, bb[0] as f32, bb[1] as f32).then(local) } else { *local };
+        let mut layer = Canvas::new(width, height);
+        let paint = Paint::initial().with(&properties(m, self.rules));
+        self.nesting.set(self.nesting.get() + 1);
+        for child in &m.children {
+            self.draw(child, &paint, &content, &mut layer, viewport, depth + 1, None);
+        }
+        self.nesting.set(self.nesting.get() - 1);
+        let alpha_only = get(&properties(m, self.rules), "mask-type").map(str::trim) == Some("alpha");
+        let mut mask = Mask::new(0, 0, width, height);
+        // The region: a rectangle in the element's user space, its coverage multiplying the mask.
+        let corners = [v2(x as f32, y as f32), v2((x + w) as f32, y as f32), v2((x + w) as f32, (y + h) as f32), v2(x as f32, (y + h) as f32)];
+        let region: Vec<Vec<V2>> = vec![corners.iter().map(|&c| local.apply(c)).collect()];
+        let mut raster = Raster::new(width, height);
+        let pixels = &layer.rgba;
+        raster.rows(&region, false, |row, coverage| {
+            for (x, &covered) in coverage.iter().enumerate() {
+                let c = covered.min(1.0);
+                if c <= 0.0 {
+                    continue;
+                }
+                let p = &pixels[(row * width + x) * 4..(row * width + x) * 4 + 4];
+                let a = p[3] as f32 / 255.0;
+                let value = if alpha_only {
+                    a
+                } else {
+                    (0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32) / 255.0 * a
+                };
+                if let Some(v) = mask.get_mut(x, row) {
+                    *v = value * c;
+                }
+            }
+        });
+        Some(mask)
+    }
+
+    /// The mask `e` is drawn within when it has a `mask` of its own: that mask intersected with the clip around it.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn mask_within(
+        &self,
+        p: &[(String, String)],
+        e: &Element,
+        local: &M,
+        viewport: V2,
+        canvas: &Canvas,
+        outer: Option<&Mask>,
+        depth: u32,
+    ) -> Option<Mask> {
+        let value = get(p, "mask")?.trim();
+        if value == "none" {
+            return None;
+        }
+        let own = self.mask(value, e, local, viewport, canvas.width, canvas.height(), depth)?;
+        Some(match outer {
+            Some(o) => own.intersect(o),
+            None => own,
+        })
+    }
+}

@@ -39,7 +39,7 @@ pub(crate) struct Style<'a> {
 pub(crate) fn outline(shape: &Shape, style: &Style) -> Vec<Vec<V2>> {
     let mut out: Vec<Vec<V2>> = Vec::new();
     let half = style.width / 2.0;
-    if !(half > 0.0) {
+    if half <= 0.0 || half.is_nan() {
         return out;
     }
     for (points, closed) in shape {
@@ -142,7 +142,7 @@ fn normal(a: V2, b: V2) -> V2 {
 fn dash(points: &[V2], pattern: &[f32], offset: f32) -> Vec<Vec<V2>> {
     let total: f32 = pattern.iter().sum();
     let mut out: Vec<Vec<V2>> = Vec::new();
-    if !(total > 0.0) {
+    if total <= 0.0 || total.is_nan() {
         return vec![points.to_vec()];
     }
     // Where in the pattern the path starts.
