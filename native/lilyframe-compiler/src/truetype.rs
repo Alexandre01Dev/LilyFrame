@@ -38,6 +38,12 @@ fn u32_at(d: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_be_bytes(d.get(at..at + 4)?.try_into().ok()?))
 }
 
+/// A glyph code point's glyph: U+100000 + n names glyph n (MathML's glyph variants, which no code point maps to: the
+/// engine draws them so); None for any other code point (the C# `TrueTypeMetrics.GlyphCodePoint`).
+pub fn glyph_code_point(c: u32) -> Option<u32> {
+    (0x100000..=0x10FFFD).contains(&c).then(|| c - 0x100000)
+}
+
 impl TrueType {
     /// A font file, or a collection's face named "path#index" (msyh.ttc#1: the C# host's TrueTypeMetrics.Load).
     pub fn load(path: &str) -> Option<TrueType> {
@@ -104,17 +110,22 @@ impl TrueType {
         Some(TrueType { units_per_em, advances, glyphs: character_map(table(b"cmap")?)?, vertical, kerning })
     }
 
+    /// Whether the font maps `c` to a glyph (glyph 0, "missing", does not count); a glyph code point names one.
     pub fn has(&self, c: u32) -> bool {
-        self.glyphs.get(&c).is_some_and(|&g| g != 0)
+        glyph_code_point(c).is_some() || self.glyphs.get(&c).is_some_and(|&g| g != 0)
     }
 
+    /// The glyph the character map gives `c` (not a glyph code point's: kerning reads characters).
     pub fn glyph(&self, c: u32) -> Option<u32> {
         self.glyphs.get(&c).copied().filter(|&g| g != 0)
     }
 
-    /// The advance of `c` at `size` pixels, `None` when the font has no glyph for it.
+    /// The advance of `c` at `size` pixels, `None` when the font has no glyph for it; a glyph code point's glyph's.
     pub fn advance(&self, c: u32, size: f64) -> Option<f64> {
-        let glyph = self.glyph(c)? as usize;
+        let glyph = match glyph_code_point(c) {
+            Some(named) => named,
+            None => self.glyph(c)?,
+        } as usize;
         // A default ignorable takes no room whatever the font gives it, as HarfBuzz hides it (Segoe UI Emoji's VS16 is
         // 21.97 px wide at 16 px; a ❤️ is one heart wide in Edge): the C# TrueTypeMetrics.Advance.
         if default_ignorable(c) {

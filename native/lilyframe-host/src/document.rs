@@ -700,7 +700,9 @@ impl Document {
                 before: core::NodeRef::default(),
                 style,
                 semantics: semantic::ALL,
-                reserved: 0,
+                // A MathML box's layout (bundle prop MATH, document ABI 42).
+                extras: page.nodes[n].math.as_ref().map_or(0, Op::extras_of),
+                math: page.nodes[n].math.unwrap_or_default(),
             });
         }
         self.flush_build(page, &mut ops, &mut batch, &mut all_ids)?;
@@ -984,7 +986,8 @@ impl Document {
                     before: core::NodeRef::default(),
                     style: Style::default(),
                     semantics: 0,
-                    reserved: 0,
+                    extras: 0,
+                    math: core::Math::default(),
                 });
             }
         }
@@ -1008,7 +1011,7 @@ impl Document {
         }
         for (key, chars) in wanted {
             let missing = match self.by_size.get(&key) {
-                Some(entry) => chars.iter().any(|&c| !entry.characters.contains(&c)),
+                Some(entry) => chars.iter().any(|&c| !(0xD800..=0xDFFF).contains(&c) && !entry.characters.contains(&c)),
                 None => true,
             };
             if !missing {
@@ -1071,7 +1074,8 @@ impl Document {
             let style = self.style_of(page, p);
             in_batch.insert(p, ops.len() as u32);
             batch.push(p);
-            ops.push(Op { kind: core::OP_INSERT, fields: field::ALL, target: core::NodeRef::default(), parent, before, style, semantics: semantic::ALL, reserved: 0 });
+            let math = page.nodes[p].math.unwrap_or_default();
+            ops.push(Op { kind: core::OP_INSERT, fields: field::ALL, target: core::NodeRef::default(), parent, before, style, semantics: semantic::ALL, extras: Op::extras_of(&math), math });
         }
         self.flush_inserts(page, &mut ops, &mut batch)?;
         self.text.clear();
@@ -1204,7 +1208,8 @@ impl Document {
                 before: core::NodeRef::default(),
                 style: style.masked(p.fields, p.semantics),
                 semantics: p.semantics,
-                reserved: 0,
+                extras: 0,
+                math: core::Math::default(),
             });
         }
         let places: Vec<usize> = ops.iter().map(|op| self.nodes_by_id.get(&op.target.id).copied().unwrap_or(usize::MAX)).collect();
