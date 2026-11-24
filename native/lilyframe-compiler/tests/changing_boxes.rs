@@ -1,9 +1,139 @@
-//! A state or a width that gives an element other boxes (a ::before it adds, an ::after it takes away): the boxes still
-//! there are patched whatever came before, those gone are taken out of the layout and come back; and the counters an
-//! element shows when it is built again are those of its place in the page. The C# host's ChangingBoxesTests.
+//! A state or a width that gives an element other boxes (a ::before it adds, an ::after it takes away, a button's content
+//! box): restructuring (`set_restructures`), the boxes it adds are added and those gone taken out of the tree, the page
+//! then the one compiled in that state or at that width; otherwise (the bundle writer, the host's live states) the boxes
+//! still there are patched whatever came before, those gone are taken out of the layout and come back. The counters an
+//! element shows when it is built again are those of its place in the page; a field's text takes the field's look. The
+//! C# host's ChangingBoxesTests.
 use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
 use lilyframe_compiler::node::NodeId;
 use lilyframe_compiler::ui::UiDisplay;
+
+fn compiled(html: &str, width: f64) -> CompiledPage {
+    compile(html, CompileOptions { viewport_width: width, viewport_height: 800.0, states: true, best_effort: true, ..CompileOptions::default() })
+}
+
+/// A tree as compared, from its root: each node's name, text, style, text style and children.
+fn shape(p: &CompiledPage) -> String {
+    let mut out = String::new();
+    let mut stack = vec![(p.root.unwrap(), 0usize)];
+    while let Some((n, depth)) = stack.pop() {
+        let node = &p.tree[n];
+        let text_style = if node.text.is_some() { format!("{:?}", node.text_style) } else { String::new() };
+        out += &format!("{}{:?}|{:?}|{:?}|{}\n", " ".repeat(depth), node.name, node.text, *node.style, text_style);
+        for &c in node.children.iter().rev() {
+            stack.push((c, depth + 1));
+        }
+    }
+    out
+}
+
+/// A node by its name, in the tree (the arena may hold nodes a change built and did not keep).
+fn named(p: &CompiledPage, id: &str) -> NodeId {
+    p.tree.descendants_and_self(p.root.unwrap()).into_iter().find(|&n| p.tree[n].name.as_deref() == Some(id)).unwrap_or_else(|| panic!("no #{id}"))
+}
+
+#[test]
+fn restructuring_a_box_a_width_adds_is_added_and_the_others_kept_whatever_width_came_before() {
+    let mut p = compiled(PAGE, 1000.0);
+    p.set_restructures(true);
+    let h2 = named(&p, "h");
+    let text = *p.tree[h2].children.iter().find(|&&c| p.tree[c].text.is_some()).unwrap();
+    let unapplied = p.unapplied();
+    p.resize(1200.0, 800.0);
+    assert!(close(p.tree[text].text_style.font_size, 32.0));
+    assert_eq!(p.tree[h2].children.len(), 2);
+    assert_eq!(p.tree[h2].children[1], text);
+    assert_eq!(p.tree[p.tree[h2].children[0]].parent, Some(h2));
+    assert_eq!(p.unapplied(), unapplied);
+    assert!(p.restructured() > 0);
+    assert_eq!(shape(&p), shape(&compiled(PAGE, 1200.0)));
+    p.resize(1000.0, 800.0);
+    assert_eq!(p.tree[h2].children, vec![text]);
+    assert_eq!(shape(&p), shape(&compiled(PAGE, 1000.0)));
+    p.resize(1200.0, 800.0);
+    assert_eq!(shape(&p), shape(&compiled(PAGE, 1200.0)));
+}
+
+#[test]
+fn restructuring_a_box_a_width_or_a_state_takes_away_is_taken_out_and_comes_back() {
+    let mut p = compiled(PAGE, 1200.0);
+    p.set_restructures(true);
+    let side = named(&p, "side");
+    assert_eq!(texts(&p, side), "Side (side)");
+    p.resize(1000.0, 800.0);
+    assert_eq!(texts(&p, side), "Side");
+    assert_eq!(p.tree[side].children.len(), 1);
+    assert_eq!(shape(&p), shape(&compiled(PAGE, 1000.0)));
+    p.resize(1200.0, 800.0);
+    assert_eq!(texts(&p, side), "Side (side)");
+    assert_eq!(shape(&p), shape(&compiled(PAGE, 1200.0)));
+    let star = named(&p, "star");
+    assert_eq!(texts(&p, star), "starred *");
+    p.apply_states(Some(star), None, None, false);
+    assert_eq!(texts(&p, star), "starred");
+    p.apply_states(None, None, None, false);
+    assert_eq!(texts(&p, star), "starred *");
+}
+
+#[test]
+fn restructuring_a_button_shown_by_a_width_has_its_content_box_and_list_items_their_spaces_as_compiled_there() {
+    // A navbar's toggler hidden from 992 px (shown, a button lays its content out in a content box), and list items
+    // inline-block under 768 px (the spaces between them kept: their list, restyled in nothing, is built again).
+    const NAVBAR: &str = r##"<!DOCTYPE html><html><head><style>
+      body { margin: 0; font: 16px sans-serif }
+      .toggler { padding: 4px 12px; border: 1px solid #ccc; background: none }
+      .icon { display: inline-block; width: 30px; height: 30px; background: #888 }
+      @media (min-width: 992px) { .toggler { display: none } }
+      li { display: block } @media (max-width: 767px) { li { display: inline-block } }
+    </style></head><body><nav><button class="toggler" id="t"><span class="icon"></span></button><a href="#">Brand</a></nav>
+      <ul><li>One</li>
+        <li>Two</li>
+        <li>Three</li></ul></body></html>"##;
+    let mut p = compiled(NAVBAR, 1200.0);
+    p.set_restructures(true);
+    for width in [500.0, 1200.0, 500.0, 800.0] {
+        p.resize(width, 800.0);
+        assert_eq!(shape(&p), shape(&compiled(NAVBAR, width)), "at {width}");
+    }
+}
+
+#[test]
+fn a_box_a_width_shows_has_what_only_a_shown_box_has() {
+    // A navbar's collapse hidden from 700 px, compiled there: shown under it, its link has its address and its place in
+    // the tab order, its select its options and its control, as compiled at that width (restructuring or not).
+    const NAVBAR: &str = r##"<!DOCTYPE html><html><head><style>
+      body { margin: 0; font: 16px sans-serif } @media (min-width: 700px) { .collapse { display: none } }
+    </style></head><body><div class="collapse"><a id="l" href="#x">Link</a><select id="s"><option>a</option><option>b</option></select></div></body></html>"##;
+    for restructures in [false, true] {
+        let mut p = compiled(NAVBAR, 1000.0);
+        p.set_restructures(restructures);
+        assert_eq!(p.tree[named(&p, "l")].href, None);
+        p.resize(500.0, 800.0);
+        let there = compiled(NAVBAR, 500.0);
+        for id in ["l", "s"] {
+            let (a, b) = (&p.tree[named(&p, id)], &there.tree[named(&there, id)]);
+            assert_eq!((&a.href, a.tab_index, a.control, &a.options), (&b.href, b.tab_index, b.control, &b.options), "#{id}");
+        }
+        assert_eq!(p.tree[named(&p, "l")].href.as_deref(), Some("#x"));
+    }
+}
+
+#[test]
+fn a_fields_text_takes_the_look_the_width_gives_it() {
+    const FORM: &str = r##"<!DOCTYPE html><html><head><style>
+      body { margin: 0; font: 16px sans-serif } input { font-size: 14px; color: #000 }
+      input::placeholder { color: #999 }
+      @media (max-width: 600px) { input { font-size: 20px; color: #c00 } input::placeholder { color: #0a0 } }
+    </style></head><body><input id="v" value="given"><input id="p" placeholder="Search"></body></html>"##;
+    let mut p = compiled(FORM, 1000.0);
+    p.resize(500.0, 800.0);
+    assert_eq!(shape(&p), shape(&compiled(FORM, 500.0)));
+    let valued = named(&p, "v");
+    let field = p.tree[valued].field.as_deref().unwrap();
+    assert_eq!(field.value_rgba, 0xCC0000FF);
+    assert!(close(p.tree[field.leaf.unwrap()].text_style.font_size, 20.0));
+    assert_eq!(p.tree[named(&p, "p")].field.as_deref().unwrap().placeholder_rgba, 0x00AA00FF);
+}
 
 const PAGE: &str = r##"<!DOCTYPE html><html><head><style>
   body { margin: 8px; font: 16px sans-serif; counter-reset: note }
@@ -42,7 +172,7 @@ fn close(a: f64, b: f64) -> bool {
 }
 
 #[test]
-fn a_box_a_width_adds_leaves_the_others_patched_whatever_width_came_before() {
+fn for_the_bundle_writer_a_box_a_width_adds_leaves_the_others_patched_whatever_width_came_before() {
     let mut p = page(1000.0);
     let h2 = node(&p, "h");
     let text = *p.tree[h2].children.iter().find(|&&c| p.tree[c].text.is_some()).unwrap();
@@ -63,7 +193,7 @@ fn a_box_a_width_adds_leaves_the_others_patched_whatever_width_came_before() {
 }
 
 #[test]
-fn a_box_a_width_or_a_state_takes_away_is_taken_out_of_the_layout_and_comes_back() {
+fn for_the_bundle_writer_a_box_a_width_or_a_state_takes_away_is_taken_out_of_the_layout_and_comes_back() {
     let mut p = page(1200.0);
     let side = node(&p, "side");
     let after = *p.tree[side].children.last().unwrap();
