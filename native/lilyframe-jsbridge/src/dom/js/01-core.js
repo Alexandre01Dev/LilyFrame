@@ -8,10 +8,12 @@
   const realmMain = globalThis.__lily_realm_main;
   const realmParent = globalThis.__lily_realm_parent;
   const newRealm = globalThis.__lily_new_realm;
+  // A bare realm (its own globals and intrinsics, no DOM): a Worker's.
+  const newWorkerRealm = globalThis.__lily_new_worker_realm;
   const N = realmMain ? Object.create(globalThis.__dom, { main: { value: () => realmMain } }) : globalThis.__dom;
   const host = globalThis.__lily_host;
   const evalScript = globalThis.__lily_eval;
-  for (const k of ['__dom', '__lily_host', '__lily_eval', '__lily_realm_main', '__lily_realm_parent', '__lily_new_realm']) delete globalThis[k];
+  for (const k of ['__dom', '__lily_host', '__lily_eval', '__lily_realm_main', '__lily_realm_parent', '__lily_new_realm', '__lily_new_worker_realm']) delete globalThis[k];
   const G = globalThis;
   // queueMicrotask, the web's: quickjs-ng has it; Bellard's QuickJS and V8 leave it to their embedder. An exception in
   // the callback is reported as the window's error (reportError), as a browser does.

@@ -68,7 +68,7 @@
     requestIdleCallback: (cb, options) => addTimer(() => cb({ didTimeout: false, timeRemaining: () => 10 }), options && options.timeout ? Math.min(1, options.timeout) : 1, [], false),
     cancelIdleCallback: clearTimer,
     structuredClone, postMessage, fetch, matchMedia, getComputedStyle, getSelection, reportError: (e) => reportException(e),
-    atob: atobImpl, btoa: btoaImpl,
+    atob: atobImpl, btoa: btoaImpl, Worker,
     alert: (m) => hostCall('console', ['info', 'alert: ' + (m === undefined ? '' : String(m))]),
     confirm: (m) => { hostCall('console', ['info', 'confirm: ' + (m === undefined ? '' : String(m))]); return false; },
     prompt: (m) => { hostCall('console', ['info', 'prompt: ' + (m === undefined ? '' : String(m))]); return null; },

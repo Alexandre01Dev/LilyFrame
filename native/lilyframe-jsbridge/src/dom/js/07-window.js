@@ -222,25 +222,28 @@
   // ---- MessageChannel, MessagePort, BroadcastChannel, window.postMessage. ----
 
   const portState = new WeakMap();
+  // A message cloned for the realm that receives it (the workers' module sets it; within one realm, a clone).
+  let messageInto = (message, transfer) => ({ data: structuredCloneValue(message), ports: [] });
+  // The realm a port is used in (a worker's when it was transferred to it, or made there): what it receives is that realm's.
+  const portRealm = (port, realm) => { const s = portState.get(port); if (s) s.realm = realm; };
   class MessagePort extends EventTarget {
     constructor() {
       if (!allowConstruct) throw new TypeError('Illegal constructor');
       super();
-      portState.set(this, { other: null, started: false, queue: [], closed: false });
+      portState.set(this, { other: null, started: false, queue: [], closed: false, realm: G });
     }
     postMessage(message, transfer) {
-      void transfer;
       const s = portState.get(this);
       if (s.closed || !s.other) return;
-      const data = structuredCloneValue(message);
       const target = s.other;
-      queueTask(() => deliverPort(target, data));
+      const { data, ports } = messageInto(message, transfer, portState.get(target).realm || G);
+      queueTask(() => deliverPort(target, data, ports));
     }
     start() {
       const s = portState.get(this);
       if (s.started) return;
       s.started = true;
-      for (const data of s.queue.splice(0)) queueTask(() => deliverPort(this, data));
+      for (const [data, ports] of s.queue.splice(0)) queueTask(() => deliverPort(this, data, ports));
     }
     close() { const s = portState.get(this); s.closed = true; if (s.other) portState.get(s.other).other = null; s.other = null; }
     get onmessage() { return handlerOf(this, 'message'); }
@@ -248,11 +251,11 @@
     get onmessageerror() { return handlerOf(this, 'messageerror'); }
     set onmessageerror(v) { setHandler(this, 'messageerror', v); }
   }
-  function deliverPort(port, data) {
+  function deliverPort(port, data, ports = []) {
     const s = portState.get(port);
     if (s.closed) return;
-    if (!s.started) { s.queue.push(data); return; }
-    fireEvent(port, new MessageEvent('message', { data }));
+    if (!s.started) { s.queue.push([data, ports]); return; }
+    fireEvent(port, new MessageEvent('message', { data, ports }));
   }
   const channelPorts = new WeakMap();
   class MessageChannel {

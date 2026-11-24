@@ -322,10 +322,26 @@ fn new_realm_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments,
     rv.set(global.into());
 }
 
+/// `__lily_new_worker_realm()`: a Worker's global scope: a context with the host's globals and none of the DOM (the
+/// worker's scope is made by the DOM of the realm that made it). Its global object is returned.
+fn new_worker_realm_call(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let token = scope.get_current_context().get_security_token(scope);
+    let realm = v8::Context::new(scope, Default::default());
+    realm.set_security_token(token);
+    let w = world(scope);
+    w.realms.push(v8::Global::new(scope, realm));
+    let global = realm.global(scope);
+    {
+        let scope = &mut v8::ContextScope::new(scope, realm);
+        install_globals(scope);
+    }
+    rv.set(global.into());
+}
+
 fn install_globals(scope: &mut v8::PinScope) {
     let global = scope.get_current_context().global(scope);
     put_functions!(scope, global, "__lily_host" => host_call, "__lily_eval" => eval_call, "__lily_microtasks" => microtasks_call,
-        "__lily_new_realm" => new_realm_call);
+        "__lily_new_realm" => new_realm_call, "__lily_new_worker_realm" => new_worker_realm_call);
 }
 
 /// Each function on the object under its name (V8 takes a callback by its type: each one its own call).

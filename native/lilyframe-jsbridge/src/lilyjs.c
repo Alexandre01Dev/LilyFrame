@@ -696,6 +696,36 @@ static JSValue new_realm_call(JSContext *ctx, JSValueConst this_val, int argc, J
     return global;
 }
 
+/*
+ * __lily_new_worker_realm(): a Worker's global scope. A new context of the world's runtime with the host's globals and
+ * none of the DOM (the worker's scope is made by the DOM of the realm that made it). Its global object is returned.
+ */
+static JSValue new_worker_realm_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    lilyjs *js = (lilyjs *)JS_GetContextOpaque(ctx);
+    if (js->realm_count == js->realm_capacity) {
+        size_t capacity = js->realm_capacity ? js->realm_capacity * 2 : 4;
+        JSContext **realms = (JSContext **)realloc(js->realms, capacity * sizeof *realms);
+        if (realms == NULL)
+            return JS_ThrowOutOfMemory(ctx);
+        js->realms = realms;
+        js->realm_capacity = capacity;
+    }
+    JSContext *realm = JS_NewContext(js->rt);
+    if (realm == NULL)
+        return JS_ThrowOutOfMemory(ctx);
+    js->realms[js->realm_count++] = realm;
+    JS_SetContextOpaque(realm, js);
+#ifndef LILYJS_BELLARD
+    JS_AddIntrinsicDOMException(realm);
+#endif
+    install_globals(js, realm);
+    return JS_GetGlobalObject(realm);
+}
+
 /* The globals a realm's DOM takes (and deletes): the host, eval, the microtask checkpoint, new realms. */
 static void install_globals(lilyjs *js, JSContext *ctx)
 {
@@ -705,6 +735,7 @@ static void install_globals(lilyjs *js, JSContext *ctx)
     JS_SetPropertyStr(ctx, global, "__lily_eval", JS_NewCFunction(ctx, eval_call, "__lily_eval", 3));
     JS_SetPropertyStr(ctx, global, "__lily_microtasks", JS_NewCFunction(ctx, microtasks_call, "__lily_microtasks", 0));
     JS_SetPropertyStr(ctx, global, "__lily_new_realm", JS_NewCFunction(ctx, new_realm_call, "__lily_new_realm", 2));
+    JS_SetPropertyStr(ctx, global, "__lily_new_worker_realm", JS_NewCFunction(ctx, new_worker_realm_call, "__lily_new_worker_realm", 0));
     JS_FreeValue(ctx, global);
 }
 
