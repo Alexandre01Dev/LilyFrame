@@ -4,6 +4,7 @@
 mod apply;
 mod build;
 mod compute;
+mod counter_styles;
 mod finish;
 mod grid;
 mod hints;
