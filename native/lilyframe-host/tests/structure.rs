@@ -194,3 +194,28 @@ fn css_events_of_a_frame_reach_their_elements_when_a_handler_changes_the_page() 
     assert_eq!(targets, vec![a as i64, c as i64], "each event on the element it was given for");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_page_written_as_a_bundle_reads_back_and_draws_the_same() {
+    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-write-page-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), PAGE).unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    let options = ViewOptions::default();
+    let mut opened = lilyframe_host::open_site(&folder, "index.html", 400.0, 300.0, Some(options.clone())).unwrap();
+    let shown = draw(&mut opened.view);
+    // The page compiled from its DOM, written as FrogLight's start-up snapshot writes it, then read back.
+    let bundle = opened.live.as_mut().unwrap().compile().unwrap();
+    let bytes = bundle.write_page();
+    let read = lilyframe_host::bundle::Bundle::parse(&bytes).unwrap();
+    assert_eq!(read.nodes, bundle.nodes, "the same records");
+    assert_eq!(read.faces, bundle.faces, "the same faces");
+    assert_eq!(read.meta, bundle.meta, "the same meta");
+    assert_eq!(bytes, read.write_page(), "written again, the same bytes");
+    let mut snapshot = lilyframe_host::open_bundle(read, Some(options)).unwrap();
+    assert_eq!(draw(&mut snapshot.view), shown, "drawn as the page");
+    std::fs::remove_dir_all(&dir).ok();
+}

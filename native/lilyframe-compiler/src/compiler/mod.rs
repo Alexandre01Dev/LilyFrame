@@ -9,7 +9,7 @@ mod finish;
 mod grid;
 mod hints;
 pub(crate) mod paint;
-mod pseudo;
+pub(crate) mod pseudo;
 mod states;
 mod structure;
 
@@ -293,6 +293,13 @@ pub struct Compilation {
     pub(crate) unapplied: u32,
     /// How many times a change took a box out of the layout (`states::withdraw`, the C# Withdrawn).
     pub(crate) withdrawn: u32,
+    /// Whether a change that gives an element other boxes adds the new ones and takes the old ones out of the tree (the
+    /// C# Restructures, true there: its view takes the tree as it is then). False by default here: the bundle writer's
+    /// tree is the compiled page's, and the host's live states patch its nodes by their places (a resize that leaves
+    /// boxes unapplied compiles the page again).
+    pub(crate) restructures: bool,
+    /// How many changes added or took out boxes.
+    pub(crate) restructured: u32,
     /// The counters where the page's build met each element (true: its ::after), once it uses counters (the C#
     /// countersAt): a change builds an element again from its own.
     pub(crate) counters_at: HashMap<(ElementId, bool), Rc<[pseudo::Counter]>>,
@@ -348,6 +355,8 @@ impl Compilation {
             conditions_of: HashMap::new(),
             unapplied: 0,
             withdrawn: 0,
+            restructures: false,
+            restructured: 0,
             counters_at: HashMap::new(),
             last_counters: Rc::from(Vec::new()),
             counters_used: false,
@@ -471,12 +480,12 @@ pub(crate) fn sheet_inputs(options: &CompileOptions, dom: &Dom) -> (Vec<SheetInp
     (inputs, unsupported)
 }
 
-/// The site's @font-face fonts (its own TrueType or OpenType files) registered as faces the host has: chosen by
-/// font-family as the platform's installed faces are, measured, loaded by the host.
+/// The site's @font-face fonts (its own TrueType, OpenType or WOFF 1.0 files, a WOFF as its decoded sfnt) registered as
+/// faces the host has: chosen by font-family as the platform's installed faces are, measured, loaded by the host.
 pub(crate) fn add_site_faces(options: &mut CompileOptions, cascade: &Cascade) {
     if let Some((root, directory)) = options.site.clone() {
         for (face, address) in &cascade.font_faces {
-            if let Some(file) = crate::site::resolve(&root, &directory, address).filter(|f| std::path::Path::new(f).is_file()) {
+            if let Some(file) = crate::site::font_source(&root, &directory, address) {
                 crate::site::register_site_face(face, &file);
             }
         }

@@ -32,10 +32,31 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `HtmlCssCompiler.Paint.cs`, `.Grid.cs`, `.Hints.cs`, `.PseudoElements.cs` | `compiler/{paint,grid,hints,pseudo}.rs` | ported |
 | `HtmlCssCompiler.States.cs` (restyling for states and the viewport) | `compiler/states.rs` (`CompiledPage::apply_states`, `resize`, `media_breaks`) | ported (the restyled elements ordered by their path of child indices, as lf-lily-desktop-host 7b326284) |
 | `StaticSite.cs`, `PlatformFonts`, `TrueTypeMetrics` | `site.rs`, `truetype.rs` (FrogLight's) | ported |
+| `Woff.cs` (a site's @font-face WOFF 1.0 decoded to its sfnt, cached by FNV-1a of its bytes) | `woff.rs` (inflate: `zlib.rs`) | ported (same bytes, same cache path; WOFF 2.0 not read) |
 | `LilyNode.cs` and the node's parts | `node.rs` | ported |
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
 
+## Checked (with the C# host's 9c0e2153, `lf-lily-restyle-exact`)
+
+- A restyle can give the page compiled in that state or at that width (`CompiledPage::set_restructures`, the C#
+  Restructures; false by default here: the bundle writer's tree is the compiled page's, and the host's live states
+  patch its nodes by their places, compiling the page again when a resize leaves boxes unapplied): boxes added are
+  adopted, those gone taken out of the tree (`rearrange`, `rebased`; the C# Rearrange, Rebased), and an element whose
+  box is another thing to its parent's (`outer_kind`) has its parent built again (`parents_built_again`): the spaces
+  between list items inline-block, a button's content box, a hidden button's spaces. The tree then keeps the pass's
+  nodes (unused ones with them) until a DOM change compacts it.
+- Restructuring or not: children between elements paired skipping old boxes of another kind (`pair_between`); a
+  field's text in the field's look and its colours followed (`field_rearranged` when its children change); what only a
+  shown box has patched (address, tab order, control, gauge, options, shadows, line break, cursor, selectable, a text
+  leaf's pointer flags); `changes()` covers float, clear, writing mode, containment, line clamp, table and grid
+  placement fields, margin-trim; a style differing only outside them taken; a ::before's or ::after's viewport units
+  register its element (`generated`).
+- `examples/restyle_props.rs`: each page of a sites folder compiled at 1000x700, resized (restructuring) through 390,
+  768, 1280, 1920 and 1000 px, each node's record against the page compiled there. Conformance sites (171, big- left
+  out): no tree differs; the records differ only in a hidden field keeping its field (33 nodes: its value kept, as a
+  hidden input's). `compile_site --restructure` for one page and width.
+- Tests: `tests/changing_boxes.rs` (9; the C# ChangingBoxesTests, 8).
 ## Checked (at e85a4016, lf-lily-font-fallback)
 
 - Font fallback by character as Edge 158 picks it on Windows (e85a4016): `fallback.rs` (the C# `LilyFontFallback`:
