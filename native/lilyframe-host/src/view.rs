@@ -223,8 +223,9 @@ pub struct View {
     /// The node to focus once the page is laid out (the element that had the focus before the page was compiled
     /// again), and whether visibly.
     pub refocus: Option<(usize, bool)>,
-    /// How many times the page was replaced by one compiled again (`replace_page`): what a host keeps by node, such as
-    /// its iframes' web views, is read again when it changes.
+    /// How many times the page changed its nodes: replaced by one compiled again (`replace_page`) or its scripts'
+    /// changes compiled into it (`rebase`). What a host keeps by node, such as its iframes' web views, is read again
+    /// when it changes.
     pub page_serial: u64,
     // Selecting with the mouse.
     pub(crate) selecting: bool,
@@ -1438,6 +1439,9 @@ impl View {
         self.selection = TextSelection::default();
         (self.fixed, self.clipped, self.outlined, self.plan, self.height_for) = (None, None, None, None, None);
         self.subtrees_version += 1;
+        // What a host keeps by node (the web view's iframes) is read again: nodes moved, and an iframe's record may
+        // have changed in place (a srcdoc or src set by a script).
+        self.page_serial += 1;
         // The hover found again where the pointer is.
         self.states_key = (None, -1.0, u64::MAX);
         let now = self.motion_now();
