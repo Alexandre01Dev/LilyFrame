@@ -24,6 +24,7 @@ pub mod color;
 mod dwrite;
 mod fonts;
 mod gradient;
+mod stroke;
 mod text;
 mod truetype;
 
@@ -645,7 +646,7 @@ fn rules(root: &Element) -> Vec<Rule> {
     rules
 }
 
-const PAINT_PROPERTIES: [&str; 23] = [
+const PAINT_PROPERTIES: [&str; 28] = [
     "fill",
     "fill-opacity",
     "fill-rule",
@@ -669,6 +670,11 @@ const PAINT_PROPERTIES: [&str; 23] = [
     "letter-spacing",
     "word-spacing",
     "dominant-baseline",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-miterlimit",
+    "stroke-dasharray",
+    "stroke-dashoffset",
 ];
 
 /// An element's properties: presentation attributes, then the style rules that match it, then its style attribute.
@@ -724,6 +730,12 @@ struct Paint {
     letter_spacing: f64,
     word_spacing: f64,
     baseline: String,
+    /// stroke-linecap, stroke-linejoin, stroke-miterlimit, stroke-dasharray (as written), stroke-dashoffset.
+    cap: stroke::Cap,
+    join: stroke::Join,
+    miter_limit: f64,
+    dash_array: String,
+    dash_offset: f64,
 }
 
 impl Paint {
@@ -747,6 +759,11 @@ impl Paint {
             letter_spacing: 0.0,
             word_spacing: 0.0,
             baseline: String::new(),
+            cap: stroke::Cap::Butt,
+            join: stroke::Join::Miter,
+            miter_limit: 4.0,
+            dash_array: String::new(),
+            dash_offset: 0.0,
         }
     }
 
@@ -778,6 +795,21 @@ impl Paint {
             letter_spacing: get(p, "letter-spacing").map_or(self.letter_spacing, |v| text::spacing(v, font.size)),
             word_spacing: get(p, "word-spacing").map_or(self.word_spacing, |v| text::spacing(v, font.size)),
             baseline: get(p, "dominant-baseline").filter(|&b| b != "inherit").map_or_else(|| self.baseline.clone(), str::to_string),
+            cap: match get(p, "stroke-linecap").map(str::trim) {
+                Some("round") => stroke::Cap::Round,
+                Some("square") => stroke::Cap::Square,
+                Some("butt") => stroke::Cap::Butt,
+                _ => self.cap,
+            },
+            join: match get(p, "stroke-linejoin").map(str::trim) {
+                Some("round") => stroke::Join::Round,
+                Some("bevel") => stroke::Join::Bevel,
+                Some("miter") | Some("miter-clip") | Some("arcs") => stroke::Join::Miter,
+                _ => self.join,
+            },
+            miter_limit: number(get(p, "stroke-miterlimit")).filter(|m| *m >= 1.0).unwrap_or(self.miter_limit),
+            dash_array: get(p, "stroke-dasharray").filter(|&d| d != "inherit").map_or_else(|| self.dash_array.clone(), str::to_string),
+            dash_offset: get(p, "stroke-dashoffset").and_then(|d| length(Some(d))).unwrap_or(self.dash_offset),
         }
     }
 }
@@ -857,7 +889,8 @@ pub fn render_in(svg: &str, width: u32, height: u32, viewport_width: f64, viewpo
             ids.entry(id).or_insert(e);
         }
     }
-    let context = Context { rules: &rules, ids: &ids };
+    let legacy_stroke = root.attr("data-lily-stroke").map(str::trim) == Some("legacy");
+    let context = Context { rules: &rules, ids: &ids, legacy_stroke };
     context.draw(&root, &Paint::initial(), &view, &mut canvas, v2(b[2] as f32, b[3] as f32), 0, None);
     let mut rgba = canvas.rgba;
     bleed(width as usize, height as usize, &mut rgba);
@@ -867,6 +900,8 @@ pub fn render_in(svg: &str, width: u32, height: u32, viewport_width: f64, viewpo
 struct Context<'a> {
     rules: &'a [Rule],
     ids: &'a HashMap<&'a str, &'a Element>,
+    /// The first stroker (stroke.rs): the form controls the hosts draw through the engine ask for it.
+    legacy_stroke: bool,
 }
 
 type Shape = Vec<(Vec<V2>, bool)>;
@@ -948,21 +983,37 @@ impl Context<'_> {
         if paint.stroke_width > 0.0
             && let Some(stroke) = self.source(&paint.stroke, &paint, bbox, &local, viewport)
         {
-            let half = (paint.stroke_width * scale / 2.0) as f32;
-            let mut outline: Vec<Vec<V2>> = Vec::new();
-            for (points, closed) in &shape {
-                let device: Vec<V2> = points.iter().map(|&p| local.apply(p)).collect();
-                let n = device.len();
-                let segments = if *closed { n } else { n.saturating_sub(1) };
-                for i in 0..segments {
-                    outline.push(clockwise(segment(device[i], device[(i + 1) % n], half)));
+            let outline = if self.legacy_stroke {
+                // The first stroker (the form controls): butt caps, round joins, widened on the canvas.
+                let half = (paint.stroke_width * scale / 2.0) as f32;
+                let mut outline: Vec<Vec<V2>> = Vec::new();
+                for (points, closed) in &shape {
+                    let device: Vec<V2> = points.iter().map(|&p| local.apply(p)).collect();
+                    let n = device.len();
+                    let segments = if *closed { n } else { n.saturating_sub(1) };
+                    for i in 0..segments {
+                        outline.push(clockwise(segment(device[i], device[(i + 1) % n], half)));
+                    }
+                    // Round joins between the segments.
+                    let (from, to) = if *closed { (0, n) } else { (1, n.saturating_sub(1)) };
+                    for &point in device.iter().take(to).skip(from) {
+                        outline.push(clockwise(disc(point, half)));
+                    }
                 }
-                // Round joins between the segments.
-                let (from, to) = if *closed { (0, n) } else { (1, n.saturating_sub(1)) };
-                for &point in device.iter().take(to).skip(from) {
-                    outline.push(clockwise(disc(point, half)));
-                }
-            }
+                outline
+            } else {
+                let dashes = stroke::dash_array(&paint.dash_array, paint.font_size);
+                let style = stroke::Style {
+                    width: paint.stroke_width as f32,
+                    cap: paint.cap,
+                    join: paint.join,
+                    miter_limit: paint.miter_limit as f32,
+                    dashes: &dashes,
+                    dash_offset: paint.dash_offset as f32,
+                    pixel: if scale > 0.0 { (1.0 / scale) as f32 } else { 1.0 },
+                };
+                stroke::outline(&shape, &style).into_iter().map(|c| c.into_iter().map(|p| local.apply(p)).collect()).collect()
+            };
             canvas.paint(&outline, false, &stroke, paint.stroke_opacity * paint.opacity, clip);
         }
     }
@@ -2027,7 +2078,7 @@ pub fn toggle_svg(radio: bool, checked: bool, state: u8, disabled: bool, width: 
         )
     };
     format!(
-        "<svg xmlns='http://www.w3.org/2000/svg' width='{}' height='{}' viewBox='0 0 {} {}'>{shape}</svg>",
+        "<svg xmlns='http://www.w3.org/2000/svg' data-lily-stroke='legacy' width='{}' height='{}' viewBox='0 0 {} {}'>{shape}</svg>",
         f(width),
         f(height),
         f(width),
@@ -2040,7 +2091,7 @@ pub fn toggle_svg(radio: bool, checked: bool, state: u8, disabled: bool, width: 
 pub fn chevron_svg(rgba: u32) -> String {
     let alpha = (rgba & 0xFF) as f64 / 255.0;
     format!(
-        "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'><path d='M1 1 L5 5 L9 1' fill='none' stroke='#{:06x}' stroke-opacity='{}' stroke-width='1.6'/></svg>",
+        "<svg xmlns='http://www.w3.org/2000/svg' data-lily-stroke='legacy' width='10' height='6' viewBox='0 0 10 6'><path d='M1 1 L5 5 L9 1' fill='none' stroke='#{:06x}' stroke-opacity='{}' stroke-width='1.6'/></svg>",
         rgba >> 8,
         f(alpha)
     )
