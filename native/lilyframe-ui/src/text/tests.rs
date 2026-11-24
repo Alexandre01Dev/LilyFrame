@@ -206,6 +206,64 @@ fn overflow_wrap_and_word_break_break_words() {
     assert_eq!(xs(&collect.0), [0.0, 8.0, 16.0, 0.0, 8.0, 16.0, 0.0]);
 }
 
+/// CJK text breaks between its letters as Edge 158 breaks it (`breaks_ideographic`): each case is what Edge sets in a
+/// box three ideographs wide, ideographs, kana, Hangul and emoji 16 wide here, letters 8, ASCII quotes 4.
+#[test]
+fn cjk_text_breaks_between_its_letters_as_edge() {
+    let mut glyphs: Vec<(u32, f64)> = vec![(' ' as u32, 4.0), ('"' as u32, 4.0), ('\'' as u32, 4.0)];
+    glyphs.extend(('A'..='Z').map(|letter| (letter as u32, 8.0)));
+    glyphs.extend(('0'..='9').map(|digit| (digit as u32, 8.0)));
+    glyphs.extend("漢字「」、。々あっアーＡＢＣＤＥＦ가나다라마바★🏠👍🏾🇯🇵%".chars().map(|c| (c as u32, 16.0)));
+    glyphs.sort_unstable_by_key(|&(codepoint, _)| codepoint);
+    glyphs.dedup_by_key(|&mut (codepoint, _)| codepoint);
+    let font = Font::new(METRICS, &glyphs).unwrap();
+    let lines_in = |style: &TextStyle, text: &str, limit: f64| {
+        struct Lines(Vec<String>, String);
+        impl LineSink for Lines {
+            fn glyph(&mut self, character: char, _: f64) {
+                self.1.push(character);
+            }
+            fn end_line(&mut self, _: f64, _: f64) {
+                let line = std::mem::take(&mut self.1);
+                self.0.push(line);
+            }
+        }
+        let mut lines = Lines(Vec::new(), String::new());
+        set(&font, text, style, limit, &mut lines);
+        lines.0
+    };
+    let lines = |text: &str, limit: f64| lines_in(&STYLE, text, limit);
+    // Kana, small kana and ー start lines (CSS `normal`); Hangul syllables and fullwidth letters break too.
+    assert_eq!(lines("あああっあああっあああ", 48.0), ["あああ", "っああ", "あっあ", "ああ"]);
+    assert_eq!(lines("ああアーあああ", 48.0), ["ああア", "ーああ", "あ"]);
+    assert_eq!(lines("가나다라마바", 48.0), ["가나다", "라마바"]);
+    assert_eq!(lines("ＡＢＣＤＥＦ", 48.0), ["ＡＢＣ", "ＤＥＦ"]);
+    // Not before closing punctuation or an iteration mark, not after an opening bracket.
+    assert_eq!(lines("漢「漢字」漢「漢字」漢「漢", 48.0), ["漢「漢", "字」漢", "「漢", "字」漢", "「漢"]);
+    assert_eq!(lines("漢字、漢字。漢字", 48.0), ["漢字、", "漢字。", "漢字"]);
+    assert_eq!(lines("漢々漢々漢々", 48.0), ["漢々", "漢々", "漢々"]);
+    // Next to a Latin word, a number, an emoji; ASCII quotes hold to both sides.
+    assert_eq!(lines("漢字ABC漢字ABC漢字", 52.0), ["漢字", "ABC漢", "字ABC", "漢字"]);
+    assert_eq!(lines("漢100%漢100%漢", 52.0), ["漢", "100%", "漢", "100%", "漢"]);
+    assert_eq!(lines("漢🏠漢🏠", 32.0), ["漢🏠", "漢🏠"]);
+    assert_eq!(lines("漢\"漢字\"漢'漢字'漢", 60.0), ["漢\"漢", "字\"漢'漢", "字'漢"]);
+    // A skin tone holds to its emoji, a flag's indicators to each other; word joiners and BMP symbols do not break.
+    assert_eq!(lines("👍🏾👍🏾", 40.0), ["👍🏾", "👍🏾"]);
+    assert_eq!(lines("漢🇯🇵漢", 32.0), ["漢", "🇯🇵", "漢"]);
+    assert_eq!(lines("漢\u{2060}漢\u{2060}漢\u{2060}漢", 32.0).len(), 1);
+    assert_eq!(lines("★★★★", 32.0), ["★★★★"]);
+    // keep-all: no break between two letters; after punctuation still.
+    let keep_all = TextStyle {
+        wrap: TextWrap { overflow: OverflowWrap::Normal, word_break: WordBreak::KeepAll },
+        ..STYLE
+    };
+    assert_eq!(lines_in(&keep_all, "漢字漢字漢字", 48.0), ["漢字漢字漢字"]);
+    assert_eq!(lines_in(&keep_all, "漢字、漢字。漢字漢字", 48.0), ["漢字、", "漢字。", "漢字漢字"]);
+    // Min-content: one ideograph.
+    let min_content = measure(&font, "漢字漢字", &STYLE, request(MeasureMode::MinContent, 0.0)).unwrap().width;
+    assert_eq!(min_content, 16.0);
+}
+
 #[test]
 fn lines_fill_greedily_and_a_long_word_overflows_its_line() {
     // "Hello world again": 40, 40, 40 with spaces of 4.
