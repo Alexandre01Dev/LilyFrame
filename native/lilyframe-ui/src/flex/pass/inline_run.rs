@@ -834,6 +834,59 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             };
             self.ws.inline_rects[index] = rect;
         }
+        // An absolute box inside an inline box has its static position where the content before it ends: there on
+        // that line when it is inline-level, at the start of the next line when it is block-level or after a forced
+        // break, at the first line's start before any content (as Chromium; Edge 158, WPT css-position
+        // `static-position/htb-ltr-ltr`: an inline one after "XXX" and "XX" 80 in, a block-level one before a break
+        // on the line below). Left to right only for now.
+        if self.style(container).text_direction == crate::flex::Direction::Ltr {
+            let mut before: Option<(u32, f64, bool)> = None;
+            for index in start..len {
+                let entry = self.ws.inline_entries[index];
+                let extent = self.ws.inline_extents[index];
+                match entry.kind {
+                    InlineKind::Text | InlineKind::Atomic | InlineKind::Block
+                        if extent.placed && extent.line != NONE =>
+                    {
+                        let forced = entry.kind == InlineKind::Text
+                            && self.measurer.as_deref().is_some_and(|measurer| {
+                                matches!(
+                                    measurer.inline_content(NodeId(entry.node)),
+                                    Some(InlineContent::Break)
+                                )
+                            });
+                        before = Some((extent.line, extent.line_end, forced));
+                    }
+                    InlineKind::Other
+                        if self.own_style(entry.node).position.out_of_flow()
+                            && self.own_style(entry.node).display != Display::None =>
+                    {
+                        let block_level = !self.own_style(entry.node).inline;
+                        let line = |line: u32| self.ws.run_lines.get(line as usize).copied();
+                        let (x, y) = match before {
+                            None => line(0).map_or((0.0, 0.0), |[line_top, _, start]| {
+                                (if block_level { 0.0 } else { start }, line_top)
+                            }),
+                            Some((at, reach, forced)) => {
+                                let [line_top, height, _] = line(at).unwrap_or([0.0; 3]);
+                                if forced || block_level {
+                                    let start = if block_level {
+                                        0.0
+                                    } else {
+                                        line(at + 1).map_or(0.0, |[_, _, start]| start)
+                                    };
+                                    (start, line(at + 1).map_or(line_top + height, |[next, ..]| next))
+                                } else {
+                                    (reach, line_top)
+                                }
+                            }
+                        };
+                        self.ws.inline_rects[index] = Rect4::at(left + x, top + y);
+                    }
+                    _ => {}
+                }
+            }
+        }
         // A relatively positioned inline box moves with what it holds: its vertical percentages refer to the
         // container's content height only when that is a length (the painter resolves them the same way).
         let offset_height = match self.style(container).height {
@@ -994,17 +1047,25 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     // ends: at its top, below it when the box is block-level, and after a forced break on the next
                     // line (as Chromium; Edge 158 puts a block-level one after "Line 4" of a pre-formatted block
                     // at the top of the fifth line, WPT css-overflow `line-clamp-with-abspos-018`).
+                    // An inline-level one at the end of that content (left to right only for now).
                     let block_level = !self.own_style(child).inline;
-                    let bottom = |line: u32| {
-                        self.ws.run_lines.get(line as usize).map(|&[top, height, _]| top + height)
+                    let line = |line: u32| self.ws.run_lines.get(line as usize).copied();
+                    let bottom = |at: u32| line(at).map(|[top, height, _]| top + height);
+                    let next_start = |at: u32| line(at + 1).map_or(0.0, |[_, _, start]| start);
+                    let (y, x) = match (broken, anchor) {
+                        (Some((at, _)), _) => (bottom(at), next_start(at)),
+                        (None, Some((at, _))) if block_level => (bottom(at), 0.0),
+                        (None, Some((at, reach))) => (line(at).map(|[top, ..]| top), reach),
+                        (None, None) => (Some(0.0), line(0).map_or(0.0, |[_, _, start]| start)),
                     };
-                    let y = match (broken, anchor) {
-                        (Some((line, _)), _) => bottom(line),
-                        (None, Some((line, _))) if block_level => bottom(line),
-                        (None, Some((line, _))) => self.ws.run_lines.get(line as usize).map(|&[top, ..]| top),
-                        (None, None) => Some(0.0),
+                    let x = if block_level
+                        || self.style(container).text_direction != crate::flex::Direction::Ltr
+                    {
+                        f64::NAN
+                    } else {
+                        x
                     };
-                    push(&mut self.ws.run_statics, (index as u32, y.unwrap_or(0.0)))?;
+                    push(&mut self.ws.run_statics, (index as u32, y.unwrap_or(0.0), x))?;
                 }
                 continue;
             }

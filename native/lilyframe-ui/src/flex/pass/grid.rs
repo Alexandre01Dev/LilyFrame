@@ -1404,7 +1404,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let flow_base = self.ws.flow.len();
         for index in 0..child_count {
             let child = self.ws.children[child_base + index];
-            if self.in_flow(child) {
+            if self.in_flow(child) && !self.white_space_only(child) {
                 push(&mut self.ws.flow, (child, index as u32))?;
             }
         }
@@ -3577,6 +3577,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 width: area[0].1,
                 height: area[1].1,
                 block_y: None,
+                inline_x: None,
             };
             let (record, x, y, margins) =
                 self.absolute_box(child, depth, area[0].1, area[1].1, &style, static_frame)?;

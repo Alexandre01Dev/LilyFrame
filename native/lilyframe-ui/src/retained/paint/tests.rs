@@ -10566,3 +10566,169 @@ fn an_absolute_box_among_lines_has_its_static_position_on_its_line() {
         assert_eq!(rects[2].1, top, "inline: {inline}");
     }
 }
+
+/// A flexed item keeps its own main size: its ratio transfers no cross limit to it (Edge 158, WPT css-flexbox
+/// `image-as-flexitem-size-005`): a 16 x 16 image with `flex: 1` and no automatic minimum in a 40 x 40 row is 40 x 10
+/// with `max-height: 10px`, 10 x 10 with `max-width: 10px`.
+#[test]
+fn a_flexed_item_s_ratio_transfers_no_limit_to_its_main_size() {
+    use crate::flex::MeasureMode;
+    fn answer(request: MeasureRequest) -> flex::Size {
+        let (w, h) = (request.width, request.height);
+        let size = match (w.mode == MeasureMode::Exactly, h.mode == MeasureMode::Exactly) {
+            (true, true) => (w.size, h.size),
+            (true, false) => (w.size, w.size),
+            (false, true) => (h.size, h.size),
+            _ => (16.0, 16.0),
+        };
+        flex::Size { width: size.0, height: size.1 }
+    }
+    struct Host;
+    impl Measurer for Host {
+        fn measure(&mut self, _node: NodeId, _key: u64, request: MeasureRequest) -> Option<flex::Size> {
+            Some(answer(request))
+        }
+    }
+    for ((max_width, max_height), expected) in [
+        ((Length::Auto, Length::Points(10.0)), (40.0, 10.0)),
+        ((Length::Points(10.0), Length::Auto), (10.0, 10.0)),
+    ] {
+        let mut document = UiDocument::new().unwrap();
+        document.verify_measurer = Some(|_, request| answer(request));
+        let mut flexbox = sized(40.0, 40.0);
+        flexbox.layout.align_items = Align::FlexStart;
+        let mut image = Style { content: Some(1), ..Style::default() };
+        image.layout.display = Display::Block;
+        image.layout.replaced = true;
+        image.layout.aspect_ratio = Some(1.0);
+        image.layout.grow = 1.0;
+        image.layout.shrink = 1.0;
+        image.layout.basis = Length::Percent(0.0);
+        image.layout.min_width = Length::Points(0.0);
+        image.layout.min_height = Length::Points(0.0);
+        (image.layout.max_width, image.layout.max_height) = (max_width, max_height);
+        let revision = document.document_revision();
+        let ids: Vec<NodeId> = document
+            .apply_batch_text(revision, &[insert(None, flexbox), insert(Some(0), image)], "", Some(&mut Host))
+            .unwrap().inserted_ids.into_iter().flatten().collect();
+        let rect = rects_of(&document, &ids)[1];
+        assert_eq!((rect.2, rect.3), expected, "{max_width:?} {max_height:?}");
+    }
+}
+
+/// A `stretch` width with both inline insets automatic fills from the static position to the containing block's far
+/// edge (Edge 158, WPT css-sizing `stretch/stretch-inline-size-001`): in a 60 wide padding box with 5 of padding on
+/// each side, a box with margins of 2 and 3 is 50 wide at 7, where zero insets make it 55.
+#[test]
+fn an_absolute_stretch_width_fills_from_the_static_position() {
+    use crate::flex::Position;
+    let (mut document, _) = document();
+    let mut parent = sized(60.0, 40.0);
+    parent.layout.display = Display::Block;
+    parent.layout.position = Position::Relative;
+    parent.layout.padding.left = Length::Points(5.0);
+    parent.layout.padding.right = Length::Points(5.0);
+    let mut child = sized(0.0, 20.0);
+    child.layout.display = Display::Block;
+    child.layout.position = Position::Absolute;
+    child.layout.width = Length::Stretch;
+    child.layout.margin.left = Length::Points(2.0);
+    child.layout.margin.right = Length::Points(3.0);
+    let ids = apply(&mut document, &[insert(None, parent), insert(Some(0), child)], "");
+    let rect = rects_of(&document, &ids)[1];
+    assert_eq!((rect.0, rect.2), (7.0, 50.0));
+}
+
+/// Text of white space only makes no flex item, even preserved (CSS Flexbox 1 §4; Edge 158, WPT css-flexbox
+/// `whitespace-in-flexitem-001`): a 30 wide box and a tab with `white-space: pre` in a 200 wide row with
+/// `space-around` put the box alone at 85.
+#[test]
+fn white_space_only_text_makes_no_flex_item() {
+    use crate::text::WhiteSpace;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut row = sized(200.0, 20.0);
+    row.layout.justify_content = flex::JustifyContent::SpaceAround;
+    let mut spaces = text_leaf(Style::default(), font, &mut text, " \t ");
+    spaces.text.as_mut().unwrap().style.white_space = WhiteSpace::Pre;
+    let ids = apply(
+        &mut document,
+        &[insert(None, row), insert(Some(0), sized(30.0, 10.0)), insert(Some(0), spaces)],
+        &text,
+    );
+    assert_eq!(rects_of(&document, &ids)[1].0, 85.0);
+}
+
+/// An absolute box inside an inline box has its static position where the content before it ends (as Chromium; Edge
+/// 158, WPT css-position `static-position/htb-ltr-ltr`): after "abc" and a span's "de", an inline-level one is 40 in
+/// on their line; a block-level one is at the start of the line below.
+#[test]
+fn an_absolute_box_in_an_inline_box_has_its_static_position_after_its_line_content() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    for (inline, at) in [(true, (40.0, 0.0)), (false, (0.0, 18.0))] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(400.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Relative;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style: SET });
+        let mut span = Style::default();
+        span.layout.display = Display::Block;
+        span.layout.inline = true;
+        let mut absolute = sized(10.0, 10.0);
+        absolute.layout.display = Display::Block;
+        absolute.layout.position = Position::Absolute;
+        absolute.layout.inline = inline;
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, block),
+                insert(Some(0), inline_level(text_leaf(Style::default(), font, &mut text, "abc"))),
+                insert(Some(0), span),
+                insert(Some(2), inline_level(text_leaf(Style::default(), font, &mut text, "de"))),
+                insert(Some(2), absolute),
+                insert(Some(2), inline_level(text_leaf(Style::default(), font, &mut text, "fg"))),
+            ],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[4].0, rects[4].1), at, "inline: {inline}");
+    }
+}
+
+/// An inline-level absolute child among a block's lines starts where the content before it ends on its line, as
+/// Chromium places it: after "ab" in a block with 5 of padding, 21 in from the block's left; a block-level one stays
+/// at the content's start.
+#[test]
+fn an_inline_absolute_child_starts_where_its_line_s_content_before_it_ends() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    for (inline, x) in [(true, 21.0), (false, 5.0)] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(400.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Relative;
+        block.layout.height = Length::Auto;
+        block.layout.padding = EdgeLengths::all(Length::Points(5.0));
+        block.strut = Some(Strut { font, style: SET });
+        let mut absolute = sized(10.0, 10.0);
+        absolute.layout.display = Display::Block;
+        absolute.layout.position = Position::Absolute;
+        absolute.layout.inline = inline;
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, block),
+                insert(Some(0), inline_level(text_leaf(Style::default(), font, &mut text, "ab"))),
+                insert(Some(0), absolute),
+                insert(Some(0), inline_level(text_leaf(Style::default(), font, &mut text, "cd"))),
+            ],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[2].0, x, "inline: {inline}");
+    }
+}
