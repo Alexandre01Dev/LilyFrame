@@ -10,9 +10,11 @@
 //!             [--edit name=text] [--type text] [--stats] [--project <folder>]
 //!   froglight --diff a.bmp b.png [--diff-out d.bmp] [--rows y0,y1]
 
+#[cfg(all(windows, target_arch = "x86_64"))]
 mod cpuprof;
 mod diff;
 mod engine;
+#[cfg(windows)]
 mod heapprof;
 mod host;
 mod js;
@@ -20,7 +22,29 @@ mod webview;
 mod renderer;
 mod sys;
 
-/// FROG_HEAP_PROFILE=1: where the Rust heap goes (heapprof.rs), printed at the end of a capture.
+/// The profilers read Windows' stacks and PDBs (cpuprof.rs: x64 only): elsewhere they are absent, and asking for one
+/// says so instead of linking kernel32 and dbghelp, which a Mac or a Linux machine does not have.
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+mod cpuprof {
+    pub fn start() {
+        if std::env::var_os("FROG_CPU_PROFILE").is_some() {
+            eprintln!("FROG_CPU_PROFILE: the CPU profiler is Windows x64 only; ignored");
+        }
+    }
+    pub fn report() {}
+}
+#[cfg(not(windows))]
+mod heapprof {
+    pub fn report() {
+        if std::env::var_os("FROG_HEAP_PROFILE").is_some() {
+            eprintln!("FROG_HEAP_PROFILE: the heap profiler is Windows only; ignored");
+        }
+    }
+}
+
+/// FROG_HEAP_PROFILE=1: where the Rust heap goes (heapprof.rs), printed at the end of a capture. Windows only; elsewhere
+/// the system allocator as it is.
+#[cfg(windows)]
 #[global_allocator]
 static HEAP: heapprof::Profiler = heapprof::Profiler;
 
