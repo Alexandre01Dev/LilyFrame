@@ -1,0 +1,54 @@
+{
+  "about": "Per-case tolerances for docs/fidelity.md (plan L9). A page passes a criterion when its measure reaches the threshold: boxes = share of elements whose box, relative to its parent, is Edge's within 0.5 px; pixels = share of pixels within 8 (most distant channel) of Edge 158's GPU screenshot, averaged over the bench's captures; text = share of text lines whose ink matches (bounding box within 1 px on every side, 90 % of the line's pixels within 8). A page's thresholds are its own entry, else its category's, else the defaults; every entry below the defaults says why. A page whose boxes could not be compared (the two walks differ) is « not measured » for boxes, never passed.",
+  "defaults": {
+    "boxes": 95,
+    "pixels": 95,
+    "text": 90
+  },
+  "categories": {
+    "Tests unitaires (existants)": {
+      "boxes": 99,
+      "pixels": 99,
+      "text": 95,
+      "why": "hand-written test pages: no excuse left"
+    },
+    "Très gros sites": {
+      "boxes": 90,
+      "pixels": 90,
+      "text": 85,
+      "why": "13 000-element pages with photos: resampled images and long text drift"
+    },
+    "Médias": {
+      "pixels": 92,
+      "why": "photos resampled by the GPU differ by a few levels at edges"
+    },
+    "Apps JavaScript": {
+      "pixels": 98,
+      "why": "measured without their scripts (nearly empty pages); the scripted steps are in report/jsapps"
+    }
+  },
+  "pages": {
+    "video": {
+      "pixels": 90,
+      "why": "the frame shown depends on decoding time"
+    },
+    "media-video-iframe": {
+      "pixels": 90,
+      "why": "a playing preview video"
+    },
+    "fx-animations": {
+      "pixels": 85,
+      "text": 80,
+      "why": "infinite animations are caught at another phase"
+    },
+    "typo-emoji": {
+      "pixels": 90,
+      "text": 80,
+      "why": "colour emoji (Segoe UI Emoji, COLR) are rasterized by DirectWrite in Edge"
+    },
+    "typo-cjk": {
+      "text": 85,
+      "why": "vertical writing and ruby: line boxes Edge reports per fragment"
+    }
+  }
+}

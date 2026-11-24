@@ -39,6 +39,35 @@ use crate::flex::{MeasureMode, MeasureRequest, Size};
 /// A line accepts another word while it stays within this much of the available width (rounding of sums).
 const FIT_EPSILON: f64 = 1e-7;
 
+/// `value` rounded up to Chromium's layout unit, 1/64 px (`LayoutUnit::FromFloatCeil`), sums' rounding forgiven: a
+/// text's part on a line takes its width so rounded (`ShapeResult::SnappedWidth`).
+pub(crate) fn ceil_unit(value: f64) -> f64 {
+    (value * 64.0 - 1e-6).ceil() / 64.0
+}
+
+/// Chromium's layout unit, 1/64 px: a line holds what is up to one unit wider than its room (`AvailableWidthToFit`, the
+/// room plus `LayoutUnit::Epsilon`), so a text whose width rounds up past the room still fits (Edge 158 keeps an
+/// 18ch text, 197.9375 rounded, on an 18ch line truncated to 197.921875).
+pub(crate) const UNIT: f64 = 1.0 / 64.0;
+
+/// A glyph advance as Chromium's shaper keeps it: a float truncated to 1/65536 px (HarfBuzz's 16.16 positions,
+/// `SkiaScalarToHarfBuzzPosition`). Edge 158 measures "abcde" at 25.6 px in Times New Roman 3820 64ths wide and
+/// "iiii" at 17.6 px in Arial 1001, where the exact advances add up to just over (3821 and 1002 once rounded up).
+pub(crate) fn shaped(advance: f64) -> f64 {
+    let fixed = (advance as f32 * 65536.0).trunc();
+    if fixed.is_finite() { f64::from(fixed) / 65536.0 } else { advance }
+}
+
+/// Half of `room` as Chromium halves its layout unit (`LayoutUnit / 2`): its 64ths, rounded to the nearest first,
+/// halved and truncated toward zero. A centered line starts that far in (in WPT CSS2 `text-transform-bicameral-009`,
+/// Edge 158 puts a span of a centered line at 54.59375, where the exact half put it at 54.6015625).
+pub(crate) fn half_unit(room: f64) -> f64 {
+    if !room.is_finite() {
+        return room / 2.0;
+    }
+    ((room * 64.0).round() / 2.0).trunc() / 64.0
+}
+
 /// A font's line metrics at its pixel size, as FreeType reports them (FrogEngine's `font_get_metrics`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FontMetrics {
@@ -413,8 +442,9 @@ pub fn measure(
         // Only collapsible white space: no line box at all.
         return Ok(Size::default());
     }
-    // Negative letter spacing can make a word or a line narrower than nothing: it takes no room.
-    let (one_line, widest_word) = (one_line.max(0.0), widest_word.max(0.0));
+    // Negative letter spacing can make a word or a line narrower than nothing: it takes no room. Each line takes its
+    // width rounded up to 1/64 px ([`ceil_unit`]).
+    let (one_line, widest_word) = (ceil_unit(one_line.max(0.0)), ceil_unit(widest_word.max(0.0)));
     let wraps = style.white_space.wraps();
     let (width, lines) = match request.width.mode {
         // No soft break: min-content, max-content and fit-content are all its paragraphs' lines.
@@ -790,7 +820,7 @@ impl<'a> Setter<'a> {
         } else {
             0.0
         };
-        self.font.advance(character) * self.scale() + self.style.letter_spacing + separator
+        shaped(self.font.advance(character) * self.scale()) + self.style.letter_spacing + separator
     }
 
     /// The kerning after `left` when `right` follows it, scaled.
@@ -812,8 +842,12 @@ impl<'a> Setter<'a> {
                 let metrics = self.font.metrics;
                 (metrics.ascent - metrics.descent + metrics.line_gap) * self.scale()
             }
-            LineHeight::Number(multiple) => multiple * self.style.font_size,
-            LineHeight::Length(length) => length,
+            // In Chromium's 1/64 px layout unit (`ComputedLineHeightAsFixed`): a number times the font size floored,
+            // a length rounded (Edge 158: 1.2 at 16 px is 19.1875, 19.2px is 19.203125).
+            LineHeight::Number(multiple) => {
+                (f64::from(multiple as f32 * self.style.font_size as f32) * 64.0).floor() / 64.0
+            }
+            LineHeight::Length(length) => (length * 64.0).round() / 64.0,
         }
     }
 
@@ -852,7 +886,7 @@ impl<'a> Setter<'a> {
             _ if room <= 0.0 => (0.0, 0.0),
             TextAlign::Start => (0.0, 0.0),
             TextAlign::End => (room, 0.0),
-            TextAlign::Center => (room / 2.0, 0.0),
+            TextAlign::Center => (half_unit(room), 0.0),
             TextAlign::Justify if justifiable && spaces > 0 => (0.0, room / spaces as f64),
             TextAlign::Justify => (0.0, 0.0),
         }
@@ -891,7 +925,7 @@ impl<'a> Setter<'a> {
             let (mut width, mut count, mut spaces) = (indent + first.width, 0usize, 0usize);
             let mut next = None;
             for word in words.by_ref() {
-                if wraps && width + word.joiner + word.width > limit + FIT_EPSILON {
+                if wraps && ceil_unit(width + word.joiner + word.width) > limit + UNIT + FIT_EPSILON {
                     next = Some(word);
                     break;
                 }
@@ -902,7 +936,7 @@ impl<'a> Setter<'a> {
             if next.is_none() && white_space.counts_trailing() {
                 width += words.trailing();
             }
-            let width = width.max(0.0);
+            let width = ceil_unit(width.max(0.0));
             let (offset, share) = self.align(limit - width, next.is_some(), spaces);
             let mut x = offset + indent;
             self.place(first.text, &mut x, sink);
@@ -1006,10 +1040,10 @@ impl<'a> Setter<'a> {
             let mut line = indent + first.width;
             lines += 1;
             for word in words.by_ref() {
-                if line + word.joiner + word.width <= limit + FIT_EPSILON {
+                if ceil_unit(line + word.joiner + word.width) <= limit + UNIT + FIT_EPSILON {
                     line += word.joiner + word.width;
                 } else {
-                    widest = widest.max(line);
+                    widest = widest.max(ceil_unit(line));
                     lines += 1;
                     line = word.width;
                 }
@@ -1017,7 +1051,7 @@ impl<'a> Setter<'a> {
             if white_space.counts_trailing() {
                 line += words.trailing();
             }
-            widest = widest.max(line);
+            widest = widest.max(ceil_unit(line));
         }
         if lines == 0 {
             (0.0, 0)

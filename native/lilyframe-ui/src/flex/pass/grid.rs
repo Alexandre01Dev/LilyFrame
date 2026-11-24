@@ -34,6 +34,8 @@ pub(super) struct GridTrack {
     collapsed: bool,
     /// How many tracks it stands for.
     count: u32,
+    /// Its place in the order the item being distributed shares its space in (`u32::MAX`: none).
+    rank: u32,
 }
 
 impl GridTrack {
@@ -50,6 +52,7 @@ impl GridTrack {
             touched: false,
             collapsed: false,
             count: 1,
+            rank: u32::MAX,
         }
     }
 
@@ -1401,7 +1404,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let flow_base = self.ws.flow.len();
         for index in 0..child_count {
             let child = self.ws.children[child_base + index];
-            if self.in_flow(child) {
+            if self.in_flow(child) && !self.white_space_only(child) {
                 push(&mut self.ws.flow, (child, index as u32))?;
             }
         }
@@ -2926,11 +2929,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     fraction
                 }
             };
-            for track in &mut self.ws.grid_tracks[first..first + count] {
-                if let Some(factor) = track.flex() {
-                    track.base = track.base.max(fraction * factor);
-                }
-            }
+            self.expand_flexible(frame, axis, fraction);
         }
         self.ws.grid_order.truncate(order);
         // 8. Stretch auto tracks (§11.8).
@@ -2942,11 +2941,18 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 .map(GridTrack::tracks)
                 .sum();
             if free > 0.0 && autos > 0.0 {
-                let share = free / autos;
+                // In Chromium's layout unit: the share divides 64ths and truncates, and the 64ths left go one each
+                // to the last auto tracks (Edge 158: three auto columns stretched to 200 are 4266, 4267 and 4267
+                // 64ths wide).
+                let share = super::unit_div(free, autos as usize);
                 for track in &mut self.ws.grid_tracks[first..first + count] {
                     if track.max == Breadth::Auto && !track.collapsed {
                         track.base += share;
                     }
+                }
+                let left = ((free - share * autos) * 64.0).round();
+                if left >= 1.0 {
+                    self.stretch_last_autos(frame, axis, left as u64);
                 }
             }
         }
@@ -2956,30 +2962,137 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         Ok(())
     }
 
-    /// Give `free` to the base sizes, equally, each up to its growth limit (§11.6).
-    fn grow_bases(&mut self, first: usize, count: usize, mut free: f64) {
-        let open = |track: &GridTrack| !track.collapsed && track.limit - track.base > EPSILON;
-        loop {
-            let tracks = &mut self.ws.grid_tracks[first..first + count];
-            let open_count: f64 = tracks
-                .iter()
-                .filter(|track| open(track))
-                .map(GridTrack::tracks)
-                .sum();
-            if open_count == 0.0 || free <= EPSILON {
-                return;
+    /// One more 64th to each of the last `left` auto tracks of `axis` (tracks written out: a run that stands for
+    /// several tracks shares what its own get).
+    fn stretch_last_autos(&mut self, frame: &GridFrame<'s>, axis: usize, mut left: u64) {
+        let (first, _) = frame.axis(axis);
+        let (ranges, range_count) = frame.range_axis(axis);
+        for index in (ranges..ranges + range_count).rev() {
+            let range = self.ws.grid_ranges[index];
+            if range.collapsed {
+                continue;
             }
-            let smallest = tracks
-                .iter()
-                .filter(|track| open(track))
-                .map(|track| track.limit - track.base)
-                .fold(f64::INFINITY, f64::min);
-            let give = (free / open_count).min(smallest);
-            for track in tracks.iter_mut() {
-                if open(track) {
-                    track.base += give;
-                    free -= give * track.tracks();
+            let runs = first + range.first as usize;
+            for offset in (0..range.tracks).rev() {
+                if left == 0 {
+                    return;
                 }
+                let track = &mut self.ws.grid_tracks[runs + (offset % range.period) as usize];
+                if track.max == Breadth::Auto && !track.collapsed {
+                    track.base += 1.0 / 64.0 / track.tracks();
+                    left -= 1;
+                }
+            }
+        }
+    }
+
+    /// Give `free` to the base sizes, equally, each up to its growth limit (§11.6).
+    fn grow_bases(&mut self, first: usize, count: usize, free: f64) {
+        // In 64ths as Chromium shares free space (`DistributeExtraSpaceToSetsEqually`): the tracks by their room, the
+        // smallest first, each its part of what is left, truncated, at most its room.
+        let span = (first, first + count);
+        let room = |track: &GridTrack| track.limit - track.base;
+        let open = |track: &GridTrack| !track.collapsed && room(track) > EPSILON;
+        self.rank_tracks(span, |track| open(track).then(|| room(track) * track.tracks()));
+        let extra = if free.is_finite() { (free * 64.0).round() as i64 } else { 0 };
+        self.deal(span, extra, true, |track| {
+            open(track).then(|| (track.tracks(), room(track) * track.tracks()))
+        });
+        for track in &mut self.ws.grid_tracks[first..first + count] {
+            track.base += track.increase;
+        }
+    }
+
+    /// Ranks the tracks of `span` that `key` gives a key, the smallest key first, in order between equal ones (as
+    /// Chromium sorts its sets by their growth potential), and clears their increases; the others get no rank.
+    fn rank_tracks(&mut self, span: (usize, usize), key: impl Fn(&GridTrack) -> Option<f64>) {
+        for track in &mut self.ws.grid_tracks[span.0..span.1] {
+            track.increase = 0.0;
+            track.rank = u32::MAX;
+        }
+        let mut ranks = 0;
+        loop {
+            let mut least: Option<(usize, f64)> = None;
+            for (offset, track) in self.ws.grid_tracks[span.0..span.1].iter().enumerate() {
+                if track.rank != u32::MAX {
+                    continue;
+                }
+                if let Some(value) = key(track)
+                    && least.is_none_or(|(_, smallest)| value < smallest)
+                {
+                    least = Some((offset, value));
+                }
+            }
+            let Some((offset, _)) = least else {
+                break;
+            };
+            self.ws.grid_tracks[span.0 + offset].rank = ranks;
+            ranks += 1;
+        }
+    }
+
+    /// Give the flexible tracks of `axis` their shares of `fraction` (the size of an `fr`, §11.7) in Chromium's layout
+    /// unit, as `ExpandFlexibleTracks` sizes them: track by track in order, each share with what the tracks before it
+    /// left over, through a float and truncated to 1/64 px, the rest carried on (Edge 158: three `1fr` columns of 200
+    /// are 4266, 4267 and 4266 64ths wide, `1fr 2fr` 4266 and 8534). A track keeps its base size when that is more. A
+    /// run that stands for several tracks gets their sizes' sum; a range of very many tracks one share per run.
+    fn expand_flexible(&mut self, frame: &GridFrame<'s>, axis: usize, fraction: f64) {
+        const WRITTEN_OUT: u32 = 4096;
+        let (first, _) = frame.axis(axis);
+        let (ranges, range_count) = frame.range_axis(axis);
+        // In 64ths, in floats, as Chromium carries it.
+        let mut leftover = 0.0f32;
+        let fr = (fraction * 64.0) as f32;
+        // The next share and what it leaves over: (size, leftover), or none for a track that keeps its base size. As
+        // Chromium: `LayoutUnit::FromRawValue(fr_share + kFloatEpsilon)`, then the leftover floored at 0.
+        let share = |factor: f64, tracks: f64, base: f64, leftover: f32| {
+            let share = fr * (factor * tracks) as f32 + leftover;
+            if !share.is_finite() {
+                return None;
+            }
+            let raw = (share + f32::EPSILON).trunc();
+            let size = f64::from(raw) / 64.0;
+            (size >= base * tracks).then_some((size, (share - raw).max(0.0)))
+        };
+        for index in ranges..ranges + range_count {
+            let range = self.ws.grid_ranges[index];
+            if range.collapsed {
+                continue;
+            }
+            let runs = first + range.first as usize;
+            if range.tracks > WRITTEN_OUT {
+                for track in &mut self.ws.grid_tracks[runs..runs + range.runs as usize] {
+                    if let Some(factor) = track.flex() {
+                        match share(factor, track.tracks(), track.base, leftover) {
+                            Some((size, left)) => (track.base, leftover) = (size / track.tracks(), left),
+                            None => track.base = track.base.max(fraction * factor),
+                        }
+                    }
+                }
+                continue;
+            }
+            // Each track in turn; a run's sizes add up in its plan, then make its base size.
+            for track in &mut self.ws.grid_tracks[runs..runs + range.runs as usize] {
+                track.planned = 0.0;
+            }
+            for offset in 0..range.tracks {
+                let track = &mut self.ws.grid_tracks[runs + (offset % range.period) as usize];
+                let Some(factor) = track.flex() else {
+                    continue;
+                };
+                match share(factor, 1.0, track.base, leftover) {
+                    Some((size, left)) => {
+                        track.planned += size;
+                        leftover = left;
+                    }
+                    None => track.planned += track.base.max(fraction * factor),
+                }
+            }
+            for track in &mut self.ws.grid_tracks[runs..runs + range.runs as usize] {
+                if track.flex().is_some() {
+                    track.base = track.planned / track.tracks();
+                }
+                track.planned = 0.0;
             }
         }
     }
@@ -3093,7 +3206,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     size * track.tracks()
                 })
                 .sum();
-            let mut space = contribution - sizes - self.gutters(span, gap);
+            let space = contribution - sizes - self.gutters(span, gap);
             if space <= 0.0 {
                 continue;
             }
@@ -3129,42 +3242,21 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     (cap - track.base - track.increase).max(0.0)
                 }
             };
-            for track in &mut self.ws.grid_tracks[span.0..span.1] {
-                track.increase = 0.0;
-            }
-            loop {
-                let tracks = &self.ws.grid_tracks[span.0..span.1];
-                let open = |track: &GridTrack| {
-                    affected(track) && room(track) > EPSILON && weight(track) > 0.0
-                };
-                let total: f64 = tracks
-                    .iter()
-                    .filter(|track| open(track))
-                    .map(|track| weight(track) * track.tracks())
-                    .sum();
-                if total <= 0.0 || space <= EPSILON {
-                    break;
-                }
-                let smallest = tracks
-                    .iter()
-                    .filter(|track| open(track))
-                    .map(|track| room(track) / weight(track))
-                    .fold(f64::INFINITY, f64::min);
-                let unit = (space / total).min(smallest);
-                if !(unit > 0.0 && unit.is_finite()) {
-                    break;
-                }
-                for track in &mut self.ws.grid_tracks[span.0..span.1] {
-                    if open(track) {
-                        let amount = unit * weight(track);
-                        track.increase += amount;
-                        space -= amount * track.tracks();
-                    }
-                }
-            }
+            // Shared out in 64ths as Chromium shares it (`DistributeExtraSpaceToSets`): when equally, the tracks in
+            // order of their room, the smallest first and the unlimited ones last (by their factors, in order).
+            let equal = !flex || all_zero;
+            self.rank_tracks(span, |track| {
+                affected(track).then(|| if equal { room(track) * track.tracks() } else { 0.0 })
+            });
+            let extra = if space.is_finite() { (space * 64.0).round() as i64 } else { 0 };
+            let extra = self.deal(span, extra, true, |track| {
+                (affected(track) && room(track) > EPSILON && weight(track) > 0.0)
+                    .then(|| (weight(track) * track.tracks(), room(track) * track.tracks()))
+            });
             // Beyond the limits: to the tracks whose maximum is intrinsic too (max-content for max-content
-            // contributions), else to every affected one; for a growth limit step, to every affected one.
-            if space > EPSILON {
+            // contributions), in order, else to every affected one, in the order above; for a growth limit step, to
+            // every affected one.
+            if extra > 0 {
                 let beyond = |track: &GridTrack| match step {
                     Step::IntrinsicMinimums | Step::ContentMinimums => track.intrinsic_max(),
                     Step::MaxContentMinimums => track.max_content_max(),
@@ -3175,18 +3267,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         .iter()
                         .any(|track| affected(track) && beyond(track));
                 let target = |track: &GridTrack| affected(track) && (!special || beyond(track));
-                let total: f64 = self.ws.grid_tracks[span.0..span.1]
-                    .iter()
-                    .filter(|track| target(track))
-                    .map(|track| weight(track) * track.tracks())
-                    .sum();
-                if total > 0.0 {
-                    for track in &mut self.ws.grid_tracks[span.0..span.1] {
-                        if target(track) {
-                            track.increase += space * weight(track) / total;
-                        }
-                    }
-                }
+                self.deal(span, extra, !special, |track| {
+                    (target(track) && weight(track) > 0.0)
+                        .then(|| (weight(track) * track.tracks(), f64::INFINITY))
+                });
             }
             for track in &mut self.ws.grid_tracks[span.0..span.1] {
                 track.planned = track.planned.max(track.increase);
@@ -3213,6 +3297,55 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
         }
         Ok(())
+    }
+
+    /// Deals `extra` 64ths out to the tracks of `span` that `take` gives a share ratio and a room (px, for all their
+    /// tracks), by their rank or in order, as Chromium's `DistributeExtraSpaceToSets`: each its ratio's part of
+    /// what is left, truncated, at most its room; the last the rest. Returns what is left. Edge 158: 20 px over three
+    /// tracks is 426, 427 and 427 64ths (WPT css-grid `grid-template-columns-fit-content-001`).
+    fn deal(
+        &mut self,
+        span: (usize, usize),
+        mut extra: i64,
+        ranked: bool,
+        take: impl Fn(&GridTrack) -> Option<(f64, f64)>,
+    ) -> i64 {
+        let mut sum: f64 = self.ws.grid_tracks[span.0..span.1]
+            .iter()
+            .filter_map(&take)
+            .map(|(ratio, _)| ratio)
+            .sum();
+        for step in 0..span.1 - span.0 {
+            if extra <= 0 || sum <= 0.0 {
+                break;
+            }
+            let offset = if ranked {
+                let tracks = &self.ws.grid_tracks[span.0..span.1];
+                match tracks.iter().position(|track| track.rank == step as u32) {
+                    Some(offset) => offset,
+                    None => break,
+                }
+            } else {
+                step
+            };
+            let Some((ratio, room)) = take(&self.ws.grid_tracks[span.0 + offset]) else {
+                continue;
+            };
+            let mut share = if sum - ratio <= 1e-6 * sum {
+                extra
+            } else {
+                (extra as f64 * ratio / sum) as i64
+            };
+            if room.is_finite() {
+                share = share.min((room * 64.0).round() as i64);
+            }
+            let share = share.max(0);
+            extra -= share;
+            sum -= ratio;
+            let track = &mut self.ws.grid_tracks[span.0 + offset];
+            track.increase += share as f64 / 64.0 / track.tracks();
+        }
+        extra
     }
 
     /// The tracks `runs`' fixed maximums and the gutters between them, when they all have one.
@@ -3444,6 +3577,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 width: area[0].1,
                 height: area[1].1,
                 block_y: None,
+                inline_x: None,
             };
             let (record, x, y, margins) =
                 self.absolute_box(child, depth, area[0].1, area[1].1, &style, static_frame)?;
@@ -3804,6 +3938,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             .map(|range| u64::from(range.tracks))
             .sum();
         let (start, between) = distribution(alignment, free, live as usize);
+        let between = between.share();
         let step = gap + between;
         let mut position = start;
         let mut started = false;
@@ -3964,7 +4099,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let free_y = height - laid.height - margins.vertical();
         let by_margins =
             |start: Length, end: Length, free: f64| match (start.is_auto(), end.is_auto()) {
-                (true, true) => Some(free.max(0.0) / 2.0),
+                (true, true) => Some(super::unit_div(free.max(0.0), 2)),
                 (true, false) => Some(free.max(0.0)),
                 (false, true) => Some(0.0),
                 (false, false) => None,
@@ -3975,7 +4110,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // too), `baseline` to the start.
             let offset = match justify.value {
                 Justify::End | Justify::LastBaseline => free_x,
-                Justify::Center => free_x / 2.0,
+                Justify::Center => super::unit_div(free_x, 2),
                 _ => 0.0,
             };
             if justify.safe && free_x < 0.0 {
@@ -3987,7 +4122,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let dy = by_margins(style.margin.top, style.margin.bottom, free_y).unwrap_or_else(|| {
             match alignment(container, style) {
                 Align::FlexEnd => free_y,
-                Align::Center => free_y / 2.0,
+                Align::Center => super::unit_div(free_y, 2),
                 _ => 0.0,
             }
         });

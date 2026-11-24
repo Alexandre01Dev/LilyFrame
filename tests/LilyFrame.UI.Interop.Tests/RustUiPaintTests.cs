@@ -333,8 +333,9 @@ public sealed class RustUiPaintTests
         ], text, out _));
         UiSceneItem[] scene = new UiSceneItem[3];
         Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadScene(scene, out _));
-        // Raised by 16 / 3 + 1: the line grows by it, "ab" goes down with the baseline, "cd" stays at the top.
-        double raise = 16.0 / 3 + 1;
+        // Raised by 16 / 3 in 64ths, truncated, and 1 (405 64ths, as Edge 158): the line grows by it, "ab" goes down with
+        // the baseline, "cd" stays at the top.
+        double raise = 405.0 / 64;
         Assert.Equal(18 + raise, scene[0].Height, 9);
         Assert.Equal(1 + raise, scene[1].Y, 9);
         Assert.Equal(1, scene[2].Y, 9);

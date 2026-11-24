@@ -420,11 +420,8 @@ fn justification_distributes_remaining_space() {
         (JustifyContent::Center, 80.0, 100.0),
         (JustifyContent::SpaceBetween, 0.0, 180.0),
         (JustifyContent::SpaceAround, 40.0, 140.0),
-        (
-            JustifyContent::SpaceEvenly,
-            53.33333333333333,
-            126.66666666666667,
-        ),
+        // 160 / 3 in 1/64 px, truncated (Chromium's layout unit).
+        (JustifyContent::SpaceEvenly, 53.328125, 126.65625),
     ] {
         let root = Style {
             justify_content: justify,
@@ -3270,4 +3267,113 @@ fn text_wider_than_its_box_gives_an_auto_scroll_container_a_scrollbar() {
             "a word of {word}"
         );
     }
+}
+
+/// Growing items take their shares as Chromium's `LineFlexer` does, from the last to the first, each its fraction of
+/// the free space still left rounded to 1/64 px, the first what is left (Edge 158): six items growing in 200 are 2133,
+/// 2134, 2133, 2134, 2133 and 2133 64ths wide, seven 1828, 1829, 1828, 1829, 1828, 1829 and 1829; the free space is
+/// shared out exactly.
+#[test]
+fn growing_items_share_the_free_space_in_64ths_as_chromium() {
+    for (count, widths) in [
+        (6, vec![2133, 2134, 2133, 2134, 2133, 2133]),
+        (7, vec![1828, 1829, 1828, 1829, 1828, 1829, 1829]),
+    ] {
+        let item = leaf(0.0, 10.0, Style { grow: 1.0, ..Style::default() });
+        let (layout, ids) = flex(container(200.0, 10.0), &vec![item; count]);
+        let actual: Vec<i64> = ids
+            .iter()
+            .map(|&id| (bounds(&layout, id).width * 64.0).round() as i64)
+            .collect();
+        assert_eq!(actual, widths);
+        equal(200.0, ids.iter().map(|&id| bounds(&layout, id).width).sum());
+    }
+}
+
+/// The spaces between items are diffused in 64ths of a pixel, as Chromium's `LayoutUnitDiffuser` shares them (Edge
+/// 158): three 20 wide items with `space-around` in 200 start at 1493, 5760 and 10026 64ths (the start a 64th short
+/// of a sixth of the free space, the spaces 2987 and 2986 64ths); seven with `space-between` in 201 at 0, 1931, 3861,
+/// 5792, 7723, 9653 and 11584.
+#[test]
+fn the_spaces_between_items_are_diffused_in_64ths_as_chromium() {
+    for (justify, width, count, starts) in [
+        (JustifyContent::SpaceAround, 200.0, 3, vec![1493, 5760, 10026]),
+        (
+            JustifyContent::SpaceBetween,
+            201.0,
+            7,
+            vec![0, 1931, 3861, 5792, 7723, 9653, 11584],
+        ),
+    ] {
+        let root = Style {
+            justify_content: justify,
+            ..container(width, 10.0)
+        };
+        let item = leaf(20.0, 10.0, Style::default());
+        let (layout, ids) = flex(root, &vec![item; count]);
+        let actual: Vec<i64> = ids
+            .iter()
+            .map(|&id| (bounds(&layout, id).x * 64.0).round() as i64)
+            .collect();
+        assert_eq!(actual, starts);
+    }
+}
+
+/// A reversed axis is walked from its other end, as Chromium lays it out (Edge 158): its start, its centering and the
+/// rounding of its spaces fall from there. With `row-reverse`, 10, 50 and 100 wide items with `space-around` in 200
+/// start at 11733, 7679 and 426 64ths (427 from the right, 426 from the left); 10, 50 and 100.515625 centered in 201 at
+/// 10928, 7728 and 1295; six of 10 to 50 and 9 with `space-between` in 201 at 12224, 10406, 7949, 4851, 1114 and 0.
+/// With `wrap-reverse`, three 10 high lines with `align-content: space-around` in 200 start at 10346, 6080 and 1813,
+/// seven with `space-between` at 12160 down to 0.
+#[test]
+fn a_reversed_axis_is_distributed_from_its_other_end_as_chromium() {
+    let starts = |root: Style, items: &[Style], row: bool| {
+        let (layout, ids) = flex(root, items);
+        ids.iter()
+            .map(|&id| {
+                let rect = bounds(&layout, id);
+                ((if row { rect.x } else { rect.y }) * 64.0).round() as i64
+            })
+            .collect::<Vec<i64>>()
+    };
+    let row = |justify, width, sizes: &[f64]| {
+        let root = Style {
+            direction: FlexDirection::RowReverse,
+            justify_content: justify,
+            ..container(width, 200.0)
+        };
+        let items: Vec<Style> = sizes.iter().map(|&size| leaf(size, size, Style::default())).collect();
+        starts(root, &items, true)
+    };
+    assert_eq!(row(JustifyContent::SpaceAround, 200.0, &[10.0, 50.0, 100.0]), [11733, 7679, 426]);
+    assert_eq!(row(JustifyContent::Center, 201.0, &[10.0, 50.0, 100.515625]), [10928, 7728, 1295]);
+    assert_eq!(
+        row(JustifyContent::SpaceBetween, 201.0, &[10.0, 20.0, 30.0, 40.0, 50.0, 9.0]),
+        [12224, 10406, 7949, 4851, 1114, 0]
+    );
+    assert_eq!(row(JustifyContent::FlexStart, 200.0, &[10.0, 50.0]), [12160, 8960]);
+    let lines = |content, count| {
+        let root = Style {
+            wrap: FlexWrap::WrapReverse,
+            align_content: content,
+            ..container(20.0, 200.0)
+        };
+        starts(root, &vec![leaf(20.0, 10.0, Style::default()); count], false)
+    };
+    assert_eq!(lines(AlignContent::SpaceAround, 3), [10346, 6080, 1813]);
+    assert_eq!(lines(AlignContent::SpaceBetween, 7), [12160, 10133, 8107, 6080, 4053, 2027, 0]);
+}
+
+/// Flex factors are floats, as Chromium keeps them (Edge 158, WPT css-flexbox `flex-shrink-008`): a 550 wide item with
+/// `flex-shrink: 0.9` in 50 shrinks by the free space times 0.9f, -449.99998 truncated to -449.984375, so it is
+/// 100.015625 wide, not 100.
+#[test]
+fn flex_factors_are_floats_as_chromium_keeps_them() {
+    let root = container(50.0, 10.0);
+    let item = Style {
+        shrink: 0.9,
+        ..leaf(550.0, 10.0, Style::default())
+    };
+    let (layout, ids) = flex(root, &[item]);
+    assert_eq!(bounds(&layout, ids[0]).width, 100.015625);
 }

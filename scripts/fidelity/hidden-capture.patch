@@ -1,0 +1,42 @@
+--- a/FrogUI/FrogApp.cs
++++ b/FrogUI/FrogApp.cs
+@@ -98,6 +98,9 @@
+     /// </remarks>
+     public static bool StartHidden { get; set; } = true;
+ 
++    /// <summary>Keeps a window created hidden hidden for good (an off-screen capture).</summary>
++    public static bool KeepHidden { get; set; }
++
+     /// <summary>Whether the window really was created hidden and still owes a Show.</summary>
+     private bool _startedHidden;
+ 
+@@ -233,7 +236,7 @@
+             // On the SECOND tick, not the first: this callback runs before the
+             // frame it belongs to is drawn and presented, so at the first one the
+             // window still holds nothing to show.
+-            if (_startedHidden && ++frames >= 2)
++            if (_startedHidden && !KeepHidden && ++frames >= 2)
+             {
+                 _startedHidden = false;
+                 NativeEngine.TryShowWindow(Window.Component.WindowId);
+--- a/Tools/LilyFrameDesktop/Program.cs
++++ b/Tools/LilyFrameDesktop/Program.cs
+@@ -353,6 +353,9 @@
+             scroll = y;
+             i++;
+             break;
++        case "--hidden":
++            FrogApp.KeepHidden = true;
++            break;
+         case "--capture" when i + 1 < args.Length:
+             capture = Path.GetFullPath(args[++i]);
+             break;
+@@ -415,7 +418,7 @@
+ }
+ 
+ if (capture is not null)
+-    FrogApp.StartHidden = false;
++    FrogApp.StartHidden = FrogApp.KeepHidden;
+ MossCompilation? mossStyles = moss ? MossCompiler.Compile(MossDemo.Moss, "MossDemo.moss") : null;
+ if (mossStyles is not null && web is not null)
+ {
