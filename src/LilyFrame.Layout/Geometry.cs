@@ -34,6 +34,15 @@ public readonly record struct Length
     /// </summary>
     internal static double LayoutUnit(double value) =>
         Math.Abs(value) < 33_554_432 ? MathF.Truncate((float)value * 64f) / 64.0 : value;
+
+    /// <summary>
+    /// <paramref name="value"/> divided by <paramref name="count"/> as Chromium divides its layout unit by a whole number: its
+    /// 64ths (rounded to the nearest first) divided and truncated toward zero, as the Rust core's <c>unit_div</c>
+    /// (space-evenly shares, centering).
+    /// </summary>
+    internal static double UnitDiv(double value, int count) =>
+        !double.IsFinite(value) || count == 0 ? value
+            : Math.Truncate(Math.Round(value * 64, MidpointRounding.AwayFromZero) / count) / 64;
 }
 
 public enum LengthUnit { Auto, Points, Percent }

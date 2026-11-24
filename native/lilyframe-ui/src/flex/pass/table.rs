@@ -1968,7 +1968,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         )?;
         let offset = match cell_entry.align {
             CellAlign::Top => 0.0,
-            CellAlign::Middle => (height - cell_entry.content) / 2.0,
+            CellAlign::Middle => super::unit_div(height - cell_entry.content, 2),
             CellAlign::Bottom => height - cell_entry.content,
             CellAlign::Baseline => {
                 let first = &self.ws.table_rows[cell_entry.row as usize];

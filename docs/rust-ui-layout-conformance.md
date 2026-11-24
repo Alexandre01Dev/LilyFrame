@@ -118,7 +118,10 @@ The bench passes a page when each element's box is within 0.5 px of Edge 158's; 
 - a length is truncated to 1/64 px toward zero, a percentage taken in floats first (`LayoutUnit(float)`,
   `MinimumValueForLength`: `flex::style::layout_unit`, mirrored in `LilyFrame.Layout`'s `Length.LayoutUnit`); a line
   height that is a number is floored to 1/64 px, one that is a length rounded (`ComputedLineHeightAsFixed`);
-- a line holds what is up to 1/64 px wider than its room (`AvailableWidthToFit`, `text::UNIT`).
+- a line holds what is up to 1/64 px wider than its room (`AvailableWidthToFit`, `text::UNIT`);
+- free space shared out (`justify-content`, `align-content`: center, space-between, space-around, space-evenly) and
+  centered self alignment (flex items, grid items, absolute boxes, a table cell's `middle`) divide 64ths and truncate,
+  as a `LayoutUnit` divided by a whole number (`unit_div`, mirrored in `Length.UnitDiv`).
 
 The bench's `results.json` gives each page's largest difference (`worst`): a page is exact when it is 0.
 
