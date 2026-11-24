@@ -46,6 +46,13 @@ pub static DOM_SOURCE: &str = concat!(
     "\0"
 );
 
+// The engine's side: lilyjs.c (QuickJS) or v8world.rs (V8), the same functions.
+#[cfg(feature = "v8")]
+mod v8world;
+#[cfg(feature = "v8")]
+use v8world::*;
+
+#[cfg(not(feature = "v8"))]
 unsafe extern "C" {
     fn lilyjs_engine_version() -> *const c_char;
     fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize, stack_size: usize) -> *mut Lfjs;
@@ -241,8 +248,12 @@ pub unsafe extern "C" fn lfjs_load_bytecode(js: *mut Lfjs, data: *const u8, leng
 /// system, not the world's own memory; the functions not yet called read their bodies from it. Prefer it for a site's
 /// `.lily/bytecode` files: VS Code's workbench is a 24 MB envelope.
 ///
+/// Only quickjs-ng's bridge has it: a host that finds it answers markers for the scripts whose envelopes it gives by
+/// file, and a site's envelopes are quickjs-ng's (another engine's bridge gets the sources).
+///
 /// # Safety
 /// `js` is a live world; `path` is NUL-terminated.
+#[cfg(not(any(feature = "bellard", feature = "v8")))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfjs_load_bytecode_file(js: *mut Lfjs, path: *const c_char) -> c_int {
     unsafe { lilyjs_add_bytecode_file(js, path) }

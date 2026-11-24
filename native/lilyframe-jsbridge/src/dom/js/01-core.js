@@ -13,6 +13,18 @@
   const evalScript = globalThis.__lily_eval;
   for (const k of ['__dom', '__lily_host', '__lily_eval', '__lily_realm_main', '__lily_realm_parent', '__lily_new_realm']) delete globalThis[k];
   const G = globalThis;
+  // queueMicrotask, the web's: quickjs-ng has it; Bellard's QuickJS and V8 leave it to their embedder. An exception in
+  // the callback is reported as the window's error (reportError), as a browser does.
+  if (typeof G.queueMicrotask !== 'function') {
+    Object.defineProperty(G, 'queueMicrotask', {
+      value: function queueMicrotask(callback) {
+        if (typeof callback !== 'function')
+          throw new TypeError("Failed to execute 'queueMicrotask' on 'Window': parameter 1 is not of type 'Function'.");
+        Promise.resolve().then(() => callback()).catch((e) => { if (typeof G.reportError === 'function') G.reportError(e); });
+      },
+      writable: true, configurable: true, enumerable: true,
+    });
+  }
   const hostCall = (op, arg) => host(op, arg === undefined ? undefined : typeof arg === 'string' ? arg : JSON.stringify(arg));
   const hostJson = (op, arg) => {
     const r = hostCall(op, arg);
