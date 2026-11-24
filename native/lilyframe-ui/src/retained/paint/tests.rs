@@ -10217,3 +10217,34 @@ fn fr_tracks_share_their_space_in_64ths_as_chromium() {
         assert_eq!(actual, widths, "{columns}");
     }
 }
+
+/// Stretched `auto` tracks share the free space in Chromium's layout unit: 64ths divided and truncated, the 64ths
+/// left one each to the last ones (Edge 158): three auto columns stretched to 200 are 4266, 4267 and 4267 64ths
+/// wide, six 2133, 2133, 2133, 2133, 2134 and 2134.
+#[test]
+fn stretched_auto_tracks_share_the_space_in_64ths_as_chromium() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let auto = (GridLine::Auto, GridLine::Auto);
+    for (columns, items, widths) in [
+        ("auto auto auto", 3, vec![4266, 4267, 4267]),
+        ("repeat(6, auto)", 6, vec![2133, 2133, 2133, 2133, 2134, 2134]),
+    ] {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let grid = grid_container(
+            &mut text,
+            200.0,
+            (0.0, 0.0),
+            &[(grid_part::TEMPLATE_COLUMNS, columns)],
+        );
+        let mut operations = vec![insert(None, grid)];
+        for _ in 0..items {
+            operations.push(insert(Some(0), grid_item(10.0, auto, auto)));
+        }
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        let actual: Vec<i64> = rects[1..].iter().map(|rect| (rect.2 * 64.0).round() as i64).collect();
+        assert_eq!(actual, widths, "{columns}");
+    }
+}

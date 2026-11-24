@@ -2938,11 +2938,18 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 .map(GridTrack::tracks)
                 .sum();
             if free > 0.0 && autos > 0.0 {
-                let share = free / autos;
+                // In Chromium's layout unit: the share divides 64ths and truncates, and the 64ths left go one each
+                // to the last auto tracks (Edge 158: three auto columns stretched to 200 are 4266, 4267 and 4267
+                // 64ths wide).
+                let share = super::unit_div(free, autos as usize);
                 for track in &mut self.ws.grid_tracks[first..first + count] {
                     if track.max == Breadth::Auto && !track.collapsed {
                         track.base += share;
                     }
+                }
+                let left = ((free - share * autos) * 64.0).round();
+                if left >= 1.0 {
+                    self.stretch_last_autos(frame, axis, left as u64);
                 }
             }
         }
@@ -2950,6 +2957,30 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let size = self.axis_size(frame, axis, gap);
         self.align_tracks(frame, axis, size, gap, Distribute::Start);
         Ok(())
+    }
+
+    /// One more 64th to each of the last `left` auto tracks of `axis` (tracks written out: a run that stands for
+    /// several tracks shares what its own get).
+    fn stretch_last_autos(&mut self, frame: &GridFrame<'s>, axis: usize, mut left: u64) {
+        let (first, _) = frame.axis(axis);
+        let (ranges, range_count) = frame.range_axis(axis);
+        for index in (ranges..ranges + range_count).rev() {
+            let range = self.ws.grid_ranges[index];
+            if range.collapsed {
+                continue;
+            }
+            let runs = first + range.first as usize;
+            for offset in (0..range.tracks).rev() {
+                if left == 0 {
+                    return;
+                }
+                let track = &mut self.ws.grid_tracks[runs + (offset % range.period) as usize];
+                if track.max == Breadth::Auto && !track.collapsed {
+                    track.base += 1.0 / 64.0 / track.tracks();
+                    left -= 1;
+                }
+            }
+        }
     }
 
     /// Give `free` to the base sizes, equally, each up to its growth limit (§11.6).
