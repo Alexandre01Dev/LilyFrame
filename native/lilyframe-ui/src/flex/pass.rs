@@ -1780,19 +1780,47 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     ratio_height = style.min_height.is_auto() && !scroll_container(&style);
                 }
                 (None, Some(value)) => {
-                    width = Some(transfer(
+                    let mut ratio_width = transfer(
                         value,
                         extra_height,
                         extra_width,
                         ratio,
                         false,
                         style.box_sizing,
-                    ));
+                    );
+                    if self.measuring != node && !self.is_measured(node) {
+                        ratio_width =
+                            self.ratio_width_floor(node, depth, style, ratio_width, (cb_width, cb_height), extra_width)?;
+                    }
+                    width = Some(ratio_width);
                 }
                 _ => {}
             }
         }
         Ok((width, height, ratio_height))
+    }
+
+    /// A width that a box's ratio gives it from its height, no less than its automatic minimum when it is not replaced
+    /// and does not scroll: its min-content size, capped by its maximum (CSS Sizing 4 §5.1; Edge 158, WPT css-sizing
+    /// `aspect-ratio/block-aspect-ratio-015`: `height: 100px; aspect-ratio: 1/2` around a 100 wide child is 100 wide,
+    /// and contributes 100 to a `fit-content` parent, `-056`).
+    #[inline(never)]
+    fn ratio_width_floor(
+        &mut self,
+        node: u32,
+        depth: usize,
+        style: &Style,
+        width: f64,
+        (cb_width, cb_height): (Option<f64>, Option<f64>),
+        extra_width: f64,
+    ) -> Result<f64, PassError> {
+        if !style.min_width.is_auto() || scroll_container(style) || self.source.is_replaced(self.source_of(node)) {
+            return Ok(width);
+        }
+        let minimum =
+            self.intrinsic_content(node, depth, true, true, cb_width, cb_height, None)? + extra_width + scroll_gutter(style);
+        let maximum = dimension(style.max_width, cb_width, extra_width, style).unwrap_or(f64::INFINITY);
+        Ok(width.max(minimum.min(maximum)))
     }
 
     /// The border-box width `node`'s content gives it within `limit` (shrink-to-fit, CSS 2.1 §10.3.5): its max-content
@@ -2766,6 +2794,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             _ => minimum,
         };
         let mut result = match specified.or(transferred) {
+            Some(size) if row && specified.is_none() && self.measuring != node && !self.is_measured(node) => {
+                self.ratio_width_floor(node, depth, &style, size, (cb_width, cb_height), extra)?
+            }
             Some(size) => size,
             None => {
                 let size = self

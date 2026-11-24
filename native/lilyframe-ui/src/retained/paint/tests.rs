@@ -7880,6 +7880,43 @@ fn a_run_s_min_content_breaks_an_anywhere_word() {
     }
 }
 
+/// A box whose width comes from its height through its ratio is never narrower than its min-content size (CSS Sizing 4
+/// §5.1, its automatic minimum; Edge 158, WPT css-sizing `aspect-ratio/block-aspect-ratio-015`): `height: 100px;
+/// aspect-ratio: 1/2` is 50 wide alone, 100 wide around a 100 wide child; `min-width: 0` or overflow keeps it at 50.
+#[test]
+fn a_ratio_width_is_never_below_the_min_content_size() {
+    use crate::flex::Position;
+    for (child, min_zero, overflow, expected) in [
+        (false, false, Overflow::Visible, 50.0),
+        (true, false, Overflow::Visible, 100.0),
+        (true, true, Overflow::Visible, 50.0),
+        (true, false, Overflow::Hidden, 50.0),
+    ] {
+        let (mut document, _) = document();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut ratio = sized(0.0, 100.0);
+        ratio.layout.display = Display::Block;
+        ratio.layout.position = Position::Static;
+        ratio.layout.width = Length::Auto;
+        ratio.layout.aspect_ratio = Some(0.5);
+        ratio.layout.overflow = overflow;
+        if min_zero {
+            ratio.layout.min_width = Length::Points(0.0);
+        }
+        let mut inner = sized(100.0, 10.0);
+        inner.layout.display = Display::Block;
+        inner.layout.position = Position::Static;
+        let mut operations = vec![insert(None, root), insert(Some(0), ratio)];
+        if child {
+            operations.push(insert(Some(1), inner));
+        }
+        let ids = apply(&mut document, &operations, "");
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[1].2, expected, "child {child}, min-width 0 {min_zero}, {overflow:?}");
+    }
+}
+
 /// A block inside an inline box (CSS 2.1 §9.2.1.1), as Edge 158 lays it out: the line before it ends, the block takes
 /// a line of its own as wide as the line and as tall as its margin box (no strut), the line after it holds the rest; the
 /// inline box spans them all, as wide as the line; a block alone in an inline box makes no line before or after it.
