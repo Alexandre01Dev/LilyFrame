@@ -2164,9 +2164,10 @@
   };
 
   const navigatorObject = Object.freeze(Object.create(Object.create(Object.prototype, { [Symbol.toStringTag]: { value: 'Navigator', configurable: true } }), Object.getOwnPropertyDescriptors({
-    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) LilyFrame/1.0 Safari/537.36',
-    appName: 'Netscape', appCodeName: 'Mozilla', appVersion: '5.0 (Windows NT 10.0; Win64; x64)', product: 'Gecko', productSub: '20030107',
-    vendor: '', vendorSub: '', platform: 'Win32', language: 'fr-FR', languages: Object.freeze(['fr-FR', 'fr', 'en']), onLine: true,
+    // As Chromium says it on the machine (macOS keeps "Intel Mac OS X 10_15_7" on every Mac, Apple silicon included).
+    userAgent: `Mozilla/5.0 (${lilyMacintosh ? 'Macintosh; Intel Mac OS X 10_15_7' : 'Windows NT 10.0; Win64; x64'}) AppleWebKit/537.36 (KHTML, like Gecko) LilyFrame/1.0 Safari/537.36`,
+    appName: 'Netscape', appCodeName: 'Mozilla', appVersion: `5.0 (${lilyMacintosh ? 'Macintosh; Intel Mac OS X 10_15_7' : 'Windows NT 10.0; Win64; x64'})`, product: 'Gecko', productSub: '20030107',
+    vendor: '', vendorSub: '', platform: lilyMacintosh ? 'MacIntel' : 'Win32', language: 'fr-FR', languages: Object.freeze(['fr-FR', 'fr', 'en']), onLine: true,
     cookieEnabled: true, hardwareConcurrency: 4, maxTouchPoints: 0, doNotTrack: null, webdriver: false, pdfViewerEnabled: false,
     deviceMemory: 8,
     clipboard: Object.freeze({

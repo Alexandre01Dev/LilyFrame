@@ -33,6 +33,10 @@ pub static DOM_SOURCE: &str = concat!(
     include_str!("dom/js/04-document.js"),
     include_str!("dom/js/05-events.js"),
     include_str!("dom/js/06-observers.js"),
+    // The machine the bridge was built for, as navigator says it (a page's scripts pick their keys and fonts by it).
+    "  const lilyMacintosh = ",
+    cfg!(target_os = "macos"),
+    ";\n",
     include_str!("dom/js/07-window.js"),
     include_str!("dom/js/075-streams.js"),
     include_str!("dom/js/08-range.js"),

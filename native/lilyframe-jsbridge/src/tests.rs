@@ -110,6 +110,22 @@ fn the_abi_is_versioned_and_the_dom_is_embedded() {
 }
 
 #[test]
+fn navigator_says_the_machine_the_bridge_runs_on() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    let (agent, platform) = (w.eval("navigator.userAgent"), w.eval("navigator.platform"));
+    if cfg!(target_os = "macos") {
+        // VS Code and other pages pick their fonts (-apple-system) and keys (Cmd) by it.
+        assert!(agent.starts_with("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"), "{agent}");
+        assert_eq!(platform, "MacIntel");
+    } else {
+        assert!(agent.starts_with("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"), "{agent}");
+        assert_eq!(platform, "Win32");
+    }
+    assert_eq!(w.eval("navigator.appVersion"), agent.trim_start_matches("Mozilla/").split(" AppleWebKit").next().unwrap());
+}
+
+#[test]
 fn scripts_run_in_order_each_seeing_the_elements_before_it_and_their_changes_come_back() {
     let w = World::new();
     w.call("__lily_load", PAGE);

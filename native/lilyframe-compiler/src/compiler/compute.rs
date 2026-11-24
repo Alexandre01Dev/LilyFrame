@@ -789,6 +789,13 @@ impl Compilation {
         order[0].0.clone()
     }
 
+    /// A generic family's font for a script (`fallback::generic`); on a page compiled for macOS (`Platform::platforms`
+    /// holding `macos`), the Latin scripts' as Chromium has them there (`fallback::mac_generic`).
+    fn generic_family(&self, name: &str, script: &str) -> Option<&'static str> {
+        let mac = self.options.platform.as_ref().is_some_and(|p| p.platforms.split(' ').any(|t| t == "macos"));
+        mac.then(|| crate::fallback::mac_generic(name, script)).flatten().or_else(|| crate::fallback::generic(name, script))
+    }
+
     /// The family a text is drawn in, in lower case. CSS's generic families and the standard font are the element's
     /// language's (Edge: sans-serif is Yu Gothic in Japanese, Microsoft YaHei in simplified Chinese...; `fallback::generic`).
     fn family_of(&self, c: &Computed) -> String {
@@ -798,7 +805,7 @@ impl Compilation {
             if name.is_empty() {
                 continue;
             }
-            let generic = crate::fallback::generic(&name, script);
+            let generic = self.generic_family(&name, script);
             let Some(installed) = &self.options.installed_families else {
                 return match generic {
                     Some(g) => g.to_string(),
@@ -831,7 +838,7 @@ impl Compilation {
                 continue;
             }
             monospace |= name == "monospace";
-            let resolved = crate::fallback::generic(&name, script).map_or(name, str::to_string);
+            let resolved = self.generic_family(&name, script).map_or(name, str::to_string);
             if first.is_none() {
                 first = Some(resolved.clone());
             }
