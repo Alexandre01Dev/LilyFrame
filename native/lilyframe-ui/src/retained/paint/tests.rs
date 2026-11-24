@@ -10704,6 +10704,57 @@ fn an_item_sized_by_a_content_keyword_contributes_its_min_content_size_as_its_mi
     }
 }
 
+/// An inline-level absolute box among block-level boxes, outside any run of lines, has its static position where an
+/// empty line there would start: beside the floats at its top, by its container's text alignment (as Chromium; WPT
+/// css-position `static-position/inline-level-absolute-in-block-level-context-001` to `-003`): after a block 50 high
+/// and a 50 wide left float in a 100 wide block, at 50 (start), 75 (center) or 100 (end), 50 down, alone or between
+/// white space that collapses away; a block-level one at the content box's left edge.
+#[test]
+fn an_inline_absolute_box_among_blocks_starts_where_an_empty_line_would() {
+    use crate::flex::{Float, Position};
+    use crate::retained::Strut;
+    use crate::text::TextAlign;
+    for (inline, align, x, spaced) in [
+        (true, TextAlign::Start, 50.0, false),
+        (true, TextAlign::Center, 75.0, false),
+        (true, TextAlign::End, 100.0, false),
+        (false, TextAlign::Center, 0.0, false),
+        (true, TextAlign::Start, 50.0, true),
+        (true, TextAlign::Center, 75.0, true),
+    ] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(100.0, 100.0);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Relative;
+        block.strut = Some(Strut {
+            font,
+            style: TextStyle { align, ..SET },
+        });
+        let mut inflow = sized(100.0, 50.0);
+        inflow.layout.display = Display::Block;
+        let mut float = sized(50.0, 50.0);
+        float.layout.display = Display::Block;
+        float.layout.float = Float::Left;
+        let mut absolute = sized(50.0, 50.0);
+        absolute.layout.display = Display::Block;
+        absolute.layout.position = Position::Absolute;
+        absolute.layout.inline = inline;
+        let mut operations = vec![insert(None, block), insert(Some(0), inflow), insert(Some(0), float)];
+        if spaced {
+            operations.push(insert(Some(0), inline_level(text_leaf(Style::default(), font, &mut text, " "))));
+        }
+        let at = operations.len();
+        operations.push(insert(Some(0), absolute));
+        if spaced {
+            operations.push(insert(Some(0), inline_level(text_leaf(Style::default(), font, &mut text, " "))));
+        }
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[at].0, rects[at].1), (x, 50.0), "inline {inline}, {align:?}, spaced {spaced}");
+    }
+}
+
 /// An absolute box among a block's lines has its static position on the line the content before it ends: below it
 /// when the box is block-level, at its top when it is inline-level (as Chromium; Edge 158 puts a block-level one after
 /// "Line 4" of a pre-formatted block at the top of the fifth line, WPT css-overflow `line-clamp-with-abspos-018`):

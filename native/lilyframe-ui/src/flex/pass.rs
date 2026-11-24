@@ -3220,6 +3220,62 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         Ok((value, floor))
     }
 
+    /// An inline-level absolute box among block-level boxes, outside any run of lines: its static position is where an
+    /// empty line there would start, beside the floats at its top and by its container's text alignment, as Chromium
+    /// puts it (WPT css-position `static-position/inline-level-absolute-in-block-level-context-001` to `-003`: after
+    /// a 50 wide float, at 50); left to right only, as on lines. Pushes each child's static position, this x when it is
+    /// not the content box's left edge. Out of `block`'s frame, which recurses.
+    #[inline(never)]
+    fn push_static(
+        &mut self,
+        container: u32,
+        child: u32,
+        outside_runs: bool,
+        (top, content_left, inner_width): (f64, f64, f64),
+    ) -> Result<(), PassError> {
+        push(&mut self.ws.statics, top)?;
+        push(&mut self.ws.static_xs, f64::NAN)?;
+        let at = self.ws.static_xs.len() - 1;
+        let style = self.own_style(child);
+        if !outside_runs
+            || !style.inline
+            || !style.position.out_of_flow()
+            || style.display == Display::None
+            || self.style(container).text_direction != crate::flex::Direction::Ltr
+        {
+            return Ok(());
+        }
+        let space = self.floats;
+        let align = self
+            .measurer
+            .as_deref()
+            .and_then(|measurer| measurer.strut(NodeId(self.source_of(container))))
+            .map_or(crate::text::TextAlign::Start, |strut| strut.align);
+        let x = self.empty_line_start((space.x + content_left, space.y + top), inner_width, align);
+        if x != 0.0 {
+            self.ws.static_xs[at] = x;
+        }
+        Ok(())
+    }
+
+    /// Where an empty line whose box starts at `(left, top)` in the current formatting context and is `width` wide
+    /// would put an inline box of no width: beside the floats at that height, by `align`; from `left`.
+    pub(super) fn empty_line_start(
+        &self,
+        (left, top): (f64, f64),
+        width: f64,
+        align: crate::text::TextAlign,
+    ) -> f64 {
+        let (from, to, _) = self.opening(top, 0.0, left, left + width);
+        let room = (to - from).max(0.0);
+        let offset = match align {
+            crate::text::TextAlign::Start | crate::text::TextAlign::Justify => 0.0,
+            crate::text::TextAlign::End => room,
+            crate::text::TextAlign::Center => crate::text::half_unit(room),
+        };
+        from - left + offset
+    }
+
     /// Whether `node` is an inline box (not an atomic inline, nor a float): what it holds is on its container's lines.
     fn inline_box(&self, node: u32) -> bool {
         let style = self.own_style(node);
@@ -4795,8 +4851,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut run_end = 0usize;
         for index in 0..child_count {
             let child = self.ws.children[child_base + index];
-            push(&mut self.ws.statics, static_y)?;
-            push(&mut self.ws.static_xs, f64::NAN)?;
+            self.push_static(node, child, index >= run_end, (static_y, content_left, inner_width))?;
             if index < run_end || !self.in_flow(child) {
                 continue;
             }
