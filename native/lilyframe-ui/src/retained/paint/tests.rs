@@ -11085,6 +11085,70 @@ fn a_fixed_table_s_excess_goes_to_its_fixed_width_columns() {
     assert_eq!(widths, [180.0, 90.0, 30.0]);
 }
 
+/// In a fixed table layout a column's `min-width` is its width when larger, its `max-width` nothing, and a first-row
+/// cell's width is within its `min-width` and `max-width`, its minimum alone a width (Edge 158; WPT CSS2
+/// `normal-flow/min-width-applies-to-005` to `-007`, `max-width-applies-to-007`): in a 300 wide table, the first of
+/// two columns is 96 wide for a column `min-width: 96px`, with `width: 50px` too, for a cell `min-width: 96px` or
+/// `width: 288px; max-width: 96px`, and 200 wide for a column `width: 200px; max-width: 96px`; in an automatic layout
+/// and width, a lone cell `min-width: 96px` or `width: 288px; max-width: 96px` makes the table 96 wide.
+#[test]
+fn fixed_table_columns_take_their_minimum_widths_and_cells_their_limits() {
+    let column = |width: Length, minimum: Length, maximum: Length| (Some((width, minimum, maximum)), None);
+    let cell = |width: Length, minimum: Length, maximum: Length| (None, Some((width, minimum, maximum)));
+    let auto = Length::Auto;
+    let px = Length::Points;
+    for (index, ((col, first), expected)) in [
+        (column(auto, px(96.0), auto), 96.0),
+        (column(px(50.0), px(96.0), auto), 96.0),
+        (column(px(200.0), auto, px(96.0)), 200.0),
+        (cell(auto, px(96.0), auto), 96.0),
+        (cell(px(288.0), auto, px(96.0)), 96.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (_, font) = document();
+        let mut tables = Tables::new(font, 400.0);
+        let table = tables.table(0, 0.0);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+            style.layout.table.fixed = true;
+            style.layout.width = Length::Points(300.0);
+        }
+        if let Some((width, minimum, maximum)) = col {
+            let part = tables.part(table, Display::TableColumn);
+            if let Mutation::Insert { style, .. } = &mut tables.operations[part] {
+                (style.layout.width, style.layout.min_width, style.layout.max_width) = (width, minimum, maximum);
+            }
+        }
+        let row = tables.part(table, Display::TableRow);
+        let constrained = tables.cell(row, "", 0, 0);
+        tables.cell(row, "", 0, 0);
+        if let Some((width, minimum, maximum)) = first
+            && let Mutation::Insert { style, .. } = &mut tables.operations[constrained]
+        {
+            (style.layout.width, style.layout.min_width, style.layout.max_width) = (width, minimum, maximum);
+        }
+        let (document, ids) = table_rects(&tables);
+        assert_eq!(rect_in(&document, &ids, constrained).2, expected, "case {index}");
+    }
+    for (index, (width, minimum, maximum)) in
+        [(Length::Auto, Length::Points(96.0), Length::Auto), (Length::Points(288.0), Length::Auto, Length::Points(96.0))]
+            .into_iter()
+            .enumerate()
+    {
+        let (_, font) = document();
+        let mut tables = Tables::new(font, 400.0);
+        let table = tables.table(0, 0.0);
+        let row = tables.part(table, Display::TableRow);
+        let cell = tables.cell(row, "", 0, 0);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[cell] {
+            (style.layout.width, style.layout.min_width, style.layout.max_width) = (width, minimum, maximum);
+        }
+        let (document, ids) = table_rects(&tables);
+        assert_eq!(rect_in(&document, &ids, table).2, 96.0, "automatic case {index}");
+    }
+}
+
 /// A grid's rows are sized with its columns' areas as `justify-content` spreads them (Edge 158, WPT css-grid
 /// `grid-content-distribution-must-account-for-track-sizing-001`): an item spanning two 50 wide columns that
 /// `space-between` spreads across 200 holds two 96 wide words on one line, not two.
