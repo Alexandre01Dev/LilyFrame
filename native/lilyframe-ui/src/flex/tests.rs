@@ -3363,3 +3363,17 @@ fn a_reversed_axis_is_distributed_from_its_other_end_as_chromium() {
     assert_eq!(lines(AlignContent::SpaceAround, 3), [10346, 6080, 1813]);
     assert_eq!(lines(AlignContent::SpaceBetween, 7), [12160, 10133, 8107, 6080, 4053, 2027, 0]);
 }
+
+/// Flex factors are floats, as Chromium keeps them (Edge 158, WPT css-flexbox `flex-shrink-008`): a 550 wide item with
+/// `flex-shrink: 0.9` in 50 shrinks by the free space times 0.9f, -449.99998 truncated to -449.984375, so it is
+/// 100.015625 wide, not 100.
+#[test]
+fn flex_factors_are_floats_as_chromium_keeps_them() {
+    let root = container(50.0, 10.0);
+    let item = Style {
+        shrink: 0.9,
+        ..leaf(550.0, 10.0, Style::default())
+    };
+    let (layout, ids) = flex(root, &[item]);
+    assert_eq!(bounds(&layout, ids[0]).width, 100.015625);
+}

@@ -4065,17 +4065,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     .map(|&index| sum(self.ws.items[index as usize].margins, row)),
             );
         let source = self.source;
+        // Flex factors are floats in Chromium: with `flex-shrink: 0.9` the free space times 0.9f is -449.99998 of
+        // -500, truncated to -449.984375 (Edge 158, WPT css-flexbox `flex-shrink-008`: 100.015625 wide, not 100).
+        let float = |value: f64| f64::from(value as f32);
         let factor = |item: &FlexItem| {
             let style = source.style(item.node);
-            if grow { style.grow } else { style.shrink }
+            float(if grow { style.grow } else { style.shrink })
         };
         let (uniform, in_frame) = (self.uniform, self.frame);
         let weight = |item: &FlexItem| {
             let style = view(source, item.node, uniform, in_frame);
             if grow {
-                style.grow
+                float(style.grow)
             } else {
-                style.shrink * (item.basis - extra_of(&style, row, cb_width)).max(0.0)
+                float(style.shrink) * (item.basis - extra_of(&style, row, cb_width)).max(0.0)
             }
         };
         for position in positions.clone() {

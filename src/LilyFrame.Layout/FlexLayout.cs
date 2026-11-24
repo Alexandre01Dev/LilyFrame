@@ -237,8 +237,10 @@ internal sealed partial class LayoutPass
     private static void ResolveFlexibleLengths(FlexLine line, double available, double gap, bool row, double? cbWidth) {
         bool grow = line.OuterHypothetical(row, gap) < available;
         double fixedSpace = Math.Max(0, line.Items.Count - 1) * gap + line.Items.Sum(item => Sum(item.Margins, row));
+        // Flex factors are floats in Chromium (as the Rust core: flex-shrink 0.9 shrinks -500 of free space by -449.984375).
+        static double Float(double value) => (float)value;
         foreach (FlexItem item in line.Items) {
-            double factor = grow ? item.Node.Style.Grow : item.Node.Style.Shrink;
+            double factor = Float(grow ? item.Node.Style.Grow : item.Node.Style.Shrink);
             item.Frozen = factor == 0 || (grow ? item.Basis > item.Hypothetical : item.Basis < item.Hypothetical);
             item.Target = item.Frozen ? item.Hypothetical : item.Basis;
         }
@@ -249,13 +251,13 @@ internal sealed partial class LayoutPass
                 return;
             }
             double free = available - fixedSpace - line.Items.Sum(item => item.Frozen ? item.Target : item.Basis);
-            double factorSum = unfrozen.Sum(item => grow ? item.Node.Style.Grow : item.Node.Style.Shrink);
+            double factorSum = unfrozen.Sum(item => Float(grow ? item.Node.Style.Grow : item.Node.Style.Shrink));
             if (factorSum < 1 && Math.Abs(initialFree * factorSum) < Math.Abs(free)) {
                 // In Chromium's layout unit (LayoutUnit(double) truncates).
                 free = Math.Truncate(initialFree * factorSum * 64) / 64;
             }
-            double weightSum = unfrozen.Sum(item => grow ? item.Node.Style.Grow
-                : item.Node.Style.Shrink * Math.Max(0, item.Basis - Extra(item.Node, row, cbWidth)));
+            double weightSum = unfrozen.Sum(item => grow ? Float(item.Node.Style.Grow)
+                : Float(item.Node.Style.Shrink) * Math.Max(0, item.Basis - Extra(item.Node, row, cbWidth)));
             double totalViolation = 0;
             // As Chromium's LineFlexer and the Rust core: from the last item to the first, each takes its fraction of the
             // free space still left (its weight over the weights of the items up to it), rounded to 1/64 point
@@ -263,8 +265,8 @@ internal sealed partial class LayoutPass
             double left = free;
             for (int position = unfrozen.Length - 1; position >= 0; position--) {
                 FlexItem item = unfrozen[position];
-                double weight = grow ? item.Node.Style.Grow
-                    : item.Node.Style.Shrink * Math.Max(0, item.Basis - Extra(item.Node, row, cbWidth));
+                double weight = grow ? Float(item.Node.Style.Grow)
+                    : Float(item.Node.Style.Shrink) * Math.Max(0, item.Basis - Extra(item.Node, row, cbWidth));
                 double fraction = weight / weightSum;
                 double extra;
                 if (fraction == 1.0) {
