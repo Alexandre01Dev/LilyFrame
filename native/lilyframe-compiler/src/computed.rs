@@ -247,6 +247,10 @@ pub struct Computed {
     pub grid_column_start: GridLine,
     pub grid_column_end: GridLine,
     pub justify_keyword: Option<String>,
+    /// justify-items' and justify-self's physical keyword (left, right): resolved against the direction
+    /// (`logical_alignment`).
+    pub justify_items_side: Option<&'static str>,
+    pub justify_self_side: Option<&'static str>,
     pub caret_color: Option<u32>,
     pub clip_empty: bool,
 }
@@ -392,6 +396,8 @@ impl Computed {
             grid_column_start: GridLine::default(),
             grid_column_end: GridLine::default(),
             justify_keyword: None,
+            justify_items_side: None,
+            justify_self_side: None,
             caret_color: None,
             clip_empty: false,
         }

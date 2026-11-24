@@ -218,6 +218,8 @@ pub const CONTENT_BREAK: u32 = 3;
 /// A replaced element (document ABI 35): measured by the host as CONTENT_MEASURED, sized as CSS sizes replaced boxes.
 pub const CONTENT_REPLACED: u32 = 4;
 pub const LINE_HEIGHT_NORMAL: u32 = 0;
+/// A line height given as a length (document ABI 11): the core rounds it to 1/64 px, as Chromium.
+pub const LINE_HEIGHT_LENGTH: u32 = 2;
 pub const LENGTH_AUTO: u32 = 0;
 pub const LENGTH_POINTS: u32 = 1;
 pub const LENGTH_PERCENT: u32 = 2;
