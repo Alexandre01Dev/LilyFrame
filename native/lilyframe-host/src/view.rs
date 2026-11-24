@@ -2688,9 +2688,6 @@ impl View {
             let character = line.as_ref().and_then(|l| l.glyphs.get(glyph_index).copied()).unwrap_or(at);
             glyph_index += 1;
             at += 1;
-            if placed.codepoint > 0xFFFF {
-                continue;
-            }
             let pen = self.bounds.x + placed.x + field_dx;
             let rect = if turned {
                 let Some(g) = host.glyph(&file, size * turned_scale, placed.codepoint) else { continue };

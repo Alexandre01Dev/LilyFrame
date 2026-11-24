@@ -298,6 +298,9 @@ pub struct Node {
     pub mask: Option<Box<Image>>,
     /// How far its background reaches (BACKGROUND_CLIP): 0 its border box, 1 inside its border, 2 inside its padding.
     pub background_clip: u8,
+    /// A MathML box's layout (MATH, document ABI 42): its kind, flags and parameters in points, which the core lays it
+    /// out by; None for any other node.
+    pub math: Option<crate::core::Math>,
     /// A text leaf whose line height is a length: it keeps its pixels while its size moves (bundle format 12).
     pub line_height_fixed: bool,
 }
@@ -362,6 +365,9 @@ pub mod prop {
     pub const TEXT_SHADOW: u16 = 42;
     /// A text leaf's lines' style when not solid (a byte: 1 double, 2 dotted, 3 dashed, 4 wavy).
     pub const DECORATION_STYLE: u16 = 43;
+    /// A MathML box's layout (document ABI 42): a byte, its kind (LF_UI_MATH_*), a ushort, its flags, then its fourteen
+    /// float parameters in points (lf_ui_math).
+    pub const MATH: u16 = 48;
     pub const COUNT: usize = 28;
 }
 
@@ -691,6 +697,14 @@ impl Node {
             }
             prop::MASK => self.mask = Some(Box::new(image(&mut r)?)),
             prop::BACKGROUND_CLIP => self.background_clip = r.u8()?,
+            prop::MATH => {
+                let (kind, flags) = (r.u8()? as u32, r.u16()? as u32);
+                let mut params = [0f32; 14];
+                for value in &mut params {
+                    *value = r.f32()?;
+                }
+                self.math = Some(crate::core::Math { kind, flags, params });
+            }
             // After TEXT_STYLE: its lines' colour, part of the text style (compared and copied with it).
             prop::DECORATION_RGBA => self.text_style.decoration_rgba = r.u32()?,
             prop::TEXT_SHADOW => {
@@ -847,6 +861,7 @@ impl Node {
             prop::GROUP_OPACITY => self.group_opacity = from.group_opacity,
             prop::FILTER | prop::FILTER_STEPS => self.filter = from.filter.clone(),
             prop::BACKGROUND_CLIP => self.background_clip = from.background_clip,
+            prop::MATH => self.math = from.math,
             _ => {}
         }
     }
@@ -907,6 +922,7 @@ impl Node {
         check(prop::GROUP_OPACITY, self.group_opacity == other.group_opacity);
         check(prop::FILTER, self.filter == other.filter);
         check(prop::BACKGROUND_CLIP, self.background_clip == other.background_clip);
+        check(prop::MATH, self.math == other.math);
         out
     }
 

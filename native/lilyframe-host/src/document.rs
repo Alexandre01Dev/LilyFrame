@@ -313,7 +313,7 @@ impl Document {
         // Printable ASCII and what the page uses (a character typed later rebuilds the font): the C# host adds Latin-1
         // too, which measures nothing differently but multiplies the kerning pairs the core keeps per font.
         let mut characters: BTreeSet<u32> = common_characters().into_iter().filter(|&c| c <= 0x7E).collect();
-        characters.extend(used.filter(|&c| !(0xD800..=0xDFFF).contains(&c) && c <= 0xFFFF));
+        characters.extend(used.filter(|&c| !(0xD800..=0xDFFF).contains(&c) && c <= 0x10_FFFF));
         if let Some(old) = self.by_size.get(&key) {
             characters.extend(old.characters.iter().copied());
         }
@@ -627,8 +627,9 @@ impl Document {
                 before: core::NodeRef::default(),
                 style,
                 semantics: semantic::ALL,
-                extras: 0,
-                math: core::Math::default(),
+                // A MathML box's layout (bundle prop MATH, document ABI 42).
+                extras: page.nodes[n].math.as_ref().map_or(0, Op::extras_of),
+                math: page.nodes[n].math.unwrap_or_default(),
             });
         }
         self.flush_build(page, &mut ops, &mut batch, &mut all_ids)?;
@@ -845,7 +846,7 @@ impl Document {
         let key = Self::key_of(&node.text_style);
         let text = node.text.clone().unwrap_or_default();
         let missing = match self.by_size.get(&key) {
-            Some(entry) => text.chars().any(|c| (c as u32) <= 0xFFFF && !entry.characters.contains(&(c as u32))),
+            Some(entry) => text.chars().any(|c| !entry.characters.contains(&(c as u32))),
             None => true,
         };
         if missing {
@@ -938,7 +939,7 @@ impl Document {
         }
         for (key, chars) in wanted {
             let missing = match self.by_size.get(&key) {
-                Some(entry) => chars.iter().any(|&c| c <= 0xFFFF && !entry.characters.contains(&c)),
+                Some(entry) => chars.iter().any(|&c| !(0xD800..=0xDFFF).contains(&c) && !entry.characters.contains(&c)),
                 None => true,
             };
             if !missing {
@@ -1001,7 +1002,8 @@ impl Document {
             let style = self.style_of(page, p);
             in_batch.insert(p, ops.len() as u32);
             batch.push(p);
-            ops.push(Op { kind: core::OP_INSERT, fields: field::ALL, target: core::NodeRef::default(), parent, before, style, semantics: semantic::ALL, extras: 0, math: core::Math::default() });
+            let math = page.nodes[p].math.unwrap_or_default();
+            ops.push(Op { kind: core::OP_INSERT, fields: field::ALL, target: core::NodeRef::default(), parent, before, style, semantics: semantic::ALL, extras: Op::extras_of(&math), math });
         }
         self.flush_inserts(page, &mut ops, &mut batch)?;
         self.text.clear();

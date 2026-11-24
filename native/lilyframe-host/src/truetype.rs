@@ -38,20 +38,44 @@ fn u32_at(d: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_be_bytes(d.get(at..at + 4)?.try_into().ok()?))
 }
 
+/// A code point of Supplementary Private Use Area-B from U+100000 that names a glyph: U+100000 + n is glyph n (MathML's
+/// glyph variants, which no code point maps to; the engine draws them so, the C# TrueTypeMetrics measures them so).
+pub fn glyph_code_point(c: u32) -> Option<u32> {
+    (0x10_0000..=0x10_FFFD).contains(&c).then(|| c - 0x10_0000)
+}
+
+/// A font file and its face: "path#index" is a collection's (.ttc) face `index`, as the C# SplitFace reads it.
+pub fn split_face(path: &str) -> (&str, usize) {
+    match path.rsplit_once('#') {
+        Some((file, index)) if !file.is_empty() && !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()) => {
+            (file, index.parse().unwrap_or(0))
+        }
+        _ => (path, 0),
+    }
+}
+
 impl TrueType {
     pub fn load(path: &str) -> Option<TrueType> {
-        Self::parse(&std::fs::read(path).ok()?)
+        let (file, face) = split_face(path);
+        Self::parse_face(&std::fs::read(file).ok()?, face)
     }
 
     pub fn parse(font: &[u8]) -> Option<TrueType> {
-        let version = u32_at(font, 0)?;
+        Self::parse_face(font, 0)
+    }
+
+    /// A face of a font file: its own, or a collection's (`ttcf`: the face's table directory from its header; the
+    /// tables' offsets are from the file's start either way).
+    pub fn parse_face(font: &[u8], face: usize) -> Option<TrueType> {
+        let directory = if font.get(0..4)? == b"ttcf" { u32_at(font, 12 + 4 * face)? as usize } else { 0 };
+        let version = u32_at(font, directory)?;
         if !matches!(version, 0x0001_0000 | 0x7472_7565 | 0x4F54_544F) {
             return None;
         }
-        let count = u16_at(font, 4)? as usize;
+        let count = u16_at(font, directory + 4)? as usize;
         let mut tables: HashMap<[u8; 4], (usize, usize)> = HashMap::new();
         for i in 0..count {
-            let record = 12 + 16 * i;
+            let record = directory + 12 + 16 * i;
             let tag: [u8; 4] = font.get(record..record + 4)?.try_into().ok()?;
             tables.insert(tag, (u32_at(font, record + 8)? as usize, u32_at(font, record + 12)? as usize));
         }
@@ -90,11 +114,11 @@ impl TrueType {
     }
 
     pub fn has(&self, c: u32) -> bool {
-        self.glyphs.get(&c).is_some_and(|&g| g != 0)
+        glyph_code_point(c).is_some() || self.glyphs.get(&c).is_some_and(|&g| g != 0)
     }
 
     pub fn glyph(&self, c: u32) -> Option<u32> {
-        self.glyphs.get(&c).copied().filter(|&g| g != 0)
+        glyph_code_point(c).or_else(|| self.glyphs.get(&c).copied().filter(|&g| g != 0))
     }
 
     /// The advance of `c` at `size` pixels, `None` when the font has no glyph for it.
