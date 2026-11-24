@@ -46,7 +46,7 @@ impl Compilation {
         text.opacity = 1.0;
         text.inherited_opacity = 1.0;
         text.selectable = false;
-        let leaf = self.text_leaf(&field.shown(), &text);
+        let leaf = self.text_leaf_split(&field.shown(), &text, false);
         self.tree[leaf].style.shrink = 0.0;
         self.tree[node].field.as_mut().unwrap().leaf = Some(leaf);
         leaf
@@ -716,23 +716,16 @@ impl Compilation {
         order[0].0.clone()
     }
 
-    /// The family a text is drawn in, in lower case.
+    /// The family a text is drawn in, in lower case. CSS's generic families and the standard font are the element's
+    /// language's (Edge: sans-serif is Yu Gothic in Japanese, Microsoft YaHei in simplified Chinese...; `fallback::generic`).
     fn family_of(&self, c: &Computed) -> String {
+        let script = crate::fallback::script_of(c.lang.as_deref());
         for listed in c.font_family.split(',') {
             let name = super::lower_invariant(listed.trim().trim_matches(['"', '\'']));
             if name.is_empty() {
                 continue;
             }
-            let generic = match name.as_str() {
-                "serif" => Some("times new roman"),
-                "sans-serif" => Some("arial"),
-                "cursive" => Some("comic sans ms"),
-                "fantasy" => Some("impact"),
-                "system-ui" => Some("segoe ui"),
-                "monospace" => Some("consolas"),
-                "courier" => Some("courier new"),
-                _ => None,
-            };
+            let generic = crate::fallback::generic(&name, script);
             let Some(installed) = &self.options.installed_families else {
                 return match generic {
                     Some(g) => g.to_string(),
@@ -747,7 +740,108 @@ impl Compilation {
                 return name;
             }
         }
-        "times new roman".to_string()
+        crate::fallback::standard(script).to_string()
+    }
+
+    /// The font group a text's fallback goes through after its face (Blink's FontFallbackList, then its standard font):
+    /// the families of its list after the one it is set in (the generic ones as its language has them), then its
+    /// language's standard font; its list's first family; whether monospace is among its generic families.
+    fn font_group(&self, c: &Computed) -> (Vec<String>, String, bool) {
+        let script = crate::fallback::script_of(c.lang.as_deref());
+        let primary = self.family_of(c);
+        let mut rest: Vec<String> = Vec::new();
+        let mut first: Option<String> = None;
+        let (mut past, mut monospace) = (false, false);
+        for listed in c.font_family.split(',') {
+            let name = super::lower_invariant(listed.trim().trim_matches(['"', '\'']));
+            if name.is_empty() {
+                continue;
+            }
+            monospace |= name == "monospace";
+            let resolved = crate::fallback::generic(&name, script).map_or(name, str::to_string);
+            if first.is_none() {
+                first = Some(resolved.clone());
+            }
+            if past {
+                if resolved != primary && !rest.contains(&resolved) {
+                    rest.push(resolved);
+                }
+            } else if resolved == primary {
+                past = true;
+            }
+        }
+        let standard = crate::fallback::standard(script).to_string();
+        if standard != primary && !rest.contains(&standard) {
+            rest.push(standard);
+        }
+        (rest, first.unwrap_or(primary), monospace)
+    }
+
+    /// The runs of a text its face lacks characters of, each with the face that draws it (None: its own), from
+    /// `CompileOptions::font_fallback`; None when the face has every character (or nothing is asked: text of printable
+    /// ASCII only, which every face the platform names has).
+    pub(crate) fn fallback_runs(&self, text: &str, face: &str, c: &Computed) -> Option<Vec<(String, Option<String>)>> {
+        let fallback = self.options.font_fallback.as_ref()?;
+        if text.chars().all(|ch| (' '..='~').contains(&ch)) {
+            return None;
+        }
+        let (rest, first, monospace) = self.font_group(c);
+        let request = crate::fallback::FallbackRequest {
+            text: text.to_string(),
+            face: face.to_string(),
+            families: rest,
+            first_family: first,
+            weight: c.font_weight,
+            italic: c.font_style != "normal",
+            monospace,
+            locale: c.lang.clone().unwrap_or_default(),
+        };
+        let runs = fallback(&request);
+        if runs.is_empty() || runs.iter().all(|r| r.family.is_none()) {
+            return None;
+        }
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let mut parts: Vec<(String, Option<String>)> = Vec::new();
+        let mut at = 0usize;
+        for run in &runs {
+            let length = run.length.min(units.len() - at);
+            if length == 0 {
+                break;
+            }
+            let run_face = run.family.as_deref().and_then(|family| self.fallback_face(family, c));
+            let part = String::from_utf16_lossy(&units[at..at + length]);
+            match parts.last_mut() {
+                Some(last) if last.1 == run_face => last.0.push_str(&part),
+                _ => parts.push((part, run_face)),
+            }
+            at += length;
+        }
+        if at < units.len() {
+            parts.push((String::from_utf16_lossy(&units[at..]), None));
+        }
+        if parts.len() > 1 || parts[0].1.is_some() { Some(parts) } else { None }
+    }
+
+    /// The face a fallback family draws in: its face for the text's weight and style (`weighted_face`), else its
+    /// regular face; None when the host has neither (the run stays in the text's face).
+    fn fallback_face(&self, family: &str, c: &Computed) -> Option<String> {
+        let name = super::lower_invariant(family);
+        let weighted = self.weighted_face(&name, c.font_weight, c.font_style != "normal");
+        let Some(faces) = &self.options.font_faces else { return Some(weighted) };
+        if faces.contains(&weighted) {
+            Some(weighted)
+        } else if faces.contains(&name) {
+            Some(name)
+        } else {
+            None
+        }
+    }
+
+    /// The width of a text at a size, each of its fallback runs in the face that draws it (`CompileOptions::text_width`).
+    pub(crate) fn width_of(&self, face: &str, size: f64, text: &str, c: &Computed) -> Option<f64> {
+        let width = self.options.text_width.as_ref()?;
+        let Some(runs) = self.fallback_runs(text, face, c) else { return width(face, size, text) };
+        Some(runs.iter().map(|(part, part_face)| width(part_face.as_deref().unwrap_or(face), size, part).unwrap_or(0.0)).sum())
     }
 
     /// The element's computed values: the cascade's declarations applied in order over what it inherits.
@@ -756,6 +850,9 @@ impl Compilation {
             return done.clone();
         }
         let mut c = Computed::inherit(parent);
+        if let Some(lang) = self.dom[element].attr("lang").or_else(|| self.dom[element].attr("xml:lang")) {
+            c.lang = Some(lang.trim().to_string());
+        }
         self.uses_viewport = false;
         let mut pseudo: Vec<(String, Cascaded)> = Vec::new();
         // A foreign element's style attribute is no style (only HTML, SVG and MathML elements take one).

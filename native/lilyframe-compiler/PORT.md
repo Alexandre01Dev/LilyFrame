@@ -36,7 +36,25 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
 
-## Checked (at 349dd915, lf-lily-clip-backdrop)
+## Checked (at e85a4016, lf-lily-font-fallback)
+
+- Font fallback by character as Edge 158 picks it on Windows (e85a4016): `fallback.rs` (the C# `LilyFontFallback`:
+  `FallbackRequest`, `FallbackRun`, `script_of`, `generic`, `standard`; the engine's `font_fallback_runs`, installed by
+  FrogLight from its Engine.dll, else loaded from `FROG_ENGINE`; `CompileOptions::font_fallback`, set by
+  `desktop_options`), `Computed::lang` (inherited, the element's lang or xml:lang), `family_of` by the language's
+  script, `font_group`, `fallback_runs`, `fallback_face`, `width_of` (a marker measured run by run), `text_leaf_split`
+  (a "#text-runs" inline box of no strut holding a leaf a run; an editable field's value in one leaf). `site.rs`: a
+  collection's faces (.ttc, .otc) each as "path#index" (`collection_faces`), widths by code point; `truetype.rs` (both
+  copies): `split_face`, `parse_face`.
+- FrogLight: `froglight/src/engine.rs` installs `font_fallback_runs`; `lilyframe-host` `document.rs` (`text_key`: a run
+  of an explicit line height keyed "face\u{1}element face", its element's metrics; glyphs beyond the BMP),
+  `view.rs` (astral glyphs drawn).
+- Tests: `tests/font_fallback.rs` (the C# FontFallbackTests).
+- Against LilyFrameDesktop at e85a4016 (FROG_ENGINE: FrogEngine-CPP lf-font-fallback f276ccd): the counter styles
+  page, typo-cjk and typo-emoji NODE, STAT and MDIA identical; big-wikipedia-ja-earth differs by FLAGS bit 32 alone
+  (1,750 nodes, `no_pointer`, the known Rust-only output).
+
+## Checked before (at 349dd915, lf-lily-clip-backdrop)
 
 - srcset with width descriptors and sizes (324aa4bc): `image_choice` (a <picture>'s source, else the img's srcset with
   its src a 1x candidate where it counts, else its src), `srcset_candidates` (HTML's parser: w, x, h), `source_size` and

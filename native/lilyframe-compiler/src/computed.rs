@@ -151,6 +151,9 @@ pub struct Computed {
     pub line_height: f64,
     pub line_height_kind: LineHeightKind,
     pub font_family: String,
+    /// The element's language (its lang attribute, else its parent's): CSS's generic families and the fallback font of
+    /// Han are chosen by it, as Edge chooses them.
+    pub lang: Option<String>,
     pub font_weight: i32,
     pub font_style: String,
     pub letter_spacing: f64,
@@ -342,6 +345,7 @@ impl Computed {
             line_height: 0.0,
             line_height_kind: LineHeightKind::Normal,
             font_family: "times new roman".into(),
+            lang: None,
             font_weight: 400,
             font_style: "normal".into(),
             letter_spacing: 0.0,
@@ -468,6 +472,7 @@ impl Computed {
         c.line_height = parent.line_height;
         c.line_height_kind = parent.line_height_kind;
         c.font_family = parent.font_family.clone();
+        c.lang = parent.lang.clone();
         c.font_weight = parent.font_weight;
         c.font_style = parent.font_style.clone();
         c.letter_spacing = parent.letter_spacing;

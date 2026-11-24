@@ -785,6 +785,12 @@ impl Compilation {
 
     /// A text leaf in the element's text style: its size, line height, spacing, face, colour, underline.
     pub(crate) fn text_leaf(&mut self, text: &str, c: &Computed) -> NodeId {
+        self.text_leaf_split(text, c, true)
+    }
+
+    /// A text leaf (see the C# `TextLeaf`). A text its face lacks characters of (`CompileOptions::font_fallback`; `split`)
+    /// is an anonymous inline box ("#text-runs", no font of its own) holding a leaf per run, each in the face that draws it.
+    pub(crate) fn text_leaf_split(&mut self, text: &str, c: &Computed, split: bool) -> NodeId {
         // Arabic letters in their joined forms (the leaf is laid out and drawn a character at a time).
         let shaped = crate::arabic::shape(text);
         let text: &str = &shaped;
@@ -877,15 +883,47 @@ impl Compilation {
             shadow: text_shadow_of(c),
             decoration_style,
         };
-        let mut n = Node::text(&text, ts, Some(leaf));
-        n.name = Some("#text".into());
-        n.selectable = c.selectable;
-        n.no_pointer = c.pointer_none || !c.visible;
-        n.line_height_fixed = c.line_height_kind == LineHeightKind::Length;
-        n.selection_rgba = c.selection_background.unwrap_or(0);
-        n.selection_text_rgba = c.selection_text.unwrap_or(0);
-        n.cursor = c.cursor.clone().unwrap_or_default();
-        self.tree.add_node(n)
+        let make = |part: &str, part_face: Option<String>| -> Node {
+            let mut n = Node::text(part, TextStyle { face: part_face, ..ts.clone() }, Some(leaf));
+            n.name = Some("#text".into());
+            n.selectable = c.selectable;
+            n.no_pointer = c.pointer_none || !c.visible;
+            n.line_height_fixed = c.line_height_kind == LineHeightKind::Length;
+            n.selection_rgba = c.selection_background.unwrap_or(0);
+            n.selection_text_rgba = c.selection_text.unwrap_or(0);
+            n.cursor = c.cursor.clone().unwrap_or_default();
+            n
+        };
+        // Characters its face lacks: drawn from the fonts Edge falls back to, a leaf a run, in an inline box of no font
+        // (its lines keep the element's own strut; a run's font lifts a line only with line-height normal, as Blink's
+        // fallback fonts do: the host's document gives a run of an explicit line height its element's metrics).
+        if split {
+            if let Some(face) = ts.face.clone() {
+                if let Some(runs) = self.fallback_runs(&text, &face, c) {
+                    let mut wrapper = Node::new(UiStyle {
+                        display: UiDisplay::Inline,
+                        writing_mode: leaf.writing_mode,
+                        text_direction: leaf.text_direction,
+                        white_space: leaf.white_space,
+                        text_align: leaf.text_align,
+                        ..UiStyle::initial()
+                    });
+                    wrapper.name = Some("#text-runs".into());
+                    wrapper.selectable = c.selectable;
+                    wrapper.no_pointer = c.pointer_none || !c.visible;
+                    wrapper.cursor = c.cursor.clone().unwrap_or_default();
+                    let id = self.tree.add_node(wrapper);
+                    let children: Vec<NodeId> = runs
+                        .into_iter()
+                        .map(|(part, part_face)| self.tree.add_node(make(&part, Some(part_face.unwrap_or_else(|| face.clone())))))
+                        .collect();
+                    self.tree.add(id, &children);
+                    return id;
+                }
+            }
+        }
+        let face = ts.face.clone();
+        self.tree.add_node(make(&text, face))
     }
 
     /// The face of a leaf or a strut: None without the host's faces, or one it does not have in best effort.

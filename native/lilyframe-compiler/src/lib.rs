@@ -12,6 +12,7 @@ pub mod css_color;
 pub mod css_parser;
 pub mod dates;
 pub mod entities;
+pub mod fallback;
 pub mod filter;
 pub mod ffi;
 pub mod gradient;

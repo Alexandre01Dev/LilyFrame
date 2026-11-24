@@ -220,6 +220,12 @@ macro_rules! engine {
                         engine_ui_shader_modes: find(b"engine_ui_shader_modes\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> u32>(p)),
                     };
+                    // Font fallback by character (FrogEngine-CPP lf-font-fallback on): the engine's choice, as Edge's on
+                    // Windows, for the pages compiled in the process (the compiler's runs and "#text-runs" boxes).
+                    lilyframe_host::font_fallback::install(
+                        find(b"font_fallback_runs\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, lilyframe_host::font_fallback::RunsFn>(p)),
+                    );
                     let engine = Engine {
                         optional,
                         $($name: {

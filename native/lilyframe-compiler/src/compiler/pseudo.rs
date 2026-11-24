@@ -351,7 +351,7 @@ impl Compilation {
         if text.is_empty() {
             return None;
         }
-        let text_width = self.options.text_width.as_ref().and_then(|f| f(&face, size, &text)).unwrap_or(text.encode_utf16().count() as f64 * size / 2.0);
+        let text_width = self.width_of(&face, size, &text, &p).unwrap_or(text.encode_utf16().count() as f64 * size / 2.0);
         let hang = if inside { 0.0 } else { -text_width };
         let style = UiStyle {
             display: UiDisplay::InlineBlock,

@@ -83,6 +83,10 @@ pub struct CompileOptions {
     pub image_size: Option<ImageSizeFn>,
     pub font_metrics: Option<FontMetricsFn>,
     pub text_width: Option<TextWidthFn>,
+    /// Font fallback by character (`crate::fallback`; `fallback::platform` asks the engine, as Edge 158 picks fonts on
+    /// Windows): a text whose face lacks some of its characters is split into runs, each with the family that draws it,
+    /// and becomes leaves of their own in an anonymous inline box. None: a text is in its face only.
+    pub font_fallback: Option<crate::fallback::FontFallbackFn>,
     /// A face's ascent at a size, rounded as Blink rounds it (its FontMetrics' ascent): where a list item's disc, circle
     /// or square goes and how big it is; None when the face is not known (0.9 em is taken then).
     pub font_ascent: Option<FontAscentFn>,
@@ -125,6 +129,7 @@ impl Default for CompileOptions {
             image_size: None,
             font_metrics: None,
             text_width: None,
+            font_fallback: None,
             font_ascent: None,
             resolve_image: None,
             site: None,
