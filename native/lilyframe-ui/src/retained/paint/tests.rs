@@ -10732,3 +10732,60 @@ fn an_inline_absolute_child_starts_where_its_line_s_content_before_it_ends() {
         assert_eq!(rects[2].0, x, "inline: {inline}");
     }
 }
+
+/// A space at the end of the last line goes, even before an inline box's end padding (as Chromium; Edge 158, WPT
+/// CSS2 `inline-formatting-context-007`): a span with 100 of end padding holding "ab " at the block's end is 116 wide,
+/// not 120.
+#[test]
+fn a_space_before_an_inline_box_s_end_edges_at_the_run_s_end_goes() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut block = sized(400.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.position = Position::Static;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let mut span = Style::default();
+    span.layout.display = Display::Block;
+    span.layout.inline = true;
+    span.layout.padding.right = Length::Points(100.0);
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, block),
+            insert(Some(0), span),
+            insert(Some(1), inline_level(text_leaf(Style::default(), font, &mut text, "ab "))),
+        ],
+        &text,
+    );
+    assert_eq!(rects_of(&document, &ids)[1].2, 116.0);
+}
+
+/// A fixed table layout's columns that all have a width and fall short of the table share the excess among the
+/// columns of a fixed width, in proportion to their widths, the percentage ones keeping theirs (CSS Tables 3; Edge
+/// 158, WPT css-tables `fixed-layout-excess-width-distribution-001`): 20px, 10px and 10% cells in 300 are 180, 90 and
+/// 30 wide.
+#[test]
+fn a_fixed_table_s_excess_goes_to_its_fixed_width_columns() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 0.0);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+        style.layout.table.fixed = true;
+        style.layout.width = Length::Points(300.0);
+    }
+    let row = tables.part(table, Display::TableRow);
+    let mut cells = vec![];
+    for width in [Length::Points(20.0), Length::Points(10.0), Length::Percent(10.0)] {
+        let cell = tables.cell(row, "", 0, 0);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[cell] {
+            style.layout.width = width;
+        }
+        cells.push(cell);
+    }
+    let (document, ids) = table_rects(&tables);
+    let widths: Vec<f64> = cells.iter().map(|&cell| rect_in(&document, &ids, cell).2).collect();
+    assert_eq!(widths, [180.0, 90.0, 30.0]);
+}

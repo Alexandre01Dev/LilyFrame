@@ -105,6 +105,8 @@ pub(super) struct Column {
     /// Its column element and column group (`NONE` without), whose borders collapse with its cells'.
     element: u32,
     group: u32,
+    /// The fixed layout gave it a percentage of the room.
+    from_percent: bool,
 }
 
 impl Column {
@@ -119,6 +121,7 @@ impl Column {
         x: 0.0,
         element: NONE,
         group: NONE,
+        from_percent: false,
     };
 
     /// The width it takes when the table has room for everything: its fixed width, else its max-content width.
@@ -1344,6 +1347,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     fn fixed_columns(&mut self, grid: Grid, room: f64) -> f64 {
         let range = grid.columns..grid.columns + grid.column_count;
         for column in &mut self.ws.table_columns[range.clone()] {
+            column.from_percent = column.declared.is_nan() && !column.declared_percent.is_nan();
             column.width = if !column.declared.is_nan() {
                 column.declared
             } else if !column.declared_percent.is_nan() {
@@ -1377,9 +1381,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let first_column = grid.columns + entry.column as usize;
                 let last = (first_column + entry.columns as usize).min(range.end);
                 let share = width / (last - first_column).max(1) as f64;
+                let percent = matches!(style.width, Length::Percent(_));
                 for column in &mut self.ws.table_columns[first_column..last] {
                     if column.width.is_nan() {
                         column.width = share;
+                        column.from_percent = percent;
                     }
                 }
             }
@@ -1400,13 +1406,33 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 column.width = share;
             }
         } else if given < room {
-            let count = columns.len() as f64;
-            for column in columns.iter_mut() {
-                column.width = if given > 0.0 {
-                    column.width * room / given
-                } else {
-                    room / count
-                };
+            // The excess goes to the columns of a fixed width, in proportion to their widths (evenly when they have
+            // none), and only without them to the percentage ones (CSS Tables 3; Edge 158, WPT css-tables
+            // `fixed-layout-excess-width-distribution-001`: 20px, 10px and 10% columns in 300 are 180, 90 and 30).
+            let fixed = columns.iter().filter(|column| !column.from_percent).count();
+            let fixed_width: f64 = columns
+                .iter()
+                .filter(|column| !column.from_percent)
+                .map(|column| column.width)
+                .sum();
+            let excess = room - given;
+            if fixed > 0 {
+                for column in columns.iter_mut().filter(|column| !column.from_percent) {
+                    column.width += if fixed_width > 0.0 {
+                        excess * column.width / fixed_width
+                    } else {
+                        excess / fixed as f64
+                    };
+                }
+            } else {
+                let count = columns.len() as f64;
+                for column in columns.iter_mut() {
+                    column.width = if given > 0.0 {
+                        column.width * room / given
+                    } else {
+                        room / count
+                    };
+                }
             }
         }
         columns.iter().map(|column| column.width).sum()
