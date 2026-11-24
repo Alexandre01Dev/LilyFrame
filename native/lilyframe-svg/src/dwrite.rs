@@ -263,6 +263,8 @@ fn rasterize(path: &str, size: f32, glyph: u16, quarter: u8, gasp_v1: bool, hint
         } else {
             ((size + 0.5).floor().max(1.0), RENDERING_MODE_NATURAL)
         };
+        // LF_SVG_DWRITE_MODE=n: a rendering mode forced, for measuring which one Edge draws an image's text with.
+        let mode = std::env::var("LF_SVG_DWRITE_MODE").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(mode);
         let advance = 0.0f32;
         let offset = GlyphOffset { advance_offset: quarter as f32 * 0.25, ascender_offset: 0.0 };
         let run = GlyphRun {
