@@ -73,9 +73,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let content = match math.kind {
             MathKind::Token | MathKind::Surd => {
                 let row = math_row(&mut parts, |_| true);
+                // A stretchy operator is as wide as its widest variant (its preferred inline size), its glyph centred
+                // in it; its text raised (a symmetric stretched glyph centred on the math axis).
+                let width = row.width.max(p(4));
+                for part in &mut parts {
+                    part.x += (width - row.width) / 2.0;
+                    part.shift = p(5);
+                }
                 Metrics {
-                    // A stretchy operator is as wide as its widest variant (its preferred inline size).
-                    width: row.width.max(p(4)),
+                    width,
                     ascent: p(0),
                     descent: p(1),
                 }
