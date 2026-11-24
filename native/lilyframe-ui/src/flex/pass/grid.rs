@@ -2926,11 +2926,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     fraction
                 }
             };
-            for track in &mut self.ws.grid_tracks[first..first + count] {
-                if let Some(factor) = track.flex() {
-                    track.base = track.base.max(fraction * factor);
-                }
-            }
+            self.expand_flexible(frame, axis, fraction);
         }
         self.ws.grid_order.truncate(order);
         // 8. Stretch auto tracks (§11.8).
@@ -2980,6 +2976,72 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     track.base += give;
                     free -= give * track.tracks();
                 }
+            }
+        }
+    }
+
+    /// Give the flexible tracks of `axis` their shares of `fraction` (the size of an `fr`, §11.7) in Chromium's layout
+    /// unit, as `ExpandFlexibleTracks` sizes them: track by track in order, each share with what the tracks before it
+    /// left over, through a float and truncated to 1/64 px, the rest carried on (Edge 158: three `1fr` columns of 200
+    /// are 4266, 4267 and 4266 64ths wide, `1fr 2fr` 4266 and 8534). A track keeps its base size when that is more. A
+    /// run that stands for several tracks gets their sizes' sum; a range of very many tracks one share per run.
+    fn expand_flexible(&mut self, frame: &GridFrame<'s>, axis: usize, fraction: f64) {
+        const WRITTEN_OUT: u32 = 4096;
+        let (first, _) = frame.axis(axis);
+        let (ranges, range_count) = frame.range_axis(axis);
+        // In 64ths, in floats, as Chromium carries it.
+        let mut leftover = 0.0f32;
+        let fr = (fraction * 64.0) as f32;
+        // The next share and what it leaves over: (size, leftover), or none for a track that keeps its base size. As
+        // Chromium: `LayoutUnit::FromRawValue(fr_share + kFloatEpsilon)`, then the leftover floored at 0.
+        let share = |factor: f64, tracks: f64, base: f64, leftover: f32| {
+            let share = fr * (factor * tracks) as f32 + leftover;
+            if !share.is_finite() {
+                return None;
+            }
+            let raw = (share + f32::EPSILON).trunc();
+            let size = f64::from(raw) / 64.0;
+            (size >= base * tracks).then_some((size, (share - raw).max(0.0)))
+        };
+        for index in ranges..ranges + range_count {
+            let range = self.ws.grid_ranges[index];
+            if range.collapsed {
+                continue;
+            }
+            let runs = first + range.first as usize;
+            if range.tracks > WRITTEN_OUT {
+                for track in &mut self.ws.grid_tracks[runs..runs + range.runs as usize] {
+                    if let Some(factor) = track.flex() {
+                        match share(factor, track.tracks(), track.base, leftover) {
+                            Some((size, left)) => (track.base, leftover) = (size / track.tracks(), left),
+                            None => track.base = track.base.max(fraction * factor),
+                        }
+                    }
+                }
+                continue;
+            }
+            // Each track in turn; a run's sizes add up in its plan, then make its base size.
+            for track in &mut self.ws.grid_tracks[runs..runs + range.runs as usize] {
+                track.planned = 0.0;
+            }
+            for offset in 0..range.tracks {
+                let track = &mut self.ws.grid_tracks[runs + (offset % range.period) as usize];
+                let Some(factor) = track.flex() else {
+                    continue;
+                };
+                match share(factor, 1.0, track.base, leftover) {
+                    Some((size, left)) => {
+                        track.planned += size;
+                        leftover = left;
+                    }
+                    None => track.planned += track.base.max(fraction * factor),
+                }
+            }
+            for track in &mut self.ws.grid_tracks[runs..runs + range.runs as usize] {
+                if track.flex().is_some() {
+                    track.base = track.planned / track.tracks();
+                }
+                track.planned = 0.0;
             }
         }
     }

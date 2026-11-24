@@ -10185,3 +10185,35 @@ fn a_size_through_an_aspect_ratio_is_truncated_to_a_64th() {
     let ids = apply(&mut document, &[insert(None, parent), insert(Some(0), block)], "");
     assert_eq!(rects_of(&document, &ids)[1].3, 66.65625);
 }
+
+/// `fr` tracks get their shares in Chromium's layout unit, track by track with what the tracks before them left
+/// over, truncated to 1/64 px (Edge 158): three `1fr` columns of 200 are 4266, 4267 and 4266 64ths wide (the last
+/// 64th unused), `1fr 2fr` 4266 and 8534; written as `repeat(3, 1fr)` the same.
+#[test]
+fn fr_tracks_share_their_space_in_64ths_as_chromium() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let auto = (GridLine::Auto, GridLine::Auto);
+    for (columns, items, widths) in [
+        ("1fr 1fr 1fr", 3, vec![4266, 4267, 4266]),
+        ("repeat(3, 1fr)", 3, vec![4266, 4267, 4266]),
+        ("1fr 2fr", 2, vec![4266, 8534]),
+    ] {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let grid = grid_container(
+            &mut text,
+            200.0,
+            (0.0, 0.0),
+            &[(grid_part::TEMPLATE_COLUMNS, columns)],
+        );
+        let mut operations = vec![insert(None, grid)];
+        for _ in 0..items {
+            operations.push(insert(Some(0), grid_item(10.0, auto, auto)));
+        }
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        let actual: Vec<i64> = rects[1..].iter().map(|rect| (rect.2 * 64.0).round() as i64).collect();
+        assert_eq!(actual, widths, "{columns}");
+    }
+}
