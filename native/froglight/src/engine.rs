@@ -59,9 +59,10 @@ mod os {
     }
 }
 
-/// The engine's library on macOS and Linux, through dlopen (libSystem / libc: nothing to link).
+/// The engine's library on macOS and Linux, through dlopen (libSystem / libc: nothing to link). The JS bridge is opened
+/// the same way there (js.rs).
 #[cfg(unix)]
-mod os {
+pub(crate) mod os {
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
     unsafe extern "C" {
         fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;

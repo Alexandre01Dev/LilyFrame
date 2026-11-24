@@ -211,6 +211,15 @@ pub struct LiveSite {
     changes: DomChanges,
 }
 
+
+/// A file's address: `file:///` and its path in forward slashes, `file:///C:/site/page.html` on Windows and
+/// `file:///Users/me/site/page.html` on macOS and Linux (a path there starts with its slash: `file:///` and it made
+/// `file:////Users/...`, whose addresses the host's site files did not match, so a site's bytecode was never used).
+pub fn file_href(file: &str) -> String {
+    let path = file.replace('\\', "/");
+    format!("file://{}{path}", if path.starts_with('/') { "" } else { "/" })
+}
+
 impl LiveSite {
     /// Reads the page `page` of the site in `folder` for a window of `width` by `height`.
     pub fn open(folder: &str, page: &str, width: f64, height: f64) -> Result<LiveSite, String> {
@@ -220,7 +229,7 @@ impl LiveSite {
         let bytes = std::fs::read(&*lilyframe_compiler::site::os_path(&file)).map_err(|e| format!("{file}: {e}"))?;
         let root = lilyframe_compiler::site::full_path(folder);
         let directory = file.rsplit_once('\\').map_or("", |d| d.0).to_string();
-        let href = format!("file:///{}{rest}", file.replace('\\', "/"));
+        let href = format!("{}{rest}", file_href(&file));
         Ok(LiveSite::from_html(options, root, directory, href, &decode_text(&bytes), None, width, height))
     }
 
@@ -251,7 +260,7 @@ impl LiveSite {
         // An XHTML file is read as XML; a srcdoc is HTML, whatever the page around it (the C# LilyIframePages, a7577b4c).
         let xhtml = lilyframe_compiler::site::is_xhtml(&file);
         let options = CompileOptions { xhtml, ..page_options(&root, &directory, base) };
-        let href = format!("file:///{}", file.replace('\\', "/"));
+        let href = file_href(&file);
         Ok(Some(LiveSite::from_html(options, root, directory, href, &decode_text(&bytes), Some(no_scrolling), width, height)))
     }
 
@@ -702,4 +711,18 @@ fn nodes_and_self(dom: &Dom, n: ElementId) -> Vec<ElementId> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::file_href;
+
+    #[test]
+    fn a_files_address_has_three_slashes_on_every_system() {
+        assert_eq!(file_href(r"C:\site\workbench.html"), "file:///C:/site/workbench.html");
+        assert_eq!(file_href("C:/site/workbench.html"), "file:///C:/site/workbench.html");
+        // macOS and Linux: the path's own slash is the third.
+        assert_eq!(file_href("/Users/me/site/workbench.html"), "file:///Users/me/site/workbench.html");
+        assert_eq!(file_href(r"\Users\me\site\workbench.html"), "file:///Users/me/site/workbench.html");
+    }
 }
