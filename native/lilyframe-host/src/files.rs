@@ -144,7 +144,8 @@ pub fn operate(op: &str, arg: &str) -> Option<String> {
     let done = |r: std::io::Result<()>| Some(r.map(|_| "{}".to_string()).unwrap_or_else(error));
     match op {
         "fs.available" => Some("1".into()),
-        "fs.home" => std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).ok(),
+        // The user's own folder (LILYFRAME_HOME in its place: a test's, a portable install's).
+        "fs.home" => ["LILYFRAME_HOME", "USERPROFILE", "HOME"].iter().find_map(|v| std::env::var(v).ok().filter(|p| !p.is_empty())),
         "fs.stat" => Some(stat(&path_of(arg))),
         "fs.readdir" => Some(readdir(&path_of(arg))),
         "fs.read" => Some(match fs::read(path_of(arg)) {
