@@ -91,6 +91,8 @@ impl Compilation {
         node.strut = Some(Box::new(self.strut_of(&p)));
         node.cursor = p.cursor.clone().unwrap_or_default();
         node.no_pointer = p.pointer_none || !p.visible;
+        // Its mix-blend-mode, as an element's (a duotone's tint: ::after { background: ...; mix-blend-mode: multiply }).
+        node.blend = p.mix_blend;
         let node = self.tree.add_node(node);
         // Its url() images among its text, each a box of its natural size on the baseline (Chromium's anonymous image;
         // the C# host's 72060ac9).

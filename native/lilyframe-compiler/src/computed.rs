@@ -233,6 +233,12 @@ pub struct Computed {
     pub text_shadows: Option<std::rc::Rc<Vec<Shadow>>>,
     /// Its filter (not inherited): drawn as a layer through its colour matrix, its opacity() its group opacity.
     pub filter: Option<std::rc::Rc<crate::filter::Filter>>,
+    /// Its backdrop-filter (not inherited): what is under its border box drawn through it, under the element.
+    pub backdrop_filter: Option<std::rc::Rc<crate::filter::Filter>>,
+    /// Its mix-blend-mode (not inherited): 0 normal, else the bundle's BLEND byte (1 multiply … 15 luminosity).
+    pub mix_blend: u8,
+    /// Another clip-path shape than one that leaves nothing (not inherited): drawn as a layer through its coverage.
+    pub clip_path: Option<std::rc::Rc<crate::clip_path::ClipPath>>,
     pub border_style_top: String,
     pub border_style_right: String,
     pub border_style_bottom: String,
@@ -426,6 +432,9 @@ impl Computed {
             caret_color: None,
             clip_empty: false,
             clip_path_empty: false,
+            clip_path: None,
+            backdrop_filter: None,
+            mix_blend: 0,
             list_style_image: None,
             mask_image: None,
             mask_size: None,

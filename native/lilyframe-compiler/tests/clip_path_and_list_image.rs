@@ -19,9 +19,10 @@ fn an_inset_of_half_or_more_hides_the_box_and_what_is_in_it() {
          #point { clip-path: polygon(0px 0px, 0px 0px, 0px 0px); }\
          #shown { clip-path: inset(10%); }\
          #star { clip-path: polygon(50% 0, 100% 100%, 0 100%); }\
+         #url { clip-path: url(#squircle); }\
          </style></head><body>\
          <p id=\"hidden\">Skip to <b id=\"bold\">content</b></p><p id=\"across\">across</p><p id=\"point\">point</p>\
-         <p id=\"shown\">shown</p><p id=\"star\">star</p>\
+         <p id=\"shown\">shown</p><p id=\"star\">star</p><p id=\"url\">url</p>\
          </body></html>",
         CompileOptions { best_effort: true, ..CompileOptions::default() },
     );
@@ -32,7 +33,11 @@ fn an_inset_of_half_or_more_hides_the_box_and_what_is_in_it() {
     // The text inside it hidden too.
     assert_eq!(text_rgba(&page, "bold") & 0xFF, 0);
     // A shape that leaves something: drawn unclipped, reported.
-    assert_eq!(page.elements.iter().filter(|e| e.not_drawn.iter().any(|n| n == "clip-path")).count(), 2);
+    // A shape that leaves something: a layer through it (the C# host's 9f49e900); url() alone reported.
+    let boxed = |id: &str| &page.tree[page.tree.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap()];
+    assert!(boxed("shown").clip_path.is_some() && boxed("star").clip_path.is_some());
+    assert!(boxed("hidden").clip_path.is_none());
+    assert_eq!(page.elements.iter().filter(|e| e.not_drawn.iter().any(|n| n == "clip-path")).count(), 1);
 }
 
 #[test]

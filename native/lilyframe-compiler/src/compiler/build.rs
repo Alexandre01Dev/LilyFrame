@@ -223,6 +223,10 @@ impl Compilation {
         if shadows.is_some() && style.rgba & 0xFF == 0 {
             style.rgba = FILL_MARKER;
         }
+        // A backdrop-filter on a transparent box too: the fill command is where its layer, and its backdrop, are drawn.
+        if !inside && !none && c.backdrop_filter.is_some() && style.rgba & 0xFF == 0 {
+            style.rgba = FILL_MARKER;
+        }
         // Its strut's line height as a number, zero included: line-height: 0 is not normal.
         style.line_height_unit = line_height_unit(c.line_height_kind);
         let mut node = Node::new(style);
@@ -259,6 +263,12 @@ impl Compilation {
                 Some(f) if f.drawn => Some(f.to_filter(c.color).unwrap_or_default()),
                 Some(f) => f.to_filter(c.color),
                 None => None,
+            };
+            node.clip_path = if none { None } else { c.clip_path.as_deref().cloned().map(Box::new) };
+            node.blend = if none { 0 } else { c.mix_blend };
+            node.backdrop = match c.backdrop_filter.as_deref() {
+                Some(f) if !none => Some(Box::new(crate::node::Backdrop { filter: f.to_filter(c.color).unwrap_or_default(), opacity: f.opacity })),
+                _ => None,
             };
             // background-clip as the host paints it (text: as border-box, reported).
             node.background_clip = match c.background_clip.as_deref() {
