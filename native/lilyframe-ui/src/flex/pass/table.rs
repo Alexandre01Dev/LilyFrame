@@ -837,6 +837,17 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         )
     }
 
+    /// Whether `node` is text of white space only, kept or not, and some: no flex or grid item (CSS Flexbox 1 §4;
+    /// Edge 158, WPT css-flexbox `whitespace-in-flexitem-001`, `white-space: pre`). An empty text, as a host shows an
+    /// empty form field, keeps its line.
+    pub(super) fn white_space_only(&self, node: u32) -> bool {
+        matches!(
+            self.measurer.as_ref().and_then(|measurer| measurer.inline_content(NodeId(node))),
+            Some(InlineContent::Text { text, .. })
+                if !text.is_empty() && text.bytes().all(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0c))
+        )
+    }
+
     /// Whether `node` is text of collapsible white space only, which table parts ignore around them (CSS 2.1
     /// §17.2.1).
     fn blank(&self, node: u32) -> bool {

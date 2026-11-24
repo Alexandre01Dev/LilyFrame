@@ -10638,3 +10638,23 @@ fn an_absolute_stretch_width_fills_from_the_static_position() {
     let rect = rects_of(&document, &ids)[1];
     assert_eq!((rect.0, rect.2), (7.0, 50.0));
 }
+
+/// Text of white space only makes no flex item, even preserved (CSS Flexbox 1 §4; Edge 158, WPT css-flexbox
+/// `whitespace-in-flexitem-001`): a 30 wide box and a tab with `white-space: pre` in a 200 wide row with
+/// `space-around` put the box alone at 85.
+#[test]
+fn white_space_only_text_makes_no_flex_item() {
+    use crate::text::WhiteSpace;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut row = sized(200.0, 20.0);
+    row.layout.justify_content = flex::JustifyContent::SpaceAround;
+    let mut spaces = text_leaf(Style::default(), font, &mut text, " \t ");
+    spaces.text.as_mut().unwrap().style.white_space = WhiteSpace::Pre;
+    let ids = apply(
+        &mut document,
+        &[insert(None, row), insert(Some(0), sized(30.0, 10.0)), insert(Some(0), spaces)],
+        &text,
+    );
+    assert_eq!(rects_of(&document, &ids)[1].0, 85.0);
+}
