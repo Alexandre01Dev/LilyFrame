@@ -61,6 +61,10 @@ pub enum ItemKind {
     /// Inside a layer opened with `DrawList::push_mask_layer` (`begin_masked_content`): what was drawn in it before is
     /// the mask (glyphs as coverage, a picture's alpha), what follows to its end is shown only through it. Not a quad.
     LayerMask = 6,
+    /// CSS backdrop-filter (`DrawList::add_backdrop`): what was drawn before under `rect`, through its filter
+    /// (`DrawList::filters`[texture - 1]), drawn back within `rect` (its corners rounded: `radius` at the top,
+    /// `bottom_radius` at the bottom) at its alpha (in `thickness`). Not a quad.
+    Backdrop = 7,
 }
 
 impl ItemKind {
@@ -69,6 +73,10 @@ impl ItemKind {
         matches!(self, ItemKind::LayerBegin | ItemKind::LayerEnd | ItemKind::LayerMask)
     }
 }
+
+/// How a layer's picture blends with what is under it (CSS mix-blend-mode), as the bundle's BLEND byte and UI shader
+/// mode 10 number them: 0 normal, 1 multiply … 15 luminosity. A LayerBegin carries it in `uv.x` (FrogUI's UIBlendMode).
+pub type BlendMode = u8;
 
 /// One quad (64 bytes, the C ABI's `lfh_draw_item`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -111,6 +119,10 @@ pub struct DrawList {
     /// Whether each open layer was pushed with a filter (an empty one included), and how many of them are open.
     layer_filtered: Vec<bool>,
     filtered_layers: u32,
+    /// Whether the list holds a backdrop (`add_backdrop`) or a layer pushed with a blend mode (`push_blend_layer`): the
+    /// renderer then draws the page into a target of its own, to read what is under them.
+    pub has_backdrops: bool,
+    pub has_blends: bool,
 }
 
 impl DrawList {
@@ -128,6 +140,8 @@ impl DrawList {
             filters: Vec::new(),
             layer_filtered: Vec::new(),
             filtered_layers: 0,
+            has_backdrops: false,
+            has_blends: false,
         }
     }
 
@@ -144,6 +158,8 @@ impl DrawList {
         self.filters.clear();
         self.layer_filtered.clear();
         self.filtered_layers = 0;
+        self.has_backdrops = false;
+        self.has_blends = false;
     }
 
     /// Whether what is drawn now is inside a layer pushed with a filter, an empty one included (CSS's filter, any function):
@@ -167,6 +183,72 @@ impl DrawList {
     /// the layer into a target grown by how far they reach and filters that picture step by step (on an engine without
     /// the blur pass, UI shader mode 8, only its colours). FrogUI's DrawList.PushLayer(alpha, UIFilter).
     pub fn push_layer_filtered(&mut self, alpha: f32, filter: Option<&NodeFilter>) {
+        self.push_layer_as(alpha, filter, false);
+    }
+
+    /// `push_layer_filtered` drawn into a target of its own whatever it holds (never folded into its items): what it holds
+    /// becomes one picture first, as inside a mask layer, whose masked part multiplies that picture by the mask once (CSS
+    /// clip-path: the element and all it holds, through the shape). FrogUI's DrawList.PushIsolatedLayer (9f49e900).
+    pub fn push_isolated_layer(&mut self, alpha: f32, filter: Option<&NodeFilter>) {
+        self.push_layer_as(alpha, filter, true);
+    }
+
+    /// `push_isolated_layer` whose picture blends with what is under it (CSS mix-blend-mode, `blend` 1 to 15) instead of
+    /// covering it: the renderer copies what is under the layer beside its picture and blends the two (UI shader mode
+    /// 10); on an engine without it, laid over as usual. Its text drawn in grayscale, as in a filtered layer (FrogUI's
+    /// DrawList.PushBlendLayer, 75fb4adb).
+    pub fn push_blend_layer(&mut self, alpha: f32, filter: Option<&NodeFilter>, blend: BlendMode) {
+        self.push_layer_as(alpha, filter, true);
+        if blend != 0 {
+            if let Some(begin) = self.items.last_mut() {
+                begin.uv.x = f32::from(blend);
+            }
+            self.has_blends = true;
+            if self.layer_filtered.pop() != Some(true) {
+                self.filtered_layers += 1;
+            }
+            self.layer_filtered.push(true);
+        }
+    }
+
+    /// The blend mode a LayerBegin was pushed with (0 normal).
+    pub fn blend_of(item: &Item) -> BlendMode {
+        if item.kind == ItemKind::LayerBegin { item.uv.x.clamp(0.0, 15.0) as BlendMode } else { 0 }
+    }
+
+    /// Whether a LayerBegin was pushed isolated (`push_isolated_layer`, `push_blend_layer`): a target whatever it holds.
+    pub fn is_isolated(item: &Item) -> bool {
+        item.kind == ItemKind::LayerBegin && item.radius > 0.0
+    }
+
+    /// CSS backdrop-filter: what was drawn before under `rect` (since the layer it is drawn in began, or the one around it
+    /// when it is the first thing in its element's own layer), through `filter`, its edges mirrored (only what is under the
+    /// box is filtered, as Chromium does), drawn back within the box at `alpha`, its corners rounded. The renderer draws
+    /// the page into a target to read it back; on an engine without the mirrored blur (UI shader mode 9) nothing is
+    /// drawn (FrogUI's DrawList.AddBackdrop, db85b9ba).
+    pub fn add_backdrop(&mut self, rect: Rect, filter: &NodeFilter, alpha: f32, corner: f32, bottom_corner: Option<f32>) {
+        if rect.is_empty() || alpha <= 0.0 {
+            return;
+        }
+        self.has_layers = true;
+        self.has_backdrops = true;
+        self.filters.push(filter.clone());
+        let (clip, matrix) = (self.current, (self.current_matrix + 1) as u32);
+        self.items.push(Item {
+            kind: ItemKind::Backdrop,
+            rgba: 0,
+            rect,
+            uv: Rect::default(),
+            radius: corner,
+            bottom_radius: bottom_corner.unwrap_or(corner),
+            thickness: alpha.clamp(0.0, 1.0),
+            texture: self.filters.len() as u32,
+            clip,
+            matrix,
+        });
+    }
+
+    fn push_layer_as(&mut self, alpha: f32, filter: Option<&NodeFilter>, isolated: bool) {
         let mut filter_index = 0u32;
         let drawn = |f: &&NodeFilter| !f.is_empty() && !(f.is_color_only() && f.color_matrix().is_none_or(|m| m.is_identity()));
         if let Some(f) = filter.filter(drawn) {
@@ -185,7 +267,8 @@ impl DrawList {
             rgba: 0,
             rect: Rect::default(),
             uv: Rect::default(),
-            radius: 0.0,
+            // 1: isolated (push_isolated_layer), a target whatever it holds.
+            radius: if isolated { 1.0 } else { 0.0 },
             bottom_radius: 0.0,
             thickness: alpha.clamp(0.0, 1.0),
             texture: filter_index,

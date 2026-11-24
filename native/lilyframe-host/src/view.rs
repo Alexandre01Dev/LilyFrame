@@ -288,6 +288,8 @@ pub struct View {
     pub(crate) box_bars: HashMap<usize, (Scrollbar, Scrollbar)>,
     pub(crate) scrollports: HashMap<usize, (Rect, Rect)>,
     pub box_geometry: Vec<(usize, Geometry, Geometry, Rect)>,
+    /// The clip-path coverage textures made, the oldest first (the last 48 kept).
+    clip_textures: std::collections::VecDeque<String>,
     pub(crate) box_drag: Option<(usize, bool, f32, f64)>,
     /// The node the keys scroll from (the last pressed; the C# host's b81b94c1): its innermost box that scrolls that way
     /// moves before the page.
@@ -644,6 +646,7 @@ impl View {
             box_bars: HashMap::new(),
             scrollports: HashMap::new(),
             box_geometry: Vec::new(),
+            clip_textures: std::collections::VecDeque::new(),
             box_drag: None,
             keys_scroll_from: None,
             precise_phase: (0, 0),
@@ -1878,6 +1881,8 @@ impl View {
                 && r.x <= bounds.x + bounds.w + CULL_MARGIN
         };
         let (mut clips, mut matrices, mut layers) = (0usize, 0usize, 0usize);
+        // How many layers each open box pushed (two for a clip-path: its mask layer, then the box inside it).
+        let mut layer_pushes: Vec<usize> = Vec::new();
         let scale = pixel_scale;
         // Scrolled sideways: what scrolls is moved left once drawn, on whole device pixels; what is fixed in the window
         // (and the window's own box, the scrollbar) stays (`still` keeps their items' and clips' ranges).
@@ -1889,14 +1894,46 @@ impl View {
             // A box faded as a whole (its group opacity): what it draws, one picture at its opacity.
             if let Some(faded) = step.layer {
                 if step.layer_end {
-                    if layers > 0 {
-                        list.pop_layer();
-                        layers -= 1;
+                    for _ in 0..layer_pushes.pop().unwrap_or(1) {
+                        if layers > 0 {
+                            list.pop_layer();
+                            layers -= 1;
+                        }
                     }
                 } else {
                     let node = &self.page.nodes[faded];
-                    list.push_layer_filtered(node.group_opacity.unwrap_or(1.0) as f32, node.filter.as_ref());
-                    layers += 1;
+                    let (alpha, filter, blend) = (node.group_opacity.unwrap_or(1.0) as f32, node.filter.clone(), node.blend);
+                    let (shape, backdrop) = (node.clip_path.clone(), node.backdrop.clone());
+                    let laid = self.doc.box_of(faded).map(|b| {
+                        Rect::new(bounds.x + b.x as f32, bounds.y + b.y as f32 + self.shift(Some(faded)), b.width as f32, b.height as f32)
+                    });
+                    if let (Some(shape), Some(clip_box)) = (shape, laid) {
+                        // A clip-path: the box, and all it holds, one picture (an isolated layer) seen only through the
+                        // shape's coverage in its border box (a mask layer around it; the C# host's 9f49e900).
+                        list.push_mask_layer();
+                        self.paint_clip_shape(host, list, &shape, clip_box, scale);
+                        list.begin_masked_content();
+                        list.push_isolated_layer(alpha, filter.as_ref());
+                        layers += 2;
+                        layer_pushes.push(2);
+                    } else if blend != 0 {
+                        // A mix-blend-mode: the box, and all it holds, one picture blended with what is under it (75fb4adb).
+                        list.push_blend_layer(alpha, filter.as_ref(), blend);
+                        layers += 1;
+                        layer_pushes.push(1);
+                    } else {
+                        list.push_layer_filtered(alpha, filter.as_ref());
+                        layers += 1;
+                        layer_pushes.push(1);
+                    }
+                    // A backdrop-filter: what is under its border box, filtered, the first thing in its layer (its corners
+                    // rounded as its own; db85b9ba).
+                    if let (Some(backdrop), Some(under)) = (backdrop, laid) {
+                        let node = &self.page.nodes[faded];
+                        let k = if node.radii_percent != [0.0; 4] { node.radii_in(under.w as f64, under.h as f64) } else { node.style.radii() };
+                        let (top, bottom) = (k[0] as f32, k[3] as f32);
+                        list.add_backdrop(under, &backdrop.filter, backdrop.opacity as f32, top, (bottom != top).then_some(bottom));
+                    }
                 }
                 continue;
             }
@@ -2049,6 +2086,62 @@ impl View {
         }
         self.frames += 1;
         Ok(())
+    }
+
+    /// A clip-path's coverage drawn in `b` (logical pixels) as white, its alpha the coverage: the shape as an SVG image on
+    /// the box's pixels (from the pixel its left and top edges fall in), rasterized at twice its size under a million
+    /// pixels and averaged (the SVG renderer samples five times down each row), kept as a texture (the last 48). The C#
+    /// host's LilyClipPainter (9f49e900).
+    fn paint_clip_shape(&mut self, host: &mut dyn Host, list: &mut DrawList, shape: &lilyframe_compiler::clip_path::ClipPath, b: Rect, scale: f32) {
+        const KEPT: usize = 48;
+        const LARGEST: i32 = 8192;
+        if b.w <= 0.0 || b.h <= 0.0 || scale <= 0.0 {
+            return;
+        }
+        let (x0, y0) = (f64::from(b.x * scale).floor(), f64::from(b.y * scale).floor());
+        let (x1, y1) = (f64::from(b.right() * scale).ceil(), f64::from(b.bottom() * scale).ceil());
+        let (width, height) = ((x1 - x0) as i32, (y1 - y0) as i32);
+        if width <= 0 || height <= 0 || width > LARGEST || height > LARGEST {
+            return;
+        }
+        let s = f64::from(scale);
+        // In the box's own pixels: the raster starts a fraction of a pixel left of and above the box.
+        let (view_x, view_y) = ((x0 - f64::from(b.x * scale)) / s, (y0 - f64::from(b.y * scale)) / s);
+        let svg = shape.svg(f64::from(b.w), f64::from(b.h), Some((view_x, view_y, f64::from(width) / s, f64::from(height) / s)));
+        let key = format!("clip-path:{width}x{height}:{svg}");
+        let (w, h) = (width as u32, height as u32);
+        let texture = host.texture(&key, w, h, &mut || {
+            let factor = if u64::from(w) * u64::from(h) <= 1_000_000 { 2 } else { 1 };
+            let Some(fine) = crate::svg::render(&svg, w * factor, h * factor) else { return Vec::new() };
+            if factor == 1 {
+                return fine;
+            }
+            // Each 2 × 2 averaged (its alpha; white stays white).
+            let stride = (w * factor * 4) as usize;
+            let mut rgba = vec![0u8; (w * h * 4) as usize];
+            for y in 0..h as usize {
+                for x in 0..w as usize {
+                    let at = 2 * y * stride + 2 * x * 4 + 3;
+                    let sum = u32::from(fine[at]) + u32::from(fine[at + 4]) + u32::from(fine[at + stride]) + u32::from(fine[at + stride + 4]);
+                    let o = (y * w as usize + x) * 4;
+                    rgba[o..o + 4].copy_from_slice(&[255, 255, 255, ((sum + 2) / 4) as u8]);
+                }
+            }
+            rgba
+        });
+        if !self.clip_textures.contains(&key) {
+            self.clip_textures.push_back(key);
+            while self.clip_textures.len() > KEPT {
+                if let Some(old) = self.clip_textures.pop_front() {
+                    host.forget_texture(&old);
+                }
+            }
+        }
+        if texture == 0 {
+            return;
+        }
+        let r = Rect::new((x0 / s) as f32, (y0 / s) as f32, (f64::from(width) / s) as f32, (f64::from(height) / s) as f32);
+        list.image(texture, r, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFF_FFFF);
     }
 
     fn corners(&self, c: &core::PaintCommand, owner: Option<usize>, rect: Rect) -> (f32, f32) {

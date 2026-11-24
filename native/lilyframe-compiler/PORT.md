@@ -36,7 +36,23 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
 
-## Checked (at 72060ac9)
+## Checked (at 349dd915, lf-lily-clip-backdrop)
+
+- srcset with width descriptors and sizes (324aa4bc): `image_choice` (a <picture>'s source, else the img's srcset with
+  its src a 1x candidate where it counts, else its src), `srcset_candidates` (HTML's parser: w, x, h), `source_size` and
+  `size_length` (px, vw, vh, vmin, vmax, em, rem; 100vw without), Chromium's SelectionLogic at a scale of 1; the
+  natural size the file's over the chosen density.
+- clip-path shapes (9f49e900): `clip_path.rs`, the C# LilyClipPath (polygon, circle, ellipse, inset, xywh, rect, path),
+  `resolve_shape_units` (the C# ShapeLengthUnits regex); CLIP_PATH 44 before FILTER.
+- backdrop-filter and -webkit-backdrop-filter (db85b9ba): `node.backdrop`, a fill marker on a transparent box, BACKDROP 45
+  after the filter's props (the steps writer shared with FILTER_STEPS).
+- mix-blend-mode (75fb4adb, 41466609, 349dd915): BLEND 46 after BACKDROP, on pseudo-elements too.
+- Tests: `tests/clip_backdrop_blend.rs` (the C# ClipPathTests, BackdropFilterTests, MixBlendModeTests), `tests/picture.rs`.
+- Against LilyFrameDesktop at 349dd915: lily-tests clippath, backdrop and blend, fx-clip-mask, orig-portfolio-masonry,
+  tw3-ecommerce, tw3-saas-landing and every earlier page NODE, STAT and MDIA identical (the two big pages' STAT and
+  h5up-stellar's icons as before; lily/unified's FrogLight-only outputs left out); WPT 15,208 identical, none differs.
+
+## Checked before (at 72060ac9)
 
 - @counter-style (72060ac9): `Rule::CounterStyle`, `Cascade::counter_styles` (the last of a name wins, in its place;
   none, decimal, disc and the CSS-wide keywords passed over); `compiler/counter_styles.rs` as the C#
