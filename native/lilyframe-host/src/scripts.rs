@@ -471,8 +471,10 @@ impl Scripts {
         if !simple(&before) || !simple(after) || !before.chars().any(|c| c.to_uppercase().ne(c.to_lowercase())) {
             return false;
         }
+        // As the compiler's text leaf takes it: its Arabic letters in their joined forms.
+        let after = lilyframe_compiler::arabic::shape(after);
         if before != after {
-            view.page.nodes[leaf].text = Some(after.to_owned());
+            view.page.nodes[leaf].text = Some(after.into_owned());
             view.doc.text_changed(&view.page, leaf);
             self.texts_in_place += 1;
         }

@@ -329,6 +329,15 @@ As the C# host since 4e8b440d, e9973449, 421d29ed, 1a33e6d0, 0693f6fb, f8936d9f 
   before the context, outside its transformation and its layer. The composite quad is drawn in shader mode 6 (a
   premultiplied picture, texture × colour as it is; engine f684537, the C# host's 2ff21a71): in mode 0, text drawn as
   Edge (ui_lcd.frag) premultiplied the layer's colour again, a card at opacity 0.4 coming out at 0.16.
+- **Text decorations** (the C# host's e44dbf9b): underline, overline and line-through, placed as Edge 158 places them
+  (`View::paint_glyphs`): with s the size, t = max(1, s/10), a thickness of max(1, ⌊t⌋) and a the document font's
+  ascent rounded (`Document::ascent_of`), the underline's top at the baseline + ⌈t/2⌉, the overline's at the baseline
+  − a − the thickness, the line-through's at round(baseline − a/3 − t/2); the underline and the overline leave a gap
+  where a glyph's box crosses them, the thickness on each side (skip-ink, `skipping_ink`); in the text style's
+  `decoration_rgba` (bundle prop DECORATION_RGBA 39) when not 0, else the text's colour.
+- **Arabic shaping** (the C# host's 365e63fc): the compiler gives a text leaf's Arabic letters their contextual
+  presentation forms (`lilyframe_compiler::arabic`), so the text drawn a character at a time joins; a text a script
+  changes in place is shaped the same (`Scripts::in_place`). Still in logical order (the core's bidi will order it).
 - **Boxes of the page that scroll** (overflow auto or scroll; the C# host's 90a02fdd): the wheel over one moves the
   innermost under the pointer that can still go that way (`View::box_wheel`: a notch as the window's, from its
   scrollport's height; a precise scroll's pixels; the sideways wheel too), then the next one out and the page (scroll

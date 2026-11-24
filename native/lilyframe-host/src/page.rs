@@ -14,6 +14,11 @@ pub struct TextStyle {
     pub line_height: f64,
     pub letter_spacing: f64,
     pub underline: bool,
+    /// A line over each text line (text-decoration: overline), and one through it (line-through), drawn by the host.
+    pub overline: bool,
+    pub line_through: bool,
+    /// The lines' colour (the decorating box's text-decoration-color, bundle prop DECORATION_RGBA), 0 for the text's own.
+    pub decoration_rgba: u32,
     /// The face, as the page's face resolver names it; empty for the page's own font.
     pub face: String,
 }
@@ -336,6 +341,8 @@ pub mod prop {
     pub const FILTER: u16 = 37;
     /// How far an element's background reaches: a byte (format 13 too; an older reader skips it).
     pub const BACKGROUND_CLIP: u16 = 38;
+    /// Format 13 too: a text leaf's lines' colour when it is not its text's (four bytes).
+    pub const DECORATION_RGBA: u16 = 39;
     pub const COUNT: usize = 28;
 }
 
@@ -366,12 +373,18 @@ fn easing(r: &mut Reader) -> Option<lilyframe_compiler::motion::Easing> {
 }
 
 fn text_style(r: &mut Reader) -> Option<TextStyle> {
+    let (font_size, rgba, line_height, letter_spacing) = (r.f64()?, r.u32()?, r.f64()?, r.f64()?);
+    // Its lines (format 13: 1 under, 2 over, 4 through; an older bundle wrote 1 for the underline alone).
+    let lines = r.u8()?;
     Some(TextStyle {
-        font_size: r.f64()?,
-        rgba: r.u32()?,
-        line_height: r.f64()?,
-        letter_spacing: r.f64()?,
-        underline: r.u8()? != 0,
+        font_size,
+        rgba,
+        line_height,
+        letter_spacing,
+        underline: lines & 1 != 0,
+        overline: lines & 2 != 0,
+        line_through: lines & 4 != 0,
+        decoration_rgba: 0,
         face: r.str()?,
     })
 }
@@ -628,6 +641,8 @@ impl Node {
                 self.filter = Some(lilyframe_compiler::filter::ColorMatrix(m));
             }
             prop::BACKGROUND_CLIP => self.background_clip = r.u8()?,
+            // After TEXT_STYLE: its lines' colour, part of the text style (compared and copied with it).
+            prop::DECORATION_RGBA => self.text_style.decoration_rgba = r.u32()?,
             prop::RADIO => self.form.get_or_insert_with(Default::default).radio = Some(text()?),
             prop::LABEL_FOR => self.form.get_or_insert_with(Default::default).label_for = Some(text()?),
             _ => {}
@@ -1277,7 +1292,13 @@ impl Page {
             // Only its colour or its underline (a hover's): the core measures nothing again (the underline is the host's).
             let colour_only = text
                 && !differing.contains(&prop::TEXT)
-                && TextStyle { rgba: current.text_style.rgba, underline: current.text_style.underline, ..value.text_style.clone() }
+                && TextStyle {
+                    rgba: current.text_style.rgba,
+                    underline: current.text_style.underline,
+                    overline: current.text_style.overline,
+                    line_through: current.text_style.line_through,
+                    ..value.text_style.clone()
+                }
                     == current.text_style;
             let recoloured = colour_only && value.text_style.rgba != current.text_style.rgba;
             let text = text && !colour_only;

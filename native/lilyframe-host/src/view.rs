@@ -2365,6 +2365,11 @@ impl View {
             }
         }
         let glyphs = self.doc.glyphs_of(c).to_vec();
+        // Its lines (underline, overline, line-through), and an underlined or overlined line's glyphs where they are
+        // drawn: those lines leave a gap where their ink crosses them.
+        let decorated =
+            owner.map(|n| &self.page.nodes[n].text_style).filter(|t| t.underline || t.overline || t.line_through).cloned();
+        let mut inks: Option<Vec<Rect>> = decorated.as_ref().filter(|t| t.underline || t.overline).map(|_| Vec::new());
         let (mut at, mut glyph_index) = (0usize, 0usize);
         for placed in glyphs {
             let character = line.as_ref().and_then(|l| l.glyphs.get(glyph_index).copied()).unwrap_or(at);
@@ -2381,7 +2386,11 @@ impl View {
                 }
                 let (k, texture, uv) = (1.0 / turned_scale, g.texture, g.uv);
                 let chosen = selected.is_some_and(|(s, e)| character >= s && character < e);
-                list.glyph(texture, Rect::new(pen + g.bearing_x * k, baseline - g.bearing_y * k, g.width * k, g.height * k), uv, if chosen { selected_color } else { rgba });
+                let rect = Rect::new(pen + g.bearing_x * k, baseline - g.bearing_y * k, g.width * k, g.height * k);
+                list.glyph(texture, rect, uv, if chosen { selected_color } else { rgba });
+                if let Some(inks) = inks.as_mut() {
+                    inks.push(rect);
+                }
                 continue;
             } else {
                 let Some((g, x)) = host.place_glyph(&file, size, placed.codepoint, pen) else {
@@ -2395,14 +2404,32 @@ impl View {
             let (rect, g) = rect;
             let chosen = selected.is_some_and(|(s, e)| character >= s && character < e);
             list.glyph(g.texture, rect, g.uv, if chosen { selected_color } else { rgba });
+            if let Some(inks) = inks.as_mut() {
+                inks.push(rect);
+            }
         }
-        if let Some(n) = owner
-            && self.page.nodes[n].text_style.underline
-        {
-            let size = self.page.nodes[n].text_style.font_size as f32;
-            let thickness = round(size / 14.0).max(1.0);
-            let y = baseline + round(size * 0.1).max(1.0);
-            list.rect(Rect::new(round(self.bounds.x + c.rect.x), y, c.rect.width, thickness), rgba, 0.0, None);
+        if let Some(t) = decorated {
+            // As Edge 158 places them (the C# host's e44dbf9b, measured in Arial, Times New Roman, Segoe UI and Georgia
+            // from 14 to 32 px): a tenth of the size thick (at least one pixel, whole pixels), the underline half of that
+            // below the baseline (rounded up), the overline just over the font's ascent, the line-through a third of the
+            // ascent over the baseline less half its thickness.
+            let size = t.font_size as f32;
+            let exact = (size / 10.0).max(1.0);
+            let thickness = exact.floor().max(1.0);
+            let ascent = round(self.doc.ascent_of(c.font) as f32);
+            let x = round(self.bounds.x + c.rect.x);
+            // In the decorating box's colour (text-decoration-color), else the text's.
+            let color = if t.decoration_rgba != 0 { t.decoration_rgba } else { rgba };
+            let inks = inks.as_deref();
+            if t.underline {
+                skipping_ink(list, x, c.rect.width, baseline + (exact / 2.0).ceil(), thickness, inks, color);
+            }
+            if t.overline {
+                skipping_ink(list, x, c.rect.width, baseline - ascent - thickness, thickness, inks, color);
+            }
+            if t.line_through {
+                list.rect(Rect::new(x, round(baseline - ascent / 3.0 - exact / 2.0), c.rect.width, thickness), color, 0.0, None);
+            }
         }
     }
 
@@ -2937,4 +2964,29 @@ fn pixel_apart(a: &str, b: &str, address: &str) -> bool {
         Some((w.parse().ok()?, h.parse().ok()?))
     };
     matches!((size(a), size(b)), (Some(x), Some(y)) if (x.0 - y.0).abs() <= 1 && (x.1 - y.1).abs() <= 1)
+}
+
+/// An underline or an overline leaving a gap where a glyph's ink crosses it, its thickness on each side
+/// (text-decoration-skip-ink: auto, Chromium's default; the ink taken as the glyph's bitmap). The C# host's
+/// `SkippingInk` (e44dbf9b).
+fn skipping_ink(list: &mut DrawList, x: f32, width: f32, y: f32, thickness: f32, inks: Option<&[Rect]>, rgba: u32) {
+    let end = x + width;
+    let mut x = x;
+    if let Some(inks) = inks {
+        let mut crossing: Vec<&Rect> = inks.iter().filter(|i| i.y < y + thickness && i.y + i.h > y).collect();
+        crossing.sort_by(|a, b| a.x.total_cmp(&b.x));
+        for ink in crossing {
+            let (from, to) = (ink.x - thickness, ink.x + ink.w + thickness);
+            if from > x {
+                list.rect(Rect::new(x, y, from.min(end) - x, thickness), rgba, 0.0, None);
+            }
+            x = x.max(to);
+            if x >= end {
+                return;
+            }
+        }
+    }
+    if end > x {
+        list.rect(Rect::new(x, y, end - x, thickness), rgba, 0.0, None);
+    }
 }

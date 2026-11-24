@@ -36,7 +36,27 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
 
-## Checked (at cb1285f7)
+## Checked (at e44dbf9b)
+
+- Arabic shaping (365e63fc): a text leaf's text goes through `arabic::shape` first (before text-transform): with a
+  character of U+0600-U+06FF, each letter takes its presentation form (Forms-B, Forms-A for the Persian and Urdu
+  letters), isolated, final, initial or medial as it joins its neighbours (the transparent marks skipped; tatweel and ZWJ
+  join both ways), lam then alef their ligature (final when the lam joins the letter before; the marks between kept
+  after it). Other text unchanged (borrowed); fields untouched; still in logical order. Tests: `arabic.rs`'s (the C#
+  ArabicShapingTests' cases), `tests/text_decoration.rs` (a compiled Arabic text).
+- Text decorations (e44dbf9b): overline and line-through propagate as underline (Computed's `overline_own`,
+  `overline_inherited`, `line_through_own`, `line_through_inherited`, compared by states with underline), no longer
+  reported; text-decoration-color and its -webkit- alias are paint (`decoration_color`, None for currentcolor; the
+  shorthand takes its colour or currentcolor); `decoration_inherited_rgba` the decorating box's colour; a text leaf's
+  `TextStyle::{overline, line_through, decoration_rgba}` (its own lines' colour, else the inherited one, faded as its
+  text; 0 when it is the text's). Bundle: the text style's line byte bits (1 under, 2 over, 4 through), prop
+  DECORATION_RGBA (39) after TEXT_STYLE when not 0. Tests: `tests/text_decoration.rs` (the C# TextDecorationTests).
+- Against LilyFrameDesktop at e44dbf9b: a text decoration page (the three lines in Arial, Times New Roman, Segoe UI and Georgia from 14 to 32 px,
+  colours, the -webkit- shorthand, a decorated box's colour over a span, opacity, links, a :hover), an Arabic page
+  (Arabic, Persian, Urdu, lam-alef, marks, mixed text) and the corpus's 63 other pages NODE, STAT and MDIA identical (the
+  two big pages' STAT as before); WPT 14,790 pages identical, none differs.
+
+## Checked before (at cb1285f7)
 
 - List markers (CSS Lists 3, as Chromium lays out ::marker): a list item's marker compiled into its first line, a node
   named "::marker", not selectable. disc, circle and square are shapes: an inline-block (offset + 1) / 2 wide, offset

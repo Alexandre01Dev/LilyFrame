@@ -95,6 +95,8 @@ pub fn platform_font_file(path: &str) -> String {
 
 struct FontEntry {
     size: f64,
+    /// Its face's ascent at its size (where its text's lines go).
+    ascent: f64,
     font: *mut core::TextFont,
     number: u32,
     characters: BTreeSet<u32>,
@@ -285,6 +287,12 @@ impl Document {
         self.by_size.values().find(|e| e.number == number).map(|e| e.size).unwrap_or(16.0)
     }
 
+    /// The ascent of the document font a text command names (its face's, at its size): where its lines go (the C# host's
+    /// `AscentOf`; 0.9 of its size for a font not known).
+    pub fn ascent_of(&self, number: u32) -> f64 {
+        self.by_size.values().find(|e| e.number == number).map(|e| e.ascent).unwrap_or_else(|| self.font_size_of(number) * 0.9)
+    }
+
     /// The face a document font was made for.
     pub fn font_face_of(&self, number: u32) -> &str {
         self.by_size.iter().find(|(_, e)| e.number == number).map(|(k, _)| k.0.as_str()).unwrap_or("")
@@ -353,7 +361,7 @@ impl Document {
             unsafe { core::lf_ui_text_font_destroy(old.font) };
             old.nodes
         });
-        self.by_size.insert(key, FontEntry { size, font, number, characters, nodes: nodes.unwrap_or_default() });
+        self.by_size.insert(key, FontEntry { size, ascent: ascent.abs(), font, number, characters, nodes: nodes.unwrap_or_default() });
         Ok(())
     }
 

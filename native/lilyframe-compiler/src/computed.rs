@@ -171,6 +171,15 @@ pub struct Computed {
     pub radii_percent: UiCorners,
     pub underline_own: bool,
     pub underline_inherited: bool,
+    /// Overline and line-through, as underline: the element's own, and its ancestors' (they propagate to its text).
+    pub overline_own: bool,
+    pub overline_inherited: bool,
+    pub line_through_own: bool,
+    pub line_through_inherited: bool,
+    /// text-decoration-color (not inherited; None: currentcolor), and the colour of the lines its ancestors give its
+    /// text (the box that decorates paints them in its colour, CSS Text Decoration 3 §2).
+    pub decoration_color: Option<u32>,
+    pub decoration_inherited_rgba: u32,
     pub opacity: f64,
     pub inherited_opacity: f64,
     pub visible: bool,
@@ -321,6 +330,12 @@ impl Computed {
             radii_percent: UiCorners::default(),
             underline_own: false,
             underline_inherited: false,
+            overline_own: false,
+            overline_inherited: false,
+            line_through_own: false,
+            line_through_inherited: false,
+            decoration_color: None,
+            decoration_inherited_rgba: 0,
             opacity: 1.0,
             inherited_opacity: 1.0,
             visible: true,
@@ -426,6 +441,13 @@ impl Computed {
         c.selection_text = parent.selection_text;
         c.cursor = parent.cursor.clone();
         c.underline_inherited = parent.underline_inherited || parent.underline_own;
+        c.overline_inherited = parent.overline_inherited || parent.overline_own;
+        c.line_through_inherited = parent.line_through_inherited || parent.line_through_own;
+        c.decoration_inherited_rgba = if parent.underline_own || parent.overline_own || parent.line_through_own {
+            parent.decoration_color.unwrap_or(parent.color)
+        } else {
+            parent.decoration_inherited_rgba
+        };
         c.inherited_opacity = parent.group_opacity();
         c.caret_color = parent.caret_color;
         c.border_collapse = parent.border_collapse;

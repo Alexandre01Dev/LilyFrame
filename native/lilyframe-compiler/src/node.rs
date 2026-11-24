@@ -56,6 +56,12 @@ pub struct TextStyle {
     pub letter_spacing: f64,
     pub face: Option<String>,
     pub underline: bool,
+    /// A line over each text line (text-decoration: overline), drawn by the host.
+    pub overline: bool,
+    /// A line through each text line (text-decoration: line-through), drawn by the host over the text.
+    pub line_through: bool,
+    /// The lines' colour (the decorating box's text-decoration-color), 0 for the text's own.
+    pub decoration_rgba: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

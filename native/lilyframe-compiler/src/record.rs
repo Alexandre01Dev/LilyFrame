@@ -47,6 +47,8 @@ pub mod prop {
     pub const FILTER: u16 = 37;
     /// How far an element's background reaches: a byte, 1 its padding box, 2 its content box (format 13 too).
     pub const BACKGROUND_CLIP: u16 = 38;
+    /// Format 13 too: a text leaf's lines' colour when it is not its text's (four bytes), skipped by older readers.
+    pub const DECORATION_RGBA: u16 = 39;
 }
 
 /// .NET's `BinaryWriter`, little-endian.
@@ -105,6 +107,9 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
     if let Some(text) = &n.text {
         add(prop::TEXT, &|b| b.raw(text.as_bytes()));
         add(prop::TEXT_STYLE, &|b| text_style(b, &n.text_style));
+        if n.text_style.decoration_rgba != 0 {
+            add(prop::DECORATION_RGBA, &|b| b.u32(n.text_style.decoration_rgba));
+        }
     }
     if let Some(strut) = &n.strut {
         add(prop::STRUT, &|b| text_style(b, strut));
@@ -430,7 +435,8 @@ fn text_style(b: &mut Writer, t: &TextStyle) {
     b.u32(t.rgba);
     b.f64(t.line_height);
     b.f64(t.letter_spacing);
-    b.u8(t.underline as u8);
+    // Its lines (format 13: 1 under, 2 over, 4 through; a reader of the underline alone took any bit as it).
+    b.u8(t.underline as u8 | (t.overline as u8) << 1 | (t.line_through as u8) << 2);
     b.str(t.face.as_deref());
 }
 

@@ -590,6 +590,9 @@ impl Compilation {
 
     /// A text leaf in the element's text style: its size, line height, spacing, face, colour, underline.
     pub(crate) fn text_leaf(&mut self, text: &str, c: &Computed) -> NodeId {
+        // Arabic letters in their joined forms (the leaf is laid out and drawn a character at a time).
+        let shaped = crate::arabic::shape(text);
+        let text: &str = &shaped;
         let size = c.font_size;
         let line_height = match c.line_height_kind {
             LineHeightKind::Number => c.line_height,
@@ -636,6 +639,14 @@ impl Compilation {
         };
         // A size of 0 is sent as it is (document ABI 40): no advance but the letter and word spacing, lines of no
         // height when normal or a number. Its font is the face's 1 px one (the host's document keys it so).
+        // Its lines' colour: its element's own lines', else those its ancestors give it; 0 when it is the text's.
+        let own_lines = c.underline_own || c.overline_own || c.line_through_own;
+        let any_lines = own_lines || c.underline_inherited || c.overline_inherited || c.line_through_inherited;
+        let lines = if !any_lines {
+            0
+        } else {
+            fade(if own_lines { c.decoration_color.unwrap_or(c.color) } else { c.decoration_inherited_rgba }, if c.visible { c.group_opacity() } else { 0.0 })
+        };
         let ts = TextStyle {
             font_size: size,
             rgba: color,
@@ -643,6 +654,9 @@ impl Compilation {
             letter_spacing: c.letter_spacing,
             face,
             underline: c.underline_own || c.underline_inherited,
+            overline: c.overline_own || c.overline_inherited,
+            line_through: c.line_through_own || c.line_through_inherited,
+            decoration_rgba: if lines == color { 0 } else { lines },
         };
         let mut n = Node::text(&text, ts, Some(leaf));
         n.name = Some("#text".into());
@@ -764,7 +778,7 @@ impl Compilation {
             line_height,
             letter_spacing: c.letter_spacing,
             face: self.leaf_face(c),
-            underline: false,
+            ..TextStyle::default()
         }
     }
 
