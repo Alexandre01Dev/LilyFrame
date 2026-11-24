@@ -279,7 +279,7 @@ pub struct Compilation {
     pub(crate) hidden_elements: HashSet<ElementId>,
     pub(crate) moved_to_viewport: HashMap<NodeId, (bool, bool)>,
     /// What the viewport was made from: the html element's and the body's overflow and background before it took them.
-    pub(crate) viewport_inputs: HashMap<NodeId, (crate::ui::UiOverflow, u32)>,
+    pub(crate) viewport_inputs: HashMap<NodeId, (crate::ui::UiOverflow, u32, Option<Box<crate::node::Image>>)>,
     pub(crate) pass: Option<states::RestylePass>,
     pub(crate) state_rules: HashMap<ElementId, Vec<usize>>,
     pub(crate) page_state: states::PageState,

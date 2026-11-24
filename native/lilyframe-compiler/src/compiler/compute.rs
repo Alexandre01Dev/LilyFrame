@@ -183,7 +183,16 @@ impl Compilation {
                 (Some(w), Some(h)) if w > 0.0 && h > 0.0 => w / h,
                 _ => view_box_ratio(self.dom[element].attr("viewbox")),
             };
-            if ratio > 0.0 {
+            if ratio > 0.0 && width.is_none() && height.is_none() && s.width.unit == UiLength::Auto.unit && s.height.unit == UiLength::Auto.unit {
+                // A ratio and no size at all (a view box alone): Chromium stretches it across its containing block (CSS 2
+                // §10.3.2's suggestion), its height by the ratio, and its min- and max-content contributions are nothing
+                // (0 by 0 in an inline-block, a float or a table cell; flex items share the line). The C# host's d3979b61.
+                if s.aspect_ratio == 0.0 {
+                    s.aspect_ratio = ratio;
+                }
+                s.width = UiLength::Stretch;
+                self.natural = Some((0.0, 0.0));
+            } else if ratio > 0.0 {
                 if s.aspect_ratio == 0.0 {
                     s.aspect_ratio = ratio;
                 }

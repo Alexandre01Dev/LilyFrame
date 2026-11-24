@@ -2096,7 +2096,7 @@ impl View {
         if let Some(n) = masked {
             list.push_mask_layer();
             let image = self.page.nodes[n].mask.as_deref().cloned().into_iter().collect();
-            self.paint_image_list(host, list, n, image, rect, 0.0, scale, true, None);
+            self.paint_image_list(host, list, n, image, rect, 0.0, scale, true, None, None);
             list.begin_masked_content();
         }
         let (mut fill_top, mut fill_bottom) = (top, bottom);
@@ -2283,12 +2283,19 @@ impl View {
         let (tile_width, tile_height) =
             lilyframe_compiler::gradient::raster_tiles(round(self.bounds.w * scale) as i32, round(self.bounds.h * scale) as i32);
         let placement = Placement { x: -self.bounds.x, y: -self.bounds.y - self.shift(Some(n)), tile_width, tile_height };
-        self.paint_image_list(host, list, n, images, border, radius, scale, false, Some(placement));
+        // The root element's background images (its own, or the body's the compiler moved to it) are the canvas's: painted
+        // over all of it that is seen, the window's area where the page has scrolled to (the C# host's d3979b61).
+        let canvas = (self.page.nodes[self.page.root()].children.first() == Some(&n)).then(|| {
+            let sideways = if self.scrolls() { round(self.scroll_x * scale) / scale } else { 0.0 };
+            Rect::new(self.bounds.x + sideways, self.bounds.y, self.bounds.w, self.bounds.h)
+        });
+        self.paint_image_list(host, list, n, images, border, radius, scale, false, Some(placement), canvas);
     }
 
     /// A node's images drawn in its border box; with `mask`, a mask's picture in white (its alpha the coverage the mask
     /// layer multiplies the background by), without the grey of a picture not there yet. With `placement`, its gradients
-    /// dithered as Edge's GPU raster dithers them (not a mask's).
+    /// dithered as Edge's GPU raster dithers them (not a mask's). The root element's background images are painted over
+    /// `canvas` (the canvas, as much of it as is seen), positioned in its box all the same (CSS Backgrounds 3 §2.11.1).
     #[allow(clippy::too_many_arguments)]
     fn paint_image_list(
         &mut self,
@@ -2301,6 +2308,7 @@ impl View {
         scale: f32,
         mask: bool,
         placement: Option<Placement>,
+        canvas: Option<Rect>,
     ) {
         for image in images {
             // A gradient: drawn at the size it is shown at, as an image without a natural size (its area's).
@@ -2316,7 +2324,7 @@ impl View {
             let parent = self.page.nodes[n].parent.unwrap_or(n);
             let width = self.doc.box_of(parent).map(|b| b.width).unwrap_or(border.w as f64);
             let area = paint::inset(border, &self.page.nodes[n].style, width, !image.is_background);
-            let clip = if image.is_background { border } else { area };
+            let clip = if image.is_background { canvas.unwrap_or(border) } else { area };
             let alpha = round(255.0 * image.alpha.clamp(0.0, 1.0) as f32) as u32;
             if area.w <= 0.0 || area.h <= 0.0 {
                 continue;

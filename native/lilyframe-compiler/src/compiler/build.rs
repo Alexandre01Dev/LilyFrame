@@ -22,7 +22,7 @@ impl Compilation {
         let html = elements[0].node;
         let body = elements.iter().find(|e| e.tag == "body" && self.tree[e.node].parent == Some(html)).map(|e| e.node);
         for n in std::iter::once(html).chain(body) {
-            self.viewport_inputs.insert(n, (self.tree[n].style.overflow, self.tree[n].style.rgba));
+            self.viewport_inputs.insert(n, (self.tree[n].style.overflow, self.tree[n].style.rgba, self.tree[n].background.clone()));
         }
         let from = match body {
             Some(b) if self.tree[html].style.overflow == UiOverflow::Visible => b,
@@ -35,17 +35,31 @@ impl Compilation {
         };
         self.tree[from].style.overflow = UiOverflow::Visible;
         self.moved_to_viewport.insert(from, (true, false));
-        // The canvas: the root's background, or the body's when the root's is transparent.
-        let painted = if self.tree[html].style.rgba & 0xFF != 0 {
-            Some(html)
-        } else {
-            body.filter(|&b| self.tree[b].style.rgba & 0xFF != 0)
+        // The canvas: the root's background, or the body's when the root's is none (a transparent colour and no image;
+        // CSS Backgrounds 3 §2.11.2; the C# host's d3979b61). Its colour is the canvas's; its images are the root
+        // element's, positioned in its box and painted over the whole canvas (the host's view: the root element's
+        // background images). A box with images and no colour has the fill marker for them, which is no colour.
+        let paints = |this: &Self, n: NodeId| {
+            let rgba = this.tree[n].style.rgba;
+            (rgba & 0xFF != 0 && rgba != FILL_MARKER) || this.tree[n].background.is_some()
         };
-        let canvas = painted.map_or(0, |p| self.tree[p].style.rgba);
+        let painted = if paints(self, html) { Some(html) } else { body.filter(|&b| paints(self, b)) };
+        let canvas = match painted {
+            Some(p) if self.tree[p].style.rgba != FILL_MARKER => self.tree[p].style.rgba,
+            _ => 0,
+        };
         if let Some(p) = painted {
+            let images = self.tree[p].background.clone();
             self.tree[p].style.rgba = 0;
             let overflow_moved = self.moved_to_viewport.get(&p).is_some_and(|m| m.0);
             self.moved_to_viewport.insert(p, (overflow_moved, true));
+            if let Some(images) = images {
+                self.tree[p].background = None;
+                self.tree[html].background = Some(images);
+                self.tree[html].style.rgba = FILL_MARKER;
+                let overflow_moved = self.moved_to_viewport.get(&html).is_some_and(|m| m.0);
+                self.moved_to_viewport.insert(html, (overflow_moved, true));
+            }
         }
         CompiledViewport { overflow, scrollbar_width: self.tree[html].style.scrollbar_width, canvas_rgba: canvas, scrollbar }
     }
@@ -165,7 +179,6 @@ impl Compilation {
             && replaced_tags.contains(&tag.as_str())
             && (tag != "object" || self.dom[element].has_attr("data"))
         {
-            let e = &self.dom[element];
             let sized = match tag.as_str() {
                 "img" => self.natural_size(element).is_some(),
                 // An object showing an image: as an img (its data's natural size).
@@ -180,7 +193,9 @@ impl Compilation {
                         && (!is_list_box(&self.dom, element)
                             || self.options.font_metrics.as_ref().and_then(|m| m(&self.face_of(&c), c.font_size)).is_some())
                 }
-                "svg" => !(e.has_attr("viewbox") && !e.has_attr("width") && !e.has_attr("height")),
+                // An outer svg: its width and height attributes, its CSS size and its ratio (one with a view box alone
+                // and an auto size is stretched across its containing block, as in Chromium: `replaced`).
+                "svg" => true,
                 _ => false,
             };
             if !sized {
