@@ -37,7 +37,8 @@ internal sealed class MonospaceMeasurer(string text, NativeTextStyle style, doub
         foreach (string word in words)
         {
             int candidate = current < 0 ? word.Length : current + 1 + word.Length;
-            if (current >= 0 && !style.NoWrap && candidate * Character > limit + 1e-9)
+            // A line holds up to one layout unit more than its room (Chromium's AvailableWidthToFit).
+            if (current >= 0 && !style.NoWrap && Snapped(candidate * Character) > limit + Unit + 1e-9)
             {
                 lines.Add(current);
                 current = word.Length;
@@ -49,9 +50,18 @@ internal sealed class MonospaceMeasurer(string text, NativeTextStyle style, doub
         }
 
         lines.Add(current);
-        double width = lines.Max() * Character;
+        double width = Snapped(lines.Max() * Character);
         return new LayoutSize(width, lines.Count * style.LineHeightPoints);
     }
+
+    /// <summary>Chromium's layout unit, 1/64 px.</summary>
+    private const double Unit = 1.0 / 64;
+
+    /// <summary>
+    /// A line's width rounded up to the layout unit, as Chromium takes a text's width (<c>ShapeResult::SnappedWidth</c>)
+    /// and as the Rust core's text measurement does.
+    /// </summary>
+    private static double Snapped(double width) => Math.Ceiling((width * 64) - 1e-6) / 64;
 }
 
 /// <summary>Loads the parity cases: converted flex.json fixtures, then Fixtures/moss-parity.json.</summary>

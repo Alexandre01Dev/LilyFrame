@@ -41,13 +41,28 @@ impl Length {
         }
     }
 
+    /// Its points, or its percentage of `reference`, in Chromium's layout unit ([`layout_unit`]): the percentage
+    /// taken in floats, as `MinimumValueForLength` does (Edge 158 makes 33.3333 % of 300 99.984375).
     pub(crate) fn resolve(self, reference: Option<f64>) -> Option<f64> {
         match self {
-            Length::Points(value) => Some(value),
-            Length::Percent(value) => reference.map(|reference| reference * value / 100.0),
+            Length::Points(value) => Some(layout_unit(value)),
+            Length::Percent(value) => reference
+                .map(|reference| layout_unit(f64::from(reference as f32 * value as f32 / 100.0))),
             // Auto, or a keyword the layout sizes itself.
             _ => None,
         }
+    }
+}
+
+/// `value` in Chromium's layout unit: taken as a float and truncated to 1/64 px, toward zero (`LayoutUnit(float)`;
+/// Edge 158 lays out `width: 33.999px` 33.984375 wide). Past that unit's range (2^25 px), and when it is not finite,
+/// it stays as it is: the core's coordinate limit is wider and refuses what is too far.
+pub(crate) fn layout_unit(value: f64) -> f64 {
+    const RANGE: f64 = 33_554_432.0;
+    if value.is_finite() && value.abs() < RANGE {
+        f64::from((value as f32 * 64.0).trunc()) / 64.0
+    } else {
+        value
     }
 }
 

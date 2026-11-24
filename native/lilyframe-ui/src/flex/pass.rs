@@ -956,7 +956,7 @@ fn contained(style: &Style, row: bool) -> Option<f64> {
         } else {
             style.contain_intrinsic_height
         } {
-            Length::Points(value) => value.max(0.0),
+            Length::Points(value) => crate::flex::style::layout_unit(value.max(0.0)),
             _ => 0.0,
         }
     })
@@ -4249,7 +4249,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             } else {
                 cross_offset = match align {
                     Align::FlexEnd => cross_free,
-                    Align::Center => cross_free / 2.0,
+                    Align::Center => unit_div(cross_free, 2),
                     // Its baseline on the line's shared baseline; in a column, as Chromium, at the start.
                     Align::Baseline if row => {
                         line_ascent
@@ -4719,7 +4719,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 } else {
                     let offset = match justify.value {
                         Justify::End => free,
-                        Justify::Center => free / 2.0,
+                        Justify::Center => unit_div(free, 2),
                         _ => 0.0,
                     };
                     if justify.safe && offset < 0.0 {
@@ -4966,7 +4966,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let shift = match style.align_content {
             AlignContent::FlexEnd => slack,
             AlignContent::Center | AlignContent::SpaceAround | AlignContent::SpaceEvenly => {
-                slack / 2.0
+                unit_div(slack, 2)
             }
             _ => 0.0,
         };
@@ -5547,21 +5547,31 @@ impl Distribute {
 
 /// Where the first item or line starts and the extra space between neighbours. Negative free space falls back as
 /// CSS Box Alignment says: space-between to start, space-around and space-evenly to *safe* center, which overflows
-/// to start, as Chromium does.
+/// to start, as Chromium does. The shares are in Chromium's layout unit ([`unit_div`]): Edge 158 starts three 40 high
+/// rows of a 200 high grid with space-around at 13.328125, not 13.33.
 fn distribution(alignment: Distribute, free: f64, count: usize) -> (f64, f64) {
     match alignment {
         Distribute::End => (free, 0.0),
-        Distribute::Center => (free / 2.0, 0.0),
-        Distribute::Between if free > 0.0 && count > 1 => (0.0, free / (count - 1) as f64),
+        Distribute::Center => (unit_div(free, 2), 0.0),
+        Distribute::Between if free > 0.0 && count > 1 => (0.0, unit_div(free, count - 1)),
         Distribute::Around if free > 0.0 && count > 0 => {
-            (free / count as f64 / 2.0, free / count as f64)
+            (unit_div(free, 2 * count), unit_div(free, count))
         }
         Distribute::Evenly if free > 0.0 && count > 0 => {
-            (free / (count + 1) as f64, free / (count + 1) as f64)
+            (unit_div(free, count + 1), unit_div(free, count + 1))
         }
-        Distribute::Around | Distribute::Evenly if free > 0.0 => (free / 2.0, 0.0),
+        Distribute::Around | Distribute::Evenly if free > 0.0 => (unit_div(free, 2), 0.0),
         _ => (0.0, 0.0),
     }
+}
+
+/// `value` divided by `count` as Chromium divides its layout unit by a whole number: its 64ths (rounded to the
+/// nearest first, forgiving sums' rounding) divided and truncated toward zero.
+pub(super) fn unit_div(value: f64, count: usize) -> f64 {
+    if !value.is_finite() || count == 0 {
+        return value;
+    }
+    ((value * 64.0).round() / count as f64).trunc() / 64.0
 }
 
 /// How far an item's baseline is from its margin box's cross-start edge: the top, or with wrap-reverse the bottom. An
@@ -5637,13 +5647,13 @@ fn static_position(
             // `last baseline` falls back to the end (an absolute box shares no baseline).
             match justification(parent, child).value {
                 Justify::End | Justify::LastBaseline => free,
-                Justify::Center => free / 2.0,
+                Justify::Center => unit_div(free, 2),
                 _ => 0.0,
             }
         } else {
             match alignment(parent, child) {
                 Align::FlexEnd => free,
-                Align::Center => free / 2.0,
+                Align::Center => unit_div(free, 2),
                 _ => 0.0,
             }
         };
@@ -5663,7 +5673,7 @@ fn static_position(
         let alignment = alignment(parent, child);
         let start = match alignment {
             Align::FlexEnd | Align::LastBaseline => free,
-            Align::Center => free / 2.0,
+            Align::Center => unit_div(free, 2),
             _ => 0.0,
         };
         let baseline = matches!(alignment, Align::Baseline | Align::LastBaseline);

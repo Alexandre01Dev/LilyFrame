@@ -3964,7 +3964,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let free_y = height - laid.height - margins.vertical();
         let by_margins =
             |start: Length, end: Length, free: f64| match (start.is_auto(), end.is_auto()) {
-                (true, true) => Some(free.max(0.0) / 2.0),
+                (true, true) => Some(super::unit_div(free.max(0.0), 2)),
                 (true, false) => Some(free.max(0.0)),
                 (false, true) => Some(0.0),
                 (false, false) => None,
@@ -3975,7 +3975,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // too), `baseline` to the start.
             let offset = match justify.value {
                 Justify::End | Justify::LastBaseline => free_x,
-                Justify::Center => free_x / 2.0,
+                Justify::Center => super::unit_div(free_x, 2),
                 _ => 0.0,
             };
             if justify.safe && free_x < 0.0 {
@@ -3987,7 +3987,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let dy = by_margins(style.margin.top, style.margin.bottom, free_y).unwrap_or_else(|| {
             match alignment(container, style) {
                 Align::FlexEnd => free_y,
-                Align::Center => free_y / 2.0,
+                Align::Center => super::unit_div(free_y, 2),
                 _ => 0.0,
             }
         });

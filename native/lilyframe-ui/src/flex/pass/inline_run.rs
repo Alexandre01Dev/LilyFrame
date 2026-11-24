@@ -60,6 +60,8 @@ pub(super) struct InlineExtent {
     /// The last line it is on, and where it ends there (for the floats after it: `float.rs`).
     line: u32,
     line_end: f64,
+    /// The first line it is on (an inline box's: where it opens).
+    first_line: u32,
 }
 
 impl InlineExtent {
@@ -72,10 +74,14 @@ impl InlineExtent {
         high: -INFINITY,
         line: NONE,
         line_end: 0.0,
+        first_line: NONE,
     };
 
     /// On line `line`, it reaches `end`.
     fn reach(&mut self, line: u32, end: f64) {
+        if self.first_line == NONE {
+            self.first_line = line;
+        }
         if self.line != line {
             self.line = line;
             self.line_end = end;
@@ -997,10 +1003,29 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             for at in entry..stop {
                 let inner = self.ws.inline_entries[at];
                 if inner.kind == InlineKind::Other && self.floating(inner.node) {
-                    let at_anchor = leaves.and_then(|(line, reach)| {
-                        let [top, height, start] = *self.ws.run_lines.get(line as usize)?;
-                        Some([top, top + height, (reach - start.min(reach)).max(0.0)])
-                    });
+                    // Inside an inline box that opens on a later line than the content before it: the lines broke
+                    // before that box, and the float, not right at the break, goes with it. It is placed before
+                    // that line, which avoids it (Chromium rewinds a float unless it comes right at the break:
+                    // Edge 158, WPT CSS2 `float-nowrap-4`, a float at the start of a nowrap span that does not
+                    // fit after "Some" is on the span's line, which goes below it).
+                    let opened = self
+                        .ws
+                        .inline_extents
+                        .get(inner.parent as usize)
+                        .filter(|extent| extent.placed)
+                        .map(|extent| extent.first_line);
+                    let at_anchor = match (leaves, opened) {
+                        (Some((line, _)), Some(opened)) if opened != NONE && opened > line => {
+                            self.ws
+                                .run_lines
+                                .get(opened as usize)
+                                .map(|&[top, height, _]| [top, top + height, 0.0])
+                        }
+                        _ => leaves.and_then(|(line, reach)| {
+                            let [top, height, start] = *self.ws.run_lines.get(line as usize)?;
+                            Some([top, top + height, (reach - start.min(reach)).max(0.0)])
+                        }),
+                    };
                     push(
                         &mut self.ws.float_anchors,
                         (

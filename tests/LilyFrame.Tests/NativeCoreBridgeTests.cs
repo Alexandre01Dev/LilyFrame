@@ -432,10 +432,16 @@ public sealed class NativeCoreBridgeTests
     private static EdgeLengths ToEdges(UiEdgeLengths edges) =>
         new EdgeLengths(ToLength(edges.Left), ToLength(edges.Top), ToLength(edges.Right), ToLength(edges.Bottom));
 
+    /// <summary>
+    /// The core's enumeration starts with the layout's members, in its order and with its values (the bridge casts one
+    /// to the other); the core may go on with members of its own (<c>UiDisplay.Inline</c> since document ABI 13, the
+    /// size keywords, <c>Clip</c>, <c>Balance</c>…), which the layout never gives it.
+    /// </summary>
     private static void AssertSameMembers<TLayout, TUi>() where TLayout : struct, Enum where TUi : struct, Enum
     {
-        Assert.Equal(Enum.GetNames<TLayout>(), Enum.GetNames<TUi>());
+        string[] layout = Enum.GetNames<TLayout>();
+        Assert.Equal(layout, Enum.GetNames<TUi>().Take(layout.Length));
         Assert.Equal(Enum.GetValues<TLayout>().Select(value => Convert.ToUInt32(value, CultureInfo.InvariantCulture)),
-            Enum.GetValues<TUi>().Select(value => Convert.ToUInt32(value, CultureInfo.InvariantCulture)));
+            Enum.GetValues<TUi>().Take(layout.Length).Select(value => Convert.ToUInt32(value, CultureInfo.InvariantCulture)));
     }
 }

@@ -420,11 +420,8 @@ fn justification_distributes_remaining_space() {
         (JustifyContent::Center, 80.0, 100.0),
         (JustifyContent::SpaceBetween, 0.0, 180.0),
         (JustifyContent::SpaceAround, 40.0, 140.0),
-        (
-            JustifyContent::SpaceEvenly,
-            53.33333333333333,
-            126.66666666666667,
-        ),
+        // 160 / 3 in 1/64 px, truncated (Chromium's layout unit).
+        (JustifyContent::SpaceEvenly, 53.328125, 126.65625),
     ] {
         let root = Style {
             justify_content: justify,

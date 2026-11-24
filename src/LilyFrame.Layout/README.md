@@ -28,7 +28,9 @@ LayoutRect icon = result.Children[1].Bounds; // coordinates relative to the card
 
 Sizes and gap, padding, border, inset, and margin lengths use points (1 CSS px = 0.75 points is a host
 conversion choice; this library does not convert units). `Length.Percent(25)` means `25%`; a percentage is
-unresolved when its containing dimension is indefinite and behaves as `auto` where appropriate. Percent padding
+unresolved when its containing dimension is indefinite and behaves as `auto` where appropriate. A resolved length is
+in Chromium's layout unit, as the Rust core's: truncated to 1/64 point toward zero, a percentage taken in floats
+(`Length.LayoutUnit`; `33.999` is `33.984375`). Percent padding
 and margin, including vertical edges, resolve against the containing inline width, as in CSS. The default length
 is `auto`. Width/height/basis/min/max use `BoxSizing`; results always report border-box dimensions. Physical
 edges and horizontal LTR coordinates are used; x increases rightward and y downward.
