@@ -3377,3 +3377,78 @@ fn flex_factors_are_floats_as_chromium_keeps_them() {
     let (layout, ids) = flex(root, &[item]);
     assert_eq!(bounds(&layout, ids[0]).width, 100.015625);
 }
+
+/// An item that does not shrink contributes at least its definite flex basis to its container's intrinsic main size
+/// (Edge 158, WPT css-flexbox `gap-019`): two empty `flex: 0 0 10px` items 80 apart make a max-content row 100 wide,
+/// `flex: 0 1 10px` ones only the gap, 80.
+#[test]
+fn an_item_that_does_not_shrink_contributes_its_flex_basis() {
+    for (shrink, width) in [(0.0, 100.0), (1.0, 80.0)] {
+        let root = Style {
+            width: Length::MaxContent,
+            height: p(10.0),
+            column_gap: p(80.0),
+            wrap: FlexWrap::Wrap,
+            ..Style::default()
+        };
+        let item = Style {
+            basis: p(10.0),
+            grow: 0.0,
+            shrink,
+            ..Style::default()
+        };
+        let (layout, _) = flex(root, &[item, item]);
+        assert_eq!(bounds(&layout, NodeId::ROOT).width, width, "shrink {shrink}");
+    }
+}
+
+/// An item that does not grow contributes at most its hypothetical main size, its definite basis within its minimum
+/// (automatic or not) and maximum; one that does not shrink at least that; a multi-line container's min-content size
+/// takes the items' own contributions, and its max-content size is never below it (Edge 158: `flex: 0 1 10px` with
+/// 30 of content and `min-width: 0` makes a max-content row 10 wide, 30 with `flex-grow: 1` or an automatic
+/// minimum; `flex: 0 0 50px` within `max-width: 20px` 20; three wrapping items of 30, 30 and 50 so capped, 50;
+/// two of 30, a min-content width of 30).
+#[test]
+fn an_item_that_does_not_grow_contributes_at_most_its_hypothetical_main_size() {
+    let item = |basis: f64, grow: f64, shrink: f64, min_width: Length, max_width: Length| Style {
+        basis: p(basis),
+        grow,
+        shrink,
+        min_width,
+        max_width,
+        ..Style::default()
+    };
+    let cases: [(Length, FlexWrap, Vec<(Style, f64)>, f64); 7] = [
+        (Length::MaxContent, FlexWrap::NoWrap, vec![(item(10.0, 0.0, 1.0, p(0.0), Length::Auto), 30.0)], 10.0),
+        (Length::MaxContent, FlexWrap::NoWrap, vec![(item(10.0, 1.0, 1.0, p(0.0), Length::Auto), 30.0)], 30.0),
+        (Length::MaxContent, FlexWrap::NoWrap, vec![(item(0.0, 0.0, 1.0, Length::Auto, Length::Auto), 30.0)], 30.0),
+        (Length::MaxContent, FlexWrap::NoWrap, vec![(item(50.0, 0.0, 0.0, Length::Auto, p(20.0)), 0.0)], 20.0),
+        (Length::MinContent, FlexWrap::NoWrap, vec![(item(10.0, 0.0, 1.0, p(0.0), Length::Auto), 30.0)], 10.0),
+        (
+            Length::MaxContent,
+            FlexWrap::Wrap,
+            [30.0, 30.0, 50.0].map(|content| (item(10.0, 0.0, 1.0, p(0.0), Length::Auto), content)).to_vec(),
+            50.0,
+        ),
+        (
+            Length::MinContent,
+            FlexWrap::Wrap,
+            [30.0, 30.0].map(|content| (item(10.0, 0.0, 1.0, p(0.0), Length::Auto), content)).to_vec(),
+            30.0,
+        ),
+    ];
+    for (index, (width, wrap, items, expected)) in cases.into_iter().enumerate() {
+        let mut tree = FlexTree::new(Style {
+            width,
+            height: p(10.0),
+            wrap,
+            ..Style::default()
+        });
+        for (style, content) in items {
+            let item = tree.add(NodeId::ROOT, style).unwrap();
+            tree.add(item, leaf(content, 5.0, Style::default())).unwrap();
+        }
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!(bounds(&layout, NodeId::ROOT).width, expected, "case {index}");
+    }
+}
