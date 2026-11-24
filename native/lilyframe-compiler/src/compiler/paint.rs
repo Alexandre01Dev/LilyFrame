@@ -17,7 +17,7 @@ pub const PAINT: &[&str] = &[
     "color", "background-color", "background", "background-image", "border-color", "border-left-color", "border-top-color",
     "border-right-color", "border-bottom-color", "border-radius", "border-top-left-radius", "border-top-right-radius",
     "border-bottom-right-radius", "border-bottom-left-radius", "text-decoration", "text-decoration-line", "-webkit-text-decoration", "-webkit-text-decoration-line", "opacity", "visibility",
-    "box-shadow", "text-shadow", "filter", "backdrop-filter", "mix-blend-mode", "clip-path", "mask", "mask-image", "border-image",
+    "box-shadow", "text-shadow", "filter", "backdrop-filter", "mix-blend-mode", "clip-path", "mask", "mask-image", "border-image", "background-clip", "-webkit-background-clip",
     "transition", "transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior", "list-style", "list-style-type", "list-style-image",
     "background-size", "background-position", "background-repeat", "scrollbar-color", "z-index", "user-select", "appearance",
     "-webkit-appearance", "outline", "outline-style", "outline-width", "outline-color", "outline-offset", "caret-color", "cursor",
@@ -91,6 +91,15 @@ impl Compilation {
                 }
                 c.background = found;
                 c.background_url = url(cased, not_drawn);
+                // Its bottom layer's boxes: one is the origin and the clip, two the origin then the clip.
+                let boxes: Vec<String> = tokens(layers.last().unwrap())
+                    .into_iter()
+                    .filter(|t| matches!(t.as_str(), "border-box" | "padding-box" | "content-box" | "text"))
+                    .collect();
+                c.background_clip = boxes.last().cloned();
+                if c.background_clip.as_deref() == Some("text") {
+                    not_drawn.insert("background-clip: text".into());
+                }
                 let top = layers.iter().find(|l| l.contains("url(")).unwrap_or(&layers[0]).clone();
                 let (position, size, repeat) = layer(&top);
                 c.background_repeat = repeat;
@@ -545,6 +554,22 @@ impl Compilation {
                 });
             }
             "transition-behavior" => {}
+            "background-clip" | "-webkit-background-clip" => {
+                // The colour is clipped as the bottom layer is (CSS Backgrounds 3 §3.10); its images all so too here.
+                if wide {
+                    c.background_clip = if inherit { parent.background_clip.clone() } else { None };
+                    return;
+                }
+                let clip = split_top_level(value, ',').last().map(|s| s.trim().to_string()).unwrap_or_default();
+                if !matches!(clip.as_str(), "border-box" | "padding-box" | "content-box" | "text") {
+                    self.invalid(property, value);
+                    return;
+                }
+                if clip == "text" {
+                    not_drawn.insert("background-clip: text".into());
+                }
+                c.background_clip = Some(clip);
+            }
             "filter" => {
                 // Its colour functions and its opacity() drawn (its layer through a matrix, at an alpha); blur(),
                 // drop-shadow() and url() reported.

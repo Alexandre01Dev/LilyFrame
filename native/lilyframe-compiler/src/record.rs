@@ -45,6 +45,8 @@ pub mod prop {
     pub const GROUP_OPACITY: u16 = 36;
     /// An element's filter's colour matrix (format 13 too: an older reader skips it).
     pub const FILTER: u16 = 37;
+    /// How far an element's background reaches: a byte, 1 its padding box, 2 its content box (format 13 too).
+    pub const BACKGROUND_CLIP: u16 = 38;
 }
 
 /// .NET's `BinaryWriter`, little-endian.
@@ -319,6 +321,10 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
     // Its group opacity (format 12): an element drawn as one picture faded as a whole, compiled at opacity 1.
     if let Some(group) = n.group_opacity {
         add(prop::GROUP_OPACITY, &|b| b.f64(group));
+    }
+    // How far its background reaches (BACKGROUND_CLIP, 38), but its border box: before its filter.
+    if n.background_clip != crate::node::BACKGROUND_CLIP_BORDER_BOX {
+        add(prop::BACKGROUND_CLIP, &|b| b.u8(n.background_clip));
     }
     // Its filter's colour functions (FILTER, 37): its layer's colour matrix, red's row, green's, blue's (weights of red,
     // green and blue, then the offset), twelve floats; its opacity() is in its group opacity.

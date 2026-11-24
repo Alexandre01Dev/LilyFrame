@@ -342,8 +342,8 @@ impl Compilation {
                 changed = true;
             }
             // Its filter (a state changing it: img:hover { filter: none }), at once (filter transitions are not run).
-            if self.tree[old].filter != self.tree[fresh].filter {
-                self.tree[old].filter = self.tree[fresh].filter;
+            if self.tree[old].filter != self.tree[fresh].filter || self.tree[old].background_clip != self.tree[fresh].background_clip {
+                (self.tree[old].filter, self.tree[old].background_clip) = (self.tree[fresh].filter, self.tree[fresh].background_clip);
                 changed = true;
             }
             // A state giving it animations or taking them away (CSS Animations 1 §3): the host starts the new ones, carries

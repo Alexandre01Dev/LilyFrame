@@ -36,7 +36,19 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
 
-## Checked (at 5e096178)
+## Checked (at 89a4d633)
+
+- background-clip and -webkit-background-clip are paint: the bottom layer's value (border-box, padding-box,
+  content-box, text; another invalid, the earlier declaration standing; the wide keywords inherit, else none); the
+  background shorthand's bottom layer's box keywords (one the origin and the clip, two the origin then the clip, none
+  back to border-box); text not drawn ("background-clip: text"), as border-box. The node's `background_clip` (0, 1, 2),
+  copied by states with the filter; the record's BACKGROUND_CLIP (38), a byte unless border-box, right before FILTER.
+  Tests: `tests/background_clip.rs` (the C# BackgroundClipTests).
+- Against LilyFrameDesktop at 89a4d633: a background-clip page (padding-box, content-box, the shorthand, rounded
+  corners, a thick border, images, a percentage padding, text, a :hover, carousel indicators), bs5-carousel,
+  bootstrap-cheatsheet, bs5-product and bs5-checkout NODE, STAT and MDIA identical.
+
+## Checked before (at 5e096178)
 
 - CSS filter (`filter.rs`): not inherited; the wide keywords and none no filter; an invalid list (an unknown function,
   a negative amount, a length for an amount, an angle without unit but 0, an unclosed parenthesis) an invalid

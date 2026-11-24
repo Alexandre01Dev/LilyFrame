@@ -329,6 +329,10 @@ As the C# host since 4e8b440d, e9973449, 421d29ed, 1a33e6d0, 0693f6fb, f8936d9f 
   before the context, outside its transformation and its layer. The composite quad is drawn in shader mode 6 (a
   premultiplied picture, texture × colour as it is; engine f684537, the C# host's 2ff21a71): in mode 0, text drawn as
   Edge (ui_lcd.frag) premultiplied the layer's colour again, a card at opacity 0.4 coming out at 0.16.
+- **background-clip** (the C# host's 89a4d633, bundle prop BACKGROUND_CLIP 38): a padding-box background is filled inside
+  the border box less its border widths, a content-box one less its pixel paddings too (a percentage counts 0); the
+  fill's corners are the outer radius less the larger of the left and top borders; the background images are drawn in
+  a clip of that box (`View::clip_background`).
 - **Filters** (CSS filter's colour functions, the C# host's 5e096178): the compiler makes an element's invert, brightness,
   contrast, grayscale, sepia, saturate and hue-rotate one colour matrix (`page::Node::filter`, bundle prop FILTER 37), its
   opacity() its group opacity. A filtered element is a stacking context drawn as a layer (`Node::is_layer`,

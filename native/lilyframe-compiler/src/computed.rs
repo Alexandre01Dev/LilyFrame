@@ -204,6 +204,8 @@ pub struct Computed {
     pub background_sizes: Option<Vec<String>>,
     pub background_positions: Option<Vec<String>>,
     pub background_repeats: Option<Vec<String>>,
+    /// background-clip's bottom layer (None: border-box).
+    pub background_clip: Option<String>,
     pub appearance: String,
     pub outline_style: String,
     pub outline_width: f64,
@@ -343,6 +345,7 @@ impl Computed {
             background_sizes: None,
             background_positions: None,
             background_repeats: None,
+            background_clip: None,
             appearance: "none".into(),
             outline_style: "none".into(),
             outline_width: 3.0,

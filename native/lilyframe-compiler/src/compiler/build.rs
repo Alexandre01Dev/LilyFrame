@@ -235,6 +235,12 @@ impl Compilation {
                 .then(|| Box::new(crate::node::NodeMotion { transitions, animations, animated_opacity }));
             node.group_opacity = if none { None } else { group_opacity };
             node.filter = if none { None } else { c.filter.as_ref().and_then(|f| f.matrix) };
+            // background-clip as the host paints it (text: as border-box, reported).
+            node.background_clip = match c.background_clip.as_deref() {
+                Some("padding-box") => crate::node::BACKGROUND_CLIP_PADDING_BOX,
+                Some("content-box") => crate::node::BACKGROUND_CLIP_CONTENT_BOX,
+                _ => crate::node::BACKGROUND_CLIP_BORDER_BOX,
+            };
             node.tab_index = if inside { None } else { tab_index_of(&self.dom, element) };
             node.cursor = c.cursor.clone().unwrap_or_default();
             node.outline = if inside { None } else { outline_of(&c, &style).map(Box::new) };

@@ -280,6 +280,8 @@ pub struct Node {
     /// Its filter's colour functions as one matrix (FILTER, the C# `LilyNode.Filter`): drawn as a layer through it, a
     /// stacking context; its opacity() is in `group_opacity`.
     pub filter: Option<lilyframe_compiler::filter::ColorMatrix>,
+    /// How far its background reaches (BACKGROUND_CLIP): 0 its border box, 1 inside its border, 2 inside its padding.
+    pub background_clip: u8,
     /// A text leaf whose line height is a length: it keeps its pixels while its size moves (bundle format 12).
     pub line_height_fixed: bool,
 }
@@ -332,6 +334,8 @@ pub mod prop {
     pub const GROUP_OPACITY: u16 = 36;
     /// An element's filter's colour matrix: twelve floats (format 13 too; an older reader skips it).
     pub const FILTER: u16 = 37;
+    /// How far an element's background reaches: a byte (format 13 too; an older reader skips it).
+    pub const BACKGROUND_CLIP: u16 = 38;
     pub const COUNT: usize = 28;
 }
 
@@ -623,6 +627,7 @@ impl Node {
                 }
                 self.filter = Some(lilyframe_compiler::filter::ColorMatrix(m));
             }
+            prop::BACKGROUND_CLIP => self.background_clip = r.u8()?,
             prop::RADIO => self.form.get_or_insert_with(Default::default).radio = Some(text()?),
             prop::LABEL_FOR => self.form.get_or_insert_with(Default::default).label_for = Some(text()?),
             _ => {}
@@ -764,6 +769,7 @@ impl Node {
             prop::TRANSITIONS | prop::ANIMATIONS => self.motion = from.motion.clone(),
             prop::GROUP_OPACITY => self.group_opacity = from.group_opacity,
             prop::FILTER => self.filter = from.filter,
+            prop::BACKGROUND_CLIP => self.background_clip = from.background_clip,
             _ => {}
         }
     }
@@ -822,6 +828,7 @@ impl Node {
         check(prop::TRANSITIONS, self.motion == other.motion);
         check(prop::GROUP_OPACITY, self.group_opacity == other.group_opacity);
         check(prop::FILTER, self.filter == other.filter);
+        check(prop::BACKGROUND_CLIP, self.background_clip == other.background_clip);
         out
     }
 

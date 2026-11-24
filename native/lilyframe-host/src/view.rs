@@ -1916,11 +1916,20 @@ impl View {
         scale: f32,
     ) {
         let (top, bottom) = self.corners(c, owner, rect);
-        let fill = if owner == Some(self.page.root()) && top == 0.0 && bottom == 0.0 {
+        let mut fill = if owner == Some(self.page.root()) && top == 0.0 && bottom == 0.0 {
             Rect::new(rect.x - 1.0, rect.y - 1.0, rect.w + 2.0, rect.h + 2.0)
         } else {
             rect
         };
+        // Its background inside its border, or inside its padding too (background-clip), its corners rounded inside them
+        // (CSS Backgrounds 3 §5.2: the outer radius less the border; the C# host's 89a4d633).
+        let clipped = owner.filter(|&n| self.page.nodes[n].background_clip != 0);
+        let (mut fill_top, mut fill_bottom) = (top, bottom);
+        if let Some(n) = clipped {
+            let (b, inset) = self.clip_background(n, rect);
+            fill = b;
+            (fill_top, fill_bottom) = ((top - inset).max(0.0), (bottom - inset).max(0.0));
+        }
         match owner {
             Some(n) if self.page.nodes[n].is_toggle() => self.paint_toggle(host, list, rect, n, scale),
             Some(n)
@@ -1936,13 +1945,20 @@ impl View {
                 let rgba = self.doc.fill_rgba(c);
                 self.paint_control_face(list, rect, n, rgba)
             }
-            _ if c.rgba != FILL_MARKER => list.rect(fill, self.doc.fill_rgba(c), top, (bottom != top).then_some(bottom)),
+            _ if c.rgba != FILL_MARKER => list.rect(fill, self.doc.fill_rgba(c), fill_top, (fill_bottom != fill_top).then_some(fill_bottom)),
             _ => {}
         }
+        // Its images (a background's within its clip).
         if let Some(n) = owner
             && (self.page.nodes[n].background.is_some() || self.page.nodes[n].image.is_some())
         {
-            self.paint_images(host, list, n, rect, top, scale);
+            if clipped.is_some() {
+                list.push_clip(fill);
+            }
+            self.paint_images(host, list, n, rect, fill_top, scale);
+            if clipped.is_some() {
+                list.pop_clip();
+            }
         }
         // An iframe showing a page of ours: its page in the content box, where the page paints the iframe.
         if let Some(n) = owner
@@ -1967,6 +1983,20 @@ impl View {
 
     /// A node's content box from its border box `rect`: less its borders and padding (whatever the padding's units, as
     /// the C# host reads them).
+    // A background's box inside the border box (background-clip: padding-box, content-box), and by how much its corners
+    // shrink: its border, its padding too where it is in pixels (a percentage of padding is left in it).
+    fn clip_background(&self, n: usize, rect: Rect) -> (Rect, f32) {
+        let node = &self.page.nodes[n];
+        let [mut left, mut top, mut right, mut bottom] = node.style.border();
+        if node.background_clip == 2 {
+            let px = |l: crate::style::Length| if let crate::style::Length::Points(p) = l { p } else { 0.0 };
+            let p = node.style.padding();
+            (left, top, right, bottom) = (left + px(p[0]), top + px(p[1]), right + px(p[2]), bottom + px(p[3]));
+        }
+        let (w, h) = ((rect.w - (left + right) as f32).max(0.0), (rect.h - (top + bottom) as f32).max(0.0));
+        (Rect::new(rect.x + left as f32, rect.y + top as f32, w, h), left.max(top) as f32)
+    }
+
     pub(crate) fn content_box(&self, rect: Rect, n: usize) -> Rect {
         let node = &self.page.nodes[n];
         let b = node.style.border();

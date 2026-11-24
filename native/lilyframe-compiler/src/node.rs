@@ -537,6 +537,9 @@ pub struct Node {
     /// An element's filter's colour functions as one matrix: drawn as a layer through it, a stacking context (the C#
     /// `LilyNode.Filter`); its opacity() is in `group_opacity`.
     pub filter: Option<crate::filter::ColorMatrix>,
+    /// How far its background (colour and images) reaches (background-clip, its bottom layer's): its border box (0),
+    /// inside its border (1), inside its padding (2); the C# `LilyBackgroundClip`.
+    pub background_clip: u8,
     /// A text leaf whose line height is a length: it keeps its pixels while a transition moves its size.
     pub line_height_fixed: bool,
     pub children: Vec<NodeId>,
@@ -604,6 +607,7 @@ impl Node {
             motion: None,
             group_opacity: None,
             filter: None,
+            background_clip: BACKGROUND_CLIP_BORDER_BOX,
             line_height_fixed: false,
             children: Vec::new(),
             parent: None,
@@ -635,6 +639,11 @@ impl Node {
             || self.tag.as_deref() == Some("label")
     }
 }
+
+/// background-clip: border-box (the initial value), padding-box, content-box (the C# `LilyBackgroundClip`).
+pub const BACKGROUND_CLIP_BORDER_BOX: u8 = 0;
+pub const BACKGROUND_CLIP_PADDING_BOX: u8 = 1;
+pub const BACKGROUND_CLIP_CONTENT_BOX: u8 = 2;
 
 /// The nodes a compilation makes.
 #[derive(Clone, Debug, Default)]
