@@ -34,7 +34,7 @@ for (const name of names) {
   }
   for (let i = 0; i < scrolls.length; i++) {
     const bmp = path.join(dir, `native-${i}.bmp`);
-    const args = ['--site', path.join(sites, name), '--size', '1000x1000', '--hidden', '--capture', bmp];
+    const args = ['--site', path.join(sites, name), '--size', '1000x1000', '--color-scheme', 'light', '--hidden', '--capture', bmp];
     if (scrolls[i] > 0) args.push('--scroll', String(scrolls[i]));
     const d = spawnSync(desktop, args, { env, encoding: 'utf8', timeout: 90000, maxBuffer: 64 << 20 });
     if (i === 0) fs.writeFileSync(path.join(dir, 'native.log'), (d.stdout || '') + (d.stderr || '') + (d.error ? '\n' + d.error.message : ''));
