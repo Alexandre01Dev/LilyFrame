@@ -36,7 +36,25 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
 
-## Checked (at f0f72ca6)
+## Checked (at 8df79e55)
+
+- <picture> and srcset (c3bb5009): a <picture> is an inline box around its img, no longer a replaced element (nor
+  reported); the img's address, for its natural size and its picture, is `Compilation::image_source`: in a <picture>,
+  the first <source> before it whose media holds and whose type is decoded (WebP, AVIF, JPEG XL, HEIC passed over), by
+  its srcset (a .webp, .avif or .jxl candidate passed over); else its src (trimmed); else its own srcset
+  (`srcset_candidate`: the 1x candidate, else the first; a data: URL whole).
+- `lily/unified` df369b7 merged: text-decoration-style (DECORATION_STYLE 43, written after TEXT_SHADOW 42 as the C#
+  writes them) and the rounded borders of several colours (7c2d2d9a, a1e6cc76).
+- Tests: `tests/picture.rs` (the C# PictureTests, and srcset candidates).
+- Against LilyFrameDesktop at 8df79e55 (lf-lily-unified: c3bb5009, paint-styles, bundle speed): a picture page (media
+  sources, AVIF/WebP passed over, srcset in x and w, an empty src, SVG sources, an inline picture), a decoration styles
+  page, fx-media-queries, media-images, media-svg and every earlier page NODE, STAT and MDIA identical (the two big
+  pages' STAT as before); WPT 15,171 pages identical, none differs. All this with three outputs of \`lily/unified\`
+  the C# writer does not have left out: FLAGS bit 32 (\`no_pointer\`, 929c201) and bit 64 (\`page_look\`, 82577ac), and a
+  canvas's fill marker (dfdc8af). With them, 19 pages and 133 WPT pages differ by those alone (pointer-events: none,
+  visibility: hidden, appearance: none, canvas).
+
+## Checked before (at f0f72ca6)
 
 - Gradients dithered as Edge's GPU raster dithers them (4baaf022, a host's raster; the bundle unchanged):
   `Gradient::render_dithered` (`resolve_all` keeps the stops premultiplied, a hint's mixed as floats; `Ramp` as the
