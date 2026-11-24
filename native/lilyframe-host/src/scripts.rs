@@ -212,7 +212,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // The element at a point of the viewport (`elementFromPoint`), as the core hit-tests: its id.
             let p = json::parse(arg)?;
             let (x, y) = (p.array().first()?.num()?, p.array().get(1)?.num()?);
-            let node = view.doc.hit_test(x, y + view.scroll_y as f64)?;
+            let node = view.node_at(x as f32 + view.bounds.x, y as f32 + view.bounds.y)?;
             element_of(&view.page, &data.node_element, node).map(|e| e.to_string())
         }
         "caret" => {

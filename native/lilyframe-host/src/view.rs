@@ -495,6 +495,9 @@ impl View {
     pub fn node_at(&self, x: f32, y: f32) -> Option<usize> {
         let (lx, ly) = (x - self.bounds.x, y - self.bounds.y);
         let fixed = self.fixed.as_ref().is_some_and(|f| !f.is_empty());
+        if fixed && let Some(n) = self.fixed_at(lx, ly) {
+            return Some(n);
+        }
         if (self.scroll_y == 0.0 || !fixed)
             && let Some(n) = self.doc.hit_test(lx as f64, (ly + self.scroll_y) as f64)
             && n != self.page.root()
@@ -718,6 +721,11 @@ impl View {
     }
 
     fn clipped_at(&self, n: usize, x: f64, y: f64) -> bool {
+        self.clipped_below(n, None, x, y)
+    }
+
+    /// Whether an ancestor of `n` that clips leaves the point out, up to `stop` (that one included) when given.
+    fn clipped_below(&self, n: usize, stop: Option<usize>, x: f64, y: f64) -> bool {
         let mut at = self.page.nodes[n].parent;
         while let Some(p) = at {
             if p == self.page.root() {
@@ -730,7 +738,55 @@ impl View {
             {
                 return true;
             }
+            if Some(p) == stop {
+                break;
+            }
             at = node.parent;
+        }
+        false
+    }
+
+    /// The topmost node at a point of the window inside a fixed box drawn from the root (no transformed ancestor: none
+    /// of its ancestors' clips holds it, `paint_order`), as the core's hit test, which keeps those clips, does not see
+    /// it (VS Code's menus at the window's edge).
+    fn fixed_at(&self, x: f32, y: f32) -> Option<usize> {
+        let fixed = self.fixed.as_ref().filter(|f| !f.is_empty())?;
+        let (x, y) = (x as f64, y as f64);
+        for item in self.doc.scene.iter().rev() {
+            if x < item.x || y < item.y || x >= item.x + item.width || y >= item.y + item.height {
+                continue;
+            }
+            let Some(n) = self.doc.node_of(item.id) else { continue };
+            if !fixed.contains(&n) || self.page.nodes[n].no_pointer {
+                continue;
+            }
+            // Its fixed box: the outermost fixed one around it.
+            let mut root = n;
+            let mut at = self.page.nodes[n].parent;
+            while let Some(p) = at.filter(|p| fixed.contains(p)) {
+                if self.page.nodes[p].fixed {
+                    root = p;
+                }
+                at = self.page.nodes[p].parent;
+            }
+            if !self.page.nodes[root].fixed || self.transformed_ancestor(root) {
+                continue;
+            }
+            if self.clipped_below(n, Some(root), x, y) {
+                continue;
+            }
+            return Some(n);
+        }
+        None
+    }
+
+    fn transformed_ancestor(&self, n: usize) -> bool {
+        let mut at = self.page.nodes[n].parent;
+        while let Some(p) = at {
+            if self.page.nodes[p].style.transformed() {
+                return true;
+            }
+            at = self.page.nodes[p].parent;
         }
         false
     }

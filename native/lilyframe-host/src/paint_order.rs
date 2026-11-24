@@ -3,7 +3,7 @@
 //! content in tree order, then positioned boxes of z-index auto or 0, then positive z-index; a positioned box is drawn
 //! with everything in it, the clips around it applied again.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::core;
 use crate::page::Page;
@@ -37,25 +37,58 @@ pub fn plan(page: &Page, owners: &[Option<usize>], kinds: &[u32]) -> Vec<Step> {
             at = page.nodes[n].parent;
         }
     }
+    // A fixed box whose containing block is the viewport (no transformed ancestor): painted from the root, none of its
+    // ancestors' clips around it (overflow clips only what its containing block holds: a menu at the window's edge
+    // left a narrow, clipped column).
+    let hoisted: HashSet<usize> = spans
+        .keys()
+        .copied()
+        .filter(|&n| n != page.root() && page.nodes[n].fixed && !transformed_ancestor(page, n))
+        .collect();
+    let plan = Plan { page, owners, kinds, spans: &spans, hoisted: &hoisted };
     let mut steps = Vec::with_capacity(owners.len() + 16);
     if let Some(&(first, last)) = spans.get(&page.root()) {
-        context(page, page.root(), first, last, owners, kinds, &spans, &mut steps);
+        plan.context(page.root(), first, last, &mut steps);
     }
     steps
 }
 
-#[allow(clippy::too_many_arguments)]
-fn context(
-    page: &Page,
-    ctx: usize,
-    first: usize,
-    last: usize,
-    owners: &[Option<usize>],
-    kinds: &[u32],
-    spans: &HashMap<usize, (usize, usize)>,
-    steps: &mut Vec<Step>,
-) {
+fn transformed_ancestor(page: &Page, n: usize) -> bool {
+    let mut at = page.nodes[n].parent;
+    while let Some(a) = at {
+        if page.nodes[a].style.transformed() {
+            return true;
+        }
+        at = page.nodes[a].parent;
+    }
+    false
+}
+
+struct Plan<'a> {
+    page: &'a Page,
+    owners: &'a [Option<usize>],
+    kinds: &'a [u32],
+    spans: &'a HashMap<usize, (usize, usize)>,
+    hoisted: &'a HashSet<usize>,
+}
+
+impl Plan<'_> {
+    fn context(&self, ctx: usize, first: usize, last: usize, steps: &mut Vec<Step>) {
+        context(self, ctx, first, last, steps)
+    }
+}
+
+fn context(plan: &Plan, ctx: usize, first: usize, last: usize, steps: &mut Vec<Step>) {
+    let (page, owners, kinds, spans) = (plan.page, plan.owners, plan.kinds, plan.spans);
     let mut deferred: Vec<(usize, Vec<usize>)> = Vec::new();
+    // The root paints the fixed boxes hoisted to it, with no clip around them.
+    if ctx == page.root() {
+        for &h in plan.hoisted {
+            if spans.get(&h).is_some_and(|s| s.0 >= first && s.1 <= last) {
+                deferred.push((h, Vec::new()));
+            }
+        }
+    }
     let mut in_flow = Vec::new();
     let mut open: Vec<usize> = Vec::new();
     let mut i = first;
@@ -63,6 +96,7 @@ fn context(
         // A command in the context's run whose node is not inside it (the list is not always in tree order there) is
         // drawn in flow: deferring it to a box outside the context would paint that box again, around it, forever.
         let mut layer = None;
+        let mut hoisted = None;
         let mut at = owners[i];
         let mut inside = false;
         while let Some(n) = at {
@@ -73,10 +107,22 @@ fn context(
             if positioned(page, n) {
                 layer = Some(n);
             }
+            if plan.hoisted.contains(&n) {
+                hoisted = Some(n);
+            }
             at = page.nodes[n].parent;
         }
         if !inside {
             layer = None;
+            hoisted = None;
+        }
+        // In a fixed box painted from the root: not here.
+        if let Some(h) = hoisted
+            && let Some(&(_, span_last)) = spans.get(&h)
+            && span_last >= i
+        {
+            i = span_last + 1;
+            continue;
         }
         if let Some(l) = layer
             && let Some(&(_, span_last)) = spans.get(&l)
@@ -101,41 +147,35 @@ fn context(
     {
         own += 1;
     }
+    // Layers of the same z-index in tree order (a hoisted fixed box among them).
+    deferred.sort_by_key(|d| spans.get(&d.0).map_or(usize::MAX, |s| s.0));
     for &c in &in_flow[..own] {
         steps.push(Step { command: c, clip: false, pop: false });
     }
     let mut negative: Vec<&(usize, Vec<usize>)> = deferred.iter().filter(|d| z(page, d.0) < 0).collect();
     negative.sort_by_key(|d| z(page, d.0));
     for d in negative {
-        layer(page, d.0, &d.1, owners, kinds, spans, steps);
+        layer(plan, d.0, &d.1, steps);
     }
     for &c in &in_flow[own..] {
         steps.push(Step { command: c, clip: false, pop: false });
     }
     for d in deferred.iter().filter(|d| z(page, d.0) == 0) {
-        layer(page, d.0, &d.1, owners, kinds, spans, steps);
+        layer(plan, d.0, &d.1, steps);
     }
     let mut positive: Vec<&(usize, Vec<usize>)> = deferred.iter().filter(|d| z(page, d.0) > 0).collect();
     positive.sort_by_key(|d| z(page, d.0));
     for d in positive {
-        layer(page, d.0, &d.1, owners, kinds, spans, steps);
+        layer(plan, d.0, &d.1, steps);
     }
 }
 
-fn layer(
-    page: &Page,
-    node: usize,
-    clips: &[usize],
-    owners: &[Option<usize>],
-    kinds: &[u32],
-    spans: &HashMap<usize, (usize, usize)>,
-    steps: &mut Vec<Step>,
-) {
+fn layer(plan: &Plan, node: usize, clips: &[usize], steps: &mut Vec<Step>) {
     for &c in clips {
         steps.push(Step { command: c, clip: true, pop: false });
     }
-    let (first, last) = spans[&node];
-    context(page, node, first, last, owners, kinds, spans, steps);
+    let (first, last) = plan.spans[&node];
+    context(plan, node, first, last, steps);
     for _ in clips {
         steps.push(Step { command: usize::MAX, clip: false, pop: true });
     }
