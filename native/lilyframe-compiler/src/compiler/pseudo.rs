@@ -13,7 +13,7 @@ use crate::values::{collapse, collapse_in_line, is_collapsible};
 use std::collections::HashSet;
 
 /// A counter (CSS Lists 3 §4): its name, its value, and the element whose end ends its scope.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Counter {
     pub name: String,
     pub scope_end: ElementId,
@@ -110,6 +110,34 @@ impl Compilation {
         let shown = if flows { collapse_in_line(text) } else { collapsed };
         let leaf = self.text_leaf(&shown, p);
         self.tree.add(node, &[leaf]);
+    }
+
+    /// Before an element (or its ::after) builds its counters: the counters as they are noted for that place while the
+    /// page is first built (places with the same counters sharing one copy), or put back as they were noted when a change
+    /// builds it again. They went on from the end of the page: each restyle of a cite note's ::before or a list item
+    /// counted it once more, and the page never came back to rest. The C# CountersAt.
+    pub(crate) fn counters_at_place(&mut self, element: ElementId, after: bool) {
+        if self.pass.is_none() {
+            self.counters_used |= !self.counters.is_empty();
+            if !self.counters_used {
+                return;
+            }
+            if self.last_counters[..] != self.counters[..] {
+                self.last_counters = std::rc::Rc::from(self.counters.clone());
+            }
+            self.counters_at.insert((element, after), self.last_counters.clone());
+            return;
+        }
+        if !self.counters_used {
+            return;
+        }
+        // An element the first build did not reach (it was hidden) keeps the counters as they are; one it reached before
+        // the page used counters had none.
+        self.counters = match self.counters_at.get(&(element, after)) {
+            Some(noted) => noted.to_vec(),
+            None if self.built.contains_key(&element) => Vec::new(),
+            None => return,
+        };
     }
 
     /// Drops the counters whose scope ended before `at`.

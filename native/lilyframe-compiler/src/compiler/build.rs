@@ -56,11 +56,12 @@ impl Compilation {
             if let Some(kept) = self.kept(element) {
                 return kept;
             }
-            // Under an element shown again (no display: none above it any more), what is under it is built again whatever
-            // its own values: it was built hidden (no struts, nothing noted). Under one now hidden, what nothing else
-            // changes keeps its node, as the C# host keeps it: it is not drawn, and a width pass rebuilding it hidden
-            // gave a navbar's collapsed items records without their strut (sb-grayscale's MDIA no longer the C#'s).
-            if self.hidden_elements.contains(&element) && !hidden {
+            // Under an element whose display: none above it came or went, what is under it is built again whatever its own
+            // values: hidden now as the page compiled at this width or in this state builds it (no struts, nothing noted),
+            // or shown again. Keeping what nothing else changed (43ee119, then the C# host's way) made a node depend on the
+            // changes before: a navbar's collapsed items kept their strut from rest but lost it when a width rebuilt them
+            // hidden, and kept so once shown again. The C# host's Build, since lf-lily-unapplied.
+            if self.hidden_elements.contains(&element) != hidden {
                 self.pass.as_mut().unwrap().inherit_changed.insert(element);
             }
         }
@@ -364,7 +365,9 @@ impl Compilation {
                 self.check_text(&c, &mut own);
             }
         }
-        // Its counters (CSS Lists 3 §4): what went out of scope dropped, then its own resets, increments, sets.
+        // Its counters (CSS Lists 3 §4): those of its place in the page (built again: as the page's build found them),
+        // what went out of scope dropped, then its own resets, increments, sets.
+        self.counters_at_place(element, false);
         self.prune_counters(element);
         let mut ordinal = None;
         if !inside {
@@ -633,6 +636,7 @@ impl Compilation {
         if let Some(a) = after {
             // ::after's counters, and its content when it shows them, after the element's children.
             if let Some((late_node, late_style, late_content)) = after_counters {
+                self.counters_at_place(element, true);
                 self.prune_counters(element);
                 self.apply_counters(element, &late_style);
                 if let Some(counted) = late_content {

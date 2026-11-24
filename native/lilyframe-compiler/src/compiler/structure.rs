@@ -426,11 +426,11 @@ impl Compilation {
         st.matched.push((old, before));
     }
 
-    fn key_of_old(&self, o: NodeId) -> Option<ElementId> {
+    pub(super) fn key_of_old(&self, o: NodeId) -> Option<ElementId> {
         self.element_of.get(&o).copied()
     }
 
-    fn key_of_fresh(&self, f: NodeId) -> Option<ElementId> {
+    pub(super) fn key_of_fresh(&self, f: NodeId) -> Option<ElementId> {
         let pass = self.pass.as_ref().unwrap();
         match pass.stand_ins.get(&f) {
             Some(o) => self.element_of.get(o).copied(),
