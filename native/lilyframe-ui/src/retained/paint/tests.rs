@@ -10532,6 +10532,48 @@ fn the_free_space_goes_to_the_tracks_in_64ths_as_chromium() {
     }
 }
 
+/// A grid item whose width or height is `min-content` or `max-content` contributes its min-content size as its
+/// minimum, as a length does, not its automatic minimum within the fixed maximum it spans (Chromium; Edge 158 makes a
+/// `minmax(auto, 50px)` track 100 for an item of that size, Taffy `grid_minmax_auto_fixed_item_*_content`).
+#[test]
+fn an_item_sized_by_a_content_keyword_contributes_its_min_content_size_as_its_minimum() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let auto = (GridLine::Auto, GridLine::Auto);
+    for (row, keyword) in [(true, Length::MaxContent), (true, Length::MinContent), (false, Length::MaxContent)] {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let part = if row { grid_part::TEMPLATE_COLUMNS } else { grid_part::TEMPLATE_ROWS };
+        let mut grid = grid_container(&mut text, 200.0, (0.0, 0.0), &[(part, "minmax(auto, 50px)")]);
+        if !row {
+            grid.layout.height = Length::Points(200.0);
+        }
+        let mut first = grid_item(0.0, auto, auto);
+        if row {
+            first.layout.width = keyword;
+            first.layout.height = Length::Auto;
+        } else {
+            first.layout.height = keyword;
+        }
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, grid),
+                insert(Some(0), first),
+                insert(Some(1), sized(100.0, if row { 25.0 } else { 100.0 })),
+                insert(Some(0), grid_item(0.0, auto, auto)),
+            ],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        if row {
+            assert_eq!((rects[3].1, rects[3].2), (25.0, 100.0), "{keyword:?}");
+        } else {
+            assert_eq!((rects[1].3, rects[3].1), (100.0, 100.0), "{keyword:?}");
+        }
+    }
+}
+
 /// An absolute box among a block's lines has its static position on the line the content before it ends: below it
 /// when the box is block-level, at its top when it is inline-level (as Chromium; Edge 158 puts a block-level one after
 /// "Line 4" of a pre-formatted block at the top of the fifth line, WPT css-overflow `line-clamp-with-abspos-018`):
@@ -10788,4 +10830,26 @@ fn a_fixed_table_s_excess_goes_to_its_fixed_width_columns() {
     let (document, ids) = table_rects(&tables);
     let widths: Vec<f64> = cells.iter().map(|&cell| rect_in(&document, &ids, cell).2).collect();
     assert_eq!(widths, [180.0, 90.0, 30.0]);
+}
+
+/// A grid's rows are sized with its columns' areas as `justify-content` spreads them (Edge 158, WPT css-grid
+/// `grid-content-distribution-must-account-for-track-sizing-001`): an item spanning two 50 wide columns that
+/// `space-between` spreads across 200 holds two 96 wide words on one line, not two.
+#[test]
+fn grid_rows_see_the_columns_as_justify_content_spreads_them() {
+    use crate::flex::GridLine;
+    use crate::retained::{Strut, grid_part};
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut grid = grid_container(&mut text, 200.0, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, "50px 50px")]);
+    grid.layout.justify_content = flex::JustifyContent::SpaceBetween;
+    let line = |number: i32| GridLine::Line { number, named: false };
+    let mut item = grid_item(0.0, (line(1), line(-1)), (GridLine::Auto, GridLine::Auto));
+    item.layout.height = Length::Auto;
+    item.layout.display = Display::Block;
+    item.strut = Some(Strut { font, style: SET });
+    let words = inline_level(text_leaf(Style::default(), font, &mut text, "aaaaaaaaaaaa aaaaaaaaaaaa"));
+    let ids = apply(&mut document, &[insert(None, grid), insert(Some(0), item), insert(Some(1), words)], &text);
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[1].2, rects[1].3), (200.0, 18.0));
 }
