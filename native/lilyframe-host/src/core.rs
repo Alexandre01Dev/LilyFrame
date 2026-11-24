@@ -109,7 +109,7 @@ pub struct Op {
 }
 
 /// `lf_ui_math` (document ABI 42): a MathML box's kind (`LF_UI_MATH_*`, 0 for none), flags and parameters in
-/// points (the bundle's MATH prop, 48).
+/// points (the bundle's MATH prop, 49).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(C)]
 pub struct Math {

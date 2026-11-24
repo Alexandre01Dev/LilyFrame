@@ -367,7 +367,7 @@ pub mod prop {
     pub const DECORATION_STYLE: u16 = 43;
     /// A MathML box's layout (document ABI 42): a byte, its kind (LF_UI_MATH_*), a ushort, its flags, then its fourteen
     /// float parameters in points (lf_ui_math).
-    pub const MATH: u16 = 48;
+    pub const MATH: u16 = 49;
     pub const COUNT: usize = 28;
 }
 
