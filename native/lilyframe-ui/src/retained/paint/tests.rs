@@ -10580,6 +10580,43 @@ fn a_box_its_content_sizes_has_the_height_its_ratio_gives() {
     }
 }
 
+/// A grid item with a ratio whose height stretches to its row has at least the width that height gives through the
+/// ratio, its automatic minimum (CSS Grid 1 §6.6), within its maximum width, and within its area when its columns'
+/// maximums are fixed (Edge 158: `aspect-ratio: 2` in a 100 wide grid with a 300 high row is 600 x 300, with
+/// `max-width: 50px` 50 x 25, with `min-width: 150px` 150 x 75, with `align-items: start` 100 x 50; a 1/1 box in a
+/// 50 wide, 100 high grid is 100 x 100 in a `1fr` column, 50 x 50 in a `50px` one).
+#[test]
+fn a_grid_item_s_ratio_gives_its_stretched_height_s_width_as_its_minimum() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let auto = (GridLine::Auto, GridLine::Auto);
+    let cases: [(f64, f64, &str, f64, Length, Length, Align, (f64, f64)); 6] = [
+        (100.0, 300.0, "auto", 2.0, Length::Auto, Length::Auto, Align::Normal, (600.0, 300.0)),
+        (100.0, 300.0, "auto", 2.0, Length::Auto, Length::Points(50.0), Align::Normal, (50.0, 25.0)),
+        (100.0, 300.0, "auto", 2.0, Length::Points(150.0), Length::Auto, Align::Normal, (150.0, 75.0)),
+        (100.0, 300.0, "auto", 2.0, Length::Auto, Length::Auto, Align::FlexStart, (100.0, 50.0)),
+        (50.0, 100.0, "1fr", 1.0, Length::Auto, Length::Auto, Align::Normal, (100.0, 100.0)),
+        (50.0, 100.0, "50px", 1.0, Length::Auto, Length::Auto, Align::Normal, (50.0, 50.0)),
+    ];
+    for (index, (width, height, columns, ratio, min_width, max_width, align, expected)) in
+        cases.into_iter().enumerate()
+    {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let mut grid = grid_container(&mut text, width, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, columns)]);
+        grid.layout.height = Length::Points(height);
+        grid.layout.align_items = align;
+        grid.layout.justify_items = flex::JustifyAlign::default();
+        let mut item = grid_item(0.0, auto, auto);
+        item.layout.height = Length::Auto;
+        item.layout.aspect_ratio = Some(ratio);
+        (item.layout.min_width, item.layout.max_width) = (min_width, max_width);
+        let ids = apply(&mut document, &[insert(None, grid), insert(Some(0), item)], &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[1].2, rects[1].3), expected, "case {index}");
+    }
+}
+
 /// A grid item whose width or height is `min-content` or `max-content` contributes its min-content size as its
 /// minimum, as a length does, not its automatic minimum within the fixed maximum it spans (Chromium; Edge 158 makes a
 /// `minmax(auto, 50px)` track 100 for an item of that size, Taffy `grid_minmax_auto_fixed_item_*_content`).
