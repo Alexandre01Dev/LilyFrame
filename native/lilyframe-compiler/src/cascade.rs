@@ -113,6 +113,11 @@ pub struct Cascade {
     /// its next siblings', as before.
     state_reach_unbounded: bool,
     state_reach: HashMap<ElementId, (bool, bool)>,
+    /// The rules naming each id, class and attribute (kinds 1, 2, 3 at 0, 1, 2) in a compound (`invalidation`); None
+    /// until first asked.
+    invalidation_index: Option<[HashMap<selector::Name, Vec<u32>>; 3]>,
+    /// What a change of each reaches, found once asked.
+    invalidation_cache: [HashMap<selector::Name, Rc<Invalidation>>; 3],
     /// Valid CSS the compiler cannot evaluate yet, once in the stylesheets.
     pub unsupported: HashSet<String>,
     /// What the browser drops: invalid selectors and the like.
@@ -122,6 +127,111 @@ pub struct Cascade {
     /// The style sheets' @font-face fonts: (face as the platform's are named, e.g. "codicon" or "inter bold italic",
     /// the file's address as the sheet wrote it, rebased to the site's root).
     pub font_faces: Vec<(String, String)>,
+}
+
+/// What a change on an element can restyle under it (`Cascade::invalidation`): every element (`all`), or those of
+/// these types, ids or classes; and whether its next siblings and what is under them too.
+#[derive(Default, Debug, Clone)]
+pub struct Invalidation {
+    pub all: bool,
+    pub siblings: bool,
+    pub tags: HashSet<selector::Name>,
+    pub ids: HashSet<selector::Name>,
+    pub classes: HashSet<selector::Name>,
+}
+
+impl Invalidation {
+    /// Nothing under the element.
+    pub fn is_empty(&self) -> bool {
+        !self.all && self.tags.is_empty() && self.ids.is_empty() && self.classes.is_empty()
+    }
+
+    fn add(&mut self, other: &Invalidation) {
+        if self.all {
+            return;
+        }
+        if other.all {
+            self.all = true;
+            (self.tags, self.ids, self.classes) = Default::default();
+            return;
+        }
+        self.tags.extend(other.tags.iter().cloned());
+        self.ids.extend(other.ids.iter().cloned());
+        self.classes.extend(other.classes.iter().cloned());
+    }
+
+    /// Whether an element under the changed one may be restyled (a type in capitals, an SVG one, is not compared).
+    pub fn may_match(&self, element: &crate::html::Element) -> bool {
+        self.all
+            || self.tags.contains(element.tag.as_str())
+            || element.tag.bytes().any(|b| b.is_ascii_uppercase())
+            || element.id().is_some_and(|i| self.ids.contains(i))
+            || element.attr("class").is_some_and(|c| crate::html::class_words(c).any(|w| self.classes.contains(w)))
+    }
+}
+
+/// The elements a selector's subject may be: by its type, id or class; any element when it names none.
+fn subject_of(selector: &Complex) -> Invalidation {
+    let mut subject = Invalidation::default();
+    for part in selector.compounds[selector.compounds.len() - 1].parts.iter() {
+        match part {
+            Simple::Type(n) if &**n != "*" => {
+                subject.tags.insert(n.clone());
+            }
+            Simple::Id(n) => {
+                subject.ids.insert(n.clone());
+            }
+            Simple::Class(n) => {
+                subject.classes.insert(n.clone());
+            }
+            _ => {}
+        }
+    }
+    subject.all = subject.is_empty();
+    subject
+}
+
+/// A rule's content, its place among the others aside: two rules alike (a style sheet parsed again) hash the same.
+fn content_hash(entry: &Entry) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    entry.source.hash(&mut h);
+    (entry.origin as u8).hash(&mut h);
+    entry.layer.hash(&mut h);
+    entry.conditions.hash(&mut h);
+    entry.unknown.hash(&mut h);
+    format!("{:?}", entry.selector.specificity).hash(&mut h);
+    entry.selector.compounds.len().hash(&mut h);
+    for d in entry.declarations.iter() {
+        (&d.property, &d.value, d.important).hash(&mut h);
+    }
+    h.finish()
+}
+
+/// The ids, classes and attributes' names a compound names (`compiler::structure`'s kinds 1, 2 and 3), those of the
+/// selector lists inside its pseudo-classes included; `unbounded` when one of those lists has a combinator or counts
+/// siblings (what it names may then be anywhere around the element).
+fn compound_features(compound: &selector::Compound, out: &mut Vec<(u8, selector::Name)>, unbounded: &mut bool) {
+    for part in compound.parts.iter() {
+        match part {
+            Simple::Id(n) => out.push((1, n.clone())),
+            Simple::Class(n) => out.push((2, n.clone())),
+            Simple::Attribute(a) => out.push((3, selector::intern(&a.name.to_ascii_lowercase()))),
+            Simple::Pseudo(p) => {
+                if let Some(list) = &p.selectors {
+                    for complex in &list.selectors {
+                        if complex.compounds.len() > 1 || p.name.starts_with("nth-") {
+                            *unbounded = true;
+                        }
+                        for inner in complex.compounds.iter() {
+                            compound_features(inner, out, unbounded);
+                        }
+                    }
+                }
+            }
+            Simple::Type(_) => {}
+        }
+    }
 }
 
 fn unlayered() -> Rc<[i32]> {
@@ -179,6 +289,8 @@ impl Cascade {
             state_ancestors: None,
             state_reach_unbounded: false,
             state_reach: HashMap::new(),
+            invalidation_index: None,
+            invalidation_cache: Default::default(),
             unsupported: HashSet::new(),
             warnings: Vec::new(),
             keyframes: HashMap::new(),
@@ -444,6 +556,8 @@ impl Cascade {
         self.stateful = None;
         self.conditional = None;
         self.all_conditions = None;
+        self.invalidation_index = None;
+        self.invalidation_cache = Default::default();
     }
 
     fn import(&mut self, prelude: &str, origin: Origin, layer_name: Option<&str>) {
@@ -933,6 +1047,111 @@ impl Cascade {
         }
         self.state_reach.insert(element, reach);
         reach
+    }
+
+    /// What a change of these (kind 1 an id, 2 a class, 3 an attribute's name, as `compiler::structure` finds them) on an
+    /// element can restyle besides the element itself, as a browser's invalidation sets: for every rule naming one in a
+    /// compound before a descendant or child combinator, the elements under it its subject may be (by its type, id or
+    /// class; any of them when it names none); before a sibling combinator, the next siblings and what is under them.
+    /// Named in a selector list inside a pseudo-class with a combinator or a sibling count (`:is(.a .b)`,
+    /// `:nth-child(2 of .a)`), anything around it.
+    pub fn invalidation(&mut self, features: &[(u8, String)]) -> Invalidation {
+        if self.invalidation_index.is_none() {
+            let mut index: [HashMap<selector::Name, Vec<u32>>; 3] = Default::default();
+            let mut found = Vec::new();
+            for (i, entry) in self.entries.iter().enumerate() {
+                if entry.unknown.is_some() {
+                    continue;
+                }
+                for compound in entry.selector.compounds.iter() {
+                    found.clear();
+                    compound_features(compound, &mut found, &mut false);
+                    for (kind, name) in found.drain(..) {
+                        let rules = index[kind as usize - 1].entry(name).or_default();
+                        if rules.last() != Some(&(i as u32)) {
+                            rules.push(i as u32);
+                        }
+                    }
+                }
+            }
+            self.invalidation_index = Some(index);
+        }
+        let mut out = Invalidation::default();
+        for (kind, name) in features {
+            let k = *kind as usize - 1;
+            // A name no rule has reaches nothing.
+            let Some((key, rules)) = self.invalidation_index.as_ref().unwrap()[k].get_key_value(name.as_str()) else { continue };
+            let reach = match self.invalidation_cache[k].get(name.as_str()) {
+                Some(r) => r.clone(),
+                None => {
+                    let (key, rules) = (key.clone(), rules.clone());
+                    let r = Rc::new(self.reach_of(*kind, &key, &rules));
+                    self.invalidation_cache[k].insert(key, r.clone());
+                    r
+                }
+            };
+            out.siblings |= reach.siblings;
+            out.add(&reach);
+        }
+        out
+    }
+
+    /// What going from `before`'s rules to this cascade's can restyle (its style sheets changed): the elements the
+    /// subjects of the rules added, removed, changed or moved may be, by their types, ids and classes (every element
+    /// when such a subject names none, or when the keyframes or the fonts changed). The rules the same in both, in the
+    /// same order, before and after what changed (shared through the seed, or parsed again alike) restyle nothing: an
+    /// element no other rule matches has the same rules in the same order. A `<style>` VS Code adds restyles what its
+    /// rules are about, not the page.
+    pub fn changed_since(&self, before: &Cascade) -> Invalidation {
+        let mut out = Invalidation::default();
+        if self.keyframes != before.keyframes || self.font_faces != before.font_faces {
+            out.all = true;
+            return out;
+        }
+        let (new, old) = (&self.entries, &before.entries);
+        let same = |a: &Rc<Entry>, b: &Rc<Entry>| Rc::ptr_eq(a, b) || content_hash(a) == content_hash(b);
+        let mut first = 0;
+        while first < new.len() && first < old.len() && same(&new[first], &old[first]) {
+            first += 1;
+        }
+        let mut last = 0;
+        while last < new.len() - first && last < old.len() - first && same(&new[new.len() - 1 - last], &old[old.len() - 1 - last]) {
+            last += 1;
+        }
+        for e in new[first..new.len() - last].iter().chain(&old[first..old.len() - last]) {
+            out.add(&subject_of(&e.selector));
+            if out.all {
+                return out;
+            }
+        }
+        out
+    }
+
+    /// What a change of one id, class or attribute reaches, from the rules naming it.
+    fn reach_of(&self, kind: u8, name: &str, rules: &[u32]) -> Invalidation {
+        let mut out = Invalidation::default();
+        let mut found = Vec::new();
+        for &i in rules {
+            let selector = &self.entries[i as usize].selector;
+            let last = selector.compounds.len() - 1;
+            for (c, compound) in selector.compounds.iter().enumerate() {
+                found.clear();
+                let mut unbounded = false;
+                compound_features(compound, &mut found, &mut unbounded);
+                if !found.iter().any(|(k, n)| *k == kind && &**n == name) {
+                    continue;
+                }
+                if unbounded {
+                    (out.all, out.siblings) = (true, true);
+                    return out;
+                }
+                out.siblings |= c < last && selector.combinators[c..].iter().any(|&k| k == b'+' || k == b'~');
+                if c < last && selector.combinators[c..].iter().any(|&k| k == b' ' || k == b'>') {
+                    out.add(&subject_of(selector));
+                }
+            }
+        }
+        out
     }
 
     /// Whether the state rule `rule` applies to `element` in the current state and viewport.

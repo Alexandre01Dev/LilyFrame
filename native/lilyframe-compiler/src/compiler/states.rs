@@ -376,8 +376,9 @@ fn inherits_same(a: &Computed, b: &Computed) -> bool {
         && a.direction == b.direction
         && a.writing_mode == b.writing_mode
         && a.white_space == b.white_space
-        && *a.text_other == *b.text_other
-        && *a.custom == *b.custom
+        // (an Rc compares its pointers first: a layer shared is equal at once)
+        && a.text_other == b.text_other
+        && a.custom == b.custom
         && a.color == b.color
         && a.visible == b.visible
         && a.list_markers == b.list_markers
@@ -488,6 +489,7 @@ impl CompiledPage {
             if *e >= self.dom.nodes.len() || self.dom[*e].is_text() {
                 return None;
             }
+            dom_changes.note_previous(*e, name, self.dom[*e].attr(name));
             match value {
                 Some(v) => self.dom[*e].set_attr(name, v.clone()),
                 None => {

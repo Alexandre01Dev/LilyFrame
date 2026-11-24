@@ -454,6 +454,9 @@ impl LiveSite {
                 if !name.starts_with("on") {
                     self.changes.attributes.insert(e);
                     self.changes.sheets |= self.is_sheet(e);
+                    // Its value before: what a rule can reach from the change (a class, an id…) is restyled, no more.
+                    let before = self.dom[e].attr(name).map(str::to_string);
+                    self.changes.note_previous(e, name, before.as_deref());
                 }
                 match m.get("v").and_then(Json::str) {
                     Some(v) => self.dom[e].set_attr(name, v.to_string()),
@@ -468,6 +471,8 @@ impl LiveSite {
             "prop" => {
                 let (Some(e), Some(name)) = (get(self, "i"), m.get("n").and_then(Json::str)) else { return false };
                 self.changes.attributes.insert(e);
+                // (A property the invalidation does not know: its subtree and next siblings are restyled.)
+                self.changes.note_previous(e, "\0prop", None);
                 let value = m.get("v");
                 match name {
                     "value" => {

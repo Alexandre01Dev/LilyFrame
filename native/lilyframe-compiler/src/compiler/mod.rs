@@ -274,6 +274,8 @@ pub struct Compilation {
     pub(crate) natural: Option<(f64, f64)>,
     /// The node each element became when the page was built (not by a restyling pass).
     pub(crate) built: HashMap<ElementId, NodeId>,
+    /// The custom properties' layers made (`custom_layer`), by their declarations and the layer they are over.
+    pub(crate) custom_layers: HashMap<u64, Vec<Rc<crate::computed::CustomProperties>>>,
 }
 
 impl Compilation {
@@ -317,6 +319,7 @@ impl Compilation {
             uses_viewport: false,
             natural: None,
             built: HashMap::new(),
+            custom_layers: HashMap::new(),
         }
     }
 

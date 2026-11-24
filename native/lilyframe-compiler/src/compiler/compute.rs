@@ -4,7 +4,7 @@
 use super::build::{is_toggle, option_texts, FILL_MARKER};
 use super::Compilation;
 use crate::cascade::Cascaded;
-use crate::computed::{CompiledScrollbar, Computed, BLACK};
+use crate::computed::{CompiledScrollbar, Computed, CustomProperties, BLACK};
 use crate::css_parser::Declaration;
 use crate::html::{ElementId, DOCUMENT};
 use crate::node::{Image, NodeId};
@@ -12,7 +12,7 @@ use crate::number::parse_double;
 use crate::ui::*;
 use crate::validity::WIDE_KEYWORDS;
 use crate::values::{font_shorthand, px};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 /// The faces a family's weights are named by (as Windows names them: "segoe ui semibold"), and their weights.
@@ -568,7 +568,7 @@ impl Compilation {
     }
 
     /// The look `::-webkit-scrollbar-thumb` and `::-webkit-scrollbar-track` give the element's scrollbars.
-    fn webkit_scrollbar_parts(&self, pseudo: &[(String, Cascaded)], custom: &Rc<BTreeMap<String, String>>) -> Option<CompiledScrollbar> {
+    fn webkit_scrollbar_parts(&self, pseudo: &[(String, Cascaded)], custom: &Rc<CustomProperties>) -> Option<CompiledScrollbar> {
         let (mut thumb, mut hover, mut active, mut track) = (None, None, None, None);
         let (mut radius, mut border, mut padding) = (0.0, 0.0, 0.0);
         let mut clip = "border-box".to_string();
