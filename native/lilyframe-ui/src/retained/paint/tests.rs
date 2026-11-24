@@ -10248,3 +10248,39 @@ fn stretched_auto_tracks_share_the_space_in_64ths_as_chromium() {
         assert_eq!(actual, widths, "{columns}");
     }
 }
+
+/// A centered line starts half its room in as Chromium halves its layout unit, truncated (Edge 158): "ab" and a 10 wide
+/// inline-block (26) centered in a block 41.015625 wide (15.015625 of room) start at 7.5, not 7.5078125 (as in WPT
+/// CSS2 `text-transform-bicameral-009`).
+#[test]
+fn a_centered_line_starts_half_its_room_in_truncated_to_a_64th() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    use crate::text::TextAlign;
+    let lay_out = |width: f64, style: TextStyle| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(width, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style });
+        let mut leaf = inline_level(text_leaf(Style::default(), font, &mut text, "ab"));
+        leaf.text.as_mut().unwrap().style = style;
+        let mut inline_block = Style::default();
+        inline_block.layout.display = Display::FlowRoot;
+        inline_block.layout.inline = true;
+        inline_block.layout.width = Length::Points(10.0);
+        inline_block.layout.height = Length::Points(10.0);
+        let ids = apply(
+            &mut document,
+            &[insert(None, block), insert(Some(0), leaf), insert(Some(0), inline_block)],
+            &text,
+        );
+        rects_of(&document, &ids)
+    };
+    let centered = TextStyle { align: TextAlign::Center, ..SET };
+    // The line is "ab" and a 10 wide inline-block: 26 wide in 41.015625.
+    let rects = lay_out(41.015625, centered);
+    assert_eq!(rects[2].0, 7.5 + 16.0);
+}
