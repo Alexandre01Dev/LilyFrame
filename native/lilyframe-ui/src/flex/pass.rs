@@ -4547,7 +4547,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let specified = self.style(self.ws.items[index].node).margin;
                 let item = &mut self.ws.items[index];
                 item.margins =
-                    auto_margins(item.margins, &specified, row, free / auto_total as f64);
+                    auto_margins(item.margins, &specified, row, unit_div(free, auto_total));
             }
             free = 0.0;
         }
@@ -4641,7 +4641,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let mut cross_offset = 0.0;
             if auto_cross {
                 if cross_free >= 0.0 {
-                    let share = cross_free / auto_count(&style.margin, !row) as f64;
+                    let share = unit_div(cross_free, auto_count(&style.margin, !row));
                     margins = auto_margins(margins, &style.margin, !row, share);
                 } else {
                     // Oversized auto-margin items overflow at cross-end, not equally on both sides.
@@ -5122,7 +5122,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let auto = auto_count(&child_style.margin, true);
                 if auto > 0 && free > 0.0 {
                     child_margin =
-                        auto_margins(child_margin, &child_style.margin, true, free / auto as f64);
+                        auto_margins(child_margin, &child_style.margin, true, unit_div(free, auto));
                 }
                 // Auto margins take the free space first; otherwise the box goes where it is justified, past the
                 // line's start too unless it is safe.
@@ -6147,7 +6147,7 @@ fn absolute_margins(used: Edges, specified: &EdgeLengths, row: bool, free: f64) 
         return used;
     }
     if free >= 0.0 || !row {
-        return auto_margins(used, specified, row, free / count as f64);
+        return auto_margins(used, specified, row, unit_div(free, count));
     }
     // In horizontal LTR, negative free space goes to the right auto margin.
     let zeroed = auto_margins(used, specified, row, 0.0);

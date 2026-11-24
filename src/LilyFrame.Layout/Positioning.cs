@@ -79,7 +79,7 @@ internal sealed partial class LayoutPass
             double free = innerWidth - box.Bounds.Width - childMargin.Horizontal;
             int autoCount = AutoCount(child.Style.Margin, true);
             if (autoCount > 0 && free > 0) {
-                childMargin = AutoMargins(childMargin, child.Style.Margin, true, free / autoCount);
+                childMargin = AutoMargins(childMargin, child.Style.Margin, true, Length.UnitDiv(free, autoCount));
             }
             MarginSet top = box.Collapse.Top.With(childMargin.Top);
             MarginSet bottom = box.Collapse.Bottom.With(childMargin.Bottom);
@@ -335,7 +335,7 @@ internal sealed partial class LayoutPass
             return used;
         }
         if (free >= 0 || !row) {
-            return AutoMargins(used, specified, row, free / count);
+            return AutoMargins(used, specified, row, Length.UnitDiv(free, count));
         }
         // In horizontal LTR, negative free space goes to the right auto margin.
         Edges zeroed = AutoMargins(used, specified, row, 0);

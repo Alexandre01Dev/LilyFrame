@@ -310,7 +310,7 @@ internal sealed partial class LayoutPass
         int autoCount = line.Items.Sum(item => AutoCount(item.Node.Style.Margin, row));
         if (autoCount > 0 && free > 0) {
             foreach (FlexItem item in line.Items) {
-                item.Margins = AutoMargins(item.Margins, item.Node.Style.Margin, row, free / autoCount);
+                item.Margins = AutoMargins(item.Margins, item.Node.Style.Margin, row, Length.UnitDiv(free, autoCount));
             }
             free = 0;
         }
@@ -334,7 +334,7 @@ internal sealed partial class LayoutPass
             if (autoCross) {
                 if (crossFree >= 0) {
                     item.Margins = AutoMargins(item.Margins, style.Margin, !row,
-                        crossFree / AutoCount(style.Margin, !row));
+                        Length.UnitDiv(crossFree, AutoCount(style.Margin, !row)));
                 } else {
                     // Oversized auto-margin items overflow at cross-end, not equally on both sides.
                     item.Margins = SetEnd(item.Margins, !row, crossReverse,

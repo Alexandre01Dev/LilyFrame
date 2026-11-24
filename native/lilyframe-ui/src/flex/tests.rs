@@ -3633,3 +3633,30 @@ fn a_flex_container_s_ratio_height_is_at_least_its_content_s() {
         assert_eq!(bounds(&layout, NodeId::ROOT).height, expected, "case {index}");
     }
 }
+
+/// Automatic margins share their room in 64ths truncated, as Chromium's layout unit divides (Edge 158, WPT
+/// css-flexbox `auto-margins-003`, `align-self-015`): an item 136.984375 wide with `margin: auto` in 300, in a flex
+/// row or a block, starts at 81.5, not 81.5078125.
+#[test]
+fn automatic_margins_share_their_room_in_64ths() {
+    for display in [Display::Flex, Display::Block] {
+        let root = Style {
+            display,
+            width: p(300.0),
+            height: p(50.0),
+            ..Style::default()
+        };
+        let item = Style {
+            width: p(136.984375),
+            height: p(10.0),
+            margin: EdgeLengths {
+                left: Length::Auto,
+                right: Length::Auto,
+                ..EdgeLengths::all(p(0.0))
+            },
+            ..Style::default()
+        };
+        let (layout, ids) = flex(root, &[item]);
+        assert_eq!(bounds(&layout, ids[0]).x, 81.5, "{display:?}");
+    }
+}
