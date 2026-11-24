@@ -289,53 +289,77 @@ impl Gradient {
     }
 
     /// The gradient drawn in a box of `width`×`height` CSS pixels, at `pixels_wide`×`pixels_high` pixels (each sampled at
-    /// its centre): straight RGBA, top row first. A strip (`axis_aligned`) has one pixel across.
+    /// its centre): straight RGBA, top row first. A strip (`axis_aligned`) has one pixel across. One loop per kind (the
+    /// linear one incremental), each pixel's colour from a table worked out once (`Table`), as the C# host's d42c1e0c.
     pub fn render(&self, width: f64, height: f64, pixels_wide: usize, pixels_high: usize) -> Vec<u8> {
         let (width, height) = (width.max(1e-6), height.max(1e-6));
-        // The gradient's geometry: where each point falls on its line or ray (in CSS pixels), and that line's length.
-        let along: Box<dyn Fn(f64, f64) -> f64>;
-        let line_length;
+        // The gradient's line length (in CSS pixels).
+        let line_length = match self.kind {
+            Kind::Linear => self.linear_length(width, height),
+            Kind::Radial => self.radii(offset(&self.at_x, width), offset(&self.at_y, height), width, height).0,
+            Kind::Conic => 360.0,
+        };
+        let (positions, colours) = self.resolve(line_length);
+        let table = Table::new(self, &positions, &colours, (pixels_wide as u64 * pixels_high as u64) <= 4 * Table::ENTRIES as u64);
+        let mut rgba = vec![0u8; pixels_wide * pixels_high * 4];
+        let mut put = |i: usize, c: u32| rgba[i * 4..i * 4 + 4].copy_from_slice(&c.to_be_bytes());
+        let (sx, sy) = (width / pixels_wide as f64, height / pixels_high as f64);
         match self.kind {
             Kind::Linear => {
+                // Affine along the line: one step per pixel to the right, one per row down.
                 let angle = self.linear_angle(width, height) * std::f64::consts::PI / 180.0;
                 let (dx, dy) = (angle.sin(), -angle.cos());
-                line_length = (width * dx).abs() + (height * dy).abs();
-                let (cx, cy, line) = (width / 2.0, height / 2.0, line_length.max(1e-9));
-                along = Box::new(move |x, y| ((x - cx) * dx + (y - cy) * dy) / line + 0.5);
+                let (line, cx, cy) = (line_length.max(1e-9), width / 2.0, height / 2.0);
+                let step_x = sx * dx / line;
+                for py in 0..pixels_high {
+                    let mut at = ((0.5 * sx - cx) * dx + ((py as f64 + 0.5) * sy - cy) * dy) / line + 0.5;
+                    let row = py * pixels_wide;
+                    for px in 0..pixels_wide {
+                        put(row + px, table.at(at));
+                        at += step_x;
+                    }
+                }
             }
             Kind::Radial => {
                 let (cx, cy) = (offset(&self.at_x, width), offset(&self.at_y, height));
                 let (rx, ry) = self.radii(cx, cy, width, height);
-                line_length = rx;
-                let ratio = if rx <= 0.0 || ry <= 0.0 { 0.0 } else { rx / ry };
-                along = if rx <= 0.0 || ry <= 0.0 {
-                    Box::new(|_, _| f64::INFINITY)
+                if rx <= 0.0 || ry <= 0.0 {
+                    let c = table.at(f64::INFINITY);
+                    for i in 0..pixels_wide * pixels_high {
+                        put(i, c);
+                    }
                 } else {
-                    Box::new(move |x, y| ((x - cx) * (x - cx) + (y - cy) * ratio * ((y - cy) * ratio)).sqrt() / rx)
-                };
+                    let ratio = rx / ry;
+                    for py in 0..pixels_high {
+                        let dy = ((py as f64 + 0.5) * sy - cy) * ratio;
+                        let dy2 = dy * dy;
+                        let row = py * pixels_wide;
+                        for px in 0..pixels_wide {
+                            let dx = (px as f64 + 0.5) * sx - cx;
+                            put(row + px, table.at((dx * dx + dy2).sqrt() / rx));
+                        }
+                    }
+                }
             }
             Kind::Conic => {
                 let (cx, cy, from) = (offset(&self.at_x, width), offset(&self.at_y, height), self.from);
-                line_length = 360.0;
-                along = Box::new(move |x, y| {
-                    let a = (x - cx).atan2(-(y - cy)) * 180.0 / std::f64::consts::PI - from;
-                    (((a % 360.0) + 360.0) % 360.0) / 360.0
-                });
-            }
-        }
-        let (positions, colours) = self.resolve(line_length);
-        let mut rgba = vec![0u8; pixels_wide * pixels_high * 4];
-        let (sx, sy) = (width / pixels_wide as f64, height / pixels_high as f64);
-        for py in 0..pixels_high {
-            let y = (py as f64 + 0.5) * sy;
-            for px in 0..pixels_wide {
-                let x = (px as f64 + 0.5) * sx;
-                let c = self.colour_at(along(x, y), &positions, &colours);
-                let o = (py * pixels_wide + px) * 4;
-                rgba[o..o + 4].copy_from_slice(&c.to_be_bytes());
+                for py in 0..pixels_high {
+                    let y = (py as f64 + 0.5) * sy - cy;
+                    let row = py * pixels_wide;
+                    for px in 0..pixels_wide {
+                        let a = ((px as f64 + 0.5) * sx - cx).atan2(-y) * 180.0 / std::f64::consts::PI - from;
+                        put(row + px, table.at((((a % 360.0) + 360.0) % 360.0) / 360.0));
+                    }
+                }
             }
         }
         rgba
+    }
+
+    // A linear gradient's line length in a box (CSS Images 3 §3.1.1).
+    fn linear_length(&self, width: f64, height: f64) -> f64 {
+        let angle = self.linear_angle(width, height) * std::f64::consts::PI / 180.0;
+        (width * angle.sin()).abs() + (height * angle.cos()).abs()
     }
 
     // A linear gradient's angle in degrees: its own, or the one that points it to its side or corner (CSS Images 3
@@ -540,6 +564,94 @@ impl Gradient {
     }
 }
 
+/// A gradient's colours along its line, worked out once (the C# `LilyGradient.Table`): `ENTRIES` points between its first
+/// and last stop (or 0 and 1, whichever is wider; one period of a repeating gradient), each the exact colour there. A
+/// point takes the nearest entry; before and after them, the end colours (a repeating gradient wraps first). A pixel then
+/// costs a lookup instead of a walk over the stops. A hard edge moves by half an entry at most; beside one (two entries
+/// more than 2 apart on a channel) a point takes its exact colour. A small raster is worked out exactly throughout.
+struct Table<'a> {
+    gradient: &'a Gradient,
+    positions: &'a [f64],
+    stops: &'a [u32],
+    // None for a small raster: each point its exact colour.
+    colours: Option<Vec<u32>>,
+    sharp: Vec<bool>,
+    start: f64,
+    scale: f64,
+    span: f64,
+    repeating: bool,
+    first: u32,
+    last: u32,
+    infinite: u32,
+}
+
+impl<'a> Table<'a> {
+    const ENTRIES: usize = 8192;
+
+    fn new(gradient: &'a Gradient, positions: &'a [f64], stops: &'a [u32], exact: bool) -> Table<'a> {
+        let infinite = gradient.colour_at(f64::INFINITY, positions, stops);
+        let mut table = Table {
+            gradient,
+            positions,
+            stops,
+            colours: None,
+            sharp: Vec::new(),
+            start: 0.0,
+            scale: 0.0,
+            span: 0.0,
+            repeating: false,
+            first: 0,
+            last: 0,
+            infinite,
+        };
+        if exact {
+            return table;
+        }
+        let n = positions.len();
+        let repeating = gradient.repeating && n > 1 && positions[n - 1] - positions[0] > 1e-9;
+        let (lo, hi) = if repeating { (positions[0], positions[n - 1]) } else { (positions[0].min(0.0), positions[n - 1].max(1.0)) };
+        let span = hi - lo;
+        let scale = (Self::ENTRIES - 1) as f64 / span.max(1e-12);
+        let colours: Vec<u32> = (0..Self::ENTRIES).map(|i| gradient.colour_at(lo + i as f64 / scale, positions, stops)).collect();
+        let mut sharp = vec![false; Self::ENTRIES];
+        for i in 0..Self::ENTRIES - 1 {
+            if step(colours[i], colours[i + 1]) > 2 {
+                (sharp[i], sharp[i + 1]) = (true, true);
+            }
+        }
+        let (mut first, mut last) =
+            (gradient.colour_at(f64::MIN / 4.0, positions, stops), gradient.colour_at(f64::MAX / 4.0, positions, stops));
+        if !repeating && gradient.repeating {
+            (first, last) = (infinite, infinite);
+        }
+        (table.colours, table.sharp, table.start, table.scale, table.span) = (Some(colours), sharp, lo, scale, span);
+        (table.repeating, table.first, table.last) = (repeating, first, last);
+        table
+    }
+
+    fn at(&self, t: f64) -> u32 {
+        if t.is_infinite() || t.is_nan() {
+            return self.infinite;
+        }
+        let Some(colours) = &self.colours else { return self.gradient.colour_at(t, self.positions, self.stops) };
+        let mut u = t - self.start;
+        if self.repeating {
+            u = ((u % self.span) + self.span) % self.span;
+        } else if u < 0.0 {
+            return self.first;
+        } else if u > self.span {
+            return self.last;
+        }
+        let i = ((u * self.scale + 0.5) as i64).clamp(0, Self::ENTRIES as i64 - 1) as usize;
+        if self.sharp[i] { self.gradient.colour_at(t, self.positions, self.stops) } else { colours[i] }
+    }
+}
+
+/// The largest difference of two colours on one channel.
+fn step(a: u32, b: u32) -> i32 {
+    (0..4).map(|k| (((a >> (8 * k)) & 0xFF) as i32 - ((b >> (8 * k)) & 0xFF) as i32).abs()).max().unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -569,5 +681,18 @@ mod tests {
         let hard = Gradient::parse("linear-gradient(90deg, #ff0000ff 50%, #0000ffff 50%)").unwrap();
         let rgba = hard.render(4.0, 1.0, 4, 1);
         assert_eq!((pixel(&rgba, 1), pixel(&rgba, 2)), (0xff0000ff, 0x0000ffff));
+    }
+    #[test]
+    fn a_large_raster_from_the_table_keeps_its_hard_edge_and_its_ramp() {
+        // 400 by 100: over 32 768 pixels, its colours from the table.
+        let g = Gradient::parse("linear-gradient(90deg, #ff0000ff 50%, #0000ffff 50%, #ffffffff)").unwrap();
+        let rgba = g.render(400.0, 100.0, 400, 100);
+        let (positions, colours) = g.resolve(400.0);
+        let exact = |px: usize| g.colour_at((px as f64 + 0.5) / 400.0, &positions, &colours);
+        // Beside the hard edge, exact; on the ramp, within a step of exact.
+        assert_eq!((pixel(&rgba, 199), pixel(&rgba, 200)), (exact(199), exact(200)));
+        assert_eq!(pixel(&rgba, 199), 0xff0000ff);
+        let near = pixel(&rgba, 300);
+        assert!((0..4).all(|k| (((near >> (8 * k)) & 0xFF) as i32 - ((exact(300) >> (8 * k)) & 0xFF) as i32).abs() <= 1));
     }
 }
