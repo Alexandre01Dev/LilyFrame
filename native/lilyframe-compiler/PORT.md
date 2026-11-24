@@ -36,7 +36,24 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
 
-## Checked (at 8df79e55)
+## Checked (at d3979b61)
+
+- The canvas (d3979b61, CSS Backgrounds 3 §2.11): the root element's background, or the body's when the root's is none
+  (`Compilation::viewport`: a colour that is not the fill marker, or images). Its colour is the viewport's (never the
+  marker); its images move to the root element (its fill the marker); `viewport_inputs` keep the background (a
+  structure patch fails when it changed), and restyles and structure patches keep a canvas node's images in place.
+- An inline svg with a view box alone and an auto size: width stretch, its ratio, a natural size of 0 by 0; every outer
+  svg counts as sized.
+- The font shorthand's size and line height may be calc(), clamp(), min() or max() (`math_function_end`); the line
+  height is taken only when the family can follow it, as the regex backtracks.
+- Tests: `tests/root_background_and_svg.rs` (the C# RootBackgroundTests and InlineSvgSizeTests).
+- Against LilyFrameDesktop at d3979b61: body and html gradient pages, a short page repeating a vertical gradient,
+  view-box svgs (block, inline-block, flex, grid, absolute, table, float), font math, tw2-landing-page, h5up-stellar,
+  sb-admin2-login, orig-error-404, mdl-dashboard and every earlier page NODE, STAT and MDIA identical (the two big
+  pages' STAT as before; lily/unified's FrogLight-only outputs left out, as at 8df79e55), except h5up-stellar's icons:
+  'Font Awesome 5 Free' here, Times New Roman in C# (as before this change). WPT 15,202 identical, none differs.
+
+## Checked before (at 8df79e55)
 
 - <picture> and srcset (c3bb5009): a <picture> is an inline box around its img, no longer a replaced element (nor
   reported); the img's address, for its natural size and its picture, is `Compilation::image_source`: in a <picture>,
