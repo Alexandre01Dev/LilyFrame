@@ -1566,6 +1566,10 @@ impl View {
             self.clipped = None;
             self.subtrees_version += 1;
         }
+        // A box that gained or lost a filter: a stacking context more or less, the paint order planned again.
+        if changes.iter().any(|c| c.filter_layer) {
+            self.plan = None;
+        }
         if outlines {
             self.outlined = None;
         }
@@ -1747,7 +1751,8 @@ impl View {
                         layers -= 1;
                     }
                 } else {
-                    list.push_layer(self.page.nodes[faded].group_opacity.unwrap_or(1.0) as f32);
+                    let node = &self.page.nodes[faded];
+                    list.push_layer_filtered(node.group_opacity.unwrap_or(1.0) as f32, node.filter);
                     layers += 1;
                 }
                 continue;

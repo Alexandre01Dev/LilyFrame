@@ -19,6 +19,7 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `Html/HtmlDocument.cs` | `html.rs` | ported |
 | `Html/HtmlEntities.cs` | `entities.rs` (WHATWG's 2 231 names: a copy of the JS bridge's table, which the C# one is generated from) | ported |
 | `Html/XhtmlReader.cs` | `xhtml.rs` | ported |
+| `LilyFilters.cs`, FrogUI's `UIColorMatrix.cs` | `filter.rs` | ported |
 | `Css/CssParser.cs` | `css_parser.rs` | ported |
 | `Css/CssSelector.cs` | `selector.rs` (thread-local match state for the C# `[ThreadStatic]` fields) | ported |
 | `Css/CssCascade.cs`, `Css/CssCascade.States.cs` | `cascade.rs` (regexes written by hand) | ported |
@@ -35,7 +36,20 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
 
-## Checked (at b09b54a9 and 41f7bb51)
+## Checked (at 5e096178)
+
+- CSS filter (`filter.rs`): not inherited; the wide keywords and none no filter; an invalid list (an unknown function,
+  a negative amount, a length for an amount, an angle without unit but 0, an unclosed parenthesis) an invalid
+  declaration. invert, brightness, contrast, grayscale, sepia, saturate and hue-rotate one 3×4 matrix, left to right,
+  Filter Effects 1 §13's, in single precision as FrogUI's (an identity none); opacity() multiplied into the group
+  opacity; blur(), drop-shadow() and url() not drawn ("filter: blur()", distinct, joined by ", "). The node's `filter`;
+  states copy it at once. Record: FILTER (37), twelve f32, right after GROUP_OPACITY (format 13). Tests: `filter::tests`
+  and `tests/filter.rs` (the C# FilterTests).
+- Against LilyFrameDesktop at 5e096178: a filter page (every colour function, chains through var(), opacity(), blur
+  and drop-shadow, an invalid list, none, a :hover, nested filters, a translucent filtered layer of overlapping boxes),
+  fx-filters-shadows, bootstrap-cheatsheet, bs5-modals and bs5-album NODE, STAT and MDIA identical.
+
+## Checked before (at b09b54a9 and 41f7bb51)
 
 - A font shorthand with a var() is no longer dropped: `expand` keeps it whole; `apply_declarations` splits it right
   after the custom properties (`compute::font_longhands`, shared with `expand`), in its place in the cascade, so a

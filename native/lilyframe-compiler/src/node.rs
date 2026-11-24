@@ -534,6 +534,9 @@ pub struct Node {
     /// An element drawn as one picture faded as a whole (CSS's group opacity: its opacity under 1, or moved by an
     /// animation): its own opacity, everything inside it compiled unfaded (the C# `LilyNode.GroupOpacity`).
     pub group_opacity: Option<f64>,
+    /// An element's filter's colour functions as one matrix: drawn as a layer through it, a stacking context (the C#
+    /// `LilyNode.Filter`); its opacity() is in `group_opacity`.
+    pub filter: Option<crate::filter::ColorMatrix>,
     /// A text leaf whose line height is a length: it keeps its pixels while a transition moves its size.
     pub line_height_fixed: bool,
     pub children: Vec<NodeId>,
@@ -600,6 +603,7 @@ impl Node {
             iframe: None,
             motion: None,
             group_opacity: None,
+            filter: None,
             line_height_fixed: false,
             children: Vec::new(),
             parent: None,

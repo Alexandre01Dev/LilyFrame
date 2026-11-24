@@ -90,8 +90,10 @@ impl Compilation {
         let (mut group_opacity, mut animated_opacity) = (None, None);
         let lists = c.motion.as_ref().and_then(|m| m.animations.as_ref());
         let animates_opacity = lists.is_some_and(|l| self.animates_opacity(l));
-        if c.opacity < 1.0 || animates_opacity {
-            (group_opacity, c.opacity) = (Some(c.opacity), 1.0);
+        // A filter's opacity() fades it as a whole too (its colour functions leave alpha as it is: the order is moot).
+        let filter_opacity = c.filter.as_ref().map_or(1.0, |f| f.opacity);
+        if c.opacity * filter_opacity < 1.0 || animates_opacity {
+            (group_opacity, c.opacity) = (Some(c.opacity * filter_opacity), 1.0);
         }
         if animates_opacity {
             animated_opacity = group_opacity;
@@ -232,6 +234,7 @@ impl Compilation {
             node.motion = (transitions.is_some() || animations.is_some())
                 .then(|| Box::new(crate::node::NodeMotion { transitions, animations, animated_opacity }));
             node.group_opacity = if none { None } else { group_opacity };
+            node.filter = if none { None } else { c.filter.as_ref().and_then(|f| f.matrix) };
             node.tab_index = if inside { None } else { tab_index_of(&self.dom, element) };
             node.cursor = c.cursor.clone().unwrap_or_default();
             node.outline = if inside { None } else { outline_of(&c, &style).map(Box::new) };

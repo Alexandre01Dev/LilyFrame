@@ -9,6 +9,7 @@ pub mod computed;
 pub mod css_color;
 pub mod css_parser;
 pub mod entities;
+pub mod filter;
 pub mod ffi;
 pub mod gradient;
 pub mod html;

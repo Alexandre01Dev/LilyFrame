@@ -43,6 +43,8 @@ pub mod prop {
     pub const ANIMATIONS: u16 = 35;
     /// An element's group opacity (format 12).
     pub const GROUP_OPACITY: u16 = 36;
+    /// An element's filter's colour matrix (format 13 too: an older reader skips it).
+    pub const FILTER: u16 = 37;
 }
 
 /// .NET's `BinaryWriter`, little-endian.
@@ -317,6 +319,15 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
     // Its group opacity (format 12): an element drawn as one picture faded as a whole, compiled at opacity 1.
     if let Some(group) = n.group_opacity {
         add(prop::GROUP_OPACITY, &|b| b.f64(group));
+    }
+    // Its filter's colour functions (FILTER, 37): its layer's colour matrix, red's row, green's, blue's (weights of red,
+    // green and blue, then the offset), twelve floats; its opacity() is in its group opacity.
+    if let Some(filter) = n.filter {
+        add(prop::FILTER, &|b| {
+            for f in filter.0 {
+                b.f32(f);
+            }
+        });
     }
     if let Some(motion) = n.motion.as_deref()
         && let Some(animations) = motion.animations.as_ref().filter(|a| !a.is_empty())

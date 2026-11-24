@@ -341,6 +341,11 @@ impl Compilation {
                 self.tree[old].group_opacity = self.tree[fresh].group_opacity;
                 changed = true;
             }
+            // Its filter (a state changing it: img:hover { filter: none }), at once (filter transitions are not run).
+            if self.tree[old].filter != self.tree[fresh].filter {
+                self.tree[old].filter = self.tree[fresh].filter;
+                changed = true;
+            }
             // A state giving it animations or taking them away (CSS Animations 1 §3): the host starts the new ones, carries
             // on those still listed and cancels the others; nothing to restyle, but the node is reported (its state's delta
             // carries its animations).

@@ -545,6 +545,22 @@ impl Compilation {
                 });
             }
             "transition-behavior" => {}
+            "filter" => {
+                // Its colour functions and its opacity() drawn (its layer through a matrix, at an alpha); blur(),
+                // drop-shadow() and url() reported.
+                if wide || value == "none" {
+                    c.filter = if inherit { parent.filter.clone() } else { None };
+                    return;
+                }
+                let Some(filter) = crate::filter::Filter::parse(value) else {
+                    self.invalid(property, value);
+                    return;
+                };
+                if let Some(missing) = &filter.not_drawn {
+                    not_drawn.insert(missing.clone());
+                }
+                c.filter = Some(std::rc::Rc::new(filter));
+            }
             _ => {
                 // Shadows, filters, blending, clipping, masks, border images: drawn by a browser, not by the host yet.
                 if !wide && value != "none" && value != "normal" {

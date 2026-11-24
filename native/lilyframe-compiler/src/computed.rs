@@ -210,6 +210,8 @@ pub struct Computed {
     pub outline_offset: f64,
     pub outline_color: Option<u32>,
     pub box_shadows: Option<Vec<Shadow>>,
+    /// Its filter (not inherited): drawn as a layer through its colour matrix, its opacity() its group opacity.
+    pub filter: Option<std::rc::Rc<crate::filter::Filter>>,
     pub border_style_top: String,
     pub border_style_right: String,
     pub border_style_bottom: String,
@@ -347,6 +349,7 @@ impl Computed {
             outline_offset: 0.0,
             outline_color: None,
             box_shadows: None,
+            filter: None,
             border_style_top: "none".into(),
             border_style_right: "none".into(),
             border_style_bottom: "none".into(),

@@ -329,6 +329,13 @@ As the C# host since 4e8b440d, e9973449, 421d29ed, 1a33e6d0, 0693f6fb, f8936d9f 
   before the context, outside its transformation and its layer. The composite quad is drawn in shader mode 6 (a
   premultiplied picture, texture × colour as it is; engine f684537, the C# host's 2ff21a71): in mode 0, text drawn as
   Edge (ui_lcd.frag) premultiplied the layer's colour again, a card at opacity 0.4 coming out at 0.16.
+- **Filters** (CSS filter's colour functions, the C# host's 5e096178): the compiler makes an element's invert, brightness,
+  contrast, grayscale, sepia, saturate and hue-rotate one colour matrix (`page::Node::filter`, bundle prop FILTER 37), its
+  opacity() its group opacity. A filtered element is a stacking context drawn as a layer (`Node::is_layer`,
+  `DrawList::push_layer_filtered`). The renderer folds a filtered layer into its items' colours (an image's tint left as
+  it is; nested ones the inner matrix first); one holding images or an inner target layer is drawn into a target
+  composed through the matrix in UI shader mode 7, only when Engine.dll exports `engine_ui_shader_modes` (else folded,
+  images unfiltered; `FROG_UI_FILTER_COMPOSITE=0` folds anyway). blur(), drop-shadow() and url() are not drawn.
 - **Text spacing** (document ABIs 38 to 40, the C# host's 5c5d5bcb): text-indent on every box with a font (the
   compiler sets it on boxes; `Document::style_of` clears it on a replaced leaf and on a box sent without a strut font,
   whose text fields the core refuses), word-spacing and font-kerning on text leaves, a selection measuring a space or a
