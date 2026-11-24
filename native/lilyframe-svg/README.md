@@ -1,0 +1,40 @@
+# lilyframe-svg: LilyFrame's SVG engine
+
+SVG images and inline `<svg>` drawn to straight RGBA pixels at the size they are shown, as Edge 158 draws them. One
+engine for every host:
+
+- **FrogLight** (Rust) links this crate through `native/lilyframe-host` (`lilyframe_host::svg` re-exports it).
+- **The C# host** (FrogEngine-Csharp, `LilyFrame.FrogEngine/LilySvg.cs`) calls it through the core: `lilyframe_ui`
+  links the crate and exports `lf_svg_abi_version`, `lf_svg_natural_size` and `lf_svg_render`
+  (`native/lilyframe-ui/src/ffi/svg.rs`, documented in `include/lilyframe_ui.h`), bound in C# by
+  `src/LilyFrame.UI.Interop/RustSvg.cs`. `LilySvg` only finds the core and wraps the pixels.
+
+So a bundle's SVG rasters (written by LilyFrameDesktop) and the pictures FrogLight draws itself come from the same
+code; `cargo run --release --example svg_check -- page.lfb` in `native/lilyframe-host` checks it.
+
+Why here: the C# host loads only `lilyframe_ui.dll`, not `lilyframe_host`, so the engine sits in a crate both link,
+with no dependency at all (its colour parser, `color.rs`, is the HTML/CSS compiler's, copied: see its header). The
+crate is `rlib` only; the core is the one native library a host loads.
+
+## API
+
+`natural_size`, `is_svg`, `is_svg_text`, `render(svg, w, h)`, `render_in(svg, w, h, viewport_w, viewport_h)` (an
+inline svg with no size nor view box takes its user units from the CSS box it fills), `bleed`, and the form controls
+the hosts draw through it: `toggle_svg` (checkboxes, radio buttons) and `chevron_svg`.
+
+## What it draws
+
+See the crate's documentation (`src/lib.rs`, `src/gradient.rs`, `src/text.rs`): shapes and paths, fills and strokes,
+solid colours, `currentColor`, linear and radial gradients, clip paths, text and tspans in the platform's fonts (the
+files HTML text is set in; on Windows each glyph drawn by DirectWrite as Edge draws an image's text, elsewhere from its
+outline), transforms, `use`, `<style>` rules. Not yet: patterns, masks, group opacity as a layer, stroke caps, joins and
+dashes, images, filters, text on a path, a site's own fonts (`register_face` exists, no host calls it yet).
+
+## Checking it
+
+- `cargo test --release` (unit tests: shapes, gradients, clips, the form controls).
+- `cargo run --release --example hashes -- <folders>`: a hash per SVG file and form control; diff two runs to see what
+  a change altered (the form controls are tuned to Edge's pixels and must not move).
+- `cargo run --release --example render_raw -- <list> <out>`: raw pictures for the Edge bench (each file shown by Edge
+  as an `<img>` on white, GPU raster, against the engine's pixels on white).
+- `conformance-data/sites/svg-features`: one SVG file per feature, and a page showing them all.

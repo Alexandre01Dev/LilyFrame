@@ -7,9 +7,10 @@
 //! `ellipse`, `line`, `polyline`, `polygon`; fill and stroke with their opacities and `opacity`, `fill-rule`,
 //! `stroke-width` (butt caps, round joins); solid colours, `currentColor` (the `color` property), and linear and radial
 //! gradients (gradient.rs); `clip-path` with clipPath elements (`clipPathUnits`, `clip-rule`, the clipPath's transform
-//! and its own clip-path); `transform`; groups; `use`; the document's `<style>` rules by element, class and id, and
-//! `style` attributes, over presentation attributes; the root's `viewBox` and `preserveAspectRatio` (`none`, or centred
-//! and contained). Patterns, masks, filters, text and embedded images are left out. Coverage is antialiased: five
+//! and its own clip-path); `text` and `tspan` in the platform's fonts (text.rs, fonts.rs; on Windows Edge's glyphs
+//! through DirectWrite, dwrite.rs); `transform`; groups; `use`; the document's `<style>` rules by element, class and
+//! id, and `style` attributes, over presentation attributes; the root's `viewBox` and `preserveAspectRatio` (`none`, or
+//! centred and contained). Patterns, masks, filters and embedded images are left out. Coverage is antialiased: five
 //! samples down each pixel row, exact spans across. The arithmetic is the C#'s: points and transforms in single
 //! precision (System.Numerics), opacities and compositing in double, rounding half to even; gradients in double.
 //!
@@ -19,7 +20,14 @@
 use std::collections::HashMap;
 
 pub mod color;
+#[cfg(windows)]
+mod dwrite;
+mod fonts;
 mod gradient;
+mod text;
+mod truetype;
+
+pub use fonts::register_face;
 
 const SUB_ROWS: usize = 5;
 
@@ -237,6 +245,7 @@ impl<'a> Reader<'a> {
             Some(i) => name[i + 1..].to_string(),
             None => name.clone(),
         };
+        let local = svg_case(local, SVG_ELEMENTS);
         let mut element = Element { name: local, ..Default::default() };
         loop {
             self.skip_space();
@@ -260,7 +269,7 @@ impl<'a> Reader<'a> {
             let end = self.at + 1 + self.xml[self.at + 1..].find(quote)?;
             // Attribute-value normalization: tabs and line breaks are spaces.
             let value = decode(&self.xml[self.at + 1..end]).replace(['\t', '\n', '\r'], " ");
-            element.attributes.insert(attribute, value);
+            element.attributes.insert(svg_case(attribute, SVG_ATTRIBUTES), value);
             self.at = end + 1;
         }
         // Content: text, CDATA, comments, processing instructions, children, then the end tag.
@@ -341,6 +350,48 @@ impl<'a> Reader<'a> {
         }
         self.at += c.len_utf8();
         Some(())
+    }
+}
+
+/// SVG's mixed-case element names that an HTML parser lowers (HTML §13.2.6.5, "adjust SVG tag names"): an inline svg's
+/// markup as a compiler serializes it may keep them lowered.
+const SVG_ELEMENTS: &[&str] = &["clipPath", "foreignObject", "linearGradient", "radialGradient", "textPath", "feGaussianBlur", "feDropShadow", "feOffset"];
+
+/// SVG's mixed-case attribute names an HTML parser lowers ("adjust SVG attributes"), those this engine reads.
+const SVG_ATTRIBUTES: &[&str] = &[
+    "clipPathUnits",
+    "filterUnits",
+    "gradientTransform",
+    "gradientUnits",
+    "lengthAdjust",
+    "markerHeight",
+    "markerUnits",
+    "markerWidth",
+    "maskContentUnits",
+    "maskUnits",
+    "pathLength",
+    "patternContentUnits",
+    "patternTransform",
+    "patternUnits",
+    "preserveAspectRatio",
+    "primitiveUnits",
+    "refX",
+    "refY",
+    "spreadMethod",
+    "startOffset",
+    "stdDeviation",
+    "textLength",
+    "viewBox",
+];
+
+/// A name in its SVG case when it is one of `names` lowered.
+fn svg_case(name: String, names: &[&str]) -> String {
+    if name.bytes().any(|b| b.is_ascii_uppercase()) {
+        return name;
+    }
+    match names.iter().find(|n| n.len() == name.len() && n.eq_ignore_ascii_case(&name)) {
+        Some(n) => (*n).to_string(),
+        None => name,
     }
 }
 
@@ -594,7 +645,7 @@ fn rules(root: &Element) -> Vec<Rule> {
     rules
 }
 
-const PAINT_PROPERTIES: [&str; 14] = [
+const PAINT_PROPERTIES: [&str; 23] = [
     "fill",
     "fill-opacity",
     "fill-rule",
@@ -609,6 +660,15 @@ const PAINT_PROPERTIES: [&str; 14] = [
     "clip-rule",
     "stop-color",
     "stop-opacity",
+    "font",
+    "font-family",
+    "font-size",
+    "font-weight",
+    "font-style",
+    "text-anchor",
+    "letter-spacing",
+    "word-spacing",
+    "dominant-baseline",
 ];
 
 /// An element's properties: presentation attributes, then the style rules that match it, then its style attribute.
@@ -654,6 +714,16 @@ struct Paint {
     color: String,
     /// `clip-rule: evenodd`.
     clip_even_odd: bool,
+    /// The font (text.rs): its size in user units, families, weight, italic; text-anchor (0 start, 1 middle, 2 end),
+    /// letter and word spacing, dominant-baseline.
+    font_size: f64,
+    font_family: String,
+    font_weight: u32,
+    italic: bool,
+    text_anchor: u8,
+    letter_spacing: f64,
+    word_spacing: f64,
+    baseline: String,
 }
 
 impl Paint {
@@ -669,10 +739,19 @@ impl Paint {
             visible: true,
             color: "black".into(),
             clip_even_odd: false,
+            font_size: 16.0,
+            font_family: String::new(),
+            font_weight: 400,
+            italic: false,
+            text_anchor: 0,
+            letter_spacing: 0.0,
+            word_spacing: 0.0,
+            baseline: String::new(),
         }
     }
 
     fn with(&self, p: &[(String, String)]) -> Paint {
+        let font = text::Font::of(self, p);
         Paint {
             fill: get(p, "fill").filter(|&f| f != "inherit").map_or_else(|| self.fill.clone(), str::to_string),
             fill_opacity: number(get(p, "fill-opacity")).unwrap_or(self.fill_opacity),
@@ -686,6 +765,19 @@ impl Paint {
                 .filter(|&c| c != "inherit" && !c.eq_ignore_ascii_case("currentcolor"))
                 .map_or_else(|| self.color.clone(), str::to_string),
             clip_even_odd: get(p, "clip-rule").map_or(self.clip_even_odd, |r| r == "evenodd"),
+            font_size: font.size,
+            font_family: font.family,
+            font_weight: font.weight,
+            italic: font.italic,
+            text_anchor: match get(p, "text-anchor").map(str::trim) {
+                Some("middle") => 1,
+                Some("end") => 2,
+                Some("start") => 0,
+                _ => self.text_anchor,
+            },
+            letter_spacing: get(p, "letter-spacing").map_or(self.letter_spacing, |v| text::spacing(v, font.size)),
+            word_spacing: get(p, "word-spacing").map_or(self.word_spacing, |v| text::spacing(v, font.size)),
+            baseline: get(p, "dominant-baseline").filter(|&b| b != "inherit").map_or_else(|| self.baseline.clone(), str::to_string),
         }
     }
 }
@@ -795,7 +887,6 @@ fn is_unrendered(name: &str) -> bool {
             | "linearGradient"
             | "radialGradient"
             | "filter"
-            | "text"
             | "image"
             | "marker"
     )
@@ -835,6 +926,10 @@ impl Context<'_> {
             for child in &e.children {
                 self.draw(child, &paint, &local, canvas, viewport, depth, clip);
             }
+            return;
+        }
+        if name == "text" {
+            self.text(e, &paint, &local, canvas, viewport, clip);
             return;
         }
         if !paint.visible {
@@ -1324,21 +1419,66 @@ impl Canvas {
                     }
                     (None, Source::Solid(_)) => continue,
                 };
-                let source = alpha * coverage as f64;
-                let at = (row_start + x) * 4;
-                let below = rgba[at + 3] as f64 / 255.0;
-                let result = source + below * (1.0 - source);
-                if result <= 0.0 {
-                    continue;
-                }
-                let px = &mut rgba[at..at + 4];
-                px[0] = round_even((r * source + px[0] as f64 * below * (1.0 - source)) / result) as u8;
-                px[1] = round_even((g * source + px[1] as f64 * below * (1.0 - source)) / result) as u8;
-                px[2] = round_even((b * source + px[2] as f64 * below * (1.0 - source)) / result) as u8;
-                px[3] = round_even(result * 255.0) as u8;
+                blend(&mut rgba[(row_start + x) * 4..(row_start + x) * 4 + 4], r, g, b, alpha * coverage as f64);
             }
         });
     }
+
+    /// Composites a glyph's raw coverage (dwrite.rs) with its box's corner at pixel (`x0`, `y0`), as Edge composites
+    /// text: each byte through Skia's table for the text's colour (a gradient's: grey's, as Skia's for a shader), times
+    /// the colour's alpha and `opacity`, taken to eight bits.
+    #[cfg(windows)]
+    fn paint_glyph(&mut self, x0: i32, y0: i32, mask: &dwrite::GlyphMask, source: &Source, opacity: f64, clip: Option<&Mask>) {
+        let height = (self.rgba.len() / 4 / self.width.max(1)) as i32;
+        let grey = dwrite::coverage_table(0x88, 0x88, 0x88);
+        for row in 0..mask.height {
+            let y = y0 + row as i32;
+            if y < 0 || y >= height {
+                continue;
+            }
+            for col in 0..mask.width {
+                let x = x0 + col as i32;
+                let raw = mask.coverage[row * mask.width + col];
+                if x < 0 || x >= self.width as i32 || raw == 0 {
+                    continue;
+                }
+                let (r, g, b, a, table) = match source {
+                    Source::Solid(c) => {
+                        let channel = |shift: u32| (c >> shift) as u8;
+                        let (r, g, b) = (channel(24), channel(16), channel(8));
+                        (r as f64, g as f64, b as f64, (c & 0xFF) as f64 / 255.0, dwrite::coverage_table(r, g, b))
+                    }
+                    Source::Gradient(shader) => {
+                        let c = shader.at(x as usize, y as usize);
+                        (c[0], c[1], c[2], c[3], grey)
+                    }
+                };
+                let coverage = table[raw as usize] as f64 / 255.0;
+                let mut k = (coverage * a * opacity.clamp(0.0, 1.0) * 255.0).round() / 255.0;
+                if let Some(m) = clip {
+                    k *= m.at(x as usize, y as usize) as f64;
+                }
+                if k > 0.0 {
+                    let at = (y as usize * self.width + x as usize) * 4;
+                    blend(&mut self.rgba[at..at + 4], r, g, b, k);
+                }
+            }
+        }
+    }
+}
+
+/// Source over in straight alpha: a colour (0..255 a channel) at `source` alpha over the pixel `px`.
+#[inline]
+fn blend(px: &mut [u8], r: f64, g: f64, b: f64, source: f64) {
+    let below = px[3] as f64 / 255.0;
+    let result = source + below * (1.0 - source);
+    if result <= 0.0 {
+        return;
+    }
+    px[0] = round_even((r * source + px[0] as f64 * below * (1.0 - source)) / result) as u8;
+    px[1] = round_even((g * source + px[1] as f64 * below * (1.0 - source)) / result) as u8;
+    px[2] = round_even((b * source + px[2] as f64 * below * (1.0 - source)) / result) as u8;
+    px[3] = round_even(result * 255.0) as u8;
 }
 
 /// A clip's coverage of the canvas's pixels, kept over the box it can cover (0 outside).
@@ -2025,6 +2165,27 @@ mod tests {
         assert_eq!(pixel(&rgba, 10, 1, 1), [255, 0, 0, 255]);
         assert_eq!(pixel(&rgba, 10, 4, 4)[3], 0);
         assert_eq!(pixel(&rgba, 10, 8, 1)[3], 0);
+    }
+
+    #[test]
+    fn text_is_set_in_the_platforms_fonts_and_anchored() {
+        if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+            return;
+        }
+        let ink = |svg: &str| -> (usize, usize) {
+            let rgba = render(svg, 100, 30).unwrap();
+            let columns: Vec<usize> = (0..100).filter(|&x| (0..30).any(|y| rgba[(y * 100 + x) * 4 + 3] > 128)).collect();
+            (columns[0], columns[columns.len() - 1])
+        };
+        // Four H of Arial at 16 px: 1479 units each, 46.2 px; centred on x = 50.
+        let (l, r) = ink("<svg width='100' height='30'><text x='50' y='20' font-family='Arial' font-size='16' text-anchor='middle'>HHHH</text></svg>");
+        assert!(((l + r) as f64 / 2.0 - 50.0).abs() <= 1.5, "{l}..{r}");
+        assert!((40..=46).contains(&(r - l)), "{l}..{r}");
+        // A tspan's dx moves what follows; lowered attribute names (an HTML parser's) read as SVG's.
+        let (l2, _) = ink("<svg width='100' height='30'><text x='10' y='20' font-family='Arial'><tspan dx='20'>H</tspan></text></svg>");
+        assert!((29..=32).contains(&l2), "{l2}");
+        let lowered = "<svg width='10' height='1'><linearGradient id='g' gradienttransform='rotate(180 .5 .5)'><stop offset='0' stop-color='#000'/><stop offset='1' stop-color='#ff0000'/></linearGradient><rect width='10' height='1' fill='url(#g)'/></svg>";
+        assert_eq!(render(lowered, 10, 1).unwrap()[0], 242);
     }
 
     // The C# host's InlineSvgTests.AnSvgWithNoSizeFillsItsBoxAndItsPercentagesAreOfIt (0e5a24f9).
