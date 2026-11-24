@@ -138,8 +138,10 @@ fn direct_write() -> Option<&'static DirectWrite> {
             }
             let create: unsafe extern "system" fn(u32, *const Guid, *mut *mut c_void) -> Hresult = std::mem::transmute(create);
             let mut factory: *mut c_void = std::ptr::null_mut();
-            // DWRITE_FACTORY_TYPE_SHARED.
-            if create(0, &IID_IDWRITE_FACTORY2, &mut factory) < 0 || factory.is_null() {
+            // DWRITE_FACTORY_TYPE_ISOLATED: a factory of our own, sharing no cache with the host's text in the same process
+            // (its engine draws HTML text through DirectWrite too: with a shared factory a glyph came back a few levels off
+            // when the host had drawn the same face).
+            if create(1, &IID_IDWRITE_FACTORY2, &mut factory) < 0 || factory.is_null() {
                 return None;
             }
             let factory = Com(factory);
@@ -205,6 +207,9 @@ pub(crate) struct GlyphMask {
     pub width: usize,
     pub height: usize,
     pub coverage: Vec<u8>,
+    /// The rendering mode and em size it was drawn with (for traces).
+    pub mode: u32,
+    pub em: f32,
 }
 
 /// The glyph `glyph` of the font file at `path` at `size` pixels, offset by `quarter` quarters of a pixel; `gasp_v1`
@@ -218,6 +223,22 @@ pub(crate) fn glyph(path: &str, size: f32, glyph: u16, quarter: u8, gasp_v1: boo
         return g.clone();
     }
     let made = rasterize(path, size, glyph, quarter, gasp_v1, hinted).map(Arc::new);
+    if std::env::var_os("LF_SVG_DWRITE_TRACE").is_some() {
+        // A glyph as made, for comparing two processes: its file, size, glyph, quarter, box and a sum of its bytes.
+        match &made {
+            Some(g) => eprintln!(
+                "dwrite {path} {size} {glyph} {quarter}: mode {} em {} {} {} {}x{} sum {}",
+                g.mode,
+                g.em,
+                g.left,
+                g.top,
+                g.width,
+                g.height,
+                g.coverage.iter().map(|&c| c as u64).sum::<u64>()
+            ),
+            None => eprintln!("dwrite {path} {size} {glyph} {quarter}: none"),
+        }
+    }
     glyphs.lock().ok()?.insert(key, made.clone());
     made
 }
@@ -273,7 +294,7 @@ fn rasterize(path: &str, size: f32, glyph: u16, quarter: u8, gasp_v1: bool, hint
         let bounds: unsafe extern "system" fn(*mut c_void, u32, *mut Rect) -> Hresult = analysis.method(3);
         bounds(analysis.0, texture_type, &mut r);
         let (w, h) = ((r.right - r.left).max(0) as usize, (r.bottom - r.top).max(0) as usize);
-        let mut mask = GlyphMask { left: r.left, top: r.top, width: 0, height: 0, coverage: Vec::new() };
+        let mut mask = GlyphMask { left: r.left, top: r.top, width: 0, height: 0, coverage: Vec::new(), mode, em };
         if w > 0 && h > 0 {
             let mut texture = vec![0u8; w * h * bytes];
             let create: unsafe extern "system" fn(*mut c_void, u32, *const Rect, *mut u8, u32) -> Hresult = analysis.method(4);
