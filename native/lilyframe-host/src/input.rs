@@ -86,6 +86,7 @@ pub mod keys {
     pub const PAGE_DOWN: i32 = 267;
     pub const HOME: i32 = 268;
     pub const END: i32 = 269;
+    pub const F4: i32 = 293;
     pub const KP_ENTER: i32 = 335;
     pub const MOD_SHIFT: i32 = 1;
     pub const MOD_CONTROL: i32 = 2;
@@ -349,6 +350,10 @@ impl View {
         let local = (e.x - self.bounds.x, e.y - self.bounds.y);
         if e.kind == PointerKind::Up && e.button == 0 {
             self.states_active = None;
+        }
+        // An open date picker first: it is over everything, and the wheel scrolls it, not the page.
+        if self.date_picker_pointer(host, &e) {
+            return true;
         }
         if self.field_wheel(&e, local) {
             return true;
@@ -1379,6 +1384,9 @@ impl View {
             return;
         }
         self.swallow_text = false;
+        if self.date_picker_key(key, mods) {
+            return;
+        }
         self.sync_field_focus();
         self.sync_date_focus(false);
         if self.editing.is_some() && self.field_key(host, key, action, mods) {

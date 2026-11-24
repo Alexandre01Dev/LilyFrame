@@ -18,6 +18,7 @@ pub mod html;
 pub mod motion;
 pub mod node;
 pub mod number;
+pub mod picker;
 pub mod record;
 pub mod selector;
 pub mod site;

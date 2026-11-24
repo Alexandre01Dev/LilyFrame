@@ -278,6 +278,8 @@ pub struct View {
     pub(crate) date_typing: lilyframe_compiler::dates::DateTyping,
     pub(crate) form_inputs: Vec<(usize, String)>,
     pub(crate) dates_touched: Vec<usize>,
+    // The open picker of a date or time input (date_picker.rs).
+    pub(crate) date_picker: Option<Box<crate::date_picker::OpenPicker>>,
     // Fields.
     pub(crate) editing: Option<usize>,
     pub(crate) caret_shown: Instant,
@@ -647,6 +649,7 @@ impl View {
             date_typing: Default::default(),
             form_inputs: Vec::new(),
             dates_touched: Vec::new(),
+            date_picker: None,
             editing: None,
             caret_shown: now,
             reveal_caret: false,
@@ -1736,6 +1739,7 @@ impl View {
             || self.transitions.active()
             || self.animations.active()
             || self.adoption.is_some()
+            || self.date_picker_settling()
     }
 
     /// Whether the window has to be drawn again for something other than transitions and animations (a scroll easing,
@@ -1751,6 +1755,7 @@ impl View {
                 && (self.bar.visibility() > 0.0 || self.max_scroll_x() > 0.0 && self.hbar.visibility() > 0.0))
             || self.frames_animating()
             || self.rasters_pending
+            || self.date_picker_settling()
     }
 
     /// When the next frame is wanted at the latest (a caret's next blink).
@@ -2032,6 +2037,8 @@ impl View {
                 }
             }
         }
+        // An open date picker over everything.
+        self.paint_date_picker(host, list, scale);
         if sideways != 0.0 {
             // Everything drawn moves left but what stays (its ranges, in order).
             let (mut item, mut clip) = (first_item, first_clip);
