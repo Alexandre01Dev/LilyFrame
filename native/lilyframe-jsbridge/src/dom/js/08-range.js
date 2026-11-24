@@ -38,6 +38,70 @@
     return N.childCount(id);
   };
   const isCharacterData = (id) => { const k = N.kind(id); return k === 3 || k === 4 || k === 7 || k === 8; };
+  // A text's characters a to b as the host draws them: a box on each line (the host's question is by its element and
+  // the offsets in the element's text); null when the host does not answer (an older host, an element it has not).
+  function textRects(id, a, b) {
+    const p = N.parent(id);
+    if (!p || N.kind(p) !== 1) return null;
+    const h = N.hostId(p);
+    if (h !== h) return null;
+    let before = 0;
+    const walk = (n) => {
+      for (let c = N.first(n); c; c = N.next(c)) {
+        if (c === id) return true;
+        if (N.kind(c) === 3) before += N.string(c, 3).length;
+        else if (N.kind(c) === 1 && walk(c)) return true;
+      }
+      return false;
+    };
+    walk(p);
+    forceLayout();
+    const r = hostJson('textrects', `${h} ${before + a} ${before + b}`);
+    return Array.isArray(r) ? r.map(([x, y, w, hh]) => new DOMRect(x, y, w, hh)) : null;
+  }
+  const caretState = new WeakMap(); // CaretPosition -> { node, offset }
+  class CaretPosition {
+    constructor() { throw new TypeError('Illegal constructor'); }
+    get offsetNode() { return wrap(caretState.get(this).node); }
+    get offset() { return caretState.get(this).offset; }
+    getClientRect() {
+      const { node, offset } = caretState.get(this);
+      if (N.kind(node) !== 3) return boxOf(node);
+      const r = textRects(node, offset, offset);
+      return r && r[0] ? r[0] : null;
+    }
+  }
+  function caretPosition(p) {
+    const c = Object.create(CaretPosition.prototype);
+    caretState.set(c, p);
+    return c;
+  }
+  // The text place at a point of the viewport (caretPositionFromPoint): { node, offset } in the text the host draws
+  // there; null where none (or the host does not answer).
+  function caretAt(x, y) {
+    forceLayout();
+    const r = hostJson('caret', `${+x || 0} ${+y || 0}`);
+    if (!Array.isArray(r)) return null;
+    const element = N.byHostId(r[0]);
+    if (!element) return null;
+    let left = r[1];
+    let last = null;
+    const walk = (n) => {
+      for (let c = N.first(n); c; c = N.next(c)) {
+        if (N.kind(c) === 3) {
+          const length = N.string(c, 3).length;
+          last = c;
+          if (left <= length) return { node: c, offset: left };
+          left -= length;
+        } else if (N.kind(c) === 1) {
+          const found = walk(c);
+          if (found) return found;
+        }
+      }
+      return null;
+    };
+    return walk(element) ?? (last ? { node: last, offset: nodeLength(last) } : { node: element, offset: 0 });
+  }
   const indexOf = (id) => N.index(id);
   const inclusiveAncestor = (a, b) => a === b || N.contains(a, b);
   // The position of boundary point (a, ao) relative to (b, bo): -1 before, 0 equal, 1 after.
@@ -246,12 +310,45 @@
       if (N.kind(s.en) === 3) out += N.string(s.en, 3).slice(0, s.eo);
       return out;
     }
-    getBoundingClientRect() {
+    // The boxes of what the range selects (CSSOM View): an element whose parent is not selected, its border box; the
+    // selected part of each text, a box on each line it is on (from the host's lines; an older host's: its element's).
+    getClientRects() {
       const s = rangeState.get(this);
-      const e = N.kind(s.sn) === 1 ? s.sn : N.parent(s.sn);
-      return e ? boxOf(e) : new DOMRect();
+      const out = [];
+      const text = (id, a, b) => {
+        const r = textRects(id, a, b);
+        if (r) out.push(...r);
+        else if (N.parent(id)) out.push(boxOf(N.parent(id)));
+      };
+      if (s.sn === s.en && N.kind(s.sn) === 3) {
+        text(s.sn, s.so, s.eo);
+        return out;
+      }
+      if (N.kind(s.sn) === 3) text(s.sn, s.so, nodeLength(s.sn));
+      let common = s.sn;
+      while (!inclusiveAncestor(common, s.en)) common = N.parent(common);
+      const walk = (n, parentSelected) => {
+        for (let c = N.first(n); c; c = N.next(c)) {
+          const selected = contained(this, c);
+          if (selected && N.kind(c) === 3) text(c, 0, nodeLength(c));
+          else if (selected && N.kind(c) === 1 && !parentSelected) out.push(boxOf(c));
+          walk(c, selected);
+        }
+      };
+      walk(common, false);
+      if (N.kind(s.en) === 3 && s.en !== s.sn) text(s.en, 0, s.eo);
+      return out;
     }
-    getClientRects() { return [this.getBoundingClientRect()]; }
+    getBoundingClientRect() {
+      const rects = this.getClientRects();
+      const drawn = rects.filter((r) => r.width !== 0 || r.height !== 0);
+      if (drawn.length === 0) return rects[0] ? new DOMRect(rects[0].x, rects[0].y, rects[0].width, rects[0].height) : new DOMRect();
+      let [l, t, r, b] = [Infinity, Infinity, -Infinity, -Infinity];
+      for (const d of drawn) {
+        l = Math.min(l, d.left); t = Math.min(t, d.top); r = Math.max(r, d.right); b = Math.max(b, d.bottom);
+      }
+      return new DOMRect(l, t, r - l, b - t);
+    }
     createContextualFragment(fragment) {
       const s = rangeState.get(this);
       let element = N.kind(s.sn) === 1 ? s.sn : [3, 4, 7, 8].includes(N.kind(s.sn)) ? N.parent(s.sn) : 0;

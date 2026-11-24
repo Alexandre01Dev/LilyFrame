@@ -146,6 +146,8 @@ pub struct Dom {
     pub quirks: HashMap<Id, u8>,
     /// The host's ids: the page's own nodes keep theirs; nodes script made get negative ones when the host first sees them.
     pub host_ids: HashMap<Id, i64>,
+    /// The other way: the node of each host id.
+    host_nodes: HashMap<i64, Id>,
     next_host_id: i64,
     /// The document the host shows, whose changes are recorded.
     pub main: Id,
@@ -184,6 +186,7 @@ impl Dom {
             selectors: HashMap::new(),
             html_documents: std::collections::HashSet::new(),
             host_ids: HashMap::new(),
+            host_nodes: HashMap::new(),
             next_host_id: -1,
             main: NONE,
             records: Records::default(),
@@ -711,9 +714,85 @@ impl Dom {
     }
 
     // ---- What changed, for the host (its document only). ----
+    //
+    // The host sees the flat tree: an element with a shadow root shows that root's children in place of its own (a
+    // `<slot>` shows the host's children assigned to it, else its own); what is in a shadow root whose host the host
+    // sees is the host's to see too. (A host's own children changed under a slot are not followed yet.)
 
+    /// Whether the host sees this node: in the main document, or in a shadow tree whose host it sees.
     fn in_main(&self, id: Id) -> bool {
-        self.main != NONE && self.root_of(id) == self.main
+        if self.main == NONE {
+            return false;
+        }
+        let mut at = id;
+        for _ in 0..64 {
+            let root = self.root_of(at);
+            if root == self.main {
+                return true;
+            }
+            match self.shadow_host(root) {
+                Some(host) => at = host,
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// The element a shadow root is attached to.
+    fn shadow_host(&self, root: Id) -> Option<Id> {
+        self.shadows.iter().find(|&(_, &r)| r == root).map(|(&h, _)| h)
+    }
+
+    /// `host` gets its shadow root: what the host saw of its own children is no longer shown (the root's are, as they
+    /// come).
+    pub fn attach_shadow(&mut self, host: Id, root: Id) {
+        if self.in_main(host) && self.record_pause == 0 && !self.muted && self.kind(host) == ELEMENT {
+            let shown: Vec<Id> = self.children(host).filter(|&c| matches!(self.kind(c), ELEMENT | TEXT | CDATA)).collect();
+            let p = self.host_id(host);
+            for c in shown {
+                let i = self.host_id(c);
+                self.records.json.push(format!("{{\"o\":\"remove\",\"p\":{p},\"i\":{i}}}"));
+            }
+        }
+        self.shadows.insert(host, root);
+    }
+
+    /// Where the host sees a node's children: a shadow root's are its host's; None for an element whose own children
+    /// the host does not see (it has a shadow root).
+    fn shown_parent(&self, parent: Id) -> Option<Id> {
+        if self.shadows.contains_key(&parent) {
+            return None;
+        }
+        Some(self.shadow_host(parent).unwrap_or(parent))
+    }
+
+    /// The children the host sees of an element: its shadow root's when it has one, a slot's assigned nodes (else its
+    /// own), its own otherwise.
+    fn shown_children(&self, id: Id) -> Vec<Id> {
+        if let Some(&root) = self.shadows.get(&id) {
+            return self.children(root).collect();
+        }
+        if self.is_html(id, "slot") {
+            let root = self.root_of(id);
+            if let Some(host) = self.shadow_host(root) {
+                let name = self.attrs(id).iter().find(|a| self.qualified(a) == "name").map(|a| a.value.clone()).unwrap_or_default();
+                let assigned: Vec<Id> = self
+                    .children(host)
+                    .filter(|&c| {
+                        let slot = if self.kind(c) == ELEMENT {
+                            self.attrs(c).iter().find(|a| self.qualified(a) == "slot").map(|a| a.value.clone()).unwrap_or_default()
+                        } else {
+                            String::new()
+                        };
+                        slot == name
+                    })
+                    .collect();
+                if !assigned.is_empty() {
+                    return assigned;
+                }
+            }
+        }
+        self.children(id).collect()
     }
 
     fn host_id(&mut self, id: Id) -> i64 {
@@ -723,6 +802,7 @@ impl Dom {
         let h = self.next_host_id;
         self.next_host_id -= 1;
         self.host_ids.insert(id, h);
+        self.host_nodes.insert(h, id);
         h
     }
 
@@ -750,7 +830,7 @@ impl Dom {
                     let _ = write!(out, ",\"r\":{}}}", json(&self.text_content(id)));
                 } else {
                     out.push_str(",\"c\":[");
-                    let kids: Vec<Id> = self.children(id).collect();
+                    let kids: Vec<Id> = self.shown_children(id);
                     let mut first = true;
                     for k in kids {
                         let mut child = String::new();
@@ -788,6 +868,7 @@ impl Dom {
         if self.is_html(parent, "script") || self.is_html(parent, "style") {
             return self.record_raw(parent);
         }
+        let Some(shown) = self.shown_parent(parent) else { return };
         let mut n = String::new();
         if !self.host_node(node, &mut n) {
             return;
@@ -797,7 +878,7 @@ impl Dom {
         while before != NONE && !matches!(self.kind(before), ELEMENT | TEXT | CDATA) {
             before = self.nodes[before as usize].next;
         }
-        let p = self.host_id(parent);
+        let p = self.host_id(shown);
         let b = if before == NONE { "null".to_string() } else { self.host_id(before).to_string() };
         self.records.json.push(format!("{{\"o\":\"insert\",\"p\":{p},\"b\":{b},\"n\":{n}}}"));
     }
@@ -811,7 +892,8 @@ impl Dom {
             self.pending_raw = Some(parent);
             return;
         }
-        let (p, i) = (self.host_id(parent), self.host_id(node));
+        let Some(shown) = self.shown_parent(parent) else { return };
+        let (p, i) = (self.host_id(shown), self.host_id(node));
         self.records.json.push(format!("{{\"o\":\"remove\",\"p\":{p},\"i\":{i}}}"));
     }
 
@@ -847,7 +929,8 @@ impl Dom {
         if self.is_html(id, "script") || self.is_html(id, "style") {
             return self.record_raw(id);
         }
-        let h = self.host_id(id);
+        let Some(shown) = self.shown_parent(id) else { return };
+        let h = self.host_id(shown);
         if created == NONE {
             self.records.json.push(format!("{{\"o\":\"text\",\"i\":{h},\"x\":\"\"}}"));
         } else {
@@ -872,7 +955,10 @@ impl Dom {
 
     /// A node of the host's page gets the host's id.
     pub fn set_host_id(&mut self, id: Id, host: i64) {
-        self.host_ids.insert(id, host);
+        if let Some(old) = self.host_ids.insert(id, host) {
+            self.host_nodes.remove(&old);
+        }
+        self.host_nodes.insert(host, id);
     }
 
     pub fn host_id_of(&self, id: Id) -> Option<i64> {
@@ -880,7 +966,7 @@ impl Dom {
     }
 
     pub fn node_of_host_id(&self, host: i64) -> Id {
-        self.host_ids.iter().find(|&(_, &h)| h == host).map_or(NONE, |(&id, _)| id)
+        self.host_nodes.get(&host).copied().unwrap_or(NONE)
     }
 }
 

@@ -1120,7 +1120,8 @@ impl Compilation {
             if lower.starts_with("http://") || lower.starts_with("https://") {
                 url = Some(address);
             } else if let Some((root, directory)) = &self.options.site {
-                file = crate::site::resolve(root, directory, &address).filter(|path| std::path::Path::new(path).is_file());
+                file = crate::site::resolve(root, directory, &address)
+                    .filter(|path| std::path::Path::new(&*crate::site::os_path(path)).is_file());
             }
         }
         // A sandbox without allow-scripts keeps its scripts from running (HTML §4.8.5).
