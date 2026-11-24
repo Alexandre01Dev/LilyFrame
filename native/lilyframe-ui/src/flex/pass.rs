@@ -5761,8 +5761,10 @@ fn static_position(
                 _ => 0.0,
             }
         } else {
+            // The same in the block axis (Edge 158, WPT css-grid `grid-abspos-staticpos-align-self-last-baseline-001`:
+            // at the area's end, past its start in an area smaller than the box).
             match alignment(parent, child) {
-                Align::FlexEnd => free,
+                Align::FlexEnd | Align::LastBaseline => free,
                 Align::Center => unit_div(free, 2),
                 _ => 0.0,
             }

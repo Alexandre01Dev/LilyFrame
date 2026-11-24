@@ -10306,3 +10306,32 @@ fn a_size_contained_block_counts_in_its_parent_s_height() {
     let rects = rects_of(&document, &ids);
     assert_eq!((rects[1].3, rects[2].3), (222.0, 222.0));
 }
+
+/// An absolute grid item shares no baseline: `align-self: last baseline` falls back to the end of its area, as
+/// `justify-self` already did (Edge 158, WPT css-grid `grid-abspos-staticpos-align-self-last-baseline-001`): a 6 high
+/// box in the second row (20 high, from 2) of a positioned grid sits at 16; in a 2 high row from 0, at -4.
+#[test]
+fn an_absolute_grid_item_s_last_baseline_falls_back_to_the_end() {
+    use crate::flex::{GridLine, Position};
+    use crate::retained::grid_part;
+    let line = |number: i32| GridLine::Line {
+        number,
+        named: false,
+    };
+    for (rows, expected) in [("2px 20px 2px", 16.0), ("0px 2px 0px", -4.0)] {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let mut grid = grid_container(
+            &mut text,
+            100.0,
+            (0.0, 0.0),
+            &[(grid_part::TEMPLATE_ROWS, rows)],
+        );
+        grid.layout.position = Position::Relative;
+        let mut item = grid_item(6.0, (line(1), line(2)), (line(2), line(3)));
+        item.layout.position = Position::Absolute;
+        item.layout.align_self = Align::LastBaseline;
+        let ids = apply(&mut document, &[insert(None, grid), insert(Some(0), item)], &text);
+        assert_eq!(rects_of(&document, &ids)[1].1, expected, "{rows}");
+    }
+}
