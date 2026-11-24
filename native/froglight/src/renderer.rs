@@ -9,7 +9,7 @@
 //! premultiplied at its alpha (blend mode 4); when none overlaps another its alpha is folded into its items (the same
 //! picture); an empty or invisible one is not drawn. Without render targets every layer folds.
 
-use lilyframe_host::draw::{DrawList, Item, ItemKind, Rect};
+use lilyframe_host::draw::{ColorMatrix, DrawList, Item, ItemKind, Rect};
 
 use crate::engine::{Engine, VertexAttribute, c};
 
@@ -48,6 +48,9 @@ struct Layer {
     begin: usize,
     end: Option<usize>,
     alpha: f32,
+    /// Its colour matrix (`DrawList::push_layer_filtered`): folded into its items' colours, or its target composed
+    /// through it (UI shader mode 7).
+    filter: Option<ColorMatrix>,
     mode: LayerMode,
     // Its bounds on the surface (physical pixels), and its target's size (at least as big).
     x: i32,
@@ -107,6 +110,9 @@ pub struct Renderer {
     /// Layers' targets kept from frame to frame (a few), and whether the engine has none.
     targets: Vec<LayerTarget>,
     without_targets: bool,
+    /// Whether the engine's UI shader composes a layer's target through a colour matrix (mode 7: Engine.dll exports
+    /// engine_ui_shader_modes); FROG_UI_FILTER_COMPOSITE=0 folds anyway.
+    filtered_composite: bool,
     frame: u64,
 }
 
@@ -159,6 +165,8 @@ impl Renderer {
                 last_projection: (-1, -1),
                 targets: Vec::new(),
                 without_targets,
+                filtered_composite: e.optional.engine_ui_shader_modes.is_some()
+                    && std::env::var("FROG_UI_FILTER_COMPOSITE").as_deref() != Ok("0"),
                 frame: 0,
             };
             r.ensure(e, INITIAL_QUADS);
@@ -210,10 +218,12 @@ impl Renderer {
         for (i, item) in items.iter().enumerate() {
             match item.kind {
                 ItemKind::LayerBegin => {
+                    let filter = (item.texture as usize).checked_sub(1).and_then(|f| list.filters.get(f)).copied();
                     layers.push(Layer {
                         begin: i,
                         end: None,
                         alpha: item.thickness,
+                        filter,
                         mode: LayerMode::Fold,
                         x: 0,
                         y: 0,
@@ -244,8 +254,12 @@ impl Renderer {
                 continue;
             }
             let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-            let (mut nested, mut drawn) = (false, 0usize);
+            let (mut nested, mut drawn, mut textured) = (false, 0usize, false);
             for i in layers[l].begin + 1..end {
+                // An image's pixels cannot take a colour matrix through their tint.
+                if items[i].kind == ItemKind::Image {
+                    textured = true;
+                }
                 match items[i].kind {
                     ItemKind::LayerBegin => {
                         let inner = layer_at[i];
@@ -268,13 +282,21 @@ impl Renderer {
                 layers[l].mode = LayerMode::Skip;
                 continue;
             }
-            if layers[l].alpha >= 0.999 {
+            // A filtered layer holding images or an inner layer drawn into a target: a target of its own, composed through
+            // its matrix; on an engine that cannot compose through one, folded (its images unfiltered), and so is any
+            // filtered layer there (mode 7 would be the saturation/value square of an older engine).
+            let filtered_pixels = layers[l].filter.is_some() && (textured || nested);
+            if layers[l].filter.is_some() && !self.filtered_composite {
+                layers[l].mode = LayerMode::Fold;
+                continue;
+            }
+            if !filtered_pixels && layers[l].alpha >= 0.999 {
                 layers[l].mode = LayerMode::Fold;
                 continue;
             }
             // Whether two of its items overlap (glyphs of one text among themselves do not count: their ink seldom
             // does): if none does, its alpha on each item paints the same picture.
-            let mut overlap = nested || drawn > 256;
+            let mut overlap = filtered_pixels || nested || drawn > 256;
             if !overlap {
                 let begin = layers[l].begin + 1;
                 'pairs: for i in begin..end {
@@ -316,8 +338,16 @@ impl Renderer {
         if trace_layers() {
             for (l, layer) in layers.iter().enumerate() {
                 println!(
-                    "[FrogLight] layer {l}: items {}..{:?} of {count}, alpha {:.3}, {:?} at {},{} {}x{}",
-                    layer.begin, layer.end, layer.alpha, layer.mode, layer.x, layer.y, layer.w, layer.h
+                    "[FrogLight] layer {l}: items {}..{:?} of {count}, alpha {:.3}{}, {:?} at {},{} {}x{}",
+                    layer.begin,
+                    layer.end,
+                    layer.alpha,
+                    if layer.filter.is_some() { ", filtered" } else { "" },
+                    layer.mode,
+                    layer.x,
+                    layer.y,
+                    layer.w,
+                    layer.h
                 );
             }
         }
@@ -403,8 +433,10 @@ impl Renderer {
         let mut batches: Vec<Batch> = Vec::new();
         let (mut texture, mut clip, mut start, mut run, mut matrix) = (0u32, i32::MIN, 0usize, 0usize, 0u32);
         let mut cursor = 0usize;
-        // Inside folded layers, their alphas multiplied; inside a layer not drawn, how deep.
-        let (mut fold, mut skipped, mut folds) = (1f32, 0usize, Vec::<f32>::new());
+        // Inside folded layers, their alphas multiplied and their colour matrices composed (the innermost first); inside a
+        // layer not drawn, how deep.
+        let (mut fold, mut skipped, mut folds) = (1f32, 0usize, Vec::<(f32, Option<ColorMatrix>)>::new());
+        let mut fold_filter: Option<ColorMatrix> = None;
         for (i, item) in items.iter().enumerate() {
             if item.kind.is_layer_mark() {
                 let index = layer_at[i];
@@ -418,8 +450,15 @@ impl Renderer {
                         continue;
                     }
                     if layer.mode == LayerMode::Fold {
-                        folds.push(fold);
+                        folds.push((fold, fold_filter));
                         fold *= layer.alpha;
+                        // Its matrix first, then those of the layers around it.
+                        if let Some(m) = layer.filter {
+                            fold_filter = Some(match fold_filter {
+                                Some(outer) => m.then(&outer),
+                                None => m,
+                            });
+                        }
                         continue;
                     }
                     // A target of its own: what was drawn before it first, then what follows into the target.
@@ -435,7 +474,7 @@ impl Renderer {
                     continue;
                 }
                 if layer.mode == LayerMode::Fold {
-                    fold = folds.pop().unwrap_or(1.0);
+                    (fold, fold_filter) = folds.pop().unwrap_or((1.0, None));
                     continue;
                 }
                 if run > 0 {
@@ -453,8 +492,14 @@ impl Renderer {
                 continue;
             }
             let faded;
-            let item = if fold < 1.0 {
-                faded = Item { rgba: fade(item.rgba, fold), ..*item };
+            let item = if fold < 1.0 || fold_filter.is_some() {
+                // Its colour through the folded layers' matrix (an image's tint left as it is: its pixels are not, and a
+                // tint through invert would blacken them), then their alpha.
+                let rgba = match fold_filter {
+                    Some(m) if item.kind != ItemKind::Image => m.apply(item.rgba),
+                    _ => item.rgba,
+                };
+                faded = Item { rgba: if fold < 1.0 { fade(rgba, fold) } else { rgba }, ..*item };
                 &faded
             } else {
                 item
@@ -678,9 +723,26 @@ fn packed(rgba: u32) -> (f32, f32) {
 /// layer would come out at alpha² (the C# host's 2ff21a71, engine f684537).
 const COMPOSITE_MODE: f32 = 6.0;
 
+/// A filtered layer's picture (UI shader mode 7): the same quad, its target's colours unpremultiplied, through the matrix,
+/// clamped, premultiplied again, at the layer's alpha. The matrix's rows travel as raw floats where the corner colours go
+/// (red's, green's), then blue's weights in the shape (its mode last), blue's offset and the alpha in misc (FrogUI's
+/// UIRenderer.WriteComposite).
+const FILTERED_COMPOSITE_MODE: f32 = 7.0;
+
 /// A layer's picture as one textured quad at its bounds: its target's top-left part (the target is written bottom-up, so
-/// V goes down from 1), its colour the alpha on all four channels (premultiplied), in shader mode 6.
+/// V goes down from 1), its colour the alpha on all four channels (premultiplied), in shader mode 6; a filtered one's in
+/// mode 7.
 fn write_composite(v: &mut Vec<f32>, layer: &Layer) {
+    if let Some(m) = layer.filter {
+        let m = m.0;
+        let (x0, y0, x1, y1) = (layer.x as f32, layer.y as f32, (layer.x + layer.w) as f32, (layer.y + layer.h) as f32);
+        let (u1, v1) = (layer.w as f32 / layer.target_w as f32, 1.0 - layer.h as f32 / layer.target_h as f32);
+        v.extend_from_slice(&[x0, y0, x1, y1, 0.0, 1.0, u1, v1]);
+        v.extend_from_slice(&[m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7]]);
+        v.extend_from_slice(&[m[8], m[9], m[10], FILTERED_COMPOSITE_MODE, m[11], layer.alpha.clamp(0.0, 1.0), 0.0, 0.0]);
+        v.extend_from_slice(&[0.0; 8]);
+        return;
+    }
     let a = (layer.alpha * 255.0).round_ties_even().clamp(0.0, 255.0) as u32;
     let (lo, hi) = packed(a << 24 | a << 16 | a << 8 | a);
     let (x0, y0, x1, y1) = (layer.x as f32, layer.y as f32, (layer.x + layer.w) as f32, (layer.y + layer.h) as f32);

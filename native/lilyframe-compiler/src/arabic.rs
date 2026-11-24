@@ -1,0 +1,184 @@
+//! Arabic letters in their contextual forms (Unicode's Arabic joining, ArabicShaping.txt; the C# `ArabicShaping`,
+//! 365e63fc): each letter of a word as it joins its neighbours, isolated, final, initial or medial, as the presentation
+//! forms the platform's fonts hold (Arabic Presentation Forms-A and -B, which Arial, Times New Roman, Tahoma and Segoe UI
+//! map to the glyphs their GSUB substitutes), and lam with alef as their ligature. A text leaf is laid out and drawn a
+//! character at a time; with the forms in it, its letters join as a shaper joins them. Still in logical order: the visual
+//! order is the bidi algorithm's.
+
+use std::borrow::Cow;
+
+/// A letter's forms: isolated, final, initial, medial ('\0' where a right-joining letter has none).
+fn forms(c: char) -> Option<(char, char, char, char)> {
+    Some(match c {
+        'ء' => ('ﺀ', '\0', '\0', '\0'),
+        'آ' => ('ﺁ', 'ﺂ', '\0', '\0'),
+        'أ' => ('ﺃ', 'ﺄ', '\0', '\0'),
+        'ؤ' => ('ﺅ', 'ﺆ', '\0', '\0'),
+        'إ' => ('ﺇ', 'ﺈ', '\0', '\0'),
+        'ئ' => ('ﺉ', 'ﺊ', 'ﺋ', 'ﺌ'),
+        'ا' => ('ﺍ', 'ﺎ', '\0', '\0'),
+        'ب' => ('ﺏ', 'ﺐ', 'ﺑ', 'ﺒ'),
+        'ة' => ('ﺓ', 'ﺔ', '\0', '\0'),
+        'ت' => ('ﺕ', 'ﺖ', 'ﺗ', 'ﺘ'),
+        'ث' => ('ﺙ', 'ﺚ', 'ﺛ', 'ﺜ'),
+        'ج' => ('ﺝ', 'ﺞ', 'ﺟ', 'ﺠ'),
+        'ح' => ('ﺡ', 'ﺢ', 'ﺣ', 'ﺤ'),
+        'خ' => ('ﺥ', 'ﺦ', 'ﺧ', 'ﺨ'),
+        'د' => ('ﺩ', 'ﺪ', '\0', '\0'),
+        'ذ' => ('ﺫ', 'ﺬ', '\0', '\0'),
+        'ر' => ('ﺭ', 'ﺮ', '\0', '\0'),
+        'ز' => ('ﺯ', 'ﺰ', '\0', '\0'),
+        'س' => ('ﺱ', 'ﺲ', 'ﺳ', 'ﺴ'),
+        'ش' => ('ﺵ', 'ﺶ', 'ﺷ', 'ﺸ'),
+        'ص' => ('ﺹ', 'ﺺ', 'ﺻ', 'ﺼ'),
+        'ض' => ('ﺽ', 'ﺾ', 'ﺿ', 'ﻀ'),
+        'ط' => ('ﻁ', 'ﻂ', 'ﻃ', 'ﻄ'),
+        'ظ' => ('ﻅ', 'ﻆ', 'ﻇ', 'ﻈ'),
+        'ع' => ('ﻉ', 'ﻊ', 'ﻋ', 'ﻌ'),
+        'غ' => ('ﻍ', 'ﻎ', 'ﻏ', 'ﻐ'),
+        'ف' => ('ﻑ', 'ﻒ', 'ﻓ', 'ﻔ'),
+        'ق' => ('ﻕ', 'ﻖ', 'ﻗ', 'ﻘ'),
+        'ك' => ('ﻙ', 'ﻚ', 'ﻛ', 'ﻜ'),
+        'ل' => ('ﻝ', 'ﻞ', 'ﻟ', 'ﻠ'),
+        'م' => ('ﻡ', 'ﻢ', 'ﻣ', 'ﻤ'),
+        'ن' => ('ﻥ', 'ﻦ', 'ﻧ', 'ﻨ'),
+        'ه' => ('ﻩ', 'ﻪ', 'ﻫ', 'ﻬ'),
+        'و' => ('ﻭ', 'ﻮ', '\0', '\0'),
+        'ى' => ('ﻯ', 'ﻰ', '\0', '\0'),
+        'ي' => ('ﻱ', 'ﻲ', 'ﻳ', 'ﻴ'),
+        // Persian and Urdu letters (Presentation Forms-A).
+        'ٱ' => ('ﭐ', 'ﭑ', '\0', '\0'),
+        'ٹ' => ('ﭦ', 'ﭧ', 'ﭨ', 'ﭩ'),
+        'پ' => ('ﭖ', 'ﭗ', 'ﭘ', 'ﭙ'),
+        'چ' => ('ﭺ', 'ﭻ', 'ﭼ', 'ﭽ'),
+        'ڈ' => ('ﮈ', 'ﮉ', '\0', '\0'),
+        'ڑ' => ('ﮌ', 'ﮍ', '\0', '\0'),
+        'ژ' => ('ﮊ', 'ﮋ', '\0', '\0'),
+        'ک' => ('ﮎ', 'ﮏ', 'ﮐ', 'ﮑ'),
+        'گ' => ('ﮒ', 'ﮓ', 'ﮔ', 'ﮕ'),
+        'ں' => ('ﮞ', 'ﮟ', '\0', '\0'),
+        'ھ' => ('ﮪ', 'ﮫ', 'ﮬ', 'ﮭ'),
+        'ہ' => ('ﮦ', 'ﮧ', 'ﮨ', 'ﮩ'),
+        'ی' => ('ﯼ', 'ﯽ', 'ﯾ', 'ﯿ'),
+        'ے' => ('ﮮ', 'ﮯ', '\0', '\0'),
+        _ => return None,
+    })
+}
+
+/// Lam followed by an alef: the ligature, isolated and final.
+fn lam_alef(alef: char) -> Option<(char, char)> {
+    Some(match alef {
+        'آ' => ('ﻵ', 'ﻶ'),
+        'أ' => ('ﻷ', 'ﻸ'),
+        'إ' => ('ﻹ', 'ﻺ'),
+        'ا' => ('ﻻ', 'ﻼ'),
+        _ => return None,
+    })
+}
+
+/// Whether a text has Arabic letters to shape (the Arabic block).
+pub fn has_arabic(text: &str) -> bool {
+    text.chars().any(|c| ('\u{0600}'..='\u{06FF}').contains(&c))
+}
+
+/// Marks over or under a letter, which neither join nor break a join (joining type T).
+fn transparent(c: char) -> bool {
+    matches!(c, '\u{0610}'..='\u{061A}' | '\u{064B}'..='\u{065F}' | '\u{0670}' | '\u{06D6}'..='\u{06DC}' | '\u{06DF}'..='\u{06E4}' | '\u{06E7}' | '\u{06E8}' | '\u{06EA}'..='\u{06ED}')
+}
+
+/// A letter that joins the one after it: dual-joining, or join-causing (tatweel, zero width joiner).
+fn joins_forward(c: char) -> bool {
+    matches!(c, '\u{0640}' | '\u{200D}') || forms(c).is_some_and(|f| f.2 != '\0')
+}
+
+/// A letter that joins the one before it: dual- or right-joining, or join-causing.
+fn joins_back(c: char) -> bool {
+    matches!(c, '\u{0640}' | '\u{200D}') || forms(c).is_some_and(|f| f.1 != '\0')
+}
+
+/// The text with its Arabic letters in their contextual forms (borrowed unchanged when it has none).
+pub fn shape(text: &str) -> Cow<'_, str> {
+    if !has_arabic(text) {
+        return Cow::Borrowed(text);
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut shaped = String::with_capacity(text.len());
+    // The letter before, marks skipped: whether it joins forward.
+    let mut before = '\0';
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if transparent(c) {
+            shaped.push(c);
+            i += 1;
+            continue;
+        }
+        // The letter after, marks skipped.
+        let mut next = i + 1;
+        while next < chars.len() && transparent(chars[next]) {
+            next += 1;
+        }
+        let after = chars.get(next).copied().unwrap_or('\0');
+        let joins_before = before != '\0' && joins_forward(before);
+        // Lam then alef: one ligature, final when the lam joins the letter before.
+        if c == 'ل'
+            && let Some((isolated, fin)) = lam_alef(after)
+        {
+            shaped.push(if joins_before { fin } else { isolated });
+            // The marks between them kept, after the ligature.
+            shaped.extend(&chars[i + 1..next]);
+            // An alef: it does not join forward.
+            before = after;
+            i = next + 1;
+            continue;
+        }
+        let Some((isolated, fin, initial, medial)) = forms(c) else {
+            shaped.push(c);
+            before = c;
+            i += 1;
+            continue;
+        };
+        let joins_after = initial != '\0' && after != '\0' && joins_back(after);
+        let back = joins_before && fin != '\0';
+        shaped.push(match (back, joins_after) {
+            (true, true) => medial,
+            (true, false) => fin,
+            (false, true) => initial,
+            (false, false) => isolated,
+        });
+        before = c;
+        i += 1;
+    }
+    Cow::Owned(shaped)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shape;
+
+    /// The C# ArabicShapingTests' cases.
+    #[test]
+    fn letters_take_the_forms_of_how_they_join() {
+        for (text, shaped) in [
+            // marhaban: meem initial, reh final, hah initial (reh does not join forward), beh medial, alef final.
+            ("مرحبا", "ﻣﺮﺣﺒﺎ"),
+            // salam: seen initial, lam-alef final (the lam joins the seen), meem isolated (alef does not join forward).
+            ("سلام", "ﺳﻼﻡ"),
+            // la alone: the isolated ligature.
+            ("لا", "ﻻ"),
+            // A hamza joins nothing; a letter alone is isolated.
+            ("ء ب", "ﺀ ﺏ"),
+            // A mark between two letters keeps them joined: beh (fatha) teh.
+            ("بَت", "ﺑَﺖ"),
+            // Persian: peh, gaf, farsi yeh.
+            ("پگی", "ﭘﮕﯽ"),
+        ] {
+            assert_eq!(shape(text), shaped, "{text}");
+        }
+    }
+
+    #[test]
+    fn text_without_arabic_stays_the_same() {
+        assert!(matches!(shape("Hello, world"), std::borrow::Cow::Borrowed("Hello, world")));
+    }
+}

@@ -56,9 +56,11 @@ impl Compilation {
             if let Some(kept) = self.kept(element) {
                 return kept;
             }
-            // Under an element now shown or no longer (display: none), what is under it is built again: it was built
-            // hidden, or must be now, whatever its own values.
-            if self.hidden_elements.contains(&element) != hidden {
+            // Under an element shown again (no display: none above it any more), what is under it is built again whatever
+            // its own values: it was built hidden (no struts, nothing noted). Under one now hidden, what nothing else
+            // changes keeps its node, as the C# host keeps it: it is not drawn, and a width pass rebuilding it hidden
+            // gave a navbar's collapsed items records without their strut (sb-grayscale's MDIA no longer the C#'s).
+            if self.hidden_elements.contains(&element) && !hidden {
                 self.pass.as_mut().unwrap().inherit_changed.insert(element);
             }
         }
@@ -88,8 +90,10 @@ impl Compilation {
         let (mut group_opacity, mut animated_opacity) = (None, None);
         let lists = c.motion.as_ref().and_then(|m| m.animations.as_ref());
         let animates_opacity = lists.is_some_and(|l| self.animates_opacity(l));
-        if c.opacity < 1.0 || animates_opacity {
-            (group_opacity, c.opacity) = (Some(c.opacity), 1.0);
+        // A filter's opacity() fades it as a whole too (its colour functions leave alpha as it is: the order is moot).
+        let filter_opacity = c.filter.as_ref().map_or(1.0, |f| f.opacity);
+        if c.opacity * filter_opacity < 1.0 || animates_opacity {
+            (group_opacity, c.opacity) = (Some(c.opacity * filter_opacity), 1.0);
         }
         if animates_opacity {
             animated_opacity = group_opacity;
@@ -190,23 +194,19 @@ impl Compilation {
             if sized && tag == "canvas" {
                 paint.insert("<canvas> pictures (drawn by scripts)".into());
             }
-            if sized && tag == "svg" {
-                paint.insert("inline <svg> pictures".into());
-            }
         }
         // A replaced element is sent as one (the core's REPLACED content, document ABI 35): the core gives a block-level one its
         // natural width rather than its line, keeps an absolute one at its natural size, does not stretch it in a grid, and
         // takes a ratio box's height from its used width with its limits, as Chromium does.
-        if !inside && c.display == "list-item" && c.list_markers {
-            paint.insert("list-item markers".into());
-        }
+        // A list item's marker is drawn (marker, place_marker): reported where it cannot be.
+        let list_item = !inside && c.display == "list-item" && c.list_markers;
         // Its outer shadows (drawn under its background: a transparent box still gets a fill command for them).
         let shadows = if inside { None } else { shadows_of(&c) };
         if shadows.is_some() && style.rgba & 0xFF == 0 {
             style.rgba = FILL_MARKER;
         }
         // Its strut's line height as a number, zero included: line-height: 0 is not normal.
-        style.line_height_unit = if c.line_height_kind == LineHeightKind::Normal { UiLineHeightUnit::Normal } else { UiLineHeightUnit::Number };
+        style.line_height_unit = line_height_unit(c.line_height_kind);
         let mut node = Node::new(style);
         {
             let e = &self.dom[element];
@@ -233,6 +233,13 @@ impl Compilation {
             node.motion = (transitions.is_some() || animations.is_some())
                 .then(|| Box::new(crate::node::NodeMotion { transitions, animations, animated_opacity }));
             node.group_opacity = if none { None } else { group_opacity };
+            node.filter = if none { None } else { c.filter.as_ref().and_then(|f| f.matrix) };
+            // background-clip as the host paints it (text: as border-box, reported).
+            node.background_clip = match c.background_clip.as_deref() {
+                Some("padding-box") => crate::node::BACKGROUND_CLIP_PADDING_BOX,
+                Some("content-box") => crate::node::BACKGROUND_CLIP_CONTENT_BOX,
+                _ => crate::node::BACKGROUND_CLIP_BORDER_BOX,
+            };
             node.tab_index = if inside { None } else { tab_index_of(&self.dom, element) };
             node.cursor = c.cursor.clone().unwrap_or_default();
             node.outline = if inside { None } else { outline_of(&c, &style).map(Box::new) };
@@ -326,6 +333,13 @@ impl Compilation {
             laid_out,
             UiDisplay::Block | UiDisplay::FlowRoot | UiDisplay::Inline | UiDisplay::InlineBlock | UiDisplay::TableCell | UiDisplay::TableCaption | UiDisplay::Contents
         );
+        // Text in a table, a row or a row group flows in the lines of the anonymous cell around it (CSS 2.1 §17.2.1): its
+        // spaces kept at its ends, and white space beside it with it ("Cell 1 <script/> Cell 2" is "Cell 1 Cell 2", as in
+        // Edge).
+        let in_table = matches!(
+            laid_out,
+            UiDisplay::Table | UiDisplay::InlineTable | UiDisplay::TableRow | UiDisplay::TableRowGroup | UiDisplay::TableHeaderGroup | UiDisplay::TableFooterGroup
+        );
         // In lines, even white space alone between elements is a run.
         let runs = has_elements && (has_text || flows && !inside && children_ids.iter().any(|&ch| self.dom[ch].is_text()));
         if has_text && (!has_elements || runs) && !inside {
@@ -337,9 +351,11 @@ impl Compilation {
         }
         // Its counters (CSS Lists 3 §4): what went out of scope dropped, then its own resets, increments, sets.
         self.prune_counters(element);
+        let mut ordinal = None;
         if !inside {
             let scope = self.dom[element].parent.unwrap_or(element);
             self.apply_counters(scope, &c);
+            ordinal = self.list_item_counters(element, &c);
         }
         // The boxes ::before and ::after generate, whose reasons are the element's.
         let before = if inside { None } else { self.generated(element, "before", &c, &mut own, &mut paint) };
@@ -351,6 +367,7 @@ impl Compilation {
         own_sorted.sort_by(|a, b| super::ordinal(a, b));
         let mut paint_sorted: Vec<String> = paint.iter().cloned().collect();
         paint_sorted.sort_by(|a, b| super::ordinal(a, b));
+        let element_at = elements.len();
         elements.push(CompiledElement { tag: tag.clone(), node, unsupported: own_sorted, not_drawn: paint_sorted });
         if has_field {
             let leaf = self.field_text(node, &c);
@@ -438,7 +455,7 @@ impl Compilation {
         }
         if has_text && !has_elements {
             let joined: String = children_ids.iter().map(|&ch| text_of_child(&self.dom, ch)).collect();
-            let t = text_of(pre_text(&tag, &joined), &c.white_space, flows);
+            let t = text_of(pre_text(&tag, &joined, self.options.xhtml), &c.white_space, flows || in_table);
             children.push(self.text_leaf(&t, &c));
         }
         for (k, &child) in children_ids.iter().enumerate() {
@@ -448,10 +465,10 @@ impl Compilation {
             } else if runs {
                 // In lines, a space between elements is a space; in a flex container, white space alone makes no item.
                 let t = text_of_child(&self.dom, child);
-                let keep = if flows || preserves { !t.is_empty() } else { !is_collapsible(&t) };
+                let keep = if flows || in_table || preserves { !t.is_empty() } else { !is_collapsible(&t) };
                 if keep {
-                    let raw = if k == 0 { pre_text(&tag, &t).to_string() } else { t };
-                    let shown = text_of(&raw, &c.white_space, flows);
+                    let raw = if k == 0 { pre_text(&tag, &t, self.options.xhtml).to_string() } else { t };
+                    let shown = text_of(&raw, &c.white_space, flows || in_table);
                     children.push(self.text_leaf(&shown, &c));
                 }
             }
@@ -529,12 +546,53 @@ impl Compilation {
             self.tree.add(node, &[content]);
             return node;
         }
+        // A list item's marker in its first line.
+        if list_item {
+            let mut marker_sink = HashSet::new();
+            let marker = self.marker(element, &c, ordinal.unwrap_or(0), &mut marker_sink);
+            let missing = if !marker_sink.is_empty() {
+                None
+            } else {
+                match marker {
+                    None => (c.list_style_type != "none").then(|| "list-item markers".to_string()),
+                    Some(m) => {
+                        if self.place_marker(m, &mut children, c.list_inside) {
+                            None
+                        } else {
+                            Some("list-item markers (the item's first line is not in its lines)".to_string())
+                        }
+                    }
+                }
+            };
+            if missing.is_some() || !marker_sink.is_empty() {
+                let compiled = &mut elements[element_at];
+                if let Some(m) = &missing {
+                    if !compiled.not_drawn.contains(m) {
+                        compiled.not_drawn.push(m.clone());
+                    }
+                    compiled.not_drawn.sort_by(|a, b| super::ordinal(a, b));
+                }
+                for reason in &marker_sink {
+                    if !compiled.unsupported.contains(reason) {
+                        compiled.unsupported.push(reason.clone());
+                    }
+                }
+                compiled.unsupported.sort_by(|a, b| super::ordinal(a, b));
+                if let Some(m) = missing {
+                    self.not_drawn.insert(m);
+                }
+                self.unsupported.extend(marker_sink);
+            }
+        }
         self.tree.add(node, &children);
         node
     }
 
     /// A text leaf in the element's text style: its size, line height, spacing, face, colour, underline.
     pub(crate) fn text_leaf(&mut self, text: &str, c: &Computed) -> NodeId {
+        // Arabic letters in their joined forms (the leaf is laid out and drawn a character at a time).
+        let shaped = crate::arabic::shape(text);
+        let text: &str = &shaped;
         let size = c.font_size;
         let line_height = match c.line_height_kind {
             LineHeightKind::Number => c.line_height,
@@ -565,7 +623,7 @@ impl Compilation {
                 "break-spaces" => UiWhiteSpace::BreakSpaces,
                 _ => UiWhiteSpace::Normal,
             },
-            line_height_unit: if c.line_height_kind == LineHeightKind::Normal { UiLineHeightUnit::Normal } else { UiLineHeightUnit::Number },
+            line_height_unit: line_height_unit(c.line_height_kind),
             // Inherited: the core lays its lines out in it (document ABI 25), in its direction (document ABI 27).
             writing_mode: super::finish::writing_mode_of(&c.writing_mode),
             text_direction: if c.direction == "rtl" { UiTextDirection::Rtl } else { UiTextDirection::Ltr },
@@ -581,6 +639,14 @@ impl Compilation {
         };
         // A size of 0 is sent as it is (document ABI 40): no advance but the letter and word spacing, lines of no
         // height when normal or a number. Its font is the face's 1 px one (the host's document keys it so).
+        // Its lines' colour: its element's own lines', else those its ancestors give it; 0 when it is the text's.
+        let own_lines = c.underline_own || c.overline_own || c.line_through_own;
+        let any_lines = own_lines || c.underline_inherited || c.overline_inherited || c.line_through_inherited;
+        let lines = if !any_lines {
+            0
+        } else {
+            fade(if own_lines { c.decoration_color.unwrap_or(c.color) } else { c.decoration_inherited_rgba }, if c.visible { c.group_opacity() } else { 0.0 })
+        };
         let ts = TextStyle {
             font_size: size,
             rgba: color,
@@ -588,6 +654,9 @@ impl Compilation {
             letter_spacing: c.letter_spacing,
             face,
             underline: c.underline_own || c.underline_inherited,
+            overline: c.overline_own || c.overline_inherited,
+            line_through: c.line_through_own || c.line_through_inherited,
+            decoration_rgba: if lines == color { 0 } else { lines },
         };
         let mut n = Node::text(&text, ts, Some(leaf));
         n.name = Some("#text".into());
@@ -709,7 +778,7 @@ impl Compilation {
             line_height,
             letter_spacing: c.letter_spacing,
             face: self.leaf_face(c),
-            underline: false,
+            ..TextStyle::default()
         }
     }
 
@@ -1065,7 +1134,8 @@ fn anonymous_table_boxes(tree: &mut Tree, parent: UiDisplay, children: &mut Vec<
     }
 }
 
-/// Each run of children that pass the test (white space between them included) in one anonymous box.
+/// Each run of children that pass the test in one anonymous box, with the white space and the hidden elements between
+/// them: a display: none element (a <script>) makes no box, so it does not end a run (CSS 2.1 §17.2.1).
 fn wrap(tree: &mut Tree, children: &mut Vec<NodeId>, part: &dyn Fn(&Tree, NodeId) -> bool, display: UiDisplay, name: &str) {
     let mut i = 0;
     while i < children.len() {
@@ -1077,7 +1147,10 @@ fn wrap(tree: &mut Tree, children: &mut Vec<NodeId>, part: &dyn Fn(&Tree, NodeId
         for j in i + 1..children.len() {
             if part(tree, children[j]) {
                 end = j;
-            } else if !tree[children[j]].text.as_deref().is_some_and(is_collapsible) {
+            } else if match tree[children[j]].text.as_deref() {
+                Some(blank) => !is_collapsible(blank),
+                None => tree[children[j]].style.display != UiDisplay::None,
+            } {
                 break;
             }
         }
@@ -1337,6 +1410,17 @@ impl Compilation {
             });
         }
         result
+    }
+}
+
+/// A line height's unit as the core takes it: normal, a number (zero included: line-height: 0 is not normal), or a length
+/// (document ABI 11's LF_UI_LINE_HEIGHT_LENGTH: the host sends it as a length, which the core rounds to 1/64 px as
+/// Chromium; the C# host's 529e75d5).
+fn line_height_unit(kind: LineHeightKind) -> UiLineHeightUnit {
+    match kind {
+        LineHeightKind::Normal => UiLineHeightUnit::Normal,
+        LineHeightKind::Length => UiLineHeightUnit::Length,
+        LineHeightKind::Number => UiLineHeightUnit::Number,
     }
 }
 

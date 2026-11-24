@@ -678,6 +678,11 @@ pub fn natural_size(svg: &str) -> Option<(f64, f64)> {
     })
 }
 
+/// Whether the text is SVG this reads (an svg root element).
+pub fn is_svg(svg: &str) -> bool {
+    load(svg).is_some()
+}
+
 /// Whether a text is an SVG document (its first element, past a prolog, is `svg`).
 pub fn is_svg_text(text: &str) -> bool {
     let head: String = text.chars().take(1024).collect::<String>().trim_start_matches(['\u{FEFF}', ' ', '\t', '\r', '\n']).to_lowercase();
@@ -687,12 +692,24 @@ pub fn is_svg_text(text: &str) -> bool {
 /// The image drawn at `width`×`height` pixels, straight RGBA top row first, transparent pixels given their neighbours'
 /// colour (`bled`); None when it is not SVG this reads.
 pub fn render(svg: &str, width: u32, height: u32) -> Option<Vec<u8>> {
+    render_in(svg, width, height, 0.0, 0.0)
+}
+
+/// As `render`; one with no view box nor size takes its user units from `viewport_width`×`viewport_height` (the CSS
+/// pixels of the box it fills: an inline svg sized by CSS, a user unit to a CSS pixel), else from the pixels (the C#
+/// LilySvg.Render, 0e5a24f9).
+pub fn render_in(svg: &str, width: u32, height: u32, viewport_width: f64, viewport_height: f64) -> Option<Vec<u8>> {
     if width == 0 || height == 0 || width > 8192 || height > 8192 {
         return None;
     }
     let root = load(svg)?;
     let (w, h) = (width as f64, height as f64);
-    let b = view_box(&root).unwrap_or([0.0, 0.0, length(root.attr("width")).unwrap_or(w), length(root.attr("height")).unwrap_or(h)]);
+    let b = view_box(&root).unwrap_or([
+        0.0,
+        0.0,
+        length(root.attr("width")).unwrap_or(if viewport_width > 0.0 { viewport_width } else { w }),
+        length(root.attr("height")).unwrap_or(if viewport_height > 0.0 { viewport_height } else { h }),
+    ]);
     if b[2] <= 0.0 || b[3] <= 0.0 {
         return None;
     }
@@ -775,7 +792,7 @@ impl Context<'_> {
         if !paint.visible {
             return;
         }
-        let Some(shape) = shape(e) else { return };
+        let Some(shape) = shape(e, viewport) else { return };
         let scale = ((local.m11 * local.m22 - local.m12 * local.m21).abs() as f64).sqrt();
         if name != "line"
             && let Some(fill) = color(&paint.fill, self.ids)
@@ -854,9 +871,24 @@ impl Context<'_> {
     }
 }
 
-/// An element's outline in its own units: subpaths, and whether each is closed.
-fn shape(e: &Element) -> Option<Shape> {
-    let a = |name: &str| length(e.attr(name)).unwrap_or(0.0);
+/// An element's outline in its own units: subpaths, and whether each is closed. Its lengths in percent are of the viewport
+/// (SVG 2 §8.9: x and widths of its width, y and heights of its height, others of its normalized diagonal), as Bootstrap's
+/// `<rect width="100%" height="100%">`.
+fn shape(e: &Element, viewport: V2) -> Option<Shape> {
+    let (vw, vh) = (viewport.x as f64, viewport.y as f64);
+    let diagonal = ((vw * vw + vh * vh) / 2.0).sqrt();
+    let a = |name: &str| -> f64 {
+        let text = e.attr(name).map(str::trim);
+        if let Some(percent) = text.and_then(|t| t.strip_suffix('%')).and_then(|p| p.trim().parse::<f64>().ok()) {
+            return percent / 100.0
+                * match name {
+                    "x" | "x1" | "x2" | "cx" | "width" | "rx" => vw,
+                    "y" | "y1" | "y2" | "cy" | "height" | "ry" => vh,
+                    _ => diagonal,
+                };
+        }
+        length(text).unwrap_or(0.0)
+    };
     match e.name.as_str() {
         "path" => Some(parse_path(e.attr("d")?).into_iter().filter(|(p, _)| p.len() > 1).collect()),
         "rect" => {
@@ -864,8 +896,8 @@ fn shape(e: &Element) -> Option<Shape> {
             if w <= 0.0 || h <= 0.0 {
                 return None;
             }
-            let rx = length(e.attr("rx")).or_else(|| length(e.attr("ry"))).unwrap_or(0.0);
-            let ry = length(e.attr("ry")).unwrap_or(rx);
+            let rx = if e.attr("rx").is_some() { a("rx") } else if e.attr("ry").is_some() { a("ry") } else { 0.0 };
+            let ry = if e.attr("ry").is_some() { a("ry") } else { rx };
             let (rx, ry) = (rx.min(w / 2.0), ry.min(h / 2.0));
             if rx <= 0.0 || ry <= 0.0 {
                 return Some(vec![(
@@ -1570,5 +1602,20 @@ mod tests {
         assert_eq!(f(2.6000000000000001), "2.6");
         assert_eq!(f(13.0), "13");
         assert!(toggle_svg(false, true, 0, false, 13.0, 13.0).contains("M2.6 6.5 L5.2 9.1 L10.4 2.6"));
+    }
+
+    // The C# host's InlineSvgTests.AnSvgWithNoSizeFillsItsBoxAndItsPercentagesAreOfIt (0e5a24f9).
+    #[test]
+    fn an_svg_with_no_size_fills_its_box_and_its_percentages_are_of_it() {
+        // Bootstrap's placeholder: no width, height nor view box once its CSS sizes it, a rect of 100% by 50%.
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg"><rect width="100%" height="50%" fill="#ff0000"/></svg>"##;
+        assert_eq!(natural_size(svg), None);
+        assert!(is_svg(svg));
+        let drawn = render_in(svg, 40, 20, 40.0, 20.0).unwrap();
+        // Red and alpha of a pixel: the rect covers the whole width and the top half.
+        let pixel = |x: usize, y: usize| (drawn[(y * 40 + x) * 4] as u32) << 24 | drawn[(y * 40 + x) * 4 + 3] as u32;
+        assert_eq!(pixel(39, 0), 0xFF0000FF);
+        assert_eq!(pixel(20, 5), 0xFF0000FF);
+        assert_eq!(pixel(20, 15) & 0xFF, 0);
     }
 }

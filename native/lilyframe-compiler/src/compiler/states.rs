@@ -341,6 +341,11 @@ impl Compilation {
                 self.tree[old].group_opacity = self.tree[fresh].group_opacity;
                 changed = true;
             }
+            // Its filter (a state changing it: img:hover { filter: none }), at once (filter transitions are not run).
+            if self.tree[old].filter != self.tree[fresh].filter || self.tree[old].background_clip != self.tree[fresh].background_clip {
+                (self.tree[old].filter, self.tree[old].background_clip) = (self.tree[fresh].filter, self.tree[fresh].background_clip);
+                changed = true;
+            }
             // A state giving it animations or taking them away (CSS Animations 1 §3): the host starts the new ones, carries
             // on those still listed and cancels the others; nothing to restyle, but the node is reported (its state's delta
             // carries its animations).
@@ -418,6 +423,8 @@ fn inherits_same(a: &Computed, b: &Computed) -> bool {
         && a.selection_background == b.selection_background
         && a.selection_text == b.selection_text
         && (a.underline_inherited || a.underline_own) == (b.underline_inherited || b.underline_own)
+        && (a.overline_inherited || a.overline_own) == (b.overline_inherited || b.overline_own)
+        && (a.line_through_inherited || a.line_through_own) == (b.line_through_inherited || b.line_through_own)
         && a.group_opacity() == b.group_opacity()
         && a.caret_color == b.caret_color
         && a.display == b.display

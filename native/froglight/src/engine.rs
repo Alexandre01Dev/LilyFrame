@@ -134,6 +134,9 @@ pub struct Optional {
     /// Draws into a target until it is popped (its size, what it is cleared to), on the render thread's order.
     pub render_target_push_rt: Option<unsafe extern "C" fn(u32, i32, i32, u32, f32, f32, f32, f32, f32)>,
     pub render_target_pop_rt: Option<unsafe extern "C" fn()>,
+    /// Present when the engine's UI shader composes a layer's target through a colour matrix (mode 7): only its being
+    /// there is read.
+    pub engine_ui_shader_modes: Option<unsafe extern "C" fn() -> u32>,
 }
 
 /// A trackpad's pinch: (window, magnification, x, y, phase), the zoom growing by 1 + magnification.
@@ -201,6 +204,8 @@ macro_rules! engine {
                         }),
                         render_target_pop_rt: find(b"render_target_pop_rt\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn()>(p)),
+                        engine_ui_shader_modes: find(b"engine_ui_shader_modes\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> u32>(p)),
                     };
                     let engine = Engine {
                         optional,

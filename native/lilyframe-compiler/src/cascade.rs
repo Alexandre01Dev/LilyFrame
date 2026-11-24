@@ -163,7 +163,7 @@ impl Invalidation {
     /// Whether an element under the changed one may be restyled (a type in capitals, an SVG one, is not compared).
     pub fn may_match(&self, element: &crate::html::Element) -> bool {
         self.all
-            || self.tags.contains(element.tag.as_str())
+            || self.tags.contains(element.local_name())
             || element.tag.bytes().any(|b| b.is_ascii_uppercase())
             || element.id().is_some_and(|i| self.ids.contains(i))
             || element.attr("class").is_some_and(|c| crate::html::class_words(c).any(|w| self.classes.contains(w)))
@@ -612,6 +612,10 @@ impl Cascade {
             }
             let conditions = self.entries[candidate].conditions.clone();
             if !conditions.is_empty() && !self.holds(&conditions) {
+                continue;
+            }
+            // The browser's stylesheet styles HTML (and SVG, MathML) elements, not an XML page's foreign ones.
+            if self.entries[candidate].origin == Origin::UserAgent && dom[element].is_foreign() {
                 continue;
             }
             let entry = &self.entries[candidate];
@@ -1158,7 +1162,7 @@ impl Cascade {
     pub fn state_rule_matches(&mut self, rule: usize, dom: &Dom, element: ElementId) -> bool {
         let entry_index = self.stateful().rules[rule];
         let conditions = self.entries[entry_index].conditions.clone();
-        if !conditions.is_empty() && !self.holds(&conditions) {
+        if !conditions.is_empty() && !self.holds(&conditions) || (self.entries[entry_index].origin == Origin::UserAgent && dom[element].is_foreign()) {
             return false;
         }
         let mut why = None;
@@ -1568,7 +1572,7 @@ impl RuleIndex {
                 found.extend_from_slice(named);
             }
         }
-        if let Some(tagged) = self.by_tag.get(dom[element].tag.as_str()) {
+        if let Some(tagged) = self.by_tag.get(dom[element].local_name()) {
             found.extend_from_slice(tagged);
         }
         found.extend_from_slice(&self.anywhere);
@@ -1600,7 +1604,7 @@ impl RuleIndex {
             for name in Self::distinct_classes(dom, element) {
                 try_bucket(self.by_class.get(name));
             }
-            try_bucket(self.by_tag.get(dom[element].tag.as_str()));
+            try_bucket(self.by_tag.get(dom[element].local_name()));
             try_bucket(Some(&self.anywhere));
         });
         found.sort_unstable();

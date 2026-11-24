@@ -171,10 +171,22 @@ pub struct Computed {
     pub radii_percent: UiCorners,
     pub underline_own: bool,
     pub underline_inherited: bool,
+    /// Overline and line-through, as underline: the element's own, and its ancestors' (they propagate to its text).
+    pub overline_own: bool,
+    pub overline_inherited: bool,
+    pub line_through_own: bool,
+    pub line_through_inherited: bool,
+    /// text-decoration-color (not inherited; None: currentcolor), and the colour of the lines its ancestors give its
+    /// text (the box that decorates paints them in its colour, CSS Text Decoration 3 §2).
+    pub decoration_color: Option<u32>,
+    pub decoration_inherited_rgba: u32,
     pub opacity: f64,
     pub inherited_opacity: f64,
     pub visible: bool,
     pub list_markers: bool,
+    /// list-style-type (a counter style's name, or a quoted string) and list-style-position: inside (inherited).
+    pub list_style_type: String,
+    pub list_inside: bool,
     pub background_image: bool,
     pub scrollbar_thumb: Option<u32>,
     pub scrollbar_track: Option<u32>,
@@ -204,12 +216,16 @@ pub struct Computed {
     pub background_sizes: Option<Vec<String>>,
     pub background_positions: Option<Vec<String>>,
     pub background_repeats: Option<Vec<String>>,
+    /// background-clip's bottom layer (None: border-box).
+    pub background_clip: Option<String>,
     pub appearance: String,
     pub outline_style: String,
     pub outline_width: f64,
     pub outline_offset: f64,
     pub outline_color: Option<u32>,
     pub box_shadows: Option<Vec<Shadow>>,
+    /// Its filter (not inherited): drawn as a layer through its colour matrix, its opacity() its group opacity.
+    pub filter: Option<std::rc::Rc<crate::filter::Filter>>,
     pub border_style_top: String,
     pub border_style_right: String,
     pub border_style_bottom: String,
@@ -231,6 +247,10 @@ pub struct Computed {
     pub grid_column_start: GridLine,
     pub grid_column_end: GridLine,
     pub justify_keyword: Option<String>,
+    /// justify-items' and justify-self's physical keyword (left, right): resolved against the direction
+    /// (`logical_alignment`).
+    pub justify_items_side: Option<&'static str>,
+    pub justify_self_side: Option<&'static str>,
     pub caret_color: Option<u32>,
     pub clip_empty: bool,
 }
@@ -314,10 +334,18 @@ impl Computed {
             radii_percent: UiCorners::default(),
             underline_own: false,
             underline_inherited: false,
+            overline_own: false,
+            overline_inherited: false,
+            line_through_own: false,
+            line_through_inherited: false,
+            decoration_color: None,
+            decoration_inherited_rgba: 0,
             opacity: 1.0,
             inherited_opacity: 1.0,
             visible: true,
             list_markers: true,
+            list_style_type: "disc".into(),
+            list_inside: false,
             background_image: false,
             scrollbar_thumb: None,
             scrollbar_track: None,
@@ -341,12 +369,14 @@ impl Computed {
             background_sizes: None,
             background_positions: None,
             background_repeats: None,
+            background_clip: None,
             appearance: "none".into(),
             outline_style: "none".into(),
             outline_width: 3.0,
             outline_offset: 0.0,
             outline_color: None,
             box_shadows: None,
+            filter: None,
             border_style_top: "none".into(),
             border_style_right: "none".into(),
             border_style_bottom: "none".into(),
@@ -366,6 +396,8 @@ impl Computed {
             grid_column_start: GridLine::default(),
             grid_column_end: GridLine::default(),
             justify_keyword: None,
+            justify_items_side: None,
+            justify_self_side: None,
             caret_color: None,
             clip_empty: false,
         }
@@ -406,6 +438,8 @@ impl Computed {
         c.color = parent.color;
         c.visible = parent.visible;
         c.list_markers = parent.list_markers;
+        c.list_style_type = parent.list_style_type.clone();
+        c.list_inside = parent.list_inside;
         c.scrollbar_thumb = parent.scrollbar_thumb;
         c.scrollbar_track = parent.scrollbar_track;
         c.selectable = parent.selectable;
@@ -413,6 +447,13 @@ impl Computed {
         c.selection_text = parent.selection_text;
         c.cursor = parent.cursor.clone();
         c.underline_inherited = parent.underline_inherited || parent.underline_own;
+        c.overline_inherited = parent.overline_inherited || parent.overline_own;
+        c.line_through_inherited = parent.line_through_inherited || parent.line_through_own;
+        c.decoration_inherited_rgba = if parent.underline_own || parent.overline_own || parent.line_through_own {
+            parent.decoration_color.unwrap_or(parent.color)
+        } else {
+            parent.decoration_inherited_rgba
+        };
         c.inherited_opacity = parent.group_opacity();
         c.caret_color = parent.caret_color;
         c.border_collapse = parent.border_collapse;

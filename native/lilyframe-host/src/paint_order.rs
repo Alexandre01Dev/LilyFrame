@@ -40,7 +40,7 @@ fn positioned_as(page: &Page, n: usize, core_transformed: &HashMap<usize, bool>)
     node.fixed
         || matches!(node.style.position(), POSITION_ABSOLUTE | POSITION_RELATIVE | POSITION_STICKY)
         || transformed
-        || node.group_opacity.is_some()
+        || node.is_layer()
 }
 
 fn z(page: &Page, n: usize) -> i32 {
@@ -156,7 +156,8 @@ fn context(
         }
     }
     // A context faded as a whole: everything of it (its own box, its layers) one picture, inside its transformation.
-    let faded = page.nodes[ctx].group_opacity.is_some();
+    // (A filtered one too: its layer through its colour matrix.)
+    let faded = page.nodes[ctx].is_layer();
     if faded {
         steps.push(Step::layer(ctx, false));
     }

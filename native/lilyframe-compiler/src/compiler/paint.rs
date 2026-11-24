@@ -16,9 +16,9 @@ use std::sync::OnceLock;
 pub const PAINT: &[&str] = &[
     "color", "background-color", "background", "background-image", "border-color", "border-left-color", "border-top-color",
     "border-right-color", "border-bottom-color", "border-radius", "border-top-left-radius", "border-top-right-radius",
-    "border-bottom-right-radius", "border-bottom-left-radius", "text-decoration", "text-decoration-line", "opacity", "visibility",
-    "box-shadow", "text-shadow", "filter", "backdrop-filter", "mix-blend-mode", "clip-path", "mask", "mask-image", "border-image",
-    "transition", "transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior", "list-style", "list-style-type", "list-style-image",
+    "border-bottom-right-radius", "border-bottom-left-radius", "text-decoration", "text-decoration-line", "-webkit-text-decoration", "-webkit-text-decoration-line", "text-decoration-color", "-webkit-text-decoration-color", "opacity", "visibility",
+    "box-shadow", "text-shadow", "filter", "backdrop-filter", "mix-blend-mode", "clip-path", "mask", "mask-image", "border-image", "background-clip", "-webkit-background-clip",
+    "transition", "transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior", "list-style", "list-style-type", "list-style-position", "list-style-image",
     "background-size", "background-position", "background-repeat", "scrollbar-color", "z-index", "user-select", "appearance",
     "-webkit-appearance", "outline", "outline-style", "outline-width", "outline-color", "outline-offset", "caret-color", "cursor",
     "clip", "-webkit-mask", "-webkit-mask-image", "-webkit-mask-size", "-webkit-mask-position", "-webkit-mask-repeat", "mask-size",
@@ -91,6 +91,15 @@ impl Compilation {
                 }
                 c.background = found;
                 c.background_url = url(cased, not_drawn);
+                // Its bottom layer's boxes: one is the origin and the clip, two the origin then the clip.
+                let boxes: Vec<String> = tokens(layers.last().unwrap())
+                    .into_iter()
+                    .filter(|t| matches!(t.as_str(), "border-box" | "padding-box" | "content-box" | "text"))
+                    .collect();
+                c.background_clip = boxes.last().cloned();
+                if c.background_clip.as_deref() == Some("text") {
+                    not_drawn.insert("background-clip: text".into());
+                }
                 let top = layers.iter().find(|l| l.contains("url(")).unwrap_or(&layers[0]).clone();
                 let (position, size, repeat) = layer(&top);
                 c.background_repeat = repeat;
@@ -371,18 +380,33 @@ impl Compilation {
                 c.radii = with_corner(c.radii, property, r.0);
                 c.radii_percent = with_corner(c.radii_percent, property, r.1);
             }
-            "text-decoration" | "text-decoration-line" => {
+            "text-decoration" | "text-decoration-line" | "-webkit-text-decoration" | "-webkit-text-decoration-line" => {
                 if wide {
-                    c.underline_own = inherit && parent.underline_own;
+                    (c.underline_own, c.overline_own, c.line_through_own) =
+                        if inherit { (parent.underline_own, parent.overline_own, parent.line_through_own) } else { (false, false, false) };
                     return;
                 }
                 let words = tokens(value);
-                c.underline_own = words.iter().any(|w| w == "underline");
-                for line in words.iter().filter(|w| matches!(w.as_str(), "overline" | "line-through" | "blink")) {
-                    not_drawn.insert(format!("text-decoration: {line}"));
+                // Underline, overline and line-through drawn by the host (blink is not, nor in Chromium).
+                let has = |line: &str| words.iter().any(|w| w == line);
+                (c.underline_own, c.overline_own, c.line_through_own) = (has("underline"), has("overline"), has("line-through"));
+                // The shorthand's colour, currentcolor when it names none.
+                if property == "text-decoration" || property == "-webkit-text-decoration" {
+                    c.decoration_color = words.iter().filter(|w| *w != "currentcolor").filter_map(|w| try_color(w).flatten()).last();
                 }
-                if c.underline_own && words.iter().any(|w| matches!(w.as_str(), "dotted" | "dashed" | "wavy" | "double")) {
+                if (c.underline_own || c.overline_own || c.line_through_own)
+                    && words.iter().any(|w| matches!(w.as_str(), "dotted" | "dashed" | "wavy" | "double"))
+                {
                     not_drawn.insert("text-decoration-style other than solid".into());
+                }
+            }
+            "text-decoration-color" | "-webkit-text-decoration-color" => {
+                if wide || value == "currentcolor" {
+                    c.decoration_color = if inherit { parent.decoration_color } else { None };
+                } else if let Some(decoration) = try_color(value) {
+                    c.decoration_color = Some(decoration.unwrap_or(BLACK));
+                } else {
+                    self.invalid(property, value);
                 }
             }
             "box-shadow" => {
@@ -453,16 +477,47 @@ impl Compilation {
                     _ => parent.visible,
                 };
             }
-            "list-style" | "list-style-type" => {
-                c.list_markers = match value {
-                    "inherit" | "unset" => parent.list_markers,
-                    "initial" => true,
-                    _ => {
-                        let t = tokens(value);
-                        !t.iter().any(|x| x == "none") || t.iter().any(|x| x.starts_with("url("))
+            "list-style" | "list-style-type" | "list-style-position" => {
+                // Inherited: whether a list item has a marker, its counter style (or string), inside its box or not.
+                if wide {
+                    let from = matches!(value, "inherit" | "unset");
+                    if property != "list-style-position" {
+                        (c.list_style_type, c.list_markers) = if from { (parent.list_style_type.clone(), parent.list_markers) } else { ("disc".into(), true) };
                     }
-                };
-                if value.contains("url(") {
+                    if property != "list-style-type" {
+                        c.list_inside = from && parent.list_inside;
+                    }
+                    return;
+                }
+                if property == "list-style-position" {
+                    if value == "inside" || value == "outside" {
+                        c.list_inside = value == "inside";
+                    } else {
+                        self.invalid(property, value);
+                    }
+                    return;
+                }
+                let mut ty: Option<String> = None;
+                let mut inside: Option<bool> = None;
+                let mut image = false;
+                // A string keeps its case and its spaces (list-style-type: "- ").
+                let all = if property == "list-style" { tokens(cased) } else { vec![cased.trim().to_string()] };
+                for token in all {
+                    let t = super::lower_invariant(&token);
+                    if t == "inside" || t == "outside" {
+                        inside = Some(t == "inside");
+                    } else if t.starts_with("url(") {
+                        image = true;
+                    } else if t != "none" || ty.is_none() {
+                        ty = Some(if token.starts_with(['"', '\'']) { token } else { t });
+                    }
+                }
+                c.list_style_type = ty.unwrap_or_else(|| if property == "list-style" && image { "none".into() } else { "disc".into() });
+                if property == "list-style" {
+                    c.list_inside = inside.unwrap_or(false);
+                }
+                c.list_markers = c.list_style_type != "none" || image;
+                if image {
                     not_drawn.insert("list-style-image".into());
                 }
             }
@@ -545,6 +600,38 @@ impl Compilation {
                 });
             }
             "transition-behavior" => {}
+            "background-clip" | "-webkit-background-clip" => {
+                // The colour is clipped as the bottom layer is (CSS Backgrounds 3 §3.10); its images all so too here.
+                if wide {
+                    c.background_clip = if inherit { parent.background_clip.clone() } else { None };
+                    return;
+                }
+                let clip = split_top_level(value, ',').last().map(|s| s.trim().to_string()).unwrap_or_default();
+                if !matches!(clip.as_str(), "border-box" | "padding-box" | "content-box" | "text") {
+                    self.invalid(property, value);
+                    return;
+                }
+                if clip == "text" {
+                    not_drawn.insert("background-clip: text".into());
+                }
+                c.background_clip = Some(clip);
+            }
+            "filter" => {
+                // Its colour functions and its opacity() drawn (its layer through a matrix, at an alpha); blur(),
+                // drop-shadow() and url() reported.
+                if wide || value == "none" {
+                    c.filter = if inherit { parent.filter.clone() } else { None };
+                    return;
+                }
+                let Some(filter) = crate::filter::Filter::parse(value) else {
+                    self.invalid(property, value);
+                    return;
+                };
+                if let Some(missing) = &filter.not_drawn {
+                    not_drawn.insert(missing.clone());
+                }
+                c.filter = Some(std::rc::Rc::new(filter));
+            }
             _ => {
                 // Shadows, filters, blending, clipping, masks, border images: drawn by a browser, not by the host yet.
                 if !wide && value != "none" && value != "normal" {

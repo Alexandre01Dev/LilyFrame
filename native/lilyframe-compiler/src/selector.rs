@@ -248,7 +248,7 @@ pub fn ancestors_of(dom: &Dom, element: ElementId) -> std::collections::HashSet<
     let mut at = dom[element].parent;
     while let Some(a) = at {
         let e = &dom[a];
-        set.insert((0, e.tag.as_str()));
+        set.insert((0, e.local_name()));
         if let Some(id) = e.id() {
             set.insert((1, id));
         }
@@ -376,7 +376,7 @@ pub fn match_list(dom: &Dom, list: &SelectorList, element: ElementId, unknown: &
 
 fn match_simple(dom: &Dom, part: &Simple, element: ElementId, unknown: &mut Option<String>) -> Match {
     match part {
-        Simple::Type(name) => of(&**name == "*" || dom[element].tag.as_str() == &**name),
+        Simple::Type(name) => of(&**name == "*" || dom[element].local_name() == &**name),
         Simple::Id(name) => of(dom[element].id() == Some(&**name)),
         Simple::Class(name) => of(dom[element].has_class(name)),
         Simple::Attribute(a) => of(match_attribute(dom, element, &a.name, a.op.as_deref(), &a.value, a.ignore_case)),

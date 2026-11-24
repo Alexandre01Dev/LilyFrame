@@ -5,6 +5,19 @@ pub const CSS: &str = r#"html, address, blockquote, body, center, dialog, div, f
 listing, main, p, plaintext, pre, search, xmp, article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section,
 dir, dd, dl, dt, menu, ol, ul, fieldset, details, summary, optgroup { display: block; }
 li { display: list-item; }
+ul, menu, dir { list-style-type: disc; }
+ol { list-style-type: decimal; }
+:is(dir, menu, ol, ul) :is(dir, menu, ul) { list-style-type: circle; }
+:is(dir, menu, ol, ul) :is(dir, menu, ol, ul) :is(dir, menu, ul) { list-style-type: square; }
+ol[type="1"], li[type="1"] { list-style-type: decimal; }
+ol[type="a"], li[type="a"] { list-style-type: lower-alpha; }
+ol[type="A"], li[type="A"] { list-style-type: upper-alpha; }
+ol[type="i"], li[type="i"] { list-style-type: lower-roman; }
+ol[type="I"], li[type="I"] { list-style-type: upper-roman; }
+ul[type="none" i], li[type="none" i] { list-style-type: none; }
+ul[type="disc" i], li[type="disc" i] { list-style-type: disc; }
+ul[type="circle" i], li[type="circle" i] { list-style-type: circle; }
+ul[type="square" i], li[type="square" i] { list-style-type: square; }
 table { display: table; border-collapse: separate; border-spacing: 2px; border-color: gray; box-sizing: border-box;
   text-indent: initial; }
 caption { display: table-caption; text-align: center; }
@@ -21,6 +34,8 @@ area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, 
 [hidden]:not([hidden=until-found i]) { display: none; }
 dialog:not([open]) { display: none; }
 html { line-height: normal; }
+[dir]:dir(ltr), bdi:dir(ltr) { direction: ltr; }
+[dir]:dir(rtl), bdi:dir(rtl) { direction: rtl; }
 body { margin: 8px; }
 p, blockquote, figure, listing, plaintext, pre, xmp, dl { margin-block-start: 1em; margin-block-end: 1em; }
 blockquote, figure { margin-inline-start: 40px; margin-inline-end: 40px; }

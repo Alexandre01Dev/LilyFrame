@@ -14,6 +14,11 @@ pub struct TextStyle {
     pub line_height: f64,
     pub letter_spacing: f64,
     pub underline: bool,
+    /// A line over each text line (text-decoration: overline), and one through it (line-through), drawn by the host.
+    pub overline: bool,
+    pub line_through: bool,
+    /// The lines' colour (the decorating box's text-decoration-color, bundle prop DECORATION_RGBA), 0 for the text's own.
+    pub decoration_rgba: u32,
     /// The face, as the page's face resolver names it; empty for the page's own font.
     pub face: String,
 }
@@ -277,6 +282,11 @@ pub struct Node {
     /// An element drawn as one picture faded as a whole (its opacity under 1, or moved): its opacity, everything inside
     /// it compiled unfaded (bundle format 12, the C# `LilyNode.GroupOpacity`); a stacking context drawn as a layer.
     pub group_opacity: Option<f64>,
+    /// Its filter's colour functions as one matrix (FILTER, the C# `LilyNode.Filter`): drawn as a layer through it, a
+    /// stacking context; its opacity() is in `group_opacity`.
+    pub filter: Option<lilyframe_compiler::filter::ColorMatrix>,
+    /// How far its background reaches (BACKGROUND_CLIP): 0 its border box, 1 inside its border, 2 inside its padding.
+    pub background_clip: u8,
     /// A text leaf whose line height is a length: it keeps its pixels while its size moves (bundle format 12).
     pub line_height_fixed: bool,
 }
@@ -327,6 +337,12 @@ pub mod prop {
     pub const TRANSITIONS: u16 = 34;
     pub const ANIMATIONS: u16 = 35;
     pub const GROUP_OPACITY: u16 = 36;
+    /// An element's filter's colour matrix: twelve floats (format 13 too; an older reader skips it).
+    pub const FILTER: u16 = 37;
+    /// How far an element's background reaches: a byte (format 13 too; an older reader skips it).
+    pub const BACKGROUND_CLIP: u16 = 38;
+    /// Format 13 too: a text leaf's lines' colour when it is not its text's (four bytes).
+    pub const DECORATION_RGBA: u16 = 39;
     pub const COUNT: usize = 28;
 }
 
@@ -357,12 +373,18 @@ fn easing(r: &mut Reader) -> Option<lilyframe_compiler::motion::Easing> {
 }
 
 fn text_style(r: &mut Reader) -> Option<TextStyle> {
+    let (font_size, rgba, line_height, letter_spacing) = (r.f64()?, r.u32()?, r.f64()?, r.f64()?);
+    // Its lines (format 13: 1 under, 2 over, 4 through; an older bundle wrote 1 for the underline alone).
+    let lines = r.u8()?;
     Some(TextStyle {
-        font_size: r.f64()?,
-        rgba: r.u32()?,
-        line_height: r.f64()?,
-        letter_spacing: r.f64()?,
-        underline: r.u8()? != 0,
+        font_size,
+        rgba,
+        line_height,
+        letter_spacing,
+        underline: lines & 1 != 0,
+        overline: lines & 2 != 0,
+        line_through: lines & 4 != 0,
+        decoration_rgba: 0,
         face: r.str()?,
     })
 }
@@ -611,6 +633,16 @@ impl Node {
                 (motion.animations, motion.animated_opacity) = (Some(animations), animated_opacity);
             }
             prop::GROUP_OPACITY => self.group_opacity = Some(r.f64()?),
+            prop::FILTER => {
+                let mut m = [0f32; 12];
+                for v in &mut m {
+                    *v = r.f32()?;
+                }
+                self.filter = Some(lilyframe_compiler::filter::ColorMatrix(m));
+            }
+            prop::BACKGROUND_CLIP => self.background_clip = r.u8()?,
+            // After TEXT_STYLE: its lines' colour, part of the text style (compared and copied with it).
+            prop::DECORATION_RGBA => self.text_style.decoration_rgba = r.u32()?,
             prop::RADIO => self.form.get_or_insert_with(Default::default).radio = Some(text()?),
             prop::LABEL_FOR => self.form.get_or_insert_with(Default::default).label_for = Some(text()?),
             _ => {}
@@ -751,6 +783,8 @@ impl Node {
             prop::RADIO | prop::LABEL_FOR => self.form = from.form.clone(),
             prop::TRANSITIONS | prop::ANIMATIONS => self.motion = from.motion.clone(),
             prop::GROUP_OPACITY => self.group_opacity = from.group_opacity,
+            prop::FILTER => self.filter = from.filter,
+            prop::BACKGROUND_CLIP => self.background_clip = from.background_clip,
             _ => {}
         }
     }
@@ -808,7 +842,14 @@ impl Node {
         check(prop::RADIO, self.form == other.form);
         check(prop::TRANSITIONS, self.motion == other.motion);
         check(prop::GROUP_OPACITY, self.group_opacity == other.group_opacity);
+        check(prop::FILTER, self.filter == other.filter);
+        check(prop::BACKGROUND_CLIP, self.background_clip == other.background_clip);
         out
+    }
+
+    /// Whether it is drawn as one picture (its group opacity or its filter): a stacking context.
+    pub fn is_layer(&self) -> bool {
+        self.group_opacity.is_some() || self.filter.is_some()
     }
 
     pub fn is_clickable(&self) -> bool {
@@ -938,6 +979,8 @@ pub struct Changed {
     pub animations: bool,
     /// Its group opacity changed (a state fading it): what it was (None: none).
     pub opacity: Option<Option<f64>>,
+    /// It gained or lost a filter (a state: img:hover { filter: none }): a stacking context more or less.
+    pub filter_layer: bool,
 }
 
 impl Page {
@@ -1243,12 +1286,19 @@ impl Page {
                 value.motion.as_ref().and_then(|m| m.animations.as_deref()),
             );
             let opacity = (current.group_opacity != value.group_opacity).then_some(current.group_opacity);
+            let filter_layer = current.filter.is_some() != value.filter.is_some();
             let (fields, semantics) = current.style.changes(&value.style);
             let text = differing.iter().any(|&t| t == prop::TEXT || t == prop::TEXT_STYLE);
             // Only its colour or its underline (a hover's): the core measures nothing again (the underline is the host's).
             let colour_only = text
                 && !differing.contains(&prop::TEXT)
-                && TextStyle { rgba: current.text_style.rgba, underline: current.text_style.underline, ..value.text_style.clone() }
+                && TextStyle {
+                    rgba: current.text_style.rgba,
+                    underline: current.text_style.underline,
+                    overline: current.text_style.overline,
+                    line_through: current.text_style.line_through,
+                    ..value.text_style.clone()
+                }
                     == current.text_style;
             let recoloured = colour_only && value.text_style.rgba != current.text_style.rgba;
             let text = text && !colour_only;
@@ -1268,7 +1318,7 @@ impl Page {
             self.nodes[n].children = children;
             self.nodes[n].parent = parent;
             let outline = differing.contains(&prop::OUTLINE);
-            Some(Changed { node: n, fields, semantics, host, text, recoloured, outline, before, animations, opacity })
+            Some(Changed { node: n, fields, semantics, host, text, recoloured, outline, before, animations, opacity, filter_layer })
         }
     }
 
