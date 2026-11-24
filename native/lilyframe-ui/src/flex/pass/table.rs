@@ -100,6 +100,9 @@ pub(super) struct Column {
     declared_percent: f64,
     width: f64,
     x: f64,
+    /// Its column element and column group (`NONE` without), whose borders collapse with its cells'.
+    element: u32,
+    group: u32,
 }
 
 impl Column {
@@ -112,6 +115,8 @@ impl Column {
         declared_percent: f64::NAN,
         width: 0.0,
         x: 0.0,
+        element: NONE,
+        group: NONE,
     };
 
     /// The width it takes when the table has room for everything: its fixed width, else its max-content width.
@@ -495,6 +500,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 |pass: &Self, r: usize, c: usize| pass.ws.table_slots[slots + r * columns + c];
             let mut edges = own;
             for c in column..last_column {
+                // Rows', row groups', columns' and column groups' borders on these edges (CSS 2.1 §17.6.2.1).
+                edges.top = edges.top.max(self.row_edge(grid, row, c));
+                edges.bottom = edges.bottom.max(self.row_edge(grid, last_row, c));
+            }
+            for r in row..last_row {
+                edges.left = edges.left.max(self.column_edge(grid, column, r));
+                edges.right = edges.right.max(self.column_edge(grid, last_column, r));
+            }
+            for c in column..last_column {
                 edges.top = f64::max(
                     edges.top,
                     if row == 0 {
@@ -589,6 +603,91 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             right: half(outer.right, table.right),
             bottom: half(outer.bottom, table.bottom),
         })
+    }
+
+    /// A table part's own border widths (none for an anonymous one).
+    fn part_border(&self, node: u32) -> Edges {
+        if node == NONE {
+            Edges::default()
+        } else {
+            self.source.style(node).border
+        }
+    }
+
+    /// The widest border of a collapsing table's rows, row groups, columns and column groups on the horizontal edge
+    /// above its row `edge` (from its first; its row count for the bottom edge), at column `column`: a row's top
+    /// and bottom borders are on its edges, a group's on its first row's top and its last row's bottom, a column's
+    /// and a column group's top and bottom on the table's.
+    fn row_edge(&self, grid: &Grid, edge: usize, column: usize) -> f64 {
+        let mut widest = 0.0f64;
+        if edge < grid.row_count {
+            widest = widest.max(self.part_border(self.ws.table_rows[grid.rows + edge].node).top);
+        }
+        if edge > 0 {
+            let above = self.ws.table_rows[grid.rows + edge - 1].node;
+            widest = widest.max(self.part_border(above).bottom);
+        }
+        for group in &self.ws.table_groups[grid.groups..grid.groups + grid.group_count] {
+            if group.row_count == 0 {
+                continue;
+            }
+            let first = group.first_row as usize - grid.rows;
+            if first == edge {
+                widest = widest.max(self.part_border(group.node).top);
+            }
+            if first + group.row_count as usize == edge {
+                widest = widest.max(self.part_border(group.node).bottom);
+            }
+        }
+        if (edge == 0 || edge == grid.row_count) && column < grid.column_count {
+            let entry = self.ws.table_columns[grid.columns + column];
+            for part in [entry.element, entry.group] {
+                let border = self.part_border(part);
+                widest = widest.max(if edge == 0 { border.top } else { border.bottom });
+            }
+        }
+        widest
+    }
+
+    /// The same on the vertical edge before column `edge` (its column count for the right edge), at row `row`: a
+    /// column's (or a column group's) left and right borders on its first column's left and its last one's right, a
+    /// row's and a row group's on the table's.
+    fn column_edge(&self, grid: &Grid, edge: usize, row: usize) -> f64 {
+        let columns = &self.ws.table_columns[grid.columns..grid.columns + grid.column_count];
+        let mut widest = 0.0f64;
+        if let Some(after) = columns.get(edge) {
+            let before = edge.checked_sub(1).map(|index| columns[index]);
+            if before.is_none_or(|before| before.element != after.element) {
+                widest = widest.max(self.part_border(after.element).left);
+            }
+            if before.is_none_or(|before| before.group != after.group) {
+                widest = widest.max(self.part_border(after.group).left);
+            }
+        }
+        if let Some(before) = edge.checked_sub(1).and_then(|index| columns.get(index)) {
+            let after = columns.get(edge);
+            if after.is_none_or(|after| after.element != before.element) {
+                widest = widest.max(self.part_border(before.element).right);
+            }
+            if after.is_none_or(|after| after.group != before.group) {
+                widest = widest.max(self.part_border(before.group).right);
+            }
+        }
+        if (edge == 0 || edge == grid.column_count) && row < grid.row_count {
+            let absolute = grid.rows + row;
+            let group = self.ws.table_groups[grid.groups..grid.groups + grid.group_count]
+                .iter()
+                .find(|group| {
+                    (group.first_row as usize..(group.first_row + group.row_count) as usize)
+                        .contains(&absolute)
+                })
+                .map_or(NONE, |group| group.node);
+            for part in [self.ws.table_rows[absolute].node, group] {
+                let border = self.part_border(part);
+                widest = widest.max(if edge == 0 { border.left } else { border.right });
+            }
+        }
+        widest
     }
 
     /// A cell laid out with `border` (its collapsed border) in place of its own and without a height of its own (the
@@ -1010,8 +1109,17 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             width = self.source.style(group).width;
         }
         let end = (first + span).min(self.ws.table_columns.len());
+        // A column group without columns stands for its columns.
+        let (element, group) = if self.source.style(column).display == Display::TableColumnGroup {
+            (NONE, column)
+        } else {
+            (column, group.unwrap_or(NONE))
+        };
         for index in first..end {
             let entry = &mut self.ws.table_columns[index];
+            if entry.element == NONE && entry.group == NONE {
+                (entry.element, entry.group) = (element, group);
+            }
             match width {
                 Length::Points(value) => {
                     entry.fixed = max_of(entry.fixed, value);

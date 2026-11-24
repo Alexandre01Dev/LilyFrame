@@ -9992,3 +9992,60 @@ fn a_float_met_inside_a_line_keeps_that_line_where_it_is() {
     assert_eq!((float.0, float.1), (40.0, 18.0));
     assert_eq!((after.0, after.1, height), (36.0, 19.0, 58.0));
 }
+
+/// With collapsed borders, rows', row groups', columns' and column groups' borders are candidates for the grid's
+/// edges too (CSS 2.1 §17.6.2.1, as Edge 158 lays out WPT CSS2 `collapsing-table-borders-003`,
+/// `border-conflict-element-*`): a row's top and bottom on its edges, its left and right on the table's; a column's
+/// left and right on its edges, its top and bottom on the table's. Cells of 1 wide borders with "ab", "cd" over
+/// "g", "hi".
+#[test]
+fn collapsed_borders_count_rows_groups_and_columns() {
+    let (_, font) = document();
+    // Border widths of the first row, of the row group around both rows and of the first column.
+    let build = |row: f64, group: f64, column: f64| {
+        let mut tables = Tables::new(font, 400.0);
+        let table = tables.table(0, 0.0);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+            style.layout.table.collapse = true;
+        }
+        let col = tables.part(table, Display::TableColumn);
+        let body = tables.part(table, Display::TableRowGroup);
+        let first = tables.part(body, Display::TableRow);
+        let cells = [
+            tables.cell(first, "ab", 0, 0),
+            tables.cell(first, "cd", 0, 0),
+        ];
+        let second = tables.part(body, Display::TableRow);
+        let lower = [tables.cell(second, "g", 0, 0), tables.cell(second, "hi", 0, 0)];
+        for &cell in cells.iter().chain(&lower) {
+            if let Mutation::Insert { style, .. } = &mut tables.operations[cell] {
+                style.layout.border = edges(1.0);
+            }
+        }
+        for (part, width) in [(first, row), (body, group), (col, column)] {
+            if let Mutation::Insert { style, .. } = &mut tables.operations[part] {
+                style.layout.border = edges(width);
+            }
+        }
+        let (document, ids) = table_rects(&tables);
+        let at = |index| rect_in(&document, &ids, index);
+        (at(table), [at(cells[0]), at(cells[1]), at(lower[0]), at(lower[1])])
+    };
+    // A 10 wide row border: the first row's edges 10 (top, bottom, outer left and right), the second row's sides 1.
+    // The table has half the widest outer edges (5, 5, 5, 0.5); each cell half of each of its edges.
+    let (table, cells) = build(10.0, 0.0, 0.0);
+    assert_eq!(table, (0.0, 0.0, 53.0, 57.0));
+    assert_eq!(cells[0], (5.0, 5.0, 21.5, 28.0));
+    assert_eq!(cells[1], (26.5, 5.0, 21.5, 28.0));
+    assert_eq!(cells[2], (5.0, 33.0, 21.5, 23.5));
+    // A 6 wide row group border: its top above the first row, its bottom below the second, its sides on both rows'.
+    let (table, cells) = build(0.0, 6.0, 0.0);
+    assert_eq!(table, (0.0, 0.0, 45.0, 49.0));
+    assert_eq!(cells[0], (3.0, 3.0, 19.5, 21.5));
+    assert_eq!(cells[3], (22.5, 24.5, 19.5, 21.5));
+    // A 4 wide column border: the first column's left and right edges 4, its top and bottom 4, the second's 1.
+    let (table, cells) = build(0.0, 0.0, 4.0);
+    assert_eq!(table, (0.0, 0.0, 41.0, 45.0));
+    assert_eq!(cells[0], (2.0, 2.0, 20.0, 20.5));
+    assert_eq!(cells[1], (22.0, 2.0, 18.5, 20.5));
+}
