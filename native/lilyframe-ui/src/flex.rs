@@ -165,6 +165,8 @@ struct TreeNode {
     measured: bool,
     /// Replaced content (`FlexTree::set_replaced`).
     replaced: bool,
+    /// The containing block of its absolute and fixed descendants (`FlexTree::set_contains_positioned`).
+    contains_positioned: bool,
     /// Its grid strings (`pass::LayoutSource::grid_text`).
     grid: Option<String>,
 }
@@ -185,6 +187,7 @@ impl FlexTree {
                 parent: None,
                 measured: false,
                 replaced: false,
+                contains_positioned: false,
                 grid: None,
             }],
         }
@@ -208,6 +211,17 @@ impl FlexTree {
             .get_mut(node.index())
             .ok_or(FlexError::InvalidTree)?;
         node.replaced = true;
+        Ok(())
+    }
+
+    /// Make a node the containing block of its absolute and fixed descendants without its being positioned, as a box
+    /// with a transformation is (CSS Transforms 1 §2).
+    pub fn set_contains_positioned(&mut self, node: NodeId) -> Result<(), FlexError> {
+        let node = self
+            .nodes
+            .get_mut(node.index())
+            .ok_or(FlexError::InvalidTree)?;
+        node.contains_positioned = true;
         Ok(())
     }
 
@@ -288,6 +302,7 @@ impl FlexTree {
             parent: Some(parent_index as u32),
             measured,
             replaced: false,
+            contains_positioned: false,
             grid: None,
         });
         if let Some(&last) = self.nodes[parent_index].children.last() {
@@ -376,6 +391,10 @@ impl pass::LayoutSource for FlexTree {
 
     fn is_replaced(&self, node: u32) -> bool {
         self.nodes[node as usize].replaced
+    }
+
+    fn contains_positioned(&self, node: u32) -> bool {
+        self.nodes[node as usize].contains_positioned
     }
 
     fn grid_text(&self, node: u32) -> Option<&str> {

@@ -54,6 +54,8 @@ pub mod prop {
     pub const FILTER_STEPS: u16 = 40;
     /// Format 13 too: an element's mask (its picture as an image's record), skipped by older readers.
     pub const MASK: u16 = 41;
+    /// Format 13 too: a text leaf's text-shadow, skipped by older readers (no shadow drawn).
+    pub const TEXT_SHADOW: u16 = 42;
     /// Format 13 too: a text leaf's lines' style when not solid (a byte: 1 double, 2 dotted, 3 dashed, 4 wavy),
     /// skipped by older readers.
     pub const DECORATION_STYLE: u16 = 43;
@@ -122,6 +124,21 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
         if n.text_style.decoration_rgba != 0 {
             add(prop::DECORATION_RGBA, &|b| b.u32(n.text_style.decoration_rgba));
         }
+        // TEXT_SHADOW (42): a byte, how many shadows, then each, the first on top: its offset x and y and its standard
+        // deviation (half its blur radius), floats in CSS pixels, then its colour, a u32 (straight 0xRRGGBBAA, currentcolor
+        // resolved, faded as the text is).
+        if let Some(shadow) = n.text_style.shadow.as_ref() {
+            add(prop::TEXT_SHADOW, &|b| {
+                b.u8(shadow.ops.len() as u8);
+                for op in &shadow.ops {
+                    b.f32(op.dx);
+                    b.f32(op.dy);
+                    b.f32(op.sigma);
+                    b.u32(op.rgba);
+                }
+            });
+        }
+        // DECORATION_STYLE (43), after TEXT_SHADOW as the C# writes them.
         if n.text_style.decoration_style != 0 {
             add(prop::DECORATION_STYLE, &|b| b.u8(n.text_style.decoration_style));
         }
@@ -286,8 +303,8 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
         });
     }
     // A list box's, option's, checkbox's, radio button's or drop-down list's choice: chosen (checked), disabled, multiple, and the list's
-    // text colour (format 9 for the toggles).
-    if matches!(
+    // text colour (format 9 for the toggles); any other disabled control's, its frame drawn at 0.3 opacity.
+    if n.disabled && n.control != crate::node::Control::None || matches!(
         n.control,
         crate::node::Control::ListBox
             | crate::node::Control::ListOption
@@ -382,7 +399,7 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
                             }
                         }
                         crate::filter::FilterOpKind::Blur => b.f32(op.sigma),
-                        crate::filter::FilterOpKind::DropShadow => {
+                        crate::filter::FilterOpKind::DropShadow | crate::filter::FilterOpKind::TextShadow => {
                             b.f32(op.dx);
                             b.f32(op.dy);
                             b.f32(op.sigma);

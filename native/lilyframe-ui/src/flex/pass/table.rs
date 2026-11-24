@@ -376,6 +376,19 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 Length::Percent(percent) => (f64::NAN, percent),
                 _ => (f64::NAN, f64::NAN),
             };
+            // Its width within its `min-width` and `max-width`, its `min-width` a floor of what it contributes (Edge
+            // 158: an empty cell `min-width: 96px` makes a 96 wide column, `width: 288px; max-width: 96px` one too, in
+            // an automatic table layout as in a fixed one).
+            let limit = |length: Length| match length {
+                Length::Points(_) => dimension(length, None, extra, &cell_style),
+                _ => None,
+            };
+            let (least, most) = (
+                limit(cell_style.min_width).unwrap_or(0.0),
+                limit(cell_style.max_width).unwrap_or(f64::INFINITY),
+            );
+            let fixed = if fixed.is_nan() { fixed } else { fixed.min(most).max(least) };
+            let (min, max) = (min.max(least), max.max(least));
             let min = max_of(min, fixed);
             let max = if fixed.is_nan() {
                 f64::max(max, min)
@@ -1175,14 +1188,26 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         }
     }
 
-    /// Give columns `first..first + span` the width of `column` (or of its `group` when it has none).
+    /// Give columns `first..first + span` the width of `column` (or of its `group` when it has none), at least its
+    /// minimum width (or its group's): a column's `min-width` is its width when larger, its `max-width` nothing (Edge
+    /// 158: `min-width: 96px` makes a 96 wide column with or without `width: 50px`, `width: 200px; max-width: 96px` a
+    /// 200 wide one; WPT CSS2 `normal-flow/min-width-applies-to-005`, `-006`).
     fn column_widths(&mut self, column: u32, first: usize, span: usize, group: Option<u32>) {
         let mut width = self.source.style(column).width;
-        if width == Length::Auto
-            && let Some(group) = group
-        {
-            width = self.source.style(group).width;
+        let mut minimum = self.source.style(column).min_width;
+        if let Some(group) = group {
+            if width == Length::Auto {
+                width = self.source.style(group).width;
+            }
+            if !matches!(minimum, Length::Points(_)) {
+                minimum = self.source.style(group).min_width;
+            }
         }
+        let width = match (width, minimum) {
+            (Length::Points(value), Length::Points(least)) => Length::Points(value.max(least)),
+            (Length::Auto, Length::Points(least)) => Length::Points(least),
+            (width, _) => width,
+        };
         let end = (first + span).min(self.ws.table_columns.len());
         // A column group without columns stands for its columns.
         let (element, group) = if self.source.style(column).display == Display::TableColumnGroup {
@@ -1264,11 +1289,23 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 }
             })
             .sum();
-        let between = |low: f64, high: f64| {
-            if high > low {
-                ((room - low) / (high - low)).clamp(0.0, 1.0)
-            } else {
-                1.0
+        // Between two guesses, the room past the lower one goes to the columns that grow from one to the other, in
+        // proportion to how much they grow, dealt in 64ths as Chromium deals it (Edge 158: WPT CSS2
+        // `tables/table-anonymous-objects-155`).
+        let grow = |columns: &mut [Column], low: f64, grows: &dyn Fn(&Column) -> Option<(f64, f64)>| {
+            let mut count = 0;
+            let mut weights = 0i64;
+            for column in columns.iter() {
+                if let Some((from, to)) = grows(column) {
+                    count += 1;
+                    weights += units(to) - units(from);
+                }
+            }
+            let mut dealer = Dealer::new(room - low, weights, count);
+            for column in columns.iter_mut() {
+                if let Some((from, to)) = grows(column) {
+                    column.width = from + dealer.share(units(to) - units(from));
+                }
             }
         };
         if room <= min_sum {
@@ -1276,36 +1313,30 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 column.width = column.min;
             }
         } else if room <= percent_sum {
-            let t = between(min_sum, percent_sum);
             for column in columns.iter_mut() {
-                column.width = if percent(column) {
-                    column.min + (percent_target(column) - column.min) * t
-                } else {
-                    column.min
-                };
+                column.width = column.min;
             }
+            grow(columns, min_sum, &|column| percent(column).then(|| (column.min, percent_target(column))));
         } else if room <= fixed_sum {
-            let t = between(percent_sum, fixed_sum);
             for column in columns.iter_mut() {
                 column.width = if percent(column) {
                     percent_target(column)
-                } else if fixed(column) {
-                    column.min + (column.widest() - column.min) * t
                 } else {
                     column.min
                 };
             }
+            grow(columns, percent_sum, &|column| fixed(column).then(|| (column.min, column.widest())));
         } else if room <= max_sum {
-            let t = between(fixed_sum, max_sum);
             for column in columns.iter_mut() {
                 column.width = if percent(column) {
                     percent_target(column)
                 } else if fixed(column) {
                     column.widest()
                 } else {
-                    column.min + (column.max - column.min) * t
+                    column.min
                 };
             }
+            grow(columns, fixed_sum, &|column| auto(column).then(|| (column.min, column.max)));
         } else {
             let excess = room - max_sum;
             for column in columns.iter_mut() {
@@ -1316,24 +1347,21 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 };
             }
             // The excess goes to the auto columns, else the fixed ones, else the percentage ones, else to all:
-            // in proportion to their widths, evenly when they have none.
+            // in proportion to their widths, evenly when they have none, dealt in 64ths as Chromium deals it.
             let kinds: [&dyn Fn(&Column) -> bool; 4] = [&auto, &fixed, &percent, &|_| true];
             for kind in kinds {
                 let count = columns.iter().filter(|column| kind(column)).count();
                 if count == 0 {
                     continue;
                 }
-                let weight: f64 = columns
+                let weights: i64 = columns
                     .iter()
                     .filter(|column| kind(column))
-                    .map(|column| column.width)
+                    .map(|column| units(column.width))
                     .sum();
+                let mut dealer = Dealer::new(excess, weights, count);
                 for column in columns.iter_mut().filter(|column| kind(column)) {
-                    column.width += if weight > 0.0 {
-                        excess * column.width / weight
-                    } else {
-                        excess / count as f64
-                    };
+                    column.width += dealer.share(units(column.width));
                 }
                 break;
             }
@@ -1363,17 +1391,21 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let style = self.style(entry.node);
                 // A percentage is of the room, for the cell's box as `box-sizing` says: a content box's padding and
                 // border come on top (Edge 158: `width: 50%` in a 190 wide room, padding 1 and border 1, is 99 wide).
+                let extra = extra_of(&style, true, None);
                 let width = match style.width {
-                    Length::Points(_) => {
-                        dimension(style.width, None, extra_of(&style, true, None), &style)
-                    }
-                    Length::Percent(_) => dimension(
-                        style.width,
-                        Some(room),
-                        extra_of(&style, true, None),
-                        &style,
-                    ),
+                    Length::Points(_) => dimension(style.width, None, extra, &style),
+                    Length::Percent(_) => dimension(style.width, Some(room), extra, &style),
                     _ => None,
+                };
+                // Within its minimum and maximum widths, its minimum alone a width (Edge 158: a first-row cell
+                // `min-width: 96px` makes a 96 wide column, `width: 288px; max-width: 96px` one too; WPT CSS2
+                // `normal-flow/min-width-applies-to-007`, `max-width-applies-to-007`).
+                let least = dimension(style.min_width, Some(room), extra, &style);
+                let most = dimension(style.max_width, Some(room), extra, &style);
+                let width = match (width, least) {
+                    (Some(width), _) => Some(width.min(most.unwrap_or(f64::INFINITY)).max(least.unwrap_or(0.0))),
+                    (None, Some(least)) => Some(least),
+                    (None, None) => None,
                 };
                 let Some(width) = width else {
                     continue;
@@ -1943,19 +1975,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         widths + spacing * (last.saturating_sub(first + 1)) as f64
     }
 
-    /// Give `rows` `extra` more height, in proportion to their heights (evenly when they have none).
+    /// Give `rows` `extra` more height, in proportion to their heights (evenly when they have none), dealt in 64ths as
+    /// Chromium deals it.
     fn spread_rows(&mut self, rows: std::ops::Range<usize>, extra: f64) {
-        let count = rows.len() as f64;
-        let total: f64 = self.ws.table_rows[rows.clone()]
+        let weights: i64 = self.ws.table_rows[rows.clone()]
             .iter()
-            .map(|row| row.height)
+            .map(|row| units(row.height))
             .sum();
+        let mut dealer = Dealer::new(extra, weights, rows.len());
         for row in &mut self.ws.table_rows[rows] {
-            row.height += if total > 0.0 {
-                extra * row.height / total
-            } else {
-                extra / count
-            };
+            row.height += dealer.share(units(row.height));
         }
     }
 
@@ -2286,5 +2315,47 @@ fn specified_height(style: &Style) -> Option<f64> {
     match style.height {
         Length::Points(height) => Some(crate::flex::style::layout_unit(height)),
         _ => None,
+    }
+}
+
+/// A length in 64ths of a pixel, Chromium's layout unit.
+fn units(value: f64) -> i64 {
+    (value * 64.0).round() as i64
+}
+
+/// Room dealt among `count` tracks in 64ths as Chromium's LayoutUnit arithmetic deals it: each its share by its weight
+/// truncated (`LayoutUnit::MulDiv`), or an even share when no track weighs anything, the last what is left (Edge 158:
+/// 187 among three empty columns or rows is 62.328125, 62.328125 and 62.34375; WPT CSS2 `tables/border-conflict-element-*`).
+struct Dealer {
+    room: i64,
+    weights: i64,
+    count: usize,
+    dealt: i64,
+    given: usize,
+}
+
+impl Dealer {
+    fn new(room: f64, weights: i64, count: usize) -> Dealer {
+        Dealer {
+            room: units(room),
+            weights,
+            count,
+            dealt: 0,
+            given: 0,
+        }
+    }
+
+    /// The next track's share, in pixels.
+    fn share(&mut self, weight: i64) -> f64 {
+        self.given += 1;
+        let share = if self.given >= self.count {
+            self.room - self.dealt
+        } else if self.weights > 0 {
+            (i128::from(self.room) * i128::from(weight) / i128::from(self.weights)) as i64
+        } else {
+            self.room / self.count as i64
+        };
+        self.dealt += share;
+        share as f64 / 64.0
     }
 }

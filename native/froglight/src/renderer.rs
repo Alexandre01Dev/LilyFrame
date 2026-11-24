@@ -969,6 +969,8 @@ fn pass_count(filter: &NodeFilter) -> usize {
             FilterOpKind::Matrix => usize::from(k != n - 1),
             FilterOpKind::Blur => 2,
             FilterOpKind::DropShadow => if op.sigma > 0.0 { 3 } else { 2 },
+            // A text shadow two (one without a blur: the picture is not laid over text shadows).
+            FilterOpKind::TextShadow => if op.sigma > 0.0 { 2 } else { 1 },
         })
         .sum()
 }
@@ -984,11 +986,41 @@ fn write_filter_steps(v: &mut Vec<f32>, cursor: &mut usize, batches: &mut Vec<Ba
         *cursor += 1;
     };
     let (x, y, w, h) = (layer.x, layer.y, layer.w, layer.h);
-    for (k, op) in ops.iter().enumerate() {
+    let mut k = 0;
+    while k < ops.len() {
+        let op = &ops[k];
         let (other, third) = ((current + 1) % 3, (current + 2) % 3);
         let (_, _, w0, h0) = target_at(layer, current);
         let (_, _, w1, h1) = target_at(layer, other);
         match op.kind {
+            FilterOpKind::TextShadow => {
+                // Text shadows next to one another: each the same picture's silhouette (blurred across, then down, tinted
+                // and moved), into the third target from the last one up (the first on top); the picture itself not laid
+                // over them (the text is drawn over its shadows on its own).
+                let mut last = k;
+                while last + 1 < ops.len() && ops[last + 1].kind == FilterOpKind::TextShadow {
+                    last += 1;
+                }
+                for j in (k..=last).rev() {
+                    let shadow = &ops[j];
+                    let sigma = shadow.sigma * layer.effect_scale;
+                    let m = &layer.effect_matrix;
+                    let (ox, oy) =
+                        ((shadow.dx * m[0] + shadow.dy * m[2]) * layer.pixel_scale, (shadow.dx * m[1] + shadow.dy * m[3]) * layer.pixel_scale);
+                    let (dx, dy) = (ox.round_ties_even() as i32, oy.round_ties_even() as i32);
+                    let (mut from, mut wf, mut hf) = (current, w0, h0);
+                    if sigma > 0.0 {
+                        write_blur_pass(v, x, y, w, h, w0, h0, false, sigma, None, 1.0);
+                        pass(cursor, current, other, true);
+                        (from, wf, hf) = (other, w1, h1);
+                    }
+                    write_blur_pass(v, x + dx, y + dy, w, h, wf, hf, true, sigma, Some(shadow.rgba), 1.0);
+                    pass(cursor, from, third, j == last);
+                }
+                current = third;
+                k = last + 1;
+                continue;
+            }
             FilterOpKind::Matrix => {
                 if k == ops.len() - 1 {
                     break; // the composite goes through it
@@ -1025,6 +1057,7 @@ fn write_filter_steps(v: &mut Vec<f32>, cursor: &mut usize, batches: &mut Vec<Ba
                 current = third;
             }
         }
+        k += 1;
     }
     // Its picture over what is under it, at its alpha (through its last matrix when the filter ends with one), within the
     // clip it was opened in.

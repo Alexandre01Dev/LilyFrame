@@ -1733,11 +1733,15 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             let frames = view.frames;
             // After the frames asked for, and once what moves on its own has come to rest (a scroll easing: the C#
             // host reaches it by drawing at the screen's rate; this capture draws as fast as it can).
-            // A scenario captured step by step runs to its end (TODO-DONE), up to a minute.
+            // A scenario captured step by step runs to its end (TODO-DONE), up to a minute. Otherwise the scripts are
+            // waited for while a timer is due within a second (ten seconds at most), not for one further away: a
+            // carousel's interval never ends, and Edge's screenshot after the page loads shows its first slide (as the
+            // C# host's LilyTopFrame.Idle).
+            let soon = Duration::from_secs(1);
             let scripts_idle = if args.capture_steps.is_some() {
                 world.is_none() || scenario_done || started.elapsed().as_secs() >= 60
             } else {
-                (world.is_none() || scripts.as_ref().is_some_and(|s| s.next_wake().is_none())) && !view.frame_timers_pending()
+                (world.is_none() || scripts.as_ref().is_some_and(|s| !s.wakes_within(soon))) && !view.frame_timers_due_within(soon)
                     || started.elapsed().as_secs() >= 10
             };
             // (A web view without its page or picture yet keeps it waiting up to 15 s.)

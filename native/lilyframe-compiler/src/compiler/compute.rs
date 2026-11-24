@@ -214,7 +214,7 @@ impl Compilation {
         if let Some((w, h)) = self.natural_size(element) {
             self.natural(s, w, h);
         }
-        let source = self.dom[element].attr("src").filter(|s| !s.is_empty()).map(str::to_string);
+        let source = self.image_source(element).filter(|s| !s.is_empty());
         if let Some(address) = source.and_then(|src| self.options.resolve_image.as_ref().and_then(|r| r(&src))) {
             if s.rgba & 0xFF == 0 {
                 s.rgba = FILL_MARKER;
@@ -365,11 +365,11 @@ impl Compilation {
         Some(image)
     }
 
-    /// An image's natural size: its file's, else its width and height attributes'.
+    /// An image's natural size: its file's (its address, `image_source`), else its width and height attributes'.
     pub(crate) fn natural_size(&self, element: ElementId) -> Option<(f64, f64)> {
         let e = &self.dom[element];
-        if let Some(src) = e.attr("src") {
-            if let Some((w, h)) = self.options.image_size.as_ref().and_then(|f| f(src)) {
+        if let Some(src) = self.image_source(element) {
+            if let Some((w, h)) = self.options.image_size.as_ref().and_then(|f| f(&src)) {
                 if w > 0.0 && h > 0.0 {
                     return Some((w, h));
                 }
@@ -379,6 +379,42 @@ impl Compilation {
         match (parse_double(w), parse_double(h)) {
             (Some(aw), Some(ah)) if aw > 0.0 && ah > 0.0 => Some((aw, ah)),
             _ => None,
+        }
+    }
+
+    /// An image's address as Chromium picks it (the C# `ImageSource`, c3bb5009): in a `<picture>`, the first `<source>`
+    /// before it whose `media` holds and whose type this host decodes (WebP, AVIF, JPEG XL and HEIC passed over), by its
+    /// srcset; else its `src`, else its own srcset. None for none.
+    pub(crate) fn image_source(&self, image: ElementId) -> Option<String> {
+        if let Some(picture) = self.dom[image].parent.filter(|&p| self.dom[p].tag == "picture") {
+            for &source in &self.dom[picture].children {
+                if source == image {
+                    break;
+                }
+                let s = &self.dom[source];
+                if s.tag != "source" {
+                    continue;
+                }
+                // `cascade.Holds([media])`: a list that cannot be answered holds.
+                if let Some(media) = s.attr("media").map(str::trim).filter(|m| !m.is_empty())
+                    && self.cascade.evaluate(media) == Some(false)
+                {
+                    continue;
+                }
+                if matches!(s.attr("type").unwrap_or("").trim().to_lowercase().as_str(), "image/webp" | "image/avif" | "image/jxl" | "image/heic")
+                {
+                    continue;
+                }
+                if let Some(chosen) = srcset_candidate(s.attr("srcset"))
+                    && !undecoded(&chosen)
+                {
+                    return Some(chosen);
+                }
+            }
+        }
+        match self.dom[image].attr("src").map(str::trim) {
+            Some(src) if !src.is_empty() => Some(src.to_string()),
+            _ => srcset_candidate(self.dom[image].attr("srcset")),
         }
     }
 
@@ -483,7 +519,7 @@ impl Compilation {
             // Upper and lower case are the text's own characters changed, which the leaf carries; a first line's
             // indent, the room after spaces (document ABI 38) and kerning off (39) are the core's text fields.
             let compiled = match property.as_str() {
-                "text-transform" => value == "uppercase" || value == "lowercase",
+                "text-transform" => value == "uppercase" || value == "lowercase" || value == "capitalize",
                 "text-indent" => super::build::text_indent_of(c).is_some(),
                 "word-spacing" => super::build::word_spacing_of(c).is_some(),
                 "font-kerning" => value == "none",
@@ -757,7 +793,7 @@ fn webkit_scrollbar_width(pseudo: &[(String, Cascaded)], sink: &mut HashSet<Stri
 fn check_pseudo_elements(pseudo: &[(String, Cascaded)], sink: &mut HashSet<String>) {
     for (name, cascaded) in pseudo {
         let d = &cascaded.declaration;
-        if (name == "first-line" || name == "first-letter") && !super::IGNORED.contains(&d.property.as_str()) {
+        if name == "first-line" && !super::IGNORED.contains(&d.property.as_str()) {
             sink.insert(format!("::{name} styles"));
         }
     }
@@ -934,4 +970,33 @@ pub fn escape_data_string(s: &str) -> String {
 /// A value's tokens (see the C# `Tokens`).
 pub fn tokens(value: &str) -> Vec<String> {
     super::paint::tokens(value)
+}
+
+/// A picture this host does not decode by its address (WebP, AVIF, JPEG XL), the query and fragment left out.
+fn undecoded(url: &str) -> bool {
+    let path = url.split(['?', '#']).next().unwrap_or("").to_lowercase();
+    path.ends_with(".webp") || path.ends_with(".avif") || path.ends_with(".jxl")
+}
+
+/// A srcset's 1x candidate, else its first (a data: URL taken whole: its commas are its own). The C# `Candidate`.
+fn srcset_candidate(srcset: Option<&str>) -> Option<String> {
+    let set = srcset?.trim();
+    if set.is_empty() {
+        return None;
+    }
+    if set.len() >= 5 && set.as_bytes()[..5].eq_ignore_ascii_case(b"data:") {
+        return Some(set.split(' ').next().unwrap_or("").to_string());
+    }
+    let mut first: Option<&str> = None;
+    for candidate in set.split(',') {
+        let parts: Vec<&str> = candidate.trim().split(' ').filter(|p| !p.is_empty()).collect();
+        if parts.is_empty() {
+            continue;
+        }
+        first.get_or_insert(parts[0]);
+        if parts.len() == 1 || parts[1] == "1x" {
+            return Some(parts[0].to_string());
+        }
+    }
+    first.map(str::to_string)
 }

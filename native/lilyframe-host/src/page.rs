@@ -19,6 +19,8 @@ pub struct TextStyle {
     pub line_through: bool,
     /// The lines' colour (the decorating box's text-decoration-color, bundle prop DECORATION_RGBA), 0 for the text's own.
     pub decoration_rgba: u32,
+    /// Its text-shadow (bundle prop TEXT_SHADOW): text shadow steps, the first on top; None for none.
+    pub shadow: Option<lilyframe_compiler::filter::NodeFilter>,
     /// The lines' style (bundle prop DECORATION_STYLE): text_lines::SOLID, DOUBLE, DOTTED, DASHED or WAVY.
     pub decoration_style: u8,
     /// The face, as the page's face resolver names it; empty for the page's own font.
@@ -356,6 +358,8 @@ pub mod prop {
     pub const FILTER_STEPS: u16 = 40;
     /// Format 13 too: an element's mask (its picture as an image's record).
     pub const MASK: u16 = 41;
+    /// Format 13 too: a text leaf's text-shadow (a byte, then each shadow's dx, dy, standard deviation and colour).
+    pub const TEXT_SHADOW: u16 = 42;
     /// A text leaf's lines' style when not solid (a byte: 1 double, 2 dotted, 3 dashed, 4 wavy).
     pub const DECORATION_STYLE: u16 = 43;
     pub const COUNT: usize = 28;
@@ -400,6 +404,7 @@ fn text_style(r: &mut Reader) -> Option<TextStyle> {
         overline: lines & 2 != 0,
         line_through: lines & 4 != 0,
         decoration_rgba: 0,
+        shadow: None,
         decoration_style: 0,
         face: r.str()?,
     })
@@ -688,6 +693,15 @@ impl Node {
             prop::BACKGROUND_CLIP => self.background_clip = r.u8()?,
             // After TEXT_STYLE: its lines' colour, part of the text style (compared and copied with it).
             prop::DECORATION_RGBA => self.text_style.decoration_rgba = r.u32()?,
+            prop::TEXT_SHADOW => {
+                let count = r.u8()?;
+                let mut ops = Vec::with_capacity(count as usize);
+                for _ in 0..count {
+                    let (dx, dy, sigma) = (r.f32()?, r.f32()?, r.f32()?);
+                    ops.push(lilyframe_compiler::filter::FilterOp::text_shadow(dx, dy, sigma, r.u32()?));
+                }
+                self.text_style.shadow = Some(lilyframe_compiler::filter::NodeFilter { ops });
+            }
             // After TEXT_STYLE too: its lines' style.
             prop::DECORATION_STYLE => self.text_style.decoration_style = r.u8()?,
             prop::RADIO => self.form.get_or_insert_with(Default::default).radio = Some(text()?),
@@ -1346,10 +1360,16 @@ impl Page {
                     underline: current.text_style.underline,
                     overline: current.text_style.overline,
                     line_through: current.text_style.line_through,
+                    decoration_rgba: current.text_style.decoration_rgba,
+                    shadow: current.text_style.shadow.clone(),
                     ..value.text_style.clone()
                 }
                     == current.text_style;
-            let recoloured = colour_only && value.text_style.rgba != current.text_style.rgba;
+            // A new shadow or line colour (a hover's) is drawn by the host alone: told as recoloured, the page drawn again.
+            let recoloured = colour_only
+                && (value.text_style.rgba != current.text_style.rgba
+                    || value.text_style.shadow != current.text_style.shadow
+                    || value.text_style.decoration_rgba != current.text_style.decoration_rgba);
             let text = text && !colour_only;
             let host = differing.iter().any(|&t| t != prop::STYLE && t != prop::TEXT && t != prop::TEXT_STYLE);
             let strut = differing.contains(&prop::STRUT);

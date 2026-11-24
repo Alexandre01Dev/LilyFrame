@@ -70,6 +70,10 @@ pub enum FilterOpKind {
     Blur = 2,
     /// The picture's alpha blurred, tinted, offset and laid under it (CSS drop-shadow()).
     DropShadow = 3,
+    /// A text shadow (CSS text-shadow): as a drop shadow, but without the picture: the layer's picture becomes its
+    /// shadows (the text is drawn over them on its own). Text shadows next to one another all shadow the same picture,
+    /// stacked, the first on top.
+    TextShadow = 4,
 }
 
 /// One step of a parsed filter (the C# `LilyFilterStep`): lengths in CSS pixels; a shadow's colour None for currentcolor.
@@ -106,6 +110,15 @@ impl FilterOp {
 
     pub fn drop_shadow(dx: f32, dy: f32, sigma: f32, rgba: u32) -> FilterOp {
         FilterOp { kind: FilterOpKind::DropShadow, matrix: ColorMatrix::ZERO, sigma: sigma.max(0.0), dx, dy, rgba }
+    }
+
+    pub fn text_shadow(dx: f32, dy: f32, sigma: f32, rgba: u32) -> FilterOp {
+        FilterOp { kind: FilterOpKind::TextShadow, matrix: ColorMatrix::ZERO, sigma: sigma.max(0.0), dx, dy, rgba }
+    }
+
+    /// A shadow (drop or text): its silhouette tinted, blurred and offset.
+    pub fn is_shadow(&self) -> bool {
+        matches!(self.kind, FilterOpKind::DropShadow | FilterOpKind::TextShadow)
     }
 }
 
@@ -167,12 +180,24 @@ impl NodeFilter {
 
     /// How far, in pixels at `scale` pixels a CSS pixel, its picture can reach past what was drawn (and what was drawn
     /// that far away can reach in): three standard deviations a blur, a shadow's offset too (FrogUI's `UIFilter.Reach`).
+    /// The farthest of text shadows next to one another counts (they all shadow the same picture).
     pub fn reach(&self, scale: f32) -> i32 {
-        let mut reach = 0;
-        for op in self.ops.iter().filter(|op| op.kind != FilterOpKind::Matrix) {
-            reach += (3.0 * op.sigma * scale).ceil() as i32;
-            if op.kind == FilterOpKind::DropShadow {
-                reach += (op.dx.abs().max(op.dy.abs()) * scale).ceil() as i32;
+        let (mut reach, mut stacked) = (0, 0);
+        for (k, op) in self.ops.iter().enumerate() {
+            if op.kind == FilterOpKind::Matrix {
+                continue;
+            }
+            let mut own = (3.0 * op.sigma * scale).ceil() as i32;
+            if op.is_shadow() {
+                own += (op.dx.abs().max(op.dy.abs()) * scale).ceil() as i32;
+            }
+            if op.kind != FilterOpKind::TextShadow {
+                reach += own;
+                continue;
+            }
+            stacked = stacked.max(own);
+            if self.ops.get(k + 1).is_none_or(|next| next.kind != FilterOpKind::TextShadow) {
+                (reach, stacked) = (reach + stacked, 0);
             }
         }
         reach
@@ -218,7 +243,9 @@ impl Filter {
         let filter = NodeFilter::new(self.steps.iter().map(|s| match s.kind {
             FilterOpKind::Matrix => FilterOp::colors(s.matrix),
             FilterOpKind::Blur => FilterOp::blur(s.sigma as f32),
-            FilterOpKind::DropShadow => FilterOp::drop_shadow(s.dx as f32, s.dy as f32, s.sigma as f32, s.rgba.unwrap_or(current_color)),
+            FilterOpKind::DropShadow | FilterOpKind::TextShadow => {
+                FilterOp::drop_shadow(s.dx as f32, s.dy as f32, s.sigma as f32, s.rgba.unwrap_or(current_color))
+            }
         }));
         (!filter.is_empty()).then_some(filter)
     }
