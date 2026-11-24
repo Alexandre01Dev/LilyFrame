@@ -25,6 +25,8 @@ struct Part {
     ascent: f64,
     descent: f64,
     kind: Option<MathKind>,
+    /// A `display: none` child: its empty boxes placed, outside every layout.
+    hidden: bool,
     /// Where it goes: its margin box's left edge in the math content box, and how far its baseline is above the
     /// math baseline.
     x: f64,
@@ -32,8 +34,9 @@ struct Part {
 }
 
 impl Part {
+    /// Not laid out by its parent's layout: a generated bar or sign (placed apart), or a hidden child.
     fn generated(&self) -> bool {
-        matches!(self.kind, Some(MathKind::Bar | MathKind::Surd))
+        self.hidden || matches!(self.kind, Some(MathKind::Bar | MathKind::Surd))
     }
 }
 
@@ -147,14 +150,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             } else {
                 (part.x + part.margins.left, content.ascent - part.shift - baseline)
             };
-            let placed = self.place(
-                record,
-                content_left + center + x,
-                content_top + y,
-                part.margins,
-                None,
-                None,
-            )?;
+            // A hidden child's empty boxes at the origin, as everywhere.
+            let placed = if part.hidden {
+                self.place(record, 0.0, 0.0, Edges::default(), None, None)?
+            } else {
+                self.place(record, content_left + center + x, content_top + y, part.margins, None, None)?
+            };
             push(&mut self.ws.results, placed)?;
         }
         let count = self.ws.results.len() - result_base;
@@ -188,10 +189,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             budget -= 1;
             child = source.next_sibling(index);
             let child_style = self.style(index);
-            if child_style.display == Display::None {
-                continue;
-            }
-            let margins = child_style.margin.resolve(None);
+            let hidden = child_style.display == Display::None;
+            let margins = if hidden { Edges::default() } else { child_style.margin.resolve(None) };
             let kind = source.math(index).map(|math| math.kind);
             let mut part = Part {
                 node: index,
@@ -201,10 +200,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 ascent: 0.0,
                 descent: 0.0,
                 kind,
+                hidden,
                 x: 0.0,
                 shift: 0.0,
             };
-            if kind != Some(MathKind::Bar) {
+            if hidden {
+                part.record = self.compute(index, depth + 1, None, None, None, None, None, None, false, false)?;
+            } else if kind != Some(MathKind::Bar) {
                 let record = self.compute(index, depth + 1, None, None, None, None, None, None, false, false)?;
                 let laid = self.ws.records[record as usize];
                 let baseline = laid.first_baseline().unwrap_or(laid.height);
