@@ -311,8 +311,11 @@ internal sealed partial class LayoutPass
             - Math.Max(0, line.Items.Count - 1) * gap;
         int autoCount = line.Items.Sum(item => AutoCount(item.Node.Style.Margin, row));
         if (autoCount > 0 && free > 0) {
+            // Each automatic margin in the line's order, its main-start one first, a LayoutUnitDiffuser step (as the
+            // Rust core).
+            Diffuser diffuser = new(free, autoCount);
             foreach (FlexItem item in line.Items) {
-                item.Margins = AutoMargins(item.Margins, item.Node.Style.Margin, row, Length.UnitDiv(free, autoCount));
+                item.Margins = DiffusedMargins(item.Margins, item.Node.Style.Margin, row, reverse, ref diffuser);
             }
             free = 0;
         }
@@ -451,6 +454,31 @@ internal sealed partial class LayoutPass
         ? (edges.Left.Unit == LengthUnit.Auto ? 1 : 0) + (edges.Right.Unit == LengthUnit.Auto ? 1 : 0)
         : (edges.Top.Unit == LengthUnit.Auto ? 1 : 0) + (edges.Bottom.Unit == LengthUnit.Auto ? 1 : 0);
     private static bool HasAutoMargins(EdgeLengths edges, bool row) => AutoCount(edges, row) > 0;
+    /// <summary><paramref name="used"/> with each automatic main-axis margin the next share of the diffuser, its
+    /// main-start side first (the right or bottom one when reversed).</summary>
+    private static Edges DiffusedMargins(Edges used, EdgeLengths specified, bool row, bool reverse, ref Diffuser diffuser) {
+        Edges margins = used;
+        foreach (bool startSide in reverse ? new[] { false, true } : new[] { true, false }) {
+            Length side = (row, startSide) switch {
+                (true, true) => specified.Left,
+                (true, false) => specified.Right,
+                (false, true) => specified.Top,
+                _ => specified.Bottom,
+            };
+            if (side.Unit != LengthUnit.Auto) {
+                continue;
+            }
+            double value = diffuser.Next();
+            margins = (row, startSide) switch {
+                (true, true) => margins with { Left = value },
+                (true, false) => margins with { Right = value },
+                (false, true) => margins with { Top = value },
+                _ => margins with { Bottom = value },
+            };
+        }
+        return margins;
+    }
+
     private static Edges AutoMargins(Edges used, EdgeLengths specified, bool row, double value) => row
         ? used with {
             Left = specified.Left.Unit == LengthUnit.Auto ? value : used.Left,

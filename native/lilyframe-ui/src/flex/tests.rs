@@ -3634,14 +3634,22 @@ fn a_flex_container_s_ratio_height_is_at_least_its_content_s() {
     }
 }
 
-/// Automatic margins share their room in 64ths truncated, as Chromium's layout unit divides (Edge 158, WPT
-/// css-flexbox `auto-margins-003`, `align-self-015`): an item 136.984375 wide with `margin: auto` in 300, in a flex
-/// row or a block, starts at 81.5, not 81.5078125.
+/// Automatic margins share their room in 64ths as Chromium does: on a flex line's main axis each in the line's
+/// order gets the next step of a `LayoutUnitDiffuser`, elsewhere (across a line, in a block) the room divided in its
+/// layout unit, which truncates (Edge 158; WPT css-flexbox `auto-margins-003`, `align-self-015`,
+/// `flexbox-margin-auto-horiz-001`): an item 136.984375 wide with `margin: auto` in 300 starts at 81.515625 in a
+/// row, at 81.5 in a block or across a column; two 20 wide items in a 200 wide row, the first `margin-left: auto`,
+/// the second `margin: auto`, start at 53.328125 and 126.671875, and in `row-reverse` at 180 and 53.328125.
 #[test]
 fn automatic_margins_share_their_room_in_64ths() {
-    for display in [Display::Flex, Display::Block] {
+    for (display, direction, expected) in [
+        (Display::Flex, FlexDirection::Row, 81.515625),
+        (Display::Flex, FlexDirection::Column, 81.5),
+        (Display::Block, FlexDirection::Row, 81.5),
+    ] {
         let root = Style {
             display,
+            direction,
             width: p(300.0),
             height: p(50.0),
             ..Style::default()
@@ -3657,7 +3665,33 @@ fn automatic_margins_share_their_room_in_64ths() {
             ..Style::default()
         };
         let (layout, ids) = flex(root, &[item]);
-        assert_eq!(bounds(&layout, ids[0]).x, 81.5, "{display:?}");
+        assert_eq!(bounds(&layout, ids[0]).x, expected, "{display:?} {direction:?}");
+    }
+    for (direction, expected) in [(FlexDirection::Row, [53.328125, 126.671875]), (FlexDirection::RowReverse, [180.0, 53.328125])] {
+        let root = Style {
+            direction,
+            width: p(200.0),
+            height: p(20.0),
+            ..Style::default()
+        };
+        let margin = |left: Length, right: Length| EdgeLengths {
+            left,
+            right,
+            ..EdgeLengths::all(p(0.0))
+        };
+        let first = Style {
+            width: p(20.0),
+            height: p(10.0),
+            margin: margin(Length::Auto, p(0.0)),
+            ..Style::default()
+        };
+        let second = Style {
+            margin: margin(Length::Auto, Length::Auto),
+            ..first
+        };
+        let (layout, ids) = flex(root, &[first, second]);
+        let xs: Vec<f64> = ids.iter().map(|&id| bounds(&layout, id).x).collect();
+        assert_eq!(xs, expected.to_vec(), "{direction:?}");
     }
 }
 
