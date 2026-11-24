@@ -10662,6 +10662,22 @@ fn a_grid_item_s_ratio_gives_its_stretched_height_s_width_as_its_minimum() {
     }
 }
 
+/// A track's percentage is in Chromium's layout unit, taken in floats and truncated to 1/64 px as a box's is (Edge 158
+/// makes a `20%` column of 322 64.390625 wide, not 64.4; Taffy `grid_span_13_most_non_flex_with_minmax_indefinite`).
+#[test]
+fn a_percentage_track_is_truncated_to_a_64th() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let mut grid = grid_container(&mut text, 322.0, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, "20% 1fr")]);
+    grid.layout.justify_content = flex::JustifyContent::FlexStart;
+    let line = |number: i32| GridLine::Line { number, named: false };
+    let item = grid_item(10.0, (line(1), line(2)), (GridLine::Auto, GridLine::Auto));
+    let ids = apply(&mut document, &[insert(None, grid), insert(Some(0), item)], &text);
+    assert_eq!(rects_of(&document, &ids)[1].2, 64.390625);
+}
+
 /// A grid item whose width or height is `min-content` or `max-content` contributes its min-content size as its
 /// minimum, as a length does, not its automatic minimum within the fixed maximum it spans (Chromium; Edge 158 makes a
 /// `minmax(auto, 50px)` track 100 for an item of that size, Taffy `grid_minmax_auto_fixed_item_*_content`).
@@ -11083,6 +11099,31 @@ fn a_fixed_table_s_excess_goes_to_its_fixed_width_columns() {
     let (document, ids) = table_rects(&tables);
     let widths: Vec<f64> = cells.iter().map(|&cell| rect_in(&document, &ids, cell).2).collect();
     assert_eq!(widths, [180.0, 90.0, 30.0]);
+}
+
+/// A table deals its room among its columns and rows in 64ths as Chromium does: each its share truncated, the last
+/// what is left (Edge 158, WPT CSS2 `tables/border-conflict-element-001`): 187 among three empty columns, or rows, is
+/// 62.328125, 62.328125 and 62.34375.
+#[test]
+fn a_table_deals_its_room_to_columns_and_rows_in_64ths() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 0.0);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+        (style.layout.width, style.layout.height) = (Length::Points(187.0), Length::Points(187.0));
+    }
+    let mut cells = vec![];
+    for _ in 0..3 {
+        let row = tables.part(table, Display::TableRow);
+        for _ in 0..3 {
+            cells.push(tables.cell(row, "", 0, 0));
+        }
+    }
+    let (document, ids) = table_rects(&tables);
+    let widths: Vec<f64> = cells[..3].iter().map(|&cell| rect_in(&document, &ids, cell).2).collect();
+    let heights: Vec<f64> = [cells[0], cells[3], cells[6]].iter().map(|&cell| rect_in(&document, &ids, cell).3).collect();
+    assert_eq!(widths, [62.328125, 62.328125, 62.34375]);
+    assert_eq!(heights, [62.328125, 62.328125, 62.34375]);
 }
 
 /// In a fixed table layout a column's `min-width` is its width when larger, its `max-width` nothing, and a first-row

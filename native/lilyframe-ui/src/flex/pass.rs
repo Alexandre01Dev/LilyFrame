@@ -4060,9 +4060,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             && cross_free > 0.0
             && line_count != 0
         {
-            let count = line_count as f64;
+            // Shared in 64ths as Chromium's `LayoutUnitDiffuser` shares it (Edge 158: 1000 among three lines is
+            // 333.328125, 333.34375 and 333.328125, WPT css-flexbox `flex-lines/multi-line-wrap-with-column-reverse`).
+            let mut diffuser = Diffuser::new(cross_free, line_count);
             for line in &mut self.ws.lines[line_base..line_base + line_count] {
-                line.cross_size += cross_free / count;
+                line.cross_size += diffuser.next();
             }
             cross_free = 0.0;
         }
@@ -4542,12 +4544,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             .map(|&index| auto_count(&self.style(self.ws.items[index as usize].node).margin, row))
             .sum();
         if auto_total > 0 && free > 0.0 {
+            // Each automatic margin in the line's order, its main-start one first, gets its share in 64ths as
+            // Chromium's `LayoutUnitDiffuser` deals it (Edge 158: 160 among three is 53.328125, 53.34375 and 53.328125,
+            // WPT css-flexbox `flexbox-margin-auto-horiz-001`).
+            let mut diffuser = Diffuser::new(free, auto_total);
             for position in positions.clone() {
                 let index = self.ws.line_items[position] as usize;
                 let specified = self.style(self.ws.items[index].node).margin;
                 let item = &mut self.ws.items[index];
-                item.margins =
-                    auto_margins(item.margins, &specified, row, free / auto_total as f64);
+                item.margins = diffused_margins(item.margins, &specified, (row, reverse), &mut diffuser);
             }
             free = 0.0;
         }
@@ -4641,7 +4646,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let mut cross_offset = 0.0;
             if auto_cross {
                 if cross_free >= 0.0 {
-                    let share = cross_free / auto_count(&style.margin, !row) as f64;
+                    let share = unit_div(cross_free, auto_count(&style.margin, !row));
                     margins = auto_margins(margins, &style.margin, !row, share);
                 } else {
                     // Oversized auto-margin items overflow at cross-end, not equally on both sides.
@@ -5122,7 +5127,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let auto = auto_count(&child_style.margin, true);
                 if auto > 0 && free > 0.0 {
                     child_margin =
-                        auto_margins(child_margin, &child_style.margin, true, free / auto as f64);
+                        auto_margins(child_margin, &child_style.margin, true, unit_div(free, auto));
                 }
                 // Auto margins take the free space first; otherwise the box goes where it is justified, past the
                 // line's start too unless it is safe.
@@ -6147,7 +6152,7 @@ fn absolute_margins(used: Edges, specified: &EdgeLengths, row: bool, free: f64) 
         return used;
     }
     if free >= 0.0 || !row {
-        return auto_margins(used, specified, row, free / count as f64);
+        return auto_margins(used, specified, row, unit_div(free, count));
     }
     // In horizontal LTR, negative free space goes to the right auto margin.
     let zeroed = auto_margins(used, specified, row, 0.0);
@@ -6640,6 +6645,24 @@ fn auto_count(edges: &EdgeLengths, row: bool) -> usize {
 
 fn has_auto_margins(edges: &EdgeLengths, row: bool) -> bool {
     auto_count(edges, row) > 0
+}
+
+/// `used` with each automatic margin on the main axis (`row`) the next share of `diffuser`, its main-start side first
+/// (the right or bottom one when `reverse`).
+fn diffused_margins(used: Edges, specified: &EdgeLengths, (row, reverse): (bool, bool), diffuser: &mut Diffuser) -> Edges {
+    let mut margins = used;
+    for start_side in if reverse { [false, true] } else { [true, false] } {
+        let (auto, margin) = match (row, start_side) {
+            (true, true) => (specified.left.is_auto(), &mut margins.left),
+            (true, false) => (specified.right.is_auto(), &mut margins.right),
+            (false, true) => (specified.top.is_auto(), &mut margins.top),
+            (false, false) => (specified.bottom.is_auto(), &mut margins.bottom),
+        };
+        if auto {
+            *margin = diffuser.next();
+        }
+    }
+    margins
 }
 
 fn auto_margins(used: Edges, specified: &EdgeLengths, row: bool, value: f64) -> Edges {
