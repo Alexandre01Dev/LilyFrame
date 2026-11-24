@@ -18,6 +18,21 @@
     flushNative();
     hostRecords.push(JSON.stringify({ o: 'prop', i: h, n: name, v: value }));
   };
+  // The canvases drawn into during the call: their pixels to the host, which shows them in their boxes ('canvas':
+  // host id, width, height, the RGBA pixels in base64). A host that does not answer is not asked again.
+  let canvasesShown = !realmParent;
+  function flushCanvases() {
+    if (!canvasesShown) { takeCanvases(); return; }
+    for (const ctx of takeCanvases()) {
+      const id = idOf(ctx.canvas);
+      const h = id ? N.hostId(id) : NaN;
+      const px = ctx._pixels;
+      if (h !== h || !px || !ctx._w || !ctx._h || inDocument(id) !== mainDocument) continue;
+      let s = '';
+      for (let i = 0; i < px.length; i += 0x8000) s += String.fromCharCode.apply(null, px.subarray(i, i + 0x8000));
+      if (hostCall('canvas', `${h} ${ctx._w} ${ctx._h} ${btoaImpl(s)}`) === undefined) { canvasesShown = false; return; }
+    }
+  }
   // A question about the layout after the page changed: the changes given to the host now, which lays the page out
   // before it answers (a forced reflow). A host that does not do that (no answer) keeps them for the end of the call.
   let reflows = !realmParent;
@@ -1045,6 +1060,7 @@
     __lily_pump(text) { return pump(+text || 0); },
     __lily_next() { return nextDue(); },
     __lily_mutations() {
+      flushCanvases();
       flushNative();
       const out = '[' + hostRecords.join(',') + ']';
       hostRecords.length = 0;

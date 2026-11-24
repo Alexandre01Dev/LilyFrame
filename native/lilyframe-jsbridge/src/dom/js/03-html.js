@@ -1207,6 +1207,9 @@
     return [0, 0, 0, 255];
   }
   const canvasContexts = new WeakMap();
+  // The contexts drawn into since the host was last given their pixels.
+  const dirtyCanvases = new Set();
+  let takeCanvases = () => { const all = [...dirtyCanvases]; dirtyCanvases.clear(); return all; };
   class CanvasRenderingContext2D {
     constructor(canvas, alpha) {
       this.canvas = canvas;
@@ -1220,6 +1223,8 @@
     }
     // The bitmap, made again when the canvas's size changed (as setting width or height clears it).
     _bitmap() {
+      // (Drawn into: the host is given its pixels at the end of the call, `takeCanvases`.)
+      dirtyCanvases.add(this);
       const w = this.canvas.width | 0, h = this.canvas.height | 0;
       if (!this._pixels || this._w !== w || this._h !== h) {
         this._pixels = new Uint8ClampedArray(Math.max(0, w * h * 4));
