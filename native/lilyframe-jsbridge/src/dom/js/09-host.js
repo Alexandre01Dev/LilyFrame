@@ -745,7 +745,21 @@
       getData(t) { return items.get(kind(t)) ?? ''; },
       setData(t, v) { items.set(kind(t), String(v)); },
       clearData(t) { if (t === undefined) items.clear(); else items.delete(kind(t)); },
-      items: [], files: [], dropEffect: 'none', effectAllowed: 'uninitialized',
+      // The data as DataTransferItems (Monaco's paste reads them: kind, type, getAsString).
+      get items() {
+        const list = [...items].map(([type, value]) => ({
+          kind: 'string', type,
+          getAsString(callback) { if (typeof callback === 'function') Promise.resolve().then(() => callback(value)); },
+          getAsFile() { return null; },
+          webkitGetAsEntry() { return null; },
+        }));
+        return Object.assign(list, {
+          add(data, type) { if (typeof data === 'string') items.set(kind(type), data); return null; },
+          remove(i) { const k = [...items.keys()][i]; if (k !== undefined) items.delete(k); },
+          clear() { items.clear(); },
+        });
+      },
+      files: [], dropEffect: 'none', effectAllowed: 'uninitialized',
       [Symbol.for('lily.items')]: items,
     };
   }
