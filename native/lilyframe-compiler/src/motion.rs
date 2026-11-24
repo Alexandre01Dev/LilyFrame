@@ -4,7 +4,7 @@
 //! (`lilyframe_host::motion`).
 
 use crate::number::parse_double;
-use crate::ui::UiTransform;
+use crate::ui::{UiLength, UiLengthUnit, UiStyle, UiTransform};
 
 fn number(s: &str) -> Option<f64> {
     parse_double(s.trim()).filter(|v| v.is_finite())
@@ -392,19 +392,254 @@ pub mod field {
     pub const TEXT_RGBA: u32 = 4;
     pub const TRANSFORM: u32 = 8;
     pub const OPACITY: u32 = 16;
+    pub const LENGTH: u32 = 32;
+    /// Its text's size, letter spacing and line height (the keyframe's font), and its box's own font with them.
+    pub const TEXT: u32 = 64;
+}
+
+/// The kinds of a transition that are not lengths, numbered as the C# `LilyTransitionRunner.Kind` numbers them since
+/// lf-lily-desktop-host f561e1ac: the colours (0 to 2) and the transformation (3), then a box's group opacity and a text
+/// leaf's font size, letter spacing and line height; the lengths follow (`length::WIDTH` = 8).
+pub mod kind {
+    pub const RGBA: u8 = 0;
+    pub const BORDER_RGBA: u8 = 1;
+    pub const TEXT_RGBA: u8 = 2;
+    pub const TRANSFORM: u8 = 3;
+    pub const OPACITY: u8 = 4;
+    pub const FONT_SIZE: u8 = 5;
+    pub const LETTER_SPACING: u8 = 6;
+    pub const LINE_HEIGHT: u8 = 7;
+}
+
+/// The lengths transitions and animations move (the C# `LilyLengths`), numbered as the C# `LilyTransitionRunner.Kind`
+/// numbers them (since f561e1ac, after the font kinds): sizes, padding, margins and insets side by side, gaps, border
+/// widths, corner radii.
+pub mod length {
+    pub const WIDTH: u8 = 8;
+    pub const HEIGHT: u8 = 9;
+    pub const MIN_WIDTH: u8 = 10;
+    pub const MIN_HEIGHT: u8 = 11;
+    pub const MAX_WIDTH: u8 = 12;
+    pub const MAX_HEIGHT: u8 = 13;
+    pub const PADDING_TOP: u8 = 14;
+    pub const PADDING_RIGHT: u8 = 15;
+    pub const PADDING_BOTTOM: u8 = 16;
+    pub const PADDING_LEFT: u8 = 17;
+    pub const MARGIN_TOP: u8 = 18;
+    pub const MARGIN_RIGHT: u8 = 19;
+    pub const MARGIN_BOTTOM: u8 = 20;
+    pub const MARGIN_LEFT: u8 = 21;
+    pub const TOP: u8 = 22;
+    pub const RIGHT: u8 = 23;
+    pub const BOTTOM: u8 = 24;
+    pub const LEFT: u8 = 25;
+    pub const ROW_GAP: u8 = 26;
+    pub const COLUMN_GAP: u8 = 27;
+    pub const BORDER_TOP_WIDTH: u8 = 28;
+    pub const BORDER_RIGHT_WIDTH: u8 = 29;
+    pub const BORDER_BOTTOM_WIDTH: u8 = 30;
+    pub const BORDER_LEFT_WIDTH: u8 = 31;
+    pub const RADIUS_TOP_LEFT: u8 = 32;
+    pub const RADIUS_TOP_RIGHT: u8 = 33;
+    pub const RADIUS_BOTTOM_RIGHT: u8 = 34;
+    pub const RADIUS_BOTTOM_LEFT: u8 = 35;
+    /// How many: a keyframe keeps one of each, the kind `WIDTH + i` at `i`.
+    pub const COUNT: usize = 28;
+}
+
+/// The length kinds a CSS property sets (its longhands for a shorthand); none for any other property.
+pub fn lengths_of(property: &str) -> &'static [u8] {
+    use length::*;
+    match property {
+        "width" => &[WIDTH],
+        "height" => &[HEIGHT],
+        "min-width" => &[MIN_WIDTH],
+        "min-height" => &[MIN_HEIGHT],
+        "max-width" => &[MAX_WIDTH],
+        "max-height" => &[MAX_HEIGHT],
+        "padding" => &[PADDING_TOP, PADDING_RIGHT, PADDING_BOTTOM, PADDING_LEFT],
+        "padding-top" => &[PADDING_TOP],
+        "padding-right" => &[PADDING_RIGHT],
+        "padding-bottom" => &[PADDING_BOTTOM],
+        "padding-left" => &[PADDING_LEFT],
+        "margin" => &[MARGIN_TOP, MARGIN_RIGHT, MARGIN_BOTTOM, MARGIN_LEFT],
+        "margin-top" => &[MARGIN_TOP],
+        "margin-right" => &[MARGIN_RIGHT],
+        "margin-bottom" => &[MARGIN_BOTTOM],
+        "margin-left" => &[MARGIN_LEFT],
+        "inset" => &[TOP, RIGHT, BOTTOM, LEFT],
+        "top" => &[TOP],
+        "right" => &[RIGHT],
+        "bottom" => &[BOTTOM],
+        "left" => &[LEFT],
+        "gap" | "grid-gap" => &[ROW_GAP, COLUMN_GAP],
+        "row-gap" | "grid-row-gap" => &[ROW_GAP],
+        "column-gap" | "grid-column-gap" => &[COLUMN_GAP],
+        "border-width" | "border" => &[BORDER_TOP_WIDTH, BORDER_RIGHT_WIDTH, BORDER_BOTTOM_WIDTH, BORDER_LEFT_WIDTH],
+        "border-top-width" | "border-top" => &[BORDER_TOP_WIDTH],
+        "border-right-width" | "border-right" => &[BORDER_RIGHT_WIDTH],
+        "border-bottom-width" | "border-bottom" => &[BORDER_BOTTOM_WIDTH],
+        "border-left-width" | "border-left" => &[BORDER_LEFT_WIDTH],
+        "border-radius" => &[RADIUS_TOP_LEFT, RADIUS_TOP_RIGHT, RADIUS_BOTTOM_RIGHT, RADIUS_BOTTOM_LEFT],
+        "border-top-left-radius" => &[RADIUS_TOP_LEFT],
+        "border-top-right-radius" => &[RADIUS_TOP_RIGHT],
+        "border-bottom-right-radius" => &[RADIUS_BOTTOM_RIGHT],
+        "border-bottom-left-radius" => &[RADIUS_BOTTOM_LEFT],
+        _ => &[],
+    }
+}
+
+/// The CSS longhand a length kind is, as Chromium names it in a transition's events.
+pub fn length_property(kind: u8) -> &'static str {
+    const NAMES: [&str; length::COUNT] = [
+        "width", "height", "min-width", "min-height", "max-width", "max-height", "padding-top", "padding-right", "padding-bottom",
+        "padding-left", "margin-top", "margin-right", "margin-bottom", "margin-left", "top", "right", "bottom", "left", "row-gap",
+        "column-gap", "border-top-width", "border-right-width", "border-bottom-width", "border-left-width", "border-top-left-radius",
+        "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius",
+    ];
+    NAMES.get(kind.wrapping_sub(length::WIDTH) as usize).copied().unwrap_or("border-bottom-left-radius")
+}
+
+/// The style's length of a kind (border widths and radii in pixels).
+pub fn length_get(s: &UiStyle, kind: u8) -> UiLength {
+    use length::*;
+    match kind {
+        WIDTH => s.width,
+        HEIGHT => s.height,
+        MIN_WIDTH => s.min_width,
+        MIN_HEIGHT => s.min_height,
+        MAX_WIDTH => s.max_width,
+        MAX_HEIGHT => s.max_height,
+        PADDING_TOP => s.padding.top,
+        PADDING_RIGHT => s.padding.right,
+        PADDING_BOTTOM => s.padding.bottom,
+        PADDING_LEFT => s.padding.left,
+        MARGIN_TOP => s.margin.top,
+        MARGIN_RIGHT => s.margin.right,
+        MARGIN_BOTTOM => s.margin.bottom,
+        MARGIN_LEFT => s.margin.left,
+        TOP => s.inset.top,
+        RIGHT => s.inset.right,
+        BOTTOM => s.inset.bottom,
+        LEFT => s.inset.left,
+        ROW_GAP => s.row_gap,
+        COLUMN_GAP => s.column_gap,
+        BORDER_TOP_WIDTH => UiLength::Points(s.border.top),
+        BORDER_RIGHT_WIDTH => UiLength::Points(s.border.right),
+        BORDER_BOTTOM_WIDTH => UiLength::Points(s.border.bottom),
+        BORDER_LEFT_WIDTH => UiLength::Points(s.border.left),
+        RADIUS_TOP_LEFT => UiLength::Points(s.radii.top_left),
+        RADIUS_TOP_RIGHT => UiLength::Points(s.radii.top_right),
+        RADIUS_BOTTOM_RIGHT => UiLength::Points(s.radii.bottom_right),
+        _ => UiLength::Points(s.radii.bottom_left),
+    }
+}
+
+/// The style with a kind's length changed.
+pub fn length_set(s: &mut UiStyle, kind: u8, v: UiLength) {
+    use length::*;
+    match kind {
+        WIDTH => s.width = v,
+        HEIGHT => s.height = v,
+        MIN_WIDTH => s.min_width = v,
+        MIN_HEIGHT => s.min_height = v,
+        MAX_WIDTH => s.max_width = v,
+        MAX_HEIGHT => s.max_height = v,
+        PADDING_TOP => s.padding.top = v,
+        PADDING_RIGHT => s.padding.right = v,
+        PADDING_BOTTOM => s.padding.bottom = v,
+        PADDING_LEFT => s.padding.left = v,
+        MARGIN_TOP => s.margin.top = v,
+        MARGIN_RIGHT => s.margin.right = v,
+        MARGIN_BOTTOM => s.margin.bottom = v,
+        MARGIN_LEFT => s.margin.left = v,
+        TOP => s.inset.top = v,
+        RIGHT => s.inset.right = v,
+        BOTTOM => s.inset.bottom = v,
+        LEFT => s.inset.left = v,
+        ROW_GAP => s.row_gap = v,
+        COLUMN_GAP => s.column_gap = v,
+        BORDER_TOP_WIDTH => s.border.top = v.value,
+        BORDER_RIGHT_WIDTH => s.border.right = v.value,
+        BORDER_BOTTOM_WIDTH => s.border.bottom = v.value,
+        BORDER_LEFT_WIDTH => s.border.left = v.value,
+        RADIUS_TOP_LEFT => s.radii.top_left = v.value,
+        RADIUS_TOP_RIGHT => s.radii.top_right = v.value,
+        RADIUS_BOTTOM_RIGHT => s.radii.bottom_right = v.value,
+        _ => s.radii.bottom_left = v.value,
+    }
+}
+
+/// The patch field (the core's `LF_UI_FIELD_*` bit) that carries a length kind.
+pub fn length_field(kind: u8) -> u32 {
+    use length::*;
+    1u32 << match kind {
+        WIDTH => 16,
+        HEIGHT => 17,
+        MIN_WIDTH => 18,
+        MIN_HEIGHT => 19,
+        MAX_WIDTH => 20,
+        MAX_HEIGHT => 21,
+        PADDING_TOP..=PADDING_LEFT => 24,
+        MARGIN_TOP..=MARGIN_LEFT => 25,
+        TOP..=LEFT => 26,
+        ROW_GAP => 22,
+        COLUMN_GAP => 23,
+        BORDER_TOP_WIDTH..=BORDER_LEFT_WIDTH => 27,
+        _ => 30,
+    }
+}
+
+/// Whether two lengths move from one to the other: both pixels, or both percentages.
+pub fn interpolable(a: &UiLength, b: &UiLength) -> bool {
+    a.unit == b.unit && (a.unit == UiLengthUnit::Points || a.unit == UiLengthUnit::Percent)
+}
+
+/// Between two lengths of a kind at an eased progress: by number when they move (not below zero but for margins and
+/// insets, when an easing overshoots), else the first before halfway and the second after.
+pub fn mix_length(kind: u8, a: &UiLength, b: &UiLength, p: f64) -> UiLength {
+    if !interpolable(a, b) {
+        return if p < 0.5 { *a } else { *b };
+    }
+    let mut v = a.value + (b.value - a.value) * p;
+    if v < 0.0 && !(length::MARGIN_TOP..=length::LEFT).contains(&kind) {
+        v = 0.0;
+    }
+    if a.unit == UiLengthUnit::Percent { UiLength::Percent(v) } else { UiLength::Points(v) }
+}
+
+/// A style's lengths, in the order of their kinds (an animation's keyframe keeps them).
+pub fn lengths(s: &UiStyle) -> Vec<UiLength> {
+    (0..length::COUNT as u8).map(|i| length_get(s, length::WIDTH + i)).collect()
 }
 
 /// The fields a CSS property animates.
 pub fn fields_of(property: &str) -> u32 {
-    match property {
+    (if lengths_of(property).is_empty() { field::NONE } else { field::LENGTH })
+        | match property {
         "background-color" | "background" => field::RGBA,
         "border-color" | "border" | "border-top-color" | "border-right-color" | "border-bottom-color" | "border-left-color" | "border-top"
         | "border-right" | "border-bottom" | "border-left" => field::BORDER_RGBA,
         "color" => field::TEXT_RGBA,
         "transform" | "translate" | "rotate" | "scale" | "-webkit-transform" => field::TRANSFORM,
         "opacity" => field::OPACITY,
+        "font-size" | "letter-spacing" | "line-height" => field::TEXT,
         _ => field::NONE,
-    }
+        }
+}
+
+/// A keyframe's font: its text's size, line height (a multiple of the size, 0 for normal) and letter spacing (the C#
+/// keyframe's `Font`, its element's `StrutOf`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct KeyframeFont {
+    pub size: f64,
+    pub line_height: f64,
+    pub letter_spacing: f64,
+}
+
+/// A font size between two at an eased progress, on quarter pixels (a font is made for each size drawn).
+pub fn mix_font_size(from: f64, to: f64, p: f64) -> f64 {
+    ((from + (to - from) * p) * 4.0).round_ties_even().max(4.0) / 4.0
 }
 
 /// A keyframe of an element's animation: its offset (0 to 1), the element's values there (its style's colours and
@@ -418,6 +653,10 @@ pub struct Keyframe {
     pub transform: UiTransform,
     pub opacity: f64,
     pub easing: Easing,
+    /// Its lengths in the order of their kinds (format 11).
+    pub lengths: Option<Vec<UiLength>>,
+    /// Its font (format 12).
+    pub font: Option<KeyframeFont>,
 }
 
 /// One animation of an element: its keyframes as the element's values, its timing, the fields its keyframes name.
@@ -432,6 +671,25 @@ pub struct Animation {
     pub fill: Fill,
     pub paused: bool,
     pub fields: u32,
+    /// The lengths its keyframes move (their kinds, in order).
+    pub lengths: Option<Vec<u8>>,
+}
+
+/// Whether two lists name the same animations with the same timing (a restyle that leaves them as they are; the C#
+/// `LilyAnimationRunner.Same`).
+pub fn same_animations(a: Option<&[Animation]>, b: Option<&[Animation]>) -> bool {
+    let (a, b) = (a.unwrap_or(&[]), b.unwrap_or(&[]));
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| {
+            x.name == y.name
+                && x.duration == y.duration
+                && x.delay == y.delay
+                && x.iterations == y.iterations
+                && x.direction == y.direction
+                && x.fill == y.fill
+                && x.paused == y.paused
+                && x.fields == y.fields
+        })
 }
 
 impl Animation {
@@ -494,6 +752,31 @@ impl Animation {
                     transform: interpolate_transform(&a.transform, &b.transform, e),
                     opacity: a.opacity + (b.opacity - a.opacity) * e,
                     easing: a.easing.clone(),
+                    lengths: match (&a.lengths, &b.lengths) {
+                        (Some(la), Some(lb)) => {
+                            Some(la.iter().zip(lb).enumerate().map(|(i, (x, y))| mix_length(length::WIDTH + i as u8, x, y, e)).collect())
+                        }
+                        _ => None,
+                    },
+                    font: match (&a.font, &b.font) {
+                        (Some(fa), Some(fb)) => {
+                            let size = mix_font_size(fa.size, fb.size, e);
+                            // The line height in pixels between the keyframes' (normal against a number: halfway).
+                            let line = if fa.line_height > 0.0 && fb.line_height > 0.0 {
+                                (fa.line_height * fa.size + (fb.line_height * fb.size - fa.line_height * fa.size) * e) / size
+                            } else if e < 0.5 {
+                                fa.line_height
+                            } else {
+                                fb.line_height
+                            };
+                            Some(KeyframeFont {
+                                size,
+                                line_height: line,
+                                letter_spacing: fa.letter_spacing + (fb.letter_spacing - fa.letter_spacing) * e,
+                            })
+                        }
+                        _ => None,
+                    },
                 };
             }
         }

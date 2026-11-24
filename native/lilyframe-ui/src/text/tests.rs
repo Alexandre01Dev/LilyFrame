@@ -31,6 +31,9 @@ const STYLE: TextStyle = TextStyle {
     font_size: 16.0,
     line_height: LineHeight::Normal,
     letter_spacing: 0.0,
+    word_spacing: 0.0,
+    indent: crate::text::TextIndent::NONE,
+    kerning: crate::text::FontKerning::Auto,
     white_space: WhiteSpace::Normal,
     align: TextAlign::Start,
 };
@@ -266,7 +269,7 @@ fn invalid_fonts_styles_and_requests_are_refused() {
     );
     for style in [
         TextStyle {
-            font_size: 0.0,
+            font_size: -1.0,
             ..STYLE
         },
         TextStyle {
@@ -298,6 +301,19 @@ fn invalid_fonts_styles_and_requests_are_refused() {
         let error = measure(font(), "ab", &STYLE, request(MeasureMode::Exactly, size)).unwrap_err();
         assert_eq!(error, TextError::InvalidRequest);
     }
+    // A font size of 0 (CSS `font-size: 0`): no advance but the letter spacing, no line height.
+    let zero = TextStyle {
+        font_size: 0.0,
+        ..STYLE
+    };
+    let size = measure(font(), "ab c", &zero, request(MeasureMode::Undefined, 0.0)).unwrap();
+    assert_eq!((size.width, size.height), (0.0, 0.0));
+    let spaced = TextStyle {
+        letter_spacing: 1.0,
+        ..zero
+    };
+    let size = measure(font(), "ab", &spaced, request(MeasureMode::Undefined, 0.0)).unwrap();
+    assert_eq!((size.width, size.height), (2.0, 0.0));
 }
 
 #[test]
@@ -989,10 +1005,51 @@ fn kerning_pairs_adjust_advances_between_characters() {
         &mut Glyphs(&mut glyphs),
     );
     assert_eq!(glyphs, [('A', 0.0), ('V', 6.0), ('a', 14.0), ('A', 25.25)]);
+    // `font-kerning: none` sets the text without them, measured and placed.
+    let unkerned = TextStyle {
+        kerning: crate::text::FontKerning::None,
+        ..STYLE
+    };
+    let width = |text: &str| {
+        measure(
+            kerned_font(),
+            text,
+            &unkerned,
+            request(MeasureMode::Undefined, 0.0),
+        )
+        .unwrap()
+        .width
+    };
+    assert_eq!(
+        (width("AV"), width("a A"), width("a-Vb")),
+        (16.0, 20.0, 24.0)
+    );
+    glyphs.clear();
+    set(
+        kerned_font(),
+        "AVa A",
+        &unkerned,
+        1000.0,
+        &mut Glyphs(&mut glyphs),
+    );
+    assert_eq!(glyphs, [('A', 0.0), ('V', 8.0), ('a', 16.0), ('A', 28.0)]);
     // Without pairs, nothing changes.
     assert_eq!(measured("AV", MeasureMode::Undefined, 0.0), (16.0, 18.0));
     assert_eq!(font().kern('A', 'V'), 0.0);
     assert_eq!(kerned_font().kern('A', 'V'), -2.0);
+    // Which characters a pair may start with: A and the space do, B does not, nothing in a font without pairs; past
+    // ASCII it is not known.
+    let starts = |font: &Font, left| font.kerns_after(left);
+    assert_eq!(
+        [
+            starts(kerned_font(), 'A'),
+            starts(kerned_font(), ' '),
+            starts(kerned_font(), 'B'),
+            starts(kerned_font(), 'é'),
+            starts(font(), 'A'),
+        ],
+        [true, true, false, true, false]
+    );
 }
 
 /// Kerning pairs are refused unless strictly increasing (by left, then right), with valid codepoints and finite
@@ -1021,4 +1078,24 @@ fn kerning_pairs_are_validated() {
         kerned(&[(65, 86, f64::NAN)]),
         Some(FontError::InvalidKerning(0))
     );
+}
+
+/// Glyph advances are truncated to 1/65536 px as Chromium's shaper keeps them, then the text's width rounded up to
+/// 1/64 px (Edge 158): "abcde" in Times New Roman at 25.6 px (909, 1024, 909, 1024 and 909 units of 2048) is 3820
+/// 64ths wide, "iiii" in Arial at 17.6 px (455 units each) 1001, where the exact advances make 3821 and 1002.
+#[test]
+fn advances_are_truncated_to_a_65536th_as_chromium_shapes_them() {
+    let width = |units: &[(char, f64)], text: &str, size: f32| {
+        let size = f64::from(size);
+        let mut glyphs: Vec<(u32, f64)> =
+            units.iter().map(|&(character, units)| (character as u32, units * size / 2048.0)).collect();
+        glyphs.sort_unstable_by_key(|&(codepoint, _)| codepoint);
+        let font = Font::new(FontMetrics { pixel_size: size, ..METRICS }, &glyphs).unwrap();
+        let style = TextStyle { font_size: size, ..STYLE };
+        let size = measure(&font, text, &style, request(MeasureMode::Undefined, 0.0)).unwrap();
+        (size.width * 64.0).round() as i64
+    };
+    let times = [('a', 909.0), ('b', 1024.0), ('c', 909.0), ('d', 1024.0), ('e', 909.0)];
+    assert_eq!(width(&times, "abcde", 25.6), 3820);
+    assert_eq!(width(&[('i', 455.0)], "iiii", 17.6), 1001);
 }

@@ -56,6 +56,12 @@ pub struct TextStyle {
     pub letter_spacing: f64,
     pub face: Option<String>,
     pub underline: bool,
+    /// A line over each text line (text-decoration: overline), drawn by the host.
+    pub overline: bool,
+    /// A line through each text line (text-decoration: line-through), drawn by the host over the text.
+    pub line_through: bool,
+    /// The lines' colour (the decorating box's text-decoration-color), 0 for the text's own.
+    pub decoration_rgba: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -422,6 +428,8 @@ pub struct Image {
     pub position: String,
     pub repeat: String,
     pub alpha: f64,
+    /// The background layer under this one (CSS Backgrounds 3 §2.2: the first listed is on top), and so on down.
+    pub under: Option<Box<Image>>,
 }
 
 impl Image {
@@ -433,6 +441,7 @@ impl Image {
             position: "0% 0%".into(),
             repeat: "repeat".into(),
             alpha: 1.0,
+            under: None,
         }
     }
 }
@@ -534,6 +543,17 @@ pub struct Node {
     /// The element's transitions and animations, and the opacity an animation moves (the C# `Transitions`,
     /// `Animations`, `AnimatedOpacity`).
     pub motion: Option<Box<NodeMotion>>,
+    /// An element drawn as one picture faded as a whole (CSS's group opacity: its opacity under 1, or moved by an
+    /// animation): its own opacity, everything inside it compiled unfaded (the C# `LilyNode.GroupOpacity`).
+    pub group_opacity: Option<f64>,
+    /// An element's filter's colour functions as one matrix: drawn as a layer through it, a stacking context (the C#
+    /// `LilyNode.Filter`); its opacity() is in `group_opacity`.
+    pub filter: Option<crate::filter::ColorMatrix>,
+    /// How far its background (colour and images) reaches (background-clip, its bottom layer's): its border box (0),
+    /// inside its border (1), inside its padding (2); the C# `LilyBackgroundClip`.
+    pub background_clip: u8,
+    /// A text leaf whose line height is a length: it keeps its pixels while a transition moves its size.
+    pub line_height_fixed: bool,
     pub children: Vec<NodeId>,
     pub parent: Option<NodeId>,
 }
@@ -599,6 +619,10 @@ impl Node {
             list_text_rgba: 0,
             iframe: None,
             motion: None,
+            group_opacity: None,
+            filter: None,
+            background_clip: BACKGROUND_CLIP_BORDER_BOX,
+            line_height_fixed: false,
             children: Vec::new(),
             parent: None,
         }
@@ -629,6 +653,11 @@ impl Node {
             || self.tag.as_deref() == Some("label")
     }
 }
+
+/// background-clip: border-box (the initial value), padding-box, content-box (the C# `LilyBackgroundClip`).
+pub const BACKGROUND_CLIP_BORDER_BOX: u8 = 0;
+pub const BACKGROUND_CLIP_PADDING_BOX: u8 = 1;
+pub const BACKGROUND_CLIP_CONTENT_BOX: u8 = 2;
 
 /// The nodes a compilation makes.
 #[derive(Clone, Debug, Default)]

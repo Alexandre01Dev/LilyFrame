@@ -66,6 +66,24 @@ impl Compilation {
         if let Some(own) = own {
             c.custom = self.custom_layer(&c.custom, own);
         }
+        // A font shorthand with a var() (expand kept it whole): split now that the custom properties are known, in its
+        // place, so that a longhand after it still wins (font: var(--body); font-size: 10px). Invalid at computed-value
+        // time: unset (CSS Variables 1 §3).
+        let split: Vec<Declaration>;
+        let list: &[Declaration] = if list.iter().any(|d| d.property == "font") {
+            let mut out = Vec::with_capacity(list.len() + 8);
+            for d in list {
+                if d.property != "font" {
+                    out.push(d.clone());
+                    continue;
+                }
+                out.extend(self.font_longhands_now(c, d, sink));
+            }
+            split = out;
+            &split
+        } else {
+            list
+        };
         // The writing mode before anything (the logical properties map in it), the family before the size, the size's
         // change with the generic family, then the line height.
         for d in list.iter().filter(|d| d.property == "writing-mode" || d.property == "direction") {
@@ -87,6 +105,15 @@ impl Compilation {
         }
     }
 
+    /// A font shorthand's longhands with its var() substituted from the element's custom properties; invalid at
+    /// computed-value time, unset's.
+    fn font_longhands_now(&mut self, c: &Computed, d: &Declaration, sink: &mut HashSet<String>) -> Vec<Declaration> {
+        let value = self.substitute(&d.value, &c.custom, 0).unwrap_or_else(|| "unset".into());
+        super::compute::font_longhands(d, &value, sink, &mut self.warnings)
+            .or_else(|| super::compute::font_longhands(d, "unset", sink, &mut self.warnings))
+            .unwrap_or_default()
+    }
+
     pub(crate) fn apply(&mut self, c: &mut Computed, parent: &Computed, d: &Declaration, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>, is_root_element: bool) {
         let property = crate::values::logical_to_physical_in(&d.property, &c.writing_mode, &c.direction);
         // pointer-events (inherited): none keeps the box from the pointer (its children still may be its targets); the
@@ -97,6 +124,14 @@ impl Compilation {
                 "inherit" | "unset" | "revert" | "revert-layer" => parent.pointer_none,
                 _ => false,
             };
+            return;
+        }
+        // A font shorthand with a var() (expand kept it whole): its values substituted, then its longhands applied in its
+        // place (CSS Variables 1 §3: a shorthand's pending substitution). Invalid at computed-value time: unset.
+        if property == "font" {
+            for longhand in self.font_longhands_now(c, d, sink) {
+                self.apply(c, parent, &longhand, sink, not_drawn, is_root_element);
+            }
             return;
         }
         // visibility hides without moving a box, but collapse takes a flex item out of its line.
@@ -475,8 +510,14 @@ impl Compilation {
                     && self.apply_one(c, parent, "align-self", parts[0])
                     && self.apply_one(c, parent, "justify-self", parts[parts.len() - 1])
             }
-            "justify-items" => set!(c.style.justify_items, justify(value, false)),
-            "justify-self" => set!(c.style.justify_self, justify(value, true)),
+            "justify-items" => {
+                c.justify_items_side = side_of(value);
+                set!(c.style.justify_items, justify(value, false))
+            }
+            "justify-self" => {
+                c.justify_self_side = side_of(value);
+                set!(c.style.justify_self, justify(value, true))
+            }
             "order" => set!(c.style.order, signed_int(value)),
             "flex-grow" => set!(c.style.grow, number(value).filter(|&g| g >= 0.0)),
             "flex-shrink" => set!(c.style.shrink, number(value).filter(|&g| g >= 0.0)),
@@ -669,6 +710,16 @@ impl Compilation {
                 set!(c.letter_spacing, px(value))
             }
             "text-align" => {
+                // -webkit-match-parent (Bootstrap's th): the parent's alignment, its start and end taken in the parent's
+                // direction (Chromium's ComputedStyle::MatchParent).
+                if value == "-webkit-match-parent" {
+                    c.text_align = match parent.text_align.as_str() {
+                        "start" => if parent.direction == "rtl" { "right" } else { "left" }.to_string(),
+                        "end" => if parent.direction == "rtl" { "left" } else { "right" }.to_string(),
+                        inherited => inherited.to_string(),
+                    };
+                    return true;
+                }
                 if value.starts_with("-webkit-") {
                     return false;
                 }
@@ -847,6 +898,8 @@ impl Compilation {
                 }
                 false
             }
+            // Inherited; auto and normal both kern (Edge 158), so only none is recorded (document ABI 39).
+            "font-kerning" => text(c, property, value, &["auto", "normal"]),
             "word-spacing" | "text-transform" | "text-indent" | "word-break" | "overflow-wrap" | "word-wrap" | "line-break" | "hyphens"
             | "text-wrap" | "text-wrap-mode" | "white-space-collapse" => {
                 text(c, property, value, &["normal", "none", "0", "0px", "manual", "wrap", "collapse"])
@@ -986,7 +1039,7 @@ impl Compilation {
                 true
             }
             "container-type" | "content-visibility" | "zoom" | "columns" | "column-count" | "column-width" | "container"
-            | "container-name" | "list-style-position" | "box-decoration-break" | "shape-outside" => {
+            | "container-name" | "box-decoration-break" | "shape-outside" => {
                 matches!(value, "none" | "normal" | "visible" | "auto" | "1" | "100%" | "outside" | "slice")
             }
             _ => false,
@@ -1088,6 +1141,17 @@ pub fn substitute(value: &str, custom: &CustomProperties, depth: i32) -> Option<
     Some(result.trim().to_string())
 }
 
+/// justify-items' and justify-self's physical keyword, when the value ends with one.
+fn side_of(value: &str) -> Option<&'static str> {
+    if value.ends_with("left") {
+        Some("left")
+    } else if value.ends_with("right") {
+        Some("right")
+    } else {
+        None
+    }
+}
+
 /// A CSS-wide keyword's value copied from `source` (the parent's or the initial values); false when it cannot be.
 pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
     let from = *source.style;
@@ -1117,8 +1181,14 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
             s.align_content = from.align_content;
             c.set_logical(LOGICAL_CONTENT, source.has(LOGICAL_CONTENT));
         }
-        "justify-items" => s.justify_items = from.justify_items,
-        "justify-self" => s.justify_self = from.justify_self,
+        "justify-items" => {
+            s.justify_items = from.justify_items;
+            c.justify_items_side = source.justify_items_side;
+        }
+        "justify-self" => {
+            s.justify_self = from.justify_self;
+            c.justify_self_side = source.justify_self_side;
+        }
         "order" => s.order = from.order,
         "flex-grow" => s.grow = from.grow,
         "flex-shrink" => s.shrink = from.shrink,

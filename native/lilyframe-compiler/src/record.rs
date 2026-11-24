@@ -41,6 +41,14 @@ pub mod prop {
     pub const LABEL_FOR: u16 = 33;
     pub const TRANSITIONS: u16 = 34;
     pub const ANIMATIONS: u16 = 35;
+    /// An element's group opacity (format 12).
+    pub const GROUP_OPACITY: u16 = 36;
+    /// An element's filter's colour matrix (format 13 too: an older reader skips it).
+    pub const FILTER: u16 = 37;
+    /// How far an element's background reaches: a byte, 1 its padding box, 2 its content box (format 13 too).
+    pub const BACKGROUND_CLIP: u16 = 38;
+    /// Format 13 too: a text leaf's lines' colour when it is not its text's (four bytes), skipped by older readers.
+    pub const DECORATION_RGBA: u16 = 39;
 }
 
 /// .NET's `BinaryWriter`, little-endian.
@@ -83,10 +91,12 @@ const FLAG_LINE_BREAK: u32 = 1;
 const FLAG_SELECTABLE: u32 = 2;
 const FLAG_FIXED: u32 = 4;
 const FLAG_CLICK: u32 = 8;
+/// A text leaf whose line height is a length (format 12).
+const FLAG_LINE_HEIGHT_FIXED: u32 = 16;
 /// Never the pointer's target (`pointer-events: none`, `visibility: hidden`); a reader without it ignores the bit.
-const FLAG_NO_POINTER: u32 = 16;
+const FLAG_NO_POINTER: u32 = 32;
 /// A form control the page draws (`appearance: none`): its own frame, no arrow.
-const FLAG_PAGE_LOOK: u32 = 32;
+const FLAG_PAGE_LOOK: u32 = 64;
 
 /// The node's record; `index` gives a node's place in the bundle's list (for a field's leaf, a counter's label).
 pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> {
@@ -101,6 +111,9 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
     if let Some(text) = &n.text {
         add(prop::TEXT, &|b| b.raw(text.as_bytes()));
         add(prop::TEXT_STYLE, &|b| text_style(b, &n.text_style));
+        if n.text_style.decoration_rgba != 0 {
+            add(prop::DECORATION_RGBA, &|b| b.u32(n.text_style.decoration_rgba));
+        }
     }
     if let Some(strut) = &n.strut {
         add(prop::STRUT, &|b| text_style(b, strut));
@@ -109,6 +122,7 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
         | if n.selectable { FLAG_SELECTABLE } else { 0 }
         | if n.fixed { FLAG_FIXED } else { 0 }
         | if n.click { FLAG_CLICK } else { 0 }
+        | if n.line_height_fixed { FLAG_LINE_HEIGHT_FIXED } else { 0 }
         | if n.no_pointer { FLAG_NO_POINTER } else { 0 }
         | if n.page_look { FLAG_PAGE_LOOK } else { 0 };
     add(prop::FLAGS, &|b| b.u32(flags));
@@ -315,6 +329,23 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
         });
     }
     // Its animations (format 10), its keyframes as its values, and its own opacity when one animates it.
+    // Its group opacity (format 12): an element drawn as one picture faded as a whole, compiled at opacity 1.
+    if let Some(group) = n.group_opacity {
+        add(prop::GROUP_OPACITY, &|b| b.f64(group));
+    }
+    // How far its background reaches (BACKGROUND_CLIP, 38), but its border box: before its filter.
+    if n.background_clip != crate::node::BACKGROUND_CLIP_BORDER_BOX {
+        add(prop::BACKGROUND_CLIP, &|b| b.u8(n.background_clip));
+    }
+    // Its filter's colour functions (FILTER, 37): its layer's colour matrix, red's row, green's, blue's (weights of red,
+    // green and blue, then the offset), twelve floats; its opacity() is in its group opacity.
+    if let Some(filter) = n.filter {
+        add(prop::FILTER, &|b| {
+            for f in filter.0 {
+                b.f32(f);
+            }
+        });
+    }
     if let Some(motion) = n.motion.as_deref()
         && let Some(animations) = motion.animations.as_ref().filter(|a| !a.is_empty())
     {
@@ -333,6 +364,12 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
                 b.u8(a.fill as u8);
                 b.u8(a.paused as u8);
                 b.u32(a.fields);
+                // The lengths its keyframes move (format 11).
+                let kinds = a.lengths.as_deref().unwrap_or(&[]);
+                b.i32(kinds.len() as i32);
+                for &kind in kinds {
+                    b.u8(kind);
+                }
                 b.i32(a.frames.len() as i32);
                 for k in &a.frames {
                     b.f64(k.offset);
@@ -345,6 +382,20 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
                     }
                     b.f64(k.opacity);
                     easing_of(b, &k.easing);
+                    // Its lengths in the order of the length kinds (format 11), when it has them.
+                    let lengths = k.lengths.as_deref().unwrap_or(&[]);
+                    b.i32(lengths.len() as i32);
+                    for l in lengths {
+                        b.u32(l.unit.0);
+                        b.f64(l.value);
+                    }
+                    // Its font's size, line height and letter spacing (format 12), when it has one.
+                    b.u8(k.font.is_some() as u8);
+                    if let Some(font) = &k.font {
+                        b.f64(font.size);
+                        b.f64(font.line_height);
+                        b.f64(font.letter_spacing);
+                    }
                 }
             }
         });
@@ -390,7 +441,8 @@ fn text_style(b: &mut Writer, t: &TextStyle) {
     b.u32(t.rgba);
     b.f64(t.line_height);
     b.f64(t.letter_spacing);
-    b.u8(t.underline as u8);
+    // Its lines (format 13: 1 under, 2 over, 4 through; a reader of the underline alone took any bit as it).
+    b.u8(t.underline as u8 | (t.overline as u8) << 1 | (t.line_through as u8) << 2);
     b.str(t.face.as_deref());
 }
 
@@ -409,6 +461,11 @@ fn image(b: &mut Writer, image: &Image) {
     b.str(Some(&image.position));
     b.str(Some(&image.repeat));
     b.f64(image.alpha);
+    // The background layer under it (format 13), and the ones under that.
+    b.u8(image.under.is_some() as u8);
+    if let Some(under) = &image.under {
+        self::image(b, under);
+    }
 }
 
 /// The bundle's `NODE` section body: the count, then each node in pre-order with its parent's place (-1 for the

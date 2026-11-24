@@ -19,7 +19,9 @@
 //!   letter spacing (after every character, spaces included, as browsers do; negative spacing narrows, and a width
 //!   that would be negative is 0), plus the font's kerning with the character after it (its pairs, from the host's
 //!   `kern` table or GPOS pair adjustments, scaled the same way): within a word, across a collapsed space (the pairs
-//!   with a space), and across a break after a hyphen or a slash, never across text runs;
+//!   with a space), and across a break after a hyphen or a slash; an inline run also kerns a text's last character
+//!   with the next text's first across inline box edges that take no room ([`crate::inline`], as Edge 158); with
+//!   `font-kerning: none`, no pairs;
 //! - a line's height is `normal` (the font's ascent minus its descent plus its line gap, scaled), a multiple of the
 //!   font size, or a length;
 //! - `text-align` places each line in the width it is set in ([`set`]): start, end, centered, or justified (the room
@@ -36,6 +38,35 @@ use crate::flex::{MeasureMode, MeasureRequest, Size};
 
 /// A line accepts another word while it stays within this much of the available width (rounding of sums).
 const FIT_EPSILON: f64 = 1e-7;
+
+/// `value` rounded up to Chromium's layout unit, 1/64 px (`LayoutUnit::FromFloatCeil`), sums' rounding forgiven: a
+/// text's part on a line takes its width so rounded (`ShapeResult::SnappedWidth`).
+pub(crate) fn ceil_unit(value: f64) -> f64 {
+    (value * 64.0 - 1e-6).ceil() / 64.0
+}
+
+/// Chromium's layout unit, 1/64 px: a line holds what is up to one unit wider than its room (`AvailableWidthToFit`, the
+/// room plus `LayoutUnit::Epsilon`), so a text whose width rounds up past the room still fits (Edge 158 keeps an
+/// 18ch text, 197.9375 rounded, on an 18ch line truncated to 197.921875).
+pub(crate) const UNIT: f64 = 1.0 / 64.0;
+
+/// A glyph advance as Chromium's shaper keeps it: a float truncated to 1/65536 px (HarfBuzz's 16.16 positions,
+/// `SkiaScalarToHarfBuzzPosition`). Edge 158 measures "abcde" at 25.6 px in Times New Roman 3820 64ths wide and
+/// "iiii" at 17.6 px in Arial 1001, where the exact advances add up to just over (3821 and 1002 once rounded up).
+pub(crate) fn shaped(advance: f64) -> f64 {
+    let fixed = (advance as f32 * 65536.0).trunc();
+    if fixed.is_finite() { f64::from(fixed) / 65536.0 } else { advance }
+}
+
+/// Half of `room` as Chromium halves its layout unit (`LayoutUnit / 2`): its 64ths, rounded to the nearest first,
+/// halved and truncated toward zero. A centered line starts that far in (in WPT CSS2 `text-transform-bicameral-009`,
+/// Edge 158 puts a span of a centered line at 54.59375, where the exact half put it at 54.6015625).
+pub(crate) fn half_unit(room: f64) -> f64 {
+    if !room.is_finite() {
+        return room / 2.0;
+    }
+    ((room * 64.0).round() / 2.0).trunc() / 64.0
+}
 
 /// A font's line metrics at its pixel size, as FreeType reports them (FrogEngine's `font_get_metrics`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -164,6 +195,13 @@ impl Font {
         !self.kerning.is_empty()
     }
 
+    /// Whether a kerning pair may start with `left`: false when none does (no pair, or an ASCII character that starts
+    /// none), so that what may follow it need not be looked at.
+    pub fn kerns_after(&self, left: char) -> bool {
+        let left = left as u32;
+        !self.kerning.is_empty() && (left >= 128 || self.kerned_ascii & (1u128 << left) != 0)
+    }
+
     /// The kerning adjustment after `left` when `right` follows it, at the font's pixel size (0 without a pair).
     pub fn kern(&self, left: char, right: char) -> f64 {
         let left = left as u32;
@@ -223,9 +261,53 @@ pub struct TextStyle {
     pub line_height: LineHeight,
     /// Added after every character; may be negative.
     pub letter_spacing: f64,
+    /// Added after every word separator (a space or a no-break space, kept or collapsed; CSS `word-spacing`); may be
+    /// negative.
+    pub word_spacing: f64,
     pub white_space: WhiteSpace,
     /// Paint only: where each line goes in the width it is set in.
     pub align: TextAlign,
+    /// A block container's `text-indent`: how far its first line starts in (CSS Text 3 §8.1); its lines' only.
+    pub indent: TextIndent,
+    /// CSS `font-kerning`: whether the font's kerning pairs apply.
+    pub kerning: FontKerning,
+}
+
+/// CSS `font-kerning`: the font's kerning pairs apply but with `none` (Edge 158 kerns with `auto`, its initial value).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FontKerning {
+    #[default]
+    Auto,
+    Normal,
+    None,
+}
+
+/// CSS `text-indent`: a length, or a percentage of the block container's width; may be negative.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TextIndent {
+    pub value: f64,
+    pub percent: bool,
+}
+
+impl TextIndent {
+    /// No indent.
+    pub const NONE: TextIndent = TextIndent {
+        value: 0.0,
+        percent: false,
+    };
+
+    /// The indent in a block container `width` wide: a percentage of an infinite width (a max-content size) is none,
+    /// as Edge 158 sizes `float: left; text-indent: 20%`; within ±2^25 px, as Chromium clamps lengths (`-1e12em`
+    /// takes the text out of sight without leaving the coordinates the document holds).
+    pub fn resolve(self, width: f64) -> f64 {
+        const LIMIT: f64 = 33_554_432.0;
+        let indent = match (self.percent, width.is_finite()) {
+            (true, true) => self.value / 100.0 * width,
+            (true, false) => 0.0,
+            (false, _) => self.value,
+        };
+        indent.clamp(-LIMIT, LIMIT)
+    }
 }
 
 /// CSS `line-height`.
@@ -318,7 +400,7 @@ impl TextStyle {
 /// What is wrong with a measurement's input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextError {
-    /// A non-finite or out-of-range style value (font size not positive, a negative line height, NaN or infinite
+    /// A non-finite or out-of-range style value (a negative font size, a negative line height, NaN or infinite
     /// letter spacing).
     InvalidStyle,
     /// A request size is non-finite or negative.
@@ -326,15 +408,17 @@ pub enum TextError {
 }
 
 impl TextStyle {
-    /// Whether every value is in range: a positive finite font size, a finite line height, zero or positive, and a
-    /// finite letter spacing.
+    /// Whether every value is in range: a finite font size, zero (CSS `font-size: 0`: no advance, no line height) or
+    /// positive, a finite line height, zero or positive, and finite letter and word spacings and indent.
     pub fn is_valid(&self) -> bool {
         let line_height = self.line_height_value();
         self.font_size.is_finite()
-            && self.font_size > 0.0
+            && self.font_size >= 0.0
             && line_height.is_finite()
             && line_height >= 0.0
             && self.letter_spacing.is_finite()
+            && self.word_spacing.is_finite()
+            && self.indent.value.is_finite()
     }
 }
 
@@ -358,8 +442,9 @@ pub fn measure(
         // Only collapsible white space: no line box at all.
         return Ok(Size::default());
     }
-    // Negative letter spacing can make a word or a line narrower than nothing: it takes no room.
-    let (one_line, widest_word) = (one_line.max(0.0), widest_word.max(0.0));
+    // Negative letter spacing can make a word or a line narrower than nothing: it takes no room. Each line takes its
+    // width rounded up to 1/64 px ([`ceil_unit`]).
+    let (one_line, widest_word) = (ceil_unit(one_line.max(0.0)), ceil_unit(widest_word.max(0.0)));
     let wraps = style.white_space.wraps();
     let (width, lines) = match request.width.mode {
         // No soft break: min-content, max-content and fit-content are all its paragraphs' lines.
@@ -581,6 +666,16 @@ impl Words<'_, '_> {
     pub(crate) fn trailing(&self) -> f64 {
         if self.keeps { self.gap } else { 0.0 }
     }
+
+    /// The last character of the last word read, if any.
+    pub(crate) fn last_char(&self) -> Option<char> {
+        self.last
+    }
+
+    /// Whether `word` (one of these words) ends the text: nothing, not even white space, comes after it.
+    pub(crate) fn ends_text(&self, word: &Word<'_>) -> bool {
+        word.text.as_bytes().as_ptr_range().end == self.text.as_bytes().as_ptr_range().end
+    }
 }
 
 impl<'t> Iterator for Words<'_, 't> {
@@ -673,6 +768,11 @@ pub(crate) fn content_area(font: &Font, style: &TextStyle) -> (f64, f64) {
     (metrics.ascent * scale, -metrics.descent * scale)
 }
 
+/// The kerning after `left` when `right` follows it in `font` with `style`, scaled.
+pub(crate) fn kern(font: &Font, style: &TextStyle, left: char, right: char) -> f64 {
+    Setter { font, style }.kern(left, right)
+}
+
 /// A collapsed space's advance in `font` with `style`.
 pub(crate) fn space_advance(font: &Font, style: &TextStyle) -> f64 {
     Setter { font, style }.character(' ')
@@ -715,11 +815,19 @@ impl<'a> Setter<'a> {
     }
 
     fn character(&self, character: char) -> f64 {
-        self.font.advance(character) * self.scale() + self.style.letter_spacing
+        let separator = if matches!(character, ' ' | '\u{a0}') {
+            self.style.word_spacing
+        } else {
+            0.0
+        };
+        shaped(self.font.advance(character) * self.scale()) + self.style.letter_spacing + separator
     }
 
     /// The kerning after `left` when `right` follows it, scaled.
     fn kern(&self, left: char, right: char) -> f64 {
+        if self.style.kerning == FontKerning::None {
+            return 0.0;
+        }
         let adjustment = self.font.kern(left, right);
         if adjustment == 0.0 {
             0.0
@@ -734,8 +842,12 @@ impl<'a> Setter<'a> {
                 let metrics = self.font.metrics;
                 (metrics.ascent - metrics.descent + metrics.line_gap) * self.scale()
             }
-            LineHeight::Number(multiple) => multiple * self.style.font_size,
-            LineHeight::Length(length) => length,
+            // In Chromium's 1/64 px layout unit (`ComputedLineHeightAsFixed`): a number times the font size floored,
+            // a length rounded (Edge 158: 1.2 at 16 px is 19.1875, 19.2px is 19.203125).
+            LineHeight::Number(multiple) => {
+                (f64::from(multiple as f32 * self.style.font_size as f32) * 64.0).floor() / 64.0
+            }
+            LineHeight::Length(length) => (length * 64.0).round() / 64.0,
         }
     }
 
@@ -751,7 +863,7 @@ impl<'a> Setter<'a> {
             space: self.character(' '),
             last: None,
             joined: false,
-            kerns: self.font.kerns(),
+            kerns: self.font.kerns() && self.style.kerning != FontKerning::None,
         }
     }
 
@@ -774,7 +886,7 @@ impl<'a> Setter<'a> {
             _ if room <= 0.0 => (0.0, 0.0),
             TextAlign::Start => (0.0, 0.0),
             TextAlign::End => (room, 0.0),
-            TextAlign::Center => (room / 2.0, 0.0),
+            TextAlign::Center => (half_unit(room), 0.0),
             TextAlign::Justify if justifiable && spaces > 0 => (0.0, room / spaces as f64),
             TextAlign::Justify => (0.0, 0.0),
         }
@@ -813,7 +925,7 @@ impl<'a> Setter<'a> {
             let (mut width, mut count, mut spaces) = (indent + first.width, 0usize, 0usize);
             let mut next = None;
             for word in words.by_ref() {
-                if wraps && width + word.joiner + word.width > limit + FIT_EPSILON {
+                if wraps && ceil_unit(width + word.joiner + word.width) > limit + UNIT + FIT_EPSILON {
                     next = Some(word);
                     break;
                 }
@@ -824,7 +936,7 @@ impl<'a> Setter<'a> {
             if next.is_none() && white_space.counts_trailing() {
                 width += words.trailing();
             }
-            let width = width.max(0.0);
+            let width = ceil_unit(width.max(0.0));
             let (offset, share) = self.align(limit - width, next.is_some(), spaces);
             let mut x = offset + indent;
             self.place(first.text, &mut x, sink);
@@ -849,7 +961,7 @@ impl<'a> Setter<'a> {
 
     /// Draws `word`'s glyphs from `x`, which it leaves after them.
     fn place(&self, word: &str, x: &mut f64, sink: &mut impl LineSink) {
-        if !self.font.kerns() {
+        if !self.font.kerns() || self.style.kerning == FontKerning::None {
             for character in word.chars() {
                 sink.glyph(character, *x);
                 *x += self.character(character);
@@ -928,10 +1040,10 @@ impl<'a> Setter<'a> {
             let mut line = indent + first.width;
             lines += 1;
             for word in words.by_ref() {
-                if line + word.joiner + word.width <= limit + FIT_EPSILON {
+                if ceil_unit(line + word.joiner + word.width) <= limit + UNIT + FIT_EPSILON {
                     line += word.joiner + word.width;
                 } else {
-                    widest = widest.max(line);
+                    widest = widest.max(ceil_unit(line));
                     lines += 1;
                     line = word.width;
                 }
@@ -939,7 +1051,7 @@ impl<'a> Setter<'a> {
             if white_space.counts_trailing() {
                 line += words.trailing();
             }
-            widest = widest.max(line);
+            widest = widest.max(ceil_unit(line));
         }
         if lines == 0 {
             (0.0, 0)

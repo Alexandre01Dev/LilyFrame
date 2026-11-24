@@ -178,12 +178,16 @@ impl Host for EngineHost<'_> {
         self.offset_glyphs.retain(|(font, _, _), _| live.contains(font));
     }
 
+    fn snap(&self, v: f32) -> f32 {
+        lilyframe_host::draw::round(v * self.scale) / self.scale
+    }
+
     fn place_glyph(&mut self, font_file: &str, size: f32, codepoint: u32, pen_x: f32) -> Option<(Glyph, f32)> {
         let font = self.font(font_file, size);
         let quarter_pens = self.scale == 1.0 && font >= 0 && self.is_corrected(font);
         if !quarter_pens {
             let g = self.glyph(font_file, size, codepoint)?;
-            return Some((g, lilyframe_host::draw::round(pen_x + g.bearing_x)));
+            return Some((g, self.snap(pen_x + g.bearing_x)));
         }
         // Skia's rounding, as the C# host's CachedFont.PlaceGlyph: the pen plus an eighth, its quarter picking one of
         // four rasterisations of the glyph.
@@ -192,6 +196,11 @@ impl Host for EngineHost<'_> {
         let quarter = (((shifted - whole) * 4.0) as i32).clamp(0, 3);
         let g = if quarter == 0 { self.glyph(font_file, size, codepoint) } else { self.offset_glyph(font, codepoint, quarter) }?;
         Some((g, whole + g.bearing_x))
+    }
+
+    fn text_corrected(&mut self, font_file: &str, size: f32) -> bool {
+        let font = self.font(font_file, size);
+        font >= 0 && self.is_corrected(font)
     }
 
     fn glyph(&mut self, font_file: &str, size: f32, codepoint: u32) -> Option<Glyph> {
@@ -211,13 +220,15 @@ impl Host for EngineHost<'_> {
             )
         };
         let s = self.scale;
-        // Logical pixels, rounded as FrogUI's CachedFont.ToLogical rounds them.
+        // Logical pixels, exactly: the glyph is rasterized at the device's scale, so its bitmap and its bearings are
+        // whole device pixels (rounding them to logical pixels moved and stretched each glyph by up to a device pixel at
+        // 2x: uneven letter spacing). At scale 1 they are whole logical pixels, as before.
         let g = (status == 0).then(|| Glyph {
             texture: tex,
-            width: (w as f32 / s).round_ties_even(),
-            height: (h as f32 / s).round_ties_even(),
-            bearing_x: (bx as f32 / s).round_ties_even(),
-            bearing_y: (by as f32 / s).round_ties_even(),
+            width: w as f32 / s,
+            height: h as f32 / s,
+            bearing_x: bx as f32 / s,
+            bearing_y: by as f32 / s,
             uv: Rect::new(u0, v0, u1 - u0, v1 - v0),
         });
         self.glyphs.insert((font, codepoint), g);
@@ -233,6 +244,17 @@ impl Host for EngineHost<'_> {
 
     fn image_size(&self, key: &str) -> Option<(u32, u32)> {
         self.images.size(key)
+    }
+
+    fn image_pending(&self, key: &str) -> bool {
+        self.images.pending(key)
+    }
+
+    fn forget_image(&mut self, key: &str) {
+        for texture in self.images.forget(key) {
+            // SAFETY: a texture this host uploaded, drawn from no more (the draw list is being made without it).
+            unsafe { (self.e.texture_delete)(texture, self.window) };
+        }
     }
 
     fn has_image(&self, key: &str) -> bool {

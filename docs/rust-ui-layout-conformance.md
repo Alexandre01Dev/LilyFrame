@@ -54,7 +54,8 @@ No fixture that matched before a step stopped matching after it.
   child (auto height as well), and through empty boxes (no border, padding, height, minimum height or line box).
   The root, flex items, scroll containers and blocks with an `align-content` other than normal start formatting
   contexts of their own; flex containers bring their own margins. Two Chromium rules on top of Taffy's algorithm: a
-  minimum height that makes a box taller than its content keeps its last child's bottom margin inside it, and
+  minimum or maximum height that changes a box's height drops its last child's bottom margin (neither inside the
+  box nor after it, as LayoutNG drops the end margin strut), and
   margins that collapsed through every child into a box's top margin do not count again at its bottom. Layout cache
   keys carry whether a block is laid out inside its parent's formatting context.
 - **Static positions in block flow.** An absolute box without insets in a block container sits where it would have
@@ -106,6 +107,23 @@ others.
 
 `LilyFrame.Layout` still lays baseline alignment out as flex-end: it has no baseline in its measurement contract, and
 its random comparisons with the core do not use baseline alignment.
+
+## Exact to Chromium's layout unit
+
+The bench passes a page when each element's box is within 0.5 px of Edge 158's; the goal is the same boxes, to the
+64th of a pixel (Chromium's `LayoutUnit`), and from there the same pixels. The core rounds where Chromium does:
+
+- each text item's part on a line takes its width rounded up to 1/64 px (`ShapeResult::SnappedWidth`), in the line
+  breaker and in a measured text leaf alike (`rust-ui-inline.md`);
+- a length is truncated to 1/64 px toward zero, a percentage taken in floats first (`LayoutUnit(float)`,
+  `MinimumValueForLength`: `flex::style::layout_unit`, mirrored in `LilyFrame.Layout`'s `Length.LayoutUnit`); a line
+  height that is a number is floored to 1/64 px, one that is a length rounded (`ComputedLineHeightAsFixed`);
+- a line holds what is up to 1/64 px wider than its room (`AvailableWidthToFit`, `text::UNIT`);
+- free space shared out (`justify-content`, `align-content`: center, space-between, space-around, space-evenly) and
+  centered self alignment (flex items, grid items, absolute boxes, a table cell's `middle`) divide 64ths and truncate,
+  as a `LayoutUnit` divided by a whole number (`unit_div`, mirrored in `Length.UnitDiv`).
+
+The bench's `results.json` gives each page's largest difference (`worst`): a page is exact when it is 0.
 
 ## Still different from Chromium (10 Taffy fixtures, 12 WPT pages)
 

@@ -37,6 +37,8 @@ typedef struct lfh_rect {
 #define LFH_ITEM_RING 1u          /* a rounded ring `thickness` wide inside rect */
 #define LFH_ITEM_IMAGE 2u         /* an RGBA texture tinted by rgba */
 #define LFH_ITEM_GLYPH 3u         /* a glyph: the texture's red channel is its coverage */
+#define LFH_ITEM_LAYER_BEGIN 4u   /* not a quad: what follows, to its LAYER_END, is one picture drawn at alpha = thickness */
+#define LFH_ITEM_LAYER_END 5u     /* not a quad: the layer opened last closes */
 
 typedef struct lfh_draw_item {
     uint32_t kind;                /* offset 0: LFH_ITEM_* */
@@ -48,7 +50,7 @@ typedef struct lfh_draw_item {
     float thickness;              /* offset 48: RING */
     uint32_t texture;             /* offset 52: IMAGE, GLYPH: the host's texture */
     int32_t clip;                 /* offset 56: index into the frame's clips, -1 for none */
-    uint32_t reserved;            /* offset 60 */
+    uint32_t matrix;              /* offset 60: 1 + the index of the matrix it is drawn through, 0 for none */
 } lfh_draw_item;                  /* size 64 */
 
 /* A glyph as the host rasterized it, in logical pixels. */

@@ -581,8 +581,26 @@ fn generation_exhaustion_error_is_transactional_for_a_corrupt_free_entry_guard()
     assert!(document.snapshot().rects.is_empty());
 }
 
+/// Runs a test that lays out a tree of `MAX_DEPTH` levels on a thread of its own. The pass recurses once per
+/// level: measured on Windows x64 (2026-11-24), such a tree needs about 2.1 MB of stack in a debug build, past
+/// the 2 MiB of a test thread, and 0.85 MB in release. Release keeps the 1 MiB of a Windows main thread.
+fn on_deep_stack(test: fn()) {
+    let size = if cfg!(debug_assertions) { 4 << 20 } else { 1 << 20 };
+    let worker = std::thread::Builder::new()
+        .stack_size(size)
+        .spawn(test)
+        .unwrap();
+    if let Err(panic) = worker.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
 #[test]
 fn depth_limit_is_iterative_and_checked_at_the_existing_boundary() {
+    on_deep_stack(depth_limit_at_the_existing_boundary);
+}
+
+fn depth_limit_at_the_existing_boundary() {
     let mut accepted = UiDocument::new().unwrap();
     let mut valid = Vec::new();
     valid.push(insert(None, None, style(1.0, 1.0)));
@@ -611,6 +629,11 @@ fn depth_limit_is_iterative_and_checked_at_the_existing_boundary() {
 
 #[test]
 fn cumulative_move_ancestry_work_is_bounded_and_transactional() {
+    // Its moves make chains of up to MAX_DEPTH levels.
+    on_deep_stack(move_ancestry_work_is_bounded);
+}
+
+fn move_ancestry_work_is_bounded() {
     let mut document = UiDocument::new().unwrap();
     let mut initial = Vec::new();
     initial.push(insert(
@@ -1702,6 +1725,11 @@ fn untouched_subtrees_are_neither_computed_nor_emitted() {
 
 #[test]
 fn a_final_geometry_error_found_by_the_layout_rolls_back_and_names_the_node() {
+    // It grows a chain under a leaf to MAX_DEPTH levels.
+    on_deep_stack(final_geometry_errors_roll_back);
+}
+
+fn final_geometry_errors_roll_back() {
     let (mut document, root, panels, leaves) = panel_document(2, 3);
     let before = document.snapshot().rects.to_vec();
     let revision = document.document_revision();

@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Todos: Solid 1.9</title>
+<script type="importmap">
+{
+  "imports": {
+    "solid-js": "./lib/solid-js/dist/solid.js",
+    "solid-js/web": "./lib/solid-js/web/dist/web.js",
+    "solid-js/html": "./lib/solid-js/html/dist/html.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app"></div>
+<script src="driver.js"></script>
+<script type="module">
+  // Solid without a build: its html tagged templates (solid-js/html), signals, For and Show.
+  import { createSignal, onCleanup, For, Show } from 'solid-js';
+  import { render } from 'solid-js/web';
+  import html from 'solid-js/html';
+  let next = 1;
+  function App() {
+    const [todos, setTodos] = createSignal([]);
+    const [editing, setEditing] = createSignal(null);
+    const [hash, setHash] = createSignal(location.hash);
+    const changed = () => setHash(location.hash);
+    addEventListener('hashchange', changed);
+    onCleanup(() => removeEventListener('hashchange', changed));
+    const filter = () => (hash() === '#/active' ? 'active' : hash() === '#/completed' ? 'completed' : 'all');
+    const shown = () => todos().filter((t) => filter() === 'all' || (filter() === 'active') !== t.done);
+    const left = () => todos().filter((t) => !t.done).length;
+    const add = (e) => {
+      if (e.key !== 'Enter' || !e.target.value.trim()) return;
+      const text = e.target.value.trim();
+      setTodos((list) => [...list, { id: next++, text, done: false }]);
+      e.target.value = '';
+    };
+    const toggle = (t) => setTodos((list) => list.map((x) => (x.id === t.id ? { ...x, done: !x.done } : x)));
+    const save = (t) => (e) => {
+      if (e.key !== 'Enter') return;
+      const text = e.target.value.trim();
+      setTodos((list) => list.map((x) => (x.id === t.id ? { ...x, text } : x)));
+      setEditing(null);
+    };
+    const remove = (t) => setTodos((list) => list.filter((x) => x.id !== t.id));
+    return html`<section class="todoapp">
+      <header class="header"><h1>todos</h1><input class="new-todo" placeholder="What needs to be done?" onKeyDown=${add} /></header>
+      <ul class="todo-list"><${For} each=${shown}>${(t) => html`<li classList=${() => ({ completed: t.done, editing: editing() === t.id })}>
+        <div class="view"><input class="toggle" type="checkbox" prop:checked=${t.done} onChange=${() => toggle(t)} /><label onDblClick=${() => setEditing(t.id)}>${t.text}</label><button class="destroy" onClick=${() => remove(t)}></button></div>
+        <${Show} when=${() => editing() === t.id}><input class="edit" prop:value=${t.text} onKeyDown=${save(t)} /><//>
+      </li>`}<//></ul>
+      <footer class="footer"><span class="todo-count"><strong>${left}</strong> ${() => (left() === 1 ? 'item' : 'items')} left</span>
+        <ul class="filters">
+          <li><a href="#/" classList=${() => ({ selected: filter() === 'all' })}>All</a></li>
+          <li><a href="#/active" classList=${() => ({ selected: filter() === 'active' })}>Active</a></li>
+          <li><a href="#/completed" classList=${() => ({ selected: filter() === 'completed' })}>Completed</a></li>
+        </ul></footer>
+    </section>`;
+  }
+  render(App, document.getElementById('app'));
+  runScenario();
+</script>
+</body>
+</html>

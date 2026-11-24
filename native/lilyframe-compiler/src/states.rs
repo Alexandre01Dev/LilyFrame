@@ -100,8 +100,10 @@ pub fn state_sections(page: &mut CompiledPage, root: NodeId, width: f64, height:
         return s;
     }
     let mut known: HashMap<Vec<u8>, i32> = HashMap::new();
-    let mut delta = |page: &mut CompiledPage, s: &mut StateSections, (count, patched): (usize, HashSet<NodeId>)| -> i32 {
-        if count == 0 || patched.is_empty() {
+    // By the nodes patched: a state that only gives a node animations (or takes them away) restyles nothing, but FrogLight
+    // starts or stops them from its delta (the C# LilyBundle).
+    let mut delta = |page: &mut CompiledPage, s: &mut StateSections, (_, patched): (usize, HashSet<NodeId>)| -> i32 {
+        if patched.is_empty() {
             page.apply_states(None, None, None, false);
             return -1;
         }
@@ -147,8 +149,8 @@ pub fn state_sections(page: &mut CompiledPage, root: NodeId, width: f64, height:
             return known.clone();
         }
         let mut bytes = None;
-        let (count, patched) = page.resize(width, h0);
-        if count > 0 && !patched.is_empty() {
+        let (_, patched) = page.resize(width, h0);
+        if !patched.is_empty() {
             let entries = entries(page, &patched, &index, &rest);
             if !entries.is_empty() {
                 bytes = Some(delta_bytes(&entries));

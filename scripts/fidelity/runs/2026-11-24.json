@@ -1,0 +1,106 @@
+{
+  "date": "2026-11-24",
+  "csHost": "FrogEngine-Csharp lf-lily-unified e35d0d42, plus one local flag for hidden captures (scripts/fidelity/hidden-capture.patch)",
+  "core": "LilyFrame lily/unified c195a05 (document ABI 40)",
+  "froglight": "LilyFrame lily/froglight 2a523e8, showing each page's bundle (LilyFrameDesktop --bundle)",
+  "edge": "Microsoft Edge 158.0.4370.33, headless, drawn by the GPU, 1000×1000 frame, scripts blocked",
+  "machine": "DESKTOP-V4N1VTV, Windows 11 in dark mode (pages see prefers-color-scheme: dark), Radeon RX 7800 XT",
+  "notes": [
+    "**Same page on both sides**: Edge and both hosts see the page without its scripts, with the system's dark theme, at 1000×1000 with a classic scrollbar."
+  ],
+  "findings": [
+    {
+      "gap": "Right-to-left text: no bidi reordering, no Arabic shaping (letters drawn apart, in logical order), `direction: rtl` alignment ignored; Edge also puts the window's scrollbar on the left of an RTL document",
+      "pages": "bs5-album-rtl, bs5-blog-rtl, bs5-checkout-rtl, bs5-dashboard-rtl, bs5-cheatsheet-rtl, typo-rtl, big-wikipedia-ar-earth: 0 % of text lines match",
+      "who": "core (bidi, direction); hosts: a shaper (DirectWrite on Windows, HarfBuzz for FrogLight)",
+      "evidence": "bs5-cheatsheet-rtl: 96 % of pixels within 8 (much white) but no line of text drawn as Edge draws it",
+      "short": "RTL text: no bidi, no Arabic shaping, rtl alignment ignored",
+      "pageList": [
+        "bs5-album-rtl",
+        "bs5-blog-rtl",
+        "bs5-checkout-rtl",
+        "bs5-dashboard-rtl",
+        "bs5-cheatsheet-rtl",
+        "typo-rtl",
+        "big-wikipedia-ar-earth"
+      ]
+    },
+    {
+      "gap": "Font weights 500–600 drawn regular (Edge uses Segoe UI Semibold)",
+      "pages": "Bootstrap headings and buttons (`font-weight: 500`), many pages",
+      "who": "hosts: face selection by weight (Windows' Semibold faces)",
+      "evidence": "bs5-masonry: « Bootstrap and Masonry » bold in Edge, regular natively",
+      "short": "weights 500–600 drawn regular",
+      "pageList": [
+        "bs5-masonry"
+      ]
+    },
+    {
+      "gap": "Named character references outside the common set shown literally",
+      "pages": "bs5-masonry (`&lcub;`, `&rcub;`)",
+      "who": "HTML reader (C# and Rust): the full HTML5 entity table",
+      "evidence": "« data-masonry='&lcub;…' » on screen",
+      "short": "named entities shown literally",
+      "pageList": [
+        "bs5-masonry"
+      ]
+    },
+    {
+      "gap": "Scrollbars of inner `overflow: auto` boxes not drawn",
+      "pages": "bs5-masonry and pages with wide `pre` blocks",
+      "who": "hosts",
+      "evidence": "the code block's horizontal scrollbar under it in Edge only",
+      "short": "inner scrollbars not drawn",
+      "pageList": [
+        "bs5-masonry"
+      ]
+    },
+    {
+      "gap": "The children of `<video>` (`<source>`, `<track>`, fallback content) left out of the document since replaced elements became measured leaves: the bench's walks differ and no box is compared",
+      "pages": "big-wikipedia-earth, media-video-iframe, sb-new-age (compared on host 66abf720)",
+      "who": "C# compiler (keep them as elements without a box)",
+      "evidence": "walkdiff: Edge has an extra <source> right after each <video>",
+      "short": "<video> children dropped (walks differ)",
+      "pageList": [
+        "big-wikipedia-earth",
+        "media-video-iframe",
+        "sb-new-age"
+      ]
+    },
+    {
+      "gap": "FrogLight does not draw inline `<svg>` pictures (the C# host draws them approximately), so white text over them disappears",
+      "pages": "bs5-carousel, bs5-album, bs5-album-rtl, bs4-album, bs5-dashboard…",
+      "who": "FrogLight (lilyframe-host svg.rs, inline pictures)",
+      "evidence": "host parity 45–71 % on these pages",
+      "short": "FrogLight: inline <svg> not drawn",
+      "pageList": [
+        "bs5-carousel",
+        "bs5-album",
+        "bs5-album-rtl",
+        "bs4-album"
+      ]
+    },
+    {
+      "gap": "FrogLight draws a gradient layer but not the image layer under it in the same `background`",
+      "pages": "sb-creative (host parity 10.7 %), sb-grayscale",
+      "who": "FrogLight (background layers)",
+      "evidence": "the header photo behind the gradient missing in FrogLight only",
+      "short": "FrogLight: image layer under a gradient missing",
+      "pageList": [
+        "sb-creative",
+        "sb-grayscale"
+      ]
+    },
+    {
+      "gap": "Bundles of the biggest pages take minutes to write",
+      "pages": "big-bootstrap-docs-navbar: 472 s (14 833 nodes, 548 hover / 648 focus states, 95 width variants compiled ahead); big-mdn-grid: 1 241 s",
+      "who": "C# bundle writer (LilyBundle)",
+      "evidence": "LilyFrameDesktop --bundle timing",
+      "short": "bundle takes minutes to write",
+      "pageList": [
+        "big-bootstrap-docs-navbar",
+        "big-mdn-grid"
+      ]
+    }
+  ]
+}

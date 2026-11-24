@@ -228,7 +228,15 @@ pub struct Scrollbar {
     pub dragging: bool,
     pub over_arrow: i32,
     pub pressed_arrow: i32,
+    /// A sideways bar: along the bottom of its bounds, its arrows pointing left (`up`) and right (`down`), its thumb
+    /// moving sideways; measured and drawn as the vertical bar with its axes swapped.
+    pub horizontal: bool,
     active: Instant,
+}
+
+/// A rectangle with its axes swapped.
+fn swap(r: Rect) -> Rect {
+    Rect::new(r.y, r.x, r.h, r.w)
 }
 
 /// What draws the arrows: a white glyph texture of this size, made once per key by the host.
@@ -243,10 +251,34 @@ pub trait Textures {
 
 impl Scrollbar {
     pub fn new(style: ScrollbarStyle) -> Self {
-        Self { style, hot: false, over_thumb: false, dragging: false, over_arrow: 0, pressed_arrow: 0, active: Instant::now() }
+        Self {
+            style,
+            hot: false,
+            over_thumb: false,
+            dragging: false,
+            over_arrow: 0,
+            pressed_arrow: 0,
+            horizontal: false,
+            active: Instant::now(),
+        }
     }
 
+    /// A sideways bar in that style (see `horizontal`).
+    pub fn new_horizontal(style: ScrollbarStyle) -> Self {
+        Self { horizontal: true, ..Self::new(style) }
+    }
+
+    /// Where the parts are; `gutter` is the room the page keeps (0 for an overlay bar). A sideways bar's content,
+    /// scroll and max are its width and its sideways scroll.
     pub fn measure(&self, bounds: Rect, gutter: f32, content: f32, scroll: f32, max: f32) -> Geometry {
+        if !self.horizontal {
+            return self.measure_along(bounds, gutter, content, scroll, max);
+        }
+        let g = self.measure_along(swap(bounds), gutter, content, scroll, max);
+        Geometry { bar: swap(g.bar), up: swap(g.up), down: swap(g.down), thumb: swap(g.thumb), shown: g.shown }
+    }
+
+    fn measure_along(&self, bounds: Rect, gutter: f32, content: f32, scroll: f32, max: f32) -> Geometry {
         let width = if gutter > 0.0 { gutter } else { self.style.width };
         if max <= 0.0 || width <= 0.0 {
             return Geometry::default();
@@ -290,12 +322,18 @@ impl Scrollbar {
         let c = |rgba: u32| (rgba & 0xFFFF_FF00) | round((rgba & 0xFF) as f32 * alpha) as u32;
         let track = if self.hot && self.style.track_hover != 0 { self.style.track_hover } else { self.style.track };
         if track != 0 {
-            list.rect(Rect::new(g.bar.x, g.bar.y - 1.0, g.bar.w + 1.0, g.bar.h + 2.0), c(track), 0.0, None);
+            let r = if self.horizontal {
+                Rect::new(g.bar.x - 1.0, g.bar.y, g.bar.w + 2.0, g.bar.h + 1.0)
+            } else {
+                Rect::new(g.bar.x, g.bar.y - 1.0, g.bar.w + 1.0, g.bar.h + 2.0)
+            };
+            list.rect(r, c(track), 0.0, None);
         }
         if self.style.track_line != 0 && (self.style.gutter > 0.0 || self.hot) {
-            list.rect(Rect::new(g.bar.x, g.bar.y, 1.0, g.bar.h), c(self.style.track_line), 0.0, None);
+            let r = if self.horizontal { Rect::new(g.bar.x, g.bar.y, g.bar.w, 1.0) } else { Rect::new(g.bar.x, g.bar.y, 1.0, g.bar.h) };
+            list.rect(r, c(self.style.track_line), 0.0, None);
         }
-        if g.up.h > 0.0 {
+        if (if self.horizontal { g.up.w } else { g.up.h }) > 0.0 {
             self.arrow(list, g.up, true, self.over_arrow == -1, self.pressed_arrow == -1, &c, textures, pixel_scale);
             self.arrow(list, g.down, false, self.over_arrow == 1, self.pressed_arrow == 1, &c, textures, pixel_scale);
         }
@@ -344,9 +382,16 @@ impl Scrollbar {
         let scale = pixel_scale.max(1.0);
         if let Some(shape) = s.arrow_shape.as_ref().filter(|v| v.len() >= 6) {
             let (w, h) = (round(b.w * scale).max(1.0) as u32, round(b.h * scale).max(1.0) as u32);
-            let points: Vec<(f32, f32)> =
-                shape.chunks(2).map(|p| (p[0], if up { p[1] } else { b.h - p[1] + s.arrow_down_shift })).collect();
-            let key = format!("arrow|{up}|{w}|{h}|{points:?}");
+            // A sideways bar's glyph: the same with its axes swapped, pointing left and right.
+            let along = if self.horizontal { b.w } else { b.h };
+            let points: Vec<(f32, f32)> = shape
+                .chunks(2)
+                .map(|p| {
+                    let at = if up { p[1] } else { along - p[1] + s.arrow_down_shift };
+                    if self.horizontal { (at, p[0]) } else { (p[0], at) }
+                })
+                .collect();
+            let key = format!("arrow|{}|{up}|{w}|{h}|{points:?}", self.horizontal);
             let (vw, vh) = (b.w, b.h);
             let texture = textures.texture(&key, w, h, &mut || crate::raster::polygon(&points, vw, vh, w as usize, h as usize));
             if texture != 0 {
@@ -360,9 +405,13 @@ impl Scrollbar {
         }
         let pixels = round(size * scale).max(1.0) as u32;
         // A triangle wider than tall, in a 10×10 view box, as the platforms draw their arrows.
-        let points: Vec<(f32, f32)> =
-            if up { vec![(5.0, 1.4), (9.6, 8.6), (0.4, 8.6)] } else { vec![(5.0, 8.6), (9.6, 1.4), (0.4, 1.4)] };
-        let key = format!("tri|{up}|{pixels}");
+        let points: Vec<(f32, f32)> = match (self.horizontal, up) {
+            (false, true) => vec![(5.0, 1.4), (9.6, 8.6), (0.4, 8.6)],
+            (false, false) => vec![(5.0, 8.6), (9.6, 1.4), (0.4, 1.4)],
+            (true, true) => vec![(1.4, 5.0), (8.6, 0.4), (8.6, 9.6)],
+            (true, false) => vec![(8.6, 5.0), (1.4, 0.4), (1.4, 9.6)],
+        };
+        let key = format!("tri|{}|{up}|{pixels}", self.horizontal);
         let texture = textures
             .texture(&key, pixels, pixels, &mut || crate::raster::polygon(&points, 10.0, 10.0, pixels as usize, pixels as usize));
         if texture == 0 {
@@ -370,5 +419,25 @@ impl Scrollbar {
         }
         let glyph = Rect::new(round(b.x + (b.w - size) / 2.0), round(b.y + (b.h - size) / 2.0), size, size);
         list.image(texture, glyph, Rect::new(0.0, 0.0, 1.0, 1.0), color(tint));
+    }
+}
+
+#[cfg(test)]
+mod sideways_tests {
+    use super::*;
+
+    #[test]
+    fn a_sideways_bar_is_the_vertical_one_with_its_axes_swapped() {
+        // A 1000 x 800 window, 2400 px of content, scrolled 700 of 1400: along the bottom, arrows at its ends.
+        let vertical = Scrollbar::new(ScrollbarStyle::windows10());
+        let sideways = Scrollbar::new_horizontal(ScrollbarStyle::windows10());
+        let v = vertical.measure(Rect::new(0.0, 0.0, 800.0, 1000.0), 17.0, 2400.0, 700.0, 1400.0);
+        let h = sideways.measure(Rect::new(0.0, 0.0, 1000.0, 800.0), 17.0, 2400.0, 700.0, 1400.0);
+        assert!(h.shown);
+        assert_eq!(h.bar, Rect::new(0.0, 783.0, 1000.0, 17.0));
+        assert_eq!((h.up.x, h.up.w, h.down.x, h.down.w), (0.0, 17.0, 983.0, 17.0));
+        assert_eq!(h.thumb, Rect::new(v.thumb.y, v.thumb.x, v.thumb.h, v.thumb.w));
+        // Nothing to scroll sideways: no bar.
+        assert!(!sideways.measure(Rect::new(0.0, 0.0, 1000.0, 800.0), 17.0, 1000.0, 0.0, 0.0).shown);
     }
 }

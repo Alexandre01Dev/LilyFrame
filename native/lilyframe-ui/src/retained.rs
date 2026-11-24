@@ -114,13 +114,13 @@ pub struct Style {
     pub user_select: u8,
     /// [`pointer_flags`] bits: editable, `pointer-events: none`.
     pub pointer: u32,
-    /// CSS `transform` (document ABI 36), with `transform-origin`, `translate`, `rotate` and `scale` folded in by the
+    /// CSS `transform` (document ABI 37), with `transform-origin`, `translate`, `rotate` and `scale` folded in by the
     /// host; `None` is `none`. A transformed box is a stacking context; paint and hit-testing only (CSS Transforms 1
     /// §3: it does not change layout).
     pub transform: Option<Transform>,
 }
 
-/// A box's transformation (document ABI 36): a 2D affine map of the points of its border box, relative to the box's
+/// A box's transformation (document ABI 37): a 2D affine map of the points of its border box, relative to the box's
 /// top left corner, whose translation is affine in the border box's size (percentages of `translate` and of
 /// `transform-origin` are of it): `x' = a x + c y + e + ew w + eh h`, `y' = b x + d y + f + fw w + fh h` for a border
 /// box `w` by `h`. 3D functions come flattened, as a box without `perspective` is drawn.
@@ -156,6 +156,21 @@ impl Transform {
     /// rectangles (`Map`); any other is not drawn transformed yet.
     pub fn axis_aligned(&self) -> bool {
         self.b == 0.0 && self.c == 0.0 && self.a > 0.0 && self.d > 0.0
+    }
+
+    /// The absolute map a border box `(x, y, w, h)` makes of it, any transformation: `[a, b, c, d, e, f]` with
+    /// `x' = a x + c y + e`, `y' = b x + d y + f` (the box's corner and its size folded into the translation).
+    pub fn absolute(&self, x: f64, y: f64, width: f64, height: f64) -> [f64; 6] {
+        let e = self.e + self.ew * width + self.eh * height;
+        let f = self.f + self.fw * width + self.fh * height;
+        [
+            self.a,
+            self.b,
+            self.c,
+            self.d,
+            x - self.a * x - self.c * y + e,
+            y - self.b * x - self.d * y + f,
+        ]
     }
 
     /// The map of absolute points a border box `(x, y, w, h)` makes of it, when axis-aligned: `x' = sx x + tx`,
@@ -576,6 +591,7 @@ fn strut(style: &Style, fonts: &[Option<Arc<Font>>]) -> Option<flex::Strut> {
         } else {
             0.0
         },
+        indent: strut.style.indent,
     })
 }
 
@@ -751,7 +767,7 @@ impl StylePatch {
             to.border = from.border;
         }
         // z-index goes with the position (it is the paint order of positioned boxes), and so does the transformation
-        // (document ABI 36: a stacking context, drawn where it moves the box).
+        // (document ABI 37: a stacking context, drawn where it moves the box).
         if has(fields::POSITION) {
             style.z_index = self.style.z_index;
             style.transform = self.style.transform;
@@ -2684,7 +2700,7 @@ impl UiDocument {
         })
     }
 
-    /// A box drawn away from where its ancestors' bounds hold it: fixed, or transformed (document ABI 36). The walks
+    /// A box drawn away from where its ancestors' bounds hold it: fixed, or transformed (document ABI 37). The walks
     /// that prune by bounds (hit-testing) go into the subtrees that hold one whatever the point.
     fn staged_fixed(&self, slot: u32) -> bool {
         let style = &self.styles[slot as usize];

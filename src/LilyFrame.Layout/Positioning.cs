@@ -111,14 +111,17 @@ internal sealed partial class LayoutPass
         MarginSet trailing = collapsingFirst && ownTop ? default : active;
         double ContentEnd(double offset) => Math.Max(0, committed + offset + padding.Bottom + style.Border.Bottom);
         double? specifiedHeight = height;
+        // The last child's bottom margin was dropped: neither in the box nor after it.
+        bool dropped = false;
         if (!height.HasValue) {
             double used = ClampDimension(ContentEnd(ownBottom ? 0 : trailing.Resolve()), style, false, cbHeight,
                 extraHeight);
             if (ownBottom && used != ContentEnd(0)) {
-                // A minimum height that makes the box taller than its content keeps the last child's bottom margin
-                // inside it (Chromium), so the margins no longer adjoin.
+                // A minimum or maximum height that changes the box's height drops its last child's bottom margin:
+                // the margins no longer adjoin, and it does not count inside either (LayoutNG drops the end margin
+                // strut; Edge 158, WPT CSS2 min-height-separates-margin).
                 ownBottom = false;
-                used = ClampDimension(ContentEnd(trailing.Resolve()), style, false, cbHeight, extraHeight);
+                dropped = true;
             }
             height = used;
         } else if (ratioHeight) {
@@ -133,10 +136,10 @@ internal sealed partial class LayoutPass
                 && !BlocksCollapseThrough(style, padding, specifiedHeight, cbHeight));
         // align-content on a block container (CSS Box Alignment §5.4) moves the content as a whole within the free
         // space, never above the content box (safe); distributed values fall back to start or center.
-        double slack = height.Value - ContentEnd(ownBottom ? 0 : trailing.Resolve());
+        double slack = height.Value - ContentEnd(ownBottom || dropped ? 0 : trailing.Resolve());
         double shift = style.AlignContent switch {
             AlignContent.FlexEnd => slack,
-            AlignContent.Center or AlignContent.SpaceAround or AlignContent.SpaceEvenly => slack / 2,
+            AlignContent.Center or AlignContent.SpaceAround or AlignContent.SpaceEvenly => Length.UnitDiv(slack, 2),
             _ => 0
         };
         if (shift > 0) {
@@ -358,7 +361,7 @@ internal sealed partial class LayoutPass
         } else {
             start = Alignment(parent, child) switch {
                 Align.FlexEnd or Align.Baseline => free,
-                Align.Center => free / 2,
+                Align.Center => Length.UnitDiv(free, 2),
                 _ => 0
             };
             reverse = parent.Wrap == FlexWrap.WrapReverse;

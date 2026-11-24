@@ -8,7 +8,7 @@ use std::ptr;
 use crate::core::{self, NodeId, Op};
 use crate::page::{Node, Page, TextStyle};
 use crate::style::{
-    CONTENT_BREAK, CONTENT_MEASURED, CONTENT_NONE, CONTENT_TEXT, DISPLAY_INLINE, LINE_HEIGHT_NORMAL, Length, Style, field, semantic,
+    CONTENT_BREAK, CONTENT_NONE, CONTENT_REPLACED, CONTENT_TEXT, DISPLAY_INLINE, LINE_HEIGHT_LENGTH, LINE_HEIGHT_NORMAL, Length, Style, field, semantic,
 };
 use crate::truetype::{TrueType, common_characters};
 
@@ -21,7 +21,8 @@ pub struct FontFiles {
 
 impl FontFiles {
     pub fn new(default_file: String, faces: HashMap<String, String>) -> Self {
-        Self { default_file, faces, loaded: HashMap::new() }
+        let faces = faces.into_iter().map(|(face, file)| (face, platform_font_file(&file))).collect();
+        Self { default_file: platform_font_file(&default_file), faces, loaded: HashMap::new() }
     }
 
     /// The font files another page's document already read (its iframes' pages measure with the same, not read twice).
@@ -49,8 +50,53 @@ impl FontFiles {
     }
 }
 
+/// A font file as this machine has it. A bundle written on Windows names Windows' files (`C:/Windows/Fonts/times.ttf`);
+/// where that file is not, macOS has the same faces under their full names in its own font folders. Unchanged when
+/// the file is there, on Windows, or when no equivalent is found.
+pub fn platform_font_file(path: &str) -> String {
+    if path.is_empty() || cfg!(windows) || std::path::Path::new(path).exists() {
+        return path.to_string();
+    }
+    let lower = path.replace('\\', "/").to_ascii_lowercase();
+    if !lower.contains("/windows/fonts/") {
+        return path.to_string();
+    }
+    let name = lower.rsplit('/').next().unwrap_or("");
+    // Windows' file names, as Windows ships them, and the same faces on macOS (Supplemental fonts).
+    const MAC: &[(&str, &str)] = &[
+        ("times.ttf", "Times New Roman.ttf"), ("timesbd.ttf", "Times New Roman Bold.ttf"),
+        ("timesi.ttf", "Times New Roman Italic.ttf"), ("timesbi.ttf", "Times New Roman Bold Italic.ttf"),
+        ("arial.ttf", "Arial.ttf"), ("arialbd.ttf", "Arial Bold.ttf"), ("ariali.ttf", "Arial Italic.ttf"),
+        ("arialbi.ttf", "Arial Bold Italic.ttf"), ("ariblk.ttf", "Arial Black.ttf"),
+        ("georgia.ttf", "Georgia.ttf"), ("georgiab.ttf", "Georgia Bold.ttf"), ("georgiai.ttf", "Georgia Italic.ttf"),
+        ("georgiaz.ttf", "Georgia Bold Italic.ttf"),
+        ("verdana.ttf", "Verdana.ttf"), ("verdanab.ttf", "Verdana Bold.ttf"), ("verdanai.ttf", "Verdana Italic.ttf"),
+        ("verdanaz.ttf", "Verdana Bold Italic.ttf"),
+        ("cour.ttf", "Courier New.ttf"), ("courbd.ttf", "Courier New Bold.ttf"), ("couri.ttf", "Courier New Italic.ttf"),
+        ("courbi.ttf", "Courier New Bold Italic.ttf"),
+        ("tahoma.ttf", "Tahoma.ttf"), ("tahomabd.ttf", "Tahoma Bold.ttf"),
+        ("trebuc.ttf", "Trebuchet MS.ttf"), ("trebucbd.ttf", "Trebuchet MS Bold.ttf"),
+        ("comic.ttf", "Comic Sans MS.ttf"), ("comicbd.ttf", "Comic Sans MS Bold.ttf"), ("impact.ttf", "Impact.ttf"),
+        // No Segoe UI or Consolas on a Mac: Arial and Courier New stand in, as macOS browsers fall back.
+        ("segoeui.ttf", "Arial.ttf"), ("segoeuib.ttf", "Arial Bold.ttf"), ("segoeuii.ttf", "Arial Italic.ttf"),
+        ("consola.ttf", "Courier New.ttf"), ("consolab.ttf", "Courier New Bold.ttf"),
+    ];
+    let Some(&(_, mac)) = MAC.iter().find(|(win, _)| *win == name) else { return path.to_string() };
+    let mut folders = vec![
+        std::path::PathBuf::from("/System/Library/Fonts/Supplemental"),
+        std::path::PathBuf::from("/System/Library/Fonts"),
+        std::path::PathBuf::from("/Library/Fonts"),
+    ];
+    if let Ok(home) = std::env::var("HOME") {
+        folders.push(std::path::Path::new(&home).join("Library/Fonts"));
+    }
+    folders.into_iter().map(|f| f.join(mac)).find(|p| p.exists()).map_or_else(|| path.to_string(), |p| p.to_string_lossy().into_owned())
+}
+
 struct FontEntry {
     size: f64,
+    /// Its face's ascent at its size (where its text's lines go).
+    ascent: f64,
     font: *mut core::TextFont,
     number: u32,
     characters: BTreeSet<u32>,
@@ -91,6 +137,8 @@ pub struct Document {
     width: f64,
     height: f64,
     pub batches: u32,
+    /// How many times the display list was read (for measures).
+    pub paint_reads: u64,
     // The display list, read again when the document changed.
     paint_revision: u64,
     pub paint: Vec<core::PaintCommand>,
@@ -107,10 +155,20 @@ pub struct Document {
     /// boxes' places and sizes (the scene, the content's height) is read again only when this changes.
     geometry_revision: u64,
     scene_geometry: u64,
+    /// Bumped by every batch that may change the painting order (a node added or removed, a box's position, display,
+    /// overflow, size…), not by one that only recolours or turns a transformation (the C# `OrderRevision`): the view
+    /// plans the order again only when this or the display list's shape changed.
+    order_revision: u64,
+    /// What decides where a box is painted, as last sent under Position (by node): that field's members but the
+    /// transformation's numbers (its position scheme, z-index, float), whether it is transformed, its z-index.
+    sent_position: HashMap<NodeId, (([u8; 20], bool), Option<i32>)>,
     /// The colours given since the display list was read (a fill's, a text's, by node), while every batch since was
     /// colours only and the list current before them: the list stands, drawn with them (`fill_rgba`, `text_rgba`).
     recoloured: HashMap<NodeId, (Option<u32>, Option<u32>)>,
     recolour_current: bool,
+    /// A scroll container moved since the display list was read (the core's offsets leave the document's revision as it
+    /// is): read again at the next paint.
+    scrolled_since_read: bool,
     /// Those colours' patches, not sent to the core yet: they go with the next batch that does more (the core applying
     /// even a colour patch walked its whole document, all of it back in memory).
     deferred: Vec<(usize, Pending)>,
@@ -194,14 +252,18 @@ impl Document {
             width: -1.0,
             height: -1.0,
             batches: 0,
+            paint_reads: 0,
             paint_revision: u64::MAX,
             paint: Vec::new(),
             glyphs: Vec::new(),
             scene_revision: u64::MAX,
             geometry_revision: 0,
             scene_geometry: u64::MAX,
+            order_revision: 0,
+            sent_position: HashMap::new(),
             recoloured: HashMap::new(),
             recolour_current: false,
+            scrolled_since_read: false,
             deferred: Vec::new(),
             filled: None,
             scene: Vec::new(),
@@ -225,12 +287,21 @@ impl Document {
         self.by_size.values().find(|e| e.number == number).map(|e| e.size).unwrap_or(16.0)
     }
 
+    /// The ascent of the document font a text command names (its face's, at its size): where its lines go (the C# host's
+    /// `AscentOf`; 0.9 of its size for a font not known).
+    pub fn ascent_of(&self, number: u32) -> f64 {
+        self.by_size.values().find(|e| e.number == number).map(|e| e.ascent).unwrap_or_else(|| self.font_size_of(number) * 0.9)
+    }
+
     /// The face a document font was made for.
     pub fn font_face_of(&self, number: u32) -> &str {
         self.by_size.iter().find(|(_, e)| e.number == number).map(|(k, _)| k.0.as_str()).unwrap_or("")
     }
 
     fn create_font(&mut self, face: &str, size: f64, used: impl Iterator<Item = u32>) -> Result<(), CoreError> {
+        // A font's pixel size stays positive: a text or strut of size 0 (document ABI 40) is set in the face's 1 px font,
+        // which the core scales by 0 (as key_of keys it).
+        let size = size.max(1.0);
         // Measured at the font the browser makes for the size (platform_size), set at the size itself: the core scales
         // nothing.
         let measured = platform_size(size);
@@ -290,12 +361,14 @@ impl Document {
             unsafe { core::lf_ui_text_font_destroy(old.font) };
             old.nodes
         });
-        self.by_size.insert(key, FontEntry { size, font, number, characters, nodes: nodes.unwrap_or_default() });
+        self.by_size.insert(key, FontEntry { size, ascent: ascent.abs(), font, number, characters, nodes: nodes.unwrap_or_default() });
         Ok(())
     }
 
+    // A text's or strut's font: its face at its size, a size of 0 (CSS font-size: 0, document ABI 40) the face's 1 px
+    // font (the C# LilyDocument.KeyOf and StrutKey).
     fn key_of(t: &TextStyle) -> (String, u64) {
-        (t.face.clone(), t.font_size.to_bits())
+        (t.face.clone(), t.font_size.max(1.0).to_bits())
     }
 
     fn append_text(&mut self, s: &str) -> (u32, u32) {
@@ -369,11 +442,27 @@ impl Document {
             style.set_u32(576, if t.line_height == 0.0 { LINE_HEIGHT_NORMAL } else { 1 });
             style.set_f64(528, t.letter_spacing);
         };
+        // A line height the page gave as a length sent as a length (document ABI 11's LF_UI_LINE_HEIGHT_LENGTH), not as its
+        // ratio to the font size: the core rounds a length to 1/64 px and a number as Chromium's float percent, as Edge does
+        // (the ratio the text style carries multiplied back; the C# host's 529e75d5, `LineHeightAsLength`).
+        let as_length = |style: &mut Style, unit: u32| -> bool {
+            if unit != LINE_HEIGHT_LENGTH {
+                return false;
+            }
+            let length = style.f64_at(520) * style.f64_at(512);
+            style.set_f64(520, length);
+            style.set_u32(576, LINE_HEIGHT_LENGTH);
+            true
+        };
         if node.line_break {
             let strut = node.strut.clone();
+            let unit = node.style.line_height_unit();
             let number = strut.as_ref().and_then(|s| self.by_size.get(&Self::key_of(s)).map(|e| e.number));
             match (number, strut.as_ref()) {
-                (Some(number), Some(s)) => set_strut(&mut style, number, Some(s)),
+                (Some(number), Some(s)) => {
+                    set_strut(&mut style, number, Some(s));
+                    as_length(&mut style, unit);
+                }
                 _ => set_strut(&mut style, 0, None),
             }
             style.set_u32(0, DISPLAY_INLINE);
@@ -382,25 +471,33 @@ impl Document {
             && let Some(&(width, height)) = node.natural.as_deref()
             && node.children.is_empty()
         {
-            // A replaced element: a leaf the core measures by its natural size, its ratio the style's; it has no text
-            // fields (white space, alignment and line height are its lines', and it has none).
+            // A replaced element: a leaf the core measures by its natural size, its ratio the style's, and sizes as CSS
+            // sizes replaced boxes (document ABI 35); it has no text fields (white space, alignment and line height are
+            // its lines', and it has none).
             let ratio = style.f64_at(64);
             let key = self.natural_key(width, height, ratio);
-            style.set_u32(440, CONTENT_MEASURED);
+            style.set_u32(440, CONTENT_REPLACED);
             style.set_u32(448, key as u32);
             style.set_u32(452, (key >> 32) as u32);
             style.set_u32(568, 0);
             style.set_u32(572, 0);
             style.set_u32(576, 0);
+            style.clear_text_indent();
         } else if node.text.is_none()
             && let Some(strut) = node.strut.clone()
             && let Some(number) = self.by_size.get(&Self::key_of(&strut)).map(|e| e.number)
         {
+            // The box's own font: its lines' strut, or an inline box's content area (a size of 0 included, document
+            // ABI 40: its font is the face's 1 px one, scaled by 0).
             let unit = page.nodes[n].style.line_height_unit();
             set_strut(&mut style, number, Some(&strut));
-            if strut.line_height == 0.0 && unit != LINE_HEIGHT_NORMAL {
+            if !as_length(&mut style, unit) && strut.line_height == 0.0 && unit != LINE_HEIGHT_NORMAL {
                 style.set_u32(576, unit);
             }
+        } else if node.text.is_none() {
+            // A box sent without a font has no lines of its own to indent (document ABI 38: the indent goes with the strut
+            // fields; the core refuses text fields on a box without one).
+            style.clear_text_indent();
         }
         let node = &page.nodes[n];
         let label = node.label.clone().filter(|l| !l.is_empty());
@@ -447,7 +544,7 @@ impl Document {
             style.set_f64(520, text_style.line_height);
             style.set_u32(576, if text_style.line_height == 0.0 { LINE_HEIGHT_NORMAL } else { 1 });
             style.set_f64(528, text_style.letter_spacing);
-            if text_style.line_height == 0.0 && unit != LINE_HEIGHT_NORMAL {
+            if !as_length(&mut style, unit) && text_style.line_height == 0.0 && unit != LINE_HEIGHT_NORMAL {
                 style.set_u32(576, unit);
             }
         }
@@ -578,11 +675,18 @@ impl Document {
     }
 
     fn apply_batch(&mut self, ops: &[Op], ids: &mut [NodeId]) -> Result<(), (String, Option<u32>)> {
-        self.apply_batch_moving(ops, ids, true)
+        // A document built or its tree changed: what was sent of positions is forgotten (each node's next Position patch
+        // counts as one that may reorder).
+        self.sent_position.clear();
+        self.apply_batch_moving(ops, ids, true, true)
     }
 
-    /// A batch; `moves`: whether it may move boxes (false for one that only recolours).
-    fn apply_batch_moving(&mut self, ops: &[Op], ids: &mut [NodeId], moves: bool) -> Result<(), (String, Option<u32>)> {
+    /// A batch; `reorders`: whether it may change the painting order, `moves`: whether it may move boxes (both false for
+    /// one that only recolours; `reorders` false too for one that only turns transformations).
+    fn apply_batch_moving(&mut self, ops: &[Op], ids: &mut [NodeId], reorders: bool, moves: bool) -> Result<(), (String, Option<u32>)> {
+        if reorders {
+            self.order_revision += 1;
+        }
         if moves {
             self.geometry_revision += 1;
         }
@@ -710,6 +814,20 @@ impl Document {
     /// The boxes' revision: changed by every batch that may move them, not by one that only recolours.
     pub fn geometry_revision(&self) -> u64 {
         self.geometry_revision
+    }
+
+    /// The painting order's revision: changed by every batch that may reorder the page, not by one that only recolours
+    /// or turns transformations.
+    pub fn order_revision(&self) -> u64 {
+        self.order_revision
+    }
+
+    // Whether a node sent again under Position keeps the position scheme, z-index and transformed-or-not it was last sent
+    // with (only its transformation's numbers changed); notes what it is sent with now.
+    fn same_paint_position(&mut self, page: &Page, n: usize) -> bool {
+        let node = &page.nodes[n];
+        let now = (node.style.paint_position(), node.z_index);
+        self.sent_position.insert(self.ids[n], now) == Some(now)
     }
 
     /// The core's document revision as it is now (a probe of its scene, nothing read).
@@ -940,7 +1058,20 @@ impl Document {
         let mut pending = std::mem::take(&mut self.pending);
         self.pending_index.clear();
         const COLOURS: u32 = field::RGBA | field::TEXT_RGBA | field::BORDER_RGBA;
-        let moves = pending.iter().any(|(_, p)| p.fields & !COLOURS != 0 || p.semantics != 0);
+        // What a batch may patch without changing the painting order: colours, corners, a text's content.
+        const PAINT_ONLY: u32 = COLOURS | field::RADII | field::CONTENT;
+        // A transformation that only changes its numbers (a spinner turning: the box stays transformed, at the same
+        // position scheme and z-index) neither reorders the paint nor moves a box: the plan and the boxes read hold
+        // (the C# host's a0c04e7e). Every frame of a page's running animations otherwise planned its whole paint again.
+        let (mut reorders, mut moves) = (false, false);
+        for (n, p) in &pending {
+            let mut fields = p.fields;
+            if fields & field::POSITION != 0 && self.same_paint_position(page, *n) {
+                fields &= !field::POSITION;
+            }
+            reorders |= fields & !PAINT_ONLY != 0 || p.semantics != 0;
+            moves |= fields & !COLOURS != 0 || p.semantics != 0;
+        }
         // Colours only, on a list read and current: drawn from here with them (see refresh_paint), and kept from the core
         // until a batch that does more.
         let current = self.paint_revision != u64::MAX && (self.paint_revision == self.revision || self.recolour_current);
@@ -1005,7 +1136,7 @@ impl Document {
             });
         }
         let places: Vec<usize> = ops.iter().map(|op| self.nodes_by_id.get(&op.target.id).copied().unwrap_or(usize::MAX)).collect();
-        self.apply_batch_moving(&ops, &mut [], moves).map_err(|e| {
+        self.apply_batch_moving(&ops, &mut [], reorders, moves).map_err(|e| {
             let which = e.1.and_then(|i| places.get(i as usize)).map(|p| format!(" (node {p})")).unwrap_or_default();
             CoreError(format!("{}{which}", e.0))
         })?;
@@ -1021,16 +1152,21 @@ impl Document {
     }
 
     pub fn refresh_paint(&mut self) -> Result<(), CoreError> {
-        if self.paint_revision == self.revision {
+        // A box scrolled since (`scroll`): the list is read again, the document's revision having stayed.
+        let scrolled = std::mem::take(&mut self.scrolled_since_read);
+        if !scrolled && self.paint_revision == self.revision {
             return Ok(());
         }
         // Only colours changed since the list was read (a hover's), and nothing else in the core: the list stands, drawn
         // with them. Reading a big page's list again walked its whole document in the core, all of it back in memory.
-        if self.recolour_current && self.core_revision() == self.revision {
+        if !scrolled && self.recolour_current && self.core_revision() == self.revision {
             return Ok(());
         }
-        self.recolour_current = false;
-        self.recoloured.clear();
+        // Read again for a scroll alone, the colours given since and held from the core still stand over it.
+        if !(scrolled && self.recolour_current && self.core_revision() == self.revision) {
+            self.recolour_current = false;
+            self.recoloured.clear();
+        }
         self.filled = None;
         let mut info = core::PaintInfo::default();
         let read = |doc: &mut Document, info: &mut core::PaintInfo| unsafe {
@@ -1062,7 +1198,43 @@ impl Document {
         self.paint.truncate(info.command_count as usize);
         self.glyphs.truncate(info.glyph_count as usize);
         self.paint_revision = self.revision;
+        self.paint_reads += 1;
         Ok(())
+    }
+
+    /// How many times the display list was read: what the view's plan and the text's lines were made from (the list
+    /// read again at the same revision after a box scrolled).
+    pub fn paint_read(&self) -> u64 {
+        self.paint_reads
+    }
+
+    /// Scrolls a scroll container of the page (document ABI 18) to (`x`, `y`), clamped to how far it scrolls: hit-testing
+    /// in the core and the display list then see its content moved (the scene and `box_of` keep the boxes where they are
+    /// laid out). Its state after; None for a node with no box. The C# `LilyDocument.Scroll`.
+    pub fn scroll(&mut self, n: usize, x: f64, y: f64) -> Option<core::Scroll> {
+        let id = *self.ids.get(n)?;
+        let entry = core::Scroll { node: id, x, y, max_x: 0.0, max_y: 0.0 };
+        let mut state = core::Scroll::default();
+        let mut out = core::PointerResult::default();
+        // SAFETY: one entry and room for one state, as passed.
+        let status = unsafe { core::lf_ui_document_set_scroll(self.doc, &entry, 1, &mut state, 1, &mut out) };
+        if status != core::OK || state.node == core::NodeId::default() {
+            return None;
+        }
+        // The commands' places changed, not their order: the list is read again (the plan holds while its shape does).
+        self.scrolled_since_read = true;
+        Some(state)
+    }
+
+    /// A scroll container's state: where it is scrolled and how far it scrolls (zeros for a box that does not); None for a
+    /// node with no box. The C# `LilyDocument.ScrollStateOf`.
+    pub fn scroll_state(&self, n: usize) -> Option<core::Scroll> {
+        let id = *self.ids.get(n)?;
+        let mut state = core::Scroll::default();
+        let mut out = core::PointerResult::default();
+        // SAFETY: one node and room for one state, as passed.
+        let status = unsafe { core::lf_ui_document_scroll_states(self.doc, &id, 1, &mut state, 1, &mut out) };
+        (status == core::OK && state.node != core::NodeId::default()).then_some(state)
     }
 
     /// The committed scene, in painter order: every node's border box.
@@ -1212,9 +1384,16 @@ impl Document {
         }
     }
 
-    /// How far a character advances in a text leaf: its face at its size, plus its letter spacing.
-    pub fn advance(&mut self, t: &TextStyle, c: char) -> f64 {
-        self.fonts.metrics(&t.face).and_then(|f| f.advance(c as u32, platform_size(t.font_size))).unwrap_or(0.0) + t.letter_spacing
+    /// How far a character advances in a text leaf, as the core measures it: its face at its size, its letter spacing
+    /// (after every character, spaces included) and, after a space or a no-break space, its word spacing (document ABI
+    /// 38).
+    pub fn advance(&mut self, t: &TextStyle, word_spacing: f64, c: char) -> f64 {
+        let own = if t.font_size > 0.0 {
+            self.fonts.metrics(&t.face).and_then(|f| f.advance(c as u32, platform_size(t.font_size))).unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        own + t.letter_spacing + if c == ' ' || c == '\u{A0}' { word_spacing } else { 0.0 }
     }
 
     /// The height of one line, measured by the core.

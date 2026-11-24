@@ -5,6 +5,7 @@
 use std::time::Instant;
 
 use crate::page::Control;
+use crate::scrollbar::Geometry;
 use crate::selection::{Line, Place, TextSelection};
 use crate::style::{
     DISPLAY_FLEX, DISPLAY_GRID, DISPLAY_INLINE, DISPLAY_INLINE_BLOCK, DISPLAY_INLINE_FLEX, DISPLAY_INLINE_GRID,
@@ -20,6 +21,35 @@ pub enum PointerKind {
     Up,
     /// The wheel: `notches` positive scroll down.
     Scroll,
+    /// A precise scroll (a trackpad, a Magic Mouse): `notches` is pixels, positive scroll down, applied at once and
+    /// never animated (the system's momentum carries it on). See `View::precise_scroll`.
+    Pixels,
+}
+
+/// The scroller a precise gesture is latched to, from its first movement to the next gesture (macOS latches a gesture,
+/// its momentum included, to the scroller it began over).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScrollLatch {
+    Window,
+    Field(usize),
+}
+
+/// A pinch's phases as bits (`View::pinch`): the fingers began, moved, lifted.
+pub mod pinch_phase {
+    pub const BEGAN: u8 = 1;
+    pub const CHANGED: u8 = 2;
+    pub const ENDED: u8 = 4;
+}
+
+/// window_scroll_event's phase codes (the fingers' gesture and the momentum's).
+pub mod scroll_phase {
+    pub const NONE: u8 = 0;
+    pub const MAY_BEGIN: u8 = 1;
+    pub const BEGAN: u8 = 2;
+    pub const CHANGED: u8 = 3;
+    pub const STATIONARY: u8 = 4;
+    pub const ENDED: u8 = 5;
+    pub const CANCELLED: u8 = 6;
 }
 
 /// A pointer event in window coordinates.
@@ -300,6 +330,17 @@ fn distance(a: (f32, f32), b: (f32, f32)) -> f32 {
 impl View {
     /// A pointer event; returns whether the view used it. `cursor` is what the pointer looks like afterwards.
     pub fn pointer(&mut self, host: &mut dyn Host, e: Pointer) -> bool {
+        // Zoomed: the pointer in the page's units (the window's corner fixed).
+        let mut e = e;
+        if self.zoom != 1.0 {
+            e.x = self.bounds.x + (e.x - self.bounds.x * self.zoom) / self.zoom;
+            e.y = self.bounds.y + (e.y - self.bounds.y * self.zoom) / self.zoom;
+        }
+        // Ctrl and the wheel: the next zoom level (as Chromium; the page does not scroll).
+        if e.kind == PointerKind::Scroll && self.ctrl && self.options.zoom_enabled && e.notches != 0.0 {
+            self.zoom_step(if e.notches < 0.0 { 1 } else { -1 });
+            return true;
+        }
         // The text's lines for a press, a release or a drag (a move over the page needs none: the text cursor is found from
         // the text commands' boxes; measuring every line of a big page at each move brought all of it back in memory).
         if e.kind != PointerKind::Move || self.selecting || self.field_selecting {
@@ -312,8 +353,16 @@ impl View {
         if self.field_wheel(&e, local) {
             return true;
         }
+        // A scrolling box's bars: their thumbs dragged, their arrows and tracks pressed.
+        if self.box_bar_pointer(&e) {
+            return true;
+        }
         // The wheel scrolls the innermost page under the pointer that can scroll that way: an iframe's first.
         if e.kind == PointerKind::Scroll && self.iframe_pointer(host, &e, local) {
+            return true;
+        }
+        // Then a box of the page that scrolls (overflow: auto, scroll), the innermost that can go that way.
+        if matches!(e.kind, PointerKind::Scroll | PointerKind::Pixels) && self.box_wheel(local, e.notches as f64, e.kind == PointerKind::Pixels, false) {
             return true;
         }
         if self.scroll_pointer(&e, local) {
@@ -329,6 +378,10 @@ impl View {
             return true;
         }
         let over = self.hit_at(local.0, local.1);
+        // Where the keys scroll from: the node pressed, up to the page (Chromium's scroller of the last click).
+        if e.kind == PointerKind::Down && e.button == 0 {
+            self.keys_scroll_from = self.deepest_at(local.0, local.1);
+        }
         // Over an iframe the host shows itself (a web view): its page's pointer.
         if let Some(frame) = self.deepest_at(local.0, local.1)
             && self.page.nodes[frame].tag.as_deref() == Some("iframe")
@@ -531,7 +584,7 @@ impl View {
     /// text commands' boxes (the C# LilyTextSelection.Over).
     fn over_text(&self, x: f32, y: f32) -> bool {
         let origin = (self.bounds.x, self.bounds.y);
-        if self.selection.is_current(self.doc.paint_revision(), origin) {
+        if self.selection.is_current(self.doc.paint_read(), origin) {
             return self.selection.over(&self.page, x, y);
         }
         self.doc.paint.iter().any(|c| {
@@ -558,11 +611,196 @@ impl View {
         CursorShape::Keyword(keyword)
     }
 
+    /// The wheel over a box that scrolls (the C# host's `BoxWheel`, 90a02fdd): the innermost under the pointer that can
+    /// still go that way moves (a notch as the window's: lines, or a share of its scrollport; a precise scroll's pixels as
+    /// they come), the others and the page staying; at its end, the next one out (scroll chaining, as Chromium).
+    /// `across`: `amount` is sideways. A precise gesture latched to the window stays there.
+    pub(crate) fn box_wheel(&mut self, local: (f32, f32), amount: f64, pixels: bool, across: bool) -> bool {
+        if amount == 0.0 || pixels && self.scroll_latch == Some(ScrollLatch::Window) {
+            return false;
+        }
+        let mut at = self.deepest_at(local.0, local.1);
+        while let Some(n) = at {
+            if n == self.page.root() {
+                break;
+            }
+            at = self.page.nodes[n].parent;
+            if !self.user_scrolls(n) {
+                continue;
+            }
+            let Some(state) = self.doc.scroll_state(n) else { continue };
+            if state.max_x <= 0.0 && state.max_y <= 0.0 {
+                continue;
+            }
+            let port = self.scrollports.get(&n).map_or(self.bounds, |p| p.0);
+            let delta = if pixels {
+                amount
+            } else {
+                self.options.behavior.wheel_delta(amount, if across { port.w } else { port.h } as f64)
+            };
+            let (x, y) = if across {
+                ((state.x + delta).clamp(0.0, state.max_x), state.y)
+            } else {
+                (state.x, (state.y + delta).clamp(0.0, state.max_y))
+            };
+            if x == state.x && y == state.y {
+                continue;
+            }
+            self.doc.scroll(n, x, y);
+            if let Some((down, sideways)) = self.box_bars.get_mut(&n) {
+                down.touch();
+                sideways.touch();
+            }
+            return true;
+        }
+        false
+    }
+
+    /// An arrow, Page Up or Down, Home or End on a box that scrolls (the C# host's `BoxKey`, b81b94c1): the innermost
+    /// around the last pressed node (or the focused one, after Tab) that can still go that way moves (a step, a page of
+    /// its scrollport, to an end); false when none can.
+    fn box_key(&mut self, key: i32) -> bool {
+        use keys::*;
+        let mut at = self.keys_scroll_from.filter(|&n| n < self.page.nodes.len()).or_else(|| self.doc.focused().0);
+        while let Some(n) = at {
+            if n == self.page.root() {
+                break;
+            }
+            at = self.page.nodes[n].parent;
+            if !self.user_scrolls(n) {
+                continue;
+            }
+            let Some(state) = self.doc.scroll_state(n).filter(|s| s.max_y > 0.0) else { continue };
+            let b = &self.options.behavior;
+            let page = self.scrollports.get(&n).map_or(self.bounds.h, |p| p.0.h) as f64 * b.page_fraction;
+            let y = match key {
+                DOWN => state.y + b.arrow_step,
+                UP => state.y - b.arrow_step,
+                PAGE_DOWN => state.y + page,
+                PAGE_UP => state.y - page,
+                HOME => 0.0,
+                _ => state.max_y,
+            }
+            .clamp(0.0, state.max_y);
+            if y == state.y {
+                continue;
+            }
+            self.doc.scroll(n, state.x, y);
+            if let Some(bars) = self.box_bars.get_mut(&n) {
+                bars.0.touch();
+            }
+            return true;
+        }
+        false
+    }
+
+    /// The pointer on a scrolling box's bars, as on the window's (the C# host's `BoxBarPointer`): its thumb dragged (the
+    /// box following it), an arrow a step, the track a page of the box towards the pointer; over a bar, the bar lights up
+    /// and the page's hover is left.
+    fn box_bar_pointer(&mut self, e: &Pointer) -> bool {
+        if !matches!(e.kind, PointerKind::Down | PointerKind::Move | PointerKind::Up) {
+            return false;
+        }
+        let p = (e.x, e.y);
+        let inside = |r: &crate::draw::Rect| r.w > 0.0 && r.h > 0.0 && r.contains(p.0, p.1);
+        if let Some((n, across, from, scroll)) = self.box_drag {
+            if e.kind == PointerKind::Move {
+                let at = self.box_geometry.iter().find(|g| g.0 == n).copied();
+                if let (Some((_, upright, sideways, _)), Some(now)) = (at, self.doc.scroll_state(n)) {
+                    let g = if across { sideways } else { upright };
+                    let room = if across { g.bar.w - g.up.w - g.down.w - g.thumb.w } else { g.bar.h - g.up.h - g.down.h - g.thumb.h };
+                    let max = if across { now.max_x } else { now.max_y };
+                    let to = scroll + ((if across { p.0 } else { p.1 }) - from) as f64 * if room > 0.0 { max / room as f64 } else { 0.0 };
+                    self.doc.scroll(n, if across { to } else { now.x }, if across { now.y } else { to });
+                    if let Some(bars) = self.box_bars.get_mut(&n) {
+                        if across { bars.1.touch() } else { bars.0.touch() }
+                    }
+                }
+            } else if e.kind == PointerKind::Up && e.button == 0 {
+                if let Some(bars) = self.box_bars.get_mut(&n) {
+                    (bars.0.dragging, bars.1.dragging) = (false, false);
+                }
+                self.box_drag = None;
+            }
+            return true;
+        }
+        // The bar under the pointer: the last drawn over it.
+        let mut hit = None;
+        for &(n, upright, sideways, port) in &self.box_geometry {
+            if upright.shown && inside(&upright.bar) {
+                hit = Some((n, false, upright, port));
+            } else if sideways.shown && inside(&sideways.bar) {
+                hit = Some((n, true, sideways, port));
+            }
+        }
+        if e.kind == PointerKind::Move {
+            for (&n, (down, sideways)) in self.box_bars.iter_mut() {
+                let on = hit.filter(|h| h.0 == n);
+                let over_down = on.is_some_and(|h| !h.1);
+                let over_across = on.is_some_and(|h| h.1);
+                let arrow = |g: &Geometry| if inside(&g.up) { -1 } else if inside(&g.down) { 1 } else { 0 };
+                (down.hot, down.over_thumb) = (over_down, over_down && on.is_some_and(|h| inside(&h.2.thumb)));
+                (sideways.hot, sideways.over_thumb) = (over_across, over_across && on.is_some_and(|h| inside(&h.2.thumb)));
+                down.over_arrow = if over_down { on.map_or(0, |h| arrow(&h.2)) } else { 0 };
+                sideways.over_arrow = if over_across { on.map_or(0, |h| arrow(&h.2)) } else { 0 };
+                if over_down {
+                    down.touch();
+                } else if over_across {
+                    sideways.touch();
+                }
+            }
+            if hit.is_none() {
+                return false;
+            }
+            self.hover(None);
+            self.cursor = CursorShape::Default;
+            return true;
+        }
+        let Some((n, across, g, port)) = hit else { return false };
+        if e.kind == PointerKind::Down
+            && e.button == 0
+            && let Some(state) = self.doc.scroll_state(n)
+        {
+            let along = if across { p.0 } else { p.1 };
+            let from = if across { state.x } else { state.y };
+            if inside(&g.thumb) {
+                if let Some(bars) = self.box_bars.get_mut(&n) {
+                    if across { bars.1.dragging = true } else { bars.0.dragging = true }
+                }
+                self.box_drag = Some((n, across, along, from));
+                return true;
+            }
+            let delta = if inside(&g.up) || inside(&g.down) {
+                (if inside(&g.up) { -1.0 } else { 1.0 }) * self.options.behavior.arrow_step
+            } else {
+                // The track: a page of the box towards the pointer, as a browser does.
+                (if along < (if across { g.thumb.x } else { g.thumb.y }) { -1.0 } else { 1.0 })
+                    * (if across { port.w } else { port.h }) as f64
+                    * self.options.behavior.page_fraction
+            };
+            self.doc.scroll(n, if across { from + delta } else { state.x }, if across { state.y } else { from + delta });
+            if let Some(bars) = self.box_bars.get_mut(&n) {
+                if across { bars.1.touch() } else { bars.0.touch() }
+            }
+        }
+        true
+    }
+
     /// The wheel, and the scrollbar's arrows, thumb and track.
     fn scroll_pointer(&mut self, e: &Pointer, local: (f32, f32)) -> bool {
         let g = self.bar_geometry();
         let p = (e.x, e.y);
         let on_bar = g.shown && g.bar.contains(p.0, p.1);
+        // The sideways bar (a page wider than its window).
+        let gx = self.hbar_geometry();
+        let on_hbar = gx.shown && gx.bar.contains(p.0, p.1) && !on_bar;
+        let arrow_x = if gx.up.contains(p.0, p.1) {
+            -1
+        } else if gx.down.contains(p.0, p.1) {
+            1
+        } else {
+            0
+        };
         let arrow = if g.up.contains(p.0, p.1) {
             -1
         } else if g.down.contains(p.0, p.1) {
@@ -574,6 +812,43 @@ impl View {
             PointerKind::Scroll if self.scrolls() => {
                 let delta = self.options.behavior.wheel_delta(e.notches as f64, self.bounds.h as f64);
                 self.scroll_by(delta, true);
+                true
+            }
+            PointerKind::Pixels if self.scrolls() => {
+                if self.scroll_latch.is_none() {
+                    self.scroll_latch = Some(ScrollLatch::Window);
+                }
+                // As the fingers move: at once, from where the page is (a wheel's animation still running stops), on the
+                // elastic band past an end.
+                self.scroll_pixels(e.notches);
+                true
+            }
+            PointerKind::Down if e.button == 0 && on_hbar => {
+                if arrow_x != 0 {
+                    self.hbar.pressed_arrow = arrow_x;
+                    self.arrow_pressed_x = Instant::now();
+                    self.arrow_repeated_x = self.arrow_pressed_x;
+                    self.set_scroll_x(self.scroll_x + arrow_x as f32 * self.options.behavior.arrow_step as f32);
+                } else if gx.thumb.contains(p.0, p.1) {
+                    self.hbar.dragging = true;
+                    self.drag_start_x = local.0;
+                    self.drag_start_scroll_x = self.scroll_x;
+                } else {
+                    // The track: a page to the left or the right.
+                    let page = self.bounds.w * self.options.behavior.page_fraction as f32;
+                    self.set_scroll_x(self.scroll_x + if p.0 < gx.thumb.x { -page } else { page });
+                }
+                true
+            }
+            PointerKind::Move if self.hbar.dragging => {
+                let room = gx.bar.w - gx.up.w - gx.down.w - gx.thumb.w;
+                let max = self.max_scroll_x();
+                self.set_scroll_x(self.drag_start_scroll_x + (local.0 - self.drag_start_x) * if room > 0.0 { max / room } else { 0.0 });
+                true
+            }
+            PointerKind::Up if e.button == 0 && (self.hbar.dragging || self.hbar.pressed_arrow != 0) => {
+                self.hbar.dragging = false;
+                self.hbar.pressed_arrow = 0;
                 true
             }
             PointerKind::Down if e.button == 0 && on_bar => {
@@ -610,7 +885,13 @@ impl View {
                 self.bar.hot = on_bar;
                 self.bar.over_thumb = on_bar && g.thumb.contains(p.0, p.1);
                 self.bar.over_arrow = if on_bar { arrow } else { 0 };
-                if on_bar {
+                self.hbar.hot = on_hbar;
+                self.hbar.over_thumb = on_hbar && gx.thumb.contains(p.0, p.1);
+                self.hbar.over_arrow = if on_hbar { arrow_x } else { 0 };
+                if on_hbar {
+                    self.hbar.touch();
+                }
+                if on_bar || on_hbar {
                     self.bar.touch();
                     self.hover(None);
                     self.cursor = CursorShape::Default;
@@ -951,19 +1232,34 @@ impl View {
     // ---- Fields ----
 
     fn field_wheel(&mut self, e: &Pointer, local: (f32, f32)) -> bool {
-        if e.kind != PointerKind::Scroll {
+        let pixels = e.kind == PointerKind::Pixels;
+        if e.kind != PointerKind::Scroll && !pixels {
             return false;
         }
-        let Some(n) = self.field_node_of(self.deepest_at(local.0, local.1)) else { return false };
+        // A precise gesture latched to the window, or to a field, stays there (the pointer may cross other fields).
+        let latched = if pixels { self.scroll_latch } else { None };
+        let n = match latched {
+            Some(ScrollLatch::Window) => return false,
+            Some(ScrollLatch::Field(n)) => n,
+            None => {
+                let Some(n) = self.field_node_of(self.deepest_at(local.0, local.1)) else { return false };
+                n
+            }
+        };
         if !self.fields.get(&n).is_some_and(|f| f.multiline()) {
             return false;
         }
         let max = self.field_max_scroll_y(n);
         let now = self.field_scroll_y.get(&n).copied().unwrap_or(0.0);
         let height = self.field_inner(n, true).map(|r| r.h).unwrap_or(0.0);
-        let next = (now + self.options.behavior.wheel_delta(e.notches as f64, height as f64) as f32).clamp(0.0, max);
+        let delta = if pixels { e.notches } else { self.options.behavior.wheel_delta(e.notches as f64, height as f64) as f32 };
+        let next = (now + delta).clamp(0.0, max);
         if next == now {
-            return false;
+            // Latched to it, the field keeps the gesture even at its end.
+            return latched.is_some();
+        }
+        if pixels {
+            self.scroll_latch = Some(ScrollLatch::Field(n));
         }
         self.field_scroll_y.insert(n, next);
         true
@@ -1082,8 +1378,19 @@ impl View {
         }
         let shift = mods & MOD_SHIFT != 0;
         let command = mods & (MOD_CONTROL | MOD_SUPER) != 0;
+        // Ctrl + and -, Ctrl 0 (Cmd on a Mac too): the page's zoom, as Chromium.
+        let zoom_keys = if cfg!(target_os = "macos") { MOD_CONTROL | MOD_SUPER } else { MOD_CONTROL };
+        if self.options.zoom_enabled && mods & zoom_keys != 0 && matches!(key, 61 | 45 | 48 | 334 | 333 | 320) {
+            if matches!(key, 48 | 320) {
+                self.set_zoom(1.0);
+            } else {
+                self.zoom_step(if matches!(key, 61 | 334) { 1 } else { -1 });
+            }
+            return;
+        }
         match key {
             TAB => {
+                self.keys_scroll_from = None;
                 self.doc.move_focus(shift);
             }
             ENTER | KP_ENTER | SPACE if action == PRESS => {
@@ -1097,6 +1404,8 @@ impl View {
                     self.swallow_text = true;
                 }
             }
+            // A box that scrolls, around the focus or the last press, before the page.
+            DOWN | UP | PAGE_DOWN | PAGE_UP | HOME | END if self.box_key(key) => {}
             DOWN | UP | PAGE_DOWN | PAGE_UP | HOME | END if self.scrolls() => {
                 let from = if self.motion.running { self.motion.target() } else { self.scroll_y as f64 };
                 let b = &self.options.behavior;

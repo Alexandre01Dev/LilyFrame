@@ -20,7 +20,8 @@ public sealed class FlexBehaviorTests
     [InlineData(JustifyContent.Center, 80, 100)]
     [InlineData(JustifyContent.SpaceBetween, 0, 180)]
     [InlineData(JustifyContent.SpaceAround, 40, 140)]
-    [InlineData(JustifyContent.SpaceEvenly, 53.33333333333333, 126.66666666666667)]
+    // 160 / 3 in 1/64 px, truncated (Chromium's layout unit).
+    [InlineData(JustifyContent.SpaceEvenly, 53.328125, 126.65625)]
     public void JustificationDistributesRemainingSpace(JustifyContent justify, double first, double second) {
         LayoutBox result = Flex(Container() with { JustifyContent = justify }, Leaf(20, 10), Leaf(20, 10));
         Equal(first, result.Children[0].Bounds.X);

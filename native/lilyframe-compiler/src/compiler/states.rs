@@ -245,7 +245,14 @@ impl Compilation {
             let parent = if is_root {
                 self.root_parent.clone()
             } else if let Some(p) = self.dom[element].parent.and_then(|p| self.computed.get(&p)) {
-                p.clone()
+                // As a parent, an element faded as a whole (group opacity) gives what is under it its values at opacity 1,
+                // as the build compiles it (the C# TryComputedOf).
+                let mut p = p.clone();
+                let animates = p.motion.as_ref().and_then(|m| m.animations.as_ref()).is_some_and(|l| self.animates_opacity(l));
+                if p.opacity < 1.0 || animates {
+                    p.opacity = 1.0;
+                }
+                p
             } else {
                 continue;
             };
@@ -296,6 +303,8 @@ impl Compilation {
         }
         let mut fields = 0u32;
         let mut changed = false;
+        // Its animations changed alone: reported, not counted (the C#'s Patched).
+        let mut animated = false;
         if self.tree[old].text.is_some() {
             // A field's own text is the field's.
             if self.tree[old].parent.is_some_and(|p| self.tree[p].field.is_some()) {
@@ -304,6 +313,7 @@ impl Compilation {
             if self.tree[old].text != self.tree[fresh].text || self.tree[old].text_style != self.tree[fresh].text_style {
                 let (text, text_style) = (self.tree[fresh].text.clone(), self.tree[fresh].text_style.clone());
                 self.tree[old].text = text;
+                self.tree[old].line_height_fixed = self.tree[fresh].line_height_fixed;
                 self.tree[old].text_style = text_style;
                 changed = true;
             }
@@ -325,6 +335,31 @@ impl Compilation {
             if self.tree[old].strut != self.tree[fresh].strut {
                 self.tree[old].strut = self.tree[fresh].strut.clone();
                 fields |= FIELD_CONTENT;
+            }
+            // Its group opacity (a state fading it; the host moves it over its opacity transition).
+            if self.tree[old].group_opacity != self.tree[fresh].group_opacity {
+                self.tree[old].group_opacity = self.tree[fresh].group_opacity;
+                changed = true;
+            }
+            // Its filter (a state changing it: img:hover { filter: none }), at once (filter transitions are not run).
+            if self.tree[old].filter != self.tree[fresh].filter || self.tree[old].background_clip != self.tree[fresh].background_clip {
+                (self.tree[old].filter, self.tree[old].background_clip) = (self.tree[fresh].filter, self.tree[fresh].background_clip);
+                changed = true;
+            }
+            // A state giving it animations or taking them away (CSS Animations 1 §3): the host starts the new ones, carries
+            // on those still listed and cancels the others; nothing to restyle, but the node is reported (its state's delta
+            // carries its animations).
+            let fresh_animations = self.tree[fresh].motion.as_ref().map(|m| (m.animations.clone(), m.animated_opacity));
+            let old_animations = self.tree[old].motion.as_ref().map(|m| (m.animations.clone(), m.animated_opacity));
+            let list = |m: &Option<(Option<Vec<crate::motion::Animation>>, Option<f64>)>| m.as_ref().and_then(|m| m.0.clone());
+            if !crate::motion::same_animations(list(&old_animations).as_deref(), list(&fresh_animations).as_deref()) {
+                let (animations, opacity) = fresh_animations.unwrap_or((None, None));
+                let motion = self.tree[old].motion.get_or_insert_with(Default::default);
+                (motion.animations, motion.animated_opacity) = (animations, opacity);
+                if **motion == crate::node::NodeMotion::default() {
+                    self.tree[old].motion = None;
+                }
+                animated = true;
             }
             // The after-change style's transitions are the ones that run (CSS Transitions 1 §3).
             let transitions = self.tree[fresh].motion.as_ref().and_then(|m| m.transitions.clone());
@@ -356,7 +391,7 @@ impl Compilation {
             self.tree[old].style = style.into();
             changed = true;
         }
-        if changed {
+        if changed || animated {
             patched.insert(old);
         }
         count + changed as usize
@@ -389,6 +424,8 @@ fn inherits_same(a: &Computed, b: &Computed) -> bool {
         && a.selection_background == b.selection_background
         && a.selection_text == b.selection_text
         && (a.underline_inherited || a.underline_own) == (b.underline_inherited || b.underline_own)
+        && (a.overline_inherited || a.overline_own) == (b.overline_inherited || b.overline_own)
+        && (a.line_through_inherited || a.line_through_own) == (b.line_through_inherited || b.line_through_own)
         && a.group_opacity() == b.group_opacity()
         && a.caret_color == b.caret_color
         && a.display == b.display
@@ -447,7 +484,10 @@ pub fn changes(a: &UiStyle, b: &UiStyle) -> u32 {
             || a.letter_spacing != b.letter_spacing
             || a.white_space != b.white_space
             || a.text_align != b.text_align
-            || a.line_height_unit != b.line_height_unit,
+            || a.line_height_unit != b.line_height_unit
+            || a.text_indent != b.text_indent
+            || a.word_spacing != b.word_spacing
+            || a.font_kerning != b.font_kerning,
     );
     bit(29, a.border_rgba != b.border_rgba);
     bit(30, a.radii != b.radii);

@@ -7,9 +7,9 @@ use super::{lower_invariant, Compilation};
 use crate::computed::Computed;
 use crate::css_parser::Declaration;
 use crate::html::ElementId;
-use crate::node::{Node, NodeId};
+use crate::node::{Control, Node, NodeId};
 use crate::ui::*;
-use crate::values::{collapse, collapse_in_line};
+use crate::values::{collapse, collapse_in_line, is_collapsible};
 use std::collections::HashSet;
 
 /// A counter (CSS Lists 3 §4): its name, its value, and the element whose end ends its scope.
@@ -18,6 +18,8 @@ pub struct Counter {
     pub name: String,
     pub scope_end: ElementId,
     pub value: i32,
+    /// What a list item steps it by (a reversed list's list-item counter: -1).
+    pub step: i32,
 }
 
 /// `int.TryParse(s, NumberStyles.AllowLeadingSign)`.
@@ -133,7 +135,7 @@ impl Compilation {
                     self.counters.remove(at);
                 }
             }
-            self.counters.push(Counter { name, scope_end, value });
+            self.counters.push(Counter { name, scope_end, value, step: 1 });
         }
         for (name, value) in counter_pairs(c.counter_increment.as_deref(), 1) {
             let at = self.innermost(&name, scope_end);
@@ -149,8 +151,225 @@ impl Compilation {
         if let Some(at) = self.counters.iter().rposition(|k| k.name == name) {
             return at;
         }
-        self.counters.push(Counter { name: name.to_string(), scope_end, value: 0 });
+        self.counters.push(Counter { name: name.to_string(), scope_end, value: 0, step: 1 });
         self.counters.len() - 1
+    }
+
+    /// The list-item counter (CSS Lists 3 §4.5, HTML's `ol start`, `reversed` and `li value`): a list resets it (unless its
+    /// own counter-reset names it), a list item steps it (unless its own counter-increment names it) and a value sets it.
+    /// A list item's number, for its marker; None for anything else.
+    pub(crate) fn list_item_counters(&mut self, element: ElementId, c: &Computed) -> Option<i32> {
+        let tag = self.dom[element].tag.clone();
+        if matches!(tag.as_str(), "ol" | "ul" | "menu" | "dir") && c.display != "none" && !names(c.counter_reset.as_deref(), "list-item") {
+            let e = &self.dom[element];
+            let reversed = tag == "ol" && e.has_attr("reversed");
+            let items = if reversed { self.dom.elements(element).filter(|&k| self.dom[k].tag == "li").count() as i32 } else { 0 };
+            let start = match e.attr("start").filter(|_| tag == "ol").and_then(|s| signed(s.trim())) {
+                Some(s) => s,
+                None if reversed => items,
+                None => 1,
+            };
+            let scope = e.parent.unwrap_or(element);
+            if let Some(at) = self.counters.iter().rposition(|k| k.name == "list-item") {
+                if self.counters[at].scope_end == scope {
+                    self.counters.remove(at);
+                }
+            }
+            let value = if reversed { start.wrapping_add(1) } else { start.wrapping_sub(1) };
+            self.counters.push(Counter { name: "list-item".into(), scope_end: scope, value, step: if reversed { -1 } else { 1 } });
+        }
+        if c.display != "list-item" {
+            return None;
+        }
+        let parent = self.dom[element].parent;
+        let at = self.innermost("list-item", parent.unwrap_or(element));
+        if !names(c.counter_increment.as_deref(), "list-item") {
+            self.counters[at].value = self.counters[at].value.wrapping_add(self.counters[at].step);
+        }
+        if parent.is_some_and(|p| self.dom[p].tag == "ol") {
+            if let Some(set) = self.dom[element].attr("value").and_then(|v| signed(v.trim())) {
+                self.counters[at].value = set;
+            }
+        }
+        Some(self.counters[at].value)
+    }
+
+    /// A list item's marker (CSS Lists 3 §3, as Chromium lays out `::marker`), in the item's font and colour (its `::marker`
+    /// rules over them): its number's text in its counter style with ". " after it, a string type or a `::marker` content
+    /// as it is, or a disc, a circle or a square drawn as Chromium draws them (a shape as wide as two thirds of the font's
+    /// ascent, plus one, halved; three halves of the rest of the ascent under the line's top). Outside, an inline-block of
+    /// no advance: a symbol starts two thirds of the ascent and 7 pixels before the item's content edge, a text ends at it;
+    /// inside, the first box of the item's line (a symbol then takes two thirds of the ascent and 13 pixels). None when it
+    /// has none (list-style-type: none, a type not known here: reported). The C# `Marker`.
+    pub(crate) fn marker(&mut self, element: ElementId, c: &Computed, number: i32, sink: &mut HashSet<String>) -> Option<NodeId> {
+        let mut p = Computed::inherit(c);
+        let mut content: Option<String> = None;
+        let declarations: Vec<Declaration> = match self.pseudo_of.get(&element) {
+            Some(all) => all.iter().filter(|d| d.0 == "marker").map(|d| (*d.1.declaration).clone()).collect(),
+            None => Vec::new(),
+        };
+        if !declarations.is_empty() {
+            let mut ignored = HashSet::new();
+            let mut not_drawn = HashSet::new();
+            let expanded = expand(declarations.clone(), &mut ignored, &mut self.warnings);
+            self.apply_declarations(&mut p, c, &expanded, &mut ignored, &mut not_drawn, false);
+            if let Some(given) = declarations.iter().rev().find(|d| d.property == "content") {
+                let value = given.value.trim();
+                if !matches!(lower_invariant(value).as_str(), "normal" | "initial" | "unset" | "inherit") {
+                    if value.eq_ignore_ascii_case("none") {
+                        return None;
+                    }
+                    content = Some(self.content(element, value, sink)?);
+                }
+            }
+        }
+        let ty = c.list_style_type.clone();
+        if !p.visible || content.is_none() && ty == "none" {
+            return None;
+        }
+        // Chromium's ::marker: white-space: pre, not selected with the text.
+        p.white_space = "pre".into();
+        p.selectable = false;
+        p.text_align = "start".into();
+        let face = self.face_of(&p);
+        let size = p.font_size;
+        let rtl = c.direction == "rtl";
+        let inside = c.list_inside;
+        if content.is_none() && matches!(ty.as_str(), "disc" | "circle" | "square") {
+            let ascent = self.options.font_ascent.as_ref().and_then(|f| f(&face, size)).unwrap_or(size * 0.9).round() as i32;
+            let offset = ascent * 2 / 3;
+            let width = (offset + 1) / 2;
+            let below = 3 * (ascent - offset) / 2;
+            // Its start and the room it takes on the line (none outside), its bottom margin putting it on the baseline.
+            let start = if inside { 0.0 } else { -(offset + 7) as f64 };
+            let advance = if inside { (offset + 13) as f64 } else { 0.0 };
+            let bottom = (ascent - below - width) as f64;
+            // A circle: a ring of 1 px about the square's edge, where Chromium strokes it (half a pixel off the grid: the
+            // host draws a marker unsnapped).
+            let ring = ty == "circle";
+            let side = if ring { (width + 1) as f64 } else { width as f64 };
+            let grown = if ring { 0.5 } else { 0.0 };
+            let color = super::build::fade(p.color, p.group_opacity());
+            let before = start - grown;
+            let after = advance - start - side + grown;
+            let shape = UiStyle {
+                display: UiDisplay::InlineBlock,
+                width: UiLength::Points(if ring { side - 2.0 } else { side }),
+                height: UiLength::Points(if ring { side - 2.0 } else { side }),
+                margin: UiEdgeLengths::new(
+                    UiLength::Points(if rtl { after } else { before }),
+                    UiLength::Points(0.0),
+                    UiLength::Points(if rtl { before } else { after }),
+                    UiLength::Points(bottom - grown),
+                ),
+                rgba: if ring { 0 } else { color },
+                border: if ring { UiEdges::new(1.0, 1.0, 1.0, 1.0) } else { UiEdges::default() },
+                border_rgba: if ring { color } else { 0 },
+                radii: if ty == "square" { UiCorners::default() } else { UiCorners::All(side / 2.0) },
+                ..UiStyle::initial()
+            };
+            let mut node = Node::new(shape);
+            node.name = Some("::marker".into());
+            node.selectable = false;
+            return Some(self.tree.add_node(node));
+        }
+        let text = match content {
+            Some(text) => Some(text),
+            None if ty.len() > 1 && ty.starts_with(['"', '\'']) => Some(unquoted(&ty)),
+            None => counter_text(number, &ty).map(|counted| counted + ". "),
+        };
+        let Some(text) = text else {
+            sink.insert(format!("list-style-type: {ty}"));
+            return None;
+        };
+        if text.is_empty() {
+            return None;
+        }
+        let text_width = self.options.text_width.as_ref().and_then(|f| f(&face, size, &text)).unwrap_or(text.encode_utf16().count() as f64 * size / 2.0);
+        let hang = if inside { 0.0 } else { -text_width };
+        let style = UiStyle {
+            display: UiDisplay::InlineBlock,
+            width: if inside { UiLength::Auto } else { UiLength::Points(text_width) },
+            margin: UiEdgeLengths::new(UiLength::Points(if rtl { 0.0 } else { hang }), UiLength::Points(0.0), UiLength::Points(if rtl { hang } else { 0.0 }), UiLength::Points(0.0)),
+            text_align: UiTextAlign::Start,
+            ..UiStyle::initial()
+        };
+        let mut node = Node::new(style);
+        node.name = Some("::marker".into());
+        node.strut = Some(Box::new(self.strut_of(&p)));
+        node.selectable = false;
+        let node = self.tree.add_node(node);
+        let leaf = self.text_leaf(&text, &p);
+        self.tree.add(node, &[leaf]);
+        Some(node)
+    }
+
+    /// A marker in its item's first line: before the first in-flow box of the item's lines, or of its first block's when
+    /// the line is there (`li > p`, a nested list), white space at the line's start left before it and out of its first
+    /// text; inside, before the first in-flow box of the item itself (a block after it then comes on a line of its own).
+    /// False when that line is not a block's lines (a flex, a grid, a table or a replaced box first). The C# `PlaceMarker`.
+    pub(crate) fn place_marker(&mut self, marker: NodeId, children: &mut Vec<NodeId>, inside: bool) -> bool {
+        let mut owner: Option<NodeId> = None;
+        loop {
+            let list: Vec<NodeId> = match owner {
+                None => children.clone(),
+                Some(o) => self.tree[o].children.clone(),
+            };
+            let mut at = 0;
+            let mut first: Option<NodeId> = None;
+            while at < list.len() {
+                let n = &self.tree[list[at]];
+                if matches!(n.style.position, UiPosition::Absolute | UiPosition::Fixed) || n.style.float != UiFloat::None || n.style.display == UiDisplay::None {
+                    at += 1;
+                    continue;
+                }
+                if n.text.as_deref().is_some_and(is_collapsible) && collapses(n) {
+                    at += 1;
+                    continue;
+                }
+                first = Some(list[at]);
+                break;
+            }
+            let in_line = first.is_none_or(|f| {
+                let n = &self.tree[f];
+                n.text.is_some()
+                    || n.line_break
+                    || matches!(n.style.display, UiDisplay::Inline | UiDisplay::InlineBlock | UiDisplay::InlineFlex | UiDisplay::InlineGrid | UiDisplay::InlineTable)
+            });
+            let block = first.is_some_and(|f| {
+                let n = &self.tree[f];
+                n.text.is_none()
+                    && n.image.is_none()
+                    && n.natural.is_none()
+                    && n.control == Control::None
+                    && n.field.is_none()
+                    && matches!(n.style.display, UiDisplay::Block | UiDisplay::FlowRoot)
+            });
+            if in_line || inside {
+                if let Some(f) = first {
+                    if collapses(&self.tree[f]) {
+                        if let Some(text) = self.tree[f].text.as_mut() {
+                            let trimmed = text.trim_start_matches([' ', '\t', '\n', '\r', '\x0C']);
+                            if trimmed.len() != text.len() {
+                                *text = trimmed.to_string();
+                            }
+                        }
+                    }
+                }
+                match owner {
+                    None => children.insert(at, marker),
+                    Some(o) => {
+                        self.tree[marker].parent = Some(o);
+                        self.tree[o].children.insert(at, marker);
+                    }
+                }
+                return true;
+            }
+            if !block {
+                return false;
+            }
+            owner = first;
+        }
     }
 
     /// counter(name[, style]) or counters(name, "separator"[, style]): the counters in scope; None when not readable.
@@ -265,6 +484,23 @@ impl Compilation {
         }
         Some(text)
     }
+}
+
+/// Whether a counter list names `name`.
+fn names(list: Option<&str>, name: &str) -> bool {
+    counter_pairs(list, 0).iter().any(|p| p.0 == name)
+}
+
+/// A CSS string's text, its escapes read.
+fn unquoted(value: &str) -> String {
+    let mut text = String::new();
+    read_string(value, 0, &mut text);
+    text
+}
+
+/// Whether a text leaf's white space collapses (normal, nowrap, pre-line: its spaces at a line's start go).
+fn collapses(leaf: &Node) -> bool {
+    matches!(leaf.style.white_space, UiWhiteSpace::Normal | UiWhiteSpace::NoWrap | UiWhiteSpace::PreLine)
 }
 
 /// "name [integer]? ..." into its pairs (the integer defaulting to `fallback`).

@@ -13,7 +13,7 @@ use crate::scrollbar::{ScrollbarKind, ScrollbarStyle};
 /// 29) and a list box's choice (tag 30).
 /// The format this reader takes (8: the core's style at document ABI 33, 824 bytes; 7 added the IFRAME record, tag 31;
 /// 6 and 7 still read, their 784-byte styles zero-extended).
-pub const VERSION: u32 = 10;
+pub const VERSION: u32 = 13;
 pub const OLDEST_VERSION: u32 = 6;
 
 /// A little-endian reader over a byte slice; every read is checked.
@@ -84,6 +84,11 @@ impl<'a> Reader<'a> {
     }
 
     /// How far the reader is in its slice.
+    /// Whether every byte was read.
+    pub fn at_end(&self) -> bool {
+        self.at >= self.data.len()
+    }
+
     pub fn position(&self) -> usize {
         self.at
     }

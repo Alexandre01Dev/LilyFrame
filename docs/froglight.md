@@ -129,15 +129,18 @@ What `froglight` does:
   frame being shown stretched; between frames it waits for input (`MsgWaitForMultipleObjectsEx`) and gives the working set back
   after two quiet seconds.
 
-## The bundle (`.lfb`, format 10)
+## The bundle (`.lfb`, format 13)
 
 All numbers are little-endian. A file is:
 
-- the magic `LFBUNDLE`, then the version (u32, 10: the core's style at document ABI 36, 904 bytes, its transformation
-  at 824; a text style's font size a double, fractional as CSS computes it; a replaced element's natural size, tag 28;
+- the magic `LFBUNDLE`, then the version (u32, 13: the core's style, 936 bytes at document ABI 40 (904 before ABI 38,
+  read zero-extended), its transformation at 824, its text-indent at 904, word spacing at 920, font-kerning at 928; a text style's font size a double, fractional as CSS computes it; a replaced element's natural size, tag 28;
   align normal as at ABI 24; a gauge, tag 29; a list box's choice, tag 30, and since 9 a checkbox's, radio button's and
   drop-down list's; an iframe, tag 31; a radio button's group, tag 32, and a label's `for`, tag 33, since 9; an
-  element's transitions, tag 34, and animations, tag 35, since 10; FrogLight reads 6 to 10, the 784-byte styles of 6
+  element's transitions, tag 34, and animations, tag 35, since 10, with their lengths since 11 and their fonts since 12;
+  an element's group opacity, tag 36, and a text leaf's fixed line height (FLAGS 16) since 12; every background layer
+  chained since 13; FrogLight reads 6 to 13
+  (an animation record of 11 read with its kinds renumbered, of 10 without lengths), the 784-byte styles of 6
   and 7 and the 824-byte ones of 8 and 9 zero-extended), then a reserved u32;
 - sections up to `END\0`. Each section is a 4-byte tag, a reserved u32, a u64 length, then its bytes. A reader skips
   any section it does not know.
@@ -170,9 +173,16 @@ More detail on the record-based sections:
   group and a label's `for` (UTF-8, `page::FormLink`), an element's transitions (a count, then each a property, its
   duration and delay in milliseconds and a timing function: a byte 0 linear and its points, 1 cubic-bezier and its four
   numbers, 2 steps and their count and position) and its animations (a byte saying whether its own opacity follows, it,
-  a count, then each its name, duration, delay, iterations, direction, fill, paused, the fields its keyframes give, and
-  its keyframes: offset, background, border and text colours, the ten numbers of the transformation, opacity, timing
-  function).
+  a count, then each its name, duration, delay, iterations, direction, fill, paused, the fields its keyframes give, the
+  lengths they move since 11 (an i32 count, then each kind as a byte: `lilyframe_compiler::motion::length`, numbered as
+  the C# `LilyTransitionRunner.Kind`: width 8 to the bottom-left radius 35 since 12, 4 to 31 in 11), and its keyframes:
+  offset, background, border and text colours, the ten numbers of the transformation, opacity, timing function, since
+  11 its lengths (an i32 count, then each unit and value, in the order of the kinds, or none), and since 12 its font (a
+  byte, then its size, line height as a multiple of it, and letter spacing)), an element's group opacity (a double).
+  An image record (a picture, a background) is its address (a gradient's is `lily-gradient:` and its normalized text),
+  whether it is a background, its size, position and repeat, its alpha, and since 13 a byte saying whether the layer
+  under it follows, then it.
+  A state whose only change is an element's animations has its delta too (the bundle writer goes by the nodes patched).
 - **Form controls** (format 6, as the C# host since lf-lily-desktop-host 46cc14d1): a list box's options are rows of
   boxes and texts in the records (a chosen one white on #767676); a click chooses one (Ctrl adds or takes one away in a
   multiple list), the arrows move the choice while it has the focus. A slider, a colour well, a progress bar and a meter
@@ -292,31 +302,178 @@ the script); the real `frog add lilyframe_webview` / `frog remove` turn it on an
 
 ## Transforms, transitions and animations
 
-As the C# host since 4e8b440d, e9973449 and 421d29ed (document ABI 36):
+As the C# host since 4e8b440d, e9973449, 421d29ed, 1a33e6d0, 0693f6fb, f8936d9f and d3bc279a (document ABI 37):
 
 - **Transforms**: the compiler folds `transform`, `translate`, `rotate`, `scale` and `transform-origin` into the core's
   ten numbers (`compiler::transform`, the C# `CssTransform`: percentages as terms of the border box, 3D flattened); the
   core draws a box that only moves and scales along the axes through it (its text at its drawn size, `PaintCommand::font_size`:
-  the host rasterizes it there); a rotation, a skew or a flip is drawn untransformed and reported; a transformed box is
-  painted as a positioned one. Hit-testing reads the untransformed boxes, as the C# host's.
+  the host rasterizes it there); a rotation, a skew or a flip comes as `PAINT_PUSH_TRANSFORM` (its matrix in the radii
+  and the rectangle's position) before the box's commands, laid out, and `PAINT_POP_TRANSFORM` after what is inside it.
+  The paint order pushes it before everything of the context and pops it after its layers; the view pushes the matrix
+  on the draw list (`DrawList::push_matrix`, composed with those around it, clips as their transformed bounds), draws
+  everything inside it (no culling, no snapping), and a turned text off the grid at twice its size when the engine draws
+  text corrected (`FROG_TEXT_RENDERING=edge`, Edge's weight), three times otherwise (`LILY_TURNED_TEXT_SCALE`
+  overrides). A turned image is nine quads, its outer ring fading over one device pixel. The renderer
+  draws a run of quads through its matrix by giving the Frame block the projection times the matrix (in physical pixels),
+  the quads in their own space (their rounded corners, textures and antialiasing turned with them, a rounded quad
+  grown by 1.5 px so that its edges antialias): no new shader. A transformed box is painted as a positioned one.
+  Hit-testing reads the untransformed boxes, as the C# host's.
+- **Group opacity** (CSS Color 4 §4, the C# host's b2bd4e11): an element of opacity under 1, or whose opacity an
+  animation moves, is compiled at opacity 1, everything inside it unfaded, its opacity on its node
+  (`page::Node::group_opacity`). It is a stacking context, painted as if positioned at z-index 0, its commands between
+  a layer's push and pop (`paint_order::Step::layer`, `DrawList::push_layer`). The renderer draws a layer whose items
+  overlap into a render target of its own (blend mode 12: the colour as usual, the alpha as coverage), then lays it
+  over what is under it premultiplied at its alpha (mode 4); a layer whose items do not overlap gets its alpha folded
+  into them, an empty or invisible one is not drawn, and an engine without render targets folds every layer
+  (`FROG_UI_LAYER_TRACE=1` prints the decisions). Another node's drawing inside a positioned context's run is drawn
+  before the context, outside its transformation and its layer. The composite quad is drawn in shader mode 6 (a
+  premultiplied picture, texture × colour as it is; engine f684537, the C# host's 2ff21a71): in mode 0, text drawn as
+  Edge (ui_lcd.frag) premultiplied the layer's colour again, a card at opacity 0.4 coming out at 0.16.
+- **Line heights as lengths** (the C# host's 529e75d5): a box or a text whose line height the page gave as a length
+  (the compiler's `line_height_unit` Length) is sent to the core as a length (ratio × font size, LF_UI_LINE_HEIGHT_LENGTH,
+  `Document::style_of`), which the core rounds to 1/64 px as Chromium; a <br>'s strut too.
+- **Text decorations** (the C# host's e44dbf9b): underline, overline and line-through, placed as Edge 158 places them
+  (`View::paint_glyphs`): with s the size, t = max(1, s/10), a thickness of max(1, ⌊t⌋) and a the document font's
+  ascent rounded (`Document::ascent_of`), the underline's top at the baseline + ⌈t/2⌉, the overline's at the baseline
+  − a − the thickness, the line-through's at round(baseline − a/3 − t/2); the underline and the overline leave a gap
+  where a glyph's box crosses them, the thickness on each side (skip-ink, `skipping_ink`); in the text style's
+  `decoration_rgba` (bundle prop DECORATION_RGBA 39) when not 0, else the text's colour.
+- **Arabic shaping** (the C# host's 365e63fc): the compiler gives a text leaf's Arabic letters their contextual
+  presentation forms (`lilyframe_compiler::arabic`), so the text drawn a character at a time joins; a text a script
+  changes in place is shaped the same (`Scripts::in_place`). Still in logical order (the core's bidi will order it).
+- **Boxes of the page that scroll** (overflow auto or scroll; the C# host's 90a02fdd): the wheel over one moves the
+  innermost under the pointer that can still go that way (`View::box_wheel`: a notch as the window's, from its
+  scrollport's height; a precise scroll's pixels; the sideways wheel too), then the next one out and the page (scroll
+  chaining, as Chromium; a precise gesture latched to the window stays there). It goes through the core's offsets
+  (`Document::scroll` and `scroll_state`, document ABI 18): the display list is read again although the document's
+  revision stays, and what was made from it (the paint plan while the list keeps its shape, the text's lines) follows
+  the reads (`Document::paint_read`), not the revision. Its bars are drawn in the window's style in its scrollport right
+  after its content (at its POP_CLIP: over its content, under what follows; `View::paint_box_bars`), and the pointer
+  drags their thumbs, presses their arrows (a step) and tracks (a page of the box), lights them and leaves the page's
+  hover (`box_bar_pointer`). The arrows, Page Up and Down, Home and End move the innermost box that scrolls around the
+  node last pressed (or the focused one after Tab) before the page (`box_key`, the C# host's b81b94c1: Chromium scrolls
+  the scroller of the last click). An auto box takes no gutter yet (the core reserves one only for scroll): its bar lies over
+  its content's edge, as in the C# host. Hit-testing reads the scene, which keeps a scrolled box's content where it is
+  laid out (both hosts).
+- **List markers** (the C# host's cb1285f7): the compiler puts a list item's marker in its first line (a node named
+  "::marker": a disc, circle or square as a shape, a number or a string as text); the view leaves a marker's fills and
+  borders unsnapped (`View::frame`), a circle's ring then stroked half a pixel off the grid about its square's edge,
+  as Chromium.
+- **background-clip** (the C# host's 89a4d633, bundle prop BACKGROUND_CLIP 38): a padding-box background is filled inside
+  the border box less its border widths, a content-box one less its pixel paddings too (a percentage counts 0); the
+  fill's corners are the outer radius less the larger of the left and top borders; the background images are drawn in
+  a clip of that box (`View::clip_background`).
+- **Filters** (CSS filter's colour functions, the C# host's 5e096178): the compiler makes an element's invert, brightness,
+  contrast, grayscale, sepia, saturate and hue-rotate one colour matrix (`page::Node::filter`, bundle prop FILTER 37), its
+  opacity() its group opacity. A filtered element is a stacking context drawn as a layer (`Node::is_layer`,
+  `DrawList::push_layer_filtered`). The renderer folds a filtered layer into its items' colours (an image's tint left as
+  it is; nested ones the inner matrix first); one holding images or an inner target layer is drawn into a target
+  composed through the matrix in UI shader mode 7, only when Engine.dll exports `engine_ui_shader_modes` (else folded,
+  images unfiltered; `FROG_UI_FILTER_COMPOSITE=0` folds anyway); Engine.dll from FrogEngine-CPP lf-unified 80c5c81 (the
+  C# host's e0eff7d7) does: lily-tests/layerfilter 100.00 % against LilyFrameDesktop as a bundle. Edge draws a filtered
+  layer's text in grayscale (with opacity alone it keeps ClearType): neither host does yet. blur(), drop-shadow() and
+  url() are not drawn.
+- **Text spacing** (document ABIs 38 to 40, the C# host's 5c5d5bcb): text-indent on every box with a font (the
+  compiler sets it on boxes; `Document::style_of` clears it on a replaced leaf and on a box sent without a strut font,
+  whose text fields the core refuses), word-spacing and font-kerning on text leaves, a selection measuring a space or a
+  no-break space with its word spacing (`Document::advance`). A text or strut of font size 0 is sent as it is, set in
+  its face's 1 px font (`Document::key_of`, `create_font`), and its text commands draw nothing (`paint_glyphs`; drawn at
+  the font's own size it showed at 1 px).
 - **Transitions** (`lilyframe_host::motion::Transitions`, the C# `LilyTransitionRunner`): a change of state (or a resize)
-  that gives an element's background, border or text colour, or its transformation, another value where its
-  transitions name the property moves it there over their duration (colours in premultiplied sRGB, a reversed
-  transition shortened as CSS Transitions 1 §3.1 says); `page::Changed` carries the values before the change.
+  that gives an element's background, border or text colour, its transformation, a length, its group opacity
+  (`intercept_opacity`) or a text leaf's font size, letter spacing or line height another value where its transitions
+  name the property moves it there over their duration (colours in premultiplied sRGB, font sizes on quarter pixels,
+  a reversed transition shortened as CSS Transitions 1 §3.1 says); `page::Changed` carries the values before the
+  change. A line height given as a length keeps its pixels while the size moves, and the element's own font (its
+  strut) follows its text.
+- **Lengths** (the C# `LilyLengths`): sizes, padding, margins and insets side by side, gaps, border widths and corner
+  radii move as the colours do (`Style::length_of`, by the core's offsets): two of one unit by number (not below zero,
+  but for margins and insets), auto or pixels against a percentage at once for a transition, at halfway in keyframes.
 - **Animations** (`lilyframe_host::motion::Animations`, the C# `LilyAnimationRunner`): started with the page's first
-  frame, each animated element given its keyframes' values of the moment (delay, iterations, direction, fill); an
-  animated opacity applies to everything inside the element, compiled at opacity 1.
+  frame, each animated element given its keyframes' values of the moment (delay, iterations, direction, fill, a text's
+  font size, letter spacing and line height with its box's strut); an animated opacity moves the element's group
+  opacity, its layer's alpha (nothing inside it is restyled). The last animation listed wins
+  over the earlier ones of a node; an ended one filling forwards stays under the running ones; `animation-play-state:
+  paused` holds an animation's time, running goes on from there. A state giving an element animations or taking them
+  away (`page::Changed::animations`, a `:hover`'s) starts the new names, carries on those still listed and cancels the
+  others, their values gone (`Animations::restyle`).
+- **A page compiled again** (its scripts changed it, `View::adopt` from `live::recompile_into`): its transitions go
+  on on their elements' new nodes (an element's text leaves by their order), and with its first frame, after its
+  states, its animations carry on by element and name (started, ended-filling and done ones are not started again;
+  new names start, gone ones are cancelled), then what the change restyles moves over the transitions its elements
+  now have, from how the previous nodes were drawn.
+- **Events** (`motion::CssEvent`, the C# `LilyCssEvent`): `animationstart`, `animationiteration` (one a frame),
+  `animationend`, `animationcancel`, `transitionrun`, `transitionstart`, `transitionend`, `transitioncancel`, each
+  once a frame for its element and name, with its elapsed time (a border colour's are its four longhands', a text
+  colour's its element's); `View::take_css_events` gives them, and the next frame sends them to the page's scripts
+  before their timers (`Scripts::css`: `__lily_event` with the class `animation` or `transition`, which the JS bridge
+  makes an `AnimationEvent` or a `TransitionEvent`; `lily/jsbridge` f03c8e5 and later), an iframe's to its own.
 - **Out of the window**: what they move far from the window is not sent to the core until it comes within a screen of
-  it (a spinner scrolled away does not lay the page out at every frame; a rotation going on, which the core draws as
-  none, is not sent at all): bootstrap-cheatsheet, with 16 spinners running, scrolls from rest in 5.3 MB as a bundle and
-  7.1 MB with `--site` (4.6 and 6.3 before animations ran).
+  it (a spinner scrolled away does not lay the page out at every frame); meanwhile the paint order reads, for a node
+  that became transformed or stopped being so, what the core has (`paint_order::plan`'s `core_transformed`), so that its
+  stacking contexts stay the core's: bootstrap-cheatsheet, with 16 spinners running, scrolls from rest in 4.9 MB as a
+  bundle and 6.5 MB with `--site` (4.6 and 6.3 before animations ran).
+- **Turning keeps the plan**: the document notes what it last sent of a box under Position (that field's members but
+  the transformation's numbers, transformed or not, its z-index: `Document::same_paint_position`). A Position patch
+  that keeps them neither reorders the paint nor moves a box (the C# host's a0c04e7e): the order revision and the
+  geometry revision stay, so the view keeps its paint plan for a display list read again whose commands are the same
+  nodes' and kinds' (`View::same_shape`), and its sticky boxes and content height. Becoming transformed, or no longer,
+  still plans again. bootstrap-cheatsheet scrolled from its spinners with the pointer away: the list read 45 times in
+  50 frames, the plan made once instead of 45 times (1.3-2.1 ms each: as much less on each of those frames).
+  `--bench` prints both counts and the time planning took.
 - **Clock**: the system's, or for a capture a 60th of a second a frame (`View::motion_virtual_clock`), as
-  LilyFrameDesktop's; a capture is taken at its frame whatever transitions and animations still run.
+  LilyFrameDesktop's; a capture is taken at its frame whatever transitions and animations still run. A capture's
+  scripts run on that clock too (`View::script_clock`: their timers as LilyFrameDesktop's, which draws at the screen's
+  rate, where FrogLight's hidden frames come much faster), and an iframe's page on its parent's (its animations,
+  transitions and scripts).
 
-Checked against LilyFrameDesktop (lf-lily-desktop-host 421d29ed, same Engine.dll): `lily-tests/transforms` 100.00 % in
+Checked against LilyFrameDesktop (lf-lily-desktop-host 1a33e6d0, same Engine.dll): `lily-tests/rotate` (rotations, a rounded
+bordered one, a skew, a rotation with a scale, a flip, a rotation inside a rotation, an origin at the top left) 100.00 %
+in a bundle and with `--site`; `lily-tests/transforms` 100.00 % in
 a bundle and with `--site`; `lily-tests/animations` at 10, 30 and 75 frames 100.00 %; `lily-tests/transitions` hovered,
 at 12 and 40 frames, 99.6 % with the same colours at every pixel (the scaled border's inner edges differ: the C#
-host's border drawing since 534fa760, not ported).
+host's border drawing since 534fa760, not ported). Against lf-lily-desktop-host 0693f6fb: `lily-tests/lengths` (paused
+animations of width, height, padding, margins, radii, border widths, insets and a gap) at 10 and 30 frames,
+`hoverwidth` (width and padding transitioned on hover) at 10, 20 and 40 frames and `hoveranim` (an animation given by
+`:hover`) at 6, 12 and 40 frames 100.00 % in a bundle and with `--site`; `cssevents` (an iframe whose script starts
+a transition and an animation and logs their events) gives the same events with the same elapsed times, 100.00 % at
+60 frames (at 20 the animation is a frame apart: the C# host's timers run on the system's clock). Against
+lf-lily-desktop-host f8936d9f: `hoveropacity` (cards at opacity 0.4 with a box inside, an opacity animation given by
+`:hover`: drawn through render targets), `fonts` (paused animations of font size, letter spacing and line heights),
+`rotimg` (turned and skewed images) and the earlier pages 100.00 % in a bundle (`rotimg` 91 % with `--site`, which does
+not decode raster images yet).
+
+## Backgrounds, gradients and text
+
+As the C# host since d3bc279a:
+
+- **Background layers**: every layer of `background` (or `background-image` with its `-size`, `-position` and
+  `-repeat` lists, the shorter ones repeated) is an image chained under the one above it (`page::Image::under`),
+  painted lowest first, each with its own size, position and repeat (`View::paint_images`).
+- **Gradients** (`lilyframe_compiler::gradient`, the C# `LilyGradient`): linear, radial and conic, repeating or not,
+  their stops fixed up as CSS fixes them, interpolation hints as Blink approximates them, colours mixed in premultiplied
+  sRGB. The compiler writes one as `lily-gradient:` and its normalized text (colours `#rrggbbaa`, lengths in px or %);
+  the host draws it at the size it is shown at, a pixel for a pixel at the screen's density (a linear one along an
+  axis as a strip one pixel thick, stretched), through the image store (`address|PWxPH|WxH`).
+  Its colours come from a table of 8 192 exact ones over the line (exact beside a hard edge; a raster under 32 768
+  pixels exact throughout), the linear loop incremental; one of 65 536 pixels or more is made on a worker thread, its
+  other size drawn meanwhile (the view redraws, a capture waits). A raster's size a pixel away from the last is kept
+  beside it (a scroll by a fraction of a pixel moves its snapped edges), the others let go here and on the GPU
+  (`View::show_raster`, `Host::forget_image`); `LILY_GRADIENT_TRACE=1` prints each one made (the C# host's d42c1e0c).
+  fx-gradients-backgrounds scrolls with its paint at p99 7-8 ms (24-71 before), at most 39-52 ms (87-157).
+- **Sideways range**: the vertical bar's gutter counts only while the page is taller than its view, or with
+  `overflow: scroll` (`View::vertical_gutter`, the C# host's 49435a85): a page as wide as its window does not scroll
+  sideways by the bar's width.
+- **Paint plan**: a positioned box's run that holds other boxes' commands (the core's list is not always in tree
+  order) is walked command by command instead of skipped, and another box's command found in a run is left to that
+  box's own context (the page draws what has no node).
+- **Text**: as Edge draws it by default (the engine's `font_set_render_preset("edge")`: DirectWrite ClearType with
+  Skia's gamma tables, quarter-pixel pens), unless `FROG_TEXT_RENDERING` chooses otherwise.
+
+Checked against LilyFrameDesktop at d3bc279a (`lily/froglight-bundle`, Engine.dll from FrogEngine-CPP `lf-unified`):
+`lily-tests/gradients` (linear at angles and to corners, hard stops, hints, repeating, radial, conic, layered) and the
+earlier pages identical above the 15 px band where LilyFrameDesktop now draws a horizontal scrollbar (its c7bc9cb0,
+not ported).
 
 ## SVG images and form controls
 
@@ -331,6 +488,13 @@ in double, rounding half to even), transparent pixels bled from their neighbours
 - **SVG images of a page compiled in the process** (`--site`, an iframe's page): read from their file or `data:` URL
   the first time (`ImageStore`), drawn at each size they are shown at; a bundle's page takes the bundle's pictures
   first and draws a size the bundle does not carry the same way.
+- **Inline svgs sized by CSS** (the C# host's 0e5a24f9): an SVG with no width, height nor view box (Bootstrap's
+  placeholders) is kept, 300×150 where a natural size is needed, and drawn in the box it fills, a user unit to a CSS
+  pixel (`svg::render_in`: an SVG image is asked for as `address|PWxPH|WxH`, its pixels and that box); a shape's
+  lengths in percent are of the viewport (SVG 2 §8.9: `<rect width="100%" height="100%">` was empty); the compiler
+  resolves `var()` in an inline svg's attributes and CSS fill with the svg's custom properties. bs5-carousel 45.72 to
+  97.07 % against LilyFrameDesktop with `--site`, bs4-album 73.41 to 97.42, bs5-album 76.17 to 98.76, bs5-masonry 83.60
+  to 100.00.
 - **Checkboxes and radio buttons** (the C# LilyTogglePainter): their SVG at rest, under the pointer or pressed, checked
   or not, disabled or not, drawn at the device's density (`Host::texture`); a click toggles a checkbox, checks a radio
   button and unchecks the others of its group, and a click on a label does it to its control (its `for`'s, else the
@@ -382,7 +546,10 @@ what is left being checkboxes, radio buttons and SVG images. The `iframe` page a
 Then, through `lilyframe_host::scripts` (shared, behind the `JsWorld` trait a host implements):
 
 - **After the first frame**: the DOM goes to `__lily_load`, the bundle's bytecode envelopes to `lfjs_load_bytecode`,
-  then `__lily_run` runs the scripts.
+  then `__lily_run` runs the scripts. The load gives the colour scheme the page was compiled for (`colorScheme`: a
+  `--site` page's options, else the system's; a bundle, the system's, as LilyFrameDesktop compiles one; the C# host's
+  8fc8de90): `matchMedia('(prefers-color-scheme: dark)')` answers as the style sheets, and a page that picks its theme
+  in script (Bootstrap's color-modes.js: bs5-album) is drawn dark on a dark system, as Edge draws it.
 - **Each frame**: `__lily_pump(now)` runs the timers due, `requestAnimationFrame` among them; the window wakes when the
   next one is due.
 - **Input**: presses and releases become `mousedown`, `mouseup` and `click` on the element under the pointer; keys
@@ -544,14 +711,16 @@ The difference left is the text's rasterization.
   page's, not the scripts').
 - **Script changes in a bundle's page**: structural changes and restyling need the compiler; with `--site` the page is
   compiled again at each such change (the whole page: fast for small pages, not incremental yet).
-- **List markers**: drawn by neither host.
+- **Inside a box that scrolls**: what the pointer is over is found in the scene, where the box's content stays as laid
+  out (hovers and clicks inside a scrolled box land where it was; the C# host the same); an auto box's bar has no
+  gutter (the core's layout); a page compiled again starts its boxes at the top.
 - **The C# host's drawing since lf-lily-desktop-host 534fa760**: border corners and dashes as Chromium draws them,
   select menus, iframes (rectangles now snap half up, as its SnapToPixels): 99.85-100 % against LilyFrameDesktop at
   6768379a (same Engine.dll), what is left in dashed and dotted borders and field corners.
 - **Platform and modules**: the accessibility tree is not yet handed to the system; only Windows has been run (the engine loader and `sys` are Windows-only).
-- **Core ABIs**: FrogLight is on document ABI 36 (`lily/css-transforms` 6a4af0d, the Rust compiler at the C# host's
-  421d29ed; direction, size containment, sticky, last baseline, subgrids, line clamping, flex-wrap balance since 33,
-  transforms since 36; the fonts' removal of 34 not used yet) but still scrolls the page and
+- **Core ABIs**: FrogLight is on document ABI 37 (`lily/css-transforms` f7e5e0e, the Rust compiler at the C# host's
+  0693f6fb; replaced elements sent as replaced, ABI 35; direction, size containment, sticky, last baseline, subgrids, line clamping, flex-wrap balance since 33,
+  justify-self baseline at 36, transforms at 37; the fonts' removal of 34 not used yet) but still scrolls the page and
   places `position: fixed` and `position: sticky` itself, as the C# host does (a sticky box not inside another scroll
   container, with what is under it, held by its top or bottom inset inside the window without leaving its parent's
   content box; drawn and hit there first; the C# host's b9d492c7); ABI 18 (`lf_ui_document_set_scroll`) and 19 would

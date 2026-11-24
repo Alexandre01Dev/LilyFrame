@@ -420,11 +420,8 @@ fn justification_distributes_remaining_space() {
         (JustifyContent::Center, 80.0, 100.0),
         (JustifyContent::SpaceBetween, 0.0, 180.0),
         (JustifyContent::SpaceAround, 40.0, 140.0),
-        (
-            JustifyContent::SpaceEvenly,
-            53.33333333333333,
-            126.66666666666667,
-        ),
+        // 160 / 3 in 1/64 px, truncated (Chromium's layout unit).
+        (JustifyContent::SpaceEvenly, 53.328125, 126.65625),
     ] {
         let root = Style {
             justify_content: justify,
@@ -2408,9 +2405,137 @@ fn vertical(top: f64, bottom: f64) -> EdgeLengths {
     }
 }
 
+/// An `overflow: auto` box whose content overflows its definite height has a vertical scrollbar, which its inline
+/// size contribution holds (Edge 158, WPT css-overflow `inline-block-with-scrollable-descendant`): a 10 wide, 80 high
+/// content with 15 px bars, 79 high, contributes 25; 81 high, or of an automatic height, 10.
+#[test]
+fn an_auto_scrollbar_counts_in_the_inline_size_contribution() {
+    let lay_out = |height: Length| {
+        let mut tree = FlexTree::new(container(200.0, 200.0));
+        let scroller = tree
+            .add(
+                NodeId::ROOT,
+                block(Style {
+                    overflow: Overflow::Auto,
+                    scrollbar_width: 15.0,
+                    height,
+                    shrink: 0.0,
+                    ..Style::default()
+                }),
+            )
+            .unwrap();
+        tree.add(
+            scroller,
+            block(Style {
+                width: p(10.0),
+                height: p(80.0),
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        bounds(&layout, scroller).width
+    };
+    assert_eq!(lay_out(p(79.0)), 25.0);
+    assert_eq!(lay_out(p(81.0)), 10.0);
+    assert_eq!(lay_out(Length::Auto), 10.0);
+}
+
+/// A content keyword limits an absolute box's height between its insets too (Edge 158, WPT css-position
+/// `position-absolute-fit-content`): `top: 0; bottom: 0` in a 200 high block around a 100 high child, `max-height:
+/// fit-content` makes it 100 high; in a 50 high block, `min-height: max-content` makes it 100.
+#[test]
+fn content_keyword_limits_hold_between_an_absolute_box_s_insets() {
+    let lay_out = |height: f64, min: Length, max: Length| {
+        let mut tree = FlexTree::new(Style {
+            display: Display::Block,
+            position: Position::Relative,
+            width: p(100.0),
+            height: p(height),
+            ..Style::default()
+        });
+        let absolute = tree
+            .add(
+                NodeId::ROOT,
+                block(Style {
+                    position: Position::Absolute,
+                    inset: EdgeLengths::all(p(0.0)),
+                    min_height: min,
+                    max_height: max,
+                    ..Style::default()
+                }),
+            )
+            .unwrap();
+        tree.add(
+            absolute,
+            block(Style {
+                height: p(100.0),
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        bounds(&layout, absolute).height
+    };
+    assert_eq!(lay_out(200.0, Length::Auto, Length::FitContent), 100.0);
+    assert_eq!(lay_out(200.0, Length::Auto, Length::Auto), 200.0);
+    assert_eq!(lay_out(50.0, Length::MaxContent, Length::Auto), 100.0);
+}
+
+/// A minimum or maximum height that changes a box's height drops its last child's bottom margin: it is not inside the
+/// box, nor after it (Edge 158, a 49 high child with a 10 bottom margin: `min-height` 50, 55 and 59 make the box that
+/// high with the next box right after it, `max-height: 30px` too; `min-height: 40px` changes nothing, the margin
+/// collapses through, the next box at 59; the box's own 3 margin is kept, the next box at 53).
+#[test]
+fn a_height_limit_that_changes_the_height_drops_the_last_bottom_margin() {
+    let lay_out = |limits: Style| {
+        let mut tree = block_root();
+        let parent = tree.add(NodeId::ROOT, block(limits)).unwrap();
+        tree.add(
+            parent,
+            block(Style {
+                height: p(49.0),
+                margin: vertical(0.0, 10.0),
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+        let next = tree
+            .add(
+                NodeId::ROOT,
+                block(Style {
+                    height: p(5.0),
+                    ..Style::default()
+                }),
+            )
+            .unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        (bounds(&layout, parent).height, bounds(&layout, next).y)
+    };
+    let min = |height: f64| Style {
+        min_height: p(height),
+        ..Style::default()
+    };
+    assert_eq!(lay_out(Style::default()), (49.0, 59.0));
+    assert_eq!(lay_out(min(50.0)), (50.0, 50.0));
+    assert_eq!(lay_out(min(55.0)), (55.0, 55.0));
+    assert_eq!(lay_out(min(59.0)), (59.0, 59.0));
+    assert_eq!(lay_out(min(40.0)), (49.0, 59.0));
+    let max = Style {
+        max_height: p(30.0),
+        ..Style::default()
+    };
+    assert_eq!(lay_out(max), (30.0, 30.0));
+    let own = Style {
+        margin: vertical(0.0, 3.0),
+        ..min(50.0)
+    };
+    assert_eq!(lay_out(own), (50.0, 53.0));
+}
+
 /// Chromium's boxes for Taffy's `block_margin_y_*` fixtures (Edge 158): a minimum height that makes a box taller
-/// than its content keeps its last child's bottom margin inside it, and margins that collapsed through every child
-/// into a box's top margin are not counted again at its bottom.
+/// than its content and its last child's bottom margin drops that margin, and margins that collapsed through every
+/// child into a box's top margin are not counted again at its bottom.
 #[test]
 fn block_margins_collapse_around_minimum_heights_and_borders() {
     // last_child_collapse_blocked_by_min_height
@@ -2557,6 +2682,42 @@ fn an_absolute_box_in_a_block_takes_its_static_position_from_the_flow() {
     assert_eq!(bounds(&layout, absolute).y, 25.0);
     assert_eq!(bounds(&layout, second).y, 20.0);
     assert_eq!(bounds(&layout, NodeId::ROOT).height, 30.0);
+}
+
+/// An absolute box shares no baseline: at its static position in a flex row, `align-self: baseline` falls back to its
+/// own start and `last baseline` to its own end, which `wrap-reverse` does not flip (CSS Box Alignment 3 §9.3, as Edge
+/// 158 places WPT css-flexbox `abspos/flex-abspos-staticpos-align-self-001` and `-002`: 6 tall in a 10 tall row, at 0
+/// and 4; `flex-end` at 4, at 0 in wrap-reverse).
+#[test]
+fn an_absolute_box_s_baseline_static_position_falls_back_to_its_own_start() {
+    for (wrap, flex_end) in [(FlexWrap::NoWrap, 4.0), (FlexWrap::WrapReverse, 0.0)] {
+        let mut tree = FlexTree::new(Style {
+            position: Position::Relative,
+            align_items: Align::Center,
+            wrap,
+            ..container(16.0, 10.0)
+        });
+        let mut child = |align_self| {
+            tree.add(
+                NodeId::ROOT,
+                Style {
+                    position: Position::Absolute,
+                    align_self,
+                    width: p(8.0),
+                    height: p(6.0),
+                    ..Style::default()
+                },
+            )
+            .unwrap()
+        };
+        let first = child(Align::Baseline);
+        let last = child(Align::LastBaseline);
+        let end = child(Align::FlexEnd);
+        let auto = child(Align::Auto);
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        let ys = [first, last, end, auto].map(|node| bounds(&layout, node).y);
+        assert_eq!(ys, [0.0, 4.0, flex_end, 2.0]);
+    }
 }
 
 /// An absolute box escapes its static ancestors to the nearest positioned one: its insets and percentages refer to
@@ -3106,4 +3267,113 @@ fn text_wider_than_its_box_gives_an_auto_scroll_container_a_scrollbar() {
             "a word of {word}"
         );
     }
+}
+
+/// Growing items take their shares as Chromium's `LineFlexer` does, from the last to the first, each its fraction of
+/// the free space still left rounded to 1/64 px, the first what is left (Edge 158): six items growing in 200 are 2133,
+/// 2134, 2133, 2134, 2133 and 2133 64ths wide, seven 1828, 1829, 1828, 1829, 1828, 1829 and 1829; the free space is
+/// shared out exactly.
+#[test]
+fn growing_items_share_the_free_space_in_64ths_as_chromium() {
+    for (count, widths) in [
+        (6, vec![2133, 2134, 2133, 2134, 2133, 2133]),
+        (7, vec![1828, 1829, 1828, 1829, 1828, 1829, 1829]),
+    ] {
+        let item = leaf(0.0, 10.0, Style { grow: 1.0, ..Style::default() });
+        let (layout, ids) = flex(container(200.0, 10.0), &vec![item; count]);
+        let actual: Vec<i64> = ids
+            .iter()
+            .map(|&id| (bounds(&layout, id).width * 64.0).round() as i64)
+            .collect();
+        assert_eq!(actual, widths);
+        equal(200.0, ids.iter().map(|&id| bounds(&layout, id).width).sum());
+    }
+}
+
+/// The spaces between items are diffused in 64ths of a pixel, as Chromium's `LayoutUnitDiffuser` shares them (Edge
+/// 158): three 20 wide items with `space-around` in 200 start at 1493, 5760 and 10026 64ths (the start a 64th short
+/// of a sixth of the free space, the spaces 2987 and 2986 64ths); seven with `space-between` in 201 at 0, 1931, 3861,
+/// 5792, 7723, 9653 and 11584.
+#[test]
+fn the_spaces_between_items_are_diffused_in_64ths_as_chromium() {
+    for (justify, width, count, starts) in [
+        (JustifyContent::SpaceAround, 200.0, 3, vec![1493, 5760, 10026]),
+        (
+            JustifyContent::SpaceBetween,
+            201.0,
+            7,
+            vec![0, 1931, 3861, 5792, 7723, 9653, 11584],
+        ),
+    ] {
+        let root = Style {
+            justify_content: justify,
+            ..container(width, 10.0)
+        };
+        let item = leaf(20.0, 10.0, Style::default());
+        let (layout, ids) = flex(root, &vec![item; count]);
+        let actual: Vec<i64> = ids
+            .iter()
+            .map(|&id| (bounds(&layout, id).x * 64.0).round() as i64)
+            .collect();
+        assert_eq!(actual, starts);
+    }
+}
+
+/// A reversed axis is walked from its other end, as Chromium lays it out (Edge 158): its start, its centering and the
+/// rounding of its spaces fall from there. With `row-reverse`, 10, 50 and 100 wide items with `space-around` in 200
+/// start at 11733, 7679 and 426 64ths (427 from the right, 426 from the left); 10, 50 and 100.515625 centered in 201 at
+/// 10928, 7728 and 1295; six of 10 to 50 and 9 with `space-between` in 201 at 12224, 10406, 7949, 4851, 1114 and 0.
+/// With `wrap-reverse`, three 10 high lines with `align-content: space-around` in 200 start at 10346, 6080 and 1813,
+/// seven with `space-between` at 12160 down to 0.
+#[test]
+fn a_reversed_axis_is_distributed_from_its_other_end_as_chromium() {
+    let starts = |root: Style, items: &[Style], row: bool| {
+        let (layout, ids) = flex(root, items);
+        ids.iter()
+            .map(|&id| {
+                let rect = bounds(&layout, id);
+                ((if row { rect.x } else { rect.y }) * 64.0).round() as i64
+            })
+            .collect::<Vec<i64>>()
+    };
+    let row = |justify, width, sizes: &[f64]| {
+        let root = Style {
+            direction: FlexDirection::RowReverse,
+            justify_content: justify,
+            ..container(width, 200.0)
+        };
+        let items: Vec<Style> = sizes.iter().map(|&size| leaf(size, size, Style::default())).collect();
+        starts(root, &items, true)
+    };
+    assert_eq!(row(JustifyContent::SpaceAround, 200.0, &[10.0, 50.0, 100.0]), [11733, 7679, 426]);
+    assert_eq!(row(JustifyContent::Center, 201.0, &[10.0, 50.0, 100.515625]), [10928, 7728, 1295]);
+    assert_eq!(
+        row(JustifyContent::SpaceBetween, 201.0, &[10.0, 20.0, 30.0, 40.0, 50.0, 9.0]),
+        [12224, 10406, 7949, 4851, 1114, 0]
+    );
+    assert_eq!(row(JustifyContent::FlexStart, 200.0, &[10.0, 50.0]), [12160, 8960]);
+    let lines = |content, count| {
+        let root = Style {
+            wrap: FlexWrap::WrapReverse,
+            align_content: content,
+            ..container(20.0, 200.0)
+        };
+        starts(root, &vec![leaf(20.0, 10.0, Style::default()); count], false)
+    };
+    assert_eq!(lines(AlignContent::SpaceAround, 3), [10346, 6080, 1813]);
+    assert_eq!(lines(AlignContent::SpaceBetween, 7), [12160, 10133, 8107, 6080, 4053, 2027, 0]);
+}
+
+/// Flex factors are floats, as Chromium keeps them (Edge 158, WPT css-flexbox `flex-shrink-008`): a 550 wide item with
+/// `flex-shrink: 0.9` in 50 shrinks by the free space times 0.9f, -449.99998 truncated to -449.984375, so it is
+/// 100.015625 wide, not 100.
+#[test]
+fn flex_factors_are_floats_as_chromium_keeps_them() {
+    let root = container(50.0, 10.0);
+    let item = Style {
+        shrink: 0.9,
+        ..leaf(550.0, 10.0, Style::default())
+    };
+    let (layout, ids) = flex(root, &[item]);
+    assert_eq!(bounds(&layout, ids[0]).width, 100.015625);
 }

@@ -1,5 +1,5 @@
 //! A page written as a bundle here (no .NET), opened, laid out by the core and drawn by a view with a host that only
-//! counts: what FrogLight runs, without a window. Needs Windows' Arial (skipped elsewhere).
+//! counts: what FrogLight runs, without a window. Needs Arial (Windows' or macOS's; skipped elsewhere).
 
 use std::collections::HashMap;
 
@@ -10,7 +10,7 @@ use lilyframe_host::style::{Length, Style};
 use lilyframe_host::view::{Glyph, Host, ImageTexture, ViewOptions};
 use lilyframe_host::{Pointer, PointerKind, keys};
 
-const ARIAL: &str = "C:/Windows/Fonts/arial.ttf";
+const ARIAL: &str = if cfg!(target_os = "macos") { "/System/Library/Fonts/Supplemental/Arial.ttf" } else { "C:/Windows/Fonts/arial.ttf" };
 
 fn block(rgba: u32) -> Style {
     let mut s = Style::default();
@@ -353,7 +353,8 @@ struct FakeWorld {
 
 impl lilyframe_host::scripts::JsWorld for FakeWorld {
     fn call(&mut self, name: &str, arg: &str) -> Result<String, String> {
-        self.calls.push(format!("{name} {}", arg.len()));
+        // The load's argument kept whole (its colour scheme, its viewport), the others' lengths.
+        self.calls.push(if name == "__lily_load" { format!("{name} {arg}") } else { format!("{name} {}", arg.len()) });
         Ok(if name == "__lily_mutations" { self.records.pop().unwrap_or_else(|| "[]".into()) } else { String::new() })
     }
     fn run_jobs(&mut self) -> Result<(), String> {
@@ -386,6 +387,9 @@ fn scripts_change_a_text_in_place_and_count_what_needs_the_compiler() {
     };
     let scripts = lilyframe_host::scripts::Scripts::start(&mut world, &mut opened.view, &dom, &[], (400.0, 300.0));
     assert!(world.calls[0].starts_with("__lily_load"));
+    // The scripts' prefers-color-scheme: the system's for a bundle, as LilyFrameDesktop compiled it (the C# 8fc8de90).
+    let scheme = if lilyframe_compiler::site::platform_dark() { "dark" } else { "light" };
+    assert!(world.calls[0].contains(&format!("\"colorScheme\":\"{scheme}\"")), "{}", &world.calls[0][..120.min(world.calls[0].len())]);
     assert!(world.calls.iter().any(|c| c.starts_with("__lily_run")));
     assert_eq!(opened.view.page.nodes[3].text.as_deref(), Some("Bonjour wide world"));
     assert_eq!(scripts.texts_in_place, 1);
@@ -394,5 +398,309 @@ fn scripts_change_a_text_in_place_and_count_what_needs_the_compiler() {
     list.clear();
     opened.view.frame(&mut host, &mut list, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap();
     assert_eq!(list.items.iter().filter(|i| i.kind == ItemKind::Glyph).count(), 16, "Bonjour wide world: 16 glyphs");
+    std::fs::remove_file(path).ok();
+}
+
+/// A host drawing at 2x: glyphs rasterized in device pixels, so their bearings are halves of logical pixels.
+struct RetinaHost(FakeHost);
+
+impl Textures for RetinaHost {
+    fn texture(&mut self, key: &str, w: u32, h: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
+        self.0.texture(key, w, h, make)
+    }
+}
+
+impl Host for RetinaHost {
+    fn glyph(&mut self, _: &str, _: f32, _: u32) -> Option<Glyph> {
+        // A narrow glyph ('l' in Arial at 16px on a 2x screen): 3 device px wide, its ink 3 device px right of the pen.
+        Some(Glyph { texture: 7, width: 1.5, height: 11.5, bearing_x: 1.5, bearing_y: 11.5, uv: Rect::new(0.0, 0.0, 1.0, 1.0) })
+    }
+    fn snap(&self, v: f32) -> f32 {
+        (v * 2.0).round_ties_even() / 2.0
+    }
+    fn image(&mut self, _: &str, _: Option<(f32, f32, f32)>, _: (f32, f32)) -> Option<ImageTexture> {
+        None
+    }
+    fn image_size(&self, _: &str) -> Option<(u32, u32)> {
+        None
+    }
+    fn has_image(&self, _: &str) -> bool {
+        false
+    }
+    fn is_svg(&self, _: &str) -> bool {
+        false
+    }
+    fn clipboard_set(&mut self, _: &str) {}
+    fn clipboard_get(&mut self) -> Option<String> {
+        None
+    }
+}
+
+#[test]
+fn glyphs_are_placed_on_the_device_pixel_grid_not_the_logical_one() {
+    // At 1x the pen and the bearing round to the whole pixel, as before.
+    let mut one = FakeHost::default();
+    assert_eq!(one.place_glyph("f", 16.0, 'l' as u32, 10.4).map(|(_, x)| x), Some(10.0));
+    assert_eq!(one.place_glyph("f", 16.0, 'l' as u32, 10.6).map(|(_, x)| x), Some(11.0));
+    // At 2x to the half pixel: the pen's error is at most a quarter of a logical pixel (it was half of one, and the
+    // bearing's rounding to logical pixels added as much: the uneven gaps around narrow glyphs).
+    let mut two = RetinaHost(FakeHost::default());
+    assert_eq!(two.place_glyph("f", 16.0, 'l' as u32, 10.1).map(|(_, x)| x), Some(11.5));
+    assert_eq!(two.place_glyph("f", 16.0, 'l' as u32, 10.3).map(|(_, x)| x), Some(12.0));
+    assert_eq!(two.snap(20.0 - 11.5), 8.5);
+}
+
+#[test]
+fn a_trackpad_scrolls_at_once_by_its_pixels_and_keeps_the_scroller_it_began_over() {
+    use lilyframe_host::scroll_phase::{BEGAN, CHANGED, ENDED, NONE};
+    let Some(path) = page() else { return };
+    // Chromium's wheel (smooth): a notch animates, a trackpad's pixels never do.
+    let mut opened = lilyframe_host::open(&path, Some(ViewOptions::default())).unwrap();
+    let (mut host, mut list) = (FakeHost::default(), DrawList::new());
+    let bounds = Rect::new(0.0, 0.0, 400.0, 300.0);
+    opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    let view = &mut opened.view;
+    view.pointer(&mut host, Pointer { kind: PointerKind::Scroll, x: 50.0, y: 50.0, button: 0, notches: 1.0, shift: false });
+    assert!(view.animating(), "a wheel notch eases to its target");
+    assert_eq!(view.scroll_y(), 0.0);
+    // A gesture: began without movement, then 12.5 px a step, applied as they come; frames after them move nothing (the
+    // wheel's animation is stopped, nothing eases to a target).
+    assert!(!view.precise_scroll(&mut host, 50.0, 50.0, 0.0, 0.0, BEGAN, NONE));
+    for step in 1..=4 {
+        assert!(view.precise_scroll(&mut host, 50.0, 50.0, 0.0, 12.5, CHANGED, NONE));
+        assert_eq!(view.scroll_y(), 12.5 * step as f32);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        list.clear();
+        view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+        assert_eq!(view.scroll_y(), 12.5 * step as f32);
+    }
+    // Back up past the top: the page held at 0, drawn past it on the elastic band (less than the fingers moved).
+    view.precise_scroll(&mut host, 50.0, 50.0, 0.0, -80.0, CHANGED, NONE);
+    assert_eq!(view.scroll_y(), 0.0);
+    let pulled = view.stretched();
+    assert!(pulled < 0.0 && pulled > -30.0, "pulled {pulled} past the top for 30 px of the fingers");
+    // The fingers leave: it springs back, and is at rest within half a second.
+    view.precise_scroll(&mut host, 50.0, 50.0, 0.0, 0.0, ENDED, NONE);
+    assert!(view.animating());
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    list.clear();
+    view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    assert_eq!(view.stretched(), 0.0);
+    assert_eq!(view.scroll_y(), 0.0);
+    // A new gesture and the system's momentum after it: applied as they come.
+    view.precise_scroll(&mut host, 50.0, 50.0, 0.0, 0.0, BEGAN, NONE);
+    view.precise_scroll(&mut host, 50.0, 50.0, 0.0, 0.0, ENDED, NONE);
+    view.precise_scroll(&mut host, 50.0, 50.0, 0.0, 30.0, NONE, BEGAN);
+    view.precise_scroll(&mut host, 50.0, 50.0, 0.0, 20.0, NONE, CHANGED);
+    assert_eq!(view.scroll_y(), 50.0);
+    // The momentum reaches the bottom: held at the end, bouncing with its speed; the rest of it is not applied.
+    view.precise_scroll(&mut host, 50.0, 50.0, 0.0, 1.0e6, NONE, CHANGED);
+    assert_eq!(view.scroll_y(), view.max_scroll_y());
+    assert!(view.animating(), "the page bounces at the end");
+    view.precise_scroll(&mut host, 50.0, 50.0, 0.0, -40.0, NONE, CHANGED);
+    assert_eq!(view.scroll_y(), view.max_scroll_y());
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    list.clear();
+    view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    assert_eq!(view.stretched(), 0.0);
+    std::fs::remove_file(path).ok();
+}
+
+#[test]
+fn the_page_zooms_by_levels_by_ctrl_and_the_wheel_and_by_a_pinch_when_the_options_allow_it() {
+    use lilyframe_host::pinch_phase::{BEGAN, CHANGED, ENDED};
+    use lilyframe_host::view::View;
+    let Some(path) = page() else { return };
+    let mut opened = lilyframe_host::open(&path, Some(options())).unwrap();
+    let (mut host, mut list) = (FakeHost::default(), DrawList::new());
+    let bounds = Rect::new(0.0, 0.0, 400.0, 300.0);
+    opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    let view = &mut opened.view;
+    // Chromium's levels, within 25 to 500 %.
+    view.zoom_step(-1);
+    assert_eq!(view.zoom(), 0.9);
+    view.set_zoom(2.0);
+    view.zoom_step(1);
+    assert_eq!(view.zoom(), 2.5);
+    view.set_zoom(40.0);
+    assert_eq!(view.zoom(), View::ZOOM_LEVELS[16]);
+    view.set_zoom(1.0);
+    // A pinch: drawn scaled around the fingers while they move, the zoom applied when they lift.
+    assert!(!view.pinch(1.5, 200.0, 150.0, BEGAN | CHANGED));
+    assert_eq!(view.pinch_scale(), (1.5, 200.0, 150.0));
+    assert_eq!(view.zoom(), 1.0);
+    assert!(!view.pinch(1.2, 200.0, 150.0, CHANGED));
+    assert!(view.pinch(1.0, 200.0, 150.0, ENDED));
+    assert!((view.zoom() - 1.8).abs() < 1e-4, "{}", view.zoom());
+    assert_eq!(view.pinch_scale().0, 1.0);
+    // Past the limits the pinch stops at them.
+    view.pinch(100.0, 200.0, 150.0, BEGAN | CHANGED | ENDED);
+    assert_eq!(view.zoom(), 5.0);
+    view.set_zoom(1.0);
+    // Ctrl and the wheel: a level up (the page does not scroll).
+    view.key(&mut host, 341, keys::PRESS, keys::MOD_CONTROL);
+    view.pointer(&mut host, Pointer { kind: PointerKind::Scroll, x: 50.0, y: 50.0, button: 0, notches: -1.0, shift: false });
+    assert_eq!(view.zoom(), 1.1);
+    assert_eq!(view.scroll_y(), 0.0);
+    view.key(&mut host, 341, keys::RELEASE, 0);
+    // Ctrl 0: back to 100 %.
+    view.key(&mut host, 48, keys::PRESS, keys::MOD_CONTROL);
+    assert_eq!(view.zoom(), 1.0);
+    std::fs::remove_file(&path).ok();
+
+    // The pinch off (or the zoom off): the fingers do nothing; the zoom off, Ctrl and the wheel scrolls.
+    let Some(path) = page() else { return };
+    let mut off = lilyframe_host::open(&path, Some(ViewOptions { pinch_zoom: false, ..options() })).unwrap();
+    off.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    off.view.pinch(2.0, 200.0, 150.0, BEGAN | CHANGED | ENDED);
+    assert_eq!(off.view.zoom(), 1.0);
+    std::fs::remove_file(&path).ok();
+    let Some(path) = page() else { return };
+    let mut off = lilyframe_host::open(&path, Some(ViewOptions { zoom_enabled: false, ..options() })).unwrap();
+    off.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    off.view.pinch(2.0, 200.0, 150.0, BEGAN | CHANGED | ENDED);
+    off.view.key(&mut host, 341, keys::PRESS, keys::MOD_CONTROL);
+    off.view.pointer(&mut host, Pointer { kind: PointerKind::Scroll, x: 50.0, y: 50.0, button: 0, notches: 1.0, shift: false });
+    off.view.key(&mut host, 61, keys::PRESS, keys::MOD_CONTROL);
+    assert_eq!(off.view.zoom(), 1.0);
+    assert!(off.view.scroll_y() > 0.0, "Ctrl and the wheel scrolls a page that does not zoom");
+    std::fs::remove_file(&path).ok();
+}
+
+#[test]
+fn a_page_wider_than_its_window_scrolls_sideways_and_a_straight_swipe_keeps_its_axis() {
+    use lilyframe_host::scroll_phase::{BEGAN, CHANGED, NONE};
+    if !std::path::Path::new(ARIAL).exists() {
+        return;
+    }
+    // A viewport that scrolls (overlay bar), a 1200 px wide strip, 2000 px of height.
+    let mut root = block(0xFFFFFFFF);
+    root.set_u32(32, 3); // overflow auto
+    let mut strip = block(0x3366CCFF);
+    strip.set_width(Length::Points(1200.0));
+    strip.set_height(Length::Points(2000.0));
+    let nodes = vec![box_node(-1, root, Some("#viewport"), vec![]), box_node(0, strip, Some("strip"), vec![])];
+    let path = write("wide", &bundle(&nodes, &[], &[]));
+    // Three lines a wheel notch, whatever the machine's setting (Windows' SPI_GETWHEELSCROLLLINES may be 7).
+    let mut behavior = ScrollBehavior::instant();
+    behavior.lines_per_notch = Some(3);
+    let mut opened = lilyframe_host::open(&path, Some(ViewOptions { behavior, ..ViewOptions::default() })).unwrap();
+    let (mut host, mut list) = (FakeHost::default(), DrawList::new());
+    let bounds = Rect::new(0.0, 0.0, 400.0, 300.0);
+    opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    let view = &mut opened.view;
+    assert_eq!(view.max_scroll_x(), 800.0);
+    // A sideways swipe: 30 px right a step, the page drawn 90 px further left.
+    view.precise_scroll(&mut host, 50.0, 50.0, 0.0, 0.0, BEGAN, NONE);
+    for _ in 0..3 {
+        view.precise_scroll(&mut host, 50.0, 50.0, 30.0, 1.0, CHANGED, NONE);
+    }
+    assert_eq!((view.scroll_x(), view.scroll_y()), (90.0, 0.0), "locked sideways: the small vertical moves are dropped");
+    list.clear();
+    view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    let strip = list.items.iter().find(|i| i.rgba == 0x3366CCFF).expect("the strip is drawn");
+    assert_eq!(strip.rect.x, -90.0);
+    // A new gesture, straight down: the small sideways moves are dropped.
+    view.precise_scroll(&mut host, 50.0, 50.0, 0.0, 0.0, BEGAN, NONE);
+    view.precise_scroll(&mut host, 50.0, 50.0, 2.0, 40.0, CHANGED, NONE);
+    assert_eq!((view.scroll_x(), view.scroll_y()), (90.0, 40.0));
+    // A horizontal wheel: 100/3 px a line, three lines a notch; held at the end.
+    view.wheel_sideways(1.0);
+    assert_eq!(view.scroll_x(), 190.0);
+    view.wheel_sideways(100.0);
+    assert_eq!(view.scroll_x(), 800.0);
+    std::fs::remove_file(&path).ok();
+}
+
+#[test]
+fn a_zoomed_page_keeps_its_scrollbar_at_its_own_size_unless_the_bars_zoom() {
+    use lilyframe_host::scrollbar::ScrollbarStyle;
+    // The track drawn by a Windows 10 bar (#F0F0F0) in a 15 px gutter: 16 px wide (a pixel past the window's edge).
+    let track = |list: &DrawList| list.items.iter().find(|i| i.rgba == 0xF0F0F0FF).map(|i| i.rect.w);
+    for (zooms, expected) in [(false, 8.0), (true, 16.0)] {
+        let Some(path) = page() else { return };
+        let options = ViewOptions { scrollbar: ScrollbarStyle::windows10(), scrollbar_zooms: zooms, ..options() };
+        let mut opened = lilyframe_host::open(&path, Some(options)).unwrap();
+        let (mut host, mut list) = (FakeHost::default(), DrawList::new());
+        opened.view.frame(&mut host, &mut list, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap();
+        assert_eq!(track(&list), Some(16.0));
+        // At 200 %, as FrogLight lays it out: the window's size over the zoom, drawn twice as large.
+        opened.view.set_zoom(2.0);
+        list.clear();
+        opened.view.frame(&mut host, &mut list, Rect::new(0.0, 0.0, 200.0, 150.0), 2.0).unwrap();
+        assert_eq!(track(&list), Some(expected), "bars zoom: {zooms}");
+        std::fs::remove_file(&path).ok();
+    }
+}
+
+/// A 200 px card translated by `rest` (no transformation for None), by `hovered` when hovered, a 2000 px spacer.
+fn translated_card(rest: Option<f64>, hovered: f64) -> Option<std::path::PathBuf> {
+    if !std::path::Path::new(ARIAL).exists() {
+        return None;
+    }
+    let translated = |style: &mut Style, x: f64| style.set_transform(&[1.0, 0.0, 0.0, 1.0, x, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    let mut root = block(0xFFFFFFFF);
+    root.set_u32(32, 3); // overflow auto
+    let mut card = block(0xEEEEEEFF);
+    card.set_length(104, Length::Points(200.0));
+    if let Some(x) = rest {
+        translated(&mut card, x);
+    }
+    let mut spacer = block(0);
+    spacer.set_length(104, Length::Points(2000.0));
+    let nodes = vec![
+        box_node(-1, root, Some("#viewport"), vec![]),
+        box_node(0, card.clone(), Some("card"), vec![]),
+        box_node(0, spacer, None, vec![]),
+    ];
+    let mut over = card;
+    translated(&mut over, hovered);
+    let delta = vec![(1, record(&[(1, over.0.to_vec()), (5, 2u32.to_le_bytes().to_vec()), (21, b"card".to_vec())]))];
+    Some(write("translated", &bundle(&nodes, &[delta], &[(1, 0)])))
+}
+
+#[test]
+fn a_transformation_that_only_changes_its_numbers_keeps_the_paint_plan() {
+    // (translated at rest, plans made by hovering, leaving and hovering again after the first)
+    for (rest, again) in [(Some(5.0), 0), (None, 3)] {
+        let Some(path) = translated_card(rest, 10.0) else { return };
+        let mut opened = lilyframe_host::open(&path, Some(options())).unwrap();
+        let (mut host, mut list) = (FakeHost::default(), DrawList::new());
+        let bounds = Rect::new(0.0, 0.0, 400.0, 300.0);
+        opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+        let mut moves = |view: &mut lilyframe_host::view::View, y: f32| {
+            view.pointer(&mut host, Pointer { kind: PointerKind::Move, x: 50.0, y, button: 0, notches: 0.0, shift: false });
+            list.clear();
+            view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+        };
+        // The first hover: the card sent under Position for the first time, planned again.
+        moves(&mut opened.view, 50.0);
+        let (reads, plans) = (opened.view.paint_reads(), opened.view.plans);
+        for y in [250.0, 50.0, 250.0] {
+            moves(&mut opened.view, y);
+        }
+        // Each move read the display list again; a card staying translated kept the plan, one becoming translated and no
+        // longer made it again each time.
+        assert_eq!(opened.view.paint_reads() - reads, 3, "rest {rest:?}");
+        assert_eq!(opened.view.plans - plans, again, "rest {rest:?}");
+        std::fs::remove_file(&path).ok();
+    }
+}
+
+#[test]
+fn a_text_at_font_size_zero_draws_nothing() {
+    if !std::path::Path::new(ARIAL).exists() {
+        return;
+    }
+    // "Seen" at 16 px, "Gone" at 0 (CSS font-size: 0, document ABI 40: set in Arial's 1 px font, scaled by 0).
+    let mut zero = text_node(0, "Gone");
+    zero.props.retain(|p| p.0 != 3);
+    prop(&mut zero.props, 3, text_style(0.0, 0x000000FF));
+    let nodes = vec![box_node(-1, block(0xFFFFFFFF), Some("#viewport"), vec![]), text_node(0, "Seen"), zero];
+    let path = write("zero", &bundle(&nodes, &[], &[]));
+    let mut opened = lilyframe_host::open(&path, Some(options())).unwrap();
+    let (mut host, mut list) = (FakeHost::default(), DrawList::new());
+    opened.view.frame(&mut host, &mut list, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap();
+    assert_eq!(list.items.iter().filter(|i| i.kind == ItemKind::Glyph).count(), 4, "only \"Seen\"'s glyphs");
     std::fs::remove_file(path).ok();
 }

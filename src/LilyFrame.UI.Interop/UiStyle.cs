@@ -374,6 +374,12 @@ public enum UiJustify : uint
     Start = 3,
     End = 4,
     Center = 5,
+    /// <summary>
+    /// <c>baseline</c> and <c>last baseline</c> (document ABI 36): in a grid, the items of a column share their left border
+    /// edges, the group at the column's start or end; in block layout, as <see cref="Start"/>.
+    /// </summary>
+    Baseline = 6,
+    LastBaseline = 7,
     /// <summary>Or-ed into a value: safe overflow alignment.</summary>
     Safe = 0x100,
 }
@@ -635,6 +641,20 @@ public enum UiWhiteSpace : uint
 }
 
 /// <summary>
+/// A text's CSS <c>font-kerning</c> (<c>LF_UI_FONT_KERNING_*</c>, document ABI 39): whether the font's kerning pairs
+/// apply, within its words and with the next text.
+/// </summary>
+public enum UiFontKerning : uint
+{
+    /// <summary>The initial value: the pairs apply (as Edge 158 kerns).</summary>
+    Auto = 0,
+    /// <summary>The pairs apply.</summary>
+    Normal = 1,
+    /// <summary>No pairs.</summary>
+    None = 2,
+}
+
+/// <summary>
 /// A text leaf's CSS <c>text-align</c> (<c>LF_UI_TEXT_ALIGN_*</c>, document ABI 11), left to right: where each line goes
 /// in the content box. Paint only: patching it alone lays nothing out again. A line wider than the box is at the start.
 /// </summary>
@@ -651,7 +671,7 @@ public enum UiTextAlign : uint
 }
 
 /// <summary>
-/// A box's transformation (<c>lf_ui_style.transform</c>, document ABI 36): the map of the points of its border box,
+/// A box's transformation (<c>lf_ui_style.transform</c>, document ABI 37): the map of the points of its border box,
 /// relative to its top left corner, <c>x' = A x + C y + E + Ew w + Eh h</c>, <c>y' = B x + D y + F + Fw w + Fh h</c> for a
 /// border box <c>w</c> by <c>h</c> (percentages of <c>translate</c> and <c>transform-origin</c> are of it). All zero (the
 /// default) or <see cref="Identity"/> is none. The core draws and hit-tests a box through it when it only moves and
@@ -1056,7 +1076,7 @@ public record struct UiStyle
     /// <summary>How a block-level box is placed in its block container's inline axis; patched with
     /// <see cref="UiStyleFields.AlignSelf"/>.</summary>
     public UiJustify JustifySelf;
-    /// <summary>A text leaf's font size, positive.</summary>
+    /// <summary>A text leaf's font size, zero (CSS <c>font-size: 0</c>, document ABI 40) or positive.</summary>
     public double FontSize;
     /// <summary>A text leaf's line height, zero or positive, as <see cref="LineHeightUnit"/> says: 0 for
     /// <c>normal</c>, a multiple of <see cref="FontSize"/>, or a length.</summary>
@@ -1185,11 +1205,28 @@ public record struct UiStyle
     /// <summary>See <see cref="ContainIntrinsicWidth"/>.</summary>
     public UiLength ContainIntrinsicHeight;
     /// <summary>
-    /// CSS <c>transform</c> (document ABI 36), with <c>transform-origin</c>, <c>translate</c>, <c>rotate</c> and
+    /// CSS <c>transform</c> (document ABI 37), with <c>transform-origin</c>, <c>translate</c>, <c>rotate</c> and
     /// <c>scale</c> folded in: the default (all zero) or <see cref="UiTransform.Identity"/> for none. Patched with
     /// <see cref="UiStyleFields.Position"/>; paint and hit-testing only, the box a stacking context.
     /// </summary>
     public UiTransform Transform;
+    /// <summary>
+    /// CSS <c>text-indent</c> of a block container (document ABI 38): how far the first line of its content starts in,
+    /// points or a percentage of its width (any sign), <see cref="UiLength.Auto"/> for none. Patched with
+    /// <see cref="UiStyleFields.Content"/>, beside its strut fields.
+    /// </summary>
+    public UiLength TextIndent;
+    /// <summary>
+    /// CSS <c>word-spacing</c> of a text (document ABI 38): added after each space and no-break space, kept or collapsed;
+    /// any sign. Patched with <see cref="UiStyleFields.Content"/>.
+    /// </summary>
+    public double WordSpacing;
+    /// <summary>
+    /// CSS <c>font-kerning</c> of a text (document ABI 39): <see cref="UiFontKerning.None"/> sets it without the font's
+    /// kerning pairs. Patched with <see cref="UiStyleFields.Content"/>.
+    /// </summary>
+    public UiFontKerning FontKerning;
+    private uint _textReserved;
 
     /// <summary>
     /// Sets a grid container's strings, ranges of the batch's text (from <see cref="UiBatchText.Append(string)"/>; an
@@ -1393,6 +1430,9 @@ public record struct UiStyle
             masked.FontSize = FontSize;
             masked.LineHeight = LineHeight;
             masked.LetterSpacing = LetterSpacing;
+            masked.WordSpacing = WordSpacing;
+            masked.FontKerning = FontKerning;
+            masked.TextIndent = TextIndent;
             masked.WhiteSpace = WhiteSpace;
             masked.TextAlign = TextAlign;
             masked.LineHeightUnit = LineHeightUnit;

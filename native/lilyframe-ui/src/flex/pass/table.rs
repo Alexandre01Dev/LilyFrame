@@ -13,7 +13,26 @@
 //! content is aligned in its rows by the height that content takes, as Chromium does.
 
 use super::*;
-use crate::flex::VerticalAlign;
+use crate::flex::{InlineContent, TableStyle, VerticalAlign};
+
+/// A cell's index among its row's children that stands for an anonymous cell: one that holds all of its parent's
+/// children (CSS 2.1 §17.2.1), a table's or a row's that has no part of a table among them.
+const ANONYMOUS: u32 = NONE;
+
+/// A part of a table: what an anonymous cell never holds.
+fn table_part(display: Display) -> bool {
+    matches!(
+        display,
+        Display::TableRow
+            | Display::TableRowGroup
+            | Display::TableHeaderGroup
+            | Display::TableFooterGroup
+            | Display::TableColumn
+            | Display::TableColumnGroup
+            | Display::TableCaption
+            | Display::TableCell
+    )
+}
 
 /// A row group in display order: a real one, or the consecutive rows directly in the table (`node` `NONE`).
 #[derive(Clone, Copy, Debug)]
@@ -67,6 +86,8 @@ pub(super) struct Cell {
     content: f64,
     baseline: f64,
     align: CellAlign,
+    /// An anonymous cell's first child among its parent's (0 when it holds them all).
+    run: u32,
 }
 
 /// A column of the grid.
@@ -81,6 +102,11 @@ pub(super) struct Column {
     declared_percent: f64,
     width: f64,
     x: f64,
+    /// Its column element and column group (`NONE` without), whose borders collapse with its cells'.
+    element: u32,
+    group: u32,
+    /// The fixed layout gave it a percentage of the room.
+    from_percent: bool,
 }
 
 impl Column {
@@ -93,6 +119,9 @@ impl Column {
         declared_percent: f64::NAN,
         width: 0.0,
         x: 0.0,
+        element: NONE,
+        group: NONE,
+        from_percent: false,
     };
 
     /// The width it takes when the table has room for everything: its fixed width, else its max-content width.
@@ -174,13 +203,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             self.table_group(header)?;
         }
         let mut direct = NONE;
+        // The anonymous row of the cells directly in the table that follow one another.
+        let mut loose = NONE;
         let mut captions_min = 0.0f64;
         for index in 0..child_count {
             let child = self.ws.children[child_base + index];
             let display = self.source.style(child).display;
             match display {
-                Display::TableRow => {
-                    // Rows directly in the table: one anonymous row group while they follow one another.
+                Display::TableRow | Display::TableCell => {
+                    // Rows directly in the table: one anonymous row group while they follow one another; cells, one
+                    // anonymous row in it while they do (CSS 2.1 §17.2.1).
                     if direct == NONE {
                         direct = self.ws.table_groups.len() as u32;
                         push(
@@ -192,25 +224,54 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                             },
                         )?;
                     }
-                    self.table_row(child)?;
-                    self.ws.table_groups[direct as usize].row_count += 1;
+                    if display == Display::TableRow {
+                        loose = NONE;
+                        self.table_row(child)?;
+                        self.ws.table_groups[direct as usize].row_count += 1;
+                    } else {
+                        if loose == NONE {
+                            loose = self.anonymous_row()?;
+                            self.ws.table_groups[direct as usize].row_count += 1;
+                        }
+                        self.push_cell(child, index, loose as usize)?;
+                    }
                 }
                 Display::None => {}
                 Display::TableRowGroup | Display::TableHeaderGroup | Display::TableFooterGroup => {
                     direct = NONE;
+                    loose = NONE;
                     if child != header && child != footer {
                         self.table_group(child)?;
                     }
                 }
                 Display::TableCaption => {
                     direct = NONE;
+                    loose = NONE;
                     // The table is at least as wide as its captions' min-content.
                     let caption = self.intrinsic(child, depth + 1, true, true, None, None)?;
                     let margins = self.source.style(child).margin.resolve(None);
                     captions_min = captions_min.max(caption + margins.horizontal());
                 }
-                _ => direct = NONE,
+                // White space between table parts is nothing (CSS 2.1 §17.2.1).
+                _ if self.blank(child) => {}
+                _ => (direct, loose) = (NONE, NONE),
             }
+        }
+        // A table that holds none of a table's parts holds its content in an anonymous cell, in an anonymous row of
+        // an anonymous row group (CSS 2.1 §17.2.1, as Edge 158 lays out `display: table` around a block).
+        if self.anonymous_content(child_base, child_count) {
+            let group = self.ws.table_groups.len();
+            push(
+                &mut self.ws.table_groups,
+                Group {
+                    node: NONE,
+                    first_row: self.ws.table_rows.len() as u32,
+                    row_count: 1,
+                },
+            )?;
+            let row = self.anonymous_row()? as usize;
+            self.push_anonymous_cell(node, row, NO_RUN, 0)?;
+            debug_assert_eq!(self.ws.table_groups[group].row_count, 1);
         }
         if footer != NONE {
             self.table_group(footer)?;
@@ -282,7 +343,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         } else {
             for cell in grid.cells..grid.cells + grid.cell_count {
                 let node = self.ws.table_cells[cell].node;
-                if !self.source.style(node).height.is_auto() {
+                if !self.style(node).height.is_auto() {
                     self.ws.table_cells[cell].node = self.cell_variant(node, None)?;
                 }
             }
@@ -295,10 +356,18 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let node = self.ws.table_cells[cell].node;
             let cell_style = self.style(node);
             let extra = extra_of(&cell_style, true, None);
-            let min =
-                self.intrinsic_content(node, depth + 1, true, true, None, None, None)? + extra;
-            let max =
-                self.intrinsic_content(node, depth + 1, true, false, None, None, None)? + extra;
+            self.cells += 1;
+            let measured = self
+                .intrinsic_content(node, depth + 1, true, true, None, None, None)
+                .and_then(|min| {
+                    Ok((
+                        min,
+                        self.intrinsic_content(node, depth + 1, true, false, None, None, None)?,
+                    ))
+                });
+            self.cells -= 1;
+            let (min, max) = measured?;
+            let (min, max) = (min + extra, max + extra);
             let (fixed, percent) = match cell_style.width {
                 Length::Points(_) => (
                     dimension(cell_style.width, None, extra, &cell_style).unwrap_or(f64::NAN),
@@ -422,7 +491,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         };
         for cell in grid.cells..grid.cells + grid.cell_count {
             let entry = self.ws.table_cells[cell];
-            let own = self.source.style(entry.node).border;
+            let own = if entry.index == ANONYMOUS {
+                Edges::default()
+            } else {
+                self.source.style(entry.node).border
+            };
             let (row, column) = (entry.row as usize - grid.rows, entry.column as usize);
             let (last_row, last_column) = (
                 (row + entry.rows as usize).min(rows),
@@ -431,6 +504,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let slot =
                 |pass: &Self, r: usize, c: usize| pass.ws.table_slots[slots + r * columns + c];
             let mut edges = own;
+            for c in column..last_column {
+                // Rows', row groups', columns' and column groups' borders on these edges (CSS 2.1 §17.6.2.1).
+                edges.top = edges.top.max(self.row_edge(grid, row, c));
+                edges.bottom = edges.bottom.max(self.row_edge(grid, last_row, c));
+            }
+            for r in row..last_row {
+                edges.left = edges.left.max(self.column_edge(grid, column, r));
+                edges.right = edges.right.max(self.column_edge(grid, last_column, r));
+            }
             for c in column..last_column {
                 edges.top = f64::max(
                     edges.top,
@@ -505,7 +587,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 right: edges.right / 2.0,
                 bottom: edges.bottom / 2.0,
             };
-            let variant = self.cell_variant(entry.node, Some(half))?;
+            let variant = if entry.index == ANONYMOUS {
+                let run = self.variant_run(entry.node).unwrap_or(NO_RUN);
+                self.anonymous_cell(self.source_of(entry.node), Some(half), run)?
+            } else {
+                self.cell_variant(entry.node, Some(half))?
+            };
             self.ws.table_cells[cell].node = variant;
         }
         self.ws.table_slots.truncate(slots);
@@ -522,6 +609,91 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             right: half(outer.right, table.right),
             bottom: half(outer.bottom, table.bottom),
         })
+    }
+
+    /// A table part's own border widths (none for an anonymous one).
+    fn part_border(&self, node: u32) -> Edges {
+        if node == NONE {
+            Edges::default()
+        } else {
+            self.source.style(node).border
+        }
+    }
+
+    /// The widest border of a collapsing table's rows, row groups, columns and column groups on the horizontal edge
+    /// above its row `edge` (from its first; its row count for the bottom edge), at column `column`: a row's top
+    /// and bottom borders are on its edges, a group's on its first row's top and its last row's bottom, a column's
+    /// and a column group's top and bottom on the table's.
+    fn row_edge(&self, grid: &Grid, edge: usize, column: usize) -> f64 {
+        let mut widest = 0.0f64;
+        if edge < grid.row_count {
+            widest = widest.max(self.part_border(self.ws.table_rows[grid.rows + edge].node).top);
+        }
+        if edge > 0 {
+            let above = self.ws.table_rows[grid.rows + edge - 1].node;
+            widest = widest.max(self.part_border(above).bottom);
+        }
+        for group in &self.ws.table_groups[grid.groups..grid.groups + grid.group_count] {
+            if group.row_count == 0 {
+                continue;
+            }
+            let first = group.first_row as usize - grid.rows;
+            if first == edge {
+                widest = widest.max(self.part_border(group.node).top);
+            }
+            if first + group.row_count as usize == edge {
+                widest = widest.max(self.part_border(group.node).bottom);
+            }
+        }
+        if (edge == 0 || edge == grid.row_count) && column < grid.column_count {
+            let entry = self.ws.table_columns[grid.columns + column];
+            for part in [entry.element, entry.group] {
+                let border = self.part_border(part);
+                widest = widest.max(if edge == 0 { border.top } else { border.bottom });
+            }
+        }
+        widest
+    }
+
+    /// The same on the vertical edge before column `edge` (its column count for the right edge), at row `row`: a
+    /// column's (or a column group's) left and right borders on its first column's left and its last one's right, a
+    /// row's and a row group's on the table's.
+    fn column_edge(&self, grid: &Grid, edge: usize, row: usize) -> f64 {
+        let columns = &self.ws.table_columns[grid.columns..grid.columns + grid.column_count];
+        let mut widest = 0.0f64;
+        if let Some(after) = columns.get(edge) {
+            let before = edge.checked_sub(1).map(|index| columns[index]);
+            if before.is_none_or(|before| before.element != after.element) {
+                widest = widest.max(self.part_border(after.element).left);
+            }
+            if before.is_none_or(|before| before.group != after.group) {
+                widest = widest.max(self.part_border(after.group).left);
+            }
+        }
+        if let Some(before) = edge.checked_sub(1).and_then(|index| columns.get(index)) {
+            let after = columns.get(edge);
+            if after.is_none_or(|after| after.element != before.element) {
+                widest = widest.max(self.part_border(before.element).right);
+            }
+            if after.is_none_or(|after| after.group != before.group) {
+                widest = widest.max(self.part_border(before.group).right);
+            }
+        }
+        if (edge == 0 || edge == grid.column_count) && row < grid.row_count {
+            let absolute = grid.rows + row;
+            let group = self.ws.table_groups[grid.groups..grid.groups + grid.group_count]
+                .iter()
+                .find(|group| {
+                    (group.first_row as usize..(group.first_row + group.row_count) as usize)
+                        .contains(&absolute)
+                })
+                .map_or(NONE, |group| group.node);
+            for part in [self.ws.table_rows[absolute].node, group] {
+                let border = self.part_border(part);
+                widest = widest.max(if edge == 0 { border.left } else { border.right });
+            }
+        }
+        widest
     }
 
     /// A cell laid out with `border` (its collapsed border) in place of its own and without a height of its own (the
@@ -551,10 +723,271 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 heads: Heads::EMPTY,
                 style,
                 frame: self.frame,
+                run: NO_RUN,
             },
         )?;
         self.ws.sources[node as usize].cell = index as u32;
         Ok(VARIANT | index as u32)
+    }
+
+    /// Whether `child` is a part of a table: a replaced element is none, whatever its display (as Edge 158 lays out
+    /// `<iframe style="display: table-column-group">` at its natural size).
+    fn part(&self, child: u32) -> bool {
+        table_part(self.source.style(child).display) && !self.source.is_measured(child)
+    }
+
+    /// Whether `parent`'s children at `child_base` are content no part of a table wraps: none is a table part and one
+    /// is shown. An anonymous cell holds them all (CSS 2.1 §17.2.1).
+    fn anonymous_content(&self, child_base: usize, child_count: usize) -> bool {
+        let children = &self.ws.children[child_base..child_base + child_count];
+        children.iter().all(|&child| !self.part(child))
+            && children
+                .iter()
+                .any(|&child| self.source.style(child).display != Display::None)
+    }
+
+    /// The anonymous cell that holds `parent`'s children (a table's or a row's), all of them or the `run` of them (its
+    /// first and how many): a variant of `parent` styled as a cell that inherits from it, with no size, edges or
+    /// position of its own, and `border` its collapsed border; kept while it stays the same (in `parent`'s source's cell
+    /// slot, a table or a row being no cell, or in the run's first child's, which is no cell either). A `parent` that
+    /// is itself a variant (a table flex item's base-size variant) has its source's children and slot.
+    fn anonymous_cell(
+        &mut self,
+        parent: u32,
+        border: Option<Edges>,
+        run: (u32, u32),
+    ) -> Result<u32, PassError> {
+        let original = self.style(parent);
+        let parent = self.source_of(parent);
+        let style = Style {
+            display: Display::TableCell,
+            border: border.unwrap_or_default(),
+            writing_mode: original.writing_mode,
+            text_direction: original.text_direction,
+            table: TableStyle {
+                column_span: 1,
+                row_span: 1,
+                ..original.table
+            },
+            ..Style::DEFAULT
+        };
+        let slot = if run == NO_RUN { parent } else { run.0 };
+        let kept = self.ws.sources[slot as usize].cell;
+        if kept != NONE
+            && self.ws.variants[kept as usize].source == parent
+            && self.ws.variants[kept as usize].run == run
+            && self.ws.variants[kept as usize].style == style
+        {
+            return Ok(VARIANT | kept);
+        }
+        let index = self.ws.variants.len();
+        if index >= (VARIANT - 2) as usize {
+            return Err(allocation_failed());
+        }
+        push(
+            &mut self.ws.variants,
+            VariantRecord {
+                source: parent,
+                heads: Heads::EMPTY,
+                style,
+                frame: self.frame,
+                run,
+            },
+        )?;
+        self.ws.sources[slot as usize].cell = index as u32;
+        Ok(VARIANT | index as u32)
+    }
+
+    /// Whether `node`'s children at `child_base` are table parts no table holds (CSS 2.1 §17.2.1, as Edge 158): `node`
+    /// is a block container (not a cell, whose variant slot is taken) whose in-flow children are all rows, cells,
+    /// groups, captions or columns, but for collapsible white space and hidden boxes. One anonymous table holds them.
+    pub(super) fn wraps_table_parts(
+        &self,
+        node: u32,
+        child_base: usize,
+        child_count: usize,
+    ) -> bool {
+        if !matches!(
+            self.source.style(node).display,
+            Display::Block | Display::FlowRoot | Display::TableCaption
+        ) {
+            return false;
+        }
+        let mut parts = false;
+        for &child in &self.ws.children[child_base..child_base + child_count] {
+            let style = self.source.style(child);
+            if style.display == Display::None {
+                continue;
+            }
+            if self.part(child) && !style.position.out_of_flow() && style.float == Float::None {
+                parts = true;
+                continue;
+            }
+            if !self.blank(child) {
+                return false;
+            }
+        }
+        parts
+    }
+
+    /// Whether `node` is text of white space only, kept or not: Chromium makes no box for it directly in a table
+    /// part (Edge 158 lays out WPT CSS2 `table-anonymous-whitespace-001` so, `white-space: pre` between cells).
+    fn spaces_only(&self, node: u32) -> bool {
+        matches!(
+            self.measurer.as_ref().and_then(|measurer| measurer.inline_content(NodeId(node))),
+            Some(InlineContent::Text { text, .. })
+                if text.bytes().all(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0c))
+        )
+    }
+
+    /// Whether `node` is text of white space only, kept or not, and some: no flex or grid item (CSS Flexbox 1 §4;
+    /// Edge 158, WPT css-flexbox `whitespace-in-flexitem-001`, `white-space: pre`). An empty text, as a host shows an
+    /// empty form field, keeps its line.
+    pub(super) fn white_space_only(&self, node: u32) -> bool {
+        matches!(
+            self.measurer.as_ref().and_then(|measurer| measurer.inline_content(NodeId(node))),
+            Some(InlineContent::Text { text, .. })
+                if !text.is_empty() && text.bytes().all(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0c))
+        )
+    }
+
+    /// Whether `node` is text of collapsible white space only, which table parts ignore around them (CSS 2.1
+    /// §17.2.1).
+    fn blank(&self, node: u32) -> bool {
+        matches!(
+            self.measurer.as_ref().and_then(|measurer| measurer.inline_content(NodeId(node))),
+            Some(InlineContent::Text { text, style, .. })
+                if !style.white_space.keeps_spaces()
+                    && text.bytes().all(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0c))
+        )
+    }
+
+    /// Whether the pass node `node` is the anonymous table of a block of table parts (see [`Self::table_wrapper`]).
+    pub(super) fn is_table_wrapper(&self, node: u32) -> bool {
+        node & VARIANT != 0
+            && self.ws.variants[(node & !VARIANT) as usize].style.display == Display::Table
+            && self.source.style(self.source_of(node)).display != Display::Table
+    }
+
+    /// The anonymous table that holds the table parts of the block `node` (CSS 2.1 §17.2.1): a variant of `node` styled
+    /// as a table that inherits from it, with no size, edges or position of its own; kept while it stays the same (in
+    /// `node`'s cell slot: a block is no cell).
+    pub(super) fn table_wrapper(&mut self, node: u32) -> Result<u32, PassError> {
+        let original = self.style(node);
+        let style = Style {
+            display: Display::Table,
+            writing_mode: original.writing_mode,
+            text_direction: original.text_direction,
+            table: TableStyle {
+                fixed: false,
+                column_span: 1,
+                row_span: 1,
+                ..original.table
+            },
+            ..Style::DEFAULT
+        };
+        let kept = self.ws.sources[node as usize].cell;
+        if kept != NONE && self.ws.variants[kept as usize].style == style {
+            return Ok(VARIANT | kept);
+        }
+        let index = self.ws.variants.len();
+        if index >= (VARIANT - 2) as usize {
+            return Err(allocation_failed());
+        }
+        push(
+            &mut self.ws.variants,
+            VariantRecord {
+                source: node,
+                heads: Heads::EMPTY,
+                style,
+                frame: self.frame,
+                run: NO_RUN,
+            },
+        )?;
+        self.ws.sources[node as usize].cell = index as u32;
+        Ok(VARIANT | index as u32)
+    }
+
+    /// `record` without its anonymous table, when its one child is one: the table's children, moved to where they are
+    /// in it, become its own (their indices are its children's).
+    pub(super) fn without_wrapper(&mut self, record: u32) -> Result<u32, PassError> {
+        let laid = self.ws.records[record as usize];
+        if laid.child_count != 1 {
+            return Ok(record);
+        }
+        let table = self.ws.records[self.ws.record_children[laid.children as usize] as usize];
+        if !self.is_table_wrapper(table.node) {
+            return Ok(record);
+        }
+        let base = self.ws.results.len();
+        for index in 0..table.child_count as usize {
+            let child = self.ws.record_children[table.children as usize + index];
+            let mut moved = self.ws.records[child as usize];
+            moved.x += table.x;
+            moved.y += table.y;
+            let moved = self.push_record(moved)?;
+            push(&mut self.ws.results, moved)?;
+        }
+        let flat = self.with_children(laid, base, table.child_count as usize)?;
+        if laid.last != NONE {
+            let last = self.ws.last_baseline(&laid);
+            self.set_last_baseline(flat, last)?;
+        }
+        self.ws.results.truncate(base);
+        Ok(flat)
+    }
+
+    /// The anonymous cell of `parent` in the row at `row` (an index in the workspace's rows): of all its children, or
+    /// of the `run` of them (its first and how many) that starts at its `start`-th child.
+    fn push_anonymous_cell(
+        &mut self,
+        parent: u32,
+        row: usize,
+        run: (u32, u32),
+        start: u32,
+    ) -> Result<(), PassError> {
+        let node = self.anonymous_cell(parent, None, run)?;
+        push(
+            &mut self.ws.table_cells,
+            Cell {
+                node,
+                index: ANONYMOUS,
+                row: row as u32,
+                column: 0,
+                columns: 1,
+                rows: 1,
+                min: 0.0,
+                max: 0.0,
+                fixed: f64::NAN,
+                percent: f64::NAN,
+                height: 0.0,
+                content: 0.0,
+                baseline: 0.0,
+                align: CellAlign::Baseline,
+                run: start,
+            },
+        )?;
+        self.ws.table_rows[row].cell_count += 1;
+        Ok(())
+    }
+
+    /// The children of a laid-out anonymous cell, moved by `dx` and `dy`, as its parent's children at `base` in the
+    /// workspace's results (the cell holds them all, so their indices are the parent's).
+    fn spread_cell(
+        &mut self,
+        record: u32,
+        (dx, dy): (f64, f64),
+        base: usize,
+    ) -> Result<(), PassError> {
+        let laid = self.ws.records[record as usize];
+        for index in 0..laid.child_count as usize {
+            let child = self.ws.record_children[laid.children as usize + index];
+            let mut moved = self.ws.records[child as usize];
+            moved.x += dx;
+            moved.y += dy;
+            self.ws.results[base + index] = self.push_record(moved)?;
+        }
+        Ok(())
     }
 
     /// A row group's rows.
@@ -569,11 +1002,26 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             },
         )?;
         let (child_base, child_count) = self.push_children(group)?;
+        // Cells in the group that follow one another: one anonymous row (CSS 2.1 §17.2.1).
+        let mut loose = NONE;
         for index in 0..child_count {
             let child = self.ws.children[child_base + index];
-            if self.source.style(child).display == Display::TableRow {
-                self.table_row(child)?;
-                self.ws.table_groups[entry].row_count += 1;
+            match self.source.style(child).display {
+                Display::TableRow => {
+                    loose = NONE;
+                    self.table_row(child)?;
+                    self.ws.table_groups[entry].row_count += 1;
+                }
+                Display::TableCell => {
+                    if loose == NONE {
+                        loose = self.anonymous_row()?;
+                        self.ws.table_groups[entry].row_count += 1;
+                    }
+                    self.push_cell(child, index, loose as usize)?;
+                }
+                Display::None => {}
+                _ if self.blank(child) => {}
+                _ => loose = NONE,
             }
         }
         self.ws.children.truncate(child_base);
@@ -596,41 +1044,94 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             },
         )?;
         let (child_base, child_count) = self.push_children(row)?;
-        for index in 0..child_count {
-            let child = self.ws.children[child_base + index];
-            let style = self.source.style(child);
-            if style.display != Display::TableCell {
-                continue;
+        let cells = (0..child_count).any(|index| {
+            self.source.style(self.ws.children[child_base + index]).display == Display::TableCell
+        });
+        if cells {
+            // Between its cells, each run of other children that holds something but white space and hidden boxes
+            // is in an anonymous cell of its own (CSS 2.1 §17.2.1, as Edge 158 lays out WPT CSS2
+            // `table-anonymous-objects-087`: inline spans beside `display: table-cell` spans in a row).
+            let mut run: Option<(usize, bool)> = None;
+            for index in 0..=child_count {
+                let child = (index < child_count).then(|| self.ws.children[child_base + index]);
+                let cell = child.is_some_and(|child| {
+                    self.source.style(child).display == Display::TableCell
+                });
+                match child {
+                    Some(child) if !cell => {
+                        let held = self.source.style(child).display != Display::None
+                            && !self.spaces_only(child);
+                        run = Some(run.map_or((index, held), |(start, any)| (start, any || held)));
+                    }
+                    _ => {
+                        if let Some((start, true)) = run.take() {
+                            let first = self.ws.children[child_base + start];
+                            let count = (index - start) as u32;
+                            self.push_anonymous_cell(row, entry, (first, count), start as u32)?;
+                        }
+                        if let Some(child) = child {
+                            self.push_cell(child, index, entry)?;
+                        }
+                    }
+                }
             }
-            let align = match style.vertical_align {
-                VerticalAlign::Top | VerticalAlign::TextTop => CellAlign::Top,
-                VerticalAlign::Middle => CellAlign::Middle,
-                VerticalAlign::Bottom | VerticalAlign::TextBottom => CellAlign::Bottom,
-                _ => CellAlign::Baseline,
-            };
-            push(
-                &mut self.ws.table_cells,
-                Cell {
-                    node: child,
-                    index: index as u32,
-                    row: entry as u32,
-                    column: 0,
-                    columns: style.table.column_span.max(1),
-                    rows: style.table.row_span.max(1),
-                    min: 0.0,
-                    max: 0.0,
-                    fixed: f64::NAN,
-                    percent: f64::NAN,
-                    height: 0.0,
-                    content: 0.0,
-                    baseline: 0.0,
-                    align,
-                },
-            )?;
-            self.ws.table_rows[entry].cell_count += 1;
+        } else if self.anonymous_content(child_base, child_count) {
+            // A row of no cell holds its content in an anonymous cell (CSS 2.1 §17.2.1).
+            self.push_anonymous_cell(row, entry, NO_RUN, 0)?;
         }
         self.ws.children.truncate(child_base);
         Ok(())
+    }
+
+    /// The cell `child`, its parent's `index`-th child, in the row at `row` (an index in the workspace's rows).
+    fn push_cell(&mut self, child: u32, index: usize, row: usize) -> Result<(), PassError> {
+        let style = self.source.style(child);
+        let align = match style.vertical_align {
+            VerticalAlign::Top | VerticalAlign::TextTop => CellAlign::Top,
+            VerticalAlign::Middle => CellAlign::Middle,
+            VerticalAlign::Bottom | VerticalAlign::TextBottom => CellAlign::Bottom,
+            _ => CellAlign::Baseline,
+        };
+        push(
+            &mut self.ws.table_cells,
+            Cell {
+                node: child,
+                index: index as u32,
+                row: row as u32,
+                column: 0,
+                columns: style.table.column_span.max(1),
+                rows: style.table.row_span.max(1),
+                min: 0.0,
+                max: 0.0,
+                fixed: f64::NAN,
+                percent: f64::NAN,
+                height: 0.0,
+                content: 0.0,
+                baseline: 0.0,
+                align,
+                run: 0,
+            },
+        )?;
+        self.ws.table_rows[row].cell_count += 1;
+        Ok(())
+    }
+
+    /// A new anonymous row (no node: its cells are its parent's children), its index in the workspace's rows.
+    fn anonymous_row(&mut self) -> Result<u32, PassError> {
+        let row = self.ws.table_rows.len() as u32;
+        push(
+            &mut self.ws.table_rows,
+            Row {
+                node: NONE,
+                first_cell: self.ws.table_cells.len() as u32,
+                cell_count: 0,
+                height: 0.0,
+                ascent: 0.0,
+                descent: 0.0,
+                y: 0.0,
+            },
+        )?;
+        Ok(row)
     }
 
     /// How many columns a table child declares (a column's span, a column group's columns'); with `first`, give
@@ -683,10 +1184,20 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             width = self.source.style(group).width;
         }
         let end = (first + span).min(self.ws.table_columns.len());
+        // A column group without columns stands for its columns.
+        let (element, group) = if self.source.style(column).display == Display::TableColumnGroup {
+            (NONE, column)
+        } else {
+            (column, group.unwrap_or(NONE))
+        };
         for index in first..end {
             let entry = &mut self.ws.table_columns[index];
+            if entry.element == NONE && entry.group == NONE {
+                (entry.element, entry.group) = (element, group);
+            }
             match width {
                 Length::Points(value) => {
+                    let value = crate::flex::style::layout_unit(value);
                     entry.fixed = max_of(entry.fixed, value);
                     entry.declared = max_of(entry.declared, value);
                 }
@@ -836,6 +1347,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     fn fixed_columns(&mut self, grid: Grid, room: f64) -> f64 {
         let range = grid.columns..grid.columns + grid.column_count;
         for column in &mut self.ws.table_columns[range.clone()] {
+            column.from_percent = column.declared.is_nan() && !column.declared_percent.is_nan();
             column.width = if !column.declared.is_nan() {
                 column.declared
             } else if !column.declared_percent.is_nan() {
@@ -849,11 +1361,18 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             for cell in first.first_cell..first.first_cell + first.cell_count {
                 let entry = self.ws.table_cells[cell as usize];
                 let style = self.style(entry.node);
+                // A percentage is of the room, for the cell's box as `box-sizing` says: a content box's padding and
+                // border come on top (Edge 158: `width: 50%` in a 190 wide room, padding 1 and border 1, is 99 wide).
                 let width = match style.width {
                     Length::Points(_) => {
                         dimension(style.width, None, extra_of(&style, true, None), &style)
                     }
-                    Length::Percent(percent) => Some(percent / 100.0 * room),
+                    Length::Percent(_) => dimension(
+                        style.width,
+                        Some(room),
+                        extra_of(&style, true, None),
+                        &style,
+                    ),
                     _ => None,
                 };
                 let Some(width) = width else {
@@ -862,9 +1381,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let first_column = grid.columns + entry.column as usize;
                 let last = (first_column + entry.columns as usize).min(range.end);
                 let share = width / (last - first_column).max(1) as f64;
+                let percent = matches!(style.width, Length::Percent(_));
                 for column in &mut self.ws.table_columns[first_column..last] {
                     if column.width.is_nan() {
                         column.width = share;
+                        column.from_percent = percent;
                     }
                 }
             }
@@ -885,13 +1406,33 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 column.width = share;
             }
         } else if given < room {
-            let count = columns.len() as f64;
-            for column in columns.iter_mut() {
-                column.width = if given > 0.0 {
-                    column.width * room / given
-                } else {
-                    room / count
-                };
+            // The excess goes to the columns of a fixed width, in proportion to their widths (evenly when they have
+            // none), and only without them to the percentage ones (CSS Tables 3; Edge 158, WPT css-tables
+            // `fixed-layout-excess-width-distribution-001`: 20px, 10px and 10% columns in 300 are 180, 90 and 30).
+            let fixed = columns.iter().filter(|column| !column.from_percent).count();
+            let fixed_width: f64 = columns
+                .iter()
+                .filter(|column| !column.from_percent)
+                .map(|column| column.width)
+                .sum();
+            let excess = room - given;
+            if fixed > 0 {
+                for column in columns.iter_mut().filter(|column| !column.from_percent) {
+                    column.width += if fixed_width > 0.0 {
+                        excess * column.width / fixed_width
+                    } else {
+                        excess / fixed as f64
+                    };
+                }
+            } else {
+                let count = columns.len() as f64;
+                for column in columns.iter_mut() {
+                    column.width = if given > 0.0 {
+                        column.width * room / given
+                    } else {
+                        room / count
+                    };
+                }
             }
         }
         columns.iter().map(|column| column.width).sum()
@@ -1056,6 +1597,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // Rows: as tall as their own height and their cells laid out at their columns' width.
         for row in grid.rows..grid.rows + grid.row_count {
             let row_node = self.ws.table_rows[row].node;
+            // An anonymous row has no height of its own.
+            if row_node == NONE {
+                self.ws.table_rows[row].height = 0.0;
+                continue;
+            }
             let row_style = self.style(row_node);
             self.ws.table_rows[row].height =
                 dimension(row_style.height, None, 0.0, &row_style).unwrap_or(0.0);
@@ -1083,7 +1629,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 .first_baseline()
                 .unwrap_or(laid.height - cell_padding.bottom - cell_style.border.bottom);
             // Its own height (its source's; a percentage is not resolved yet), with its border and padding.
-            let own_height = self.source.style(self.source_of(entry.node)).height;
+            let own_height = if entry.index == ANONYMOUS {
+                Length::Auto
+            } else {
+                self.source.style(self.source_of(entry.node)).height
+            };
             let extra = cell_style.border.vertical() + cell_padding.vertical();
             let own = dimension(own_height, None, extra, &cell_style).unwrap_or(0.0);
             let entry = &mut self.ws.table_cells[cell];
@@ -1119,6 +1669,31 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 + spacing_y * f64::from(entry.rows - 1);
             if entry.height > available {
                 self.spread_rows(rows, entry.height - available);
+            }
+        }
+        // A row group's own height is a minimum for its rows, the rest spread over them as a table's (as Edge 158
+        // lays out WPT CSS2 `height-applies-to-001`: a 1in high row group makes its one row 96 high).
+        for group in grid.groups..grid.groups + grid.group_count {
+            let Group {
+                node,
+                first_row,
+                row_count,
+            } = self.ws.table_groups[group];
+            if node == NONE || row_count == 0 {
+                continue;
+            }
+            let group_style = self.style(node);
+            let Some(own) = dimension(group_style.height, None, 0.0, &group_style) else {
+                continue;
+            };
+            let rows = first_row as usize..(first_row + row_count) as usize;
+            let have: f64 = self.ws.table_rows[rows.clone()]
+                .iter()
+                .map(|row| row.height)
+                .sum::<f64>()
+                + spacing_y * f64::from(row_count - 1);
+            if own > have {
+                self.spread_rows(rows, own - have);
             }
         }
         let row_count = grid.row_count;
@@ -1199,7 +1774,22 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let (mut caption_top, mut caption_bottom) = (0.0, top_captions + box_height);
         let mut column_cursor = grid.columns;
         let mut first_baseline: Option<f64> = None;
-        for index in 0..child_count {
+        // A table of content only: its anonymous cell's children are its own, at the cell's place.
+        let anonymous = row_count == 1
+            && self.ws.table_rows[grid.rows].node == NONE
+            && self
+                .ws
+                .table_cells
+                .get(self.ws.table_rows[grid.rows].first_cell as usize)
+                .is_some_and(|cell| cell.index == ANONYMOUS);
+        if anonymous {
+            let cell = self.ws.table_rows[grid.rows].first_cell as usize;
+            let (record, x) = self.laid_cell(cell, depth, grid, (inner_width, spacing_x))?;
+            let y = self.ws.table_rows[grid.rows].y;
+            self.spread_cell(record, (x, y), result_base)?;
+        }
+        let parts = if anonymous { 0 } else { child_count };
+        for index in 0..parts {
             let child = self.ws.children[child_base + index];
             let child_style = self.source.style(child);
             let placed = match child_style.display {
@@ -1268,6 +1858,22 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                             Some(inner_width),
                             None,
                         )?
+                    }
+                    None => NONE,
+                },
+                // A cell directly in the table, in an anonymous row: at its column and its row.
+                Display::TableCell => match (grid.groups..grid.groups + grid.group_count)
+                    .map(|group| self.ws.table_groups[group])
+                    .filter(|group| group.node == NONE)
+                    .find_map(|group| {
+                        let first = group.first_row as usize;
+                        self.loose_cell(first..first + group.row_count as usize, index)
+                    }) {
+                    Some(cell) => {
+                        let (record, x) =
+                            self.laid_cell(cell, depth, grid, (inner_width, spacing_x))?;
+                        let y = self.ws.table_rows[self.ws.table_cells[cell].row as usize].y;
+                        self.place(record, x, y, Edges::default(), Some(inner_width), None)?
                     }
                     None => NONE,
                 },
@@ -1393,40 +1999,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             .get(grid.columns)
             .map_or(0.0, |column| column.x);
         for cell in entry.first_cell..entry.first_cell + entry.cell_count {
-            let cell_entry = self.ws.table_cells[cell as usize];
-            let width = self.span_width(grid, cell_entry, spacing_x);
-            // Its height: its rows' and the spacing between them.
-            let last = (cell_entry.row + cell_entry.rows) as usize;
-            let rows = &self.ws.table_rows[cell_entry.row as usize..last];
-            let height = rows.last().map_or(0.0, |bottom| bottom.y + bottom.height) - rows[0].y;
-            let record = self.compute(
-                cell_entry.node,
-                depth + 1,
-                Some(inner_width),
-                None,
-                Some(width),
-                Some(height),
-                None,
-                None,
-                false,
-                false,
-            )?;
-            let offset = match cell_entry.align {
-                CellAlign::Top => 0.0,
-                CellAlign::Middle => (height - cell_entry.content) / 2.0,
-                CellAlign::Bottom => height - cell_entry.content,
-                CellAlign::Baseline => {
-                    let first = &self.ws.table_rows[cell_entry.row as usize];
-                    if cell_entry.rows == 1 {
-                        first.ascent - cell_entry.baseline
-                    } else {
-                        0.0
-                    }
-                }
-            };
-            let record = self.shifted(record, offset.max(0.0))?;
-            let column = &self.ws.table_columns[grid.columns + cell_entry.column as usize];
-            let x = column.x - row_left;
+            let index = self.ws.table_cells[cell as usize].index;
+            let (record, x) =
+                self.laid_cell(cell as usize, depth, grid, (inner_width, spacing_x))?;
+            let x = x - row_left;
+            if index == ANONYMOUS {
+                // An anonymous cell's children are the row's (from its run's first).
+                let start = self.ws.table_cells[cell as usize].run as usize;
+                self.spread_cell(record, (x, 0.0), base + start)?;
+                continue;
+            }
             let row_height = specified_height(&self.style(entry.node));
             let placed = self.place(
                 record,
@@ -1436,7 +2018,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 Some(inner_width),
                 row_height,
             )?;
-            self.ws.results[base + cell_entry.index as usize] = placed;
+            self.ws.results[base + index as usize] = placed;
         }
         self.finish(depth + 1, child_base, child_count, base)?;
         // A positioned row is the containing block of the absolute boxes its cells hold (as Chromium).
@@ -1471,6 +2053,61 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         Ok(record)
     }
 
+    /// The cell that is its parent's `index`-th child in an anonymous row among `rows` (a table's or a group's cells
+    /// that no row holds), if any.
+    fn loose_cell(&self, rows: std::ops::Range<usize>, index: usize) -> Option<usize> {
+        self.ws.table_rows[rows]
+            .iter()
+            .filter(|row| row.node == NONE)
+            .flat_map(|row| row.first_cell as usize..(row.first_cell + row.cell_count) as usize)
+            .find(|&cell| self.ws.table_cells[cell].index == index as u32)
+    }
+
+    /// A cell of the row at `depth` laid out at its columns' width and its rows' height, its content aligned in them
+    /// (its `vertical-align`): its record and its left in the table.
+    fn laid_cell(
+        &mut self,
+        cell: usize,
+        depth: usize,
+        grid: Grid,
+        (inner_width, spacing_x): (f64, f64),
+    ) -> Result<(u32, f64), PassError> {
+        let cell_entry = self.ws.table_cells[cell];
+        let width = self.span_width(grid, cell_entry, spacing_x);
+        // Its height: its rows' and the spacing between them.
+        let last = (cell_entry.row + cell_entry.rows) as usize;
+        let rows = &self.ws.table_rows[cell_entry.row as usize..last];
+        let height = rows.last().map_or(0.0, |bottom| bottom.y + bottom.height) - rows[0].y;
+        let record = self.compute(
+            cell_entry.node,
+            depth + 1,
+            Some(inner_width),
+            None,
+            Some(width),
+            Some(height),
+            None,
+            None,
+            false,
+            false,
+        )?;
+        let offset = match cell_entry.align {
+            CellAlign::Top => 0.0,
+            CellAlign::Middle => super::unit_div(height - cell_entry.content, 2),
+            CellAlign::Bottom => height - cell_entry.content,
+            CellAlign::Baseline => {
+                let first = &self.ws.table_rows[cell_entry.row as usize];
+                if cell_entry.rows == 1 {
+                    first.ascent - cell_entry.baseline
+                } else {
+                    0.0
+                }
+            }
+        };
+        let record = self.shifted(record, offset.max(0.0))?;
+        let x = self.ws.table_columns[grid.columns + cell_entry.column as usize].x;
+        Ok((record, x))
+    }
+
     /// A row group's record, its rows placed in it, at its rows' place in the table.
     #[allow(clippy::too_many_arguments)]
     fn group_record(
@@ -1500,6 +2137,24 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let mut row = rows.start;
         for index in 0..child_count {
             let child = self.ws.children[child_base + index];
+            // A cell in an anonymous row of the group: at its column and its row.
+            if let Some(cell) = self.loose_cell(rows.clone(), index) {
+                let (record, x) =
+                    self.laid_cell(cell, depth + 1, grid, (inner_width, spacing_x))?;
+                let y = self.ws.table_rows[self.ws.table_cells[cell].row as usize].y - top;
+                self.ws.results[base + index] = self.place(
+                    record,
+                    x - left,
+                    y,
+                    Edges::default(),
+                    Some(inner_width),
+                    None,
+                )?;
+                continue;
+            }
+            while row < rows.end && self.ws.table_rows[row].node == NONE {
+                row += 1;
+            }
             if row < rows.end && self.ws.table_rows[row].node == child {
                 let record =
                     self.row_record(row, depth + 1, grid, width, (inner_width, spacing_x))?;
@@ -1629,7 +2284,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
 /// Chromium), when it has one.
 fn specified_height(style: &Style) -> Option<f64> {
     match style.height {
-        Length::Points(height) => Some(height),
+        Length::Points(height) => Some(crate::flex::style::layout_unit(height)),
         _ => None,
     }
 }

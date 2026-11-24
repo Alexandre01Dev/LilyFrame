@@ -50,6 +50,19 @@ The layout pass and the painter each implement both, so the same code decides li
   follows it and its end edge to what precedes it; a start edge followed by white space stays where it opens, so a
   box that starts with a space can begin at the end of one line and go on on the next.
 - Lines fill greedily. A piece wider than the line overflows it on a line of its own, at the start.
+- Kerning across texts: a text's last character kerns with the next text's first (the font's pair, in the first
+  one's advance) when only inline box edges that take no room come between them and the next is set in the same
+  font, size, letter and word spacing at the same place (Edge 158 shapes such texts as one run: `P<span>A</span>`
+  kerns P and A; padding, a margin, a border, another font or spacing, or a `vertical-align` keeps them apart).
+- Text widths in 1/64 px: Chromium's line breaker takes each text item's part on a line (a text's words and the
+  spaces between them, up to an inline box edge, an atomic inline, a break, another text or the line's end) at its
+  width rounded up to its layout unit, 1/64 px (`ShapeResult::SnappedWidth`), and places what follows after that
+  width. The breaker keeps the item open at each point of the line (`Snap`): where it ends, the rounding goes in
+  before the next piece, in measuring, fitting and placing alike, and the line's width ends with its last item's.
+  A collapsed space is in the item of the text it comes from (the first of the spaces that collapse). An atomic
+  inline after "ab" set 16.2 wide starts at 16.203125, as in Edge 158; "ab ab" is one item, rounded once
+  (`what_follows_a_text_starts_after_its_width_rounded_up_to_a_64th`). The min-content width rounds each unbreakable
+  piece as a line of its own.
 - Vertical: every piece sits on the line's baseline (`vertical-align: baseline`). A text run gives its line box
   (its line height with the glyphs centered in it); an atomic inline its margin box, its baseline (below) if it has
   one and `overflow` is visible, else its bottom margin edge; the strut its empty line. The line is as tall as the
@@ -65,6 +78,11 @@ The layout pass and the painter each implement both, so the same code decides li
   enforce (`ContentMeasurer::last_baseline`, `text::last_baseline`).
 - Alignment: the container's `text-align` places each line; a justified line but the last (and one a forced break
   ends) shares its room among its collapsed spaces. A line wider than the content box starts at its left.
+- `text-indent` (document ABI 38, the container's strut field): the first line of the run the container's content
+  starts with (its first child that is shown, in flow and not a float is in it) starts that far in, its room that
+  much less; text-align places the rest. A percentage is of the container's width (none in a max-content size, as
+  Edge 158 sizes `float: left; text-indent: 20%`). The indent counts in the first line's max-content width, and a
+  length's in the min-content width with the first piece. A negative one pulls the line out.
 - `vertical-align` (document ABI 14): each piece has a place, a shift above its parent's baseline or an anchor to
   the line box's top or bottom. The cursor keeps the context of the innermost open inline box (its place and the font
   its children align to) and finds its parent's again when the box ends, walking up the tree, so it stays a few words

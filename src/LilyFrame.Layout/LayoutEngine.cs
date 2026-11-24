@@ -195,6 +195,10 @@ internal sealed partial class LayoutPass
         bool fromWidth, BoxSizing sizing) {
         double input = sizing == BoxSizing.ContentBox ? Math.Max(0, size - fromExtra) : size;
         double output = fromWidth ? input / ratio : input * ratio;
+        // Truncated to 1/64 point as Chromium's LayoutUnit::MulDiv, as the Rust core's `transfer`.
+        if (double.IsFinite(output)) {
+            output = Math.Truncate((output * 64) + 1e-6) / 64;
+        }
         return Math.Max(toExtra, output + (sizing == BoxSizing.ContentBox ? toExtra : 0));
     }
 

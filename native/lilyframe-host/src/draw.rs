@@ -37,6 +37,9 @@ impl Rect {
     }
 }
 
+/// A layer's colour matrix (CSS's filter functions), as the compiler builds it.
+pub use lilyframe_compiler::filter::ColorMatrix;
+
 /// The kinds the renderer knows (the `ui` shader's modes 2, 3, 0 and 1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
@@ -49,6 +52,18 @@ pub enum ItemKind {
     Image = 2,
     /// A glyph: the texture's red channel is its coverage.
     Glyph = 3,
+    /// A layer opens (`DrawList::push_layer`): what follows, to its end, is one picture drawn at its alpha (in
+    /// `thickness`), through its colour matrix when `texture` is not 0 (`DrawList::filters`[texture - 1]). Not a quad.
+    LayerBegin = 4,
+    /// The layer opened last closes (`DrawList::pop_layer`). Not a quad.
+    LayerEnd = 5,
+}
+
+impl ItemKind {
+    /// A layer's mark rather than a quad.
+    pub fn is_layer_mark(self) -> bool {
+        matches!(self, ItemKind::LayerBegin | ItemKind::LayerEnd)
+    }
 }
 
 /// One quad (64 bytes, the C ABI's `lfh_draw_item`).
@@ -66,7 +81,9 @@ pub struct Item {
     pub texture: u32,
     /// Index into the list's clips, -1 for none.
     pub clip: i32,
-    pub reserved: u32,
+    /// 1 + the index of the matrix it is drawn through in the list's `matrices` (a 2D affine map pushed with
+    /// `push_matrix`): its rectangle and the rest are in the space before it. 0 for none.
+    pub matrix: u32,
 }
 
 /// The draw list of one frame.
@@ -76,11 +93,33 @@ pub struct DrawList {
     pub clips: Vec<Rect>,
     stack: Vec<i32>,
     current: i32,
+    /// Matrices pushed with `push_matrix`, each composed with those around it: `[m11, m12, m21, m22, m31, m32]`, a point
+    /// p drawn at p·m (x' = m11 x + m21 y + m31, y' = m12 x + m22 y + m32). What `Item::matrix` indexes.
+    pub matrices: Vec<[f32; 6]>,
+    matrix_stack: Vec<i32>,
+    current_matrix: i32,
+    /// Layers open, and whether one was pushed since the list was cleared.
+    layers: u32,
+    pub has_layers: bool,
+    /// The colour matrices of the layers pushed with one (`push_layer_filtered`): a LayerBegin's `texture` - 1 indexes
+    /// them (0: none), as FrogUI's DrawList.LayerFilters.
+    pub filters: Vec<lilyframe_compiler::filter::ColorMatrix>,
 }
 
 impl DrawList {
     pub fn new() -> Self {
-        Self { items: Vec::new(), clips: Vec::new(), stack: Vec::new(), current: -1 }
+        Self {
+            items: Vec::new(),
+            clips: Vec::new(),
+            stack: Vec::new(),
+            current: -1,
+            matrices: Vec::new(),
+            matrix_stack: Vec::new(),
+            current_matrix: -1,
+            layers: 0,
+            has_layers: false,
+            filters: Vec::new(),
+        }
     }
 
     pub fn clear(&mut self) {
@@ -88,10 +127,110 @@ impl DrawList {
         self.clips.clear();
         self.stack.clear();
         self.current = -1;
+        self.matrices.clear();
+        self.matrix_stack.clear();
+        self.current_matrix = -1;
+        self.layers = 0;
+        self.has_layers = false;
+        self.filters.clear();
+    }
+
+    /// Draws what follows, until `pop_layer`, as one picture laid over what is under it at `alpha` (CSS's group opacity):
+    /// where its items overlap, the upper covers the lower inside the picture, which is then faded as a whole. The
+    /// renderer draws it into a target of its own, or folds the alpha into the items when none of them overlaps another
+    /// (the same picture), or without render targets (FrogUI's DrawList.PushLayer).
+    pub fn push_layer(&mut self, alpha: f32) {
+        self.push_layer_filtered(alpha, None);
+    }
+
+    /// `push_layer` with the picture through a colour matrix (CSS's filter functions): its items' colours go through it
+    /// when the layer is folded into them, its target when it is drawn into one (an image's pixels cannot be folded: a
+    /// layer holding one needs a target, and an engine that composes through a matrix). FrogUI's
+    /// DrawList.PushLayer(alpha, filter).
+    pub fn push_layer_filtered(&mut self, alpha: f32, filter: Option<lilyframe_compiler::filter::ColorMatrix>) {
+        let mut filter_index = 0u32;
+        if let Some(m) = filter.filter(|m| !m.is_identity()) {
+            self.filters.push(m);
+            filter_index = self.filters.len() as u32;
+        }
+        self.has_layers = true;
+        self.layers += 1;
+        let (clip, matrix) = (self.current, (self.current_matrix + 1) as u32);
+        self.items.push(Item {
+            kind: ItemKind::LayerBegin,
+            rgba: 0,
+            rect: Rect::default(),
+            uv: Rect::default(),
+            radius: 0.0,
+            bottom_radius: 0.0,
+            thickness: alpha.clamp(0.0, 1.0),
+            texture: filter_index,
+            clip,
+            matrix,
+        });
+    }
+
+    /// Closes the layer opened last.
+    pub fn pop_layer(&mut self) {
+        if self.layers == 0 {
+            return;
+        }
+        self.layers -= 1;
+        let (clip, matrix) = (self.current, (self.current_matrix + 1) as u32);
+        self.items.push(Item {
+            kind: ItemKind::LayerEnd,
+            rgba: 0,
+            rect: Rect::default(),
+            uv: Rect::default(),
+            radius: 0.0,
+            bottom_radius: 0.0,
+            thickness: 0.0,
+            texture: 0,
+            clip,
+            matrix,
+        });
+    }
+
+    /// Draws what follows, until `pop_matrix`, through `m` (`[m11, m12, m21, m22, m31, m32]`, row vectors), any 2D
+    /// affine map (a rotation, a skew, a flip), within the matrices already pushed (FrogUI's DrawList.PushMatrix). A
+    /// rectangle stays a rectangle in its own space (its rounded corners, texture and antialiasing), turned with it on
+    /// screen. Clips pushed inside are their transformed bounds.
+    pub fn push_matrix(&mut self, m: [f32; 6]) {
+        let m = if self.current_matrix >= 0 { multiply(&m, &self.matrices[self.current_matrix as usize]) } else { m };
+        self.matrix_stack.push(self.current_matrix);
+        self.matrices.push(m);
+        self.current_matrix = self.matrices.len() as i32 - 1;
+    }
+
+    pub fn pop_matrix(&mut self) {
+        if let Some(previous) = self.matrix_stack.pop() {
+            self.current_matrix = previous;
+        }
+    }
+
+    /// Whether a matrix is pushed (what is drawn now is turned, skewed or flipped on screen).
+    pub fn has_matrix(&self) -> bool {
+        self.current_matrix >= 0
+    }
+
+    /// A rectangle of the current space as the bounds of where it lands on screen.
+    fn on_screen(&self, r: Rect) -> Rect {
+        if self.current_matrix < 0 {
+            return r;
+        }
+        let m = &self.matrices[self.current_matrix as usize];
+        let p = |x: f32, y: f32| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+        let corners = [p(r.x, r.y), p(r.right(), r.y), p(r.right(), r.bottom()), p(r.x, r.bottom())];
+        let x0 = corners.iter().map(|c| c.0).fold(f32::INFINITY, f32::min);
+        let y0 = corners.iter().map(|c| c.1).fold(f32::INFINITY, f32::min);
+        let x1 = corners.iter().map(|c| c.0).fold(f32::NEG_INFINITY, f32::max);
+        let y1 = corners.iter().map(|c| c.1).fold(f32::NEG_INFINITY, f32::max);
+        Rect::new(x0, y0, x1 - x0, y1 - y0)
     }
 
     /// Clips what follows to `rect`, within the clip already in force.
     pub fn push_clip(&mut self, rect: Rect) {
+        let rect = self.on_screen(rect);
         let resolved = if self.current >= 0 { rect.intersect(&self.clips[self.current as usize]) } else { rect };
         self.stack.push(self.current);
         self.clips.push(resolved);
@@ -102,6 +241,26 @@ impl DrawList {
         if let Some(previous) = self.stack.pop() {
             self.current = previous;
         }
+    }
+
+    /// Everything drawn so far scaled by `s` about (`cx`, `cy`): a page pinched, drawn larger or smaller around the
+    /// fingers until it is laid out at its new zoom.
+    pub fn scale_about(&mut self, cx: f32, cy: f32, s: f32) {
+        let scale = |r: &mut Rect| *r = Rect::new(cx + (r.x - cx) * s, cy + (r.y - cy) * s, r.w * s, r.h * s);
+        for item in &mut self.items {
+            scale(&mut item.rect);
+            item.radius *= s;
+            item.bottom_radius *= s;
+            item.thickness *= s;
+        }
+        for clip in &mut self.clips {
+            scale(clip);
+        }
+    }
+
+    /// The index of the clip in force (-1 for none), as an item drawn now records it.
+    pub fn current_clip_index(&self) -> i32 {
+        self.current
     }
 
     pub fn clip_depth(&self) -> usize {
@@ -127,7 +286,7 @@ impl DrawList {
             thickness: 0.0,
             texture: 0,
             clip: self.current,
-            reserved: 0,
+            matrix: (self.current_matrix + 1) as u32,
         });
         self.items.last_mut()
     }
@@ -181,4 +340,40 @@ pub fn snap(rect: Rect, scale: f32) -> Rect {
 /// `MathF.Round`: halves to even, as the C# host rounds (Rust's `round` rounds them away from zero).
 pub fn round(v: f32) -> f32 {
     v.round_ties_even()
+}
+
+/// `a · b` (System.Numerics' Matrix3x2 product): `a` applied first, then `b`.
+pub fn multiply(a: &[f32; 6], b: &[f32; 6]) -> [f32; 6] {
+    [
+        a[0] * b[0] + a[1] * b[2],
+        a[0] * b[1] + a[1] * b[3],
+        a[2] * b[0] + a[3] * b[2],
+        a[2] * b[1] + a[3] * b[3],
+        a[4] * b[0] + a[5] * b[2] + b[4],
+        a[4] * b[1] + a[5] * b[3] + b[5],
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // FrogUI's DrawListFilterTests (5e096178): a layer's matrix kept beside the list, its LayerBegin naming it.
+    #[test]
+    fn a_filtered_layer_names_its_matrix_and_an_identity_none() {
+        let mut list = DrawList::new();
+        let invert = ColorMatrix::linear(-1.0, 1.0);
+        list.push_layer_filtered(0.5, Some(invert));
+        list.pop_layer();
+        list.push_layer_filtered(1.0, Some(ColorMatrix::IDENTITY));
+        list.pop_layer();
+        list.push_layer(0.25);
+        list.pop_layer();
+        let begins: Vec<&Item> = list.items.iter().filter(|i| i.kind == ItemKind::LayerBegin).collect();
+        assert_eq!(begins.iter().map(|i| i.texture).collect::<Vec<_>>(), [1, 0, 0]);
+        assert_eq!(list.filters, [invert]);
+        assert_eq!(invert.apply(0x0064FFFF), 0xFF9B00FF);
+        list.clear();
+        assert!(list.filters.is_empty());
+    }
 }

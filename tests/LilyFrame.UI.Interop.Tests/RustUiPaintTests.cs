@@ -333,8 +333,9 @@ public sealed class RustUiPaintTests
         ], text, out _));
         UiSceneItem[] scene = new UiSceneItem[3];
         Assert.Equal(UiDocumentStatus.Ok, fixture.Document.ReadScene(scene, out _));
-        // Raised by 16 / 3 + 1: the line grows by it, "ab" goes down with the baseline, "cd" stays at the top.
-        double raise = 16.0 / 3 + 1;
+        // Raised by 16 / 3 in 64ths, truncated, and 1 (405 64ths, as Edge 158): the line grows by it, "ab" goes down with
+        // the baseline, "cd" stays at the top.
+        double raise = 405.0 / 64;
         Assert.Equal(18 + raise, scene[0].Height, 9);
         Assert.Equal(1 + raise, scene[1].Y, 9);
         Assert.Equal(1, scene[2].Y, 9);
@@ -979,10 +980,14 @@ public sealed class RustUiPaintTests
         Assert.Equal(UiDocumentStatus.InvalidText, fixture.Document.Apply(info.DocumentRevision,
             [UiOperation.Patch(leaf, UiStyleFields.Content, style)], [0xff], fixture.Inserted, fixture.Commands, null,
             out _));
-        // A text style out of range is an invalid style.
-        style.SetText(fixture.FontNumber, new UiTextRange(0, 1), new UiTextStyle(0));
+        // A text style out of range is an invalid style; a font size of 0 is not (document ABI 40).
+        style.SetText(fixture.FontNumber, new UiTextRange(0, 1), new UiTextStyle(-1));
         Assert.Equal(UiDocumentStatus.InvalidStyle,
             fixture.Apply([UiOperation.Patch(leaf, UiStyleFields.Content, style)], text, out _));
+        UiStyle unsized = style;
+        unsized.SetText(fixture.FontNumber, new UiTextRange(0, 1), new UiTextStyle(0));
+        Assert.Equal(UiDocumentStatus.Ok,
+            fixture.Apply([UiOperation.Patch(leaf, UiStyleFields.Content, unsized)], text, out _));
         Assert.ThrowsAny<ArgumentException>(() => text.Append("\ud800"));
 
         // A disposed font cannot be added; one already added outlives its disposal.

@@ -3,7 +3,7 @@
 //! `html`, `head` and `body` the HTML parser makes. The tree is an arena: an element is its index, the document 0.
 
 use crate::casing::InvariantCase;
-use crate::entities::ENTITIES;
+use crate::entities::{ENTITIES, LONGEST};
 
 pub type ElementId = usize;
 
@@ -13,8 +13,15 @@ pub const DOCUMENT: ElementId = 0;
 /// An element, or a text node (tag `#text`), of a page.
 #[derive(Clone, Debug, Default)]
 pub struct Element {
-    /// The tag in lower case; `#text` for text, `#document` for the document.
+    /// The tag in lower case; `#text` for text, `#document` for the document. A foreign element's (see `namespace`) is
+    /// `{namespace}local`: none of HTML's tags, so nothing of HTML's meaning applies to it.
     pub tag: String,
+    /// A foreign element's local name (what type selectors match); None for the others, whose tag it is.
+    pub local: Option<String>,
+    /// The namespace of an element of an XML page outside XHTML, SVG and MathML (an XHTML page's `<x xmlns="urn:x">`),
+    /// None for those: such a foreign element takes none of the browser's stylesheet, as Edge styles only HTML elements
+    /// with it (the C# `HtmlElement.Namespace`).
+    pub namespace: Option<String>,
     /// Attributes in their first order (names lower case; looked up ignoring ASCII case, as the C# dictionary does).
     pub attributes: Vec<(String, String)>,
     /// Elements and text nodes, in document order.
@@ -31,6 +38,15 @@ impl Element {
 
     pub fn is_text(&self) -> bool {
         self.tag == "#text"
+    }
+
+    /// The name type selectors match: the tag, or a foreign element's local name.
+    pub fn local_name(&self) -> &str {
+        self.local.as_deref().unwrap_or(&self.tag)
+    }
+
+    pub fn is_foreign(&self) -> bool {
+        self.namespace.is_some()
     }
 
     pub fn attr(&self, name: &str) -> Option<&str> {
@@ -181,17 +197,19 @@ impl Dom {
     }
 }
 
-const VOID: &[&str] = &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"];
+pub(crate) const VOID: &[&str] = &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"];
 const HEAD_ELEMENTS: &[&str] = &["title", "meta", "link", "style", "script", "base", "noscript", "template"];
 
-/// Reads a page. `xml`: an XHTML page served as XML (a CDATA section in a `style` or `script` is its text, an
-/// element is its local name).
+/// Reads a page. `xml`: an XHTML page served as XML, read as XML (`crate::xhtml`).
 pub fn parse(html: &str, xml: bool) -> Dom {
     parse_with(html, xml, false)
 }
 
 /// `scripting`: parsed as a browser running scripts parses it (Edge): a noscript's content is raw text.
 pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
+    if xml {
+        return crate::xhtml::parse(html);
+    }
     let mut dom = Dom::default();
     let mut open: Vec<ElementId> = vec![DOCUMENT];
     let b = html.as_bytes();
@@ -233,12 +251,7 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
             continue;
         }
         if let Some(rest) = tag.strip_prefix('/') {
-            let mut name = rest.trim().lower_invariant();
-            if xml {
-                if let Some(colon) = name.find(':').filter(|&c| c > 0) {
-                    name = name[colon + 1..].to_string();
-                }
-            }
+            let name = rest.trim().lower_invariant();
             // What follows </body> or </html> still belongs to the body (HTML's "after body" insertion modes).
             if name == "body" || name == "html" {
                 continue;
@@ -257,10 +270,10 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
         if self_closing {
             tag = &tag[..tag.len() - 1];
         }
-        let (element, name) = parse_tag(tag, xml);
+        let (element, name) = parse_tag(tag, false);
         // A second <html> or <body> start tag adds its attributes to the one already there (those it does not have), a
         // second <head> is ignored: no element of its own (HTML's "in body" rules).
-        if !xml && matches!(name.as_str(), "html" | "body" | "head") {
+        if matches!(name.as_str(), "html" | "body" | "head") {
             let already = if name == "html" {
                 dom.elements(DOCUMENT).find(|&e| dom[e].tag == "html")
             } else if let Some(&in_stack) = open.iter().rev().find(|&&e| dom[e].tag == name) {
@@ -279,17 +292,14 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
                 continue;
             }
         }
-        if name == "script" || name == "style" || (scripting && !xml && name == "noscript") {
+        if name == "script" || name == "style" || (scripting && name == "noscript") {
             // Raw text up to the closing tag: not markup.
             let pattern = format!("</{name}");
             let end = find_ignore_case(b, pattern.as_bytes(), i);
-            let mut raw = match end {
+            let raw = match end {
                 Some(end) => html[i..end].to_string(),
                 None => html[i..].to_string(),
             };
-            if xml {
-                raw = raw.replace("<![CDATA[", "").replace("]]>", "");
-            }
             i = match end {
                 Some(end) => match b[end..].iter().position(|&c| c == b'>') {
                     Some(gt) => end + gt + 1,
@@ -316,6 +326,7 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
         {
             open.pop();
         }
+        // A table's implied parts, as HTML's parser adds them.
         if matches!(name.as_str(), "td" | "th" | "tr" | "tbody" | "thead" | "tfoot" | "caption" | "colgroup" | "col") {
             table_parts(&mut dom, &mut open, &name);
         }
@@ -504,19 +515,16 @@ pub fn is_white(c: char) -> bool {
     c.is_whitespace()
 }
 
-fn parse_tag(tag: &str, xml: bool) -> (Element, String) {
+/// A start tag's name, in lower case, and its attributes (the first of a name wins); `xml`, their values normalized as
+/// XML does (a tab or a line break is a space; a character reference stays what it names).
+pub(crate) fn parse_tag(tag: &str, xml: bool) -> (Element, String) {
     let t: Vec<(usize, char)> = tag.char_indices().collect();
     let at = |k: usize| if k < t.len() { t[k].0 } else { tag.len() };
     let mut i = 0;
     while i < t.len() && !is_white(t[i].1) {
         i += 1;
     }
-    let mut name = tag[..at(i)].lower_invariant();
-    if xml {
-        if let Some(colon) = name.find(':').filter(|&c| c > 0) {
-            name = name[colon + 1..].to_string();
-        }
-    }
+    let name = tag[..at(i)].lower_invariant();
     let mut element = Element::new(&name);
     while i < t.len() {
         while i < t.len() && (is_white(t[i].1) || t[i].1 == '/') {
@@ -553,7 +561,11 @@ fn parse_tag(tag: &str, xml: bool) -> (Element, String) {
                 value = &tag[at(start)..at(i)];
             }
         }
-        element.try_add_attr(&attribute, decode(value));
+        if xml {
+            element.try_add_attr(&attribute, decode_with(&value.replace(['\t', '\n', '\r'], " "), true));
+        } else {
+            element.try_add_attr(&attribute, decode_with(value, true));
+        }
     }
     (element, name)
 }
@@ -597,96 +609,100 @@ pub fn is_quirks_mode(dom: &Dom) -> bool {
             || public_id.starts_with("-//w3c//dtd html 4.01 transitional//"))
 }
 
-/// HTML character references as .NET's `WebUtility.HtmlDecode` reads them (HTML 4's names, decimal and hex numbers,
-/// each ended by `;`), with HTML5's zero-width space and word joiner that .NET's table lacks.
+/// HTML character references as the HTML Standard reads them (§13.2.5.72-80; the C# `HtmlReader.Decode`, 500e0526): every
+/// name of its table (2 231, not .NET's 253 of HTML 4: `&lcub;`, `&check;`…), the longest that matches; the legacy names
+/// without their semicolon (`&copy 2020`); decimal and hex numbers, their semicolon optional, with Windows-1252's
+/// characters for 0x80-0x9F and U+FFFD for 0, surrogates and past U+10FFFF.
 pub fn decode(text: &str) -> String {
-    if !text.contains('&') {
-        return text.to_string();
-    }
-    let replaced = text.replace("&ZeroWidthSpace;", "\u{200B}").replace("&NoBreak;", "\u{2060}");
-    html_decode(&replaced)
+    decode_with(text, false)
 }
 
-fn html_decode(input: &str) -> String {
-    let b = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
-    let mut i = 0;
-    let mut copied = 0;
+/// As `decode`, `attribute`: in an attribute's value, where a legacy name that a letter, a digit or `=` follows stays as
+/// it is (`?a=1&copy=2`).
+pub fn decode_with(text: &str, attribute: bool) -> String {
+    let Some(first) = text.find('&') else { return text.to_string() };
+    let b = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    out.push_str(&text[..first]);
+    let mut i = first;
     while i < b.len() {
-        if b[i] == b'&' {
-            let slice = &b[i + 1..];
-            if let Some(stop) = slice.iter().position(|&c| c == b';' || c == b'&') {
-                if slice[stop] == b';' {
-                    let entity = &input[i + 1..i + 1 + stop];
-                    let end = i + 1 + stop + 1;
-                    if entity.len() > 1 && entity.as_bytes()[0] == b'#' {
-                        let e = entity.as_bytes();
-                        let parsed = if e[1] == b'x' || e[1] == b'X' {
-                            parse_hex(&entity[2..])
-                        } else {
-                            parse_dotnet_uint(&entity[1..])
-                        };
-                        let parsed = parsed.filter(|&v| v < 0xD800 || (0xDFFF < v && v <= 0x10FFFF));
-                        if let Some(v) = parsed {
-                            out.push_str(&input[copied..i]);
-                            out.push(char::from_u32(v).unwrap_or('\u{FFFD}'));
-                            i = end;
-                            copied = i;
-                            continue;
-                        }
-                    } else {
-                        out.push_str(&input[copied..i]);
-                        match lookup(entity) {
-                            Some(c) => out.push(c),
-                            None => {
-                                out.push('&');
-                                out.push_str(entity);
-                                out.push(';');
-                            }
-                        }
-                        i = end;
-                        copied = i;
-                        continue;
-                    }
-                }
-            }
+        if b[i] != b'&' {
+            let next = text[i..].find('&').map_or(b.len(), |p| p + i);
+            out.push_str(&text[i..next]);
+            i = next;
+            continue;
         }
-        i += 1;
+        let end = if i + 1 < b.len() && b[i + 1] == b'#' { numeric(text, i + 2, &mut out) } else { named(text, i + 1, attribute, &mut out) };
+        if end > 0 {
+            i = end;
+        } else {
+            out.push('&');
+            i += 1;
+        }
     }
-    out.push_str(&input[copied..]);
     out
 }
 
-fn lookup(name: &str) -> Option<char> {
-    if name.len() > 8 {
-        return None;
-    }
-    ENTITIES.binary_search_by(|(k, _)| k.as_bytes().cmp(name.as_bytes())).ok().and_then(|at| char::from_u32(ENTITIES[at].1 as u32))
+/// A name of the table, as written (with its semicolon when it has one).
+fn entity(name: &str) -> Option<&'static str> {
+    ENTITIES.binary_search_by(|(k, _)| k.as_bytes().cmp(name.as_bytes())).ok().map(|at| ENTITIES[at].1)
 }
 
-fn parse_hex(s: &str) -> Option<u32> {
-    if s.is_empty() || !s.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return None;
+// A named reference at `at` (after the ampersand): the longest name of the table there, appended; where it ends, or 0
+// (nothing matched, or a legacy name in an attribute that a letter, a digit or = follows: the text stays as it is).
+fn named(text: &str, at: usize, attribute: bool, out: &mut String) -> usize {
+    let b = text.as_bytes();
+    if at >= b.len() || !b[at].is_ascii_alphanumeric() {
+        return 0;
     }
-    u32::from_str_radix(s, 16).ok()
+    for length in (1..=LONGEST.min(b.len() - at)).rev() {
+        let after = at + length;
+        // Names are ASCII: a run that cuts a character in two is no name.
+        let Some(name) = text.get(at..after) else { continue };
+        let Some(value) = entity(name) else { continue };
+        if attribute && b[after - 1] != b';' && after < b.len() && (b[after] == b'=' || b[after].is_ascii_alphanumeric()) {
+            return 0;
+        }
+        out.push_str(value);
+        return after;
+    }
+    0
 }
 
-/// `uint.TryParse(s, NumberStyles.Integer)`: optional white space around, an optional sign, decimal digits.
-fn parse_dotnet_uint(s: &str) -> Option<u32> {
-    let t = s.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\n' | '\u{b}' | '\u{c}' | '\r'));
-    let (negative, digits) = match t.as_bytes().first() {
-        Some(b'+') => (false, &t[1..]),
-        Some(b'-') => (true, &t[1..]),
-        _ => (false, t),
-    };
-    if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
-        return None;
+// Windows-1252's characters where a numeric reference names 0x80-0x9F (the HTML Standard's table; 0 where it keeps the
+// number).
+const WINDOWS_1252: [u32; 32] = [
+    0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017D, 0, 0,
+    0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178,
+];
+
+// A numeric reference at `at` (after "&#"): decimal, or hex after x or X, its semicolon optional; where it ends, or 0
+// when no digit follows (the text stays as it is).
+fn numeric(text: &str, at: usize, out: &mut String) -> usize {
+    let b = text.as_bytes();
+    let hex = at < b.len() && (b[at] == b'x' || b[at] == b'X');
+    let radix: u32 = if hex { 16 } else { 10 };
+    let mut i = if hex { at + 1 } else { at };
+    let start = i;
+    let mut value: u64 = 0;
+    while i < b.len() && (if hex { b[i].is_ascii_hexdigit() } else { b[i].is_ascii_digit() }) {
+        value = (value * radix as u64 + (b[i] as char).to_digit(radix).unwrap_or(0) as u64).min(0x110000);
+        i += 1;
     }
-    let v: u64 = digits.parse().ok()?;
-    if negative {
-        return if v == 0 { Some(0) } else { None };
+    if i == start {
+        return 0;
     }
-    u32::try_from(v).ok()
+    if i < b.len() && b[i] == b';' {
+        i += 1;
+    }
+    let mut code = value as u32;
+    if (0x80..=0x9F).contains(&code) && WINDOWS_1252[(code - 0x80) as usize] != 0 {
+        code = WINDOWS_1252[(code - 0x80) as usize];
+    } else if code == 0 || code > 0x10FFFF || (0xD800..=0xDFFF).contains(&code) {
+        code = 0xFFFD;
+    }
+    out.push(char::from_u32(code).unwrap_or('\u{FFFD}'));
+    i
 }
 
 fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
@@ -710,7 +726,51 @@ mod tests {
     #[test]
     fn entities_are_sorted() {
         assert!(ENTITIES.windows(2).all(|w| w[0].0.as_bytes() < w[1].0.as_bytes()));
-        assert_eq!(decode("a &amp; b &lt;&#x41;&#66;&nbsp;&bogus; &amp"), "a & b <AB\u{a0}&bogus; &amp");
+        assert_eq!(ENTITIES.len(), 2231);
+        assert_eq!(ENTITIES.iter().map(|e| e.0.len()).max(), Some(LONGEST));
+    }
+
+    // The C# HtmlCharacterReferenceTests (500e0526), case for case.
+    #[test]
+    fn text_takes_the_standards_references() {
+        for (html, text) in [
+            ("&lcub;x&rcub;", "{x}"),
+            ("&check; &hellip; &rarr;", "\u{2713} \u{2026} \u{2192}"),
+            ("&copy 2020", "\u{a9} 2020"),
+            ("AT&T and &unknown; stay", "AT&T and &unknown; stay"),
+            ("I'm &notit; I tell you", "I'm \u{ac}it; I tell you"),
+            ("I'm &notin; I tell you", "I'm \u{2209} I tell you"),
+            ("&#123;&#x7D;&#X7b", "{}{"),
+            ("&#x80;&#150;&#x81;", "\u{20ac}\u{2013}\u{81}"),
+            ("&#0;&#xD800;&#x110000;", "\u{fffd}\u{fffd}\u{fffd}"),
+            ("&#;&#x;", "&#;&#x;"),
+            ("&ZeroWidthSpace;&NoBreak;", "\u{200b}\u{2060}"),
+            ("&Afr;", "\u{1d504}"),
+        ] {
+            assert_eq!(decode(html), text, "{html}");
+        }
+    }
+
+    #[test]
+    fn an_attribute_keeps_a_legacy_name_before_a_letter_a_digit_or_equals() {
+        for (value, decoded) in [
+            ("?a=1&copy=2", "?a=1&copy=2"),
+            ("?a=1&copyx", "?a=1&copyx"),
+            ("?a=1&copy;=2", "?a=1\u{a9}=2"),
+            ("&copy 2020", "\u{a9} 2020"),
+            ("x&amp;y", "x&y"),
+        ] {
+            assert_eq!(decode_with(value, true), decoded, "{value}");
+        }
+    }
+
+    #[test]
+    fn the_parser_decodes_text_and_attributes() {
+        let dom = parse("<p title=\"a&copy=b &lcub;\">&lcub;&nbsp;&rcub;</p>", false);
+        let p = dom.find(DOCUMENT, "p").unwrap();
+        assert_eq!(dom[p].attr("title"), Some("a&copy=b {"));
+        let text = dom[p].children[0];
+        assert_eq!(dom[text].text.as_deref(), Some("{\u{a0}}"));
     }
 
     #[test]

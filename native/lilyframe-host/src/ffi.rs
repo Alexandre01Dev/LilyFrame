@@ -267,6 +267,7 @@ pub unsafe extern "C" fn lfh_view_pointer(
         2 => PointerKind::Down,
         3 => PointerKind::Up,
         4 => PointerKind::Scroll,
+        5 => PointerKind::Pixels,
         _ => return LFH_INVALID_ARGUMENT,
     };
     // SAFETY: as documented.

@@ -1,0 +1,134 @@
+/*
+ * LilyFrame's JS bridge: QuickJS (quickjs-ng 0.18.0) and an emulated DOM, behind a C ABI of UTF-8 strings.
+ * Built by `cargo build --release` in native/lilyframe-jsbridge: lilyframe_jsbridge.dll, liblilyframe_jsbridge.dylib,
+ * liblilyframe_jsbridge.so. Any host may use it: FrogEngine's C# host (a thin P/Invoke layer), FrogLight (Rust or C,
+ * no .NET), a test program.
+ *
+ * One lfjs is one isolated world (a QuickJS runtime and context): no file, network or process access, a memory limit,
+ * a stack limit, a time budget per entry point. Script reaches the host through one function the DOM keeps to itself,
+ * __lily_host(op, arg); the host answers with lfjs_result or throws (non-zero status).
+ *
+ * With LFJS_DOM the world has the emulated DOM (window, document, elements, events, timers, console, fetch). The DOM
+ * holds the page's tree; the host gives it the page and receives what scripts change as mutation records, which it
+ * applies to its own document (FrogEngine: its HTML and the core document; FrogLight: the core document). The DOM's
+ * functions, called with lfjs_call (one JSON string argument, a JSON or plain string back):
+ *
+ *   __lily_load({href, name, viewport:[width, height, scale], document: NODE})   the page; NODE below
+ *   __lily_run()                     its scripts in document order (each sees the elements before it), the deferred
+ *                                    ones and modules, then DOMContentLoaded and load
+ *   __lily_event({target, type, class, init, bubbles, cancelable})   target: a node id, "document" or "window";
+ *                                    class: "mouse", "keyboard" or "event"; returns "prevented" when cancelled
+ *   __lily_pump(now)                 runs the timers due by now (milliseconds since load, the page's clock and
+ *                                    performance.now()); returns when the next one is due, "" for none
+ *   __lily_next()                    when the next timer is due (milliseconds since load), "" for none; runs nothing
+ *   __lily_mutations()               what changed since the last call, a JSON array of records, oldest first:
+ *                                    {o:"attr", i, n, v}   attribute n of node i set to v (null: removed)
+ *                                    {o:"text", i, t, x}   element i's children replaced by text node t holding x
+ *                                                          (no t and an empty x: by nothing)
+ *                                    {o:"data", i, x}      text node i's text is x
+ *                                    {o:"raw", i, x}       script or style element i's text is x
+ *                                    {o:"insert", p, b, n} NODE n put into p before node b (null: last); a node already
+ *                                                          in the page keeps its id (it moved)
+ *                                    {o:"remove", p, i}    node i taken out of p
+ *   __lily_viewport([width, height, scale])
+ *
+ *   NODE: {i, t, a:{name: value...}, c:[NODE...]} an element (t its tag in lower case), {i, t, a, r} a script or
+ *   style element with its raw text r, {i, x} a text node. Ids are the host's; nodes scripts create have negative ids.
+ *
+ * Host operations (op, arg) the DOM calls:
+ *   console      [level, text]
+ *   box          id -> [x, y, width, height] in the viewport, or nothing
+ *   script.load  src -> the file's text, or nothing (it fails)
+ *   fetch        {url, method, headers, body} -> {status, statusText, headers, body}, or nothing (a network error)
+ *   focus        id; active -> the focused node's id, or nothing
+ */
+#ifndef LILYFRAME_JSBRIDGE_H
+#define LILYFRAME_JSBRIDGE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define LFJS_ABI_VERSION 1
+
+/* Statuses of lfjs_eval and lfjs_call. */
+#define LFJS_OK 0
+#define LFJS_EXCEPTION 1   /* the script threw: lfjs_error has its message and stack */
+#define LFJS_INTERRUPTED 2 /* the time budget ran out */
+#define LFJS_NO_FUNCTION 3 /* lfjs_call: no such global function */
+
+/* lfjs_new flags. */
+#define LFJS_DOM 1u        /* the emulated DOM */
+
+typedef struct lfjs lfjs;
+
+/* Called by __lily_host(op, arg). Return 0 (optionally with lfjs_result), non-zero to throw an Error with the result as message. */
+typedef int (*lfjs_host)(void *user, lfjs *js, const char *op, size_t op_length, const char *arg, size_t arg_length);
+
+uint32_t lfjs_abi_version(void);
+const char *lfjs_engine_version(void);
+
+/* A new world (memory_limit, stack_size in bytes, 0: QuickJS's defaults); NULL when it cannot start. */
+lfjs *lfjs_new(lfjs_host host, void *user, size_t memory_limit, size_t stack_size, uint32_t flags);
+void lfjs_free(lfjs *js);
+void lfjs_set_budget(lfjs *js, uint32_t milliseconds);
+int lfjs_eval(lfjs *js, const char *code, size_t length, const char *filename, int module);
+int lfjs_call(lfjs *js, const char *name, const char *arg, size_t length);
+int lfjs_run_jobs(lfjs *js);
+const char *lfjs_text(lfjs *js, size_t *length);
+const char *lfjs_error(lfjs *js, size_t *length);
+void lfjs_result(lfjs *js, const char *text, size_t length);
+size_t lfjs_memory_used(lfjs *js);
+
+/* The emulated DOM's source (JavaScript), for a host that wants to read it. */
+const char *lfjs_dom_source(size_t *length);
+
+/*
+ * Bytecode, compiled ahead of time (a page's build: tools examples/compile, or the host's own build step) so a page
+ * starts without parsing or compiling its scripts; the emulated DOM itself is compiled once per process this way.
+ * An envelope around QuickJS's JS_WriteObject output, little-endian:
+ *   0   "LFJSBC\0" and the envelope's version (1)                          8 bytes
+ *   8   flags: LFJS_BYTECODE_MODULE, LFJS_BYTECODE_STRIP                   4
+ *   12  the QuickJS version that wrote it, NUL-padded ("0.18.0")          16
+ *   28  the source's hash (lfjs_source_hash)                              8
+ *   36  the payload's hash (FNV-1a 64)                                    8
+ *   44  the payload's length                                              4
+ *   48  the payload
+ * A site's envelopes are files <site root>/.lily/bytecode/<source hash as 16 lower-case hex digits>.lfjsbc. A host gives
+ * a world the envelope of each script source it is about to run (lfjs_load_bytecode): evaluating that very source then
+ * runs the bytecode, unparsed; a changed script has another hash and runs from its source; an envelope of another
+ * QuickJS version or damaged is refused (LFJS_BAD_BYTECODE: the source runs). A host that gave a script's envelope may
+ * answer script.load or module.load with the marker "\0lfjsbc:" and the source's hash in 16 hex digits (24 bytes)
+ * instead of the source: the text then never crosses the host, the DOM and QuickJS (VS Code's workbench: 21.7 MB); a
+ * marker whose bytecode was not given is an error. The engine field reads "0.18.0+lf2" since functions' bodies are
+ * written behind their length and read on their first call (lfjs_load_bytecode_file maps the envelope for that).
+ * QuickJS's bytecode reader is not safe
+ * against hostile input: give a world only bytecode the host produced itself (its bundle's, its package's), never
+ * bytecode that came from the network. The web export keeps the JavaScript sources.
+ */
+#define LFJS_BAD_BYTECODE 4
+#define LFJS_BYTECODE_MODULE 1u /* a module */
+#define LFJS_BYTECODE_STRIP 2u  /* no source text, no debug information */
+
+/* FNV-1a, 64 bits, of a script's UTF-8 source: what its bytecode is known by. */
+uint64_t lfjs_source_hash(const char *code, size_t length);
+/* Compiles a script (nothing runs) into an envelope, in lfjs_text (binary: use its length). */
+int lfjs_compile_to_bytecode(lfjs *js, const char *code, size_t length, const char *filename, uint32_t flags);
+/* Gives the world a script's envelope, used when a script with that very source is evaluated. */
+int lfjs_load_bytecode(lfjs *js, const uint8_t *data, size_t length);
+/* The same from the envelope's file (UTF-8 path), mapped: its pages are the file's (shared), not the world's own; the
+   functions not yet called read their bodies from it (a site's .lily/bytecode files). */
+int lfjs_load_bytecode_file(lfjs *js, const char *path);
+/* Runs an envelope's script now. */
+int lfjs_run_bytecode(lfjs *js, const uint8_t *data, size_t length);
+/* How many of the world's evaluations ran bytecode instead of their source. */
+uint32_t lfjs_bytecode_hits(lfjs *js);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

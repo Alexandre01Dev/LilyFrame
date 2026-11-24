@@ -100,6 +100,13 @@ pub enum PaintCommand {
         rect: PaintRect,
         radii: Corners,
     },
+    /// Draw what follows, until the matching `PopTransform`, through `matrix` (document ABI 37): `[a, b, c, d, e, f]`
+    /// with `x' = a x + c y + e`, `y' = b x + d y + f`, from the commands' coordinates to where they are drawn (within
+    /// the transformations already pushed). A box rotated, skewed or flipped: its commands and those inside it come as
+    /// laid out, the transformation (with its ancestors' scroll offsets and axis-aligned transformations) here.
+    PushTransform { node: NodeId, matrix: [f64; 6] },
+    /// End the transformation `node` pushed.
+    PopTransform { node: NodeId },
     /// End the clip `node` pushed.
     PopClip { node: NodeId },
 }
@@ -157,10 +164,12 @@ struct Frame {
     /// transformations of its ancestors and its own; and where its own box is.
     inner: Map,
     outer: Map,
+    /// It pushed a transformation (a rotated, skewed or flipped box): popped after what is inside it.
+    pushed: bool,
 }
 
 /// How the display list moves points from where they are laid out to where they are drawn: the scroll offsets of the
-/// boxes they are inside and the axis-aligned transformations of those boxes (document ABI 36), as
+/// boxes they are inside and the axis-aligned transformations of those boxes (document ABI 37), as
 /// `x' = sx x + tx`, `y' = sy y + ty`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Map {
@@ -250,6 +259,7 @@ const NO_FRAME: Frame = Frame {
     padding_width: 0.0,
     inner: Map::IDENTITY,
     outer: Map::IDENTITY,
+    pushed: false,
 };
 
 /// Counts what goes to the sink, moved by `shift` (the scroll offsets and transformations of the boxes it is inside).
@@ -331,6 +341,11 @@ impl<S: PaintSink> Counting<'_, S> {
                     radii: shift.corners(radii),
                 },
                 PaintCommand::PopClip { node } => PaintCommand::PopClip { node },
+                // Composed when it is emitted (see `Painter::paint_node`): not moved again.
+                PaintCommand::PushTransform { node, matrix } => {
+                    PaintCommand::PushTransform { node, matrix }
+                }
+                PaintCommand::PopTransform { node } => PaintCommand::PopTransform { node },
             }
         };
         self.sink.command(command);
@@ -567,14 +582,38 @@ impl UiDocument {
         let style: &Style = &self.styles[slot as usize];
         let (own_x, own_y) = self.scroll_of(slot);
         let geometry = self.geometry(slot, containing);
-        // The box and everything inside it are drawn through its transformation (document ABI 36), about its border
+        // The box and everything inside it are drawn through its transformation (document ABI 37), about its border
         // box as laid out.
         let caller = out.shift;
-        let outer = self.transformed(slot, caller, geometry.as_ref().map(|g| g.border_box));
+        let mut outer = self.transformed(slot, caller, geometry.as_ref().map(|g| g.border_box));
+        let mut pushed = false;
+        // Rotated, skewed or flipped: the whole map so far pushed as a matrix, the box and what is inside it drawn as
+        // laid out within it (document ABI 37).
+        if let (Some(transform), Some(geometry)) = (style.transform, geometry.as_ref())
+            && !transform.axis_aligned()
+        {
+            let b = geometry.border_box;
+            let [a, bb, c, d, e, f] = transform.absolute(b.x, b.y, b.width, b.height);
+            let m = caller;
+            out.command(PaintCommand::PushTransform {
+                node: self.id_of(slot),
+                matrix: [
+                    m.sx * a,
+                    m.sy * bb,
+                    m.sx * c,
+                    m.sy * d,
+                    m.sx * e + m.tx,
+                    m.sy * f + m.ty,
+                ],
+            });
+            outer = Map::IDENTITY;
+            pushed = true;
+        }
         let mut frame = Frame {
             slot,
             inner: outer.scrolled(own_x, own_y),
             outer,
+            pushed,
             ..NO_FRAME
         };
         let Some(Geometry {
@@ -795,6 +834,20 @@ impl UiDocument {
             containing: content_box.width,
         };
         let mut child = boxes.first_child(slot);
+        // The container's first child that is shown, in flow and not a float: its first line's (`text-indent`).
+        let starts = {
+            let mut current = child;
+            let mut steps = self.live_count;
+            while let Some(node) = current
+                && !(flowing(node)
+                    && self.styles[node as usize].layout.float == crate::flex::Float::None)
+                && steps > 0
+            {
+                current = next(node);
+                steps -= 1;
+            }
+            current
+        };
         let mut steps = self.live_count;
         while let Some(first) = child {
             if !level(first) {
@@ -844,6 +897,13 @@ impl UiDocument {
                 strut: metrics,
                 align,
                 em,
+                // As the layout indents it: the run that starts the container's content.
+                indent: match strut {
+                    Some(strut) if starts == Some(first) => {
+                        strut.style.indent.resolve(content_box.width)
+                    }
+                    _ => 0.0,
+                },
             };
             if fragments {
                 let mut sink = FragmentPainter {
@@ -1583,7 +1643,7 @@ impl UiDocument {
         if style.layout.display == Display::Contents {
             return Layer::Flow;
         }
-        // A fixed box always is a context (as Chromium); so is a transformed one (CSS Transforms 1 §3, document ABI 36).
+        // A fixed box always is a context (as Chromium); so is a transformed one (CSS Transforms 1 §3, document ABI 37).
         if style.layout.position == Position::Fixed || style.transform.is_some() {
             return Layer::Context(style.z_index.unwrap_or(0));
         }
@@ -1755,6 +1815,11 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         }
         if frame.clipped {
             self.out.command(PaintCommand::PopClip {
+                node: self.document.id_of(slot),
+            });
+        }
+        if frame.pushed {
+            self.out.command(PaintCommand::PopTransform {
                 node: self.document.id_of(slot),
             });
         }
@@ -1945,6 +2010,8 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             padding_width: geometry.padding_box.width,
             inner: outer.scrolled(own_x, own_y),
             outer,
+            // A transformed box is a context, painted by `context`, never entered unpainted with a push of its own.
+            pushed: false,
         };
         if geometry.clips {
             self.pending[self.pending_len] = (slot, false, outer);

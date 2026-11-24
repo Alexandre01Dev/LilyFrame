@@ -27,7 +27,7 @@ use crate::retained::{
     PointerInput, RetainedError, Role, SceneCommand, Strut, Style, StylePatch, Text, UiDocument,
     access, cursor, fields, pointer_flags, semantic_fields, user_select,
 };
-use crate::text::{LineHeight, TextAlign, TextStyle, WhiteSpace};
+use crate::text::{FontKerning, LineHeight, TextAlign, TextIndent, TextStyle, WhiteSpace};
 
 mod accessibility;
 mod cssom;
@@ -109,12 +109,20 @@ pub use pointer::{
 /// `contain_intrinsic_width` and `_height` (points, or auto for none), under `LF_UI_FIELD_DISPLAY` (`lf_ui_style` 824
 /// bytes, `lf_ui_op` 912).
 /// Version 30: `LF_UI_POSITION_STICKY` (4).
-/// Versions 31 to 35: see `include/lilyframe_ui.h`.
-/// Version 36: transforms. The style's `transform` (ten doubles at its end, `lf_ui_style` 904 bytes, `lf_ui_op` 992),
+/// Versions 31 to 36: see `include/lilyframe_ui.h`.
+/// Version 37: transforms. The style's `transform` (ten doubles at its end, `lf_ui_style` 904 bytes, `lf_ui_op` 992),
 /// under `LF_UI_FIELD_POSITION`: `retained::Transform`'s `a b c d e f ew fw eh fh`, all zero (or the identity) for
 /// none. A transformed box is a stacking context; the display list and hit-testing draw it through its transformation
 /// when it only moves and scales along the axes (the others are drawn untransformed for now). No layout changes.
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 36;
+/// Version 38: `text_indent` (904, a length: auto for none, points or a percentage) and `word_spacing` (920), under
+/// `LF_UI_FIELD_CONTENT` (`lf_ui_style` 928 bytes, `lf_ui_op` 1016).
+/// Version 39: `font_kerning` (928, `LF_UI_FONT_KERNING_*`) and a reserved zero word, under `LF_UI_FIELD_CONTENT`
+/// (`lf_ui_style` 936 bytes, `lf_ui_op` 1024).
+/// Version 40: a text's or strut's `font_size` may be 0 (CSS `font-size: 0`). No structure changes.
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 40;
+
+/// `LF_UI_FONT_KERNING_*`: CSS `font-kerning`.
+const FONT_KERNINGS: [FontKerning; 3] = [FontKerning::Auto, FontKerning::Normal, FontKerning::None];
 
 /// `LF_UI_GRID_FLOW_*` (`DENSE` or-ed) and `LF_UI_GRID_LINE_*`.
 const GRID_FLOW_COLUMN: u32 = 1;
@@ -255,6 +263,10 @@ const PAINT_TEXT: u32 = 3;
 const PAINT_CONTENT: u32 = 4;
 const PAINT_PUSH_CLIP: u32 = 5;
 const PAINT_POP_CLIP: u32 = 6;
+/// Document ABI 37: a transformation pushed (its matrix's `a b c d` in `radii` top left, top right, bottom right,
+/// bottom left; `e f` in `rect.x`, `rect.y`), and popped.
+const PAINT_PUSH_TRANSFORM: u32 = 7;
+const PAINT_POP_TRANSFORM: u32 = 8;
 
 /// `lf_ui_node_id`: all-zero means "no node".
 #[repr(C)]
@@ -435,9 +447,17 @@ pub struct RawStyle {
     pub line_clamp: u32,
     pub contain_intrinsic_width: RawLength,
     pub contain_intrinsic_height: RawLength,
-    /// The transformation (document ABI 36), under `LF_UI_FIELD_POSITION`: `retained::Transform`'s
+    /// The transformation (document ABI 37), under `LF_UI_FIELD_POSITION`: `retained::Transform`'s
     /// `a b c d e f ew fw eh fh`; all zero, or the identity, for none.
     pub transform: [f64; 10],
+    /// A block container's `text-indent` (auto for none, points or a percentage, any sign) and a text's `word-spacing`
+    /// (any sign), under `LF_UI_FIELD_CONTENT` (document ABI 38).
+    pub text_indent: RawLength,
+    pub word_spacing: f64,
+    /// A text's `font-kerning` (`LF_UI_FONT_KERNING_*`) and a reserved zero word, under `LF_UI_FIELD_CONTENT`
+    /// (document ABI 39).
+    pub font_kerning: u32,
+    pub text_reserved: u32,
 }
 
 /// `lf_ui_grid_line`: one end of a grid item's placement: `LF_UI_GRID_LINE_*`, an integer and a name in the batch's
@@ -694,10 +714,13 @@ const _: () = {
     assert!(size_of::<RawMeasureRequest>() == 56);
     assert!(std::mem::offset_of!(RawMeasureRequest, width) == 24);
     assert!(size_of::<RawSize>() == 16);
-    assert!(size_of::<RawOperation>() == 992);
-    assert!(std::mem::offset_of!(RawOperation, semantics) == 984);
-    assert!(size_of::<RawStyle>() == 904);
+    assert!(size_of::<RawOperation>() == 1024);
+    assert!(std::mem::offset_of!(RawOperation, semantics) == 1016);
+    assert!(size_of::<RawStyle>() == 936);
     assert!(std::mem::offset_of!(RawStyle, transform) == 824);
+    assert!(std::mem::offset_of!(RawStyle, text_indent) == 904);
+    assert!(std::mem::offset_of!(RawStyle, word_spacing) == 920);
+    assert!(std::mem::offset_of!(RawStyle, font_kerning) == 928);
     assert!(std::mem::offset_of!(RawStyle, contain) == 784);
     assert!(std::mem::offset_of!(RawStyle, contain_intrinsic_width) == 792);
     assert!(std::mem::offset_of!(RawStyle, contain_intrinsic_height) == 808);
@@ -1305,6 +1328,31 @@ fn raw_paint(command: PaintCommand) -> RawPaintCommand {
             node: raw_id(Some(node)),
             ..RawPaintCommand::default()
         },
+        PaintCommand::PushTransform {
+            node,
+            matrix: [a, b, c, d, e, f],
+        } => RawPaintCommand {
+            kind: PAINT_PUSH_TRANSFORM,
+            node: raw_id(Some(node)),
+            rect: RawPaintRect {
+                x: e as f32,
+                y: f as f32,
+                width: 0.0,
+                height: 0.0,
+            },
+            radii: RawPaintCorners {
+                top_left: a as f32,
+                top_right: b as f32,
+                bottom_right: c as f32,
+                bottom_left: d as f32,
+            },
+            ..RawPaintCommand::default()
+        },
+        PaintCommand::PopTransform { node } => RawPaintCommand {
+            kind: PAINT_POP_TRANSFORM,
+            node: raw_id(Some(node)),
+            ..RawPaintCommand::default()
+        },
     }
 }
 
@@ -1810,18 +1858,28 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
         && raw.letter_spacing.to_bits() == 0
         && raw.white_space == 0
         && raw.text_align == 0
-        && raw.line_height_unit == 0;
+        && raw.line_height_unit == 0
+        && zero_length(&raw.text_indent)
+        && raw.word_spacing.to_bits() == 0
+        && raw.font_kerning == 0
+        && raw.text_reserved == 0;
     let text_style = || {
         Some(TextStyle {
             font_size: raw.font_size,
             line_height: line_height(raw.line_height_unit, raw.line_height)?,
             letter_spacing: raw.letter_spacing,
+            word_spacing: raw.word_spacing,
             white_space: tag(raw.white_space, &WHITE_SPACES)?,
             align: match raw.text_align {
                 TEXT_ALIGN_START => TextAlign::Start,
                 TEXT_ALIGN_END => TextAlign::End,
                 TEXT_ALIGN_CENTER => TextAlign::Center,
                 TEXT_ALIGN_JUSTIFY => TextAlign::Justify,
+                _ => return None,
+            },
+            indent: text_indent(&raw.text_indent)?,
+            kerning: match raw.text_reserved {
+                0 => *FONT_KERNINGS.get(raw.font_kerning as usize)?,
                 _ => return None,
             },
         })
@@ -1968,6 +2026,22 @@ fn size(raw: &RawLength) -> Option<Length> {
         _ => return length(raw),
     };
     (raw.value.to_bits() == 0).then_some(keyword)
+}
+
+/// `text-indent`: auto (value zero) for none, else points or a percentage of the container's width (any sign).
+fn text_indent(raw: &RawLength) -> Option<TextIndent> {
+    match length(raw)? {
+        Length::Auto => Some(TextIndent::default()),
+        Length::Points(value) => Some(TextIndent {
+            value,
+            percent: false,
+        }),
+        Length::Percent(value) => Some(TextIndent {
+            value,
+            percent: true,
+        }),
+        _ => None,
+    }
 }
 
 fn zero_length(raw: &RawLength) -> bool {
@@ -2125,13 +2199,15 @@ fn raw_grid_line(line: GridLine, name: Label) -> RawGridLine {
 
 /// `LF_UI_JUSTIFY_SELF_*`, with `LF_UI_JUSTIFY_SELF_SAFE`; any other bit is malformed.
 const JUSTIFY_SAFE: u32 = 0x100;
-const JUSTIFY_VALUES: [Justify; 6] = [
+const JUSTIFY_VALUES: [Justify; 8] = [
     Justify::Auto,
     Justify::Normal,
     Justify::Stretch,
     Justify::Start,
     Justify::End,
     Justify::Center,
+    Justify::Baseline,
+    Justify::LastBaseline,
 ];
 
 fn justification(value: u32) -> Option<JustifyAlign> {
@@ -2726,6 +2802,28 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         transform: style.transform.map_or([0.0; 10], |t| {
             [t.a, t.b, t.c, t.d, t.e, t.f, t.ew, t.fw, t.eh, t.fh]
         }),
+        text_indent: text.map_or(RawLength::default(), |(_, text)| match text.indent {
+            TextIndent {
+                value,
+                percent: false,
+            } if value.to_bits() == 0 => RawLength::default(),
+            TextIndent { value, percent } => RawLength {
+                unit: if percent {
+                    LENGTH_PERCENT
+                } else {
+                    LENGTH_POINTS
+                },
+                reserved: 0,
+                value,
+            },
+        }),
+        word_spacing: text.map_or(0.0, |(_, text)| text.word_spacing),
+        font_kerning: text.map_or(0, |(_, text)| match text.kerning {
+            FontKerning::Auto => 0,
+            FontKerning::Normal => 1,
+            FontKerning::None => 2,
+        }),
+        text_reserved: 0,
     }
 }
 

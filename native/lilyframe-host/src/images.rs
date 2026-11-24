@@ -20,8 +20,21 @@ pub struct ImageStore {
     /// Textures uploaded, for memory reports.
     pub textures: usize,
     pub texture_bytes: usize,
-    /// SVG images read from their address (None: not there, or not SVG this draws), with their natural size.
+    /// SVG images read from their address (None: not there, or not SVG this draws), with their natural size (300×150
+    /// for one with none).
     svg_texts: RefCell<HashMap<String, Option<(Rc<str>, (u32, u32))>>>,
+    /// The large gradient rasters being made on a worker, by key: drawn once made.
+    rendering: HashMap<String, std::thread::JoinHandle<Vec<u8>>>,
+}
+
+/// A gradient raster this large is made on a worker: a page of large gradients scrolls without waiting for them (the C#
+/// host's LilyImagePainter.WorkerPixels).
+const WORKER_PIXELS: u64 = 65536;
+
+/// LILY_GRADIENT_TRACE=1: each gradient raster made (its pixels, how long it took).
+fn gradient_trace() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var("LILY_GRADIENT_TRACE").as_deref() == Ok("1"))
 }
 
 impl ImageStore {
@@ -35,11 +48,12 @@ impl ImageStore {
             textures: 0,
             texture_bytes: 0,
             svg_texts: RefCell::new(HashMap::new()),
+            rendering: HashMap::new(),
         }
     }
 
     pub fn has(&self, key: &str) -> bool {
-        self.images.get(key).is_some_and(|i| i.has_pixels()) || self.svg_of(key).is_some()
+        self.images.get(key).is_some_and(|i| i.has_pixels()) || self.svg_of(key).is_some() || gradient_of(key).is_some()
     }
 
     pub fn is_svg(&self, address: &str) -> bool {
@@ -47,16 +61,14 @@ impl ImageStore {
         self.svgs.contains(address) || lower.ends_with(".svg") || lower.starts_with("data:image/svg+xml")
     }
 
-    /// An SVG image the bundle does not carry, by its address or a sized key (`address|WxH`): its text and natural size
-    /// (rounded up, as the bundle's), read from its address the first time.
+    /// An SVG image the bundle does not carry, by its address or a sized key (`address|PWxPH|WxH`): its text and natural
+    /// size (rounded up, as the bundle's; 300×150 for one with none, CSS Images 3 §5.2), read from its address the first
+    /// time.
     fn svg_of(&self, key: &str) -> Option<(Rc<str>, (u32, u32))> {
         if self.images.contains_key(key) {
             return None;
         }
-        let address = match key.rsplit_once('|') {
-            Some((address, size)) if size.contains('x') && size.bytes().all(|b| b.is_ascii_digit() || b == b'x') => address,
-            _ => key,
-        };
+        let (address, _, _) = svg_key(key);
         if !self.is_svg(address) {
             return None;
         }
@@ -69,7 +81,13 @@ impl ImageStore {
                 if !crate::svg::is_svg_text(&text) {
                     return None;
                 }
-                let (w, h) = crate::svg::natural_size(&text)?;
+                // No natural size (an inline svg sized by CSS, Bootstrap's placeholders): 300 by 150 where one is needed,
+                // else the box it fills (the C# host's LilyImageResult.SvgSizeless, 0e5a24f9).
+                let (w, h) = match crate::svg::natural_size(&text) {
+                    Some(size) => size,
+                    None if crate::svg::is_svg(&text) => (300.0, 150.0),
+                    None => return None,
+                };
                 let size = ((if w > 0.0 { w } else { 32.0 }).ceil() as u32, (if h > 0.0 { h } else { 32.0 }).ceil() as u32);
                 Some((Rc::from(text.as_str()), size))
             })
@@ -86,6 +104,9 @@ impl ImageStore {
         upload: &mut dyn FnMut(&str, u32, u32, &[u8]) -> u32,
     ) -> Option<ImageTexture> {
         if !self.images.contains_key(key) {
+            if lilyframe_compiler::gradient::is_gradient(key) {
+                return self.gradient_image(key, upload);
+            }
             return self.svg_image(key, rounded, upload);
         }
         let image = self.images.get(key)?;
@@ -133,10 +154,9 @@ impl ImageStore {
         upload: &mut dyn FnMut(&str, u32, u32, &[u8]) -> u32,
     ) -> Option<ImageTexture> {
         let (text, natural) = self.svg_of(key)?;
-        let (w, h) = match key.rsplit_once('|').and_then(|(_, s)| s.split_once('x')) {
-            Some((w, h)) => (w.parse().ok()?, h.parse().ok()?),
-            None => natural,
-        };
+        let (_, pixels, box_size) = svg_key(key);
+        let (w, h) = pixels.unwrap_or(natural);
+        let (vw, vh) = box_size.unwrap_or((0.0, 0.0));
         let cache_key = match rounded {
             Some((rw, rh, r)) => format!("{key}|{rw:.0}x{rh:.0}|{r:.1}"),
             None => key.to_owned(),
@@ -144,7 +164,8 @@ impl ImageStore {
         if let Some(t) = self.uploaded.get(&cache_key) {
             return Some(*t);
         }
-        let mut rgba = crate::svg::render(&text, w, h)?;
+        // One with no view box nor size takes its user units from the box it fills.
+        let mut rgba = crate::svg::render_in(&text, w, h, vw, vh)?;
         if let Some((rw, rh, r)) = rounded {
             crate::paint::round_corners(&mut rgba, w as usize, h as usize, rw, rh, r);
         }
@@ -158,6 +179,76 @@ impl ImageStore {
         Some(t)
     }
 
+    /// A gradient drawn at the size its key gives (`address|PWxPH|WxH`: its pixels, and the CSS size it is drawn in), uploaded
+    /// once; its width and height are its pixels' (it has no natural size).
+    fn gradient_image(&mut self, key: &str, upload: &mut dyn FnMut(&str, u32, u32, &[u8]) -> u32) -> Option<ImageTexture> {
+        if let Some(t) = self.uploaded.get(key) {
+            return Some(*t);
+        }
+        let (rest, css) = key.rsplit_once('|')?;
+        let (address, pixels) = rest.rsplit_once('|')?;
+        let (pw, ph) = pixels.split_once('x')?;
+        let (w, h) = css.split_once('x')?;
+        let (pw, ph): (u32, u32) = (pw.parse().ok()?, ph.parse().ok()?);
+        let (w, h): (f32, f32) = (w.parse().ok()?, h.parse().ok()?);
+        let gradient = lilyframe_compiler::gradient::Gradient::parse(address)?;
+        let started = std::time::Instant::now();
+        let large = pw as u64 * ph as u64 >= WORKER_PIXELS;
+        let rgba = if !large {
+            gradient.render(w as f64, h as f64, pw as usize, ph as usize)
+        } else {
+            // Made on a worker: None until it is (the view draws its other size meanwhile, and redraws).
+            match self.rendering.get(key) {
+                None => {
+                    let worker = std::thread::spawn(move || gradient.render(w as f64, h as f64, pw as usize, ph as usize));
+                    self.rendering.insert(key.to_owned(), worker);
+                    return None;
+                }
+                Some(worker) if !worker.is_finished() => return None,
+                Some(_) => self.rendering.remove(key)?.join().ok()?,
+            }
+        };
+        if gradient_trace() {
+            let picked = if large { " (picked up; made on a worker)" } else { "" };
+            eprintln!("[gradient] {pw}x{ph} in {:.1} ms{picked}: {}", started.elapsed().as_secs_f64() * 1000.0, &address[..address.len().min(90)]);
+        }
+        let texture = upload(key, pw, ph, &rgba);
+        let t = ImageTexture { texture, width: pw, height: ph };
+        if texture != 0 {
+            self.textures += 1;
+            self.texture_bytes += rgba.len();
+        }
+        self.uploaded.insert(key.to_owned(), t);
+        Some(t)
+    }
+
+    /// Whether an image's raster is being made (a large gradient on a worker).
+    pub fn pending(&self, key: &str) -> bool {
+        self.rendering.contains_key(key)
+    }
+
+    /// How many rasters are being made.
+    pub fn pending_count(&self) -> usize {
+        self.rendering.len()
+    }
+
+    /// Lets go of a raster (a sized SVG's or gradient's key) and its rounded variants (their keys are its own and a
+    /// bar): their textures, for the host to delete.
+    pub fn forget(&mut self, key: &str) -> Vec<u32> {
+        let prefix = format!("{key}|");
+        let gone: Vec<String> = self.uploaded.keys().filter(|k| *k == key || k.starts_with(&prefix)).cloned().collect();
+        let mut textures = Vec::new();
+        for k in gone {
+            if let Some(t) = self.uploaded.remove(&k)
+                && t.texture != 0
+            {
+                textures.push(t.texture);
+                self.textures = self.textures.saturating_sub(1);
+            }
+        }
+        textures
+    }
+
     /// The natural size of an image (its raster; an SVG's at its natural size).
     pub fn size(&self, key: &str) -> Option<(u32, u32)> {
         match self.images.get(key) {
@@ -165,6 +256,43 @@ impl ImageStore {
             None => self.svg_of(key).map(|s| s.1),
         }
     }
+}
+
+/// An SVG image's key: its address, the pixels it is drawn at and the CSS size of the box it fills (`address|PWxPH|WxH`;
+/// `address|PWxPH` and the bare address too).
+fn svg_key(key: &str) -> (&str, Option<(u32, u32)>, Option<(f64, f64)>) {
+    let pixels = |s: &str| -> Option<(u32, u32)> {
+        let (w, h) = s.split_once('x')?;
+        (s.bytes().all(|b| b.is_ascii_digit() || b == b'x')).then_some(())?;
+        Some((w.parse().ok()?, h.parse().ok()?))
+    };
+    let size = |s: &str| -> Option<(f64, f64)> {
+        let (w, h) = s.split_once('x')?;
+        Some((w.parse().ok()?, h.parse().ok()?))
+    };
+    if let Some((rest, last)) = key.rsplit_once('|') {
+        if let Some((address, first)) = rest.rsplit_once('|')
+            && let (Some(p), Some(b)) = (pixels(first), size(last))
+        {
+            return (address, Some(p), Some(b));
+        }
+        if let Some(p) = pixels(last) {
+            return (rest, Some(p), None);
+        }
+    }
+    (key, None, None)
+}
+
+/// A gradient's address, or a sized key of one (`address|PWxPH|WxH`), when it reads as one.
+fn gradient_of(key: &str) -> Option<lilyframe_compiler::gradient::Gradient> {
+    if !lilyframe_compiler::gradient::is_gradient(key) {
+        return None;
+    }
+    let address = match key.rsplit_once('|').and_then(|(rest, _)| rest.rsplit_once('|')) {
+        Some((address, _)) => address,
+        None => key,
+    };
+    lilyframe_compiler::gradient::Gradient::parse(address)
 }
 
 /// RGBA box-filtered from `w`×`h` down to `tw`×`th` (each target pixel the alpha-weighted mean of the source pixels it

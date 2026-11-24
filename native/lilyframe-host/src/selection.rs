@@ -108,7 +108,7 @@ impl TextSelection {
     /// Reads the lines of every text leaf from the display list (window coordinates: origin, and each leaf's shift).
     pub fn measure(&mut self, page: &Page, document: &mut Document, origin: (f32, f32), shift: &dyn Fn(usize) -> f32) {
         // The same display list at the same origin: only the shifts may have changed (a scroll), each line moved by its own.
-        if self.measured == Some((document.paint_revision(), origin)) {
+        if self.measured == Some((document.paint_read(), origin)) {
             for line in &mut self.lines {
                 let dy = shift(line.leaf);
                 if dy != line.shift {
@@ -118,7 +118,7 @@ impl TextSelection {
             }
             return;
         }
-        self.measured = Some((document.paint_revision(), origin));
+        self.measured = Some((document.paint_read(), origin));
         if self.order.is_none() {
             let mut order = HashMap::new();
             for (i, n) in (0..page.nodes.len()).filter(|&n| page.nodes[n].text.is_some()).enumerate() {
@@ -138,6 +138,7 @@ impl TextSelection {
             let Some(full) = page.nodes[leaf].text.as_ref() else { continue };
             let full: Vec<char> = full.chars().collect();
             let style = page.nodes[leaf].text_style.clone();
+            let word_spacing = page.nodes[leaf].style.word_spacing();
             let dy = shift(leaf);
             let start = *cursors.get(&leaf).unwrap_or(&0);
             let mut cursor = start;
@@ -158,7 +159,7 @@ impl TextSelection {
                     characters.push(space);
                     starts.push(at);
                     if space != '\n' && space != '\r' {
-                        at += document.advance(&style, space) as f32;
+                        at += document.advance(&style, word_spacing, space) as f32;
                     }
                     *end = Some(at);
                     *cursor += 1;
@@ -177,7 +178,7 @@ impl TextSelection {
                     characters.push(full[cursor]);
                     starts.push(x);
                     cursor += 1;
-                    end = Some(x + document.advance(&style, ch) as f32);
+                    end = Some(x + document.advance(&style, word_spacing, ch) as f32);
                     continue;
                 }
                 spaces(end.unwrap_or(left), &mut cursor, &mut characters, &mut starts, &mut end, document);
@@ -196,7 +197,7 @@ impl TextSelection {
                 if found.is_some() {
                     cursor += 1;
                 }
-                end = Some(x + document.advance(&style, ch) as f32);
+                end = Some(x + document.advance(&style, word_spacing, ch) as f32);
             }
             spaces(end.unwrap_or(left), &mut cursor, &mut characters, &mut starts, &mut end, document);
             cursors.insert(leaf, cursor);

@@ -141,6 +141,9 @@ pub fn recompile_into(
     if let Some(d) = &dom {
         let element_node: HashMap<i32, usize> = d.map.iter().map(|&(e, n)| (e, n as usize)).collect();
         view.refocus = focused.and_then(|e| element_node.get(&e).map(|&n| (n, visible)));
+        // What ran on the previous page goes on on its elements' new nodes (its transitions now, its animations with the
+        // first frame).
+        view.adopt(&|old| node_element.get(&old).and_then(|e| element_node.get(e).copied()));
         if !frames.is_empty() {
             view.give_frames(frames, &|old| node_element.get(&old).and_then(|e| element_node.get(e).copied()));
         }
@@ -245,7 +248,9 @@ impl LiveSite {
         let file = lilyframe_compiler::site::full_path(file);
         let bytes = std::fs::read(&file).map_err(|e| format!("{file}: {e}"))?;
         let directory = file.rsplit_once('\\').map_or("", |d| d.0).to_string();
-        let options = page_options(&root, &directory, base);
+        // An XHTML file is read as XML; a srcdoc is HTML, whatever the page around it (the C# LilyIframePages, a7577b4c).
+        let xhtml = lilyframe_compiler::site::is_xhtml(&file);
+        let options = CompileOptions { xhtml, ..page_options(&root, &directory, base) };
         let href = format!("file:///{}", file.replace('\\', "/"));
         Ok(Some(LiveSite::from_html(options, root, directory, href, &decode_text(&bytes), Some(no_scrolling), width, height)))
     }
@@ -300,6 +305,12 @@ impl LiveSite {
     /// The site's folder.
     pub fn root(&self) -> &str {
         &self.root
+    }
+
+    /// Whether the page is compiled for a dark colour scheme (`prefers-color-scheme`): its options' choice, else the
+    /// system's, as the compiler answers its media queries.
+    pub fn color_scheme_dark(&self) -> bool {
+        self.options.color_scheme_dark.unwrap_or_else(lilyframe_compiler::site::platform_dark)
     }
 
     /// The page's folder (an iframe's srcdoc page: its parent page's).

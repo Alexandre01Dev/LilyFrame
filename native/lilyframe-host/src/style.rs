@@ -1,7 +1,9 @@
-//! The core's style record (`lf_ui_style`, document ABI 36, 904 bytes) as raw bytes, the members each patch field
+//! The core's style record (`lf_ui_style`, document ABI 40, 936 bytes) as raw bytes, the members each patch field
 //! (`LF_UI_FIELD_*`) and semantic field (`LF_UI_SEMANTIC_*`) covers, and typed reads of what the host needs.
 
-pub const STYLE_SIZE: usize = 904;
+pub const STYLE_SIZE: usize = 936;
+/// The style before document ABI 38 (text-indent, word-spacing, font-kerning), as bundles of format 12 hold it.
+pub const STYLE_SIZE_ABI37: usize = 904;
 /// The style of bundles 8 and 9 (document ABI 33): read zero-extended.
 pub const STYLE_SIZE_ABI33: usize = 824;
 /// The record's size in bundles of format 6 and 7 (document ABI 23 to 26): what follows is zero (left to right, no
@@ -87,7 +89,8 @@ const FIELD_RANGES: [&[(usize, usize)]; 32] = [
     &[(344, 408)],
     &[(408, 440)],
     // CONTENT: kind, key, font, text range, size, line height, letter spacing, white space, alignment, line height unit.
-    &[(440, 444), (448, 456), (496, 508), (512, 536), (568, 580)],
+    // Then text-indent and word-spacing (ABI 38), font-kerning and its reserved word (ABI 39).
+    &[(440, 444), (448, 456), (496, 508), (512, 536), (568, 580), (904, 936)],
     &[(456, 460)],
     &[(464, 496)],
     &[(460, 464)],
@@ -95,7 +98,7 @@ const FIELD_RANGES: [&[(usize, usize)]; 32] = [
 
 const SEMANTIC_RANGES: [&[(usize, usize)]; 4] = [&[(536, 544)], &[(544, 552)], &[(552, 560)], &[(752, 768)]];
 
-/// The core's style as its 904 bytes, read and written by offset.
+/// The core's style as its 936 bytes, read and written by offset.
 #[derive(Clone, PartialEq, Eq, Hash)]
 #[repr(C, align(8))]
 pub struct Style(pub [u8; STYLE_SIZE]);
@@ -212,10 +215,28 @@ pub const CONTENT_NONE: u32 = 0;
 pub const CONTENT_MEASURED: u32 = 1;
 pub const CONTENT_TEXT: u32 = 2;
 pub const CONTENT_BREAK: u32 = 3;
+/// A replaced element (document ABI 35): measured by the host as CONTENT_MEASURED, sized as CSS sizes replaced boxes.
+pub const CONTENT_REPLACED: u32 = 4;
 pub const LINE_HEIGHT_NORMAL: u32 = 0;
+/// A line height given as a length (document ABI 11): the core rounds it to 1/64 px, as Chromium.
+pub const LINE_HEIGHT_LENGTH: u32 = 2;
 pub const LENGTH_AUTO: u32 = 0;
 pub const LENGTH_POINTS: u32 = 1;
 pub const LENGTH_PERCENT: u32 = 2;
+
+/// Where each length kind of `lilyframe_compiler::motion::length` is (WIDTH = 4 first): a `UiLength` (unit, reserved,
+/// value) for the sizes, gaps, padding, margins and insets, a number of pixels for the border widths and the radii.
+const LENGTH_AT: [usize; 28] = [
+    88, 104, 120, 136, 152, 168, // width, height, min-width, min-height, max-width, max-height
+    232, 248, 264, 216, // padding top, right, bottom, left
+    296, 312, 328, 280, // margin top, right, bottom, left
+    360, 376, 392, 344, // top, right, bottom, left
+    184, 200, // row-gap, column-gap
+    416, 424, 432, 408, // border widths top, right, bottom, left
+    464, 472, 480, 488, // radii top-left, top-right, bottom-right, bottom-left
+];
+/// The first kind given in pixels (the border widths, then the radii).
+const LENGTH_PIXELS_FROM: usize = 20;
 
 impl Default for Style {
     fn default() -> Self {
@@ -225,7 +246,8 @@ impl Default for Style {
 
 impl Style {
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() == STYLE_SIZE_ABI26 || bytes.len() == STYLE_SIZE_ABI33 {
+        // An older style: the members added since are zero (text-indent auto, word-spacing 0, font-kerning auto).
+        if bytes.len() == STYLE_SIZE_ABI26 || bytes.len() == STYLE_SIZE_ABI33 || bytes.len() == STYLE_SIZE_ABI37 {
             let mut array = [0u8; STYLE_SIZE];
             array[..bytes.len()].copy_from_slice(bytes);
             return Some(Style(array));
@@ -280,6 +302,30 @@ impl Style {
     pub fn display(&self) -> u32 {
         self.u32_at(0)
     }
+
+    /// A length by its kind (`lilyframe_compiler::motion::length`): a border width or a radius as pixels.
+    pub fn length_of(&self, kind: u8) -> lilyframe_compiler::ui::UiLength {
+        use lilyframe_compiler::ui::{UiLength, UiLengthUnit};
+        let i = kind.wrapping_sub(lilyframe_compiler::motion::length::WIDTH) as usize;
+        let Some(&at) = LENGTH_AT.get(i) else { return UiLength::default() };
+        if i >= LENGTH_PIXELS_FROM {
+            return UiLength::Points(self.f64_at(at));
+        }
+        UiLength { unit: UiLengthUnit(self.u32_at(at)), reserved: self.u32_at(at + 4), value: self.f64_at(at + 8) }
+    }
+
+    /// A length set by its kind (a border width's or a radius's value alone).
+    pub fn set_length_of(&mut self, kind: u8, l: lilyframe_compiler::ui::UiLength) {
+        let i = kind.wrapping_sub(lilyframe_compiler::motion::length::WIDTH) as usize;
+        let Some(&at) = LENGTH_AT.get(i) else { return };
+        if i >= LENGTH_PIXELS_FROM {
+            self.set_f64(at, l.value);
+            return;
+        }
+        self.set_u32(at, l.unit.0);
+        self.set_u32(at + 4, l.reserved);
+        self.set_f64(at + 8, l.value);
+    }
     /// The transformation (document ABI 36): a b c d e f ew fw eh fh; all zero for none.
     pub fn transform(&self) -> [f64; 10] {
         std::array::from_fn(|i| self.f64_at(824 + 8 * i))
@@ -297,8 +343,33 @@ impl Style {
         t != [0.0; 10] && t != [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     }
 
+    /// What decides where its box is painted, of the Position field: that field's members but the transformation's
+    /// numbers (the position scheme, z-index, float), and whether it is transformed. A Position patch keeping them only
+    /// turns a transformation (the painting order holds).
+    pub fn paint_position(&self) -> ([u8; 20], bool) {
+        let mut out = [0u8; 20];
+        let mut at = 0;
+        for &(a, b) in FIELD_RANGES[7] {
+            if a == 824 {
+                continue;
+            }
+            out[at..at + b - a].copy_from_slice(&self.0[a..b]);
+            at += b - a;
+        }
+        debug_assert_eq!(at, out.len());
+        (out, self.transformed())
+    }
+
     pub fn position(&self) -> u32 {
         self.u32_at(28)
+    }
+    /// A text's word spacing (document ABI 38): added after each space and no-break space.
+    pub fn word_spacing(&self) -> f64 {
+        self.f64_at(920)
+    }
+    /// No text-indent (document ABI 38: a box sent without a font has no lines of its own to indent).
+    pub fn clear_text_indent(&mut self) {
+        self.set_length(904, Length::Auto);
     }
     pub fn overflow(&self) -> u32 {
         self.u32_at(32)

@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Todos: Svelte 5</title>
+<script type="importmap">
+{
+  "imports": {
+    "#client/constants": "./lib/svelte/src/internal/client/constants.js",
+    "clsx": "./lib/clsx/dist/clsx.mjs",
+    "esm-env": "./lib/esm-env/index.js",
+    "esm-env/browser": "./lib/esm-env/true.js",
+    "esm-env/development": "./lib/esm-env/false.js",
+    "esm-env/node": "./lib/esm-env/false.js",
+    "svelte": "./lib/svelte/src/index-client.js",
+    "svelte/internal/client": "./lib/svelte/src/internal/client/index.js",
+    "svelte/internal/disclose-version": "./lib/svelte/src/internal/disclose-version.js",
+    "svelte/internal/init-operations": "./lib/svelte/src/internal/init-operations.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app"></div>
+<script src="driver.js"></script>
+<script type="module">
+  // Todo.svelte compiled ahead of time by Svelte's compiler (svelte-build.mjs), mounted with the runtime's mount.
+  import { mount } from 'svelte';
+  import Todo from './lib/svelte-todo.js';
+  mount(Todo, { target: document.getElementById('app') });
+  runScenario();
+</script>
+</body>
+</html>
