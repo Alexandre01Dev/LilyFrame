@@ -1593,9 +1593,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         if let Some(w) = world.as_mut() {
             match scripts.as_mut() {
                 Some(s) => {
-                    for ev in view.take_css_events() {
-                        s.css(w, &mut view, &ev);
-                    }
+                    let events = view.take_css_events();
+                    s.css_events(w, &mut view, &events);
                     let size = (bounds.w as f64, bounds.h as f64);
                     if script_viewport != Some(size) {
                         if script_viewport.is_some() {

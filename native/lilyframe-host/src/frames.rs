@@ -131,9 +131,7 @@ impl View {
         if let Some(view) = f.view.as_mut() {
             let events = view.take_css_events();
             if let Some(s) = f.scripts.as_mut() {
-                for e in &events {
-                    s.scripts.css(s.world.as_mut(), view, e);
-                }
+                s.scripts.css_events(s.world.as_mut(), view, &events);
             }
         }
         if let Some(view) = f.view.as_mut() {
