@@ -37,6 +37,8 @@ const SET: TextStyle = TextStyle {
     word_spacing: 0.0,
     indent: crate::text::TextIndent::NONE,
     kerning: crate::text::FontKerning::Auto,
+    wrap: crate::text::TextWrap::NORMAL,
+    bidi: crate::text::UnicodeBidi::Normal,
     white_space: crate::text::WhiteSpace::Normal,
     align: crate::text::TextAlign::Start,
 };
@@ -7475,6 +7477,380 @@ fn sticky_boxes_lay_out_as_edge_does() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// An inline box that a block splits is bounded as Chromium bounds it (Edge 158, probed in 1000 with a 20 px block):
+/// the union of its pieces that are not empty: the block's line, as wide as the line and as tall as the block (a
+/// 100 wide block too), its lines where it holds text or has an inline edge that takes room (padding-left: that line
+/// too; a line where it only opens, after text outside it, does not count), nothing for an empty block (no size,
+/// where the block is).
+#[test]
+fn an_inline_box_split_by_a_block_is_bounded_by_its_pieces() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    // (text before the span, its padding-left, the block's width and height) -> the span's box.
+    for (before, padding, block_width, block_height, expected) in [
+        (false, 0.0, None, 20.0, (0.0, 0.0, 300.0, 20.0)),
+        (false, 0.0, Some(100.0), 20.0, (0.0, 0.0, 300.0, 20.0)),
+        (true, 0.0, None, 20.0, (0.0, 18.0, 300.0, 20.0)),
+        (false, 0.0, None, 0.0, (0.0, 0.0, 0.0, 0.0)),
+        // The line before the block holds its padding: 1 to 17 (the font's content area), then the block from 18.
+        (false, 10.0, None, 20.0, (0.0, 1.0, 300.0, 37.0)),
+    ] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = sized(300.0, 0.0);
+        container.layout.display = Display::Block;
+        container.layout.height = Length::Auto;
+        container.strut = Some(Strut { font, style: SET });
+        let mut span = Style::default();
+        span.layout.display = Display::Block;
+        span.layout.inline = true;
+        span.layout.shrink = 1.0;
+        span.layout.position = Position::Static;
+        span.layout.padding.left = Length::Points(padding);
+        span.strut = Some(Strut { font, style: SET });
+        let mut block = sized(0.0, block_height);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.width = block_width.map_or(Length::Auto, Length::Points);
+        let mut operations = vec![insert(None, root), insert(Some(0), container)];
+        if before {
+            let mut leaf = text_leaf(Style::default(), font, &mut text, "ab");
+            leaf.layout.inline = true;
+            operations.push(insert(Some(1), leaf));
+        }
+        let at = operations.len();
+        operations.push(insert(Some(1), span));
+        operations.push(insert(Some(at), block));
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[at], expected, "before {before}, padding {padding}, block {block_width:?} x {block_height}");
+    }
+}
+
+/// The margins of a block on the first or last line of an inline box collapse as a block child's would (Edge 158,
+/// probed): alone in a span in a container, its 10 px margins go above and below the container; after a block with a
+/// 30 px bottom margin, its 20 px top margin collapses into the 30; its 20 px bottom margin collapses with the 30 px
+/// top margin of the block after it.
+#[test]
+fn a_block_s_margins_collapse_out_of_an_inline_box() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let block = |height: f64, top: f64, bottom: f64| {
+        let mut block = sized(0.0, height);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.width = Length::Auto;
+        block.layout.margin.top = Length::Points(top);
+        block.layout.margin.bottom = Length::Points(bottom);
+        block
+    };
+    let span = || {
+        let mut span = Style::default();
+        span.layout.display = Display::Block;
+        span.layout.inline = true;
+        span.layout.shrink = 1.0;
+        span.layout.position = Position::Static;
+        span.strut = Some(Strut { font, style: SET });
+        span
+    };
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = block(0.0, 0.0, 0.0);
+    container.layout.height = Length::Auto;
+    container.strut = Some(Strut { font, style: SET });
+    let mut alone = container;
+    alone.layout.margin.top = Length::Points(0.0);
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            // A container holding only the span: the block at its top, the margins outside it.
+            insert(Some(0), alone),
+            insert(Some(1), span()),
+            insert(Some(2), block(20.0, 10.0, 10.0)),
+            // A block with a 30 bottom margin, then a span with a block of 20 margins, then a block with a 30 top
+            // margin.
+            insert(Some(0), block(10.0, 0.0, 30.0)),
+            insert(Some(0), span()),
+            insert(Some(5), block(20.0, 20.0, 20.0)),
+            insert(Some(0), block(10.0, 30.0, 0.0)),
+        ],
+        "",
+    );
+    let rects = rects_of(&document, &ids);
+    // The container at 10 (its margin collapsed with the block's), 20 tall; the block at its top.
+    assert_eq!(rects[1], (0.0, 10.0, 1000.0, 20.0));
+    assert_eq!(rects[3], (0.0, 10.0, 1000.0, 20.0));
+    // After the container (ending at 30, its bottom margin 10): 10 + 30 collapses to 30, the block at 60; then 30
+    // again before the block inside the span (at 100), and 30 after it.
+    assert_eq!(rects[4].1, 40.0);
+    assert_eq!(rects[6].1, 80.0);
+    assert_eq!(rects[7].1, 130.0);
+}
+
+/// The margins of a block's first child in an inline box collapse through the block as in its container's flow (Edge
+/// 158, probed: `<div><span><div><div style="margin-top: 15px; height: 10px">` puts the inner block at the top of
+/// the outer one, which is 10 tall, the 15 above the div).
+#[test]
+fn a_block_s_child_margins_collapse_through_it_in_an_inline_box() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let block = |height: f64, top: f64| {
+        let mut block = sized(0.0, height);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.width = Length::Auto;
+        block.layout.margin.top = Length::Points(top);
+        block
+    };
+    let mut span = Style::default();
+    span.layout.display = Display::Block;
+    span.layout.inline = true;
+    span.layout.shrink = 1.0;
+    span.layout.position = Position::Static;
+    span.strut = Some(Strut { font, style: SET });
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut outer = block(0.0, 0.0);
+    outer.layout.height = Length::Auto;
+    let mut container = outer;
+    container.strut = Some(Strut { font, style: SET });
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), container),
+            insert(Some(1), span),
+            insert(Some(2), outer),
+            insert(Some(3), block(10.0, 15.0)),
+        ],
+        "",
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[1], (0.0, 15.0, 1000.0, 10.0));
+    assert_eq!(rects[3], (0.0, 15.0, 1000.0, 10.0));
+    assert_eq!(rects[4], (0.0, 15.0, 1000.0, 10.0));
+}
+
+/// A block-start `margin-trim` trims the top margin of a block on the first line of an inline box, as its first block
+/// child's (Edge 158, WPT css-box `margin-trim/block-container-block-in-inline-001`): the block at the container's top,
+/// the container no lower.
+#[test]
+fn a_block_start_margin_trim_trims_a_block_in_an_inline_box() {
+    use crate::flex::{Position, margin_trim};
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = sized(0.0, 0.0);
+    container.layout.display = Display::Block;
+    container.layout.position = Position::Static;
+    (container.layout.width, container.layout.height) = (Length::Auto, Length::Auto);
+    container.layout.margin_trim = margin_trim::BLOCK_START;
+    container.strut = Some(Strut { font, style: SET });
+    let mut span = Style::default();
+    span.layout.display = Display::Block;
+    span.layout.inline = true;
+    span.layout.shrink = 1.0;
+    span.layout.position = Position::Static;
+    span.strut = Some(Strut { font, style: SET });
+    let mut block = sized(0.0, 50.0);
+    block.layout.display = Display::Block;
+    block.layout.position = Position::Static;
+    block.layout.width = Length::Auto;
+    block.layout.margin.top = Length::Points(30.0);
+    let ids = apply(
+        &mut document,
+        &[insert(None, root), insert(Some(0), container), insert(Some(1), span), insert(Some(2), block)],
+        "",
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[1], (0.0, 0.0, 1000.0, 50.0));
+    assert_eq!(rects[3], (0.0, 0.0, 1000.0, 50.0));
+}
+
+/// A block scroll container's baseline does not leave its border box (Chromium clamps it; Edge 158, WPT css-flexbox
+/// `alignment/flex-align-baseline-overflow-001`): an `overflow: hidden` item 40 tall whose text is 100 px down aligns on
+/// its bottom border edge, the other item's first baseline (13) at 40; 100 px up, on its top one.
+#[test]
+fn a_scroll_container_s_baseline_stays_in_its_box() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    for (shift, expected) in [(100.0, 27.0), (-100.0, 0.0)] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut row = sized(1000.0, 600.0);
+        row.layout.align_items = Align::Baseline;
+        let block = |height: Option<f64>| {
+            let mut block = sized(100.0, height.unwrap_or(0.0));
+            block.layout.display = Display::Block;
+            block.layout.position = Position::Static;
+            if height.is_none() {
+                block.layout.height = Length::Auto;
+            }
+            block.strut = Some(Strut { font, style: SET });
+            block
+        };
+        let mut scroller = block(Some(40.0));
+        scroller.layout.overflow = Overflow::Hidden;
+        let mut moved = block(None);
+        moved.layout.margin.top = Length::Points(shift);
+        let leaf = |text: &mut String, string: &str| {
+            let mut leaf = text_leaf(Style::default(), font, text, string);
+            leaf.layout.inline = true;
+            leaf
+        };
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, row),
+                insert(Some(0), block(None)),
+                insert(Some(1), leaf(&mut text, "ab")),
+                insert(Some(0), scroller),
+                insert(Some(3), moved),
+                insert(Some(4), leaf(&mut text, "cd")),
+            ],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[1].1, rects[3].1), (expected, if shift < 0.0 { 13.0 } else { 0.0 }), "shift {shift}");
+    }
+}
+
+/// `calc()` lengths (document ABI 41) lay out as Chromium evaluates them: in a 300 wide block, `width: calc(50% -
+/// 20px)` is 130 and `margin-left: calc(10% - 100px)` -70; `padding-left` of the same is 0, never negative; a flex
+/// item's `flex-basis: calc(25% + 5px)` is 80.
+#[test]
+fn calc_lengths_lay_out_as_chromium_evaluates_them() {
+    use crate::flex::Position;
+    let calc = |px: f32, percent: f32, nonnegative: bool| Length::Calc { px, percent, nonnegative };
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = sized(300.0, 100.0);
+    container.layout.display = Display::Block;
+    let block = || {
+        let mut block = sized(0.0, 10.0);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.width = Length::Auto;
+        block
+    };
+    let mut narrow = block();
+    narrow.layout.width = calc(-20.0, 50.0, true);
+    narrow.layout.margin.left = calc(-100.0, 10.0, false);
+    let mut padded = block();
+    padded.layout.padding.left = calc(-100.0, 10.0, true);
+    let mut row = sized(300.0, 20.0);
+    row.layout.position = Position::Static;
+    let mut item = sized(0.0, 20.0);
+    item.layout.width = Length::Auto;
+    item.layout.basis = calc(5.0, 25.0, true);
+    item.layout.shrink = 0.0;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), container),
+            insert(Some(1), narrow),
+            insert(Some(1), padded),
+            insert(Some(0), row),
+            insert(Some(4), item),
+        ],
+        "",
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[2].0, rects[2].2), (-70.0, 130.0));
+    assert_eq!((rects[3].0, rects[3].2), (0.0, 300.0));
+    assert_eq!(rects[5].2, 80.0);
+}
+
+/// In a run of lines, `overflow-wrap: break-word` breaks a word that does not fit a line of its own where it overflows
+/// (CSS Text 3 §5.5, document ABI 41), also inside an inline box that starts the line: "abcdefghij" in 30 (letters 8
+/// wide) takes four lines of 18, 24 wide; `word-break: break-all` fills each line ("ab cdefgh": three lines).
+#[test]
+fn a_run_breaks_a_word_that_overflows_its_line() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    use crate::text::{OverflowWrap, TextWrap, WordBreak};
+    for (wrap, string, in_span, lines) in [
+        (TextWrap { overflow: OverflowWrap::BreakWord, word_break: WordBreak::Normal }, "abcdefghij", false, 4.0),
+        (TextWrap { overflow: OverflowWrap::BreakWord, word_break: WordBreak::Normal }, "abcdefghij", true, 4.0),
+        (TextWrap::NORMAL, "abcdefghij", false, 1.0),
+        (TextWrap { overflow: OverflowWrap::Normal, word_break: WordBreak::BreakAll }, "ab cdefgh", false, 3.0),
+    ] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = sized(30.0, 0.0);
+        container.layout.display = Display::Block;
+        container.layout.height = Length::Auto;
+        container.strut = Some(Strut { font, style: SET });
+        let mut leaf = text_leaf(Style::default(), font, &mut text, string);
+        leaf.layout.inline = true;
+        if let Some(leaf_text) = leaf.text.as_mut() {
+            leaf_text.style.wrap = wrap;
+        }
+        let mut operations = vec![insert(None, root), insert(Some(0), container)];
+        if in_span {
+            let mut span = Style::default();
+            span.layout.display = Display::Block;
+            span.layout.inline = true;
+            span.layout.shrink = 1.0;
+            span.layout.position = Position::Static;
+            span.strut = Some(Strut { font, style: SET });
+            operations.push(insert(Some(1), span));
+            operations.push(insert(Some(2), leaf));
+        } else {
+            operations.push(insert(Some(1), leaf));
+        }
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[1].3, lines * 18.0, "{wrap:?} {string} {in_span}: {rects:?}");
+    }
+}
+
+/// A run's min-content size counts a word that may break anywhere letter by letter (`overflow-wrap: anywhere`,
+/// Edge 158 probed): a flex item of "abcdefghij" (letters 8) shrinks to its 30 wide row and takes four lines;
+/// with `break-word` its min-content keeps the word whole, 80, on one line.
+#[test]
+fn a_run_s_min_content_breaks_an_anywhere_word() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    use crate::text::{OverflowWrap, TextWrap, WordBreak};
+    for (overflow, expected) in [(OverflowWrap::Anywhere, (30.0, 72.0)), (OverflowWrap::BreakWord, (80.0, 18.0))] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut row = sized(30.0, 0.0);
+        row.layout.height = Length::Auto;
+        row.layout.position = Position::Static;
+        let mut item = sized(0.0, 0.0);
+        item.layout.display = Display::Block;
+        (item.layout.width, item.layout.height) = (Length::Auto, Length::Auto);
+        item.layout.shrink = 1.0;
+        item.strut = Some(Strut { font, style: SET });
+        let mut leaf = text_leaf(Style::default(), font, &mut text, "abcdefghij");
+        leaf.layout.inline = true;
+        if let Some(leaf_text) = leaf.text.as_mut() {
+            leaf_text.style.wrap = TextWrap { overflow, word_break: WordBreak::Normal };
+        }
+        let ids = apply(
+            &mut document,
+            &[insert(None, root), insert(Some(0), row), insert(Some(1), item), insert(Some(2), leaf)],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[2].2, rects[2].3), expected, "{overflow:?}");
+    }
+}
+
 /// A block inside an inline box (CSS 2.1 §9.2.1.1), as Edge 158 lays it out: the line before it ends, the block takes
 /// a line of its own as wide as the line and as tall as its margin box (no strut), the line after it holds the rest; the
 /// inline box spans them all, as wide as the line; a block alone in an inline box makes no line before or after it.
@@ -10814,6 +11190,158 @@ fn a_transformed_box_contains_its_fixed_and_absolute_descendants() {
     }
 }
 
+/// A right-to-left line is reordered by the bidi algorithm: Latin text in it reads left to right and a period after it
+/// goes to its left, as Edge 158 lays out `<span>abc</span> <span>def</span>.` in an `rtl` block (`abc` left of
+/// `def`, the period left of both); Hebrew words in a left-to-right line read right to left.
+#[test]
+fn a_line_is_reordered_by_the_bidi_algorithm() {
+    use crate::flex::Direction;
+    use crate::retained::Strut;
+    for (rtl, words, expected) in [
+        // In 300, "abc def." is 52 wide (the test font has no period: it takes nothing): right-aligned from 248, the
+        // period first (left of "abc", where it would be at the right end without the bidi algorithm).
+        (true, ["abc", "def", "."], [248.0, 276.0, 248.0]),
+        // "ab", then two words that start with a Hebrew letter (right to left; the test font draws only their Latin
+        // letters): they swap places.
+        (false, ["ab", "אcd", "בef"], [0.0, 0.0, 0.0]),
+    ] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(300.0, 100.0);
+        block.layout.display = Display::Block;
+        block.layout.text_direction = if rtl { Direction::Rtl } else { Direction::Ltr };
+        block.strut = Some(Strut { font, style: SET });
+        let span = || {
+            let mut span = sized(0.0, 0.0);
+            span.layout.display = Display::Block;
+            (span.layout.width, span.layout.height) = (Length::Auto, Length::Auto);
+            span.layout.text_direction = if rtl { Direction::Rtl } else { Direction::Ltr };
+            inline_level(span)
+        };
+        let leaf = |text: &mut String, string: &str| inline_level(text_leaf(Style::default(), font, text, string));
+        let mut operations = vec![insert(None, block)];
+        let mut spans = vec![];
+        for (index, word) in words.iter().enumerate() {
+            if index == 1 {
+                operations.push(insert(Some(0), leaf(&mut text, " ")));
+            }
+            spans.push(operations.len());
+            operations.push(insert(Some(0), span()));
+            let parent = operations.len() - 1;
+            operations.push(insert(Some(parent), leaf(&mut text, word)));
+        }
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        let xs: Vec<f64> = spans.iter().map(|&span| rects[span].0).collect();
+        if rtl {
+            assert_eq!(xs, expected.to_vec(), "rtl");
+        } else {
+            // The Hebrew words: the second left of the first.
+            assert!(xs[2] < xs[1], "ltr: {xs:?}");
+        }
+    }
+}
+
+/// An inline box's `unicode-bidi` opens for the bidi algorithm what the explicit characters would (document ABI 41):
+/// in an `rtl` block, `<bdo dir=rtl>abc</bdo> 123` (`isolate-override`, right to left) puts 123 left of the box, as
+/// Edge 158 does in WPT css-overflow `text-overflow-028`; without it, Latin and digits read left to right, "abc" first.
+#[test]
+fn an_inline_box_s_unicode_bidi_embeds_its_content() {
+    use crate::flex::{Direction, Position};
+    use crate::retained::Strut;
+    use crate::text::UnicodeBidi;
+    for (bidi, box_left) in [(UnicodeBidi::IsolateOverride, false), (UnicodeBidi::Normal, true)] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(300.0, 100.0);
+        block.layout.display = Display::Block;
+        block.layout.text_direction = Direction::Rtl;
+        block.strut = Some(Strut { font, style: SET });
+        let mut span = Style::default();
+        span.layout.display = Display::Block;
+        span.layout.inline = true;
+        span.layout.shrink = 1.0;
+        span.layout.position = Position::Static;
+        span.layout.text_direction = Direction::Rtl;
+        span.strut = Some(Strut { font, style: TextStyle { bidi, ..SET } });
+        let leaf = |text: &mut String, string: &str| inline_level(text_leaf(Style::default(), font, text, string));
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, block),
+                insert(Some(0), span),
+                insert(Some(1), leaf(&mut text, "abc")),
+                insert(Some(0), leaf(&mut text, " 123")),
+            ],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[1].0 < rects[3].0, box_left, "{bidi:?}: {rects:?}");
+    }
+}
+
+/// An inline box is rebuilt around its own content once a line is reordered, its borders with it (as Chromium; WPT
+/// CSS2 `bidi-span-003`): in an `rtl` block, `<span>abc</span><span>de</span>` with 5 px borders on the first span
+/// keeps the first span left of the second with both its borders (250 to 284, then 284), with a space between them too
+/// (246 to 280, then 284), and around the second when it holds it (250 to 300, the second at 279 against its right
+/// border). A period after Latin text goes to its left alone, not with the end edge of the box before it.
+#[test]
+fn an_inline_box_is_rebuilt_around_its_reordered_content() {
+    use crate::flex::Direction;
+    use crate::retained::Strut;
+    let span = |border: f64| {
+        let mut span = sized(0.0, 0.0);
+        span.layout.display = Display::Block;
+        (span.layout.width, span.layout.height) = (Length::Auto, Length::Auto);
+        span.layout.text_direction = Direction::Rtl;
+        span.layout.border = edges(border);
+        inline_level(span)
+    };
+    // (space between the spans, the second inside the first) -> the first span's x and width, the second's x.
+    for (space, nested, expected) in [
+        (false, false, (250.0, 34.0, 284.0)),
+        (true, false, (246.0, 34.0, 284.0)),
+        (false, true, (250.0, 50.0, 279.0)),
+    ] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(300.0, 100.0);
+        block.layout.display = Display::Block;
+        block.layout.text_direction = Direction::Rtl;
+        block.strut = Some(Strut { font, style: SET });
+        let leaf = |text: &mut String, string: &str| inline_level(text_leaf(Style::default(), font, text, string));
+        let mut operations = vec![insert(None, block), insert(Some(0), span(5.0)), insert(Some(1), leaf(&mut text, "abc"))];
+        if space {
+            operations.push(insert(Some(0), leaf(&mut text, " ")));
+        }
+        let second = operations.len();
+        operations.push(insert(Some(if nested { 1 } else { 0 }), span(0.0)));
+        operations.push(insert(Some(second), leaf(&mut text, "de")));
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[1].0, rects[1].2, rects[second].0), expected, "space {space}, nested {nested}");
+    }
+    // "ab " + <span>cd</span> + ".": the span keeps its content's extent, the period goes left of the line.
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut block = sized(300.0, 100.0);
+    block.layout.display = Display::Block;
+    block.layout.text_direction = Direction::Rtl;
+    block.strut = Some(Strut { font, style: SET });
+    let leaf = |text: &mut String, string: &str| inline_level(text_leaf(Style::default(), font, text, string));
+    let operations = vec![
+        insert(None, block),
+        insert(Some(0), leaf(&mut text, "ab ")),
+        insert(Some(0), span(0.0)),
+        insert(Some(2), leaf(&mut text, "cd")),
+        insert(Some(0), leaf(&mut text, ".")),
+    ];
+    let ids = apply(&mut document, &operations, &text);
+    let rects = rects_of(&document, &ids);
+    // "ab cd" is 36 wide (the test font has no period): from 264, the span at 284, 16 wide.
+    assert_eq!((rects[2].0, rects[2].2, rects[4].0), (284.0, 16.0, 264.0));
+}
+
 /// An absolute box among a block's lines has its static position on the line the content before it ends: below it
 /// when the box is block-level, at its top when it is inline-level (as Chromium; Edge 158 puts a block-level one after
 /// "Line 4" of a pre-formatted block at the top of the fifth line, WPT css-overflow `line-clamp-with-abspos-018`):
@@ -11212,3 +11740,4 @@ fn grid_rows_see_the_columns_as_justify_content_spreads_them() {
     let rects = rects_of(&document, &ids);
     assert_eq!((rects[1].2, rects[1].3), (200.0, 18.0));
 }
+

@@ -6,7 +6,9 @@ use core::ffi::c_void;
 
 use crate::style::Style;
 
-/// Document ABI 40: the style's text-indent, word-spacing (38), font-kerning (39); a font size may be 0 (40).
+/// Document ABI 40: the style's text-indent, word-spacing (38), font-kerning (39); a font size may be 0 (40); a
+/// length may be a `calc()` of px and a percentage (41, unit 7; nothing compiles one yet).
+/// MathML Core (42): display math and the operation's math record.
 pub const DOCUMENT_ABI: u32 = 42;
 /// `LF_UI_EXTRA_MATH` (document ABI 42): an insert or a patch sets the node's MathML layout.
 pub const EXTRA_MATH: u32 = 1;

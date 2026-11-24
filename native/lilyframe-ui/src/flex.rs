@@ -155,6 +155,8 @@ pub struct Strut {
     pub size: f64,
     /// The container's `text-indent` (its first line's).
     pub indent: crate::text::TextIndent,
+    /// An inline box's `unicode-bidi` (document ABI 41).
+    pub bidi: crate::text::UnicodeBidi,
 }
 
 #[derive(Clone, Debug)]

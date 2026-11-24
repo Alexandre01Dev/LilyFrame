@@ -659,6 +659,41 @@ public enum UiFontKerning : uint
 }
 
 /// <summary>
+/// CSS <c>overflow-wrap</c> (bits 0 and 1) and <c>word-break</c> (bits 2 and 3) of a text, and an inline box's
+/// <c>unicode-bidi</c> (bits 4 to 6), document ABI 41 (<c>LF_UI_TEXT_FLAGS_*</c>): one value of each, or-ed; zero is
+/// <c>normal</c> for all three.
+/// </summary>
+[Flags]
+public enum UiTextFlags : uint
+{
+    /// <summary>Both <c>normal</c>.</summary>
+    None = 0,
+    /// <summary><c>overflow-wrap: break-word</c>: a word that does not fit a line of its own breaks where it overflows.</summary>
+    OverflowWrapBreakWord = 1,
+    /// <summary><c>overflow-wrap: anywhere</c>: the same, and min-content sizes break it anywhere too.</summary>
+    OverflowWrapAnywhere = 2,
+    /// <summary><c>word-break: break-all</c>: lines break between any two letters.</summary>
+    WordBreakBreakAll = 1 << 2,
+    /// <summary><c>word-break: keep-all</c>.</summary>
+    WordBreakKeepAll = 2 << 2,
+    /// <summary><c>word-break: break-word</c>: <c>normal</c> with <c>overflow-wrap: anywhere</c>.</summary>
+    WordBreakBreakWord = 3 << 2,
+    /// <summary>
+    /// An inline box's <c>unicode-bidi: embed</c> (bits 4 to 6, sent with its strut): in its direction, what RLE or LRE
+    /// opens for the bidi algorithm, from its start edge to its end edge.
+    /// </summary>
+    UnicodeBidiEmbed = 1 << 4,
+    /// <summary><c>unicode-bidi: isolate</c>: what RLI or LRI opens.</summary>
+    UnicodeBidiIsolate = 2 << 4,
+    /// <summary><c>unicode-bidi: bidi-override</c>: what RLO or LRO opens.</summary>
+    UnicodeBidiBidiOverride = 3 << 4,
+    /// <summary><c>unicode-bidi: isolate-override</c>: an isolate holding an override.</summary>
+    UnicodeBidiIsolateOverride = 4 << 4,
+    /// <summary><c>unicode-bidi: plaintext</c>: an isolate here.</summary>
+    UnicodeBidiPlaintext = 5 << 4,
+}
+
+/// <summary>
 /// A text leaf's CSS <c>text-align</c> (<c>LF_UI_TEXT_ALIGN_*</c>, document ABI 11), left to right: where each line goes
 /// in the content box. Paint only: patching it alone lays nothing out again. A line wider than the box is at the start.
 /// </summary>
@@ -875,6 +910,12 @@ public enum UiLengthUnit : uint
     FitContent = 5,
     /// <summary>The room the containing block leaves (<c>-webkit-fill-available</c>).</summary>
     Stretch = 6,
+    /// <summary>
+    /// Document ABI 41: <c>calc()</c> of a length and a percentage, both taken as floats (Chromium's
+    /// <c>PixelsAndPercent</c>): <see cref="UiLength.Value"/> px plus <see cref="UiLength.CalcPercent"/> (0 to 100) of
+    /// the percentage's reference, never below 0 for a size, a limit, the flex basis, a gap or padding.
+    /// </summary>
+    Calc = 7,
 }
 
 /// <summary>A CSS length (<c>lf_ui_length</c>, 16 bytes). The default value is <see cref="Auto"/>.</summary>
@@ -887,12 +928,15 @@ public readonly record struct UiLength
     /// <summary>Value in <see cref="Unit"/>; zero for <see cref="UiLengthUnit.Auto"/>.</summary>
     public readonly double Value;
 
-    private UiLength(UiLengthUnit unit, double value)
+    private UiLength(UiLengthUnit unit, double value, uint reserved = 0)
     {
         Unit = unit;
-        _reserved = 0;
+        _reserved = reserved;
         Value = value;
     }
+
+    /// <summary>The percentage part of a <see cref="UiLengthUnit.Calc"/> length (0 to 100); 0 for the others.</summary>
+    public float CalcPercent => Unit == UiLengthUnit.Calc ? BitConverter.UInt32BitsToSingle(_reserved) : 0;
 
     /// <summary>Automatic.</summary>
     public static UiLength Auto => default;
@@ -905,6 +949,12 @@ public readonly record struct UiLength
 
     /// <summary>A percentage, 0 to 100 (not 0 to 1).</summary>
     public static UiLength Percent(double value) => new(UiLengthUnit.Percent, value);
+
+    /// <summary>
+    /// <c>calc(px + percent%)</c> (document ABI 41): both parts kept as floats, as Chromium keeps them.
+    /// </summary>
+    public static UiLength Calc(float px, float percent) =>
+        new(UiLengthUnit.Calc, px, BitConverter.SingleToUInt32Bits(percent));
 
     /// <summary><c>min-content</c> (document ABI 23; sizes, their limits and the flex basis only).</summary>
     public static UiLength MinContent => new(UiLengthUnit.MinContent, 0);
@@ -1230,7 +1280,11 @@ public record struct UiStyle
     /// kerning pairs. Patched with <see cref="UiStyleFields.Content"/>.
     /// </summary>
     public UiFontKerning FontKerning;
-    private uint _textReserved;
+    /// <summary>
+    /// CSS <c>overflow-wrap</c> and <c>word-break</c> of a text (document ABI 41): one value of each, or-ed. Patched
+    /// with <see cref="UiStyleFields.Content"/>.
+    /// </summary>
+    public UiTextFlags TextFlags;
 
     /// <summary>
     /// Sets a grid container's strings, ranges of the batch's text (from <see cref="UiBatchText.Append(string)"/>; an
@@ -1436,6 +1490,7 @@ public record struct UiStyle
             masked.LetterSpacing = LetterSpacing;
             masked.WordSpacing = WordSpacing;
             masked.FontKerning = FontKerning;
+            masked.TextFlags = TextFlags;
             masked.TextIndent = TextIndent;
             masked.WhiteSpace = WhiteSpace;
             masked.TextAlign = TextAlign;

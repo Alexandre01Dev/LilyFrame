@@ -44,8 +44,8 @@ public sealed class DocumentLayoutOracleTests
         AssertSameMembers<Position, UiPosition>(uiOnly: 2);
         AssertSameMembers<Overflow, UiOverflow>();
         AssertSameMembers<BoxSizing, UiBoxSizing>();
-        // The size keywords (document ABI 23) are the UI's only.
-        AssertSameMembers<LengthUnit, UiLengthUnit>(uiOnly: 4);
+        // The size keywords (document ABI 23) and calc() (41) are the UI's only.
+        AssertSameMembers<LengthUnit, UiLengthUnit>(uiOnly: 5);
         AssertSameMembers<MeasureMode, UiMeasureMode>();
         Assert.Equal(ToUi(new LayoutStyle(), 0), UiStyle.Initial);
     }

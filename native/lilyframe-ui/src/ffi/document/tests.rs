@@ -355,7 +355,7 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
     // `direction` (its word reserved), 27 no `last baseline`, 28 styles 40 bytes shorter, 29 no `position:
     // sticky`, 30 no subgrids, 31 no line clamp, 32 no balanced flex lines, 33 no font removal, 34 no
     // replaced elements, 35 no justified baselines, 36 styles 80 bytes shorter (no transforms), 37 styles 24 bytes
-    // shorter, 38 styles 8 bytes shorter, 39 no font size of 0, 40 and 41 no MathML (operations 64 bytes shorter).
+    // shorter, 38 styles 8 bytes shorter, 39 no font size of 0, 40 no `calc()` lengths, 41 no MathML (operations 64 bytes shorter).
     for refused in [
         1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
         26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41,
@@ -1642,6 +1642,35 @@ fn text_indent_and_word_spacing_round_trip_through_the_abi() {
     }
 }
 
+/// A text's `overflow-wrap` and `word-break` decode from `text_flags` under the content mask and encode back (document
+/// ABI 41); an `overflow-wrap` past `anywhere` or a flag past `word-break` is malformed (that test is with
+/// `font-kerning`'s).
+#[test]
+fn text_flags_round_trip_through_the_abi() {
+    use crate::text::{OverflowWrap, TextWrap, WordBreak};
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    for (flags, wrap) in [
+        (0, TextWrap::NORMAL),
+        (1, TextWrap { overflow: OverflowWrap::BreakWord, word_break: WordBreak::Normal }),
+        (2, TextWrap { overflow: OverflowWrap::Anywhere, word_break: WordBreak::Normal }),
+        (4, TextWrap { overflow: OverflowWrap::Normal, word_break: WordBreak::BreakAll }),
+        (8, TextWrap { overflow: OverflowWrap::Normal, word_break: WordBreak::KeepAll }),
+        (13, TextWrap { overflow: OverflowWrap::BreakWord, word_break: WordBreak::BreakWord }),
+    ] {
+        let raw = RawStyle {
+            font_size: 16.0,
+            text_flags: flags,
+            ..base
+        };
+        let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
+        assert_eq!(style.strut.expect("a container's text fields are its strut").style.wrap, wrap);
+        assert_eq!(raw_style(&style).text_flags, flags);
+        if flags != 0 {
+            assert!(decode_style(&raw, FIELD_ALL & !fields::CONTENT, semantic_fields::ALL).is_none());
+        }
+    }
+}
+
 /// A text's `font-kerning` decodes under the content mask and encodes back (document ABI 39); an unknown value or a
 /// nonzero reserved word is malformed.
 #[test]
@@ -1675,9 +1704,21 @@ fn font_kerning_round_trips_through_the_abi() {
             font_kerning: 3,
             ..base
         },
+        // A text flag past `unicode-bidi` (document ABI 41), a `unicode-bidi` past `plaintext`, and an
+        // `overflow-wrap` past `anywhere`.
         RawStyle {
             font_size: 16.0,
-            text_reserved: 1,
+            text_flags: 1 << 7,
+            ..base
+        },
+        RawStyle {
+            font_size: 16.0,
+            text_flags: 6 << 4,
+            ..base
+        },
+        RawStyle {
+            font_size: 16.0,
+            text_flags: 3,
             ..base
         },
     ] {
@@ -2135,6 +2176,54 @@ fn floats_round_trip_through_the_abi() {
 
 /// The size keywords (document ABI 23) decode in sizes, their limits and the flex basis, value zero, and encode back;
 /// in a margin, a padding, an inset or a gap, or with a value, they are malformed.
+/// A `calc()` length (document ABI 41) decodes wherever a length is taken, the px part from `value` and the
+/// percentage from the float bits in `reserved`, and encodes back; a size, a gap and padding are never below 0, a
+/// margin is; a part that is not finite is malformed.
+#[test]
+fn calc_lengths_round_trip_through_the_abi() {
+    use crate::flex::Length;
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    let calc = |px: f64, percent: f32| RawLength {
+        unit: 7,
+        reserved: percent.to_bits(),
+        value: px,
+    };
+    let raw = RawStyle {
+        width: calc(-20.0, 50.0),
+        row_gap: calc(4.0, 1.5),
+        padding: RawEdgeLengths {
+            left: calc(-100.0, 10.0),
+            ..base.padding
+        },
+        margin: RawEdgeLengths {
+            left: calc(-100.0, 10.0),
+            ..base.margin
+        },
+        ..base
+    };
+    let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
+    let layout = &style.layout;
+    assert_eq!(layout.width, Length::Calc { px: -20.0, percent: 50.0, nonnegative: true });
+    assert_eq!(layout.row_gap, Length::Calc { px: 4.0, percent: 1.5, nonnegative: true });
+    assert_eq!(layout.padding.left, Length::Calc { px: -100.0, percent: 10.0, nonnegative: true });
+    assert_eq!(layout.margin.left, Length::Calc { px: -100.0, percent: 10.0, nonnegative: false });
+    // In 300: 50% - 20 is 130; 10% - 100 is 0 as padding, -70 as a margin.
+    assert_eq!(layout.width.resolve(Some(300.0)), Some(130.0));
+    assert_eq!(layout.padding.left.resolve(Some(300.0)), Some(0.0));
+    assert_eq!(layout.margin.left.resolve(Some(300.0)), Some(-70.0));
+    // Indefinite without its reference, as a percentage; definite without a percentage.
+    assert_eq!(layout.width.resolve(None), None);
+    assert_eq!(Length::Calc { px: 12.5, percent: 0.0, nonnegative: false }.resolve(None), Some(12.5));
+    assert_eq!(raw_style(&style), raw);
+    for malformed in [
+        RawStyle { width: calc(f64::INFINITY, 1.0), ..raw },
+        RawStyle { width: calc(1.0, f32::NAN), ..raw },
+        RawStyle { width: calc(1e300, 1.0), ..raw },
+    ] {
+        assert!(decode_style(&malformed, FIELD_ALL, semantic_fields::ALL).is_none());
+    }
+}
+
 #[test]
 fn size_keywords_round_trip_through_the_abi() {
     use crate::flex::Length;
@@ -2177,7 +2266,8 @@ fn size_keywords_round_trip_through_the_abi() {
             ..raw
         },
         RawStyle {
-            width: keyword(7),
+            // Past the last unit (7, `calc()`, document ABI 41).
+            width: keyword(8),
             ..raw
         },
         RawStyle {
