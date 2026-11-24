@@ -88,6 +88,7 @@ impl Compilation {
         node.z_index = p.z_index;
         node.strut = Some(Box::new(self.strut_of(&p)));
         node.cursor = p.cursor.clone().unwrap_or_default();
+        node.no_pointer = p.pointer_none || !p.visible;
         let node = self.tree.add_node(node);
         self.add_generated_text(node, text.as_deref().unwrap_or(""), &p, &mut sink);
         if late {

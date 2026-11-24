@@ -183,6 +183,8 @@ pub struct Computed {
     pub opacity: f64,
     pub inherited_opacity: f64,
     pub visible: bool,
+    /// `pointer-events: none` (inherited): never the target of the pointer.
+    pub pointer_none: bool,
     pub list_markers: bool,
     /// list-style-type (a counter style's name, or a quoted string) and list-style-position: inside (inherited).
     pub list_style_type: String,
@@ -343,6 +345,7 @@ impl Computed {
             opacity: 1.0,
             inherited_opacity: 1.0,
             visible: true,
+            pointer_none: false,
             list_markers: true,
             list_style_type: "disc".into(),
             list_inside: false,
@@ -437,6 +440,7 @@ impl Computed {
         c.custom = parent.custom.clone();
         c.color = parent.color;
         c.visible = parent.visible;
+        c.pointer_none = parent.pointer_none;
         c.list_markers = parent.list_markers;
         c.list_style_type = parent.list_style_type.clone();
         c.list_inside = parent.list_inside;

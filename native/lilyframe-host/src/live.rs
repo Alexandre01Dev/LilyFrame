@@ -214,11 +214,13 @@ pub struct LiveSite {
 impl LiveSite {
     /// Reads the page `page` of the site in `folder` for a window of `width` by `height`.
     pub fn open(folder: &str, page: &str, width: f64, height: f64) -> Result<LiveSite, String> {
+        // A page with a query or a fragment (`workbench.html?folder=...`): its file, and its address with them.
+        let (page, rest) = page.find(['?', '#']).map_or((page, ""), |i| page.split_at(i));
         let (options, file) = site_options(folder, page, desktop_options(width, height));
         let bytes = std::fs::read(&file).map_err(|e| format!("{file}: {e}"))?;
         let root = lilyframe_compiler::site::full_path(folder);
         let directory = file.rsplit_once('\\').map_or("", |d| d.0).to_string();
-        let href = format!("file:///{}", file.replace('\\', "/"));
+        let href = format!("file:///{}{rest}", file.replace('\\', "/"));
         Ok(LiveSite::from_html(options, root, directory, href, &decode_text(&bytes), None, width, height))
     }
 
@@ -603,6 +605,7 @@ impl LiveSite {
     fn materialize(&mut self, n: &Json) -> ElementId {
         let id = n.get("i").and_then(Json::int).unwrap_or(-1) as i32;
         if let Some(&existing) = self.by_id.get(&id) {
+            self.sync(existing, n);
             return existing;
         }
         let Some(tag) = n.get("t").and_then(Json::str) else {
@@ -629,6 +632,62 @@ impl LiveSite {
             self.dom.insert_before(node, child, None);
         }
         node
+    }
+
+    /// A node the page had, sent again as the DOM has it now (moved, or put back after it was out of the document, where
+    /// the DOM records nothing: VS Code's terminal group emptied while its panel was detached came back with its old
+    /// child, a ghost that pushed the new terminal out of sight): its text, attributes and children made what is sent,
+    /// what differs noted as changed.
+    fn sync(&mut self, node: ElementId, n: &Json) {
+        if n.get("t").and_then(Json::str).is_none() {
+            let text = n.get("x").and_then(Json::str).unwrap_or("");
+            if self.dom[node].text.as_deref() != Some(text) {
+                self.dom[node].text = Some(text.to_string());
+                if let Some(p) = self.dom[node].parent {
+                    self.changes.parents.insert(p);
+                    self.changes.sheets |= self.is_sheet(p);
+                }
+            }
+            return;
+        }
+        let sent: Vec<(&String, &str)> = match n.get("a") {
+            Some(Json::Object(a)) => a.iter().map(|(k, v)| (k, v.str().unwrap_or(""))).collect(),
+            _ => Vec::new(),
+        };
+        let same = self.dom[node].attributes.len() == sent.len() && sent.iter().all(|(k, v)| self.dom[node].attr(k) == Some(*v));
+        if !same {
+            self.changes.attributes.insert(node);
+            // (Any attribute may have changed: its subtree restyled.)
+            self.changes.note_previous(node, "\0prop", None);
+            self.changes.sheets |= self.is_sheet(node);
+            self.dom[node].attributes.clear();
+            for (k, v) in sent {
+                self.dom[node].set_attr(k, v.to_string());
+            }
+        }
+        if let Some(raw) = n.get("r").and_then(Json::str) {
+            if self.dom[node].text.as_deref() != Some(raw) {
+                self.dom[node].text = Some(raw.to_string());
+                self.changes.sheets |= self.is_sheet(node);
+            }
+            return;
+        }
+        let kids: Vec<ElementId> = n.get("c").map(Json::array).unwrap_or(&[]).iter().map(|c| self.materialize(c)).collect();
+        if self.dom[node].children != kids {
+            self.changes.parents.insert(node);
+            for old in std::mem::take(&mut self.dom[node].children) {
+                if self.dom[old].parent == Some(node) {
+                    self.dom[old].parent = None;
+                }
+            }
+            for k in kids {
+                // A node moved in from elsewhere leaves its parent.
+                if let Some(from) = self.dom[k].parent {
+                    self.changes.parents.insert(from);
+                }
+                self.dom.insert_before(node, k, None);
+            }
+        }
     }
 }
 

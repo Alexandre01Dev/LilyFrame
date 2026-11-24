@@ -95,29 +95,223 @@ pub mod keys {
     pub const PRESS: i32 = 1;
     pub const REPEAT: i32 = 2;
 
-    /// A key as the DOM names it (KeyboardEvent.key), for the keys a page listens to.
+    /// A key as the DOM names it (KeyboardEvent.key) on a US layout: what a printable key types (a host with the user's
+    /// layout gives its own: `printable`), the name of any other.
     pub fn name(key: i32, mods: i32) -> String {
+        if let Some(named) = named(key) {
+            return named.into();
+        }
+        let shift = mods & MOD_SHIFT != 0;
         match key {
-            ENTER | KP_ENTER => "Enter".into(),
-            ESCAPE => "Escape".into(),
-            TAB => "Tab".into(),
-            BACKSPACE => "Backspace".into(),
-            DELETE => "Delete".into(),
-            LEFT => "ArrowLeft".into(),
-            RIGHT => "ArrowRight".into(),
-            UP => "ArrowUp".into(),
-            DOWN => "ArrowDown".into(),
-            HOME => "Home".into(),
-            END => "End".into(),
-            PAGE_UP => "PageUp".into(),
-            PAGE_DOWN => "PageDown".into(),
-            SPACE => " ".into(),
             k if (65..=90).contains(&k) => {
                 let c = k as u8 as char;
-                if mods & MOD_SHIFT != 0 { c.to_string() } else { c.to_ascii_lowercase().to_string() }
+                if shift { c.to_string() } else { c.to_ascii_lowercase().to_string() }
             }
-            k if (48..=57).contains(&k) => (k as u8 as char).to_string(),
-            _ => "Unidentified".into(),
+            k => match us_printable(k) {
+                Some((plain, shifted)) => (if shift { shifted } else { plain }).to_string(),
+                None => "Unidentified".into(),
+            },
+        }
+    }
+
+    /// Whether a key types a character (a letter, a digit, punctuation, space, the keypad's digits and signs).
+    pub fn printable(key: i32) -> bool {
+        key == SPACE || (65..=90).contains(&key) || us_printable(key).is_some() || (320..=334).contains(&key) && key != 335
+    }
+
+    /// The name of a key that types nothing (KeyboardEvent.key), or a keypad key's.
+    fn named(key: i32) -> Option<&'static str> {
+        Some(match key {
+            ENTER | KP_ENTER => "Enter",
+            ESCAPE => "Escape",
+            TAB => "Tab",
+            BACKSPACE => "Backspace",
+            260 => "Insert",
+            DELETE => "Delete",
+            LEFT => "ArrowLeft",
+            RIGHT => "ArrowRight",
+            UP => "ArrowUp",
+            DOWN => "ArrowDown",
+            HOME => "Home",
+            END => "End",
+            PAGE_UP => "PageUp",
+            PAGE_DOWN => "PageDown",
+            SPACE => " ",
+            280 => "CapsLock",
+            281 => "ScrollLock",
+            282 => "NumLock",
+            283 => "PrintScreen",
+            284 => "Pause",
+            340 | 344 => "Shift",
+            341 | 345 => "Control",
+            342 | 346 => "Alt",
+            343 | 347 => "Meta",
+            348 => "ContextMenu",
+            k @ 290..=313 => F_KEYS[(k - 290) as usize],
+            _ => return None,
+        })
+    }
+
+    const F_KEYS: [&str; 24] = [
+        "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "F13", "F14", "F15", "F16", "F17", "F18",
+        "F19", "F20", "F21", "F22", "F23", "F24",
+    ];
+
+    /// What a punctuation or digit key types on a US layout, without and with Shift; the keypad's.
+    fn us_printable(key: i32) -> Option<(&'static str, &'static str)> {
+        Some(match key {
+            39 => ("'", "\""),
+            44 => (",", "<"),
+            45 => ("-", "_"),
+            46 => (".", ">"),
+            47 => ("/", "?"),
+            48 => ("0", ")"),
+            49 => ("1", "!"),
+            50 => ("2", "@"),
+            51 => ("3", "#"),
+            52 => ("4", "$"),
+            53 => ("5", "%"),
+            54 => ("6", "^"),
+            55 => ("7", "&"),
+            56 => ("8", "*"),
+            57 => ("9", "("),
+            59 => (";", ":"),
+            61 => ("=", "+"),
+            91 => ("[", "{"),
+            92 => ("\\", "|"),
+            93 => ("]", "}"),
+            96 => ("`", "~"),
+            162 => ("\\", "|"),
+            k @ 320..=329 => (DIGITS[(k - 320) as usize], DIGITS[(k - 320) as usize]),
+            330 => (".", "."),
+            331 => ("/", "/"),
+            332 => ("*", "*"),
+            333 => ("-", "-"),
+            334 => ("+", "+"),
+            336 => ("=", "="),
+            _ => return None,
+        })
+    }
+
+    const DIGITS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+
+    /// The physical key (KeyboardEvent.code), as the DOM names its place on a US layout.
+    pub fn code(key: i32) -> &'static str {
+        match key {
+            k @ 65..=90 => LETTER_CODES[(k - 65) as usize],
+            k @ 48..=57 => DIGIT_CODES[(k - 48) as usize],
+            k @ 320..=329 => NUMPAD_CODES[(k - 320) as usize],
+            k @ 290..=313 => F_KEYS[(k - 290) as usize],
+            SPACE => "Space",
+            39 => "Quote",
+            44 => "Comma",
+            45 => "Minus",
+            46 => "Period",
+            47 => "Slash",
+            59 => "Semicolon",
+            61 => "Equal",
+            91 => "BracketLeft",
+            92 => "Backslash",
+            93 => "BracketRight",
+            96 => "Backquote",
+            161 | 162 => "IntlBackslash",
+            ESCAPE => "Escape",
+            ENTER => "Enter",
+            TAB => "Tab",
+            BACKSPACE => "Backspace",
+            260 => "Insert",
+            DELETE => "Delete",
+            RIGHT => "ArrowRight",
+            LEFT => "ArrowLeft",
+            DOWN => "ArrowDown",
+            UP => "ArrowUp",
+            PAGE_UP => "PageUp",
+            PAGE_DOWN => "PageDown",
+            HOME => "Home",
+            END => "End",
+            280 => "CapsLock",
+            281 => "ScrollLock",
+            282 => "NumLock",
+            283 => "PrintScreen",
+            284 => "Pause",
+            330 => "NumpadDecimal",
+            331 => "NumpadDivide",
+            332 => "NumpadMultiply",
+            333 => "NumpadSubtract",
+            334 => "NumpadAdd",
+            335 => "NumpadEnter",
+            336 => "NumpadEqual",
+            340 => "ShiftLeft",
+            341 => "ControlLeft",
+            342 => "AltLeft",
+            343 => "MetaLeft",
+            344 => "ShiftRight",
+            345 => "ControlRight",
+            346 => "AltRight",
+            347 => "MetaRight",
+            348 => "ContextMenu",
+            _ => "",
+        }
+    }
+
+    const LETTER_CODES: [&str; 26] = [
+        "KeyA", "KeyB", "KeyC", "KeyD", "KeyE", "KeyF", "KeyG", "KeyH", "KeyI", "KeyJ", "KeyK", "KeyL", "KeyM", "KeyN", "KeyO",
+        "KeyP", "KeyQ", "KeyR", "KeyS", "KeyT", "KeyU", "KeyV", "KeyW", "KeyX", "KeyY", "KeyZ",
+    ];
+    const DIGIT_CODES: [&str; 10] = ["Digit0", "Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7", "Digit8", "Digit9"];
+    const NUMPAD_CODES: [&str; 10] =
+        ["Numpad0", "Numpad1", "Numpad2", "Numpad3", "Numpad4", "Numpad5", "Numpad6", "Numpad7", "Numpad8", "Numpad9"];
+
+    /// The key's KeyboardEvent.keyCode on a US layout (Windows' virtual key, as browsers give it); 0 for none.
+    pub fn key_code(key: i32) -> u32 {
+        match key {
+            k @ (48..=57 | 65..=90) => k as u32,
+            k @ 320..=329 => 96 + (k - 320) as u32,
+            k @ 290..=313 => 112 + (k - 290) as u32,
+            SPACE => 32,
+            39 => 222,
+            44 => 188,
+            45 => 189,
+            46 => 190,
+            47 => 191,
+            59 => 186,
+            61 => 187,
+            91 => 219,
+            92 => 220,
+            93 => 221,
+            96 => 192,
+            161 | 162 => 226,
+            ESCAPE => 27,
+            ENTER | KP_ENTER => 13,
+            TAB => 9,
+            BACKSPACE => 8,
+            260 => 45,
+            DELETE => 46,
+            RIGHT => 39,
+            LEFT => 37,
+            DOWN => 40,
+            UP => 38,
+            PAGE_UP => 33,
+            PAGE_DOWN => 34,
+            HOME => 36,
+            END => 35,
+            280 => 20,
+            281 => 145,
+            282 => 144,
+            283 => 44,
+            284 => 19,
+            330 => 110,
+            331 => 111,
+            332 => 106,
+            333 => 109,
+            334 => 107,
+            340 | 344 => 16,
+            341 | 345 => 17,
+            342 | 346 => 18,
+            343 => 91,
+            347 => 92,
+            348 => 93,
+            _ => 0,
         }
     }
 }

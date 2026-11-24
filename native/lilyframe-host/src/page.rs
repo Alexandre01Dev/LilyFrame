@@ -238,6 +238,10 @@ pub struct Node {
     pub selectable: bool,
     pub fixed: bool,
     pub click: bool,
+    /// Never the pointer's target (`pointer-events: none`, `visibility: hidden`): the core's hit test passes through it.
+    pub no_pointer: bool,
+    /// A form control the page draws (`appearance: none`): its own frame, no arrow (FLAGS bit 32).
+    pub page_look: bool,
     pub cursor: Cursor,
     pub field: Option<Box<FieldSpec>>,
     pub control: Control,
@@ -459,6 +463,8 @@ impl Node {
                 self.fixed = flags & 4 != 0;
                 self.click = flags & 8 != 0;
                 self.line_height_fixed = flags & 16 != 0;
+                self.no_pointer = flags & 32 != 0;
+                self.page_look = flags & 64 != 0;
             }
             prop::CURSOR => {
                 let keyword = r.u8()?;

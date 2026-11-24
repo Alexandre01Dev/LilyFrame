@@ -157,6 +157,10 @@ impl Compilation {
             let width = self.pixels(e.attr("width").map(str::trim)).unwrap_or(300);
             let height = self.pixels(e.attr("height").map(str::trim)).unwrap_or(150);
             self.natural(s, width as f64, height as f64);
+            // (A fill for the host to draw its pixels in, where the page paints it.)
+            if s.rgba & 0xFF == 0 {
+                s.rgba = FILL_MARKER;
+            }
             return None;
         }
         if tag == "svg" {

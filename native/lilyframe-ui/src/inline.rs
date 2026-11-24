@@ -1056,13 +1056,15 @@ impl<'s, S: Source> Breaker<'s, S> {
                     (width, extent, false, None)
                 }
                 // A nowrap run's space joins what is around it, when something follows it: at the run's end (or a
-                // break) it is white space at a line's end, which collapses (Edge 158, WPT CSS2 `float-nowrap-3`).
+                // break) it is white space at a line's end, which collapses (Edge 158, WPT CSS2 `float-nowrap-3`). A
+                // kept space (white-space: pre) never collapses: it joins all the same (xterm.js's rows, "st> " in its
+                // own inline-block, lost their prompt's space).
                 Some(Piece::Space {
                     node,
                     width,
                     breaks: false,
-                    ..
-                }) if word && continues(&cursor) => (width, Extent::NONE, false, Some(node)),
+                    kept,
+                }) if word && (kept || continues(&cursor)) => (width, Extent::NONE, false, Some(node)),
                 _ => {
                     cursor = before;
                     break;

@@ -282,6 +282,51 @@ impl JsWorld for JsBridge {
 }
 
 /// A GLFW key as the DOM names it (KeyboardEvent.key), for the keys a page listens to.
-pub fn key_name(key: i32, mods: i32) -> String {
-    lilyframe_host::keys::name(key, mods)
+/// A printable key on the user's keyboard layout: its virtual key (KeyboardEvent.keyCode, as browsers give it on
+/// Windows) and the character it types without Shift (KeyboardEvent.key for Ctrl+A on an AZERTY keyboard is "a",
+/// though GLFW names the key by its US place, Q). GLFW's keys are places: their scan codes (set 1) on the layout.
+pub fn layout_key(key: i32) -> Option<(u32, Option<char>)> {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn MapVirtualKeyW(code: u32, map: u32) -> u32;
+        }
+        const LETTERS: [u32; 26] = [
+            0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32, 0x31, 0x18, 0x19, 0x10, 0x13, 0x1F,
+            0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C,
+        ];
+        let scan = match key {
+            k @ 65..=90 => LETTERS[(k - 65) as usize],
+            48 => 0x0B,
+            k @ 49..=57 => (k - 49 + 2) as u32,
+            39 => 0x28,
+            44 => 0x33,
+            45 => 0x0C,
+            46 => 0x34,
+            47 => 0x35,
+            59 => 0x27,
+            61 => 0x0D,
+            91 => 0x1A,
+            92 => 0x2B,
+            93 => 0x1B,
+            96 => 0x29,
+            161 | 162 => 0x56,
+            _ => return None,
+        };
+        // SAFETY: plain lookups in the current keyboard layout.
+        let vk = unsafe { MapVirtualKeyW(scan, 1) };
+        if vk == 0 {
+            return None;
+        }
+        let ch = unsafe { MapVirtualKeyW(vk, 2) };
+        // (A dead key has its top bit set: it types nothing by itself.)
+        let typed = (ch & 0x8000_0000 == 0).then(|| char::from_u32(ch & 0xFFFF)).flatten().filter(|c| !c.is_control());
+        Some((vk, typed))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = key;
+        None
+    }
 }

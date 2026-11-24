@@ -139,6 +139,18 @@ impl Textures for EngineHost<'_> {
         self.textures.insert(key.to_owned(), t);
         t
     }
+
+    fn replace_texture(&mut self, key: &str, width: u32, height: u32, rgba: &[u8]) -> u32 {
+        if let Some(old) = self.textures.remove(key)
+            && old != 0
+        {
+            // SAFETY: a texture this host made; the draw list being made no longer uses it.
+            unsafe { (self.e.texture_delete)(old, self.window) };
+        }
+        let t = self.upload(width, height, rgba);
+        self.textures.insert(key.to_owned(), t);
+        t
+    }
 }
 
 impl Host for EngineHost<'_> {

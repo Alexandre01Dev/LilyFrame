@@ -38,6 +38,12 @@ impl Json {
             _ => None,
         }
     }
+    pub fn num(&self) -> Option<f64> {
+        match self {
+            Json::Number(n) => Some(*n),
+            _ => None,
+        }
+    }
     pub fn array(&self) -> &[Json] {
         match self {
             Json::Array(a) => a,

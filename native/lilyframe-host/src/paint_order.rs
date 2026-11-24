@@ -76,11 +76,31 @@ pub fn plan(page: &Page, owners: &[Option<usize>], kinds: &[u32], core_transform
             at = page.nodes[n].parent;
         }
     }
+    // A fixed box whose containing block is the viewport (no transformed ancestor): painted from the root, none of its
+    // ancestors' clips around it (overflow clips only what its containing block holds: a menu at the window's edge
+    // left a narrow, clipped column).
+    let hoisted: HashSet<usize> = spans
+        .keys()
+        .copied()
+        .filter(|&n| n != page.root() && page.nodes[n].fixed && !transformed_ancestor(page, n, core_transformed))
+        .collect();
     let mut steps = Vec::with_capacity(owners.len() + 16);
     if let Some(&Span { first, last, .. }) = spans.get(&page.root()) {
-        context(page, page.root(), first, last, owners, kinds, &spans, core_transformed, &mut steps);
+        context(page, page.root(), first, last, owners, kinds, &spans, core_transformed, &hoisted, &mut steps);
     }
     steps
+}
+
+/// Whether an ancestor of `n` is transformed (it is then the containing block of a fixed box in it).
+fn transformed_ancestor(page: &Page, n: usize, core_transformed: &HashMap<usize, bool>) -> bool {
+    let mut at = page.nodes[n].parent;
+    while let Some(a) = at {
+        if core_transformed.get(&a).copied().unwrap_or_else(|| page.nodes[a].style.transformed()) {
+            return true;
+        }
+        at = page.nodes[a].parent;
+    }
+    false
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -93,10 +113,19 @@ fn context(
     kinds: &[u32],
     spans: &HashMap<usize, Span>,
     core_transformed: &HashMap<usize, bool>,
+    hoisted: &HashSet<usize>,
     steps: &mut Vec<Step>,
 ) {
     let mut deferred: Vec<(usize, Vec<usize>)> = Vec::new();
     let mut waiting: HashSet<usize> = HashSet::new();
+    // The root paints the fixed boxes hoisted to it, with no clip around them.
+    if ctx == page.root() {
+        for &h in hoisted {
+            if spans.get(&h).is_some_and(|s| s.first >= first && s.last <= last) && waiting.insert(h) {
+                deferred.push((h, Vec::new()));
+            }
+        }
+    }
     let mut in_flow = Vec::new();
     let mut open: Vec<usize> = Vec::new();
     let mut i = first;
@@ -104,6 +133,7 @@ fn context(
         // A command in the context's run whose node is not inside it (the list is not always in tree order there) is
         // drawn in flow: deferring it to a box outside the context would paint that box again, around it, forever.
         let mut layer = None;
+        let mut lifted = None;
         let mut at = owners[i];
         let mut inside = false;
         while let Some(n) = at {
@@ -113,6 +143,9 @@ fn context(
             }
             if positioned_as(page, n, core_transformed) {
                 layer = Some(n);
+            }
+            if hoisted.contains(&n) {
+                lifted = Some(n);
             }
             at = page.nodes[n].parent;
         }
@@ -124,6 +157,15 @@ fn context(
                 continue;
             }
             layer = None;
+            lifted = None;
+        }
+        // In a fixed box painted from the root: not here.
+        if let Some(h) = lifted
+            && let Some(span) = spans.get(&h)
+            && span.last >= i
+        {
+            i = if span.whole() { span.last + 1 } else { i + 1 };
+            continue;
         }
         if let Some(l) = layer
             && let Some(span) = spans.get(&l)
@@ -145,6 +187,8 @@ fn context(
         in_flow.push(i);
         i += 1;
     }
+    // Layers of the same z-index in tree order (a hoisted fixed box among them).
+    deferred.sort_by_key(|d| spans.get(&d.0).map_or(usize::MAX, |s| s.first));
     // A transformed context's transformation (document ABI 37): pushed before everything of it, its own box included, and
     // popped after its layers.
     let mut pop_transform = None;
@@ -174,18 +218,18 @@ fn context(
     let mut negative: Vec<&(usize, Vec<usize>)> = deferred.iter().filter(|d| z(page, d.0) < 0).collect();
     negative.sort_by_key(|d| z(page, d.0));
     for d in negative {
-        layer(page, d.0, &d.1, owners, kinds, spans, core_transformed, steps);
+        layer(page, d.0, &d.1, owners, kinds, spans, core_transformed, hoisted, steps);
     }
     for &c in &in_flow[own..] {
         steps.push(Step::draw(c));
     }
     for d in deferred.iter().filter(|d| z(page, d.0) == 0) {
-        layer(page, d.0, &d.1, owners, kinds, spans, core_transformed, steps);
+        layer(page, d.0, &d.1, owners, kinds, spans, core_transformed, hoisted, steps);
     }
     let mut positive: Vec<&(usize, Vec<usize>)> = deferred.iter().filter(|d| z(page, d.0) > 0).collect();
     positive.sort_by_key(|d| z(page, d.0));
     for d in positive {
-        layer(page, d.0, &d.1, owners, kinds, spans, core_transformed, steps);
+        layer(page, d.0, &d.1, owners, kinds, spans, core_transformed, hoisted, steps);
     }
     if faded {
         steps.push(Step::layer(ctx, true));
@@ -195,6 +239,7 @@ fn context(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn layer(
     page: &Page,
     node: usize,
@@ -203,13 +248,14 @@ fn layer(
     kinds: &[u32],
     spans: &HashMap<usize, Span>,
     core_transformed: &HashMap<usize, bool>,
+    hoisted: &HashSet<usize>,
     steps: &mut Vec<Step>,
 ) {
     for &c in clips {
         steps.push(Step { command: c, clip: true, pop: false, layer: None, layer_end: false });
     }
     let Span { first, last, .. } = spans[&node];
-    context(page, node, first, last, owners, kinds, spans, core_transformed, steps);
+    context(page, node, first, last, owners, kinds, spans, core_transformed, hoisted, steps);
     for _ in clips {
         steps.push(Step { command: usize::MAX, clip: false, pop: true, layer: None, layer_end: false });
     }

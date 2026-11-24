@@ -242,6 +242,7 @@ impl Compilation {
             };
             node.tab_index = if inside { None } else { tab_index_of(&self.dom, element) };
             node.cursor = c.cursor.clone().unwrap_or_default();
+            node.no_pointer = c.pointer_none || !c.visible;
             node.outline = if inside { None } else { outline_of(&c, &style).map(Box::new) };
             node.natural = if inside { None } else { self.natural.map(Box::new) };
         }
@@ -286,6 +287,7 @@ impl Compilation {
             _ if !inside && tag == "meter" => Control::Meter,
             _ => Control::None,
         };
+        node.page_look = matches!(node.control, Control::Select | Control::ListBox) && c.appearance == "none";
         {
             let e = &self.dom[element];
             node.checked = e.has_attr("checked");
@@ -661,6 +663,7 @@ impl Compilation {
         let mut n = Node::text(&text, ts, Some(leaf));
         n.name = Some("#text".into());
         n.selectable = c.selectable;
+        n.no_pointer = c.pointer_none || !c.visible;
         n.line_height_fixed = c.line_height_kind == LineHeightKind::Length;
         n.selection_rgba = c.selection_background.unwrap_or(0);
         n.selection_text_rgba = c.selection_text.unwrap_or(0);

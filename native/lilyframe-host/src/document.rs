@@ -406,7 +406,10 @@ impl Document {
         let node = &page.nodes[n];
         style.set_u32(756, image);
         style.set_u32(760, if node.selectable { core::USER_SELECT_TEXT } else { core::USER_SELECT_NONE });
-        style.set_u32(764, if node.field.is_some() { core::POINTER_EDITABLE } else { 0 });
+        style.set_u32(
+            764,
+            if node.field.is_some() { core::POINTER_EDITABLE } else { 0 } | if node.no_pointer { core::POINTER_NONE } else { 0 },
+        );
         if node.corner_radius > 0.0 && style.radii() == [0.0; 4] {
             style.set_radii([node.corner_radius as f64; 4]);
         }
@@ -1323,6 +1326,21 @@ impl Document {
             };
         }
         let _ = status;
+    }
+
+    /// The page's node at a point of the document (its coordinates: the view's scroll added), as the core hit-tests:
+    /// every box, painted or not (a page's transparent containers, VS Code's editor), `pointer-events: none` let
+    /// through; None where nothing is or the core cannot say.
+    pub fn hit_test(&self, x: f64, y: f64) -> Option<usize> {
+        let point = core::Point { x, y };
+        let mut hit = NodeId::default();
+        let mut result = core::PointerResult::default();
+        // SAFETY: one point in, room for one hit, the out pointers valid.
+        let status = unsafe { core::lf_ui_document_hit_test(self.doc, &point, 1, &mut hit, 1, &mut result) };
+        if status != core::OK {
+            return None;
+        }
+        self.node_of(hit)
     }
 
     /// The node the core has focused, and whether its focus is visible.
