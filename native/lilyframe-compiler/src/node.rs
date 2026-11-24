@@ -62,6 +62,9 @@ pub struct TextStyle {
     pub line_through: bool,
     /// The lines' colour (the decorating box's text-decoration-color), 0 for the text's own.
     pub decoration_rgba: u32,
+    /// Its text-shadow (CSS Text Decoration 3 §4): shadows of its glyphs and lines under them, the first on top (text
+    /// shadow steps); None for none. Drawn by the host; it moves nothing.
+    pub shadow: Option<crate::filter::NodeFilter>,
     /// The lines' style (the decorating box's text-decoration-style): 0 solid, 1 double, 2 dotted, 3 dashed, 4 wavy.
     pub decoration_style: u8,
 }

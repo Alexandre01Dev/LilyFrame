@@ -415,6 +415,20 @@ impl Gradient {
     // The stops along the line: positions as fractions of its length (fixed up as CSS fixes them) and colours, each
     // interpolation hint replaced by stops on its curve.
     fn resolve(&self, line_length: f64) -> (Vec<f64>, Vec<u32>) {
+        let (positions, colours, _) = self.resolve_all(line_length);
+        (positions, colours)
+    }
+
+    /// `resolve`'s stops, with their colours premultiplied too (0–1): a hint's stops mixed as floats, as Blink mixes them
+    /// (the C# host's ResolveAll, 4baaf022).
+    fn resolve_all(&self, line_length: f64) -> (Vec<f64>, Vec<u32>, Vec<[f64; 4]>) {
+        let premultiply = |rgba: u32| -> [f64; 4] {
+            let a = (rgba & 0xFF) as f64 / 255.0;
+            [(rgba >> 24) as f64 / 255.0 * a, ((rgba >> 16) & 0xFF) as f64 / 255.0 * a, ((rgba >> 8) & 0xFF) as f64 / 255.0 * a, a]
+        };
+        let between = |x: [f64; 4], y: [f64; 4], f: f64| -> [f64; 4] {
+            [x[0] + (y[0] - x[0]) * f, x[1] + (y[1] - x[1]) * f, x[2] + (y[2] - x[2]) * f, x[3] + (y[3] - x[3]) * f]
+        };
         let at = |value: Option<&str>| -> Option<f64> {
             let value = value?;
             if self.kind == Kind::Conic
@@ -482,6 +496,7 @@ impl Gradient {
         // (ReplaceColorHintsWithColorStops): two on the hint's nearer side and seven from the middle of the farther one,
         // linear between them.
         let (mut at_list, mut paint) = (vec![positions[0]], vec![colours[0]]);
+        let mut exact = vec![premultiply(colours[0])];
         for i in 1..n {
             let (left, right) = (positions[i - 1], positions[i]);
             let mut hint = hints[i - 1];
@@ -493,9 +508,11 @@ impl Gradient {
                 } else if left_distance < 1e-6 {
                     at_list.push(hint);
                     paint.push(colours[i]);
+                    exact.push(premultiply(colours[i]));
                 } else if right_distance < 1e-6 {
                     at_list.push(hint);
                     paint.push(colours[i - 1]);
+                    exact.push(premultiply(colours[i - 1]));
                 } else {
                     let mut added = [0f64; 9];
                     if left_distance > right_distance {
@@ -513,15 +530,80 @@ impl Gradient {
                     }
                     let exponent = 0.5f64.ln() / (left_distance / total).ln();
                     for p in added {
+                        let f = ((p - left) / total).powf(exponent);
                         at_list.push(p);
-                        paint.push(crate::motion::mix(colours[i - 1], colours[i], ((p - left) / total).powf(exponent)));
+                        paint.push(crate::motion::mix(colours[i - 1], colours[i], f));
+                        exact.push(between(premultiply(colours[i - 1]), premultiply(colours[i]), f));
                     }
                 }
             }
             at_list.push(right);
             paint.push(colours[i]);
+            exact.push(premultiply(colours[i]));
         }
-        (at_list, paint)
+        (at_list, paint, exact)
+    }
+
+    /// The gradient drawn as Edge's GPU raster (Skia) draws it, at `pixels_wide`×`pixels_high`: each pixel's colour exact
+    /// (premultiplied, a linear gradient's position plus Skia's 1e-5), plus the ordered dither at its table cell
+    /// (`columns`[x], `rows`[y]: its place on the page's tiles, `dither_indices`), clamped to its alpha, cut to a half
+    /// float, then to a byte. Straight RGBA, top row first (the C# host's Render(..., Dither), 4baaf022).
+    pub fn render_dithered(&self, width: f64, height: f64, pixels_wide: usize, pixels_high: usize, columns: &[u8], rows: &[u8]) -> Vec<u8> {
+        let (width, height) = (width.max(1e-6), height.max(1e-6));
+        let line_length = match self.kind {
+            Kind::Linear => self.linear_length(width, height),
+            Kind::Radial => self.radii(offset(&self.at_x, width), offset(&self.at_y, height), width, height).0,
+            Kind::Conic => 360.0,
+        };
+        let (positions, _, exact) = self.resolve_all(line_length);
+        let ramp = Ramp::new(positions, exact, self.repeating);
+        let mut rgba = vec![0u8; pixels_wide * pixels_high * 4];
+        let column = |px: usize| columns.get(px).copied().unwrap_or((px & 7) as u8);
+        let row_of = |py: usize| rows.get(py).copied().unwrap_or((py & 7) as u8);
+        let (sx, sy) = (width / pixels_wide as f64, height / pixels_high as f64);
+        match self.kind {
+            Kind::Linear => {
+                let angle = self.linear_angle(width, height) * std::f64::consts::PI / 180.0;
+                let (dx, dy) = (angle.sin(), -angle.cos());
+                let (line, cx, cy) = (line_length.max(1e-9), width / 2.0, height / 2.0);
+                let step_x = sx * dx / line;
+                for py in 0..pixels_high {
+                    // Skia's linear layout adds 1e-5 to the position (GrLinearGradientLayout, Graphite's alike).
+                    let t0 = ((0.5 * sx - cx) * dx + ((py as f64 + 0.5) * sy - cy) * dy) / line + 0.5 + 1e-5;
+                    let row = py * pixels_wide;
+                    for px in 0..pixels_wide {
+                        ramp.put(&mut rgba, (row + px) * 4, t0 + px as f64 * step_x, column(px), row_of(py));
+                    }
+                }
+            }
+            Kind::Radial => {
+                let (cx, cy) = (offset(&self.at_x, width), offset(&self.at_y, height));
+                let (rx, ry) = self.radii(cx, cy, width, height);
+                let ratio = if rx > 0.0 && ry > 0.0 { rx / ry } else { 0.0 };
+                for py in 0..pixels_high {
+                    let dy = ((py as f64 + 0.5) * sy - cy) * ratio;
+                    let dy2 = dy * dy;
+                    let row = py * pixels_wide;
+                    for px in 0..pixels_wide {
+                        let dx = (px as f64 + 0.5) * sx - cx;
+                        let t = if rx > 0.0 && ry > 0.0 { (dx * dx + dy2).sqrt() / rx } else { f64::INFINITY };
+                        ramp.put(&mut rgba, (row + px) * 4, t, column(px), row_of(py));
+                    }
+                }
+            }
+            Kind::Conic => {
+                let (cx, cy, from) = (offset(&self.at_x, width), offset(&self.at_y, height), self.from);
+                for py in 0..pixels_high {
+                    let y = (py as f64 + 0.5) * sy - cy;
+                    let row = py * pixels_wide;
+                    for px in 0..pixels_wide {
+                        let a = ((px as f64 + 0.5) * sx - cx).atan2(-y) * 180.0 / std::f64::consts::PI - from;
+                        ramp.put(&mut rgba, (row + px) * 4, (((a % 360.0) + 360.0) % 360.0) / 360.0, column(px), row_of(py));
+                    }
+                }
+            }
+        }
+        rgba
     }
 
     // The colour at t along the line: between the stops around it; repeated past the last stop for a repeating gradient,
@@ -648,6 +730,164 @@ impl<'a> Table<'a> {
 }
 
 /// The largest difference of two colours on one channel.
+/// The inner size of the tiles Chromium's GPU raster cuts a page's layer into for a viewport of `viewport_width` ×
+/// `viewport_height` device pixels (cc's CalculateGpuTileSize): the viewport's width, a quarter of its height, both grown
+/// by a border texel on each side, rounded up to 32, at least 256 high, less the two border texels. 1000×600: 1022×254.
+pub fn raster_tiles(viewport_width: i32, viewport_height: i32) -> (i32, i32) {
+    let up = |value: i32, to: i32| (value + to - 1) / to * to;
+    let width = up(viewport_width.max(1) + 2, 32);
+    let height = up((viewport_height.max(1) + 3) / 4 + 2, 32).max(256);
+    (width - 2, height - 2)
+}
+
+/// A device coordinate's place in its tile's texture (what Skia's dither is indexed by): tile 0 holds coordinates 0 to
+/// `tile`, tile k from 1 + k·tile on, each texture starting a border texel before them.
+pub fn tile_coordinate(c: i32, tile: i32) -> i32 {
+    if tile <= 0 || c <= tile { c } else { c - tile * ((c - 1) / tile) }
+}
+
+/// The first coordinate after `c` that starts a tile (tiles of `tile` past the first, which holds 0 to `tile`).
+pub fn next_tile(c: i32, tile: i32) -> i32 {
+    if c < 1 + tile { 1 + tile } else { 1 + tile * ((c - 1) / tile + 1) }
+}
+
+/// A dithered raster's place along an axis, as a key carries it: the table index of its first pixel, how far into it a
+/// tile starts (none: -1), and the tile size (the C# host's LilyImagePainter.Phase).
+pub fn dither_phase(origin: i32, length: i32, tile: i32) -> (i32, i32, i32) {
+    let next = if tile > 0 { next_tile(origin, tile) - origin } else { -1 };
+    (tile_coordinate(origin, tile) & 7, if next >= length { -1 } else { next }, tile)
+}
+
+/// Each pixel's dither table index along an axis, from its phase (`dither_phase`): its first pixel's, on by one within a
+/// tile, from 1 again where a tile starts.
+pub fn dither_indices(length: usize, phase: (i32, i32, i32)) -> Vec<u8> {
+    let (start, next, tile) = phase;
+    (0..length as i32)
+        .map(|i| {
+            let c = if next < 0 || i < next || tile <= 0 { start + i } else { 1 + (i - next) % tile };
+            (c & 7) as u8
+        })
+        .collect()
+}
+
+/// Skia's GPU dither table (SkGr.cpp make_dither_lut): an 8×8 ordered matrix, its value m/64 − 63/128 stored as a byte
+/// biased by a half; the shader adds (byte/255 − 0.5)/255 to each colour channel.
+fn dither_table() -> &'static [u8; 64] {
+    static TABLE: std::sync::OnceLock<[u8; 64]> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table = [0u8; 64];
+        for y in 0..8 {
+            for x in 0..8 {
+                let m = (y & 1) << 5 | (x & 1) << 4 | (y & 2) << 2 | (x & 2) << 1 | (y & 4) >> 1 | (x & 4) >> 2;
+                table[y * 8 + x] = ((m as f64 / 64.0 - 63.0 / 128.0 + 0.5) * 255.0 + 0.5).floor() as u8;
+            }
+        }
+        table
+    })
+}
+
+/// The dither Edge adds at table cell (x, y), in units of a colour channel's 0–1.
+pub fn dither_at(x: u8, y: u8) -> f64 {
+    (dither_table()[(y as usize & 7) * 8 + (x as usize & 7)] as f64 / 255.0 - 0.5) / 255.0
+}
+
+/// A colour channel as Edge's GPU hands it to the 8-bit tile: a half float cut to its 10 bits of mantissa (towards
+/// zero); below a half's normal range a byte sees no step.
+fn to_half(value: f64) -> f64 {
+    if value < 6.103515625e-05 {
+        return if value <= 0.0 { 0.0 } else { value };
+    }
+    f64::from_bits(value.to_bits() & !((1u64 << 42) - 1))
+}
+
+/// A gradient's colour at a point of its line, exact: its stops premultiplied, a straight line between two (hints are
+/// stops by now), the later stop's colour on a hard edge, wrapped for a repeating gradient (the C# host's Ramp).
+struct Ramp {
+    positions: Vec<f64>,
+    stops: Vec<[f64; 4]>,
+    repeating: bool,
+}
+
+impl Ramp {
+    fn new(positions: Vec<f64>, stops: Vec<[f64; 4]>, repeating: bool) -> Ramp {
+        let wraps = repeating && positions.len() > 1 && positions[positions.len() - 1] - positions[0] > 1e-9;
+        // A repeating gradient of no length: its last colour throughout.
+        if repeating && !wraps && positions.len() > 1 {
+            let last = stops[stops.len() - 1];
+            return Ramp { positions: vec![0.0], stops: vec![last], repeating: false };
+        }
+        Ramp { positions, stops, repeating: wraps }
+    }
+
+    fn at(&self, t: f64) -> [f64; 4] {
+        let p = &self.positions;
+        let n = p.len();
+        if n == 1 || t.is_infinite() || t.is_nan() {
+            return self.stops[self.stops.len() - 1];
+        }
+        let mut t = t;
+        if self.repeating {
+            let span = p[n - 1] - p[0];
+            t = p[0] + (((t - p[0]) % span) + span) % span;
+        }
+        t = (t * 1e9).round_ties_even() / 1e9;
+        if t < p[0] {
+            return self.stops[0];
+        }
+        if t >= p[n - 1] {
+            return self.stops[n - 1];
+        }
+        // The first stop past t (binary search), then on past stops shared by two colours (a hard edge).
+        let (mut lo, mut hi) = (1usize, n - 1);
+        while lo < hi {
+            let mid = (lo + hi) >> 1;
+            if p[mid] < t {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        let mut i = lo;
+        while i < n - 1 && p[i] == p[i + 1] && t >= p[i] {
+            i += 1;
+        }
+        let (a, b) = (p[i - 1], p[i]);
+        if b - a <= 1e-12 {
+            return self.stops[i];
+        }
+        let f = (t - a) / (b - a);
+        let (c0, c1) = (self.stops[i - 1], self.stops[i]);
+        [c0[0] + (c1[0] - c0[0]) * f, c0[1] + (c1[1] - c0[1]) * f, c0[2] + (c1[2] - c0[2]) * f, c0[3] + (c1[3] - c0[3]) * f]
+    }
+
+    /// One pixel: its colour, the dither at its table cell, clamped to its alpha, each a half float, then straight bytes
+    /// (a translucent one divided by the alpha byte it is drawn with).
+    fn put(&self, rgba: &mut [u8], at: usize, t: f64, column: u8, row: u8) {
+        let [r, g, b, alpha] = self.at(t);
+        let (d, a) = (dither_at(column, row), to_half(alpha.clamp(0.0, 1.0)));
+        if a <= 0.0 {
+            return;
+        }
+        let (r, g, b) = (to_half((r + d).clamp(0.0, alpha)), to_half((g + d).clamp(0.0, alpha)), to_half((b + d).clamp(0.0, alpha)));
+        if a >= 1.0 {
+            rgba[at] = (r * 255.0).round_ties_even() as u8;
+            rgba[at + 1] = (g * 255.0).round_ties_even() as u8;
+            rgba[at + 2] = (b * 255.0).round_ties_even() as u8;
+            rgba[at + 3] = 255;
+            return;
+        }
+        let a8 = (a * 255.0).round_ties_even() as i32;
+        if a8 == 0 {
+            return;
+        }
+        let k = 255.0 * 255.0 / a8 as f64;
+        rgba[at] = (r * k).round_ties_even().min(255.0) as u8;
+        rgba[at + 1] = (g * k).round_ties_even().min(255.0) as u8;
+        rgba[at + 2] = (b * k).round_ties_even().min(255.0) as u8;
+        rgba[at + 3] = a8 as u8;
+    }
+}
+
 fn step(a: u32, b: u32) -> i32 {
     (0..4).map(|k| (((a >> (8 * k)) & 0xFF) as i32 - ((b >> (8 * k)) & 0xFF) as i32).abs()).max().unwrap_or(0)
 }

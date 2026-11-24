@@ -404,6 +404,121 @@ impl Compilation {
         }
     }
 
+    /// `::first-letter` (CSS Pseudo-Elements 4 §2.3; the C# host's FirstLetter, c3519fa1): the first letter of the element's
+    /// first line, with the punctuation before it, in a box of its own styled by the element's `::first-letter` rules
+    /// over what it inherits (a float makes it a drop cap beside the lines, else it stays inline). Its text is the
+    /// element's own or its first block's, through inline boxes, white space at the line's start passed over; nothing
+    /// when the line starts with something else (an image, a flex box). The reasons are returned (marked with the
+    /// pseudo-element).
+    pub(crate) fn first_letter(&mut self, element: ElementId, c: &Computed, children: &mut Vec<NodeId>) -> Option<Vec<String>> {
+        let declarations: Vec<Declaration> = self
+            .pseudo_of
+            .get(&element)?
+            .iter()
+            .filter(|d| d.0 == "first-letter")
+            .map(|d| (*d.1.declaration).clone())
+            .collect();
+        if declarations.is_empty() {
+            return None;
+        }
+        // The first text of the first line: where it is, in whom; where a float goes (in the block whose line it is,
+        // before the inline box the letter is in).
+        let (mut owner, mut leaf, mut at): (Option<NodeId>, Option<NodeId>, usize) = (None, None, 0);
+        let mut block: Option<(Option<NodeId>, usize)> = None;
+        while leaf.is_none() {
+            let list: Vec<NodeId> = match owner {
+                None => children.clone(),
+                Some(o) => self.tree[o].children.clone(),
+            };
+            let found = list.iter().enumerate().find(|&(_, &n)| {
+                let node = &self.tree[n];
+                !(node.name.as_deref() == Some("::marker")
+                    || matches!(node.style.position, UiPosition::Absolute | UiPosition::Fixed)
+                    || node.style.float != UiFloat::None
+                    || node.style.display == UiDisplay::None
+                    || node.text.as_deref().is_some_and(is_collapsible))
+            });
+            let (index, &first) = found?;
+            let node = &self.tree[first];
+            if node.text.is_some() {
+                (leaf, at) = (Some(first), index);
+            } else if node.image.is_none()
+                && node.natural.is_none()
+                && node.control == Control::None
+                && node.field.is_none()
+                && matches!(node.style.display, UiDisplay::Inline | UiDisplay::Block | UiDisplay::FlowRoot)
+            {
+                if node.style.display == UiDisplay::Inline {
+                    block.get_or_insert((owner, index));
+                } else {
+                    block = None;
+                }
+                owner = Some(first);
+            } else {
+                return None;
+            }
+        }
+        let leaf = leaf?;
+        // Its letter: the punctuation before the first letter or digit, that one with its marks.
+        let text: String = self.tree[leaf].text.as_deref().unwrap_or("").trim_start_matches([' ', '\t', '\n', '\r', '\x0C']).to_string();
+        let chars: Vec<(usize, char)> = text.char_indices().collect();
+        let mut k = 0;
+        while k < chars.len() && crate::unicode_classes::is_punctuation(chars[k].1) {
+            k += 1;
+        }
+        if k >= chars.len() || !crate::unicode_classes::is_letter_or_digit(chars[k].1) {
+            return None;
+        }
+        k += 1;
+        while k < chars.len() && crate::unicode_classes::is_combining_mark(chars[k].1) {
+            k += 1;
+        }
+        if k >= chars.len() {
+            return None;
+        }
+        let end = chars[k].0;
+        let mut sink = HashSet::new();
+        let mut not_drawn = HashSet::new();
+        let mut p = Computed::inherit(c);
+        let expanded = expand(declarations, &mut sink, &mut self.warnings);
+        self.apply_declarations(&mut p, c, &expanded, &mut sink, &mut not_drawn, false);
+        let best_effort = self.options.best_effort;
+        let mut style = self.finish(&mut p, c, false, "::first-letter", &mut sink, best_effort);
+        // Not floated, it is an inline box of the line (its display is not its own to choose).
+        if style.float == UiFloat::None {
+            style.display = UiDisplay::Inline;
+        }
+        let backdrop = self.backdrop(&p, &mut not_drawn);
+        self.finish_paint(&mut style, &p, &mut not_drawn, backdrop.is_some());
+        let floated = style.float != UiFloat::None;
+        let mut node = Node::new(style);
+        node.name = Some("::first-letter".into());
+        node.background = backdrop.map(Box::new);
+        node.radii_percent = p.radii_percent;
+        node.strut = Some(Box::new(self.strut_of(&p)));
+        let boxed = self.tree.add_node(node);
+        let letter = self.text_leaf(&text[..end], &p);
+        self.tree.add(boxed, &[letter]);
+        self.tree[leaf].text = Some(text[end..].to_string());
+        // A floated letter in the block itself (a float in an inline box keeps no line beside it), an inline one in its
+        // text's box.
+        let (into, place) = match block {
+            Some(outer) if floated => outer,
+            _ => (owner, at),
+        };
+        match into {
+            None => children.insert(place, boxed),
+            Some(o) => {
+                self.tree[boxed].parent = Some(o);
+                self.tree[o].children.insert(place, boxed);
+            }
+        }
+        sink.extend(not_drawn);
+        let mut reasons: Vec<String> = sink.into_iter().map(|reason| format!("{reason} (::first-letter)")).collect();
+        reasons.sort();
+        Some(reasons)
+    }
+
     /// counter(name[, style]) or counters(name, "separator"[, style]): the counters in scope; None when not readable.
     fn counter_function(&self, token: &str) -> Option<String> {
         let open = token.find('(')?;
