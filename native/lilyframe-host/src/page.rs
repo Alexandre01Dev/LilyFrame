@@ -350,7 +350,7 @@ pub mod prop {
     /// Format 13 too: a text leaf's lines' colour when it is not its text's (four bytes).
     pub const DECORATION_RGBA: u16 = 39;
     /// A text leaf's lines' style when not solid (a byte: 1 double, 2 dotted, 3 dashed, 4 wavy).
-    pub const DECORATION_STYLE: u16 = 41;
+    pub const DECORATION_STYLE: u16 = 43;
     pub const COUNT: usize = 28;
 }
 

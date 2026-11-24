@@ -51,7 +51,7 @@ pub mod prop {
     pub const DECORATION_RGBA: u16 = 39;
     /// Format 13 too: a text leaf's lines' style when not solid (a byte: 1 double, 2 dotted, 3 dashed, 4 wavy),
     /// skipped by older readers.
-    pub const DECORATION_STYLE: u16 = 41;
+    pub const DECORATION_STYLE: u16 = 43;
 }
 
 /// .NET's `BinaryWriter`, little-endian.
