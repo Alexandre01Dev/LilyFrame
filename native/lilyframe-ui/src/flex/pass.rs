@@ -1597,15 +1597,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let limit_height = limit_height.filter(|_| forced_height.is_none());
         // The containing block's size only resolves the box's own percentages (its children see the box's inner
         // size): a box without them has the same layout in every containing block, and one cache entry for all.
-        let style = self.style(node);
-        let (bits, present) = key([
-            cb_width.filter(|_| percent_of_width(&style) || reads_room(&style, true)),
-            cb_height.filter(|_| percent_of_height(&style) || reads_room(&style, false)),
-            forced_width,
-            forced_height,
-            limit_width,
-            limit_height,
-        ]);
+        let (bits, present, based) = self.layout_key(
+            node,
+            (cb_width, cb_height),
+            (forced_width, forced_height),
+            (limit_width, limit_height),
+        );
         let mut present = u16::from(present);
         if collapse {
             present |= COLLAPSE;
@@ -1620,18 +1617,6 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // time (`float.rs`).
         let around = matches!(self.shared, Some((shared, space))
             if shared == node && self.ws.exclusions.len() > space.base);
-        // An orthogonal root's percentage margins and padding read a basis the key does not hold.
-        let based = self.basis.is_some_and(|(root, _)| root == node)
-            && (style
-                .margin
-                .lengths()
-                .into_iter()
-                .any(|length| matches!(length, Length::Percent(_)))
-                || style
-                    .padding
-                    .lengths()
-                    .into_iter()
-                    .any(|length| matches!(length, Length::Percent(_))));
         // A subgrid lays out in its parent's tracks, which the key does not hold.
         // A box in a line clamp's formatting context ends where its lines run out, which the key does not hold.
         // So does a box whose content height its keyword height limit is measuring: laid out without those limits.
@@ -1809,6 +1794,40 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             ),
             _ => max,
         })
+    }
+
+    /// A layout's cache key from its box's style: the sizes that change it, and whether the box is an orthogonal root
+    /// whose percentage margins and padding read a basis the key does not hold. Out of `compute`'s frame, which every
+    /// tree level holds (a style is 560 bytes).
+    #[inline(never)]
+    fn layout_key(
+        &self,
+        node: u32,
+        (cb_width, cb_height): (Option<f64>, Option<f64>),
+        (forced_width, forced_height): (Option<f64>, Option<f64>),
+        (limit_width, limit_height): (Option<f64>, Option<f64>),
+    ) -> ([u64; 6], u8, bool) {
+        let style = self.style(node);
+        let (bits, present) = key([
+            cb_width.filter(|_| percent_of_width(&style) || reads_room(&style, true)),
+            cb_height.filter(|_| percent_of_height(&style) || reads_room(&style, false)),
+            forced_width,
+            forced_height,
+            limit_width,
+            limit_height,
+        ]);
+        let based = self.basis.is_some_and(|(root, _)| root == node)
+            && (style
+                .margin
+                .lengths()
+                .into_iter()
+                .any(|length| matches!(length, Length::Percent(_)))
+                || style
+                    .padding
+                    .lengths()
+                    .into_iter()
+                    .any(|length| matches!(length, Length::Percent(_))));
+        (bits, present, based)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2137,18 +2156,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         (right, bottom)
     }
 
-    /// `compute_core`'s box once its sizes are known: a measured leaf, a block or a flex container, with its
-    /// scrollbars' room; a measured leaf leaves `self.content` at its content's size.
-    #[allow(clippy::too_many_arguments)]
-    fn lay_out_box(
+    /// A measured leaf's record: its measurer's answer within its sizes and limits, its ratio, its baselines. Out of
+    /// `lay_out_box`'s frame, which every tree level holds.
+    #[inline(never)]
+    fn lay_out_leaf(
         &mut self,
         node: u32,
-        depth: usize,
         style: &Style,
         sizes: Sizing,
-        limit_width: Option<f64>,
-        limit_height: Option<f64>,
-        collapse: bool,
+        (limit_width, limit_height): (Option<f64>, Option<f64>),
     ) -> Result<u32, PassError> {
         let Sizing {
             cb_width,
@@ -2163,113 +2179,134 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             gutter_height,
             ..
         } = sizes;
-        let record = if self.is_measured(node) {
-            // The content box is what padding, border and scrollbars leave.
-            let (inset_width, inset_height) =
-                (extra_width + gutter_width, extra_height + gutter_height);
-            let request = MeasureRequest {
-                width: axis(width, limit_width, inset_width),
-                height: axis(height, limit_height, inset_height),
+        // The content box is what padding, border and scrollbars leave.
+        let (inset_width, inset_height) =
+            (extra_width + gutter_width, extra_height + gutter_height);
+        let request = MeasureRequest {
+            width: axis(width, limit_width, inset_width),
+            height: axis(height, limit_height, inset_height),
+        };
+        let mut content = self.measure(node, request)?;
+        // The request the content was last measured with.
+        let mut asked = request;
+        let measured_width = width.unwrap_or(content.width + inset_width);
+        let mut measured_height = height.unwrap_or(content.height + inset_height);
+        let mut measured_width =
+            clamp_dimension(measured_width, style, true, cb_width, extra_width);
+        if let (Some(ratio), None, None) = (style.aspect_ratio, width, height) {
+            let limits =
+                transferred_limits(style, true, ratio, cb_height, extra_height, extra_width);
+            measured_width = clamp_dimension(
+                limits.clamp(measured_width),
+                style,
+                true,
+                cb_width,
+                extra_width,
+            );
+        }
+        measured_height =
+            clamp_dimension(measured_height, style, false, cb_height, extra_height);
+        // Max-width can constrain an initially unbounded leaf. Remeasure wrapping text at that width.
+        if width.is_none() && measured_width < content.width + inset_width - EPSILON {
+            let exact = MeasureAxis::new(
+                MeasureMode::Exactly,
+                (measured_width - inset_width).max(0.0),
+            );
+            asked = MeasureRequest {
+                width: exact,
+                ..request
             };
-            let mut content = self.measure(node, request)?;
-            // The request the content was last measured with.
-            let mut asked = request;
-            let measured_width = width.unwrap_or(content.width + inset_width);
-            let mut measured_height = height.unwrap_or(content.height + inset_height);
-            let mut measured_width =
-                clamp_dimension(measured_width, style, true, cb_width, extra_width);
-            if let (Some(ratio), None, None) = (style.aspect_ratio, width, height) {
-                let limits =
-                    transferred_limits(style, true, ratio, cb_height, extra_height, extra_width);
-                measured_width = clamp_dimension(
-                    limits.clamp(measured_width),
+            content = self.measure(node, asked)?;
+            if height.is_none() {
+                measured_height = clamp_dimension(
+                    content.height + inset_height,
                     style,
-                    true,
-                    cb_width,
-                    extra_width,
-                );
-            }
-            measured_height =
-                clamp_dimension(measured_height, style, false, cb_height, extra_height);
-            // Max-width can constrain an initially unbounded leaf. Remeasure wrapping text at that width.
-            if width.is_none() && measured_width < content.width + inset_width - EPSILON {
-                let exact = MeasureAxis::new(
-                    MeasureMode::Exactly,
-                    (measured_width - inset_width).max(0.0),
-                );
-                asked = MeasureRequest {
-                    width: exact,
-                    ..request
-                };
-                content = self.measure(node, asked)?;
-                if height.is_none() {
-                    measured_height = clamp_dimension(
-                        content.height + inset_height,
-                        style,
-                        false,
-                        cb_height,
-                        extra_height,
-                    );
-                }
-            }
-            // A ratio gives an automatic height from the used width, its limits included, whatever the measurer
-            // answered (CSS 2.1 §10.4, as Edge 158: a 200 × 200 image under max-width: 100px is 100 × 100).
-            if let (Some(ratio), None) = (style.aspect_ratio, height) {
-                let from = transfer(
-                    measured_width,
-                    extra_width,
+                    false,
+                    cb_height,
                     extra_height,
-                    ratio,
-                    true,
-                    style.box_sizing,
                 );
-                measured_height = clamp_dimension(from, style, false, cb_height, extra_height);
             }
-            let size = Size {
-                width: measured_width,
-                height: measured_height,
-            };
-            let base = self.ws.results.len();
-            let record = self.new_box(node, size, padding, margin, base, 0)?;
-            let baseline = self
-                .leaf_baseline(node)
-                .map(|baseline| baseline + style.border.top + padding.top);
-            // Only a leaf with a first baseline has a last one.
-            let last_baseline = if baseline.is_none() {
-                None
-            } else {
-                match self.leaf_last_baseline(node, content.height) {
-                    // A height the request gave is enforced on the content box: the lines are as high as the
-                    // measurer makes them without one (text: at the same width; usually cached, from the layout
-                    // before stretching).
-                    Some(_) if asked.height.mode != MeasureMode::Undefined => {
-                        let lines = self.measure(
-                            node,
-                            MeasureRequest {
-                                height: MeasureAxis::new(MeasureMode::Undefined, 0.0),
-                                ..asked
-                            },
-                        )?;
-                        self.leaf_last_baseline(node, lines.height)
-                    }
-                    last => last,
+        }
+        // A ratio gives an automatic height from the used width, its limits included, whatever the measurer
+        // answered (CSS 2.1 §10.4, as Edge 158: a 200 × 200 image under max-width: 100px is 100 × 100).
+        if let (Some(ratio), None) = (style.aspect_ratio, height) {
+            let from = transfer(
+                measured_width,
+                extra_width,
+                extra_height,
+                ratio,
+                true,
+                style.box_sizing,
+            );
+            measured_height = clamp_dimension(from, style, false, cb_height, extra_height);
+        }
+        let size = Size {
+            width: measured_width,
+            height: measured_height,
+        };
+        let base = self.ws.results.len();
+        let record = self.new_box(node, size, padding, margin, base, 0)?;
+        let baseline = self
+            .leaf_baseline(node)
+            .map(|baseline| baseline + style.border.top + padding.top);
+        // Only a leaf with a first baseline has a last one.
+        let last_baseline = if baseline.is_none() {
+            None
+        } else {
+            match self.leaf_last_baseline(node, content.height) {
+                // A height the request gave is enforced on the content box: the lines are as high as the
+                // measurer makes them without one (text: at the same width; usually cached, from the layout
+                // before stretching).
+                Some(_) if asked.height.mode != MeasureMode::Undefined => {
+                    let lines = self.measure(
+                        node,
+                        MeasureRequest {
+                            height: MeasureAxis::new(MeasureMode::Undefined, 0.0),
+                            ..asked
+                        },
+                    )?;
+                    self.leaf_last_baseline(node, lines.height)
                 }
-                .map(|baseline| baseline + style.border.top + padding.top)
-                .or(baseline)
-            };
-            // An empty block leaf lets margins collapse through it; content (a line box) does not.
-            let through = style.display.is_block()
-                && !blocks_collapse_through(style, padding, height, cb_height)
-                && measured_height == 0.0
-                && content.height == 0.0;
-            let record_mut = &mut self.ws.records[record as usize];
-            record_mut.baseline = baseline.unwrap_or(f64::NAN);
-            if through {
-                record_mut.flags |= THROUGH;
+                last => last,
             }
-            self.set_last_baseline(record, last_baseline)?;
-            self.content = (content.width, content.height);
-            record
+            .map(|baseline| baseline + style.border.top + padding.top)
+            .or(baseline)
+        };
+        // An empty block leaf lets margins collapse through it; content (a line box) does not.
+        let through = style.display.is_block()
+            && !blocks_collapse_through(style, padding, height, cb_height)
+            && measured_height == 0.0
+            && content.height == 0.0;
+        let record_mut = &mut self.ws.records[record as usize];
+        record_mut.baseline = baseline.unwrap_or(f64::NAN);
+        if through {
+            record_mut.flags |= THROUGH;
+        }
+        self.set_last_baseline(record, last_baseline)?;
+        self.content = (content.width, content.height);
+        Ok(record)
+    }
+
+    /// `compute_core`'s box once its sizes are known: a measured leaf, a block or a flex container, with its
+    /// scrollbars' room; a measured leaf leaves `self.content` at its content's size.
+    #[allow(clippy::too_many_arguments)]
+    fn lay_out_box(
+        &mut self,
+        node: u32,
+        depth: usize,
+        style: &Style,
+        sizes: Sizing,
+        limit_width: Option<f64>,
+        limit_height: Option<f64>,
+        collapse: bool,
+    ) -> Result<u32, PassError> {
+        let Sizing {
+            gutter_width,
+            gutter_height,
+            ..
+        } = sizes;
+        let record = if self.is_measured(node) {
+            self.lay_out_leaf(node, style, sizes, (limit_width, limit_height))?
         } else if style.display == Display::Table {
             let outer = self.clamp.take();
             let record = self.table(node, depth, sizes, limit_width);
