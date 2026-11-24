@@ -3452,3 +3452,44 @@ fn an_item_that_does_not_grow_contributes_at_most_its_hypothetical_main_size() {
         assert_eq!(bounds(&layout, NodeId::ROOT).width, expected, "case {index}");
     }
 }
+
+/// An item with a ratio that a single-line row's definite height stretches contributes the width its ratio gives that
+/// height, and has it as its automatic minimum (Edge 158: `aspect-ratio: 2` in a max-content row 100 high is 200
+/// wide, 180 with a top margin of 10, 200 with `flex-basis: 30px`; nothing when the row wraps or centers its items).
+#[test]
+fn a_stretched_item_s_ratio_gives_its_contribution_from_its_stretched_height() {
+    let item = Style {
+        aspect_ratio: Some(2.0),
+        ..Style::default()
+    };
+    let cases = [
+        (FlexWrap::NoWrap, Align::Stretch, item, 200.0),
+        (
+            FlexWrap::NoWrap,
+            Align::Stretch,
+            Style {
+                margin: EdgeLengths {
+                    top: p(10.0),
+                    ..EdgeLengths::all(p(0.0))
+                },
+                ..item
+            },
+            180.0,
+        ),
+        (FlexWrap::NoWrap, Align::Stretch, Style { basis: p(30.0), ..item }, 200.0),
+        (FlexWrap::Wrap, Align::Stretch, item, 0.0),
+        (FlexWrap::NoWrap, Align::Center, item, 0.0),
+    ];
+    for (index, (wrap, align_items, item, expected)) in cases.into_iter().enumerate() {
+        let root = Style {
+            width: Length::MaxContent,
+            height: p(100.0),
+            wrap,
+            align_items,
+            ..Style::default()
+        };
+        let (layout, ids) = flex(root, &[item]);
+        assert_eq!(bounds(&layout, NodeId::ROOT).width, expected, "case {index}");
+        assert_eq!(bounds(&layout, ids[0]).width, expected, "case {index}");
+    }
+}

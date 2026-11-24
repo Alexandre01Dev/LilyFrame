@@ -111,8 +111,8 @@ internal sealed partial class LayoutPass
             double margins = Sum(child.Style.Margin.Resolve(innerW), row);
             double contribution = Intrinsic(child, row, minimum, innerW, innerH) + margins;
             if (flexMain) {
-                (contribution, double least) = FlexContribution(child, row, minimum, style.Wrap != FlexWrap.NoWrap,
-                    innerW, innerH, contribution, margins);
+                (contribution, double least) = FlexContribution(style, child, row, minimum,
+                    style.Wrap != FlexWrap.NoWrap, innerW, innerH, contribution, margins);
                 floor = Math.Max(floor, least);
             }
             value = sum ? value + contribution : Math.Max(value, contribution);
@@ -127,19 +127,31 @@ internal sealed partial class LayoutPass
     /// hypothetical main size (its definite flex basis within its maximum and minimum) when it does not grow, at least
     /// that when it does not shrink; a multi-line container's min-content size takes the items' own contributions.
     /// With the min-content contribution of an item so capped in a multi-line container's max-content size, which that
-    /// size is never below.
-    private (double Value, double Floor) FlexContribution(LayoutNode child, bool row, bool minimum, bool multiLine,
-        double? innerW, double? innerH, double contribution, double margins) {
+    /// size is never below. An item with a ratio and an automatic main size that its single-line container's definite
+    /// cross size stretches contributes the main size its ratio gives that cross size.
+    private (double Value, double Floor) FlexContribution(LayoutStyle parent, LayoutNode child, bool row, bool minimum,
+        bool multiLine, double? innerW, double? innerH, double contribution, double margins) {
         LayoutStyle style = child.Style;
-        bool grows = style.Grow != 0, shrinks = style.Shrink != 0;
         double extra = Extra(child, row, innerW);
+        double? reference = row ? innerW : innerH;
+        double? crossReference = row ? innerH : innerW;
+        double? cross = InitialCross(parent, style, crossReference, style.Margin.Resolve(innerW), row);
+        if (style.AspectRatio is double ratio && cross is double stretched
+            && (row ? style.Width : style.Height).Unit == LengthUnit.Auto) {
+            double crossExtra = Extra(child, !row, innerW);
+            double size = ClampDimension(stretched, style, !row, crossReference, crossExtra);
+            double main = Transfer(size, crossExtra, extra, ratio, !row, style.BoxSizing);
+            contribution = ClampDimension(main, style, row, reference, extra) + margins;
+        }
+        bool grows = style.Grow != 0, shrinks = style.Shrink != 0;
         if ((grows && shrinks) || (minimum && multiLine)
             || Dimension(style.Basis, null, extra, style) is not double basis) {
             return (contribution, 0);
         }
-        double maximum = Dimension(row ? style.MaxWidth : style.MaxHeight, row ? innerW : innerH, extra, style)
+        double maximum = Dimension(row ? style.MaxWidth : style.MaxHeight, reference, extra, style)
             ?? double.PositiveInfinity;
-        double hypothetical = Math.Max(Math.Min(basis, maximum), MinimumMain(child, row, innerW, innerH)) + margins;
+        double hypothetical = Math.Max(Math.Min(basis, maximum), MinimumMain(child, row, innerW, innerH, cross))
+            + margins;
         double value = contribution;
         if (!shrinks) {
             value = Math.Max(value, hypothetical);
@@ -153,7 +165,9 @@ internal sealed partial class LayoutPass
         return (value, floor);
     }
 
-    private double MinimumMain(LayoutNode child, bool row, double? cbWidth, double? cbHeight) {
+    /// <param name="cross">The cross size its single-line container's definite one stretches the item to, which its
+    /// ratio takes as definite (as the Rust core).</param>
+    private double MinimumMain(LayoutNode child, bool row, double? cbWidth, double? cbHeight, double? cross = null) {
         LayoutStyle style = child.Style;
         double extra = Extra(child, row, cbWidth);
         double? reference = row ? cbWidth : cbHeight;
@@ -172,7 +186,7 @@ internal sealed partial class LayoutPass
         double maximum = Dimension(row ? style.MaxWidth : style.MaxHeight, reference, extra, style)
             ?? double.PositiveInfinity;
         double? other = Dimension(row ? style.Height : style.Width, row ? cbHeight : cbWidth,
-            Extra(child, !row, cbWidth), style);
+            Extra(child, !row, cbWidth), style) ?? cross;
         if (style.AspectRatio is double ratio && other.HasValue) {
             // Non-replaced flex items: the transferred size suggestion can increase the content suggestion.
             double otherExtra = Extra(child, !row, cbWidth);

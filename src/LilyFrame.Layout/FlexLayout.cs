@@ -99,7 +99,7 @@ internal sealed partial class LayoutPass
                     : Compute(baseNode, innerW, percentH, crossForce, null, definiteCross);
                 basis = Main(natural, row);
             }
-            double minimum = MinimumMain(child, row, innerW, percentH);
+            double minimum = MinimumMain(child, row, innerW, percentH, crossForce);
             double maximum = Dimension(row ? childStyle.MaxWidth : childStyle.MaxHeight, percentMain,
                 childExtra, childStyle) ?? double.PositiveInfinity;
             // An item with a ratio, an automatic main size and basis and an indefinite cross size: its cross limits,

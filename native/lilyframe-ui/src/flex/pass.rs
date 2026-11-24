@@ -2994,6 +2994,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             if flex_main {
                 let multi_line = style.wrap != FlexWrap::NoWrap;
                 let (capped, least) = self.flex_contribution(
+                    &style,
                     child,
                     depth,
                     (row, minimum, multi_line),
@@ -3030,9 +3031,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// min-content size takes the items' own contributions. With the min-content contribution of an item so capped
     /// in a multi-line container's max-content size, which that size is never below (Edge 158: 50 for items of 30, 30
     /// and 50 capped at 10).
+    ///
+    /// An item with a ratio and an automatic main size that its single-line container's definite cross size stretches
+    /// contributes the main size its ratio gives that cross size (CSS Flexbox §9.8, Edge 158: `aspect-ratio: 2` in a
+    /// row 100 high makes it 200 wide, 180 with a 10 margin across, within its own limits; not when the row wraps or
+    /// the item is centered, Taffy `intrinsic_sizing_main_size_aspect_ratio_stretched_row`).
     #[inline(never)]
     fn flex_contribution(
         &mut self,
+        parent: &Style,
         child: u32,
         depth: usize,
         (row, minimum, multi_line): (bool, bool, bool),
@@ -3040,19 +3047,37 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         contribution: f64,
     ) -> Result<(f64, f64), PassError> {
         let style = self.style(child);
+        let extra = extra_of(&style, row, inner_width);
+        let reference = if row { inner_width } else { inner_height };
+        let margins = sum(style.margin.resolve(inner_width), row);
+        let cross_reference = if row { inner_height } else { inner_width };
+        let cross = initial_cross(
+            parent,
+            &style,
+            cross_reference,
+            style.margin.resolve(inner_width),
+            row,
+        );
+        let mut contribution = contribution;
+        if let (Some(ratio), Some(cross)) = (style.aspect_ratio, cross)
+            && (if row { style.width } else { style.height }).is_auto()
+        {
+            let cross_extra = extra_of(&style, !row, inner_width);
+            let cross = clamp_dimension(cross, &style, !row, cross_reference, cross_extra);
+            let main = transfer(cross, cross_extra, extra, ratio, !row, style.box_sizing);
+            contribution = clamp_dimension(main, &style, row, reference, extra) + margins;
+        }
         let (grows, shrinks) = (style.grow != 0.0, style.shrink != 0.0);
         if (grows && shrinks) || (minimum && multi_line) {
             return Ok((contribution, 0.0));
         }
-        let extra = extra_of(&style, row, inner_width);
         let Some(basis) = dimension(style.basis, None, extra, &style) else {
             return Ok((contribution, 0.0));
         };
-        let reference = if row { inner_width } else { inner_height };
         let maximum = if row { style.max_width } else { style.max_height };
         let maximum = dimension(maximum, reference, extra, &style).unwrap_or(INFINITY);
-        let least = self.minimum_main(child, depth + 1, row, inner_width, inner_height)?;
-        let margins = sum(style.margin.resolve(inner_width), row);
+        let least =
+            self.minimum_main(child, depth + 1, row, inner_width, inner_height, cross)?;
         let hypothetical = basis.min(maximum).max(least) + margins;
         let mut value = contribution;
         if !shrinks {
@@ -3195,6 +3220,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         Ok(total + columns.saturating_sub(1) as f64 * column_gap)
     }
 
+    /// `cross`: the cross size its single-line container's definite one stretches the item to, which its ratio
+    /// takes as definite (CSS Flexbox §9.8; Edge 158: `aspect-ratio: 2`, `flex-basis: 30px`, stretched to 100, is
+    /// 200 wide).
     fn minimum_main(
         &mut self,
         child: u32,
@@ -3202,6 +3230,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         row: bool,
         cb_width: Option<f64>,
         cb_height: Option<f64>,
+        cross: Option<f64>,
     ) -> Result<f64, PassError> {
         let style = self.style(child);
         let extra = extra_of(&style, row, cb_width);
@@ -3261,7 +3290,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             other_reference,
             other_extra,
             &style,
-        );
+        )
+        .or(cross);
         if let (Some(ratio), Some(other)) = (style.aspect_ratio, other) {
             // Non-replaced flex items: the transferred size suggestion can increase the content suggestion.
             let clamped_other = clamp_dimension(other, &style, !row, other_reference, other_extra);
@@ -3504,7 +3534,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     main_of(&self.ws.records[natural as usize], row)
                 }
             };
-            let minimum = self.minimum_main(child, depth + 1, row, inner_width, percent_height)?;
+            let minimum =
+                self.minimum_main(child, depth + 1, row, inner_width, percent_height, cross_force)?;
             let main_maximum = if row {
                 child_style.max_width
             } else {
