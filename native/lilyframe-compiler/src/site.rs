@@ -31,8 +31,16 @@ pub fn full_path(path: &str) -> String {
     out
 }
 
+/// A path this module builds (Windows' form: `\` separators, as `full_path` gives it) as this platform opens it: as it is
+/// on Windows; elsewhere its separators as `/` (`\Users\a\site\x.svg` is `/Users/a/site/x.svg` on macOS, where a
+/// backslash names no folder). Addresses keep their Windows form (bundles stay byte for byte the C# host's); only the
+/// file system sees this one.
+pub fn os_path(path: &str) -> std::borrow::Cow<'_, str> {
+    if cfg!(windows) { std::borrow::Cow::Borrowed(path) } else { std::borrow::Cow::Owned(path.replace('\\', "/")) }
+}
+
 /// `Path.Combine(a, b)`: `b` when it is rooted, else the two joined by one separator.
-fn combine(a: &str, b: &str) -> String {
+pub fn combine(a: &str, b: &str) -> String {
     let rooted = b.starts_with('\\') || b.starts_with('/') || (b.len() >= 2 && b.as_bytes()[1] == b':');
     if rooted || a.is_empty() {
         return b.to_string();
@@ -99,6 +107,35 @@ pub fn resolve(root: &str, directory: &str, href: &str) -> Option<String> {
         combine(directory, &path)
     });
     starts_with_ignore_case(&full, root).then_some(full)
+}
+
+/// The path a `file:` URL names on this machine (`file:///C:/a/b%20c.woff`, VS Code's `file:///c:/…`): unescaped as
+/// `Uri.UnescapeDataString` does, its query and fragment cut; None for another address or a file on another host.
+pub fn file_url_path(address: &str) -> Option<String> {
+    let address = address.trim();
+    if !address.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("file://")) {
+        return None;
+    }
+    let rest = address[7..].split(['?', '#']).next().unwrap_or("");
+    let rest = if rest.get(..9).is_some_and(|s| s.eq_ignore_ascii_case("localhost")) { &rest[9..] } else { rest };
+    let path = unescape(rest.strip_prefix('/')?);
+    let drive = path.len() >= 2 && path.as_bytes()[0].is_ascii_alphabetic() && path.as_bytes()[1] == b':';
+    // The drive in upper case (VS Code writes file:///c:/…): Path.GetFullPath keeps its case, full_path does not.
+    Some(if drive { format!("{}{}", path[..1].to_ascii_uppercase(), &path[1..]) } else { format!("/{path}") })
+}
+
+/// The font file an `@font-face` source names in the site (a path from its root or the page's folder, or a `file:`
+/// URL into it), as the host reads it (`woff::font_file`: a WOFF 1.0 decoded to its sfnt in the cache); None for a
+/// source outside the site, missing, or that the host cannot read.
+pub fn font_source(root: &str, directory: &str, address: &str) -> Option<String> {
+    let file = match file_url_path(address) {
+        Some(path) => Some(full_path(&path)).filter(|f| starts_with_ignore_case(f, root)),
+        None => resolve(root, directory, address),
+    }?;
+    if !std::path::Path::new(&file).is_file() {
+        return None;
+    }
+    crate::woff::font_file(&file)
 }
 
 /// An image's address: a data: URL as it is, a file of the site, None for the web (offline).
@@ -277,7 +314,7 @@ pub fn read_image(address: &str) -> Option<Vec<u8>> {
             Some(unescape(data).into_bytes())
         };
     }
-    let bytes = std::fs::read(address).ok()?;
+    let bytes = std::fs::read(&*os_path(address)).ok()?;
     (bytes.len() <= 32 * 1024 * 1024).then_some(bytes)
 }
 
@@ -645,7 +682,7 @@ pub fn page_options(root: &str, directory: &str, options: CompileOptions) -> Com
     CompileOptions {
         load_stylesheet: Some(Rc::new(move |href: &str| {
             Some(match resolve(&r1, &d1, href) {
-                Some(css) => match std::fs::read(&css).map(|b| decode_text(&b)) {
+                Some(css) => match std::fs::read(&*os_path(&css)).map(|b| decode_text(&b)) {
                     Ok(text) => rebase_urls(&text, &directory_of(&css), &r1),
                     Err(_) => String::new(),
                 },
@@ -665,7 +702,7 @@ pub fn page_options(root: &str, directory: &str, options: CompileOptions) -> Com
 /// Compiles the page `page` of the site in `folder` with `options` (as `StaticSite.Compile`, offline).
 pub fn compile_site(folder: &str, page: &str, options: CompileOptions) -> std::io::Result<CompiledPage> {
     let (options, file) = site_options(folder, page, options);
-    let html = decode_text(&std::fs::read(&file)?);
+    let html = decode_text(&std::fs::read(&*os_path(&file))?);
     Ok(compile(&html, options))
 }
 
