@@ -88,6 +88,31 @@ fn a_box_a_width_or_a_state_takes_away_is_taken_out_of_the_layout_and_comes_back
 }
 
 #[test]
+fn what_a_width_hides_is_built_hidden_and_shown_again_whatever_width_came_before() {
+    // A navbar's collapse hidden under 700 px, its items restyled under 500 px: hidden, they are built as the page compiled
+    // at that width builds them (no strut), and shown again they are as at rest, whatever widths came before.
+    const NAVBAR: &str = r##"<!DOCTYPE html><html><head><style>
+      body { margin: 0; font: 16px sans-serif } li { padding: 2px }
+      @media (max-width: 700px) { .collapse { display: none } }
+      @media (max-width: 500px) { li { padding: 4px } }
+    </style></head><body><div class="collapse"><ul><li id="item"><a href="#h">Home</a></li></ul></div></body></html>"##;
+    let compiled = |width: f64| {
+        compile(NAVBAR, CompileOptions { viewport_width: width, viewport_height: 800.0, states: true, best_effort: true, ..CompileOptions::default() })
+    };
+    let strut = |p: &CompiledPage| p.tree[node(p, "item")].strut.clone();
+    let (mut walked, mut direct) = (compiled(1000.0), compiled(1000.0));
+    let at_rest = strut(&walked);
+    assert!(at_rest.is_some());
+    walked.resize(400.0, 800.0);
+    walked.resize(600.0, 800.0);
+    direct.resize(600.0, 800.0);
+    assert!(strut(&direct).is_none());
+    assert_eq!(strut(&direct), strut(&walked));
+    walked.resize(1000.0, 800.0);
+    assert_eq!(strut(&walked), at_rest);
+}
+
+#[test]
 fn counters_shown_by_an_element_built_again_are_those_of_its_place() {
     let mut p = page(1000.0);
     let ids = ["n1", "n2", "n3", "l1", "l2", "l3"];

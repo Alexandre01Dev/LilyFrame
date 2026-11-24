@@ -468,7 +468,9 @@ impl Compilation {
     /// A box its element no longer has in this state or at this width: out of the layout (display: none), what it and
     /// what is under it hold kept as it was, for it to come back with when the box is there again. The C# Withdraw.
     fn withdraw(&mut self, node: NodeId, patched: &mut HashSet<NodeId>) -> usize {
-        if self.tree[node].style.display == UiDisplay::None {
+        // A field's own text is the field's, which no restyle patches (nor would bring it back).
+        let field_text = self.tree[node].text.is_some() && self.tree[node].parent.is_some_and(|p| self.tree[p].field.is_some());
+        if self.tree[node].style.display == UiDisplay::None || field_text {
             return 0;
         }
         let mut style = *self.tree[node].style;

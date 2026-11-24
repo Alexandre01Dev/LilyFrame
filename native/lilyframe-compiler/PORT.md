@@ -36,13 +36,16 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
 
-## Checked (with the C# host's 9cdf4e0b, `lf-lily-unapplied`)
+## Checked (with the C# host's 9cdf4e0b and 5e2e2055, `lf-lily-unapplied`)
 
 - A restyle's children paired, not zipped (`compiler/states.rs` `pair_children`, `pair_between`, `withdraw`; the C#
   PairChildren, PairBetween, Withdraw): an element's node by its element (`key_of_old`, `key_of_fresh` of
   `structure.rs`), text and generated or anonymous boxes in order between elements; pairs patched, an old box with no
-  pair taken out of the layout (display none, `withdrawn`), a fresh one with none counted in `unapplied`.
-  bootstrap-cheatsheet's h2 text is 32 px from 1200 px (it kept 30.2 px: the h2 gains a ::before there).
+  pair taken out of the layout (display none, `withdrawn`; a field's own text never), a fresh one with none counted in
+  `unapplied`. bootstrap-cheatsheet's h2 text is 32 px from 1200 px (it kept 30.2 px: the h2 gains a ::before there).
+- An element whose display: none above it came or went builds what is under it again both ways (`build`:
+  `hidden_elements.contains(&element) != hidden`, as before 43ee119, now the C# host's too): a navbar's collapsed items
+  hidden as the page compiled at that width builds them, shown again as at rest, whatever widths came before.
 - Counters noted at each element and its ::after while the page is first built (`counters_at_place`; the C#
   CountersAt), a rebuild starting from them: big-wikipedia-earth's cite notes and list items no longer count on at each
   restyle.
