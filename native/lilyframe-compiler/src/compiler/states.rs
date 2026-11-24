@@ -217,6 +217,20 @@ impl Compilation {
         breaks
     }
 
+    /// An element's place in the document: its index among its parent's children, at every level from the top (compared
+    /// as a list, an ancestor comes before what is under it: document order). For a few elements; many at once:
+    /// `document_order`.
+    pub(super) fn document_path(&self, element: ElementId) -> Vec<usize> {
+        let mut path = Vec::new();
+        let mut e = element;
+        while let Some(parent) = self.dom[e].parent {
+            path.push(self.dom[parent].children.iter().position(|&c| c == e).unwrap_or(0));
+            e = parent;
+        }
+        path.reverse();
+        path
+    }
+
     /// Elements in document order (an ancestor before what is under it, siblings in their order): each element's place
     /// found from its ancestors, its index among its parent's children at every level from the top. Each parent's
     /// children are indexed once for all the elements under it: a long list of siblings scanned again for every element
