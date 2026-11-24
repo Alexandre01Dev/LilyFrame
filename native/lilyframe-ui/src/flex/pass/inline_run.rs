@@ -1056,7 +1056,21 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         (Some((at, _)), _) => (bottom(at), next_start(at)),
                         (None, Some((at, _))) if block_level => (bottom(at), 0.0),
                         (None, Some((at, reach))) => (line(at).map(|[top, ..]| top), reach),
-                        (None, None) => (Some(0.0), line(0).map_or(0.0, |[_, _, start]| start)),
+                        // No content before it: at the start of the first line, or of an empty one beside
+                        // the floats when the run has none (its white space gone; WPT css-position
+                        // `static-position/inline-level-absolute-in-block-level-context-001`: after a 50 wide
+                        // float, at 50).
+                        (None, None) => (
+                            Some(0.0),
+                            match line(0) {
+                                Some([_, _, start]) => start,
+                                None => self.empty_line_start(
+                                    (self.floats.x + left, self.floats.y + top),
+                                    inner_width.unwrap_or(0.0),
+                                    align,
+                                ),
+                            },
+                        ),
                     };
                     let x = if block_level
                         || self.style(container).text_direction != crate::flex::Direction::Ltr

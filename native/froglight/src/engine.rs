@@ -114,6 +114,7 @@ pub struct Optional {
     pub font_is_corrected: Option<unsafe extern "C" fn(i32) -> i32>,
     /// A glyph at a quarter-pixel offset of its pen (0..3), as font_get_glyph_info_uv.
     pub font_get_glyph_info_subpixel: Option<GlyphInfoSubpixelFn>,
+    pub font_get_glyph_info_variant: Option<GlyphInfoVariantFn>,
     /// A face given back (its FreeType face, its glyphs).
     pub font_unload: Option<unsafe extern "C" fn(i32, i32)>,
     /// The text options of every font made from now on, as FROG_TEXT_RENDERING spells them ("edge": DirectWrite ClearType
@@ -153,6 +154,16 @@ pub type GlyphInfoSubpixelFn = unsafe extern "C" fn(
     i32, u32, i32, *mut u32, *mut i32, *mut i32, *mut i32, *mut i32, *mut i32, *mut f32, *mut f32, *mut f32, *mut f32,
 ) -> i32;
 
+/// font_get_glyph_info_variant(font, codepoint, quarter, flags, texture, width, height, bearing x, bearing y, advance, u0,
+/// v0, u1, v1): a subpixel font's glyph in grayscale (flags FONT_GLYPH_GRAYSCALE), as Edge draws the text of a filtered
+/// layer (FrogEngine-CPP lf-text-layers e1cb943 on).
+pub type GlyphInfoVariantFn = unsafe extern "C" fn(
+    i32, u32, i32, i32, *mut u32, *mut i32, *mut i32, *mut i32, *mut i32, *mut i32, *mut f32, *mut f32, *mut f32, *mut f32,
+) -> i32;
+
+/// font_get_glyph_info_variant's flag: the glyph in grayscale.
+pub const FONT_GLYPH_GRAYSCALE: i32 = 1;
+
 macro_rules! engine {
     ($($name:ident : fn($($arg:ty),*) $(-> $ret:ty)?;)*) => {
         /// The engine's exports, resolved once.
@@ -183,6 +194,8 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32) -> i32>(p)),
                         font_get_glyph_info_subpixel: find(b"font_get_glyph_info_subpixel\0")
                             .map(|p| std::mem::transmute::<*mut c_void, GlyphInfoSubpixelFn>(p)),
+                        font_get_glyph_info_variant: find(b"font_get_glyph_info_variant\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, GlyphInfoVariantFn>(p)),
                         font_unload: find(b"font_unload\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, i32)>(p)),
                         font_set_render_preset: find(b"font_set_render_preset\0")

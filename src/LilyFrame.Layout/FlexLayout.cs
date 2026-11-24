@@ -49,7 +49,7 @@ internal sealed partial class LayoutPass
 
     private LayoutBox Flex(LayoutNode node, double? cbWidth, double? cbHeight, double? width, double? height,
         Edges padding, Edges margin, double extraWidth, double extraHeight, double? limitWidth,
-        bool indefiniteHeight) {
+        bool ratioHeight, bool indefiniteHeight) {
         LayoutStyle style = node.Style;
         bool row = IsRow(style);
         // A column container sized by its content takes its items' intrinsic contributions (fit-content within the
@@ -96,10 +96,10 @@ internal sealed partial class LayoutPass
                 LayoutNode baseNode = BasisNode(child, row, childStyle.Basis.Unit != LengthUnit.Auto);
                 natural = row
                     ? Compute(baseNode, innerW, percentH, null, crossForce)
-                    : Compute(baseNode, innerW, percentH, crossForce, null, definiteCross);
+                    : Compute(baseNode, innerW, percentH, crossForce, null, Room(definiteCross, childMargins));
                 basis = Main(natural, row);
             }
-            double minimum = MinimumMain(child, row, innerW, percentH);
+            double minimum = MinimumMain(child, row, innerW, percentH, crossForce);
             double maximum = Dimension(row ? childStyle.MaxWidth : childStyle.MaxHeight, percentMain,
                 childExtra, childStyle) ?? double.PositiveInfinity;
             // An item with a ratio, an automatic main size and basis and an indefinite cross size: its cross limits,
@@ -132,8 +132,12 @@ internal sealed partial class LayoutPass
         }
         List<FlexLine> lines = CollectLines(items, style.Wrap, mainCap, mainGap, row);
         double naturalMain = lines.Count == 0 ? 0 : lines.Max(line => line.OuterHypothetical(row, mainGap));
-        double mainSize = definiteMain ?? Math.Max(0, ClampDimension(naturalMain + mainExtra, style,
+        // A height its ratio gives has the content's as its automatic minimum, within its maximum (as the Rust core).
+        double contentMain = Math.Max(0, ClampDimension(naturalMain + mainExtra, style,
             row, row ? cbWidth : cbHeight, mainExtra) - mainExtra);
+        double mainSize = definiteMain is double givenMain
+            ? ratioHeight && !row ? Math.Max(givenMain, contentMain) : givenMain
+            : contentMain;
         if (!definiteMain.HasValue && mainCap.HasValue) {
             // Min constraints win over a max/available cap.
             mainSize = Math.Max(0, ClampDimension(Math.Min(mainSize, mainCap.Value) + mainExtra,
@@ -165,22 +169,27 @@ internal sealed partial class LayoutPass
                 double? crossForce = InitialCross(style, item.Node.Style, definiteCross, item.Margins, row);
                 item.Box = row
                     ? Compute(item.Node, innerW, percentH, item.Target, crossForce)
-                    : Compute(item.Node, innerW, percentH, crossForce, item.Target, definiteCross, null, false,
-                        !definiteMain.HasValue && !item.DefiniteBasis);
+                    : Compute(item.Node, innerW, percentH, crossForce, item.Target, Room(definiteCross, item.Margins),
+                        null, false, !definiteMain.HasValue && !item.DefiniteBasis);
                 line.CrossSize = Math.Max(line.CrossSize, Cross(item.Box, row) + Sum(item.Margins, !row));
             }
         }
         double crossExtra = row ? extraHeight : extraWidth;
         double naturalCross = lines.Sum(line => line.CrossSize) + Math.Max(0, lines.Count - 1) * crossGap;
-        double crossSize = definiteCross ?? Math.Max(0, ClampDimension(naturalCross + crossExtra, style,
+        double contentCross = Math.Max(0, ClampDimension(naturalCross + crossExtra, style,
             !row, row ? cbHeight : cbWidth, crossExtra) - crossExtra);
+        double crossSize = definiteCross is double givenCross
+            ? ratioHeight && row ? Math.Max(givenCross, contentCross) : givenCross
+            : contentCross;
         if (style.Wrap == FlexWrap.NoWrap && lines.Count != 0) {
             lines[0].CrossSize = crossSize;
         }
         double crossFree = crossSize - lines.Sum(line => line.CrossSize) - Math.Max(0, lines.Count - 1) * crossGap;
         if (style.Wrap != FlexWrap.NoWrap && style.AlignContent == AlignContent.Stretch && crossFree > 0 && lines.Count > 0) {
+            // Shared in 64ths as Chromium's LayoutUnitDiffuser shares it (as the Rust core).
+            Diffuser diffuser = new(crossFree, lines.Count);
             foreach (FlexLine line in lines) {
-                line.CrossSize += crossFree / lines.Count;
+                line.CrossSize += diffuser.Next();
             }
             crossFree = 0;
         }
@@ -203,6 +212,10 @@ internal sealed partial class LayoutPass
         }
         return new LayoutBox(node, new LayoutSize(finalWidth, finalHeight), padding, margin, results);
     }
+
+    /// A column item not stretched fits in the container's width less its own margins (as the Rust core).
+    private static double? Room(double? width, Edges margins) =>
+        width is double room ? Math.Max(0, room - Sum(margins, true)) : null;
 
     private static double? InitialCross(LayoutStyle parent, LayoutStyle child, double? crossSize,
         Edges margins, bool row) => parent.Wrap == FlexWrap.NoWrap && crossSize.HasValue
@@ -298,8 +311,11 @@ internal sealed partial class LayoutPass
             - Math.Max(0, line.Items.Count - 1) * gap;
         int autoCount = line.Items.Sum(item => AutoCount(item.Node.Style.Margin, row));
         if (autoCount > 0 && free > 0) {
+            // Each automatic margin in the line's order, its main-start one first, a LayoutUnitDiffuser step (as the
+            // Rust core).
+            Diffuser diffuser = new(free, autoCount);
             foreach (FlexItem item in line.Items) {
-                item.Margins = AutoMargins(item.Margins, item.Node.Style.Margin, row, free / autoCount);
+                item.Margins = DiffusedMargins(item.Margins, item.Node.Style.Margin, row, reverse, ref diffuser);
             }
             free = 0;
         }
@@ -323,7 +339,7 @@ internal sealed partial class LayoutPass
             if (autoCross) {
                 if (crossFree >= 0) {
                     item.Margins = AutoMargins(item.Margins, style.Margin, !row,
-                        crossFree / AutoCount(style.Margin, !row));
+                        Length.UnitDiv(crossFree, AutoCount(style.Margin, !row)));
                 } else {
                     // Oversized auto-margin items overflow at cross-end, not equally on both sides.
                     item.Margins = SetEnd(item.Margins, !row, crossReverse,
@@ -438,6 +454,31 @@ internal sealed partial class LayoutPass
         ? (edges.Left.Unit == LengthUnit.Auto ? 1 : 0) + (edges.Right.Unit == LengthUnit.Auto ? 1 : 0)
         : (edges.Top.Unit == LengthUnit.Auto ? 1 : 0) + (edges.Bottom.Unit == LengthUnit.Auto ? 1 : 0);
     private static bool HasAutoMargins(EdgeLengths edges, bool row) => AutoCount(edges, row) > 0;
+    /// <summary><paramref name="used"/> with each automatic main-axis margin the next share of the diffuser, its
+    /// main-start side first (the right or bottom one when reversed).</summary>
+    private static Edges DiffusedMargins(Edges used, EdgeLengths specified, bool row, bool reverse, ref Diffuser diffuser) {
+        Edges margins = used;
+        foreach (bool startSide in reverse ? new[] { false, true } : new[] { true, false }) {
+            Length side = (row, startSide) switch {
+                (true, true) => specified.Left,
+                (true, false) => specified.Right,
+                (false, true) => specified.Top,
+                _ => specified.Bottom,
+            };
+            if (side.Unit != LengthUnit.Auto) {
+                continue;
+            }
+            double value = diffuser.Next();
+            margins = (row, startSide) switch {
+                (true, true) => margins with { Left = value },
+                (true, false) => margins with { Right = value },
+                (false, true) => margins with { Top = value },
+                _ => margins with { Bottom = value },
+            };
+        }
+        return margins;
+    }
+
     private static Edges AutoMargins(Edges used, EdgeLengths specified, bool row, double value) => row
         ? used with {
             Left = specified.Left.Unit == LengthUnit.Auto ? value : used.Left,

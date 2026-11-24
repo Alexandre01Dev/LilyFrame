@@ -2180,9 +2180,7 @@ fn auto_repetitions(list: &str, available: Option<f64>, minimum: Option<f64>, ga
             // Each track as its maximum when that is definite, else as its minimum.
             let fixed = |breadth: Breadth| match breadth {
                 Breadth::Length(value) => Some(value),
-                Breadth::Percent(value) => {
-                    self.reference.map(|reference| reference * value / 100.0)
-                }
+                Breadth::Percent(value) => self.reference.map(|reference| track_percent(reference, value)),
                 _ => None,
             };
             // A maximum smaller than the minimum is the minimum (as `minmax()` sizes, and Chromium counts).
@@ -2788,10 +2786,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         for track in &mut self.ws.grid_tracks[first..first + count] {
             let resolve = |breadth: Breadth| match breadth {
                 Breadth::Percent(value) => percent.map_or(Breadth::Auto, |basis| {
-                    Breadth::Length(basis * value / 100.0)
+                    Breadth::Length(track_percent(basis, value))
                 }),
                 Breadth::FitContentPercent(value) => percent.map_or(Breadth::MaxContent, |basis| {
-                    Breadth::FitContentLength(basis * value / 100.0)
+                    Breadth::FitContentLength(track_percent(basis, value))
                 }),
                 other => other,
             };
@@ -4027,17 +4025,48 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let container = self
             .carried_of(&self.ws.grid_items[item])
             .map_or(frame.node, |carried| carried.container);
-        let record = self.item_record_in(container, item, width, height, depth);
+        let automatic = height.and_then(|_| self.ratio_minimum(frame, item, width));
+        let record = self.item_record_in(container, item, width, height, automatic, depth);
         self.leave_subgrid(mark);
         record
     }
 
+    /// Whether an item with a ratio has an automatic minimum width its stretched height gives (CSS Grid 1 §6.6: an
+    /// automatic `min-width`, not a scroll container, an automatic width, spanning a column with an automatic
+    /// minimum and no flexible one when it spans several), and what bounds it: its area `width` when every column it
+    /// spans has a fixed maximum, else nothing (infinity).
+    fn ratio_minimum(&self, frame: &GridFrame<'s>, item: usize, width: f64) -> Option<f64> {
+        let entry = self.ws.grid_items[item];
+        let style = self.style(entry.node);
+        if style.aspect_ratio.is_none()
+            || entry.subgrid != 0
+            || !style.width.is_auto()
+            || !style.min_width.is_auto()
+            || scroll_container(&style)
+        {
+            return None;
+        }
+        let runs = self.runs_of(frame, 0, &entry);
+        let tracks = &self.ws.grid_tracks[runs.0..runs.1];
+        let lines = entry.lines[0];
+        if !tracks.iter().any(|track| track.min == Breadth::Auto)
+            || (lines.1 - lines.0 > 1 && tracks.iter().any(|track| track.flex().is_some()))
+        {
+            return None;
+        }
+        let fixed = tracks.iter().all(|track| matches!(track.max, Breadth::Length(_)));
+        Some(if fixed { width } else { f64::INFINITY })
+    }
+
+    /// `automatic`: what bounds the automatic minimum width the item's stretched height gives through its ratio, when it
+    /// has one (`ratio_minimum`).
     fn item_record_in(
         &mut self,
         container: u32,
         item: usize,
         width: f64,
         height: Option<f64>,
+        automatic: Option<f64>,
         depth: usize,
     ) -> Result<u32, PassError> {
         let entry = self.ws.grid_items[item];
@@ -4090,6 +4119,34 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             Some(max.min(available.max(min)))
         } else {
             None
+        };
+        // A ratio whose height stretches (`normal` or `stretch`): at least the width that height gives through the
+        // ratio, its automatic minimum, within its maximum width and an area of fixed columns (Edge 158: `aspect-ratio:
+        // 2` in a 100 wide `auto` column and a 300 high row is 600 x 300 whatever its `justify-self`, 50 x 25 with
+        // `max-width: 50px`, 150 x 75 with `min-width: 150px`; a 1/1 box in a `50px` column 100 high 50 x 50, in a
+        // `1fr` one 100 x 100; Taffy `xgrid_aspect_ratio_fill_child_min_width`).
+        let forced_width = match (forced_width, automatic, height, style.aspect_ratio) {
+            (Some(laid), Some(bound), Some(area), Some(ratio))
+                if style.height.is_auto()
+                    && auto_count(&style.margin, false) == 0
+                    && matches!(align, Align::Normal | Align::Stretch) =>
+            {
+                let from = extra_of(&style, false, Some(width));
+                let to = extra_of(&style, true, Some(width));
+                let stretched = clamp_dimension(
+                    (area - margins.vertical()).max(0.0),
+                    &style,
+                    false,
+                    Some(area),
+                    from,
+                );
+                let maximum = dimension(style.max_width, Some(width), to, &style).unwrap_or(f64::INFINITY);
+                let minimum = transfer(stretched, from, to, ratio, false, style.box_sizing)
+                    .min(maximum)
+                    .min((bound - margins.horizontal()).max(0.0));
+                Some(laid.max(minimum))
+            }
+            (forced_width, ..) => forced_width,
         };
         let forced_height = match height {
             Some(height) if stretch_height => Some((height - margins.vertical()).max(0.0)),
@@ -4152,4 +4209,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         });
         (dx, dy)
     }
+}
+
+/// A track's percentage of `basis` in Chromium's layout unit, the percentage taken in floats as `MinimumValueForLength`
+/// takes it, as a box's (Edge 158 makes a `20%` column of 322 64.390625 wide, Taffy
+/// `grid_span_13_most_non_flex_with_minmax_indefinite`).
+fn track_percent(basis: f64, value: f64) -> f64 {
+    crate::flex::style::layout_unit(f64::from(basis as f32 * value as f32 / 100.0))
 }

@@ -1,7 +1,7 @@
 //! An element's `filter` (Filter Effects 1 §5) as the view draws it, ported from the C# host's `LilyFilters.cs` and FrogUI's
 //! `UIColorMatrix` (5e096178): its colour functions (invert, brightness, contrast, grayscale, sepia, saturate,
-//! hue-rotate) one matrix its layer goes through, its opacity() functions its layer's alpha, and what it lists that is
-//! not drawn (blur(), drop-shadow(), url()).
+//! hue-rotate) one matrix, blur() and drop-shadow() steps in their order (d44241af), its opacity() functions its
+//! layer's alpha, and what it lists that is not drawn (url()).
 
 /// A colour transform a layer's picture goes through: red, green and blue each a weighted sum of the three plus an
 /// offset, on straight colours in 0..1, the result clamped to 0..1; alpha untouched. Rows: red's, green's, blue's (the
@@ -11,6 +11,8 @@ pub struct ColorMatrix(pub [f32; 12]);
 
 impl ColorMatrix {
     pub const IDENTITY: ColorMatrix = ColorMatrix([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+    /// All zeros (C#'s default UIColorMatrix: a step that is no matrix).
+    pub const ZERO: ColorMatrix = ColorMatrix([0.0; 12]);
 
     pub fn is_identity(&self) -> bool {
         *self == Self::IDENTITY
@@ -58,22 +60,206 @@ impl ColorMatrix {
     }
 }
 
-/// An element's filter: its colour functions' matrix (None when there are none, or they leave colours as they are), its
-/// opacity() functions multiplied (1 without any), and the functions it lists that are not drawn, as the compile report
-/// names them.
+/// What one step of a filter does (FrogUI's `UIFilterOpKind`; the bundle's FILTER_STEPS kinds).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FilterOpKind {
+    /// Colours through a [`ColorMatrix`] (invert, brightness, contrast, grayscale, sepia, saturate, hue-rotate).
+    Matrix = 1,
+    /// A Gaussian blur of the picture (CSS blur()), its standard deviation in `sigma`.
+    Blur = 2,
+    /// The picture's alpha blurred, tinted, offset and laid under it (CSS drop-shadow()).
+    DropShadow = 3,
+    /// A text shadow (CSS text-shadow): as a drop shadow, but without the picture: the layer's picture becomes its
+    /// shadows (the text is drawn over them on its own). Text shadows next to one another all shadow the same picture,
+    /// stacked, the first on top.
+    TextShadow = 4,
+}
+
+/// One step of a parsed filter (the C# `LilyFilterStep`): lengths in CSS pixels; a shadow's colour None for currentcolor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FilterStep {
+    pub kind: FilterOpKind,
+    pub matrix: ColorMatrix,
+    pub sigma: f64,
+    pub dx: f64,
+    pub dy: f64,
+    pub rgba: Option<u32>,
+}
+
+/// One step of a node's filter (FrogUI's `UIFilterOp`): single precision, a shadow's colour resolved (straight
+/// 0xRRGGBBAA); a blur's and a shadow's `sigma` the Gaussian's standard deviation, not negative.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FilterOp {
+    pub kind: FilterOpKind,
+    pub matrix: ColorMatrix,
+    pub sigma: f32,
+    pub dx: f32,
+    pub dy: f32,
+    pub rgba: u32,
+}
+
+impl FilterOp {
+    pub fn colors(matrix: ColorMatrix) -> FilterOp {
+        FilterOp { kind: FilterOpKind::Matrix, matrix, sigma: 0.0, dx: 0.0, dy: 0.0, rgba: 0 }
+    }
+
+    pub fn blur(sigma: f32) -> FilterOp {
+        FilterOp { kind: FilterOpKind::Blur, matrix: ColorMatrix::ZERO, sigma: sigma.max(0.0), dx: 0.0, dy: 0.0, rgba: 0 }
+    }
+
+    pub fn drop_shadow(dx: f32, dy: f32, sigma: f32, rgba: u32) -> FilterOp {
+        FilterOp { kind: FilterOpKind::DropShadow, matrix: ColorMatrix::ZERO, sigma: sigma.max(0.0), dx, dy, rgba }
+    }
+
+    pub fn text_shadow(dx: f32, dy: f32, sigma: f32, rgba: u32) -> FilterOp {
+        FilterOp { kind: FilterOpKind::TextShadow, matrix: ColorMatrix::ZERO, sigma: sigma.max(0.0), dx, dy, rgba }
+    }
+
+    /// A shadow (drop or text): its silhouette tinted, blurred and offset.
+    pub fn is_shadow(&self) -> bool {
+        matches!(self.kind, FilterOpKind::DropShadow | FilterOpKind::TextShadow)
+    }
+}
+
+/// A node's filter (FrogUI's `UIFilter`): steps applied left to right, each to the picture the previous one made, as
+/// Chromium does. Colour matrices next to one another are one step (their product); an identity matrix and a blur of 0
+/// are no step. Empty for a filter that draws nothing but still makes a filtered layer (brightness(1), opacity()).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NodeFilter {
+    pub ops: Vec<FilterOp>,
+}
+
+impl NodeFilter {
+    pub fn new(ops: impl IntoIterator<Item = FilterOp>) -> NodeFilter {
+        let mut merged: Vec<FilterOp> = Vec::new();
+        for op in ops {
+            if op.kind == FilterOpKind::Matrix {
+                if op.matrix.is_identity() {
+                    continue;
+                }
+                if let Some(last) = merged.last()
+                    && last.kind == FilterOpKind::Matrix
+                {
+                    let product = last.matrix.then(&op.matrix);
+                    merged.pop();
+                    if !product.is_identity() {
+                        merged.push(FilterOp::colors(product));
+                    }
+                    continue;
+                }
+            } else if op.kind == FilterOpKind::Blur && op.sigma <= 0.0 {
+                continue;
+            }
+            merged.push(op);
+        }
+        NodeFilter { ops: merged }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ops.is_empty()
+    }
+
+    /// Whether it only changes colours (no blur, no shadow): then at most one step, a matrix.
+    pub fn is_color_only(&self) -> bool {
+        self.ops.iter().all(|op| op.kind == FilterOpKind::Matrix)
+    }
+
+    /// Its colour matrices multiplied, left to right (None when it has none; the identity kept): what a renderer that
+    /// cannot blur draws, and the whole filter when `is_color_only`.
+    pub fn color_matrix(&self) -> Option<ColorMatrix> {
+        let mut m: Option<ColorMatrix> = None;
+        for op in self.ops.iter().filter(|op| op.kind == FilterOpKind::Matrix) {
+            m = Some(match m {
+                Some(before) => before.then(&op.matrix),
+                None => op.matrix,
+            });
+        }
+        m
+    }
+
+    /// How far, in pixels at `scale` pixels a CSS pixel, its picture can reach past what was drawn (and what was drawn
+    /// that far away can reach in): three standard deviations a blur, a shadow's offset too (FrogUI's `UIFilter.Reach`).
+    /// The farthest of text shadows next to one another counts (they all shadow the same picture).
+    pub fn reach(&self, scale: f32) -> i32 {
+        let (mut reach, mut stacked) = (0, 0);
+        for (k, op) in self.ops.iter().enumerate() {
+            if op.kind == FilterOpKind::Matrix {
+                continue;
+            }
+            let mut own = (3.0 * op.sigma * scale).ceil() as i32;
+            if op.is_shadow() {
+                own += (op.dx.abs().max(op.dy.abs()) * scale).ceil() as i32;
+            }
+            if op.kind != FilterOpKind::TextShadow {
+                reach += own;
+                continue;
+            }
+            stacked = stacked.max(own);
+            if self.ops.get(k + 1).is_none_or(|next| next.kind != FilterOpKind::TextShadow) {
+                (reach, stacked) = (reach + stacked, 0);
+            }
+        }
+        reach
+    }
+}
+
+/// An element's filter (the C# `LilyFilter`, d44241af): its functions left to right, each on the picture the previous
+/// one made, as Chromium applies them. Colour functions next to one another are one matrix; blur() a Gaussian blur;
+/// drop-shadow() the picture's alpha blurred, tinted, offset and laid under it; its opacity() functions its layer's alpha
+/// (they commute with the rest). url() is not drawn.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Filter {
-    pub matrix: Option<ColorMatrix>,
+    /// Its steps, left to right (empty when it only fades).
+    pub steps: Vec<FilterStep>,
+    /// Its opacity() functions multiplied (1 without any).
     pub opacity: f64,
+    /// The functions it lists that are not drawn, as the compile report names them.
     pub not_drawn: Option<String>,
+    /// Whether it lists a function the view draws (a colour function, blur(), drop-shadow() or opacity()), even one that
+    /// changes nothing (brightness(1), blur(0)): its element is then a filtered layer, whose text Edge draws in grayscale.
+    pub drawn: bool,
 }
 
 impl Filter {
+    /// Its colour functions multiplied, left to right (None when there are none, or they leave colours as they are).
+    pub fn matrix(&self) -> Option<ColorMatrix> {
+        let mut m: Option<ColorMatrix> = None;
+        for step in self.steps.iter().filter(|s| s.kind == FilterOpKind::Matrix) {
+            m = Some(match m {
+                Some(before) => before.then(&step.matrix),
+                None => step.matrix,
+            });
+        }
+        m.filter(|m| !m.is_identity())
+    }
+
+    /// The filter the view draws (None when it draws nothing but an alpha): a shadow without a colour in
+    /// `current_color`, the element's colour.
+    pub fn to_filter(&self, current_color: u32) -> Option<NodeFilter> {
+        if self.steps.is_empty() {
+            return None;
+        }
+        let filter = NodeFilter::new(self.steps.iter().map(|s| match s.kind {
+            FilterOpKind::Matrix => FilterOp::colors(s.matrix),
+            FilterOpKind::Blur => FilterOp::blur(s.sigma as f32),
+            FilterOpKind::DropShadow | FilterOpKind::TextShadow => {
+                FilterOp::drop_shadow(s.dx as f32, s.dy as f32, s.sigma as f32, s.rgba.unwrap_or(current_color))
+            }
+        }));
+        (!filter.is_empty()).then_some(filter)
+    }
+
     /// A filter list (lower case, its custom properties substituted; not `none`); None when it is not one (the
-    /// declaration is then invalid: an unknown function, a negative amount, a length where an amount goes).
-    pub fn parse(value: &str) -> Option<Filter> {
+    /// declaration is then invalid). Lengths (blur(), drop-shadow()) read by `length`, colours by `color` (Some(None)
+    /// for currentcolor); `Filter::parse` reads pixels and zero, and the compiler's colours.
+    pub fn parse_with(
+        value: &str,
+        length: &mut dyn FnMut(&str) -> Option<f64>,
+        color: &mut dyn FnMut(&str) -> Option<Option<u32>>,
+    ) -> Option<Filter> {
         let b = value.as_bytes();
-        let (mut matrix, mut opacity, mut not_drawn): (Option<ColorMatrix>, f64, Vec<String>) = (None, 1.0, Vec::new());
+        let (mut steps, mut opacity, mut not_drawn): (Vec<FilterStep>, f64, Vec<String>) = (Vec::new(), 1.0, Vec::new());
         let (mut i, mut functions) = (0usize, 0usize);
         loop {
             while i < value.len() && value[i..].starts_with(char::is_whitespace) {
@@ -102,8 +288,25 @@ impl Filter {
             i = close + 1;
             functions += 1;
             let step = match name {
-                "blur" | "drop-shadow" | "url" => {
+                "url" => {
                     not_drawn.push(format!("filter: {name}()"));
+                    continue;
+                }
+                "blur" => {
+                    // blur(<length>?): its standard deviation, 0 when left out; not negative, no percentage.
+                    let mut sigma = 0.0;
+                    if !args.is_empty() {
+                        let px = length(args)?;
+                        if px < 0.0 || px.is_nan() {
+                            return None;
+                        }
+                        sigma = px;
+                    }
+                    steps.push(FilterStep { kind: FilterOpKind::Blur, matrix: ColorMatrix::ZERO, sigma, dx: 0.0, dy: 0.0, rgba: None });
+                    continue;
+                }
+                "drop-shadow" => {
+                    steps.push(drop_shadow(args, length, color)?);
                     continue;
                 }
                 "opacity" => {
@@ -125,17 +328,17 @@ impl Filter {
                 "hue-rotate" => hue_rotate(angle(args)?),
                 _ => return None,
             };
-            matrix = Some(match matrix {
-                Some(before) => before.then(&step),
-                None => step,
-            });
+            // Next to the previous colour function: one matrix (clamped once, at the end).
+            match steps.last_mut() {
+                Some(last) if last.kind == FilterOpKind::Matrix => last.matrix = last.matrix.then(&step),
+                _ => steps.push(FilterStep { kind: FilterOpKind::Matrix, matrix: step, sigma: 0.0, dx: 0.0, dy: 0.0, rgba: None }),
+            }
         }
         if functions == 0 {
             return None;
         }
-        if matrix.is_some_and(|m| m.is_identity()) {
-            matrix = None;
-        }
+        steps.retain(|s| !(s.kind == FilterOpKind::Matrix && s.matrix.is_identity() || s.kind == FilterOpKind::Blur && s.sigma == 0.0));
+        let drawn = functions > not_drawn.len();
         // Each name once, in the order first listed (LINQ's Distinct).
         let mut distinct: Vec<String> = Vec::new();
         for n in not_drawn {
@@ -143,8 +346,79 @@ impl Filter {
                 distinct.push(n);
             }
         }
-        Some(Filter { matrix, opacity, not_drawn: (!distinct.is_empty()).then(|| distinct.join(", ")) })
+        Some(Filter { steps, opacity, not_drawn: (!distinct.is_empty()).then(|| distinct.join(", ")), drawn })
     }
+
+    /// A filter list with lengths in pixels and zero only, colours as the compiler reads them.
+    pub fn parse(value: &str) -> Option<Filter> {
+        Filter::parse_with(value, &mut pixels_only, &mut |token| crate::compiler::paint::try_color(token))
+    }
+}
+
+/// drop-shadow(<color>? && <length>{2,3}): its offset, its standard deviation (not negative, 0 when left out), its colour
+/// (currentcolor when left out). Filter Effects 1 §13: as box-shadow, the optional third length the standard deviation.
+fn drop_shadow(
+    args: &str,
+    length: &mut dyn FnMut(&str) -> Option<f64>,
+    color: &mut dyn FnMut(&str) -> Option<Option<u32>>,
+) -> Option<FilterStep> {
+    let mut lengths: Vec<f64> = Vec::new();
+    let mut rgba: Option<u32> = None;
+    let mut colored = false;
+    // The lengths run together: the colour before them all or after them all.
+    let mut lengths_before_color = 0;
+    for token in shadow_tokens(args) {
+        if let Some(px) = length(&token) {
+            if colored && lengths_before_color > 0 {
+                return None;
+            }
+            lengths.push(px);
+            continue;
+        }
+        if colored {
+            return None;
+        }
+        if token == "currentcolor" {
+            rgba = None;
+        } else {
+            rgba = color(&token)?;
+        }
+        (colored, lengths_before_color) = (true, lengths.len());
+    }
+    if lengths.len() < 2 || lengths.len() > 3 || lengths.len() == 3 && (lengths[2] < 0.0 || lengths[2].is_nan()) {
+        return None;
+    }
+    let sigma = if lengths.len() == 3 { lengths[2] } else { 0.0 };
+    Some(FilterStep { kind: FilterOpKind::DropShadow, matrix: ColorMatrix::ZERO, sigma, dx: lengths[0], dy: lengths[1], rgba })
+}
+
+/// Lengths without a compiler: pixels and zero.
+fn pixels_only(token: &str) -> Option<f64> {
+    if matches!(token, "0" | "+0" | "-0") {
+        return Some(0.0);
+    }
+    crate::number::parse_double(token.strip_suffix("px")?)
+}
+
+/// Whitespace-separated tokens, a parenthesised group (rgba(0, 0, 0, .5)) kept whole (the C# filter's `Tokens`).
+fn shadow_tokens(value: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let (mut depth, mut start): (i32, Option<usize>) = (0, None);
+    for (k, ch) in value.char_indices().chain(std::iter::once((value.len(), ' '))) {
+        if ch == '(' {
+            depth += 1;
+        } else if ch == ')' {
+            depth -= 1;
+        }
+        if ch.is_whitespace() && depth <= 0 {
+            if let Some(s) = start.take() {
+                tokens.push(value[s..k].to_string());
+            }
+        } else if start.is_none() {
+            start = Some(k);
+        }
+    }
+    tokens
 }
 
 // An amount: a number or a percentage, 1 when left out; None when negative or not one. Those of invert, grayscale,
@@ -233,39 +507,69 @@ mod tests {
         r << 24 | g << 16 | b << 8 | 0xFF
     }
 
-    // The C# host's FilterTests (5e096178), the parser's cases.
+    // The C# host's FilterTests (5e096178, d44241af, e7a4bfaa), the parser's cases.
     #[test]
     fn the_colour_functions_are_one_matrix_in_their_order() {
         let invert = Filter::parse("invert(1)").unwrap();
-        assert_eq!(invert.matrix.unwrap().apply(rgb(0, 100, 255)), rgb(255, 155, 0));
+        assert_eq!(invert.matrix().unwrap().apply(rgb(0, 100, 255)), rgb(255, 155, 0));
         assert_eq!(invert.opacity, 1.0);
         // Bootstrap's --bs-btn-close-white-filter: a dark cross made white.
         let white = Filter::parse("invert(1) grayscale(100%) brightness(200%)").unwrap();
-        assert_eq!(white.matrix.unwrap().apply(rgb(0, 0, 0)), rgb(255, 255, 255));
+        assert_eq!(white.matrix().unwrap().apply(rgb(0, 0, 0)), rgb(255, 255, 255));
         // Amounts over 100% clamped where the function says so (invert), kept where it does not (brightness).
-        assert_eq!(Filter::parse("invert(1)").unwrap().matrix, Filter::parse("invert(250%)").unwrap().matrix);
-        assert_eq!(Filter::parse("brightness(3)").unwrap().matrix.unwrap().apply(rgb(50, 50, 50)), rgb(150, 150, 150));
+        assert_eq!(Filter::parse("invert(1)").unwrap().matrix(), Filter::parse("invert(250%)").unwrap().matrix());
+        assert_eq!(Filter::parse("brightness(3)").unwrap().matrix().unwrap().apply(rgb(50, 50, 50)), rgb(150, 150, 150));
         // Left out, an amount is 1 (hue-rotate's angle 0).
-        assert_eq!(Filter::parse("grayscale(1)").unwrap().matrix, Filter::parse("grayscale()").unwrap().matrix);
-        assert_eq!(Filter::parse("hue-rotate()").unwrap().matrix, None);
+        assert_eq!(Filter::parse("grayscale(1)").unwrap().matrix(), Filter::parse("grayscale()").unwrap().matrix());
+        assert_eq!(Filter::parse("hue-rotate()").unwrap().matrix(), None);
         // A half turn of hue: red goes towards cyan.
-        let turned = Filter::parse("hue-rotate(0.5turn)").unwrap().matrix.unwrap().apply(rgb(255, 0, 0));
+        let turned = Filter::parse("hue-rotate(0.5turn)").unwrap().matrix().unwrap().apply(rgb(255, 0, 0));
         assert!(turned >> 24 < 60 && (turned >> 16) & 0xFF > 80 && (turned >> 8) & 0xFF > 80, "{turned:08x}");
-        assert_eq!(Filter::parse("hue-rotate(180deg)").unwrap().matrix, Filter::parse("hue-rotate(0.5turn)").unwrap().matrix);
+        assert_eq!(Filter::parse("hue-rotate(180deg)").unwrap().matrix(), Filter::parse("hue-rotate(0.5turn)").unwrap().matrix());
     }
 
     #[test]
-    fn opacity_is_an_alpha_and_what_is_not_drawn_is_named() {
+    fn opacity_is_an_alpha_blur_and_shadow_are_steps_and_url_is_not_drawn() {
         let f = Filter::parse("opacity(50%) blur(2px) opacity(0.5) drop-shadow(0 0 2px rgb(0 0 0 / 50%))").unwrap();
         assert!((f.opacity - 0.25).abs() < 1e-6);
-        assert_eq!(f.matrix, None);
-        assert_eq!(f.not_drawn.as_deref(), Some("filter: blur(), filter: drop-shadow()"));
+        assert_eq!(f.matrix(), None);
+        assert_eq!(f.not_drawn, None);
+        let kinds: Vec<_> = f.steps.iter().map(|s| (s.kind, s.sigma, s.rgba)).collect();
+        assert_eq!(kinds, [(FilterOpKind::Blur, 2.0, None), (FilterOpKind::DropShadow, 2.0, Some(0x00000080))]);
+        assert_eq!(Filter::parse("url(#glow) invert(1)").unwrap().not_drawn.as_deref(), Some("filter: url()"));
+    }
+
+    #[test]
+    fn the_steps_keep_their_order_and_colour_functions_together_are_one() {
+        let f = Filter::parse("blur(2px) invert(1) drop-shadow(red 1px 2px) grayscale(1) sepia(1) blur(0)").unwrap();
+        let kinds: Vec<_> = f.steps.iter().map(|s| s.kind).collect();
+        assert_eq!(kinds, [FilterOpKind::Blur, FilterOpKind::Matrix, FilterOpKind::DropShadow, FilterOpKind::Matrix]);
+        // The colour after the lengths or before them; no standard deviation is 0; currentcolor is the element's.
+        let shadow = f.steps[2];
+        assert_eq!((shadow.dx, shadow.dy, shadow.sigma, shadow.rgba), (1.0, 2.0, 0.0, Some(0xFF0000FF)));
+        assert_eq!(f.steps[2], Filter::parse("drop-shadow(1px 2px red)").unwrap().steps[0]);
+        let drawn = Filter::parse("drop-shadow(1px 2px 3px)").unwrap().to_filter(0x336699FF).unwrap();
+        assert_eq!(drawn.ops[0], FilterOp::drop_shadow(1.0, 2.0, 3.0, 0x336699FF));
+        // Colours only: one matrix step, the whole filter its colour matrix.
+        assert!(Filter::parse("invert(1) grayscale(1)").unwrap().to_filter(0).unwrap().is_color_only());
+        assert_eq!(Filter::parse("blur(0) opacity(0.5)").unwrap().to_filter(0), None);
     }
 
     #[test]
     fn a_value_that_is_not_a_filter_list_is_invalid() {
-        for value in ["invert(-1)", "brightness(2px)", "sparkle(1)", "invert(1", "hue-rotate(30)"] {
+        for value in [
+            "invert(-1)", "brightness(2px)", "sparkle(1)", "invert(1", "hue-rotate(30)", "blur(-1px)", "blur(10%)", "blur(2)",
+            "drop-shadow(1px)", "drop-shadow(1px red 2px)", "drop-shadow(1px 2px -3px)", "drop-shadow(1px 2px 3px 4px)",
+            "drop-shadow(red blue 1px 2px)",
+        ] {
             assert_eq!(Filter::parse(value), None, "{value}");
         }
+    }
+
+    #[test]
+    fn a_filter_that_changes_no_colour_still_draws() {
+        assert!(Filter::parse("brightness(1)").unwrap().drawn);
+        assert!(Filter::parse("blur(2px)").unwrap().drawn);
+        assert!(!Filter::parse("url(#nothing)").unwrap().drawn);
     }
 }

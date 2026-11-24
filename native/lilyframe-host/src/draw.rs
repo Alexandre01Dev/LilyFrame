@@ -37,8 +37,9 @@ impl Rect {
     }
 }
 
-/// A layer's colour matrix (CSS's filter functions), as the compiler builds it.
-pub use lilyframe_compiler::filter::ColorMatrix;
+/// A layer's colour matrix (CSS's filter functions) and filter (its steps: matrices, blurs, drop shadows), as the
+/// compiler builds them.
+pub use lilyframe_compiler::filter::{ColorMatrix, FilterOp, FilterOpKind, NodeFilter};
 
 /// The kinds the renderer knows (the `ui` shader's modes 2, 3, 0 and 1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,12 +58,15 @@ pub enum ItemKind {
     LayerBegin = 4,
     /// The layer opened last closes (`DrawList::pop_layer`). Not a quad.
     LayerEnd = 5,
+    /// Inside a layer opened with `DrawList::push_mask_layer` (`begin_masked_content`): what was drawn in it before is
+    /// the mask (glyphs as coverage, a picture's alpha), what follows to its end is shown only through it. Not a quad.
+    LayerMask = 6,
 }
 
 impl ItemKind {
     /// A layer's mark rather than a quad.
     pub fn is_layer_mark(self) -> bool {
-        matches!(self, ItemKind::LayerBegin | ItemKind::LayerEnd)
+        matches!(self, ItemKind::LayerBegin | ItemKind::LayerEnd | ItemKind::LayerMask)
     }
 }
 
@@ -101,9 +105,12 @@ pub struct DrawList {
     /// Layers open, and whether one was pushed since the list was cleared.
     layers: u32,
     pub has_layers: bool,
-    /// The colour matrices of the layers pushed with one (`push_layer_filtered`): a LayerBegin's `texture` - 1 indexes
-    /// them (0: none), as FrogUI's DrawList.LayerFilters.
-    pub filters: Vec<lilyframe_compiler::filter::ColorMatrix>,
+    /// The filters of the layers pushed with one (`push_layer_filtered`): a LayerBegin's `texture` - 1 indexes them (0:
+    /// none), as FrogUI's DrawList.LayerFilters.
+    pub filters: Vec<NodeFilter>,
+    /// Whether each open layer was pushed with a filter (an empty one included), and how many of them are open.
+    layer_filtered: Vec<bool>,
+    filtered_layers: u32,
 }
 
 impl DrawList {
@@ -119,6 +126,8 @@ impl DrawList {
             layers: 0,
             has_layers: false,
             filters: Vec::new(),
+            layer_filtered: Vec::new(),
+            filtered_layers: 0,
         }
     }
 
@@ -133,6 +142,15 @@ impl DrawList {
         self.layers = 0;
         self.has_layers = false;
         self.filters.clear();
+        self.layer_filtered.clear();
+        self.filtered_layers = 0;
+    }
+
+    /// Whether what is drawn now is inside a layer pushed with a filter, an empty one included (CSS's filter, any function):
+    /// Edge draws the text of such a layer in grayscale, where group opacity alone keeps its subpixel text (FrogUI's
+    /// DrawList.InFilteredLayer, e7a4bfaa).
+    pub fn in_filtered_layer(&self) -> bool {
+        self.filtered_layers > 0
     }
 
     /// Draws what follows, until `pop_layer`, as one picture laid over what is under it at `alpha` (CSS's group opacity):
@@ -143,15 +161,21 @@ impl DrawList {
         self.push_layer_filtered(alpha, None);
     }
 
-    /// `push_layer` with the picture through a colour matrix (CSS's filter functions): its items' colours go through it
-    /// when the layer is folded into them, its target when it is drawn into one (an image's pixels cannot be folded: a
-    /// layer holding one needs a target, and an engine that composes through a matrix). FrogUI's
-    /// DrawList.PushLayer(alpha, filter).
-    pub fn push_layer_filtered(&mut self, alpha: f32, filter: Option<lilyframe_compiler::filter::ColorMatrix>) {
+    /// `push_layer` with the picture through a filter (CSS's filter list): a colour matrix goes into its items' colours
+    /// when the layer is folded into them, into its target when it is drawn into one (an image's pixels cannot be folded:
+    /// a layer holding one needs a target, and an engine that composes through a matrix); a blur or a drop shadow draws
+    /// the layer into a target grown by how far they reach and filters that picture step by step (on an engine without
+    /// the blur pass, UI shader mode 8, only its colours). FrogUI's DrawList.PushLayer(alpha, UIFilter).
+    pub fn push_layer_filtered(&mut self, alpha: f32, filter: Option<&NodeFilter>) {
         let mut filter_index = 0u32;
-        if let Some(m) = filter.filter(|m| !m.is_identity()) {
-            self.filters.push(m);
+        let drawn = |f: &&NodeFilter| !f.is_empty() && !(f.is_color_only() && f.color_matrix().is_none_or(|m| m.is_identity()));
+        if let Some(f) = filter.filter(drawn) {
+            self.filters.push(f.clone());
             filter_index = self.filters.len() as u32;
+        }
+        self.layer_filtered.push(filter.is_some());
+        if filter.is_some() {
+            self.filtered_layers += 1;
         }
         self.has_layers = true;
         self.layers += 1;
@@ -170,12 +194,42 @@ impl DrawList {
         });
     }
 
+    /// CSS's background-clip: text and mask-image: a layer whose picture is what is drawn after `begin_masked_content` (an
+    /// element's background), shown only through what is drawn before it (its text's glyphs in white, drawn with the
+    /// black text's coverage table; a mask's picture in white, its alpha the coverage), as Chromium paints the background
+    /// and then the text in black with destination-in. The renderer draws it into a target: the mask first, then what
+    /// follows multiplied by it (engine blend mode 2). Close it with `pop_layer` (FrogUI's DrawList.PushMaskLayer,
+    /// 3fd9d1de).
+    pub fn push_mask_layer(&mut self) {
+        self.push_layer_filtered(1.0, None);
+    }
+
+    /// What follows, to the mask layer's end, is shown only through what was drawn in it before.
+    pub fn begin_masked_content(&mut self) {
+        let (clip, matrix) = (self.current, (self.current_matrix + 1) as u32);
+        self.items.push(Item {
+            kind: ItemKind::LayerMask,
+            rgba: 0,
+            rect: Rect::default(),
+            uv: Rect::default(),
+            radius: 0.0,
+            bottom_radius: 0.0,
+            thickness: 0.0,
+            texture: 0,
+            clip,
+            matrix,
+        });
+    }
+
     /// Closes the layer opened last.
     pub fn pop_layer(&mut self) {
         if self.layers == 0 {
             return;
         }
         self.layers -= 1;
+        if self.layer_filtered.pop() == Some(true) {
+            self.filtered_layers -= 1;
+        }
         let (clip, matrix) = (self.current, (self.current_matrix + 1) as u32);
         self.items.push(Item {
             kind: ItemKind::LayerEnd,
@@ -363,15 +417,16 @@ mod tests {
     fn a_filtered_layer_names_its_matrix_and_an_identity_none() {
         let mut list = DrawList::new();
         let invert = ColorMatrix::linear(-1.0, 1.0);
-        list.push_layer_filtered(0.5, Some(invert));
+        let filter = |m: ColorMatrix| NodeFilter { ops: vec![FilterOp::colors(m)] };
+        list.push_layer_filtered(0.5, Some(&filter(invert)));
         list.pop_layer();
-        list.push_layer_filtered(1.0, Some(ColorMatrix::IDENTITY));
+        list.push_layer_filtered(1.0, Some(&filter(ColorMatrix::IDENTITY)));
         list.pop_layer();
         list.push_layer(0.25);
         list.pop_layer();
         let begins: Vec<&Item> = list.items.iter().filter(|i| i.kind == ItemKind::LayerBegin).collect();
         assert_eq!(begins.iter().map(|i| i.texture).collect::<Vec<_>>(), [1, 0, 0]);
-        assert_eq!(list.filters, [invert]);
+        assert_eq!(list.filters, [filter(invert)]);
         assert_eq!(invert.apply(0x0064FFFF), 0xFF9B00FF);
         list.clear();
         assert!(list.filters.is_empty());

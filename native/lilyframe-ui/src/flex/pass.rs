@@ -51,6 +51,9 @@ const CONTENT: u8 = 1 << 2;
 /// than from its style: a block box sized by its parent (a stretched flex item) gives it to its children's
 /// percentages.
 const KNOWN_HEIGHT: u8 = 1 << 3;
+/// The `known_height` of a content size measured with the box's own height indefinite for its children's percentages,
+/// whatever its style says (NaN: no inner height; its own key).
+const OWN_HEIGHT_INDEFINITE: Option<f64> = Some(f64::NAN);
 /// Layout cache keys with this bit are for a block box whose vertical margins may collapse with its children's.
 const COLLAPSE: u16 = 1 << 6;
 /// Layout cache keys with this bit are for the layout root, the containing block of last resort.
@@ -68,6 +71,11 @@ pub(crate) trait LayoutSource {
     fn is_measured(&self, node: u32) -> bool;
     /// Whether a node is replaced content (an image, a canvas), not text or a container.
     fn is_replaced(&self, _node: u32) -> bool {
+        false
+    }
+    /// Whether a node is the containing block of its absolute and fixed descendants without being positioned: a box
+    /// with a transformation (CSS Transforms 1 §2).
+    fn contains_positioned(&self, _node: u32) -> bool {
         false
     }
     /// A node's grid strings (`crate::grid`'s syntax): a grid container's track lists, template areas and auto
@@ -152,7 +160,7 @@ struct ContainingBlock {
     height: f64,
     left: f64,
     top: f64,
-    /// The root: it lays out the fixed boxes too.
+    /// It lays out the fixed boxes too: the root, or a box with a transformation (`contains_fixed`).
     root: bool,
 }
 
@@ -1388,12 +1396,23 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         reads
     }
 
-    /// Whether `node` is the containing block of its absolute descendants: a positioned box, or the root.
+    /// Whether `node` is the containing block of its absolute descendants: a positioned box, the root, or a box with
+    /// a transformation.
+    #[inline(never)]
     fn contains_absolutes(&self, node: u32, style: &Style) -> bool {
         // A frame root keeps its absolute boxes in its own frame.
         style.position != Position::Static
             || node == self.root
             || (!self.uniform && self.source.writing_root(self.source_of(node)))
+            || self.source.contains_positioned(self.source_of(node))
+    }
+
+    /// Whether `node` is the containing block of its fixed descendants: the root, or a box with a transformation
+    /// (CSS Transforms 1 §2; Edge 158 places a `position: fixed; top: 0; left: 0` child of a `transform: scale(1)`
+    /// box at that box's padding box, WPT css-overflow `line-clamp/line-clamp-with-fixed-pos-005`).
+    #[inline(never)]
+    fn contains_fixed(&self, node: u32) -> bool {
+        node == self.root || self.source.contains_positioned(self.source_of(node))
     }
 
     /// How far a measured leaf's content reaches across, from its border box's left, when it is wider than its content
@@ -1594,15 +1613,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let limit_height = limit_height.filter(|_| forced_height.is_none());
         // The containing block's size only resolves the box's own percentages (its children see the box's inner
         // size): a box without them has the same layout in every containing block, and one cache entry for all.
-        let style = self.style(node);
-        let (bits, present) = key([
-            cb_width.filter(|_| percent_of_width(&style) || reads_room(&style, true)),
-            cb_height.filter(|_| percent_of_height(&style) || reads_room(&style, false)),
-            forced_width,
-            forced_height,
-            limit_width,
-            limit_height,
-        ]);
+        let (bits, present, based) = self.layout_key(
+            node,
+            (cb_width, cb_height),
+            (forced_width, forced_height),
+            (limit_width, limit_height),
+        );
         let mut present = u16::from(present);
         if collapse {
             present |= COLLAPSE;
@@ -1617,18 +1633,6 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // time (`float.rs`).
         let around = matches!(self.shared, Some((shared, space))
             if shared == node && self.ws.exclusions.len() > space.base);
-        // An orthogonal root's percentage margins and padding read a basis the key does not hold.
-        let based = self.basis.is_some_and(|(root, _)| root == node)
-            && (style
-                .margin
-                .lengths()
-                .into_iter()
-                .any(|length| matches!(length, Length::Percent(_)))
-                || style
-                    .padding
-                    .lengths()
-                    .into_iter()
-                    .any(|length| matches!(length, Length::Percent(_))));
         // A subgrid lays out in its parent's tracks, which the key does not hold.
         // A box in a line clamp's formatting context ends where its lines run out, which the key does not hold.
         // So does a box whose content height its keyword height limit is measuring: laid out without those limits.
@@ -1674,6 +1678,172 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         })?;
         self.heads_mut(node).layout = index as u32;
         Ok(record)
+    }
+
+    /// A box's sizes through its ratio (CSS Sizing 4 §5): its fit-content width first when its content sizes it, then
+    /// the size of an automatic axis from the other's, and whether its height is its ratio's. Out of `compute_core`'s
+    /// frame, which recurses once per tree level.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn ratio_sizes(
+        &mut self,
+        node: u32,
+        depth: usize,
+        style: &Style,
+        (mut width, mut height): (Option<f64>, Option<f64>),
+        (cb_width, cb_height): (Option<f64>, Option<f64>),
+        (extra_width, extra_height): (f64, f64),
+        limit_width: Option<f64>,
+    ) -> Result<(Option<f64>, Option<f64>, bool), PassError> {
+        // A box with a ratio that its content sizes (shrink-to-fit: a float, an absolute or inline-level box, the item
+        // of a flex column or a grid that does not stretch it) has its fit-content width first, so that its automatic
+        // height is its ratio's, its height's limits bounding that width through the ratio (CSS Sizing 4 §5.1; Edge
+        // 158: a float with `aspect-ratio: 2` around 101 of content is 101 x 50.5, its children's percentage heights
+        // resolving against that; with `max-height: 20px` 40 x 20; Taffy `aspect_ratio_flex_column_fill_max_width`).
+        if width.is_none()
+            && height.is_none()
+            && style.aspect_ratio.is_some()
+            && style.display != Display::Table
+            && !(style.inline && style.display == Display::Block)
+            && self.measuring != node
+            && !self.is_measured(node)
+        {
+            width = Some(self.fit_content_width(
+                node,
+                depth,
+                (cb_width, cb_height),
+                extra_width + scroll_gutter(&style),
+                limit_width,
+            )?);
+        }
+        let mut ratio_height = false;
+        if let Some(ratio) = style.aspect_ratio {
+            // A size the parent gave (stretch, fill, shrink-to-fit) to an axis whose own size is auto, with the other
+            // axis indefinite: the other axis's limits, through the ratio, bound it first. Not a flexed main size: the
+            // flex layout bounded it already when its basis was the content (Edge 158, WPT css-flexbox
+            // `image-as-flexitem-size-005`: an image with `flex: 1` and `max-height: 10px` in 40 is 40 x 10).
+            match (width, height) {
+                (Some(value), None)
+                    if self.flexed != node && dimension(style.width, cb_width, extra_width, &style).is_none() =>
+                {
+                    let limits = transferred_limits(
+                        &style,
+                        true,
+                        ratio,
+                        cb_height,
+                        extra_height,
+                        extra_width,
+                    );
+                    width = Some(clamp_dimension(
+                        limits.clamp(value),
+                        &style,
+                        true,
+                        cb_width,
+                        extra_width,
+                    ));
+                }
+                (None, Some(value))
+                    if self.flexed != node && dimension(style.height, cb_height, extra_height, &style).is_none() =>
+                {
+                    let limits = transferred_limits(
+                        &style,
+                        false,
+                        ratio,
+                        cb_width,
+                        extra_width,
+                        extra_height,
+                    );
+                    height = Some(clamp_dimension(
+                        limits.clamp(value),
+                        &style,
+                        false,
+                        cb_height,
+                        extra_height,
+                    ));
+                }
+                _ => {}
+            }
+            match (width, height) {
+                (Some(value), None) => {
+                    height = Some(transfer(
+                        value,
+                        extra_width,
+                        extra_height,
+                        ratio,
+                        true,
+                        style.box_sizing,
+                    ));
+                    ratio_height = style.min_height.is_auto() && !scroll_container(&style);
+                }
+                (None, Some(value)) => {
+                    width = Some(transfer(
+                        value,
+                        extra_height,
+                        extra_width,
+                        ratio,
+                        false,
+                        style.box_sizing,
+                    ));
+                }
+                _ => {}
+            }
+        }
+        Ok((width, height, ratio_height))
+    }
+
+    /// The border-box width `node`'s content gives it within `limit` (shrink-to-fit, CSS 2.1 §10.3.5): its max-content
+    /// width, or the limit within its min-content and max-content widths. Out of `compute_core`'s frame, which recurses.
+    #[inline(never)]
+    fn fit_content_width(
+        &mut self,
+        node: u32,
+        depth: usize,
+        (cb_width, cb_height): (Option<f64>, Option<f64>),
+        inset: f64,
+        limit: Option<f64>,
+    ) -> Result<f64, PassError> {
+        let max = self.intrinsic_content(node, depth, true, false, cb_width, cb_height, None)? + inset;
+        Ok(match limit {
+            Some(limit) if limit < max => f64::max(
+                limit,
+                self.intrinsic_content(node, depth, true, true, cb_width, cb_height, None)? + inset,
+            ),
+            _ => max,
+        })
+    }
+
+    /// A layout's cache key from its box's style: the sizes that change it, and whether the box is an orthogonal root
+    /// whose percentage margins and padding read a basis the key does not hold. Out of `compute`'s frame, which every
+    /// tree level holds (a style is 560 bytes).
+    #[inline(never)]
+    fn layout_key(
+        &self,
+        node: u32,
+        (cb_width, cb_height): (Option<f64>, Option<f64>),
+        (forced_width, forced_height): (Option<f64>, Option<f64>),
+        (limit_width, limit_height): (Option<f64>, Option<f64>),
+    ) -> ([u64; 6], u8, bool) {
+        let style = self.style(node);
+        let (bits, present) = key([
+            cb_width.filter(|_| percent_of_width(&style) || reads_room(&style, true)),
+            cb_height.filter(|_| percent_of_height(&style) || reads_room(&style, false)),
+            forced_width,
+            forced_height,
+            limit_width,
+            limit_height,
+        ]);
+        let based = self.basis.is_some_and(|(root, _)| root == node)
+            && (style
+                .margin
+                .lengths()
+                .into_iter()
+                .any(|length| matches!(length, Length::Percent(_)))
+                || style
+                    .padding
+                    .lengths()
+                    .into_iter()
+                    .any(|length| matches!(length, Length::Percent(_))));
+        (bits, present, based)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1766,78 +1936,16 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 extra_height,
             ));
         }
-        let mut ratio_height = false;
-        if let Some(ratio) = style.aspect_ratio {
-            // A size the parent gave (stretch, fill, shrink-to-fit) to an axis whose own size is auto, with the other
-            // axis indefinite: the other axis's limits, through the ratio, bound it first. Not a flexed main size: the
-            // flex layout bounded it already when its basis was the content (Edge 158, WPT css-flexbox
-            // `image-as-flexitem-size-005`: an image with `flex: 1` and `max-height: 10px` in 40 is 40 x 10).
-            match (width, height) {
-                (Some(value), None)
-                    if self.flexed != node && dimension(style.width, cb_width, extra_width, &style).is_none() =>
-                {
-                    let limits = transferred_limits(
-                        &style,
-                        true,
-                        ratio,
-                        cb_height,
-                        extra_height,
-                        extra_width,
-                    );
-                    width = Some(clamp_dimension(
-                        limits.clamp(value),
-                        &style,
-                        true,
-                        cb_width,
-                        extra_width,
-                    ));
-                }
-                (None, Some(value))
-                    if self.flexed != node && dimension(style.height, cb_height, extra_height, &style).is_none() =>
-                {
-                    let limits = transferred_limits(
-                        &style,
-                        false,
-                        ratio,
-                        cb_width,
-                        extra_width,
-                        extra_height,
-                    );
-                    height = Some(clamp_dimension(
-                        limits.clamp(value),
-                        &style,
-                        false,
-                        cb_height,
-                        extra_height,
-                    ));
-                }
-                _ => {}
-            }
-            match (width, height) {
-                (Some(value), None) => {
-                    height = Some(transfer(
-                        value,
-                        extra_width,
-                        extra_height,
-                        ratio,
-                        true,
-                        style.box_sizing,
-                    ));
-                    ratio_height = style.min_height.is_auto() && !scroll_container(&style);
-                }
-                (None, Some(value)) => {
-                    width = Some(transfer(
-                        value,
-                        extra_height,
-                        extra_width,
-                        ratio,
-                        false,
-                        style.box_sizing,
-                    ));
-                }
-                _ => {}
-            }
-        }
+        let ratio_height;
+        (width, height, ratio_height) = self.ratio_sizes(
+            node,
+            depth,
+            &style,
+            (width, height),
+            (cb_width, cb_height),
+            (extra_width, extra_height),
+            limit_width,
+        )?;
         if let Some(value) = width {
             width = Some(clamp_dimension(value, &style, true, cb_width, extra_width));
         }
@@ -2064,18 +2172,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         (right, bottom)
     }
 
-    /// `compute_core`'s box once its sizes are known: a measured leaf, a block or a flex container, with its
-    /// scrollbars' room; a measured leaf leaves `self.content` at its content's size.
-    #[allow(clippy::too_many_arguments)]
-    fn lay_out_box(
+    /// A measured leaf's record: its measurer's answer within its sizes and limits, its ratio, its baselines. Out of
+    /// `lay_out_box`'s frame, which every tree level holds.
+    #[inline(never)]
+    fn lay_out_leaf(
         &mut self,
         node: u32,
-        depth: usize,
         style: &Style,
         sizes: Sizing,
-        limit_width: Option<f64>,
-        limit_height: Option<f64>,
-        collapse: bool,
+        (limit_width, limit_height): (Option<f64>, Option<f64>),
     ) -> Result<u32, PassError> {
         let Sizing {
             cb_width,
@@ -2090,113 +2195,134 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             gutter_height,
             ..
         } = sizes;
-        let record = if self.is_measured(node) {
-            // The content box is what padding, border and scrollbars leave.
-            let (inset_width, inset_height) =
-                (extra_width + gutter_width, extra_height + gutter_height);
-            let request = MeasureRequest {
-                width: axis(width, limit_width, inset_width),
-                height: axis(height, limit_height, inset_height),
+        // The content box is what padding, border and scrollbars leave.
+        let (inset_width, inset_height) =
+            (extra_width + gutter_width, extra_height + gutter_height);
+        let request = MeasureRequest {
+            width: axis(width, limit_width, inset_width),
+            height: axis(height, limit_height, inset_height),
+        };
+        let mut content = self.measure(node, request)?;
+        // The request the content was last measured with.
+        let mut asked = request;
+        let measured_width = width.unwrap_or(content.width + inset_width);
+        let mut measured_height = height.unwrap_or(content.height + inset_height);
+        let mut measured_width =
+            clamp_dimension(measured_width, style, true, cb_width, extra_width);
+        if let (Some(ratio), None, None) = (style.aspect_ratio, width, height) {
+            let limits =
+                transferred_limits(style, true, ratio, cb_height, extra_height, extra_width);
+            measured_width = clamp_dimension(
+                limits.clamp(measured_width),
+                style,
+                true,
+                cb_width,
+                extra_width,
+            );
+        }
+        measured_height =
+            clamp_dimension(measured_height, style, false, cb_height, extra_height);
+        // Max-width can constrain an initially unbounded leaf. Remeasure wrapping text at that width.
+        if width.is_none() && measured_width < content.width + inset_width - EPSILON {
+            let exact = MeasureAxis::new(
+                MeasureMode::Exactly,
+                (measured_width - inset_width).max(0.0),
+            );
+            asked = MeasureRequest {
+                width: exact,
+                ..request
             };
-            let mut content = self.measure(node, request)?;
-            // The request the content was last measured with.
-            let mut asked = request;
-            let measured_width = width.unwrap_or(content.width + inset_width);
-            let mut measured_height = height.unwrap_or(content.height + inset_height);
-            let mut measured_width =
-                clamp_dimension(measured_width, style, true, cb_width, extra_width);
-            if let (Some(ratio), None, None) = (style.aspect_ratio, width, height) {
-                let limits =
-                    transferred_limits(style, true, ratio, cb_height, extra_height, extra_width);
-                measured_width = clamp_dimension(
-                    limits.clamp(measured_width),
+            content = self.measure(node, asked)?;
+            if height.is_none() {
+                measured_height = clamp_dimension(
+                    content.height + inset_height,
                     style,
-                    true,
-                    cb_width,
-                    extra_width,
-                );
-            }
-            measured_height =
-                clamp_dimension(measured_height, style, false, cb_height, extra_height);
-            // Max-width can constrain an initially unbounded leaf. Remeasure wrapping text at that width.
-            if width.is_none() && measured_width < content.width + inset_width - EPSILON {
-                let exact = MeasureAxis::new(
-                    MeasureMode::Exactly,
-                    (measured_width - inset_width).max(0.0),
-                );
-                asked = MeasureRequest {
-                    width: exact,
-                    ..request
-                };
-                content = self.measure(node, asked)?;
-                if height.is_none() {
-                    measured_height = clamp_dimension(
-                        content.height + inset_height,
-                        style,
-                        false,
-                        cb_height,
-                        extra_height,
-                    );
-                }
-            }
-            // A ratio gives an automatic height from the used width, its limits included, whatever the measurer
-            // answered (CSS 2.1 §10.4, as Edge 158: a 200 × 200 image under max-width: 100px is 100 × 100).
-            if let (Some(ratio), None) = (style.aspect_ratio, height) {
-                let from = transfer(
-                    measured_width,
-                    extra_width,
+                    false,
+                    cb_height,
                     extra_height,
-                    ratio,
-                    true,
-                    style.box_sizing,
                 );
-                measured_height = clamp_dimension(from, style, false, cb_height, extra_height);
             }
-            let size = Size {
-                width: measured_width,
-                height: measured_height,
-            };
-            let base = self.ws.results.len();
-            let record = self.new_box(node, size, padding, margin, base, 0)?;
-            let baseline = self
-                .leaf_baseline(node)
-                .map(|baseline| baseline + style.border.top + padding.top);
-            // Only a leaf with a first baseline has a last one.
-            let last_baseline = if baseline.is_none() {
-                None
-            } else {
-                match self.leaf_last_baseline(node, content.height) {
-                    // A height the request gave is enforced on the content box: the lines are as high as the
-                    // measurer makes them without one (text: at the same width; usually cached, from the layout
-                    // before stretching).
-                    Some(_) if asked.height.mode != MeasureMode::Undefined => {
-                        let lines = self.measure(
-                            node,
-                            MeasureRequest {
-                                height: MeasureAxis::new(MeasureMode::Undefined, 0.0),
-                                ..asked
-                            },
-                        )?;
-                        self.leaf_last_baseline(node, lines.height)
-                    }
-                    last => last,
+        }
+        // A ratio gives an automatic height from the used width, its limits included, whatever the measurer
+        // answered (CSS 2.1 §10.4, as Edge 158: a 200 × 200 image under max-width: 100px is 100 × 100).
+        if let (Some(ratio), None) = (style.aspect_ratio, height) {
+            let from = transfer(
+                measured_width,
+                extra_width,
+                extra_height,
+                ratio,
+                true,
+                style.box_sizing,
+            );
+            measured_height = clamp_dimension(from, style, false, cb_height, extra_height);
+        }
+        let size = Size {
+            width: measured_width,
+            height: measured_height,
+        };
+        let base = self.ws.results.len();
+        let record = self.new_box(node, size, padding, margin, base, 0)?;
+        let baseline = self
+            .leaf_baseline(node)
+            .map(|baseline| baseline + style.border.top + padding.top);
+        // Only a leaf with a first baseline has a last one.
+        let last_baseline = if baseline.is_none() {
+            None
+        } else {
+            match self.leaf_last_baseline(node, content.height) {
+                // A height the request gave is enforced on the content box: the lines are as high as the
+                // measurer makes them without one (text: at the same width; usually cached, from the layout
+                // before stretching).
+                Some(_) if asked.height.mode != MeasureMode::Undefined => {
+                    let lines = self.measure(
+                        node,
+                        MeasureRequest {
+                            height: MeasureAxis::new(MeasureMode::Undefined, 0.0),
+                            ..asked
+                        },
+                    )?;
+                    self.leaf_last_baseline(node, lines.height)
                 }
-                .map(|baseline| baseline + style.border.top + padding.top)
-                .or(baseline)
-            };
-            // An empty block leaf lets margins collapse through it; content (a line box) does not.
-            let through = style.display.is_block()
-                && !blocks_collapse_through(style, padding, height, cb_height)
-                && measured_height == 0.0
-                && content.height == 0.0;
-            let record_mut = &mut self.ws.records[record as usize];
-            record_mut.baseline = baseline.unwrap_or(f64::NAN);
-            if through {
-                record_mut.flags |= THROUGH;
+                last => last,
             }
-            self.set_last_baseline(record, last_baseline)?;
-            self.content = (content.width, content.height);
-            record
+            .map(|baseline| baseline + style.border.top + padding.top)
+            .or(baseline)
+        };
+        // An empty block leaf lets margins collapse through it; content (a line box) does not.
+        let through = style.display.is_block()
+            && !blocks_collapse_through(style, padding, height, cb_height)
+            && measured_height == 0.0
+            && content.height == 0.0;
+        let record_mut = &mut self.ws.records[record as usize];
+        record_mut.baseline = baseline.unwrap_or(f64::NAN);
+        if through {
+            record_mut.flags |= THROUGH;
+        }
+        self.set_last_baseline(record, last_baseline)?;
+        self.content = (content.width, content.height);
+        Ok(record)
+    }
+
+    /// `compute_core`'s box once its sizes are known: a measured leaf, a block or a flex container, with its
+    /// scrollbars' room; a measured leaf leaves `self.content` at its content's size.
+    #[allow(clippy::too_many_arguments)]
+    fn lay_out_box(
+        &mut self,
+        node: u32,
+        depth: usize,
+        style: &Style,
+        sizes: Sizing,
+        limit_width: Option<f64>,
+        limit_height: Option<f64>,
+        collapse: bool,
+    ) -> Result<u32, PassError> {
+        let Sizing {
+            gutter_width,
+            gutter_height,
+            ..
+        } = sizes;
+        let record = if self.is_measured(node) {
+            self.lay_out_leaf(node, style, sizes, (limit_width, limit_height))?
         } else if style.display == Display::Table {
             let outer = self.clamp.take();
             let record = self.table(node, depth, sizes, limit_width);
@@ -2472,9 +2598,23 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         {
             return Err(self.fail(node, FlexError::InvalidMeasurement(id)));
         }
-        let size = Size {
-            width: constrain(size.width, request.width),
-            height: constrain(size.height, request.height),
+        // A replaced element keeps its natural size past the room it is offered (CSS 2.1 §10.3.2, §10.3.4; Edge 158 lays
+        // an `<svg height="50">` without a width out 300 wide in a 288 wide block, WPT CSS2
+        // `normal-flow/block-replaced-width-002`): a limit bounds only content that fits itself to it.
+        let size = if self.source.is_replaced(source) {
+            let natural = |value: f64, axis: MeasureAxis| match axis.mode {
+                MeasureMode::AtMost => value,
+                _ => constrain(value, axis),
+            };
+            Size {
+                width: natural(size.width, request.width),
+                height: natural(size.height, request.height),
+            }
+        } else {
+            Size {
+                width: constrain(size.width, request.width),
+                height: constrain(size.height, request.height),
+            }
         };
         let slots = self.ws.sources[source as usize];
         let mut count = slots.measure_count;
@@ -2842,10 +2982,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     - scroll_gutter(&style))
                 .max(0.0)
             });
-        let inner_height = known_height.or_else(|| {
-            dimension(style.height, cb_height, extra_height, &style)
-                .map(|height| (height - extra_height - scroll_gutter(&style)).max(0.0))
-        });
+        let inner_height = match known_height {
+            Some(known) if known.is_nan() => None,
+            Some(known) => Some(known),
+            None => dimension(style.height, cb_height, extra_height, &style)
+                .map(|height| (height - extra_height - scroll_gutter(&style)).max(0.0)),
+        };
         if style.display == Display::Table {
             let value = self.table_content(node, depth, row, minimum, cb_width, cb_height)?;
             self.store_intrinsic(node, flags, bits, present, value)?;
@@ -2994,6 +3136,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             if flex_main {
                 let multi_line = style.wrap != FlexWrap::NoWrap;
                 let (capped, least) = self.flex_contribution(
+                    &style,
                     child,
                     depth,
                     (row, minimum, multi_line),
@@ -3030,9 +3173,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// min-content size takes the items' own contributions. With the min-content contribution of an item so capped
     /// in a multi-line container's max-content size, which that size is never below (Edge 158: 50 for items of 30, 30
     /// and 50 capped at 10).
+    ///
+    /// An item with a ratio and an automatic main size that its single-line container's definite cross size stretches
+    /// contributes the main size its ratio gives that cross size (CSS Flexbox §9.8, Edge 158: `aspect-ratio: 2` in a
+    /// row 100 high makes it 200 wide, 180 with a 10 margin across, within its own limits; not when the row wraps or
+    /// the item is centered, Taffy `intrinsic_sizing_main_size_aspect_ratio_stretched_row`).
     #[inline(never)]
     fn flex_contribution(
         &mut self,
+        parent: &Style,
         child: u32,
         depth: usize,
         (row, minimum, multi_line): (bool, bool, bool),
@@ -3040,19 +3189,37 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         contribution: f64,
     ) -> Result<(f64, f64), PassError> {
         let style = self.style(child);
+        let extra = extra_of(&style, row, inner_width);
+        let reference = if row { inner_width } else { inner_height };
+        let margins = sum(style.margin.resolve(inner_width), row);
+        let cross_reference = if row { inner_height } else { inner_width };
+        let cross = initial_cross(
+            parent,
+            &style,
+            cross_reference,
+            style.margin.resolve(inner_width),
+            row,
+        );
+        let mut contribution = contribution;
+        if let (Some(ratio), Some(cross)) = (style.aspect_ratio, cross)
+            && (if row { style.width } else { style.height }).is_auto()
+        {
+            let cross_extra = extra_of(&style, !row, inner_width);
+            let cross = clamp_dimension(cross, &style, !row, cross_reference, cross_extra);
+            let main = transfer(cross, cross_extra, extra, ratio, !row, style.box_sizing);
+            contribution = clamp_dimension(main, &style, row, reference, extra) + margins;
+        }
         let (grows, shrinks) = (style.grow != 0.0, style.shrink != 0.0);
         if (grows && shrinks) || (minimum && multi_line) {
             return Ok((contribution, 0.0));
         }
-        let extra = extra_of(&style, row, inner_width);
         let Some(basis) = dimension(style.basis, None, extra, &style) else {
             return Ok((contribution, 0.0));
         };
-        let reference = if row { inner_width } else { inner_height };
         let maximum = if row { style.max_width } else { style.max_height };
         let maximum = dimension(maximum, reference, extra, &style).unwrap_or(INFINITY);
-        let least = self.minimum_main(child, depth + 1, row, inner_width, inner_height)?;
-        let margins = sum(style.margin.resolve(inner_width), row);
+        let least =
+            self.minimum_main(child, depth + 1, row, inner_width, inner_height, cross)?;
         let hypothetical = basis.min(maximum).max(least) + margins;
         let mut value = contribution;
         if !shrinks {
@@ -3067,6 +3234,62 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             0.0
         };
         Ok((value, floor))
+    }
+
+    /// An inline-level absolute box among block-level boxes, outside any run of lines: its static position is where an
+    /// empty line there would start, beside the floats at its top and by its container's text alignment, as Chromium
+    /// puts it (WPT css-position `static-position/inline-level-absolute-in-block-level-context-001` to `-003`: after
+    /// a 50 wide float, at 50); left to right only, as on lines. Pushes each child's static position, this x when it is
+    /// not the content box's left edge. Out of `block`'s frame, which recurses.
+    #[inline(never)]
+    fn push_static(
+        &mut self,
+        container: u32,
+        child: u32,
+        outside_runs: bool,
+        (top, content_left, inner_width): (f64, f64, f64),
+    ) -> Result<(), PassError> {
+        push(&mut self.ws.statics, top)?;
+        push(&mut self.ws.static_xs, f64::NAN)?;
+        let at = self.ws.static_xs.len() - 1;
+        let style = self.own_style(child);
+        if !outside_runs
+            || !style.inline
+            || !style.position.out_of_flow()
+            || style.display == Display::None
+            || self.style(container).text_direction != crate::flex::Direction::Ltr
+        {
+            return Ok(());
+        }
+        let space = self.floats;
+        let align = self
+            .measurer
+            .as_deref()
+            .and_then(|measurer| measurer.strut(NodeId(self.source_of(container))))
+            .map_or(crate::text::TextAlign::Start, |strut| strut.align);
+        let x = self.empty_line_start((space.x + content_left, space.y + top), inner_width, align);
+        if x != 0.0 {
+            self.ws.static_xs[at] = x;
+        }
+        Ok(())
+    }
+
+    /// Where an empty line whose box starts at `(left, top)` in the current formatting context and is `width` wide
+    /// would put an inline box of no width: beside the floats at that height, by `align`; from `left`.
+    pub(super) fn empty_line_start(
+        &self,
+        (left, top): (f64, f64),
+        width: f64,
+        align: crate::text::TextAlign,
+    ) -> f64 {
+        let (from, to, _) = self.opening(top, 0.0, left, left + width);
+        let room = (to - from).max(0.0);
+        let offset = match align {
+            crate::text::TextAlign::Start | crate::text::TextAlign::Justify => 0.0,
+            crate::text::TextAlign::End => room,
+            crate::text::TextAlign::Center => crate::text::half_unit(room),
+        };
+        from - left + offset
     }
 
     /// Whether `node` is an inline box (not an atomic inline, nor a float): what it holds is on its container's lines.
@@ -3195,6 +3418,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         Ok(total + columns.saturating_sub(1) as f64 * column_gap)
     }
 
+    /// `cross`: the cross size its single-line container's definite one stretches the item to, which its ratio
+    /// takes as definite (CSS Flexbox §9.8; Edge 158: `aspect-ratio: 2`, `flex-basis: 30px`, stretched to 100, is
+    /// 200 wide).
     fn minimum_main(
         &mut self,
         child: u32,
@@ -3202,6 +3428,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         row: bool,
         cb_width: Option<f64>,
         cb_height: Option<f64>,
+        cross: Option<f64>,
     ) -> Result<f64, PassError> {
         let style = self.style(child);
         let extra = extra_of(&style, row, cb_width);
@@ -3235,8 +3462,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         {
             return Ok(extra);
         }
+        // In the block axis its content is measured with its own height indefinite for its children's percentages
+        // (Chromium: a `height: 100%` child of an item `height: 200px; flex-basis: 100px` in a column makes no
+        // minimum of 200, Taffy `blockflex_min_content_ignores_own_height_as_percentage_basis`, WPT css-flexbox
+        // `flex-minimum-height-flex-items-012`).
+        let own = if row { None } else { OWN_HEIGHT_INDEFINITE };
         let mut content =
-            self.intrinsic_content(child, depth, row, true, cb_width, cb_height, None)? + extra;
+            self.intrinsic_content(child, depth, row, true, cb_width, cb_height, own)? + extra;
         let specified = dimension(
             if row { style.width } else { style.height },
             reference,
@@ -3261,7 +3493,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             other_reference,
             other_extra,
             &style,
-        );
+        )
+        .or(cross);
         if let (Some(ratio), Some(other)) = (style.aspect_ratio, other) {
             // Non-replaced flex items: the transferred size suggestion can increase the content suggestion.
             let clamped_other = clamp_dimension(other, &style, !row, other_reference, other_extra);
@@ -3365,7 +3598,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             margin,
             extra_width,
             extra_height,
-            ratio_height: _,
+            ratio_height,
             gutter_width,
             gutter_height,
             indefinite_height,
@@ -3488,6 +3721,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                             false,
                         )?
                     } else {
+                        // A column item not stretched fits in the container's width less its own margins (Taffy
+                        // `flex_column_align_start_shrink_to_fit_excludes_margin`: 80 wide with a 20 margin in 100).
                         self.compute(
                             base,
                             depth + 1,
@@ -3495,7 +3730,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                             percent_height,
                             cross_force,
                             None,
-                            definite_cross,
+                            definite_cross.map(|room| (room - child_margins.horizontal()).max(0.0)),
                             None,
                             false,
                             false,
@@ -3504,7 +3739,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     main_of(&self.ws.records[natural as usize], row)
                 }
             };
-            let minimum = self.minimum_main(child, depth + 1, row, inner_width, percent_height)?;
+            let minimum =
+                self.minimum_main(child, depth + 1, row, inner_width, percent_height, cross_force)?;
             let main_maximum = if row {
                 child_style.max_width
             } else {
@@ -3623,7 +3859,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         let natural_main = natural_main.unwrap_or(0.0);
         self.drop_lines(line_base);
+        // A height its ratio gives has the content's as its automatic minimum, within its maximum (CSS Sizing 4
+        // §5.1; Edge 158: a 100 wide `aspect-ratio: 2 / 1` column around a 100 high item is 100 high, WPT css-sizing
+        // `aspect-ratio/flex-aspect-ratio-041`): a column's items before they flex, a row's lines.
         let mut main_size = match definite_main {
+            Some(main) if ratio_height && !row => main.max(
+                (clamp_dimension(natural_main + main_inset, &style, row, main_reference, main_extra)
+                    - main_inset)
+                    .max(0.0),
+            ),
             Some(main) => main,
             None => (clamp_dimension(
                 natural_main + main_inset,
@@ -3732,7 +3976,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         percent_height,
                         cross_force,
                         Some(item.target),
-                        definite_cross,
+                        definite_cross.map(|room| (room - item.margins.horizontal()).max(0.0)),
                         None,
                         false,
                         indefinite,
@@ -3792,6 +4036,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         };
         let natural_cross = lines_cross(self.ws) + line_gaps;
         let cross_size = match definite_cross {
+            Some(cross) if ratio_height && row => cross.max(
+                (clamp_dimension(natural_cross + cross_inset, &style, !row, cross_reference, cross_extra)
+                    - cross_inset)
+                    .max(0.0),
+            ),
             Some(cross) => cross,
             None => (clamp_dimension(
                 natural_cross + cross_inset,
@@ -3811,9 +4060,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             && cross_free > 0.0
             && line_count != 0
         {
-            let count = line_count as f64;
+            // Shared in 64ths as Chromium's `LayoutUnitDiffuser` shares it (Edge 158: 1000 among three lines is
+            // 333.328125, 333.34375 and 333.328125, WPT css-flexbox `flex-lines/multi-line-wrap-with-column-reverse`).
+            let mut diffuser = Diffuser::new(cross_free, line_count);
             for line in &mut self.ws.lines[line_base..line_base + line_count] {
-                line.cross_size += cross_free / count;
+                line.cross_size += diffuser.next();
             }
             cross_free = 0.0;
         }
@@ -4293,12 +4544,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             .map(|&index| auto_count(&self.style(self.ws.items[index as usize].node).margin, row))
             .sum();
         if auto_total > 0 && free > 0.0 {
+            // Each automatic margin in the line's order, its main-start one first, gets its share in 64ths as
+            // Chromium's `LayoutUnitDiffuser` deals it (Edge 158: 160 among three is 53.328125, 53.34375 and 53.328125,
+            // WPT css-flexbox `flexbox-margin-auto-horiz-001`).
+            let mut diffuser = Diffuser::new(free, auto_total);
             for position in positions.clone() {
                 let index = self.ws.line_items[position] as usize;
                 let specified = self.style(self.ws.items[index].node).margin;
                 let item = &mut self.ws.items[index];
-                item.margins =
-                    auto_margins(item.margins, &specified, row, free / auto_total as f64);
+                item.margins = diffused_margins(item.margins, &specified, (row, reverse), &mut diffuser);
             }
             free = 0.0;
         }
@@ -4392,7 +4646,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let mut cross_offset = 0.0;
             if auto_cross {
                 if cross_free >= 0.0 {
-                    let share = cross_free / auto_count(&style.margin, !row) as f64;
+                    let share = unit_div(cross_free, auto_count(&style.margin, !row));
                     margins = auto_margins(margins, &style.margin, !row, share);
                 } else {
                     // Oversized auto-margin items overflow at cross-end, not equally on both sides.
@@ -4618,8 +4872,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut run_end = 0usize;
         for index in 0..child_count {
             let child = self.ws.children[child_base + index];
-            push(&mut self.ws.statics, static_y)?;
-            push(&mut self.ws.static_xs, f64::NAN)?;
+            self.push_static(node, child, index >= run_end, (static_y, content_left, inner_width))?;
             if index < run_end || !self.in_flow(child) {
                 continue;
             }
@@ -4874,7 +5127,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let auto = auto_count(&child_style.margin, true);
                 if auto > 0 && free > 0.0 {
                     child_margin =
-                        auto_margins(child_margin, &child_style.margin, true, free / auto as f64);
+                        auto_margins(child_margin, &child_style.margin, true, unit_div(free, auto));
                 }
                 // Auto margins take the free space first; otherwise the box goes where it is justified, past the
                 // line's start too unless it is safe.
@@ -5265,7 +5518,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let inline_x = statics
                 .and_then(|base| self.ws.static_xs.get(base + index).copied())
                 .filter(|x| x.is_finite());
-            let contains = if fixed { parent == self.root } else { contains };
+            let contains = if fixed { self.contains_fixed(parent) } else { contains };
             if !contains {
                 let children = self.ws.record_children.len() as u32;
                 let pending = self.push_record(BoxRecord {
@@ -5488,7 +5741,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             height: (height - style.border.vertical() - gutters.1).max(0.0),
             left: style.border.left,
             top: style.border.top,
-            root: node == self.root,
+            root: self.contains_fixed(node),
         };
         for index in 0..count {
             let child = self.ws.results[result_base + index];
@@ -5899,7 +6152,7 @@ fn absolute_margins(used: Edges, specified: &EdgeLengths, row: bool, free: f64) 
         return used;
     }
     if free >= 0.0 || !row {
-        return auto_margins(used, specified, row, free / count as f64);
+        return auto_margins(used, specified, row, unit_div(free, count));
     }
     // In horizontal LTR, negative free space goes to the right auto margin.
     let zeroed = auto_margins(used, specified, row, 0.0);
@@ -6392,6 +6645,24 @@ fn auto_count(edges: &EdgeLengths, row: bool) -> usize {
 
 fn has_auto_margins(edges: &EdgeLengths, row: bool) -> bool {
     auto_count(edges, row) > 0
+}
+
+/// `used` with each automatic margin on the main axis (`row`) the next share of `diffuser`, its main-start side first
+/// (the right or bottom one when `reverse`).
+fn diffused_margins(used: Edges, specified: &EdgeLengths, (row, reverse): (bool, bool), diffuser: &mut Diffuser) -> Edges {
+    let mut margins = used;
+    for start_side in if reverse { [false, true] } else { [true, false] } {
+        let (auto, margin) = match (row, start_side) {
+            (true, true) => (specified.left.is_auto(), &mut margins.left),
+            (true, false) => (specified.right.is_auto(), &mut margins.right),
+            (false, true) => (specified.top.is_auto(), &mut margins.top),
+            (false, false) => (specified.bottom.is_auto(), &mut margins.bottom),
+        };
+        if auto {
+            *margin = diffuser.next();
+        }
+    }
+    margins
 }
 
 fn auto_margins(used: Edges, specified: &EdgeLengths, row: bool, value: f64) -> Edges {

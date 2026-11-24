@@ -420,10 +420,6 @@ impl Scripts {
             }
             walk(&tree, None, &mut text_parent, &mut styles);
         }
-        // prefers-color-scheme as the page was compiled for it: a page compiled here, its options' (the system's unless
-        // chosen); a bundle, the system's, as LilyFrameDesktop compiles one. A page that picks its theme in script
-        // (Bootstrap's color-modes.js) gets the same answer as its style sheets (the C# host's 8fc8de90).
-        let dark = live.as_ref().map_or_else(lilyframe_compiler::site::platform_dark, |l| l.color_scheme_dark());
         let element_node: HashMap<i32, usize> = dom.map.iter().map(|&(e, n)| (e, n as usize)).collect();
         let node_element = dom.map.iter().map(|&(e, n)| (n as usize, e)).collect();
         let mut scripts = Scripts {
@@ -455,6 +451,10 @@ impl Scripts {
                 scripts.bytecode_given += 1;
             }
         }
+        // The colour scheme the page is compiled for (a bundle's: the platform's), for matchMedia to answer as its style
+        // sheets do: a page that picks its theme in script (Bootstrap's color-modes.js) follows the system's dark theme
+        // as Edge does (the C# host's LilyFrameScripts sends it the same way).
+        let dark = scripts.live.as_ref().map_or_else(lilyframe_compiler::site::platform_dark, |l| l.color_scheme_dark());
         let load = format!(
             "{{\"href\":{},\"name\":{},\"viewport\":[{},{},1],\"colorScheme\":\"{}\",\"document\":{}}}",
             json::quote(&dom.href),
@@ -567,6 +567,13 @@ impl Scripts {
     /// When the next timer is due, for the host to wake then.
     pub fn next_wake(&self) -> Option<Instant> {
         self.next_due.map(|ms| self.started + std::time::Duration::from_secs_f64(ms.max(0.0) / 1000.0))
+    }
+
+    /// Whether a timer is due within `within` from now. A capture waits for those only, as the C# host's
+    /// `LilyTopFrame.Idle`: a timer further away (a carousel's 5 s interval, a clock's minute) is not waited for, as
+    /// Edge's screenshot after the page loads does not wait for it, and an interval never ends.
+    pub fn wakes_within(&self, within: std::time::Duration) -> bool {
+        self.next_wake().is_some_and(|due| due.saturating_duration_since(Instant::now()) <= within)
     }
 
     /// A mouse event on the node under the pointer (mousedown, mouseup, click…); true when a handler cancelled it.

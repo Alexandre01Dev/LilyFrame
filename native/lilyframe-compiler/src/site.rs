@@ -471,6 +471,40 @@ pub fn font_metrics(face: &str, size: f64) -> Option<(f64, f64)> {
     Some((font.advance('0' as u32, size).unwrap_or(size / 2.0), ascent + descent + gap))
 }
 
+/// The platform's interface language, two letters (.NET's CultureInfo.CurrentUICulture.TwoLetterISOLanguageName): on
+/// Windows the user's UI language (GetUserDefaultUILanguage's primary language), elsewhere LANG's first two letters.
+pub fn ui_language() -> &'static str {
+    static LANGUAGE: OnceLock<&'static str> = OnceLock::new();
+    LANGUAGE.get_or_init(|| {
+        #[cfg(windows)]
+        {
+            #[link(name = "kernel32")]
+            unsafe extern "system" {
+                fn GetUserDefaultUILanguage() -> u16;
+            }
+            // SAFETY: no arguments, a language identifier back.
+            let primary = unsafe { GetUserDefaultUILanguage() } & 0x3FF;
+            match primary {
+                0x0C => "fr",
+                0x07 => "de",
+                0x0A => "es",
+                0x09 => "en",
+                _ => "",
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let lang = std::env::var("LANG").unwrap_or_default().to_ascii_lowercase();
+            match lang.get(..2) {
+                Some("fr") => "fr",
+                Some("de") => "de",
+                Some("es") => "es",
+                _ => "en",
+            }
+        }
+    })
+}
+
 /// A face's ascent at a size, read from its file (what `CompileOptions::font_ascent` takes).
 pub fn font_ascent(face: &str, size: f64) -> Option<f64> {
     let path = face_file(face)?;

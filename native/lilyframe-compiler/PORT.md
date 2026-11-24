@@ -36,7 +36,81 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
 
-## Checked (at 529e75d5)
+## Checked (at 8df79e55)
+
+- <picture> and srcset (c3bb5009): a <picture> is an inline box around its img, no longer a replaced element (nor
+  reported); the img's address, for its natural size and its picture, is `Compilation::image_source`: in a <picture>,
+  the first <source> before it whose media holds and whose type is decoded (WebP, AVIF, JPEG XL, HEIC passed over), by
+  its srcset (a .webp, .avif or .jxl candidate passed over); else its src (trimmed); else its own srcset
+  (`srcset_candidate`: the 1x candidate, else the first; a data: URL whole).
+- `lily/unified` df369b7 merged: text-decoration-style (DECORATION_STYLE 43, written after TEXT_SHADOW 42 as the C#
+  writes them) and the rounded borders of several colours (7c2d2d9a, a1e6cc76).
+- Tests: `tests/picture.rs` (the C# PictureTests, and srcset candidates).
+- Against LilyFrameDesktop at 8df79e55 (lf-lily-unified: c3bb5009, paint-styles, bundle speed): a picture page (media
+  sources, AVIF/WebP passed over, srcset in x and w, an empty src, SVG sources, an inline picture), a decoration styles
+  page, fx-media-queries, media-images, media-svg and every earlier page NODE, STAT and MDIA identical (the two big
+  pages' STAT as before); WPT 15,171 pages identical, none differs. All this with three outputs of \`lily/unified\`
+  the C# writer does not have left out: FLAGS bit 32 (\`no_pointer\`, 929c201) and bit 64 (\`page_look\`, 82577ac), and a
+  canvas's fill marker (dfdc8af). With them, 19 pages and 133 WPT pages differ by those alone (pointer-events: none,
+  visibility: hidden, appearance: none, canvas).
+
+## Checked before (at f0f72ca6)
+
+- Gradients dithered as Edge's GPU raster dithers them (4baaf022, a host's raster; the bundle unchanged):
+  `Gradient::render_dithered` (`resolve_all` keeps the stops premultiplied, a hint's mixed as floats; `Ramp` as the
+  C# Ramp, positions rounded ties-even to 1e-9), `raster_tiles`, `tile_coordinate`, `next_tile`, `dither_phase` and
+  `dither_indices` (the C# LilyImagePainter.Phase and LilyGradient.Dither), `dither_at` (Skia's make_dither_lut).
+- Tests: `tests/gradient_dither.rs` (the C# LilyGradientTests' three, on Edge's pixels, and the tiles and table).
+- Against LilyFrameDesktop at f0f72ca6, hidden captures (bundle and `--site`): a dither page (ramps fast and slow,
+  angled, three stops, a hint, radial, conic, translucent, repeated tiles, repeating stripes, a gradient 700 px tall
+  across the tiles) 100 % at 1000×600 and 1000×1200, 99.99 % scrolled 650 (50 px of the scrollbar's thumb, as before);
+  lily-tests gradients 100 %; fx-gradients-backgrounds scrolled 1500 100 %. The corpus at 1000×1000 as close dithered
+  as not (fx-gradients-backgrounds 76.5 %, sb-grayscale 99.89 %, orig-pricing 94.7 %: rounded boxes with a box-shadow).
+## Checked before (at ef0ca364)
+
+- text-shadow (bc2aa088, b9074c47, d1c4ea8b): inherited, posed on each text leaf (`TextStyle::shadow`, a `NodeFilter` of
+  text shadow steps: offset, standard deviation half the blur radius, the colour or the text's, faded as the text, the
+  transparent ones left out); compared by states with what children inherit; bundle prop TEXT_SHADOW (42) after
+  DECORATION_RGBA. `FilterOpKind::TextShadow` (4) and the reach of text shadows next to one another (the farthest).
+- text-transform: capitalize (59e1c552): each word's first letter in upper case (punctuation passed over, a digit first
+  leaving the word); "list-item markers" not reported for a list item in visibility: hidden.
+- ::first-letter (c3519fa1): the first letter of the first line (the leading punctuation and its marks with it) in a box
+  of its own, "::first-letter", styled by the element's rules (`Compilation::first_letter`, before the marker is placed):
+  inline unless floated, a float before the outermost inline box holding it; "::first-letter styles" no longer reported.
+  Characters classed as .NET 10 classes them (`unicode_classes`, generated from char.IsPunctuation, IsLetterOrDigit,
+  IsLetter, IsDigit and the combining marks).
+- File inputs (ef0ca364): the platform's button ("::file-selector-button") 4 px before its text, both in the interface's
+  language (`site::ui_language`: French, German, Spanish, English), side by side on their baseline; the UA sheet's rule.
+- Tests: `tests/text_effects.rs` (TextShadowTests, TextTransformTests, FirstLetterTests).
+- Against LilyFrameDesktop at ef0ca364: a text effects page (drop caps, capitalize, sharp, soft and stacked shadows) and
+  the corpus's pages NODE, STAT and MDIA identical (the two big pages' STAT as before); WPT 15,170 pages identical, none
+  differs (380 more compiled on both sides: ::first-letter is drawn).
+
+## Checked before (at 63d40d8b)
+
+- CSS filter's steps (d44241af, 11e49de4): `filter::Filter` keeps its steps left to right (colour matrices next to one
+  another one, blur() its standard deviation, drop-shadow() its offset, standard deviation and colour, before or after
+  its lengths), lengths in the element's units (`Compilation::units`), `drawn` when it lists a function the view draws;
+  the node's `filter` a `NodeFilter` (FrogUI's UIFilter: identity matrices and blurs of 0 dropped, matrices merged;
+  currentcolor the element's colour; an empty one for brightness(1) or opacity() alone). Bundle: FILTER (37) the colour
+  matrices multiplied when there is one, FILTER_STEPS (40) when the filter has a blur or a shadow. "filter: blur()" and
+  "filter: drop-shadow()" no longer reported.
+- list-style-image (1cd87641): inherited, from the longhand or the shorthand's url() (the shorthand without one clears
+  it); the marker is the picture at its natural size (`resolve_image`, `image_size`) as a background image, 7 px before
+  the content edge outside, 7 px before the text inside; list-style without a type is disc. No longer reported.
+- clip-path that leaves nothing (9f85adda): inset() whose percentages leave no width or height, a polygon whose points
+  are one: the group opacity 0 (`clip_path_empty`); other shapes reported "clip-path".
+- background-clip: text (3fd9d1de): BACKGROUND_CLIP 3, no longer reported; -webkit-text-fill-color (inherited) over the
+  colour for a text leaf; transparent text in a text-clipped element an alpha of 1, the mask's.
+- mask-image (188d523e, ahead of its relay): mask-image, -webkit-mask-image, mask-size, -position, -repeat and the mask
+  shorthands' first layer give the node its `mask` (an image, from its border box); bundle prop MASK (41).
+- Tests: `filter.rs`'s and `tests/filter.rs` (the C# FilterTests), `tests/background_clip.rs`,
+  `tests/clip_path_and_list_image.rs` (ClipPathTests, list-style-image, MaskTests).
+- Against LilyFrameDesktop at 63d40d8b: a blur and drop-shadow page, an effects page (clip-path, list-style-image, background-clip: text,
+  -webkit-text-fill-color, masks) and the corpus's other pages, lily-tests layerblur and textshadow included, NODE, STAT
+  and MDIA identical (the two big pages' STAT as before); WPT 14,790 pages identical, none differs.
+
+## Checked before (at 529e75d5)
 
 - What the core asked of the host (529e75d5): a line height given as a length is sent with LF_UI_LINE_HEIGHT_LENGTH
   (the box's and the text leaf's `line_height_unit`; the host sends ratio × size); border widths snapped as Edge at a

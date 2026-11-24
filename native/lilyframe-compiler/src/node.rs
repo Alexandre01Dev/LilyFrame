@@ -62,6 +62,11 @@ pub struct TextStyle {
     pub line_through: bool,
     /// The lines' colour (the decorating box's text-decoration-color), 0 for the text's own.
     pub decoration_rgba: u32,
+    /// Its text-shadow (CSS Text Decoration 3 §4): shadows of its glyphs and lines under them, the first on top (text
+    /// shadow steps); None for none. Drawn by the host; it moves nothing.
+    pub shadow: Option<crate::filter::NodeFilter>,
+    /// The lines' style (the decorating box's text-decoration-style): 0 solid, 1 double, 2 dotted, 3 dashed, 4 wavy.
+    pub decoration_style: u8,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -500,6 +505,9 @@ pub struct Node {
     pub corner_radius: f32,
     pub image: Option<Box<Image>>,
     pub background: Option<Box<Image>>,
+    /// Its mask (CSS mask-image, its first layer, sized, placed and repeated): its background shows only through the
+    /// picture's alpha (bundle prop MASK 41).
+    pub mask: Option<Box<Image>>,
     /// A drop-down list's options' texts; None for anything else.
     pub options: Option<Vec<String>>,
     /// The chosen option of a drop-down list.
@@ -548,7 +556,7 @@ pub struct Node {
     pub group_opacity: Option<f64>,
     /// An element's filter's colour functions as one matrix: drawn as a layer through it, a stacking context (the C#
     /// `LilyNode.Filter`); its opacity() is in `group_opacity`.
-    pub filter: Option<crate::filter::ColorMatrix>,
+    pub filter: Option<crate::filter::NodeFilter>,
     /// How far its background (colour and images) reaches (background-clip, its bottom layer's): its border box (0),
     /// inside its border (1), inside its padding (2); the C# `LilyBackgroundClip`.
     pub background_clip: u8,
@@ -590,6 +598,7 @@ impl Node {
             corner_radius: 0.0,
             image: None,
             background: None,
+            mask: None,
             options: None,
             selected_index: 0,
             checked: false,
@@ -658,6 +667,8 @@ impl Node {
 pub const BACKGROUND_CLIP_BORDER_BOX: u8 = 0;
 pub const BACKGROUND_CLIP_PADDING_BOX: u8 = 1;
 pub const BACKGROUND_CLIP_CONTENT_BOX: u8 = 2;
+/// Its text (background-clip: text, 3fd9d1de): seen only through the glyphs of its text and its descendants'.
+pub const BACKGROUND_CLIP_TEXT: u8 = 3;
 
 /// The nodes a compilation makes.
 #[derive(Clone, Debug, Default)]

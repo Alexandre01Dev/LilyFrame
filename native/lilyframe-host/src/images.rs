@@ -95,7 +95,8 @@ impl ImageStore {
     }
 
     /// The image under `key`, uploaded with `upload(key, width, height, rgba) -> texture` the first time; with
-    /// `rounded` (shown width, height, radius) its corners cut round first.
+    /// `rounded` (shown width, height, radius) its corners cut round first. A key ending in `|mask` is its picture in
+    /// white, its alpha kept (a mask's coverage, the C# host's LilyImagePainter whites, 188d523e).
     pub fn image(
         &mut self,
         key: &str,
@@ -103,11 +104,38 @@ impl ImageStore {
         shown: (f32, f32),
         upload: &mut dyn FnMut(&str, u32, u32, &[u8]) -> u32,
     ) -> Option<ImageTexture> {
+        let Some(base) = key.strip_suffix("|mask") else {
+            return self.image_as(key, rounded, shown, upload, false);
+        };
+        self.image_as(base, rounded, shown, upload, true)
+    }
+
+    fn image_as(
+        &mut self,
+        key: &str,
+        rounded: Option<(f32, f32, f32)>,
+        shown: (f32, f32),
+        upload: &mut dyn FnMut(&str, u32, u32, &[u8]) -> u32,
+        white: bool,
+    ) -> Option<ImageTexture> {
+        // A mask's picture: uploaded in white under its own key.
+        let mut whitened = |k: &str, w: u32, h: u32, rgba: &[u8]| -> u32 {
+            if !white {
+                return upload(k, w, h, rgba);
+            }
+            let mut pixels = rgba.to_vec();
+            for p in pixels.chunks_exact_mut(4) {
+                (p[0], p[1], p[2]) = (255, 255, 255);
+            }
+            upload(&format!("{k}|mask"), w, h, &pixels)
+        };
+        let upload: &mut dyn FnMut(&str, u32, u32, &[u8]) -> u32 = &mut whitened;
+        let suffix = if white { "|mask" } else { "" };
         if !self.images.contains_key(key) {
             if lilyframe_compiler::gradient::is_gradient(key) {
-                return self.gradient_image(key, upload);
+                return self.gradient_image(key, upload, suffix);
             }
-            return self.svg_image(key, rounded, upload);
+            return self.svg_image(key, rounded, upload, suffix);
         }
         let image = self.images.get(key)?;
         let (width, height) = (image.width, image.height);
@@ -125,6 +153,8 @@ impl ImageStore {
         if (tw, th) != (width, height) {
             cache_key.push_str(&format!("@{tw}x{th}"));
         }
+        let upload_key = cache_key.clone();
+        cache_key.push_str(suffix);
         if let Some(t) = self.uploaded.get(&cache_key) {
             return Some(*t);
         }
@@ -135,7 +165,7 @@ impl ImageStore {
         if let Some((w, h, r)) = rounded {
             crate::paint::round_corners(&mut rgba, tw as usize, th as usize, w, h, r);
         }
-        let texture = upload(&cache_key, tw, th, &rgba);
+        let texture = upload(&upload_key, tw, th, &rgba);
         let t = ImageTexture { texture, width, height };
         if texture != 0 {
             self.textures += 1;
@@ -152,15 +182,17 @@ impl ImageStore {
         key: &str,
         rounded: Option<(f32, f32, f32)>,
         upload: &mut dyn FnMut(&str, u32, u32, &[u8]) -> u32,
+        suffix: &str,
     ) -> Option<ImageTexture> {
         let (text, natural) = self.svg_of(key)?;
         let (_, pixels, box_size) = svg_key(key);
         let (w, h) = pixels.unwrap_or(natural);
         let (vw, vh) = box_size.unwrap_or((0.0, 0.0));
-        let cache_key = match rounded {
+        let upload_key = match rounded {
             Some((rw, rh, r)) => format!("{key}|{rw:.0}x{rh:.0}|{r:.1}"),
             None => key.to_owned(),
         };
+        let cache_key = format!("{upload_key}{suffix}");
         if let Some(t) = self.uploaded.get(&cache_key) {
             return Some(*t);
         }
@@ -169,7 +201,7 @@ impl ImageStore {
         if let Some((rw, rh, r)) = rounded {
             crate::paint::round_corners(&mut rgba, w as usize, h as usize, rw, rh, r);
         }
-        let texture = upload(&cache_key, w, h, &rgba);
+        let texture = upload(&upload_key, w, h, &rgba);
         let t = ImageTexture { texture, width: natural.0, height: natural.1 };
         if texture != 0 {
             self.textures += 1;
@@ -179,28 +211,38 @@ impl ImageStore {
         Some(t)
     }
 
-    /// A gradient drawn at the size its key gives (`address|PWxPH|WxH`: its pixels, and the CSS size it is drawn in), uploaded
-    /// once; its width and height are its pixels' (it has no natural size).
-    fn gradient_image(&mut self, key: &str, upload: &mut dyn FnMut(&str, u32, u32, &[u8]) -> u32) -> Option<ImageTexture> {
-        if let Some(t) = self.uploaded.get(key) {
+    /// A gradient drawn at the size its key gives (`address|PWxPH|WxH`: its pixels, and the CSS size it is drawn in; then
+    /// its dither, `|d…`, `dither_of`), uploaded once; its width and height are its pixels' (it has no natural size).
+    fn gradient_image(&mut self, key: &str, upload: &mut dyn FnMut(&str, u32, u32, &[u8]) -> u32, suffix: &str) -> Option<ImageTexture> {
+        let cache_key = format!("{key}{suffix}");
+        if let Some(t) = self.uploaded.get(&cache_key) {
             return Some(*t);
         }
-        let (rest, css) = key.rsplit_once('|')?;
+        let (sized, dither) = split_dither(key);
+        let (rest, css) = sized.rsplit_once('|')?;
         let (address, pixels) = rest.rsplit_once('|')?;
         let (pw, ph) = pixels.split_once('x')?;
         let (w, h) = css.split_once('x')?;
         let (pw, ph): (u32, u32) = (pw.parse().ok()?, ph.parse().ok()?);
         let (w, h): (f32, f32) = (w.parse().ok()?, h.parse().ok()?);
         let gradient = lilyframe_compiler::gradient::Gradient::parse(address)?;
+        let indices = match dither {
+            Some(d) => Some(dither_of(d, pw as usize, ph as usize)?),
+            None => None,
+        };
+        let make = move |gradient: &lilyframe_compiler::gradient::Gradient| match &indices {
+            Some((columns, rows)) => gradient.render_dithered(w as f64, h as f64, pw as usize, ph as usize, columns, rows),
+            None => gradient.render(w as f64, h as f64, pw as usize, ph as usize),
+        };
         let started = std::time::Instant::now();
         let large = pw as u64 * ph as u64 >= WORKER_PIXELS;
         let rgba = if !large {
-            gradient.render(w as f64, h as f64, pw as usize, ph as usize)
+            make(&gradient)
         } else {
             // Made on a worker: None until it is (the view draws its other size meanwhile, and redraws).
             match self.rendering.get(key) {
                 None => {
-                    let worker = std::thread::spawn(move || gradient.render(w as f64, h as f64, pw as usize, ph as usize));
+                    let worker = std::thread::spawn(move || make(&gradient));
                     self.rendering.insert(key.to_owned(), worker);
                     return None;
                 }
@@ -218,7 +260,7 @@ impl ImageStore {
             self.textures += 1;
             self.texture_bytes += rgba.len();
         }
-        self.uploaded.insert(key.to_owned(), t);
+        self.uploaded.insert(cache_key, t);
         Some(t)
     }
 
@@ -283,11 +325,46 @@ fn svg_key(key: &str) -> (&str, Option<(u32, u32)>, Option<(f64, f64)>) {
     (key, None, None)
 }
 
-/// A gradient's address, or a sized key of one (`address|PWxPH|WxH`), when it reads as one.
+/// A gradient key without its dither (its last segment when it starts `|d`), and that dither.
+fn split_dither(key: &str) -> (&str, Option<&str>) {
+    match key.rsplit_once('|') {
+        Some((sized, last)) if last.starts_with('d') => (sized, Some(&last[1..])),
+        _ => (key, None),
+    }
+}
+
+/// The dither table index of each of a gradient raster's columns and rows, from its key's dither (the C# host's
+/// LilyGradient.Dither and LilyImagePainter.Phase, 4baaf022): `L`, a picture of its own (a repeated tile's), from its
+/// corner; `V{phase}`, a vertical gradient's band (its columns the table's own, its rows at their place on the page's
+/// tiles); `H{phase}`, a horizontal one's; `F{columns},{rows}`, a full raster. A phase is `start.next.tile`
+/// (`lilyframe_compiler::gradient::dither_phase`).
+fn dither_of(dither: &str, pw: usize, ph: usize) -> Option<(Vec<u8>, Vec<u8>)> {
+    use lilyframe_compiler::gradient::dither_indices;
+    let phase = |s: &str| -> Option<(i32, i32, i32)> {
+        let mut parts = s.split('.');
+        let p = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+        parts.next().is_none().then_some(p)
+    };
+    let own = (0, -1, 0);
+    let (columns, rows) = match dither.split_at_checked(1)? {
+        ("L", "") => (own, own),
+        ("V", p) => (own, phase(p)?),
+        ("H", p) => (phase(p)?, own),
+        ("F", p) => {
+            let (x, y) = p.split_once(',')?;
+            (phase(x)?, phase(y)?)
+        }
+        _ => return None,
+    };
+    Some((dither_indices(pw, columns), dither_indices(ph, rows)))
+}
+
+/// A gradient's address, or a sized key of one (`address|PWxPH|WxH`, dithered or not), when it reads as one.
 fn gradient_of(key: &str) -> Option<lilyframe_compiler::gradient::Gradient> {
     if !lilyframe_compiler::gradient::is_gradient(key) {
         return None;
     }
+    let key = split_dither(key).0;
     let address = match key.rsplit_once('|').and_then(|(rest, _)| rest.rsplit_once('|')) {
         Some((address, _)) => address,
         None => key,

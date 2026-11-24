@@ -25,6 +25,8 @@ pub struct EngineHost<'a> {
     pub glyphs: HashMap<(i32, u32), Option<Glyph>>,
     /// Glyphs at quarter-pixel offsets of their pen (1..3), and whether each face is drawn corrected.
     pub offset_glyphs: HashMap<(i32, u32, i32), Option<Glyph>>,
+    /// Grayscale glyphs (a filtered layer's text), by face, character and quarter-pixel offset.
+    pub gray_glyphs: HashMap<(i32, u32, i32), Option<Glyph>>,
     pub corrected: HashMap<i32, bool>,
     pub textures: HashMap<String, u32>,
     pub images: ImageStore,
@@ -42,6 +44,7 @@ impl<'a> EngineHost<'a> {
             fonts: HashMap::new(),
             glyphs: HashMap::new(),
             offset_glyphs: HashMap::new(),
+            gray_glyphs: HashMap::new(),
             corrected: HashMap::new(),
             textures: HashMap::new(),
             images,
@@ -120,6 +123,32 @@ impl<'a> EngineHost<'a> {
         g
     }
 
+    /// A glyph in grayscale at a quarter-pixel offset (0..3) of its pen, in logical pixels (the C# host's
+    /// Font.GetGlyphInfo(c, subpixel, grayscale: true), e7a4bfaa).
+    fn gray_glyph(&mut self, font: i32, codepoint: u32, quarter: i32) -> Option<Glyph> {
+        if let Some(g) = self.gray_glyphs.get(&(font, codepoint, quarter)) {
+            return *g;
+        }
+        let f = self.e.optional.font_get_glyph_info_variant?;
+        let (mut tex, mut w, mut h, mut bx, mut by, mut adv) = (0u32, 0, 0, 0, 0, 0);
+        let (mut u0, mut v0, mut u1, mut v1) = (0f32, 0f32, 0f32, 0f32);
+        // SAFETY: the out pointers are valid.
+        let status = unsafe {
+            f(font, codepoint, quarter, crate::engine::FONT_GLYPH_GRAYSCALE, &mut tex, &mut w, &mut h, &mut bx, &mut by, &mut adv, &mut u0, &mut v0, &mut u1, &mut v1)
+        };
+        let s = self.scale;
+        let g = (status >= 0).then(|| Glyph {
+            texture: tex,
+            width: w as f32 / s,
+            height: h as f32 / s,
+            bearing_x: bx as f32 / s,
+            bearing_y: by as f32 / s,
+            uv: Rect::new(u0, v0, u1 - u0, v1 - v0),
+        });
+        self.gray_glyphs.insert((font, codepoint, quarter), g);
+        g
+    }
+
     pub fn upload(&mut self, width: u32, height: u32, rgba: &[u8]) -> u32 {
         if width == 0 || height == 0 || rgba.len() < (width * height * 4) as usize {
             return 0;
@@ -179,6 +208,7 @@ impl Host for EngineHost<'_> {
         let live: std::collections::HashSet<i32> = self.fonts.values().copied().collect();
         self.glyphs.retain(|(font, _), _| live.contains(font));
         self.offset_glyphs.retain(|(font, _, _), _| live.contains(font));
+        self.gray_glyphs.retain(|(font, _, _), _| live.contains(font));
     }
 
     fn snap(&self, v: f32) -> f32 {
@@ -199,6 +229,30 @@ impl Host for EngineHost<'_> {
         let quarter = (((shifted - whole) * 4.0) as i32).clamp(0, 3);
         let g = if quarter == 0 { self.glyph(font_file, size, codepoint) } else { self.offset_glyph(font, codepoint, quarter) }?;
         Some((g, whole + g.bearing_x))
+    }
+
+    fn blurs_layers(&self) -> bool {
+        // The engine's UI shader blurs (mode 8: engine_ui_shader_modes 9 or more), as the renderer decides it.
+        std::env::var("FROG_UI_FILTER_COMPOSITE").as_deref() != Ok("0")
+            && self.e.optional.engine_ui_shader_modes.is_some_and(|modes| unsafe { modes() } >= 9)
+    }
+
+    fn place_glyph_variant(&mut self, font_file: &str, size: f32, codepoint: u32, pen_x: f32, grayscale: bool) -> Option<(Glyph, f32)> {
+        // In grayscale inside a filtered layer, as Edge draws it (the C# host's CachedFont.PlaceGlyph(c, pen, grayscale));
+        // a face not drawn corrected is grayscale already, and an engine without glyph variants gives the glyph itself.
+        let font = if grayscale { self.font(font_file, size) } else { -1 };
+        if font < 0 || !self.is_corrected(font) || self.e.optional.font_get_glyph_info_variant.is_none() {
+            return self.place_glyph(font_file, size, codepoint, pen_x);
+        }
+        let quarter_pens = self.scale == 1.0;
+        let (mut pixel, mut offset) = (0f32, 0i32);
+        if quarter_pens {
+            let pen = pen_x + 0.125;
+            pixel = pen.floor();
+            offset = (((pen - pixel) * 4.0) as i32).clamp(0, 3);
+        }
+        let g = self.gray_glyph(font, codepoint, offset)?;
+        Some((g, if quarter_pens { pixel + g.bearing_x } else { self.snap(pen_x + g.bearing_x) }))
     }
 
     fn text_corrected(&mut self, font_file: &str, size: f32) -> bool {

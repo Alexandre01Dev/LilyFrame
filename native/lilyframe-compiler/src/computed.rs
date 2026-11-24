@@ -180,6 +180,9 @@ pub struct Computed {
     /// text (the box that decorates paints them in its colour, CSS Text Decoration 3 §2).
     pub decoration_color: Option<u32>,
     pub decoration_inherited_rgba: u32,
+    /// text-decoration-style the same way (not inherited; None: solid), and the style of the lines its ancestors give.
+    pub decoration_style: Option<String>,
+    pub decoration_inherited_style: Option<String>,
     pub opacity: f64,
     pub inherited_opacity: f64,
     pub visible: bool,
@@ -226,6 +229,8 @@ pub struct Computed {
     pub outline_offset: f64,
     pub outline_color: Option<u32>,
     pub box_shadows: Option<Vec<Shadow>>,
+    /// text-shadow (inherited): its shadows, a None colour its text's (currentcolor); None for none.
+    pub text_shadows: Option<std::rc::Rc<Vec<Shadow>>>,
     /// Its filter (not inherited): drawn as a layer through its colour matrix, its opacity() its group opacity.
     pub filter: Option<std::rc::Rc<crate::filter::Filter>>,
     pub border_style_top: String,
@@ -255,6 +260,20 @@ pub struct Computed {
     pub justify_self_side: Option<&'static str>,
     pub caret_color: Option<u32>,
     pub clip_empty: bool,
+    /// A clip-path that leaves nothing of the box (inset(50%), the visually hidden pattern; a polygon of no area).
+    pub clip_path_empty: bool,
+    /// list-style-image's address as the page wrote it (inherited; None: none).
+    pub list_style_image: Option<String>,
+    /// mask-image's first layer as written, and its size, position and repeat (not inherited; None: none, initial).
+    pub mask_image: Option<String>,
+    pub mask_size: Option<String>,
+    pub mask_position: Option<String>,
+    pub mask_repeat: Option<String>,
+    /// -webkit-text-fill-color (inherited; None: the text's colour).
+    pub text_fill_color: Option<u32>,
+    /// Inside an element whose background is clipped to its text (background-clip: text, its own or an ancestor's): its
+    /// transparent text still goes to the core, which paints no transparent text, as the mask.
+    pub in_text_clip: bool,
 }
 
 pub const LOGICAL_JUSTIFY: i32 = 1;
@@ -265,7 +284,7 @@ pub const LOGICAL_CONTENT: i32 = 8;
 impl Computed {
     /// The element's opacity with its ancestors'.
     pub fn group_opacity(&self) -> f64 {
-        if self.clipped_away() { 0.0 } else { self.opacity * self.inherited_opacity }
+        if self.clipped_away() || self.clip_path_empty { 0.0 } else { self.opacity * self.inherited_opacity }
     }
 
     /// clip: rect() of no area on an absolutely positioned box (CSS 2 §11.1.2; Bootstrap's visually hidden text).
@@ -342,6 +361,8 @@ impl Computed {
             line_through_inherited: false,
             decoration_color: None,
             decoration_inherited_rgba: 0,
+            decoration_style: None,
+            decoration_inherited_style: None,
             opacity: 1.0,
             inherited_opacity: 1.0,
             visible: true,
@@ -379,6 +400,7 @@ impl Computed {
             outline_offset: 0.0,
             outline_color: None,
             box_shadows: None,
+            text_shadows: None,
             filter: None,
             border_style_top: "none".into(),
             border_style_right: "none".into(),
@@ -403,6 +425,14 @@ impl Computed {
             justify_self_side: None,
             caret_color: None,
             clip_empty: false,
+            clip_path_empty: false,
+            list_style_image: None,
+            mask_image: None,
+            mask_size: None,
+            mask_position: None,
+            mask_repeat: None,
+            text_fill_color: None,
+            in_text_clip: false,
         }
     }
 
@@ -444,6 +474,9 @@ impl Computed {
         c.list_markers = parent.list_markers;
         c.list_style_type = parent.list_style_type.clone();
         c.list_inside = parent.list_inside;
+        c.list_style_image = parent.list_style_image.clone();
+        c.text_fill_color = parent.text_fill_color;
+        c.in_text_clip = parent.in_text_clip || parent.background_clip.as_deref() == Some("text");
         c.scrollbar_thumb = parent.scrollbar_thumb;
         c.scrollbar_track = parent.scrollbar_track;
         c.selectable = parent.selectable;
@@ -453,10 +486,16 @@ impl Computed {
         c.underline_inherited = parent.underline_inherited || parent.underline_own;
         c.overline_inherited = parent.overline_inherited || parent.overline_own;
         c.line_through_inherited = parent.line_through_inherited || parent.line_through_own;
+        c.text_shadows = parent.text_shadows.clone();
         c.decoration_inherited_rgba = if parent.underline_own || parent.overline_own || parent.line_through_own {
             parent.decoration_color.unwrap_or(parent.color)
         } else {
             parent.decoration_inherited_rgba
+        };
+        c.decoration_inherited_style = if parent.underline_own || parent.overline_own || parent.line_through_own {
+            parent.decoration_style.clone()
+        } else {
+            parent.decoration_inherited_style.clone()
         };
         c.inherited_opacity = parent.group_opacity();
         c.caret_color = parent.caret_color;

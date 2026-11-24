@@ -52,3 +52,24 @@ fn a_compiled_arabic_text_is_shaped() {
     assert_eq!(shown, lilyframe_compiler::arabic::shape("مرحبا بالعالم"));
     assert!(!shown.chars().any(|c| ('ء'..='ي').contains(&c)));
 }
+
+#[test]
+fn the_lines_style_comes_from_the_box_that_decorates() {
+    let p = page(
+        "<!DOCTYPE html><html><head><style>\
+         #short { text-decoration: underline dotted #36c; }\
+         #long { text-decoration-line: underline; text-decoration-style: wavy; }\
+         #outer { text-decoration: overline double; } #inner { text-decoration-style: dashed; }\
+         #plain { text-decoration: underline; }\
+         </style></head><body>\
+         <p id=\"short\">a</p><p id=\"long\">b</p><p id=\"outer\">c <span id=\"inner\">d</span></p><p id=\"plain\">e</p>\
+         </body></html>",
+    );
+    // 0 solid, 1 double, 2 dotted, 3 dashed, 4 wavy (the bundle's DECORATION_STYLE).
+    assert_eq!(style(&p, "short").decoration_style, 2);
+    assert_eq!(style(&p, "long").decoration_style, 4);
+    // The span draws no lines of its own: its text gets its parent's, in its parent's style.
+    assert_eq!(style(&p, "outer").decoration_style, 1);
+    assert_eq!(style(&p, "inner").decoration_style, 1);
+    assert_eq!(style(&p, "plain").decoration_style, 0);
+}

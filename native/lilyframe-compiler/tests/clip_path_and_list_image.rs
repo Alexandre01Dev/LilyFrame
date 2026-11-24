@@ -1,0 +1,98 @@
+//! clip-path that leaves nothing hides the box (the C# host's ClipPathTests, 9f85adda), and list-style-image as a list
+//! item's marker (1cd87641).
+use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
+use lilyframe_compiler::ui::UiLength;
+use std::rc::Rc;
+
+fn text_rgba(page: &CompiledPage, id: &str) -> u32 {
+    let n = page.tree.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap_or_else(|| panic!("no #{id}"));
+    let leaf = page.tree.descendants_and_self(n).into_iter().find(|&c| page.tree[c].text.is_some()).unwrap();
+    page.tree[leaf].text_style.rgba
+}
+
+#[test]
+fn an_inset_of_half_or_more_hides_the_box_and_what_is_in_it() {
+    let page = compile(
+        "<!DOCTYPE html><html><head><style>\
+         #hidden { clip-path: inset(50%); }\
+         #across { clip-path: inset(0 60% 0 40%); }\
+         #point { clip-path: polygon(0px 0px, 0px 0px, 0px 0px); }\
+         #shown { clip-path: inset(10%); }\
+         #star { clip-path: polygon(50% 0, 100% 100%, 0 100%); }\
+         </style></head><body>\
+         <p id=\"hidden\">Skip to <b id=\"bold\">content</b></p><p id=\"across\">across</p><p id=\"point\">point</p>\
+         <p id=\"shown\">shown</p><p id=\"star\">star</p>\
+         </body></html>",
+        CompileOptions { best_effort: true, ..CompileOptions::default() },
+    );
+    assert_eq!(text_rgba(&page, "hidden") & 0xFF, 0);
+    assert_eq!(text_rgba(&page, "across") & 0xFF, 0);
+    assert_eq!(text_rgba(&page, "point") & 0xFF, 0);
+    assert_ne!(text_rgba(&page, "shown") & 0xFF, 0);
+    // The text inside it hidden too.
+    assert_eq!(text_rgba(&page, "bold") & 0xFF, 0);
+    // A shape that leaves something: drawn unclipped, reported.
+    assert_eq!(page.elements.iter().filter(|e| e.not_drawn.iter().any(|n| n == "clip-path")).count(), 2);
+}
+
+#[test]
+fn a_list_style_image_is_the_marker_at_its_natural_size() {
+    let page = compile(
+        "<!DOCTYPE html><html><head><style>\
+         .pic { list-style-image: url(dot.png); } .in { list-style: inside url('dot.png'); }\
+         .none { list-style: none url(dot.png); } .unknown { list-style-image: url(missing.png); }\
+         </style></head><body style=\"margin: 0\">\
+         <ul><li id=\"pic\" class=\"pic\">a</li><li id=\"in\" class=\"in\">b</li><li id=\"none\" class=\"none\">c</li>\
+         <li id=\"unknown\" class=\"unknown\">d</li><li id=\"plain\">e</li></ul>\
+         </body></html>",
+        CompileOptions {
+            best_effort: true,
+            resolve_image: Some(Rc::new(|src: &str| (src == "dot.png").then(|| "C:/site/dot.png".to_string()))),
+            image_size: Some(Rc::new(|src: &str| (src == "dot.png").then_some((12.0, 10.0)))),
+            ..CompileOptions::default()
+        },
+    );
+    let marker = |id: &str| {
+        let n = page.tree.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap();
+        let m = page.tree.descendants_and_self(n).into_iter().find(|&c| page.tree[c].name.as_deref() == Some("::marker"));
+        m.map(|m| &page.tree[m])
+    };
+    let pic = marker("pic").expect("a marker");
+    assert_eq!((pic.style.width, pic.style.height), (UiLength::Points(12.0), UiLength::Points(10.0)));
+    assert_eq!((pic.style.margin.left, pic.style.margin.right), (UiLength::Points(-19.0), UiLength::Points(7.0)));
+    let background = pic.background.as_ref().unwrap();
+    assert_eq!((background.address.as_str(), background.size.as_str(), background.repeat.as_str()), ("C:/site/dot.png", "100% 100%", "no-repeat"));
+    // Inside: 7 px before the text; with type none and an image, the image.
+    assert_eq!(marker("in").unwrap().style.margin.left, UiLength::Points(0.0));
+    assert!(marker("none").unwrap().background.is_some());
+    // A picture whose size is not known: its type's marker (a disc, no picture).
+    assert!(marker("unknown").unwrap().background.is_none());
+    assert!(marker("plain").unwrap().background.is_none());
+    assert!(!page.elements.iter().any(|e| e.not_drawn.iter().any(|n| n == "list-style-image")));
+}
+
+/// mask-image (and -webkit-mask): an element's background shown only through a picture's alpha (the C# host's
+/// MaskTests, 188d523e).
+#[test]
+fn the_masks_first_layer_is_its_picture_sized_placed_and_repeated() {
+    let page = compile(
+        "<!DOCTYPE html><html><head><style>\
+         #icon { background: #36c; mask-image: url(icon.svg); mask-size: contain; mask-repeat: no-repeat; }\
+         #fade { background: red; -webkit-mask-image: linear-gradient(to right, black, transparent); }\
+         #short { background: green; -webkit-mask: url(dot.svg) center / 2em no-repeat; font-size: 10px; }\
+         #none { background: blue; mask: none; }\
+         </style></head><body>\
+         <span id=\"icon\"></span><div id=\"fade\"></div><div id=\"short\"></div><div id=\"none\"></div>\
+         </body></html>",
+        CompileOptions { best_effort: true, resolve_image: Some(Rc::new(|src: &str| Some(format!("C:/site/{src}")))), ..CompileOptions::default() },
+    );
+    let mask = |id: &str| page.tree.nodes.iter().find(|n| n.name.as_deref() == Some(id)).unwrap().mask.as_deref().cloned();
+    let icon = mask("icon").unwrap();
+    assert_eq!(icon.address, "C:/site/icon.svg");
+    assert_eq!((icon.size.as_str(), icon.repeat.as_str()), ("contain", "no-repeat"));
+    assert!(mask("fade").unwrap().address.contains("gradient("));
+    let dot = mask("short").unwrap();
+    assert_eq!((dot.address.as_str(), dot.repeat.as_str(), dot.size.as_str()), ("C:/site/dot.svg", "no-repeat", "20px"));
+    assert!(mask("none").is_none());
+    assert!(!page.elements.iter().any(|e| e.not_drawn.iter().any(|r| r.starts_with("mask") || r.starts_with("-webkit-mask"))));
+}
