@@ -102,11 +102,14 @@ internal sealed partial class LayoutPass
             double minimum = MinimumMain(child, row, innerW, percentH);
             double maximum = Dimension(row ? childStyle.MaxWidth : childStyle.MaxHeight, percentMain,
                 childExtra, childStyle) ?? double.PositiveInfinity;
-            // An item with a ratio and an indefinite cross size: its cross limits, through the ratio, bound the main
-            // size before its own limits do.
+            // An item with a ratio, an automatic main size and basis and an indefinite cross size: its cross limits,
+            // through the ratio, bound the main size before its own limits do (a definite or flexed main size keeps
+            // its own, as the Rust core).
             double? itemCrossReference = row ? percentH : innerW;
             double itemCrossExtra = Extra(child, !row, innerW);
             if (childStyle.AspectRatio is double itemRatio && !crossForce.HasValue
+                && (row ? childStyle.Width : childStyle.Height).Unit == LengthUnit.Auto
+                && childStyle.Basis.Unit == LengthUnit.Auto
                 && !Dimension(row ? childStyle.Height : childStyle.Width, itemCrossReference, itemCrossExtra,
                     childStyle).HasValue) {
                 Limits limits = TransferredLimits(childStyle, row, itemRatio, itemCrossReference, itemCrossExtra,
@@ -181,8 +184,8 @@ internal sealed partial class LayoutPass
             }
             crossFree = 0;
         }
-        (double lineStart, double lineBetween) = style.Wrap == FlexWrap.NoWrap
-            ? (0, 0) : Distribution(style.AlignContent.ToString(), crossFree, lines.Count);
+        (double lineStart, Diffuser lineBetween) = style.Wrap == FlexWrap.NoWrap
+            ? (0, default) : LineDistribution(style.AlignContent.ToString(), crossFree, lines.Count, crossReverse);
         LayoutBox[] results = node.Children.Select(Hidden).ToArray();
         double lineCursor = lineStart;
         double originX = style.Border.Left + padding.Left;
@@ -190,7 +193,7 @@ internal sealed partial class LayoutPass
         foreach (FlexLine line in lines) {
             PlaceLine(line, style, row, reverse, crossReverse, mainSize, crossSize, mainGap,
                 lineCursor, originX, originY, innerW, percentH, results, !row && !definiteMain.HasValue);
-            lineCursor += line.CrossSize + crossGap + lineBetween;
+            lineCursor += line.CrossSize + crossGap + lineBetween.Next();
         }
         double finalWidth = row ? mainSize + extraWidth : crossSize + extraWidth;
         double finalHeight = row ? crossSize + extraHeight : mainSize + extraHeight;
@@ -234,8 +237,10 @@ internal sealed partial class LayoutPass
     private static void ResolveFlexibleLengths(FlexLine line, double available, double gap, bool row, double? cbWidth) {
         bool grow = line.OuterHypothetical(row, gap) < available;
         double fixedSpace = Math.Max(0, line.Items.Count - 1) * gap + line.Items.Sum(item => Sum(item.Margins, row));
+        // Flex factors are floats in Chromium (as the Rust core: flex-shrink 0.9 shrinks -500 of free space by -449.984375).
+        static double Float(double value) => (float)value;
         foreach (FlexItem item in line.Items) {
-            double factor = grow ? item.Node.Style.Grow : item.Node.Style.Shrink;
+            double factor = Float(grow ? item.Node.Style.Grow : item.Node.Style.Shrink);
             item.Frozen = factor == 0 || (grow ? item.Basis > item.Hypothetical : item.Basis < item.Hypothetical);
             item.Target = item.Frozen ? item.Hypothetical : item.Basis;
         }
@@ -246,17 +251,33 @@ internal sealed partial class LayoutPass
                 return;
             }
             double free = available - fixedSpace - line.Items.Sum(item => item.Frozen ? item.Target : item.Basis);
-            double factorSum = unfrozen.Sum(item => grow ? item.Node.Style.Grow : item.Node.Style.Shrink);
+            double factorSum = unfrozen.Sum(item => Float(grow ? item.Node.Style.Grow : item.Node.Style.Shrink));
             if (factorSum < 1 && Math.Abs(initialFree * factorSum) < Math.Abs(free)) {
-                free = initialFree * factorSum;
+                // In Chromium's layout unit (LayoutUnit(double) truncates).
+                free = Math.Truncate(initialFree * factorSum * 64) / 64;
             }
-            double weightSum = unfrozen.Sum(item => grow ? item.Node.Style.Grow
-                : item.Node.Style.Shrink * Math.Max(0, item.Basis - Extra(item.Node, row, cbWidth)));
+            double weightSum = unfrozen.Sum(item => grow ? Float(item.Node.Style.Grow)
+                : Float(item.Node.Style.Shrink) * Math.Max(0, item.Basis - Extra(item.Node, row, cbWidth)));
             double totalViolation = 0;
-            foreach (FlexItem item in unfrozen) {
-                double weight = grow ? item.Node.Style.Grow
-                    : item.Node.Style.Shrink * Math.Max(0, item.Basis - Extra(item.Node, row, cbWidth));
-                double proposed = item.Basis + (weightSum > 0 ? free * weight / weightSum : 0);
+            // As Chromium's LineFlexer and the Rust core: from the last item to the first, each takes its fraction of the
+            // free space still left (its weight over the weights of the items up to it), rounded to 1/64 point
+            // (LayoutUnit::FromDoubleRound); the first takes what is left, so the free space goes out exactly.
+            double left = free;
+            for (int position = unfrozen.Length - 1; position >= 0; position--) {
+                FlexItem item = unfrozen[position];
+                double weight = grow ? Float(item.Node.Style.Grow)
+                    : Float(item.Node.Style.Shrink) * Math.Max(0, item.Basis - Extra(item.Node, row, cbWidth));
+                double fraction = weight / weightSum;
+                double extra;
+                if (fraction == 1.0) {
+                    extra = left;
+                } else {
+                    extra = left * fraction;
+                    extra = double.IsFinite(extra) ? Math.Round(extra * 64, MidpointRounding.AwayFromZero) / 64 : 0;
+                }
+                left -= extra;
+                weightSum -= weight;
+                double proposed = item.Basis + extra;
                 item.Target = item.Clamp(proposed);
                 item.Violation = item.Target - proposed;
                 totalViolation += item.Violation;
@@ -282,7 +303,7 @@ internal sealed partial class LayoutPass
             }
             free = 0;
         }
-        (double start, double between) = Distribution(parent.JustifyContent.ToString(), free, line.Items.Count);
+        (double start, Diffuser between) = LineDistribution(parent.JustifyContent.ToString(), free, line.Items.Count, reverse);
         double cursor = start;
         foreach (FlexItem item in line.Items) {
             LayoutStyle style = item.Node.Style;
@@ -322,19 +343,90 @@ internal sealed partial class LayoutPass
             double x = originX + (row ? physicalMain : physicalCross);
             double y = originY + (row ? physicalCross : physicalMain);
             results[item.Index] = Place(item.Box, x, y, item.Margins, cbWidth, cbHeight);
-            cursor += item.Target + End(item.Margins, row, reverse) + gap + between;
+            cursor += item.Target + End(item.Margins, row, reverse) + gap + between.Next();
         }
     }
 
-    private static (double Start, double Between) Distribution(string alignment, double free, int count) => alignment switch {
-        "FlexEnd" => (free, 0),
-        "Center" => (Length.UnitDiv(free, 2), 0),
-        "SpaceBetween" when free > 0 && count > 1 => (0, Length.UnitDiv(free, count - 1)),
-        "SpaceAround" when free > 0 && count > 0 => (Length.UnitDiv(free, 2 * count), Length.UnitDiv(free, count)),
-        "SpaceEvenly" when free > 0 && count > 0 => (Length.UnitDiv(free, count + 1), Length.UnitDiv(free, count + 1)),
-        "SpaceAround" or "SpaceEvenly" when free > 0 => (Length.UnitDiv(free, 2), 0), // safe center: overflow starts at the start
-        _ => (0, 0)
-    };
+    /// <summary>
+    /// Where the first item or line starts, and the spaces between them as Chromium's LayoutUnitDiffuser shares them (as
+    /// the Rust core's <c>distribution</c>).
+    /// </summary>
+    private static (double Start, Diffuser Between) Distribution(string alignment, double free, int count) {
+        Diffuser Between(int steps) => free > 0 && count > 1 ? new Diffuser(free, steps) : default;
+        return alignment switch {
+            "FlexEnd" => (free, default),
+            "Center" => (Length.UnitDiv(free, 2), default),
+            "SpaceBetween" when free > 0 && count > 1 => (0, Between(count - 1)),
+            "SpaceAround" when free > 0 && count > 0 => (Length.UnitDiv(free, 2 * count), Between(count)),
+            "SpaceEvenly" when free > 0 && count > 0 => (Length.UnitDiv(free, count + 1), Between(count + 1)),
+            "SpaceAround" or "SpaceEvenly" when free > 0 => (Length.UnitDiv(free, 2), default), // safe center: overflow starts at the start
+            _ => (0, default)
+        };
+    }
+
+    /// <summary>
+    /// <see cref="Distribution"/> from the main (cross) start; on a reversed axis, walked from its other end as Chromium
+    /// walks it, the items (lines) last to first: the spaces come backward from where it starts (as the Rust core's
+    /// <c>line_distribution</c>).
+    /// </summary>
+    private static (double Start, Diffuser Between) LineDistribution(string alignment, double free, int count, bool reverse) {
+        (double start, Diffuser between) = Distribution(alignment, free, count);
+        if (!reverse) {
+            return (start, between);
+        }
+        double fromEnd = alignment switch {
+            "Center" => start,
+            "SpaceBetween" when free > 0 && count > 1 => start,
+            "SpaceAround" or "SpaceEvenly" when free > 0 => start,
+            _ => free - start
+        };
+        return (free - fromEnd - between.Backward(Math.Max(0, count - 1)), between);
+    }
+
+    /// <summary>
+    /// Chromium's LayoutUnitDiffuser: <c>total</c> shared over <c>count</c> steps in 1/64 point, step i being
+    /// round(total · i / count) − round(total · (i − 1) / count) in 64ths, so the steps add up to the total exactly.
+    /// </summary>
+    private struct Diffuser {
+        private readonly long total;
+        private readonly long count;
+        private long step;
+        private bool backward;
+
+        public Diffuser(double total, int count) {
+            this.total = double.IsFinite(total) ? (long)Math.Round(total * 64, MidpointRounding.AwayFromZero) : 0;
+            this.count = Math.Max(1, count);
+            step = 0;
+            backward = false;
+        }
+
+        private readonly long At(long at) => (long)Math.Floor((2.0 * total * at + count) / (2.0 * count));
+
+        /// <summary>The next step (backward: step <c>from</c>, then the ones before it, then 0).</summary>
+        public double Next() {
+            if (total == 0) {
+                return 0;
+            }
+            if (backward) {
+                if (step <= 0) {
+                    return 0;
+                }
+                long to = At(step);
+                step--;
+                return (to - At(step)) / 64.0;
+            }
+            long from = At(step);
+            step++;
+            return (At(step) - from) / 64.0;
+        }
+
+        /// <summary>Walks the steps backward from step <paramref name="from"/>; returns the first ones' sum.</summary>
+        public double Backward(int from) {
+            step = from;
+            backward = true;
+            return total == 0 ? 0 : At(step) / 64.0;
+        }
+    }
 
     private static double Start(Edges edges, bool row, bool reverse) => row
         ? reverse ? edges.Right : edges.Left : reverse ? edges.Bottom : edges.Top;

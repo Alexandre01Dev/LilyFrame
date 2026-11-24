@@ -194,11 +194,17 @@ fn align(
     let finite = |value: f64| if value.is_finite() { value } else { 0.0 };
     let (ascent, descent) = (finite(ascent), finite(descent));
     let em = parent.em;
+    // Blink's: a fifth (sub) or a third (super) of the parent's font size, and a pixel, in its layout unit (the size
+    // rounded to 1/64 px, divided and truncated: `ComputedFontSizeAsFixed() / 5 + 1`). Edge 158 drops a sub at 64 px
+    // by 13.796875 (WPT CSS2 `text-decoration-va-sub-super-001`).
+    let fraction = |divisor: f64| {
+        let size = (em.size as f32 * 64.0).round();
+        if size.is_finite() { (f64::from(size) / divisor).trunc() / 64.0 + 1.0 } else { 0.0 }
+    };
     let raise = match align {
         VerticalAlign::Baseline => 0.0,
-        // Blink's: a fifth (sub) or a third (super) of the parent's font size, and a pixel.
-        VerticalAlign::Sub => -(em.size / 5.0 + 1.0),
-        VerticalAlign::Super => em.size / 3.0 + 1.0,
+        VerticalAlign::Sub => -fraction(5.0),
+        VerticalAlign::Super => fraction(3.0),
         VerticalAlign::TextTop => em.ascent - ascent,
         VerticalAlign::TextBottom => descent - em.descent,
         // Its middle at the parent's baseline plus half its x-height (half its font size).
@@ -1223,10 +1229,16 @@ impl<'s, S: Source> Breaker<'s, S> {
                     | Piece::Open { .. }
                     | Piece::Close { .. },
                 ) => {
-                    // The pending space (in its text's item) and the edges waiting after it come before the segment.
+                    // The pending space (in its text's item) and the edges waiting after it come before the segment, but
+                    // for end edges that close the run: the space is at the end of its last line, and goes (Chromium:
+                    // a box's end padding after it does not keep it, Edge 158, WPT CSS2 `inline-formatting-context-007`).
+                    let trailing = placed
+                        && pending.is_some()
+                        && matches!(piece, Some(Piece::Close { .. }))
+                        && self.closes_the_run(&before);
                     let mut ahead = snap;
                     let (space, space_gap) = match pending {
-                        Some((space, node)) if placed => (space, ahead.before(Some(node), space)),
+                        Some((space, node)) if placed && !trailing => (space, ahead.before(Some(node), space)),
                         _ => (0.0, 0.0),
                     };
                     let after_space = ahead;
@@ -1289,7 +1301,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                         cursor = from;
                         break;
                     }
-                    let spaced = placed && pending.is_some();
+                    let spaced = placed && pending.is_some() && !trailing;
                     let waiting = deferred.take();
                     if let Some((sink, offset, share, line)) = place.as_mut() {
                         // Each collapsed space so far, this one's included, takes its share of a justified line.
@@ -1329,6 +1341,20 @@ impl<'s, S: Source> Breaker<'s, S> {
             forced,
             clear,
         })
+    }
+
+    /// Whether only end edges, then collapsible white space, come from `from` to the end of the run or a forced break.
+    fn closes_the_run(&self, from: &Cursor<'s, S>) -> bool {
+        let mut cursor = from.clone();
+        let mut closes = false;
+        loop {
+            match cursor.next() {
+                Some(Piece::Close { .. }) => closes = true,
+                Some(Piece::Space { kept: false, .. } | Piece::Opportunity) => {}
+                None | Some(Piece::Break { .. }) => return closes,
+                _ => return false,
+            }
+        }
     }
 
     /// The inline boxes' end edges at `from`, the collapsed spaces between them skipped: how many, their width and
@@ -1486,7 +1512,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                 _ if room <= 0.0 || !room.is_finite() => (0.0, 0.0),
                 TextAlign::Start => (0.0, 0.0),
                 TextAlign::End => (room, 0.0),
-                TextAlign::Center => (room / 2.0, 0.0),
+                TextAlign::Center => (text::half_unit(room), 0.0),
                 TextAlign::Justify if !last && line.spaces > 0 => (0.0, room / line.spaces as f64),
                 TextAlign::Justify => (0.0, 0.0),
             };
