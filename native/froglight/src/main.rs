@@ -1628,12 +1628,17 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         // dropped without any).
         if world.is_none() {
             view.take_css_events();
+            view.take_form_inputs();
         }
         if let Some(w) = world.as_mut() {
             match scripts.as_mut() {
                 Some(s) => {
                     let events = view.take_css_events();
                     s.css_events(w, &mut view, &events);
+                    // The values the user gave controls in the view (a date input's): input and change events.
+                    for (n, value) in view.take_form_inputs() {
+                        s.form_input(w, &mut view, n, &value);
+                    }
                     let size = (bounds.w as f64, bounds.h as f64);
                     if script_viewport != Some(size) {
                         if script_viewport.is_some() {

@@ -643,6 +643,18 @@ impl Scripts {
         self.call(world, view, "__lily_event", &event);
     }
 
+    /// The user changed a control's value in the view (a date input's field): its value set as by the user, then an input
+    /// and a change event, as Chromium sends them (the C# host's `LilyFrameScripts.FormInput`).
+    pub fn form_input(&mut self, world: &mut dyn JsWorld, view: &mut View, node: usize, value: &str) {
+        let target = {
+            let data = self.data.borrow();
+            element_of(&view.page, &data.node_element, node)
+        };
+        let Some(target) = target else { return };
+        let event = format!("{{\"target\":{target},\"type\":\"change\",\"class\":\"input\",\"init\":{{\"value\":{}}}}}", json::quote(value));
+        self.call(world, view, "__lily_event", &event);
+    }
+
     /// A key event on the focused element (or the document's body).
     pub fn key(&mut self, world: &mut dyn JsWorld, view: &mut View, kind: &str, key: &str, mods: i32) -> bool {
         self.key_event(world, view, &KeyInput { kind, key, code: "", key_code: 0, repeat: false, mods })

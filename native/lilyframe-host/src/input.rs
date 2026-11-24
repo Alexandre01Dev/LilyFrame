@@ -399,6 +399,9 @@ impl View {
         if self.field_pointer(host, &e, (e.x, e.y), over) {
             return true;
         }
+        if e.kind == PointerKind::Down && e.button == 0 && self.date_press(local.0, local.1) {
+            return true;
+        }
         if self.select_pointer(&e, local, over) {
             return true;
         }
@@ -1370,6 +1373,13 @@ impl View {
         if std::mem::take(&mut self.swallow_text) {
             return;
         }
+        if self.editing.is_none() {
+            self.sync_date_focus(false);
+            if let Some(c) = char::from_u32(codepoint) {
+                self.date_text(c);
+            }
+            return;
+        }
         let Some(n) = self.editing else { return };
         let Some(c) = char::from_u32(codepoint).filter(|&c| (c as u32) >= 0x20 && c != '\u{7F}') else { return };
         if let Some(f) = self.fields.get_mut(&n)
@@ -1394,7 +1404,11 @@ impl View {
         }
         self.swallow_text = false;
         self.sync_field_focus();
+        self.sync_date_focus(false);
         if self.editing.is_some() && self.field_key(host, key, action, mods) {
+            return;
+        }
+        if self.date_key(key, mods) {
             return;
         }
         if self.list_box_key(key) {
@@ -1416,6 +1430,7 @@ impl View {
             TAB => {
                 self.keys_scroll_from = None;
                 self.doc.move_focus(shift);
+                self.sync_date_focus(shift);
             }
             ENTER | KP_ENTER | SPACE if action == PRESS => {
                 let (focused, _) = self.doc.focused();
@@ -1583,6 +1598,13 @@ impl View {
     /// Types into the field being edited (for captures).
     pub fn type_text(&mut self, text: &str) {
         self.measure_lines();
+        if self.editing.is_none() {
+            self.sync_date_focus(false);
+            for c in text.chars() {
+                self.date_text(c);
+            }
+            return;
+        }
         let Some(n) = self.editing else { return };
         for c in text.chars() {
             if let Some(f) = self.fields.get_mut(&n) {

@@ -279,6 +279,16 @@ pub struct View {
     pub(crate) drag_start_scroll: f32,
     pub(crate) arrow_pressed: Instant,
     pub(crate) arrow_repeated: Instant,
+    // Date and time inputs (dates.rs): the one the keyboard is in, its part (a field's index, -1 its indicator), the part a
+    // press chose before the focus reached it, the highlighted field's text colour, what is being typed, the values to
+    // tell the page's scripts.
+    pub(crate) date_node: Option<usize>,
+    pub(crate) date_part: i32,
+    pub(crate) date_pressed_part: Option<i32>,
+    pub(crate) date_text_rgba: u32,
+    pub(crate) date_typing: lilyframe_compiler::dates::DateTyping,
+    pub(crate) form_inputs: Vec<(usize, String)>,
+    pub(crate) dates_touched: Vec<usize>,
     // Fields.
     pub(crate) editing: Option<usize>,
     pub(crate) caret_shown: Instant,
@@ -296,6 +306,9 @@ pub struct View {
     pub box_geometry: Vec<(usize, Geometry, Geometry, Rect)>,
     /// The clip-path coverage textures made, the oldest first (the last 48 kept).
     clip_textures: std::collections::VecDeque<String>,
+    /// The right end of each line of the blocks that ellipsize (text-overflow), by block and baseline: their text runs'
+    /// furthest right edge in this frame's commands.
+    ellipsis_lines: HashMap<(usize, u32), f32>,
     pub(crate) box_drag: Option<(usize, bool, f32, f64)>,
     /// The node the keys scroll from (the last pressed; the C# host's b81b94c1): its innermost box that scrolls that way
     /// moves before the page.
@@ -644,6 +657,13 @@ impl View {
             drag_start_scroll: 0.0,
             arrow_pressed: now,
             arrow_repeated: now,
+            date_node: None,
+            date_part: 0,
+            date_pressed_part: None,
+            date_text_rgba: 0,
+            date_typing: Default::default(),
+            form_inputs: Vec::new(),
+            dates_touched: Vec::new(),
             editing: None,
             caret_shown: now,
             reveal_caret: false,
@@ -654,6 +674,7 @@ impl View {
             scrollports: HashMap::new(),
             box_geometry: Vec::new(),
             clip_textures: std::collections::VecDeque::new(),
+            ellipsis_lines: HashMap::new(),
             box_drag: None,
             keys_scroll_from: None,
             precise_phase: (0, 0),
@@ -1728,6 +1749,10 @@ impl View {
         if outlines {
             self.outlined = None;
         }
+        // Date inputs the user changed or focused: their fields' texts and highlight back over what was restyled.
+        if !self.dates_touched.is_empty() {
+            self.redo_dates();
+        }
         true
     }
 
@@ -1898,6 +1923,22 @@ impl View {
                 Plan { revision, order, owners, kinds: kinds.iter().map(|&k| k.min(255) as u8).collect(), steps }
             }
         };
+        // text-overflow: ellipsis: each ellipsizing block's line ends, by baseline (the C# host's EllipsisCut, 6453d461).
+        self.ellipsis_lines.clear();
+        if self.page.nodes.iter().any(|n| n.text_overflow) {
+            for (k, c) in commands.iter().enumerate() {
+                if c.kind != core::PAINT_TEXT {
+                    continue;
+                }
+                if let Some(block) = self.ellipsis_block(owners[k]) {
+                    let right = c.rect.x + c.rect.width;
+                    let known = self.ellipsis_lines.entry((block, c.baseline.to_bits())).or_insert(f32::MIN);
+                    if right > *known {
+                        *known = right;
+                    }
+                }
+            }
+        }
         // What is drawn: the commands in the window (and a margin), the clips all kept.
         let shown = |r: &Rect| {
             r.y + r.h >= bounds.y - CULL_MARGIN
@@ -2138,6 +2179,48 @@ impl View {
         }
         self.frames += 1;
         Ok(())
+    }
+
+    /// A leaf's line block when it ellipsizes: its nearest ancestor that is not an inline box (the C# host's
+    /// EllipsisBlock).
+    fn ellipsis_block(&self, leaf: Option<usize>) -> Option<usize> {
+        let mut block = leaf.and_then(|l| self.page.nodes.get(l)).and_then(|n| n.parent);
+        while let Some(b) = block {
+            let n = &self.page.nodes[b];
+            if n.text_overflow || n.style.display() != crate::style::DISPLAY_INLINE {
+                break;
+            }
+            block = n.parent;
+        }
+        block.filter(|&b| self.page.nodes[b].text_overflow)
+    }
+
+    /// The x (in the view) past which a text run's glyphs give way to an ellipsis (CSS Overflow 4 §4, text-overflow): its
+    /// line block's content edge less the ellipsis's width, when that block ellipsizes and the line, all of the block's
+    /// runs on this baseline, passes the edge; and the node whose style the ellipsis takes (the block's own text leaf, else
+    /// the run's). None otherwise (the C# host's EllipsisCut).
+    fn ellipsis_cut(&self, leaf: Option<usize>, c: &core::PaintCommand) -> Option<(f32, Option<usize>)> {
+        let block = self.ellipsis_block(leaf)?;
+        let b = self.doc.box_of(block)?;
+        let node = &self.page.nodes[block];
+        let basis = node.parent.and_then(|p| self.doc.box_of(p)).map_or(b.width, |p| p.width);
+        let padding_right = match node.style.padding()[2] {
+            crate::style::Length::Percent(p) => p * basis / 100.0,
+            crate::style::Length::Points(v) => v,
+            crate::style::Length::Auto => 0.0,
+        };
+        let content_right = (b.x + b.width - node.style.border()[2] - padding_right) as f32;
+        let line_right = *self.ellipsis_lines.get(&(block, c.baseline.to_bits()))?;
+        if line_right <= content_right + 0.01 {
+            return None;
+        }
+        // In the block's style: its own text's (a text leaf of its own), else this run's; its width as text is measured.
+        let style = node.children.iter().copied().find(|&k| self.page.nodes[k].text.is_some()).or(leaf);
+        let t = style.map(|s| &self.page.nodes[s].text_style);
+        let dots = t
+            .and_then(|t| lilyframe_compiler::site::text_width(&t.face, t.font_size, "\u{2026}"))
+            .unwrap_or_else(|| t.map_or(16.0, |t| t.font_size));
+        Some((self.bounds.x + content_right - dots as f32, style))
     }
 
     /// A clip-path's coverage drawn in `b` (logical pixels) as white, its alpha the coverage: the shape as an SVG image on
@@ -2822,6 +2905,37 @@ impl View {
             }
         }
         let glyphs = self.doc.glyphs_of(c).to_vec();
+        // text-overflow: ellipsis: on a line that passes its block's content edge, the glyphs that end past the edge less the
+        // ellipsis are not drawn, and the run where they start draws the ellipsis after its last glyph that shows (the C#
+        // host's 6453d461).
+        let (mut hidden_from, mut ellipsis_at, mut ellipsis_style) = (usize::MAX, None::<f32>, None::<usize>);
+        if !mask
+            && field_dx == 0.0
+            && let Some((cut, style)) = self.ellipsis_cut(owner, c)
+        {
+            let run_start = self.bounds.x + c.rect.x;
+            let run_end = run_start + c.rect.width;
+            let leaf_size = owner.map_or(f64::from(size), |n| self.page.nodes[n].text_style.font_size);
+            let mut last_end = run_start;
+            for (i, g) in glyphs.iter().enumerate() {
+                // A glyph's end: its pen plus its advance (not the next glyph's pen: a space may lie between them).
+                let start = self.bounds.x + g.x;
+                let next = glyphs.get(i + 1).map_or(run_end, |n| self.bounds.x + n.x);
+                let ch = char::from_u32(g.codepoint).filter(|_| g.codepoint <= 0xFFFF).unwrap_or(' ');
+                let advance = lilyframe_compiler::site::text_width(&face, leaf_size, &ch.to_string()).unwrap_or(leaf_size * 0.5) as f32;
+                let end = next.min(start + advance);
+                if end > cut + 0.01 {
+                    hidden_from = i;
+                    // After the last glyph that fits, and the spaces after it that fit too.
+                    if run_start <= cut + 0.5 {
+                        ellipsis_at = Some(if start <= cut + 0.01 { run_start.max(start) } else { last_end });
+                    }
+                    break;
+                }
+                last_end = end;
+            }
+            ellipsis_style = style;
+        }
         // Its lines (underline, overline, line-through), and an underlined or overlined line's glyphs where they are
         // drawn: those lines leave a gap where their ink crosses them.
         let decorated = owner
@@ -2840,6 +2954,9 @@ impl View {
         let (mut at, mut glyph_index) = (0usize, 0usize);
         for placed in glyphs {
             let character = line.as_ref().and_then(|l| l.glyphs.get(glyph_index).copied()).unwrap_or(at);
+            if glyph_index >= hidden_from {
+                break;
+            }
             glyph_index += 1;
             at += 1;
             // Beyond the BMP too: an emoji or a Han character of plane 2 drawn from its fallback face.
@@ -2880,6 +2997,26 @@ impl View {
             {
                 let color = host.texture_is_color(gray.texture);
                 silhouette.push((gray.texture, Rect::new(gx, host.snap(baseline - gray.bearing_y), gray.width, gray.height), gray.uv, color));
+            }
+        }
+        // The ellipsis (U+2026) in its block's style (the block's own text's font and colour, as Chromium draws it), right
+        // after the last glyph that shows.
+        if let Some(dots_at) = ellipsis_at {
+            let (mut dots_file, mut dots_size, mut dots_rgba) = (file.clone(), size, rgba);
+            if let Some(s) = ellipsis_style
+                && Some(s) != owner
+                && owner.is_some_and(|o| self.page.nodes[s].text_style != self.page.nodes[o].text_style)
+            {
+                let t = self.page.nodes[s].text_style.clone();
+                dots_file = self.font_file(&t.face);
+                dots_size = crate::document::platform_size(t.font_size).max(1.0) as f32;
+                dots_rgba = t.rgba;
+            }
+            if let Some((d, x)) = host.place_glyph_variant(&dots_file, dots_size, 0x2026, dots_at, list.in_filtered_layer())
+                && d.width > 0.0
+                && d.height > 0.0
+            {
+                quads.push((d.texture, Rect::new(x, host.snap(baseline - d.bearing_y), d.width, d.height), d.uv, dots_rgba));
             }
         }
         let mut lines: Vec<Rect> = Vec::new();
@@ -3251,14 +3388,30 @@ impl View {
         if node.control == Control::Select {
             self.paint_chevron(host, list, rect, if node.disabled { 0x1010104D } else { 0x000000FF }, scale);
         }
-        let ring = if Some(n) == self.editing {
-            node.field.as_ref().and_then(|f| f.focus).is_some_and(|f| f.3)
+        // A field's focus ring two pixels inside its border box, over its frame (Edge 158); a button's or a list's outside;
+        // a date input's indicator's inside the indicator (outline: 2px solid, offset -2px) when it has the focus.
+        if node.date_input.is_some() {
+            if let Some((_, part)) = self.date_focus().filter(|&(d, _)| d == n) {
+                if part >= 0 {
+                    list.ring(rect, FOCUS_RING, 2.0, CONTROL_RADIUS);
+                } else if let Some(i) = node.children.iter().copied().find(|&c| self.page.nodes[c].name.as_deref() == Some("::-webkit-calendar-picker-indicator"))
+                    && let (Some(ib), Some(nb)) = (self.doc.box_of(i), self.doc.box_of(n))
+                {
+                    // On whole pixels (C#'s MathF.Round: half away from zero, as f32::round).
+                    let (x0, y0) = ((rect.x + (ib.x - nb.x) as f32).round(), (rect.y + (ib.y - nb.y) as f32).round());
+                    let (x1, y1) = ((rect.x + (ib.x - nb.x + ib.width) as f32).round(), (rect.y + (ib.y - nb.y + ib.height) as f32).round());
+                    list.ring(Rect::new(x0, y0, x1 - x0, y1 - y0), FOCUS_RING, 2.0, 0.0);
+                }
+            }
+        } else if Some(n) == self.editing {
+            if node.field.as_ref().and_then(|f| f.focus).is_some_and(|f| f.3) {
+                list.ring(rect, FOCUS_RING, 2.0, CONTROL_RADIUS);
+            }
         } else {
             let (focused, visible) = self.doc.focused();
-            matches!(node.control, Control::Button | Control::Select) && !node.page_look && focused == Some(n) && visible
-        };
-        if ring {
-            list.ring(Rect::new(rect.x - 2.0, rect.y - 2.0, rect.w + 4.0, rect.h + 4.0), FOCUS_RING, 2.0, CONTROL_RADIUS + 2.0);
+            if matches!(node.control, Control::Button | Control::Select) && !node.page_look && focused == Some(n) && visible {
+                list.ring(Rect::new(rect.x - 2.0, rect.y - 2.0, rect.w + 4.0, rect.h + 4.0), FOCUS_RING, 2.0, CONTROL_RADIUS + 2.0);
+            }
         }
     }
 

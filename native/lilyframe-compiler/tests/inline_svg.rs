@@ -41,6 +41,19 @@ fn a_custom_property_in_a_presentation_attribute_takes_its_value() {
 }
 
 #[test]
+fn the_pages_rules_on_the_svgs_elements_go_into_their_style() {
+    // The C# host's InlineSvgTests.ThePagesRulesOnTheSvgsElementsGoIntoTheirStyle.
+    let markup = markup(
+        "<!DOCTYPE html><html><head><style>.c .start { stop-color: #2937f0; } .line { stroke: currentColor; stroke-width: 2px } body { color: #102030 }</style></head>\
+         <body><svg class=\"c\" width=\"20\" height=\"20\"><linearGradient id=\"g\"><stop class=\"start\" offset=\"0\"/></linearGradient>\
+         <path class=\"line\" style=\"opacity:.5\" d=\"M0 0h20\"/><rect width=\"5\" height=\"5\" style=\"fill:red\"/></svg></body></html>",
+    );
+    assert!(markup.contains("<stop class=\"start\" offset=\"0\" style=\"stop-color:#2937f0\">"), "{markup}");
+    assert!(markup.contains("style=\"stroke:#102030;stroke-width:2px;opacity:.5\""), "{markup}");
+    assert!(markup.contains("<rect width=\"5\" height=\"5\" style=\"fill:red\">"), "{markup}");
+}
+
+#[test]
 fn the_svgs_css_fill_takes_custom_properties_and_current_colour() {
     let markup = markup(
         "<!DOCTYPE html><html><head><style>:root { --ink: #123456; } svg { fill: var(--ink); color: #abcdef; }</style></head>\

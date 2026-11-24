@@ -291,8 +291,34 @@ impl Compilation {
             .rev()
             .find(|d| d.declaration.property == "fill")
             .map(|d| resolved(d.declaration.value.trim(), &custom));
+        // The page's rules on what the svg holds (and on what its uses point to elsewhere): their SVG properties, as a
+        // style before the element's own, since Edge cascades the page's CSS into an inline svg and presentation
+        // attributes lose to it (sb-new-age's gradient stops take their stop-color from the page).
+        let mut walk: Vec<ElementId> = self.dom[svg].children.clone();
+        {
+            let by_id = self.elements_by_id.as_ref().unwrap();
+            walk.extend(referenced.iter().filter_map(|id| by_id.get(id).copied()).filter(|&t| !is_inside(&self.dom, t, svg)));
+        }
+        let mut page_styles: std::collections::HashMap<ElementId, String> = std::collections::HashMap::new();
+        while let Some(e) = walk.pop() {
+            if self.dom[e].is_text() || self.dom[e].tag == "script" || self.dom[e].tag == "foreignobject" {
+                continue;
+            }
+            walk.extend(self.dom[e].children.iter().copied());
+            let cascaded = self.cascade.cascade(&self.dom, e, None, &mut Vec::new());
+            let mut parts: Vec<String> = Vec::new();
+            for property in SVG_PAGE_PROPERTIES {
+                if let Some(d) = cascaded.iter().rev().find(|d| d.declaration.property == property) {
+                    parts.push(format!("{property}:{}", replace_current_color(&resolved(d.declaration.value.trim(), &custom), &color)));
+                }
+            }
+            if !parts.is_empty() {
+                page_styles.insert(e, parts.join(";"));
+            }
+        }
         let by_id = self.elements_by_id.as_ref().unwrap();
         let mut markup = String::new();
+        #[allow(clippy::too_many_arguments)]
         fn write(
             dom: &crate::html::Dom,
             by_id: &std::collections::HashMap<String, ElementId>,
@@ -303,9 +329,11 @@ impl Compilation {
             fill: &Option<String>,
             referenced: &[String],
             custom: &crate::computed::CustomProperties,
+            page_styles: &std::collections::HashMap<ElementId, String>,
             markup: &mut String,
         ) {
             let el = &dom[e];
+            let page_style = if root { None } else { page_styles.get(&e) };
             if el.is_text() {
                 markup.push_str(&html_encode(el.text.as_deref().unwrap_or("")));
                 return;
@@ -328,6 +356,9 @@ impl Compilation {
                 if root && matches!(name.as_str(), "xmlns" | "style" | "width" | "height" | "class") {
                     continue;
                 }
+                if page_style.is_some() && name == "style" {
+                    continue;
+                }
                 let attribute = match name.as_str() {
                     "viewbox" => "viewBox",
                     "preserveaspectratio" => "preserveAspectRatio",
@@ -346,26 +377,37 @@ impl Compilation {
                     markup.push('"');
                 }
             }
+            if let Some(page) = page_style {
+                // The page's declarations, then the element's own style (which wins over them).
+                let own = el.attr("style").map(|s| replace_current_color(&resolved(s, custom), color));
+                let style = match own {
+                    Some(own) => format!("{page};{own}"),
+                    None => page.clone(),
+                };
+                markup.push_str(" style=\"");
+                markup.push_str(&html_encode(&style));
+                markup.push('"');
+            }
             markup.push('>');
             if root && !referenced.is_empty() {
                 markup.push_str("<defs>");
                 for id in referenced {
                     if let Some(&target) = by_id.get(id) {
                         if !is_inside(dom, target, svg) {
-                            write(dom, by_id, target, false, svg, color, fill, referenced, custom, markup);
+                            write(dom, by_id, target, false, svg, color, fill, referenced, custom, page_styles, markup);
                         }
                     }
                 }
                 markup.push_str("</defs>");
             }
             for &child in &el.children {
-                write(dom, by_id, child, false, svg, color, fill, referenced, custom, markup);
+                write(dom, by_id, child, false, svg, color, fill, referenced, custom, page_styles, markup);
             }
             markup.push_str("</");
             markup.push_str(tag);
             markup.push('>');
         }
-        write(&self.dom, by_id, svg, true, svg, &color, &fill, &referenced, &custom, &mut markup);
+        write(&self.dom, by_id, svg, true, svg, &color, &fill, &referenced, &custom, &page_styles, &mut markup);
         let address = format!("data:image/svg+xml,{}", escape_data_string(&markup));
         let mut image = Image::new(&address);
         image.size = "100% 100%".into();
@@ -413,18 +455,21 @@ impl Compilation {
                 if s.tag != "source" {
                     continue;
                 }
-                // `cascade.Holds([media])`: a list that cannot be answered holds.
-                if let Some(media) = s.attr("media").map(str::trim).filter(|m| !m.is_empty())
-                    && self.cascade.evaluate(media) == Some(false)
-                {
-                    continue;
+                // A source chosen by a media query: the image is chosen again when the viewport changes (`cascade.Holds`:
+                // a list that cannot be answered holds).
+                if let Some(media) = s.attr("media").map(str::trim).filter(|m| !m.is_empty()).map(str::to_string) {
+                    self.chosen_by_viewport(image);
+                    if self.cascade.evaluate(&media) == Some(false) {
+                        continue;
+                    }
                 }
+                let s = &self.dom[source];
                 if matches!(s.attr("type").unwrap_or("").trim().to_lowercase().as_str(), "image/webp" | "image/avif" | "image/jxl" | "image/heic")
                 {
                     continue;
                 }
                 let (srcset, sizes) = (s.attr("srcset").map(str::to_string), s.attr("sizes").map(str::to_string));
-                if let Some(chosen) = self.pick(srcset.as_deref(), sizes.as_deref(), None)
+                if let Some(chosen) = self.pick(image, srcset.as_deref(), sizes.as_deref(), None)
                     && !undecoded(&chosen.0)
                 {
                     return Some(chosen);
@@ -434,13 +479,25 @@ impl Compilation {
         let e = &self.dom[image];
         let src = e.attr("src").map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
         let (srcset, sizes) = (e.attr("srcset").map(str::to_string), e.attr("sizes").map(str::to_string));
-        self.pick(srcset.as_deref(), sizes.as_deref(), src.as_deref())
+        self.pick(image, srcset.as_deref(), sizes.as_deref(), src.as_deref())
+    }
+
+    /// An image whose choice follows the viewport (a source's media, sizes): chosen again when it is resized (its style
+    /// computed again, its natural size patched; the C# host's ChosenByViewport, 84973f1a).
+    fn chosen_by_viewport(&mut self, image: ElementId) {
+        if self.options.states {
+            self.viewport_elements.insert(image);
+        }
     }
 
     /// A srcset's candidate as Chromium picks it at a device scale of 1, its src a 1x candidate where it counts.
-    fn pick(&mut self, srcset: Option<&str>, sizes: Option<&str>, src: Option<&str>) -> Option<(String, f64)> {
+    fn pick(&mut self, image: ElementId, srcset: Option<&str>, sizes: Option<&str>, src: Option<&str>) -> Option<(String, f64)> {
         let parsed = srcset_candidates(srcset.unwrap_or(""));
         let widths = parsed.iter().any(|c| c.1 == 'w');
+        // Width descriptors: densities from sizes, whose conditions and default (100vw) follow the viewport.
+        if widths {
+            self.chosen_by_viewport(image);
+        }
         let source_size = if widths { self.source_size(sizes) } else { 0.0 };
         let mut candidates: Vec<(String, f64)> = Vec::new();
         for (url, kind, value) in parsed {
@@ -545,9 +602,6 @@ impl Compilation {
                 && let Some(n) = parse_double(number)
                 && n >= 0.0
             {
-                if unit.starts_with('v') {
-                    self.uses_viewport = true;
-                }
                 return Some(n * factor);
             }
         }
@@ -1134,6 +1188,34 @@ fn view_box_ratio(view_box: Option<&str>) -> f64 {
         _ => 0.0,
     }
 }
+
+/// The SVG properties an inline svg's elements take from the page's rules (`inline_svg`), in the order they are written.
+const SVG_PAGE_PROPERTIES: [&str; 24] = [
+    "fill",
+    "fill-opacity",
+    "fill-rule",
+    "stroke",
+    "stroke-width",
+    "stroke-opacity",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "stroke-miterlimit",
+    "stop-color",
+    "stop-opacity",
+    "opacity",
+    "display",
+    "visibility",
+    "clip-rule",
+    "font-family",
+    "font-size",
+    "font-weight",
+    "font-style",
+    "text-anchor",
+    "dominant-baseline",
+    "letter-spacing",
+];
 
 fn is_inside(dom: &crate::html::Dom, e: ElementId, ancestor: ElementId) -> bool {
     let mut at = Some(e);

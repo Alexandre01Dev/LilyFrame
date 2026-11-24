@@ -489,6 +489,11 @@ As the C# host since d3bc279a:
   beside it (a scroll by a fraction of a pixel moves its snapped edges), the others let go here and on the GPU
   (`View::show_raster`, `Host::forget_image`); `LILY_GRADIENT_TRACE=1` prints each one made (the C# host's d42c1e0c).
   fx-gradients-backgrounds scrolls with its paint at p99 7-8 ms (24-71 before), at most 39-52 ms (87-157).
+- **text-overflow: ellipsis** (the C# host's 6453d461, bundle prop TEXT_OVERFLOW 47): a text leaf's line block (its nearest
+  ancestor that is not an inline box) that ellipsizes and whose line (every run of the block on that baseline, read
+  once a frame: `View::ellipsis_lines`) passes its content edge: the glyphs that end past the edge less the ellipsis's
+  width are not drawn, and U+2026 is drawn after the last one that fits, in the block's own text's font and colour
+  (`View::ellipsis_cut`, `ellipsis_block`); not in a field.
 - **clip-path, backdrop-filter, mix-blend-mode** (the C# host's 9f49e900, db85b9ba, 75fb4adb, 41466609; bundle props
   CLIP_PATH 44, BACKDROP 45, BLEND 46; Engine.dll with UI shader modes 9 and 10, `engine_ui_shader_modes` 11):
   - clip-path: the shape (`lilyframe_compiler::clip_path`) rasterized as a white coverage image on the pixel grid

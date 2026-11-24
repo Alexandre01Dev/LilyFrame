@@ -407,17 +407,19 @@ impl Context<'_> {
                 if p.stroke_width > 0.0
                     && let Some(stroke) = self.source(&p.stroke, p, bbox, local, viewport)
                 {
-                    let half = (p.stroke_width * scale / 2.0) as f32;
-                    let mut outline: Vec<Vec<V2>> = Vec::new();
-                    for contour in &contours {
-                        let m = contour.len();
-                        for i in 0..m {
-                            outline.push(clockwise(segment(contour[i], contour[(i + 1) % m], half)));
-                        }
-                        for &point in contour {
-                            outline.push(clockwise(disc(point, half)));
-                        }
-                    }
+                    // The glyphs' outlines stroked on the canvas (the stroke widened by the scale), as a shape's.
+                    let shape: Shape = contours.iter().map(|c| (c.clone(), true)).collect();
+                    let dashes = crate::stroke::dash_array(&p.dash_array, p.font_size);
+                    let style = crate::stroke::Style {
+                        width: (p.stroke_width * scale) as f32,
+                        cap: p.cap,
+                        join: p.join,
+                        miter_limit: p.miter_limit as f32,
+                        dashes: &dashes,
+                        dash_offset: (p.dash_offset * scale) as f32,
+                        pixel: 1.0,
+                    };
+                    let outline = crate::stroke::outline(&shape, &style);
                     canvas.paint(&outline, false, &stroke, p.stroke_opacity * p.opacity, clip);
                 }
             }
@@ -439,6 +441,9 @@ fn edge_glyph(g: &Placed, local: &M, canvas: &mut Canvas, fill: &Source, opacity
         return false;
     }
     let pen = local.apply(v2(g.x as f32, g.y as f32));
+    if std::env::var_os("LF_SVG_NO_DWRITE").is_some() {
+        return false;
+    }
     let shifted = pen.x + 0.125;
     let whole = shifted.floor();
     let quarter = (((shifted - whole) * 4.0) as i32).clamp(0, 3) as u8;

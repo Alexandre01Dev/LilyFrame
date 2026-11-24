@@ -58,6 +58,9 @@ pub mod prop {
     pub const BACKDROP: u16 = 45;
     /// Format 13 too: an element's mix-blend-mode, a byte, skipped by older readers (laid over as usual).
     pub const BLEND: u16 = 46;
+    /// Format 13 too (47: 46 is BLEND): a block container whose lines end in an ellipsis (text-overflow: ellipsis), no
+    /// payload; skipped by older readers (its text clipped without one).
+    pub const TEXT_OVERFLOW: u16 = 47;
     /// Format 13 too: an element's mask (its picture as an image's record), skipped by older readers.
     pub const MASK: u16 = 41;
     /// Format 13 too: a text leaf's text-shadow, skipped by older readers (no shadow drawn).
@@ -65,6 +68,9 @@ pub mod prop {
     /// Format 13 too: a text leaf's lines' style when not solid (a byte: 1 double, 2 dotted, 3 dashed, 4 wavy),
     /// skipped by older readers.
     pub const DECORATION_STYLE: u16 = 43;
+    /// Format 13 too: a date or time input's fields as Chromium edits them (its type, read-only, value, then each field's
+    /// kind, range, step, value, placeholder and symbols), skipped by older readers (not editable then).
+    pub const DATE_INPUT: u16 = 48;
 }
 
 /// .NET's `BinaryWriter`, little-endian.
@@ -375,6 +381,10 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
     if n.background_clip != crate::node::BACKGROUND_CLIP_BORDER_BOX {
         add(prop::BACKGROUND_CLIP, &|b| b.u8(n.background_clip));
     }
+    // TEXT_OVERFLOW (47): its lines ellipsized where they pass its content edge; no payload.
+    if n.text_overflow {
+        add(prop::TEXT_OVERFLOW, &|_| {});
+    }
     // CLIP_PATH (44): a byte, the shape (1 polygon: x, y each point; 2 circle: radius, centre x, y; 3 ellipse: radii x, y,
     // centre x, y; 4 inset: top, right, bottom, left, then each corner's radii x, y from the top left; 5 path), a byte (1:
     // fill-rule evenodd), a u16, how many lengths, then each length as two floats, pixels and a percentage of the border
@@ -477,6 +487,30 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
                         b.f64(font.line_height);
                         b.f64(font.letter_spacing);
                     }
+                }
+            }
+        });
+    }
+    // A date or time input's fields (DATE_INPUT, 44): FrogLight edits them as the C# view does.
+    if let Some(date) = n.date_input.as_deref() {
+        add(prop::DATE_INPUT, &|b| {
+            b.u8(crate::dates::date_type_code(&date.ty));
+            b.u8(date.read_only as u8);
+            b.str(Some(&date.value));
+            b.i32(date.fields.len() as i32);
+            for f in &date.fields {
+                b.u8(crate::dates::date_kind_code(f.kind));
+                b.i32(f.minimum);
+                b.i32(f.maximum);
+                b.i32(f.step);
+                b.i32(f.step_base);
+                b.u8(f.value.is_some() as u8);
+                b.i32(f.value.unwrap_or(0));
+                b.str(Some(&f.placeholder));
+                let symbols = f.symbols.as_deref().unwrap_or(&[]);
+                b.i32(symbols.len() as i32);
+                for symbol in symbols {
+                    b.str(Some(symbol));
                 }
             }
         });

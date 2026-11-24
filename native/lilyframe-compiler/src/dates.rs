@@ -115,6 +115,14 @@ pub struct DatePart {
     pub text: String,
     pub field: Option<&'static str>,
     pub widths: Vec<String>,
+    /// A field's editing: what it shows empty, its range and step, its value, a symbol's names.
+    pub placeholder: String,
+    pub minimum: i32,
+    pub maximum: i32,
+    pub step: i32,
+    pub step_base: i32,
+    pub value: Option<i32>,
+    pub symbols: Option<Vec<String>>,
 }
 
 /// .NET's string length (UTF-16 units).
@@ -127,7 +135,8 @@ fn digits(s: &str) -> Option<i32> {
     (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse::<i32>().ok()).flatten()
 }
 
-fn days_in_month(y: i32, m: i32) -> i32 {
+/// The days of a month of the proleptic Gregorian calendar (years past 9999 too).
+pub fn days_in_month(y: i32, m: i32) -> i32 {
     match m {
         2 if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 => 29,
         2 => 28,
@@ -221,7 +230,8 @@ fn runs(pattern: &str) -> Vec<(char, String)> {
 /// A date or time input's text in parts: its value in the platform's short date and short time patterns, else the
 /// fields' placeholders; a time's seconds when its step or its value has some; a month's name, a week's number; the
 /// year field's maximum from `max` (the attribute), else Chromium's last year (275760).
-pub fn date_input_parts(ty: &str, value: &str, step: Option<&str>, language: &str, date_pattern: &str, time_pattern: &str, max: &str) -> Vec<DatePart> {
+#[allow(clippy::too_many_arguments)]
+pub fn date_input_parts(ty: &str, value: &str, step: Option<&str>, language: &str, date_pattern: &str, time_pattern: &str, max: &str, min: &str) -> Vec<DatePart> {
     let words = date_words(language);
     let mut parts: Vec<DatePart> = Vec::new();
     fn text(parts: &mut Vec<DatePart>, t: &str) {
@@ -230,16 +240,47 @@ pub fn date_input_parts(ty: &str, value: &str, step: Option<&str>, language: &st
                 last.text.push_str(t);
                 last.widths = vec![last.text.clone()];
             }
-            _ => parts.push(DatePart { text: t.into(), field: None, widths: vec![t.into()] }),
+            _ => parts.push(DatePart { text: t.into(), field: None, widths: vec![t.into()], placeholder: String::new(), minimum: 0, maximum: 0, step: 1, step_base: 0, value: None, symbols: None }),
         }
     }
-    fn field(parts: &mut Vec<DatePart>, kind: &'static str, t: &str, widths: &[&str]) {
+    #[allow(clippy::too_many_arguments)]
+    fn field(parts: &mut Vec<DatePart>, kind: &'static str, t: &str, widths: &[&str], minimum: i32, maximum: i32, value: Option<i32>, symbols: Option<&[&str]>, step: i32) {
         let mut all: Vec<String> = widths.iter().map(|w| w.to_string()).collect();
         all.push(t.into());
-        parts.push(DatePart { text: t.into(), field: Some(kind), widths: all });
+        parts.push(DatePart {
+            text: t.into(),
+            field: Some(kind),
+            widths: all,
+            placeholder: widths[0].to_string(),
+            minimum,
+            maximum,
+            step,
+            step_base: 0,
+            value,
+            symbols: symbols.map(|s| s.iter().map(|x| x.to_string()).collect()),
+        });
     }
     let two = |v: i32| format!("{v:02}");
     let four = |v: i32| format!("{v:04}");
+    let min_year = match ty {
+        "date" => parse_date(min).map(|d| d.0),
+        "datetime-local" => min.find('T').filter(|&at| at > 0).and_then(|at| parse_date(&min[..at])).map(|d| d.0),
+        "month" => parse_month(min).map(|m| m.0),
+        "week" => parse_week(min).map(|w| w.0),
+        _ => None,
+    }
+    .unwrap_or(1)
+    .max(1);
+    // A time field's step in its unit, as Chromium's DateTimeEditBuilder::CreateStep: the input's step (60 s by default)
+    // when it is a whole number of the unit that divides the field's size (minutes for step="900").
+    let step_seconds = step.and_then(parse_step).filter(|&s| s > 0.0).unwrap_or(60.0);
+    let field_step = |unit: f64, size: f64| -> i32 {
+        let (mut ms, unit_ms, size_ms) = ((step_seconds * 1000.0).round() as i64, (unit * 1000.0) as i64, (size * 1000.0) as i64);
+        if ms % size_ms == 0 {
+            ms = size_ms;
+        }
+        if size_ms % ms == 0 && ms % unit_ms == 0 { (ms / unit_ms) as i32 } else { 1 }
+    };
     let max_year = match ty {
         "date" => parse_date(max).map(|d| d.0),
         "datetime-local" => max.find('T').filter(|&at| at > 0).and_then(|at| parse_date(&max[..at])).map(|d| d.0),
@@ -252,9 +293,9 @@ pub fn date_input_parts(ty: &str, value: &str, step: Option<&str>, language: &st
     let date_fields = |parts: &mut Vec<DatePart>, d: Option<(i32, i32, i32)>| {
         for (letter, run) in runs(date_pattern) {
             match letter {
-                'd' => field(parts, "day", &d.map_or(words.day.to_string(), |x| two(x.2)), &[words.day, "31"]),
-                'M' => field(parts, "month", &d.map_or(words.month.to_string(), |x| two(x.1)), &[words.month, "12"]),
-                'y' => field(parts, "year", &d.map_or(words.year.to_string(), |x| four(x.0)), &[words.year, &year_max]),
+                'd' => field(parts, "day", &d.map_or(words.day.to_string(), |x| two(x.2)), &[words.day, "31"], 1, 31, d.map(|x| x.2), None, 1),
+                'M' => field(parts, "month", &d.map_or(words.month.to_string(), |x| two(x.1)), &[words.month, "12"], 1, 12, d.map(|x| x.1), None, 1),
+                'y' => field(parts, "year", &d.map_or(words.year.to_string(), |x| four(x.0)), &[words.year, &year_max], min_year, max_year, d.map(|x| x.0), None, 1),
                 '\0' => text(parts, &run),
                 _ => {}
             }
@@ -264,16 +305,16 @@ pub fn date_input_parts(ty: &str, value: &str, step: Option<&str>, language: &st
         let mut separator = ":".to_string();
         for (letter, run) in runs(time_pattern) {
             match letter {
-                'H' => field(parts, "hour", &t.map_or("--".into(), |x| two(x.0)), &["--", "23"]),
-                'h' => field(parts, "hour", &t.map_or("--".into(), |x| two((x.0 + 11) % 12 + 1)), &["--", "12"]),
+                'H' => field(parts, "hour", &t.map_or("--".into(), |x| two(x.0)), &["--", "23"], 0, 23, t.map(|x| x.0), None, field_step(3600.0, 86400.0)),
+                'h' => field(parts, "hour", &t.map_or("--".into(), |x| two((x.0 + 11) % 12 + 1)), &["--", "12"], 1, 12, t.map(|x| (x.0 + 11) % 12 + 1), None, field_step(3600.0, 43200.0)),
                 'm' => {
-                    field(parts, "minute", &t.map_or("--".into(), |x| two(x.1)), &["--", "59"]);
+                    field(parts, "minute", &t.map_or("--".into(), |x| two(x.1)), &["--", "59"], 0, 59, t.map(|x| x.1), None, field_step(60.0, 3600.0));
                     if seconds {
                         text(parts, &separator);
-                        field(parts, "second", &t.map_or("--".into(), |x| two(x.2)), &["--", "59"]);
+                        field(parts, "second", &t.map_or("--".into(), |x| two(x.2)), &["--", "59"], 0, 59, t.map(|x| x.2), None, field_step(1.0, 60.0));
                     }
                 }
-                't' => field(parts, "ampm", t.map_or("--", |x| if x.0 < 12 { "AM" } else { "PM" }), &["--", "AM", "PM"]),
+                't' => field(parts, "ampm", t.map_or("--", |x| if x.0 < 12 { "AM" } else { "PM" }), &["--", "AM", "PM"], 0, 1, t.map(|x| if x.0 < 12 { 0 } else { 1 }), Some(&["AM", "PM"]), 1),
                 '\0' => {
                     // The separator between the hour and the minutes is the seconds' too.
                     let between = run.trim();
@@ -311,17 +352,17 @@ pub fn date_input_parts(ty: &str, value: &str, step: Option<&str>, language: &st
             let mut widths: Vec<&str> = vec![&dashes];
             widths.extend(words.months.iter().copied());
             let shown = ym.map_or_else(|| dashes.clone(), |(_, m)| words.months[m as usize - 1].to_string());
-            field(&mut parts, "month", &shown, &widths);
+            field(&mut parts, "month", &shown, &widths, 0, 11, ym.map(|(_, m)| m - 1), Some(&words.months), 1);
             text(&mut parts, " ");
-            field(&mut parts, "year", &ym.map_or("----".into(), |(y, _)| four(y)), &["----", &year_max]);
+            field(&mut parts, "year", &ym.map_or("----".into(), |(y, _)| four(y)), &["----", &year_max], min_year, max_year, ym.map(|(y, _)| y), None, 1);
         }
         _ => {
             // A week: 2026-W49.
             let yw = parse_week(value);
             text(&mut parts, &format!("{} ", words.week));
-            field(&mut parts, "week", &yw.map_or("--".into(), |(_, w)| two(w)), &["--", "53"]);
+            field(&mut parts, "week", &yw.map_or("--".into(), |(_, w)| two(w)), &["--", "53"], 1, 53, yw.map(|(_, w)| w), None, 1);
             text(&mut parts, ", ");
-            field(&mut parts, "year", &yw.map_or("----".into(), |(y, _)| four(y)), &["----", &year_max]);
+            field(&mut parts, "year", &yw.map_or("----".into(), |(y, _)| four(y)), &["----", &year_max], min_year, max_year, yw.map(|(y, _)| y), None, 1);
         }
     }
     parts
@@ -340,4 +381,307 @@ fn parse_week(v: &str) -> Option<(i32, i32)> {
         .filter(|&at| at >= 4 && v.len() == at + 4)
         .and_then(|at| Some((digits(&v[..at])?, digits(&v[at + 2..])?)))
         .filter(|&(_, w)| (1..=53).contains(&w))
+}
+
+/// A date or time input's fields as Chromium edits them (DateTimeEditElement and its fields), measured on Edge 158: a
+/// field takes digits (a number's type-ahead: it moves on to the next field once it has as many digits as its maximum or
+/// a further digit would pass it) or a symbol's letters and number (a month's name, AM or PM); the arrows step it up and
+/// down, wrapping, an empty one starting at its minimum or maximum (a year at this year); Backspace and Delete empty it.
+/// The element's value is the fields' when every one has a value and they make a valid date or time, else "". The C#
+/// host's `LilyDateInput` (bundle prop DATE_INPUT 44).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct DateInput {
+    /// date, time, datetime-local, month or week.
+    pub ty: String,
+    pub read_only: bool,
+    /// The element's value as its fields make it ("" until they make a valid one).
+    pub value: String,
+    pub fields: Vec<DateField>,
+}
+
+/// A field of a date or time input: a number (day, month, year, hour, minute, second, week) or a symbol (a month's name,
+/// AM or PM).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct DateField {
+    /// day, month, year, hour, minute, second, ampm or week.
+    pub kind: &'static str,
+    pub minimum: i32,
+    pub maximum: i32,
+    /// Its step (a time's minutes in fifteens for step="900") and the value it steps from.
+    pub step: i32,
+    pub step_base: i32,
+    /// What it shows empty (jj, mm, aaaa, --).
+    pub placeholder: String,
+    /// A symbol's names (a month's, AM and PM); None for a number.
+    pub symbols: Option<Vec<String>>,
+    /// Its number (a symbol's index), None when it is empty.
+    pub value: Option<i32>,
+    /// Its box (its text the leaf in it), when known.
+    pub node: Option<usize>,
+}
+
+/// A field kind's code in bundles.
+pub fn date_kind_code(kind: &str) -> u8 {
+    match kind {
+        "day" => 1,
+        "month" => 2,
+        "year" => 3,
+        "hour" => 4,
+        "minute" => 5,
+        "second" => 6,
+        "ampm" => 7,
+        _ => 8,
+    }
+}
+
+/// A field kind from its code in bundles.
+pub fn date_kind_of(code: u8) -> &'static str {
+    match code {
+        1 => "day",
+        2 => "month",
+        3 => "year",
+        4 => "hour",
+        5 => "minute",
+        6 => "second",
+        7 => "ampm",
+        _ => "week",
+    }
+}
+
+/// A type's code in bundles.
+pub fn date_type_code(ty: &str) -> u8 {
+    match ty {
+        "date" => 1,
+        "time" => 2,
+        "datetime-local" => 3,
+        "month" => 4,
+        _ => 5,
+    }
+}
+
+/// A type from its code in bundles.
+pub fn date_type_of(code: u8) -> &'static str {
+    match code {
+        1 => "date",
+        2 => "time",
+        3 => "datetime-local",
+        4 => "month",
+        _ => "week",
+    }
+}
+
+impl DateField {
+    /// The digits a number has at most (its maximum's, two at least; a year's four at least).
+    pub fn maximum_digits(&self) -> usize {
+        (if self.kind == "year" { 4 } else { 2 }).max(self.maximum.to_string().len())
+    }
+
+    /// What it shows: its number in its digits (a year in four at least), its symbol, else its placeholder.
+    pub fn text(&self) -> String {
+        match (self.value, &self.symbols) {
+            (None, _) => self.placeholder.clone(),
+            (Some(v), Some(symbols)) => symbols[(v.max(0) as usize).min(symbols.len().saturating_sub(1))].clone(),
+            (Some(v), None) if self.kind == "year" => format!("{v:04}"),
+            (Some(v), None) => format!("{v:02}"),
+        }
+    }
+}
+
+/// What is being typed into a field (Chromium's type-ahead): the characters, when the last one was typed, the field,
+/// the letter typed again to cycle.
+#[derive(Clone, Debug, Default)]
+pub struct DateTyping {
+    buffer: String,
+    at: f64,
+    field: Option<usize>,
+    repeating: Option<char>,
+}
+
+impl DateTyping {
+    /// Forgets what was typed (the focus moved).
+    pub fn forget(&mut self) {
+        self.buffer.clear();
+    }
+}
+
+/// How long a symbol waits for the next key of what is typed into it (Chromium's TypeAhead: one second).
+pub const TYPE_AHEAD_SECONDS: f64 = 1.0;
+
+fn round_up(value: i32, step: i32, base: i32) -> i32 {
+    let offset = ((value - base) % step + step) % step;
+    if offset == 0 { value } else { value + step - offset }
+}
+
+fn round_down(value: i32, step: i32, base: i32) -> i32 {
+    value - ((value - base) % step + step) % step
+}
+
+impl DateInput {
+    /// `c` typed into field `index` at `now` seconds: Some(whether the focus moves on to the next field) when the field
+    /// takes it, None when it does not.
+    pub fn type_into(&mut self, typing: &mut DateTyping, index: usize, c: char, now: f64) -> Option<bool> {
+        if self.read_only {
+            return None;
+        }
+        let field = &mut self.fields[index];
+        if typing.field != Some(index) || field.symbols.is_some() && now - typing.at > TYPE_AHEAD_SECONDS {
+            typing.buffer.clear();
+        }
+        typing.field = Some(index);
+        typing.at = now;
+        if let Some(symbols) = &field.symbols {
+            // A symbol: Chromium's TypeAhead (prefix, cycling on a first letter typed again, then the number typed: 3 is
+            // March), from the chosen one on (from the one after it for a single letter).
+            typing.buffer.push(c);
+            let count = typing.buffer.chars().count();
+            let mut offset = 1;
+            let prefix: String = if count > 1 && typing.repeating == Some(c) {
+                c.to_string()
+            } else {
+                if count > 1 {
+                    typing.repeating = None;
+                    offset = 0;
+                } else {
+                    typing.repeating = Some(c);
+                }
+                typing.buffer.clone()
+            };
+            let prefix = prefix.to_lowercase();
+            let n = symbols.len();
+            let selected = field.value.unwrap_or(-1);
+            let mut at = ((if selected < 0 { 0 } else { selected as usize }) + offset) % n.max(1);
+            for _ in 0..n {
+                if symbols[at].trim_start().to_lowercase().starts_with(&prefix) {
+                    field.value = Some(at as i32);
+                    return Some(false);
+                }
+                at = (at + 1) % n;
+            }
+            if typing.buffer.bytes().all(|b| b.is_ascii_digit())
+                && let Ok(number) = typing.buffer.parse::<usize>()
+                && number >= 1
+                && number <= n
+            {
+                field.value = Some(number as i32 - 1);
+            }
+            return Some(false);
+        }
+        if !c.is_ascii_digit() {
+            return None;
+        }
+        let digits = field.maximum_digits();
+        if typing.buffer.len() >= digits {
+            let keep = typing.buffer[typing.buffer.len() - (digits - 1)..].to_string();
+            typing.buffer = keep;
+        }
+        typing.buffer.push(c);
+        let mut value: i32 = typing.buffer.parse().unwrap_or(0);
+        if value > field.maximum {
+            typing.buffer = c.to_string();
+            value = c as i32 - '0' as i32;
+        }
+        field.value = Some(value);
+        Some(typing.buffer.len() >= digits || value as i64 * 10 > field.maximum as i64)
+    }
+
+    /// Field `index` stepped up (+1) or down (-1), wrapping; an empty one starts at its minimum or maximum (a year at
+    /// `current_year`).
+    pub fn step(&mut self, typing: &mut DateTyping, index: usize, direction: i32, current_year: i32) {
+        if self.read_only {
+            return;
+        }
+        typing.buffer.clear();
+        let field = &mut self.fields[index];
+        let step = field.step.max(1);
+        let mut value = match field.value {
+            None if field.kind == "year" => current_year,
+            None if direction > 0 => field.minimum,
+            None => field.maximum,
+            Some(v) => v + direction * step,
+        };
+        // On the step's grid (its base), else back to the other end.
+        value = if direction > 0 { round_up(value, step, field.step_base) } else { round_down(value, step, field.step_base) };
+        if value < field.minimum || value > field.maximum {
+            value = if direction > 0 { round_up(field.minimum, step, field.step_base) } else { round_down(field.maximum, step, field.step_base) };
+        }
+        field.value = Some(value);
+    }
+
+    /// Field `index` emptied (Backspace, Delete).
+    pub fn clear(&mut self, typing: &mut DateTyping, index: usize) {
+        if self.read_only {
+            return;
+        }
+        typing.buffer.clear();
+        self.fields[index].value = None;
+    }
+
+    /// The element's value its fields make: "" unless every one has a value and they make a valid date or time.
+    pub fn value_of_fields(&self) -> String {
+        if self.fields.iter().any(|f| f.value.is_none()) {
+            return String::new();
+        }
+        let of = |kind: &str| self.fields.iter().find(|f| f.kind == kind).and_then(|f| f.value);
+        let year = |y: i32| format!("{y:04}");
+        let date = || -> Option<String> {
+            let month_field = self.fields.iter().find(|f| f.kind == "month")?;
+            let (y, d) = (of("year")?, of("day")?);
+            let m = month_field.value? + if month_field.symbols.is_none() { 0 } else { 1 };
+            ((1..=275760).contains(&y) && (1..=12).contains(&m) && d >= 1 && d <= days_in_month(y, m)).then(|| format!("{}-{m:02}-{d:02}", year(y)))
+        };
+        let time = || -> Option<String> {
+            let (mut h, mi) = (of("hour")?, of("minute")?);
+            if let Some(pm) = of("ampm") {
+                if !(1..=12).contains(&h) {
+                    return None;
+                }
+                h = h % 12 + if pm == 1 { 12 } else { 0 };
+            }
+            if !(0..=23).contains(&h) || !(0..=59).contains(&mi) {
+                return None;
+            }
+            let mut t = format!("{h:02}:{mi:02}");
+            if let Some(s) = of("second") {
+                if !(0..=59).contains(&s) {
+                    return None;
+                }
+                t.push_str(&format!(":{s:02}"));
+            }
+            Some(t)
+        };
+        match self.ty.as_str() {
+            "date" => date().unwrap_or_default(),
+            "time" => time().unwrap_or_default(),
+            "datetime-local" => match (date(), time()) {
+                (Some(d), Some(t)) => format!("{d}T{t}"),
+                _ => String::new(),
+            },
+            "month" => {
+                let (y, m) = (of("year").unwrap_or(0), of("month").unwrap_or(-1) + 1);
+                if (1..=275760).contains(&y) && (1..=12).contains(&m) { format!("{}-{m:02}", year(y)) } else { String::new() }
+            }
+            _ => {
+                let (y, w) = (of("year").unwrap_or(0), of("week").unwrap_or(0));
+                if (1..=275760).contains(&y) && w >= 1 && w <= weeks_in_year(y) { format!("{}-W{w:02}", year(y)) } else { String::new() }
+            }
+        }
+    }
+}
+
+/// The day of the week of a date, 0 for Sunday (Howard Hinnant's days_from_civil; 1970-01-01 was a Thursday).
+pub fn day_of_week(year: i32, month: i32, day: i32) -> i32 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = (if y >= 0 { y } else { y - 399 }) / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era as i64 * 146097 + doe as i64 - 719468;
+    (((days + 4) % 7 + 7) % 7) as i32
+}
+
+/// An ISO year's weeks: 53 when it begins on a Thursday, or on a Wednesday in a leap year; else 52.
+pub fn weeks_in_year(year: i32) -> i32 {
+    let first = day_of_week(year, 1, 1);
+    let leap = days_in_month(year, 2) == 29;
+    if first == 4 || leap && first == 3 { 53 } else { 52 }
 }

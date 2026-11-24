@@ -54,6 +54,20 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
   page, typo-cjk and typo-emoji NODE, STAT and MDIA identical; big-wikipedia-ja-earth differs by FLAGS bit 32 alone
   (1,750 nodes, `no_pointer`, the known Rust-only output).
 
+## Checked before (at 4469254f)
+
+- text-overflow (6453d461, ccb989f2): not inherited, clip or ellipsis (another value invalid); `node.text_overflow` on a
+  block container that clips its overflow (not inline, not contents); TEXT_OVERFLOW 47 (46 is BLEND), no payload, after
+  BACKGROUND_CLIP; restyles carry it; no longer an ignored property.
+- srcset chosen again on resize (84973f1a): an image whose choice follows the viewport (a source's media, width
+  descriptors) is recorded with the viewport-dependent elements (`chosen_by_viewport`); restyles patch a replaced
+  element's natural size; sizes' viewport units no longer mark the element on their own.
+- `lily/unified` 299712d merged (date inputs with Edge's own icons and Chromium's widths, 900a6f25).
+- Tests: `tests/text_overflow.rs` (the C# TextOverflowTests), `tests/picture.rs` (a resize chooses again).
+- Against LilyFrameDesktop at 4469254f: an ellipsis page, the external-link page, orig-forms-complex and html5-test-page
+  (date inputs) and every earlier page NODE, STAT and MDIA identical (the usual exceptions); WPT 15,208 identical, none
+  differs.
+
 ## Checked before (at 349dd915, lf-lily-clip-backdrop)
 
 - srcset with width descriptors and sizes (324aa4bc): `image_choice` (a <picture>'s source, else the img's srcset with

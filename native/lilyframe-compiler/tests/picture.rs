@@ -111,3 +111,33 @@ fn width_descriptors_and_sizes_pick_as_chromium_and_scale_the_natural_size() {
         assert!((w - width).abs() < 1e-3 && (h - height).abs() < 1e-3, "{id} at {viewport}: {w} x {h}");
     }
 }
+
+#[test]
+fn a_resize_chooses_again_and_the_natural_size_follows() {
+    // Compiled at 1000 (100vw: the 1900w at 1.9), resized under the sizes breakpoint (600px: the 600w), and back (the C#
+    // host's 84973f1a).
+    let mut page = compile(
+        "<!DOCTYPE html><html><body>\n\
+         <picture><source srcset=\"a-600.jpg 600w, b-1900.jpg 1900w\" sizes=\"(min-width: 900px) 100vw, 600px\"><img id=\"i1\" src=\"x.jpg\"></picture>\n\
+         </body></html>",
+        CompileOptions {
+            best_effort: true,
+            viewport_width: 1000.0,
+            viewport_height: 600.0,
+            resolve_image: Some(Rc::new(|src: &str| Some(format!("C:/site/{src}")))),
+            image_size: Some(Rc::new(|src: &str| Some(if src.contains("1900") { (1900.0, 1266.6667) } else { (600.0, 400.0) }))),
+            ..CompileOptions::default()
+        },
+    );
+    let choice = |page: &CompiledPage| {
+        let n = node(page, "i1");
+        let address = page.tree[n].image.as_ref().map(|i| i.address.clone()).unwrap_or_default();
+        let (w, h) = page.tree[n].natural.as_deref().copied().unwrap_or((0.0, 0.0));
+        (address, (w * 1000.0).round() / 1000.0, (h * 1000.0).round() / 1000.0)
+    };
+    assert_eq!(choice(&page), ("C:/site/b-1900.jpg".to_string(), 1000.0, 666.667));
+    page.resize(800.0, 600.0);
+    assert_eq!(choice(&page), ("C:/site/a-600.jpg".to_string(), 600.0, 400.0));
+    page.resize(1000.0, 600.0);
+    assert_eq!(choice(&page), ("C:/site/b-1900.jpg".to_string(), 1000.0, 666.667));
+}
