@@ -1229,7 +1229,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 view.type_text(t);
             }
             // (Held while a web view has no picture yet, up to 15 s: what a person sees before acting.)
-            let web_first = host.webviews.as_ref().is_some_and(|w| w.pending()) && started.elapsed().as_secs() < 15;
+            let web_first = host.webviews.as_ref().is_some_and(|w| w.pending());
             if !web_first && frames >= 2 && (frames - 2) % 2 == 0 && ((frames - 2) / 2) as usize >= steps_done && steps_done < args.steps.len()
                 && started.elapsed().as_secs_f64() * 1000.0 >= args.steps_after
             {
@@ -1470,7 +1470,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             // (A web view without its page or picture yet keeps it waiting up to 15 s.)
             // A web view still repainting after a step (or its page): up to 3 s, whatever the frames.
             let web_settling = host.webviews.as_ref().is_some_and(|w| w.animating()) && last_step_at.elapsed() < Duration::from_secs(3);
-            let web_first = host.webviews.as_ref().is_some_and(|w| w.pending()) && started.elapsed().as_secs() < 15;
+            let web_first = host.webviews.as_ref().is_some_and(|w| w.pending());
             if frames >= args.frames && !web_first && !web_settling && steps_done >= args.steps.len() && (!view.settling() || frames >= args.frames + 600) && scripts_idle {
                 if args.memory && trimmed_at.is_none() {
                     report_memory("before the trim", Some(&host));
