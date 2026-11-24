@@ -1,0 +1,2 @@
+# Brotli's static dictionary (RFC 7932 Appendix A): bytes, never line ends.
+src/brotli_dictionary.bin binary

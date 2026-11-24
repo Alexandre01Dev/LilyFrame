@@ -217,27 +217,38 @@ impl Compilation {
         breaks
     }
 
-    /// An element's place in the document: its index among its parent's children, at every level from the top (compared
-    /// as a list, an ancestor comes before what is under it: document order).
-    pub(super) fn document_path(&self, element: ElementId) -> Vec<usize> {
-        let mut path = Vec::new();
-        let mut e = element;
-        while let Some(parent) = self.dom[e].parent {
-            path.push(self.dom[parent].children.iter().position(|&c| c == e).unwrap_or(0));
-            e = parent;
+    /// Elements in document order (an ancestor before what is under it, siblings in their order): each element's place
+    /// found from its ancestors, its index among its parent's children at every level from the top. Each parent's
+    /// children are indexed once for all the elements under it: a long list of siblings scanned again for every element
+    /// under it (VS Code's) took a fifth of VS Code's start. (A map of the whole document, made at the first change,
+    /// walked every element of a big page and brought it all back in memory: only the parents met are indexed.)
+    pub(super) fn document_order(&self, elements: &HashSet<ElementId>) -> Vec<ElementId> {
+        let mut index_of: HashMap<ElementId, usize> = HashMap::new();
+        let mut indexed: HashSet<ElementId> = HashSet::new();
+        let mut keyed: Vec<(Vec<usize>, ElementId)> = Vec::with_capacity(elements.len());
+        for &element in elements {
+            let mut path = Vec::new();
+            let mut e = element;
+            while let Some(parent) = self.dom[e].parent {
+                if indexed.insert(parent) {
+                    for (i, &c) in self.dom[parent].children.iter().enumerate() {
+                        index_of.entry(c).or_insert(i);
+                    }
+                }
+                path.push(index_of.get(&e).copied().unwrap_or(0));
+                e = parent;
+            }
+            path.reverse();
+            keyed.push((path, element));
         }
-        path.reverse();
-        path
+        keyed.sort();
+        keyed.into_iter().map(|(_, e)| e).collect()
     }
 
     /// Each element built again in the current state and viewport, from the outermost, its node patched with what changed.
     fn rebuild(&mut self, restyled: HashSet<ElementId>, patched: &mut HashSet<NodeId>) -> usize {
         set_states(self.page_state);
-        // In document order, each element's place found from its ancestors (a map of the whole document, made at the
-        // first change, walked every element of a big page and brought it all back in memory).
-        let mut ordered: Vec<(Vec<usize>, ElementId)> = restyled.iter().map(|&e| (self.document_path(e), e)).collect();
-        ordered.sort();
-        let ordered: Vec<ElementId> = ordered.into_iter().map(|(_, e)| e).collect();
+        let ordered = self.document_order(&restyled);
         self.pass = Some(RestylePass { restyled, ..Default::default() });
         // The nodes built for the pass go after the page's, and are dropped once it is patched.
         let arena = self.tree.nodes.len();
@@ -320,9 +331,8 @@ impl Compilation {
             if parents.is_empty() {
                 return;
             }
-            let mut ordered: Vec<(Vec<usize>, ElementId)> = parents.iter().map(|&e| (self.document_path(e), e)).collect();
-            ordered.sort();
-            for (_, parent) in ordered {
+            let ordered = self.document_order(&parents.iter().copied().collect());
+            for parent in ordered {
                 let pass = self.pass.as_mut().unwrap();
                 pass.restyled.insert(parent);
                 if pass.visited.contains(&parent) {
@@ -334,9 +344,10 @@ impl Compilation {
                 tops.retain(|t| !rebuilt.contains(&t.0));
                 tops.push((parent, fresh));
             }
-            let mut keyed: Vec<(Vec<usize>, (ElementId, NodeId))> = tops.drain(..).map(|t| (self.document_path(t.0), t)).collect();
-            keyed.sort_by(|a, b| a.0.cmp(&b.0));
-            tops.extend(keyed.into_iter().map(|(_, t)| t));
+            // In document order again (a stable sort: an element's place, `document_order`).
+            let rank: HashMap<ElementId, usize> =
+                self.document_order(&tops.iter().map(|t| t.0).collect()).into_iter().enumerate().map(|(i, e)| (e, i)).collect();
+            tops.sort_by_key(|t| rank[&t.0]);
         }
     }
 

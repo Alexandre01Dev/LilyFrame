@@ -484,8 +484,9 @@ pub(crate) fn sheet_inputs(options: &CompileOptions, dom: &Dom) -> (Vec<SheetInp
 /// faces the host has: chosen by font-family as the platform's installed faces are, measured, loaded by the host.
 pub(crate) fn add_site_faces(options: &mut CompileOptions, cascade: &Cascade) {
     if let Some((root, directory)) = options.site.clone() {
-        for (face, address) in &cascade.font_faces {
-            if let Some(file) = crate::site::font_source(&root, &directory, address) {
+        for (face, addresses) in &cascade.font_faces {
+            // The first source the host reads (a WOFF 2.0 that does not decode gives way to the next).
+            if let Some(file) = addresses.iter().find_map(|address| crate::site::font_source(&root, &directory, address)) {
                 crate::site::register_site_face(face, &file);
             }
         }
