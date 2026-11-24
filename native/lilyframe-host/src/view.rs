@@ -816,8 +816,15 @@ impl View {
     }
 
     fn restyle(&mut self, state: StateKey) -> bool {
+        let started = Instant::now();
         let changes = self.page.set_state(state);
-        self.restyled(changes)
+        let count = changes.len();
+        let restyled = self.restyled(changes);
+        // FROG_TRACE_COMPILES=1: a change of state (the pointer's, the focus's, the viewport's) that took a while.
+        if crate::trace::enabled() && started.elapsed().as_secs_f64() > 0.004 {
+            eprintln!("trace: states restyled in {:.1} ms ({count} nodes changed)", started.elapsed().as_secs_f64() * 1000.0);
+        }
+        restyled
     }
 
     /// The page's tree changed (its scripts' changes compiled into it, `LiveStates::restructure`): the page's nodes in

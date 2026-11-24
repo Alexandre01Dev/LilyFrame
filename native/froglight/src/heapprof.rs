@@ -158,7 +158,7 @@ unsafe extern "system" {
     fn SymSetOptions(options: u32) -> u32;
 }
 
-fn name_of(process: *mut c_void, address: usize) -> String {
+pub(crate) fn name_of(process: *mut c_void, address: usize) -> String {
     let mut info: SymbolInfo = unsafe { std::mem::zeroed() };
     info.size_of_struct = 88; // sizeof(SYMBOL_INFO), its Name[1] included
     info.max_name_len = 511;

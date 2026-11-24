@@ -10,6 +10,7 @@
 //!             [--edit name=text] [--type text] [--stats] [--project <folder>]
 //!   froglight --diff a.bmp b.png [--diff-out d.bmp] [--rows y0,y1]
 
+mod cpuprof;
 mod diff;
 mod engine;
 mod heapprof;
@@ -588,6 +589,8 @@ fn trace(stage: &str) {
 
 fn run(args: Args, bundle: &str) -> Result<(), String> {
     let started = Instant::now();
+    // FROG_CPU_PROFILE=<seconds>: where the main thread's time goes from then on (cpuprof.rs).
+    cpuprof::start();
     trace("start");
     let path = engine::find().ok_or("Engine.dll not found: set FROG_ENGINE or put it beside froglight.exe")?;
     let e: &'static Engine = Box::leak(Box::new(Engine::load(&path)?));
@@ -821,6 +824,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 sys::mb(private),
                 LIVE_FRAMES.with(|n| n.get())
             );
+            cpuprof::report();
             break;
         }
         if target.is_none() {
@@ -840,6 +844,14 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     Some((w, h)) => Rect::new(0.0, 0.0, w, h),
                     None => Rect::new(0.0, 0.0, fw as f32 / scale, fh as f32 / scale),
                 };
+                // The scripts lay the page out for the new size before it is drawn (VS Code sizes its parts in JS).
+                if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
+                    let size = (bounds.w as f64, bounds.h as f64);
+                    if script_viewport != Some(size) {
+                        s.resize_now(w, &mut view, size.0, size.1);
+                        script_viewport = Some(size);
+                    }
+                }
                 list.clear();
                 if view.frame(&mut host, &mut list, bounds, scale).is_err() {
                     return;
@@ -1252,6 +1264,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         println!("selected: {:?}", view.selected_text());
                     }
                     let ok = unsafe { (e.engine_debug_capture_framebuffer)(c(shot).as_ptr(), fb_w, fb_h) } == 0;
+                    cpuprof::report();
                     heapprof::report();
                     unsafe { (e.window_destroy)(window) };
                     std::process::exit(if ok && std::path::Path::new(shot).exists() { 0 } else { 3 });

@@ -347,6 +347,17 @@ impl Scripts {
         self.next_due = next.trim().parse().ok();
     }
 
+    /// The window resized while the user drags its border (the system's resize loop, where the host's own loop does not
+    /// run): the scripts given the new viewport and run at once, its resize event and then the animation frame it asks
+    /// for (where VS Code lays its parts out), as a browser lays a page out while its window is resized.
+    pub fn resize_now(&mut self, world: &mut dyn JsWorld, view: &mut View, width: f64, height: f64) {
+        self.viewport(world, view, width, height);
+        let now = self.started.elapsed().as_secs_f64() * 1000.0;
+        self.call(world, view, "__lily_pump", &format!("{now:.3}"));
+        let next = self.call(world, view, "__lily_pump", &format!("{:.3}", now + 17.0));
+        self.next_due = next.trim().parse().ok();
+    }
+
     /// When the next timer is due, for the host to wake then.
     pub fn next_wake(&self) -> Option<Instant> {
         self.next_due.map(|ms| self.started + std::time::Duration::from_secs_f64(ms.max(0.0) / 1000.0))
@@ -398,6 +409,8 @@ impl Scripts {
     /// The window resized: the DOM's viewport (media queries and innerWidth in scripts).
     pub fn viewport(&mut self, world: &mut dyn JsWorld, view: &mut View, width: f64, height: f64) {
         self.call(world, view, "__lily_viewport", &format!("[{width},{height},1]"));
+        // its resize event is a task: the next frame runs it, whatever timer was due later
+        self.next_due = None;
     }
 
     /// Calls one of the page's functions by name (`--eval runScenario`), what it changes applied.
