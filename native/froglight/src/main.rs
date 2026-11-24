@@ -18,6 +18,7 @@ mod host;
 mod js;
 mod webview;
 mod renderer;
+mod snapshot;
 mod sys;
 
 /// FROG_HEAP_PROFILE=1: where the Rust heap goes (heapprof.rs), printed at the end of a capture.
@@ -884,6 +885,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         options.behavior = w;
     }
     trace("engine loaded");
+    let snapshot_options = options.clone();
     let mut opened = match &args.site {
         Some(site) => {
             let (w, h) = args.size.unwrap_or((1000, 1000));
@@ -1059,6 +1061,44 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
     }
     let mut scripts: Option<lilyframe_host::scripts::Scripts> = None;
+    let mut scripts_started_at: Option<Instant> = None;
+    // The start-up snapshot (snapshot.rs): a page with scripts, as it last was in a window of this size, drawn in place of
+    // the page while its scripts build it.
+    let snapshot_for = |w: i32, h: i32| -> Option<std::path::PathBuf> {
+        let site = args.site.as_deref()?;
+        if capture.is_some() || !snapshot::enabled() {
+            return None;
+        }
+        snapshot::path(site, &page_file, w, h)
+    };
+    let snapshot_path = if world.is_some() { snapshot_for(width, height) } else { None };
+    let mut splash: Option<lilyframe_host::view::View> = snapshot_path.as_ref().filter(|p| p.exists()).and_then(|p| {
+        let clock = Instant::now();
+        match lilyframe_host::open(p, Some(snapshot_options.clone())) {
+            Ok(o) => {
+                println!(
+                    "froglight: start-up snapshot opened in {:.1} ms ({} nodes)",
+                    clock.elapsed().as_secs_f64() * 1000.0,
+                    o.view.page.nodes.len()
+                );
+                let mut v = o.view;
+                if let Some(bar) = args.scrollbar.clone() {
+                    v.bar_style(bar);
+                }
+                Some(v)
+            }
+            Err(err) => {
+                eprintln!("froglight: start-up snapshot not read ({err}): removed");
+                let _ = std::fs::remove_file(p);
+                None
+            }
+        }
+    });
+    // The page's node count and since when it has been that (how settled its structure is), and the window the snapshot
+    // was first drawn in.
+    let mut structure = (0usize, Instant::now());
+    let mut splash_bounds: Option<(f32, f32)> = None;
+    let mut snapshot_saved = false;
     // The viewport the scripts last saw: a window resized gives them the new one (innerWidth, media queries, and a
     // resize event, on which VS Code lays its parts out again).
     let mut script_viewport: Option<(f64, f64)> = None;
@@ -1238,6 +1278,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 }
                 Event::Button(button, action, mods) => {
                     held_mods = mods;
+                    // Over the start-up snapshot: a press would land on the page being built under it, unseen.
+                    if splash.is_some() {
+                        continue;
+                    }
                     let kind = if action == 0 { PointerKind::Up } else { PointerKind::Down };
                     let cancelled = script_input(&mut world, &mut scripts, &mut view, Input::Button(kind, pointer, button as u32, mods));
                     // A press the page cancelled: no focus, no selection (a release always ends what the view had going).
@@ -1333,6 +1377,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             || args.redraw_always
             || dirty
             || settle > 0
+            || splash.is_some()
             || view.animating()
             || host.webviews.as_ref().is_some_and(|w| w.animating())
             || woken;
@@ -1622,6 +1667,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         s.call_function(w, &mut view, name, "");
                     }
                     scripts = Some(s);
+                    scripts_started_at = Some(Instant::now());
                 }
                 None => {}
             }
@@ -1641,6 +1687,51 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             if capture.is_some() {
                 unsafe { (e.window_destroy)(window) };
                 std::process::exit(4);
+            }
+        }
+        let nodes = view.page.nodes.len();
+        if nodes != structure.0 {
+            structure = (nodes, Instant::now());
+        }
+        // The start-up snapshot drawn in place of the page until the page is as complete (its structure then settled),
+        // the window resized, or 30 s gone.
+        let mut snapshot_done = None;
+        if let Some(sp) = splash.as_mut() {
+            let first = *splash_bounds.get_or_insert((bounds.w, bounds.h));
+            let complete =
+                scripts.is_some() && nodes * 10 >= sp.page.nodes.len() * 9 && structure.1.elapsed() >= Duration::from_millis(300);
+            let resized = first != (bounds.w, bounds.h);
+            if complete || resized || started.elapsed() >= Duration::from_secs(30) {
+                snapshot_done = Some((sp.page.nodes.len(), resized));
+            } else {
+                list.clear();
+                let _ = sp.frame(&mut host, &mut list, bounds, scale);
+            }
+        }
+        if let Some((of, resized)) = snapshot_done {
+            println!(
+                "froglight: start-up snapshot shown until {:.2} s (the page at {nodes} of its {of} nodes{})",
+                started.elapsed().as_secs_f64(),
+                if resized { ", window resized" } else { "" }
+            );
+            splash = None;
+        }
+        // The first snapshot of this page in a window of this size, once its scripts have settled it (then again when
+        // the window closes).
+        if !snapshot_saved
+            && splash.is_none()
+            && let Some(p) = snapshot_path.as_ref()
+            && scripts_started_at.is_some_and(|t| t.elapsed() >= Duration::from_secs(3))
+            && structure.1.elapsed() >= Duration::from_secs(2)
+        {
+            snapshot_saved = true;
+            if !p.exists()
+                && let Some(l) = scripts.as_mut().and_then(|s| s.live.as_mut())
+            {
+                match snapshot::save(l, p) {
+                    Ok((bytes, ms)) => println!("froglight: start-up snapshot taken ({} KB in {ms:.0} ms)", bytes / 1024),
+                    Err(err) => eprintln!("froglight: start-up snapshot not taken: {err}"),
+                }
             }
         }
         // A pinch in progress: the page drawn scaled around the fingers (laid out at the new zoom once they lift).
@@ -1775,6 +1866,21 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         // Presented even while capturing off screen: a frame never presented leaves its buffers queued in the driver.
         unsafe { (e.render_swap_buffers)(window) };
         shown = Some(picture);
+    }
+    // The page as the window closes on it, for the next start in a window of this size: once it is complete (a window
+    // closed while its page still starts would leave half a page to the next start).
+    if splash.is_none()
+        && scripts_started_at.is_some_and(|t| t.elapsed() >= Duration::from_secs(3))
+        && let Some(l) = scripts.as_mut().and_then(|s| s.live.as_mut())
+    {
+        let (mut ww, mut wh) = (0, 0);
+        unsafe { (e.window_get_size)(window, &mut ww, &mut wh) };
+        if let Some(p) = snapshot_for(ww, wh) {
+            match snapshot::save(l, &p) {
+                Ok((bytes, ms)) => println!("froglight: start-up snapshot taken on closing ({} KB in {ms:.0} ms)", bytes / 1024),
+                Err(err) => eprintln!("froglight: start-up snapshot not taken: {err}"),
+            }
+        }
     }
     unsafe { (e.window_destroy)(window) };
     Ok(())
