@@ -331,9 +331,8 @@ impl Compilation {
             if parents.is_empty() {
                 return;
             }
-            let mut ordered: Vec<(Vec<usize>, ElementId)> = parents.iter().map(|&e| (self.document_path(e), e)).collect();
-            ordered.sort();
-            for (_, parent) in ordered {
+            let ordered = self.document_order(&parents.iter().copied().collect());
+            for parent in ordered {
                 let pass = self.pass.as_mut().unwrap();
                 pass.restyled.insert(parent);
                 if pass.visited.contains(&parent) {
@@ -345,9 +344,10 @@ impl Compilation {
                 tops.retain(|t| !rebuilt.contains(&t.0));
                 tops.push((parent, fresh));
             }
-            let mut keyed: Vec<(Vec<usize>, (ElementId, NodeId))> = tops.drain(..).map(|t| (self.document_path(t.0), t)).collect();
-            keyed.sort_by(|a, b| a.0.cmp(&b.0));
-            tops.extend(keyed.into_iter().map(|(_, t)| t));
+            // In document order again (a stable sort: an element's place, `document_order`).
+            let rank: HashMap<ElementId, usize> =
+                self.document_order(&tops.iter().map(|t| t.0).collect()).into_iter().enumerate().map(|(i, e)| (e, i)).collect();
+            tops.sort_by_key(|t| rank[&t.0]);
         }
     }
 
