@@ -235,6 +235,7 @@ fn labels_are_transactional_and_the_same_label_changes_nothing() {
         fields: StylePatch {
             fields: 0,
             semantics: semantic_fields::LABEL,
+            extras: 0,
             style: Style {
                 label,
                 ..Style::default()

@@ -343,7 +343,7 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
         );
     }
     assert_eq!(handle.addr(), 0x10);
-    assert_eq!(lf_ui_document_abi_version(), 40);
+    assert_eq!(lf_ui_document_abi_version(), 42);
     // The earlier document ABIs (1: fixed boxes; 2: flexbox without measured leaves; 3: no paint or text, records
     // 80 bytes shorter; 4: pointer events without paths; 5: no semantic block, records 32 bytes shorter) are refused
     // explicitly, never misread as version 9; 6 had the label range reserved, 7 every box a containing block, 8
@@ -355,10 +355,10 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
     // `direction` (its word reserved), 27 no `last baseline`, 28 styles 40 bytes shorter, 29 no `position:
     // sticky`, 30 no subgrids, 31 no line clamp, 32 no balanced flex lines, 33 no font removal, 34 no
     // replaced elements, 35 no justified baselines, 36 styles 80 bytes shorter (no transforms), 37 styles 24 bytes
-    // shorter, 38 styles 8 bytes shorter, 39 no font size of 0.
+    // shorter, 38 styles 8 bytes shorter, 39 no font size of 0, 40 and 41 no MathML (operations 64 bytes shorter).
     for refused in [
         1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-        26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39,
+        26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41,
     ] {
         // SAFETY: live writable slot; the error must not write it.
         assert_eq!(
@@ -596,7 +596,7 @@ fn malformed_operations_are_rejected_with_their_index_and_change_nothing() {
         },
         // Unknown enumeration tags, one per enumeration.
         with_style(RawStyle {
-            display: 20,
+            display: 22,
             ..child.style
         }),
         with_style(RawStyle {
@@ -1042,7 +1042,7 @@ fn invalid_arguments_are_rejected_before_any_write() {
     let mut result = sentinel;
     let mut shared = vec![RawSceneCommand::default(); 4];
     let operation = color_op(existing(root), 3);
-    let mut bytes = vec![0u64; 128];
+    let mut bytes = vec![0u64; size_of::<RawOperation>().div_ceil(8)];
     let operations_in_shared = bytes.as_mut_ptr().cast::<RawOperation>();
     // SAFETY: the u64 buffer is large and aligned enough for one operation.
     unsafe { operations_in_shared.write(operation) };

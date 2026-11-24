@@ -54,6 +54,10 @@ public enum UiDisplay : uint
     /// <summary>CSS <c>display: contents</c> (document ABI 22): no box of its own; its children are laid out and painted
     /// in its place, as its parent's. It stays in the tree (events, focus, accessibility) with an empty box.</summary>
     Contents = 19,
+    /// <summary><c>display: block math</c> (MathML Core, document ABI 42): laid out by its <see cref="UiMath"/>.</summary>
+    Math = 20,
+    /// <summary><c>display: inline math</c>: one unbreakable box in a line.</summary>
+    InlineMath = 21,
 }
 
 /// <summary>

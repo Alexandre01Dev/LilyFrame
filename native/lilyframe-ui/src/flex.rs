@@ -19,6 +19,7 @@ pub use style::{
 pub use style::{
     Direction, GridLine, GridStyle, Justify, JustifyAlign, WritingMode, contain, margin_trim,
 };
+pub use style::{MATH_PARAMS, MathKind, MathStyle, math_flags};
 
 /// Deepest tree accepted: the root is level 0 and level 128 is the last, as in L5.
 pub const MAX_FLEX_DEPTH: usize = 128;

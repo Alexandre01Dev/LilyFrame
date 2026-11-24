@@ -7,7 +7,9 @@ use core::ffi::c_void;
 use crate::style::Style;
 
 /// Document ABI 40: the style's text-indent, word-spacing (38), font-kerning (39); a font size may be 0 (40).
-pub const DOCUMENT_ABI: u32 = 40;
+pub const DOCUMENT_ABI: u32 = 42;
+/// `LF_UI_EXTRA_MATH` (document ABI 42): an insert or a patch sets the node's MathML layout.
+pub const EXTRA_MATH: u32 = 1;
 /// The most operations one batch carries (`LF_UI_MAX_OPERATIONS`); a document holds up to 2^20 nodes.
 pub const MAX_OPERATIONS: usize = 10_000;
 pub const DOCUMENT_MAX_NODES: u32 = 1 << 20;
@@ -98,7 +100,27 @@ pub struct Op {
     pub before: NodeRef,
     pub style: Style,
     pub semantics: u32,
-    pub reserved: u32,
+    /// `LF_UI_EXTRA_*` (document ABI 42).
+    pub extras: u32,
+    /// A MathML box's layout, with [`EXTRA_MATH`].
+    pub math: Math,
+}
+
+/// `lf_ui_math` (document ABI 42): a MathML box's kind (`LF_UI_MATH_*`, 0 for none), flags and parameters in
+/// points (the bundle's MATH prop, 48).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(C)]
+pub struct Math {
+    pub kind: u32,
+    pub flags: u32,
+    pub params: [f32; 14],
+}
+
+impl Op {
+    /// The extras word for a node's math (none without one).
+    pub fn extras_of(math: &Math) -> u32 {
+        if math.kind == 0 { 0 } else { EXTRA_MATH }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -348,7 +370,8 @@ pub type MeasureFn = Option<unsafe extern "C" fn(*mut c_void, *const MeasureRequ
 const _: () = {
     assert!(size_of::<NodeId>() == 16);
     assert!(size_of::<NodeRef>() == 24);
-    assert!(size_of::<Op>() == 1024);
+    assert!(size_of::<Op>() == 1088);
+    assert!(size_of::<Math>() == 64);
     assert!(core::mem::offset_of!(Op, style) == 80);
     assert!(core::mem::offset_of!(Op, semantics) == 1016);
     assert!(size_of::<BatchResult>() == 48);

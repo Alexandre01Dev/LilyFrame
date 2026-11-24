@@ -30,6 +30,7 @@ pub(crate) mod float;
 pub(crate) mod frame;
 mod grid;
 mod inline_run;
+mod math;
 mod table;
 
 use float::FloatSpace;
@@ -81,6 +82,11 @@ pub(crate) trait LayoutSource {
     /// A node's grid strings (`crate::grid`'s syntax): a grid container's track lists, template areas and auto
     /// tracks, a grid item's line names, by part, NUL between them; `None` without any.
     fn grid_text(&self, _node: u32) -> Option<&str> {
+        None
+    }
+    /// A MathML box's layout (document ABI 42): its kind and parameters; `None` for any other box (a `display: math`
+    /// box without one is a row).
+    fn math(&self, _node: u32) -> Option<&crate::flex::MathStyle> {
         None
     }
     /// Whether any node's writing mode is not `horizontal-tb` or its direction `ltr`: without, the pass reads every
@@ -2327,10 +2333,24 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let outer = self.clamp.take();
             let record = self.table(node, depth, sizes, limit_width);
             self.clamp = outer;
-            record?
+            let record = record?;
+            // An `mtable` (MathML Core §3.5.1): its middle on the math axis, its baseline the axis height below it.
+            if let Some(math) = self.source.math(self.source_of(node))
+                && math.kind == crate::flex::MathKind::Table
+            {
+                let laid = &mut self.ws.records[record as usize];
+                laid.baseline = laid.height / 2.0 + f64::from(math.params[0]);
+                laid.last = NONE;
+            }
+            record
         } else if style.display == Display::Grid {
             let outer = self.clamp.take();
             let record = self.grid(node, depth, sizes, limit_width);
+            self.clamp = outer;
+            record?
+        } else if style.display == Display::Math {
+            let outer = self.clamp.take();
+            let record = self.math(node, depth, sizes, limit_width);
             self.clamp = outer;
             record?
         } else if style.display.is_block()
@@ -2995,6 +3015,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         if style.display == Display::Grid {
             let value = self.grid_content(node, depth, row, minimum, cb_width, cb_height)?;
+            self.store_intrinsic(node, flags, bits, present, value)?;
+            return Ok(value);
+        }
+        // A MathML box never breaks: its min- and max-content sizes are its laid-out content's.
+        if style.display == Display::Math {
+            let record = self.compute(
+                node, depth, cb_width, cb_height, None, None, None, None, false, false,
+            )?;
+            let laid = self.ws.records[record as usize];
+            let size = if row { laid.width } else { laid.height };
+            let value = (size - extra_of(&style, row, cb_width)).max(0.0);
             self.store_intrinsic(node, flags, bits, present, value)?;
             return Ok(value);
         }

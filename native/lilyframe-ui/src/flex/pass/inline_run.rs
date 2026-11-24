@@ -522,7 +522,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     // first baseline; its bottom margin edge when it has none or clips its content.
                     let own = if matches!(
                         style.display,
-                        Display::Flex | Display::Table | Display::Grid
+                        Display::Flex | Display::Table | Display::Grid | Display::Math
                     ) {
                         laid.first_baseline()
                     } else {

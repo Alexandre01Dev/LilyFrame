@@ -159,6 +159,88 @@ pub enum Display {
     /// gives it an empty box; a layout source never shows it to the pass, which lays a root that is one out as a
     /// block.
     Contents,
+    /// `display: math` (MathML Core §3.1, document ABI 42): a MathML box laid out by its [`MathStyle`] (a row when it
+    /// has none). `inline` makes it `inline math`; inside a MathML box its children are laid out by it, whatever
+    /// their outer display. It starts a formatting context of its own.
+    Math,
+}
+
+/// How many parameters a [`MathStyle`] carries.
+pub const MATH_PARAMS: usize = 14;
+
+/// Which MathML Core layout lays a [`Display::Math`] box out (MathML Core §3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MathKind {
+    /// `mrow` and the elements laid out as one (`math`, `mstyle`, `merror`, `mphantom`, `semantics`): its
+    /// children side by side on one baseline.
+    #[default]
+    Row,
+    /// A token (`mi`, `mn`, `mo`, `mtext`, `ms`): its text, its box its ink's.
+    Token,
+    Fraction,
+    Sub,
+    Sup,
+    SubSup,
+    Under,
+    Over,
+    UnderOver,
+    Sqrt,
+    Root,
+    /// `mspace`: an empty box of a given width, height and depth.
+    Space,
+    /// `mpadded`: a row in a box of given sizes.
+    Padded,
+    /// `mtable`: an inline table (laid out as one) whose middle is on the math axis.
+    Table,
+    /// A rule its parent sizes and places: a fraction's bar, a radical's overbar.
+    Bar,
+    /// A radical's sign: a token its parent places.
+    Surd,
+}
+
+/// [`MathStyle::flags`] bits.
+pub mod math_flags {
+    /// A fraction of no thickness: a stack (MathML Core §3.3.2.2).
+    pub const STACK: u32 = 1 << 0;
+    /// A script's or a limit's base is an embellished large operator: its italic correction moves the scripts.
+    pub const LARGEOP_BASE: u32 = 1 << 1;
+    /// An under/over box's overscript is an accent, its underscript one.
+    pub const ACCENT: u32 = 1 << 2;
+    pub const ACCENT_UNDER: u32 = 1 << 3;
+    /// An under/over box's underscript and overscript are limits (a large or stretchy base): their shift is the
+    /// larger of a minimum shift and a gap past the script's ink; else they are bars, a gap from the base.
+    pub const UNDER_LIMIT: u32 = 1 << 4;
+    pub const OVER_LIMIT: u32 = 1 << 5;
+    /// A token (or an overscript) has a top accent attachment (else half its width).
+    pub const TOP_ACCENT: u32 = 1 << 6;
+    /// An `mpadded` keeps its content's width, height or depth.
+    pub const AUTO_WIDTH: u32 = 1 << 7;
+    pub const AUTO_HEIGHT: u32 = 1 << 8;
+    pub const AUTO_DEPTH: u32 = 1 << 9;
+    /// A block `math`: its content centred in its box.
+    pub const CENTER: u32 = 1 << 10;
+    pub const ALL: u32 = (1 << 11) - 1;
+}
+
+/// A MathML box's layout (document ABI 42): its kind and its parameters, in points, which the host resolved from the
+/// font's OpenType MATH table, `math-style`, `math-shift` and the operator dictionary (the layout needs no font).
+///
+/// - Token, Surd: ink ascent, ink descent, italic correction, top accent attachment.
+/// - Fraction: thickness, numerator shift (a stack's top shift), numerator gap (a stack's gap), denominator shift (a
+///   stack's bottom shift), denominator gap, axis height.
+/// - Sub, Sup, SubSup: subscript shift down, subscript top max, subscript baseline drop min, superscript shift up,
+///   superscript bottom min, superscript baseline drop max, sub/superscript gap min, superscript bottom max with
+///   subscript, space after script, the base's italic correction.
+/// - Under, Over, UnderOver: underscript shift min, gap, extra descender; overscript shift min, gap, extra ascender;
+///   accent base height; the base's italic correction; the overscript's top accent attachment.
+/// - Sqrt, Root: vertical gap, rule thickness, extra ascender, kern before degree, kern after degree, degree bottom
+///   raise (a fraction).
+/// - Space: width, height, depth. Padded: width, height, depth, lspace, voffset. Table: axis height.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MathStyle {
+    pub kind: MathKind,
+    pub flags: u32,
+    pub params: [f32; MATH_PARAMS],
 }
 
 impl Display {

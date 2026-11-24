@@ -471,6 +471,7 @@ fn hit_testing_follows_paint_changes() {
                 fields: StylePatch {
                     fields: fields::RADII | fields::OVERFLOW,
                     semantics: 0,
+                    extras: 0,
                     style: round,
                 },
             }],

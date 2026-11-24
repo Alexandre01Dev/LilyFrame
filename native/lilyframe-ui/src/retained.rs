@@ -118,6 +118,9 @@ pub struct Style {
     /// host; `None` is `none`. A transformed box is a stacking context; paint and hit-testing only (CSS Transforms 1
     /// §3: it does not change layout).
     pub transform: Option<Transform>,
+    /// A MathML box's layout (document ABI 42): its kind and parameters, for a `display: math` box; `None` for
+    /// any other (a `display: math` box without one is a row).
+    pub math: Option<flex::MathStyle>,
 }
 
 /// A box's transformation (document ABI 37): a 2D affine map of the points of its border box, relative to the box's
@@ -654,11 +657,23 @@ pub mod semantic_fields {
 pub struct StylePatch {
     pub fields: u32,
     pub semantics: u32,
+    /// [`extras`] bits: the fields outside the style the patch sets (document ABI 42).
+    pub extras: u32,
     pub style: Style,
+}
+
+/// The fields of a node an operation sets beside its style (`LF_UI_EXTRA_*`, document ABI 42).
+pub mod extras {
+    /// Its MathML layout ([`super::Style::math`]).
+    pub const MATH: u32 = 1 << 0;
+    pub const ALL: u32 = MATH;
 }
 
 impl StylePatch {
     fn apply(self, style: &mut Style) {
+        if self.extras & extras::MATH != 0 {
+            style.math = self.style.math;
+        }
         let has = |bit: u32| self.fields & bit != 0;
         let (from, to) = (&self.style.layout, &mut style.layout);
         // The table's and the grid's fields go with the display.
@@ -1364,6 +1379,15 @@ impl LayoutSource for StagedTree<'_> {
         let index = node as usize;
         (self.slots[index].node.is_some() && self.styles[index].grid.is_some())
             .then(|| self.grids[index].as_str())
+    }
+
+    fn math(&self, node: u32) -> Option<&flex::MathStyle> {
+        let index = node as usize;
+        if self.slots[index].node.is_some() {
+            self.styles[index].math.as_ref()
+        } else {
+            None
+        }
     }
 
     fn writing_modes(&self) -> bool {
@@ -2112,6 +2136,7 @@ impl UiDocument {
                         || old.strut != style.strut
                         || old.line_break != style.line_break
                         || old.grid != style.grid
+                        || old.math != style.math
                     {
                         self.invalidate_ancestry(slot)?;
                     }
