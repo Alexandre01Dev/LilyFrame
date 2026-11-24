@@ -5243,13 +5243,19 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         {
             forced_height = Some((cb_height - block_y - margins.vertical()).max(0.0));
         }
-        // With both pairs of insets and both sizes auto, the insets give the width and the ratio the height.
-        if style.aspect_ratio.is_some()
-            && style.width.is_auto()
-            && forced_width.is_some()
-            && forced_height.is_some()
-        {
-            forced_height = None;
+        // With both pairs of insets and both sizes auto, the insets give the width and the ratio the height. With one
+        // size given, the ratio gives the other, whatever the insets (Edge 158: a 100 wide box with a 1/1 ratio
+        // between a top and a bottom inset 500 apart is 100 high, WPT css-sizing `aspect-ratio/abspos-005`).
+        if style.aspect_ratio.is_some() {
+            if style.width.is_auto() && forced_width.is_some() && forced_height.is_some() {
+                forced_height = None;
+            }
+            if style.width.is_auto() && !style.height.is_auto() {
+                forced_width = None;
+            }
+            if style.height.is_auto() && !style.width.is_auto() {
+                forced_height = None;
+            }
         }
         // Shrink-to-fit in the room its insets leave (a table too: never wider than that room, as Edge 158 sizes WPT
         // css-tables `absolute-tables-010`).

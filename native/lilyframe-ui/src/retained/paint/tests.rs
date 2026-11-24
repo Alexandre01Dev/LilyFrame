@@ -10436,3 +10436,32 @@ fn a_table_variant_keeps_its_anonymous_cell_by_its_source() {
     assert_eq!((rects[1].2, rects[1].3), (180.0, 20.0));
     assert_eq!(rects[2], (0.0, 0.0, 10.0, 20.0));
 }
+
+/// An absolute box with a ratio and one size takes the other from the ratio, not from its insets (Edge 158, WPT
+/// css-sizing `aspect-ratio/abspos-005`, `-006`): 100 wide with a 1/1 ratio between a top and a bottom inset 500
+/// apart, it is 100 high; 100 high between a left and a right inset 500 apart, 100 wide.
+#[test]
+fn an_absolute_box_s_ratio_gives_the_size_its_insets_would_stretch() {
+    use crate::flex::Position;
+    for (width, height) in [(Length::Points(100.0), Length::Auto), (Length::Auto, Length::Points(100.0))] {
+        let (mut document, _) = document();
+        let mut parent = sized(500.0, 500.0);
+        parent.layout.display = Display::Block;
+        parent.layout.position = Position::Relative;
+        let mut item = sized(0.0, 0.0);
+        item.layout.display = Display::Block;
+        item.layout.position = Position::Absolute;
+        item.layout.width = width;
+        item.layout.height = height;
+        item.layout.aspect_ratio = Some(1.0);
+        for edge in [&mut item.layout.inset.left, &mut item.layout.inset.right] {
+            *edge = Length::Points(0.0);
+        }
+        for edge in [&mut item.layout.inset.top, &mut item.layout.inset.bottom] {
+            *edge = Length::Points(0.0);
+        }
+        let ids = apply(&mut document, &[insert(None, parent), insert(Some(0), item)], "");
+        let rect = rects_of(&document, &ids)[1];
+        assert_eq!((rect.2, rect.3), (100.0, 100.0), "{width:?} {height:?}");
+    }
+}
