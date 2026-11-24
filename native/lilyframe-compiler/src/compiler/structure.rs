@@ -394,8 +394,8 @@ impl Compilation {
         let mut content = self.tree[fresh].clone();
         // The viewport took the html element's or the body's overflow and background: it keeps them, unless they changed
         // (the page is then compiled again, its viewport made again).
-        if let Some(&(overflow, rgba)) = self.viewport_inputs.get(&old) {
-            if content.style.overflow != overflow || content.style.rgba != rgba {
+        if let Some((overflow, rgba, background)) = self.viewport_inputs.get(&old) {
+            if content.style.overflow != *overflow || content.style.rgba != *rgba || content.background != *background {
                 st.failed = Some("the html element's or the body's overflow or background (the viewport's)");
                 return;
             }
@@ -406,6 +406,8 @@ impl Compilation {
                 }
                 if canvas_moved {
                     style.rgba = self.tree[old].style.rgba;
+                    // The canvas's images stay where the viewport put them (the root element's).
+                    content.background = self.tree[old].background.clone();
                 }
                 content.style = style.into();
             }
@@ -535,7 +537,7 @@ impl Compilation {
         self.node_of = self.node_of.iter().filter_map(|(&e, &n)| map[n].map(|m| (e, m))).collect();
         self.element_of = self.element_of.iter().filter_map(|(&n, &e)| map[n].map(|m| (m, e))).collect();
         self.moved_to_viewport = self.moved_to_viewport.iter().filter_map(|(&n, &v)| map[n].map(|m| (m, v))).collect();
-        self.viewport_inputs = self.viewport_inputs.iter().filter_map(|(&n, &v)| map[n].map(|m| (m, v))).collect();
+        self.viewport_inputs = self.viewport_inputs.iter().filter_map(|(&n, v)| map[n].map(|m| (m, v.clone()))).collect();
         map
     }
 }

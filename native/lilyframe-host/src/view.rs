@@ -298,6 +298,11 @@ pub struct View {
     pub(crate) box_bars: HashMap<usize, (Scrollbar, Scrollbar)>,
     pub(crate) scrollports: HashMap<usize, (Rect, Rect)>,
     pub box_geometry: Vec<(usize, Geometry, Geometry, Rect)>,
+    /// The clip-path coverage textures made, the oldest first (the last 48 kept).
+    clip_textures: std::collections::VecDeque<String>,
+    /// The right end of each line of the blocks that ellipsize (text-overflow), by block and baseline: their text runs'
+    /// furthest right edge in this frame's commands.
+    ellipsis_lines: HashMap<(usize, u32), f32>,
     pub(crate) box_drag: Option<(usize, bool, f32, f64)>,
     /// The node the keys scroll from (the last pressed; the C# host's b81b94c1): its innermost box that scrolls that way
     /// moves before the page.
@@ -662,6 +667,8 @@ impl View {
             box_bars: HashMap::new(),
             scrollports: HashMap::new(),
             box_geometry: Vec::new(),
+            clip_textures: std::collections::VecDeque::new(),
+            ellipsis_lines: HashMap::new(),
             box_drag: None,
             keys_scroll_from: None,
             precise_phase: (0, 0),
@@ -1910,6 +1917,22 @@ impl View {
                 Plan { revision, order, owners, kinds: kinds.iter().map(|&k| k.min(255) as u8).collect(), steps }
             }
         };
+        // text-overflow: ellipsis: each ellipsizing block's line ends, by baseline (the C# host's EllipsisCut, 6453d461).
+        self.ellipsis_lines.clear();
+        if self.page.nodes.iter().any(|n| n.text_overflow) {
+            for (k, c) in commands.iter().enumerate() {
+                if c.kind != core::PAINT_TEXT {
+                    continue;
+                }
+                if let Some(block) = self.ellipsis_block(owners[k]) {
+                    let right = c.rect.x + c.rect.width;
+                    let known = self.ellipsis_lines.entry((block, c.baseline.to_bits())).or_insert(f32::MIN);
+                    if right > *known {
+                        *known = right;
+                    }
+                }
+            }
+        }
         // What is drawn: the commands in the window (and a margin), the clips all kept.
         let shown = |r: &Rect| {
             r.y + r.h >= bounds.y - CULL_MARGIN
@@ -1918,6 +1941,8 @@ impl View {
                 && r.x <= bounds.x + bounds.w + CULL_MARGIN
         };
         let (mut clips, mut matrices, mut layers) = (0usize, 0usize, 0usize);
+        // How many layers each open box pushed (two for a clip-path: its mask layer, then the box inside it).
+        let mut layer_pushes: Vec<usize> = Vec::new();
         // Magnified by a pinch, the host draws the list that much larger: text and images are made for the pixels they
         // will cover once the fingers lifted (sharp, as a browser's), for those before while they move (`raster_scale`).
         let scale = pixel_scale * self.pinch.raster_scale();
@@ -1932,14 +1957,46 @@ impl View {
             // A box faded as a whole (its group opacity): what it draws, one picture at its opacity.
             if let Some(faded) = step.layer {
                 if step.layer_end {
-                    if layers > 0 {
-                        list.pop_layer();
-                        layers -= 1;
+                    for _ in 0..layer_pushes.pop().unwrap_or(1) {
+                        if layers > 0 {
+                            list.pop_layer();
+                            layers -= 1;
+                        }
                     }
                 } else {
                     let node = &self.page.nodes[faded];
-                    list.push_layer_filtered(node.group_opacity.unwrap_or(1.0) as f32, node.filter.as_ref());
-                    layers += 1;
+                    let (alpha, filter, blend) = (node.group_opacity.unwrap_or(1.0) as f32, node.filter.clone(), node.blend);
+                    let (shape, backdrop) = (node.clip_path.clone(), node.backdrop.clone());
+                    let laid = self.doc.box_of(faded).map(|b| {
+                        Rect::new(bounds.x + b.x as f32, bounds.y + b.y as f32 + self.shift(Some(faded)), b.width as f32, b.height as f32)
+                    });
+                    if let (Some(shape), Some(clip_box)) = (shape, laid) {
+                        // A clip-path: the box, and all it holds, one picture (an isolated layer) seen only through the
+                        // shape's coverage in its border box (a mask layer around it; the C# host's 9f49e900).
+                        list.push_mask_layer();
+                        self.paint_clip_shape(host, list, &shape, clip_box, scale);
+                        list.begin_masked_content();
+                        list.push_isolated_layer(alpha, filter.as_ref());
+                        layers += 2;
+                        layer_pushes.push(2);
+                    } else if blend != 0 {
+                        // A mix-blend-mode: the box, and all it holds, one picture blended with what is under it (75fb4adb).
+                        list.push_blend_layer(alpha, filter.as_ref(), blend);
+                        layers += 1;
+                        layer_pushes.push(1);
+                    } else {
+                        list.push_layer_filtered(alpha, filter.as_ref());
+                        layers += 1;
+                        layer_pushes.push(1);
+                    }
+                    // A backdrop-filter: what is under its border box, filtered, the first thing in its layer (its corners
+                    // rounded as its own; db85b9ba).
+                    if let (Some(backdrop), Some(under)) = (backdrop, laid) {
+                        let node = &self.page.nodes[faded];
+                        let k = if node.radii_percent != [0.0; 4] { node.radii_in(under.w as f64, under.h as f64) } else { node.style.radii() };
+                        let (top, bottom) = (k[0] as f32, k[3] as f32);
+                        list.add_backdrop(under, &backdrop.filter, backdrop.opacity as f32, top, (bottom != top).then_some(bottom));
+                    }
                 }
                 continue;
             }
@@ -2118,6 +2175,104 @@ impl View {
         Ok(())
     }
 
+    /// A leaf's line block when it ellipsizes: its nearest ancestor that is not an inline box (the C# host's
+    /// EllipsisBlock).
+    fn ellipsis_block(&self, leaf: Option<usize>) -> Option<usize> {
+        let mut block = leaf.and_then(|l| self.page.nodes.get(l)).and_then(|n| n.parent);
+        while let Some(b) = block {
+            let n = &self.page.nodes[b];
+            if n.text_overflow || n.style.display() != crate::style::DISPLAY_INLINE {
+                break;
+            }
+            block = n.parent;
+        }
+        block.filter(|&b| self.page.nodes[b].text_overflow)
+    }
+
+    /// The x (in the view) past which a text run's glyphs give way to an ellipsis (CSS Overflow 4 §4, text-overflow): its
+    /// line block's content edge less the ellipsis's width, when that block ellipsizes and the line, all of the block's
+    /// runs on this baseline, passes the edge; and the node whose style the ellipsis takes (the block's own text leaf, else
+    /// the run's). None otherwise (the C# host's EllipsisCut).
+    fn ellipsis_cut(&self, leaf: Option<usize>, c: &core::PaintCommand) -> Option<(f32, Option<usize>)> {
+        let block = self.ellipsis_block(leaf)?;
+        let b = self.doc.box_of(block)?;
+        let node = &self.page.nodes[block];
+        let basis = node.parent.and_then(|p| self.doc.box_of(p)).map_or(b.width, |p| p.width);
+        let padding_right = match node.style.padding()[2] {
+            crate::style::Length::Percent(p) => p * basis / 100.0,
+            crate::style::Length::Points(v) => v,
+            crate::style::Length::Auto => 0.0,
+        };
+        let content_right = (b.x + b.width - node.style.border()[2] - padding_right) as f32;
+        let line_right = *self.ellipsis_lines.get(&(block, c.baseline.to_bits()))?;
+        if line_right <= content_right + 0.01 {
+            return None;
+        }
+        // In the block's style: its own text's (a text leaf of its own), else this run's; its width as text is measured.
+        let style = node.children.iter().copied().find(|&k| self.page.nodes[k].text.is_some()).or(leaf);
+        let t = style.map(|s| &self.page.nodes[s].text_style);
+        let dots = t
+            .and_then(|t| lilyframe_compiler::site::text_width(&t.face, t.font_size, "\u{2026}"))
+            .unwrap_or_else(|| t.map_or(16.0, |t| t.font_size));
+        Some((self.bounds.x + content_right - dots as f32, style))
+    }
+
+    /// A clip-path's coverage drawn in `b` (logical pixels) as white, its alpha the coverage: the shape as an SVG image on
+    /// the box's pixels (from the pixel its left and top edges fall in), rasterized at twice its size under a million
+    /// pixels and averaged (the SVG renderer samples five times down each row), kept as a texture (the last 48). The C#
+    /// host's LilyClipPainter (9f49e900).
+    fn paint_clip_shape(&mut self, host: &mut dyn Host, list: &mut DrawList, shape: &lilyframe_compiler::clip_path::ClipPath, b: Rect, scale: f32) {
+        const KEPT: usize = 48;
+        const LARGEST: i32 = 8192;
+        if b.w <= 0.0 || b.h <= 0.0 || scale <= 0.0 {
+            return;
+        }
+        let (x0, y0) = (f64::from(b.x * scale).floor(), f64::from(b.y * scale).floor());
+        let (x1, y1) = (f64::from(b.right() * scale).ceil(), f64::from(b.bottom() * scale).ceil());
+        let (width, height) = ((x1 - x0) as i32, (y1 - y0) as i32);
+        if width <= 0 || height <= 0 || width > LARGEST || height > LARGEST {
+            return;
+        }
+        let s = f64::from(scale);
+        // In the box's own pixels: the raster starts a fraction of a pixel left of and above the box.
+        let (view_x, view_y) = ((x0 - f64::from(b.x * scale)) / s, (y0 - f64::from(b.y * scale)) / s);
+        let svg = shape.svg(f64::from(b.w), f64::from(b.h), Some((view_x, view_y, f64::from(width) / s, f64::from(height) / s)));
+        let key = format!("clip-path:{width}x{height}:{svg}");
+        let (w, h) = (width as u32, height as u32);
+        let texture = host.texture(&key, w, h, &mut || {
+            let factor = if u64::from(w) * u64::from(h) <= 1_000_000 { 2 } else { 1 };
+            let Some(fine) = crate::svg::render(&svg, w * factor, h * factor) else { return Vec::new() };
+            if factor == 1 {
+                return fine;
+            }
+            // Each 2 × 2 averaged (its alpha; white stays white).
+            let stride = (w * factor * 4) as usize;
+            let mut rgba = vec![0u8; (w * h * 4) as usize];
+            for y in 0..h as usize {
+                for x in 0..w as usize {
+                    let at = 2 * y * stride + 2 * x * 4 + 3;
+                    let sum = u32::from(fine[at]) + u32::from(fine[at + 4]) + u32::from(fine[at + stride]) + u32::from(fine[at + stride + 4]);
+                    let o = (y * w as usize + x) * 4;
+                    rgba[o..o + 4].copy_from_slice(&[255, 255, 255, ((sum + 2) / 4) as u8]);
+                }
+            }
+            rgba
+        });
+        if !self.clip_textures.contains(&key) {
+            self.clip_textures.push_back(key);
+            while self.clip_textures.len() > KEPT {
+                if let Some(old) = self.clip_textures.pop_front() {
+                    host.forget_texture(&old);
+                }
+            }
+        }
+        if texture == 0 {
+            return;
+        }
+        let r = Rect::new((x0 / s) as f32, (y0 / s) as f32, (f64::from(width) / s) as f32, (f64::from(height) / s) as f32);
+        list.image(texture, r, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFF_FFFF);
+    }
+
     fn corners(&self, c: &core::PaintCommand, owner: Option<usize>, rect: Rect) -> (f32, f32) {
         match owner {
             Some(n) if self.page.nodes[n].radii_percent != [0.0; 4] => {
@@ -2164,7 +2319,7 @@ impl View {
         if let Some(n) = masked {
             list.push_mask_layer();
             let image = self.page.nodes[n].mask.as_deref().cloned().into_iter().collect();
-            self.paint_image_list(host, list, n, image, rect, 0.0, scale, true, None);
+            self.paint_image_list(host, list, n, image, rect, 0.0, scale, true, None, None);
             list.begin_masked_content();
         }
         let (mut fill_top, mut fill_bottom) = (top, bottom);
@@ -2351,12 +2506,19 @@ impl View {
         let (tile_width, tile_height) =
             lilyframe_compiler::gradient::raster_tiles(round(self.bounds.w * scale) as i32, round(self.bounds.h * scale) as i32);
         let placement = Placement { x: -self.bounds.x, y: -self.bounds.y - self.shift(Some(n)), tile_width, tile_height };
-        self.paint_image_list(host, list, n, images, border, radius, scale, false, Some(placement));
+        // The root element's background images (its own, or the body's the compiler moved to it) are the canvas's: painted
+        // over all of it that is seen, the window's area where the page has scrolled to (the C# host's d3979b61).
+        let canvas = (self.page.nodes[self.page.root()].children.first() == Some(&n)).then(|| {
+            let sideways = if self.scrolls() { round(self.scroll_x * scale) / scale } else { 0.0 };
+            Rect::new(self.bounds.x + sideways, self.bounds.y, self.bounds.w, self.bounds.h)
+        });
+        self.paint_image_list(host, list, n, images, border, radius, scale, false, Some(placement), canvas);
     }
 
     /// A node's images drawn in its border box; with `mask`, a mask's picture in white (its alpha the coverage the mask
     /// layer multiplies the background by), without the grey of a picture not there yet. With `placement`, its gradients
-    /// dithered as Edge's GPU raster dithers them (not a mask's).
+    /// dithered as Edge's GPU raster dithers them (not a mask's). The root element's background images are painted over
+    /// `canvas` (the canvas, as much of it as is seen), positioned in its box all the same (CSS Backgrounds 3 §2.11.1).
     #[allow(clippy::too_many_arguments)]
     fn paint_image_list(
         &mut self,
@@ -2369,6 +2531,7 @@ impl View {
         scale: f32,
         mask: bool,
         placement: Option<Placement>,
+        canvas: Option<Rect>,
     ) {
         for image in images {
             // A gradient: drawn at the size it is shown at, as an image without a natural size (its area's).
@@ -2384,7 +2547,7 @@ impl View {
             let parent = self.page.nodes[n].parent.unwrap_or(n);
             let width = self.doc.box_of(parent).map(|b| b.width).unwrap_or(border.w as f64);
             let area = paint::inset(border, &self.page.nodes[n].style, width, !image.is_background);
-            let clip = if image.is_background { border } else { area };
+            let clip = if image.is_background { canvas.unwrap_or(border) } else { area };
             let alpha = round(255.0 * image.alpha.clamp(0.0, 1.0) as f32) as u32;
             if area.w <= 0.0 || area.h <= 0.0 {
                 continue;
@@ -2736,6 +2899,37 @@ impl View {
             }
         }
         let glyphs = self.doc.glyphs_of(c).to_vec();
+        // text-overflow: ellipsis: on a line that passes its block's content edge, the glyphs that end past the edge less the
+        // ellipsis are not drawn, and the run where they start draws the ellipsis after its last glyph that shows (the C#
+        // host's 6453d461).
+        let (mut hidden_from, mut ellipsis_at, mut ellipsis_style) = (usize::MAX, None::<f32>, None::<usize>);
+        if !mask
+            && field_dx == 0.0
+            && let Some((cut, style)) = self.ellipsis_cut(owner, c)
+        {
+            let run_start = self.bounds.x + c.rect.x;
+            let run_end = run_start + c.rect.width;
+            let leaf_size = owner.map_or(f64::from(size), |n| self.page.nodes[n].text_style.font_size);
+            let mut last_end = run_start;
+            for (i, g) in glyphs.iter().enumerate() {
+                // A glyph's end: its pen plus its advance (not the next glyph's pen: a space may lie between them).
+                let start = self.bounds.x + g.x;
+                let next = glyphs.get(i + 1).map_or(run_end, |n| self.bounds.x + n.x);
+                let ch = char::from_u32(g.codepoint).filter(|_| g.codepoint <= 0xFFFF).unwrap_or(' ');
+                let advance = lilyframe_compiler::site::text_width(&face, leaf_size, &ch.to_string()).unwrap_or(leaf_size * 0.5) as f32;
+                let end = next.min(start + advance);
+                if end > cut + 0.01 {
+                    hidden_from = i;
+                    // After the last glyph that fits, and the spaces after it that fit too.
+                    if run_start <= cut + 0.5 {
+                        ellipsis_at = Some(if start <= cut + 0.01 { run_start.max(start) } else { last_end });
+                    }
+                    break;
+                }
+                last_end = end;
+            }
+            ellipsis_style = style;
+        }
         // Its lines (underline, overline, line-through), and an underlined or overlined line's glyphs where they are
         // drawn: those lines leave a gap where their ink crosses them.
         let decorated = owner
@@ -2753,6 +2947,9 @@ impl View {
         let (mut at, mut glyph_index) = (0usize, 0usize);
         for placed in glyphs {
             let character = line.as_ref().and_then(|l| l.glyphs.get(glyph_index).copied()).unwrap_or(at);
+            if glyph_index >= hidden_from {
+                break;
+            }
             glyph_index += 1;
             at += 1;
             if placed.codepoint > 0xFFFF {
@@ -2794,6 +2991,26 @@ impl View {
                 && gray.height > 0.0
             {
                 silhouette.push((gray.texture, Rect::new(gx, host.snap(baseline - gray.bearing_y), gray.width, gray.height), gray.uv));
+            }
+        }
+        // The ellipsis (U+2026) in its block's style (the block's own text's font and colour, as Chromium draws it), right
+        // after the last glyph that shows.
+        if let Some(dots_at) = ellipsis_at {
+            let (mut dots_file, mut dots_size, mut dots_rgba) = (file.clone(), size, rgba);
+            if let Some(s) = ellipsis_style
+                && Some(s) != owner
+                && owner.is_some_and(|o| self.page.nodes[s].text_style != self.page.nodes[o].text_style)
+            {
+                let t = self.page.nodes[s].text_style.clone();
+                dots_file = self.font_file(&t.face);
+                dots_size = crate::document::platform_size(t.font_size).max(1.0) as f32;
+                dots_rgba = t.rgba;
+            }
+            if let Some((d, x)) = host.place_glyph_variant(&dots_file, dots_size, 0x2026, dots_at, list.in_filtered_layer())
+                && d.width > 0.0
+                && d.height > 0.0
+            {
+                quads.push((d.texture, Rect::new(x, host.snap(baseline - d.bearing_y), d.width, d.height), d.uv, dots_rgba));
             }
         }
         let mut lines: Vec<Rect> = Vec::new();
