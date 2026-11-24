@@ -395,6 +395,15 @@ As the C# host since d3bc279a:
   sRGB. The compiler writes one as `lily-gradient:` and its normalized text (colours `#rrggbbaa`, lengths in px or %);
   the host draws it at the size it is shown at, a pixel for a pixel at the screen's density (a linear one along an
   axis as a strip one pixel thick, stretched), through the image store (`address|PWxPH|WxH`).
+  Its colours come from a table of 8 192 exact ones over the line (exact beside a hard edge; a raster under 32 768
+  pixels exact throughout), the linear loop incremental; one of 65 536 pixels or more is made on a worker thread, its
+  other size drawn meanwhile (the view redraws, a capture waits). A raster's size a pixel away from the last is kept
+  beside it (a scroll by a fraction of a pixel moves its snapped edges), the others let go here and on the GPU
+  (`View::show_raster`, `Host::forget_image`); `LILY_GRADIENT_TRACE=1` prints each one made (the C# host's d42c1e0c).
+  fx-gradients-backgrounds scrolls with its paint at p99 7-8 ms (24-71 before), at most 39-52 ms (87-157).
+- **Sideways range**: the vertical bar's gutter counts only while the page is taller than its view, or with
+  `overflow: scroll` (`View::vertical_gutter`, the C# host's 49435a85): a page as wide as its window does not scroll
+  sideways by the bar's width.
 - **Paint plan**: a positioned box's run that holds other boxes' commands (the core's list is not always in tree
   order) is walked command by command instead of skipped, and another box's command found in a run is left to that
   box's own context (the page draws what has no node).

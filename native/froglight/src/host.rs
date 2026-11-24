@@ -234,6 +234,17 @@ impl Host for EngineHost<'_> {
         self.images.size(key)
     }
 
+    fn image_pending(&self, key: &str) -> bool {
+        self.images.pending(key)
+    }
+
+    fn forget_image(&mut self, key: &str) {
+        for texture in self.images.forget(key) {
+            // SAFETY: a texture this host uploaded, drawn from no more (the draw list is being made without it).
+            unsafe { (self.e.texture_delete)(texture, self.window) };
+        }
+    }
+
     fn has_image(&self, key: &str) -> bool {
         self.images.has(key)
     }

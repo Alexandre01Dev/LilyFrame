@@ -22,6 +22,18 @@ pub struct ImageStore {
     pub texture_bytes: usize,
     /// SVG images read from their address (None: not there, or not SVG this draws), with their natural size.
     svg_texts: RefCell<HashMap<String, Option<(Rc<str>, (u32, u32))>>>,
+    /// The large gradient rasters being made on a worker, by key: drawn once made.
+    rendering: HashMap<String, std::thread::JoinHandle<Vec<u8>>>,
+}
+
+/// A gradient raster this large is made on a worker: a page of large gradients scrolls without waiting for them (the C#
+/// host's LilyImagePainter.WorkerPixels).
+const WORKER_PIXELS: u64 = 65536;
+
+/// LILY_GRADIENT_TRACE=1: each gradient raster made (its pixels, how long it took).
+fn gradient_trace() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var("LILY_GRADIENT_TRACE").as_deref() == Ok("1"))
 }
 
 impl ImageStore {
@@ -35,6 +47,7 @@ impl ImageStore {
             textures: 0,
             texture_bytes: 0,
             svg_texts: RefCell::new(HashMap::new()),
+            rendering: HashMap::new(),
         }
     }
 
@@ -174,7 +187,26 @@ impl ImageStore {
         let (pw, ph): (u32, u32) = (pw.parse().ok()?, ph.parse().ok()?);
         let (w, h): (f32, f32) = (w.parse().ok()?, h.parse().ok()?);
         let gradient = lilyframe_compiler::gradient::Gradient::parse(address)?;
-        let rgba = gradient.render(w as f64, h as f64, pw as usize, ph as usize);
+        let started = std::time::Instant::now();
+        let large = pw as u64 * ph as u64 >= WORKER_PIXELS;
+        let rgba = if !large {
+            gradient.render(w as f64, h as f64, pw as usize, ph as usize)
+        } else {
+            // Made on a worker: None until it is (the view draws its other size meanwhile, and redraws).
+            match self.rendering.get(key) {
+                None => {
+                    let worker = std::thread::spawn(move || gradient.render(w as f64, h as f64, pw as usize, ph as usize));
+                    self.rendering.insert(key.to_owned(), worker);
+                    return None;
+                }
+                Some(worker) if !worker.is_finished() => return None,
+                Some(_) => self.rendering.remove(key)?.join().ok()?,
+            }
+        };
+        if gradient_trace() {
+            let picked = if large { " (picked up; made on a worker)" } else { "" };
+            eprintln!("[gradient] {pw}x{ph} in {:.1} ms{picked}: {}", started.elapsed().as_secs_f64() * 1000.0, &address[..address.len().min(90)]);
+        }
         let texture = upload(key, pw, ph, &rgba);
         let t = ImageTexture { texture, width: pw, height: ph };
         if texture != 0 {
@@ -183,6 +215,33 @@ impl ImageStore {
         }
         self.uploaded.insert(key.to_owned(), t);
         Some(t)
+    }
+
+    /// Whether an image's raster is being made (a large gradient on a worker).
+    pub fn pending(&self, key: &str) -> bool {
+        self.rendering.contains_key(key)
+    }
+
+    /// How many rasters are being made.
+    pub fn pending_count(&self) -> usize {
+        self.rendering.len()
+    }
+
+    /// Lets go of a raster (a sized SVG's or gradient's key) and its rounded variants (their keys are its own and a
+    /// bar): their textures, for the host to delete.
+    pub fn forget(&mut self, key: &str) -> Vec<u32> {
+        let prefix = format!("{key}|");
+        let gone: Vec<String> = self.uploaded.keys().filter(|k| *k == key || k.starts_with(&prefix)).cloned().collect();
+        let mut textures = Vec::new();
+        for k in gone {
+            if let Some(t) = self.uploaded.remove(&k)
+                && t.texture != 0
+            {
+                textures.push(t.texture);
+                self.textures = self.textures.saturating_sub(1);
+            }
+        }
+        textures
     }
 
     /// The natural size of an image (its raster; an SVG's at its natural size).
