@@ -637,6 +637,11 @@ impl Words<'_, '_> {
         if self.keeps { self.gap } else { 0.0 }
     }
 
+    /// The last character of the last word read, if any.
+    pub(crate) fn last_char(&self) -> Option<char> {
+        self.last
+    }
+
     /// Whether `word` (one of these words) ends the text: nothing, not even white space, comes after it.
     pub(crate) fn ends_text(&self, word: &Word<'_>) -> bool {
         word.text.as_bytes().as_ptr_range().end == self.text.as_bytes().as_ptr_range().end

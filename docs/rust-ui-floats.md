@@ -26,14 +26,19 @@ CSS 2.1 §9.5 floats, in block containers: `flex::Style.float` (`Float::None`, `
 - **Lines.** A run's lines are as wide as the room the floats leave over their height: `inline::Shape`, asked for
   the band of the container's strut height first, then again for the line's own height when it is taller and that
   room is narrower (the line broken again there, a few times at most; as Edge 158 lays out WPT CSS2
-  `floats-wrap-top-below-inline-001l`). A line whose first piece does not fit goes down to where a float ends. A float
+  `floats-wrap-top-below-inline-001l`); a float of no height narrows a line whose band holds it,
+  `floats-zero-height-wrap-002`). A line whose first piece does not fit goes down to where a float ends. A float
   among a run's children goes where it comes: the run is laid out once to find where the content before it ends
   (`InlineExtent::line` and `line_end`, `Workspace::float_anchors`), the float goes at the top of that line when it
   fits beside the content there, else below it (at the run's top with nothing before it), and the run is laid out
   again around it.
 - **Boxes that avoid floats.** A formatting context's root, measured content (an image, a measured text leaf) and a
-  table in the flow never overlap a float's margin box: it goes beside the floats (an auto width narrowed to the
-  room), or lower, where a float ends, when its border box does not fit beside them.
+  table in the flow never overlap a float's margin box with their border box: it goes beside the floats (an auto width
+  narrowed to the room), or lower, where a float ends, when its border box does not fit beside them. Its margins may
+  overlap the floats: its border box starts at the floats' edge or after its own margin, whichever is further, and
+  only the border box has to fit. On a side where no float reaches into its containing block, its margin is its own,
+  a negative one too (Edge 158, WPT CSS2 `float-avoids-float-with-margin-012`, `new-fc-beside-float-with-margin`,
+  `zero-width-floats`; css-flexbox `flexbox_fbfc2`).
 - **`clear`.** A block-level box goes below the floats it names: when its top border edge would be above their
   bottom, it goes there (clearance), and its top margin no longer collapses with the margins before it or with its
   parent's.
@@ -41,7 +46,8 @@ CSS 2.1 §9.5 floats, in block containers: `flex::Style.float` (`Float::None`, `
   (CSS 2.1 §10.6.7); a block in its parent's context is not.
 - **Intrinsic sizes.** A block container's max-content width adds its floats up side by side, left and right, until
   a `clear`; a run of lines and a box that avoids floats go beside the floats so far, a block does not. Its
-  min-content width is its widest float, as any child's. Edge 158 sizes the same boxes so.
+  min-content width is its widest float, as any child's. The floats inside a run's inline boxes count as the run's
+  own. Edge 158 sizes the same boxes so.
 
 ## Where a child is in the context
 
@@ -77,7 +83,6 @@ the in-flow boxes (CSS paints floats after the in-flow blocks' backgrounds and b
 
 ## Not yet
 
-- A float inside an inline box does not count in its container's intrinsic sizes.
 - Painting order: floats with the in-flow boxes, in tree order.
 - `float: inline-start` and `inline-end`, `clear: inline-start` and `inline-end`: the host maps them by the
   direction. Vertical writing modes.
