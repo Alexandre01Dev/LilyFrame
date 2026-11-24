@@ -7718,6 +7718,54 @@ fn a_scroll_container_s_baseline_stays_in_its_box() {
     }
 }
 
+/// `calc()` lengths (document ABI 41) lay out as Chromium evaluates them: in a 300 wide block, `width: calc(50% -
+/// 20px)` is 130 and `margin-left: calc(10% - 100px)` -70; `padding-left` of the same is 0, never negative; a flex
+/// item's `flex-basis: calc(25% + 5px)` is 80.
+#[test]
+fn calc_lengths_lay_out_as_chromium_evaluates_them() {
+    use crate::flex::Position;
+    let calc = |px: f32, percent: f32, nonnegative: bool| Length::Calc { px, percent, nonnegative };
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = sized(300.0, 100.0);
+    container.layout.display = Display::Block;
+    let block = || {
+        let mut block = sized(0.0, 10.0);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.width = Length::Auto;
+        block
+    };
+    let mut narrow = block();
+    narrow.layout.width = calc(-20.0, 50.0, true);
+    narrow.layout.margin.left = calc(-100.0, 10.0, false);
+    let mut padded = block();
+    padded.layout.padding.left = calc(-100.0, 10.0, true);
+    let mut row = sized(300.0, 20.0);
+    row.layout.position = Position::Static;
+    let mut item = sized(0.0, 20.0);
+    item.layout.width = Length::Auto;
+    item.layout.basis = calc(5.0, 25.0, true);
+    item.layout.shrink = 0.0;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), container),
+            insert(Some(1), narrow),
+            insert(Some(1), padded),
+            insert(Some(0), row),
+            insert(Some(4), item),
+        ],
+        "",
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[2].0, rects[2].2), (-70.0, 130.0));
+    assert_eq!((rects[3].0, rects[3].2), (0.0, 300.0));
+    assert_eq!(rects[5].2, 80.0);
+}
+
 /// A block inside an inline box (CSS 2.1 §9.2.1.1), as Edge 158 lays it out: the line before it ends, the block takes
 /// a line of its own as wide as the line and as tall as its margin box (no strut), the line after it holds the rest; the
 /// inline box spans them all, as wide as the line; a block alone in an inline box makes no line before or after it.

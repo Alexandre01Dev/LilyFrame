@@ -1381,7 +1381,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             2 => return true,
             _ => {}
         }
-        let percent = |length: Length| matches!(length, Length::Percent(_));
+        let percent = |length: Length| length.has_percent();
         let source = self.source;
         let style = self.style(slot as u32);
         let mut reads = percent(style.row_gap) || percent(style.column_gap);
@@ -1841,12 +1841,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 .margin
                 .lengths()
                 .into_iter()
-                .any(|length| matches!(length, Length::Percent(_)))
+                .any(|length| length.has_percent())
                 || style
                     .padding
                     .lengths()
                     .into_iter()
-                    .any(|length| matches!(length, Length::Percent(_))));
+                    .any(|length| length.has_percent()));
         (bits, present, based)
     }
 
@@ -2730,8 +2730,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let compressible = row
             && minimum
             && self.source.is_replaced(self.source_of(node))
-            && (matches!(style.width, Length::Percent(_))
-                || matches!(style.max_width, Length::Percent(_)));
+            && (style.width.has_percent()
+                || style.max_width.has_percent());
         let reference = if compressible {
             Some(0.0)
         } else if row {
@@ -6332,7 +6332,7 @@ fn static_centered(parent: &Style, child: &Style, horizontal: bool) -> bool {
 /// Whether a box's layout reads its containing block's width: a percentage among the lengths resolved against it
 /// (its width and limits, margins and padding).
 fn percent_of_width(style: &Style) -> bool {
-    let percent = |length: Length| matches!(length, Length::Percent(_));
+    let percent = |length: Length| length.has_percent();
     percent(style.width)
         || percent(style.min_width)
         || percent(style.max_width)
@@ -6350,7 +6350,9 @@ fn intrinsic_key(
     cb_width: Option<f64>,
     cb_height: Option<f64>,
 ) -> ([u64; 2], u8) {
-    let fixed = |length: Length| matches!(length, Length::Points(_));
+    let fixed = |length: Length| {
+        matches!(length, Length::Points(_)) || matches!(length, Length::Calc { .. }) && !length.has_percent()
+    };
     let width = percent_of_width(style)
         || (!row && !fixed(style.width) && !(contribution && fixed(style.height)));
     key([
@@ -6361,7 +6363,7 @@ fn intrinsic_key(
 
 /// Whether a box's layout reads its containing block's height: a percentage height or height limit.
 fn percent_of_height(style: &Style) -> bool {
-    let percent = |length: Length| matches!(length, Length::Percent(_));
+    let percent = |length: Length| length.has_percent();
     percent(style.height) || percent(style.min_height) || percent(style.max_height)
 }
 

@@ -1182,3 +1182,15 @@ inline-blocks): its characters advance by their letter and word spacing only, an
 is 0, so its lines are as tall as their other content (Edge 158: two 50 wide inline-blocks in a `font-size: 0` block
 side by side at 0 and 50, on the block's top). No structure changes; the text ABI still refuses it
 (`LF_UI_INVALID_TEXT_STYLE`). Document ABIs 1 to 39 are refused.
+
+## Document ABI 41: calc() lengths
+
+A length may be `calc()` of a length and a percentage, `LF_UI_LENGTH_CALC` (7): the px part in `value`, the
+percentage part (0–100) as an IEEE single's bits in `reserved`, both taken as floats as Chromium keeps them
+(`PixelsAndPercent`). It resolves to `px + percent / 100 * reference` in floats, then to the 1/64 px layout unit,
+and never below 0 for a size, a size limit, the flex basis, a gap or padding (`CalculationValue::Evaluate` clamps a
+non-negative property: `width: calc(50% - 600px)` in 1000 is 0); a margin or an inset keeps its sign. Without its
+reference it is indefinite as a percentage is (unless its percentage is 0). Taken wherever a length is but
+`text_indent`, the vertical-align value and `contain-intrinsic-size`; a table column or cell takes a calculated width as
+auto for now (not checked against Edge). No structure changes (`UiLength.Calc`, `UiLengthUnit.Calc` in C#). Document ABIs 1 to 40 are
+refused.

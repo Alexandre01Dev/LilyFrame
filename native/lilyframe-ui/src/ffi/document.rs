@@ -119,7 +119,9 @@ pub use pointer::{
 /// Version 39: `font_kerning` (928, `LF_UI_FONT_KERNING_*`) and a reserved zero word, under `LF_UI_FIELD_CONTENT`
 /// (`lf_ui_style` 936 bytes, `lf_ui_op` 1024).
 /// Version 40: a text's or strut's `font_size` may be 0 (CSS `font-size: 0`). No structure changes.
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 40;
+/// Version 41: `calc()` of a length and a percentage (`LF_UI_LENGTH_CALC`, `Length::Calc`), wherever a length is
+/// taken but `text_indent`, the vertical-align value and `contain-intrinsic-size`. No structure changes.
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 41;
 
 /// `LF_UI_FONT_KERNING_*`: CSS `font-kerning`.
 const FONT_KERNINGS: [FontKerning; 3] = [FontKerning::Auto, FontKerning::Normal, FontKerning::None];
@@ -248,6 +250,9 @@ const LENGTH_MIN_CONTENT: u32 = 3;
 const LENGTH_MAX_CONTENT: u32 = 4;
 const LENGTH_FIT_CONTENT: u32 = 5;
 const LENGTH_STRETCH: u32 = 6;
+/// Document ABI 41: `calc()` of a length and a percentage: the length in `value` (px), the percentage (0–100) as an
+/// IEEE single's bits in `reserved`, both as Chromium keeps them (floats).
+const LENGTH_CALC: u32 = 7;
 
 const SCENE_INSERT: u32 = 1;
 const SCENE_REMOVE: u32 = 2;
@@ -1807,17 +1812,17 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
     );
     field!(
         fields::ROW_GAP,
-        layout.row_gap = length(&raw.row_gap)?,
+        layout.row_gap = length(&raw.row_gap)?.non_negative(),
         zero_length(&raw.row_gap)
     );
     field!(
         fields::COLUMN_GAP,
-        layout.column_gap = length(&raw.column_gap)?,
+        layout.column_gap = length(&raw.column_gap)?.non_negative(),
         zero_length(&raw.column_gap)
     );
     field!(
         fields::PADDING,
-        layout.padding = edge_lengths(&raw.padding)?,
+        layout.padding = edge_lengths(&raw.padding)?.non_negative(),
         zero_edges(&raw.padding)
     );
     field!(
@@ -2002,6 +2007,14 @@ fn margin_trim_bits(raw: u32) -> Option<u8> {
 }
 
 fn length(raw: &RawLength) -> Option<Length> {
+    if raw.unit == LENGTH_CALC {
+        let (px, percent) = (raw.value as f32, f32::from_bits(raw.reserved));
+        return (px.is_finite() && percent.is_finite()).then_some(Length::Calc {
+            px,
+            percent,
+            nonnegative: false,
+        });
+    }
     if raw.reserved != 0 {
         return None;
     }
@@ -2013,18 +2026,18 @@ fn length(raw: &RawLength) -> Option<Length> {
     }
 }
 
-/// A size, its limits or the flex basis: a length, or a size keyword (value zero).
+/// A size, its limits or the flex basis: a length (a `calc()` of one never below 0), or a size keyword (value zero).
 fn size(raw: &RawLength) -> Option<Length> {
-    if raw.reserved != 0 {
-        return None;
-    }
     let keyword = match raw.unit {
         LENGTH_MIN_CONTENT => Length::MinContent,
         LENGTH_MAX_CONTENT => Length::MaxContent,
         LENGTH_FIT_CONTENT => Length::FitContent,
         LENGTH_STRETCH => Length::Stretch,
-        _ => return length(raw),
+        _ => return length(raw).map(Length::non_negative),
     };
+    if raw.reserved != 0 {
+        return None;
+    }
     (raw.value.to_bits() == 0).then_some(keyword)
 }
 
@@ -2515,6 +2528,11 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
                 unit: LENGTH_PERCENT,
                 reserved: 0,
                 value,
+            },
+            Length::Calc { px, percent, .. } => RawLength {
+                unit: LENGTH_CALC,
+                reserved: percent.to_bits(),
+                value: f64::from(px),
             },
             keyword => RawLength {
                 unit: match keyword {

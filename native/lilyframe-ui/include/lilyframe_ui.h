@@ -365,10 +365,16 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * Document ABI 40: a text's or strut's font_size may be 0 (CSS font-size: 0): its characters advance
  * by their letter and word spacing only, and a normal or numeric line height is 0. The text ABI still
  * refuses it (LF_UI_INVALID_TEXT_STYLE). No structure changes. Document ABIs 1 to 39 are refused.
+ * Document ABI 41: calc() of a length and a percentage, LF_UI_LENGTH_CALC (7): the length in px in
+ * value, the percentage (0..100) as an IEEE single's bits in reserved, both taken as floats (Chromium's
+ * PixelsAndPercent): px + percent / 100 * the reference, in the 1/64 px layout unit, never below 0
+ * for a size, a limit, the flex basis, a gap or padding. Wherever a length is taken but text_indent,
+ * the vertical-align value and contain-intrinsic-size. No structure changes. Document ABIs 1 to 40 are
+ * refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 40u
+#define LF_UI_DOCUMENT_ABI_VERSION 41u
 #define LF_UI_MAX_OPERATIONS 10000u
 /* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
 #define LF_UI_DOCUMENT_MAX_NODES 1048576u
@@ -667,6 +673,7 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_LENGTH_MAX_CONTENT 4u     /* the max-content size */
 #define LF_UI_LENGTH_FIT_CONTENT 5u     /* the max-content size within the room, never under the min-content one */
 #define LF_UI_LENGTH_STRETCH 6u         /* the room the containing block leaves (-webkit-fill-available) */
+#define LF_UI_LENGTH_CALC 7u            /* ABI 41: calc(px + %): px in value, the percentage's float bits in reserved */
 #define LF_UI_CONTENT_NONE 0u           /* laid out by its style */
 #define LF_UI_CONTENT_MEASURED 1u       /* a leaf the measure callback sizes; content is the host's key */
 #define LF_UI_CONTENT_TEXT 2u           /* a text leaf: font, text range and text style; content zero */
@@ -723,7 +730,8 @@ typedef struct lf_ui_node_ref {
     lf_ui_node_id id;      /* offset 8: REF_EXISTING: a committed node; else all zero */
 } lf_ui_node_ref;          /* size 24 */
 
-/* A CSS length. AUTO: value and reserved zero. POINTS or PERCENT: reserved zero. */
+/* A CSS length. AUTO: value and reserved zero. POINTS or PERCENT: reserved zero. CALC (document ABI 41):
+ * the px part in value, the percentage part's float bits in reserved. */
 typedef struct lf_ui_length {
     uint32_t unit;          /* offset 0: LF_UI_LENGTH_* */
     uint32_t reserved;      /* offset 4: zero */

@@ -871,6 +871,12 @@ public enum UiLengthUnit : uint
     FitContent = 5,
     /// <summary>The room the containing block leaves (<c>-webkit-fill-available</c>).</summary>
     Stretch = 6,
+    /// <summary>
+    /// Document ABI 41: <c>calc()</c> of a length and a percentage, both taken as floats (Chromium's
+    /// <c>PixelsAndPercent</c>): <see cref="UiLength.Value"/> px plus <see cref="UiLength.CalcPercent"/> (0 to 100) of
+    /// the percentage's reference, never below 0 for a size, a limit, the flex basis, a gap or padding.
+    /// </summary>
+    Calc = 7,
 }
 
 /// <summary>A CSS length (<c>lf_ui_length</c>, 16 bytes). The default value is <see cref="Auto"/>.</summary>
@@ -883,12 +889,15 @@ public readonly record struct UiLength
     /// <summary>Value in <see cref="Unit"/>; zero for <see cref="UiLengthUnit.Auto"/>.</summary>
     public readonly double Value;
 
-    private UiLength(UiLengthUnit unit, double value)
+    private UiLength(UiLengthUnit unit, double value, uint reserved = 0)
     {
         Unit = unit;
-        _reserved = 0;
+        _reserved = reserved;
         Value = value;
     }
+
+    /// <summary>The percentage part of a <see cref="UiLengthUnit.Calc"/> length (0 to 100); 0 for the others.</summary>
+    public float CalcPercent => Unit == UiLengthUnit.Calc ? BitConverter.UInt32BitsToSingle(_reserved) : 0;
 
     /// <summary>Automatic.</summary>
     public static UiLength Auto => default;
@@ -901,6 +910,12 @@ public readonly record struct UiLength
 
     /// <summary>A percentage, 0 to 100 (not 0 to 1).</summary>
     public static UiLength Percent(double value) => new(UiLengthUnit.Percent, value);
+
+    /// <summary>
+    /// <c>calc(px + percent%)</c> (document ABI 41): both parts kept as floats, as Chromium keeps them.
+    /// </summary>
+    public static UiLength Calc(float px, float percent) =>
+        new(UiLengthUnit.Calc, px, BitConverter.SingleToUInt32Bits(percent));
 
     /// <summary><c>min-content</c> (document ABI 23; sizes, their limits and the flex basis only).</summary>
     public static UiLength MinContent => new(UiLengthUnit.MinContent, 0);
