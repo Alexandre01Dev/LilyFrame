@@ -987,6 +987,24 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     if let Some((line, _)) = broken {
                         broken = Some((line, crate::flex::Clear::None));
                     }
+                } else if self.own_style(child).position.out_of_flow()
+                    && self.own_style(child).display != Display::None
+                {
+                    // An absolute box among the lines has its static position on the line the content before it
+                    // ends: at its top, below it when the box is block-level, and after a forced break on the next
+                    // line (as Chromium; Edge 158 puts a block-level one after "Line 4" of a pre-formatted block
+                    // at the top of the fifth line, WPT css-overflow `line-clamp-with-abspos-018`).
+                    let block_level = !self.own_style(child).inline;
+                    let bottom = |line: u32| {
+                        self.ws.run_lines.get(line as usize).map(|&[top, height, _]| top + height)
+                    };
+                    let y = match (broken, anchor) {
+                        (Some((line, _)), _) => bottom(line),
+                        (None, Some((line, _))) if block_level => bottom(line),
+                        (None, Some((line, _))) => self.ws.run_lines.get(line as usize).map(|&[top, ..]| top),
+                        (None, None) => Some(0.0),
+                    };
+                    push(&mut self.ws.run_statics, (index as u32, y.unwrap_or(0.0)))?;
                 }
                 continue;
             }

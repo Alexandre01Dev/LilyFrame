@@ -598,6 +598,9 @@ pub(crate) struct Workspace {
     /// wide that content is there, from the run's top (`None` before any); a run's lines' tops, heights and where
     /// their content starts.
     float_anchors: Vec<(u32, Option<[f64; 3]>, Clear)>,
+    /// A run's absolute children (by child index) and their static block positions from the run's top, then from
+    /// the container's, until its children are laid out.
+    run_statics: Vec<(u32, f64)>,
     /// The floats inside a run's inline boxes the container has placed: each one's node and record (in the
     /// container's coordinates), for the run's next layout.
     nested_floats: Vec<(u32, u32)>,
@@ -808,6 +811,7 @@ impl Workspace {
         self.exclusions.clear();
         self.float_children.clear();
         self.float_anchors.clear();
+        self.run_statics.clear();
         self.nested_floats.clear();
         self.run_lines.clear();
         self.balance_costs.clear();
@@ -4518,6 +4522,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let mut collapsing_first = true;
         let mut all_through = true;
         let statics = self.ws.statics.len();
+        let run_statics = self.ws.run_statics.len();
         let mut static_y = committed;
         // A block container's first baseline is its first in-flow child's that has one, its last baseline its last
         // one's (an inline-block's, its last line box's: `inline_block_part`).
@@ -4566,6 +4571,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 // broken around them (CSS 2.1 §9.5.1).
                 let scratch = self.ws.float_children.len();
                 let anchors = self.ws.float_anchors.len();
+                let statics_mark = self.ws.run_statics.len();
                 let mut lines = self.lay_out_run(
                     node,
                     depth,
@@ -4605,6 +4611,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         push(&mut self.ws.float_children, (member, placed))?;
                     }
                     self.ws.float_anchors.truncate(anchors);
+                    self.ws.run_statics.truncate(statics_mark);
                     lines = self.lay_out_run(
                         node,
                         depth,
@@ -4617,6 +4624,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     self.ws.float_anchors.truncate(anchors);
                 }
                 self.ws.nested_floats.truncate(nested);
+                for entry in &mut self.ws.run_statics[statics_mark..] {
+                    entry.1 += run_top;
+                }
                 for at in scratch..self.ws.float_children.len() {
                     let (member, placed) = self.ws.float_children[at];
                     self.ws.results[result_base + member as usize] = placed;
@@ -5031,6 +5041,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             } else {
                 trailing.resolve()
             });
+        // The run's absolute children are where their lines put them, not after the run.
+        for at in run_statics..self.ws.run_statics.len() {
+            let (index, y) = self.ws.run_statics[at];
+            self.ws.statics[statics + index as usize] = y;
+        }
+        self.ws.run_statics.truncate(run_statics);
         let shift = match style.align_content {
             AlignContent::FlexEnd => slack,
             AlignContent::Center | AlignContent::SpaceAround | AlignContent::SpaceEvenly => {

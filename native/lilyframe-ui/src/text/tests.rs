@@ -1079,3 +1079,23 @@ fn kerning_pairs_are_validated() {
         Some(FontError::InvalidKerning(0))
     );
 }
+
+/// Glyph advances are truncated to 1/65536 px as Chromium's shaper keeps them, then the text's width rounded up to
+/// 1/64 px (Edge 158): "abcde" in Times New Roman at 25.6 px (909, 1024, 909, 1024 and 909 units of 2048) is 3820
+/// 64ths wide, "iiii" in Arial at 17.6 px (455 units each) 1001, where the exact advances make 3821 and 1002.
+#[test]
+fn advances_are_truncated_to_a_65536th_as_chromium_shapes_them() {
+    let width = |units: &[(char, f64)], text: &str, size: f32| {
+        let size = f64::from(size);
+        let mut glyphs: Vec<(u32, f64)> =
+            units.iter().map(|&(character, units)| (character as u32, units * size / 2048.0)).collect();
+        glyphs.sort_unstable_by_key(|&(codepoint, _)| codepoint);
+        let font = Font::new(FontMetrics { pixel_size: size, ..METRICS }, &glyphs).unwrap();
+        let style = TextStyle { font_size: size, ..STYLE };
+        let size = measure(&font, text, &style, request(MeasureMode::Undefined, 0.0)).unwrap();
+        (size.width * 64.0).round() as i64
+    };
+    let times = [('a', 909.0), ('b', 1024.0), ('c', 909.0), ('d', 1024.0), ('e', 909.0)];
+    assert_eq!(width(&times, "abcde", 25.6), 3820);
+    assert_eq!(width(&[('i', 455.0)], "iiii", 17.6), 1001);
+}
