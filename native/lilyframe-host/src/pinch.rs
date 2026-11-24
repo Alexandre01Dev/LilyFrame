@@ -10,11 +10,12 @@ pub const MAX_SCALE: f32 = 5.0;
 pub struct Pinch {
     scale: f32,
     offset: (f32, f32),
+    raster: f32,
 }
 
 impl Default for Pinch {
     fn default() -> Self {
-        Self { scale: 1.0, offset: (0.0, 0.0) }
+        Self { scale: 1.0, offset: (0.0, 0.0), raster: 1.0 }
     }
 }
 
@@ -33,6 +34,13 @@ impl Pinch {
         self.scale != 1.0
     }
 
+    /// The magnification text and images are made for: `scale` once the fingers lifted, the one before while they move
+    /// (stretched meanwhile, as a browser's: a face made at every scale the fingers pass through is rasterized again each
+    /// frame, and the C# host's kept 460 MB of them for one long pinch).
+    pub fn raster_scale(&self) -> f32 {
+        self.raster
+    }
+
     /// The fingers scaled the page by `by` around `at` (in the view, from its corner): the point under them stays under
     /// them, the magnification kept from 1 to `MAX_SCALE` and the part shown within the page. Lifted (`ended`) barely
     /// magnified, the page goes back to as it is.
@@ -44,6 +52,8 @@ impl Pinch {
         self.offset = self.clamp((under.0 - at.0 / to, under.1 - at.1 / to), size);
         if ended && self.scale < 1.01 {
             self.reset();
+        } else if ended {
+            self.raster = self.scale;
         }
     }
 
@@ -141,6 +151,23 @@ mod tests {
         assert_eq!(p, Pinch::default());
         p.pinch(1.5, (600.0, 300.0), SIZE, true);
         assert_eq!(p.scale(), 1.5);
+    }
+
+    #[test]
+    fn text_is_made_for_the_magnification_once_the_fingers_lift() {
+        let mut p = Pinch::default();
+        p.pinch(1.5, (600.0, 300.0), SIZE, false);
+        p.pinch(1.4, (600.0, 300.0), SIZE, false);
+        assert_eq!(p.raster_scale(), 1.0);
+        p.pinch(1.0, (600.0, 300.0), SIZE, true);
+        assert!((p.raster_scale() - 2.1).abs() < 1e-4);
+        // A second gesture keeps it until the fingers lift again.
+        p.pinch(1.5, (600.0, 300.0), SIZE, false);
+        assert!((p.raster_scale() - 2.1).abs() < 1e-4);
+        p.pinch(1.0, (600.0, 300.0), SIZE, true);
+        assert!((p.raster_scale() - 3.15).abs() < 1e-3);
+        p.reset();
+        assert_eq!(p.raster_scale(), 1.0);
     }
 
     #[test]

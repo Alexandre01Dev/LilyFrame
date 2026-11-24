@@ -1073,6 +1073,12 @@ impl View {
         (self.pinch.scale(), x, y)
     }
 
+    /// The magnification a host makes text and images for (FrogLight: its glyphs' scale times it): the pinch's once the
+    /// fingers lifted, the one before while they move (`pinch::Pinch::raster_scale`).
+    pub fn pinch_raster_scale(&self) -> f32 {
+        self.pinch.raster_scale()
+    }
+
     /// Back to the page as it is, not magnified.
     pub fn reset_pinch(&mut self) {
         self.pinch.reset();
@@ -1892,8 +1898,8 @@ impl View {
         };
         let (mut clips, mut matrices, mut layers) = (0usize, 0usize, 0usize);
         // Magnified by a pinch, the host draws the list that much larger: text and images are made for the pixels they
-        // will cover (sharp, as a browser's once the fingers lift).
-        let scale = pixel_scale * self.pinch.scale();
+        // will cover once the fingers lifted (sharp, as a browser's), for those before while they move (`raster_scale`).
+        let scale = pixel_scale * self.pinch.raster_scale();
         let first_matrix = list.matrices.len();
         // Scrolled sideways: what scrolls is moved left once drawn, on whole device pixels; what is fixed in the window
         // (and the window's own box, the scrollbar) stays (`still` keeps their items' and clips' ranges).

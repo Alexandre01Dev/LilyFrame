@@ -1191,8 +1191,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 // Zoomed: laid out for the window over the zoom, drawn at the device's scale times it.
                 let z = view.zoom();
                 let scale = if ww > 0 { fw as f32 / ww as f32 } else { 1.0 } * z;
-                // Magnified by a pinch: text and images rasterized for the pixels they cover on the screen.
-                host.scale = scale * view.pinch_scale().0;
+                // Magnified by a pinch: text and images rasterized for the pixels they cover on the screen (once the
+                // fingers lifted; stretched while they move).
+                host.scale = scale * view.pinch_raster_scale();
                 let bounds = match viewport {
                     Some((w, h)) => Rect::new(0.0, 0.0, w / z, h / z),
                     None => Rect::new(0.0, 0.0, fw as f32 / scale, fh as f32 / scale),
@@ -1413,8 +1414,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         // and images rasterized at their drawn size, as a browser's).
         let zoom = view.zoom();
         let scale = if win_w > 0 { fb_w as f32 / win_w as f32 } else { 1.0 } * zoom;
-        // Magnified by a pinch: text and images rasterized for the pixels they cover on the screen.
-        host.scale = scale * view.pinch_scale().0;
+        // Magnified by a pinch: text and images rasterized for the pixels they cover on the screen (once the
+        // fingers lifted; stretched while they move).
+        host.scale = scale * view.pinch_raster_scale();
         let bounds = match viewport {
             Some((w, h)) => Rect::new(0.0, 0.0, w / zoom, h / zoom),
             None => Rect::new(0.0, 0.0, fb_w as f32 / scale, fb_h as f32 / scale),
@@ -1670,7 +1672,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             host.set_frames(frames);
         }
         // The magnification as it is now (a pinch handled since the scale was set above).
-        host.scale = scale * view.pinch_scale().0;
+        host.scale = scale * view.pinch_raster_scale();
         if let Err(err) = view.frame(&mut host, &mut list, bounds, scale) {
             if first_error.is_none() {
                 eprintln!("froglight: {err}");
