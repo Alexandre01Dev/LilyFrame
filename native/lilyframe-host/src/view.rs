@@ -183,6 +183,7 @@ pub fn system_caret_blink() -> Duration {
 const CONTROL_BORDER: u32 = 0x767676FF;
 const CONTROL_BORDER_HOVER: u32 = 0x4F4F4FFF;
 const CONTROL_BORDER_PRESSED: u32 = 0x8D8D8DFF;
+const CONTROL_BORDER_DISABLED: u32 = 0x7676764D;
 const BUTTON_FACE: u32 = 0xEFEFEFFF;
 const BUTTON_FACE_HOVER: u32 = 0xE5E5E5FF;
 const BUTTON_FACE_PRESSED: u32 = 0xF5F5F5FF;
@@ -2935,7 +2936,10 @@ impl View {
     fn paint_control_frame(&self, host: &mut dyn Host, list: &mut DrawList, rect: Rect, n: usize, scale: f32) {
         let node = &self.page.nodes[n];
         let pressed = node.control == Control::Button && self.is_hot(n, self.pressed) && self.is_hot(n, self.hovered);
-        let border = if pressed {
+        // A disabled control's frame at 0.3 opacity, whatever the pointer does (Edge 158).
+        let border = if node.disabled {
+            CONTROL_BORDER_DISABLED
+        } else if pressed {
             CONTROL_BORDER_PRESSED
         } else if self.is_hot(n, self.hovered) {
             CONTROL_BORDER_HOVER

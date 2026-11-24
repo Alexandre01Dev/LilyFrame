@@ -9,6 +9,7 @@ pub mod compiler;
 pub mod computed;
 pub mod css_color;
 pub mod css_parser;
+pub mod dates;
 pub mod entities;
 pub mod filter;
 pub mod ffi;
