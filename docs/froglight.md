@@ -376,6 +376,12 @@ As the C# host since 4e8b440d, e9973449, 421d29ed, 1a33e6d0, 0693f6fb, f8936d9f 
   (`Host::place_glyph_variant`, FrogLight's EngineHost over `font_get_glyph_info_variant`); a folded glyph keeps its
   colour before the filter in its halo slot (its coverage table); a filtered layer whose items overlap takes a target even
   at full alpha. A filter of brightness(1) or opacity() alone writes nothing in the bundle: its text stays subpixel there.
+- **text-shadow** (the C# host's bc2aa088, bundle prop TEXT_SHADOW 42): drawn under a text's glyphs and lines, the first
+  shadow on top, the text then drawn over them as it is (`View::paint_glyphs` keeps its glyphs and lines for after): a
+  shadow without a blur is the glyphs and lines again in its colour, moved; with one, their silhouette (grayscale
+  glyphs, opaque) goes into a layer whose filter is the text shadows (`FilterOpKind::TextShadow` steps: each the same
+  picture's silhouette blurred, tinted and moved into the third target, the picture not laid over them); on a renderer
+  that cannot blur (`Host::blurs_layers`), the sharp ones only.
 - **mask-image** (the C# host's 188d523e, bundle prop MASK 41): a node with a mask (not a control, not text-clipped) is
   drawn in a mask layer: its mask's picture in white, its alpha the coverage (the image store's `|mask` keys: a raster,
   an SVG or a gradient whitened, cached apart), then its background (colour and images) multiplied by it

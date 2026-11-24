@@ -68,6 +68,7 @@ input[type="submit" i], input[type="button" i], input[type="reset" i] { padding:
 select, button, input[type="submit" i], input[type="button" i], input[type="reset" i] { cursor: default; }
 a:any-link:focus-visible { outline-offset: 1px; }
 input[type="hidden" i] { display: none; }
+input[type="file" i] { padding: initial; border: initial; background-color: transparent; white-space: pre; cursor: default; }
 select { display: inline-block; box-sizing: border-box; padding: 1px 16px 1px 4px; border: 1px solid #767676; background-color: #ffffff; white-space: pre; }
 select[multiple], select[size]:not([size="0"]):not([size="1"]) { padding: 0; vertical-align: text-bottom; overflow: hidden; }
 select:disabled { color: rgba(16, 16, 16, 0.3); border-color: rgba(118, 118, 118, 0.3); }

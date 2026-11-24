@@ -479,7 +479,7 @@ impl Compilation {
             // Upper and lower case are the text's own characters changed, which the leaf carries; a first line's
             // indent, the room after spaces (document ABI 38) and kerning off (39) are the core's text fields.
             let compiled = match property.as_str() {
-                "text-transform" => value == "uppercase" || value == "lowercase",
+                "text-transform" => value == "uppercase" || value == "lowercase" || value == "capitalize",
                 "text-indent" => super::build::text_indent_of(c).is_some(),
                 "word-spacing" => super::build::word_spacing_of(c).is_some(),
                 "font-kerning" => value == "none",
@@ -753,7 +753,7 @@ fn webkit_scrollbar_width(pseudo: &[(String, Cascaded)], sink: &mut HashSet<Stri
 fn check_pseudo_elements(pseudo: &[(String, Cascaded)], sink: &mut HashSet<String>) {
     for (name, cascaded) in pseudo {
         let d = &cascaded.declaration;
-        if (name == "first-line" || name == "first-letter") && !super::IGNORED.contains(&d.property.as_str()) {
+        if name == "first-line" && !super::IGNORED.contains(&d.property.as_str()) {
             sink.insert(format!("::{name} styles"));
         }
     }

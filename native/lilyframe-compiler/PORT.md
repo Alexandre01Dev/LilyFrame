@@ -36,7 +36,27 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
 
-## Checked (at 63d40d8b)
+## Checked (at ef0ca364)
+
+- text-shadow (bc2aa088, b9074c47, d1c4ea8b): inherited, posed on each text leaf (`TextStyle::shadow`, a `NodeFilter` of
+  text shadow steps: offset, standard deviation half the blur radius, the colour or the text's, faded as the text, the
+  transparent ones left out); compared by states with what children inherit; bundle prop TEXT_SHADOW (42) after
+  DECORATION_RGBA. `FilterOpKind::TextShadow` (4) and the reach of text shadows next to one another (the farthest).
+- text-transform: capitalize (59e1c552): each word's first letter in upper case (punctuation passed over, a digit first
+  leaving the word); "list-item markers" not reported for a list item in visibility: hidden.
+- ::first-letter (c3519fa1): the first letter of the first line (the leading punctuation and its marks with it) in a box
+  of its own, "::first-letter", styled by the element's rules (`Compilation::first_letter`, before the marker is placed):
+  inline unless floated, a float before the outermost inline box holding it; "::first-letter styles" no longer reported.
+  Characters classed as .NET 10 classes them (`unicode_classes`, generated from char.IsPunctuation, IsLetterOrDigit,
+  IsLetter, IsDigit and the combining marks).
+- File inputs (ef0ca364): the platform's button ("::file-selector-button") 4 px before its text, both in the interface's
+  language (`site::ui_language`: French, German, Spanish, English), side by side on their baseline; the UA sheet's rule.
+- Tests: `tests/text_effects.rs` (TextShadowTests, TextTransformTests, FirstLetterTests).
+- Against LilyFrameDesktop at ef0ca364: a text effects page (drop caps, capitalize, sharp, soft and stacked shadows) and
+  the corpus's pages NODE, STAT and MDIA identical (the two big pages' STAT as before); WPT 15,170 pages identical, none
+  differs (380 more compiled on both sides: ::first-letter is drawn).
+
+## Checked before (at 63d40d8b)
 
 - CSS filter's steps (d44241af, 11e49de4): `filter::Filter` keeps its steps left to right (colour matrices next to one
   another one, blur() its standard deviation, drop-shadow() its offset, standard deviation and colour, before or after

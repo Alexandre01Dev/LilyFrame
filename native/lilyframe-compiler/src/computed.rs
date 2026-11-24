@@ -224,6 +224,8 @@ pub struct Computed {
     pub outline_offset: f64,
     pub outline_color: Option<u32>,
     pub box_shadows: Option<Vec<Shadow>>,
+    /// text-shadow (inherited): its shadows, a None colour its text's (currentcolor); None for none.
+    pub text_shadows: Option<std::rc::Rc<Vec<Shadow>>>,
     /// Its filter (not inherited): drawn as a layer through its colour matrix, its opacity() its group opacity.
     pub filter: Option<std::rc::Rc<crate::filter::Filter>>,
     pub border_style_top: String,
@@ -390,6 +392,7 @@ impl Computed {
             outline_offset: 0.0,
             outline_color: None,
             box_shadows: None,
+            text_shadows: None,
             filter: None,
             border_style_top: "none".into(),
             border_style_right: "none".into(),
@@ -474,6 +477,7 @@ impl Computed {
         c.underline_inherited = parent.underline_inherited || parent.underline_own;
         c.overline_inherited = parent.overline_inherited || parent.overline_own;
         c.line_through_inherited = parent.line_through_inherited || parent.line_through_own;
+        c.text_shadows = parent.text_shadows.clone();
         c.decoration_inherited_rgba = if parent.underline_own || parent.overline_own || parent.line_through_own {
             parent.decoration_color.unwrap_or(parent.color)
         } else {

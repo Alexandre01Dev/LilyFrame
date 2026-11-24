@@ -1,0 +1,112 @@
+//! text-shadow (the C# host's TextShadowTests, bc2aa088), text-transform: capitalize (TextTransformTests, 59e1c552) and
+//! ::first-letter (FirstLetterTests, c3519fa1).
+use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
+use lilyframe_compiler::filter::{FilterOp, NodeFilter};
+use lilyframe_compiler::node::{Node, NodeId};
+use lilyframe_compiler::ui::{UiDisplay, UiFloat};
+
+fn page(html: &str) -> CompiledPage {
+    compile(html, CompileOptions { best_effort: true, ..CompileOptions::default() })
+}
+
+fn id(page: &CompiledPage, name: &str) -> NodeId {
+    page.tree.nodes.iter().position(|n| n.name.as_deref() == Some(name)).unwrap_or_else(|| panic!("no #{name}"))
+}
+
+/// The first text leaf among an element's children.
+fn leaf<'a>(page: &'a CompiledPage, name: &str) -> &'a Node {
+    page.tree[id(page, name)].children.iter().map(|&c| &page.tree[c]).find(|c| c.text.is_some()).expect("a text leaf")
+}
+
+fn shadows(ops: &[(f32, f32, f32, u32)]) -> Option<NodeFilter> {
+    Some(NodeFilter::new(ops.iter().map(|&(x, y, s, rgba)| FilterOp::text_shadow(x, y, s, rgba))))
+}
+
+#[test]
+fn shadows_reach_the_text_inside_in_each_texts_own_colour_when_they_have_none() {
+    let p = page(
+        "<!DOCTYPE html><html><head><style>\
+         #glow { text-shadow: 0 2px 8px rgb(0 0 0 / .5), #f0f 1px 1px; }\
+         #outer { color: rgb(255, 0, 0); text-shadow: 2px 2px 0; } #inner { color: rgb(0, 128, 0); }\
+         #off { text-shadow: 1px 1px red; } #off span { text-shadow: none; }\
+         #em { font-size: 20px; text-shadow: 0.1em -0.05em 0.5em blue; }\
+         #clear { text-shadow: 0 0 0 transparent; }\
+         #half { opacity: 0.5; text-shadow: 1px 1px 0 rgb(0, 0, 255); }\
+         </style></head><body>\
+         <p id=\"glow\">glow</p><p id=\"outer\">x <span id=\"inner\">inside</span></p>\
+         <p id=\"off\">on <span id=\"none\">off</span></p><p id=\"em\">em</p><p id=\"clear\">clear</p>\
+         <div id=\"half\"><p id=\"halfp\">half</p></div>\
+         </body></html>",
+    );
+    // The first on top, listed first; the standard deviation half the blur radius; the colour before or after.
+    assert_eq!(leaf(&p, "glow").text_style.shadow, shadows(&[(0.0, 2.0, 4.0, 0x00000080), (1.0, 1.0, 0.0, 0xFF00FFFF)]));
+    // Inherited, a shadow without a colour in each text's own colour.
+    assert_eq!(leaf(&p, "outer").text_style.shadow, shadows(&[(2.0, 2.0, 0.0, 0xFF0000FF)]));
+    assert_eq!(leaf(&p, "inner").text_style.shadow, shadows(&[(2.0, 2.0, 0.0, 0x008000FF)]));
+    assert_eq!(leaf(&p, "none").text_style.shadow, None);
+    // Lengths in the element's units.
+    assert_eq!(leaf(&p, "em").text_style.shadow, shadows(&[(2.0, -1.0, 5.0, 0x0000FFFF)]));
+    // A transparent shadow draws nothing; inside a faded box the shadows are compiled unfaded, the layer fading both.
+    assert_eq!(leaf(&p, "clear").text_style.shadow, None);
+    assert_eq!(leaf(&p, "halfp").text_style.shadow.as_ref().unwrap().ops[0].rgba, 0x0000FFFF);
+    assert!(!p.elements.iter().any(|e| e.not_drawn.iter().any(|n| n == "text-shadow")));
+}
+
+#[test]
+fn an_invalid_text_shadow_keeps_the_inherited_one() {
+    for value in ["1px", "1px 2px 3px 4px", "1px red 2px", "1px 2px -3px", "red blue 1px 2px", "inset 1px 2px"] {
+        let p = page(&format!(
+            "<!DOCTYPE html><html><head><style>body {{ text-shadow: 3px 3px 0 black; }} #p {{ text-shadow: {value}; }}</style></head>\
+             <body><p id=\"p\">text</p></body></html>"
+        ));
+        assert_eq!(leaf(&p, "p").text_style.shadow, shadows(&[(3.0, 3.0, 0.0, 0x000000FF)]), "{value}");
+    }
+}
+
+#[test]
+fn capitalize_uppers_each_words_first_letter() {
+    let p = page(
+        "<!DOCTYPE html><html><head><style>p { text-transform: capitalize; }</style></head><body>\
+         <p id=\"p\">hello world-wide \"quoted\" don't 2nd élan</p></body></html>",
+    );
+    assert_eq!(leaf(&p, "p").text.as_deref().unwrap().trim(), "Hello World-wide \"Quoted\" Don't 2nd Élan");
+    assert!(!p.unsupported.iter().any(|r| r.starts_with("text-transform")));
+}
+
+#[test]
+fn the_first_letter_is_a_box_of_its_own_a_float_in_its_block() {
+    let p = page(
+        "<!DOCTYPE html><html><head><style>\
+         .drop::first-letter { float: left; font-size: 60px; color: #7a2e1d; }\
+         .red::first-letter { color: red; }\
+         </style></head><body>\
+         <p id=\"a\" class=\"drop\">  Once upon a time</p>\
+         <p id=\"b\" class=\"red\">“Quoted”</p>\
+         <p id=\"c\" class=\"drop\"><b id=\"bold\">Bold</b> text</p>\
+         <p id=\"d\" class=\"red\"><img src=\"x.png\" width=\"10\" height=\"10\">Image first</p>\
+         </body></html>",
+    );
+    let letter_of = |name: &str| -> Option<NodeId> {
+        page_children(&p, name).into_iter().find(|&c| p.tree[c].name.as_deref() == Some("::first-letter"))
+    };
+    let drop = letter_of("a").expect("a drop cap");
+    assert_eq!(p.tree[drop].style.float, UiFloat::Left);
+    assert_eq!(p.tree[p.tree[drop].children[0]].text.as_deref(), Some("O"));
+    assert_eq!(leaf(&p, "a").text.as_deref(), Some("nce upon a time"));
+    // The punctuation before the letter goes with it; not floated, the box is inline.
+    let quoted = letter_of("b").unwrap();
+    assert_eq!(p.tree[p.tree[quoted].children[0]].text.as_deref(), Some("“Q"));
+    assert_eq!(p.tree[quoted].style.display, UiDisplay::Inline);
+    assert_eq!(p.tree[p.tree[quoted].children[0]].text_style.rgba, 0xFF0000FF);
+    // A floated letter inside an inline box goes in the block, before that box.
+    let c = id(&p, "c");
+    assert_eq!(p.tree[p.tree[c].children[0]].name.as_deref(), Some("::first-letter"));
+    assert_eq!(leaf(&p, "bold").text.as_deref(), Some("old"));
+    // A line that starts with an image has no first letter here.
+    assert!(!p.tree.descendants_and_self(id(&p, "d")).iter().any(|&n| p.tree[n].name.as_deref() == Some("::first-letter")));
+    assert!(!p.elements.iter().any(|e| e.unsupported.iter().any(|r| r.starts_with("::first-letter"))));
+}
+
+fn page_children(p: &CompiledPage, name: &str) -> Vec<NodeId> {
+    p.tree[id(p, name)].children.clone()
+}

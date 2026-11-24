@@ -24,6 +24,7 @@ pub mod states;
 pub mod truetype;
 pub mod ua;
 pub mod ui;
+pub mod unicode_classes;
 mod ui_gen;
 pub mod validity;
 pub mod values;

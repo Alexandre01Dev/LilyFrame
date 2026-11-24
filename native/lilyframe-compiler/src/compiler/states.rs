@@ -425,6 +425,7 @@ fn inherits_same(a: &Computed, b: &Computed) -> bool {
         && (a.underline_inherited || a.underline_own) == (b.underline_inherited || b.underline_own)
         && (a.overline_inherited || a.overline_own) == (b.overline_inherited || b.overline_own)
         && (a.line_through_inherited || a.line_through_own) == (b.line_through_inherited || b.line_through_own)
+        && a.text_shadows == b.text_shadows
         && a.group_opacity() == b.group_opacity()
         && a.caret_color == b.caret_color
         && a.display == b.display

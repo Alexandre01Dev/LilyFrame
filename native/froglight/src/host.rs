@@ -216,6 +216,12 @@ impl Host for EngineHost<'_> {
         Some((g, whole + g.bearing_x))
     }
 
+    fn blurs_layers(&self) -> bool {
+        // The engine's UI shader blurs (mode 8: engine_ui_shader_modes 9 or more), as the renderer decides it.
+        std::env::var("FROG_UI_FILTER_COMPOSITE").as_deref() != Ok("0")
+            && self.e.optional.engine_ui_shader_modes.is_some_and(|modes| unsafe { modes() } >= 9)
+    }
+
     fn place_glyph_variant(&mut self, font_file: &str, size: f32, codepoint: u32, pen_x: f32, grayscale: bool) -> Option<(Glyph, f32)> {
         // In grayscale inside a filtered layer, as Edge draws it (the C# host's CachedFont.PlaceGlyph(c, pen, grayscale));
         // a face not drawn corrected is grayscale already, and an engine without glyph variants gives the glyph itself.

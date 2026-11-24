@@ -65,6 +65,11 @@ pub trait Host: Textures {
     fn place_glyph_variant(&mut self, font_file: &str, size: f32, codepoint: u32, pen_x: f32, _grayscale: bool) -> Option<(Glyph, f32)> {
         self.place_glyph(font_file, size, codepoint, pen_x)
     }
+    /// Whether the renderer blurs a layer's picture (the engine's UI shader mode 8): a blurred text shadow is then cast
+    /// from the text's silhouette in a layer; without it only the sharp shadows are drawn (FrogUI's UIRenderer.BlursLayers).
+    fn blurs_layers(&self) -> bool {
+        false
+    }
     /// An image of the page (an address, or `address|WxH` for an SVG drawn at that size), uploaded; with `rounded`
     /// (shown width, height, corner radius) its corners cut round; `shown` is the size it is drawn at in physical pixels
     /// (a host may upload it no larger). Its width and height are always its natural ones. `None` when it is not there.
@@ -2469,6 +2474,12 @@ impl View {
             .filter(|t| t.underline || t.overline || t.line_through)
             .cloned();
         let mut inks: Option<Vec<Rect>> = decorated.as_ref().filter(|t| t.underline || t.overline).map(|_| Vec::new());
+        // Its glyphs and lines, drawn after its shadows (which need them first); a blurred text shadow's silhouette, the
+        // glyphs in grayscale (Skia blurs a text shadow from its glyphs' A8 mask).
+        let shadow = owner.filter(|_| !mask).and_then(|n| self.page.nodes[n].text_style.shadow.clone());
+        let blurred = shadow.as_ref().is_some_and(|s| s.ops.iter().any(|op| op.sigma > 0.0)) && host.blurs_layers();
+        let mut quads: Vec<(u32, Rect, Rect, u32)> = Vec::new();
+        let mut silhouette: Option<Vec<(u32, Rect, Rect)>> = (blurred && !turned).then(Vec::new);
         let (mut at, mut glyph_index) = (0usize, 0usize);
         for placed in glyphs {
             let character = line.as_ref().and_then(|l| l.glyphs.get(glyph_index).copied()).unwrap_or(at);
@@ -2486,7 +2497,7 @@ impl View {
                 let (k, texture, uv) = (1.0 / turned_scale, g.texture, g.uv);
                 let chosen = selected.is_some_and(|(s, e)| character >= s && character < e);
                 let rect = Rect::new(pen + g.bearing_x * k, baseline - g.bearing_y * k, g.width * k, g.height * k);
-                list.glyph(texture, rect, uv, if chosen { selected_color } else { rgba });
+                quads.push((texture, rect, uv, if chosen { selected_color } else { rgba }));
                 if let Some(inks) = inks.as_mut() {
                     inks.push(rect);
                 }
@@ -2503,11 +2514,20 @@ impl View {
             };
             let (rect, g) = rect;
             let chosen = selected.is_some_and(|(s, e)| character >= s && character < e);
-            list.glyph(g.texture, rect, g.uv, if chosen { selected_color } else { rgba });
+            quads.push((g.texture, rect, g.uv, if chosen { selected_color } else { rgba }));
             if let Some(inks) = inks.as_mut() {
                 inks.push(rect);
             }
+            if let Some(silhouette) = silhouette.as_mut()
+                && let Some((gray, gx)) = host.place_glyph_variant(&file, size, placed.codepoint, pen, true)
+                && gray.width > 0.0
+                && gray.height > 0.0
+            {
+                silhouette.push((gray.texture, Rect::new(gx, host.snap(baseline - gray.bearing_y), gray.width, gray.height), gray.uv));
+            }
         }
+        let mut lines: Vec<Rect> = Vec::new();
+        let mut line_rgba = rgba;
         if let Some(t) = decorated {
             // As Edge 158 places them (the C# host's e44dbf9b, measured in Arial, Times New Roman, Segoe UI and Georgia
             // from 14 to 32 px): a tenth of the size thick (at least one pixel, whole pixels), the underline half of that
@@ -2519,17 +2539,52 @@ impl View {
             let ascent = round(self.doc.ascent_of(c.font) as f32);
             let x = round(self.bounds.x + c.rect.x);
             // In the decorating box's colour (text-decoration-color), else the text's.
-            let color = if t.decoration_rgba != 0 { t.decoration_rgba } else { rgba };
+            if t.decoration_rgba != 0 {
+                line_rgba = t.decoration_rgba;
+            }
             let inks = inks.as_deref();
             if t.underline {
-                skipping_ink(list, x, c.rect.width, baseline + (exact / 2.0).ceil(), thickness, inks, color);
+                skipping_ink(&mut lines, x, c.rect.width, baseline + (exact / 2.0).ceil(), thickness, inks);
             }
             if t.overline {
-                skipping_ink(list, x, c.rect.width, baseline - ascent - thickness, thickness, inks, color);
+                skipping_ink(&mut lines, x, c.rect.width, baseline - ascent - thickness, thickness, inks);
             }
             if t.line_through {
-                list.rect(Rect::new(x, round(baseline - ascent / 3.0 - exact / 2.0), c.rect.width, thickness), color, 0.0, None);
+                lines.push(Rect::new(x, round(baseline - ascent / 3.0 - exact / 2.0), c.rect.width, thickness));
             }
+        }
+        // Its text-shadow (CSS Text Decoration 3 §4; the C# host's bc2aa088), its glyphs' and lines' silhouette under them,
+        // the first shadow on top, the text then drawn over them as it is: without a blur, the glyphs and lines again in
+        // each shadow's colour, moved by its offset; with one, their silhouette (opaque) drawn as a layer whose picture
+        // becomes its shadows (text shadow steps, UI shader mode 8); on a renderer that cannot blur, the sharp ones only.
+        if let Some(shadow) = shadow.as_ref() {
+            const SILHOUETTE: u32 = 0x0000_00FF;
+            if blurred {
+                list.push_layer_filtered(1.0, Some(shadow));
+                match silhouette.as_ref() {
+                    Some(s) => s.iter().for_each(|&(t, r, uv)| list.glyph(t, r, uv, SILHOUETTE)),
+                    None => quads.iter().for_each(|&(t, r, uv, _)| list.glyph(t, r, uv, SILHOUETTE)),
+                }
+                for &l in &lines {
+                    list.rect(l, SILHOUETTE, 0.0, None);
+                }
+                list.pop_layer();
+            } else {
+                for op in shadow.ops.iter().rev().filter(|op| op.sigma <= 0.0) {
+                    for &(t, r, uv, _) in &quads {
+                        list.glyph(t, Rect::new(r.x + op.dx, r.y + op.dy, r.w, r.h), uv, op.rgba);
+                    }
+                    for &l in &lines {
+                        list.rect(Rect::new(l.x + op.dx, l.y + op.dy, l.w, l.h), op.rgba, 0.0, None);
+                    }
+                }
+            }
+        }
+        for &(t, r, uv, color) in &quads {
+            list.glyph(t, r, uv, color);
+        }
+        for &l in &lines {
+            list.rect(l, line_rgba, 0.0, None);
         }
     }
 
@@ -3069,7 +3124,7 @@ fn pixel_apart(a: &str, b: &str, address: &str) -> bool {
 /// An underline or an overline leaving a gap where a glyph's ink crosses it, its thickness on each side
 /// (text-decoration-skip-ink: auto, Chromium's default; the ink taken as the glyph's bitmap). The C# host's
 /// `SkippingInk` (e44dbf9b).
-fn skipping_ink(list: &mut DrawList, x: f32, width: f32, y: f32, thickness: f32, inks: Option<&[Rect]>, rgba: u32) {
+fn skipping_ink(into: &mut Vec<Rect>, x: f32, width: f32, y: f32, thickness: f32, inks: Option<&[Rect]>) {
     let end = x + width;
     let mut x = x;
     if let Some(inks) = inks {
@@ -3078,7 +3133,7 @@ fn skipping_ink(list: &mut DrawList, x: f32, width: f32, y: f32, thickness: f32,
         for ink in crossing {
             let (from, to) = (ink.x - thickness, ink.x + ink.w + thickness);
             if from > x {
-                list.rect(Rect::new(x, y, from.min(end) - x, thickness), rgba, 0.0, None);
+                into.push(Rect::new(x, y, from.min(end) - x, thickness));
             }
             x = x.max(to);
             if x >= end {
@@ -3087,6 +3142,6 @@ fn skipping_ink(list: &mut DrawList, x: f32, width: f32, y: f32, thickness: f32,
         }
     }
     if end > x {
-        list.rect(Rect::new(x, y, end - x, thickness), rgba, 0.0, None);
+        into.push(Rect::new(x, y, end - x, thickness));
     }
 }

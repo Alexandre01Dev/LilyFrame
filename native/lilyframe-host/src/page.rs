@@ -19,6 +19,8 @@ pub struct TextStyle {
     pub line_through: bool,
     /// The lines' colour (the decorating box's text-decoration-color, bundle prop DECORATION_RGBA), 0 for the text's own.
     pub decoration_rgba: u32,
+    /// Its text-shadow (bundle prop TEXT_SHADOW): text shadow steps, the first on top; None for none.
+    pub shadow: Option<lilyframe_compiler::filter::NodeFilter>,
     /// The face, as the page's face resolver names it; empty for the page's own font.
     pub face: String,
 }
@@ -350,6 +352,8 @@ pub mod prop {
     pub const FILTER_STEPS: u16 = 40;
     /// Format 13 too: an element's mask (its picture as an image's record).
     pub const MASK: u16 = 41;
+    /// Format 13 too: a text leaf's text-shadow (a byte, then each shadow's dx, dy, standard deviation and colour).
+    pub const TEXT_SHADOW: u16 = 42;
     pub const COUNT: usize = 28;
 }
 
@@ -392,6 +396,7 @@ fn text_style(r: &mut Reader) -> Option<TextStyle> {
         overline: lines & 2 != 0,
         line_through: lines & 4 != 0,
         decoration_rgba: 0,
+        shadow: None,
         face: r.str()?,
     })
 }
@@ -677,6 +682,15 @@ impl Node {
             prop::BACKGROUND_CLIP => self.background_clip = r.u8()?,
             // After TEXT_STYLE: its lines' colour, part of the text style (compared and copied with it).
             prop::DECORATION_RGBA => self.text_style.decoration_rgba = r.u32()?,
+            prop::TEXT_SHADOW => {
+                let count = r.u8()?;
+                let mut ops = Vec::with_capacity(count as usize);
+                for _ in 0..count {
+                    let (dx, dy, sigma) = (r.f32()?, r.f32()?, r.f32()?);
+                    ops.push(lilyframe_compiler::filter::FilterOp::text_shadow(dx, dy, sigma, r.u32()?));
+                }
+                self.text_style.shadow = Some(lilyframe_compiler::filter::NodeFilter { ops });
+            }
             prop::RADIO => self.form.get_or_insert_with(Default::default).radio = Some(text()?),
             prop::LABEL_FOR => self.form.get_or_insert_with(Default::default).label_for = Some(text()?),
             _ => {}
@@ -1333,10 +1347,16 @@ impl Page {
                     underline: current.text_style.underline,
                     overline: current.text_style.overline,
                     line_through: current.text_style.line_through,
+                    decoration_rgba: current.text_style.decoration_rgba,
+                    shadow: current.text_style.shadow.clone(),
                     ..value.text_style.clone()
                 }
                     == current.text_style;
-            let recoloured = colour_only && value.text_style.rgba != current.text_style.rgba;
+            // A new shadow or line colour (a hover's) is drawn by the host alone: told as recoloured, the page drawn again.
+            let recoloured = colour_only
+                && (value.text_style.rgba != current.text_style.rgba
+                    || value.text_style.shadow != current.text_style.shadow
+                    || value.text_style.decoration_rgba != current.text_style.decoration_rgba);
             let text = text && !colour_only;
             let host = differing.iter().any(|&t| t != prop::STYLE && t != prop::TEXT && t != prop::TEXT_STYLE);
             let strut = differing.contains(&prop::STRUT);
