@@ -3318,3 +3318,48 @@ fn the_spaces_between_items_are_diffused_in_64ths_as_chromium() {
         assert_eq!(actual, starts);
     }
 }
+
+/// A reversed axis is walked from its other end, as Chromium lays it out (Edge 158): its start, its centering and the
+/// rounding of its spaces fall from there. With `row-reverse`, 10, 50 and 100 wide items with `space-around` in 200
+/// start at 11733, 7679 and 426 64ths (427 from the right, 426 from the left); 10, 50 and 100.515625 centered in 201 at
+/// 10928, 7728 and 1295; six of 10 to 50 and 9 with `space-between` in 201 at 12224, 10406, 7949, 4851, 1114 and 0.
+/// With `wrap-reverse`, three 10 high lines with `align-content: space-around` in 200 start at 10346, 6080 and 1813,
+/// seven with `space-between` at 12160 down to 0.
+#[test]
+fn a_reversed_axis_is_distributed_from_its_other_end_as_chromium() {
+    let starts = |root: Style, items: &[Style], row: bool| {
+        let (layout, ids) = flex(root, items);
+        ids.iter()
+            .map(|&id| {
+                let rect = bounds(&layout, id);
+                ((if row { rect.x } else { rect.y }) * 64.0).round() as i64
+            })
+            .collect::<Vec<i64>>()
+    };
+    let row = |justify, width, sizes: &[f64]| {
+        let root = Style {
+            direction: FlexDirection::RowReverse,
+            justify_content: justify,
+            ..container(width, 200.0)
+        };
+        let items: Vec<Style> = sizes.iter().map(|&size| leaf(size, size, Style::default())).collect();
+        starts(root, &items, true)
+    };
+    assert_eq!(row(JustifyContent::SpaceAround, 200.0, &[10.0, 50.0, 100.0]), [11733, 7679, 426]);
+    assert_eq!(row(JustifyContent::Center, 201.0, &[10.0, 50.0, 100.515625]), [10928, 7728, 1295]);
+    assert_eq!(
+        row(JustifyContent::SpaceBetween, 201.0, &[10.0, 20.0, 30.0, 40.0, 50.0, 9.0]),
+        [12224, 10406, 7949, 4851, 1114, 0]
+    );
+    assert_eq!(row(JustifyContent::FlexStart, 200.0, &[10.0, 50.0]), [12160, 8960]);
+    let lines = |content, count| {
+        let root = Style {
+            wrap: FlexWrap::WrapReverse,
+            align_content: content,
+            ..container(20.0, 200.0)
+        };
+        starts(root, &vec![leaf(20.0, 10.0, Style::default()); count], false)
+    };
+    assert_eq!(lines(AlignContent::SpaceAround, 3), [10346, 6080, 1813]);
+    assert_eq!(lines(AlignContent::SpaceBetween, 7), [12160, 10133, 8107, 6080, 4053, 2027, 0]);
+}
