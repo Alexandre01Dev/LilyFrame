@@ -86,6 +86,8 @@ pub(super) struct Cell {
     content: f64,
     baseline: f64,
     align: CellAlign,
+    /// An anonymous cell's first child among its parent's (0 when it holds them all).
+    run: u32,
 }
 
 /// A column of the grid.
@@ -265,7 +267,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 },
             )?;
             let row = self.anonymous_row()? as usize;
-            self.push_anonymous_cell(node, row)?;
+            self.push_anonymous_cell(node, row, NO_RUN, 0)?;
             debug_assert_eq!(self.ws.table_groups[group].row_count, 1);
         }
         if footer != NONE {
@@ -583,7 +585,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 bottom: edges.bottom / 2.0,
             };
             let variant = if entry.index == ANONYMOUS {
-                self.anonymous_cell(self.source_of(entry.node), Some(half))?
+                let run = self.variant_run(entry.node).unwrap_or(NO_RUN);
+                self.anonymous_cell(self.source_of(entry.node), Some(half), run)?
             } else {
                 self.cell_variant(entry.node, Some(half))?
             };
@@ -717,6 +720,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 heads: Heads::EMPTY,
                 style,
                 frame: self.frame,
+                run: NO_RUN,
             },
         )?;
         self.ws.sources[node as usize].cell = index as u32;
@@ -739,10 +743,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 .any(|&child| self.source.style(child).display != Display::None)
     }
 
-    /// The anonymous cell that holds all of `parent`'s children (a table's or a row's): a variant of `parent` styled
-    /// as a cell that inherits from it, with no size, edges or position of its own, and `border` its collapsed
-    /// border; kept while it stays the same (in `parent`'s cell slot: a table or a row is no cell).
-    fn anonymous_cell(&mut self, parent: u32, border: Option<Edges>) -> Result<u32, PassError> {
+    /// The anonymous cell that holds `parent`'s children (a table's or a row's), all of them or the `run` of them (its
+    /// first and how many): a variant of `parent` styled as a cell that inherits from it, with no size, edges or
+    /// position of its own, and `border` its collapsed border; kept while it stays the same (in `parent`'s cell slot,
+    /// a table or a row being no cell, or in the run's first child's, which is no cell either).
+    fn anonymous_cell(
+        &mut self,
+        parent: u32,
+        border: Option<Edges>,
+        run: (u32, u32),
+    ) -> Result<u32, PassError> {
         let original = self.style(parent);
         let style = Style {
             display: Display::TableCell,
@@ -756,8 +766,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             },
             ..Style::DEFAULT
         };
-        let kept = self.ws.sources[parent as usize].cell;
-        if kept != NONE && self.ws.variants[kept as usize].style == style {
+        let slot = if run == NO_RUN { parent } else { run.0 };
+        let kept = self.ws.sources[slot as usize].cell;
+        if kept != NONE
+            && self.ws.variants[kept as usize].source == parent
+            && self.ws.variants[kept as usize].run == run
+            && self.ws.variants[kept as usize].style == style
+        {
             return Ok(VARIANT | kept);
         }
         let index = self.ws.variants.len();
@@ -771,9 +786,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 heads: Heads::EMPTY,
                 style,
                 frame: self.frame,
+                run,
             },
         )?;
-        self.ws.sources[parent as usize].cell = index as u32;
+        self.ws.sources[slot as usize].cell = index as u32;
         Ok(VARIANT | index as u32)
     }
 
@@ -807,6 +823,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
         }
         parts
+    }
+
+    /// Whether `node` is text of white space only, kept or not: Chromium makes no box for it directly in a table
+    /// part (Edge 158 lays out WPT CSS2 `table-anonymous-whitespace-001` so, `white-space: pre` between cells).
+    fn spaces_only(&self, node: u32) -> bool {
+        matches!(
+            self.measurer.as_ref().and_then(|measurer| measurer.inline_content(NodeId(node))),
+            Some(InlineContent::Text { text, .. })
+                if text.bytes().all(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0c))
+        )
     }
 
     /// Whether `node` is text of collapsible white space only, which table parts ignore around them (CSS 2.1
@@ -859,6 +885,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 heads: Heads::EMPTY,
                 style,
                 frame: self.frame,
+                run: NO_RUN,
             },
         )?;
         self.ws.sources[node as usize].cell = index as u32;
@@ -894,9 +921,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         Ok(flat)
     }
 
-    /// The anonymous cell of `parent` in the row at `row` (an index in the workspace's rows).
-    fn push_anonymous_cell(&mut self, parent: u32, row: usize) -> Result<(), PassError> {
-        let node = self.anonymous_cell(parent, None)?;
+    /// The anonymous cell of `parent` in the row at `row` (an index in the workspace's rows): of all its children, or
+    /// of the `run` of them (its first and how many) that starts at its `start`-th child.
+    fn push_anonymous_cell(
+        &mut self,
+        parent: u32,
+        row: usize,
+        run: (u32, u32),
+        start: u32,
+    ) -> Result<(), PassError> {
+        let node = self.anonymous_cell(parent, None, run)?;
         push(
             &mut self.ws.table_cells,
             Cell {
@@ -914,6 +948,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 content: 0.0,
                 baseline: 0.0,
                 align: CellAlign::Baseline,
+                run: start,
             },
         )?;
         self.ws.table_rows[row].cell_count += 1;
@@ -993,17 +1028,40 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             },
         )?;
         let (child_base, child_count) = self.push_children(row)?;
-        for index in 0..child_count {
-            let child = self.ws.children[child_base + index];
-            if self.source.style(child).display == Display::TableCell {
-                self.push_cell(child, index, entry)?;
+        let cells = (0..child_count).any(|index| {
+            self.source.style(self.ws.children[child_base + index]).display == Display::TableCell
+        });
+        if cells {
+            // Between its cells, each run of other children that holds something but white space and hidden boxes
+            // is in an anonymous cell of its own (CSS 2.1 §17.2.1, as Edge 158 lays out WPT CSS2
+            // `table-anonymous-objects-087`: inline spans beside `display: table-cell` spans in a row).
+            let mut run: Option<(usize, bool)> = None;
+            for index in 0..=child_count {
+                let child = (index < child_count).then(|| self.ws.children[child_base + index]);
+                let cell = child.is_some_and(|child| {
+                    self.source.style(child).display == Display::TableCell
+                });
+                match child {
+                    Some(child) if !cell => {
+                        let held = self.source.style(child).display != Display::None
+                            && !self.spaces_only(child);
+                        run = Some(run.map_or((index, held), |(start, any)| (start, any || held)));
+                    }
+                    _ => {
+                        if let Some((start, true)) = run.take() {
+                            let first = self.ws.children[child_base + start];
+                            let count = (index - start) as u32;
+                            self.push_anonymous_cell(row, entry, (first, count), start as u32)?;
+                        }
+                        if let Some(child) = child {
+                            self.push_cell(child, index, entry)?;
+                        }
+                    }
+                }
             }
-        }
-        // A row of no cell holds its content in an anonymous cell (CSS 2.1 §17.2.1).
-        if self.ws.table_rows[entry].cell_count == 0
-            && self.anonymous_content(child_base, child_count)
-        {
-            self.push_anonymous_cell(row, entry)?;
+        } else if self.anonymous_content(child_base, child_count) {
+            // A row of no cell holds its content in an anonymous cell (CSS 2.1 §17.2.1).
+            self.push_anonymous_cell(row, entry, NO_RUN, 0)?;
         }
         self.ws.children.truncate(child_base);
         Ok(())
@@ -1035,6 +1093,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 content: 0.0,
                 baseline: 0.0,
                 align,
+                run: 0,
             },
         )?;
         self.ws.table_rows[row].cell_count += 1;
@@ -1881,8 +1940,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 self.laid_cell(cell as usize, depth, grid, (inner_width, spacing_x))?;
             let x = x - row_left;
             if index == ANONYMOUS {
-                // An anonymous cell's children are the row's.
-                self.spread_cell(record, (x, 0.0), base)?;
+                // An anonymous cell's children are the row's (from its run's first).
+                let start = self.ws.table_cells[cell as usize].run as usize;
+                self.spread_cell(record, (x, 0.0), base + start)?;
                 continue;
             }
             let row_height = specified_height(&self.style(entry.node));

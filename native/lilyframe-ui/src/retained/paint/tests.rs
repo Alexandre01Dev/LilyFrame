@@ -10140,3 +10140,31 @@ fn lengths_and_line_heights_are_in_64ths_of_a_pixel() {
     assert_eq!(line(LineHeight::Number(1.2)), 19.1875);
     assert_eq!(line(LineHeight::Length(19.2)), 19.203125);
 }
+
+/// Each run of a row's children that are not cells is in an anonymous cell of its own, between its cells (CSS 2.1
+/// §17.2.1, as Edge 158 lays out WPT CSS2 `table-anonymous-objects-087`): "ab" (a block), a cell with "cd", then
+/// "ef" and "gh" make three columns, 16, 16 and 32 + 4 wide, the last one holding both texts on one line.
+#[test]
+fn a_row_wraps_each_run_of_other_children_in_an_anonymous_cell() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 0.0);
+    let row = tables.part(table, Display::TableRow);
+    let inline = |tables: &mut Tables, words: &str| {
+        let leaf = inline_level(text_leaf(Style::default(), font, &mut tables.text, words));
+        tables.add(row, leaf)
+    };
+    let mut block = Style::default();
+    block.layout.display = Display::Block;
+    let block = text_leaf(block, font, &mut tables.text, "ab");
+    let block = tables.add(row, block);
+    let cell = tables.cell(row, "cd", 0, 0);
+    let ef = inline(&mut tables, "ef ");
+    let gh = inline(&mut tables, "gh");
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!((at(block).0, at(block).2), (0.0, 16.0));
+    assert_eq!((at(cell).0, at(cell).2), (16.0, 16.0));
+    assert_eq!((at(ef).0, at(gh).0, at(gh).1), (32.0, 52.0, at(ef).1));
+    assert_eq!(at(table).2, 68.0);
+}

@@ -25,6 +25,11 @@ do not do yet.
   - a table whose children are none of a table's parts holds them all in an anonymous cell, in an anonymous row of
     an anonymous group; so does a row of no cell (the cell a variant of the table or row styled as a cell, its
     children's records moved into their parent's);
+  - in a row that has cells, each run of other children between them is in an anonymous cell of its own (a variant
+    of the row that holds only that run: `VariantRecord::run`, kept in the run's first child's cell slot; its
+    children's records go back at their places among the row's). A run of white space only and hidden boxes makes
+    no cell, white space kept by `white-space: pre` too: Chromium makes no box for it in a table part (WPT CSS2
+    `table-anonymous-objects-087`, `table-anonymous-whitespace-001`);
   - cells directly in a table or a row group, while they follow one another, make an anonymous row.
   - a block whose children are all table parts (white space between them aside) holds them in an anonymous table
     (a variant of the block, its record flattened into the block's).

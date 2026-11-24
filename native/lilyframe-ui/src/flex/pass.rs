@@ -435,7 +435,12 @@ struct VariantRecord {
     style: Style,
     /// The frame its style is in (its container's).
     frame: frame::Frame,
+    /// An anonymous table cell's run of its source's children: the first one and how many (`NO_RUN`: all of them).
+    run: (u32, u32),
 }
+
+/// A variant that holds all of its source's children.
+const NO_RUN: (u32, u32) = (NONE, 0);
 
 /// A flex basis that is a size keyword stands for the preferred size it would be; any other, for none.
 fn basis_keyword(basis: Length) -> Length {
@@ -1024,6 +1029,16 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         self.ws.source_of(node)
     }
 
+    /// The run of its source's children a pass node holds (an anonymous table cell's: its first and how many), when
+    /// it does not hold them all.
+    fn variant_run(&self, node: u32) -> Option<(u32, u32)> {
+        if node & VARIANT == 0 {
+            return None;
+        }
+        let run = self.ws.variants[(node & !VARIANT) as usize].run;
+        (run != NO_RUN).then_some(run)
+    }
+
     /// The style of a pass node in the frame being laid out: borrowed from the source, or a copy of a base-size
     /// variant's, or a copy in the frame's terms (`frame.rs`).
     fn style(&self, node: u32) -> Cow<'s, Style> {
@@ -1193,9 +1208,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     fn push_children(&mut self, node: u32) -> Result<(usize, usize), PassError> {
         let base = self.ws.children.len();
         let source = self.source;
-        let mut child = source.first_child(self.source_of(node));
+        // An anonymous cell of a run of children: those only.
+        let (mut child, mut left) = match self.variant_run(node) {
+            Some((first, count)) => (Some(first), count as usize),
+            None => (source.first_child(self.source_of(node)), usize::MAX),
+        };
         let mut budget = source.capacity();
         while let Some(index) = child {
+            if left == 0 {
+                break;
+            }
+            left -= 1;
             if budget == 0 {
                 return Err(self.fail(node, FlexError::InvalidTree));
             }
@@ -3222,6 +3245,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 heads: Heads::EMPTY,
                 style,
                 frame: self.frame,
+                run: NO_RUN,
             },
         )?;
         self.ws.sources[node as usize].variants[slot] = index as u32;
