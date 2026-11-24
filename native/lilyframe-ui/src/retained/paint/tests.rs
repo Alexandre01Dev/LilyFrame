@@ -8544,6 +8544,51 @@ fn a_block_level_replaced_box_keeps_its_natural_width() {
     assert_eq!(rects_of(&document, &ids)[1], (88.5, 0.0, 15.0, 13.0));
 }
 
+/// A replaced box keeps its natural width past the room its block offers (CSS 2.1 §10.3.2, §10.3.4; Edge 158 lays an
+/// `<svg height="50">` out 300 wide in a 288 wide block, WPT CSS2 `normal-flow/block-replaced-width-002`), its
+/// automatic margins 0 when it does not fit; the measurer's answer is not cut to the width the request allows.
+#[test]
+fn a_replaced_box_keeps_its_natural_width_past_its_block() {
+    use crate::flex::Position;
+    fn natural(_key: u64, _request: MeasureRequest) -> flex::Size {
+        flex::Size {
+            width: 300.0,
+            height: 50.0,
+        }
+    }
+    struct Natural;
+    impl Measurer for Natural {
+        fn measure(&mut self, _node: NodeId, key: u64, request: MeasureRequest) -> Option<flex::Size> {
+            Some(natural(key, request))
+        }
+    }
+    for height in [Length::Points(50.0), Length::Auto] {
+        let mut document = UiDocument::new().unwrap();
+        document.verify_measurer = Some(natural);
+        let mut root = sized(288.0, 288.0);
+        root.layout.display = Display::Block;
+        let mut image = Style {
+            content: Some(7),
+            ..Style::default()
+        };
+        image.layout.display = Display::Block;
+        image.layout.position = Position::Static;
+        image.layout.margin.left = Length::Auto;
+        image.layout.margin.right = Length::Auto;
+        image.layout.height = height;
+        image.layout.replaced = true;
+        let revision = document.document_revision();
+        let ids: Vec<NodeId> = document
+            .apply_batch_text(revision, &[insert(None, root), insert(Some(0), image)], "", Some(&mut Natural))
+            .unwrap()
+            .inserted_ids
+            .into_iter()
+            .flatten()
+            .collect();
+        assert_eq!(rects_of(&document, &ids)[1], (0.0, 0.0, 300.0, 50.0), "{height:?}");
+    }
+}
+
 /// A replaced box's automatic height follows its used width through its ratio, its width's limits included (CSS 2.1
 /// §10.4, as Edge 158), whatever its measurer answers: 200 × 200 under max-width 100 is 100 × 100, 200 × 100 under it
 /// 100 × 50, 20 × 10 over min-width 60 is 60 × 30.
@@ -10659,6 +10704,99 @@ fn an_item_sized_by_a_content_keyword_contributes_its_min_content_size_as_its_mi
     }
 }
 
+/// An inline-level absolute box among block-level boxes, outside any run of lines, has its static position where an
+/// empty line there would start: beside the floats at its top, by its container's text alignment (as Chromium; WPT
+/// css-position `static-position/inline-level-absolute-in-block-level-context-001` to `-003`): after a block 50 high
+/// and a 50 wide left float in a 100 wide block, at 50 (start), 75 (center) or 100 (end), 50 down, alone or between
+/// white space that collapses away; a block-level one at the content box's left edge.
+#[test]
+fn an_inline_absolute_box_among_blocks_starts_where_an_empty_line_would() {
+    use crate::flex::{Float, Position};
+    use crate::retained::Strut;
+    use crate::text::TextAlign;
+    for (inline, align, x, spaced) in [
+        (true, TextAlign::Start, 50.0, false),
+        (true, TextAlign::Center, 75.0, false),
+        (true, TextAlign::End, 100.0, false),
+        (false, TextAlign::Center, 0.0, false),
+        (true, TextAlign::Start, 50.0, true),
+        (true, TextAlign::Center, 75.0, true),
+    ] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(100.0, 100.0);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Relative;
+        block.strut = Some(Strut {
+            font,
+            style: TextStyle { align, ..SET },
+        });
+        let mut inflow = sized(100.0, 50.0);
+        inflow.layout.display = Display::Block;
+        let mut float = sized(50.0, 50.0);
+        float.layout.display = Display::Block;
+        float.layout.float = Float::Left;
+        let mut absolute = sized(50.0, 50.0);
+        absolute.layout.display = Display::Block;
+        absolute.layout.position = Position::Absolute;
+        absolute.layout.inline = inline;
+        let mut operations = vec![insert(None, block), insert(Some(0), inflow), insert(Some(0), float)];
+        if spaced {
+            operations.push(insert(Some(0), inline_level(text_leaf(Style::default(), font, &mut text, " "))));
+        }
+        let at = operations.len();
+        operations.push(insert(Some(0), absolute));
+        if spaced {
+            operations.push(insert(Some(0), inline_level(text_leaf(Style::default(), font, &mut text, " "))));
+        }
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[at].0, rects[at].1), (x, 50.0), "inline {inline}, {align:?}, spaced {spaced}");
+    }
+}
+
+/// A box with a transformation is the containing block of its fixed and absolute descendants, positioned or not (CSS
+/// Transforms 1 §2; Edge 158 places a `position: fixed; top: 0; left: 0` child of a `transform: scale(1)` box at that
+/// box's padding box, WPT css-overflow `line-clamp/line-clamp-with-fixed-pos-005`): in a box 20 from the left and 30
+/// down, a fixed one at 0, 0 is at 20, 30, an absolute one at 10, 10 at 30, 40; without the transformation, the fixed
+/// one at the root's 0, 0, the absolute one at the positioned root's 10, 10.
+#[test]
+fn a_transformed_box_contains_its_fixed_and_absolute_descendants() {
+    use crate::flex::{EdgeLengths, Position};
+    for (transformed, fixed, expected) in [
+        (true, true, (20.0, 30.0)),
+        (true, false, (30.0, 40.0)),
+        (false, true, (0.0, 0.0)),
+        (false, false, (10.0, 10.0)),
+    ] {
+        let (mut document, _) = document();
+        let mut root = sized(200.0, 200.0);
+        root.layout.display = Display::Block;
+        root.layout.position = Position::Relative;
+        let mut boxed = sized(100.0, 100.0);
+        boxed.layout.display = Display::Block;
+        boxed.layout.position = Position::Static;
+        boxed.layout.margin.left = Length::Points(20.0);
+        boxed.layout.margin.top = Length::Points(30.0);
+        boxed.layout.padding = EdgeLengths::all(Length::Points(10.0));
+        if transformed {
+            boxed.transform = Some(crate::retained::Transform::IDENTITY);
+        }
+        let mut child = sized(20.0, 20.0);
+        child.layout.display = Display::Block;
+        child.layout.position = if fixed { Position::Fixed } else { Position::Absolute };
+        child.layout.inset.left = Length::Points(10.0);
+        child.layout.inset.top = Length::Points(10.0);
+        if fixed {
+            (child.layout.inset.left, child.layout.inset.top) = (Length::ZERO, Length::ZERO);
+        }
+        let ids = apply(&mut document, &[insert(None, root), insert(Some(0), boxed), insert(Some(1), child)], "");
+        let snapshot = document.snapshot();
+        let rect = snapshot.rects.iter().find(|rect| rect.id == ids[2]).unwrap();
+        assert_eq!((rect.x, rect.y), expected, "transformed {transformed}, fixed {fixed}");
+    }
+}
+
 /// An absolute box among a block's lines has its static position on the line the content before it ends: below it
 /// when the box is block-level, at its top when it is inline-level (as Chromium; Edge 158 puts a block-level one after
 /// "Line 4" of a pre-formatted block at the top of the fifth line, WPT css-overflow `line-clamp-with-abspos-018`):
@@ -10945,6 +11083,70 @@ fn a_fixed_table_s_excess_goes_to_its_fixed_width_columns() {
     let (document, ids) = table_rects(&tables);
     let widths: Vec<f64> = cells.iter().map(|&cell| rect_in(&document, &ids, cell).2).collect();
     assert_eq!(widths, [180.0, 90.0, 30.0]);
+}
+
+/// In a fixed table layout a column's `min-width` is its width when larger, its `max-width` nothing, and a first-row
+/// cell's width is within its `min-width` and `max-width`, its minimum alone a width (Edge 158; WPT CSS2
+/// `normal-flow/min-width-applies-to-005` to `-007`, `max-width-applies-to-007`): in a 300 wide table, the first of
+/// two columns is 96 wide for a column `min-width: 96px`, with `width: 50px` too, for a cell `min-width: 96px` or
+/// `width: 288px; max-width: 96px`, and 200 wide for a column `width: 200px; max-width: 96px`; in an automatic layout
+/// and width, a lone cell `min-width: 96px` or `width: 288px; max-width: 96px` makes the table 96 wide.
+#[test]
+fn fixed_table_columns_take_their_minimum_widths_and_cells_their_limits() {
+    let column = |width: Length, minimum: Length, maximum: Length| (Some((width, minimum, maximum)), None);
+    let cell = |width: Length, minimum: Length, maximum: Length| (None, Some((width, minimum, maximum)));
+    let auto = Length::Auto;
+    let px = Length::Points;
+    for (index, ((col, first), expected)) in [
+        (column(auto, px(96.0), auto), 96.0),
+        (column(px(50.0), px(96.0), auto), 96.0),
+        (column(px(200.0), auto, px(96.0)), 200.0),
+        (cell(auto, px(96.0), auto), 96.0),
+        (cell(px(288.0), auto, px(96.0)), 96.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (_, font) = document();
+        let mut tables = Tables::new(font, 400.0);
+        let table = tables.table(0, 0.0);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+            style.layout.table.fixed = true;
+            style.layout.width = Length::Points(300.0);
+        }
+        if let Some((width, minimum, maximum)) = col {
+            let part = tables.part(table, Display::TableColumn);
+            if let Mutation::Insert { style, .. } = &mut tables.operations[part] {
+                (style.layout.width, style.layout.min_width, style.layout.max_width) = (width, minimum, maximum);
+            }
+        }
+        let row = tables.part(table, Display::TableRow);
+        let constrained = tables.cell(row, "", 0, 0);
+        tables.cell(row, "", 0, 0);
+        if let Some((width, minimum, maximum)) = first
+            && let Mutation::Insert { style, .. } = &mut tables.operations[constrained]
+        {
+            (style.layout.width, style.layout.min_width, style.layout.max_width) = (width, minimum, maximum);
+        }
+        let (document, ids) = table_rects(&tables);
+        assert_eq!(rect_in(&document, &ids, constrained).2, expected, "case {index}");
+    }
+    for (index, (width, minimum, maximum)) in
+        [(Length::Auto, Length::Points(96.0), Length::Auto), (Length::Points(288.0), Length::Auto, Length::Points(96.0))]
+            .into_iter()
+            .enumerate()
+    {
+        let (_, font) = document();
+        let mut tables = Tables::new(font, 400.0);
+        let table = tables.table(0, 0.0);
+        let row = tables.part(table, Display::TableRow);
+        let cell = tables.cell(row, "", 0, 0);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[cell] {
+            (style.layout.width, style.layout.min_width, style.layout.max_width) = (width, minimum, maximum);
+        }
+        let (document, ids) = table_rects(&tables);
+        assert_eq!(rect_in(&document, &ids, table).2, 96.0, "automatic case {index}");
+    }
 }
 
 /// A grid's rows are sized with its columns' areas as `justify-content` spreads them (Edge 158, WPT css-grid
