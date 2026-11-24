@@ -1982,7 +1982,18 @@ impl View {
                 return;
             }
             if let Some(sides) = &self.page.nodes[n].border_sides {
-                paint::border_sides(list, rect, [top, right, bottom, left], sides);
+                // Rounded corners: the ring rasterized, its sides cut on the corners as Chromium cuts them.
+                let node = &self.page.nodes[n];
+                let radii = if node.radii_percent != [0.0; 4] {
+                    node.radii_in(rect.w as f64, rect.h as f64).map(|r| r as f32)
+                } else {
+                    c.radii
+                };
+                if radii != [0.0; 4] {
+                    crate::rounded::rounded_border(list, rect, [top, right, bottom, left], radii, sides, scale);
+                } else {
+                    paint::border_sides(list, rect, [top, right, bottom, left], sides);
+                }
                 return;
             }
         }

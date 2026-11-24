@@ -24,6 +24,7 @@ pub mod paint;
 pub mod paint_order;
 pub mod project;
 pub mod raster;
+pub mod rounded;
 pub mod scripts;
 pub mod scroll;
 pub mod scrollbar;

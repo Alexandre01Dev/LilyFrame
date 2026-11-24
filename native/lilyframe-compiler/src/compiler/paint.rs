@@ -683,8 +683,9 @@ impl Compilation {
         }
     }
 
-    /// A border the core's one colour cannot draw, side by side; None when it is one solid colour.
-    pub(crate) fn sides_of(&mut self, c: &Computed, s: &UiStyle, not_drawn: &mut HashSet<String>) -> Option<BorderSides> {
+    /// A border the core's one colour cannot draw, side by side; None when it is one solid colour. With rounded corners
+    /// too: the host rasterizes the ring then, its sides cut on the corners (the C# compiler's SidesOf).
+    pub(crate) fn sides_of(&mut self, c: &Computed, s: &UiStyle, _not_drawn: &mut HashSet<String>) -> Option<BorderSides> {
         let alpha = if c.visible { c.group_opacity() } else { 0.0 };
         let colour = |own: Option<u32>, style: &str| {
             fade(own.unwrap_or(if matches!(style, "inset" | "outset" | "groove" | "ridge") { 0xEEEEEEFF } else { c.color }), alpha)
@@ -697,15 +698,6 @@ impl Compilation {
         ];
         let shown: Vec<&(bool, &str, u32)> = sides.iter().filter(|x| x.0).collect();
         if shown.is_empty() || shown.iter().all(|x| x.1 == "solid" && x.2 == shown[0].2) {
-            return None;
-        }
-        if s.radii != UiCorners::default() || c.radii_percent != UiCorners::default() {
-            for side in shown.iter().filter(|x| x.1 != "solid") {
-                not_drawn.insert(format!("border-style: {} on rounded corners (drawn solid)", side.1));
-            }
-            if shown.iter().any(|x| x.2 != shown[0].2) {
-                not_drawn.insert("border colours that differ per side on rounded corners (drawn in one)".into());
-            }
             return None;
         }
         Some(BorderSides {
