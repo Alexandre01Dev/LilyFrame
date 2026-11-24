@@ -440,13 +440,22 @@
   mixin(DocumentType, ChildNodeMixin);
   mixin(DocumentFragment, ParentNodeMixin);
 
+  // Where each box the scripts or the host scrolled is (the host's layout answers for the others).
   const scrollState = new Map();
+  const finite = (v) => (Number.isFinite(+v) ? +v : 0);
   function scrollTo(id, left, top) {
-    const s = scrollState.get(id) || { left: 0, top: 0 };
-    if (left !== undefined) s.left = Math.max(0, +left || 0);
-    if (top !== undefined) s.top = Math.max(0, +top || 0);
-    scrollState.set(id, s);
-    hostCall('scroll', JSON.stringify([N.hostId(id), s.left, s.top]));
+    const was = scrollState.get(id) || (() => { const l = layoutOf(id); return { left: l ? l.scrollX : 0, top: l ? l.scrollY : 0 }; })();
+    const s = { left: left === undefined ? was.left : Math.max(0, finite(left)), top: top === undefined ? was.top : Math.max(0, finite(top)) };
+    // The host scrolls the box and answers where it is (clamped to how far it scrolls).
+    const h = N.hostId(id);
+    const r = h === h ? hostJson('scroll', JSON.stringify([h, s.left, s.top])) : undefined;
+    if (Array.isArray(r)) [s.left, s.top] = r;
+    boxScrolledTo(id, s.left, s.top, was);
+  }
+  // A box is at (left, top): its state, and a scroll event on it at the next frame when it moved.
+  function boxScrolledTo(id, left, top, was = scrollState.get(id)) {
+    scrollState.set(id, { left, top });
+    if (!was || was.left !== left || was.top !== top) scrolled(wrap(id));
   }
 
   function setAttributeNode(element, attr) {

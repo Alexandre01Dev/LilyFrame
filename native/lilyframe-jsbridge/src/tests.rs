@@ -24,6 +24,13 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             None
         }
         "box" => Some("[10,20,30,40]".to_string()),
+        // A scroll asked by a script: where it got, the window clamped at 1000, a box at 50.
+        "scroll" => {
+            let v: Vec<&str> = arg.trim_matches(['[', ']']).split(',').collect();
+            let max = if v[0] == "null" { 1000.0 } else { 50.0 };
+            let (x, y) = (v[1].parse::<f64>().unwrap(), v[2].parse::<f64>().unwrap());
+            Some(format!("[{},{}]", x.min(max), y.min(max)))
+        }
         "script.load" => match arg {
             "lib.js" => Some("var fromFile = 'loaded';".to_string()),
             "countUp.umd.js" => Some(include_str!("../tests/npm/countup.js-2.10.1/countUp.umd.js").to_string()),
@@ -553,4 +560,41 @@ fn xpath_gives_what_edge_gives() {
         "Afalse"
     );
     assert_eq!(w.eval("document.body.append('x'); [it.invalidIteratorState, (() => { try { it.iterateNext(); } catch (e) { return e.name; } })()].join()"), "true,InvalidStateError");
+}
+
+#[test]
+fn the_users_scrolling_and_the_scripts_reach_scroll_y_and_one_scroll_event_a_frame() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval("var seen = []; document.addEventListener('scroll', e => seen.push('doc ' + scrollY + ' ' + e.bubbles));
+            window.onscroll = () => seen.push('win ' + pageYOffset); requestAnimationFrame(() => seen.push('frame'))");
+    // The host reports the user's scrolling: scrollY at once, the event at the next frame, once, before its animation
+    // frame callbacks.
+    w.call("__lily_scrolled", "[null,0,120]");
+    w.call("__lily_scrolled", "[null,0,240]");
+    assert_eq!(w.eval("scrollY + ' ' + pageYOffset + ' ' + seen.length"), "240 240 0");
+    w.call("__lily_pump", "20");
+    assert_eq!(w.eval("seen.join()"), "doc 240 true,win 240,frame");
+    // The same place again: nothing.
+    w.call("__lily_scrolled", "[null,0,240]");
+    w.call("__lily_pump", "40");
+    assert_eq!(w.eval("seen.length"), "3");
+    // A script's scrollTo: where the host got (clamped), at once; the event at the next frame.
+    w.eval("scrollTo(0, 5000)");
+    assert_eq!(w.eval("scrollY"), "1000");
+    w.eval("scrollBy({ top: -100 })");
+    assert_eq!(w.eval("scrollY"), "900");
+    w.call("__lily_pump", "60");
+    assert_eq!(w.eval("seen.slice(3).join()"), "doc 900 true,win 900");
+    // A box: its scrollTop from the host's report, a scroll event on it that does not bubble.
+    w.eval("var box = document.getElementById('go'); box.addEventListener('scroll', e => seen.push('box ' + box.scrollTop + ' ' + e.bubbles))");
+    w.call("__lily_scrolled", "[10,0,30]");
+    assert_eq!(w.eval("box.scrollTop"), "30");
+    w.call("__lily_pump", "80");
+    assert_eq!(w.eval("seen.slice(5).join()"), "box 30 false");
+    w.eval("box.scrollTop = 500");
+    assert_eq!(w.eval("box.scrollTop + ' ' + box.scrollLeft"), "50 0");
+    w.call("__lily_pump", "100");
+    assert_eq!(w.eval("seen.slice(6).join()"), "box 50 false");
 }

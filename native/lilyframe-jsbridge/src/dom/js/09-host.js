@@ -1,5 +1,5 @@
   // ---- The page's globals, and the host's protocol (__lily_load, __lily_run, __lily_event, __lily_pump, __lily_next,
-  // __lily_mutations, __lily_viewport). ----
+  // __lily_mutations, __lily_viewport, __lily_scrolled). ----
 
   const mainDocument = N.main();
   shared.realms.set(mainDocument, makeWrapper);
@@ -84,15 +84,23 @@
   for (const [name, index] of [['innerWidth', 0], ['innerHeight', 1], ['outerWidth', 0], ['outerHeight', 1], ['devicePixelRatio', 2]])
     Object.defineProperty(G, name, { get: () => viewport[index], set(v) { Object.defineProperty(G, name, { value: v, writable: true, configurable: true }); }, configurable: true });
   Object.defineProperty(G, 'name', { get: () => frameName, set: (v) => { frameName = String(v); }, configurable: true });
+  // Where the window is scrolled: what the host reports (the user's wheel, keys, scrollbar, a restored position) and
+  // what the scripts' scroll(), scrollTo() and scrollBy() make it (the host answering where it got).
   const windowScroll = { x: 0, y: 0 };
   function scrollWindow(x, y, by) {
     let left = typeof x === 'object' && x ? x.left : x;
     let top = typeof x === 'object' && x ? x.top : y;
-    if (by) { left = windowScroll.x + (+left || 0); top = windowScroll.y + (+top || 0); }
-    if (left !== undefined) windowScroll.x = Math.max(0, +left || 0);
-    if (top !== undefined) windowScroll.y = Math.max(0, +top || 0);
-    hostCall('scroll', JSON.stringify([null, windowScroll.x, windowScroll.y]));
-    queueTask(() => fireEvent(documentObject, new Event('scroll', { bubbles: true })));
+    if (by) { left = windowScroll.x + finite(left); top = windowScroll.y + finite(top); }
+    const to = [left === undefined ? windowScroll.x : Math.max(0, finite(left)), top === undefined ? windowScroll.y : Math.max(0, finite(top))];
+    const r = hostJson('scroll', JSON.stringify([null, to[0], to[1]]));
+    windowScrolledTo(...(Array.isArray(r) ? r : to));
+  }
+  // The window is at (x, y): scrollX and scrollY, and a scroll event on the document at the next frame when it moved.
+  function windowScrolledTo(x, y) {
+    if (x === windowScroll.x && y === windowScroll.y) return;
+    windowScroll.x = x;
+    windowScroll.y = y;
+    scrolled(documentObject);
   }
   for (const [name, axis] of [['scrollX', 'x'], ['scrollY', 'y'], ['pageXOffset', 'x'], ['pageYOffset', 'y']])
     Object.defineProperty(G, name, { get: () => windowScroll[axis], configurable: true });
@@ -629,6 +637,14 @@
       const out = '[' + hostRecords.join(',') + ']';
       hostRecords.length = 0;
       return out;
+    },
+    // The host scrolled the window or a box ([host id or null for the window, x, y]): what the user scrolled, or where
+    // the host put it. Once a frame at most, with what changed.
+    __lily_scrolled(text) {
+      const [h, x, y] = JSON.parse(text);
+      if (h === null) { windowScrolledTo(+x || 0, +y || 0); return; }
+      const id = N.byHostId(+h);
+      if (id) boxScrolledTo(id, +x || 0, +y || 0);
     },
     __lily_viewport(text) {
       viewport = JSON.parse(text);
