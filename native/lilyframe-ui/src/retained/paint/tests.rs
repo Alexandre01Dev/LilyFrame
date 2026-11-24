@@ -2644,6 +2644,36 @@ fn tables_lay_out_without_allocating_with(collapse: bool) {
     assert_eq!(allocations(), before);
 }
 
+/// A cell of a fixed table is as wide as its column, narrower than its padding if it is (Edge 158, WPT CSS2
+/// `fixed-table-layout-003a01`): in a 400 wide table, cells with 60 px side padding and the middle one 80 wide make
+/// columns of 100, 200 and 100; the empty side cells are 100 wide, not 120.
+#[test]
+fn a_fixed_table_s_cell_is_as_wide_as_its_column() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 1000.0);
+    let table = tables.table(0, 0.0);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+        style.layout.table.fixed = true;
+        style.layout.width = Length::Points(400.0);
+    }
+    let row = tables.part(table, Display::TableRow);
+    let cells = [tables.cell(row, "", 0, 0), tables.cell(row, "a", 0, 0), tables.cell(row, "", 0, 0)];
+    for (index, &cell) in cells.iter().enumerate() {
+        if let Mutation::Insert { style, .. } = &mut tables.operations[cell] {
+            (style.layout.padding.left, style.layout.padding.right) = (Length::Points(60.0), Length::Points(60.0));
+            if index == 1 {
+                style.layout.width = Length::Points(80.0);
+            }
+        }
+    }
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(
+        cells.map(|cell| (at(cell).0, at(cell).2)),
+        [(0.0, 100.0), (100.0, 200.0), (300.0, 100.0)]
+    );
+}
+
 /// `table-layout: fixed` with a width: the first row's cell widths and the columns' own, the others sharing the rest
 /// evenly whatever their content; fixed columns falling short grow in proportion; columns wider than the table widen
 /// it; without a width, the table is laid out as auto.
