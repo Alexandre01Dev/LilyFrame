@@ -197,6 +197,19 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         // The local files (`lilyframe.fs`, `fetch` of `file:` URLs): for a site compiled from a folder here only (an
         // application), not for a bundle from elsewhere.
         op if op.starts_with("fs.") => data.site_root.as_ref().and_then(|_| crate::files::operate(op, arg)),
+        "canvas" => {
+            // A canvas drawn into: its element's id, its bitmap's width and height, its RGBA pixels in base64.
+            let mut parts = arg.splitn(4, ' ');
+            let id = parts.next()?.parse::<i32>().ok()?;
+            let (w, h) = (parts.next()?.parse::<u32>().ok()?, parts.next()?.parse::<u32>().ok()?);
+            let rgba = crate::files::base64_decode(parts.next()?)?;
+            if rgba.len() != w as usize * h as usize * 4 {
+                return Some("0".into());
+            }
+            let node = *data.element_node.get(&id)?;
+            view.set_canvas(id, node, w, h, rgba);
+            Some("1".into())
+        }
         "navigate" => {
             // {url, replace} or {url, reload}: the host opens it after the call (the page is replaced).
             let request = json::parse(arg)?;
@@ -676,6 +689,7 @@ impl Scripts {
                 if let Some(dom) = dom {
                     self.bind(&dom);
                 }
+                self.remap_canvases(view);
             }
             Err(e) => eprintln!("scripts: {e}"),
         }
@@ -708,6 +722,7 @@ impl Scripts {
         data.element_node = change.element_places.iter().filter_map(|&(e, n)| live.js_id(e).map(|id| (id, n))).collect();
         data.node_element = data.element_node.iter().map(|(&e, &n)| (n, e)).collect();
         drop(data);
+        self.remap_canvases(view);
         self.structures_in_place += 1;
         if crate::trace::enabled() {
             let added = change.was.iter().filter(|w| w.is_none()).count();
@@ -723,6 +738,15 @@ impl Scripts {
             );
         }
         true
+    }
+
+    /// The canvases' nodes after the page's tree changed (their elements' ids stay).
+    fn remap_canvases(&self, view: &mut View) {
+        if view.canvases.is_empty() {
+            return;
+        }
+        let data = self.data.borrow();
+        view.canvas_at = view.canvases.keys().filter_map(|id| data.element_node.get(id).map(|&n| (n, *id))).collect();
     }
 
     /// The element and text maps of a DOM (after the page is compiled again).

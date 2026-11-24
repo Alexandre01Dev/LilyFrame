@@ -234,6 +234,11 @@ pub struct Scrollbar {
 /// What draws the arrows: a white glyph texture of this size, made once per key by the host.
 pub trait Textures {
     fn texture(&mut self, key: &str, width: u32, height: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32;
+    /// The texture under `key` made again from these pixels (a canvas drawn into again); a host that keeps no textures
+    /// of its own makes it as `texture` does.
+    fn replace_texture(&mut self, key: &str, width: u32, height: u32, rgba: &[u8]) -> u32 {
+        self.texture(key, width, height, &mut || rgba.to_vec())
+    }
 }
 
 impl Scrollbar {

@@ -29,6 +29,16 @@ pub struct Glyph {
     pub uv: Rect,
 }
 
+/// A canvas's pixels as its page's scripts drew them (RGBA, its bitmap's size), and which of them is on the GPU.
+#[derive(Debug, Clone, Default)]
+pub struct CanvasPicture {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    pub version: u64,
+    pub uploaded: u64,
+}
+
 /// An image on the GPU.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImageTexture {
@@ -166,6 +176,9 @@ pub struct View {
     pub(crate) motion: ScrollAnimation,
     pub(crate) bar: Scrollbar,
     pub selection: TextSelection,
+    /// The canvases a page's scripts drew into, by their element's id (`set_canvas`), and the node each is now.
+    pub canvases: HashMap<i32, CanvasPicture>,
+    pub canvas_at: HashMap<usize, i32>,
     pub(crate) content_height: f32,
     pub(crate) fixed: Option<HashSet<usize>>,
     pub(crate) clipped: Option<HashSet<usize>>,
@@ -316,6 +329,8 @@ impl View {
             scroll_y: 0.0,
             motion: ScrollAnimation::default(),
             selection: TextSelection::default(),
+            canvases: HashMap::new(),
+            canvas_at: HashMap::new(),
             content_height: 0.0,
             fixed: None,
             clipped: None,
@@ -1254,6 +1269,12 @@ impl View {
         {
             self.paint_images(host, list, n, rect, top, scale);
         }
+        // A canvas: what its page's scripts drew, in its content box (scaled to it, as a browser shows its bitmap).
+        if let Some(n) = owner
+            && let Some(&id) = self.canvas_at.get(&n)
+        {
+            self.paint_canvas(host, list, n, id, rect);
+        }
         // An iframe showing a page of ours: its page in the content box, where the page paints the iframe.
         if let Some(n) = owner
             && self.native_frame(n)
@@ -1323,6 +1344,37 @@ impl View {
 
     /// The node's images over its background and under its children: a picture in its content box, a background
     /// sized, placed and repeated in its padding box, clipped to its border box.
+    /// A canvas's pixels (`set_canvas`) uploaded when they changed, drawn over its content box.
+    fn paint_canvas(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, id: i32, border: Rect) {
+        let parent = self.page.nodes[n].parent.unwrap_or(n);
+        let width = self.doc.box_of(parent).map(|b| b.width).unwrap_or(border.w as f64);
+        let area = paint::inset(border, &self.page.nodes[n].style, width, true);
+        let Some(picture) = self.canvases.get_mut(&id) else { return };
+        if area.w <= 0.0 || area.h <= 0.0 || picture.width == 0 || picture.height == 0 {
+            return;
+        }
+        let key = format!("canvas:{id}");
+        let texture = if picture.uploaded != picture.version {
+            picture.uploaded = picture.version;
+            host.replace_texture(&key, picture.width, picture.height, &picture.rgba)
+        } else {
+            host.texture(&key, picture.width, picture.height, &mut || picture.rgba.clone())
+        };
+        if texture != 0 {
+            list.image(texture, area, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFFFFFF);
+        }
+    }
+
+    /// What a page's script drew into a canvas (its element's id, its node now, its bitmap's size and RGBA pixels): shown
+    /// at the next frame.
+    pub fn set_canvas(&mut self, id: i32, node: usize, width: u32, height: u32, rgba: Vec<u8>) {
+        let picture = self.canvases.entry(id).or_default();
+        (picture.width, picture.height, picture.rgba) = (width, height, rgba);
+        picture.version += 1;
+        self.canvas_at.insert(node, id);
+        self.wake = Some(Instant::now());
+    }
+
     fn paint_images(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, border: Rect, radius: f32, scale: f32) {
         let images: Vec<Box<crate::page::Image>> =
             [self.page.nodes[n].background.clone(), self.page.nodes[n].image.clone()].into_iter().flatten().collect();
