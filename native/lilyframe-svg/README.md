@@ -34,6 +34,9 @@ text on a path, a site's own fonts (`register_face` exists, no host calls it yet
 
 ## Checking it
 
+- Paths that are not convex are drawn with Direct3D's 4x MSAA, as Edge's GPU raster draws them (its edges show four
+  levels); convex ones (rectangles, circles) with the analytic coverage, as Skia's convex ops. The form controls keep
+  the first rasterizer. `LF_SVG_MSAA=0` turns it off.
 - Switches for measuring: `LF_SVG_DWRITE_GRAY=1` (DirectWrite's own grayscale antialiasing instead of ClearType's
   averaged), `LF_SVG_NO_DWRITE=1` (glyphs from their outlines, as on other platforms), `LF_SVG_DWRITE_TRACE=1` (each glyph
   DirectWrite draws: its mode, size, box and a sum of its bytes). Trap: while another process rasterizes the same fonts

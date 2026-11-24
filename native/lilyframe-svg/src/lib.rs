@@ -896,6 +896,10 @@ pub fn render_in(svg: &str, width: u32, height: u32, viewport_width: f64, viewpo
     let mut canvas = Canvas::new(width as usize, height as usize);
     let msaa = root.attr("data-lily-msaa").is_some_and(|v| v.trim() == "4");
     canvas.raster.msaa = msaa;
+    // Edge's GPU raster draws paths that are not convex with 4x MSAA: so does the engine, but for the form controls (the first
+    // stroker's, tuned to Edge's pixels with the antialiased coverage). LF_SVG_MSAA=0 turns it off.
+    let auto_msaa = root.attr("data-lily-stroke").map(str::trim) != Some("legacy") && std::env::var("LF_SVG_MSAA").map_or(true, |v| v != "0");
+    canvas.auto_msaa = auto_msaa;
     let rules = rules(&root);
     let mut all = Vec::new();
     root.descendants(&mut all);
@@ -906,7 +910,7 @@ pub fn render_in(svg: &str, width: u32, height: u32, viewport_width: f64, viewpo
         }
     }
     let legacy_stroke = root.attr("data-lily-stroke").map(str::trim) == Some("legacy");
-    let context = Context { rules: &rules, ids: &ids, legacy_stroke, nesting: std::cell::Cell::new(0), root: &root, msaa };
+    let context = Context { rules: &rules, ids: &ids, legacy_stroke, nesting: std::cell::Cell::new(0), root: &root, msaa, auto_msaa };
     context.draw(&root, &Paint::initial(), &view, &mut canvas, v2(b[2] as f32, b[3] as f32), 0, None);
     let mut rgba = canvas.rgba;
     bleed(width as usize, height as usize, &mut rgba);
@@ -924,6 +928,8 @@ struct Context<'a> {
     nesting: std::cell::Cell<u32>,
     /// data-lily-msaa="4" on the root: every layer drawn with Direct3D's four samples, as the canvas.
     msaa: bool,
+    /// Paths that are not convex drawn with four samples (`Canvas::auto_msaa`).
+    auto_msaa: bool,
 }
 
 type Shape = Vec<(Vec<V2>, bool)>;
@@ -958,6 +964,7 @@ impl Context<'_> {
     fn canvas(&self, width: usize, height: usize) -> Canvas {
         let mut c = Canvas::new(width, height);
         c.raster.msaa = self.msaa;
+        c.auto_msaa = self.auto_msaa;
         c
     }
 
@@ -1601,11 +1608,14 @@ struct Canvas {
     width: usize,
     rgba: Vec<u8>,
     raster: Raster,
+    /// Paths that are not convex drawn with Direct3D's four samples (`Raster::msaa`), as Edge's GPU raster draws them;
+    /// convex ones (rectangles, circles, a single convex outline) with the analytic coverage, as Skia's convex path ops.
+    auto_msaa: bool,
 }
 
 impl Canvas {
     fn new(width: usize, height: usize) -> Canvas {
-        Canvas { width, rgba: vec![0; width * height * 4], raster: Raster::new(width, height) }
+        Canvas { width, rgba: vec![0; width * height * 4], raster: Raster::new(width, height), auto_msaa: false }
     }
 
     fn height(&self) -> usize {
@@ -1643,6 +1653,10 @@ impl Canvas {
         }
         let width = self.width;
         let rgba = &mut self.rgba;
+        let sampled = self.raster.msaa;
+        if self.auto_msaa && !sampled && !convex(contours) {
+            self.raster.msaa = true;
+        }
         self.raster.rows(contours, even_odd, |row, coverage| {
             let row_start = row * width;
             for (x, &covered) in coverage.iter().enumerate() {
@@ -1671,6 +1685,7 @@ impl Canvas {
                 blend(&mut rgba[(row_start + x) * 4..(row_start + x) * 4 + 4], r, g, b, alpha * coverage as f64);
             }
         });
+        self.raster.msaa = sampled;
     }
 
     /// Composites a glyph's raw coverage (dwrite.rs) with its box's corner at pixel (`x0`, `y0`), as Edge composites
@@ -1718,6 +1733,29 @@ impl Canvas {
             }
         }
     }
+}
+
+/// Whether a fill is a single convex outline (its turns all one way): Skia draws such a path with analytic coverage.
+fn convex(contours: &[Vec<V2>]) -> bool {
+    let [c] = contours else { return false };
+    let n = c.len();
+    if n < 3 {
+        return false;
+    }
+    let mut sign = 0.0f32;
+    for i in 0..n {
+        let (a, b, d) = (c[i], c[(i + 1) % n], c[(i + 2) % n]);
+        let cross = (b.x - a.x) * (d.y - b.y) - (b.y - a.y) * (d.x - b.x);
+        if cross.abs() < 1e-6 {
+            continue;
+        }
+        if sign == 0.0 {
+            sign = cross.signum();
+        } else if cross.signum() != sign {
+            return false;
+        }
+    }
+    true
 }
 
 /// Source over in straight alpha: a colour (0..255 a channel) at `source` alpha over the pixel `px`.
