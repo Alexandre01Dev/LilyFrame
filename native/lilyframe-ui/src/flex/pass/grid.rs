@@ -684,16 +684,22 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             Some(inner_width),
             depth,
         )?;
-        self.baseline_shims(&frame, gaps, depth)?;
+        // The rows are sized with the columns' areas as `justify-content` spreads them (Edge 158, WPT css-grid
+        // `grid-content-distribution-must-account-for-track-sizing-001`: an item spanning two 50 px columns spread
+        // across 200 by space-between wraps in 200).
+        let justify = Distribute::from_justify(style.justify_content);
+        let mut row_gaps = [self.distributed_gap(&frame, 0, inner_width, gaps[0], justify), gaps[1]];
+        self.baseline_shims(&frame, row_gaps, depth)?;
         let row_space = inner_height.map_or(Space::MaxContent, Space::Definite);
-        self.size_axis(&frame, 1, row_space, gaps, percent_height, depth)?;
+        self.size_axis(&frame, 1, row_space, row_gaps, percent_height, depth)?;
         // Items whose widths follow their rows' height: the columns again, then the rows (CSS Grid 2 §12.1).
         if self.rows_known(&frame, gaps) {
             let space = Space::Definite(inner_width);
             self.size_axis(&frame, 0, space, gaps, Some(inner_width), depth)?;
             self.forget_rows(&frame);
-            self.baseline_shims(&frame, gaps, depth)?;
-            self.size_axis(&frame, 1, row_space, gaps, percent_height, depth)?;
+            row_gaps[0] = self.distributed_gap(&frame, 0, inner_width, gaps[0], justify);
+            self.baseline_shims(&frame, row_gaps, depth)?;
+            self.size_axis(&frame, 1, row_space, row_gaps, percent_height, depth)?;
         }
         let rows_height = self.axis_size(&frame, 1, gaps[1]);
         let used_height = match height {
@@ -711,7 +717,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 // are leaves them as they are (they overflow, as Chromium).
                 let inner = (used - inset_height).max(0.0);
                 let space = inner.max(rows_height);
-                self.size_axis(&frame, 1, Space::Definite(space), gaps, Some(inner), depth)?;
+                self.size_axis(&frame, 1, Space::Definite(space), row_gaps, Some(inner), depth)?;
                 used
             }
         };
@@ -3908,6 +3914,23 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     // ───────────────────────────── alignment and the items ─────────────────────────────
 
     /// Place an axis's tracks in `space` (§10.5): `justify-content` or `align-content` distributes what they leave.
+    /// The gap between an axis's tracks once `alignment` spreads them in `space` (`align_tracks`'s step): `gap`
+    /// and a distribution's share of the free space.
+    fn distributed_gap(&self, frame: &GridFrame<'s>, axis: usize, space: f64, gap: f64, alignment: Distribute) -> f64 {
+        let (_, line_count) = frame.subgrid_lines[axis];
+        let (ranges, range_count) = frame.range_axis(axis);
+        if line_count as usize == range_count && range_count > 0 {
+            return gap;
+        }
+        let free = space - self.axis_size(frame, axis, gap);
+        let live: u64 = self.ws.grid_ranges[ranges..ranges + range_count]
+            .iter()
+            .filter(|range| !range.collapsed)
+            .map(|range| u64::from(range.tracks))
+            .sum();
+        gap + distribution(alignment, free, live as usize).1.share()
+    }
+
     fn align_tracks(
         &mut self,
         frame: &GridFrame<'s>,

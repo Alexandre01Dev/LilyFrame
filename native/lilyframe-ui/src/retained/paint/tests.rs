@@ -10789,3 +10789,25 @@ fn a_fixed_table_s_excess_goes_to_its_fixed_width_columns() {
     let widths: Vec<f64> = cells.iter().map(|&cell| rect_in(&document, &ids, cell).2).collect();
     assert_eq!(widths, [180.0, 90.0, 30.0]);
 }
+
+/// A grid's rows are sized with its columns' areas as `justify-content` spreads them (Edge 158, WPT css-grid
+/// `grid-content-distribution-must-account-for-track-sizing-001`): an item spanning two 50 wide columns that
+/// `space-between` spreads across 200 holds two 96 wide words on one line, not two.
+#[test]
+fn grid_rows_see_the_columns_as_justify_content_spreads_them() {
+    use crate::flex::GridLine;
+    use crate::retained::{Strut, grid_part};
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut grid = grid_container(&mut text, 200.0, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, "50px 50px")]);
+    grid.layout.justify_content = flex::JustifyContent::SpaceBetween;
+    let line = |number: i32| GridLine::Line { number, named: false };
+    let mut item = grid_item(0.0, (line(1), line(-1)), (GridLine::Auto, GridLine::Auto));
+    item.layout.height = Length::Auto;
+    item.layout.display = Display::Block;
+    item.strut = Some(Strut { font, style: SET });
+    let words = inline_level(text_leaf(Style::default(), font, &mut text, "aaaaaaaaaaaa aaaaaaaaaaaa"));
+    let ids = apply(&mut document, &[insert(None, grid), insert(Some(0), item), insert(Some(1), words)], &text);
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[1].2, rects[1].3), (200.0, 18.0));
+}
