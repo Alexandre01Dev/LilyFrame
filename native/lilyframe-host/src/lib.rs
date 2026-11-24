@@ -7,7 +7,9 @@
 
 pub mod bundle;
 pub mod bytecode;
+pub mod clusters;
 pub mod core;
+mod date_picker;
 mod dates;
 pub mod document;
 pub mod draw;
@@ -42,6 +44,8 @@ pub mod view;
 
 /// Font fallback by character (the compiler's): the host that loads the engine installs its `font_fallback_runs` here.
 pub use lilyframe_compiler::fallback as font_fallback;
+/// prefers-color-scheme for every page the process compiles or restyles (FrogLight's --color-scheme).
+pub use lilyframe_compiler::site::set_color_scheme;
 pub use input::{Pointer, PointerKind, keys, pinch_phase, scroll_phase};
 
 use std::collections::HashMap;

@@ -289,6 +289,8 @@ pub struct View {
     pub(crate) date_typing: lilyframe_compiler::dates::DateTyping,
     pub(crate) form_inputs: Vec<(usize, String)>,
     pub(crate) dates_touched: Vec<usize>,
+    // The open picker of a date or time input (date_picker.rs).
+    pub(crate) date_picker: Option<Box<crate::date_picker::OpenPicker>>,
     // Fields.
     pub(crate) editing: Option<usize>,
     pub(crate) caret_shown: Instant,
@@ -664,6 +666,7 @@ impl View {
             date_typing: Default::default(),
             form_inputs: Vec::new(),
             dates_touched: Vec::new(),
+            date_picker: None,
             editing: None,
             caret_shown: now,
             reveal_caret: false,
@@ -1573,12 +1576,28 @@ impl View {
         let started = Instant::now();
         let changes = self.page.set_state(state);
         let count = changes.len();
-        let restyled = self.restyled(changes);
+        let restyled = self.restyled(changes) | self.restructured();
         // FROG_TRACE_COMPILES=1: a change of state (the pointer's, the focus's, the viewport's) that took a while.
         if crate::trace::enabled() && started.elapsed().as_secs_f64() > 0.004 {
             eprintln!("trace: states restyled in {:.1} ms ({count} nodes changed)", started.elapsed().as_secs_f64() * 1000.0);
         }
         restyled
+    }
+
+    /// A live page whose last restyle added or took out boxes (a state or a width giving an element other boxes, the C#
+    /// host's restyle exact): its new tree shown (`rebase`); if that cannot be done, the page compiled again. Whether it
+    /// was.
+    fn restructured(&mut self) -> bool {
+        let Some(change) = self.page.take_tree_change() else { return false };
+        if change.was.is_empty() {
+            self.recompile_wanted = true;
+            return true;
+        }
+        if let Err(e) = self.rebase(&change) {
+            eprintln!("froglight: a restyle's new tree cannot be shown ({e}); the page is compiled again");
+            self.recompile_wanted = true;
+        }
+        true
     }
 
     /// The page's tree changed (its scripts' changes compiled into it, `LiveStates::restructure`): the page's nodes in
@@ -1608,6 +1627,7 @@ impl View {
         let remap_map = |m: HashMap<usize, f32>| -> HashMap<usize, f32> { m.into_iter().filter_map(|(n, v)| place(n).map(|p| (p, v))).collect() };
         // Fields: a kept one keeps what was typed and where it scrolled; a new one starts as its page says.
         let mut fields = HashMap::new();
+        let mut kept = Vec::new();
         for (o, mut f) in std::mem::take(&mut self.fields) {
             if let Some(n) = place(o)
                 && let Some(spec) = self.page.nodes[n].field.as_deref()
@@ -1615,6 +1635,7 @@ impl View {
                 // Its spec as the page has it now (its text leaf's node among them); what was typed stays.
                 f.spec = spec.clone();
                 fields.insert(n, f);
+                kept.push(n);
             }
         }
         for (n, node) in self.page.nodes.iter().enumerate() {
@@ -1623,6 +1644,11 @@ impl View {
             }
         }
         self.fields = fields;
+        // The kept ones' text leaves show what was typed (or the placeholder) in their new colours (a field shown again
+        // after `visibility: hidden`).
+        for n in kept {
+            self.show_field_text(n);
+        }
         self.field_scroll = remap_map(std::mem::take(&mut self.field_scroll));
         self.field_scroll_y = remap_map(std::mem::take(&mut self.field_scroll_y));
         self.sticky_offsets = remap_map(std::mem::take(&mut self.sticky_offsets));
@@ -1735,6 +1761,28 @@ impl View {
             }
             colours_only &= c.fields & !COLOURS == 0 && c.semantics == 0 && !c.text && !c.host;
         }
+        // Text controls the restyle gave another field (other colours: shown again after `visibility: hidden`), or a
+        // field where they had none or none where they had one: what was typed kept, their text leaves show it (or the
+        // placeholder) in the new colours.
+        for c in &changes {
+            let n = c.node;
+            match self.page.nodes[n].field.as_deref() {
+                Some(spec) => {
+                    match self.fields.get_mut(&n) {
+                        Some(f) if f.spec == *spec => continue,
+                        Some(f) => f.spec = spec.clone(),
+                        None => {
+                            let field = Field::new(spec.clone());
+                            self.fields.insert(n, field);
+                        }
+                    }
+                    self.show_field_text(n);
+                }
+                None => {
+                    self.fields.remove(&n);
+                }
+            }
+        }
         // What is fixed or clips can change only with more than colours; the outlined nodes, only when an outline did
         // (gathering them walks every node).
         if !colours_only {
@@ -1776,6 +1824,7 @@ impl View {
             || self.transitions.active()
             || self.animations.active()
             || self.adoption.is_some()
+            || self.date_picker_settling()
     }
 
     /// Whether the window has to be drawn again for something other than transitions and animations (a scroll easing,
@@ -1791,6 +1840,7 @@ impl View {
                 && (self.bar.visibility() > 0.0 || self.max_scroll_x() > 0.0 && self.hbar.visibility() > 0.0))
             || self.frames_animating()
             || self.rasters_pending
+            || self.date_picker_settling()
     }
 
     /// When the next frame is wanted at the latest (a caret's next blink).
@@ -1834,6 +1884,7 @@ impl View {
                 let unapplied = self.page.unapplied();
                 let changes = self.page.resize(bounds.w as f64, bounds.h as f64);
                 self.restyled(changes);
+                self.restructured();
                 self.recompile_wanted |= self.page.unapplied() > unapplied;
             }
         } else if self.options.states && self.states_width != bounds.w && bounds.w > 0.0 {
@@ -2123,6 +2174,8 @@ impl View {
                 }
             }
         }
+        // An open date picker over everything.
+        self.paint_date_picker(host, list, scale);
         if sideways != 0.0 {
             // Everything drawn moves left but what stays (its ranges, in order).
             let (mut item, mut clip) = (first_item, first_clip);
@@ -3598,6 +3651,12 @@ impl View {
 
     /// A field's value changed: its text leaf shows it, in its colour.
     pub(crate) fn field_changed(&mut self, n: usize) {
+        self.show_field_text(n);
+        self.show_caret();
+    }
+
+    /// A field's text leaf showing its value (or placeholder) in its colour.
+    fn show_field_text(&mut self, n: usize) {
         let Some(field) = self.fields.get_mut(&n) else { return };
         field.changed = false;
         let Some(leaf) = field.spec.leaf else { return };
@@ -3617,7 +3676,6 @@ impl View {
             node.text_style.rgba = color;
             self.doc.text_changed(&self.page, leaf);
         }
-        self.show_caret();
     }
 
     pub(crate) fn field_max_scroll_y(&self, n: usize) -> f32 {

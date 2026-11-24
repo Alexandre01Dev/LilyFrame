@@ -115,6 +115,11 @@ impl TrueType {
     /// The advance of `c` at `size` pixels, `None` when the font has no glyph for it.
     pub fn advance(&self, c: u32, size: f64) -> Option<f64> {
         let glyph = self.glyph(c)? as usize;
+        // A default ignorable takes no room whatever the font gives it, as HarfBuzz hides it (Segoe UI Emoji's VS16 is
+        // 21.97 px wide at 16 px; a ❤️ is one heart wide in Edge): the C# TrueTypeMetrics.Advance.
+        if default_ignorable(c) {
+            return Some(0.0);
+        }
         let advance = self.advances[glyph.min(self.advances.len() - 1)];
         Some(advance as f64 * size / self.units_per_em as f64)
     }
@@ -515,4 +520,26 @@ pub fn split_face(path: &str) -> (String, usize) {
         }
     }
     (path.to_string(), 0)
+}
+
+/// Whether `c` is drawn as nothing and takes no room (Unicode's Default_Ignorable_Code_Point, as HarfBuzz hides them:
+/// joiners, variation selectors, marks of direction, tags; the soft hyphen and the Hangul fillers left out): the C#
+/// `TrueTypeMetrics.DefaultIgnorable` and the engine's `frog_font_default_ignorable`, the same list.
+pub fn default_ignorable(c: u32) -> bool {
+    matches!(
+        c,
+        0x034F
+            | 0x061C
+            | 0x17B4..=0x17B5
+            | 0x180B..=0x180F
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x206F
+            | 0xFE00..=0xFE0F
+            | 0xFEFF
+            | 0xFFF0..=0xFFF8
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0000..=0xE0FFF
+    )
 }
