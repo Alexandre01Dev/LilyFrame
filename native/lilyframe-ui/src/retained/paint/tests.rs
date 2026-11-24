@@ -10168,3 +10168,246 @@ fn a_row_wraps_each_run_of_other_children_in_an_anonymous_cell() {
     assert_eq!((at(ef).0, at(gh).0, at(gh).1), (32.0, 52.0, at(ef).1));
     assert_eq!(at(table).2, 68.0);
 }
+
+/// A size through an aspect ratio is in Chromium's layout unit, truncated as `LayoutUnit::MulDiv` does (Edge 158, as
+/// in Taffy's `absolute_aspect_ratio_fill_height`): a 100 wide block with a 3 / 2 ratio is 66.65625 high, not 66.67.
+#[test]
+fn a_size_through_an_aspect_ratio_is_truncated_to_a_64th() {
+    use crate::flex::Position;
+    let (mut document, _) = document();
+    let mut parent = sized(300.0, 300.0);
+    parent.layout.display = Display::Block;
+    parent.layout.position = Position::Static;
+    let mut block = sized(100.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.height = Length::Auto;
+    block.layout.aspect_ratio = Some(1.5);
+    let ids = apply(&mut document, &[insert(None, parent), insert(Some(0), block)], "");
+    assert_eq!(rects_of(&document, &ids)[1].3, 66.65625);
+}
+
+/// `fr` tracks get their shares in Chromium's layout unit, track by track with what the tracks before them left
+/// over, truncated to 1/64 px (Edge 158): three `1fr` columns of 200 are 4266, 4267 and 4266 64ths wide (the last
+/// 64th unused), `1fr 2fr` 4266 and 8534; written as `repeat(3, 1fr)` the same.
+#[test]
+fn fr_tracks_share_their_space_in_64ths_as_chromium() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let auto = (GridLine::Auto, GridLine::Auto);
+    for (columns, items, widths) in [
+        ("1fr 1fr 1fr", 3, vec![4266, 4267, 4266]),
+        ("repeat(3, 1fr)", 3, vec![4266, 4267, 4266]),
+        ("1fr 2fr", 2, vec![4266, 8534]),
+    ] {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let grid = grid_container(
+            &mut text,
+            200.0,
+            (0.0, 0.0),
+            &[(grid_part::TEMPLATE_COLUMNS, columns)],
+        );
+        let mut operations = vec![insert(None, grid)];
+        for _ in 0..items {
+            operations.push(insert(Some(0), grid_item(10.0, auto, auto)));
+        }
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        let actual: Vec<i64> = rects[1..].iter().map(|rect| (rect.2 * 64.0).round() as i64).collect();
+        assert_eq!(actual, widths, "{columns}");
+    }
+}
+
+/// Stretched `auto` tracks share the free space in Chromium's layout unit: 64ths divided and truncated, the 64ths
+/// left one each to the last ones (Edge 158): three auto columns stretched to 200 are 4266, 4267 and 4267 64ths
+/// wide, six 2133, 2133, 2133, 2133, 2134 and 2134.
+#[test]
+fn stretched_auto_tracks_share_the_space_in_64ths_as_chromium() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let auto = (GridLine::Auto, GridLine::Auto);
+    for (columns, items, widths) in [
+        ("auto auto auto", 3, vec![4266, 4267, 4267]),
+        ("repeat(6, auto)", 6, vec![2133, 2133, 2133, 2133, 2134, 2134]),
+    ] {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let grid = grid_container(
+            &mut text,
+            200.0,
+            (0.0, 0.0),
+            &[(grid_part::TEMPLATE_COLUMNS, columns)],
+        );
+        let mut operations = vec![insert(None, grid)];
+        for _ in 0..items {
+            operations.push(insert(Some(0), grid_item(10.0, auto, auto)));
+        }
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        let actual: Vec<i64> = rects[1..].iter().map(|rect| (rect.2 * 64.0).round() as i64).collect();
+        assert_eq!(actual, widths, "{columns}");
+    }
+}
+
+/// A centered line starts half its room in as Chromium halves its layout unit, truncated (Edge 158): "ab" and a 10 wide
+/// inline-block (26) centered in a block 41.015625 wide (15.015625 of room) start at 7.5, not 7.5078125 (as in WPT
+/// CSS2 `text-transform-bicameral-009`).
+#[test]
+fn a_centered_line_starts_half_its_room_in_truncated_to_a_64th() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    use crate::text::TextAlign;
+    let lay_out = |width: f64, style: TextStyle| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(width, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style });
+        let mut leaf = inline_level(text_leaf(Style::default(), font, &mut text, "ab"));
+        leaf.text.as_mut().unwrap().style = style;
+        let mut inline_block = Style::default();
+        inline_block.layout.display = Display::FlowRoot;
+        inline_block.layout.inline = true;
+        inline_block.layout.width = Length::Points(10.0);
+        inline_block.layout.height = Length::Points(10.0);
+        let ids = apply(
+            &mut document,
+            &[insert(None, block), insert(Some(0), leaf), insert(Some(0), inline_block)],
+            &text,
+        );
+        rects_of(&document, &ids)
+    };
+    let centered = TextStyle { align: TextAlign::Center, ..SET };
+    // The line is "ab" and a 10 wide inline-block: 26 wide in 41.015625.
+    let rects = lay_out(41.015625, centered);
+    assert_eq!(rects[2].0, 7.5 + 16.0);
+}
+
+/// A block that size containment gives a height (`contain: size`, `contain-intrinsic-size: 111px 222px`) counts in its
+/// parent's height, its margins no longer collapsing through it as an empty block's (Edge 158, WPT css-sizing
+/// `contain-intrinsic-size-001`: the body is 222 high, not 0).
+#[test]
+fn a_size_contained_block_counts_in_its_parent_s_height() {
+    use crate::flex::{contain, Position};
+    let (mut document, _) = document();
+    let mut root = sized(984.0, 600.0);
+    root.layout.display = Display::Block;
+    root.layout.position = Position::Static;
+    let mut body = Style::default();
+    body.layout.display = Display::Block;
+    let mut target = Style::default();
+    target.layout.display = Display::Block;
+    target.layout.contain = contain::SIZE;
+    target.layout.contain_intrinsic_width = Length::Points(111.0);
+    target.layout.contain_intrinsic_height = Length::Points(222.0);
+    let ids = apply(&mut document, &[insert(None, root), insert(Some(0), body), insert(Some(1), target)], "");
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[1].3, rects[2].3), (222.0, 222.0));
+}
+
+/// An absolute grid item shares no baseline: `align-self: last baseline` falls back to the end of its area, as
+/// `justify-self` already did (Edge 158, WPT css-grid `grid-abspos-staticpos-align-self-last-baseline-001`): a 6 high
+/// box in the second row (20 high, from 2) of a positioned grid sits at 16; in a 2 high row from 0, at -4.
+#[test]
+fn an_absolute_grid_item_s_last_baseline_falls_back_to_the_end() {
+    use crate::flex::{GridLine, Position};
+    use crate::retained::grid_part;
+    let line = |number: i32| GridLine::Line {
+        number,
+        named: false,
+    };
+    for (rows, expected) in [("2px 20px 2px", 16.0), ("0px 2px 0px", -4.0)] {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let mut grid = grid_container(
+            &mut text,
+            100.0,
+            (0.0, 0.0),
+            &[(grid_part::TEMPLATE_ROWS, rows)],
+        );
+        grid.layout.position = Position::Relative;
+        let mut item = grid_item(6.0, (line(1), line(2)), (line(2), line(3)));
+        item.layout.position = Position::Absolute;
+        item.layout.align_self = Align::LastBaseline;
+        let ids = apply(&mut document, &[insert(None, grid), insert(Some(0), item)], &text);
+        assert_eq!(rects_of(&document, &ids)[1].1, expected, "{rows}");
+    }
+}
+
+/// An aspect ratio transfers the cross axis's limits to the main size only when the ratio gives that size (Edge 158,
+/// WPT css-flexbox `image-as-flexitem-size-001`): a 16 x 16 image in a 40 x 40 row is 30 x 10 with `width: 30px;
+/// max-height: 10px` and 10 x 30 with `width: 10px; min-height: 30px`, as with the limits on the main axis. The
+/// measurer answers as the hosts do: a side the core fixes gives the other by the ratio.
+#[test]
+fn a_flex_item_s_ratio_transfers_limits_only_to_a_main_size_it_gives() {
+    use crate::flex::MeasureMode;
+    fn answer(request: MeasureRequest) -> flex::Size {
+        let (w, h) = (request.width, request.height);
+        let size = match (w.mode == MeasureMode::Exactly, h.mode == MeasureMode::Exactly) {
+            (true, true) => (w.size, h.size),
+            (true, false) => (w.size, w.size),
+            (false, true) => (h.size, h.size),
+            _ => (16.0, 16.0),
+        };
+        flex::Size { width: size.0, height: size.1 }
+    }
+    struct Host;
+    impl Measurer for Host {
+        fn measure(&mut self, _node: NodeId, _key: u64, request: MeasureRequest) -> Option<flex::Size> {
+            Some(answer(request))
+        }
+    }
+    let p = Length::Points;
+    // (width, height, min w, min h, max w, max h) and Edge's size.
+    for (sizes, expected) in [
+        ((Length::Auto, Length::Auto, p(30.0), p(0.0), Length::Auto, p(10.0)), (30.0, 10.0)),
+        ((Length::Auto, Length::Auto, p(0.0), p(30.0), p(10.0), Length::Auto), (10.0, 30.0)),
+        ((Length::Auto, p(10.0), p(30.0), p(0.0), Length::Auto, Length::Auto), (30.0, 10.0)),
+        ((p(30.0), Length::Auto, p(0.0), p(0.0), Length::Auto, p(10.0)), (30.0, 10.0)),
+        ((Length::Auto, p(30.0), p(0.0), p(0.0), p(10.0), Length::Auto), (10.0, 30.0)),
+        ((p(10.0), Length::Auto, p(0.0), p(30.0), Length::Auto, Length::Auto), (10.0, 30.0)),
+    ] {
+        let mut document = UiDocument::new().unwrap();
+        document.verify_measurer = Some(|_, request| answer(request));
+        let mut flexbox = sized(40.0, 40.0);
+        flexbox.layout.align_items = Align::FlexStart;
+        let mut image = Style { content: Some(1), ..Style::default() };
+        image.layout.display = Display::Block;
+        image.layout.replaced = true;
+        image.layout.aspect_ratio = Some(1.0);
+        (
+            image.layout.width,
+            image.layout.height,
+            image.layout.min_width,
+            image.layout.min_height,
+            image.layout.max_width,
+            image.layout.max_height,
+        ) = sizes;
+        let revision = document.document_revision();
+        let ids: Vec<NodeId> = document
+            .apply_batch_text(revision, &[insert(None, flexbox), insert(Some(0), image)], "", Some(&mut Host))
+            .unwrap().inserted_ids.into_iter().flatten().collect();
+        let rect = rects_of(&document, &ids)[1];
+        assert_eq!((rect.2, rect.3), expected, "{sizes:?}");
+    }
+}
+
+/// A row group's own height is a minimum for its rows (as Edge 158 lays out WPT CSS2 `height-applies-to-001`): a
+/// 96 high group with one row of "ab" makes the row and its cell 96 high.
+#[test]
+fn a_row_group_s_height_is_a_minimum_for_its_rows() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 0.0);
+    let group = tables.part(table, Display::TableRowGroup);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[group] {
+        style.layout.height = Length::Points(96.0);
+    }
+    let row = tables.part(group, Display::TableRow);
+    let cell = tables.cell(row, "ab", 0, 0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!((at(group).3, at(row).3, at(cell).3), (96.0, 96.0, 96.0));
+}

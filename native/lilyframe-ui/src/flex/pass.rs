@@ -2254,7 +2254,26 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if height == laid.height {
             return Ok(record);
         }
-        self.push_record(BoxRecord { height, ..laid })
+        let mut held = BoxRecord { height, ..laid };
+        // A box the containment gives a height no longer has its margins collapse through it: its parent counts it
+        // (Edge 158, WPT css-sizing `contain-intrinsic-size-001`: a 222 high size-contained block makes its parent
+        // 222 high, not 0 as an empty block would).
+        if height > 0.0 {
+            held.flags &= !THROUGH;
+            if held.collapse != NONE && self.ws.collapses[held.collapse as usize].through {
+                let collapse = Collapse {
+                    through: false,
+                    ..self.ws.collapses[held.collapse as usize]
+                };
+                let index = self.ws.collapses.len();
+                if index >= NONE as usize {
+                    return Err(allocation_failed());
+                }
+                self.ws.collapses.push(collapse)?;
+                held.collapse = index as u32;
+            }
+        }
+        self.push_record(held)
     }
 
     fn stretch_margins(&self, node: u32, margin: Edges) -> (f64, f64) {
@@ -3435,9 +3454,18 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // main size before its own limits do.
             let cross_reference = if row { percent_height } else { inner_width };
             let cross_extra = extra_of(&child_style, !row, inner_width);
+            // Only to a main size the ratio gives: a definite one keeps its own limits, the cross axis's limits staying
+            // there (Edge 158, WPT css-flexbox `image-as-flexitem-size-001`: a `width: 30px` image with `max-height:
+            // 10px` is 30 x 10, not 10 x 10).
+            let main_auto = if row {
+                child_style.width.is_auto()
+            } else {
+                child_style.height.is_auto()
+            };
             let (minimum, maximum) = match child_style.aspect_ratio {
                 Some(ratio)
                     if cross_force.is_none()
+                        && main_auto
                         && dimension(
                             if row {
                                 child_style.height
@@ -3707,8 +3735,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
             cross_free = 0.0;
         }
-        let (line_start, line_between) = if style.wrap == FlexWrap::NoWrap {
-            (0.0, 0.0)
+        let (line_start, mut line_between) = if style.wrap == FlexWrap::NoWrap {
+            (0.0, Diffuser::default())
         } else {
             distribution(
                 Distribute::from_content(style.align_content),
@@ -3751,7 +3779,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     container_last = Some((candidate.top, candidate.last));
                 }
             }
-            line_cursor += self.ws.lines[line].cross_size + cross_gap + line_between;
+            line_cursor += self.ws.lines[line].cross_size + cross_gap + line_between.next();
         }
         let mut container_baseline = container_baseline.map(|(_, baseline)| baseline);
         let mut container_last = container_last.map(|(_, baseline)| baseline);
@@ -4072,25 +4100,39 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     .map(|&index| factor(&self.ws.items[index as usize])),
             );
             if factor_sum < 1.0 && (initial_free * factor_sum).abs() < free.abs() {
-                free = initial_free * factor_sum;
+                // In Chromium's layout unit (`LayoutUnit(double)` truncates).
+                free = (initial_free * factor_sum * 64.0).trunc() / 64.0;
             }
-            let weight_sum = total(
+            let mut weight_sum = total(
                 self.ws
                     .unfrozen
                     .iter()
                     .map(|&index| weight(&self.ws.items[index as usize])),
             );
             let mut total_violation = 0.0;
-            for position in 0..self.ws.unfrozen.len() {
+            // As Chromium's `LineFlexer::ResolveFlexibleLengths`: from the last item to the first, each takes its
+            // fraction of the free space still left (its weight over the weights of the items up to it), rounded to
+            // 1/64 px (`LayoutUnit::FromDoubleRound`), and the first takes what is left, so the free space goes out
+            // exactly (Edge 158: six items growing in 200 are 2133, 2134, 2133, 2134, 2133 and 2133 64ths wide).
+            let mut left = free;
+            for position in (0..self.ws.unfrozen.len()).rev() {
                 let index = self.ws.unfrozen[position] as usize;
                 let item_weight = weight(&self.ws.items[index]);
-                let item = &mut self.ws.items[index];
-                let proposed = item.basis
-                    + if weight_sum > 0.0 {
-                        free * item_weight / weight_sum
+                let fraction = item_weight / weight_sum;
+                let extra = if fraction == 1.0 {
+                    left
+                } else {
+                    let extra = left * fraction;
+                    if extra.is_finite() {
+                        (extra * 64.0).round() / 64.0
                     } else {
                         0.0
-                    };
+                    }
+                };
+                left -= extra;
+                weight_sum -= item_weight;
+                let item = &mut self.ws.items[index];
+                let proposed = item.basis + extra;
                 item.target = item.clamp(proposed);
                 item.violation = item.target - proposed;
                 total_violation += item.violation;
@@ -4174,7 +4216,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
             free = 0.0;
         }
-        let (start_offset, between) = distribution(
+        let (start_offset, mut between) = distribution(
             Distribute::from_justify(parent.justify_content),
             free,
             count as usize,
@@ -4328,7 +4370,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     self.ws.results[result_base + item.index as usize],
                 ));
             }
-            cursor += item.target + end_edge(margins, row, reverse) + gap + between;
+            cursor += item.target + end_edge(margins, row, reverse) + gap + between.next();
         }
         let baseline = if baseline_items {
             shared_baseline
@@ -5571,21 +5613,74 @@ impl Distribute {
 
 /// Where the first item or line starts and the extra space between neighbours. Negative free space falls back as
 /// CSS Box Alignment says: space-between to start, space-around and space-evenly to *safe* center, which overflows
-/// to start, as Chromium does. The shares are in Chromium's layout unit ([`unit_div`]): Edge 158 starts three 40 high
-/// rows of a 200 high grid with space-around at 13.328125, not 13.33.
-fn distribution(alignment: Distribute, free: f64, count: usize) -> (f64, f64) {
+/// to start, as Chromium does. In Chromium's layout unit, as its flex layout shares them
+/// (`InitialContentPositionOffset`, `ContentDistributionSpace`): the start a `LayoutUnit` divided by a whole number
+/// ([`unit_div`]), the spaces between a [`Diffuser`] (Edge 158: three 20 wide items with space-around in 200 start at
+/// 1493 64ths, then 2987 and 2986 64ths apart).
+fn distribution(alignment: Distribute, free: f64, count: usize) -> (f64, Diffuser) {
+    let none = Diffuser::default();
+    let between = |steps: usize| {
+        if free > 0.0 && count > 1 {
+            Diffuser::new(free, steps)
+        } else {
+            none
+        }
+    };
     match alignment {
-        Distribute::End => (free, 0.0),
-        Distribute::Center => (unit_div(free, 2), 0.0),
-        Distribute::Between if free > 0.0 && count > 1 => (0.0, unit_div(free, count - 1)),
+        Distribute::End => (free, none),
+        Distribute::Center => (unit_div(free, 2), none),
+        Distribute::Between if free > 0.0 && count > 1 => (0.0, between(count - 1)),
         Distribute::Around if free > 0.0 && count > 0 => {
-            (unit_div(free, 2 * count), unit_div(free, count))
+            (unit_div(free, 2 * count), between(count))
         }
         Distribute::Evenly if free > 0.0 && count > 0 => {
-            (unit_div(free, count + 1), unit_div(free, count + 1))
+            (unit_div(free, count + 1), between(count + 1))
         }
-        Distribute::Around | Distribute::Evenly if free > 0.0 => (unit_div(free, 2), 0.0),
-        _ => (0.0, 0.0),
+        Distribute::Around | Distribute::Evenly if free > 0.0 => (unit_div(free, 2), none),
+        _ => (0.0, none),
+    }
+}
+
+/// Chromium's `LayoutUnitDiffuser`: `total` shared out over `count` steps in 1/64 px, step `i` being
+/// round(total · i / count) − round(total · (i − 1) / count) in 64ths, so that the steps add up to `total` exactly.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Diffuser {
+    total: i64,
+    count: i64,
+    step: i64,
+}
+
+impl Diffuser {
+    fn new(total: f64, count: usize) -> Diffuser {
+        Diffuser {
+            total: if total.is_finite() { (total * 64.0).round() as i64 } else { 0 },
+            count: count.max(1) as i64,
+            step: 0,
+        }
+    }
+
+    /// round(total · step / count), half up, in 64ths.
+    fn at(&self, step: i64) -> i64 {
+        (2 * self.total * step + self.count).div_euclid(2 * self.count)
+    }
+
+    /// The next step, in px.
+    pub(super) fn next(&mut self) -> f64 {
+        if self.total == 0 {
+            return 0.0;
+        }
+        let from = self.at(self.step);
+        self.step += 1;
+        (self.at(self.step) - from) as f64 / 64.0
+    }
+
+    /// The steps' size as one share: the total divided and truncated (for the grid, which does not diffuse).
+    pub(super) fn share(&self) -> f64 {
+        if self.total == 0 {
+            0.0
+        } else {
+            (self.total / self.count) as f64 / 64.0
+        }
     }
 }
 
@@ -5675,8 +5770,10 @@ fn static_position(
                 _ => 0.0,
             }
         } else {
+            // The same in the block axis (Edge 158, WPT css-grid `grid-abspos-staticpos-align-self-last-baseline-001`:
+            // at the area's end, past its start in an area smaller than the box).
             match alignment(parent, child) {
-                Align::FlexEnd => free,
+                Align::FlexEnd | Align::LastBaseline => free,
                 Align::Center => unit_div(free, 2),
                 _ => 0.0,
             }
@@ -5970,6 +6067,9 @@ fn clamp_dimension(
     f64::max(minimum, f64::min(value, maximum))
 }
 
+/// `size` (a width when `from_width`, else a height) through the aspect `ratio` to the other axis, in the box's
+/// `sizing` (`from_extra` and `to_extra` its borders and padding on each axis). The result is in Chromium's layout
+/// unit, truncated as `LayoutUnit::MulDiv` truncates (Edge 158: a 100 wide box with a 3 / 2 ratio is 66.65625 high).
 fn transfer(
     size: f64,
     from_extra: f64,
@@ -5988,6 +6088,11 @@ fn transfer(
         input / ratio
     } else {
         input * ratio
+    };
+    let output = if output.is_finite() {
+        (output * 64.0 + 1e-6).trunc() / 64.0
+    } else {
+        output
     };
     f64::max(to_extra, output + if content_box { to_extra } else { 0.0 })
 }

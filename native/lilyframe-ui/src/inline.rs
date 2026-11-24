@@ -1486,7 +1486,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                 _ if room <= 0.0 || !room.is_finite() => (0.0, 0.0),
                 TextAlign::Start => (0.0, 0.0),
                 TextAlign::End => (room, 0.0),
-                TextAlign::Center => (room / 2.0, 0.0),
+                TextAlign::Center => (text::half_unit(room), 0.0),
                 TextAlign::Justify if !last && line.spaces > 0 => (0.0, room / line.spaces as f64),
                 TextAlign::Justify => (0.0, 0.0),
             };

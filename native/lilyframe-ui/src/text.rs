@@ -50,6 +50,16 @@ pub(crate) fn ceil_unit(value: f64) -> f64 {
 /// 18ch text, 197.9375 rounded, on an 18ch line truncated to 197.921875).
 pub(crate) const UNIT: f64 = 1.0 / 64.0;
 
+/// Half of `room` as Chromium halves its layout unit (`LayoutUnit / 2`): its 64ths, rounded to the nearest first,
+/// halved and truncated toward zero. A centered line starts that far in (in WPT CSS2 `text-transform-bicameral-009`,
+/// Edge 158 puts a span of a centered line at 54.59375, where the exact half put it at 54.6015625).
+pub(crate) fn half_unit(room: f64) -> f64 {
+    if !room.is_finite() {
+        return room / 2.0;
+    }
+    ((room * 64.0).round() / 2.0).trunc() / 64.0
+}
+
 /// A font's line metrics at its pixel size, as FreeType reports them (FrogEngine's `font_get_metrics`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FontMetrics {
@@ -868,7 +878,7 @@ impl<'a> Setter<'a> {
             _ if room <= 0.0 => (0.0, 0.0),
             TextAlign::Start => (0.0, 0.0),
             TextAlign::End => (room, 0.0),
-            TextAlign::Center => (room / 2.0, 0.0),
+            TextAlign::Center => (half_unit(room), 0.0),
             TextAlign::Justify if justifiable && spaces > 0 => (0.0, room / spaces as f64),
             TextAlign::Justify => (0.0, 0.0),
         }

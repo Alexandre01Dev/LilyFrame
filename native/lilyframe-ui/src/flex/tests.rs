@@ -3268,3 +3268,53 @@ fn text_wider_than_its_box_gives_an_auto_scroll_container_a_scrollbar() {
         );
     }
 }
+
+/// Growing items take their shares as Chromium's `LineFlexer` does, from the last to the first, each its fraction of
+/// the free space still left rounded to 1/64 px, the first what is left (Edge 158): six items growing in 200 are 2133,
+/// 2134, 2133, 2134, 2133 and 2133 64ths wide, seven 1828, 1829, 1828, 1829, 1828, 1829 and 1829; the free space is
+/// shared out exactly.
+#[test]
+fn growing_items_share_the_free_space_in_64ths_as_chromium() {
+    for (count, widths) in [
+        (6, vec![2133, 2134, 2133, 2134, 2133, 2133]),
+        (7, vec![1828, 1829, 1828, 1829, 1828, 1829, 1829]),
+    ] {
+        let item = leaf(0.0, 10.0, Style { grow: 1.0, ..Style::default() });
+        let (layout, ids) = flex(container(200.0, 10.0), &vec![item; count]);
+        let actual: Vec<i64> = ids
+            .iter()
+            .map(|&id| (bounds(&layout, id).width * 64.0).round() as i64)
+            .collect();
+        assert_eq!(actual, widths);
+        equal(200.0, ids.iter().map(|&id| bounds(&layout, id).width).sum());
+    }
+}
+
+/// The spaces between items are diffused in 64ths of a pixel, as Chromium's `LayoutUnitDiffuser` shares them (Edge
+/// 158): three 20 wide items with `space-around` in 200 start at 1493, 5760 and 10026 64ths (the start a 64th short
+/// of a sixth of the free space, the spaces 2987 and 2986 64ths); seven with `space-between` in 201 at 0, 1931, 3861,
+/// 5792, 7723, 9653 and 11584.
+#[test]
+fn the_spaces_between_items_are_diffused_in_64ths_as_chromium() {
+    for (justify, width, count, starts) in [
+        (JustifyContent::SpaceAround, 200.0, 3, vec![1493, 5760, 10026]),
+        (
+            JustifyContent::SpaceBetween,
+            201.0,
+            7,
+            vec![0, 1931, 3861, 5792, 7723, 9653, 11584],
+        ),
+    ] {
+        let root = Style {
+            justify_content: justify,
+            ..container(width, 10.0)
+        };
+        let item = leaf(20.0, 10.0, Style::default());
+        let (layout, ids) = flex(root, &vec![item; count]);
+        let actual: Vec<i64> = ids
+            .iter()
+            .map(|&id| (bounds(&layout, id).x * 64.0).round() as i64)
+            .collect();
+        assert_eq!(actual, starts);
+    }
+}
