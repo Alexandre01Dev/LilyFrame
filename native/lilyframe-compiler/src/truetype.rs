@@ -38,20 +38,52 @@ fn u32_at(d: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_be_bytes(d.get(at..at + 4)?.try_into().ok()?))
 }
 
+/// A font file and the face in it (the C# `TrueTypeMetrics.SplitFace`): a collection's face is named by its file and its
+/// index there, `C:\Windows\Fonts\msyh.ttc#1` (as the engine's font_load takes it); a plain path is face 0.
+pub fn split_face(path: &str) -> (&str, usize) {
+    if let Some(hash) = path.rfind('#') {
+        let digits = &path[hash + 1..];
+        if (1..=4).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()) {
+            return (&path[..hash], digits.parse().unwrap());
+        }
+    }
+    (path, 0)
+}
+
+/// A glyph code point's glyph: U+100000 + n names glyph n (MathML's glyph variants, which no code point maps to: the
+/// engine draws them so); None for any other code point (the C# `TrueTypeMetrics.GlyphCodePoint`).
+pub fn glyph_code_point(c: u32) -> Option<u32> {
+    (0x100000..=0x10FFFD).contains(&c).then(|| c - 0x100000)
+}
+
 impl TrueType {
+    /// A font file, or a collection's face as `path#index`.
     pub fn load(path: &str) -> Option<TrueType> {
-        Self::parse(&std::fs::read(path).ok()?)
+        let (file, face) = split_face(path);
+        Self::parse_face(&std::fs::read(file).ok()?, face)
     }
 
     pub fn parse(font: &[u8]) -> Option<TrueType> {
-        let version = u32_at(font, 0)?;
+        Self::parse_face(font, 0)
+    }
+
+    /// A single font, or face `face` of a collection ('ttcf').
+    pub fn parse_face(font: &[u8], face: usize) -> Option<TrueType> {
+        let mut at = 0usize;
+        if font.len() >= 12 && u32_at(font, 0)? == 0x7474_6366 {
+            if face >= u32_at(font, 8)? as usize || 12 + 4 * face + 4 > font.len() {
+                return None;
+            }
+            at = u32_at(font, 12 + 4 * face)? as usize;
+        }
+        let version = u32_at(font, at)?;
         if !matches!(version, 0x0001_0000 | 0x7472_7565 | 0x4F54_544F) {
             return None;
         }
-        let count = u16_at(font, 4)? as usize;
+        let count = u16_at(font, at + 4)? as usize;
         let mut tables: HashMap<[u8; 4], (usize, usize)> = HashMap::new();
         for i in 0..count {
-            let record = 12 + 16 * i;
+            let record = at + 12 + 16 * i;
             let tag: [u8; 4] = font.get(record..record + 4)?.try_into().ok()?;
             tables.insert(tag, (u32_at(font, record + 8)? as usize, u32_at(font, record + 12)? as usize));
         }
@@ -89,17 +121,22 @@ impl TrueType {
         Some(TrueType { units_per_em, advances, glyphs: character_map(table(b"cmap")?)?, vertical, kerning })
     }
 
+    /// Whether the font maps `c` to a glyph (glyph 0, "missing", does not count); a glyph code point names one.
     pub fn has(&self, c: u32) -> bool {
-        self.glyphs.get(&c).is_some_and(|&g| g != 0)
+        glyph_code_point(c).is_some() || self.glyphs.get(&c).is_some_and(|&g| g != 0)
     }
 
+    /// The glyph the character map gives `c` (not a glyph code point's: kerning reads characters).
     pub fn glyph(&self, c: u32) -> Option<u32> {
         self.glyphs.get(&c).copied().filter(|&g| g != 0)
     }
 
-    /// The advance of `c` at `size` pixels, `None` when the font has no glyph for it.
+    /// The advance of `c` at `size` pixels, `None` when the font has no glyph for it; a glyph code point's glyph's.
     pub fn advance(&self, c: u32, size: f64) -> Option<f64> {
-        let glyph = self.glyph(c)? as usize;
+        let glyph = match glyph_code_point(c) {
+            Some(named) => named,
+            None => self.glyph(c)?,
+        } as usize;
         let advance = self.advances[glyph.min(self.advances.len() - 1)];
         Some(advance as f64 * size / self.units_per_em as f64)
     }
