@@ -1,0 +1,11 @@
+[package]
+name = "lilyframe_svg"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "LilyFrame's SVG engine: SVG images and inline svg drawn to RGBA as Edge draws them, shared by every host (FrogLight links it, the core exports it to the C# host as lf_svg_*). No dependency."
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
