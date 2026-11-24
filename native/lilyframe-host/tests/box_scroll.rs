@@ -186,19 +186,13 @@ fn the_users_scrolling_reaches_the_scripts_once_a_frame_and_theirs_goes_as_far_a
     std::fs::write(dir.join("index.html"), PAGE).unwrap();
     let folder = dir.to_string_lossy().into_owned();
     let options = ViewOptions { behavior: ScrollBehavior { lines_per_notch: Some(3), ..ScrollBehavior::instant() }, ..ViewOptions::default() };
-    let mut opened = lilyframe_host::open_site(&folder, "index.html", 800.0, 600.0, Some(options)).unwrap();
+    let mut opened = lilyframe_host::open_site(&folder, "index.html", 800.0, 600.0, Some(options.clone())).unwrap();
     let view = &mut opened.view;
     draw(view);
     // The box is the DOM's element 5 (its host id).
     let b = node(view, "box");
-    let dom = lilyframe_host::scripts::Dom {
-        href: "file:///index.html".into(),
-        document: r##"{"i":0,"t":"#document","a":{},"c":[]}"##.into(),
-        map: vec![(5, b as i32)],
-        sources: Default::default(),
-    };
     let mut world = ScrollWorld::default();
-    let mut scripts = lilyframe_host::scripts::Scripts::start(&mut world, view, &dom, &[], (800.0, 600.0));
+    let mut scripts = lilyframe_host::scripts::Scripts::start(&mut world, view, &dom_of(b), &[], (800.0, 600.0));
     scripts.frame(&mut world, view);
     assert!(world.scrolled.is_empty(), "nothing scrolled, nothing said: {:?}", world.scrolled);
 
@@ -224,5 +218,32 @@ fn the_users_scrolling_reaches_the_scripts_once_a_frame_and_theirs_goes_as_far_a
     assert_eq!(world.answers, [format!("[0,{}]", view.max_scroll_y() as f64), format!("[0,{}]", end.y), "[0,0]".to_string()]);
     scripts.frame(&mut world, view);
     assert_eq!(world.scrolled.len(), 1, "{:?}", world.scrolled);
+
+    // Scripts started before the page's first frame (an iframe's): what they ask is kept without an answer, scrolled
+    // at the first frame (the box as far as it goes) and reported then.
+    let mut opened = lilyframe_host::open_site(&folder, "index.html", 800.0, 600.0, Some(options)).unwrap();
+    let view = &mut opened.view;
+    let b = node(view, "box");
+    let mut world = ScrollWorld::default();
+    let mut scripts = lilyframe_host::scripts::Scripts::start(&mut world, view, &dom_of(b), &[], (800.0, 600.0));
+    scripts.call_function(&mut world, view, "scroll.test", "[null,0,500]");
+    scripts.call_function(&mut world, view, "scroll.test", "[5,0,1000]");
+    assert_eq!(world.answers, ["", ""]);
+    draw(view);
+    assert_eq!(view.scroll_y(), 500.0);
+    let end = view.doc.scroll_state(b).unwrap().y;
+    assert!((end - 300.0).abs() < 1e-3, "{end}");
+    scripts.frame(&mut world, view);
+    assert_eq!(world.scrolled, [format!("[[null,0,500],[5,0,{end}]]")]);
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A DOM whose element 5 is node `b`.
+fn dom_of(b: usize) -> lilyframe_host::scripts::Dom {
+    lilyframe_host::scripts::Dom {
+        href: "file:///index.html".into(),
+        document: r##"{"i":0,"t":"#document","a":{},"c":[]}"##.into(),
+        map: vec![(5, b as i32)],
+        sources: Default::default(),
+    }
 }

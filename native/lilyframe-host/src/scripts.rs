@@ -299,6 +299,14 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let a = json::parse(arg)?;
             let v = a.array();
             let (x, y) = (v.get(1)?.num()?, v.get(2)?.num()?);
+            // Before the page is first laid out (an iframe's scripts start with its view): where it asked, kept and
+            // scrolled at the first frame, then reported; no answer meanwhile (the bridge keeps what it asked).
+            let laid_out = view.frames > 0;
+            if v.first()?.is_null() && !laid_out {
+                view.scroll_x = (x as f32).max(0.0);
+                view.set_scroll_y(y as f32);
+                return None;
+            }
             if v.first()?.is_null() {
                 view.set_scroll_x(x as f32);
                 view.set_scroll_y((y as f32).clamp(0.0, view.max_scroll_y()));
@@ -307,6 +315,10 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             }
             // An element without a box, or one that does not scroll: where it is, at 0.
             let Some(&node) = v.first()?.int().and_then(|id| data.element_node.get(&(id as i32))) else { return Some("[0,0]".into()) };
+            if !laid_out {
+                view.script_box_scrolls.push((node, x, y));
+                return None;
+            }
             let Some(state) = view.doc.scroll(node, x, y) else { return Some("[0,0]".into()) };
             view.doc.scrolled.retain(|&m| m != node);
             Some(format!("[{},{}]", state.x, state.y))
