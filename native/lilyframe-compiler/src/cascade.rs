@@ -86,7 +86,7 @@ pub struct CascadeSeed {
     /// The cascade's state after each input.
     states: Vec<SheetState>,
     entries: Vec<Rc<Entry>>,
-    font_faces: Vec<(String, String)>,
+    font_faces: Vec<(String, Vec<String>)>,
     index: Option<Rc<RuleIndex>>,
     stateful: Option<Rc<RuleIndex>>,
     conditional: Option<Rc<RuleIndex>>,
@@ -131,8 +131,8 @@ pub struct Cascade {
     /// descriptors as written (the C# `CounterStyles`).
     pub counter_styles: Vec<(String, Vec<crate::css_parser::Declaration>)>,
     /// The style sheets' @font-face fonts: (face as the platform's are named, e.g. "codicon" or "inter bold italic",
-    /// the file's address as the sheet wrote it, rebased to the site's root).
-    pub font_faces: Vec<(String, String)>,
+    /// its sources' addresses in order, as the sheet wrote them, rebased to the site's root).
+    pub font_faces: Vec<(String, Vec<String>)>,
 }
 
 /// What a change on an element can restyle under it (`Cascade::invalidation`): every element (`all`), or those of
@@ -514,9 +514,8 @@ impl Cascade {
     }
 
     /// An @font-face rule: its family, weight and style named as the platform's faces are, and its first TrueType,
-    /// OpenType or WOFF 1.0 source, its CSS escapes read (VS Code's `CSS.escape`d `file\:\/\/\/…`): a WOFF is decoded
-    /// to its sfnt when the site's faces are registered (`woff::font_file`); a WOFF 2.0 the host cannot read is passed
-    /// over.
+    /// OpenType, WOFF 1.0 or WOFF 2.0 source, its CSS escapes read (VS Code's `CSS.escape`d `file\:\/\/\/…`): a WOFF
+    /// is decoded to its sfnt when the site's faces are registered (`woff::font_file`).
     fn font_face(&mut self, declarations: &[crate::css_parser::Declaration]) {
         let value = |name: &str| declarations.iter().rev().find(|d| d.property == name).map(|d| d.value.trim().to_string());
         let Some(family) = value("font-family") else { return };
@@ -530,7 +529,9 @@ impl Cascade {
             })
             .unwrap_or(400);
         let italic = value("font-style").is_some_and(|s| s.starts_with("italic") || s.starts_with("oblique"));
-        let mut file = None;
+        // Every source of a format the host reads, in order: the first that loads is the face's (as a browser falls
+        // back to the next source when one fails).
+        let mut files = Vec::new();
         for part in src.split(',') {
             let part = part.trim();
             let Some(open) = part.find("url(") else { continue };
@@ -539,9 +540,9 @@ impl Cascade {
             let format = part.to_ascii_lowercase();
             let lower = address.to_ascii_lowercase();
             let path = lower.split(['?', '#']).next().unwrap_or("");
-            // Its format() by its exact name: truetype, opentype (their -variations too) or woff (WOFF 1.0, not woff2);
-            // embedded-opentype (an .eot, which only names "opentype" inside it), svg and woff2 are not read. Without
-            // format(), by its file's extension: .ttf, .otf or .woff (the C# host's CssCascade).
+            // Its format() by its exact name: truetype, opentype, woff (WOFF 1.0) or woff2 (WOFF 2.0), their -variations
+            // too; embedded-opentype (an .eot, which only names "opentype" inside it) and svg are not read. Without
+            // format(), by its file's extension: .ttf, .otf, .woff or .woff2 (the C# host's CssCascade).
             let named = format.find("format(").map(|at| {
                 let rest = &format[at + 7..];
                 rest[..rest.find(')').unwrap_or(rest.len())].trim().trim_matches(['"', '\'']).trim().to_string()
@@ -549,19 +550,21 @@ impl Cascade {
             let readable = match &named {
                 Some(name) => matches!(
                     name.as_str(),
-                    "truetype" | "opentype" | "truetype-variations" | "opentype-variations" | "woff" | "woff-variations"
+                    "truetype" | "opentype" | "truetype-variations" | "opentype-variations" | "woff" | "woff-variations" | "woff2"
+                        | "woff2-variations"
                 ),
-                None => path.ends_with(".ttf") || path.ends_with(".otf") || path.ends_with(".woff"),
+                None => path.ends_with(".ttf") || path.ends_with(".otf") || path.ends_with(".woff") || path.ends_with(".woff2"),
             };
             if readable {
-                file = Some(address);
-                break;
+                files.push(address);
             }
         }
-        let Some(file) = file else { return };
+        if files.is_empty() {
+            return;
+        }
         let face = format!("{family}{}{}", if weight >= 600 { " bold" } else { "" }, if italic { " italic" } else { "" });
         if !self.font_faces.iter().any(|(f, _)| *f == face) {
-            self.font_faces.push((face, file));
+            self.font_faces.push((face, files));
         }
     }
 

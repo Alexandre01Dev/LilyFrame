@@ -16,10 +16,32 @@ pub enum Length {
     MaxContent,
     FitContent,
     Stretch,
+    /// `calc()` of a length and a percentage (CSS Values 4 §10.1, document ABI 41), as Chromium keeps it
+    /// (`PixelsAndPercent`, both floats): `px` plus `percent` (0–100) of the same reference as [`Length::Percent`];
+    /// below 0 it is 0 for a property that takes no negative value (`nonnegative`: sizes, gaps, padding), as
+    /// `CalculationValue::Evaluate` clamps it.
+    Calc { px: f32, percent: f32, nonnegative: bool },
 }
 
 impl Length {
     pub const ZERO: Length = Length::Points(0.0);
+
+    /// Whether it refers to its reference (a percentage, or a `calc()` with one): indefinite without it.
+    pub(crate) fn has_percent(self) -> bool {
+        match self {
+            Length::Percent(_) => true,
+            Length::Calc { percent, .. } => percent != 0.0,
+            _ => false,
+        }
+    }
+
+    /// The same length for a property that takes no negative value.
+    pub(crate) fn non_negative(self) -> Length {
+        match self {
+            Length::Calc { px, percent, .. } => Length::Calc { px, percent, nonnegative: true },
+            other => other,
+        }
+    }
 
     pub fn is_auto(self) -> bool {
         matches!(self, Length::Auto)
@@ -33,10 +55,12 @@ impl Length {
         )
     }
 
-    /// The number carried by the length; `Auto` carries 0, as in C#.
+    /// The number carried by the length; `Auto` carries 0, as in C#. A `calc()` carries the size of its parts (0 when
+    /// both are, never negative; not finite when one is not).
     pub(crate) fn value(self) -> f64 {
         match self {
             Length::Points(value) | Length::Percent(value) => value,
+            Length::Calc { px, percent, .. } => f64::from(px.abs()) + f64::from(percent.abs()),
             _ => 0.0,
         }
     }
@@ -48,6 +72,15 @@ impl Length {
             Length::Points(value) => Some(layout_unit(value)),
             Length::Percent(value) => reference
                 .map(|reference| layout_unit(f64::from(reference as f32 * value as f32 / 100.0))),
+            // `Pixels() + Percent() / 100 * max_value` in floats, clamped at 0 for a non-negative property.
+            Length::Calc { px, percent, nonnegative } => {
+                let value = if percent == 0.0 {
+                    px
+                } else {
+                    px + percent / 100.0 * reference? as f32
+                };
+                Some(layout_unit(f64::from(if nonnegative { value.max(0.0) } else { value })))
+            }
             // Auto, or a keyword the layout sizes itself.
             _ => None,
         }
@@ -127,6 +160,16 @@ impl EdgeLengths {
 
     pub(crate) fn lengths(&self) -> [Length; 4] {
         [self.left, self.top, self.right, self.bottom]
+    }
+
+    /// The same edges for a property that takes no negative value (padding).
+    pub(crate) fn non_negative(self) -> EdgeLengths {
+        EdgeLengths {
+            left: self.left.non_negative(),
+            top: self.top.non_negative(),
+            right: self.right.non_negative(),
+            bottom: self.bottom.non_negative(),
+        }
     }
 }
 
@@ -659,6 +702,11 @@ impl Style {
             match value {
                 Length::Points(value) => Length::Points(zero(value)),
                 Length::Percent(value) => Length::Percent(zero(value)),
+                Length::Calc { px, percent, nonnegative } => Length::Calc {
+                    px: if px == 0.0 { 0.0 } else { px },
+                    percent: if percent == 0.0 { 0.0 } else { percent },
+                    nonnegative,
+                },
                 other => other,
             }
         }

@@ -1,6 +1,7 @@
 //! A site's own fonts (@font-face): a WOFF 1.0 source is decoded to its sfnt in the cache and that file is the face's
 //! (measured, given to the host and to a bundle's FACE section); its address may be a `file:` URL into the site
-//! escaped as VS Code's `CSS.escape` writes it; a WOFF 2.0 source is passed over for the next one.
+//! escaped as VS Code's `CSS.escape` writes it; a source that does not decode gives way to the next one; a WOFF 2.0
+//! (KaTeX's, when it is on this machine) measures as its TrueType file does.
 use lilyframe_compiler::site::{compile_site, desktop_options, face_file, text_width};
 
 /// A TrueType file packed as a WOFF 1.0 whose tables are all stored (compressed length = original length).
@@ -50,18 +51,21 @@ fn a_file_url_names_its_path() {
 fn a_woff_source_is_drawn_from_its_decoded_sfnt() {
     let arial = r"C:\Windows\Fonts\arial.ttf";
     let Ok(sfnt) = std::fs::read(arial) else { return };
+    let _cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let folder = std::env::temp_dir().join(format!("lilyframe-site-fonts-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(folder.join("fonts")).unwrap();
     let woff = stored_woff(&sfnt);
     std::fs::write(folder.join("fonts").join("icons.woff"), &woff).unwrap();
     std::fs::write(folder.join("fonts").join("icons.woff2"), b"wOF2 not read").unwrap();
+    // An .eot (Font Awesome's first source): never a face, whatever "opentype" its format names.
+    std::fs::write(folder.join("fonts").join("icons.eot"), [0x10u8, 0x20, 0, 0, 1, 0, 2, 0]).unwrap();
     let root = folder.to_string_lossy().replace('\\', "/");
     // VS Code's address: its drive in lower case, every character escaped.
     let url = format!("file:///{}{}/fonts/icons.woff", root[..1].to_ascii_lowercase(), &root[1..]);
     let html = format!(
         "<!DOCTYPE html><html><head><style>\n\
-         @font-face {{ src: url('fonts/icons.woff2') format('woff2'), url('{}') format('woff'); font-family: 'Lily Icons'; font-weight: normal; font-style: normal; }}\n\
+         @font-face {{ src: url('fonts/icons.eot?#iefix') format('embedded-opentype'), url('fonts/icons.woff2') format('woff2'), url('{}') format('woff'); font-family: 'Lily Icons'; font-weight: normal; font-style: normal; }}\n\
          @font-face {{ font-family: Plain; src: url(fonts/icons.woff); }}\n\
          .i {{ font-family: 'Lily Icons', serif; font-size: 16px; }}\n\
          .p {{ font-family: Plain; font-size: 16px; }}\n\
@@ -69,7 +73,7 @@ fn a_woff_source_is_drawn_from_its_decoded_sfnt() {
         css_escape(&url)
     );
     std::fs::write(folder.join("index.html"), html).unwrap();
-    // SAFETY: the only test in this binary.
+    // SAFETY: the tests that set it hold CACHE.
     unsafe { std::env::set_var("LILYFRAME_CACHE", folder.join("cache")) };
     let page = compile_site(&folder.to_string_lossy(), "index.html", desktop_options(800.0, 600.0)).unwrap();
     for (id, face) in [("t", "lily icons"), ("u", "plain")] {
@@ -85,3 +89,45 @@ fn a_woff_source_is_drawn_from_its_decoded_sfnt() {
     unsafe { std::env::remove_var("LILYFRAME_CACHE") };
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+#[test]
+fn a_woff2_source_measures_as_its_truetype_file() {
+    let katex = r"C:\Users\Alexandre\RiderProjects\VsCompiled\node_modules\katex\dist\fonts";
+    let (Ok(woff2), Ok(ttf)) = (std::fs::read(format!(r"{katex}\KaTeX_Main-Regular.woff2")), std::fs::read(format!(r"{katex}\KaTeX_Main-Regular.ttf"))) else {
+        return;
+    };
+    let _cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let folder = std::env::temp_dir().join(format!("lilyframe-site-woff2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(folder.join("fonts")).unwrap();
+    std::fs::write(folder.join("fonts").join("main.woff2"), &woff2).unwrap();
+    std::fs::write(folder.join("fonts").join("main.ttf"), &ttf).unwrap();
+    std::fs::write(
+        folder.join("index.html"),
+        "<!DOCTYPE html><html><head><style>\n\
+         @font-face { font-family: KaTeX_Main; src: url(fonts/main.woff2) format('woff2'), url(fonts/missing.woff) format('woff'); }\n\
+         @font-face { font-family: KaTeX_TTF; src: url(fonts/main.ttf) format('truetype'); }\n\
+         .w { font-family: KaTeX_Main; font-size: 16px; } .t { font-family: KaTeX_TTF; font-size: 16px; }\n\
+         </style></head><body><span class=\"w\" id=\"w\">Integral of x</span><span class=\"t\" id=\"t\">Integral of x</span></body></html>",
+    )
+    .unwrap();
+    // SAFETY: the tests that set it hold CACHE.
+    unsafe { std::env::set_var("LILYFRAME_CACHE", folder.join("cache")) };
+    let page = compile_site(&folder.to_string_lossy(), "index.html", desktop_options(800.0, 600.0)).unwrap();
+    for (id, face) in [("w", "katex_main"), ("t", "katex_ttf")] {
+        let span = page.tree.nodes.iter().position(|n| n.name.as_deref() == Some(id)).expect("the span");
+        let text = page.tree.nodes.iter().find(|n| n.parent == Some(span) && n.text.is_some()).expect("its text");
+        assert_eq!(text.text_style.face.as_deref(), Some(face), "{id}");
+    }
+    let file = face_file("katex_main").expect("the WOFF 2.0's sfnt");
+    assert!(file.ends_with(&lilyframe_compiler::woff::cache_name(&woff2)), "{file}");
+    assert_eq!(std::fs::read(&file).unwrap(), lilyframe_compiler::woff2::to_sfnt(&woff2).unwrap());
+    for text in ["Integral of x", "AVAWAY fi", "0123456789"] {
+        assert_eq!(text_width("katex_main", 16.0, text), text_width("katex_ttf", 16.0, text), "{text}");
+    }
+    unsafe { std::env::remove_var("LILYFRAME_CACHE") };
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// Held by the tests that set LILYFRAME_CACHE (the process's environment).
+static CACHE: std::sync::Mutex<()> = std::sync::Mutex::new(());

@@ -5,8 +5,22 @@
 #include "lilyjs.h"
 #include "quickjs.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/*
+ * LILYJS_BELLARD: Fabrice Bellard's QuickJS instead of quickjs-ng (build.rs, feature bellard). Its API is ng's but for
+ * a few calls; what ng has and it has not here: LilyFrame's lazy function bodies (a function's body read on its first
+ * call; here the whole script is read), a module read under another name (here under the name it was compiled with),
+ * the DOMException intrinsic (the DOM's script defines one). Its envelopes say so: an ng envelope is refused.
+ */
+#ifdef LILYJS_BELLARD
+#  define JS_GetVersion() ("bellard " CONFIG_VERSION)
+#  define LILYJS_ENGINE_FIELD ("b" CONFIG_VERSION "+lf2")
+#  define JS_IsError(value) JS_IsError(ctx, value)
+#  define JS_IsPromise(value) (JS_PromiseState(js->ctx, value) >= 0)
+#endif
 
 #if defined(_WIN32)
 #  define WIN32_LEAN_AND_MEAN
@@ -134,7 +148,11 @@ static uint64_t get64(const uint8_t *p)
 static void engine_field(uint8_t field[16])
 {
     char version[32];
+#ifdef LILYJS_ENGINE_FIELD
+    snprintf(version, sizeof version, "%s", LILYJS_ENGINE_FIELD);
+#else
     snprintf(version, sizeof version, "%s+lf2", JS_GetVersion());
+#endif
     size_t n = strlen(version);
     memset(field, 0, 16);
     memcpy(field, version, n < 15 ? n : 15);
@@ -188,11 +206,15 @@ static int open_envelope(const uint8_t *data, size_t length, const uint8_t **pay
 static JSValue run_payload(JSContext *ctx, const uint8_t *payload, size_t length, uint32_t flags, payload_block *kept)
 {
     JSValue function;
+#ifndef LILYJS_BELLARD
     if (kept) {
         /* the world keeps it: the functions under the script's own are read on their first call */
         kept->refs++;
         function = JS_ReadObjectLazy(ctx, payload, length, JS_READ_OBJ_BYTECODE, JS_ATOM_NULL, payload_release, kept);
-    } else {
+    } else
+#endif
+    {
+        (void)kept;
         function = JS_ReadObject(ctx, payload, length, JS_READ_OBJ_BYTECODE);
     }
     if (JS_IsException(function))
@@ -553,11 +575,16 @@ static JSModuleDef *module_loader(JSContext *ctx, const char *name, void *opaque
            (/lib/x.js), a desktop host loads it under its file's path (/C:/site/lib/x.js). The source is the same (its
            hash found the bytecode), so the module takes the name it is loaded under: imports inside it resolve from
            there, as from its source. */
+#ifdef LILYJS_BELLARD
+        /* (Bellard's reader keeps the name it was compiled with.) */
+        module = JS_ReadObject(ctx, b->payload, b->length, JS_READ_OBJ_BYTECODE);
+#else
         JSAtom atom = JS_NewAtom(ctx, name);
         payload_block *kept = b->block;
         kept->refs++;
         module = JS_ReadObjectLazy(ctx, b->payload, b->length, JS_READ_OBJ_BYTECODE, atom, payload_release, kept);
         JS_FreeAtom(ctx, atom);
+#endif
         if (!JS_IsException(module)) {
             js->bytecode_hits++;
         } else {
@@ -652,7 +679,9 @@ static JSValue new_realm_call(JSContext *ctx, JSValueConst this_val, int argc, J
         return JS_ThrowOutOfMemory(ctx);
     js->realms[js->realm_count++] = realm;
     JS_SetContextOpaque(realm, js);
+#ifndef LILYJS_BELLARD
     JS_AddIntrinsicDOMException(realm);
+#endif
     install_globals(js, realm);
     JSValue global = JS_GetGlobalObject(realm);
     JS_SetPropertyStr(realm, global, "__lily_realm_main", argc > 0 ? JS_DupValue(ctx, argv[0]) : JS_UNDEFINED);
@@ -667,6 +696,36 @@ static JSValue new_realm_call(JSContext *ctx, JSValueConst this_val, int argc, J
     return global;
 }
 
+/*
+ * __lily_new_worker_realm(): a Worker's global scope. A new context of the world's runtime with the host's globals and
+ * none of the DOM (the worker's scope is made by the DOM of the realm that made it). Its global object is returned.
+ */
+static JSValue new_worker_realm_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    (void)this_val;
+    (void)argc;
+    (void)argv;
+    lilyjs *js = (lilyjs *)JS_GetContextOpaque(ctx);
+    if (js->realm_count == js->realm_capacity) {
+        size_t capacity = js->realm_capacity ? js->realm_capacity * 2 : 4;
+        JSContext **realms = (JSContext **)realloc(js->realms, capacity * sizeof *realms);
+        if (realms == NULL)
+            return JS_ThrowOutOfMemory(ctx);
+        js->realms = realms;
+        js->realm_capacity = capacity;
+    }
+    JSContext *realm = JS_NewContext(js->rt);
+    if (realm == NULL)
+        return JS_ThrowOutOfMemory(ctx);
+    js->realms[js->realm_count++] = realm;
+    JS_SetContextOpaque(realm, js);
+#ifndef LILYJS_BELLARD
+    JS_AddIntrinsicDOMException(realm);
+#endif
+    install_globals(js, realm);
+    return JS_GetGlobalObject(realm);
+}
+
 /* The globals a realm's DOM takes (and deletes): the host, eval, the microtask checkpoint, new realms. */
 static void install_globals(lilyjs *js, JSContext *ctx)
 {
@@ -676,6 +735,7 @@ static void install_globals(lilyjs *js, JSContext *ctx)
     JS_SetPropertyStr(ctx, global, "__lily_eval", JS_NewCFunction(ctx, eval_call, "__lily_eval", 3));
     JS_SetPropertyStr(ctx, global, "__lily_microtasks", JS_NewCFunction(ctx, microtasks_call, "__lily_microtasks", 0));
     JS_SetPropertyStr(ctx, global, "__lily_new_realm", JS_NewCFunction(ctx, new_realm_call, "__lily_new_realm", 2));
+    JS_SetPropertyStr(ctx, global, "__lily_new_worker_realm", JS_NewCFunction(ctx, new_worker_realm_call, "__lily_new_worker_realm", 0));
     JS_FreeValue(ctx, global);
 }
 
@@ -711,8 +771,10 @@ LILYJS_API lilyjs *lilyjs_new(lilyjs_host host, void *user, size_t memory_limit,
         return NULL;
     }
     JS_SetContextOpaque(js->ctx, js);
+#ifndef LILYJS_BELLARD
     /* The web's DOMException (QuickJS-ng has it, off by default). */
     JS_AddIntrinsicDOMException(js->ctx);
+#endif
     install_globals(js, js->ctx);
     return js;
 }
@@ -855,6 +917,7 @@ LILYJS_API size_t lilyjs_memory_used(lilyjs *js)
     /* LFJS_MEMORY_DUMP: where the world's memory is (atoms, strings, objects, functions' bytecode), on stderr. */
     if (getenv("LFJS_MEMORY_DUMP")) {
         JS_DumpMemoryUsage(stderr, &usage, js->rt);
+#ifndef LILYJS_BELLARD
         {
             extern void JS_LilyFunctionStats(JSRuntime *rt, size_t out[4]);
             size_t st[4];
@@ -864,6 +927,7 @@ LILYJS_API size_t lilyjs_memory_used(lilyjs *js)
             extern void JS_LilyArenaStats(JSRuntime *rt, FILE *f);
             JS_LilyArenaStats(js->rt, stderr);
         }
+#endif
     }
     return (size_t)usage.malloc_size;
 }
@@ -886,7 +950,16 @@ LILYJS_API int lilyjs_compile(lilyjs *js, const char *code, size_t length, const
     source[length] = 0;
     int type = (flags & LILYJS_BYTECODE_MODULE) ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL;
     js->compiling = 1;
+#ifdef LILYJS_BELLARD
+    /* Bellard's QuickJS strips while it compiles, not while it writes. */
+    int strip_before = JS_GetStripInfo(js->rt);
+    if (flags & LILYJS_BYTECODE_STRIP)
+        JS_SetStripInfo(js->rt, (flags & LILYJS_BYTECODE_MODULE) ? JS_STRIP_SOURCE : JS_STRIP_SOURCE | JS_STRIP_DEBUG);
+#endif
     JSValue function = JS_Eval(js->ctx, source, length, filename ? filename : "<script>", type | JS_EVAL_FLAG_COMPILE_ONLY);
+#ifdef LILYJS_BELLARD
+    JS_SetStripInfo(js->rt, strip_before);
+#endif
     js->compiling = 0;
     free(source);
     if (JS_IsException(function)) {
@@ -895,10 +968,12 @@ LILYJS_API int lilyjs_compile(lilyjs *js, const char *code, size_t length, const
         return js->interrupted ? LILYJS_INTERRUPTED : LILYJS_EXCEPTION;
     }
     int write = JS_WRITE_OBJ_BYTECODE;
+#ifndef LILYJS_BELLARD
     /* Stripped: no source text; and no debug information but for a module, which needs its name (import.meta finds
        its module by the name its functions carry). */
     if (flags & LILYJS_BYTECODE_STRIP)
         write |= (flags & LILYJS_BYTECODE_MODULE) ? JS_WRITE_OBJ_STRIP_SOURCE : JS_WRITE_OBJ_STRIP_SOURCE | JS_WRITE_OBJ_STRIP_DEBUG;
+#endif
     size_t size = 0;
     uint8_t *bytes = JS_WriteObject(js->ctx, &size, function, write);
     JS_FreeValue(js->ctx, function);

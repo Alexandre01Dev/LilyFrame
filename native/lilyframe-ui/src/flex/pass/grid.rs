@@ -665,7 +665,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let inner_width = (used_width - inset_width).max(0.0);
         let inner_height = height.map(|height| (height - inset_height).max(0.0));
         let percent_height = inner_height.filter(|_| !indefinite_height);
-        let gaps = self.grid_gaps(node, &style, Some(inner_width), percent_height);
+        let mut gaps = self.grid_gaps(node, &style, Some(inner_width), percent_height);
         let limits = self.grid_limits(&style, cb_width, cb_height, extra_width, extra_height);
         let (child_base, child_count) = self.push_children(node)?;
         let frame = self.grid_frame(
@@ -722,6 +722,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
         };
         let inner_height = (used_height - inset_height).max(0.0);
+        // A percentage row gap without a definite height to resolve against: none for the grid's height, then that
+        // height's between the rows, which may overflow (Edge 158, WPT css-grid
+        // `alignment/grid-gutters-014`: 15% in a grid 100 high opens 15 between its rows).
+        if percent_height.is_none() && style.row_gap.has_percent() {
+            gaps[1] = style.row_gap.resolve(Some(inner_height)).unwrap_or(0.0);
+        }
         self.align_tracks(
             &frame,
             0,
@@ -4102,6 +4108,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         let own_height = match style.height {
                             Length::Points(_) => true,
                             Length::Percent(_) => height.is_some(),
+                            Length::Calc { .. } => !style.height.has_percent() || height.is_some(),
                             _ => false,
                         };
                         !replaced && !(ratio && (stretch_height || own_height))

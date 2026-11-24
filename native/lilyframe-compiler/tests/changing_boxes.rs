@@ -98,6 +98,31 @@ fn restructuring_a_button_shown_by_a_width_has_its_content_box_and_list_items_th
 }
 
 #[test]
+fn a_hidden_tables_cells_outside_a_row_get_their_anonymous_boxes() {
+    // A table turned into cards on a phone (fx-media-queries): rows and cells blocks, its head hidden, the head's cells
+    // still cells under a row that is a block. The core takes no cell outside a row, hidden or not: they get their
+    // anonymous row and table, as shown ones do (the C# ResizeThroughCoreTests), compiled there or resized to it.
+    const CARDS: &str = r##"<!DOCTYPE html><html><head><style>
+      body { margin: 0; font: 16px sans-serif }
+      @media (max-width: 767.98px) { .events, .events tbody, .events tr, .events td { display: block } .events thead { display: none } }
+    </style></head><body><table class="events"><thead><tr><th id="h">Date</th><th>Event</th></tr></thead>
+      <tbody><tr><td>Mon 3</td><td>Breakfast</td></tr></tbody></table></body></html>"##;
+    let wrapped = |p: &CompiledPage| {
+        let h = named(p, "h");
+        let row = p.tree[h].parent.unwrap();
+        (p.tree[row].name.clone(), p.tree[row].style.display)
+    };
+    let p = compiled(CARDS, 390.0);
+    assert_eq!(wrapped(&p), (Some("#anonymous-row".to_string()), UiDisplay::TableRow));
+    let mut walked = compiled(CARDS, 1000.0);
+    walked.set_restructures(true);
+    walked.resize(390.0, 800.0);
+    assert_eq!(shape(&walked), shape(&p));
+    walked.resize(1000.0, 800.0);
+    assert_eq!(shape(&walked), shape(&compiled(CARDS, 1000.0)));
+}
+
+#[test]
 fn a_box_a_width_shows_has_what_only_a_shown_box_has() {
     // A navbar's collapse hidden from 700 px, compiled there: shown under it, its link has its address and its place in
     // the tab order, its select its options and its control, as compiled at that width (restructuring or not).

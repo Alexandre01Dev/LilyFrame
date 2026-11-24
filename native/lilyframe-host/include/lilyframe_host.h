@@ -1,11 +1,15 @@
 /*
- * lilyframe_host.h: what a LilyFrame host does around the core, for a host in another language (host ABI 1).
+ * lilyframe_host.h: what a LilyFrame host does around the core, for a host in another language (host ABI 2).
  *
  * The same Rust FrogLight runs (native/lilyframe-host): a page opened from its bundle (.lfb, written by
  * `LilyFrameDesktop --site <folder> --bundle page.lfb`), laid out by the core, restyled by its precomputed CSS states,
  * scrolled as Chromium scrolls, its text selected and its fields edited, and drawn as a list of quads in CSS's painting
  * order. The host draws the quads (FrogEngine's `ui` shader: modes 2 rect, 3 ring, 0 image, 1 glyph) and hands its
  * engine calls in an `lfh_host` table. Everything is called on one thread. Statuses: LFH_OK and the others below.
+ *
+ * ABI 2 (LILYFRAME_PLAN.md §2.3b, H4.1): the whole draw list, as FrogLight's renderer reads it: the layer marks below
+ * (a layer's filter, blend mode and isolation in its LAYER_BEGIN's fields), the frame's matrices and filters, what the
+ * list holds (lfh_frame_info), and the host's colour glyph pages (lfh_host.texture_is_color).
  */
 #ifndef LILYFRAME_HOST_H
 #define LILYFRAME_HOST_H
@@ -16,7 +20,7 @@
 extern "C" {
 #endif
 
-#define LFH_ABI_VERSION 1u
+#define LFH_ABI_VERSION 2u
 
 #define LFH_OK 0u
 #define LFH_INVALID_ARGUMENT 1u
@@ -37,8 +41,16 @@ typedef struct lfh_rect {
 #define LFH_ITEM_RING 1u          /* a rounded ring `thickness` wide inside rect */
 #define LFH_ITEM_IMAGE 2u         /* an RGBA texture tinted by rgba */
 #define LFH_ITEM_GLYPH 3u         /* a glyph: the texture's red channel is its coverage */
-#define LFH_ITEM_LAYER_BEGIN 4u   /* not a quad: what follows, to its LAYER_END, is one picture drawn at alpha = thickness */
+#define LFH_ITEM_LAYER_BEGIN 4u   /* not a quad: what follows, to its LAYER_END, is one picture drawn at alpha = thickness;
+                                     texture: 1 + its filter in lfh_view_filters (0 none); radius 1: isolated (a
+                                     target whatever it holds); uv.x: its blend mode (0 normal, 1 multiply ... 15
+                                     luminosity: CSS mix-blend-mode, the ui shader's mode 10) */
 #define LFH_ITEM_LAYER_END 5u     /* not a quad: the layer opened last closes */
+#define LFH_ITEM_LAYER_MASK 6u    /* not a quad: in a mask layer, what was drawn before is the mask (glyphs as coverage,
+                                     a picture's alpha), what follows to LAYER_END shows only through it */
+#define LFH_ITEM_BACKDROP 7u      /* not a quad: CSS backdrop-filter: what was drawn before under rect, through filter
+                                     texture - 1, drawn back within rect (corners radius / bottom_radius) at alpha =
+                                     thickness */
 
 typedef struct lfh_draw_item {
     uint32_t kind;                /* offset 0: LFH_ITEM_* */
@@ -50,8 +62,46 @@ typedef struct lfh_draw_item {
     float thickness;              /* offset 48: RING */
     uint32_t texture;             /* offset 52: IMAGE, GLYPH: the host's texture */
     int32_t clip;                 /* offset 56: index into the frame's clips, -1 for none */
-    uint32_t matrix;              /* offset 60: 1 + the index of the matrix it is drawn through, 0 for none */
+    uint32_t matrix;              /* offset 60: 1 + its matrix in lfh_view_matrices, 0 for none */
 } lfh_draw_item;                  /* size 64 */
+
+/* lfh_frame_info.flags */
+#define LFH_FRAME_LAYERS 1u       /* the list holds a layer */
+#define LFH_FRAME_BACKDROPS 2u    /* a backdrop: the host draws the page into a target of its own to read it back */
+#define LFH_FRAME_BLENDS 4u       /* a layer blends with what is under it: the same */
+
+/* What a frame's list holds besides its items and clips. */
+typedef struct lfh_frame_info {
+    uint32_t flags;               /* offset 0: LFH_FRAME_* */
+    uint32_t matrix_count;        /* offset 4: entries of lfh_view_matrices */
+    uint32_t filter_count;        /* offset 8: entries of lfh_view_filters */
+    uint32_t filter_op_count;     /* offset 12: entries of lfh_view_filter_ops */
+} lfh_frame_info;                 /* size 16 */
+
+/* A 2D affine map: a point p is drawn at p * m (x' = m11 x + m21 y + m31, y' = m12 x + m22 y + m32). */
+typedef struct lfh_matrix {
+    float m11, m12, m21, m22, m31, m32;
+} lfh_matrix;                     /* size 24 */
+
+/* A layer's filter: op_count steps from first_op in lfh_view_filter_ops, applied in order. */
+typedef struct lfh_filter {
+    uint32_t first_op;
+    uint32_t op_count;
+} lfh_filter;                     /* size 8 */
+
+/* LFH_FILTER_*: what a filter step does. */
+#define LFH_FILTER_MATRIX 1u      /* colours through matrix: rows R, G, B of (r, g, b weights, offset), straight 0..1 */
+#define LFH_FILTER_BLUR 2u        /* a Gaussian blur of standard deviation sigma */
+#define LFH_FILTER_DROP_SHADOW 3u /* the picture's alpha blurred (sigma), tinted rgba, offset (dx, dy), laid under it */
+#define LFH_FILTER_TEXT_SHADOW 4u /* as a drop shadow, without the picture: the layer's picture becomes its shadows */
+
+typedef struct lfh_filter_op {
+    uint32_t kind;                /* offset 0: LFH_FILTER_* */
+    float matrix[12];             /* offset 4: MATRIX */
+    float sigma;                  /* offset 52: BLUR, the shadows (CSS pixels) */
+    float dx, dy;                 /* offset 56: the shadows' offset (CSS pixels) */
+    uint32_t rgba;                /* offset 64: the shadows' colour, straight 0xRRGGBBAA */
+} lfh_filter_op;                  /* size 68 */
 
 /* A glyph as the host rasterized it, in logical pixels. */
 typedef struct lfh_glyph {
@@ -71,6 +121,9 @@ typedef struct lfh_host {
     void (*clipboard_set)(void *context, const char *utf8);
     /* Copies the clipboard into buffer (NUL-terminated when it fits) and returns its length in bytes. */
     uint32_t (*clipboard_get)(void *context, char *buffer, uint32_t capacity);
+    /* ABI 2: 1 when a glyph's texture is a colour page (an emoji's layers composed by the engine): drawn as an image at
+     * the text's alpha, not as coverage in its colour. NULL: none is. */
+    int32_t (*texture_is_color)(void *context, uint32_t texture);
 } lfh_host;
 
 uint32_t lfh_abi_version(void);
@@ -85,6 +138,12 @@ uint32_t lfh_view_frame(lfh_view *view, const lfh_host *host, float x, float y, 
                         uint32_t *item_count, uint32_t *clip_count);
 const lfh_draw_item *lfh_view_items(const lfh_view *view);
 const lfh_rect *lfh_view_clips(const lfh_view *view);
+/* ABI 2: what the last frame's list holds besides its items and clips; then its matrices, filters and filter steps,
+ * valid until the next frame. */
+uint32_t lfh_view_frame_info(const lfh_view *view, lfh_frame_info *out);
+const lfh_matrix *lfh_view_matrices(const lfh_view *view);
+const lfh_filter *lfh_view_filters(const lfh_view *view);
+const lfh_filter_op *lfh_view_filter_ops(const lfh_view *view);
 
 /* Pointer: kind 1 move, 2 down, 3 up, 4 wheel (notches positive scroll down); button 0 left, 1 right, 2 middle. */
 uint32_t lfh_view_pointer(lfh_view *view, const lfh_host *host, uint32_t kind, float x, float y, uint32_t button,
