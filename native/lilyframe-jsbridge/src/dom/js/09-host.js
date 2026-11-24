@@ -587,7 +587,7 @@
       bubbles: true, cancelable: true, composed: true, view: G,
       clientX: input.x, clientY: input.y, screenX: input.x, screenY: input.y, pageX: input.x, pageY: input.y,
       shiftKey: !!i.shiftKey, ctrlKey: !!i.ctrlKey, altKey: !!i.altKey, metaKey: !!i.metaKey,
-      button: 0, buttons: input.buttons, detail: 0,
+      button: 0, buttons: input.buttons, detail: 0, movementX: input.dx || 0, movementY: input.dy || 0,
     }, extra);
   }
   const pointerEvent = (type, m, extra) => new PointerEvent(type, pointerInit(m, Object.assign({}, POINTER, { pressure: input.buttons ? 0.5 : 0 }, extra)));
@@ -631,8 +631,11 @@
   const BUTTON_BITS = [1, 4, 2, 8, 16];
   function pointerInput(m) {
     const i = m.init || {};
+    // (How far a move went since the last: VS Code's menus ignore a mousemove of none.)
+    const [px, py] = [input.x, input.y];
     input.x = +i.x || 0;
     input.y = +i.y || 0;
+    [input.dx, input.dy] = m.type === 'move' ? [input.x - px, input.y - py] : [0, 0];
     const hit = m.target === undefined || m.target === null || m.target === 'none' ? 0 : N.byHostId(+m.target);
     const under = isElementId(hit) ? hit : bodyId();
     const captured = pointerCapture && isConnected(pointerCapture) ? pointerCapture : 0;
