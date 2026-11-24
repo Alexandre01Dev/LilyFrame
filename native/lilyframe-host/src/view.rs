@@ -69,6 +69,12 @@ pub trait Host: Textures {
         let g = self.glyph(font_file, size, codepoint)?;
         Some((g, self.snap(pen_x + g.bearing_x)))
     }
+    /// `place_glyph`, in grayscale when `grayscale` (a filtered layer's text, as Edge draws it; a background-clip: text
+    /// mask): a host whose engine has glyph variants gives the grayscale glyph of a face drawn corrected; by default the
+    /// glyph itself.
+    fn place_glyph_variant(&mut self, font_file: &str, size: f32, codepoint: u32, pen_x: f32, _grayscale: bool) -> Option<(Glyph, f32)> {
+        self.place_glyph(font_file, size, codepoint, pen_x)
+    }
     /// An image of the page (an address, or `address|WxH` for an SVG drawn at that size), uploaded; with `rounded`
     /// (shown width, height, corner radius) its corners cut round; `shown` is the size it is drawn at in physical pixels
     /// (a host may upload it no larger). Its width and height are always its natural ones. `None` when it is not there.
@@ -1883,7 +1889,7 @@ impl View {
                     }
                 } else {
                     let node = &self.page.nodes[faded];
-                    list.push_layer_filtered(node.group_opacity.unwrap_or(1.0) as f32, node.filter);
+                    list.push_layer_filtered(node.group_opacity.unwrap_or(1.0) as f32, node.filter.as_ref());
                     layers += 1;
                 }
                 continue;
@@ -1937,9 +1943,9 @@ impl View {
             match c.kind {
                 // Inside a transformation the rectangles are not where they are drawn: all of them are drawn.
                 core::PAINT_FILL | core::PAINT_BORDER | core::PAINT_TEXT if matrices == 0 && !shown(&seen) => {}
-                core::PAINT_FILL => self.paint_fill(host, list, c, owner, rect, scale),
+                core::PAINT_FILL => self.paint_fill(host, list, c, owner, rect, scale, &commands),
                 core::PAINT_BORDER => self.paint_border(host, list, c, owner, rect, scale),
-                core::PAINT_TEXT => self.paint_glyphs(host, list, c, owner, dy, step.command),
+                core::PAINT_TEXT => self.paint_glyphs(host, list, c, owner, dy, step.command, false),
                 core::PAINT_PUSH_CLIP => {
                     list.push_clip(rect);
                     clips += 1;
@@ -2049,6 +2055,7 @@ impl View {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn paint_fill(
         &mut self,
         host: &mut dyn Host,
@@ -2057,6 +2064,7 @@ impl View {
         owner: Option<usize>,
         rect: Rect,
         scale: f32,
+        commands: &[core::PaintCommand],
     ) {
         let (top, bottom) = self.corners(c, owner, rect);
         let mut fill = if owner == Some(self.page.root()) && top == 0.0 && bottom == 0.0 {
@@ -2066,7 +2074,26 @@ impl View {
         };
         // Its background inside its border, or inside its padding too (background-clip), its corners rounded inside them
         // (CSS Backgrounds 3 §5.2: the outer radius less the border; the C# host's 89a4d633).
-        let clipped = owner.filter(|&n| self.page.nodes[n].background_clip != 0);
+        let clipped = owner.filter(|&n| matches!(self.page.nodes[n].background_clip, 1 | 2));
+        // background-clip: text: its background (colour and images, its border box) seen only through the glyphs of its
+        // text and its descendants' (a mask layer: the glyphs, then the background times them; the C# host's 3fd9d1de).
+        let text_clip = owner.filter(|&n| self.page.nodes[n].background_clip == 3 && self.page.nodes[n].control == Control::None);
+        if let Some(n) = text_clip {
+            list.push_mask_layer();
+            self.paint_text_mask(host, list, n, commands);
+            list.begin_masked_content();
+        }
+        // A mask (mask-image): its picture's alpha first, then its background shown only through it (the C# host's
+        // 188d523e).
+        let masked = owner.filter(|&n| {
+            text_clip.is_none() && self.page.nodes[n].mask.is_some() && self.page.nodes[n].control == Control::None
+        });
+        if let Some(n) = masked {
+            list.push_mask_layer();
+            let image = self.page.nodes[n].mask.as_deref().cloned().into_iter().collect();
+            self.paint_image_list(host, list, n, image, rect, 0.0, scale, true);
+            list.begin_masked_content();
+        }
         let (mut fill_top, mut fill_bottom) = (top, bottom);
         if let Some(n) = clipped {
             let (b, inset) = self.clip_background(n, rect);
@@ -2102,6 +2129,9 @@ impl View {
             if clipped.is_some() {
                 list.pop_clip();
             }
+        }
+        if text_clip.is_some() || masked.is_some() {
+            list.pop_layer();
         }
         // A canvas: what its page's scripts drew, in its content box (scaled to it, as a browser shows its bitmap).
         if let Some(n) = owner
@@ -2243,6 +2273,23 @@ impl View {
         if let Some(picture) = self.page.nodes[n].image.as_deref() {
             images.push(picture.clone());
         }
+        self.paint_image_list(host, list, n, images, border, radius, scale, false);
+    }
+
+    /// A node's images drawn in its border box; with `mask`, a mask's picture in white (its alpha the coverage the mask
+    /// layer multiplies the background by), without the grey of a picture not there yet.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_image_list(
+        &mut self,
+        host: &mut dyn Host,
+        list: &mut DrawList,
+        n: usize,
+        images: Vec<crate::page::Image>,
+        border: Rect,
+        radius: f32,
+        scale: f32,
+        mask: bool,
+    ) {
         for image in images {
             // A gradient: drawn at the size it is shown at, as an image without a natural size (its area's).
             let gradient = lilyframe_compiler::gradient::is_gradient(&image.address)
@@ -2264,7 +2311,9 @@ impl View {
             }
             let natural = if gradient.is_some() { Some((area.w, area.h)) } else { host.image_size(&image.address).map(|(w, h)| (w as f32, h as f32)) };
             let Some(natural) = natural else {
-                list.rect(clip, (if image.is_background { 0x5A5A5A00 } else { 0xDDDDDD00 }) | alpha, 0.0, None);
+                if !mask {
+                    list.rect(clip, (if image.is_background { 0x5A5A5A00 } else { 0xDDDDDD00 }) | alpha, 0.0, None);
+                }
                 continue;
             };
             let (nw, nh) = natural;
@@ -2313,16 +2362,21 @@ impl View {
                     (key, sized) = (at_size, true);
                 }
             }
-            let inner = if image.is_background { 0.0 } else { (radius - (area.x - border.x).max(area.y - border.y)).max(0.0) };
+            let inner = if image.is_background || mask { 0.0 } else { (radius - (area.x - border.x).max(area.y - border.y)).max(0.0) };
             let shown = (w * density, h * density);
+            // A mask: its picture in white (the host's store keys it so), its raster tracked apart from a background's.
+            let tracked = if mask { format!("{}|mask", image.address) } else { image.address.clone() };
+            if mask {
+                key.push_str("|mask");
+            }
             let mut texture =
                 if inner > 0.5 { host.image(&key, Some((area.w, area.h, inner)), shown) } else { host.image(&key, None, shown) };
             if gradient.is_some() && texture.is_none() && host.image_pending(&key) {
                 // Not made yet (a large gradient on a worker): its other size meanwhile, else nothing this frame.
                 self.rasters_pending = true;
-                texture = self.twin_rasters.get(&(n, image.address.clone())).cloned().and_then(|other| host.image(&other, None, shown));
+                texture = self.twin_rasters.get(&(n, tracked.clone())).cloned().and_then(|other| host.image(&other, None, shown));
             } else if sized && texture.is_some() {
-                self.show_raster(host, n, &image.address, &key);
+                self.show_raster(host, n, &tracked, &key);
             }
             let Some(texture) = texture.filter(|t| t.texture != 0) else { continue };
             let start_x = if repeat_x { x - ((x - clip.x) / w).ceil() * w } else { x };
@@ -2468,6 +2522,44 @@ impl View {
         self.selection.measure(&self.page, &mut self.doc, origin, &|n| shifts[n]);
     }
 
+    /// background-clip: text: the glyphs of an element's text and of its descendants', as the mask of its background
+    /// (`DrawList::push_mask_layer`), placed as they are drawn. Chromium paints the background into a layer, then the text
+    /// with all its colours black into a layer over it, with destination-in: a grayscale mask through opaque black's
+    /// table (the C# host's PaintTextMask).
+    fn paint_text_mask(&mut self, host: &mut dyn Host, list: &mut DrawList, element: usize, commands: &[core::PaintCommand]) {
+        for (k, text) in commands.iter().enumerate() {
+            if text.kind != core::PAINT_TEXT || text.font_size <= 0.0 {
+                continue;
+            }
+            let Some(leaf) = self.doc.node_of(text.node) else { continue };
+            let mut at = Some(leaf);
+            while let Some(n) = at {
+                if n == element {
+                    let dy = self.shift(Some(leaf));
+                    self.paint_glyphs(host, list, text, Some(leaf), dy, k, true);
+                    break;
+                }
+                at = self.page.nodes[n].parent;
+            }
+        }
+    }
+
+    /// Transparent text over a background clipped to it: the compiler gives it an alpha of 1 (of 255) so the core places
+    /// it (the core paints no transparent text); it is drawn only as the mask (the C# host's ClipTextOnly).
+    fn clip_text_only(&self, leaf: Option<usize>) -> bool {
+        let mut at = leaf;
+        while let Some(n) = at {
+            if self.page.nodes[n].background_clip == 3 {
+                return true;
+            }
+            at = self.page.nodes[n].parent;
+        }
+        false
+    }
+
+    /// A text command's glyphs; with `mask`, as a background-clip: text mask (`paint_text_mask`): in white, in grayscale
+    /// (the renderer gives them the black text's coverage table), without selection or lines.
+    #[allow(clippy::too_many_arguments)]
     fn paint_glyphs(
         &mut self,
         host: &mut dyn Host,
@@ -2476,6 +2568,7 @@ impl View {
         owner: Option<usize>,
         dy: f32,
         index: usize,
+        mask: bool,
     ) {
         // A text at a font size of 0 (document ABI 40: set in the face's 1 px font, scaled by 0) draws nothing (the C#
         // host's 5c5d5bcb); drawn at its font's own size it would show at 1 px.
@@ -2498,10 +2591,13 @@ impl View {
         let turned = list.has_matrix();
         let turned_scale = if turned { self.turned_text_scale(host, &file, size) } else { 1.0 };
         let baseline = if turned { self.bounds.y + c.baseline + dy + field_dy } else { round(self.bounds.y + c.baseline + dy) + field_dy };
-        let current = self.selection.is_current(self.doc.paint_read(), (self.bounds.x, self.bounds.y));
+        let rgba = if mask { 0xFFFF_FFFF } else { self.doc.text_rgba(c) };
+        if !mask && rgba & 0xFF == 1 && self.clip_text_only(owner) {
+            return;
+        }
+        let current = !mask && self.selection.is_current(self.doc.paint_read(), (self.bounds.x, self.bounds.y));
         let line = if current { self.selection.line_of(index).cloned() } else { None };
         let selected = line.as_ref().and_then(|l| self.selection.range(&self.page, l).or_else(|| self.field_range(owner, l)));
-        let rgba = self.doc.text_rgba(c);
         let mut selected_color = rgba;
         if let (Some(l), Some((start, end))) = (&line, selected) {
             let from = l.starts[start] + field_dx;
@@ -2517,8 +2613,11 @@ impl View {
         let glyphs = self.doc.glyphs_of(c).to_vec();
         // Its lines (underline, overline, line-through), and an underlined or overlined line's glyphs where they are
         // drawn: those lines leave a gap where their ink crosses them.
-        let decorated =
-            owner.map(|n| &self.page.nodes[n].text_style).filter(|t| t.underline || t.overline || t.line_through).cloned();
+        let decorated = owner
+            .filter(|_| !mask)
+            .map(|n| &self.page.nodes[n].text_style)
+            .filter(|t| t.underline || t.overline || t.line_through)
+            .cloned();
         let mut inks: Option<Vec<Rect>> = decorated.as_ref().filter(|t| t.underline || t.overline).map(|_| Vec::new());
         let (mut at, mut glyph_index) = (0usize, 0usize);
         for placed in glyphs {
@@ -2543,7 +2642,8 @@ impl View {
                 }
                 continue;
             } else {
-                let Some((g, x)) = host.place_glyph(&file, size, placed.codepoint, pen) else {
+                // In grayscale inside a filtered layer, as Edge draws it (subpixel text everywhere else).
+                let Some((g, x)) = host.place_glyph_variant(&file, size, placed.codepoint, pen, mask || list.in_filtered_layer()) else {
                     continue;
                 };
                 if g.width <= 0.0 || g.height <= 0.0 {

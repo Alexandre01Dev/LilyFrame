@@ -49,6 +49,11 @@ pub mod prop {
     pub const BACKGROUND_CLIP: u16 = 38;
     /// Format 13 too: a text leaf's lines' colour when it is not its text's (four bytes), skipped by older readers.
     pub const DECORATION_RGBA: u16 = 39;
+    /// Format 13 too: a filter with a blur or a drop shadow, its steps in order; FILTER still holds its colour matrices
+    /// multiplied, for a reader that predates this one.
+    pub const FILTER_STEPS: u16 = 40;
+    /// Format 13 too: an element's mask (its picture as an image's record), skipped by older readers.
+    pub const MASK: u16 = 41;
     /// Format 13 too: a text leaf's lines' style when not solid (a byte: 1 double, 2 dotted, 3 dashed, 4 wavy),
     /// skipped by older readers.
     pub const DECORATION_STYLE: u16 = 43;
@@ -217,6 +222,10 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
     if let Some(background) = &n.background {
         add(prop::BACKGROUND, &|b| image(b, background));
     }
+    // Its mask (MASK, 41): its picture as an image's record.
+    if let Some(mask) = &n.mask {
+        add(prop::MASK, &|b| image(b, mask));
+    }
     if n.radii_percent != Default::default() {
         let pct = n.radii_percent;
         add(prop::RADII_PERCENT, &|b| {
@@ -345,12 +354,44 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
     }
     // Its filter's colour functions (FILTER, 37): its layer's colour matrix, red's row, green's, blue's (weights of red,
     // green and blue, then the offset), twelve floats; its opacity() is in its group opacity.
-    if let Some(filter) = n.filter {
-        add(prop::FILTER, &|b| {
-            for f in filter.0 {
-                b.f32(f);
-            }
-        });
+    // With a blur or a drop shadow, its colour matrices multiplied (what a reader that predates FILTER_STEPS draws).
+    if let Some(filter) = n.filter.as_ref() {
+        if let Some(matrix) = filter.color_matrix() {
+            add(prop::FILTER, &|b| {
+                for f in matrix.0 {
+                    b.f32(f);
+                }
+            });
+        }
+        // FILTER_STEPS (40), for a filter with a blur or a drop shadow only: a byte, how many steps, then each step left
+        // to right, a byte its kind and then
+        //   1, colour functions: their matrix, twelve floats as FILTER's;
+        //   2, blur(): its standard deviation, a float (CSS pixels);
+        //   3, drop-shadow(): its offset x and y and its standard deviation, floats (CSS pixels), then its colour, a u32
+        //      (straight 0xRRGGBBAA, currentcolor resolved).
+        // Each step applies to the picture the previous one made; a reader that knows it ignores FILTER.
+        if !filter.is_color_only() {
+            add(prop::FILTER_STEPS, &|b| {
+                b.u8(filter.ops.len() as u8);
+                for op in &filter.ops {
+                    b.u8(op.kind as u8);
+                    match op.kind {
+                        crate::filter::FilterOpKind::Matrix => {
+                            for f in op.matrix.0 {
+                                b.f32(f);
+                            }
+                        }
+                        crate::filter::FilterOpKind::Blur => b.f32(op.sigma),
+                        crate::filter::FilterOpKind::DropShadow => {
+                            b.f32(op.dx);
+                            b.f32(op.dy);
+                            b.f32(op.sigma);
+                            b.u32(op.rgba);
+                        }
+                    }
+                }
+            });
+        }
     }
     if let Some(motion) = n.motion.as_deref()
         && let Some(animations) = motion.animations.as_ref().filter(|a| !a.is_empty())

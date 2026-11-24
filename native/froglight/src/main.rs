@@ -1517,7 +1517,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                         // the window's own queue: handled by the next poll, through window_scroll_event.
                         Some(post) => unsafe {
                             let sideways = args.trackpad_sideways;
-                            let mut send = |d: f64, phase: i32, m: i32| {
+                            let send = |d: f64, phase: i32, m: i32| {
                                 if sideways { post(window, -d, 0.0, 1, phase, m) } else { post(window, 0.0, -d, 1, phase, m) }
                             };
                             send(0.0, 1, 0);

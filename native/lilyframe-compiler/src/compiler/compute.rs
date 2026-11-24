@@ -409,6 +409,19 @@ impl Compilation {
         below
     }
 
+    /// The mask's picture (mask-image's first layer), from its border box as CSS's mask-origin is; None for none (the C#
+    /// host's `MaskOf`, 188d523e).
+    pub(crate) fn mask_of(&mut self, c: &Computed, paint: &mut HashSet<String>) -> Option<Image> {
+        let layer = c.mask_image.clone()?;
+        let mut image = self.layer_image(&layer, c, paint)?;
+        image.is_background = true;
+        image.size = c.mask_size.clone().unwrap_or_else(|| "auto".into());
+        image.position = c.mask_position.clone().unwrap_or_else(|| "0% 0%".into());
+        image.repeat = c.mask_repeat.clone().unwrap_or_else(|| "repeat".into());
+        image.alpha = 1.0;
+        Some(image)
+    }
+
     // One layer's image: a url() the host may load, or a gradient it draws; None for none or what cannot be drawn.
     fn layer_image(&mut self, image: &str, c: &Computed, paint: &mut HashSet<String>) -> Option<Image> {
         let lower = image.trim().to_lowercase();

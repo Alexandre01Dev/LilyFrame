@@ -7,7 +7,7 @@ mod compute;
 mod finish;
 mod grid;
 mod hints;
-mod paint;
+pub(crate) mod paint;
 mod pseudo;
 mod states;
 mod structure;

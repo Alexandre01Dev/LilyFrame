@@ -258,6 +258,20 @@ pub struct Computed {
     pub justify_self_side: Option<&'static str>,
     pub caret_color: Option<u32>,
     pub clip_empty: bool,
+    /// A clip-path that leaves nothing of the box (inset(50%), the visually hidden pattern; a polygon of no area).
+    pub clip_path_empty: bool,
+    /// list-style-image's address as the page wrote it (inherited; None: none).
+    pub list_style_image: Option<String>,
+    /// mask-image's first layer as written, and its size, position and repeat (not inherited; None: none, initial).
+    pub mask_image: Option<String>,
+    pub mask_size: Option<String>,
+    pub mask_position: Option<String>,
+    pub mask_repeat: Option<String>,
+    /// -webkit-text-fill-color (inherited; None: the text's colour).
+    pub text_fill_color: Option<u32>,
+    /// Inside an element whose background is clipped to its text (background-clip: text, its own or an ancestor's): its
+    /// transparent text still goes to the core, which paints no transparent text, as the mask.
+    pub in_text_clip: bool,
 }
 
 pub const LOGICAL_JUSTIFY: i32 = 1;
@@ -268,7 +282,7 @@ pub const LOGICAL_CONTENT: i32 = 8;
 impl Computed {
     /// The element's opacity with its ancestors'.
     pub fn group_opacity(&self) -> f64 {
-        if self.clipped_away() { 0.0 } else { self.opacity * self.inherited_opacity }
+        if self.clipped_away() || self.clip_path_empty { 0.0 } else { self.opacity * self.inherited_opacity }
     }
 
     /// clip: rect() of no area on an absolutely positioned box (CSS 2 §11.1.2; Bootstrap's visually hidden text).
@@ -408,6 +422,14 @@ impl Computed {
             justify_self_side: None,
             caret_color: None,
             clip_empty: false,
+            clip_path_empty: false,
+            list_style_image: None,
+            mask_image: None,
+            mask_size: None,
+            mask_position: None,
+            mask_repeat: None,
+            text_fill_color: None,
+            in_text_clip: false,
         }
     }
 
@@ -449,6 +471,9 @@ impl Computed {
         c.list_markers = parent.list_markers;
         c.list_style_type = parent.list_style_type.clone();
         c.list_inside = parent.list_inside;
+        c.list_style_image = parent.list_style_image.clone();
+        c.text_fill_color = parent.text_fill_color;
+        c.in_text_clip = parent.in_text_clip || parent.background_clip.as_deref() == Some("text");
         c.scrollbar_thumb = parent.scrollbar_thumb;
         c.scrollbar_track = parent.scrollbar_track;
         c.selectable = parent.selectable;

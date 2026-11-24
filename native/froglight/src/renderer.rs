@@ -9,7 +9,7 @@
 //! premultiplied at its alpha (blend mode 4); when none overlaps another its alpha is folded into its items (the same
 //! picture); an empty or invisible one is not drawn. Without render targets every layer folds.
 
-use lilyframe_host::draw::{ColorMatrix, DrawList, Item, ItemKind, Rect};
+use lilyframe_host::draw::{ColorMatrix, DrawList, FilterOpKind, Item, ItemKind, NodeFilter, Rect};
 
 use crate::engine::{Engine, VertexAttribute, c};
 
@@ -27,6 +27,8 @@ const GL_FILL: i32 = 0x1B02;
 const BLEND_ALPHA: i32 = 0;
 const BLEND_PREMULTIPLIED: i32 = 4;
 const BLEND_LAYER: i32 = 12;
+/// DST_COLOR, ZERO (colour and alpha): a mask layer's shown items times its mask.
+const BLEND_MULTIPLY: i32 = 2;
 /// A turned image is nine quads (`write_feathered`).
 const FEATHER_QUADS: usize = 9;
 
@@ -48,9 +50,25 @@ struct Layer {
     begin: usize,
     end: Option<usize>,
     alpha: f32,
-    /// Its colour matrix (`DrawList::push_layer_filtered`): folded into its items' colours, or its target composed
-    /// through it (UI shader mode 7).
+    /// Its colour matrix (`DrawList::push_layer_filtered` with a filter of colours only): folded into its items' colours,
+    /// or its target composed through it (UI shader mode 7).
     filter: Option<ColorMatrix>,
+    /// A filter with a blur or a drop shadow (on an engine with the blur pass, UI shader mode 8; its index in the list's
+    /// filters): the layer drawn into a target grown by how far the filter reaches, then each step a pass into another of
+    /// its three targets; the last laid over what is under it within the clip the layer was opened in (`clip`).
+    effects: Option<usize>,
+    clip: i32,
+    /// Pixels a CSS pixel for its filter's lengths (the window's scale times its matrix's), the window's alone, and the
+    /// matrix it is drawn through (a shadow's offset turns with it).
+    effect_scale: f32,
+    pixel_scale: f32,
+    effect_matrix: [f32; 6],
+    /// Its two other targets (a filter's steps): fbo, colour, width, height.
+    second: (u32, u32, i32, i32),
+    third: (u32, u32, i32, i32),
+    /// A mask layer's mark (`DrawList::begin_masked_content`; None for any other): the items before it are the mask, those
+    /// after it are multiplied by it in the target (background-clip: text, mask-image).
+    mask_at: Option<usize>,
     mode: LayerMode,
     // Its bounds on the surface (physical pixels), and its target's size (at least as big).
     x: i32,
@@ -78,7 +96,13 @@ enum Batch {
     Draw { first: usize, count: usize, texture: u32, clip: i32, matrix: u32 },
     Push(usize),
     Pop,
-    Composite { first: usize, texture: u32 },
+    /// A layer's picture over what is under it, within a clip (a filtered layer's: the clip it was opened in) or none.
+    Composite { first: usize, texture: u32, clip: i32 },
+    /// One step of a layer's filter: from one of its targets (`texture`) into another (`target`, 0 to 2), cleared first
+    /// when `clear`.
+    Pass { first: usize, texture: u32, layer: usize, target: usize, clear: bool },
+    /// A mask layer's mask is drawn: what follows in its target is multiplied by it.
+    Mask,
 }
 
 /// A surface runs are drawn on: the window's, or a layer's target, its origin on the window in physical pixels.
@@ -97,6 +121,7 @@ pub struct Renderer {
     pipeline: u32,
     layer_pipeline: u32,
     composite_pipeline: u32,
+    mask_pipeline: u32,
     frame_ubo: u32,
     /// The quads' instances (dynamic, grows).
     vbo: u32,
@@ -110,9 +135,11 @@ pub struct Renderer {
     /// Layers' targets kept from frame to frame (a few), and whether the engine has none.
     targets: Vec<LayerTarget>,
     without_targets: bool,
-    /// Whether the engine's UI shader composes a layer's target through a colour matrix (mode 7: Engine.dll exports
-    /// engine_ui_shader_modes); FROG_UI_FILTER_COMPOSITE=0 folds anyway.
+    /// Whether the engine's UI shader composes a layer's target through a colour matrix (mode 7: engine_ui_shader_modes
+    /// 8 or more), and blurs (mode 8: 9 or more, which blur() and drop-shadow() are drawn with; without it a filter is
+    /// drawn as its colour matrices only); FROG_UI_FILTER_COMPOSITE=0 as if it had none (FrogUI's ShaderModes).
     filtered_composite: bool,
+    blur_composite: bool,
     frame: u64,
 }
 
@@ -134,6 +161,8 @@ impl Renderer {
             // premultiplied.
             let layer_pipeline = (e.create_pipeline)(BLEND_LAYER, false, 0, GL_FILL, window);
             let composite_pipeline = (e.create_pipeline)(BLEND_PREMULTIPLIED, false, 0, GL_FILL, window);
+            // Mask layers (background-clip: text, mask-image): what they show, times their mask.
+            let mask_pipeline = (e.create_pipeline)(BLEND_MULTIPLY, false, 0, GL_FILL, window);
             (e.use_shader)(shader, window);
             (e.shader_set_int)(shader, c("uTexture").as_ptr(), 0, window);
             (e.shader_bind_uniform_block)(shader, c("Frame").as_ptr(), 0, window);
@@ -146,6 +175,10 @@ impl Renderer {
             let corners = (e.buffer_create)(corners.as_mut_ptr(), corners.len() as i32, window);
             let mut indices = [0u32, 1, 2, 0, 2, 3];
             let ibo = (e.index_buffer_create)(indices.as_mut_ptr(), indices.len() as i32, window);
+            let shader_modes = match e.optional.engine_ui_shader_modes {
+                Some(modes) if std::env::var("FROG_UI_FILTER_COMPOSITE").as_deref() != Ok("0") => modes(),
+                _ => 0,
+            };
             let without_targets = e.optional.engine_create_render_target_ex.is_none()
                 || e.optional.render_target_push_rt.is_none()
                 || e.optional.render_target_pop_rt.is_none();
@@ -155,6 +188,7 @@ impl Renderer {
                 pipeline,
                 layer_pipeline,
                 composite_pipeline,
+                mask_pipeline,
                 frame_ubo,
                 vbo: 0,
                 vao: 0,
@@ -165,8 +199,8 @@ impl Renderer {
                 last_projection: (-1, -1),
                 targets: Vec::new(),
                 without_targets,
-                filtered_composite: e.optional.engine_ui_shader_modes.is_some()
-                    && std::env::var("FROG_UI_FILTER_COMPOSITE").as_deref() != Ok("0"),
+                filtered_composite: shader_modes >= 8,
+                blur_composite: shader_modes >= 9,
                 frame: 0,
             };
             r.ensure(e, INITIAL_QUADS);
@@ -218,12 +252,27 @@ impl Renderer {
         for (i, item) in items.iter().enumerate() {
             match item.kind {
                 ItemKind::LayerBegin => {
-                    let filter = (item.texture as usize).checked_sub(1).and_then(|f| list.filters.get(f)).copied();
+                    let index = (item.texture as usize).checked_sub(1).filter(|&f| f < list.filters.len());
+                    let filter = index.map(|f| &list.filters[f]);
+                    // A blur or a shadow drawn step by step where the engine blurs; elsewhere its colours only.
+                    let effects = filter.is_some_and(|f| !f.is_color_only()) && self.blur_composite;
+                    let matrix = match item.matrix {
+                        0 => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                        m => list.matrices.get(m as usize - 1).copied().unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+                    };
                     layers.push(Layer {
                         begin: i,
                         end: None,
                         alpha: item.thickness,
-                        filter,
+                        filter: if effects { None } else { filter.and_then(|f| f.color_matrix()) },
+                        effects: if effects { index } else { None },
+                        clip: item.clip,
+                        effect_scale: scale * (matrix[0] * matrix[3] - matrix[1] * matrix[2]).abs().sqrt(),
+                        pixel_scale: scale,
+                        effect_matrix: matrix,
+                        second: (0, 0, 0, 0),
+                        third: (0, 0, 0, 0),
+                        mask_at: None,
                         mode: LayerMode::Fold,
                         x: 0,
                         y: 0,
@@ -241,6 +290,15 @@ impl Renderer {
                     if let Some(index) = open.pop() {
                         layers[index].end = Some(i);
                         layer_at[i] = index as i32;
+                    }
+                }
+                ItemKind::LayerMask => {
+                    // The layer it is in becomes a mask layer (its first mark only).
+                    if let Some(&owner) = open.last() {
+                        layer_at[i] = owner as i32;
+                        if layers[owner].mask_at.is_none() {
+                            layers[owner].mask_at = Some(i);
+                        }
                     }
                 }
                 _ => bounds[i] = on_surface(list, item, scale),
@@ -265,11 +323,23 @@ impl Renderer {
                         let inner = layer_at[i];
                         if inner >= 0 && layers[inner as usize].mode == LayerMode::Target {
                             nested = true;
+                            // A filtered layer inside reaches past its items: its picture's bounds count.
+                            let n = &layers[inner as usize];
+                            if n.effects.is_some() {
+                                (x0, y0) = (x0.min(n.x as f32), y0.min(n.y as f32));
+                                (x1, y1) = (x1.max((n.x + n.w) as f32), y1.max((n.y + n.h) as f32));
+                            }
                         }
                     }
-                    ItemKind::LayerEnd => {}
+                    ItemKind::LayerEnd | ItemKind::LayerMask => {}
                     _ => {
-                        let r = bounds[i];
+                        // A filtered layer's items in the clip it was opened in are drawn whole (that clip is its
+                        // picture's, applied when the picture is laid down): what lies past it still blurs into it.
+                        let r = if layers[l].effects.is_some() && layers[l].clip >= 0 && items[i].clip == layers[l].clip {
+                            on_surface_clipped(list, &items[i], scale, false)
+                        } else {
+                            bounds[i]
+                        };
                         if r.w <= 0.0 || r.h <= 0.0 {
                             continue;
                         }
@@ -282,6 +352,28 @@ impl Renderer {
                 layers[l].mode = LayerMode::Skip;
                 continue;
             }
+            // A blur or a shadow: a target always, grown by how far the filter reaches (what lies that far outside the surface
+            // still blurs into it), and two more for its steps.
+            if let Some(index) = layers[l].effects {
+                let reach = list.filters[index].reach(layers[l].effect_scale) as f32;
+                let (ex, ey) = ((x0 - reach).max(-reach).floor() as i32, (y0 - reach).max(-reach).floor() as i32);
+                let ew = (x1 + reach).min(fb_w as f32 + reach).ceil() as i32 - ex;
+                let eh = (y1 + reach).min(fb_h as f32 + reach).ceil() as i32 - ey;
+                let first = if ew > 0 && eh > 0 { self.acquire_target(e, ew, eh) } else { None };
+                let second = first.and_then(|_| self.acquire_target(e, ew, eh));
+                let third = second.and_then(|_| self.acquire_target(e, ew, eh));
+                let (Some(first), Some(second), Some(third)) = (first, second, third) else {
+                    // No room (or no targets): its colours only, folded.
+                    let layer = &mut layers[l];
+                    (layer.effects, layer.mode, layer.filter) = (None, LayerMode::Fold, list.filters[index].color_matrix());
+                    continue;
+                };
+                let layer = &mut layers[l];
+                (layer.mode, layer.x, layer.y, layer.w, layer.h) = (LayerMode::Target, ex, ey, ew, eh);
+                (layer.fbo, layer.color, layer.target_w, layer.target_h) = first;
+                (layer.second, layer.third) = (second, third);
+                continue;
+            }
             // A filtered layer holding images or an inner layer drawn into a target: a target of its own, composed through
             // its matrix; on an engine that cannot compose through one, folded (its images unfiltered), and so is any
             // filtered layer there (mode 7 would be the saturation/value square of an older engine).
@@ -290,13 +382,17 @@ impl Renderer {
                 layers[l].mode = LayerMode::Fold;
                 continue;
             }
-            if !filtered_pixels && layers[l].alpha >= 0.999 {
+            // A filtered layer at full alpha still needs a target when its items overlap: Edge blends what the layer holds,
+            // then filters the picture (black text on a white box through sepia(1) keeps its tint), which folding loses;
+            // items side by side are folded. A mask layer always takes a target (its picture is the mask times what
+            // follows it). FrogUI's e7a4bfaa and 3fd9d1de.
+            if layers[l].filter.is_none() && layers[l].alpha >= 0.999 && layers[l].mask_at.is_none() {
                 layers[l].mode = LayerMode::Fold;
                 continue;
             }
             // Whether two of its items overlap (glyphs of one text among themselves do not count: their ink seldom
             // does): if none does, its alpha on each item paints the same picture.
-            let mut overlap = filtered_pixels || nested || drawn > 256;
+            let mut overlap = filtered_pixels || layers[l].mask_at.is_some() || nested || drawn > 256;
             if !overlap {
                 let begin = layers[l].begin + 1;
                 'pairs: for i in begin..end {
@@ -338,11 +434,12 @@ impl Renderer {
         if trace_layers() {
             for (l, layer) in layers.iter().enumerate() {
                 println!(
-                    "[FrogLight] layer {l}: items {}..{:?} of {count}, alpha {:.3}{}, {:?} at {},{} {}x{}",
+                    "[FrogLight] layer {l}: items {}..{:?} of {count}, alpha {:.3}{}{}, {:?} at {},{} {}x{}",
                     layer.begin,
                     layer.end,
                     layer.alpha,
                     if layer.filter.is_some() { ", filtered" } else { "" },
+                    layer.effects.map(|f| format!(", {} filter steps", list.filters[f].ops.len())).unwrap_or_default(),
                     layer.mode,
                     layer.x,
                     layer.y,
@@ -370,8 +467,8 @@ impl Renderer {
             t.frame = frame;
             return Some((t.fbo, t.color, t.w, t.h));
         }
-        // Room for a new one: the unused ones beyond a few let go.
-        if self.targets.len() >= 6 {
+        // Room for a new one: the unused ones beyond a few let go (a filtered layer takes three).
+        if self.targets.len() >= 9 {
             let destroy = e.optional.engine_destroy_render_target_ex;
             self.targets.retain(|t| {
                 if t.frame == frame {
@@ -421,7 +518,12 @@ impl Renderer {
                 .enumerate()
                 .map(|(i, item)| match item.kind {
                     ItemKind::LayerBegin => 0,
-                    ItemKind::LayerEnd => usize::from(layer_at[i] >= 0 && layers[layer_at[i] as usize].mode == LayerMode::Target),
+                    ItemKind::LayerEnd => {
+                        let target = layer_at[i] >= 0 && layers[layer_at[i] as usize].mode == LayerMode::Target;
+                        // A filtered layer's steps: an instance each.
+                        let passes = if target { layers[layer_at[i] as usize].effects.map_or(0, |f| pass_count(&list.filters[f])) } else { 0 };
+                        usize::from(target) + passes
+                    }
                     _ if feathers(item) => FEATHER_QUADS,
                     _ => 1,
                 })
@@ -437,7 +539,32 @@ impl Renderer {
         // layer not drawn, how deep.
         let (mut fold, mut skipped, mut folds) = (1f32, 0usize, Vec::<(f32, Option<ColorMatrix>)>::new());
         let mut fold_filter: Option<ColorMatrix> = None;
+        // Inside a filtered layer's target: the clip it was opened in, which its items are drawn without (its picture is
+        // laid down within it).
+        let (mut lifted, mut lifts) = (-1i32, Vec::<i32>::new());
+        // A mask layer without a target (none to be had): its mask left out, what it shows drawn unclipped; inside a mask
+        // layer's mask, its glyphs drawn with the black text's coverage table.
+        let mut mask_skip_until: Option<usize> = None;
+        let mut masking: Vec<bool> = Vec::new();
         for (i, item) in items.iter().enumerate() {
+            if item.kind == ItemKind::LayerMask {
+                // A mask layer's picture: its mask drawn, what follows is multiplied by it (engine blend mode 2).
+                let owner = layer_at[i];
+                if skipped == 0 && owner >= 0 && layers[owner as usize].mode == LayerMode::Target {
+                    if run > 0 {
+                        batches.push(Batch::Draw { first: start, count: run, texture, clip, matrix });
+                    }
+                    batches.push(Batch::Mask);
+                    (start, run, clip, texture) = (cursor, 0, i32::MIN, 0);
+                }
+                if let Some(top) = masking.last_mut() {
+                    *top = false;
+                }
+                continue;
+            }
+            if mask_skip_until.is_some_and(|until| i < until) {
+                continue;
+            }
             if item.kind.is_layer_mark() {
                 let index = layer_at[i];
                 if index < 0 {
@@ -449,7 +576,11 @@ impl Renderer {
                         skipped += 1;
                         continue;
                     }
+                    masking.push(layer.mask_at.is_some() && layer.mode == LayerMode::Target);
                     if layer.mode == LayerMode::Fold {
+                        if let Some(at) = layer.mask_at {
+                            mask_skip_until = Some(at);
+                        }
                         folds.push((fold, fold_filter));
                         fold *= layer.alpha;
                         // Its matrix first, then those of the layers around it.
@@ -467,12 +598,17 @@ impl Renderer {
                     }
                     batches.push(Batch::Push(index as usize));
                     (start, run, clip, texture) = (cursor, 0, i32::MIN, 0);
+                    lifts.push(lifted);
+                    if layer.effects.is_some() {
+                        lifted = layer.clip;
+                    }
                     continue;
                 }
                 if skipped > 0 {
                     skipped -= 1;
                     continue;
                 }
+                masking.pop();
                 if layer.mode == LayerMode::Fold {
                     (fold, fold_filter) = folds.pop().unwrap_or((1.0, None));
                     continue;
@@ -481,16 +617,40 @@ impl Renderer {
                     batches.push(Batch::Draw { first: start, count: run, texture, clip, matrix });
                 }
                 batches.push(Batch::Pop);
-                // Its picture laid over what is under it, premultiplied, at its alpha.
-                write_composite(&mut self.vertices, &layer);
-                batches.push(Batch::Composite { first: cursor, texture: layer.color });
-                cursor += 1;
+                lifted = lifts.pop().unwrap_or(-1);
+                if let Some(f) = layer.effects {
+                    // Its filter's steps from target to target, then its picture laid over what is under it.
+                    write_filter_steps(&mut self.vertices, &mut cursor, &mut batches, &layer, index as usize, &list.filters[f]);
+                } else {
+                    // Its picture laid over what is under it, premultiplied, at its alpha.
+                    write_composite(&mut self.vertices, &layer);
+                    batches.push(Batch::Composite { first: cursor, texture: layer.color, clip: -1 });
+                    cursor += 1;
+                }
                 (start, run, clip, texture) = (cursor, 0, i32::MIN, 0);
                 continue;
             }
             if skipped > 0 {
                 continue;
             }
+            let unclipped;
+            let item = if lifted >= 0 && item.clip == lifted {
+                unclipped = Item { clip: -1, ..*item };
+                &unclipped
+            } else {
+                item
+            };
+            // A glyph's coverage table (the engine's text drawn as Edge, its halo slot): the black text's inside a mask layer's
+            // mask; its colour before the filter in a folded filtered layer (Edge picks the table before the filter).
+            let table = if item.kind != ItemKind::Glyph {
+                0
+            } else if masking.last() == Some(&true) {
+                0x0000_00FF
+            } else if fold_filter.is_some() {
+                item.rgba | 0xFF
+            } else {
+                0
+            };
             let faded;
             let item = if fold < 1.0 || fold_filter.is_some() {
                 // Its colour through the folded layers' matrix (an image's tint left as it is: its pixels are not, and a
@@ -531,7 +691,7 @@ impl Renderer {
                 run += FEATHER_QUADS;
                 continue;
             }
-            write_quad(&mut self.vertices, item, scale);
+            write_quad(&mut self.vertices, item, scale, table);
             cursor += 1;
             run += 1;
         }
@@ -575,9 +735,42 @@ impl Renderer {
                         }
                         surface = surfaces.pop().unwrap_or(surface);
                     }
-                    Batch::Composite { first, texture } => {
-                        // The layer's picture over what is under it: premultiplied (blend mode 4), at the layer's alpha.
+                    Batch::Mask => {
+                        // A mask layer's target holds its mask as premultiplied coverage: what follows is multiplied by it
+                        // (blend mode 2: colour and alpha times the target's), shown only through it.
+                        surface.pipeline = self.mask_pipeline;
+                        self.rebind(e, surface.pipeline);
+                        (active_matrix, active, bound) = (u32::MAX, i32::MIN, 0);
+                    }
+                    Batch::Pass { first, texture, layer, target, clear } => {
+                        // One step of a layer's filter: from one of its targets into another (cleared first, or not: a
+                        // shadow's picture laid over it), premultiplied (blend mode 4), the projection the target's from the
+                        // layer's origin.
+                        let l = &layers[layer];
+                        let (fbo, _, tw, th) = target_at(l, target);
                         (e.engine_scissor_enable_rt)(false);
+                        if let Some(push) = e.optional.render_target_push_rt {
+                            push(fbo, tw, th, u32::from(clear), 0.0, 0.0, 0.0, 0.0, 1.0);
+                        }
+                        self.rebind(e, self.composite_pipeline);
+                        let block = frame_block(&Surface { x: l.x, y: l.y, w: tw, h: th, pipeline: 0 });
+                        (e.update_uniform_buffer_rt)(self.frame_ubo, block.as_ptr().cast(), 128);
+                        (e.texture_bind_rt)(texture, 0);
+                        (e.draw_elements_instanced_base_rt)(GL_TRIANGLES, INDICES_PER_QUAD as i32, GL_UNSIGNED_INT, 0, 1, first as u32);
+                        if let Some(pop) = e.optional.render_target_pop_rt {
+                            pop();
+                        }
+                        self.rebind(e, surface.pipeline);
+                        (active_matrix, active, bound) = (u32::MAX, i32::MIN, 0);
+                    }
+                    Batch::Composite { first, texture, clip } => {
+                        // The layer's picture over what is under it: premultiplied (blend mode 4), at the layer's alpha; a
+                        // filtered one's within the clip it was opened in (its blur or shadow reaches past its items' clips).
+                        if clip >= 0 {
+                            scissor(e, &list.clips[clip as usize], scale, &surface);
+                        } else {
+                            (e.engine_scissor_enable_rt)(false);
+                        }
                         self.rebind(e, self.composite_pipeline);
                         let block = frame_block(&surface);
                         (e.update_uniform_buffer_rt)(self.frame_ubo, block.as_ptr().cast(), 128);
@@ -610,15 +803,7 @@ impl Renderer {
                         if clip != active {
                             active = clip;
                             if clip >= 0 {
-                                // Logical → physical, top-left → GL bottom-left, in the surface drawn on (a layer's target
-                                // from its origin).
-                                let r = list.clips[clip as usize];
-                                let px = (r.x * scale).floor() as i32 - surface.x;
-                                let pw = (r.w * scale).ceil() as i32;
-                                let ph = (r.h * scale).ceil() as i32;
-                                let py = surface.h - ((r.y * scale).floor() as i32 - surface.y + ph);
-                                (e.engine_set_scissor_rt)(px, py, pw.max(0), ph.max(0));
-                                (e.engine_scissor_enable_rt)(true);
+                                scissor(e, &list.clips[clip as usize], scale, &surface);
                             } else {
                                 (e.engine_scissor_enable_rt)(false);
                             }
@@ -683,6 +868,11 @@ fn shrunk(r: Rect) -> Rect {
 /// Where an item lands on the surface (physical pixels): through its matrix, within its clip, with two pixels of margin
 /// for its antialiasing (a turned quad's grown edges, a glyph's).
 fn on_surface(list: &DrawList, item: &Item, scale: f32) -> Rect {
+    on_surface_clipped(list, item, scale, true)
+}
+
+/// `on_surface`, within its clip or not (a filtered layer's items in the clip it was opened in).
+fn on_surface_clipped(list: &DrawList, item: &Item, scale: f32, clipped: bool) -> Rect {
     let mut r = item.rect;
     if item.matrix > 0
         && let Some(m) = list.matrices.get(item.matrix as usize - 1)
@@ -695,7 +885,8 @@ fn on_surface(list: &DrawList, item: &Item, scale: f32) -> Rect {
         let y1 = c.iter().map(|c| c.1).fold(f32::NEG_INFINITY, f32::max);
         r = Rect::new(x0, y0, x1 - x0, y1 - y0);
     }
-    if item.clip >= 0
+    if clipped
+        && item.clip >= 0
         && let Some(clip) = list.clips.get(item.clip as usize)
     {
         r = r.intersect(clip);
@@ -733,54 +924,161 @@ const FILTERED_COMPOSITE_MODE: f32 = 7.0;
 /// V goes down from 1), its colour the alpha on all four channels (premultiplied), in shader mode 6; a filtered one's in
 /// mode 7.
 fn write_composite(v: &mut Vec<f32>, layer: &Layer) {
-    if let Some(m) = layer.filter {
-        let m = m.0;
-        let (x0, y0, x1, y1) = (layer.x as f32, layer.y as f32, (layer.x + layer.w) as f32, (layer.y + layer.h) as f32);
-        let (u1, v1) = (layer.w as f32 / layer.target_w as f32, 1.0 - layer.h as f32 / layer.target_h as f32);
-        v.extend_from_slice(&[x0, y0, x1, y1, 0.0, 1.0, u1, v1]);
-        v.extend_from_slice(&[m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7]]);
-        v.extend_from_slice(&[m[8], m[9], m[10], FILTERED_COMPOSITE_MODE, m[11], layer.alpha.clamp(0.0, 1.0), 0.0, 0.0]);
-        v.extend_from_slice(&[0.0; 8]);
-        return;
+    match layer.filter {
+        Some(m) => write_through_matrix(v, layer.x, layer.y, layer.w, layer.h, layer.target_w, layer.target_h, &m, layer.alpha),
+        None => write_picture(v, layer.x, layer.y, layer.w, layer.h, layer.target_w, layer.target_h, layer.alpha),
     }
-    let a = (layer.alpha * 255.0).round_ties_even().clamp(0.0, 255.0) as u32;
+}
+
+/// A scissor of a clip (logical) on the surface drawn on (physical, top-left to GL's bottom-left; a layer's target from
+/// its origin).
+unsafe fn scissor(e: &Engine, r: &Rect, scale: f32, surface: &Surface) {
+    let px = (r.x * scale).floor() as i32 - surface.x;
+    let pw = (r.w * scale).ceil() as i32;
+    let ph = (r.h * scale).ceil() as i32;
+    let py = surface.h - ((r.y * scale).floor() as i32 - surface.y + ph);
+    unsafe {
+        (e.engine_set_scissor_rt)(px, py, pw.max(0), ph.max(0));
+        (e.engine_scissor_enable_rt)(true);
+    }
+}
+
+/// A layer's target `k` (0 its own, 1 and 2 its filter's): fbo, colour, width, height.
+fn target_at(layer: &Layer, k: usize) -> (u32, u32, i32, i32) {
+    match k {
+        1 => layer.second,
+        2 => layer.third,
+        _ => (layer.fbo, layer.color, layer.target_w, layer.target_h),
+    }
+}
+
+/// One pass of a Gaussian blur (UI shader mode 8): the quad on its source texel for texel, the direction in texels, the
+/// standard deviation in pixels, a premultiplied tint (a drop shadow's colour at the blurred alpha) or none, and the alpha
+/// it is drawn at, all raw floats where mode 7 puts its rows (FrogUI's UIRenderer.WriteBlurPass, d44241af).
+const BLUR_PASS_MODE: f32 = 8.0;
+
+/// How many passes a filtered layer's steps take before its picture is laid over what is under it: a colour matrix one
+/// (the last one none: the composite goes through it), a blur two, a drop shadow three (two without a blur).
+fn pass_count(filter: &NodeFilter) -> usize {
+    let n = filter.ops.len();
+    filter
+        .ops
+        .iter()
+        .enumerate()
+        .map(|(k, op)| match op.kind {
+            FilterOpKind::Matrix => usize::from(k != n - 1),
+            FilterOpKind::Blur => 2,
+            FilterOpKind::DropShadow => if op.sigma > 0.0 { 3 } else { 2 },
+        })
+        .sum()
+}
+
+/// A filtered layer's steps (its target 0 holding its items' picture), each a pass from one of its three targets into
+/// another, then its composite (within the clip it was opened in): the instances written, the batches recorded (FrogUI's
+/// UIRenderer.WriteFilterSteps).
+fn write_filter_steps(v: &mut Vec<f32>, cursor: &mut usize, batches: &mut Vec<Batch>, layer: &Layer, index: usize, filter: &NodeFilter) {
+    let ops = &filter.ops;
+    let mut current = 0usize;
+    let mut pass = |cursor: &mut usize, from: usize, into: usize, clear: bool| {
+        batches.push(Batch::Pass { first: *cursor, texture: target_at(layer, from).1, layer: index, target: into, clear });
+        *cursor += 1;
+    };
+    let (x, y, w, h) = (layer.x, layer.y, layer.w, layer.h);
+    for (k, op) in ops.iter().enumerate() {
+        let (other, third) = ((current + 1) % 3, (current + 2) % 3);
+        let (_, _, w0, h0) = target_at(layer, current);
+        let (_, _, w1, h1) = target_at(layer, other);
+        match op.kind {
+            FilterOpKind::Matrix => {
+                if k == ops.len() - 1 {
+                    break; // the composite goes through it
+                }
+                write_through_matrix(v, x, y, w, h, w0, h0, &op.matrix, 1.0);
+                pass(cursor, current, other, true);
+                current = other;
+            }
+            FilterOpKind::Blur => {
+                let sigma = op.sigma * layer.effect_scale;
+                write_blur_pass(v, x, y, w, h, w0, h0, false, sigma, None, 1.0);
+                pass(cursor, current, other, true);
+                write_blur_pass(v, x, y, w, h, w1, h1, true, sigma, None, 1.0);
+                pass(cursor, other, third, true);
+                current = third;
+            }
+            FilterOpKind::DropShadow => {
+                // The silhouette blurred across, then down, tinted and moved by the offset (through the layer's matrix, on
+                // whole pixels as Chromium rounds it), into the third target; the picture over it.
+                let sigma = op.sigma * layer.effect_scale;
+                let m = &layer.effect_matrix;
+                let (ox, oy) = ((op.dx * m[0] + op.dy * m[2]) * layer.pixel_scale, (op.dx * m[1] + op.dy * m[3]) * layer.pixel_scale);
+                let (dx, dy) = (ox.round_ties_even() as i32, oy.round_ties_even() as i32);
+                let (mut from, mut wf, mut hf) = (current, w0, h0);
+                if sigma > 0.0 {
+                    write_blur_pass(v, x, y, w, h, w0, h0, false, sigma, None, 1.0);
+                    pass(cursor, current, other, true);
+                    (from, wf, hf) = (other, w1, h1);
+                }
+                write_blur_pass(v, x + dx, y + dy, w, h, wf, hf, true, sigma, Some(op.rgba), 1.0);
+                pass(cursor, from, third, true);
+                write_picture(v, x, y, w, h, w0, h0, 1.0);
+                pass(cursor, current, third, false);
+                current = third;
+            }
+        }
+    }
+    // Its picture over what is under it, at its alpha (through its last matrix when the filter ends with one), within the
+    // clip it was opened in.
+    let (_, color, wc, hc) = target_at(layer, current);
+    match ops.last() {
+        Some(last) if last.kind == FilterOpKind::Matrix => write_through_matrix(v, x, y, w, h, wc, hc, &last.matrix, layer.alpha),
+        _ => write_picture(v, x, y, w, h, wc, hc, layer.alpha),
+    }
+    batches.push(Batch::Composite { first: *cursor, texture: color, clip: layer.clip });
+    *cursor += 1;
+}
+
+/// A quad at x, y, w × h on the surface, its UVs a target's top-left w × h (written bottom-up: V goes down from 1).
+fn write_layer_quad(v: &mut Vec<f32>, x: i32, y: i32, w: i32, h: i32, tw: i32, th: i32) {
+    let (x0, y0, x1, y1) = (x as f32, y as f32, (x + w) as f32, (y + h) as f32);
+    v.extend_from_slice(&[x0, y0, x1, y1, 0.0, 1.0, w as f32 / tw as f32, 1.0 - h as f32 / th as f32]);
+}
+
+/// A layer's picture (its target's top-left w × h, drawn at x, y) in mode 6 at an alpha.
+#[allow(clippy::too_many_arguments)]
+fn write_picture(v: &mut Vec<f32>, x: i32, y: i32, w: i32, h: i32, tw: i32, th: i32, alpha: f32) {
+    let a = (alpha * 255.0).round_ties_even().clamp(0.0, 255.0) as u32;
     let (lo, hi) = packed(a << 24 | a << 16 | a << 8 | a);
-    let (x0, y0, x1, y1) = (layer.x as f32, layer.y as f32, (layer.x + layer.w) as f32, (layer.y + layer.h) as f32);
-    let (u1, v1) = (layer.w as f32 / layer.target_w as f32, 1.0 - layer.h as f32 / layer.target_h as f32);
-    v.extend_from_slice(&[
-        x0,
-        y0,
-        x1,
-        y1,
-        0.0,
-        1.0,
-        u1,
-        v1,
-        lo,
-        hi,
-        lo,
-        hi,
-        lo,
-        hi,
-        lo,
-        hi,
-        (x1 - x0) * 0.5,
-        (y1 - y0) * 0.5,
-        0.0,
-        COMPOSITE_MODE,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-    ]);
+    write_layer_quad(v, x, y, w, h, tw, th);
+    v.extend_from_slice(&[lo, hi, lo, hi, lo, hi, lo, hi, w as f32 * 0.5, h as f32 * 0.5, 0.0, COMPOSITE_MODE]);
+    v.extend_from_slice(&[0.0; 12]);
+}
+
+/// The same through a colour matrix (mode 7).
+#[allow(clippy::too_many_arguments)]
+fn write_through_matrix(v: &mut Vec<f32>, x: i32, y: i32, w: i32, h: i32, tw: i32, th: i32, m: &ColorMatrix, alpha: f32) {
+    let m = m.0;
+    write_layer_quad(v, x, y, w, h, tw, th);
+    v.extend_from_slice(&[m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7]]);
+    v.extend_from_slice(&[m[8], m[9], m[10], FILTERED_COMPOSITE_MODE, m[11], alpha.clamp(0.0, 1.0), 0.0, 0.0]);
+    v.extend_from_slice(&[0.0; 8]);
+}
+
+/// One blur pass (mode 8) from a target's top-left w × h, drawn at x, y: horizontal or vertical, tinted (a straight
+/// 0xRRGGBBAA, sent premultiplied) or not.
+#[allow(clippy::too_many_arguments)]
+fn write_blur_pass(v: &mut Vec<f32>, x: i32, y: i32, w: i32, h: i32, tw: i32, th: i32, vertical: bool, sigma: f32, tint: Option<u32>, alpha: f32) {
+    write_layer_quad(v, x, y, w, h, tw, th);
+    match tint {
+        Some(t) => {
+            let ta = (t & 0xFF) as f32 / 255.0;
+            let ch = |shift: u32| ((t >> shift) & 0xFF) as f32 / 255.0 * ta;
+            v.extend_from_slice(&[ch(24), ch(16), ch(8), ta]);
+        }
+        None => v.extend_from_slice(&[0.0, 0.0, 0.0, -1.0]),
+    }
+    v.extend_from_slice(&[if vertical { 0.0 } else { 1.0 }, if vertical { 1.0 } else { 0.0 }, sigma, alpha.clamp(0.0, 1.0)]);
+    v.extend_from_slice(&[0.0, 0.0, 0.0, BLUR_PASS_MODE]);
+    v.extend_from_slice(&[0.0; 12]);
 }
 
 /// A turned image as a 3 by 3 grid: its inside as it is, and a ring `half` physical pixels (before the matrix) each side
@@ -841,7 +1139,7 @@ fn write_feathered(v: &mut Vec<f32>, item: &Item, scale: f32, half: f32) {
     }
 }
 
-fn write_quad(v: &mut Vec<f32>, item: &Item, scale: f32) {
+fn write_quad(v: &mut Vec<f32>, item: &Item, scale: f32, table: u32) {
     let x0 = item.rect.x * scale;
     let y0 = item.rect.y * scale;
     let x1 = (item.rect.x + item.rect.w) * scale;
@@ -855,7 +1153,7 @@ fn write_quad(v: &mut Vec<f32>, item: &Item, scale: f32) {
         ItemKind::Glyph => 1.0,
         ItemKind::Rect => 2.0,
         ItemKind::Ring => 3.0,
-        ItemKind::LayerBegin | ItemKind::LayerEnd => 0.0,
+        ItemKind::LayerBegin | ItemKind::LayerEnd | ItemKind::LayerMask => 0.0,
     };
     let sdf = mode >= 2.0;
     // misc.y: the bottom corners' radius on a fill; the halo's radius (none) on a ring.
@@ -877,9 +1175,11 @@ fn write_quad(v: &mut Vec<f32>, item: &Item, scale: f32) {
     // The halo's offset from the centre (no halo: zero colour, zero radius).
     let (cx, cy) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
     // One instance; the four corners (top-left, top-right, bottom-right, bottom-left) share the colour.
+    // A glyph's halo slots carry its coverage table's colour when it has one (0: none).
+    let (tl, th) = if table != 0 { packed(table) } else { (0.0, 0.0) };
     v.extend_from_slice(&[
         x0, y0, x1, y1, u0, v0, u1, v1, lo, hi, lo, hi, lo, hi, lo, hi, half_w, half_h, radius, mode, thickness, misc_y,
-        -cx, -cy, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        -cx, -cy, tl, th, tl, th, tl, th, tl, th,
     ]);
 }
 
