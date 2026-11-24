@@ -3697,6 +3697,36 @@ fn an_absolute_child_of_a_grid_sits_in_its_area() {
 /// `align-items: baseline` in a grid (CSS Grid 1 §10.6, §11.5): two `auto` columns of 50 high grids without a baseline
 /// (their bottom, 50) and 20 high grids whose baseline is their 10 high item's bottom. The first row shares 50, so the
 /// 20 high grid goes down 40 and the row is 60 (its shim counted); the second row starts there, its 20 high grid at 100.
+/// A percentage row gap in a grid of indefinite height is none for the grid's height, then that height's between the
+/// rows (as Chromium; Edge 158, WPT css-grid `alignment/grid-gutters-014`): two rows of 50 make a grid 100 high, 15%
+/// then opens 15 between them, the second row at 65, overflowing.
+#[test]
+fn a_percentage_row_gap_resolves_against_the_height_it_gives() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut grid = grid_container(
+        &mut text,
+        100.0,
+        (0.0, 0.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "100px"), (grid_part::TEMPLATE_ROWS, "auto auto")],
+    );
+    grid.layout.row_gap = Length::Percent(15.0);
+    let line = |number: i32| GridLine::Line { number, named: false };
+    let item = |row: i32| grid_item(50.0, (line(1), GridLine::Auto), (line(row), GridLine::Auto));
+    let ids = apply(
+        &mut document,
+        &[insert(None, root), insert(Some(0), grid), insert(Some(1), item(1)), insert(Some(1), item(2))],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[1].3, 100.0);
+    assert_eq!((rects[2].1, rects[3].1), (0.0, 65.0));
+}
+
 #[test]
 fn grid_items_share_their_row_baseline() {
     use crate::flex::GridLine;
