@@ -401,10 +401,11 @@
     }
     get designMode() { return documents.get(this[ID])?.designMode ? 'on' : 'off'; }
     set designMode(v) { const d = documents.get(this[ID]); if (d) d.designMode = asciiLower(String(v)) === 'on'; }
-    execCommand() { return false; }
-    queryCommandEnabled() { return false; }
+    // The clipboard's commands (copy, cut, paste: their events and the host's clipboard, 09-host.js); no others.
+    execCommand(command) { return execClipboard(asciiLower(String(command))); }
+    queryCommandEnabled(command) { return ['copy', 'cut', 'paste'].includes(asciiLower(String(command))); }
     queryCommandState() { return false; }
-    queryCommandSupported() { return false; }
+    queryCommandSupported(command) { return ['copy', 'cut', 'paste'].includes(asciiLower(String(command))); }
     queryCommandValue() { return ''; }
     get visibilityState() { return pageHidden ? 'hidden' : 'visible'; }
     get hidden() { return pageHidden; }
@@ -420,11 +421,24 @@
     exitFullscreen() { return Promise.resolve(); }
     exitPointerLock() {}
     elementFromPoint(x, y) {
+      forceLayout();
       const h = hostCall('hit', JSON.stringify([+x, +y]));
-      return h ? wrap(N.byHostId(+h)) : null;
+      const n = h ? N.byHostId(+h) : 0;
+      return n ? wrap(n) : null;
     }
     elementsFromPoint(x, y) { const e = this.elementFromPoint(x, y); const out = []; for (let n = e && e[ID]; n && N.kind(n) === 1; n = N.parent(n)) out.push(wrap(n)); return out; }
-    caretPositionFromPoint() { return null; }
+    caretPositionFromPoint(x, y) {
+      const p = caretAt(x, y);
+      return p ? caretPosition(p) : null;
+    }
+    caretRangeFromPoint(x, y) {
+      const p = caretAt(x, y);
+      if (!p) return null;
+      const r = this.createRange();
+      r.setStart(wrap(p.node), p.offset);
+      r.collapse(true);
+      return r;
+    }
     getSelection() { return this[ID] === N.main() ? G.getSelection() : null; }
     getAnimations() { return []; }
     get timeline() { return { currentTime: G.performance.now() }; }

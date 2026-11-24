@@ -18,6 +18,27 @@
     flushNative();
     hostRecords.push(JSON.stringify({ o: 'prop', i: h, n: name, v: value }));
   };
+  // A question about the layout after the page changed: the changes given to the host now, which lays the page out
+  // before it answers (a forced reflow). A host that does not do that (no answer) keeps them for the end of the call.
+  let reflows = !realmParent;
+  forceLayout = () => {
+    if (!reflows) return;
+    flushNative();
+    if (hostRecords.length === 0) return;
+    const out = '[' + hostRecords.join(',') + ']';
+    const kept = hostRecords.splice(0);
+    if (hostCall('reflow', out) === undefined) {
+      reflows = false;
+      hostRecords.unshift(...kept);
+    }
+  };
+  // (Its own record: a selection moved restyles nothing.)
+  hostSelection = (id, start, end) => {
+    const h = N.hostId(id);
+    if (h !== h || inDocument(id) !== mainDocument) return;
+    flushNative();
+    hostRecords.push(JSON.stringify({ o: 'sel', i: h, s: start, e: end }));
+  };
 
   const globals = {
     window: G, self: G, frames: G, top: realmParent ? realmParent.top : G, parent: realmParent || G, opener: null, frameElement: null, closed: false,
@@ -49,7 +70,7 @@
     Range, StaticRange, AbstractRange,
     MutationObserver, MutationRecord, ResizeObserver, ResizeObserverEntry, IntersectionObserver, IntersectionObserverEntry, PerformanceObserver,
     AbortController, AbortSignal, MessageChannel, MessagePort, BroadcastChannel, CustomElementRegistry, Location, History, Storage,
-    Sanitizer, Observable, Subscriber, URL, URLSearchParams, TextEncoder: TextEncoderImpl, TextDecoder: TextDecoderImpl, Blob, File, FileReader, FormData, ClipboardItem, Headers, Request,
+    Sanitizer, Observable, Subscriber, URL, URLSearchParams, TextEncoder: TextEncoderImpl, TextDecoder: TextDecoderImpl, Blob, File, FileReader, FormData, ClipboardItem, ImageData, CanvasRenderingContext2D, CanvasGradient, CanvasPattern, Path2D, TextMetrics, Headers, Request,
     Response, XMLHttpRequest, XMLHttpRequestEventTarget, Image, Audio, Option, Window,
     ReadableStream, ReadableStreamDefaultReader, ReadableStreamBYOBReader, ReadableStreamDefaultController, ReadableByteStreamController,
     ReadableStreamBYOBRequest, WritableStream, WritableStreamDefaultWriter, WritableStreamDefaultController, TransformStream,
@@ -497,6 +518,327 @@
     preInsert(fragment, parent, N.next(script));
   };
 
+  // ---- The host's pointer and keys, as a browser makes events of them (__lily_event's classes 'pointer' and 'text',
+  // and the target 'active'). The host says where the pointer is and what it does, which key and what text; the DOM
+  // makes the rest: what the pointer went over and out of (over, out, enter, leave), the pointer events and their mouse
+  // compatibility events, presses counted into double clicks, click on what the press and the release share, the context
+  // menu, the wheel, the pointer captured; a key's default action in a text control (typing, deleting, moving the caret,
+  // selecting, the clipboard's events), Tab, Enter on a button or a link. Both hosts share it. ----
+  const input = { hovered: 0, down: 0, downButton: -1, downAt: 0, downX: 0, downY: 0, clicks: 0, buttons: 0, x: 0, y: 0,
+    suppressMouse: false, captured: 0 };
+  const isElementId = (n) => !!n && N.kind(n) === 1;
+  // An element and its ancestors, across shadow roots, innermost first.
+  function composedChain(id) {
+    const out = [];
+    let n = id;
+    while (n) {
+      if (N.kind(n) === 1) out.push(n);
+      const p = N.parent(n);
+      if (p) { n = p; continue; }
+      const s = shadowRoots.get(n);
+      n = s ? s.host : 0;
+    }
+    return out;
+  }
+  const POINTER = { pointerId: 1, pointerType: 'mouse', isPrimary: true, width: 1, height: 1 };
+  function pointerInit(m, extra) {
+    const i = m.init || {};
+    return Object.assign({
+      bubbles: true, cancelable: true, composed: true, view: G,
+      clientX: input.x, clientY: input.y, screenX: input.x, screenY: input.y, pageX: input.x, pageY: input.y,
+      shiftKey: !!i.shiftKey, ctrlKey: !!i.ctrlKey, altKey: !!i.altKey, metaKey: !!i.metaKey,
+      button: 0, buttons: input.buttons, detail: 0,
+    }, extra);
+  }
+  const pointerEvent = (type, m, extra) => new PointerEvent(type, pointerInit(m, Object.assign({}, POINTER, { pressure: input.buttons ? 0.5 : 0 }, extra)));
+  const mouseEvent = (type, m, extra) => new MouseEvent(type, pointerInit(m, extra));
+  const bodyId = () => { const b = documentObject.body || documentObject.documentElement; return b ? idOf(b) : 0; };
+  function hoverTo(id, m) {
+    const old = input.hovered;
+    if (old === id) return;
+    const oldChain = old && isConnected(old) ? composedChain(old) : [];
+    const newChain = id ? composedChain(id) : [];
+    const oldSet = new Set(oldChain), newSet = new Set(newChain);
+    input.hovered = id;
+    for (const n of oldChain) if (!newSet.has(n)) N.setState(n, STATE_HOVER, false);
+    for (const n of newChain) N.setState(n, STATE_HOVER, true);
+    const left = oldChain.filter((n) => !newSet.has(n));
+    const entered = newChain.filter((n) => !oldSet.has(n)).reverse();
+    const toNew = id ? wrap(id) : null, toOld = oldChain.length ? wrap(old) : null;
+    const quiet = { bubbles: false, cancelable: false };
+    if (oldChain.length) {
+      fireEvent(wrap(old), pointerEvent('pointerout', m, { relatedTarget: toNew }));
+      for (const n of left) fireEvent(wrap(n), pointerEvent('pointerleave', m, Object.assign({ relatedTarget: toNew }, quiet)));
+      fireEvent(wrap(old), mouseEvent('mouseout', m, { relatedTarget: toNew }));
+      for (const n of left) fireEvent(wrap(n), mouseEvent('mouseleave', m, Object.assign({ relatedTarget: toNew }, quiet)));
+    }
+    if (newChain.length) {
+      fireEvent(wrap(id), pointerEvent('pointerover', m, { relatedTarget: toOld }));
+      for (const n of entered) fireEvent(wrap(n), pointerEvent('pointerenter', m, Object.assign({ relatedTarget: toOld }, quiet)));
+      fireEvent(wrap(id), mouseEvent('mouseover', m, { relatedTarget: toOld }));
+      for (const n of entered) fireEvent(wrap(n), mouseEvent('mouseenter', m, Object.assign({ relatedTarget: toOld }, quiet)));
+    }
+  }
+  // gotpointercapture and lostpointercapture, when setPointerCapture or releasePointerCapture changed the capture.
+  function captureEvents(m) {
+    if (!pointerCaptureChanged) return;
+    pointerCaptureChanged = false;
+    const was = input.captured;
+    input.captured = pointerCapture;
+    if (was && was !== pointerCapture && isConnected(was)) fireEvent(wrap(was), pointerEvent('lostpointercapture', m, { bubbles: true, cancelable: false }));
+    if (pointerCapture && was !== pointerCapture) fireEvent(wrap(pointerCapture), pointerEvent('gotpointercapture', m, { bubbles: true, cancelable: false }));
+  }
+  const BUTTON_BITS = [1, 4, 2, 8, 16];
+  function pointerInput(m) {
+    const i = m.init || {};
+    input.x = +i.x || 0;
+    input.y = +i.y || 0;
+    const hit = m.target === undefined || m.target === null || m.target === 'none' ? 0 : N.byHostId(+m.target);
+    const under = isElementId(hit) ? hit : bodyId();
+    const captured = pointerCapture && isConnected(pointerCapture) ? pointerCapture : 0;
+    const target = captured || under;
+    if (!target) return '';
+    const button = i.button | 0;
+    switch (m.type) {
+      case 'move': {
+        if (!captured) hoverTo(under, m);
+        const ok = fireEvent(wrap(target), pointerEvent('pointermove', m));
+        if (ok && !input.suppressMouse) fireEvent(wrap(target), mouseEvent('mousemove', m));
+        captureEvents(m);
+        return ok ? '' : 'prevented';
+      }
+      case 'down': {
+        input.buttons |= BUTTON_BITS[button] || 0;
+        if (!captured) hoverTo(under, m);
+        const now = Date.now();
+        const again = button === input.downButton && now - input.downAt < 500 && Math.abs(input.x - input.downX) < 5 && Math.abs(input.y - input.downY) < 5;
+        input.clicks = again ? input.clicks + 1 : 1;
+        Object.assign(input, { down: target, downButton: button, downAt: now, downX: input.x, downY: input.y });
+        const okPointer = fireEvent(wrap(target), pointerEvent('pointerdown', m, { button }));
+        // A cancelled pointerdown keeps the mouse events (not click) from the page until the button goes up.
+        input.suppressMouse = !okPointer;
+        const ok = okPointer && fireEvent(wrap(target), mouseEvent('mousedown', m, { button, detail: input.clicks }));
+        if (ok && button === 0) {
+          let f = target;
+          while (f && N.kind(f) === 1 && !isFocusable(f)) f = N.parent(f);
+          focusElement(f && N.kind(f) === 1 ? f : 0);
+        }
+        captureEvents(m);
+        return ok ? '' : 'prevented';
+      }
+      case 'up': {
+        input.buttons &= ~(BUTTON_BITS[button] || 0);
+        fireEvent(wrap(target), pointerEvent('pointerup', m, { button }));
+        if (!input.suppressMouse) fireEvent(wrap(target), mouseEvent('mouseup', m, { button, detail: input.clicks }));
+        // click on what the press's target and the release's share (the release's own when nothing was pressed here).
+        const pressed = input.down && isConnected(input.down) ? input.down : 0;
+        let clickTarget = 0;
+        if (pressed) {
+          const a = new Set(composedChain(pressed));
+          clickTarget = composedChain(target).find((n) => a.has(n)) || 0;
+        }
+        if (clickTarget) {
+          if (button === 0) {
+            fireEvent(wrap(clickTarget), pointerEvent('click', m, { button, detail: input.clicks }));
+            if (input.clicks === 2 && isConnected(clickTarget)) fireEvent(wrap(clickTarget), mouseEvent('dblclick', m, { button, detail: 2 }));
+          } else {
+            fireEvent(wrap(clickTarget), pointerEvent('auxclick', m, { button, detail: input.clicks }));
+          }
+        }
+        // Windows opens the context menu when the right button goes up.
+        if (button === 2) fireEvent(wrap(under), pointerEvent('contextmenu', m, { button, detail: 0 }));
+        if (pointerCapture) { pointerCapture = 0; pointerCaptureChanged = true; }
+        captureEvents(m);
+        input.down = 0;
+        input.suppressMouse = false;
+        if (captured && under !== input.hovered) hoverTo(under, m);
+        return '';
+      }
+      case 'wheel': {
+        const ok = fireEvent(wrap(target), new G.WheelEvent('wheel', pointerInit(m, { deltaX: +i.deltaX || 0, deltaY: +i.deltaY || 0, deltaZ: 0, deltaMode: 0 })));
+        return ok ? '' : 'prevented';
+      }
+      case 'leave':
+        hoverTo(0, m);
+        return '';
+    }
+    return '';
+  }
+
+  // A control the user types into: a textarea, an input of a text type, neither read-only nor disabled.
+  const TEXT_INPUTS = new Set(['text', 'search', 'tel', 'url', 'email', 'password', 'number']);
+  function editable(id) {
+    if (!isElementId(id) || N.ns(id) !== 1) return false;
+    const local = N.string(id, 0);
+    if (local !== 'textarea' && !(local === 'input' && TEXT_INPUTS.has(inputType(id)))) return false;
+    return getA(id, 'readonly') === null && !isDisabledControl(id);
+  }
+  // The user's edit of a text control: beforeinput (cancelable), the value changed, the caret after the text, input.
+  function editText(id, start, end, text, inputKind, data) {
+    const el = wrap(id);
+    if (!fireEvent(el, new G.InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, inputType: inputKind, data: data ?? null }))) return true;
+    const v = el.value;
+    el.value = v.slice(0, start) + text + v.slice(end);
+    const caret = start + text.length;
+    el.setSelectionRange(caret, caret);
+    fireEvent(el, new G.InputEvent('input', { bubbles: true, composed: true, inputType: inputKind, data: data ?? null }));
+    return true;
+  }
+  const WORD = /[\p{L}\p{N}_]/u;
+  const wordLeft = (v, i) => { while (i > 0 && !WORD.test(v[i - 1])) i--; while (i > 0 && WORD.test(v[i - 1])) i--; return i; };
+  const wordRight = (v, i) => { while (i < v.length && !WORD.test(v[i])) i++; while (i < v.length && WORD.test(v[i])) i++; return i; };
+  const lineStart = (v, i) => v.lastIndexOf('\n', i - 1) + 1;
+  const lineEnd = (v, i) => { const k = v.indexOf('\n', i); return k < 0 ? v.length : k; };
+  const isLow = (c) => c >= 0xdc00 && c <= 0xdfff, isHigh = (c) => c >= 0xd800 && c <= 0xdbff;
+  const charBefore = (v, i) => (i >= 2 && isLow(v.charCodeAt(i - 1)) && isHigh(v.charCodeAt(i - 2)) ? 2 : 1);
+  const charAfter = (v, i) => (i + 1 < v.length && isHigh(v.charCodeAt(i)) && isLow(v.charCodeAt(i + 1)) ? 2 : 1);
+  // The clipboard's data on a copy, cut or paste event (text only: what the hosts' clipboards hold).
+  function clipboardData(text) {
+    const items = new Map();
+    if (text !== null && text !== undefined) items.set('text/plain', text);
+    const kind = (t) => { const k = String(t).toLowerCase(); return k === 'text' ? 'text/plain' : k; };
+    return {
+      get types() { return Object.freeze([...items.keys()]); },
+      getData(t) { return items.get(kind(t)) ?? ''; },
+      setData(t, v) { items.set(kind(t), String(v)); },
+      clearData(t) { if (t === undefined) items.clear(); else items.delete(kind(t)); },
+      items: [], files: [], dropEffect: 'none', effectAllowed: 'uninitialized',
+      [Symbol.for('lily.items')]: items,
+    };
+  }
+  // copy or cut: the event, then the selected text to the host's clipboard (or what a handler set, if it cancelled).
+  function clipboardAction(id, type, selected, after) {
+    const target = id ? wrap(id) : (documentObject.body || documentObject);
+    const data = clipboardData(null);
+    const ok = fireEvent(target, new G.ClipboardEvent(type, { bubbles: true, cancelable: true, composed: true, clipboardData: data }));
+    if (!ok) {
+      const t = data[Symbol.for('lily.items')].get('text/plain');
+      if (t !== undefined) hostCall('clipboard.write', t);
+      return true;
+    }
+    if (selected) {
+      hostCall('clipboard.write', selected);
+      if (after) after();
+      return true;
+    }
+    return false;
+  }
+  function pasteAction(id, insert) {
+    const text = hostCall('clipboard.read') ?? '';
+    const target = id ? wrap(id) : (documentObject.body || documentObject);
+    const ok = fireEvent(target, new G.ClipboardEvent('paste', { bubbles: true, cancelable: true, composed: true, clipboardData: clipboardData(text) }));
+    if (ok && insert && text) insert(text);
+    return true;
+  }
+  // document.execCommand's clipboard commands, as Monaco calls them.
+  execClipboard = (command) => {
+    const id = focused;
+    if (command === 'paste') return pasteAction(id, editable(id) ? (t) => { const el = wrap(id); editText(id, el.selectionStart, el.selectionEnd, t, 'insertFromPaste', t); } : null);
+    if (command !== 'copy' && command !== 'cut') return false;
+    let selected = null, after = null;
+    if (editable(id)) {
+      const el = wrap(id);
+      const [s, e] = [el.selectionStart, el.selectionEnd];
+      selected = el.value.slice(s, e);
+      if (command === 'cut') after = () => editText(id, s, e, '', 'deleteByCut');
+    }
+    clipboardAction(id, command, selected, after);
+    return true;
+  };
+  function tabIndexOf(e) {
+    const t = getA(e, 'tabindex');
+    const n = t === null ? null : parseInteger(t);
+    return n === null ? 0 : n;
+  }
+  // Tab: the next (or previous) focusable element, those with a positive tabindex first, then document order.
+  function focusNext(from, back) {
+    const all = N.elements(mainDocument, 0, '').filter((e) => isFocusable(e) && tabIndexOf(e) >= 0);
+    all.sort((a, b) => { const x = tabIndexOf(a), y = tabIndexOf(b); return (x === 0) - (y === 0) || (x - y); });
+    if (!all.length) return;
+    const at = all.indexOf(from);
+    const next = at < 0 ? (back ? all.length - 1 : 0) : (at + (back ? all.length - 1 : 1)) % all.length;
+    focusElement(all[next]);
+  }
+  // A key's default action (the page did not cancel its keydown): true when it did something.
+  function keyDefault(m, id) {
+    const i = m.init || {};
+    const key = i.key, ctrl = !!(i.ctrlKey || i.metaKey), shift = !!i.shiftKey;
+    if (editable(id)) {
+      const el = wrap(id);
+      const v = el.value;
+      const s = el.selectionStart, e = el.selectionEnd;
+      const backward = el.selectionDirection === 'backward';
+      const anchor = backward ? e : s, focusAt = backward ? s : e;
+      const textarea = isHtml(id, 'textarea');
+      const move = (to) => {
+        to = Math.max(0, Math.min(v.length, to));
+        if (shift) el.setSelectionRange(Math.min(anchor, to), Math.max(anchor, to), to < anchor ? 'backward' : 'forward');
+        else el.setSelectionRange(to, to);
+        return true;
+      };
+      switch (key) {
+        case 'Backspace':
+          if (s !== e) return editText(id, s, e, '', 'deleteContentBackward');
+          if (s === 0) return true;
+          return ctrl ? editText(id, wordLeft(v, s), s, '', 'deleteWordBackward') : editText(id, s - charBefore(v, s), s, '', 'deleteContentBackward');
+        case 'Delete':
+          if (s !== e) return editText(id, s, e, '', 'deleteContentForward');
+          if (s === v.length) return true;
+          return ctrl ? editText(id, s, wordRight(v, s), '', 'deleteWordForward') : editText(id, s, s + charAfter(v, s), '', 'deleteContentForward');
+        case 'Enter':
+          return textarea && !ctrl ? editText(id, s, e, '\n', 'insertLineBreak') : false;
+        case 'ArrowLeft':
+          if (!shift && s !== e && !ctrl) return move(s);
+          return move(ctrl ? wordLeft(v, focusAt) : focusAt - charBefore(v, focusAt));
+        case 'ArrowRight':
+          if (!shift && s !== e && !ctrl) return move(e);
+          return move(ctrl ? wordRight(v, focusAt) : focusAt + charAfter(v, focusAt));
+        case 'Home':
+          return move(textarea && !ctrl ? lineStart(v, focusAt) : 0);
+        case 'End':
+          return move(textarea && !ctrl ? lineEnd(v, focusAt) : v.length);
+        case 'ArrowUp': case 'ArrowDown': {
+          if (!textarea) return false;
+          const ls = lineStart(v, focusAt), col = focusAt - ls;
+          if (key === 'ArrowUp') return ls === 0 ? move(0) : move(Math.min(lineStart(v, ls - 1) + col, ls - 1));
+          const le = lineEnd(v, focusAt);
+          return le === v.length ? move(v.length) : move(Math.min(le + 1 + col, lineEnd(v, le + 1)));
+        }
+      }
+      if (ctrl && !i.altKey) {
+        switch (String(key).toLowerCase()) {
+          case 'a': el.setSelectionRange(0, v.length); return true;
+          case 'c': return clipboardAction(id, 'copy', v.slice(s, e), null) || true;
+          case 'x': return clipboardAction(id, 'cut', v.slice(s, e), () => editText(id, s, e, '', 'deleteByCut')) || true;
+          case 'v': return pasteAction(id, (t) => editText(id, s, e, t, 'insertFromPaste', t));
+        }
+      }
+      return false;
+    }
+    if (ctrl && !i.altKey) {
+      switch (String(key).toLowerCase()) {
+        case 'c': return clipboardAction(id, 'copy', null, null);
+        case 'x': return clipboardAction(id, 'cut', null, null);
+        case 'v': return pasteAction(id, null);
+      }
+    }
+    if (key === 'Tab' && !ctrl && !i.altKey) { focusNext(id, shift); return true; }
+    if ((key === 'Enter' || key === ' ') && isElementId(id) && (isHtml(id, 'button') || (key === 'Enter' && isHtml(id, 'a') && getA(id, 'href') !== null))) {
+      wrap(id).click();
+      return true;
+    }
+    return false;
+  }
+  // Text typed (the host's characters, after their key): into the focused text control, as the user's insertText.
+  function textInput(m) {
+    const data = String((m.init || {}).data ?? '');
+    const id = focused;
+    if (!data || !editable(id)) return '';
+    const el = wrap(id);
+    editText(id, el.selectionStart, el.selectionEnd, data, 'insertText', data);
+    return 'handled';
+  }
+
   const hostFunctions = {
     __lily_load(text) {
       const m = JSON.parse(text);
@@ -575,7 +917,14 @@
     },
     __lily_event(text) {
       const m = JSON.parse(text);
-      const target = m.target === 'window' ? G : m.target === 'document' ? documentObject : wrap(N.byHostId(+m.target));
+      if (m.class === 'pointer' || m.class === 'text') {
+        const r = m.class === 'pointer' ? pointerInput(m) : textInput(m);
+        checkpoint();
+        return r;
+      }
+      // 'active': what has the focus (a key's target), the body when nothing has.
+      const target = m.target === 'window' ? G : m.target === 'document' ? documentObject
+        : m.target === 'active' ? (focused ? wrap(focused) : (documentObject.body || documentObject)) : wrap(N.byHostId(+m.target));
       if (!target) return '';
       const init = Object.assign({ bubbles: m.bubbles !== false, cancelable: m.cancelable !== false, composed: true, view: G }, m.init || {});
       const id = idOf(target);
@@ -615,8 +964,10 @@
         while (f && N.kind(f) === 1 && !isFocusable(f)) f = N.parent(f);
         focusElement(f && N.kind(f) === 1 ? f : 0);
       }
+      // A key the page did not cancel: its default action (in a text control, Tab, Enter on a button…).
+      const handled = ok && m.class === 'keyboard' && m.type === 'keydown' && keyDefault(m, id || 0);
       checkpoint();
-      return ok ? '' : 'prevented';
+      return ok && !handled ? '' : 'prevented';
     },
     __lily_pump(text) { return pump(+text || 0); },
     __lily_next() { return nextDue(); },
