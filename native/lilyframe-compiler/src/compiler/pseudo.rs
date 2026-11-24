@@ -223,7 +223,7 @@ impl Compilation {
             }
         }
         let ty = c.list_style_type.clone();
-        if !p.visible || content.is_none() && ty == "none" {
+        if !p.visible || content.is_none() && ty == "none" && c.list_style_image.is_none() {
             return None;
         }
         // Chromium's ::marker: white-space: pre, not selected with the text.
@@ -234,6 +234,38 @@ impl Compilation {
         let size = p.font_size;
         let rtl = c.direction == "rtl";
         let inside = c.list_inside;
+        // An image (list-style-image, 1cd87641), at its natural size on the baseline, 7 px before the content edge outside,
+        // 7 px before the text inside (Edge 158); its type's marker while its size is not known.
+        if content.is_none()
+            && let Some(source) = c.list_style_image.as_deref()
+            && let Some(address) = self.options.resolve_image.as_ref().and_then(|f| f(source))
+            && let Some((w, h)) = self.options.image_size.as_ref().and_then(|f| f(source)).filter(|&(w, h)| w > 0.0 && h > 0.0)
+        {
+            let start = if inside { 0.0 } else { -(w + 7.0) };
+            let picture = UiStyle {
+                display: UiDisplay::InlineBlock,
+                width: UiLength::Points(w),
+                height: UiLength::Points(h),
+                margin: UiEdgeLengths::new(
+                    UiLength::Points(if rtl { 7.0 } else { start }),
+                    UiLength::Points(0.0),
+                    UiLength::Points(if rtl { start } else { 7.0 }),
+                    UiLength::Points(0.0),
+                ),
+                rgba: super::build::FILL_MARKER,
+                ..UiStyle::initial()
+            };
+            let mut node = Node::new(picture);
+            node.name = Some("::marker".into());
+            node.selectable = false;
+            let mut image = crate::node::Image::new(&address);
+            image.is_background = true;
+            image.size = "100% 100%".into();
+            image.repeat = "no-repeat".into();
+            image.alpha = p.group_opacity();
+            node.background = Some(Box::new(image));
+            return Some(self.tree.add_node(node));
+        }
         if content.is_none() && matches!(ty.as_str(), "disc" | "circle" | "square") {
             let ascent = self.options.font_ascent.as_ref().and_then(|f| f(&face, size)).unwrap_or(size * 0.9).round() as i32;
             let offset = ascent * 2 / 3;

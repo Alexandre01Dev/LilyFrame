@@ -36,7 +36,31 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
 
-## Checked (at 529e75d5)
+## Checked (at 63d40d8b)
+
+- CSS filter's steps (d44241af, 11e49de4): `filter::Filter` keeps its steps left to right (colour matrices next to one
+  another one, blur() its standard deviation, drop-shadow() its offset, standard deviation and colour, before or after
+  its lengths), lengths in the element's units (`Compilation::units`), `drawn` when it lists a function the view draws;
+  the node's `filter` a `NodeFilter` (FrogUI's UIFilter: identity matrices and blurs of 0 dropped, matrices merged;
+  currentcolor the element's colour; an empty one for brightness(1) or opacity() alone). Bundle: FILTER (37) the colour
+  matrices multiplied when there is one, FILTER_STEPS (40) when the filter has a blur or a shadow. "filter: blur()" and
+  "filter: drop-shadow()" no longer reported.
+- list-style-image (1cd87641): inherited, from the longhand or the shorthand's url() (the shorthand without one clears
+  it); the marker is the picture at its natural size (`resolve_image`, `image_size`) as a background image, 7 px before
+  the content edge outside, 7 px before the text inside; list-style without a type is disc. No longer reported.
+- clip-path that leaves nothing (9f85adda): inset() whose percentages leave no width or height, a polygon whose points
+  are one: the group opacity 0 (`clip_path_empty`); other shapes reported "clip-path".
+- background-clip: text (3fd9d1de): BACKGROUND_CLIP 3, no longer reported; -webkit-text-fill-color (inherited) over the
+  colour for a text leaf; transparent text in a text-clipped element an alpha of 1, the mask's.
+- mask-image (188d523e, ahead of its relay): mask-image, -webkit-mask-image, mask-size, -position, -repeat and the mask
+  shorthands' first layer give the node its `mask` (an image, from its border box); bundle prop MASK (41).
+- Tests: `filter.rs`'s and `tests/filter.rs` (the C# FilterTests), `tests/background_clip.rs`,
+  `tests/clip_path_and_list_image.rs` (ClipPathTests, list-style-image, MaskTests).
+- Against LilyFrameDesktop at 63d40d8b: a blur and drop-shadow page, an effects page (clip-path, list-style-image, background-clip: text,
+  -webkit-text-fill-color, masks) and the corpus's other pages, lily-tests layerblur and textshadow included, NODE, STAT
+  and MDIA identical (the two big pages' STAT as before); WPT 14,790 pages identical, none differs.
+
+## Checked before (at 529e75d5)
 
 - What the core asked of the host (529e75d5): a line height given as a length is sent with LF_UI_LINE_HEIGHT_LENGTH
   (the box's and the text leaf's `line_height_unit`; the host sends ratio × size); border widths snapped as Edge at a

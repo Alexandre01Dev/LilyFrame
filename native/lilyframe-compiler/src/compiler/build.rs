@@ -131,6 +131,7 @@ impl Compilation {
             own.clear();
         }
         let backdrop = if inside { None } else { self.backdrop(&c, &mut paint) };
+        let mask = if inside { None } else { self.mask_of(&c, &mut paint) };
         if inside {
             self.finish_paint(&mut style, &c, &mut HashSet::new(), backdrop.is_some());
         } else {
@@ -216,6 +217,7 @@ impl Compilation {
             node.tag = Some(tag.clone());
             node.image = picture.or_else(|| media.as_ref().and_then(|m| m.poster.clone())).map(Box::new);
             node.background = backdrop.map(Box::new);
+            node.mask = mask.map(Box::new);
             node.shadows = shadows;
             node.radii_percent = c.radii_percent;
             node.media = media.clone().map(Box::new);
@@ -233,11 +235,19 @@ impl Compilation {
             node.motion = (transitions.is_some() || animations.is_some())
                 .then(|| Box::new(crate::node::NodeMotion { transitions, animations, animated_opacity }));
             node.group_opacity = if none { None } else { group_opacity };
-            node.filter = if none { None } else { c.filter.as_ref().and_then(|f| f.matrix) };
+            // A filter that draws (even brightness(1) or opacity() alone): a filtered layer, an empty filter at least, so its
+            // text is drawn in grayscale as Edge draws it.
+            node.filter = match c.filter.as_deref() {
+                _ if none => None,
+                Some(f) if f.drawn => Some(f.to_filter(c.color).unwrap_or_default()),
+                Some(f) => f.to_filter(c.color),
+                None => None,
+            };
             // background-clip as the host paints it (text: as border-box, reported).
             node.background_clip = match c.background_clip.as_deref() {
                 Some("padding-box") => crate::node::BACKGROUND_CLIP_PADDING_BOX,
                 Some("content-box") => crate::node::BACKGROUND_CLIP_CONTENT_BOX,
+                Some("text") => crate::node::BACKGROUND_CLIP_TEXT,
                 _ => crate::node::BACKGROUND_CLIP_BORDER_BOX,
             };
             node.tab_index = if inside { None } else { tab_index_of(&self.dom, element) };
@@ -611,7 +621,13 @@ impl Compilation {
             Some("lowercase") => lower_invariant(text),
             _ => text.to_string(),
         };
-        let color = fade(c.color, if c.visible { c.group_opacity() } else { 0.0 });
+        // Its glyphs' fill: -webkit-text-fill-color over its colour.
+        let mut color = fade(c.text_fill_color.unwrap_or(c.color), if c.visible { c.group_opacity() } else { 0.0 });
+        // Transparent text over a background clipped to it: the core paints no transparent text, and its glyphs are the
+        // background's mask. An alpha of 1 (of 255) has the core place them; the view paints them only as the mask.
+        if color & 0xFF == 0 && c.visible && (c.in_text_clip || c.background_clip.as_deref() == Some("text")) {
+            color |= 1;
+        }
         let leaf = UiStyle {
             display: UiDisplay::Inline,
             text_align: align_of(&c.text_align, &c.direction),

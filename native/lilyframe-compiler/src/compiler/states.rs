@@ -326,10 +326,10 @@ impl Compilation {
                 changed = true;
             }
             let (o, f) = (&self.tree[old], &self.tree[fresh]);
-            if o.image != f.image || o.background != f.background || o.radii_percent != f.radii_percent {
-                let (image, background, radii) = (f.image.clone(), f.background.clone(), f.radii_percent);
+            if o.image != f.image || o.background != f.background || o.radii_percent != f.radii_percent || o.mask != f.mask {
+                let (image, background, radii, mask) = (f.image.clone(), f.background.clone(), f.radii_percent, f.mask.clone());
                 let o = &mut self.tree[old];
-                (o.image, o.background, o.radii_percent) = (image, background, radii);
+                (o.image, o.background, o.radii_percent, o.mask) = (image, background, radii, mask);
                 changed = true;
             }
             if self.tree[old].strut != self.tree[fresh].strut {
@@ -343,7 +343,7 @@ impl Compilation {
             }
             // Its filter (a state changing it: img:hover { filter: none }), at once (filter transitions are not run).
             if self.tree[old].filter != self.tree[fresh].filter || self.tree[old].background_clip != self.tree[fresh].background_clip {
-                (self.tree[old].filter, self.tree[old].background_clip) = (self.tree[fresh].filter, self.tree[fresh].background_clip);
+                (self.tree[old].filter, self.tree[old].background_clip) = (self.tree[fresh].filter.clone(), self.tree[fresh].background_clip);
                 changed = true;
             }
             // A state giving it animations or taking them away (CSS Animations 1 §3): the host starts the new ones, carries

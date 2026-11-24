@@ -363,6 +363,23 @@ As the C# host since 4e8b440d, e9973449, 421d29ed, 1a33e6d0, 0693f6fb, f8936d9f 
   the border box less its border widths, a content-box one less its pixel paddings too (a percentage counts 0); the
   fill's corners are the outer radius less the larger of the left and top borders; the background images are drawn in
   a clip of that box (`View::clip_background`).
+- **Blur and drop shadows** (the C# host's d44241af, engine mode 8: `engine_ui_shader_modes` 9 or more): a layer whose
+  filter has a blur or a shadow (bundle FILTER_STEPS 40, `page::Node::filter` a `NodeFilter`) is drawn into a target grown
+  by how far the filter reaches (3σ a blur, plus the offset a shadow, scaled by the window and the layer's matrix;
+  bounded to the window plus that reach) with two more targets; its items in the clip it was opened in are drawn
+  unclipped. Each step is a pass from one target into another (`write_filter_steps`): a colour matrix in mode 7, a blur
+  two mode 8 passes (across, then down), a shadow those, tinted and offset by whole pixels, then the picture over it in
+  mode 6; the last picture laid over what is under it at the layer's alpha (through the last matrix when the list ends
+  with one), within the clip it was opened in. On an older engine only the colour matrices are drawn.
+- **Grayscale text in filtered layers** (the C# host's e7a4bfaa, engine e3f6690): inside a layer pushed with a filter (an
+  empty one included: `DrawList::in_filtered_layer`) a face drawn corrected gives its grayscale glyphs
+  (`Host::place_glyph_variant`, FrogLight's EngineHost over `font_get_glyph_info_variant`); a folded glyph keeps its
+  colour before the filter in its halo slot (its coverage table); a filtered layer whose items overlap takes a target even
+  at full alpha. A filter of brightness(1) or opacity() alone writes nothing in the bundle: its text stays subpixel there.
+- **background-clip: text** (the C# host's 3fd9d1de): a mask layer (`DrawList::push_mask_layer`, `begin_masked_content`):
+  the glyphs of the element's text and its descendants' in white, grayscale, with the black text's table
+  (`View::paint_text_mask`), then its background multiplied by them (engine blend mode 2), composed in mode 6. Text of
+  alpha 1 there is drawn only as the mask (`clip_text_only`).
 - **Filters** (CSS filter's colour functions, the C# host's 5e096178): the compiler makes an element's invert, brightness,
   contrast, grayscale, sepia, saturate and hue-rotate one colour matrix (`page::Node::filter`, bundle prop FILTER 37), its
   opacity() its group opacity. A filtered element is a stacking context drawn as a layer (`Node::is_layer`,

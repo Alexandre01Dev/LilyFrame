@@ -282,9 +282,12 @@ pub struct Node {
     /// An element drawn as one picture faded as a whole (its opacity under 1, or moved): its opacity, everything inside
     /// it compiled unfaded (bundle format 12, the C# `LilyNode.GroupOpacity`); a stacking context drawn as a layer.
     pub group_opacity: Option<f64>,
-    /// Its filter's colour functions as one matrix (FILTER, the C# `LilyNode.Filter`): drawn as a layer through it, a
-    /// stacking context; its opacity() is in `group_opacity`.
-    pub filter: Option<lilyframe_compiler::filter::ColorMatrix>,
+    /// Its filter (the C# `LilyNode.Filter`, a FrogUI UIFilter): its colour matrix (FILTER), or its steps in order
+    /// (FILTER_STEPS: colour matrices, blurs, drop shadows); drawn as a layer through it, a stacking context; its opacity()
+    /// is in `group_opacity`.
+    pub filter: Option<lilyframe_compiler::filter::NodeFilter>,
+    /// Its mask (MASK, CSS mask-image's first layer): its background shows only through the picture's alpha.
+    pub mask: Option<Box<Image>>,
     /// How far its background reaches (BACKGROUND_CLIP): 0 its border box, 1 inside its border, 2 inside its padding.
     pub background_clip: u8,
     /// A text leaf whose line height is a length: it keeps its pixels while its size moves (bundle format 12).
@@ -343,6 +346,10 @@ pub mod prop {
     pub const BACKGROUND_CLIP: u16 = 38;
     /// Format 13 too: a text leaf's lines' colour when it is not its text's (four bytes).
     pub const DECORATION_RGBA: u16 = 39;
+    /// Format 13 too: a filter with a blur or a drop shadow, its steps in order (a reader that knows it ignores FILTER).
+    pub const FILTER_STEPS: u16 = 40;
+    /// Format 13 too: an element's mask (its picture as an image's record).
+    pub const MASK: u16 = 41;
     pub const COUNT: usize = 28;
 }
 
@@ -402,6 +409,15 @@ fn sides(r: &mut Reader) -> Option<BorderSides> {
         *side = BorderSide { line, rgba: r.u32()?, inner_rgba: r.u32()? };
     }
     Some(out)
+}
+
+/// A colour matrix's twelve floats (FILTER, a FILTER_STEPS matrix step).
+fn matrix(r: &mut Reader) -> Option<lilyframe_compiler::filter::ColorMatrix> {
+    let mut m = [0f32; 12];
+    for v in &mut m {
+        *v = r.f32()?;
+    }
+    Some(lilyframe_compiler::filter::ColorMatrix(m))
 }
 
 fn image(r: &mut Reader) -> Option<Image> {
@@ -634,12 +650,30 @@ impl Node {
             }
             prop::GROUP_OPACITY => self.group_opacity = Some(r.f64()?),
             prop::FILTER => {
-                let mut m = [0f32; 12];
-                for v in &mut m {
-                    *v = r.f32()?;
+                // Its colour matrix, unless its steps were read (FILTER_STEPS comes after it and wins).
+                let matrix = matrix(&mut r)?;
+                if self.filter.as_ref().is_none_or(|f| f.is_color_only()) {
+                    self.filter = Some(lilyframe_compiler::filter::NodeFilter { ops: vec![lilyframe_compiler::filter::FilterOp::colors(matrix)] });
                 }
-                self.filter = Some(lilyframe_compiler::filter::ColorMatrix(m));
             }
+            prop::FILTER_STEPS => {
+                use lilyframe_compiler::filter::{FilterOp, NodeFilter};
+                let count = r.u8()?;
+                let mut ops = Vec::with_capacity(count as usize);
+                for _ in 0..count {
+                    ops.push(match r.u8()? {
+                        1 => FilterOp::colors(matrix(&mut r)?),
+                        2 => FilterOp::blur(r.f32()?),
+                        3 => {
+                            let (dx, dy, sigma) = (r.f32()?, r.f32()?, r.f32()?);
+                            FilterOp::drop_shadow(dx, dy, sigma, r.u32()?)
+                        }
+                        _ => return None,
+                    });
+                }
+                self.filter = Some(NodeFilter { ops });
+            }
+            prop::MASK => self.mask = Some(Box::new(image(&mut r)?)),
             prop::BACKGROUND_CLIP => self.background_clip = r.u8()?,
             // After TEXT_STYLE: its lines' colour, part of the text style (compared and copied with it).
             prop::DECORATION_RGBA => self.text_style.decoration_rgba = r.u32()?,
@@ -759,6 +793,7 @@ impl Node {
             prop::CORNER_RADIUS => self.corner_radius = from.corner_radius,
             prop::IMAGE => self.image = from.image.clone(),
             prop::BACKGROUND => self.background = from.background.clone(),
+            prop::MASK => self.mask = from.mask.clone(),
             prop::RADII_PERCENT => self.radii_percent = from.radii_percent,
             prop::HOVER => self.hover_rgba = from.hover_rgba,
             prop::PRESSED => self.pressed_rgba = from.pressed_rgba,
@@ -783,7 +818,7 @@ impl Node {
             prop::RADIO | prop::LABEL_FOR => self.form = from.form.clone(),
             prop::TRANSITIONS | prop::ANIMATIONS => self.motion = from.motion.clone(),
             prop::GROUP_OPACITY => self.group_opacity = from.group_opacity,
-            prop::FILTER => self.filter = from.filter,
+            prop::FILTER | prop::FILTER_STEPS => self.filter = from.filter.clone(),
             prop::BACKGROUND_CLIP => self.background_clip = from.background_clip,
             _ => {}
         }
@@ -817,6 +852,7 @@ impl Node {
         check(prop::CORNER_RADIUS, self.corner_radius == other.corner_radius);
         check(prop::IMAGE, self.image == other.image);
         check(prop::BACKGROUND, self.background == other.background);
+        check(prop::MASK, self.mask == other.mask);
         check(prop::RADII_PERCENT, self.radii_percent == other.radii_percent);
         check(prop::HOVER, self.hover_rgba == other.hover_rgba);
         check(prop::PRESSED, self.pressed_rgba == other.pressed_rgba);
