@@ -1,12 +1,17 @@
-//! SVG images drawn to straight RGBA pixels at the size they are shown (the C# host's LilySvg, with FrogUI's
-//! SvgPathParser and its own small XML reader, SvgXml): paths (every command, curves flattened as FrogUI flattens them),
-//! `rect` (rounded too), `circle`, `ellipse`, `line`, `polyline`, `polygon`; fill and stroke in solid colours with their
-//! opacities and `opacity`, `fill-rule`, `stroke-width` (butt caps, round joins); `transform`; groups; `use`; the
-//! document's `<style>` rules by element, class and id, and `style` attributes, over presentation attributes; the root's
-//! `viewBox` and `preserveAspectRatio` (`none`, or centred and contained). A gradient is drawn in its first stop's
-//! colour; patterns, clip paths, masks, filters, text and embedded images are left out. Coverage is antialiased: five
+//! LilyFrame's SVG engine: SVG images and inline svg drawn to straight RGBA pixels at the size they are shown, as Edge
+//! 158 draws them, one code for every host (FrogLight links this crate through lilyframe-host; the C# host calls the
+//! core's `lf_svg_*` exports, which call it). It began as the port of the C# host's LilySvg (FrogUI's SvgPathParser and
+//! its small XML reader, SvgXml), whose pictures it still draws byte for byte where they have none of what came after.
+//!
+//! What it draws: paths (every command, curves flattened as FrogUI flattens them), `rect` (rounded too), `circle`,
+//! `ellipse`, `line`, `polyline`, `polygon`; fill and stroke with their opacities and `opacity`, `fill-rule`,
+//! `stroke-width` (butt caps, round joins); solid colours, `currentColor` (the `color` property), and linear and radial
+//! gradients (gradient.rs); `clip-path` with clipPath elements (`clipPathUnits`, `clip-rule`, the clipPath's transform
+//! and its own clip-path); `transform`; groups; `use`; the document's `<style>` rules by element, class and id, and
+//! `style` attributes, over presentation attributes; the root's `viewBox` and `preserveAspectRatio` (`none`, or centred
+//! and contained). Patterns, masks, filters, text and embedded images are left out. Coverage is antialiased: five
 //! samples down each pixel row, exact spans across. The arithmetic is the C#'s: points and transforms in single
-//! precision (System.Numerics), opacities and compositing in double, rounding half to even.
+//! precision (System.Numerics), opacities and compositing in double, rounding half to even; gradients in double.
 //!
 //! It also draws the form controls the C# host draws through it: checkboxes and radio buttons (LilyTogglePainter) and a
 //! drop-down list's chevron.
@@ -14,6 +19,7 @@
 use std::collections::HashMap;
 
 pub mod color;
+mod gradient;
 
 const SUB_ROWS: usize = 5;
 
@@ -588,8 +594,22 @@ fn rules(root: &Element) -> Vec<Rule> {
     rules
 }
 
-const PAINT_PROPERTIES: [&str; 9] =
-    ["fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity", "opacity", "display", "visibility"];
+const PAINT_PROPERTIES: [&str; 14] = [
+    "fill",
+    "fill-opacity",
+    "fill-rule",
+    "stroke",
+    "stroke-width",
+    "stroke-opacity",
+    "opacity",
+    "display",
+    "visibility",
+    "color",
+    "clip-path",
+    "clip-rule",
+    "stop-color",
+    "stop-opacity",
+];
 
 /// An element's properties: presentation attributes, then the style rules that match it, then its style attribute.
 fn properties(e: &Element, rules: &[Rule]) -> Vec<(String, String)> {
@@ -630,6 +650,10 @@ struct Paint {
     stroke_opacity: f64,
     opacity: f64,
     visible: bool,
+    /// The `color` property, what currentColor names.
+    color: String,
+    /// `clip-rule: evenodd`.
+    clip_even_odd: bool,
 }
 
 impl Paint {
@@ -643,6 +667,8 @@ impl Paint {
             stroke_opacity: 1.0,
             opacity: 1.0,
             visible: true,
+            color: "black".into(),
+            clip_even_odd: false,
         }
     }
 
@@ -656,6 +682,10 @@ impl Paint {
             stroke_opacity: number(get(p, "stroke-opacity")).unwrap_or(self.stroke_opacity),
             opacity: self.opacity * number(get(p, "opacity")).unwrap_or(1.0),
             visible: get(p, "visibility").map_or(self.visible, |v| v == "visible"),
+            color: get(p, "color")
+                .filter(|&c| c != "inherit" && !c.eq_ignore_ascii_case("currentcolor"))
+                .map_or_else(|| self.color.clone(), str::to_string),
+            clip_even_odd: get(p, "clip-rule").map_or(self.clip_even_odd, |r| r == "evenodd"),
         }
     }
 }
@@ -736,7 +766,7 @@ pub fn render_in(svg: &str, width: u32, height: u32, viewport_width: f64, viewpo
         }
     }
     let context = Context { rules: &rules, ids: &ids };
-    context.draw(&root, &Paint::initial(), &view, &mut canvas, v2(b[2] as f32, b[3] as f32), 0);
+    context.draw(&root, &Paint::initial(), &view, &mut canvas, v2(b[2] as f32, b[3] as f32), 0, None);
     let mut rgba = canvas.rgba;
     bleed(width as usize, height as usize, &mut rgba);
     Some(rgba)
@@ -749,31 +779,42 @@ struct Context<'a> {
 
 type Shape = Vec<(Vec<V2>, bool)>;
 
+/// Elements drawn only where something references them, or not at all.
+fn is_unrendered(name: &str) -> bool {
+    matches!(
+        name,
+        "defs"
+            | "style"
+            | "title"
+            | "desc"
+            | "metadata"
+            | "clipPath"
+            | "mask"
+            | "pattern"
+            | "symbol"
+            | "linearGradient"
+            | "radialGradient"
+            | "filter"
+            | "text"
+            | "image"
+            | "marker"
+    )
+}
+
+fn is_container(name: &str) -> bool {
+    matches!(name, "svg" | "g" | "a" | "switch")
+}
+
 impl Context<'_> {
-    fn draw(&self, e: &Element, inherited: &Paint, transform: &M, canvas: &mut Canvas, viewport: V2, depth: u32) {
+    /// Draws `e` and what it holds, in `transform` (its parent's user space to the canvas), within `clip` when there is one.
+    #[allow(clippy::too_many_arguments)]
+    fn draw(&self, e: &Element, inherited: &Paint, transform: &M, canvas: &mut Canvas, viewport: V2, depth: u32, clip: Option<&Mask>) {
         let name = e.name.as_str();
         if name == "use" {
-            self.use_(e, inherited, transform, canvas, viewport, depth);
+            self.use_(e, inherited, transform, canvas, viewport, depth, clip);
             return;
         }
-        if matches!(
-            name,
-            "defs"
-                | "style"
-                | "title"
-                | "desc"
-                | "metadata"
-                | "clipPath"
-                | "mask"
-                | "pattern"
-                | "symbol"
-                | "linearGradient"
-                | "radialGradient"
-                | "filter"
-                | "text"
-                | "image"
-                | "marker"
-        ) {
+        if is_unrendered(name) {
             return;
         }
         let p = properties(e, self.rules);
@@ -785,9 +826,14 @@ impl Context<'_> {
             Some(text) => parse_transform(text).then(transform),
             None => *transform,
         };
-        if matches!(name, "svg" | "g" | "a" | "switch") {
+        let own = self.clip_within(&p, e, &local, viewport, &mut canvas.raster, clip, depth);
+        let clip = own.as_ref().or(clip);
+        if clip.is_some_and(Mask::is_empty) {
+            return;
+        }
+        if is_container(name) {
             for child in &e.children {
-                self.draw(child, &paint, &local, canvas, viewport, depth);
+                self.draw(child, &paint, &local, canvas, viewport, depth, clip);
             }
             return;
         }
@@ -795,16 +841,17 @@ impl Context<'_> {
             return;
         }
         let Some(shape) = shape(e, viewport) else { return };
+        let bbox = points_bbox(&shape);
         let scale = ((local.m11 * local.m22 - local.m12 * local.m21).abs() as f64).sqrt();
         if name != "line"
-            && let Some(fill) = color(&paint.fill, self.ids)
+            && let Some(fill) = self.source(&paint.fill, &paint, bbox, &local, viewport)
         {
             let contours: Vec<Vec<V2>> =
                 shape.iter().map(|(points, _)| points.iter().map(|&p| local.apply(p)).collect::<Vec<V2>>()).filter(|c| c.len() >= 3).collect();
-            canvas.fill(&contours, paint.even_odd, fill, paint.fill_opacity * paint.opacity);
+            canvas.paint(&contours, paint.even_odd, &fill, paint.fill_opacity * paint.opacity, clip);
         }
-        if let Some(stroke) = color(&paint.stroke, self.ids)
-            && paint.stroke_width > 0.0
+        if paint.stroke_width > 0.0
+            && let Some(stroke) = self.source(&paint.stroke, &paint, bbox, &local, viewport)
         {
             let half = (paint.stroke_width * scale / 2.0) as f32;
             let mut outline: Vec<Vec<V2>> = Vec::new();
@@ -821,14 +868,190 @@ impl Context<'_> {
                     outline.push(clockwise(disc(point, half)));
                 }
             }
-            canvas.fill(&outline, false, stroke, paint.stroke_opacity * paint.opacity);
+            canvas.paint(&outline, false, &stroke, paint.stroke_opacity * paint.opacity, clip);
         }
+    }
+
+    /// A fill or stroke for an element whose box is `bbox` (its user space) drawn in `local`; None for none. A url names a
+    /// gradient (with no stop it paints nothing); else, or when the gradient cannot paint this element (objectBoundingBox
+    /// on a box with no width or height), the fallback colour after the url, else nothing (as Chromium).
+    fn source(&self, value: &str, paint: &Paint, bbox: Option<[f32; 4]>, local: &M, viewport: V2) -> Option<Source> {
+        let value = value.trim();
+        if let Some((id, fallback)) = url_reference(value) {
+            let fallback = || if fallback.is_empty() { None } else { solid(fallback, &paint.color).map(Source::Solid) };
+            if let Some(&g) = self.ids.get(id)
+                && matches!(g.name.as_str(), "linearGradient" | "radialGradient")
+            {
+                return match gradient::resolve(g, self.ids, self.rules, &paint.color, viewport) {
+                    gradient::Resolved::None => None,
+                    gradient::Resolved::Solid(c) => Some(Source::Solid(c)),
+                    gradient::Resolved::Gradient(g) => g.shader(bbox, local).map(Source::Gradient).or_else(fallback),
+                };
+            }
+            return fallback();
+        }
+        solid(value, &paint.color).map(Source::Solid)
+    }
+
+    /// The clip `e` is drawn within when it has a clip-path of its own: that clip path's mask, intersected with the clip
+    /// around it. None when it has none, or names no clipPath (Chromium then draws it unclipped).
+    #[allow(clippy::too_many_arguments)]
+    fn clip_within(
+        &self,
+        p: &[(String, String)],
+        e: &Element,
+        local: &M,
+        viewport: V2,
+        raster: &mut Raster,
+        outer: Option<&Mask>,
+        depth: u32,
+    ) -> Option<Mask> {
+        let value = get(p, "clip-path")?.trim();
+        if value == "none" {
+            return None;
+        }
+        let own = self.clip_mask(value, e, local, viewport, raster, depth)?;
+        Some(match outer {
+            Some(o) => own.intersect(o),
+            None => own,
+        })
+    }
+
+    /// The mask of `clip-path: url(#id)` (CSS Masking 1 §6) on `e`, drawn in `local`: the union of the clipPath's children's
+    /// geometry (shapes, and uses of shapes; neither fill nor stroke, `clip-rule` for the winding), each within its own
+    /// clip-path; in `e`'s user space, or in its bounding box for clipPathUnits="objectBoundingBox"; the clipPath's
+    /// `transform` around that; intersected with the clipPath's own clip-path. None when `value` names no clipPath.
+    fn clip_mask(&self, value: &str, e: &Element, local: &M, viewport: V2, raster: &mut Raster, depth: u32) -> Option<Mask> {
+        let (id, _) = url_reference(value)?;
+        let &clip = self.ids.get(id)?;
+        if clip.name != "clipPath" || depth > 16 {
+            return None;
+        }
+        let cp = properties(clip, self.rules);
+        let rule = Paint::initial().with(&cp);
+        let mut space = match clip.attr("transform") {
+            Some(text) => parse_transform(text).then(local),
+            None => *local,
+        };
+        if clip.attr("clipPathUnits").map(str::trim) == Some("objectBoundingBox") {
+            match self.object_bbox(e, viewport, depth).filter(|b| b[2] > b[0] && b[3] > b[1]) {
+                Some(b) => space = M::new(b[2] - b[0], 0.0, 0.0, b[3] - b[1], b[0], b[1]).then(&space),
+                None => return Some(Mask::empty()),
+            }
+        }
+        // Each child's outline on the canvas, its winding rule and its own clip.
+        let mut pieces: Vec<(Vec<Vec<V2>>, bool, Option<Mask>)> = Vec::new();
+        for child in &clip.children {
+            let p = properties(child, self.rules);
+            if get(&p, "display") == Some("none") {
+                continue;
+            }
+            let mut own = rule.with(&p);
+            let mut at = match child.attr("transform") {
+                Some(text) => parse_transform(text).then(&space),
+                None => space,
+            };
+            let mut target = child;
+            if child.name == "use" {
+                let href = child.attr("href").or_else(|| child.attr("xlink:href")).map(str::trim).unwrap_or("");
+                let Some(&t) = href.strip_prefix('#').and_then(|h| self.ids.get(h)) else { continue };
+                let tp = properties(t, self.rules);
+                if get(&tp, "display") == Some("none") {
+                    continue;
+                }
+                own = own.with(&tp);
+                at = M::translation(length(child.attr("x")).unwrap_or(0.0) as f32, length(child.attr("y")).unwrap_or(0.0) as f32).then(&at);
+                if let Some(text) = t.attr("transform") {
+                    at = parse_transform(text).then(&at);
+                }
+                target = t;
+            }
+            if !own.visible {
+                continue;
+            }
+            let Some(shape) = shape(target, viewport).filter(|_| target.name != "line") else { continue };
+            let contours: Vec<Vec<V2>> =
+                shape.iter().map(|(points, _)| points.iter().map(|&p| at.apply(p)).collect::<Vec<V2>>()).filter(|c| c.len() >= 3).collect();
+            if contours.is_empty() {
+                continue;
+            }
+            let child_clip = self.clip_within(&p, target, &at, viewport, raster, None, depth + 1);
+            pieces.push((contours, own.clip_even_odd, child_clip));
+        }
+        let mut mask = Mask::around(pieces.iter().flat_map(|p| p.0.iter().flatten()), raster.width, raster.height);
+        for (contours, even_odd, child_clip) in &pieces {
+            raster.rows(contours, *even_odd, |row, coverage| {
+                for (x, &covered) in coverage.iter().enumerate().take(mask.x1).skip(mask.x0) {
+                    let mut c = covered.min(1.0);
+                    if let Some(m) = child_clip {
+                        c *= m.at(x, row);
+                    }
+                    if c <= 0.0 {
+                        continue;
+                    }
+                    if let Some(v) = mask.get_mut(x, row) {
+                        *v = *v + c - *v * c;
+                    }
+                }
+            });
+        }
+        if let Some(nested) = self.clip_within(&cp, e, local, viewport, raster, None, depth + 1) {
+            mask = mask.intersect(&nested);
+        }
+        Some(mask)
+    }
+
+    /// The bounding box of `e`'s geometry in its user space (SVG 2 §8.10: no stroke; a container's children's boxes in its
+    /// space), None when it has none.
+    fn object_bbox(&self, e: &Element, viewport: V2, depth: u32) -> Option<[f32; 4]> {
+        if depth > 16 {
+            return None;
+        }
+        if is_container(&e.name) || e.name == "symbol" {
+            let mut b: Option<[f32; 4]> = None;
+            for child in &e.children {
+                if let Some(c) = self.child_bbox(child, viewport, depth + 1) {
+                    b = Some(b.map_or(c, |b| [b[0].min(c[0]), b[1].min(c[1]), b[2].max(c[2]), b[3].max(c[3])]));
+                }
+            }
+            return b;
+        }
+        if e.name == "use" {
+            let href = e.attr("href").or_else(|| e.attr("xlink:href")).map(str::trim).unwrap_or("");
+            let &target = href.strip_prefix('#').and_then(|h| self.ids.get(h))?;
+            return self.child_bbox(target, viewport, depth + 1);
+        }
+        points_bbox(&shape(e, viewport)?)
+    }
+
+    /// A child's box in its parent's user space: its own box through its transform (a use's x and y too).
+    fn child_bbox(&self, e: &Element, viewport: V2, depth: u32) -> Option<[f32; 4]> {
+        if is_unrendered(&e.name) && e.name != "symbol" {
+            return None;
+        }
+        if get(&properties(e, self.rules), "display") == Some("none") {
+            return None;
+        }
+        let b = self.object_bbox(e, viewport, depth)?;
+        let mut m = match e.attr("transform") {
+            Some(text) => parse_transform(text),
+            None => IDENTITY,
+        };
+        if e.name == "use" {
+            m = M::translation(length(e.attr("x")).unwrap_or(0.0) as f32, length(e.attr("y")).unwrap_or(0.0) as f32).then(&m);
+        }
+        if m == IDENTITY {
+            return Some(b);
+        }
+        let corners = [m.apply(v2(b[0], b[1])), m.apply(v2(b[2], b[1])), m.apply(v2(b[2], b[3])), m.apply(v2(b[0], b[3]))];
+        points_bbox(&vec![(corners.to_vec(), true)])
     }
 
     /// `<use href="#id">` (SVG 2 §5.6): its target drawn at x, y with the use's paint inherited; a symbol (or an svg) as a
     /// viewport of the use's width and height (100% of the viewport without them), its view box contained and centred in
     /// it (or stretched for preserveAspectRatio none). A use of something that uses it back is not followed.
-    fn use_(&self, e: &Element, inherited: &Paint, transform: &M, canvas: &mut Canvas, mut viewport: V2, depth: u32) {
+    #[allow(clippy::too_many_arguments)]
+    fn use_(&self, e: &Element, inherited: &Paint, transform: &M, canvas: &mut Canvas, mut viewport: V2, depth: u32, clip: Option<&Mask>) {
         let href = e.attr("href").or_else(|| e.attr("xlink:href")).map(str::trim);
         let Some(href) = href.filter(|h| h.len() > 1 && h.starts_with('#')) else { return };
         if depth > 16 {
@@ -845,8 +1068,13 @@ impl Context<'_> {
             None => *transform,
         };
         local = M::translation(length(e.attr("x")).unwrap_or(0.0) as f32, length(e.attr("y")).unwrap_or(0.0) as f32).then(&local);
+        let own = self.clip_within(&p, e, &local, viewport, &mut canvas.raster, clip, depth);
+        let clip = own.as_ref().or(clip);
+        if clip.is_some_and(Mask::is_empty) {
+            return;
+        }
         if target.name != "symbol" && target.name != "svg" {
-            self.draw(target, &paint, &local, canvas, viewport, depth + 1);
+            self.draw(target, &paint, &local, canvas, viewport, depth + 1, clip);
             return;
         }
         let width = length(e.attr("width")).or_else(|| length(target.attr("width"))).unwrap_or(viewport.x as f64);
@@ -868,9 +1096,18 @@ impl Context<'_> {
         }
         let own = paint.with(&properties(target, self.rules));
         for child in &target.children {
-            self.draw(child, &own, &local, canvas, viewport, depth + 1);
+            self.draw(child, &own, &local, canvas, viewport, depth + 1, clip);
         }
     }
+}
+
+/// The box of a shape's points, None when it has none.
+fn points_bbox(shape: &Shape) -> Option<[f32; 4]> {
+    let mut b: Option<[f32; 4]> = None;
+    for p in shape.iter().flat_map(|(points, _)| points.iter()) {
+        b = Some(b.map_or([p.x, p.y, p.x, p.y], |b| [b[0].min(p.x), b[1].min(p.y), b[2].max(p.x), b[3].max(p.y)]));
+    }
+    b
 }
 
 /// An element's outline in its own units: subpaths, and whether each is closed. Its lengths in percent are of the viewport
@@ -955,24 +1192,23 @@ fn url_reference(value: &str) -> Option<(&str, &str)> {
     Some((id, after.trim_start()))
 }
 
-/// A paint as straight RGBA, None for none; a gradient as its first stop's colour.
-fn color(paint: &str, ids: &HashMap<&str, &Element>) -> Option<u32> {
+/// A colour paint as straight RGBA, None for none; currentColor is `current` (the `color` property).
+fn solid(paint: &str, current: &str) -> Option<u32> {
     let value = paint.trim();
     if matches!(value, "none" | "transparent" | "") {
         return None;
     }
-    if let Some((id, fallback)) = url_reference(value) {
-        if let Some(gradient) = ids.get(id)
-            && let Some(stop) = gradient.children.iter().find(|s| s.name == "stop")
-        {
-            let s = declarations(stop.attr("style").unwrap_or(""));
-            let c = get(&s, "stop-color").or_else(|| stop.attr("stop-color")).unwrap_or("black");
-            let opacity = number(get(&s, "stop-opacity").or_else(|| stop.attr("stop-opacity"))).unwrap_or(1.0);
-            return color(c, ids).map(|c| (c & 0xFFFF_FF00) | round_even((c & 0xFF) as f64 * opacity) as u32);
-        }
-        return if fallback.is_empty() { None } else { color(fallback, ids) };
+    let lower = value.to_lowercase();
+    if lower == "currentcolor" {
+        return color::parse_color(&current.trim().to_lowercase());
     }
-    color::parse_color(&value.to_lowercase())
+    color::parse_color(&lower)
+}
+
+/// What a fill or a stroke paints with.
+enum Source {
+    Solid(u32),
+    Gradient(gradient::Shader),
 }
 
 /// A `transform` list, the first the outermost.
@@ -1043,23 +1279,151 @@ fn clockwise(mut contour: Vec<V2>) -> Vec<V2> {
 /// The pixels shapes are composited into, source over, in straight alpha.
 struct Canvas {
     width: usize,
-    height: usize,
     rgba: Vec<u8>,
-    coverage: Vec<f32>,
-    crossings: Vec<(f32, i32)>,
+    raster: Raster,
 }
 
 impl Canvas {
     fn new(width: usize, height: usize) -> Canvas {
-        Canvas { width, height, rgba: vec![0; width * height * 4], coverage: vec![0.0; width], crossings: Vec::with_capacity(64) }
+        Canvas { width, rgba: vec![0; width * height * 4], raster: Raster::new(width, height) }
     }
 
-    /// Fills `contours` (pixel space) in `rgba` at `opacity`.
-    fn fill(&mut self, contours: &[Vec<V2>], even_odd: bool, rgba: u32, opacity: f64) {
-        let alpha = (rgba & 0xFF) as f64 / 255.0 * opacity.clamp(0.0, 1.0);
-        if alpha <= 0.0 || contours.is_empty() {
+    /// Fills `contours` (pixel space) with `source` at `opacity`, within `clip` when there is one.
+    fn paint(&mut self, contours: &[Vec<V2>], even_odd: bool, source: &Source, opacity: f64, clip: Option<&Mask>) {
+        let opacity = opacity.clamp(0.0, 1.0);
+        let solid = match source {
+            Source::Solid(rgba) => {
+                let channel = |shift: u32| (rgba >> shift) as u8 as f64;
+                Some((channel(24), channel(16), channel(8), (rgba & 0xFF) as f64 / 255.0 * opacity))
+            }
+            Source::Gradient(_) => None,
+        };
+        if solid.is_some_and(|s| s.3 <= 0.0) || opacity <= 0.0 || contours.is_empty() {
             return;
         }
+        let width = self.width;
+        let rgba = &mut self.rgba;
+        self.raster.rows(contours, even_odd, |row, coverage| {
+            let row_start = row * width;
+            for (x, &covered) in coverage.iter().enumerate() {
+                let mut coverage = covered.min(1.0);
+                if coverage <= 0.0 {
+                    continue;
+                }
+                if let Some(m) = clip {
+                    coverage *= m.at(x, row);
+                    if coverage <= 0.0 {
+                        continue;
+                    }
+                }
+                let (r, g, b, alpha) = match (solid, source) {
+                    (Some(s), _) => s,
+                    (None, Source::Gradient(shader)) => {
+                        let c = shader.at(x, row);
+                        (c[0], c[1], c[2], c[3] * opacity)
+                    }
+                    (None, Source::Solid(_)) => continue,
+                };
+                let source = alpha * coverage as f64;
+                let at = (row_start + x) * 4;
+                let below = rgba[at + 3] as f64 / 255.0;
+                let result = source + below * (1.0 - source);
+                if result <= 0.0 {
+                    continue;
+                }
+                let px = &mut rgba[at..at + 4];
+                px[0] = round_even((r * source + px[0] as f64 * below * (1.0 - source)) / result) as u8;
+                px[1] = round_even((g * source + px[1] as f64 * below * (1.0 - source)) / result) as u8;
+                px[2] = round_even((b * source + px[2] as f64 * below * (1.0 - source)) / result) as u8;
+                px[3] = round_even(result * 255.0) as u8;
+            }
+        });
+    }
+}
+
+/// A clip's coverage of the canvas's pixels, kept over the box it can cover (0 outside).
+struct Mask {
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+    values: Vec<f32>,
+}
+
+impl Mask {
+    fn new(x0: usize, y0: usize, x1: usize, y1: usize) -> Mask {
+        let (x1, y1) = (x1.max(x0), y1.max(y0));
+        Mask { x0, y0, x1, y1, values: vec![0.0; (x1 - x0) * (y1 - y0)] }
+    }
+
+    /// A clip that leaves nothing.
+    fn empty() -> Mask {
+        Mask::new(0, 0, 0, 0)
+    }
+
+    /// A clear mask over the pixels `points` (pixel space) reach.
+    fn around<'a>(points: impl Iterator<Item = &'a V2>, width: usize, height: usize) -> Mask {
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for p in points {
+            (x0, y0, x1, y1) = (x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y));
+        }
+        if !(x0 <= x1 && y0 <= y1) {
+            return Mask::empty();
+        }
+        let clamp = |v: f32, max: usize| (v.max(0.0) as usize).min(max);
+        Mask::new(clamp(x0.floor(), width), clamp(y0.floor(), height), clamp(x1.ceil() + 1.0, width), clamp(y1.ceil() + 1.0, height))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.x1 <= self.x0 || self.y1 <= self.y0
+    }
+
+    fn at(&self, x: usize, y: usize) -> f32 {
+        if x < self.x0 || x >= self.x1 || y < self.y0 || y >= self.y1 {
+            return 0.0;
+        }
+        self.values[(y - self.y0) * (self.x1 - self.x0) + x - self.x0]
+    }
+
+    fn get_mut(&mut self, x: usize, y: usize) -> Option<&mut f32> {
+        if x < self.x0 || x >= self.x1 || y < self.y0 || y >= self.y1 {
+            return None;
+        }
+        let w = self.x1 - self.x0;
+        self.values.get_mut((y - self.y0) * w + x - self.x0)
+    }
+
+    /// Both clips at once: their coverages multiplied.
+    fn intersect(&self, o: &Mask) -> Mask {
+        let mut m = Mask::new(self.x0.max(o.x0), self.y0.max(o.y0), self.x1.min(o.x1), self.y1.min(o.y1));
+        for y in m.y0..m.y1 {
+            for x in m.x0..m.x1 {
+                let v = self.at(x, y) * o.at(x, y);
+                if let Some(c) = m.get_mut(x, y) {
+                    *c = v;
+                }
+            }
+        }
+        m
+    }
+}
+
+/// Shapes' coverage of the pixels, a row at a time: five samples down each row, exact spans across.
+struct Raster {
+    width: usize,
+    height: usize,
+    coverage: Vec<f32>,
+    crossings: Vec<(f32, i32)>,
+}
+
+impl Raster {
+    fn new(width: usize, height: usize) -> Raster {
+        Raster { width, height, coverage: vec![0.0; width], crossings: Vec::with_capacity(64) }
+    }
+
+    /// Calls `each` with every pixel row `contours` (pixel space) reach and the coverage of its pixels (summed over the
+    /// sub-rows, not clamped).
+    fn rows(&mut self, contours: &[Vec<V2>], even_odd: bool, mut each: impl FnMut(usize, &[f32])) {
         let (mut top, mut bottom) = (f32::MAX, f32::MIN);
         for p in contours.iter().flatten() {
             top = top.min(p.y);
@@ -1070,7 +1434,6 @@ impl Canvas {
         }
         let first = (top.floor() as i64).max(0);
         let last = (bottom.ceil() as i64).min(self.height as i64 - 1);
-        let (r, g, b) = ((rgba >> 24) as u8 as f64, (rgba >> 16) as u8 as f64, (rgba >> 8) as u8 as f64);
         let mut row = first;
         while row <= last {
             self.coverage.iter_mut().for_each(|c| *c = 0.0);
@@ -1107,25 +1470,7 @@ impl Canvas {
                     }
                 }
             }
-            let row_start = row as usize * self.width;
-            for x in 0..self.width {
-                let coverage = self.coverage[x].min(1.0);
-                if coverage <= 0.0 {
-                    continue;
-                }
-                let source = alpha * coverage as f64;
-                let at = (row_start + x) * 4;
-                let below = self.rgba[at + 3] as f64 / 255.0;
-                let result = source + below * (1.0 - source);
-                if result <= 0.0 {
-                    continue;
-                }
-                let px = &mut self.rgba[at..at + 4];
-                px[0] = round_even((r * source + px[0] as f64 * below * (1.0 - source)) / result) as u8;
-                px[1] = round_even((g * source + px[1] as f64 * below * (1.0 - source)) / result) as u8;
-                px[2] = round_even((b * source + px[2] as f64 * below * (1.0 - source)) / result) as u8;
-                px[3] = round_even(result * 255.0) as u8;
-            }
+            each(row as usize, &self.coverage);
             row += 1;
         }
     }
@@ -1604,6 +1949,82 @@ mod tests {
         assert_eq!(f(2.6000000000000001), "2.6");
         assert_eq!(f(13.0), "13");
         assert!(toggle_svg(false, true, 0, false, 13.0, 13.0).contains("M2.6 6.5 L5.2 9.1 L10.4 2.6"));
+    }
+
+    fn pixel(rgba: &[u8], width: usize, x: usize, y: usize) -> [u8; 4] {
+        let at = (y * width + x) * 4;
+        [rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]]
+    }
+
+    #[test]
+    fn a_linear_gradient_runs_across_the_box() {
+        let svg = "<svg width='10' height='2'><linearGradient id='g'><stop offset='0' stop-color='#000'/><stop offset='1' stop-color='#ff0000'/></linearGradient>\
+                   <rect width='10' height='2' fill='url(#g)'/></svg>";
+        let rgba = render(svg, 10, 2).unwrap();
+        // Pixel centres at t = 0.05 … 0.95 (plus Skia's 1e-5).
+        assert_eq!(pixel(&rgba, 10, 0, 0), [13, 0, 0, 255]);
+        assert_eq!(pixel(&rgba, 10, 9, 1), [242, 0, 0, 255]);
+        // Vertical in user space, through href, with the stops of the template.
+        let svg = "<svg width='2' height='10'><linearGradient id='a'><stop offset='0' stop-color='#000'/><stop offset='1' stop-color='#ff0000'/></linearGradient>\
+                   <linearGradient id='v' href='#a' gradientUnits='userSpaceOnUse' x2='0' y2='10'/><rect width='2' height='10' fill='url(#v)'/></svg>";
+        let rgba = render(svg, 2, 10).unwrap();
+        assert_eq!(pixel(&rgba, 2, 1, 0), [13, 0, 0, 255]);
+        assert_eq!(pixel(&rgba, 2, 0, 9), [242, 0, 0, 255]);
+    }
+
+    #[test]
+    fn spread_stop_opacity_and_radial_gradients() {
+        let svg = "<svg width='20' height='1'><linearGradient id='g' x2='0.5' spreadMethod='reflect'><stop offset='0' stop-color='#000'/><stop offset='1' stop-color='#fff' stop-opacity='0.5'/></linearGradient>\
+                   <rect width='20' height='1' fill='url(#g)'/></svg>";
+        let rgba = render(svg, 20, 1).unwrap();
+        // Reflected: the right half mirrors the left one.
+        assert_eq!(pixel(&rgba, 20, 2, 0), pixel(&rgba, 20, 17, 0));
+        assert_eq!(pixel(&rgba, 20, 9, 0)[3], round_even(255.0 * (1.0 - 0.5 * 0.95)) as u8);
+        let svg = "<svg width='21' height='21'><radialGradient id='r'><stop offset='0' stop-color='#ffffff'/><stop offset='1' stop-color='#0000ff'/></radialGradient>\
+                   <rect width='21' height='21' fill='url(#r)'/></svg>";
+        let rgba = render(svg, 21, 21).unwrap();
+        assert_eq!(pixel(&rgba, 21, 10, 10), [255, 255, 255, 255]);
+        assert_eq!(pixel(&rgba, 21, 0, 0), [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn what_paints_a_solid_colour_or_nothing() {
+        let one = "<svg width='4' height='4'><linearGradient id='g'><stop stop-color='#00ff00' stop-opacity='0.5'/></linearGradient><rect width='4' height='4' fill='url(#g)'/></svg>";
+        assert_eq!(pixel(&render(one, 4, 4).unwrap(), 4, 1, 1), [0, 255, 0, 128]);
+        let none = "<svg width='4' height='4'><linearGradient id='g'/><rect width='4' height='4' fill='url(#g) red'/></svg>";
+        assert_eq!(pixel(&render(none, 4, 4).unwrap(), 4, 1, 1)[3], 0);
+        // objectBoundingBox on a horizontal line: its fallback, or nothing.
+        let line = "<svg width='4' height='4'><linearGradient id='g'><stop stop-color='#000'/><stop offset='1' stop-color='#fff'/></linearGradient>\
+                    <line x1='0' y1='2' x2='4' y2='2' stroke='url(#g) #ff0000' stroke-width='2'/></svg>";
+        assert_eq!(pixel(&render(line, 4, 4).unwrap(), 4, 1, 1), [255, 0, 0, 255]);
+        let current = "<svg width='4' height='4' color='#0000ff'><rect width='4' height='4' fill='currentColor'/></svg>";
+        assert_eq!(pixel(&render(current, 4, 4).unwrap(), 4, 1, 1), [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn clip_paths_clip() {
+        let svg = "<svg width='10' height='10'><clipPath id='c'><rect x='2' y='2' width='4' height='4'/></clipPath>\
+                   <g clip-path='url(#c)'><rect width='10' height='10' fill='#ff0000'/></g></svg>";
+        let rgba = render(svg, 10, 10).unwrap();
+        assert_eq!(pixel(&rgba, 10, 3, 3), [255, 0, 0, 255]);
+        assert_eq!(pixel(&rgba, 10, 7, 7)[3], 0);
+        // objectBoundingBox: the left half of the rect.
+        let svg = "<svg width='10' height='10'><clipPath id='c' clipPathUnits='objectBoundingBox'><rect width='.5' height='1'/></clipPath>\
+                   <rect x='2' y='0' width='8' height='10' fill='#ff0000' clip-path='url(#c)'/></svg>";
+        let rgba = render(svg, 10, 10).unwrap();
+        assert_eq!(pixel(&rgba, 10, 5, 5), [255, 0, 0, 255]);
+        assert_eq!(pixel(&rgba, 10, 6, 5)[3], 0);
+        // A reference to nothing does not clip; an empty clipPath clips everything.
+        let svg = "<svg width='4' height='4'><clipPath id='e'/><rect width='4' height='4' fill='#ff0000' clip-path='url(#missing)'/>\
+                   <rect width='2' height='4' fill='#0000ff' clip-path='url(#e)'/></svg>";
+        assert_eq!(pixel(&render(svg, 4, 4).unwrap(), 4, 0, 0), [255, 0, 0, 255]);
+        // clip-rule evenodd leaves the hole of a ring; the clipPath's own clip-path intersects.
+        let svg = "<svg width='10' height='10'><clipPath id='h'><rect width='5' height='10'/></clipPath><clipPath id='r' clip-path='url(#h)'>\
+                   <path clip-rule='evenodd' d='M0 0h10v10h-10z M3 3h4v4h-4z'/></clipPath><rect width='10' height='10' fill='#ff0000' clip-path='url(#r)'/></svg>";
+        let rgba = render(svg, 10, 10).unwrap();
+        assert_eq!(pixel(&rgba, 10, 1, 1), [255, 0, 0, 255]);
+        assert_eq!(pixel(&rgba, 10, 4, 4)[3], 0);
+        assert_eq!(pixel(&rgba, 10, 8, 1)[3], 0);
     }
 
     // The C# host's InlineSvgTests.AnSvgWithNoSizeFillsItsBoxAndItsPercentagesAreOfIt (0e5a24f9).
