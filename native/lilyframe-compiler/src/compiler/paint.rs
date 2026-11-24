@@ -18,7 +18,7 @@ pub const PAINT: &[&str] = &[
     "border-right-color", "border-bottom-color", "border-radius", "border-top-left-radius", "border-top-right-radius",
     "border-bottom-right-radius", "border-bottom-left-radius", "text-decoration", "text-decoration-line", "-webkit-text-decoration", "-webkit-text-decoration-line", "opacity", "visibility",
     "box-shadow", "text-shadow", "filter", "backdrop-filter", "mix-blend-mode", "clip-path", "mask", "mask-image", "border-image", "background-clip", "-webkit-background-clip",
-    "transition", "transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior", "list-style", "list-style-type", "list-style-image",
+    "transition", "transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior", "list-style", "list-style-type", "list-style-position", "list-style-image",
     "background-size", "background-position", "background-repeat", "scrollbar-color", "z-index", "user-select", "appearance",
     "-webkit-appearance", "outline", "outline-style", "outline-width", "outline-color", "outline-offset", "caret-color", "cursor",
     "clip", "-webkit-mask", "-webkit-mask-image", "-webkit-mask-size", "-webkit-mask-position", "-webkit-mask-repeat", "mask-size",
@@ -462,16 +462,47 @@ impl Compilation {
                     _ => parent.visible,
                 };
             }
-            "list-style" | "list-style-type" => {
-                c.list_markers = match value {
-                    "inherit" | "unset" => parent.list_markers,
-                    "initial" => true,
-                    _ => {
-                        let t = tokens(value);
-                        !t.iter().any(|x| x == "none") || t.iter().any(|x| x.starts_with("url("))
+            "list-style" | "list-style-type" | "list-style-position" => {
+                // Inherited: whether a list item has a marker, its counter style (or string), inside its box or not.
+                if wide {
+                    let from = matches!(value, "inherit" | "unset");
+                    if property != "list-style-position" {
+                        (c.list_style_type, c.list_markers) = if from { (parent.list_style_type.clone(), parent.list_markers) } else { ("disc".into(), true) };
                     }
-                };
-                if value.contains("url(") {
+                    if property != "list-style-type" {
+                        c.list_inside = from && parent.list_inside;
+                    }
+                    return;
+                }
+                if property == "list-style-position" {
+                    if value == "inside" || value == "outside" {
+                        c.list_inside = value == "inside";
+                    } else {
+                        self.invalid(property, value);
+                    }
+                    return;
+                }
+                let mut ty: Option<String> = None;
+                let mut inside: Option<bool> = None;
+                let mut image = false;
+                // A string keeps its case and its spaces (list-style-type: "- ").
+                let all = if property == "list-style" { tokens(cased) } else { vec![cased.trim().to_string()] };
+                for token in all {
+                    let t = super::lower_invariant(&token);
+                    if t == "inside" || t == "outside" {
+                        inside = Some(t == "inside");
+                    } else if t.starts_with("url(") {
+                        image = true;
+                    } else if t != "none" || ty.is_none() {
+                        ty = Some(if token.starts_with(['"', '\'']) { token } else { t });
+                    }
+                }
+                c.list_style_type = ty.unwrap_or_else(|| if property == "list-style" && image { "none".into() } else { "disc".into() });
+                if property == "list-style" {
+                    c.list_inside = inside.unwrap_or(false);
+                }
+                c.list_markers = c.list_style_type != "none" || image;
+                if image {
                     not_drawn.insert("list-style-image".into());
                 }
             }

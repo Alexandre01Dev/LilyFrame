@@ -329,6 +329,10 @@ As the C# host since 4e8b440d, e9973449, 421d29ed, 1a33e6d0, 0693f6fb, f8936d9f 
   before the context, outside its transformation and its layer. The composite quad is drawn in shader mode 6 (a
   premultiplied picture, texture × colour as it is; engine f684537, the C# host's 2ff21a71): in mode 0, text drawn as
   Edge (ui_lcd.frag) premultiplied the layer's colour again, a card at opacity 0.4 coming out at 0.16.
+- **List markers** (the C# host's cb1285f7): the compiler puts a list item's marker in its first line (a node named
+  "::marker": a disc, circle or square as a shape, a number or a string as text); the view leaves a marker's fills and
+  borders unsnapped (`View::frame`), a circle's ring then stroked half a pixel off the grid about its square's edge,
+  as Chromium.
 - **background-clip** (the C# host's 89a4d633, bundle prop BACKGROUND_CLIP 38): a padding-box background is filled inside
   the border box less its border widths, a content-box one less its pixel paddings too (a percentage counts 0); the
   fill's corners are the outer radius less the larger of the left and top borders; the background images are drawn in

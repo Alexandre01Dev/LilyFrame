@@ -31,6 +31,7 @@ use std::rc::Rc;
 pub type ImageSizeFn = Rc<dyn Fn(&str) -> Option<(f64, f64)>>;
 pub type FontMetricsFn = Rc<dyn Fn(&str, f64) -> Option<(f64, f64)>>;
 pub type TextWidthFn = Rc<dyn Fn(&str, f64, &str) -> Option<f64>>;
+pub type FontAscentFn = Rc<dyn Fn(&str, f64) -> Option<f64>>;
 pub type ResolveFn = Rc<dyn Fn(&str) -> Option<String>>;
 
 /// The platform a page is compiled for (`LilyPlatform`): its attributes on the root element.
@@ -81,6 +82,9 @@ pub struct CompileOptions {
     pub image_size: Option<ImageSizeFn>,
     pub font_metrics: Option<FontMetricsFn>,
     pub text_width: Option<TextWidthFn>,
+    /// A face's ascent at a size, rounded as Blink rounds it (its FontMetrics' ascent): where a list item's disc, circle
+    /// or square goes and how big it is; None when the face is not known (0.9 em is taken then).
+    pub font_ascent: Option<FontAscentFn>,
     pub resolve_image: Option<ResolveFn>,
     /// The static site the page belongs to (its folder, the page's folder): an iframe's `src` names a file of it.
     /// None: only `srcdoc` iframes have a page.
@@ -120,6 +124,7 @@ impl Default for CompileOptions {
             image_size: None,
             font_metrics: None,
             text_width: None,
+            font_ascent: None,
             resolve_image: None,
             site: None,
             iframe_scripts: true,

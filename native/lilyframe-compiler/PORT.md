@@ -36,7 +36,30 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
 
-## Checked (at 89a4d633)
+## Checked (at cb1285f7)
+
+- List markers (CSS Lists 3, as Chromium lays out ::marker): a list item's marker compiled into its first line, a node
+  named "::marker", not selectable. disc, circle and square are shapes: an inline-block (offset + 1) / 2 wide, offset
+  two thirds of the face's rounded ascent (`CompileOptions::font_ascent`, the site's from the face's file,
+  `site::font_ascent`; else 0.9 em), outside offset + 7 before the content edge and of no advance, its bottom margin on
+  the baseline; a circle a ring of 1 px, its margins half a pixel out. Numbers in their counter style with ". ", a quoted
+  type and a ::marker content as text, ending at the content edge outside; inside, the first box of the line (a shape
+  then offset + 13 wide with its margins). ::marker declarations over the item's (colour, font); content none drops it.
+  The list-item counter: ol, ul, menu and dir reset it (start, reversed: their li children's count, a step of -1), unless
+  their counter-reset names it; a list item steps it unless its counter-increment names it; li value sets it in an ol.
+  `place_marker`: before the first in-flow box of the item, or of its first block (li > p, a nested list), the spaces
+  at the line's start out of its first text; a flex, grid, table or replaced box first is reported ("list-item markers
+  (the item's first line is not in its lines)"), an unknown type too ("list-style-type: name"). list-style,
+  list-style-type and list-style-position are paint (the type keeps a string's case and spaces); the UA sheet's list
+  types (nested circle and square, the type attributes). "::marker content" no longer refused.
+  Tests: `tests/list_markers.rs` (the C# ListMarkerTests' compiled boxes).
+- Against LilyFrameDesktop at cb1285f7: a lists page (discs at three sizes and two faces, nested circles and squares,
+  ol start, reversed and value, the type attributes, ::marker colour and content, a string type, inside, the shorthand,
+  none, li > p, an empty item, a flex first, rtl) and the corpus's 61 other pages NODE, STAT and MDIA identical (the
+  two big pages' STAT differing as before: `--states off` against `--no-states`); WPT 14,790 pages identical, none
+  differs (35 more compiled on both sides: list-style-position is no longer refused).
+
+## Checked before (at 89a4d633)
 
 - background-clip and -webkit-background-clip are paint: the bottom layer's value (border-box, padding-box,
   content-box, text; another invalid, the earlier declaration standing; the wide keywords inherit, else none); the

@@ -1785,7 +1785,10 @@ impl View {
                 continue;
             }
             let mut rect = Rect::new(bounds.x + c.rect.x, bounds.y + c.rect.y + dy, c.rect.width, c.rect.height);
-            if (step.clip || c.kind == core::PAINT_FILL || c.kind == core::PAINT_BORDER) && matrices == 0 {
+            // A list item's marker keeps its place between pixels (a circle's ring stroked about its square's edge, as
+            // Chromium).
+            let marker = owner.is_some_and(|n| self.page.nodes.get(n).is_some_and(|node| node.name.as_deref() == Some("::marker")));
+            if (step.clip || c.kind == core::PAINT_FILL || c.kind == core::PAINT_BORDER) && matrices == 0 && !marker {
                 rect = snap(rect, scale);
             }
             let fixed_here = sideways != 0.0

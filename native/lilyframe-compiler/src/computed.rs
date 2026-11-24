@@ -175,6 +175,9 @@ pub struct Computed {
     pub inherited_opacity: f64,
     pub visible: bool,
     pub list_markers: bool,
+    /// list-style-type (a counter style's name, or a quoted string) and list-style-position: inside (inherited).
+    pub list_style_type: String,
+    pub list_inside: bool,
     pub background_image: bool,
     pub scrollbar_thumb: Option<u32>,
     pub scrollbar_track: Option<u32>,
@@ -322,6 +325,8 @@ impl Computed {
             inherited_opacity: 1.0,
             visible: true,
             list_markers: true,
+            list_style_type: "disc".into(),
+            list_inside: false,
             background_image: false,
             scrollbar_thumb: None,
             scrollbar_track: None,
@@ -412,6 +417,8 @@ impl Computed {
         c.color = parent.color;
         c.visible = parent.visible;
         c.list_markers = parent.list_markers;
+        c.list_style_type = parent.list_style_type.clone();
+        c.list_inside = parent.list_inside;
         c.scrollbar_thumb = parent.scrollbar_thumb;
         c.scrollbar_track = parent.scrollbar_track;
         c.selectable = parent.selectable;

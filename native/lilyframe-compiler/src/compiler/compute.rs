@@ -742,8 +742,6 @@ fn check_pseudo_elements(pseudo: &[(String, Cascaded)], sink: &mut HashSet<Strin
         let d = &cascaded.declaration;
         if (name == "first-line" || name == "first-letter") && !super::IGNORED.contains(&d.property.as_str()) {
             sink.insert(format!("::{name} styles"));
-        } else if name == "marker" && (d.property == "content" || d.property == "font-size") {
-            sink.insert("::marker content".into());
         }
     }
 }

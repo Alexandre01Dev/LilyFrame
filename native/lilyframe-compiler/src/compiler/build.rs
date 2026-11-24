@@ -198,9 +198,8 @@ impl Compilation {
         // A replaced element is sent as one (the core's REPLACED content, document ABI 35): the core gives a block-level one its
         // natural width rather than its line, keeps an absolute one at its natural size, does not stretch it in a grid, and
         // takes a ratio box's height from its used width with its limits, as Chromium does.
-        if !inside && c.display == "list-item" && c.list_markers {
-            paint.insert("list-item markers".into());
-        }
+        // A list item's marker is drawn (marker, place_marker): reported where it cannot be.
+        let list_item = !inside && c.display == "list-item" && c.list_markers;
         // Its outer shadows (drawn under its background: a transparent box still gets a fill command for them).
         let shadows = if inside { None } else { shadows_of(&c) };
         if shadows.is_some() && style.rgba & 0xFF == 0 {
@@ -352,9 +351,11 @@ impl Compilation {
         }
         // Its counters (CSS Lists 3 §4): what went out of scope dropped, then its own resets, increments, sets.
         self.prune_counters(element);
+        let mut ordinal = None;
         if !inside {
             let scope = self.dom[element].parent.unwrap_or(element);
             self.apply_counters(scope, &c);
+            ordinal = self.list_item_counters(element, &c);
         }
         // The boxes ::before and ::after generate, whose reasons are the element's.
         let before = if inside { None } else { self.generated(element, "before", &c, &mut own, &mut paint) };
@@ -366,6 +367,7 @@ impl Compilation {
         own_sorted.sort_by(|a, b| super::ordinal(a, b));
         let mut paint_sorted: Vec<String> = paint.iter().cloned().collect();
         paint_sorted.sort_by(|a, b| super::ordinal(a, b));
+        let element_at = elements.len();
         elements.push(CompiledElement { tag: tag.clone(), node, unsupported: own_sorted, not_drawn: paint_sorted });
         if has_field {
             let leaf = self.field_text(node, &c);
@@ -543,6 +545,44 @@ impl Compilation {
             self.tree.add(content, &children);
             self.tree.add(node, &[content]);
             return node;
+        }
+        // A list item's marker in its first line.
+        if list_item {
+            let mut marker_sink = HashSet::new();
+            let marker = self.marker(element, &c, ordinal.unwrap_or(0), &mut marker_sink);
+            let missing = if !marker_sink.is_empty() {
+                None
+            } else {
+                match marker {
+                    None => (c.list_style_type != "none").then(|| "list-item markers".to_string()),
+                    Some(m) => {
+                        if self.place_marker(m, &mut children, c.list_inside) {
+                            None
+                        } else {
+                            Some("list-item markers (the item's first line is not in its lines)".to_string())
+                        }
+                    }
+                }
+            };
+            if missing.is_some() || !marker_sink.is_empty() {
+                let compiled = &mut elements[element_at];
+                if let Some(m) = &missing {
+                    if !compiled.not_drawn.contains(m) {
+                        compiled.not_drawn.push(m.clone());
+                    }
+                    compiled.not_drawn.sort_by(|a, b| super::ordinal(a, b));
+                }
+                for reason in &marker_sink {
+                    if !compiled.unsupported.contains(reason) {
+                        compiled.unsupported.push(reason.clone());
+                    }
+                }
+                compiled.unsupported.sort_by(|a, b| super::ordinal(a, b));
+                if let Some(m) = missing {
+                    self.not_drawn.insert(m);
+                }
+                self.unsupported.extend(marker_sink);
+            }
         }
         self.tree.add(node, &children);
         node

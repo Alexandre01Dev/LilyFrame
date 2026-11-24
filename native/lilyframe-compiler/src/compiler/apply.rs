@@ -1023,7 +1023,7 @@ impl Compilation {
                 true
             }
             "container-type" | "content-visibility" | "zoom" | "columns" | "column-count" | "column-width" | "container"
-            | "container-name" | "list-style-position" | "box-decoration-break" | "shape-outside" => {
+            | "container-name" | "box-decoration-break" | "shape-outside" => {
                 matches!(value, "none" | "normal" | "visible" | "auto" | "1" | "100%" | "outside" | "slice")
             }
             _ => false,
