@@ -7588,6 +7588,51 @@ fn a_block_s_margins_collapse_out_of_an_inline_box() {
     assert_eq!(rects[7].1, 130.0);
 }
 
+/// The margins of a block's first child in an inline box collapse through the block as in its container's flow (Edge
+/// 158, probed: `<div><span><div><div style="margin-top: 15px; height: 10px">` puts the inner block at the top of
+/// the outer one, which is 10 tall, the 15 above the div).
+#[test]
+fn a_block_s_child_margins_collapse_through_it_in_an_inline_box() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let block = |height: f64, top: f64| {
+        let mut block = sized(0.0, height);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.width = Length::Auto;
+        block.layout.margin.top = Length::Points(top);
+        block
+    };
+    let mut span = Style::default();
+    span.layout.display = Display::Block;
+    span.layout.inline = true;
+    span.layout.shrink = 1.0;
+    span.layout.position = Position::Static;
+    span.strut = Some(Strut { font, style: SET });
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut outer = block(0.0, 0.0);
+    outer.layout.height = Length::Auto;
+    let mut container = outer;
+    container.strut = Some(Strut { font, style: SET });
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), container),
+            insert(Some(1), span),
+            insert(Some(2), outer),
+            insert(Some(3), block(10.0, 15.0)),
+        ],
+        "",
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[1], (0.0, 15.0, 1000.0, 10.0));
+    assert_eq!(rects[3], (0.0, 15.0, 1000.0, 10.0));
+    assert_eq!(rects[4], (0.0, 15.0, 1000.0, 10.0));
+}
+
 /// A block-start `margin-trim` trims the top margin of a block on the first line of an inline box, as its first block
 /// child's (Edge 158, WPT css-box `margin-trim/block-container-block-in-inline-001`): the block at the container's top,
 /// the container no lower.

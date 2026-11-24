@@ -599,7 +599,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 .and_then(|strut| strut.metrics);
             let style = self.style(entry.node);
             // Auto margins of an inline-level box are 0.
-            let margins = style.margin.resolve(inner_width);
+            let mut margins = style.margin.resolve(inner_width);
             let (width, height, baseline, record) = match sizing {
                 Sizing::Intrinsic(minimum) => {
                     let size = self.intrinsic(
@@ -625,10 +625,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         None,
                         line,
                         None,
-                        false,
+                        // A block's children's margins collapse through its top and bottom, as in its anonymous
+                        // block's flow.
+                        block,
                         false,
                     )?;
                     let laid = self.ws.records[record as usize];
+                    if block {
+                        margins = self.collapsed_margins(&laid, margins);
+                    }
                     let height = laid.height + margins.vertical();
                     // An inline-block's last line box's baseline (CSS 2.1 §10.8.1), an inline-flex's or inline-table's
                     // first baseline; its bottom margin edge when it has none or clips its content.
@@ -1374,6 +1379,21 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         Ok(lines)
     }
 
+    /// A block's margins in an inline box with what collapses through its top and bottom from its children (Edge 158:
+    /// a 15 px top margin of its first child goes above it, `<div><span><div><div style="margin-top: 15px">`); when its
+    /// top and bottom adjoin, all of them above it.
+    #[inline(never)]
+    fn collapsed_margins(&self, laid: &BoxRecord, margins: Edges) -> Edges {
+        let collapse = self.collapse_of(laid);
+        let top = collapse.top.with(margins.top);
+        let bottom = collapse.bottom.with(margins.bottom);
+        if collapse.through {
+            Edges { top: top.join(bottom).resolve(), bottom: 0.0, ..margins }
+        } else {
+            Edges { top: top.resolve(), bottom: bottom.resolve(), ..margins }
+        }
+    }
+
     /// What collapses at a laid out run's ends: a block on its first line, its top margin and what collapses through
     /// its top; a block on its last line, its bottom margin and what collapses through its bottom. Its container
     /// collapses them as a block child's (Edge 158, probed: in `<div><span><div style="margin: 10px">` the block is
@@ -1394,14 +1414,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             {
                 continue;
             }
-            let collapse = self.collapse_of(&self.ws.records[entry.record as usize]);
+            // Its margins already hold what collapses through it (`collapsed_margins`).
             if extent.line == 0 {
                 self.ws.run_block_margins[0] =
-                    Some((entry.margins.top, collapse.top.with(entry.margins.top)));
+                    Some((entry.margins.top, MarginSet::of(entry.margins.top)));
             }
             if extent.line as usize == last {
                 self.ws.run_block_margins[1] =
-                    Some((entry.margins.bottom, collapse.bottom.with(entry.margins.bottom)));
+                    Some((entry.margins.bottom, MarginSet::of(entry.margins.bottom)));
             }
         }
     }
