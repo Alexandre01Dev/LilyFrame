@@ -138,6 +138,24 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             values.extend([b.client_width, b.client_height, b.scroll_width, b.scroll_height, b.scroll_x, b.scroll_y, parent as f64, b.offset_x, b.offset_y]);
             Some(format!("[{}]", values.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",")))
         }
+        "style" => {
+            // getComputedStyle's resolved values that the layout knows, for an element with a box: its margins, border
+            // widths and paddings (used values, in px as Chromium writes them). What it does not answer is read from the
+            // element's own style. (xterm.js and VS Code's terminal add the paddings up: '' made them NaN.)
+            let node = *data.element_node.get(&arg.trim().parse::<i32>().ok()?)?;
+            let (b, _) = view.doc.read_box(node)?;
+            let px = |v: f64| {
+                let v = (v * 1000.0).round() / 1000.0;
+                format!("\"{}px\"", if v == 0.0 { 0.0 } else { v })
+            };
+            let mut out = Vec::new();
+            for (i, side) in ["left", "top", "right", "bottom"].iter().enumerate() {
+                out.push(format!("\"margin-{side}\":{}", px(b.margin[i])));
+                out.push(format!("\"border-{side}-width\":{}", px(b.border[i])));
+                out.push(format!("\"padding-{side}\":{}", px(b.padding[i])));
+            }
+            Some(format!("{{{}}}", out.join(",")))
+        }
         "script.load" => {
             let src = arg.trim_matches('"');
             let known = data
@@ -197,6 +215,8 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         // The local files (`lilyframe.fs`, `fetch` of `file:` URLs): for a site compiled from a folder here only (an
         // application), not for a bundle from elsewhere.
         op if op.starts_with("fs.") => data.site_root.as_ref().and_then(|_| crate::files::operate(op, arg)),
+        // Shells on pseudo-terminals (`lilyframe.pty`, VsCompiled's integrated terminal): the same applications only.
+        op if op.starts_with("pty.") => data.site_root.as_ref().and_then(|_| crate::pty::operate(op, arg)),
         "canvas" => {
             // A canvas drawn into: its element's id, its bitmap's width and height, its RGBA pixels in base64.
             let mut parts = arg.splitn(4, ' ');
@@ -500,12 +520,21 @@ impl Scripts {
             view.recompile_wanted = false;
             self.recompile(view);
         }
+        // What the page's shells wrote (or that one ended): to its listeners first, as a task of its own.
+        if let Some(events) = crate::pty::take_events() {
+            self.call(world, view, "__lily_pty", &events);
+        }
         let now = self.started.elapsed().as_secs_f64() * 1000.0;
         if self.next_due.is_some_and(|due| due > now) {
             return;
         }
         let next = self.call(world, view, "__lily_pump", &format!("{now:.3}"));
         self.next_due = next.trim().parse().ok();
+    }
+
+    /// Whether something waits for the page other than its timers (a shell's output): the host draws a frame for it.
+    pub fn io_pending(&self) -> bool {
+        crate::pty::pending()
     }
 
     /// The window resized while the user drags its border (the system's resize loop, where the host's own loop does not

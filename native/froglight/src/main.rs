@@ -1173,7 +1173,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         let now = Instant::now();
         let script_wake = scripts.as_ref().and_then(|s| s.next_wake());
-        let woken = view.wake_at().is_some_and(|t| now >= t) || script_wake.is_some_and(|t| now >= t);
+        // (A shell's output wakes the loop itself: its reading thread posts this thread a message.)
+        let woken = view.wake_at().is_some_and(|t| now >= t)
+            || script_wake.is_some_and(|t| now >= t)
+            || scripts.as_ref().is_some_and(|s| s.io_pending());
         let heartbeat = now.duration_since(last_frame) >= Duration::from_millis(500);
         let want = capture.is_some()
             || bench.is_some()

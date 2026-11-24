@@ -24,6 +24,7 @@ pub mod page;
 pub mod paint;
 pub mod paint_order;
 pub mod project;
+pub mod pty;
 pub mod raster;
 pub mod scripts;
 pub mod scroll;
