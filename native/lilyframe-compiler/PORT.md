@@ -36,6 +36,21 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
 
+## Checked (with the C# host's 9cdf4e0b, `lf-lily-unapplied`)
+
+- A restyle's children paired, not zipped (`compiler/states.rs` `pair_children`, `pair_between`, `withdraw`; the C#
+  PairChildren, PairBetween, Withdraw): an element's node by its element (`key_of_old`, `key_of_fresh` of
+  `structure.rs`), text and generated or anonymous boxes in order between elements; pairs patched, an old box with no
+  pair taken out of the layout (display none, `withdrawn`), a fresh one with none counted in `unapplied`.
+  bootstrap-cheatsheet's h2 text is 32 px from 1200 px (it kept 30.2 px: the h2 gains a ::before there).
+- Counters noted at each element and its ::after while the page is first built (`counters_at_place`; the C#
+  CountersAt), a rebuild starting from them: big-wikipedia-earth's cite notes and list items no longer count on at each
+  restyle.
+- Tests: `tests/changing_boxes.rs` (the C# ChangingBoxesTests).
+- Against LilyFrameDesktop at a1e6cc76 with the same fix (this machine): a test page of both defects and bs5-album
+  identical (NODE, STAT, MDIA) before and after; on pages that already differ here (html5-test-page,
+  bootstrap-cheatsheet, agency, bulma-admin) the differences are the same before and after.
+
 ## Checked (at 63d40d8b)
 
 - CSS filter's steps (d44241af, 11e49de4): `filter::Filter` keeps its steps left to right (colour matrices next to one
