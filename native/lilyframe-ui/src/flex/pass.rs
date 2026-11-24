@@ -2254,7 +2254,26 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if height == laid.height {
             return Ok(record);
         }
-        self.push_record(BoxRecord { height, ..laid })
+        let mut held = BoxRecord { height, ..laid };
+        // A box the containment gives a height no longer has its margins collapse through it: its parent counts it
+        // (Edge 158, WPT css-sizing `contain-intrinsic-size-001`: a 222 high size-contained block makes its parent
+        // 222 high, not 0 as an empty block would).
+        if height > 0.0 {
+            held.flags &= !THROUGH;
+            if held.collapse != NONE && self.ws.collapses[held.collapse as usize].through {
+                let collapse = Collapse {
+                    through: false,
+                    ..self.ws.collapses[held.collapse as usize]
+                };
+                let index = self.ws.collapses.len();
+                if index >= NONE as usize {
+                    return Err(allocation_failed());
+                }
+                self.ws.collapses.push(collapse)?;
+                held.collapse = index as u32;
+            }
+        }
+        self.push_record(held)
     }
 
     fn stretch_margins(&self, node: u32, margin: Edges) -> (f64, f64) {

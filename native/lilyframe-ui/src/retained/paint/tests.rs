@@ -10284,3 +10284,25 @@ fn a_centered_line_starts_half_its_room_in_truncated_to_a_64th() {
     let rects = lay_out(41.015625, centered);
     assert_eq!(rects[2].0, 7.5 + 16.0);
 }
+
+/// A block that size containment gives a height (`contain: size`, `contain-intrinsic-size: 111px 222px`) counts in its
+/// parent's height, its margins no longer collapsing through it as an empty block's (Edge 158, WPT css-sizing
+/// `contain-intrinsic-size-001`: the body is 222 high, not 0).
+#[test]
+fn a_size_contained_block_counts_in_its_parent_s_height() {
+    use crate::flex::{contain, Position};
+    let (mut document, _) = document();
+    let mut root = sized(984.0, 600.0);
+    root.layout.display = Display::Block;
+    root.layout.position = Position::Static;
+    let mut body = Style::default();
+    body.layout.display = Display::Block;
+    let mut target = Style::default();
+    target.layout.display = Display::Block;
+    target.layout.contain = contain::SIZE;
+    target.layout.contain_intrinsic_width = Length::Points(111.0);
+    target.layout.contain_intrinsic_height = Length::Points(222.0);
+    let ids = apply(&mut document, &[insert(None, root), insert(Some(0), body), insert(Some(1), target)], "");
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[1].3, rects[2].3), (222.0, 222.0));
+}
