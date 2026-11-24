@@ -43,10 +43,18 @@ impl FontFiles {
         }
     }
 
-    /// The face read as a browser reads it.
+    /// The face read as a browser reads it. A face whose own file cannot be read (a damaged font, a file that is not
+    /// one) is measured and drawn in the page's font from then on, rather than failing the page (the C# host's
+    /// `LilyFrameView.LoadedFace`).
     pub fn metrics(&mut self, face: &str) -> Option<std::rc::Rc<TrueType>> {
         let file = self.file_of(face).to_owned();
-        self.loaded.entry(file.clone()).or_insert_with(|| TrueType::load(&file).map(std::rc::Rc::new)).clone()
+        let font = self.loaded.entry(file.clone()).or_insert_with(|| TrueType::load(&file).map(std::rc::Rc::new)).clone();
+        if font.is_none() && !face.is_empty() && file != self.default_file {
+            eprintln!("froglight: the font file of '{face}' ({file}) cannot be read; its texts are set in the page's font");
+            self.faces.insert(face.to_string(), String::new());
+            return self.metrics(face);
+        }
+        font
     }
 }
 
