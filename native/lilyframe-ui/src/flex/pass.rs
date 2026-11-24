@@ -3454,9 +3454,18 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // main size before its own limits do.
             let cross_reference = if row { percent_height } else { inner_width };
             let cross_extra = extra_of(&child_style, !row, inner_width);
+            // Only to a main size the ratio gives: a definite one keeps its own limits, the cross axis's limits staying
+            // there (Edge 158, WPT css-flexbox `image-as-flexitem-size-001`: a `width: 30px` image with `max-height:
+            // 10px` is 30 x 10, not 10 x 10).
+            let main_auto = if row {
+                child_style.width.is_auto()
+            } else {
+                child_style.height.is_auto()
+            };
             let (minimum, maximum) = match child_style.aspect_ratio {
                 Some(ratio)
                     if cross_force.is_none()
+                        && main_auto
                         && dimension(
                             if row {
                                 child_style.height

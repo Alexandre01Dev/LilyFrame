@@ -10335,3 +10335,61 @@ fn an_absolute_grid_item_s_last_baseline_falls_back_to_the_end() {
         assert_eq!(rects_of(&document, &ids)[1].1, expected, "{rows}");
     }
 }
+
+/// An aspect ratio transfers the cross axis's limits to the main size only when the ratio gives that size (Edge 158,
+/// WPT css-flexbox `image-as-flexitem-size-001`): a 16 x 16 image in a 40 x 40 row is 30 x 10 with `width: 30px;
+/// max-height: 10px` and 10 x 30 with `width: 10px; min-height: 30px`, as with the limits on the main axis. The
+/// measurer answers as the hosts do: a side the core fixes gives the other by the ratio.
+#[test]
+fn a_flex_item_s_ratio_transfers_limits_only_to_a_main_size_it_gives() {
+    use crate::flex::MeasureMode;
+    fn answer(request: MeasureRequest) -> flex::Size {
+        let (w, h) = (request.width, request.height);
+        let size = match (w.mode == MeasureMode::Exactly, h.mode == MeasureMode::Exactly) {
+            (true, true) => (w.size, h.size),
+            (true, false) => (w.size, w.size),
+            (false, true) => (h.size, h.size),
+            _ => (16.0, 16.0),
+        };
+        flex::Size { width: size.0, height: size.1 }
+    }
+    struct Host;
+    impl Measurer for Host {
+        fn measure(&mut self, _node: NodeId, _key: u64, request: MeasureRequest) -> Option<flex::Size> {
+            Some(answer(request))
+        }
+    }
+    let p = Length::Points;
+    // (width, height, min w, min h, max w, max h) and Edge's size.
+    for (sizes, expected) in [
+        ((Length::Auto, Length::Auto, p(30.0), p(0.0), Length::Auto, p(10.0)), (30.0, 10.0)),
+        ((Length::Auto, Length::Auto, p(0.0), p(30.0), p(10.0), Length::Auto), (10.0, 30.0)),
+        ((Length::Auto, p(10.0), p(30.0), p(0.0), Length::Auto, Length::Auto), (30.0, 10.0)),
+        ((p(30.0), Length::Auto, p(0.0), p(0.0), Length::Auto, p(10.0)), (30.0, 10.0)),
+        ((Length::Auto, p(30.0), p(0.0), p(0.0), p(10.0), Length::Auto), (10.0, 30.0)),
+        ((p(10.0), Length::Auto, p(0.0), p(30.0), Length::Auto, Length::Auto), (10.0, 30.0)),
+    ] {
+        let mut document = UiDocument::new().unwrap();
+        document.verify_measurer = Some(|_, request| answer(request));
+        let mut flexbox = sized(40.0, 40.0);
+        flexbox.layout.align_items = Align::FlexStart;
+        let mut image = Style { content: Some(1), ..Style::default() };
+        image.layout.display = Display::Block;
+        image.layout.replaced = true;
+        image.layout.aspect_ratio = Some(1.0);
+        (
+            image.layout.width,
+            image.layout.height,
+            image.layout.min_width,
+            image.layout.min_height,
+            image.layout.max_width,
+            image.layout.max_height,
+        ) = sizes;
+        let revision = document.document_revision();
+        let ids: Vec<NodeId> = document
+            .apply_batch_text(revision, &[insert(None, flexbox), insert(Some(0), image)], "", Some(&mut Host))
+            .unwrap().inserted_ids.into_iter().flatten().collect();
+        let rect = rects_of(&document, &ids)[1];
+        assert_eq!((rect.2, rect.3), expected, "{sizes:?}");
+    }
+}
