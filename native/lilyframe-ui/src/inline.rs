@@ -41,6 +41,55 @@ use crate::text::{self, Font, LineMetrics, Segments, TextAlign, TextStyle, Words
 /// A line accepts another piece while it stays within this much of its width (rounding of sums).
 const FIT_EPSILON: f64 = 1e-7;
 
+/// The text item a line is in the middle of: Chromium's line breaker takes each text's part on a line at its width
+/// rounded up to 1/64 px (`ShapeResult::SnappedWidth`), so what follows it starts that much further (as Edge 158 puts
+/// an inline-block after a text). A text's words and the spaces between them are one item.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Snap {
+    /// Its text's node, or `NO_ITEM` between items.
+    node: u32,
+    /// Its width so far on the line.
+    width: f64,
+}
+
+/// No text item open.
+const NO_ITEM: u32 = u32::MAX;
+
+impl Snap {
+    const NONE: Snap = Snap {
+        node: NO_ITEM,
+        width: 0.0,
+    };
+
+    /// The room the open item's rounding takes when it ends.
+    fn gap(self) -> f64 {
+        if self.node == NO_ITEM {
+            0.0
+        } else {
+            text::ceil_unit(self.width) - self.width
+        }
+    }
+
+    /// Before a piece `width` wide of the text `owner` (`None`: an edge, an atomic inline, a break): the room the
+    /// item before it takes for its rounding when this piece is not of it; the piece then counts in its own.
+    fn before(&mut self, owner: Option<u32>, width: f64) -> f64 {
+        let gap = if owner == Some(self.node) {
+            0.0
+        } else {
+            let gap = self.gap();
+            *self = match owner {
+                Some(node) => Snap { node, width: 0.0 },
+                None => Snap::NONE,
+            };
+            gap
+        };
+        if owner.is_some() {
+            self.width += width;
+        }
+        gap
+    }
+}
+
 /// What an inline-level node is, for the line breaker.
 #[derive(Clone, Copy)]
 pub(crate) enum Item<'a> {
@@ -248,6 +297,8 @@ enum Piece<'s> {
     /// White space (`breaks` false in a run that does not wrap, where it joins what is around it): collapsible, or
     /// `kept` (never collapsing, all its spaces' advances).
     Space {
+        /// The text it is in.
+        node: u32,
         width: f64,
         breaks: bool,
         kept: bool,
@@ -553,6 +604,7 @@ impl<'s, S: Source> Cursor<'s, S> {
                         if word.joiner > 0.0 {
                             queue(&mut self.queued, piece);
                             return Some(Piece::Space {
+                                node,
                                 width: word.joiner,
                                 breaks,
                                 kept: true,
@@ -562,6 +614,7 @@ impl<'s, S: Source> Cursor<'s, S> {
                         // A space's advance, with the font's kerning across it.
                         queue(&mut self.queued, piece);
                         return Some(Piece::Space {
+                            node,
                             width: word.joiner,
                             breaks,
                             kept: false,
@@ -577,6 +630,7 @@ impl<'s, S: Source> Cursor<'s, S> {
                 // The segment's words are read: its kept spaces after them.
                 let kept = reading.words.trailing();
                 let kept_space = (kept > 0.0).then_some(Piece::Space {
+                    node: reading.node,
                     width: kept,
                     breaks: reading.breaks,
                     kept: true,
@@ -624,6 +678,7 @@ impl<'s, S: Source> Cursor<'s, S> {
                         0.0
                     };
                     return Some(Piece::Space {
+                        node,
                         width: space + after,
                         breaks,
                         kept: false,
@@ -894,6 +949,8 @@ struct Segment<'s, S: Source> {
     after: Cursor<'s, S>,
     pieces: usize,
     content: bool,
+    /// The text item open after it.
+    snap: Snap,
 }
 
 /// A segment's measure so far.
@@ -903,6 +960,7 @@ struct Measure {
     extent: Extent,
     pieces: usize,
     content: bool,
+    snap: Snap,
 }
 
 /// The room floats leave for lines (CSS 2.1 §9.5), in the run's coordinates.
@@ -935,35 +993,39 @@ impl<'s, S: Source> Breaker<'s, S> {
     /// edges of the inline boxes between them), or an atomic inline (with the edges around it). Start edges after the
     /// last of them go with what follows. Returns its width, its extent, the cursor after it, its pieces and whether it
     /// holds anything (a word, an atomic inline or an edge that takes room): edges of no width alone take no room.
-    fn segment(&self, from: &Cursor<'s, S>) -> Segment<'s, S> {
+    /// Its width counts the rounding of the text items that end in it, from `snap`, the one open before it.
+    fn segment(&self, from: &Cursor<'s, S>, snap: Snap) -> Segment<'s, S> {
         let mut cursor = from.clone();
         let mut at = Measure {
             width: 0.0,
             extent: Extent::NONE,
             pieces: 0,
             content: false,
+            snap,
         };
         // Before the start edges that end the segment so far (they may go with what follows).
         let mut opened: Option<(Measure, Cursor<'s, S>)> = None;
         let (mut word, mut atomic) = (false, false);
         loop {
             let before = cursor.clone();
-            let (width, extent, opening) = match cursor.next() {
+            // Its width, extent, whether it is a start edge, and the text it is of.
+            let (width, extent, opening, owner) = match cursor.next() {
                 Some(Piece::Open {
                     width,
                     ascent,
                     descent,
                     place,
                     ..
-                }) if !atomic => (width, Extent::NONE.with(ascent, descent, place), true),
+                }) if !atomic => (width, Extent::NONE.with(ascent, descent, place), true, None),
                 Some(Piece::Close {
                     width,
                     ascent,
                     descent,
                     place,
                     ..
-                }) => (width, Extent::NONE.with(ascent, descent, place), false),
+                }) => (width, Extent::NONE.with(ascent, descent, place), false, None),
                 Some(Piece::Word {
+                    node,
                     width,
                     ascent,
                     descent,
@@ -972,7 +1034,8 @@ impl<'s, S: Source> Breaker<'s, S> {
                 }) if !atomic => {
                     word = true;
                     at.content = true;
-                    (width, Extent::NONE.with(ascent, descent, place), false)
+                    let extent = Extent::NONE.with(ascent, descent, place);
+                    (width, extent, false, Some(node))
                 }
                 Some(Piece::Atomic {
                     width,
@@ -984,16 +1047,16 @@ impl<'s, S: Source> Breaker<'s, S> {
                     atomic = true;
                     at.content = true;
                     let extent = Extent::NONE.with(baseline, height - baseline, place);
-                    (width, extent, false)
+                    (width, extent, false, None)
                 }
-                // A nowrap run's space joins what is around it.
                 // A nowrap run's space joins what is around it, when something follows it: at the run's end (or a
                 // break) it is white space at a line's end, which collapses (Edge 158, WPT CSS2 `float-nowrap-3`).
                 Some(Piece::Space {
+                    node,
                     width,
                     breaks: false,
                     ..
-                }) if word && continues(&cursor) => (width, Extent::NONE, false),
+                }) if word && continues(&cursor) => (width, Extent::NONE, false, Some(node)),
                 _ => {
                     cursor = before;
                     break;
@@ -1004,7 +1067,7 @@ impl<'s, S: Source> Breaker<'s, S> {
             } else if opened.is_none() {
                 opened = Some((at, before));
             }
-            at.width += width;
+            at.width += at.snap.before(owner, width) + width;
             at.extent = at.extent.join(extent);
             // An edge takes room when it has a width (a word or an atomic inline always holds something).
             at.content |= width > 0.0;
@@ -1020,6 +1083,7 @@ impl<'s, S: Source> Breaker<'s, S> {
             after,
             pieces: measure.pieces,
             content: measure.content,
+            snap: measure.snap,
         }
     }
 
@@ -1055,11 +1119,14 @@ impl<'s, S: Source> Breaker<'s, S> {
         let mut width = 0.0;
         let mut extent = Extent::of(self.strut);
         let mut spaces = 0;
-        let mut pending: Option<f64> = None;
+        // The white space waiting for what follows it, and the text it is in (the first one's: the others collapse).
+        let mut pending: Option<(f64, u32)> = None;
         let mut placed = false;
         let mut forced = false;
         let mut clear = Clear::None;
         let mut hanging = 0.0;
+        // The text item open at `width` (its rounding is not in `width` yet).
+        let mut snap = Snap::NONE;
         // Edges of no width after a pending space, from where they start and how many pieces: they wait for what
         // follows the space (after it if the line goes on; the end edges end the line if it breaks there).
         let mut deferred: Option<(Cursor<'s, S>, usize)> = None;
@@ -1078,29 +1145,34 @@ impl<'s, S: Source> Breaker<'s, S> {
             ) && let Some((from, pieces)) = deferred.take()
                 && let Some((sink, offset, share, line)) = place.as_mut()
             {
-                let space = if matches!(piece, Some(Piece::Space { .. })) {
-                    pending.unwrap_or(0.0)
-                } else {
-                    0.0
+                let mut at = snap;
+                let space = match pending {
+                    Some((space, node)) if matches!(piece, Some(Piece::Space { .. })) => {
+                        at.before(Some(node), space) + space
+                    }
+                    _ => 0.0,
                 };
                 let x = *offset + width + space + *share * spaces as f64;
-                self.emit(&from, pieces, x, *line, &mut **sink);
+                self.emit(&from, pieces, x, *line, &mut **sink, at);
             }
             match piece {
                 None => break,
                 Some(Piece::Space {
-                    width: space, kept, ..
+                    node,
+                    width: space,
+                    kept,
+                    ..
                 }) => {
                     if kept && !placed {
                         // Kept spaces that start the line indent it.
-                        width += space;
+                        width += snap.before(Some(node), space) + space;
                         placed = true;
                         continue;
                     }
                     pending = Some(match pending {
-                        Some(before) if kept => before + space,
+                        Some((before, owner)) if kept => (before + space, owner),
                         Some(before) => before,
-                        None => space,
+                        None => (space, node),
                     });
                 }
                 Some(Piece::Opportunity) => {}
@@ -1131,8 +1203,9 @@ impl<'s, S: Source> Breaker<'s, S> {
                     descent,
                     place: at,
                 }) => {
-                    // A `<br>`'s font is on its line; its box ends what the line holds.
+                    // A `<br>`'s font is on its line; its box ends what the line holds, after the text before it.
                     extent = extent.with(ascent, descent, at);
+                    width += snap.before(None, 0.0);
                     if let (Some(node), Some((sink, offset, share, line))) = (node, place.as_mut())
                     {
                         let x = *offset + width + *share * spaces as f64;
@@ -1150,13 +1223,26 @@ impl<'s, S: Source> Breaker<'s, S> {
                     | Piece::Open { .. }
                     | Piece::Close { .. },
                 ) => {
+                    // The pending space (in its text's item) and the edges waiting after it come before the segment.
+                    let mut ahead = snap;
+                    let (space, space_gap) = match pending {
+                        Some((space, node)) if placed => (space, ahead.before(Some(node), space)),
+                        _ => (0.0, 0.0),
+                    };
+                    let after_space = ahead;
+                    let edges_gap = if deferred.is_some() {
+                        ahead.before(None, 0.0)
+                    } else {
+                        0.0
+                    };
                     let Segment {
                         width: segment,
                         extent: piece_extent,
                         after,
                         pieces,
                         content,
-                    } = self.segment(&before);
+                        snap: segment_snap,
+                    } = self.segment(&before, ahead);
                     if !content {
                         // Edges of no width after a pending space: they wait for what follows it.
                         if placed && pending.is_some() {
@@ -1168,17 +1254,19 @@ impl<'s, S: Source> Breaker<'s, S> {
                             cursor = after;
                             continue;
                         }
-                        // Elsewhere: where they are, taking no room.
+                        // Elsewhere: where they are, taking no room (after the rounding of the text before them).
                         if let Some((sink, offset, share, line)) = place.as_mut() {
                             let x = *offset + width + *share * spaces as f64;
-                            self.emit(&before, pieces, x, *line, &mut **sink);
+                            self.emit(&before, pieces, x, *line, &mut **sink, snap);
                         }
+                        width += snap.before(None, 0.0);
                         extent = extent.join(piece_extent);
                         cursor = after;
                         continue;
                     }
-                    let space = if placed { pending.unwrap_or(0.0) } else { 0.0 };
-                    if placed && width + space + segment > line_width + FIT_EPSILON {
+                    let reach = width + space_gap + space + edges_gap + segment + segment_snap.gap();
+                    // Up to one layout unit past the room still fits (`text::UNIT`).
+                    if placed && reach > line_width + text::UNIT + FIT_EPSILON {
                         // From the first edge waiting after the space, if any.
                         let from = deferred.take().map_or(before, |(from, _)| from);
                         if pending.is_some() {
@@ -1189,9 +1277,9 @@ impl<'s, S: Source> Breaker<'s, S> {
                             if closes > 0 {
                                 if let Some((sink, offset, share, line)) = place.as_mut() {
                                     let x = *offset + width + *share * spaces as f64;
-                                    self.emit(&from, closes, x, *line, &mut **sink);
+                                    self.emit(&from, closes, x, *line, &mut **sink, snap);
                                 }
-                                width += edges;
+                                width += snap.before(None, 0.0) + edges;
                                 hanging = edges;
                                 extent = extent.join(edges_extent);
                                 cursor = after;
@@ -1206,14 +1294,15 @@ impl<'s, S: Source> Breaker<'s, S> {
                     if let Some((sink, offset, share, line)) = place.as_mut() {
                         // Each collapsed space so far, this one's included, takes its share of a justified line.
                         let shares = (spaces + usize::from(spaced)) as f64;
-                        let x = *offset + width + space + *share * shares;
+                        let x = *offset + width + space_gap + space + *share * shares;
                         // The edges that waited after the space: there, before what follows them.
                         if let Some((from, count)) = waiting {
-                            self.emit(&from, count, x, *line, &mut **sink);
+                            self.emit(&from, count, x, *line, &mut **sink, after_space);
                         }
-                        self.emit(&before, pieces, x, *line, &mut **sink);
+                        self.emit(&before, pieces, x + edges_gap, *line, &mut **sink, ahead);
                     }
-                    width += space + segment;
+                    width += space_gap + space + edges_gap + segment;
+                    snap = segment_snap;
                     spaces += usize::from(spaced);
                     extent = extent.join(piece_extent);
                     placed = true;
@@ -1226,6 +1315,8 @@ impl<'s, S: Source> Breaker<'s, S> {
             // Nothing but white space and edges of no width.
             return None;
         }
+        // The last text item on the line ends with it.
+        width += snap.gap();
         let (ascent, descent) = extent.finish();
         Some(Line {
             start,
@@ -1264,7 +1355,8 @@ impl<'s, S: Source> Breaker<'s, S> {
         }
     }
 
-    /// Put `pieces` pieces from `from` at `x` in `line`.
+    /// Put `pieces` pieces from `from` at `x` in `line`, `snap` the text item open before them (the rounding of the
+    /// items that end among them goes before what follows each).
     fn emit(
         &self,
         from: &Cursor<'s, S>,
@@ -1272,9 +1364,10 @@ impl<'s, S: Source> Breaker<'s, S> {
         x: f64,
         line: LineBox,
         sink: &mut dyn Sink,
+        snap: Snap,
     ) {
         let mut cursor = from.clone();
-        let mut x = x;
+        let (mut x, mut snap) = (x, snap);
         for _ in 0..pieces {
             match cursor.next() {
                 Some(Piece::Word {
@@ -1284,6 +1377,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                     place,
                     ..
                 }) => {
+                    x += snap.before(Some(node), width);
                     sink.word(node, text, x, width, line.baseline_of(place));
                     x += width;
                 }
@@ -1294,22 +1388,25 @@ impl<'s, S: Source> Breaker<'s, S> {
                     place,
                     ..
                 }) => {
+                    x += snap.before(None, width);
                     sink.atomic(node, x, line.baseline_of(place) - own);
                     x += width;
                 }
                 Some(Piece::Open {
                     node, width, place, ..
                 }) => {
+                    x += snap.before(None, width);
                     sink.open(node, x, line.baseline_of(place));
                     x += width;
                 }
                 Some(Piece::Close {
                     node, width, place, ..
                 }) => {
+                    x += snap.before(None, width);
                     sink.close(node, x, line.baseline_of(place));
                     x += width;
                 }
-                Some(Piece::Space { width, .. }) => x += width,
+                Some(Piece::Space { node, width, .. }) => x += snap.before(Some(node), width) + width,
                 _ => {}
             }
         }
@@ -1456,8 +1553,9 @@ impl<'s, S: Source> Breaker<'s, S> {
                         }
                     }
                     spaced = false;
-                    let segment = self.segment(&from);
-                    let width = segment.width + std::mem::take(&mut indent);
+                    // Alone on a line: its text items rounded as they end.
+                    let segment = self.segment(&from, Snap::NONE);
+                    let width = segment.width + segment.snap.gap() + std::mem::take(&mut indent);
                     widest = widest.max(width);
                     last = if segment.pieces == 0 {
                         ended

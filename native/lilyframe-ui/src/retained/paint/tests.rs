@@ -10049,3 +10049,47 @@ fn collapsed_borders_count_rows_groups_and_columns() {
     assert_eq!(cells[0], (2.0, 2.0, 20.0, 20.5));
     assert_eq!(cells[1], (22.0, 2.0, 18.5, 20.5));
 }
+
+/// Chromium takes each text's part on a line at its width rounded up to 1/64 px (`ShapeResult::SnappedWidth`, as
+/// Edge 158 puts what follows a text): with a 0.1 letter spacing, "ab" is 16.2 wide and a 10 x 10 inline-block after
+/// it starts at 16.203125, a span around it is that wide; "ab ab" is one item, 36.5 wide (a multiple of 1/64), not
+/// rounded word by word.
+#[test]
+fn what_follows_a_text_starts_after_its_width_rounded_up_to_a_64th() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    let lay_out = |words: &str, spanned: bool| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(400.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style: SET });
+        let mut leaf = inline_level(text_leaf(Style::default(), font, &mut text, words));
+        leaf.text.as_mut().unwrap().style.letter_spacing = 0.1;
+        let mut span = inline_level(Style::default());
+        span.layout.display = Display::Block;
+        let mut boxed = sized(10.0, 10.0);
+        boxed.layout.display = Display::FlowRoot;
+        boxed.layout.inline = true;
+        let operations = if spanned {
+            vec![
+                insert(None, block),
+                insert(Some(0), span),
+                insert(Some(1), leaf),
+                insert(Some(0), boxed),
+            ]
+        } else {
+            vec![insert(None, block), insert(Some(0), leaf), insert(Some(0), boxed)]
+        };
+        let ids = apply(&mut document, &operations, &text);
+        rects_of(&document, &ids)
+    };
+    let rects = lay_out("ab", false);
+    assert_eq!(rects[2].0, 16.203125);
+    let rects = lay_out("ab", true);
+    assert_eq!((rects[1].2, rects[3].0), (16.203125, 16.203125));
+    let rects = lay_out("ab ab", false);
+    assert_eq!(rects[2].0, 36.5);
+}
