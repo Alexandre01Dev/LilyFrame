@@ -115,6 +115,9 @@ pub struct Optional {
     /// A glyph at a quarter-pixel offset of its pen (0..3), as font_get_glyph_info_uv.
     pub font_get_glyph_info_subpixel: Option<GlyphInfoSubpixelFn>,
     pub font_get_glyph_info_variant: Option<GlyphInfoVariantFn>,
+    /// Whether a glyph's texture is a colour page (an emoji face's COLR glyph composed in its palette's colours, straight
+    /// RGBA drawn as an image): 1 yes, 0 no (FrogEngine-CPP lf-color-emoji on).
+    pub font_texture_is_color: Option<unsafe extern "C" fn(u32) -> i32>,
     /// A face given back (its FreeType face, its glyphs).
     pub font_unload: Option<unsafe extern "C" fn(i32, i32)>,
     /// The text options of every font made from now on, as FROG_TEXT_RENDERING spells them ("edge": DirectWrite ClearType
@@ -196,6 +199,8 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, GlyphInfoSubpixelFn>(p)),
                         font_get_glyph_info_variant: find(b"font_get_glyph_info_variant\0")
                             .map(|p| std::mem::transmute::<*mut c_void, GlyphInfoVariantFn>(p)),
+                        font_texture_is_color: find(b"font_texture_is_color\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u32) -> i32>(p)),
                         font_unload: find(b"font_unload\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, i32)>(p)),
                         font_set_render_preset: find(b"font_set_render_preset\0")
