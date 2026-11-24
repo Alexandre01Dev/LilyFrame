@@ -27,8 +27,10 @@ the hosts draw through it: `toggle_svg` (checkboxes, radio buttons) and `chevron
 See the crate's documentation (`src/lib.rs`, `src/gradient.rs`, `src/text.rs`): shapes and paths, fills and strokes,
 solid colours, `currentColor`, linear and radial gradients, clip paths, text and tspans in the platform's fonts (the
 files HTML text is set in; on Windows each glyph drawn by DirectWrite as Edge draws an image's text, elsewhere from its
-outline), strokes with caps, joins and dashes, group opacity as a layer, patterns, masks, transforms, `use`, `<style>`
-rules. Not yet: images, filters, markers, text on a path, a site's own fonts (`register_face` exists, no host calls it yet).
+outline), strokes with caps, joins and dashes, group opacity as a layer, patterns, masks, filters (blur, offset, flood, colour matrix, blend,
+composite, merge, drop shadow), transforms, `use`, `<style>`
+rules. Not yet: images, the other filter primitives (turbulence, morphology, lighting, component transfer), markers,
+text on a path, a site's own fonts (`register_face` exists, no host calls it yet).
 
 ## Checking it
 

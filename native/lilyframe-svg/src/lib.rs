@@ -11,7 +11,8 @@
 //! and its own clip-path); `text` and `tspan` in the platform's fonts (text.rs, fonts.rs; on Windows Edge's glyphs
 //! through DirectWrite, dwrite.rs); `transform`; groups; `use`; the document's `<style>` rules by element, class and
 //! id, and `style` attributes, over presentation attributes; the root's `viewBox` and `preserveAspectRatio` (`none`, or
-//! centred and contained); patterns and masks (pattern.rs). Filters and embedded images are left out. Coverage is antialiased: five
+//! centred and contained); patterns and masks (pattern.rs); filters (filter.rs: blur, offset, flood, colour matrix,
+//! blend, composite, merge, drop shadow). Embedded images are left out. Coverage is antialiased: five
 //! samples down each pixel row, exact spans across. The arithmetic is the C#'s: points and transforms in single
 //! precision (System.Numerics), opacities and compositing in double, rounding half to even; gradients in double.
 //!
@@ -23,6 +24,7 @@ use std::collections::HashMap;
 pub mod color;
 #[cfg(windows)]
 mod dwrite;
+mod filter;
 mod fonts;
 mod gradient;
 mod pattern;
@@ -648,7 +650,7 @@ fn rules(root: &Element) -> Vec<Rule> {
     rules
 }
 
-const PAINT_PROPERTIES: [&str; 30] = [
+const PAINT_PROPERTIES: [&str; 34] = [
     "fill",
     "fill-opacity",
     "fill-rule",
@@ -679,6 +681,10 @@ const PAINT_PROPERTIES: [&str; 30] = [
     "stroke-dashoffset",
     "mask",
     "mask-type",
+    "filter",
+    "flood-color",
+    "flood-opacity",
+    "color-interpolation-filters",
 ];
 
 /// An element's properties: presentation attributes, then the style rules that match it, then its style attribute.
@@ -968,6 +974,16 @@ impl Context<'_> {
         // Group opacity: a layer faded as a whole when the element paints more than once (Skia folds the alpha of a
         // layer holding a single draw into that draw, as the inherited opacity does).
         let opacity = number(get(&p, "opacity")).unwrap_or(1.0).clamp(0.0, 1.0);
+        // A filter: the content drawn in a layer, filtered, then clipped, masked and faded.
+        if let Some(filter) = get(&p, "filter").filter(|v| v.trim() != "none") {
+            let mut faded = paint.clone();
+            faded.opacity = inherited.opacity;
+            if self.filtered(filter, e, &local, viewport, canvas, opacity, clip, depth, &mut |layer| {
+                self.draw_content(e, &faded, &local, layer, viewport, depth, None)
+            }) {
+                return;
+            }
+        }
         if opacity < 1.0 && opacity > 0.0 && self.paints(e, &paint, depth) > 1 {
             let mut faded = paint.clone();
             faded.opacity = inherited.opacity;
