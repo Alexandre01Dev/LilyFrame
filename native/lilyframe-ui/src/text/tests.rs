@@ -136,6 +136,30 @@ fn a_zero_width_space_breaks_without_taking_room() {
     );
 }
 
+/// A default-ignorable character takes no room, letter spacing included, though the font has a glyph for it: Edge 158
+/// sets `&#x202E;xxxx` as wide as `xxxx` (WPT CSS2 `text-align-bidi-011`, where the advance the host gave the
+/// override pushed a word to another line).
+#[test]
+fn a_default_ignorable_character_takes_no_room() {
+    let glyphs = [
+        (' ' as u32, 4.0),
+        ('a' as u32, 8.0),
+        ('b' as u32, 8.0),
+        (0xAD, 5.0),
+        (0x200D, 6.0),
+        (0x202C, 7.0),
+        (0x202E, 10.0),
+        (0xFEFF, 3.0),
+    ];
+    let font = Font::new(METRICS, &glyphs).unwrap();
+    let spaced = TextStyle { letter_spacing: 2.0, ..STYLE };
+    for style in [STYLE, spaced] {
+        let width = |text: &str| measure(&font, text, &style, request(MeasureMode::Undefined, 0.0)).unwrap().width;
+        assert_eq!(width("\u{202E}ab a\u{AD}b\u{202C}"), width("ab ab"), "{style:?}");
+        assert_eq!(width("a\u{200D}\u{FEFF}b"), width("ab"), "{style:?}");
+    }
+}
+
 #[test]
 fn lines_fill_greedily_and_a_long_word_overflows_its_line() {
     // "Hello world again": 40, 40, 40 with spaces of 4.

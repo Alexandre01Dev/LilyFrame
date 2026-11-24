@@ -309,6 +309,8 @@ struct Unit {
     /// How far the line breaker advanced over it.
     width: f64,
     class: crate::bidi::Class,
+    /// Its explicit embedding level.
+    level: u8,
     empty: bool,
 }
 
@@ -334,11 +336,13 @@ impl BoxOnLine {
 /// reordered and each inline box is rebuilt around its own: its start edge before the first of its pieces, its end
 /// edge after the last, in the frame (Edge 158 keeps `<span>abc</span> <span>def</span>` left to right in an `rtl`
 /// block with each span's borders around its word, and puts a period after Latin text on its left). An inline box with
-/// nothing on the line takes the place of what follows it.
+/// nothing on the line takes the place of what follows it. The embeddings, overrides and isolates the text opens go on
+/// from line to line.
 struct BidiSink<'a> {
     inner: &'a mut dyn Sink,
     paragraph: u8,
     held: Vec<Held>,
+    embeddings: crate::bidi::Embeddings,
 }
 
 impl BidiSink<'_> {
@@ -380,18 +384,26 @@ impl BidiSink<'_> {
             if let Some(end) = end {
                 let gap = x - end;
                 if gap > crate::text::UNIT + 1e-9 {
-                    units.push(Unit { piece: None, at: 2 * index - 1, width: gap, class: Class::N, empty: false });
+                    let (level, over) = self.embeddings.here(self.paragraph);
+                    let class = over.unwrap_or(Class::N);
+                    units.push(Unit { piece: None, at: 2 * index - 1, width: gap, class, level, empty: false });
                 } else if let Some(last) = units.last_mut() {
                     last.width = (last.width + gap).max(0.0);
                 }
             }
             end = Some(x + width);
-            let class = match piece {
-                Held::Word { text, .. } => bidi::text_class(text),
-                Held::Atomic { .. } => Class::N,
+            let (class, level) = match piece {
+                Held::Word { text, .. } => {
+                    let (level, over) = self.embeddings.word(text, self.paragraph);
+                    (over.unwrap_or_else(|| bidi::text_class(text)), level)
+                }
+                Held::Atomic { .. } => {
+                    let (level, over) = self.embeddings.here(self.paragraph);
+                    (over.unwrap_or(Class::N), level)
+                }
                 _ => continue,
             };
-            units.push(Unit { piece: Some(index), at: 2 * index, width, class, empty: false });
+            units.push(Unit { piece: Some(index), at: 2 * index, width, class, level, empty: false });
         }
         // Each box with nothing on the line holds an empty unit, before its end edge (or at the line's end); inner
         // boxes first, as an outer box holds what they hold.
@@ -404,17 +416,29 @@ impl BidiSink<'_> {
             let line_box = boxes[index];
             if !units.iter().any(|unit| line_box.holds(unit.at)) {
                 let at = line_box.close.map_or(2 * held.len(), |close| 2 * close - 1);
-                units.push(Unit { piece: None, at, width: 0.0, class: Class::N, empty: true });
+                units.push(Unit { piece: None, at, width: 0.0, class: Class::N, level: 0, empty: true });
             }
         }
         units.sort_by_key(|unit| unit.at);
+        // An empty box is at the embedding level of what is before it.
+        let mut before = self.paragraph;
+        for unit in &mut units {
+            if unit.empty {
+                unit.level = before;
+            } else {
+                before = unit.level;
+            }
+        }
         let reorders = self.paragraph % 2 == 1
-            || units.iter().any(|unit| matches!(unit.class, Class::R | Class::Al | Class::An));
+            || units
+                .iter()
+                .any(|unit| unit.level != self.paragraph || matches!(unit.class, Class::R | Class::Al | Class::An));
         let mut order: Vec<usize> = Vec::new();
         if reorders && !units.is_empty() {
             let classes: Vec<Class> = units.iter().map(|unit| unit.class).collect();
+            let embedding: Vec<u8> = units.iter().map(|unit| unit.level).collect();
             let mut levels = Vec::new();
-            bidi::resolve(&classes, self.paragraph, &mut levels);
+            bidi::resolve(&classes, &embedding, self.paragraph, &mut levels);
             // An empty box takes the level of what follows it (the paragraph's at the line's end).
             let mut next = self.paragraph;
             for (unit, level) in units.iter().zip(levels.iter_mut()).rev() {
@@ -528,6 +552,8 @@ impl Sink for BidiSink<'_> {
 
     fn block(&mut self, node: u32, x: f64, top: f64) {
         self.flush();
+        // A block ends the paragraph, and what it opened.
+        self.embeddings = crate::bidi::Embeddings::default();
         self.inner.block(node, x, top);
     }
 
@@ -1775,6 +1801,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                 inner: sink,
                 paragraph: u8::from(self.rtl),
                 held: Vec::new(),
+                embeddings: crate::bidi::Embeddings::default(),
             };
             return self.lay_out_into(&mut bidi);
         }
