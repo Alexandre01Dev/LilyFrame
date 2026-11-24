@@ -4,7 +4,7 @@
 //! with everything in it, the clips around it applied again. A box faded as a whole (its group opacity) is a stacking
 //! context too, everything of it between a layer's push and pop.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::core;
 use crate::page::Page;
@@ -48,17 +48,36 @@ fn z(page: &Page, n: usize) -> i32 {
 }
 
 /// The steps that paint the commands under the page's root in CSS's order.
+/// A box's run: its first and last commands, and how many of those between are its own (the core's list is not always
+/// in tree order: a fixed bar's commands early and late; a run holding others' commands is walked command by command
+/// instead of skipped).
+#[derive(Debug, Clone, Copy)]
+struct Span {
+    first: usize,
+    last: usize,
+    own: usize,
+}
+
+impl Span {
+    fn whole(&self) -> bool {
+        self.own == self.last - self.first + 1
+    }
+}
+
 pub fn plan(page: &Page, owners: &[Option<usize>], kinds: &[u32], core_transformed: &HashMap<usize, bool>) -> Vec<Step> {
-    let mut spans: HashMap<usize, (usize, usize)> = HashMap::new();
+    let mut spans: HashMap<usize, Span> = HashMap::new();
     for (i, owner) in owners.iter().enumerate() {
         let mut at = *owner;
         while let Some(n) = at {
-            spans.entry(n).and_modify(|s| *s = (s.0.min(i), s.1.max(i))).or_insert((i, i));
+            spans
+                .entry(n)
+                .and_modify(|s| *s = Span { first: s.first.min(i), last: s.last.max(i), own: s.own + 1 })
+                .or_insert(Span { first: i, last: i, own: 1 });
             at = page.nodes[n].parent;
         }
     }
     let mut steps = Vec::with_capacity(owners.len() + 16);
-    if let Some(&(first, last)) = spans.get(&page.root()) {
+    if let Some(&Span { first, last, .. }) = spans.get(&page.root()) {
         context(page, page.root(), first, last, owners, kinds, &spans, core_transformed, &mut steps);
     }
     steps
@@ -72,11 +91,12 @@ fn context(
     last: usize,
     owners: &[Option<usize>],
     kinds: &[u32],
-    spans: &HashMap<usize, (usize, usize)>,
+    spans: &HashMap<usize, Span>,
     core_transformed: &HashMap<usize, bool>,
     steps: &mut Vec<Step>,
 ) {
     let mut deferred: Vec<(usize, Vec<usize>)> = Vec::new();
+    let mut waiting: HashSet<usize> = HashSet::new();
     let mut in_flow = Vec::new();
     let mut open: Vec<usize> = Vec::new();
     let mut i = first;
@@ -97,21 +117,24 @@ fn context(
             at = page.nodes[n].parent;
         }
         if !inside {
-            layer = None;
-            // Another box's drawing in a positioned box's run: drawn before the box (at its place in the order), not through
-            // its transformation nor inside its faded picture. Clips stay where they are, paired.
-            if page.nodes[ctx].parent.is_some() && !matches!(kinds[i], core::PAINT_PUSH_CLIP | core::PAINT_POP_CLIP) {
-                steps.push(Step::draw(i));
+            // Another box's command in this run (the list is not always in tree order): drawn by that box's context, which
+            // walks its own run command by command; the page draws what has no node.
+            if page.nodes[ctx].parent.is_some() {
                 i += 1;
                 continue;
             }
+            layer = None;
         }
         if let Some(l) = layer
-            && let Some(&(_, span_last)) = spans.get(&l)
-            && span_last >= i
+            && let Some(span) = spans.get(&l)
+            && span.last >= i
         {
-            deferred.push((l, open.clone()));
-            i = span_last + 1;
+            // The clips open around it here (its own are pushed and popped inside its run).
+            if waiting.insert(l) {
+                deferred.push((l, open.clone()));
+            }
+            // Its run skipped at once when it holds only its own commands; walked on otherwise, the others' drawn here.
+            i = if span.whole() { span.last + 1 } else { i + 1 };
             continue;
         }
         if kinds[i] == core::PAINT_PUSH_CLIP {
@@ -177,14 +200,14 @@ fn layer(
     clips: &[usize],
     owners: &[Option<usize>],
     kinds: &[u32],
-    spans: &HashMap<usize, (usize, usize)>,
+    spans: &HashMap<usize, Span>,
     core_transformed: &HashMap<usize, bool>,
     steps: &mut Vec<Step>,
 ) {
     for &c in clips {
         steps.push(Step { command: c, clip: true, pop: false, layer: None, layer_end: false });
     }
-    let (first, last) = spans[&node];
+    let Span { first, last, .. } = spans[&node];
     context(page, node, first, last, owners, kinds, spans, core_transformed, steps);
     for _ in clips {
         steps.push(Step { command: usize::MAX, clip: false, pop: true, layer: None, layer_end: false });

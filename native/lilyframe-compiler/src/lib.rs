@@ -10,6 +10,7 @@ pub mod css_color;
 pub mod css_parser;
 pub mod entities;
 pub mod ffi;
+pub mod gradient;
 pub mod html;
 pub mod motion;
 pub mod node;

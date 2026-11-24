@@ -65,6 +65,12 @@ pub trait Host: Textures {
     fn image(&mut self, key: &str, rounded: Option<(f32, f32, f32)>, shown: (f32, f32)) -> Option<ImageTexture>;
     /// An image's natural size, without uploading it.
     fn image_size(&self, key: &str) -> Option<(u32, u32)>;
+    /// Whether an image's raster is being made (a large gradient on a worker): drawn once made.
+    fn image_pending(&self, _key: &str) -> bool {
+        false
+    }
+    /// Lets go of a raster drawn at a size (a sized SVG's or gradient's key), here and on the GPU.
+    fn forget_image(&mut self, _key: &str) {}
     /// Whether the page has that image (without uploading it).
     fn has_image(&self, key: &str) -> bool;
     /// Whether an address is an SVG (drawn at the size it is shown at).
@@ -318,6 +324,11 @@ pub struct View {
     pub motion_virtual_clock: bool,
     /// Whether the engine draws text corrected (asked once, at the first turned text).
     text_corrected: Option<bool>,
+    /// The raster each node last showed each SVG or gradient at, and the one before when the two are a pixel apart at
+    /// most (a scroll that moves its snapped edges: both kept); whether one was being made this frame.
+    shown_rasters: HashMap<(usize, String), String>,
+    twin_rasters: HashMap<(usize, String), String>,
+    rasters_pending: bool,
     /// An iframe's page: its parent's clock of this frame (an iframe's animations follow it, a capture's virtual one).
     pub(crate) motion_clock: Option<f64>,
     /// The page this one replaced (compiled again), until its elements are matched with this page's (`adopt`).
@@ -436,31 +447,7 @@ impl View {
         for (n, fields, _) in self.animations.advance(now, &mut self.page) {
             self.send_motion(n, fields);
         }
-        let mut nodes: Vec<usize> = before.keys().copied().collect();
-        nodes.sort_unstable();
-        for n in nodes {
-            let Some((drawn, opacity)) = was.get(&n) else { continue };
-            if self.page.nodes[n].text.is_some() {
-                self.intercept_text(now, n, drawn);
-                continue;
-            }
-            // Its group opacity over its opacity transition.
-            if *opacity != self.page.nodes[n].group_opacity {
-                self.intercept_opacity(now, n, *opacity);
-            }
-            let specs = self.page.nodes[n].motion.as_ref().and_then(|m| m.transitions.clone());
-            if specs.is_none() && !self.transitions.moves(n) {
-                continue;
-            }
-            let target = crate::motion::Values::of(&self.page.nodes[n].style, 0);
-            let shown = self.transitions.intercept(now, n, specs.as_deref(), drawn, &target);
-            let fields = crate::motion::changed_fields(&target, &shown) & !crate::style::field::TEXT_RGBA;
-            if fields == 0 {
-                continue;
-            }
-            crate::motion::write(&mut self.page.nodes[n].style, &shown);
-            self.send_motion(n, fields);
-        }
+        self.restyled_over_transitions(now, was);
     }
 
     // What a transition or an animation changed of a node, sent to the core (a text leaf's colour as a recolouring, its
@@ -646,6 +633,9 @@ impl View {
             motion_virtual_clock: false,
             motion_clock: None,
             text_corrected: None,
+            shown_rasters: HashMap::new(),
+            twin_rasters: HashMap::new(),
+            rasters_pending: false,
             previous: None,
             adoption: None,
         }
@@ -1185,8 +1175,21 @@ impl View {
 
     /// How far it can scroll sideways: its content's width past the window's (0 when it fits).
     pub fn max_scroll_x(&self) -> f32 {
-        let room = self.content_width - (self.bounds.w - self.page.nodes[self.page.root()].style.scrollbar_width() as f32);
+        let room = self.content_width - (self.bounds.w - self.vertical_gutter());
         if self.scrolls() && room >= 1.0 { room } else { 0.0 }
+    }
+
+    /// The room the vertical bar takes beside the page: its gutter while the page is taller than its view (or always,
+    /// with overflow: scroll); none when it fits, where the core lays the page out over the whole width (a classic bar is
+    /// not shown then, as in Edge), so that a page as wide as its window does not scroll sideways by the bar's width (the
+    /// C# host's 49435a85).
+    fn vertical_gutter(&self) -> f32 {
+        let root = &self.page.nodes[self.page.root()].style;
+        if root.overflow() == crate::style::OVERFLOW_SCROLL || self.content_height > self.bounds.h {
+            root.scrollbar_width() as f32
+        } else {
+            0.0
+        }
     }
 
     /// Scrolls sideways to `x`, within the page's width.
@@ -1395,6 +1398,19 @@ impl View {
     /// then left half changed and the page must be compiled again.
     pub fn rebase(&mut self, change: &crate::live::TreeChange) -> Result<(), String> {
         let old_parents: Vec<Option<usize>> = self.page.nodes.iter().map(|n| n.parent).collect();
+        // How the kept nodes sent again were drawn (their colours, transformation, lengths, font, group opacity): what
+        // they move from over their transitions once restyled (as `adopted` does for a page compiled again).
+        let drawn: HashMap<usize, (crate::motion::Values, Option<f64>)> = change
+            .records
+            .keys()
+            .filter_map(|&n| change.was.get(n).copied().flatten().map(|o| (n, o)))
+            .filter_map(|(n, o)| {
+                let node = self.page.nodes.get(o)?;
+                let mut values = crate::motion::Values::of(&node.style, node.text_style.rgba);
+                values.font = crate::motion::font_of(&node.text_style);
+                Some((n, (values, node.group_opacity)))
+            })
+            .collect();
         let old_to_new = self.page.rebase(change)?;
         let recorded: HashSet<usize> = change.records.keys().copied().collect();
         self.doc.rebase(&self.page, &change.was, &old_parents, &recorded).map_err(|e| e.0)?;
@@ -1421,6 +1437,11 @@ impl View {
         self.rest_look = std::mem::take(&mut self.rest_look).into_iter().filter_map(|(n, v)| place(n).map(|p| (p, v))).collect();
         self.clicks = std::mem::take(&mut self.clicks).into_iter().filter_map(|(n, v)| place(n).map(|p| (p, v))).collect();
         self.motion_stale = std::mem::take(&mut self.motion_stale).into_iter().filter_map(|(n, v)| place(n).map(|p| (p, v))).collect();
+        let remap_rasters = |m: HashMap<(usize, String), String>| -> HashMap<(usize, String), String> {
+            m.into_iter().filter_map(|((n, a), k)| place(n).map(|p| ((p, a), k))).collect()
+        };
+        self.shown_rasters = remap_rasters(std::mem::take(&mut self.shown_rasters));
+        self.twin_rasters = remap_rasters(std::mem::take(&mut self.twin_rasters));
         self.sticky_of.clear();
         self.sticky_boxes.clear();
         self.sticky_for = (u64::MAX, u64::MAX);
@@ -1447,8 +1468,40 @@ impl View {
         let now = self.motion_now();
         self.transitions.renumber(&place);
         self.animations.renumber(&place, now, &self.page, &recorded);
+        if self.animations_started && !drawn.is_empty() {
+            self.restyled_over_transitions(now, drawn);
+        }
         self.fonts_changed = true;
         Ok(())
+    }
+
+    // Nodes a change restyled (`drawn`: how each was drawn before): each one's colours, transformation, lengths, font and
+    // group opacity moved over its transitions from there, the document told.
+    fn restyled_over_transitions(&mut self, now: f64, drawn: HashMap<usize, (crate::motion::Values, Option<f64>)>) {
+        let mut nodes: Vec<usize> = drawn.keys().copied().collect();
+        nodes.sort_unstable();
+        for n in nodes {
+            let Some((values, opacity)) = drawn.get(&n) else { continue };
+            if self.page.nodes[n].text.is_some() {
+                self.intercept_text(now, n, values);
+                continue;
+            }
+            if *opacity != self.page.nodes[n].group_opacity {
+                self.intercept_opacity(now, n, *opacity);
+            }
+            let specs = self.page.nodes[n].motion.as_ref().and_then(|m| m.transitions.clone());
+            if specs.is_none() && !self.transitions.moves(n) {
+                continue;
+            }
+            let target = crate::motion::Values::of(&self.page.nodes[n].style, 0);
+            let shown = self.transitions.intercept(now, n, specs.as_deref(), values, &target);
+            let fields = crate::motion::changed_fields(&target, &shown) & !crate::style::field::TEXT_RGBA;
+            if fields == 0 {
+                continue;
+            }
+            crate::motion::write(&mut self.page.nodes[n].style, &shown);
+            self.send_motion(n, fields);
+        }
     }
 
     /// Tells the document what a change of states changed; whether something did.
@@ -1508,6 +1561,7 @@ impl View {
             || (self.bar.style.hide_after > 0.0
                 && (self.bar.visibility() > 0.0 || self.max_scroll_x() > 0.0 && self.hbar.visibility() > 0.0))
             || self.frames_animating()
+            || self.rasters_pending
             || self.transitions.active()
             || self.animations.active()
             || self.adoption.is_some()
@@ -1525,6 +1579,7 @@ impl View {
             || (self.bar.style.hide_after > 0.0
                 && (self.bar.visibility() > 0.0 || self.max_scroll_x() > 0.0 && self.hbar.visibility() > 0.0))
             || self.frames_animating()
+            || self.rasters_pending
     }
 
     /// When the next frame is wanted at the latest (a caret's next blink).
@@ -1538,6 +1593,7 @@ impl View {
     /// One frame: the page laid out at `bounds` with its states, drawn into `list`.
     pub fn frame(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, pixel_scale: f32) -> Result<(), CoreError> {
         self.bounds = bounds;
+        self.rasters_pending = false;
         self.wake = None;
         // A page compiled in the process follows the window's size (its media queries and viewport units restyled before
         // it is laid out, as LilyFrameView does); a bundle's, the width ranges it was compiled for.
@@ -1917,10 +1973,23 @@ impl View {
     /// The node's images over its background and under its children: a picture in its content box, a background
     /// sized, placed and repeated in its padding box, clipped to its border box.
     fn paint_images(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, border: Rect, radius: f32, scale: f32) {
-        let images: Vec<Box<crate::page::Image>> =
-            [self.page.nodes[n].background.clone(), self.page.nodes[n].image.clone()].into_iter().flatten().collect();
+        // Its background layers, the lowest first (`Image::under`), then its picture.
+        let mut images: Vec<crate::page::Image> = Vec::new();
+        if let Some(background) = self.page.nodes[n].background.as_deref() {
+            images.extend(background.layers().into_iter().map(|l| crate::page::Image { under: None, ..l.clone() }));
+        }
+        if let Some(picture) = self.page.nodes[n].image.as_deref() {
+            images.push(picture.clone());
+        }
         for image in images {
-            if image.alpha <= 0.0 || !host.has_image(&image.address) {
+            // A gradient: drawn at the size it is shown at, as an image without a natural size (its area's).
+            let gradient = lilyframe_compiler::gradient::is_gradient(&image.address)
+                .then(|| lilyframe_compiler::gradient::Gradient::parse(&image.address))
+                .flatten();
+            if lilyframe_compiler::gradient::is_gradient(&image.address) && gradient.is_none() {
+                continue;
+            }
+            if image.alpha <= 0.0 || (gradient.is_none() && !host.has_image(&image.address)) {
                 continue;
             }
             let parent = self.page.nodes[n].parent.unwrap_or(n);
@@ -1931,11 +2000,12 @@ impl View {
             if area.w <= 0.0 || area.h <= 0.0 {
                 continue;
             }
-            let Some(natural) = host.image_size(&image.address) else {
+            let natural = if gradient.is_some() { Some((area.w, area.h)) } else { host.image_size(&image.address).map(|(w, h)| (w as f32, h as f32)) };
+            let Some(natural) = natural else {
                 list.rect(clip, (if image.is_background { 0x5A5A5A00 } else { 0xDDDDDD00 }) | alpha, 0.0, None);
                 continue;
             };
-            let (nw, nh) = (natural.0 as f32, natural.1 as f32);
+            let (nw, nh) = natural;
             if nw <= 0.0 || nh <= 0.0 {
                 continue;
             }
@@ -1961,17 +2031,35 @@ impl View {
                 (x, y, w, h) = paint::snap_image(x, y, w, h, density);
             }
             let mut key = image.address.clone();
-            if host.is_svg(&image.address) {
+            let mut sized = false;
+            if let Some(gradient) = &gradient {
+                sized = true;
+                // At the screen's density, a pixel for a pixel; along an axis, a strip one pixel thick stretched across.
+                let (mut pw, mut ph) = (round(w * density).max(1.0) as u32, round(h * density).max(1.0) as u32);
+                match gradient.axis_aligned() {
+                    Some(true) => pw = 1,
+                    Some(false) => ph = 1,
+                    None => {}
+                }
+                key = format!("{}|{pw}x{ph}|{w}x{h}", image.address);
+            } else if host.is_svg(&image.address) {
                 let (pw, ph) = (round(w * density).max(1.0) as u32, round(h * density).max(1.0) as u32);
-                let sized = format!("{}|{pw}x{ph}", image.address);
-                if host.has_image(&sized) {
-                    key = sized;
+                let at_size = format!("{}|{pw}x{ph}", image.address);
+                if host.has_image(&at_size) {
+                    (key, sized) = (at_size, true);
                 }
             }
             let inner = if image.is_background { 0.0 } else { (radius - (area.x - border.x).max(area.y - border.y)).max(0.0) };
             let shown = (w * density, h * density);
-            let texture =
+            let mut texture =
                 if inner > 0.5 { host.image(&key, Some((area.w, area.h, inner)), shown) } else { host.image(&key, None, shown) };
+            if gradient.is_some() && texture.is_none() && host.image_pending(&key) {
+                // Not made yet (a large gradient on a worker): its other size meanwhile, else nothing this frame.
+                self.rasters_pending = true;
+                texture = self.twin_rasters.get(&(n, image.address.clone())).cloned().and_then(|other| host.image(&other, None, shown));
+            } else if sized && texture.is_some() {
+                self.show_raster(host, n, &image.address, &key);
+            }
             let Some(texture) = texture.filter(|t| t.texture != 0) else { continue };
             let start_x = if repeat_x { x - ((x - clip.x) / w).ceil() * w } else { x };
             let start_y = if repeat_y { y - ((y - clip.y) / h).ceil() * h } else { y };
@@ -1996,6 +2084,35 @@ impl View {
                 ty += h;
             }
             list.pop_clip();
+        }
+    }
+
+    /// Notes the raster `n` shows `address` at (the C# host's LilyImagePainter.Show). The size it showed it at before (a
+    /// window resized, a page zoomed) is let go, here and on the GPU, once no other node shows it: resizing does not pile
+    /// rasters up. A size a pixel away is kept beside it instead: a scroll by a fraction of a pixel moves the snapped edges
+    /// of a picture (403×373, then 403×372), and dropping the other size made it again at each move.
+    fn show_raster(&mut self, host: &mut dyn Host, n: usize, address: &str, key: &str) {
+        let at = (n, address.to_owned());
+        let Some(before) = self.shown_rasters.insert(at.clone(), key.to_owned()).filter(|b| b != key) else { return };
+        let twin = self.twin_rasters.get(&at).cloned();
+        if pixel_apart(&before, key, address) {
+            self.twin_rasters.insert(at, before.clone());
+            if let Some(t) = twin.filter(|t| t != key && *t != before) {
+                self.drop_raster(host, &t);
+            }
+            return;
+        }
+        self.twin_rasters.remove(&at);
+        self.drop_raster(host, &before);
+        if let Some(t) = twin.filter(|t| t != key) {
+            self.drop_raster(host, &t);
+        }
+    }
+
+    // A raster let go once no node shows it, as its last size or the one beside it.
+    fn drop_raster(&mut self, host: &mut dyn Host, raster: &str) {
+        if !self.shown_rasters.values().any(|k| k == raster) && !self.twin_rasters.values().any(|k| k == raster) {
+            host.forget_image(raster);
         }
     }
 
@@ -2627,4 +2744,15 @@ impl View {
         let end = leaf.map(|l| self.selection.lines_of(l).iter().map(|l| l.end).fold(left, f32::max)).unwrap_or(left);
         self.field_scroll.insert(n, scroll.clamp(0.0, (end + 1.0 - right).max(0.0)));
     }
+}
+
+/// Whether two rasters of an address (keys `address|WxH…`) are a pixel apart at most on each side.
+fn pixel_apart(a: &str, b: &str, address: &str) -> bool {
+    let size = |key: &str| -> Option<(i64, i64)> {
+        let rest = key.strip_prefix(address)?.strip_prefix('|')?;
+        let wh = rest.split('|').next()?;
+        let (w, h) = wh.split_once('x')?;
+        Some((w.parse().ok()?, h.parse().ok()?))
+    };
+    matches!((size(a), size(b)), (Some(x), Some(y)) if (x.0 - y.0).abs() <= 1 && (x.1 - y.1).abs() <= 1)
 }

@@ -386,11 +386,12 @@ impl Transitions {
         !self.running.is_empty()
     }
 
-    /// The page's nodes numbered again (its scripts changed its tree): each transition follows its node; those of the
-    /// nodes taken out end.
+    /// The page's nodes numbered again (its scripts changed its tree): each transition follows its node, its events its
+    /// element (a text leaf's); those of the nodes taken out end.
     pub fn renumber(&mut self, place: &dyn Fn(usize) -> Option<usize>) {
         self.running.retain_mut(|r| match place(r.node) {
             Some(n) => {
+                r.target = if r.target == r.node { n } else { place(r.target).unwrap_or(n) };
                 r.node = n;
                 true
             }

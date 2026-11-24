@@ -116,6 +116,9 @@ pub struct Optional {
     pub font_get_glyph_info_subpixel: Option<GlyphInfoSubpixelFn>,
     /// A face given back (its FreeType face, its glyphs).
     pub font_unload: Option<unsafe extern "C" fn(i32, i32)>,
+    /// The text options of every font made from now on, as FROG_TEXT_RENDERING spells them ("edge": DirectWrite ClearType
+    /// with Skia's gamma tables, as Edge draws text): 0 when taken.
+    pub font_set_render_preset: Option<unsafe extern "C" fn(*const c_char) -> i32>,
     /// The scroll event being delivered, as the platform gives it (macOS: precise deltas in points, the gesture's
     /// phases): window_scroll_event(dx, dy, flags) -> 1, or 0 where only wheel notches are known.
     pub window_scroll_event: Option<ScrollEventFn>,
@@ -179,6 +182,8 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, GlyphInfoSubpixelFn>(p)),
                         font_unload: find(b"font_unload\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, i32)>(p)),
+                        font_set_render_preset: find(b"font_set_render_preset\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const c_char) -> i32>(p)),
                         window_scroll_event: find(b"window_scroll_event\0")
                             .map(|p| std::mem::transmute::<*mut c_void, ScrollEventFn>(p)),
                         engine_debug_post_scroll: find(b"engine_debug_post_scroll\0")

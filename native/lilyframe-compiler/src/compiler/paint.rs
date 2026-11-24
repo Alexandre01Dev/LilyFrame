@@ -63,15 +63,21 @@ impl Compilation {
                         c.background_size = parent.background_size.clone();
                         c.background_position = parent.background_position.clone();
                         c.background_repeat = parent.background_repeat.clone();
+                        c.background_layers = parent.background_layers.clone();
+                        c.background_sizes = parent.background_sizes.clone();
+                        c.background_positions = parent.background_positions.clone();
+                        c.background_repeats = parent.background_repeats.clone();
                     } else {
                         c.background_url = None;
                         c.background_size = "auto".into();
                         c.background_position = "0% 0%".into();
                         c.background_repeat = "repeat".into();
+                        (c.background_layers, c.background_sizes, c.background_positions, c.background_repeats) = (None, None, None, None);
                     }
                     return;
                 }
-                // Layers separated by commas, the first on top; the colour is the last layer's.
+                // Layers separated by commas, the first on top; the colour is the last layer's. Each layer's image (a
+                // url() or a gradient) is drawn with its own position, size and repeat (backdrop).
                 let layers = split_top_level(value, ',');
                 let mut found = Some(0);
                 for token in tokens(layers.last().unwrap()) {
@@ -90,6 +96,21 @@ impl Compilation {
                 c.background_repeat = repeat;
                 c.background_position = self.units(&position, c);
                 c.background_size = self.units(&size, c);
+                let cased_layers = split_top_level(cased, ',');
+                let (mut images, mut sizes, mut positions, mut repeats) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+                for l in 0..layers.len().min(cased_layers.len()) {
+                    let image = tokens(&cased_layers[l]).into_iter().find(|t| {
+                        let lower = t.to_lowercase();
+                        lower.contains("url(") || lower.contains("gradient(")
+                    });
+                    images.push(image.unwrap_or_else(|| "none".into()));
+                    let (position, size, repeat) = layer(&layers[l]);
+                    positions.push(self.units(&position, c));
+                    sizes.push(self.units(&size, c));
+                    repeats.push(repeat);
+                }
+                (c.background_layers, c.background_sizes, c.background_positions, c.background_repeats) =
+                    (Some(images), Some(sizes), Some(positions), Some(repeats));
             }
             "background-image" => {
                 c.background_image = if wide { inherit && parent.background_image } else { image_of(value, not_drawn) };
@@ -97,6 +118,11 @@ impl Compilation {
                     if inherit { parent.background_url.clone() } else { None }
                 } else {
                     url(cased, not_drawn)
+                };
+                c.background_layers = if wide {
+                    if inherit { parent.background_layers.clone() } else { None }
+                } else {
+                    Some(split_top_level(cased, ','))
                 };
             }
             "cursor" => {
@@ -214,6 +240,11 @@ impl Compilation {
                     let first = split_top_level(value, ',').remove(0);
                     self.units(&first, c)
                 };
+                c.background_sizes = if wide {
+                    if inherit { parent.background_sizes.clone() } else { None }
+                } else {
+                    Some(self.units_of(value, c))
+                };
             }
             "background-position" => {
                 c.background_position = if wide {
@@ -222,12 +253,22 @@ impl Compilation {
                     let first = split_top_level(value, ',').remove(0);
                     self.units(&first, c)
                 };
+                c.background_positions = if wide {
+                    if inherit { parent.background_positions.clone() } else { None }
+                } else {
+                    Some(self.units_of(value, c))
+                };
             }
             "background-repeat" => {
                 c.background_repeat = if wide {
                     if inherit { parent.background_repeat.clone() } else { "repeat".into() }
                 } else {
                     split_top_level(value, ',').remove(0)
+                };
+                c.background_repeats = if wide {
+                    if inherit { parent.background_repeats.clone() } else { None }
+                } else {
+                    Some(split_top_level(value, ','))
                 };
             }
             "border-color" => {
@@ -518,10 +559,15 @@ impl Compilation {
     }
 
     /// A background's size or position in pixels (em, rem, viewport units, calc() of one kind).
-    fn units(&mut self, value: &str, c: &Computed) -> String {
+    pub(crate) fn units(&mut self, value: &str, c: &Computed) -> String {
         let rem = self.root_font_size;
         let resolved = self.resolve_units(value, c.font_size, rem, c);
         resolve_math(&resolved)
+    }
+
+    /// Each layer's value of a list (comma-separated), its units resolved.
+    fn units_of(&mut self, value: &str, c: &Computed) -> Vec<String> {
+        split_top_level(value, ',').iter().map(|v| self.units(v, c)).collect()
     }
 
     /// A radius: pixels, or a percentage of the box's size.
@@ -741,9 +787,6 @@ pub fn fade(rgba: u32, alpha: f64) -> u32 {
 fn image_of(layer: &str, not_drawn: &mut HashSet<String>) -> bool {
     let gradient = layer.contains("gradient(");
     let has_url = layer.contains("url(");
-    if gradient {
-        not_drawn.insert("background gradient (a grey fill where no colour is under it)".into());
-    }
     if layer.contains("image-set(") {
         not_drawn.insert("background image-set() (a grey fill where no colour is under it)".into());
     }
@@ -813,11 +856,8 @@ fn url_matches(value: &str) -> Vec<String> {
 }
 
 /// The address of a value's first `url()` (the top layer's), as written; None when it has none.
-fn url(value: &str, not_drawn: &mut HashSet<String>) -> Option<String> {
+pub(crate) fn url(value: &str, _not_drawn: &mut HashSet<String>) -> Option<String> {
     let urls = url_matches(value);
-    if urls.len() > 1 {
-        not_drawn.insert("several background images (the top one drawn)".into());
-    }
     let address = urls.first()?.trim().to_string();
     (!address.is_empty()).then_some(address)
 }

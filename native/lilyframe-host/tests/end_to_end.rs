@@ -577,7 +577,10 @@ fn a_page_wider_than_its_window_scrolls_sideways_and_a_straight_swipe_keeps_its_
     strip.set_height(Length::Points(2000.0));
     let nodes = vec![box_node(-1, root, Some("#viewport"), vec![]), box_node(0, strip, Some("strip"), vec![])];
     let path = write("wide", &bundle(&nodes, &[], &[]));
-    let mut opened = lilyframe_host::open(&path, Some(options())).unwrap();
+    // Three lines a wheel notch, whatever the machine's setting (Windows' SPI_GETWHEELSCROLLLINES may be 7).
+    let mut behavior = ScrollBehavior::instant();
+    behavior.lines_per_notch = Some(3);
+    let mut opened = lilyframe_host::open(&path, Some(ViewOptions { behavior, ..ViewOptions::default() })).unwrap();
     let (mut host, mut list) = (FakeHost::default(), DrawList::new());
     let bounds = Rect::new(0.0, 0.0, 400.0, 300.0);
     opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();

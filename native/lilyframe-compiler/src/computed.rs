@@ -123,6 +123,12 @@ pub struct Computed {
     pub background_size: String,
     pub background_position: String,
     pub background_repeat: String,
+    /// Every background layer's image (url(), a gradient, none; as written), size, position and repeat, the first on
+    /// top (the C# `BackgroundLayers`…).
+    pub background_layers: Option<Vec<String>>,
+    pub background_sizes: Option<Vec<String>>,
+    pub background_positions: Option<Vec<String>>,
+    pub background_repeats: Option<Vec<String>>,
     pub appearance: String,
     pub outline_style: String,
     pub outline_width: f64,
@@ -256,6 +262,10 @@ impl Computed {
             background_size: "auto".into(),
             background_position: "0% 0%".into(),
             background_repeat: "repeat".into(),
+            background_layers: None,
+            background_sizes: None,
+            background_positions: None,
+            background_repeats: None,
             appearance: "none".into(),
             outline_style: "none".into(),
             outline_width: 3.0,

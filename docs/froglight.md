@@ -129,16 +129,17 @@ What `froglight` does:
   frame being shown stretched; between frames it waits for input (`MsgWaitForMultipleObjectsEx`) and gives the working set back
   after two quiet seconds.
 
-## The bundle (`.lfb`, format 12)
+## The bundle (`.lfb`, format 13)
 
 All numbers are little-endian. A file is:
 
-- the magic `LFBUNDLE`, then the version (u32, 12: the core's style at document ABI 36, 904 bytes, its transformation
+- the magic `LFBUNDLE`, then the version (u32, 13: the core's style at document ABI 36, 904 bytes, its transformation
   at 824; a text style's font size a double, fractional as CSS computes it; a replaced element's natural size, tag 28;
   align normal as at ABI 24; a gauge, tag 29; a list box's choice, tag 30, and since 9 a checkbox's, radio button's and
   drop-down list's; an iframe, tag 31; a radio button's group, tag 32, and a label's `for`, tag 33, since 9; an
   element's transitions, tag 34, and animations, tag 35, since 10, with their lengths since 11 and their fonts since 12;
-  an element's group opacity, tag 36, and a text leaf's fixed line height (FLAGS 16) since 12; FrogLight reads 6 to 12
+  an element's group opacity, tag 36, and a text leaf's fixed line height (FLAGS 16) since 12; every background layer
+  chained since 13; FrogLight reads 6 to 13
   (an animation record of 11 read with its kinds renumbered, of 10 without lengths), the 784-byte styles of 6
   and 7 and the 824-byte ones of 8 and 9 zero-extended), then a reserved u32;
 - sections up to `END\0`. Each section is a 4-byte tag, a reserved u32, a u64 length, then its bytes. A reader skips
@@ -178,6 +179,9 @@ More detail on the record-based sections:
   offset, background, border and text colours, the ten numbers of the transformation, opacity, timing function, since
   11 its lengths (an i32 count, then each unit and value, in the order of the kinds, or none), and since 12 its font (a
   byte, then its size, line height as a multiple of it, and letter spacing)), an element's group opacity (a double).
+  An image record (a picture, a background) is its address (a gradient's is `lily-gradient:` and its normalized text),
+  whether it is a background, its size, position and repeat, its alpha, and since 13 a byte saying whether the layer
+  under it follows, then it.
   A state whose only change is an element's animations has its delta too (the bundle writer goes by the nodes patched).
 - **Form controls** (format 6, as the C# host since lf-lily-desktop-host 46cc14d1): a list box's options are rows of
   boxes and texts in the records (a chosen one white on #767676); a click chooses one (Ctrl adds or takes one away in a
@@ -298,7 +302,7 @@ the script); the real `frog add lilyframe_webview` / `frog remove` turn it on an
 
 ## Transforms, transitions and animations
 
-As the C# host since 4e8b440d, e9973449, 421d29ed, 1a33e6d0, 0693f6fb and f8936d9f (document ABI 37):
+As the C# host since 4e8b440d, e9973449, 421d29ed, 1a33e6d0, 0693f6fb, f8936d9f and d3bc279a (document ABI 37):
 
 - **Transforms**: the compiler folds `transform`, `translate`, `rotate`, `scale` and `transform-origin` into the core's
   ten numbers (`compiler::transform`, the C# `CssTransform`: percentages as terms of the border box, 3D flattened); the
@@ -378,6 +382,38 @@ lf-lily-desktop-host f8936d9f: `hoveropacity` (cards at opacity 0.4 with a box i
 `:hover`: drawn through render targets), `fonts` (paused animations of font size, letter spacing and line heights),
 `rotimg` (turned and skewed images) and the earlier pages 100.00 % in a bundle (`rotimg` 91 % with `--site`, which does
 not decode raster images yet).
+
+## Backgrounds, gradients and text
+
+As the C# host since d3bc279a:
+
+- **Background layers**: every layer of `background` (or `background-image` with its `-size`, `-position` and
+  `-repeat` lists, the shorter ones repeated) is an image chained under the one above it (`page::Image::under`),
+  painted lowest first, each with its own size, position and repeat (`View::paint_images`).
+- **Gradients** (`lilyframe_compiler::gradient`, the C# `LilyGradient`): linear, radial and conic, repeating or not,
+  their stops fixed up as CSS fixes them, interpolation hints as Blink approximates them, colours mixed in premultiplied
+  sRGB. The compiler writes one as `lily-gradient:` and its normalized text (colours `#rrggbbaa`, lengths in px or %);
+  the host draws it at the size it is shown at, a pixel for a pixel at the screen's density (a linear one along an
+  axis as a strip one pixel thick, stretched), through the image store (`address|PWxPH|WxH`).
+  Its colours come from a table of 8 192 exact ones over the line (exact beside a hard edge; a raster under 32 768
+  pixels exact throughout), the linear loop incremental; one of 65 536 pixels or more is made on a worker thread, its
+  other size drawn meanwhile (the view redraws, a capture waits). A raster's size a pixel away from the last is kept
+  beside it (a scroll by a fraction of a pixel moves its snapped edges), the others let go here and on the GPU
+  (`View::show_raster`, `Host::forget_image`); `LILY_GRADIENT_TRACE=1` prints each one made (the C# host's d42c1e0c).
+  fx-gradients-backgrounds scrolls with its paint at p99 7-8 ms (24-71 before), at most 39-52 ms (87-157).
+- **Sideways range**: the vertical bar's gutter counts only while the page is taller than its view, or with
+  `overflow: scroll` (`View::vertical_gutter`, the C# host's 49435a85): a page as wide as its window does not scroll
+  sideways by the bar's width.
+- **Paint plan**: a positioned box's run that holds other boxes' commands (the core's list is not always in tree
+  order) is walked command by command instead of skipped, and another box's command found in a run is left to that
+  box's own context (the page draws what has no node).
+- **Text**: as Edge draws it by default (the engine's `font_set_render_preset("edge")`: DirectWrite ClearType with
+  Skia's gamma tables, quarter-pixel pens), unless `FROG_TEXT_RENDERING` chooses otherwise.
+
+Checked against LilyFrameDesktop at d3bc279a (`lily/froglight-bundle`, Engine.dll from FrogEngine-CPP `lf-unified`):
+`lily-tests/gradients` (linear at angles and to corners, hard stops, hints, repeating, radial, conic, layered) and the
+earlier pages identical above the 15 px band where LilyFrameDesktop now draws a horizontal scrollbar (its c7bc9cb0,
+not ported).
 
 ## SVG images and form controls
 
