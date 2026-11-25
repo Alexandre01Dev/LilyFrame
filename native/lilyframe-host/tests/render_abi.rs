@@ -257,3 +257,86 @@ fn a_hud_of_500_labels_is_measured() {
     destroy(view);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// What a test host was asked for (`glyph_variant`) and the flags its faces have.
+struct Variants {
+    asked: std::sync::Mutex<Vec<(f32, u32, u32)>>,
+    flags: u32,
+}
+
+unsafe extern "C" fn variant_glyph(
+    context: *mut std::ffi::c_void,
+    _file: *const std::ffi::c_char,
+    size: f32,
+    codepoint: u32,
+    variant: u32,
+    out: *mut LfhGlyphVariant,
+) -> i32 {
+    // SAFETY: the context is the test's record, alive for the view's frames.
+    let record = unsafe { &*(context as *const Variants) };
+    record.asked.lock().unwrap().push((size, codepoint, variant));
+    let color = codepoint == 'c' as u32;
+    // Its plain glyphs on texture 7, the grayscale ones on 8, the colour one on 9.
+    let texture = if color { 9 } else if variant & LFH_VARIANT_GRAYSCALE != 0 { 8 } else { 7 };
+    let glyph = LfhGlyph { texture, width: size * 0.5, height: size * 0.7, bearing_x: 0.0, bearing_y: size * 0.7, ..LfhGlyph::default() };
+    // SAFETY: the library gives a variant to write.
+    unsafe { *out = LfhGlyphVariant { glyph, flags: record.flags | if color { LFH_GLYPH_COLOR } else { 0 } } };
+    1
+}
+
+/// H4.4: a host's glyph variants. At the page's fractional size; a face at quarter-pixel pens has its glyphs on whole
+/// pixels, each pen's quarter its variant; a filtered layer's text in grayscale; a colour glyph drawn as an image; each
+/// variant asked once. A face without quarter pens at 2x: on half pixels.
+#[test]
+fn a_hosts_glyph_variants_are_placed_as_its_faces_say() {
+    if !fonts() {
+        return;
+    }
+    let page = "<!doctype html><html><body style='margin:0;font-family:Arial'><p style='font-size:13.333px'>abba abba</p><p style='filter:blur(1px);font-size:16px'>bb</p><p>c</p></body></html>";
+    let dir = site("variants", &[("index.html", page)]);
+    let record = Variants { asked: std::sync::Mutex::new(Vec::new()), flags: LFH_GLYPH_QUARTER_PENS | LFH_GLYPH_CORRECTED };
+    let mut host = LfhHost::new();
+    host.context = &record as *const _ as *mut std::ffi::c_void;
+    host.glyph_variant = Some(variant_glyph);
+    host.flags = LFH_HOST_BLURS_LAYERS;
+    let view = open(&dir, "index.html", None, "");
+    let out = render(view, &host, 400.0, 300.0);
+    // SAFETY: the frame's tables, valid until the view's next frame.
+    let items = unsafe { std::slice::from_raw_parts(out.items, out.item_count as usize) };
+    let glyphs: Vec<&lilyframe_host::draw::Item> = items.iter().filter(|i| i.kind == lilyframe_host::draw::ItemKind::Glyph).collect();
+    assert!(glyphs.len() >= 10, "{} glyphs", glyphs.len());
+    for g in &glyphs {
+        assert_eq!(g.rect.x, g.rect.x.round(), "a quarter-pixel pen's glyph on a whole pixel: {}", g.rect.x);
+    }
+    assert!(glyphs.iter().any(|g| g.texture == 8), "the filtered paragraph's text in grayscale");
+    assert!(glyphs.iter().any(|g| g.texture == 7));
+    assert!(items.iter().any(|i| i.kind == lilyframe_host::draw::ItemKind::Image && i.texture == 9), "the colour glyph drawn as an image");
+    let asked = record.asked.lock().unwrap().clone();
+    assert!(asked.iter().any(|&(s, _, _)| (s - 13.33).abs() < 0.01), "the fractional size asked: {asked:?}");
+    assert!(asked.iter().any(|&(_, _, v)| v & 3 != 0), "a pen's quarter asked: {asked:?}");
+    assert!(asked.iter().any(|&(_, _, v)| v & LFH_VARIANT_GRAYSCALE != 0));
+    let mut unique = asked.clone();
+    unique.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    unique.dedup();
+    assert_eq!(unique.len(), asked.len(), "each variant asked once");
+    render(view, &host, 400.0, 300.0);
+    assert_eq!(record.asked.lock().unwrap().len(), asked.len(), "nothing asked at rest");
+    destroy(view);
+
+    // A face without quarter pens, at 2x: its glyphs on half pixels, no quarter asked.
+    let plain = Variants { asked: std::sync::Mutex::new(Vec::new()), flags: 0 };
+    host.context = &plain as *const _ as *mut std::ffi::c_void;
+    let view = open(&dir, "index.html", None, "");
+    let mut out = LfhFrame::default();
+    // SAFETY: a live view and table.
+    assert_eq!(unsafe { lfh_view_render(view, &host, 0.0, 0.0, 400.0, 300.0, 2.0, &mut out) }, LFH_OK);
+    // SAFETY: as above.
+    let items = unsafe { std::slice::from_raw_parts(out.items, out.item_count as usize) };
+    for g in items.iter().filter(|i| i.kind == lilyframe_host::draw::ItemKind::Glyph) {
+        assert_eq!(g.rect.x * 2.0, (g.rect.x * 2.0).round(), "on the device's pixels at 2x: {}", g.rect.x);
+        assert_eq!(g.texture, 7, "no grayscale variant for a face not corrected");
+    }
+    assert!(plain.asked.lock().unwrap().iter().all(|&(_, _, v)| v == 0));
+    destroy(view);
+    let _ = std::fs::remove_dir_all(&dir);
+}

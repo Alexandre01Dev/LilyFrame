@@ -154,13 +154,24 @@ typedef struct lfh_pointer {
     uint32_t mods;
 } lfh_pointer;                    /* size 24 */
 
-#define LFH_HOST_RESERVED 8
+#define LFH_HOST_RESERVED 7
+
+/* H4.4: a glyph's variant as the host rasterized it: the glyph in logical pixels, and its face's flags. */
+typedef struct lfh_glyph_variant {
+    lfh_glyph glyph;
+    uint32_t flags;               /* offset 36: LFH_GLYPH_* */
+} lfh_glyph_variant;              /* size 40 */
+#define LFH_GLYPH_COLOR 1u        /* a colour page (an emoji's): drawn as an image at the text's alpha */
+#define LFH_GLYPH_QUARTER_PENS 2u /* the face places glyphs at quarter-pixel pens (the pen plus an eighth, its quarter) */
+#define LFH_GLYPH_CORRECTED 4u    /* the face's text is drawn corrected: turned text at twice its size, grayscale variants */
+#define LFH_VARIANT_GRAYSCALE 4u  /* glyph_variant's variant: 0-3 the pen's quarter, plus this for the grayscale glyph */
+#define LFH_HOST_BLURS_LAYERS 1u  /* lfh_host.flags: the host's renderer blurs a layer's picture */
 
 /* The host's engine calls. Strings are NUL-terminated UTF-8, valid for the call only. A callback may call this library
  * for another view; for the view being called it gets LFH_BUSY. */
 typedef struct lfh_host {
     uint32_t size;                /* offset 0: ABI 3: sizeof(lfh_host) */
-    uint32_t reserved0;           /* 0 */
+    uint32_t flags;               /* H4.4: LFH_HOST_* (0 before; unknown bits ignored) */
     void *context;                /* offset 8 */
     /* A glyph of a font file at a pixel size: 1 with *out written, 0 when the font has none. */
     int32_t (*glyph)(void *context, const char *font_file, int32_t size, uint32_t codepoint, lfh_glyph *out);
@@ -177,6 +188,10 @@ typedef struct lfh_host {
     int32_t (*frame_texture)(void *context, uint32_t node, const lfh_rect *content, float scale, lfh_image *out);
     /* ABI 3: the pointer over such an iframe: 1 when the host's iframe took it. */
     int32_t (*frame_pointer)(void *context, uint32_t node, const lfh_pointer *pointer);
+    /* H4.4: a glyph at the page's size (fractional) in a variant (the pen's quarter 0-3, plus LFH_VARIANT_GRAYSCALE): 1
+     * with *out written, 0 when the face has none. Asked once a glyph and variant; given, used instead of glyph, and the
+     * glyphs placed as the face's flags say (at a quarter-pixel pen, or on the device's pixels at the frame's scale). */
+    int32_t (*glyph_variant)(void *context, const char *font_file, float size, uint32_t codepoint, uint32_t variant, lfh_glyph_variant *out);
     /* Part 3, reserved (media, then what comes next): NULL. */
     void *reserved[LFH_HOST_RESERVED];
 } lfh_host;                       /* size 136 on 64-bit */

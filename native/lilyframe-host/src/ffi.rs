@@ -114,6 +114,28 @@ pub struct LfhGlyph {
     pub uv: Rect,
 }
 
+/// H4.4: a glyph's variant as the host rasterized it (`lfh_glyph_variant`, 40 bytes): the glyph, in logical pixels,
+/// and its face's flags (`LFH_GLYPH_*`).
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct LfhGlyphVariant {
+    pub glyph: LfhGlyph,
+    pub flags: u32,
+}
+
+/// `lfh_glyph_variant.flags`: the glyph's texture is a colour page (an emoji's), drawn as an image at the text's alpha.
+pub const LFH_GLYPH_COLOR: u32 = 1;
+/// The face places its glyphs at quarter-pixel pens (Skia's rounding: the pen plus an eighth, its quarter the variant).
+pub const LFH_GLYPH_QUARTER_PENS: u32 = 2;
+/// The face's text is drawn corrected (Edge's gamma): turned text rasterized at twice its size, grayscale variants.
+pub const LFH_GLYPH_CORRECTED: u32 = 4;
+/// `glyph_variant`'s variant: 0 to 3 the pen's quarter, plus this for the grayscale glyph (a filtered layer's text, a
+/// background-clip: text mask).
+pub const LFH_VARIANT_GRAYSCALE: u32 = 4;
+/// `lfh_host.flags`: the host's renderer blurs a layer's picture (a blurred text shadow is then cast from the text's
+/// silhouette; without it only the sharp shadows are drawn).
+pub const LFH_HOST_BLURS_LAYERS: u32 = 1;
+
 /// ABI 3: a picture the host made (`lfh_image`, 12 bytes): an iframe it shows itself.
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -137,7 +159,7 @@ pub struct LfhPointer {
 }
 
 /// The slots reserved in `lfh_host` (media: H4.2's video, in audit; then what comes next): NULL.
-pub const LFH_HOST_RESERVED: usize = 8;
+pub const LFH_HOST_RESERVED: usize = 7;
 
 /// The host's engine calls (`lfh_host`, 136 bytes). Strings are NUL-terminated UTF-8, valid for the call. A callback may
 /// call this library again for another view; for the same view it gets `LFH_BUSY`.
@@ -145,7 +167,8 @@ pub const LFH_HOST_RESERVED: usize = 8;
 pub struct LfhHost {
     /// ABI 3: `sizeof(lfh_host)`.
     pub size: u32,
-    pub reserved0: u32,
+    /// H4.4: `LFH_HOST_*` (0 before; bits this library does not know are ignored).
+    pub flags: u32,
     pub context: *mut c_void,
     /// A glyph of a font file at a pixel size: 1 with `out` written, 0 when the font has none.
     pub glyph: Option<unsafe extern "C" fn(*mut c_void, *const c_char, i32, u32, *mut LfhGlyph) -> i32>,
@@ -162,6 +185,11 @@ pub struct LfhHost {
     pub frame_texture: Option<unsafe extern "C" fn(*mut c_void, u32, *const Rect, f32, *mut LfhImage) -> i32>,
     /// ABI 3: the pointer over such an iframe: 1 when the host's iframe took it.
     pub frame_pointer: Option<unsafe extern "C" fn(*mut c_void, u32, *const LfhPointer) -> i32>,
+    /// H4.4: a glyph of a font file at the page's size (fractional: 13.333, an h3's 18.72), in a variant (its pen's
+    /// quarter, 0 to 3, plus `LFH_VARIANT_GRAYSCALE`): 1 with `out` written, 0 when the face has none. Asked once a
+    /// glyph and variant. Given, it is used instead of `glyph` (whole sizes), and the glyphs are placed as the face's
+    /// flags say: at a quarter-pixel pen, or on the device's pixels at the frame's scale.
+    pub glyph_variant: Option<unsafe extern "C" fn(*mut c_void, *const c_char, f32, u32, u32, *mut LfhGlyphVariant) -> i32>,
     /// NULL.
     pub reserved: [*mut c_void; LFH_HOST_RESERVED],
 }
@@ -171,7 +199,7 @@ impl LfhHost {
     pub const fn new() -> LfhHost {
         LfhHost {
             size: size_of::<LfhHost>() as u32,
-            reserved0: 0,
+            flags: 0,
             context: std::ptr::null_mut(),
             glyph: None,
             texture: None,
@@ -180,6 +208,7 @@ impl LfhHost {
             texture_is_color: None,
             frame_texture: None,
             frame_pointer: None,
+            glyph_variant: None,
             reserved: [std::ptr::null_mut(); LFH_HOST_RESERVED],
         }
     }
@@ -462,6 +491,8 @@ struct Inner {
     viewport: (f64, f64),
     /// The host's glyphs by face file, then (whole pixel size, code point): asked of the host once each.
     glyphs: GlyphCache,
+    /// The device pixels a logical pixel of the last frame.
+    scale: f32,
     /// A site's page: its scripts' session and its folder.
     live: Option<LiveScripts>,
     root: Option<String>,
@@ -495,6 +526,7 @@ impl Inner {
             filter_ops: Vec::new(),
             viewport,
             glyphs: GlyphCache::default(),
+            scale: 1.0,
             live: None,
             root: None,
             capabilities_refused: false,
@@ -536,7 +568,7 @@ impl Inner {
     /// One input event, given as `lfh_view_pointer`, `lfh_view_key` and `lfh_view_text` give theirs; true for a key the
     /// page's scripts took.
     fn input(&mut self, host: &LfhHost, input: Input) -> bool {
-        let mut bridge = Bridge { host, images: &mut self.images, glyphs: &mut self.glyphs };
+        let mut bridge = Bridge { host, images: &mut self.images, glyphs: &mut self.glyphs, scale: self.scale };
         let took = match input {
             Input::Pointer(p, mods) => {
                 match self.live.as_mut() {
@@ -568,12 +600,15 @@ impl Inner {
 
     /// A frame in `bounds` at `scale`: the scripts' turn first, then the list made; its status.
     fn draw(&mut self, host: &LfhHost, bounds: Rect, scale: f32) -> u32 {
+        if scale.is_finite() && scale > 0.0 {
+            self.scale = scale;
+        }
         if let Some(live) = self.live.as_mut() {
             live.before_frame(&mut self.view, (bounds.w as f64, bounds.h as f64));
         }
         self.collect();
         self.list.clear();
-        let mut bridge = Bridge { host, images: &mut self.images, glyphs: &mut self.glyphs };
+        let mut bridge = Bridge { host, images: &mut self.images, glyphs: &mut self.glyphs, scale: self.scale };
         let status = match self.view.frame(&mut bridge, &mut self.list, bounds, scale) {
             Ok(()) => LFH_OK,
             Err(e) => {
@@ -807,6 +842,8 @@ unsafe fn host_table<'a>(host: *const LfhHost) -> Option<&'a LfhHost> {
 #[derive(Default)]
 struct GlyphCache {
     faces: std::collections::HashMap<String, std::collections::HashMap<(i32, u32), Option<Glyph>>>,
+    /// The host's variants (`glyph_variant`) by face file, then (the size's bits, code point, variant), with their flags.
+    variants: std::collections::HashMap<String, std::collections::HashMap<(u32, u32, u32), Option<(Glyph, u32)>>>,
     /// Whether an atlas texture is a colour page, asked once a texture.
     colors: std::collections::HashMap<u32, bool>,
     count: usize,
@@ -819,6 +856,46 @@ struct Bridge<'a> {
     host: &'a LfhHost,
     images: &'a mut ImageStore,
     glyphs: &'a mut GlyphCache,
+    /// The device pixels a logical pixel of the last frame (where glyphs are snapped).
+    scale: f32,
+}
+
+impl Bridge<'_> {
+    /// A glyph's variant from the host, asked once (`glyph_variant`), with its face's flags.
+    fn variant(&mut self, font_file: &str, size: f32, codepoint: u32, variant: u32) -> Option<(Glyph, u32)> {
+        let f = self.host.glyph_variant?;
+        let key = (size.to_bits(), codepoint, variant);
+        if let Some(known) = self.glyphs.variants.get(font_file).and_then(|face| face.get(&key)) {
+            return *known;
+        }
+        let file = CString::new(font_file).ok()?;
+        let mut out = LfhGlyphVariant::default();
+        // SAFETY: the host promised a valid callback when it gave one; the strings and output live through the call.
+        let found = unsafe { f(self.host.context, file.as_ptr(), size, codepoint, variant, &mut out) } != 0;
+        if self.glyphs.count >= MAX_GLYPHS {
+            *self.glyphs = GlyphCache::default();
+        }
+        let g = out.glyph;
+        let answer = found.then_some((
+            Glyph { texture: g.texture, width: g.width, height: g.height, bearing_x: g.bearing_x, bearing_y: g.bearing_y, uv: g.uv },
+            out.flags,
+        ));
+        if let Some((glyph, flags)) = answer
+            && glyph.texture != 0
+        {
+            self.glyphs.colors.insert(glyph.texture, flags & LFH_GLYPH_COLOR != 0);
+        }
+        self.glyphs.variants.entry(font_file.to_owned()).or_default().insert(key, answer);
+        self.glyphs.count += 1;
+        answer
+    }
+
+    /// Where a pen's glyph goes at a quarter-pixel pen: the pixel and the variant (the pen plus an eighth, its quarter).
+    fn quarter(pen_x: f32) -> (f32, u32) {
+        let shifted = pen_x + 0.125;
+        let whole = shifted.floor();
+        (whole, (((shifted - whole) * 4.0) as i32).clamp(0, 3) as u32)
+    }
 }
 
 impl Textures for Bridge<'_> {
@@ -833,6 +910,9 @@ impl Textures for Bridge<'_> {
 
 impl Host for Bridge<'_> {
     fn glyph(&mut self, font_file: &str, size: f32, codepoint: u32) -> Option<Glyph> {
+        if self.host.glyph_variant.is_some() {
+            return self.variant(font_file, size, codepoint, 0).map(|(g, _)| g);
+        }
         let f = self.host.glyph?;
         // The C ABI's glyph callback takes whole pixel sizes (lilyframe_host.h): the nearest one.
         let whole = (size.round_ties_even() as i32).max(1);
@@ -858,6 +938,53 @@ impl Host for Bridge<'_> {
         self.glyphs.faces.entry(font_file.to_owned()).or_default().insert((whole, codepoint), glyph);
         self.glyphs.count += 1;
         glyph
+    }
+
+    fn snap(&self, v: f32) -> f32 {
+        // On the device's pixels at the frame's scale (half a logical pixel at 2x), as the hosts' engines snap.
+        crate::draw::round(v * self.scale) / self.scale
+    }
+
+    fn place_glyph(&mut self, font_file: &str, size: f32, codepoint: u32, pen_x: f32) -> Option<(Glyph, f32)> {
+        if self.host.glyph_variant.is_none() {
+            let g = self.glyph(font_file, size, codepoint)?;
+            return Some((g, self.snap(pen_x + g.bearing_x)));
+        }
+        // As FrogLight's EngineHost and the C# host's CachedFont.PlaceGlyph: at a quarter-pixel pen where the face says
+        // so, its quarter picking one of four rasterisations; on the device's pixels otherwise.
+        let (plain, flags) = self.variant(font_file, size, codepoint, 0)?;
+        if flags & LFH_GLYPH_QUARTER_PENS == 0 {
+            return Some((plain, self.snap(pen_x + plain.bearing_x)));
+        }
+        let (whole, quarter) = Self::quarter(pen_x);
+        let g = if quarter == 0 { plain } else { self.variant(font_file, size, codepoint, quarter)?.0 };
+        Some((g, whole + g.bearing_x))
+    }
+
+    fn place_glyph_variant(&mut self, font_file: &str, size: f32, codepoint: u32, pen_x: f32, grayscale: bool) -> Option<(Glyph, f32)> {
+        if !grayscale || self.host.glyph_variant.is_none() {
+            return self.place_glyph(font_file, size, codepoint, pen_x);
+        }
+        // In grayscale (a filtered layer's text, a mask), as Edge draws it: a face drawn corrected has its grayscale
+        // glyphs; one not corrected is grayscale already.
+        let (_, flags) = self.variant(font_file, size, codepoint, 0)?;
+        if flags & LFH_GLYPH_CORRECTED == 0 {
+            return self.place_glyph(font_file, size, codepoint, pen_x);
+        }
+        let quarter_pens = flags & LFH_GLYPH_QUARTER_PENS != 0;
+        let (pixel, offset) = if quarter_pens { Self::quarter(pen_x) } else { (0.0, 0) };
+        let (g, _) = self.variant(font_file, size, codepoint, offset | LFH_VARIANT_GRAYSCALE)?;
+        Some((g, if quarter_pens { pixel + g.bearing_x } else { self.snap(pen_x + g.bearing_x) }))
+    }
+
+    fn text_corrected(&mut self, font_file: &str, size: f32) -> bool {
+        // The face's flags, as its glyphs bring them ('n' asked when none was yet).
+        self.host.glyph_variant.is_some()
+            && self.variant(font_file, size, 'n' as u32, 0).is_some_and(|(_, flags)| flags & LFH_GLYPH_CORRECTED != 0)
+    }
+
+    fn blurs_layers(&self) -> bool {
+        self.host.flags & LFH_HOST_BLURS_LAYERS != 0
     }
 
     fn image(&mut self, key: &str, rounded: Option<(f32, f32, f32)>, shown: (f32, f32)) -> Option<ImageTexture> {
@@ -1864,6 +1991,7 @@ const _: () = {
     assert!(size_of::<LfhImage>() == 12);
     assert!(size_of::<LfhPointer>() == 24);
     assert!(size_of::<LfhHost>() == 136);
+    assert!(size_of::<LfhGlyphVariant>() == 40 && std::mem::offset_of!(LfhHost, glyph_variant) == 72);
     assert!(size_of::<LfhEngine>() == 64);
     assert!(size_of::<LfhSiteOptions>() == 88);
     assert!(size_of::<LfhViewInfo>() == 24);
