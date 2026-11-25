@@ -224,27 +224,202 @@
     disconnect() { layoutObserverState.get(this).targets.clear(); }
   }
   const layoutObserverState = new WeakMap();
+
+  // ---- IntersectionObserver (W3C Intersection Observer), as Edge 158 runs it: its root margin and scroll margin, its
+  // thresholds, a root that is the viewport, a document or an element (a box that scrolls: its padding box), the boxes
+  // between that clip the target. ----
+
   const intersectionObservers = new Set();
+  const entryState = new WeakMap();
   class IntersectionObserverEntry {
-    constructor(init) { Object.assign(this, init); }
+    constructor() { throw new TypeError("Failed to construct 'IntersectionObserverEntry': Illegal constructor"); }
   }
+  for (const f of ['time', 'rootBounds', 'boundingClientRect', 'intersectionRect', 'isIntersecting', 'isVisible', 'intersectionRatio', 'target']) {
+    Object.defineProperty(IntersectionObserverEntry.prototype, f, {
+      get() { const s = entryState.get(this); if (!s) throw new TypeError('Illegal invocation'); return s[f]; },
+      enumerable: true, configurable: true,
+    });
+  }
+  // A root margin or scroll margin (Chromium's ParseMargin): one to four lengths, each absolute (in px, floored as
+  // Chromium keeps them) or a percentage, given to top, right, bottom and left as margin's shorthand does.
+  const ABSOLUTE_UNITS = { px: 1, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6, in: 96, pt: 4 / 3, pc: 16 };
+  function parseMargin(text, name) {
+    const lengths = [];
+    for (const token of String(text).split(/[\t\n\f\r ]+/)) {
+      if (token === '') continue;
+      if (lengths.length === 4) throw new DOMException(`Failed to construct 'IntersectionObserver': Extra text found at the end of ${name}.`, 'SyntaxError');
+      const m = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?)(%|[a-zA-Z]+)$/.exec(token);
+      const unit = m ? m[2].toLowerCase() : '';
+      if (!m || (unit !== '%' && !Object.hasOwn(ABSOLUTE_UNITS, unit)))
+        throw new DOMException(`Failed to construct 'IntersectionObserver': ${name} must be specified in absolute length units or percent.`, 'SyntaxError');
+      lengths.push(unit === '%' ? { value: Math.fround(+m[1]), percent: true } : { value: Math.floor(+m[1] * ABSOLUTE_UNITS[unit]), percent: false });
+    }
+    if (!lengths.length) lengths.push({ value: 0, percent: false });
+    const [top, right = top, bottom = top, left = right] = lengths;
+    return [top, right, bottom, left];
+  }
+  const marginText = (margin) => margin.map((m) => (m.value === 0 ? 0 : m.value) + (m.percent ? '%' : 'px')).join(' ');
+  // A rectangle ([left, top, right, bottom]) grown by a margin (top, right, bottom, left): a percentage is of its width
+  // (left, right) or height (top, bottom), truncated to a whole pixel (Chromium's ComputeMargin).
+  function grow(r, margin) {
+    const px = (m, size) => (m.percent ? Math.trunc(Math.fround(Math.fround(size) * m.value) / 100) : m.value);
+    const w = r[2] - r[0], h = r[3] - r[1];
+    return [r[0] - px(margin[3], w), r[1] - px(margin[0], h), r[2] + px(margin[1], w), r[3] + px(margin[2], h)];
+  }
+  // Two rectangles' intersection, edges that touch included (Chromium's InclusiveIntersect): null when they do not meet.
+  function meet(a, b) {
+    const r = [Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])];
+    return r[0] <= r[2] && r[1] <= r[3] ? r : null;
+  }
+  const domRect = (r) => new DOMRectReadOnly(r[0], r[1], r[2] - r[0], r[3] - r[1]);
   class IntersectionObserver {
-    constructor(callback, options = {}) {
-      if (typeof callback !== 'function') throw new TypeError("Failed to construct 'IntersectionObserver': parameter 1 is not of type 'IntersectionObserverCallback'.");
-      const thresholds = options.threshold === undefined ? [0] : [].concat(options.threshold).map(Number);
-      layoutObserverState.set(this, { callback, targets: new Map(), root: options.root || null, rootMargin: options.rootMargin || '0px', thresholds });
+    constructor(callback, options = undefined) {
+      if (arguments.length < 1) throw new TypeError("Failed to construct 'IntersectionObserver': 1 argument required, but only 0 present.");
+      if (typeof callback !== 'function') throw new TypeError("Failed to construct 'IntersectionObserver': parameter 1 is not of type 'Function'.");
+      const o = options === undefined || options === null ? {} : options;
+      // The dictionary's members in order (delay, root, rootMargin, scrollMargin, threshold, trackVisibility).
+      const delay = o.delay === undefined ? 0 : Number(o.delay);
+      const root = o.root === undefined ? null : o.root;
+      if (root !== null && !(root instanceof Element || root instanceof Document))
+        throw new TypeError("Failed to construct 'IntersectionObserver': Failed to read the 'root' property from 'IntersectionObserverInit': The provided value is not of type '(Document or Element)'.");
+      const rootMargin = o.rootMargin === undefined ? '0px' : String(o.rootMargin);
+      const scrollMargin = o.scrollMargin === undefined ? '0px' : String(o.scrollMargin);
+      const number = (v) => {
+        const n = Number(v);
+        if (!Number.isFinite(n)) throw new TypeError("Failed to construct 'IntersectionObserver': Failed to read the 'threshold' property from 'IntersectionObserverInit': The provided double value is non-finite.");
+        return n;
+      };
+      const t = o.threshold;
+      const list = t === undefined ? [0] : t !== null && typeof t === 'object' && typeof t[Symbol.iterator] === 'function' ? Array.from(t, number) : [number(t)];
+      const trackVisibility = !!o.trackVisibility;
+      const state = { callback, targets: new Map(), root, rootMargin: parseMargin(rootMargin, 'rootMargin'), scrollMargin: parseMargin(scrollMargin, 'scrollMargin'), delay, trackVisibility, queue: [] };
+      for (const v of list) if (v < 0 || v > 1) throw new RangeError("Failed to construct 'IntersectionObserver': Threshold values must be numbers between 0 and 1");
+      // Kept as floats, sorted (Chromium's Vector<float>: 0.1 reads 0.10000000149011612).
+      state.thresholds = (list.length ? list : [0]).map(Math.fround).sort((a, b) => a - b);
+      if (trackVisibility && !(delay >= 100))
+        throw new DOMException("Failed to construct 'IntersectionObserver': To enable the 'trackVisibility' option, you must also use a 'delay' option with a value of at least 100. Visibility is more expensive to compute than the basic intersection; enabling this option may negatively affect your page's performance. Please make sure you *really* need visibility tracking before enabling the 'trackVisibility' option.", 'NotSupportedError');
+      state.rootId = root === null ? 0 : idOf(root);
+      state.scrollMargined = state.scrollMargin.some((m) => m.value !== 0);
+      layoutObserverState.set(this, state);
       intersectionObservers.add(this);
     }
     get root() { return layoutObserverState.get(this).root; }
-    get rootMargin() { return layoutObserverState.get(this).rootMargin; }
-    get thresholds() { return layoutObserverState.get(this).thresholds; }
-    observe(target) { layoutObserverState.get(this).targets.set(idOf(target), { last: null }); queueRenderingStep(); }
-    unobserve(target) { layoutObserverState.get(this).targets.delete(idOf(target)); }
+    get rootMargin() { return marginText(layoutObserverState.get(this).rootMargin); }
+    get scrollMargin() { return marginText(layoutObserverState.get(this).scrollMargin); }
+    get thresholds() { return Object.freeze(layoutObserverState.get(this).thresholds.slice()); }
+    get delay() { return layoutObserverState.get(this).delay; }
+    get trackVisibility() { return layoutObserverState.get(this).trackVisibility; }
     disconnect() { layoutObserverState.get(this).targets.clear(); }
-    takeRecords() { return []; }
+    observe(target) {
+      if (!(target instanceof Element)) throw new TypeError("Failed to execute 'observe' on 'IntersectionObserver': parameter 1 is not of type 'Element'.");
+      const s = layoutObserverState.get(this);
+      const id = idOf(target);
+      // Observed already: as it was. A new target's first observation is always given (no index before it).
+      if (s.targets.has(id)) return;
+      s.targets.set(id, { index: -1, visible: false });
+      queueRenderingStep();
+    }
+    takeRecords() { return layoutObserverState.get(this).queue.splice(0); }
+    unobserve(target) {
+      if (!(target instanceof Element)) throw new TypeError("Failed to execute 'unobserve' on 'IntersectionObserver': parameter 1 is not of type 'Element'.");
+      layoutObserverState.get(this).targets.delete(idOf(target));
+    }
+  }
+  // Whether an observer watches a target: the page changing (its tree, its styles, the viewport) is then looked at
+  // again at the next frame.
+  function intersectionsWatched() {
+    for (const o of intersectionObservers) if (layoutObserverState.get(o).targets.size) return true;
+    return false;
+  }
+  function layoutChanged() {
+    if (intersectionsWatched()) queueRenderingStep();
+  }
+  // The layout as one frame's observations read it, each element's once (targets share their ancestors): the host's
+  // `layout` answer (null for no box), or its `box` for a host that does not give it.
+  function frameLayout() {
+    const read = new Map();
+    return (id) => {
+      let l = read.get(id);
+      if (l !== undefined) return l;
+      l = null;
+      const h = N.hostId(id);
+      if (h === h) {
+        forceLayout();
+        const r = hostJson('layout', String(h));
+        if (Array.isArray(r)) {
+          if (r.length >= 26) l = { x: r[0], y: r[1], width: r[2], height: r[3], flags: r[4], border: r.slice(9, 13), clientWidth: r[17], clientHeight: r[18] };
+        } else {
+          const b = hostJson('box', String(h));
+          if (Array.isArray(b)) l = { x: b[0], y: b[1], width: b[2], height: b[3], flags: 0, border: [0, 0, 0, 0], clientWidth: b[2], clientHeight: b[3] };
+        }
+      }
+      read.set(id, l);
+      return l;
+    };
+  }
+  // What lays an element out: its parent, a shadow root's host.
+  function layoutParent(id) {
+    const p = N.parent(id);
+    return p && N.kind(p) === 11 && shadowRoots.has(p) ? shadowRoots.get(p).host : p;
+  }
+  // Whether a box that scrolls clips what is in it: the root element's and (when the root element's own overflow is
+  // visible) the body's overflow are the viewport's (CSS Overflow 3 §3.3), which the root's rectangle stands for.
+  function clipsInside(id, layout) {
+    const doc = N.owner(id);
+    if (id === documentElementOf(doc)) return false;
+    if (id === bodyOf(doc)) {
+      const html = layout(documentElementOf(doc));
+      return !!(html && html.flags & 1);
+    }
+    return true;
+  }
+  // One target's intersection with an observer's root ("compute the intersection", as Chromium's IntersectionGeometry
+  // does it), all in the viewport: the target's border box (the host counts the window's and the boxes' scroll), clipped
+  // by each box around it that clips (its padding box, grown by the scroll margin) up to the root or a fixed box (which
+  // nothing around it moves or clips); then by the root's rectangle grown by the root margin: the viewport, or the root
+  // element's padding box when it clips (else its border box).
+  function intersectionOf(s, id, layout) {
+    const target = isConnected(id) ? layout(id) : null;
+    const box = target ? [target.x, target.y, target.x + target.width, target.y + target.height] : null;
+    let rect = box;
+    let reached = s.rootId === 0 || N.kind(s.rootId) === 9;
+    let below = target;
+    for (let p = target ? layoutParent(id) : 0; p && rect; p = layoutParent(p)) {
+      if (p === s.rootId) { reached = true; break; }
+      if (N.kind(p) !== 1) break;
+      const l = layout(p);
+      // No box (display: contents): what is around it.
+      if (!l) continue;
+      if (below.flags & 2 && !(l.flags & 2)) break;
+      if (l.flags & 1 && clipsInside(p, layout)) {
+        let clip = [l.x + l.border[0], l.y + l.border[1], l.x + l.border[0] + l.clientWidth, l.y + l.border[1] + l.clientHeight];
+        if (s.scrollMargined) clip = grow(clip, s.scrollMargin);
+        rect = meet(rect, clip);
+      }
+      below = l;
+    }
+    let root = null;
+    if (s.rootId === 0 || N.kind(s.rootId) === 9) root = [0, 0, viewport[0], viewport[1]];
+    else {
+      const l = isConnected(s.rootId) ? layout(s.rootId) : null;
+      if (l) root = l.flags & 1 ? [l.x + l.border[0], l.y + l.border[1], l.x + l.border[0] + l.clientWidth, l.y + l.border[1] + l.clientHeight] : [l.x, l.y, l.x + l.width, l.y + l.height];
+    }
+    if (root) root = grow(root, s.rootMargin);
+    if (rect && (!reached || !root || root[2] < root[0] || root[3] < root[1])) rect = null;
+    if (rect) rect = meet(rect, root);
+    // The ratio of the target's area that shows, in floats as Chromium has it (1 for a target with no area that
+    // touches the root); the index of the first threshold above it, 0 when it does not show.
+    let ratio = 0, index = 0;
+    if (rect) {
+      const area = (r) => Math.fround(Math.fround(r[2] - r[0]) * Math.fround(r[3] - r[1]));
+      const whole = area(box);
+      ratio = box[2] - box[0] <= 0 || box[3] - box[1] <= 0 || whole <= 0 ? 1 : Math.min(Math.fround(area(rect) / whole), 1);
+      while (index < s.thresholds.length && s.thresholds[index] <= ratio) index++;
+    }
+    return { box, rect, root, ratio, index };
   }
   // Run at a frame, after the animation frame callbacks.
-  function updateLayoutObservers() {
+  function updateLayoutObservers(time = clock + PAGE_TIME_OFFSET) {
     for (const o of resizeObservers) {
       const s = layoutObserverState.get(o);
       const entries = [];
@@ -263,20 +438,32 @@
       }
       if (entries.length) { try { s.callback.call(o, entries, o); } catch (e) { reportException(e); } }
     }
+    // An entry when the threshold index changed (or, tracking visibility, whether it is visible), as Chromium's
+    // IntersectionObservation does: crossing into the root below the lowest threshold gives none, and an entry under it
+    // is not intersecting, whatever part of it shows.
+    const layout = frameLayout();
     for (const o of intersectionObservers) {
       const s = layoutObserverState.get(o);
-      const entries = [];
       for (const [id, t] of s.targets) {
-        const r = boxOf(id);
-        const [vw, vh] = viewport;
-        const visible = isConnected(id) && r.right > 0 && r.bottom > 0 && r.left < vw && r.top < vh && (r.width > 0 || r.height > 0);
-        const ratio = visible ? 1 : 0;
-        if (t.last === ratio) continue;
-        t.last = ratio;
-        entries.push(new IntersectionObserverEntry({ target: wrap(id), boundingClientRect: r, intersectionRect: visible ? r : new DOMRectReadOnly(),
-          rootBounds: new DOMRectReadOnly(0, 0, vw, vh), isIntersecting: visible, isVisible: visible, intersectionRatio: ratio, time: clock }));
+        const r = intersectionOf(s, id, layout);
+        const visible = s.trackVisibility && r.index > 0;
+        if (r.index === t.index && visible === t.visible) continue;
+        t.index = r.index;
+        t.visible = visible;
+        const entry = Object.create(IntersectionObserverEntry.prototype);
+        entryState.set(entry, {
+          time, rootBounds: r.root ? domRect(r.root) : null, boundingClientRect: r.box ? domRect(r.box) : new DOMRectReadOnly(),
+          intersectionRect: r.rect ? domRect(r.rect) : new DOMRectReadOnly(), isIntersecting: r.index > 0, isVisible: visible,
+          intersectionRatio: r.ratio, target: wrap(id),
+        });
+        s.queue.push(entry);
       }
-      if (entries.length) { try { s.callback.call(o, entries, o); } catch (e) { reportException(e); } }
+    }
+    for (const o of intersectionObservers) {
+      const s = layoutObserverState.get(o);
+      if (!s.queue.length) continue;
+      const entries = s.queue.splice(0);
+      try { s.callback.call(o, entries, o); } catch (e) { reportException(e); }
     }
   }
   class PerformanceObserver {
