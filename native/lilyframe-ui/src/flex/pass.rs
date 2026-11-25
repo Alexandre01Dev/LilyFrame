@@ -555,6 +555,21 @@ fn variant_slack(slack: usize) -> usize {
     (slack / 8).max(2)
 }
 
+/// What the painter reads of an era's layout by its records' identities (the rooms of lines beside floats, the lines
+/// and the rows of columns), kept for the era before when an era ends (`Workspace::clear`): a batch refused after its
+/// layout ended an era leaves the committed boxes with identities of the era before, painted from these (the
+/// verification of 939d3e4: the rows of a container were lost, its rules drawn across its spanners).
+#[derive(Default)]
+struct PreviousEra {
+    era: Option<u64>,
+    float_lines: Vec<float::FloatLines>,
+    float_rooms: Vec<float::Room>,
+    column_lines: Vec<multicol::ColumnLines>,
+    column_shifts: Vec<multicol::LineShift>,
+    column_rows: Vec<multicol::ColumnRows>,
+    row_boxes: Vec<[f64; 3]>,
+}
+
 /// Everything a layout pass creates; see the module documentation.
 #[derive(Default)]
 pub(crate) struct Workspace {
@@ -657,6 +672,12 @@ pub(crate) struct Workspace {
     /// children, in their order) and where each line went: what the painter moves their lines with.
     column_lines: Vec<multicol::ColumnLines>,
     column_shifts: Vec<multicol::LineShift>,
+    /// The rows of columns of containers with spanners (`multicol::ColumnRows`, era-scoped, by their record's
+    /// children, in their order): where the painter draws their rules.
+    column_rows: Vec<multicol::ColumnRows>,
+    row_boxes: Vec<[f64; 3]>,
+    /// The painter's tables of the era before (`PreviousEra`).
+    previous: PreviousEra,
     /// Containers whose children the last pass walked for a content size (test instrumentation).
     #[cfg(test)]
     content_walks: usize,
@@ -701,12 +722,23 @@ impl Workspace {
         self.intrinsic_entries.clear();
         self.collapses.clear();
         self.last_baselines.clear();
+        // The painter's tables go aside for the era before; those of the one before that are dropped.
+        let previous = &mut self.previous;
+        previous.era = Some(self.era);
+        std::mem::swap(&mut self.float_lines, &mut previous.float_lines);
+        std::mem::swap(&mut self.float_rooms, &mut previous.float_rooms);
+        std::mem::swap(&mut self.column_lines, &mut previous.column_lines);
+        std::mem::swap(&mut self.column_shifts, &mut previous.column_shifts);
+        std::mem::swap(&mut self.column_rows, &mut previous.column_rows);
+        std::mem::swap(&mut self.row_boxes, &mut previous.row_boxes);
         self.float_lines.clear();
         self.float_rooms.clear();
         self.line_sets.clear();
         self.line_boxes.clear();
         self.column_lines.clear();
         self.column_shifts.clear();
+        self.column_rows.clear();
+        self.row_boxes.clear();
         let kept = self.compact_measures();
         for slots in &mut self.sources {
             let (measures, measure_count) = if kept {
@@ -766,24 +798,55 @@ impl Workspace {
 
     /// The rooms the lines of a block container's run got beside floats, by the container's record's children (its
     /// layout identity) and the run's first child: what the painter breaks the same lines with.
-    pub(crate) fn float_rooms(&self, children: u32, first: u32) -> Option<&[float::Room]> {
-        let lines = self
-            .float_lines
-            .iter()
-            .rev()
-            .find(|lines| lines.children == children && lines.first == first)?;
-        self.float_rooms
-            .get(lines.start as usize..(lines.start + lines.count) as usize)
+    /// Of the layout identity's `era`: this one or the one before (`PreviousEra`).
+    pub(crate) fn float_rooms(&self, era: u64, children: u32, first: u32) -> Option<&[float::Room]> {
+        let (float_lines, float_rooms) = if era == self.era {
+            (&self.float_lines, &self.float_rooms)
+        } else if self.previous.era == Some(era) {
+            (&self.previous.float_lines, &self.previous.float_rooms)
+        } else {
+            return None;
+        };
+        let lines = float_lines.iter().rev().find(|lines| lines.children == children && lines.first == first)?;
+        float_rooms.get(lines.start as usize..(lines.start + lines.count) as usize)
     }
 
     /// How the columns broke a block's lines (multicol step 2b), by its placed record's children (its layout
     /// identity): its first fragment's border box from its own (the frame its lines are broken in again), and from
     /// which line on each later group of lines moved by how much.
-    pub(crate) fn column_lines(&self, children: u32) -> Option<([f64; 4], &[multicol::LineShift])> {
-        let at = self.column_lines.partition_point(|lines| lines.children < children);
-        let lines = self.column_lines.get(at).filter(|lines| lines.children == children)?;
-        let shifts = self.column_shifts.get(lines.start as usize..(lines.start + lines.count) as usize)?;
+    /// Of the layout identity's `era`: this one or the one before (`PreviousEra`).
+    pub(crate) fn column_lines(&self, era: u64, children: u32) -> Option<([f64; 4], &[multicol::LineShift])> {
+        let (column_lines, column_shifts) = if era == self.era {
+            (&self.column_lines, &self.column_shifts)
+        } else if self.previous.era == Some(era) {
+            (&self.previous.column_lines, &self.previous.column_shifts)
+        } else {
+            return None;
+        };
+        let at = column_lines.partition_point(|lines| lines.children < children);
+        let lines = column_lines.get(at).filter(|lines| lines.children == children)?;
+        let shifts = column_shifts.get(lines.start as usize..(lines.start + lines.count) as usize)?;
         Some((lines.frame, shifts))
+    }
+
+    /// The rows of columns of a multi-column container with spanners, by its record's children and their count (its
+    /// layout identity; a container with spanners has children, and two records of an era with children never start
+    /// them at the same place): each row's top from the content box's top, its height and how many columns it fills.
+    /// Of the layout identity's `era`: this one or the one before (`PreviousEra`).
+    pub(crate) fn column_rows(&self, era: u64, children: u32, child_count: u32) -> Option<&[[f64; 3]]> {
+        let (column_rows, row_boxes) = if era == self.era {
+            (&self.column_rows, &self.row_boxes)
+        } else if self.previous.era == Some(era) {
+            (&self.previous.column_rows, &self.previous.row_boxes)
+        } else {
+            return None;
+        };
+        if child_count == 0 {
+            return None;
+        }
+        let at = column_rows.partition_point(|rows| rows.children < children);
+        let rows = column_rows.get(at).filter(|rows| rows.children == children && rows.child_count == child_count)?;
+        row_boxes.get(rows.start as usize..(rows.start + rows.count) as usize)
     }
 
     /// A record's last baseline (see [`BoxRecord::last`]).
@@ -861,6 +924,12 @@ impl Workspace {
             columns_depth: 0,
         }
         .run(root, available);
+        // A failed pass leaves the entries of rows it opened uncompleted: out, so that the list stays in order and
+        // none is taken up (verification of 939d3e4, C2: a batch refused at `DepthLimit` left one open, and every
+        // later container's rows went into it until the era ended).
+        if result.is_err() {
+            self.column_rows.retain(|rows| rows.children != NONE);
+        }
         // Scratch is empty after a successful pass; an error leaves whatever the failed call had pushed.
         self.items.clear();
         self.lines.clear();
@@ -5178,6 +5247,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 }
                 continue;
             }
+            // A spanner (`column-span: all`) is laid out across the content box, not in a column.
+            let inner_width = if columns.is_some() && self.spanner(child) { available_width } else { inner_width };
             let child_style = self.style(child);
             let child_style = &*child_style;
             let mut child_margin = child_style.margin.resolve(Some(inner_width));
@@ -5473,12 +5544,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // Margins that collapsed through every child into this box's top margin are not counted again below; a
         // block-end margin-trim drops the last child's bottom margin and all that collapses with it.
         let mut columns_filled = 0u16;
+        let mut rows_entry: Option<usize> = None;
         if let Some(columns) = columns {
             let multicol = self.multicol_of(node).unwrap_or_default();
             let content_top = style.border.top + padding.top;
             let maximum = dimension(style.max_height, cb_height, extra_height, &style)
                 .map(|maximum| (maximum - extra_height - gutter_height).max(0.0));
-            let (columns_height, filled) = self.share_columns(
+            let (columns_height, filled, entry) = self.share_columns(
                 node,
                 &style,
                 multicol,
@@ -5491,6 +5563,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             committed = content_top + columns_height;
             active = MarginSet::ZERO;
             columns_filled = filled;
+            rows_entry = entry;
         }
         let trailing = if (collapsing_first && own_top) || trim_end {
             MarginSet::ZERO
@@ -5675,6 +5748,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             if set.children == NONE {
                 set.children = children;
             }
+        }
+        // Its own entry of rows (`multicol::share_columns`), completed and moved to the end of the list: its children
+        // start past every completed entry's (they were taken last), and the entries after it, of boxes laid out in it
+        // since, were completed before it (verification of 939d3e4, C2).
+        if let Some(index) = rows_entry {
+            let child_count = self.ws.records[record as usize].child_count;
+            let rows = &mut self.ws.column_rows[index];
+            (rows.children, rows.child_count) = (children, child_count);
+            self.ws.column_rows[index..].rotate_left(1);
         }
         self.columns_depth -= u32::from(columns.is_some());
         self.set_last_baseline(record, last_baseline)?;

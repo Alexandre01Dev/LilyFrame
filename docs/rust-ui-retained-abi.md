@@ -1294,6 +1294,13 @@ cut piece's columns are one segment of tops, the balancing estimate searches the
 per run whatever the count), and the whole display list draws at most the live nodes plus 65 535 column rules (the
 first containers'): 2 000 containers each filling 65 535 columns with one cut block would otherwise ask 1.3e8.
 
+**Spanners (`column-span: all`, CSS Multi-column 1 §6).** A container's own in-flow block children with
+`LF_UI_MULTICOL_SPAN_ALL` are laid out across its content box and split its columns into rows, as Edge 158 (probed on
+2026-11-25): each row balanced on its own, a spanner below the row before it with its margins its own, the next row
+below it; `column-fill: auto` fills only the last row, in the height left. Each row draws its own rules, as tall as
+the row. Six blocks 20 high, a spanner 30 high with margins of 10, three blocks, in three columns: rows 40 and 20 high,
+the spanner at 50, the container 110 high.
+
 **Step 2b: lines split between columns.** A block whose content is one run of text and inline boxes is split between
 its lines, `orphans` and `widows` at their initial 2, as Edge 158 (probed with 20 px line boxes):
 - seven lines in three columns are 3 + 2 + 2, 60 high (not 3 + 3 + 1: the last column would keep one line);
@@ -1318,7 +1325,7 @@ Kept whole for now, though Edge splits them:
   boxes, replaced or measured content, nested multi-column containers.
 
 Not yet either: `orphans` and `widows` other than 2, a split line's hit-testing (text in a later column hits its block, the
-union), `column-span: all`, floats and absolute boxes inside the columns (left where
+union), a spanner deeper than the container's own children, floats and absolute boxes inside the columns (left where
 the strip puts them), a container whose content is inline-level (one column), vertical writing modes.
 
 The display list gives `LF_UI_PAINT_COLUMN_RULE` (10, C# `UiPaintKind.ColumnRule`) after the container's background
