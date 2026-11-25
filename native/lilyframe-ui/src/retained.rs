@@ -116,11 +116,19 @@ pub struct Style {
     pub pointer: u32,
     /// CSS `transform` (document ABI 37), with `transform-origin`, `translate`, `rotate` and `scale` folded in by the
     /// host; `None` is `none`. A transformed box is a stacking context; paint and hit-testing only (CSS Transforms 1
-    /// §3: it does not change layout).
+    /// §3: it does not change layout). The identity is a transformation too (document ABI 43: `transform: scale(1)`
+    /// makes a stacking context and contains absolute and fixed boxes, as Chromium).
     pub transform: Option<Transform>,
+    /// The box has an outline (document ABI 43, `LF_UI_PAINT_OUTLINE`): the display list gives an `Outline` command
+    /// where Chromium paints it, and the host draws the ring around the command's border box (its width, style,
+    /// colour and offset are the host's). Paint only.
+    pub outline: bool,
     /// A MathML box's layout (document ABI 42): its kind and parameters, for a `display: math` box; `None` for
     /// any other (a `display: math` box without one is a row).
     pub math: Option<flex::MathStyle>,
+    /// A multi-column container's columns, or a box's place among them (document ABI 44, `LF_UI_EXTRA_MULTICOL`);
+    /// `None` for neither.
+    pub multicol: Option<flex::Multicol>,
 }
 
 /// A box's transformation (document ABI 37): a 2D affine map of the points of its border box, relative to the box's
@@ -667,13 +675,18 @@ pub struct StylePatch {
 pub mod extras {
     /// Its MathML layout ([`super::Style::math`]).
     pub const MATH: u32 = 1 << 0;
-    pub const ALL: u32 = MATH;
+    /// Its columns, or its place among its parent's (document ABI 44, [`super::Style::multicol`]).
+    pub const MULTICOL: u32 = 1 << 1;
+    pub const ALL: u32 = MATH | MULTICOL;
 }
 
 impl StylePatch {
     fn apply(self, style: &mut Style) {
         if self.extras & extras::MATH != 0 {
             style.math = self.style.math;
+        }
+        if self.extras & extras::MULTICOL != 0 {
+            style.multicol = self.style.multicol;
         }
         let has = |bit: u32| self.fields & bit != 0;
         let (from, to) = (&self.style.layout, &mut style.layout);
@@ -788,8 +801,10 @@ impl StylePatch {
             style.z_index = self.style.z_index;
             style.transform = self.style.transform;
         }
+        // The outline goes with the background (document ABI 43): paint only.
         if has(fields::RGBA) {
             style.rgba = self.style.rgba;
+            style.outline = self.style.outline;
         }
         if has(fields::CONTENT) {
             style.content = self.style.content;
@@ -1094,6 +1109,9 @@ struct Node {
     /// and the scrollbars the layout gave it (the vertical bar's width, the horizontal bar's height); zero for any
     /// other box. Single precision: padding and scrollbars in points, and nodes stay small.
     scroller: [f32; 4],
+    /// A multi-column container's columns as its layout filled them (`BoxRecord::columns`), 0 for any other box: its
+    /// rules go in the gaps between them (audit of 2026-11-25, A1).
+    columns: u16,
     /// A fixed box is below it: hit-testing does not prune it by its bounds or its clip.
     fixed_inside: bool,
 }
@@ -1391,6 +1409,15 @@ impl LayoutSource for StagedTree<'_> {
         }
     }
 
+    fn multicol(&self, node: u32) -> Option<&flex::Multicol> {
+        let index = node as usize;
+        if self.slots[index].node.is_some() {
+            self.styles[index].multicol.as_ref()
+        } else {
+            None
+        }
+    }
+
     fn writing_modes(&self) -> bool {
         self.writing_modes
     }
@@ -1422,6 +1449,9 @@ pub struct UiDocument {
     /// Committed styles with a `z-index` (removed nodes' included): none, and the painter and hit-testing skip
     /// the layers other than 0.
     pub(crate) z_indexed: usize,
+    /// Committed styles with an outline (document ABI 43; removed nodes' included): none, and the painter skips its
+    /// outline walks.
+    pub(crate) outlined: usize,
     /// The arena: one copy, which a batch edits in place (`slot_journal` keeps what it changed).
     slots: Vec<Slot>,
     /// Each slot's style, beside the arena so that moving or re-placing a node copies a small node, not
@@ -1539,6 +1569,7 @@ impl UiDocument {
             root: None,
             live_count: 0,
             z_indexed: 0,
+            outlined: 0,
             slots: Vec::new(),
             styles: StyleTable::default(),
             free: Vec::new(),
@@ -2138,6 +2169,7 @@ impl UiDocument {
                         || old.line_break != style.line_break
                         || old.grid != style.grid
                         || old.math != style.math
+                        || old.multicol != style.multicol
                     {
                         self.invalidate_ancestry(slot)?;
                     }
@@ -2443,6 +2475,7 @@ impl UiDocument {
                     || (style.text.is_none() && style.content.is_none() && node.first_child.is_none()));
             if measured_parent
                 || !flex::valid_style(&style.layout)
+                || style.multicol.is_some_and(|multicol| !multicol.is_valid())
                 || !style.radii.is_valid()
                 || style.access & !access::ALL != 0
                 || !text_valid
@@ -2721,6 +2754,7 @@ impl UiDocument {
             staged.layout = None;
             staged.baseline = f64::NAN;
             staged.scroller = [0.0; 4];
+            staged.columns = 0;
         }
         Ok(Placement {
             slot,
@@ -2833,6 +2867,7 @@ impl UiDocument {
             && node.layout == Some(identity)
             && node.baseline.to_bits() == baseline.to_bits()
             && node.scroller == scroller
+            && node.columns == laid_out.columns
         {
             return Ok(None);
         }
@@ -2844,6 +2879,7 @@ impl UiDocument {
         staged.layout = Some(identity);
         staged.baseline = baseline;
         staged.scroller = scroller;
+        staged.columns = laid_out.columns;
         Ok(Some(Placement {
             slot,
             record,
@@ -2921,13 +2957,17 @@ impl UiDocument {
                     .iter_from(committed_len)
                     .filter(|style| style.z_index.is_some())
                     .count();
+                self.outlined += self.styles.iter_from(committed_len).filter(|style| style.outline).count();
                 for &slot in &self.restyled {
                     if (slot as usize) < committed_len {
                         let (old, new) = (
                             self.committed_style(slot).z_index.is_some(),
                             self.styles[slot as usize].z_index.is_some(),
                         );
-                        self.z_indexed = self.z_indexed + usize::from(new) - usize::from(old);
+                        // Saturating: a count that drifted stays a count (audit F4), `verify_consistency` recounts.
+                        self.z_indexed = (self.z_indexed + usize::from(new)).saturating_sub(usize::from(old));
+                        let (old, new) = (self.committed_style(slot).outline, self.styles[slot as usize].outline);
+                        self.outlined = (self.outlined + usize::from(new)).saturating_sub(usize::from(old));
                     }
                 }
                 // Room was reserved while staging: these copies allocate nothing.
@@ -3159,6 +3199,7 @@ impl UiDocument {
             layout: None,
             baseline: f64::NAN,
             scroller: [0.0; 4],
+            columns: 0,
             fixed_inside: false,
         };
         if self.staged_free.last().is_some() {
@@ -3431,6 +3472,10 @@ impl UiDocument {
     #[cfg(test)]
     fn verify_consistency(&self) {
         assert_eq!(self.styles.len(), self.slots.len());
+        // The style table against its slots, and the counts the painter and hit-testing skip work by (audit E2, F4).
+        self.styles.verify();
+        assert_eq!(self.z_indexed, self.styles.iter().filter(|style| style.z_index.is_some()).count());
+        assert_eq!(self.outlined, self.styles.iter().filter(|style| style.outline).count());
         assert!(self.slot_journal.is_empty() && self.style_journal.is_empty());
         self.texts.verify(self.slots.len());
         self.labels.verify(self.slots.len());
@@ -3525,6 +3570,9 @@ impl UiDocument {
                 && let Some(tree) = tree.as_mut()
             {
                 tree.set_contains_positioned(id).unwrap();
+            }
+            if let (Some(multicol), Some(tree)) = (style.multicol, tree.as_mut()) {
+                tree.set_multicol(id, multicol).unwrap();
             }
             assert_eq!(id.0 as usize, contents.len());
             contents.push(match (style.content, style.text) {

@@ -419,6 +419,8 @@ pub mod prop {
     /// A MathML box's layout (document ABI 42): a byte, its kind (LF_UI_MATH_*), a ushort, its flags, then its fourteen
     /// float parameters in points (lf_ui_math).
     pub const MATH: u16 = 49;
+    /// Format 13 too (50: 49 is MATH): an element's box-shadow.
+    pub const BOX_SHADOW: u16 = 50;
     pub const COUNT: usize = 28;
 }
 
@@ -997,6 +999,7 @@ impl Node {
             prop::BACKGROUND_CLIP => self.background_clip = from.background_clip,
             prop::BOX_SHADOW => self.shadows = from.shadows.clone(),
             prop::MATH => self.math = from.math,
+            prop::BOX_SHADOW => self.shadows = from.shadows.clone(),
             _ => {}
         }
     }
@@ -1063,6 +1066,7 @@ impl Node {
         check(prop::TEXT_OVERFLOW, self.text_overflow == other.text_overflow);
         check(prop::BOX_SHADOW, self.shadows == other.shadows);
         check(prop::MATH, self.math == other.math);
+        check(prop::BOX_SHADOW, self.shadows == other.shadows);
         out
     }
 

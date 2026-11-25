@@ -137,12 +137,16 @@ for (const s of shots) {
   lightest.cost += s.cost;
 }
 const results = {};
+// --boxes out.json: the boxes of the nodes with a box-shadow (FROGLIGHT_BATCH_BOXES=1 is set for the FrogLights).
+const boxes = {};
+if (flag('--boxes')) env.FROGLIGHT_BATCH_BOXES = '1';
 const errors = [];
 await Promise.all(plans.map(async (plan, k) => {
   const file = path.join(config.cache, `plan-${process.pid}-${k}.txt`);
   fs.writeFileSync(file, plan.lines.join('\n'));
   await run(config.froglight, ['--batch', file, '--size', '1000x1000', '--color-scheme', 'light', '--scripts', 'off'], (l) => {
     const f = l.split('\t');
+    if (f[0] === 'BOX') (boxes[f[1]] ||= []).push({ shot: +f[2], node: +f[3], tag: f[4], name: f[5], box: [+f[6], +f[7], +f[8], +f[9]] });
     if (f[0] === 'RESULT') {
       (results[f[1]] ||= []).push({ fl: +f[3], cs: +f[4], parity: +f[5], ms: +f[6], frames: +f[7] });
       times[`${f[1]}#${f[2]}`] = +f[6];
@@ -161,6 +165,7 @@ for (const [key, list] of Object.entries(results)) {
   table[key] = { fl: mean(list, 'fl'), cs: mean(list, 'cs'), parity: mean(list, 'parity'), shots: list.length, ms: Math.max(...list.map((x) => x.ms)), frames: Math.max(...list.map((x) => x.frames)) };
   table[key].gap = table[key].fl - table[key].cs;
 }
+if (flag('--boxes')) fs.writeFileSync(flag('--boxes'), JSON.stringify(boxes, null, 1));
 const out = flag('--out');
 if (out) fs.writeFileSync(out, JSON.stringify(table, null, 1));
 const keys = Object.keys(table).sort();

@@ -35,6 +35,28 @@ public enum UiPaintKind : uint
     PushTransform = 7,
     /// <summary>End the innermost transformation.</summary>
     PopTransform = 8,
+    /// <summary>
+    /// A node's outline (document ABI 43, for a node whose <see cref="UiStyle.PaintFlags"/> has
+    /// <see cref="UiPaintFlags.Outline"/>): <see cref="UiPaintCommand.Rect"/> is its border box, around which the host
+    /// draws the ring (its width, style, colour and offset are the host's), where Chromium paints it: within the clips
+    /// of its ancestors, not its own.
+    /// </summary>
+    Outline = 9,
+    /// <summary>
+    /// A rule between two columns of the multi-column container <see cref="UiPaintCommand.Node"/> (document ABI 44):
+    /// <see cref="UiPaintCommand.Rect"/> is the rule, <see cref="UiPaintCommand.Rgba"/> its colour and
+    /// <see cref="UiPaintCommand.Content"/> its <see cref="UiColumnRule"/> style, drawn as one side of a border.
+    /// </summary>
+    ColumnRule = 10,
+}
+
+/// <summary>What the display list draws for a node besides its box (<c>LF_UI_PAINT_FLAG_*</c>, document ABI 43).</summary>
+[Flags]
+public enum UiPaintFlags : uint
+{
+    None = 0,
+    /// <summary>The node has an outline (CSS <c>outline-style</c> not <c>none</c>): a <see cref="UiPaintKind.Outline"/> command.</summary>
+    Outline = 1,
 }
 
 /// <summary>An absolute rectangle of the display list, in scene points (<c>lf_ui_paint_rect</c>, 16 bytes).</summary>

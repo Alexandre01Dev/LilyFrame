@@ -107,12 +107,19 @@ typedef struct lf_ui_paint_info {
 | `CONTENT` | 4 | `rect` (content box), `content` | the host's own content for that key (an image) |
 | `PUSH_CLIP` | 5 | `rect` (padding box), `radii` (inner) | clip what follows to it, within the clips already pushed |
 | `POP_CLIP` | 6 | (`node`) | end the innermost clip |
+| `PUSH_TRANSFORM` | 7 | `radii` (a b c d), `rect.x`, `rect.y` (e f) | draw what follows through that matrix (ABI 37) |
+| `POP_TRANSFORM` | 8 | (`node`) | end the innermost transformation |
+| `OUTLINE` | 9 | `rect` (border box) | the node's outline ring around it, as the host styles it (ABI 43) |
+| `COLUMN_RULE` | 10 | `rect` (the rule), `rgba`, `content` (its `LF_UI_RULE_*` style) | a rule between two columns of the multi-column container `node`, drawn as one side of a border (ABI 44) |
 
 Boxes come in stacking order (document ABI 12, CSS 2 Appendix E), which hit-testing follows backwards. A stacking
 context is the root, or a positioned box (not static) or a flex item with an integer `z-index`; it paints its own box,
 then its contexts with a negative `z-index` from the lowest, then its in-flow boxes that are not positioned in tree
 order, then its positioned boxes with `z-index` auto and its contexts at 0 in tree order (each positioned box with the
-in-flow boxes inside it), then its positive contexts from the lowest. A box painted away from its ancestors keeps their
+in-flow boxes inside it), then its positive contexts from the lowest. Outlines (ABI 43, `OUTLINE` for a node with `LF_UI_PAINT_FLAG_OUTLINE`) come
+where Chromium paints them: an atomically painted box's (float, atomic inline, flex or grid item) with its content,
+the other in-flow boxes' after all of the context's in-flow boxes, then the context's own, before its positioned
+boxes; clipped by their ancestors' clips, not their own (`rust-ui-retained-abi.md`). A box painted away from its ancestors keeps their
 clips: each clipping ancestor's `PUSH_CLIP` comes again around it, and only when something is painted there. A
 document whose boxes are all positioned (the core's initial `position` is relative) or all static, without
 `z-index`, is painted in tree order, as before ABI 12; the scene stays in tree order. For each box: `FILL` if the background is visible (alpha

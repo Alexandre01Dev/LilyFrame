@@ -65,3 +65,16 @@ node fast.mjs config.json --only video,bs5-blog --keep-pages video
 
 `walkdiff.mjs` finds where the compiler's elements and Edge's walk part when the bench says « documents differ ».
 `runs/<date>.json` names the commits measured and the causes found by looking at the pictures; keep one per run.
+
+### Proving a page's loss on the shadows alone
+
+When drawing box-shadow lowers a page's score, the audit asks for two proofs per page: with the shadows off
+(`LILYFRAME_NO_BOX_SHADOW=1`) FrogLight's score is back at its starting one, and a box that carries a shadow is laid out
+elsewhere than in Edge (the shadow, right, falls where Edge shows the background).
+
+```powershell
+node fast.mjs config.json --out on.json --boxes fl-boxes.json          # the boxes of FrogLight's nodes with a shadow
+$env:LILYFRAME_NO_BOX_SHADOW = "1"; node fast.mjs config.json --only <pages> --out off.json; Remove-Item Env:LILYFRAME_NO_BOX_SHADOW
+node edgeboxes.mjs <scratch> <conformance-data>\sites edge-boxes.json <pages>   # Edge's, by getBoundingClientRect
+node shadowproof.mjs start.json on.json off.json fl-boxes.json edge-boxes.json <pages>
+```

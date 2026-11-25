@@ -11,6 +11,12 @@
 //!    paints its own box and the in-flow boxes inside it there, and the positioned boxes inside it follow;
 //! 5. its contexts with a positive `z-index`, from the lowest.
 //!
+//! Outlines (document ABI 43, `Outline` for a node whose style has one) go where Chromium paints them
+//! (`PaintLayerPainter`): a box painted atomically (a float, an atomic inline, a flex or grid item: CSS 2 Appendix E,
+//! Flexbox §5.4) gives the outlines of the in-flow boxes inside it, then its own, right after what is painted inside
+//! it; the other in-flow boxes' come after step 3, in tree order, then the context's own (or a positioned box's, after
+//! the in-flow boxes inside it), before step 4. Each is clipped by its ancestors' clips, never by its own.
+//!
 //! "Its" boxes are those inside it that are not inside a stacking context it holds, which paints its own. When every
 //! box is positioned (the core's initial `position` is relative) or none is, and no `z-index` is set, this is tree
 //! (pre)order. Floats and inline content do not exist yet, and a flex item is painted as an in-flow box, not as an
@@ -109,6 +115,17 @@ pub enum PaintCommand {
     PopTransform { node: NodeId },
     /// End the clip `node` pushed.
     PopClip { node: NodeId },
+    /// `node`'s outline (document ABI 43): `rect` is its border box, around which the host draws the ring (its width,
+    /// style, colour and offset are the host's), where Chromium paints it in the stacking order.
+    Outline { node: NodeId, rect: PaintRect },
+    /// A rule between two columns of the multi-column container `node` (document ABI 44): `rect` is the rule, `rgba`
+    /// its colour, `style` its `column-rule-style` (`flex::column_rule`), which the host draws as one side of a border.
+    ColumnRule {
+        node: NodeId,
+        rect: PaintRect,
+        rgba: u32,
+        style: u32,
+    },
 }
 
 /// A glyph of a `Text` command: a character drawn with its origin at (`x`, the line's baseline).
@@ -346,6 +363,21 @@ impl<S: PaintSink> Counting<'_, S> {
                     PaintCommand::PushTransform { node, matrix }
                 }
                 PaintCommand::PopTransform { node } => PaintCommand::PopTransform { node },
+                PaintCommand::Outline { node, rect } => PaintCommand::Outline {
+                    node,
+                    rect: shift.rect(rect),
+                },
+                PaintCommand::ColumnRule {
+                    node,
+                    rect,
+                    rgba,
+                    style,
+                } => PaintCommand::ColumnRule {
+                    node,
+                    rect: shift.rect(rect),
+                    rgba,
+                    style,
+                },
             }
         };
         self.sink.command(command);
@@ -466,6 +498,7 @@ impl UiDocument {
             pending_len: 0,
             pending_floor: 0,
             layers: self.z_indexed > 0,
+            outlines: self.outlined > 0,
         };
         if let Some(root) = self.root {
             painter.context(root, 0, None);
@@ -683,6 +716,11 @@ impl UiDocument {
             frame.clipped = true;
         }
         out.shift = frame.inner;
+        // Column rules (document ABI 44) after the box's background and border, as Blink paints gap decorations
+        // (`paint/box_fragment_painter.cc` @158.0.8127.100), with what scrolls inside it.
+        if let Some(multicol) = style.multicol.filter(|multicol| multicol.is_container() && multicol.has_rule()) {
+            self.column_rules(slot, &multicol, content_box, out);
+        }
         if let Some(leaf) = style.text
             && visible(style.text_rgba)
             && let Some(font) = self.font(leaf.font)
@@ -723,6 +761,45 @@ impl UiDocument {
         }
         out.shift = caller;
         (frame, true)
+    }
+
+    /// A multi-column container's rules: one in the middle of each gap between two columns that hold content, as
+    /// tall as its content box, `rule_width` wide. How many columns hold content is what its layout filled
+    /// (`Node::columns`), not what the children's boxes suggest: a child moved by a margin or an inset stays in its
+    /// column, and the rules are never more than the columns (audit of 2026-11-25, A1: one child 1e7 px to the right
+    /// made 640 million rules).
+    fn column_rules<S: PaintSink>(
+        &self,
+        slot: u32,
+        multicol: &crate::flex::Multicol,
+        content: PaintRect,
+        out: &mut Counting<'_, S>,
+    ) {
+        let style = &self.styles[slot as usize];
+        let width = content.width;
+        let columns = crate::flex::pass::multicol::columns_for(multicol, &style.layout, width);
+        let pitch = columns.width + columns.gap;
+        if !(pitch > 0.0 && pitch.is_finite()) {
+            return;
+        }
+        let rtl = style.layout.text_direction == crate::flex::Direction::Rtl;
+        let used = self.slots[slot as usize].node.map_or(0, |node| node.columns);
+        let node = self.id_of(slot);
+        for gap_index in 1..used {
+            let middle = f64::from(gap_index) * pitch - columns.gap / 2.0;
+            let x = if rtl { content.x + width - middle } else { content.x + middle };
+            out.command(PaintCommand::ColumnRule {
+                node,
+                rect: PaintRect {
+                    x: x - multicol.rule_width / 2.0,
+                    y: content.y,
+                    width: multicol.rule_width,
+                    height: content.height,
+                },
+                rgba: multicol.rule_rgba,
+                style: multicol.rule_style,
+            });
+        }
     }
 
     /// `map` with a box's transformation applied first, when it has one the display list can carry (axis-aligned),
@@ -1706,6 +1783,8 @@ struct Painter<'d, 'a, S: PaintSink> {
     pending_floor: usize,
     /// The document holds a `z-index`: layers other than 0 can exist.
     layers: bool,
+    /// The document holds an outline (document ABI 43): the outline walks run.
+    outlines: bool,
 }
 
 impl<S: PaintSink> Painter<'_, '_, S> {
@@ -1815,6 +1894,12 @@ impl<S: PaintSink> Painter<'_, '_, S> {
                 self.layers_of(slot, depth, Sign::Negative);
             }
             self.flow(slot, depth);
+            self.outlines(slot, depth);
+            debug_assert_eq!(self.pending_len, mark);
+        }
+        self.own_outline(slot, frame, containing, true);
+        if enter && depth + 1 < DEPTH {
+            let mark = self.pending_len;
             self.positioned(slot, depth);
             if self.layers {
                 self.layers_of(slot, depth, Sign::Positive);
@@ -1848,13 +1933,20 @@ impl<S: PaintSink> Painter<'_, '_, S> {
                 self.out.shift = self.frames[depth].inner;
                 let (frame, enter) = self.document.paint_node(current, containing, &mut self.out);
                 self.frames[depth + 1] = frame;
+                let atomic = self.outlines && self.atomic(current);
                 if enter && depth + 2 < DEPTH {
                     self.flow(current, depth + 1);
+                    if atomic {
+                        self.outlines(current, depth + 1);
+                    }
                 }
                 if frame.clipped {
                     self.out.command(PaintCommand::PopClip {
                         node: self.document.id_of(current),
                     });
+                }
+                if atomic {
+                    self.own_outline(current, frame, containing, false);
                 }
             }
             child = self.next_sibling(current, &mut steps);
@@ -1881,6 +1973,10 @@ impl<S: PaintSink> Painter<'_, '_, S> {
                     self.frames[depth + 1] = frame;
                     if enter && depth + 2 < DEPTH {
                         self.flow(current, depth + 1);
+                        self.outlines(current, depth + 1);
+                    }
+                    self.own_outline(current, frame, containing, true);
+                    if enter && depth + 2 < DEPTH {
                         self.positioned(current, depth + 1);
                     }
                     if frame.clipped {
@@ -1963,6 +2059,92 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             }
             child = self.next_sibling(current, &mut steps);
         }
+    }
+
+    /// The outlines of the in-flow boxes inside `slot` (at `depth`) that are not painted atomically, with those inside
+    /// them, in tree order (Chromium's `kDescendantOutlinesOnly` phase); an atomic one gave its own and its boxes'
+    /// when it was painted. Their ancestors' clips are pushed only when an outline is there to draw.
+    fn outlines(&mut self, slot: u32, depth: usize) {
+        if !self.outlines {
+            return;
+        }
+        let mut child = self.first_child(slot);
+        let mut steps = self.document.live_count;
+        while let Some(current) = child {
+            if self.document.layer(current) == Layer::Flow && !self.atomic(current) {
+                if self.document.styles[current as usize].outline && !self.transparent(current) {
+                    let containing = self.containing(current, Some(depth));
+                    if let Some(geometry) = self.document.geometry(current, containing) {
+                        self.flush();
+                        self.out.shift = self.document.transformed(
+                            current,
+                            self.frames[depth].inner,
+                            Some(geometry.border_box),
+                        );
+                        self.out.command(PaintCommand::Outline {
+                            node: self.document.id_of(current),
+                            rect: geometry.border_box,
+                        });
+                    }
+                }
+                if let Some(mark) = self.enter_unpainted(current, depth) {
+                    self.outlines(current, depth + 1);
+                    self.leave(mark);
+                }
+            }
+            child = self.next_sibling(current, &mut steps);
+        }
+    }
+
+    /// `slot`'s own outline, around its border box where `frame` draws it. `reopen`: the clip it pushed is still open
+    /// (what follows is inside it); it is closed around the outline, which it does not clip, and opened again.
+    fn own_outline(&mut self, slot: u32, frame: Frame, containing: Option<f64>, reopen: bool) {
+        if !self.outlines || !self.document.styles[slot as usize].outline || self.transparent(slot) {
+            return;
+        }
+        let Some(geometry) = self.document.geometry(slot, containing) else {
+            return;
+        };
+        let node = self.document.id_of(slot);
+        let reopen = reopen && frame.clipped;
+        if reopen {
+            self.out.command(PaintCommand::PopClip { node });
+        }
+        self.out.shift = frame.outer;
+        self.out.command(PaintCommand::Outline {
+            node,
+            rect: geometry.border_box,
+        });
+        if reopen {
+            let border = self.document.styles[slot as usize].layout.border;
+            self.out.command(PaintCommand::PushClip {
+                node,
+                rect: geometry.padding_box,
+                radii: inner(geometry.radii, border),
+            });
+        }
+    }
+
+    /// Whether `slot` is painted atomically, all its phases at once (CSS 2 Appendix E for floats and inline-blocks,
+    /// Flexbox §5.4 and Grid §9 for items): a float, an atomic inline (an inline-level box that is not an inline box:
+    /// inline-block, inline-flex, inline-grid, inline-table, a measured leaf), a flex or grid item.
+    fn atomic(&self, slot: u32) -> bool {
+        let style = &self.document.styles[slot as usize];
+        let layout = &style.layout;
+        if layout.float != crate::flex::Float::None
+            || (layout.inline && (layout.display != Display::Block || style.content.is_some()))
+        {
+            return true;
+        }
+        self.document.slots[slot as usize]
+            .node
+            .and_then(|node| node.parent)
+            .is_some_and(|parent| {
+                matches!(
+                    self.document.styles[parent as usize].layout.display,
+                    Display::Flex | Display::Grid
+                )
+            })
     }
 
     /// A `display: contents` node: no box, no clip, no scroll of its own.

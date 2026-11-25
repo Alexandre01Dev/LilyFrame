@@ -384,10 +384,38 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * bytes): a MathML box's kind (LF_UI_MATH_*), LF_UI_MATH_FLAG_* flags and fourteen float parameters in
  * points, which the host resolved from the font's OpenType MATH table (it is all zero without
  * LF_UI_EXTRA_MATH). lf_ui_style is unchanged (936 bytes). Document ABIs 1 to 41 are refused.
+ * Document ABI 43: a transform equal to the identity is a transformation (CSS transform: scale(1) or
+ * translate(0) makes a stacking context and contains absolute and fixed boxes, as Chromium); only all
+ * zero is none. The style's reserved word at 684 is paint_flags (LF_UI_PAINT_FLAG_*, under
+ * LF_UI_FIELD_RGBA, paint only): a node with LF_UI_PAINT_FLAG_OUTLINE (CSS outline-style not none, or
+ * auto) gets an LF_UI_PAINT_OUTLINE command (9: node, rect its border box; the host draws the ring with
+ * its width, style, colour and offset) where Chromium paints it: a float, an atomic inline or a flex or
+ * grid item gives its in-flow descendants' outlines, then its own, right after what is painted inside
+ * it; the other in-flow boxes' come after all of their stacking context's in-flow boxes, in tree order,
+ * then the context's own (a positioned box's after the in-flow boxes inside it), before the positioned
+ * boxes and the contexts of z-index 0 and above. An outline is clipped by its ancestors' clips, not by
+ * its own box's (which is popped around it and pushed again). No structure changes. Document ABIs 1 to
+ * 42 are refused.
+ * Document ABI 44: multi-column layout (CSS Multi-column Layout 1). lf_ui_op ends with an lf_ui_multicol
+ * (offset 1088, 32 bytes; lf_ui_op 1120 bytes), set by an INSERT or a PATCH with LF_UI_EXTRA_MULTICOL
+ * (all zero otherwise): a container's column_count (0 auto, at most 65535), column_width (points, 0
+ * auto), LF_UI_MULTICOL_FILL_AUTO (column-fill: auto, else balance) and its rule (width in points, colour,
+ * LF_UI_RULE_* style); a child's LF_UI_MULTICOL_SPAN_ALL, _AVOID_BREAK_INSIDE, _BREAK_BEFORE and
+ * _BREAK_AFTER. column-gap is the style's column_gap (the host resolves normal, 1em). A block container
+ * with a count or a width lays its in-flow block-level children out at the width of a column (count and
+ * width as Blink's ResolveUsedColumnCount and ResolveUsedColumnInlineSize) and shares them out between
+ * its columns, balanced as Blink balances them (column-fill: auto in a definite height: one after the
+ * other, more columns overflowing in the inline direction); it is the root of a formatting context. This
+ * step keeps every child whole (no child is split between two columns), and a container whose content is
+ * inline-level is laid out as one column. Its intrinsic widths are Blink's (ComputeMinMaxSizes). The
+ * display list gives LF_UI_PAINT_COLUMN_RULE (10) after the container's background and border, in the
+ * middle of each gap between two columns that hold content: node the container, rect the rule, rgba its
+ * colour, content its LF_UI_RULE_* style (the host draws it as one side of a border). Document ABIs 1 to
+ * 43 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 42u
+#define LF_UI_DOCUMENT_ABI_VERSION 44u
 #define LF_UI_MAX_OPERATIONS 10000u
 /* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
 #define LF_UI_DOCUMENT_MAX_NODES 1048576u
@@ -898,7 +926,7 @@ typedef struct lf_ui_style {
     uint32_t grid_auto_rows_offset;        /* offset 672 */
     uint32_t grid_auto_rows_length;        /* offset 676 */
     uint32_t grid_auto_flow;               /* offset 680: LF_UI_GRID_FLOW_* */
-    uint32_t grid_reserved;                /* offset 684: zero */
+    uint32_t paint_flags;                  /* offset 684: RGBA (ABI 43): LF_UI_PAINT_FLAG_* */
     lf_ui_grid_line grid_row_start;        /* offset 688: a grid item's lines */
     lf_ui_grid_line grid_row_end;          /* offset 704 */
     lf_ui_grid_line grid_column_start;     /* offset 720 */
@@ -919,7 +947,8 @@ typedef struct lf_ui_style {
     uint32_t line_clamp;        /* offset 788: lines, 0 for none (ABI 32, FIELD_DISPLAY) */
     lf_ui_length contain_intrinsic_width;  /* offset 792: POINTS, or AUTO for none */
     lf_ui_length contain_intrinsic_height; /* offset 808 */
-    double transform[10];       /* offset 824: a b c d e f ew fw eh fh (ABI 37, FIELD_POSITION); zero for none */
+    double transform[10];       /* offset 824: a b c d e f ew fw eh fh (ABI 37, FIELD_POSITION); zero for none
+                                   (ABI 43: the identity is a transformation) */
     /* ABI 38, FIELD_CONTENT */
     lf_ui_length text_indent;   /* offset 904: a block container's text-indent: AUTO for none, POINTS or PERCENT */
     double word_spacing;        /* offset 920: TEXT: added after each space and no-break space, any sign */
@@ -972,6 +1001,7 @@ typedef struct lf_ui_style {
  * table): axis height. ROW, BAR: none. A BAR child (a fraction's bar, a radical's overbar) and a SURD
  * child (a radical's sign) are sized and placed by their parent. */
 #define LF_UI_EXTRA_MATH 1u
+#define LF_UI_EXTRA_MULTICOL 2u      /* ABI 44: the operation's lf_ui_multicol */
 #define LF_UI_MATH_ROW 1u
 #define LF_UI_MATH_TOKEN 2u
 #define LF_UI_MATH_FRACTION 3u
@@ -1005,6 +1035,32 @@ typedef struct lf_ui_math {
     float params[14];       /* offset 8: finite */
 } lf_ui_math;               /* size 64 */
 
+/* lf_ui_multicol (document ABI 44): a multi-column container's columns, a box's place among them. */
+#define LF_UI_MULTICOL_FILL_AUTO (1u << 0)
+#define LF_UI_MULTICOL_SPAN_ALL (1u << 1)
+#define LF_UI_MULTICOL_AVOID_BREAK_INSIDE (1u << 2)
+#define LF_UI_MULTICOL_BREAK_BEFORE (1u << 3)
+#define LF_UI_MULTICOL_BREAK_AFTER (1u << 4)
+#define LF_UI_MULTICOL_MAX_COUNT 65535u
+#define LF_UI_RULE_NONE 0u
+#define LF_UI_RULE_HIDDEN 1u
+#define LF_UI_RULE_DOTTED 2u
+#define LF_UI_RULE_DASHED 3u
+#define LF_UI_RULE_SOLID 4u
+#define LF_UI_RULE_DOUBLE 5u
+#define LF_UI_RULE_GROOVE 6u
+#define LF_UI_RULE_RIDGE 7u
+#define LF_UI_RULE_INSET 8u
+#define LF_UI_RULE_OUTSET 9u
+typedef struct lf_ui_multicol {
+    uint32_t column_count;  /* offset 0: 0 auto, <= LF_UI_MULTICOL_MAX_COUNT */
+    uint32_t flags;         /* offset 4: LF_UI_MULTICOL_* */
+    double column_width;    /* offset 8: points, finite, 0 to 1e9; 0 auto */
+    double rule_width;      /* offset 16: points, finite, 0 to 1e9 */
+    uint32_t rule_rgba;     /* offset 24: straight 0xRRGGBBAA */
+    uint32_t rule_style;    /* offset 28: LF_UI_RULE_* */
+} lf_ui_multicol;           /* size 32 */
+
 typedef struct lf_ui_op {
     uint32_t kind;          /* offset 0: LF_UI_OP_* */
     uint32_t fields;        /* offset 4: LF_UI_FIELD_* mask */
@@ -1015,7 +1071,8 @@ typedef struct lf_ui_op {
     uint32_t semantics;     /* offset 1016: LF_UI_SEMANTIC_* mask */
     uint32_t extras;        /* offset 1020: LF_UI_EXTRA_* (document ABI 42), zero for MOVE and REMOVE */
     lf_ui_math math;        /* offset 1024: with LF_UI_EXTRA_MATH, else zero */
-} lf_ui_op;                 /* size 1088 */
+    lf_ui_multicol multicol; /* offset 1088: with LF_UI_EXTRA_MULTICOL, else zero (document ABI 44) */
+} lf_ui_op;                 /* size 1120 */
 
 /* One axis of a measure request: LF_UI_MEASURE_*; size is set for EXACTLY and AT_MOST, else 0. */
 typedef struct lf_ui_measure_axis {
@@ -1561,6 +1618,10 @@ uint32_t lf_ui_text_measure(const lf_ui_text_font *font, const uint8_t *text, ui
 #define LF_UI_PAINT_POP_CLIP 6u
 #define LF_UI_PAINT_PUSH_TRANSFORM 7u  /* ABI 37: a b c d in radii, e f in rect.x, rect.y */
 #define LF_UI_PAINT_POP_TRANSFORM 8u
+#define LF_UI_PAINT_OUTLINE 9u         /* ABI 43: a node's outline, rect its border box */
+#define LF_UI_PAINT_COLUMN_RULE 10u    /* ABI 44: rect the rule, rgba, content its LF_UI_RULE_* style */
+/* lf_ui_style.paint_flags (document ABI 43, under LF_UI_FIELD_RGBA) */
+#define LF_UI_PAINT_FLAG_OUTLINE (1u << 0)
 
 typedef struct lf_ui_paint_rect {
     float x;                /* offset 0 */

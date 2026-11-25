@@ -1205,3 +1205,94 @@ sent with its strut: in the box's direction it opens for the bidi algorithm, fro
 RLE or LRE (`embed`), RLI or LRI (`isolate`; `plaintext` here), RLO or LRO (`bidi-override`) or both an isolate and
 an override (`isolate-override`) would (CSS Writing Modes 3 §2.4.2): `<bdo dir=rtl>abc</bdo> 123` in an `rtl` block
 puts 123 left of the box, as Edge 158. No structure changes. Document ABIs 1 to 40 are refused.
+
+Document ABI 42 is MathML Core (`lily/mathml`: `LF_UI_DISPLAY_MATH` and `_INLINE_MATH`, the operation's `extras` and
+its `lf_ui_math`); see `include/lilyframe_ui.h`.
+
+## Document ABI 43: the identity transformation, outlines
+
+**The identity is a transformation.** Until 42, a `transform` equal to the identity was none, as all zero is. CSS
+makes any `transform` but `none` a stacking context and the containing block of absolute and fixed descendants,
+`scale(1)` and `translate(0)` included (CSS Transforms 1 §2, §3; Edge 158 places a `position: fixed; top: 0; left: 0`
+child of a `transform: scale(1)` block at that block's padding box, WPT css-overflow
+`line-clamp/line-clamp-with-fixed-pos-005` to `-017`). Since 43 only all zero is none: a host sends all zero for
+`none` and the matrix it computed, the identity included, for any other value. The compilers (C# and compiler-rs)
+still fold an identity into none today, so nothing changes until they stop. C#: `UiTransform.IsNone` is the default
+only.
+
+**Outlines.** The style's word at 684 (reserved since ABI 16) is `paint_flags` (`LF_UI_PAINT_FLAG_*`, C#
+`UiPaintFlags`), under `LF_UI_FIELD_RGBA` with the background: paint only, a patch lays nothing out. A node with
+`LF_UI_PAINT_FLAG_OUTLINE` (CSS `outline-style` other than `none` with a width, or `auto`) gets an
+`LF_UI_PAINT_OUTLINE` command (9, C# `UiPaintKind.Outline`): `node`, and `rect` its border box where it is drawn; the
+host draws the ring around it with the outline's width, style, colour and offset, which stay the host's. The command
+comes where Chromium paints the outline (`PaintLayerPainter::PaintLayerContents`), not after everything as the hosts
+drew outlines until now:
+
+- a box painted atomically (a float, an atomic inline: inline-block, inline-flex, inline-grid, inline-table, a
+  measured leaf; a flex or grid item: CSS 2 Appendix E, Flexbox §5.4) gives the outlines of the in-flow boxes inside
+  it, then its own, right after what is painted inside it;
+- the other in-flow boxes' outlines come after all of their stacking context's (or positioned box's) in-flow boxes,
+  in tree order (`kDescendantOutlinesOnly`); then the context's own outline (`PaintSelfOutlineOnly`), or a positioned
+  box's after the in-flow boxes inside it; then the positioned boxes and the contexts of `z-index` 0 and above, which
+  therefore paint over them;
+- an outline is clipped by its ancestors' clips and drawn through their transformations, never clipped by its own
+  box's overflow: a context or a positioned box that clips has its `POP_CLIP` before its outline and its `PUSH_CLIP`
+  again after.
+
+A document holds a count of its outlined styles: without any, the painter makes no outline walk. An inline box's
+outline is its whole border box (the union of its fragments) for now, not one ring per line. Checked in core tests
+(`outlines_are_painted_where_chromium_paints_them`: an atomic flex item, an in-flow box and its child clipped by it,
+the context's own outline, a positioned box; patched without layout) and in C# (`OutlinesComeWhereChromiumPaintsThem`).
+Not yet compared with Edge's pixels: the hosts do not send the flag yet. No structure changes. Document ABIs 1 to 42
+are refused.
+
+## Document ABI 44: multi-column layout, first step
+
+`lf_ui_op` ends with an `lf_ui_multicol` (32 bytes at 1088; `lf_ui_op` 1120), set by an INSERT or a PATCH with
+`LF_UI_EXTRA_MULTICOL` (2) and all zero otherwise (C# `UiMulticol`, `UiOperation.Insert(parent, style, multicol)`,
+`PatchMulticol`): a container's `column_count` (0 auto, at most 65 535), `column_width` (points, 0 auto),
+`LF_UI_MULTICOL_FILL_AUTO` and its rule (`rule_width`, `rule_rgba`, `rule_style` an `LF_UI_RULE_*` value in CSS's
+order); a child's `_SPAN_ALL`, `_AVOID_BREAK_INSIDE`, `_BREAK_BEFORE`, `_BREAK_AFTER`. Strict: a count past the limit,
+a width that is not finite, negative or past the core's coordinate limit (1e9), an unknown flag or rule style, a record without its extra, an unknown extra, a
+record in a MOVE or a REMOVE make the operation malformed. `column-gap` is the style's `column_gap` (the host resolves
+`normal` to 1em; a percentage is of the content width).
+
+Layout (`flex/pass/multicol.rs`, after Blink's `column_layout_algorithm.cc` and `length_utils.cc` @158.0.8127.100):
+
+- a block container with a count or a width is the root of a formatting context; its used count and width are
+  Blink's (`ResolveUsedColumnCount`, `ResolveUsedColumnInlineSize`: as many columns of at least `column-width` as
+  fit, at most `column-count`, all `(room + gap) / count - gap` wide in 1/64 px);
+- its in-flow children are laid out at a column's width, in one strip, then shared out between the columns. The
+  strip runs from the content box's top to the last child's bottom margin, split at forced breaks (`break-before`,
+  `break-after`); a run's columns start at its tallest run's share (`ceil(content / count)` to 1/64 px, never below
+  the tallest child), then grow by the smallest shortage until every child fits in `count` columns. With
+  `column-fill: auto` in a definite height the columns fill one after the other and more of them overflow in the
+  inline direction; a definite or maximum height caps balanced columns. A child that starts a column after a break
+  loses its top margin there;
+- intrinsic widths are Blink's `ComputeMinMaxSizes`: the content's as one column times the count (auto 1) plus the
+  gaps; `column-width` caps the min-content width and, with an automatic count, is the max-content width.
+
+Probed in Edge 158 (headless, `getBoundingClientRect`): three columns of six 20 high blocks with 10 below each (300
+wide, 12 apart) at 0, 104 and 208, two in each, the container 60 high; floats with `column-count: 2` (176 wide for
+80 wide content and the 16 px `normal` gap), `column-width: 100px` alone (100), `3` and `60px` with 8 apart (286);
+`column-fill: auto` overflowing to a third column at 320. All as the core lays them out (core tests).
+
+**Not yet (step 2).** Edge splits every breakable child between columns (a paragraph between its lines, an empty
+block with a height anywhere); this step keeps every child whole, so it matches Edge only where no child straddles a
+column's end at the balanced height (short items, `break-inside: avoid` cards, replaced content). Not yet either:
+`column-span: all`, floats and absolute boxes inside the columns (left where the strip puts them), a container whose
+content is inline-level (one column), vertical writing modes.
+
+The display list gives `LF_UI_PAINT_COLUMN_RULE` (10, C# `UiPaintKind.ColumnRule`) after the container's background
+and border (where Blink paints gap decorations, `paint/box_fragment_painter.cc`), with what scrolls inside it: one in
+the middle of each gap between two columns that hold content (the columns its layout filled, never more: a child
+moved by a margin or an inset stays in its column), `rule_width` wide and as tall as the content box;
+`node` the container, `rgba` its colour, `content` its `LF_UI_RULE_*` style, which the host draws as one side of a
+border. Security tests (`abi44_*` in `ffi/document/paint_tests.rs`): hostile records refused whole, the extreme counts
+and widths a record may give laid out in bounded time with finite boxes (columns past the coordinate limit refuse the
+batch with `LF_UI_GEOMETRY_LIMIT`), and a seeded fuzz of random containers through the C ABI without a panic.
+After the audit of 2026-11-25 (`audit-abi44-multicol`): children moved by margins and insets of 1e6 to 1e9 give fewer
+rules than children (A1), 19 999 children with a forced break on every other one in 65 535 columns lay out within a
+second (A2: the balancing estimate's implicit breaks through a heap), and the Rust API (`Style::multicol`,
+`FlexTree::set_multicol`) refuses what the C ABI refuses (A3, A4: `Multicol::is_valid`).
+Document ABIs 1 to 43 are refused.

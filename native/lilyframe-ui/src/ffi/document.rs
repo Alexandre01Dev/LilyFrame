@@ -15,6 +15,7 @@ use super::text::UiTextFont;
 use super::{BUFFER_TOO_SMALL, INVALID_ARGUMENT, OK, PANIC, checked_range, overlaps};
 use crate::flex::Direction;
 use crate::flex::{MATH_PARAMS, MathKind, MathStyle, math_flags};
+use crate::flex::Multicol;
 use crate::flex::{
     Align, AlignContent, BoxSizing, Clear, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
     Float, GridLine, GridStyle, Justify, JustifyAlign, JustifyContent, Length, MeasureAxis,
@@ -130,7 +131,15 @@ pub use pointer::{
 /// beside the style it sets) and `lf_ui_op` ends with an `lf_ui_math` (64 bytes, `lf_ui_op` 1088): a MathML box's
 /// kind (`LF_UI_MATH_*`), flags and fourteen float parameters in points, set by an INSERT or a PATCH with
 /// `LF_UI_EXTRA_MATH` (zero otherwise). The style is unchanged (936 bytes).
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 42;
+/// Version 43: a transformation equal to the identity is a transformation (`transform: scale(1)` is a stacking
+/// context and contains absolute and fixed boxes); only all zero is none. The style's word at 684 (reserved since
+/// version 16) is `paint_flags` (`LF_UI_PAINT_FLAG_*`), under `LF_UI_FIELD_RGBA`: `LF_UI_PAINT_FLAG_OUTLINE` gives the
+/// node an `LF_UI_PAINT_OUTLINE` command (9) at its place in the paint order. No structure changes.
+/// Version 44: multi-column layout. `lf_ui_op` ends with an `lf_ui_multicol` (32 bytes at 1088, `lf_ui_op` 1120), set
+/// by an INSERT or a PATCH with `LF_UI_EXTRA_MULTICOL` (zero otherwise): a container's `column-count`, `column-width`,
+/// `column-fill` and rule, a child's `column-span`, `break-inside` and breaks (`flex::Multicol`); the display list
+/// gains `LF_UI_PAINT_COLUMN_RULE` (10). The style is unchanged (936 bytes).
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 44;
 
 /// `LF_UI_MATH_*`: a MathML box's layout (0 is none: only with `LF_UI_EXTRA_MATH` unset).
 const MATH_KINDS: [MathKind; 16] = [
@@ -178,16 +187,62 @@ fn decode_math(raw: &RawMath) -> Option<MathStyle> {
     })
 }
 
-/// An operation's fields beside its style: its math, when `extras` says it sets it (an all-zero record otherwise).
-fn decode_extras(raw: &RawOperation) -> Option<Option<MathStyle>> {
+/// `lf_ui_multicol` (document ABI 44): a multi-column container's columns, or a box's place among them; see
+/// [`crate::flex::Multicol`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RawMulticol {
+    /// `column-count`: 0 is auto, at most `Multicol::MAX_COUNT`.
+    pub column_count: u32,
+    /// `LF_UI_MULTICOL_*` (`flex::multicol_flags`).
+    pub flags: u32,
+    /// `column-width` in points, finite and not negative: 0 is auto.
+    pub column_width: f64,
+    /// `column-rule-width` in points, finite and not negative.
+    pub rule_width: f64,
+    pub rule_rgba: u32,
+    /// `LF_UI_RULE_*` (`flex::column_rule`).
+    pub rule_style: u32,
+}
+
+/// A box's columns from their raw record: a count within its limit, known flags and rule style, finite sizes not
+/// below zero.
+fn decode_multicol(raw: &RawMulticol) -> Option<Multicol> {
+    // -0 is 0; NaN, negative, infinite and finite widths past the coordinate limit are refused by `is_valid` (audit of
+    // 2026-11-25, A4: a rule 1e300 wide reached the display list as an infinite rectangle).
+    let size = |value: f64| if value == 0.0 { 0.0 } else { value };
+    let multicol = Multicol {
+        count: raw.column_count,
+        width: size(raw.column_width),
+        flags: raw.flags,
+        rule_width: size(raw.rule_width),
+        rule_rgba: raw.rule_rgba,
+        rule_style: raw.rule_style,
+    };
+    multicol.is_valid().then_some(multicol)
+}
+
+/// An operation's fields beside its style: its math and its columns, each when `extras` says it sets it (an all-zero
+/// record otherwise).
+fn decode_extras(raw: &RawOperation) -> Option<(Option<MathStyle>, Option<Multicol>)> {
     if raw.extras & !extras::ALL != 0 {
         return None;
     }
-    if raw.extras & extras::MATH != 0 {
-        decode_math(&raw.math).map(Some)
+    let math = if raw.extras & extras::MATH != 0 {
+        Some(decode_math(&raw.math)?)
+    } else if raw.math == RawMath::default() {
+        None
     } else {
-        (raw.math == RawMath::default()).then_some(None)
-    }
+        return None;
+    };
+    let multicol = if raw.extras & extras::MULTICOL != 0 {
+        Some(decode_multicol(&raw.multicol)?)
+    } else if raw.multicol == RawMulticol::default() {
+        None
+    } else {
+        return None;
+    };
+    Some((math, multicol))
 }
 
 /// `LF_UI_FONT_KERNING_*`: CSS `font-kerning`.
@@ -339,6 +394,13 @@ const PAINT_POP_CLIP: u32 = 6;
 /// bottom left; `e f` in `rect.x`, `rect.y`), and popped.
 const PAINT_PUSH_TRANSFORM: u32 = 7;
 const PAINT_POP_TRANSFORM: u32 = 8;
+/// Document ABI 43: a node's outline, where Chromium paints it; `rect` is its border box, the host draws the ring.
+const PAINT_OUTLINE: u32 = 9;
+/// Document ABI 44: a rule between two columns of a multi-column container (`node`): `rect` the rule, `rgba` its colour,
+/// `content` its `LF_UI_RULE_*` style.
+const PAINT_COLUMN_RULE: u32 = 10;
+/// `LF_UI_PAINT_FLAG_OUTLINE` (document ABI 43), in the style's `paint_flags`: the node has an outline.
+pub(crate) const PAINT_FLAG_OUTLINE: u32 = 1;
 
 /// `lf_ui_node_id`: all-zero means "no node".
 #[repr(C)]
@@ -494,7 +556,8 @@ pub struct RawStyle {
     pub grid_auto_rows_length: u32,
     /// `LF_UI_GRID_FLOW_ROW` or `_COLUMN`, `_DENSE` or-ed.
     pub grid_auto_flow: u32,
-    pub grid_reserved: u32,
+    /// `LF_UI_PAINT_FLAG_*` bits (document ABI 43), under `LF_UI_FIELD_RGBA`: `PAINT_FLAG_OUTLINE`.
+    pub paint_flags: u32,
     /// A grid item's `grid-row-start`, `-end`, `grid-column-start`, `-end`.
     pub grid_row_start: RawGridLine,
     pub grid_row_end: RawGridLine,
@@ -699,6 +762,8 @@ pub struct RawOperation {
     pub extras: u32,
     /// A MathML box's layout, with `LF_UI_EXTRA_MATH` (document ABI 42).
     pub math: RawMath,
+    /// A box's columns, with `LF_UI_EXTRA_MULTICOL` (document ABI 44).
+    pub multicol: RawMulticol,
 }
 
 /// `lf_ui_scene_command`: one display-list edit; unused fields are zero.
@@ -789,7 +854,11 @@ const _: () = {
     assert!(size_of::<RawMeasureRequest>() == 56);
     assert!(std::mem::offset_of!(RawMeasureRequest, width) == 24);
     assert!(size_of::<RawSize>() == 16);
-    assert!(size_of::<RawOperation>() == 1088);
+    assert!(size_of::<RawOperation>() == 1120);
+    assert!(std::mem::offset_of!(RawOperation, multicol) == 1088);
+    assert!(size_of::<RawMulticol>() == 32);
+    assert!(std::mem::offset_of!(RawMulticol, column_width) == 8);
+    assert!(std::mem::offset_of!(RawMulticol, rule_style) == 28);
     assert!(std::mem::offset_of!(RawOperation, semantics) == 1016);
     assert!(std::mem::offset_of!(RawOperation, extras) == 1020);
     assert!(std::mem::offset_of!(RawOperation, math) == 1024);
@@ -811,6 +880,7 @@ const _: () = {
     assert!(std::mem::offset_of!(RawStyle, grid_template_areas_offset) == 656);
     assert!(std::mem::offset_of!(RawStyle, grid_auto_rows_length) == 676);
     assert!(std::mem::offset_of!(RawStyle, grid_auto_flow) == 680);
+    assert!(std::mem::offset_of!(RawStyle, paint_flags) == 684);
     assert!(std::mem::offset_of!(RawStyle, grid_row_start) == 688);
     assert!(std::mem::offset_of!(RawStyle, grid_column_end) == 736);
     assert!(size_of::<RawGridLine>() == 16);
@@ -1303,21 +1373,31 @@ struct PaintWriter {
     glyph_count: usize,
 }
 
+/// The furthest a display-list value goes, far past the core's coordinate limit and well within a float.
+const PAINT_LIMIT: f64 = 1e18;
+
+/// A display-list value as a float a host can draw: NaN as 0, anything else within `PAINT_LIMIT` (audit of
+/// 2026-11-25, F5: a finite but huge transformation, or 0 times infinity in a composed map, made rectangles, radii
+/// and matrices infinite or NaN).
+fn paint_float(value: f64) -> f32 {
+    if value.is_nan() { 0.0 } else { value.clamp(-PAINT_LIMIT, PAINT_LIMIT) as f32 }
+}
+
 fn paint_rect(x: f64, y: f64, width: f64, height: f64) -> RawPaintRect {
     RawPaintRect {
-        x: x as f32,
-        y: y as f32,
-        width: width as f32,
-        height: height as f32,
+        x: paint_float(x),
+        y: paint_float(y),
+        width: paint_float(width),
+        height: paint_float(height),
     }
 }
 
 fn paint_corners(radii: Corners) -> RawPaintCorners {
     RawPaintCorners {
-        top_left: radii.top_left as f32,
-        top_right: radii.top_right as f32,
-        bottom_right: radii.bottom_right as f32,
-        bottom_left: radii.bottom_left as f32,
+        top_left: paint_float(radii.top_left),
+        top_right: paint_float(radii.top_right),
+        bottom_right: paint_float(radii.bottom_right),
+        bottom_left: paint_float(radii.bottom_left),
     }
 }
 
@@ -1351,10 +1431,10 @@ fn raw_paint(command: PaintCommand) -> RawPaintCommand {
             rect: rect(area),
             radii: paint_corners(radii),
             border: RawPaintEdges {
-                left: widths.left as f32,
-                top: widths.top as f32,
-                right: widths.right as f32,
-                bottom: widths.bottom as f32,
+                left: paint_float(widths.left),
+                top: paint_float(widths.top),
+                right: paint_float(widths.right),
+                bottom: paint_float(widths.bottom),
             },
             ..RawPaintCommand::default()
         },
@@ -1375,8 +1455,8 @@ fn raw_paint(command: PaintCommand) -> RawPaintCommand {
             font,
             first_glyph,
             glyph_count,
-            font_size: font_size as f32,
-            baseline: baseline as f32,
+            font_size: paint_float(font_size),
+            baseline: paint_float(baseline),
             ..RawPaintCommand::default()
         },
         PaintCommand::Content {
@@ -1413,22 +1493,41 @@ fn raw_paint(command: PaintCommand) -> RawPaintCommand {
             kind: PAINT_PUSH_TRANSFORM,
             node: raw_id(Some(node)),
             rect: RawPaintRect {
-                x: e as f32,
-                y: f as f32,
+                x: paint_float(e),
+                y: paint_float(f),
                 width: 0.0,
                 height: 0.0,
             },
             radii: RawPaintCorners {
-                top_left: a as f32,
-                top_right: b as f32,
-                bottom_right: c as f32,
-                bottom_left: d as f32,
+                top_left: paint_float(a),
+                top_right: paint_float(b),
+                bottom_right: paint_float(c),
+                bottom_left: paint_float(d),
             },
             ..RawPaintCommand::default()
         },
         PaintCommand::PopTransform { node } => RawPaintCommand {
             kind: PAINT_POP_TRANSFORM,
             node: raw_id(Some(node)),
+            ..RawPaintCommand::default()
+        },
+        PaintCommand::Outline { node, rect: area } => RawPaintCommand {
+            kind: PAINT_OUTLINE,
+            node: raw_id(Some(node)),
+            rect: rect(area),
+            ..RawPaintCommand::default()
+        },
+        PaintCommand::ColumnRule {
+            node,
+            rect: area,
+            rgba,
+            style,
+        } => RawPaintCommand {
+            kind: PAINT_COLUMN_RULE,
+            rgba,
+            node: raw_id(Some(node)),
+            rect: rect(area),
+            content: u64::from(style),
             ..RawPaintCommand::default()
         },
     }
@@ -1451,7 +1550,7 @@ impl PaintSink for PaintWriter {
         if self.glyph_count < self.glyph_capacity {
             let raw = RawPaintGlyph {
                 codepoint: glyph.character as u32,
-                x: glyph.x as f32,
+                x: paint_float(glyph.x),
             };
             // SAFETY: index < capacity of a shape-checked, disjoint, writable caller range.
             unsafe { self.glyphs.add(self.glyph_count).write(raw) };
@@ -1654,7 +1753,7 @@ fn decode_operation(raw: &RawOperation) -> Option<Mutation> {
                 return None;
             }
             let mut style = decode_style(&raw.style, fields::ALL, semantic_fields::ALL)?;
-            style.math = decode_extras(raw)?;
+            (style.math, style.multicol) = decode_extras(raw)?;
             Some(Mutation::Insert {
                 parent: optional_ref(&raw.parent)?,
                 before: optional_ref(&raw.before)?,
@@ -1670,7 +1769,7 @@ fn decode_operation(raw: &RawOperation) -> Option<Mutation> {
                 return None;
             }
             let mut style = decode_style(&raw.style, raw.fields, raw.semantics)?;
-            style.math = decode_extras(raw)?;
+            (style.math, style.multicol) = decode_extras(raw)?;
             Some(Mutation::Patch {
                 target: required_ref(&raw.target)?,
                 fields: StylePatch {
@@ -1686,6 +1785,7 @@ fn decode_operation(raw: &RawOperation) -> Option<Mutation> {
                 || raw.semantics != 0
                 || raw.extras != 0
                 || raw.math != RawMath::default()
+                || raw.multicol != RawMulticol::default()
                 || decode_style(&raw.style, 0, 0).is_none()
             {
                 return None;
@@ -1701,6 +1801,7 @@ fn decode_operation(raw: &RawOperation) -> Option<Mutation> {
                 || raw.semantics != 0
                 || raw.extras != 0
                 || raw.math != RawMath::default()
+                || raw.multicol != RawMulticol::default()
                 || decode_style(&raw.style, 0, 0).is_none()
                 || !none_ref(&raw.parent)
                 || !none_ref(&raw.before)
@@ -1760,9 +1861,6 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             && raw.row_span == 0
             && grid(raw) == Some((GridStyle::DEFAULT, None))
     );
-    if raw.grid_reserved != 0 {
-        return None;
-    }
     field!(
         fields::DIRECTION,
         layout.direction = direction(raw.direction)?,
@@ -1836,7 +1934,14 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
         raw.box_sizing == 0
     );
     field!(fields::ORDER, layout.order = raw.order, raw.order == 0);
-    field!(fields::RGBA, style.rgba = raw.rgba, raw.rgba == 0);
+    field!(
+        fields::RGBA,
+        {
+            style.rgba = raw.rgba;
+            style.outline = paint_flags(raw.paint_flags)?;
+        },
+        raw.rgba == 0 && raw.paint_flags == 0
+    );
     let layout = &mut style.layout;
     field!(
         fields::GROW,
@@ -2906,7 +3011,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         } else {
             0
         },
-        grid_reserved: 0,
+        paint_flags: if style.outline { PAINT_FLAG_OUTLINE } else { 0 },
         grid_row_start: raw_grid_line(layout.grid.row_start, grid_parts[grid_part::ROW_START]),
         grid_row_end: raw_grid_line(layout.grid.row_end, grid_parts[grid_part::ROW_END]),
         grid_column_start: raw_grid_line(
@@ -2957,7 +3062,8 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
     }
 }
 
-/// A style's transformation (document ABI 36): `None` when it is not finite; all zero or the identity is none.
+/// A style's transformation (document ABI 36): `None` when it is not finite; all zero is none. The identity is a
+/// transformation (document ABI 43; before, it was none too).
 fn transform(raw: &[f64; 10]) -> Option<Option<crate::retained::Transform>> {
     if raw.iter().all(|value| value.to_bits() == 0) {
         return Some(None);
@@ -2978,7 +3084,12 @@ fn transform(raw: &[f64; 10]) -> Option<Option<crate::retained::Transform>> {
         eh,
         fh,
     };
-    Some((transform != crate::retained::Transform::IDENTITY).then_some(transform))
+    Some(Some(transform))
+}
+
+/// `LF_UI_PAINT_FLAG_*` bits (document ABI 43): whether the box has an outline; `None` for an unknown bit.
+fn paint_flags(raw: u32) -> Option<bool> {
+    (raw & !PAINT_FLAG_OUTLINE == 0).then_some(raw & PAINT_FLAG_OUTLINE != 0)
 }
 
 /// `LF_UI_CONTAIN_*` bits: any of the two.
