@@ -1120,6 +1120,22 @@ impl Cascade {
 
     /// A length in a media query: em and rem are the initial font size, 16 px.
     fn media_length(&self, value: &str) -> Option<f64> {
+        // A length of math (calc(), min(), max(), clamp()), as Edge reads `(max-width: calc(1120px - 1px))` (Wikipedia's
+        // Vector 2022 skin; never matched before): its lengths in pixels as a query has them, then reduced to one length
+        // (values::resolve_math, no deeper than MAX_MATH_DEPTH). The C# MediaLength.
+        if value.contains('(') {
+            // A percentage is no length of a query (Edge: `calc(1119px + 0%)` matches nothing), nor is a number.
+            if value.contains('%') {
+                return None;
+            }
+            let pixels = crate::values::replace_unit_numbers(value, &mut |number, unit| {
+                let px = self.media_unit(parse_double(number)?, unit)?;
+                Some(format!("{}px", crate::values::format(px)))
+            });
+            let reduced = crate::values::resolve_math(&pixels);
+            let reduced = reduced.trim();
+            return if reduced.ends_with("px") && !reduced.contains('(') { self.media_length(reduced) } else { None };
+        }
         let b = value.as_bytes();
         let end = validity::scan_number(b, 0, true);
         let unit_ok = end.is_some_and(|e| e < b.len() && b[e..].iter().all(|c| c.is_ascii_lowercase()));
@@ -1127,10 +1143,14 @@ impl Cascade {
             return if value == "0" { Some(0.0) } else { None };
         }
         let e = end.unwrap();
-        let number = parse_double(&value[..e])?;
+        self.media_unit(parse_double(&value[..e])?, &value[e..])
+    }
+
+    /// `number` of `unit` in pixels as a media query has it: em and rem the initial font's 16 px, the viewport's units.
+    fn media_unit(&self, number: f64, unit: &str) -> Option<f64> {
         let vw = self.viewport.width;
         let vh = self.viewport.height;
-        match &value[e..] {
+        match unit {
             "px" => Some(number),
             "em" | "rem" => Some(number * 16.0),
             "vw" => Some(number * vw / 100.0),
