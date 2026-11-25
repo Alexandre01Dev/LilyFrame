@@ -606,7 +606,10 @@ const MODULE_WEIGHT: usize = 3;
 
 /// How far a new memory may reserve in a world with `room` bytes left: half of it, and no more than its initial size
 /// doubled or a sixteenth of the world's limit more than it, whichever is more (so that a few memories share a world
-/// rather than the first taking half of all there is).
+/// rather than the first taking half of all there is). Each memory taking at most half of the room left, the
+/// reservations together never pass the limit, no module without a maximum starves the JS heap, and a module that wants
+/// to grow further gets a RangeError, as in a browser out of memory. A world without a limit (VsCompiled's,
+/// LFJS_MEMORY_MB=0) never comes here: its modules keep their own maximum.
 fn clamp_for(w: &World, room: usize) -> crate::wasm::Clamp {
     crate::wasm::Clamp { room: ((room / 2) as u64).max(crate::wasm::PAGE), growth: (w.memory_limit / 16) as u64 }
 }

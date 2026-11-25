@@ -149,7 +149,11 @@ reads and changes the module's bytes first):
     sixteenth of the limit more, whichever is more (src/wasm.rs rewrites a module's memories so; a module whose memory
     limits this reader does not know is refused, never passed on unclamped). A memory a script makes, an instance (its
     module's memories) or a module that does not fit is a `RangeError`; a module compiled when there was more room is
-    made again within the room left when it is instantiated. Growing never passes a reservation;
+    made again within the room left when it is instantiated. Growing never passes a reservation. The rule, in one
+    sentence: each memory takes at most half of the room left, so the reservations together never pass the limit, no
+    module without a maximum can starve the JS heap, and a module that wants to grow further gets a `RangeError`, as
+    in a browser out of memory. VsCompiled runs without a limit (`LFJS_MEMORY_MB=0`), so none of this touches its
+    modules (vscode-oniguruma's `onig.wasm` keeps its own maximum);
   - in a world with a limit, a resizable `ArrayBuffer` or growable `SharedArrayBuffer` (which V8 reserves outside the
     world's allocator) is not made, by any way to its constructor; JSPI (`WebAssembly.Suspending`, `promising`), whose
     suspended stacks lie outside every count, is not there at all;

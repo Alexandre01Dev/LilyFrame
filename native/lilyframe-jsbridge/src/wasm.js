@@ -7,7 +7,9 @@
 //   what is left and its initial size doubled or a sixteenth of the world's limit more (whichever is more); an
 //   instance reserves its module's memories (a module that does not fit any more is made again within the room left).
 //   What does not fit is a RangeError. Growing never passes a reservation, so WebAssembly never takes the world past
-//   its limit.
+//   its limit. (Each memory takes at most half of the room left: the reservations together never pass the limit, no
+//   module without a maximum starves the JS heap, and a module that wants more gets a RangeError, as in a browser out
+//   of memory. A world without a limit, as VsCompiled's with LFJS_MEMORY_MB=0, keeps every module's own maximum.)
 // - In a world with a limit, the buffers V8 reserves outside the world's allocator are not made: a resizable
 //   ArrayBuffer, a growable SharedArrayBuffer. JSPI (WebAssembly.Suspending, promising), whose suspended stacks lie
 //   outside every count, is not there at all.
