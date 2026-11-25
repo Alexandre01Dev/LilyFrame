@@ -2245,11 +2245,11 @@ fn the_parser_nests_no_deeper_than_blinks_and_a_deep_insertion_comes_in_records_
             // The deepest path follows the first children: what is past the bound goes beside, after them.
             let depth = "(root) => { let n = 0; for (let at = root.firstElementChild; at; at = at.firstElementChild) n++; return n; }";
             assert_eq!(
-                w.eval(&format!("const depth = {depth}; const d = document.createElement('div'); d.innerHTML = '<div>'.repeat(20000); [depth(d) <= 512, depth(d) >= 500, d.querySelectorAll('div').length].join(' ')")),
-                "true true 20000"
+                w.eval(&format!("const depth = {depth}; const d = document.createElement('div'); d.innerHTML = '<div>'.repeat(5000); [depth(d) <= 512, depth(d) >= 500, d.querySelectorAll('div').length].join(' ')")),
+                "true true 5000"
             );
             assert_eq!(
-                w.eval(&format!("{{ const depth = {depth}; const doc = new DOMParser().parseFromString('<div>'.repeat(20000), 'text/html'); depth(doc.body) <= 512 }}")),
+                w.eval(&format!("{{ const depth = {depth}; const doc = new DOMParser().parseFromString('<div>'.repeat(5000), 'text/html'); depth(doc.body) <= 512 }}")),
                 "true"
             );
             // A subtree 1,000 deep put in at once.

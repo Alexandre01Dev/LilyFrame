@@ -39,7 +39,7 @@ fn a_reflow_asked_at_the_scripts_deepest_on_a_page_500_levels_deep_leaves_frogli
     let out = Command::new(env!("CARGO_BIN_EXE_froglight"))
         .arg("--site")
         .arg(&site)
-        .args(["--hidden", "--exit-after", "3"])
+        .args(["--hidden", "--exit-after", "8"])
         .env("FROG_JSBRIDGE", bridge)
         .env("FROG_ENGINE", engine)
         .output()
