@@ -138,3 +138,104 @@ fn nested_selectors_and_rules_stop_at_their_depth() {
     });
     assert!(took < Duration::from_secs(30), "{took:?}");
 }
+
+/// How deep the rule holding `color: red` sits in blocks (None when it was dropped).
+fn red_depth(rules: &[lilyframe_compiler::css_parser::Rule], depth: usize) -> Option<usize> {
+    use lilyframe_compiler::css_parser::Rule;
+    rules.iter().find_map(|rule| match rule {
+        Rule::Style { declarations, .. } if declarations.iter().any(|d| d.property == "color" && d.value.trim() == "red") => Some(depth),
+        Rule::Block { rules, .. } => red_depth(rules, depth + 1),
+        _ => None,
+    })
+}
+
+#[test]
+fn each_bound_holds_just_under_it_and_stops_just_over_it() {
+    let max = lilyframe_compiler::css_parser::MAX_NESTING;
+    on_small_stack(move || {
+        // Selectors: the top selector and 63 nested :not( are 64 levels.
+        let not = |n: usize| format!("{}a{}", ":not(".repeat(n), ")".repeat(n));
+        assert!(lilyframe_compiler::selector::parse(&not(max - 1), false).is_ok());
+        assert!(lilyframe_compiler::selector::parse(&not(max), false).is_err());
+        // Blocks: 63 nested @media keep their rule, 64 drop it (and only it).
+        let media = |n: usize| format!("b {{ color: blue }}{}a {{ color: red }}{}", "@media all {".repeat(n), "}".repeat(n));
+        assert_eq!(red_depth(&lilyframe_compiler::css_parser::parse_stylesheet(&media(max - 1)).rules, 0), Some(max - 1));
+        assert_eq!(red_depth(&lilyframe_compiler::css_parser::parse_stylesheet(&media(max)).rules[1..], 0), None);
+        // CSS nesting: 63 nested rules keep their declarations, 64 drop the deepest.
+        let nest = |n: usize| format!("a {{ {} color: red {} }}", "& b {".repeat(n), "}".repeat(n));
+        let red = |n: usize| {
+            lilyframe_compiler::css_parser::parse_stylesheet(&nest(n)).rules.iter().any(|r| {
+                matches!(r, lilyframe_compiler::css_parser::Rule::Style { declarations, .. } if declarations.iter().any(|d| d.property == "color"))
+            })
+        };
+        assert!(red(max - 1));
+        assert!(!red(max));
+    });
+    // The parser: 511 and 512 nested divs as written, one more beside the deepest.
+    let page = |n: usize| format!("<!DOCTYPE html><body>{}x", "<div>".repeat(n));
+    assert_eq!(parsed_depth(&page(511)), 513);
+    assert_eq!(parsed_depth(&page(512)), 514);
+    assert_eq!(parsed_depth(&page(513)), 514);
+    // The build: an element 1,024 below the root is compiled, one 1,025 below is not.
+    let too_deep = |below_top: usize| {
+        let mut dom = lilyframe_compiler::html::parse("<!DOCTYPE html><body><div></div>", false);
+        let mut at = find(&dom, "div").unwrap();
+        for _ in 0..below_top {
+            let child = dom.create(lilyframe_compiler::html::Element::new("div"));
+            dom.add(at, child);
+            at = child;
+        }
+        on_small_stack(move || {
+            let page = lilyframe_compiler::compiler::compile_dom(dom, CompileOptions { viewport_width: 800.0, viewport_height: 600.0, best_effort: true, ..CompileOptions::default() });
+            page.unsupported.iter().any(|u| u.contains("nested deeper than 1024"))
+        })
+    };
+    // body 1 and the first div 2 below html: 1,022 more make the deepest 1,024.
+    assert!(!too_deep(1_022));
+    assert!(too_deep(1_023));
+}
+
+/// A small generator of the same numbers on every machine (a linear congruential one, Knuth's MMIX constants).
+struct Seeded(u64);
+
+impl Seeded {
+    fn next(&mut self, below: u64) -> u64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (self.0 >> 33) % below
+    }
+}
+
+#[test]
+fn random_nested_markup_compiles_on_a_small_stack() {
+    // Seeded: tags of every kind opened deep, closed at random, some unclosed or misclosed, text and styles between.
+    const OPEN: &[&str] = &[
+        "<div>", "<span>", "<table>", "<tr>", "<td>", "<ul>", "<li>", "<p>", "<b>", "<button>", "<select>", "<option>", "<math>",
+        "<mrow>", "<mfrac>", "<svg>", "<g>", "<figure>", "<figcaption>", "<a href=\"#\">", "<label>", "<details>", "<summary>",
+        "<span style=\"display: table-cell\">", "<div style=\"display: table\">", "<div style=\"display: contents\">",
+    ];
+    const CLOSE: &[&str] = &["</div>", "</span>", "</table>", "</tr>", "</td>", "</ul>", "</li>", "</p>", "</b>", "</math>", "</g>", "</svg>"];
+    for seed in 0..12u64 {
+        let mut random = Seeded(seed);
+        let mut html = String::from("<!DOCTYPE html><style>@media (max-width: 500px) { div, span, td, li { display: block; padding: 1px } }</style><body>");
+        let count = 2_000 + random.next(4_000) as usize;
+        for _ in 0..count {
+            match random.next(10) {
+                0..=5 => html.push_str(OPEN[random.next(OPEN.len() as u64) as usize]),
+                6 => html.push_str(CLOSE[random.next(CLOSE.len() as u64) as usize]),
+                7 => html.push_str(" text "),
+                8 => html.push_str("<img src=\"\" width=\"20\">"),
+                _ => html.push_str(&format!("<i style=\"font-size: {}px\">x</i>", 1 + random.next(40))),
+            }
+        }
+        let took = on_small_stack(move || {
+            let t = Instant::now();
+            let mut page = compiled(html);
+            page.set_restructures(true);
+            page.resize(400.0, 600.0);
+            page.resize(1200.0, 600.0);
+            assert!(page.root.is_some());
+            t.elapsed()
+        });
+        assert!(took < Duration::from_secs(60), "seed {seed}: {took:?}");
+    }
+}

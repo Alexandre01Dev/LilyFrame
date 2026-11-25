@@ -111,3 +111,127 @@ fn a_woff_table_that_inflates_past_its_size_stops_there() {
     woff.extend_from_slice(&[0x78, 0x01, 0, 0, 0, 0, 0, 1]);
     assert!(lilyframe_compiler::woff::to_sfnt(&woff).is_err());
 }
+
+/// Bits in DEFLATE's order: fields from their low bit, Huffman codes from their high bit.
+struct Bits {
+    bytes: Vec<u8>,
+    used: u32,
+}
+
+impl Bits {
+    fn bit(&mut self, b: u32) {
+        if self.used % 8 == 0 {
+            self.bytes.push(0);
+        }
+        *self.bytes.last_mut().unwrap() |= (b as u8 & 1) << (self.used % 8);
+        self.used += 1;
+    }
+    fn field(&mut self, value: u32, n: u32) {
+        (0..n).for_each(|i| self.bit(value >> i));
+    }
+    fn code(&mut self, code: u32, n: u32) {
+        (0..n).rev().for_each(|i| self.bit(code >> i));
+    }
+}
+
+/// A zlib stream that inflates to 1 + 258 × `copies` bytes: one literal, then copies of 258 at distance 1 (fixed Huffman
+/// codes: 13 bits each), as a decompression bomb is made. Its Adler-32 is left wrong: nothing should get that far.
+fn deflate_bomb(copies: usize) -> Vec<u8> {
+    let mut bits = Bits { bytes: Vec::new(), used: 0 };
+    bits.field(1, 1); // the last block
+    bits.field(1, 2); // fixed Huffman codes
+    bits.code(0x30 + b'A' as u32, 8);
+    for _ in 0..copies {
+        bits.code(0xC0 + (285 - 280), 8); // length 258
+        bits.code(0, 5); // distance 1
+    }
+    bits.code(0, 7); // end of block
+    let mut out = vec![0x78, 0x01];
+    out.extend_from_slice(&bits.bytes);
+    out.extend_from_slice(&[0, 0, 0, 0]);
+    out
+}
+
+/// A WOFF 1.0 of one table: `stream` (zlib) said to inflate to `original` bytes.
+fn woff1(stream: &[u8], original: u32) -> Vec<u8> {
+    let mut woff = Vec::new();
+    woff.extend_from_slice(b"wOFF");
+    be32(&mut woff, 0x0001_0000);
+    be32(&mut woff, (44 + 20 + stream.len()) as u32);
+    be16(&mut woff, 1);
+    be16(&mut woff, 0);
+    be32(&mut woff, 12 + 16 + ((original + 3) & !3));
+    woff.extend_from_slice(&[0u8; 24]);
+    woff.extend_from_slice(b"glyf");
+    be32(&mut woff, 44 + 20);
+    be32(&mut woff, stream.len() as u32);
+    be32(&mut woff, original);
+    be32(&mut woff, 0);
+    woff.extend_from_slice(stream);
+    woff
+}
+
+#[test]
+fn a_woff_decompression_bomb_stops_at_its_table_size() {
+    // 40,000 copies: 10 MiB inflated from 65 KB, the table said to be 100 KB (under the caps): inflating stops at 100 KB.
+    let bomb = deflate_bomb(40_000);
+    assert!(lilyframe_compiler::zlib::zlib(&bomb, 20 << 20).is_err(), "its Adler-32 is wrong");
+    assert_eq!(lilyframe_compiler::zlib::zlib(&bomb, 100_000).unwrap_err().0, "more than its size");
+    let woff = woff1(&bomb, 100_000);
+    let t = Instant::now();
+    assert!(lilyframe_compiler::woff::to_sfnt(&woff).is_err());
+    assert!(t.elapsed() < Duration::from_millis(500), "{:?}", t.elapsed());
+    // Just under the ratio: a table of 99 times its file passes the caps (and fails on its Adler-32), one of 101 does not.
+    let small = deflate_bomb(400);
+    let file = 44 + 20 + small.len();
+    let under = woff1(&small, (99 * file - 12 - 16 - 3) as u32);
+    let over = woff1(&small, (101 * file) as u32);
+    assert!(lilyframe_compiler::woff::sfnt_length(&under).is_some_and(|l| l <= lilyframe_compiler::woff::decoded_limit(under.len()) as u64));
+    assert!(lilyframe_compiler::woff::sfnt_length(&over).is_some_and(|l| l > lilyframe_compiler::woff::decoded_limit(over.len()) as u64));
+    assert!(lilyframe_compiler::woff::to_sfnt(&over).is_err());
+}
+
+#[test]
+fn mutated_woffs_and_random_cmaps_are_refused_or_read_quickly() {
+    // Seeded: bytes of the bombs and of a font changed at random, a thousand times each; a cmap of random groups.
+    struct Seeded(u64);
+    impl Seeded {
+        fn next(&mut self, below: u64) -> u64 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (self.0 >> 33) % below.max(1)
+        }
+    }
+    let mut random = Seeded(25_11_2026);
+    let woff2: &[u8] = include_bytes!("data/bomb-256mib.woff2");
+    let woff = woff1(&deflate_bomb(4_000), 1_200_000);
+    let font = font_with_groups(&[(0x20, 0x7E, 1), (0xA0, 0xFF, 96)]);
+    let t = Instant::now();
+    for base in [woff2.to_vec(), woff, font.clone()] {
+        for _ in 0..1_000 {
+            let mut bytes = base.clone();
+            for _ in 0..1 + random.next(8) {
+                let at = random.next(bytes.len() as u64) as usize;
+                bytes[at] = random.next(256) as u8;
+            }
+            let _ = lilyframe_compiler::woff2::to_sfnt(&bytes);
+            let _ = lilyframe_compiler::woff::to_sfnt(&bytes);
+            if let Some(face) = lilyframe_compiler::truetype::TrueType::parse(&bytes) {
+                let _ = face.glyph(random.next(0x110000) as u32);
+            }
+        }
+    }
+    for _ in 0..200 {
+        let groups: Vec<(u32, u32, u32)> = (0..random.next(2_000))
+            .map(|_| {
+                let first = random.next(0x120000) as u32;
+                (first, first.saturating_add(random.next(0x120000) as u32), random.next(u32::MAX as u64) as u32)
+            })
+            .collect();
+        if let Some(face) = lilyframe_compiler::truetype::TrueType::parse(&font_with_groups(&groups)) {
+            for _ in 0..100 {
+                let _ = face.glyph(random.next(0x110000) as u32);
+            }
+        }
+    }
+    assert!(t.elapsed() < Duration::from_secs(30), "{:?}", t.elapsed());
+}

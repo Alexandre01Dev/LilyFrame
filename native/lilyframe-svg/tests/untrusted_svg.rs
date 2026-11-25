@@ -57,3 +57,45 @@ fn a_blur_of_any_deviation_is_drawn_in_bounded_time() {
         assert!(took < Duration::from_secs(5), "stdDeviation={deviation} took {took:?}");
     }
 }
+
+/// A small generator of the same numbers on every machine (Knuth's MMIX constants).
+struct Seeded(u64);
+
+impl Seeded {
+    fn next(&mut self, below: u64) -> u64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (self.0 >> 33) % below.max(1)
+    }
+}
+
+#[test]
+fn random_blurs_regions_and_depths_are_drawn_in_bounded_time() {
+    // Seeded: deviations of every size (and not numbers), filter regions far larger than the picture, shadows, groups
+    // nested around both depths, pictures from 1 to 256 pixels.
+    const DEVIATIONS: &[&str] = &["0", "0.01", "1", "3 0", "0 7", "50", "531", "532", "533", "1e4", "2e5", "1e12", "1e308", "-5", "inf", "NaN", "x"];
+    const REGIONS: &[&str] = &["", "x='-10%' y='-10%' width='120%' height='120%'", "x='-1e9' y='-1e9' width='2e9' height='2e9'", "filterUnits='userSpaceOnUse' x='-1e7' width='1e8' height='1e8'", "width='0' height='0'"];
+    let mut random = Seeded(2026_11_25);
+    for case in 0..120 {
+        let deviation = DEVIATIONS[random.next(DEVIATIONS.len() as u64) as usize];
+        let region = REGIONS[random.next(REGIONS.len() as u64) as usize];
+        let depth = [0, 10, 255, 256, 257, 2_046, 2_047, 5_000][random.next(8) as usize];
+        let size = 1 + random.next(256) as u32;
+        let effect = if random.next(2) == 0 {
+            format!("<feGaussianBlur stdDeviation='{deviation}'/>")
+        } else {
+            format!("<feDropShadow dx='3' dy='3' stdDeviation='{deviation}'/>")
+        };
+        let svg = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='{size}' height='{size}'><filter id='f' {region}>{effect}</filter>{}<rect width='{size}' height='{size}' fill='green' filter='url(#f)'/>{}</svg>",
+            "<g>".repeat(depth),
+            "</g>".repeat(depth)
+        );
+        let took = on_small_stack(move || {
+            let t = Instant::now();
+            let _ = lilyframe_svg::natural_size(&svg);
+            let _ = lilyframe_svg::render(&svg, size, size);
+            t.elapsed()
+        });
+        assert!(took < Duration::from_secs(5), "case {case} (stdDeviation {deviation}, {region}, {depth} groups, {size} px): {took:?}");
+    }
+}
