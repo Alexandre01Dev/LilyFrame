@@ -35,8 +35,30 @@ pub struct World {
     text: Vec<u8>,
     error: Vec<u8>,
     dom: *mut DomWorld,
+    /// What was compiled from its source with no code cache to use: its cache written once the page has run a while
+    /// (with the functions compiled meanwhile), or when the world ends.
+    uncached: Vec<Uncached>,
+    cache_hits: u32,
     isolate: v8::SharedIsolate,
 }
+
+/// A module or script compiled from its source without a code cache, its cache file to write.
+struct Uncached {
+    code: UncachedCode,
+    path: std::path::PathBuf,
+    /// What its seal names the source by (the source itself is not kept the seconds the cache waits).
+    id: crate::code_cache::SourceId,
+    compiled: Instant,
+}
+
+enum UncachedCode {
+    Module(v8::Global<v8::Module>),
+    Script(v8::Global<v8::UnboundScript>),
+}
+
+/// How long after a compile its code cache is taken: a page's start runs (and V8 compiles) most of what it will need
+/// in its first seconds; the cache then has those functions too, not only the outer ones.
+const CODE_CACHE_AFTER: Duration = Duration::from_secs(8);
 
 /// What callbacks find the world by.
 struct WorldSlot(*mut World);
@@ -397,23 +419,139 @@ fn origin<'s>(scope: &v8::PinScope<'s, '_>, name: &str, module: bool) -> v8::Scr
 /// context; None with an exception pending.
 fn evaluate<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String>, name: &str, module: bool) -> Option<v8::Local<'s, v8::Value>> {
     if !module {
-        let origin = origin(scope, name, false);
-        let script = v8::Script::compile(scope, code, Some(&origin))?;
+        let script = compile_script(scope, code, name)?;
         return script.run(scope);
     }
-    let m = compile_module(scope, code, name)?;
+    let m = compile_module(scope, code, name, None)?;
     m.instantiate_module(scope, resolve_module)?;
     m.evaluate(scope)
 }
 
-fn compile_module<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String>, name: &str) -> Option<v8::Local<'s, v8::Module>> {
+/// This V8's name in the code cache's files (src/code_cache.rs).
+fn engine_tag() -> &'static str {
+    static TAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TAG.get_or_init(|| format!("v8-{}", v8::V8::get_version()))
+}
+
+/// The code cache file of a source (its UTF-8 bytes when the caller has them) and what its seal names the source by;
+/// None when the cache is off, the source is too small for one, or `name`s one a page makes up (code_cache::cacheable).
+fn cache_file(scope: &v8::PinScope, code: v8::Local<v8::String>, bytes: Option<&[u8]>, module: bool, name: &str) -> Option<(std::path::PathBuf, crate::code_cache::SourceId)> {
+    // (A string of fewer UTF-16 units than a third of the threshold cannot have its bytes.)
+    if crate::code_cache::dir().is_none() || code.length() * 3 < crate::code_cache::MIN_SOURCE || !crate::code_cache::cacheable(name) {
+        return None;
+    }
+    let owned;
+    let b = match bytes {
+        Some(b) => b,
+        None => {
+            owned = code.to_rust_string_lossy(scope);
+            // A string with a lone surrogate gives U+FFFD as a real one would: two sources, one id. Neither is cached
+            // (V8 itself checks only a source's length against its cache).
+            if owned.contains('�') {
+                return None;
+            }
+            owned.as_bytes()
+        }
+    };
+    let path = crate::code_cache::path(engine_tag(), b, module)?;
+    let id = crate::code_cache::source_id(&path, b)?;
+    Some((path, id))
+}
+
+/// After a compile through the cache: a cache file V8 refused forgotten, and the code compiled from its source kept for
+/// its cache to be written (`write_code_caches`).
+fn after_compile(scope: &v8::PinScope, file: Option<(std::path::PathBuf, crate::code_cache::SourceId)>, had: Option<usize>, used: bool, code: UncachedCode) {
+    let Some((path, id)) = file else { return };
+    if used {
+        crate::code_cache::trace("hit", &path, had.unwrap_or(0));
+        world(scope).cache_hits += 1;
+        return;
+    }
+    if had.is_some() {
+        crate::code_cache::trace("refused by V8", &path, had.unwrap_or(0));
+        crate::code_cache::forget(&path);
+    } else {
+        crate::code_cache::trace("miss", &path, 0);
+    }
+    world(scope).uncached.push(Uncached { code, path, id, compiled: Instant::now() });
+}
+
+/// A classic script compiled, from its code cache when it has one V8 takes.
+fn compile_script<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String>, name: &str) -> Option<v8::Local<'s, v8::Script>> {
+    use v8::script_compiler::{CachedData, CompileOptions, NoCacheReason, Source};
+    let origin = origin(scope, name, false);
+    let path = cache_file(scope, code, None, false, name);
+    let cached = path.as_ref().and_then(|(p, id)| crate::code_cache::load(p, engine_tag(), false, id));
+    let had = cached.as_ref().map(Vec::len);
+    let (script, used) = match &cached {
+        Some(data) => {
+            let mut source = Source::new_with_cached_data(code, Some(&origin), CachedData::new(data));
+            let s = v8::script_compiler::compile(scope, &mut source, CompileOptions::ConsumeCodeCache, NoCacheReason::NoReason)?;
+            (s, !source.get_cached_data().is_some_and(|c| c.rejected()))
+        }
+        None => {
+            let mut source = Source::new(code, Some(&origin));
+            (v8::script_compiler::compile(scope, &mut source, CompileOptions::NoCompileOptions, NoCacheReason::NoReason)?, false)
+        }
+    };
+    let unbound = v8::Global::new(scope, script.get_unbound_script(scope));
+    after_compile(scope, path, had, used, UncachedCode::Script(unbound));
+    Some(script)
+}
+
+/// A module compiled, from its code cache when it has one V8 takes (`bytes`: its source's, when the caller has them).
+fn compile_module<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String>, name: &str, bytes: Option<&[u8]>) -> Option<v8::Local<'s, v8::Module>> {
+    use v8::script_compiler::{CachedData, CompileOptions, NoCacheReason, Source};
     let origin = origin(scope, name, true);
-    let mut source = v8::script_compiler::Source::new(code, Some(&origin));
-    let m = v8::script_compiler::compile_module(scope, &mut source)?;
+    let path = cache_file(scope, code, bytes, true, name);
+    let cached = path.as_ref().and_then(|(p, id)| crate::code_cache::load(p, engine_tag(), true, id));
+    let had = cached.as_ref().map(Vec::len);
+    let (m, used) = match &cached {
+        Some(data) => {
+            let mut source = Source::new_with_cached_data(code, Some(&origin), CachedData::new(data));
+            let m = v8::script_compiler::compile_module2(scope, &mut source, CompileOptions::ConsumeCodeCache, NoCacheReason::NoReason)?;
+            (m, !source.get_cached_data().is_some_and(|c| c.rejected()))
+        }
+        None => {
+            let mut source = Source::new(code, Some(&origin));
+            (v8::script_compiler::compile_module(scope, &mut source)?, false)
+        }
+    };
+    after_compile(scope, path, had, used, UncachedCode::Module(v8::Global::new(scope, m)));
     let w = world(scope);
     w.module_names.insert(m.get_identity_hash().get(), name.to_string());
     w.modules.insert(name.to_string(), v8::Global::new(scope, m));
     Some(m)
+}
+
+/// Writes the code caches of what was compiled from its source `CODE_CACHE_AFTER` ago (all of them with `all`, and
+/// then before returning: the world ends), each on a thread of its own otherwise (the page goes on).
+fn write_code_caches(scope: &v8::PinScope, all: bool) {
+    let w = world(scope);
+    if w.uncached.is_empty() {
+        return;
+    }
+    let now = Instant::now();
+    let due: Vec<Uncached>;
+    (due, w.uncached) = std::mem::take(&mut w.uncached).into_iter().partition(|u| all || now.duration_since(u.compiled) >= CODE_CACHE_AFTER);
+    for u in due {
+        let data = match &u.code {
+            UncachedCode::Module(m) => v8::Local::new(scope, m).get_unbound_module_script(scope).create_code_cache(),
+            UncachedCode::Script(s) => v8::Local::new(scope, s).create_code_cache(),
+        };
+        let Some(data) = data else { continue };
+        let bytes = data.to_vec();
+        let module = matches!(u.code, UncachedCode::Module(_));
+        let (path, id) = (u.path, u.id);
+        let write = move || {
+            crate::code_cache::store(&path, engine_tag(), module, &id, &bytes);
+        };
+        if all {
+            write();
+        } else {
+            std::thread::spawn(write);
+        }
+    }
 }
 
 /// A specifier as a module's name: the DOM's __lily_resolve(specifier, base) (its import map, URLs); without it, a
@@ -477,7 +615,7 @@ fn load_module<'s>(scope: &mut v8::PinScope<'s, '_>, name: &str) -> Option<v8::L
         return None;
     };
     let code = utf8(scope, source.as_bytes());
-    compile_module(scope, code, name)
+    compile_module(scope, code, name, Some(source.as_bytes()))
 }
 
 fn throw_reference_error(scope: &v8::PinScope, message: &str) {
@@ -950,6 +1088,98 @@ fn set_shadow(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: 
     unsafe { dom::lfdom_set_shadow(dom_of(scope), host, root) };
 }
 
+/// __dom.crypto(op, ...args), as dombind.c's: Web Crypto's native side for this world (src/crypto). A string argument
+/// gives its UTF-8, a typed array its bytes (copied, then wiped); the result is an array of ArrayBuffers ("uuid": of one
+/// string), or the "Name:message" string of the DOMException to throw. Nothing of the page runs meanwhile: only
+/// primitives are converted, the array is made with its elements.
+fn crypto_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let op = if args.length() > 0 && args.get(0).is_string() { args.get(0).to_rust_string_lossy(scope) } else { String::new() };
+    if op == "fill" {
+        crypto_fill(scope, &args, rv);
+        return;
+    }
+    let mut owned: Vec<crate::crypto::Secret> = Vec::new();
+    for i in 0..args.length().min(8) {
+        let v = args.get(i);
+        if v.is_undefined() || v.is_null() {
+            owned.push(crate::crypto::Secret::default());
+        } else if let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(v) {
+            let mut bytes = crate::crypto::Secret::zeroed(view.byte_length());
+            view.copy_contents(&mut bytes);
+            owned.push(bytes);
+        } else if v.is_string() || v.is_number() || v.is_boolean() {
+            match v.to_string(scope) {
+                Some(text) => owned.push(crate::crypto::Secret::new(text.to_rust_string_lossy(scope).into_bytes())),
+                None => return,
+            }
+        } else {
+            rv.set(utf8(scope, b"TypeError:crypto: an argument is neither a string nor a typed array").into());
+            return;
+        }
+    }
+    let list: Vec<&[u8]> = owned.iter().map(|b| &b[..]).collect();
+    let owner = world(scope) as *mut World as usize;
+    let (status, out) = crate::crypto::run(owner, &list);
+    if status != 0 {
+        rv.set(utf8(scope, &out[0]).into());
+        return;
+    }
+    let items: Vec<v8::Local<v8::Value>> = out
+        .iter()
+        .map(|o| {
+            if op == "uuid" {
+                utf8(scope, &o[..]).into()
+            } else {
+                let store = v8::ArrayBuffer::new_backing_store_from_vec(o.to_vec()).make_shared();
+                v8::ArrayBuffer::with_backing_store(scope, &store).into()
+            }
+        })
+        .collect();
+    rv.set(v8::Array::new_with_elements(scope, &items).into());
+}
+
+/// getRandomValues: the typed array's own memory filled by the system's CSPRNG, its type, buffer, offset and length
+/// read from its internal slots (not from getters a page may replace); undefined, or "Name:message".
+fn crypto_fill(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let v = args.get(1);
+    let fail = |scope: &mut v8::PinScope, rv: &mut v8::ReturnValue<v8::Value>, text: &str| rv.set(utf8(scope, text.as_bytes()).into());
+    let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(v) else {
+        return fail(scope, &mut rv, "TypeError:The argument is not an ArrayBufferView.");
+    };
+    let integer = v.is_int8_array()
+        || v.is_uint8_array()
+        || v.is_uint8_clamped_array()
+        || v.is_int16_array()
+        || v.is_uint16_array()
+        || v.is_int32_array()
+        || v.is_uint32_array()
+        || v.is_big_int64_array()
+        || v.is_big_uint64_array();
+    if !integer {
+        return fail(scope, &mut rv, "TypeMismatchError:The array is not an integer typed array.");
+    }
+    let Some(buffer) = view.buffer(scope) else {
+        return fail(scope, &mut rv, "OperationError:The array has no buffer.");
+    };
+    if buffer.was_detached() {
+        return fail(scope, &mut rv, "TypeError:The array's buffer is detached.");
+    }
+    if buffer.get_backing_store().is_shared() {
+        return fail(scope, &mut rv, "TypeError:The array's buffer is shared.");
+    }
+    let n = view.byte_length();
+    let p = view.data() as *mut u8;
+    if n > 0 && p.is_null() {
+        return fail(scope, &mut rv, "OperationError:The array has no memory.");
+    }
+    // SAFETY: the view's own bytes, alive while it is (it is an argument of this call); nothing runs meanwhile.
+    let out: &mut [u8] = if n == 0 { &mut [] } else { unsafe { std::slice::from_raw_parts_mut(p, n) } };
+    match crate::crypto::fill(out) {
+        Ok(()) => rv.set_undefined(),
+        Err((name, message)) => fail(scope, &mut rv, &format!("{name}:{message}")),
+    }
+}
+
 /// Puts __dom on the current context's global object (the DOM's script takes it and deletes it).
 fn install_dom(scope: &mut v8::PinScope) {
     let object = v8::Object::new(scope);
@@ -968,7 +1198,7 @@ fn install_dom(scope: &mut v8::PinScope) {
         "streamFree" => stream_free, "streamNoShadowHosts" => stream_no_shadow_hosts, "templateHost" => template_host,
         "parseDocument" => parse_document, "setQuirks" => set_quirks, "setHostId" => set_host_id, "hostId" => host_id,
         "byHostId" => by_host_id, "setRecording" => set_recording, "takeRecords" => take_records, "version" => version,
-        "elements" => elements);
+        "elements" => elements, "crypto" => crypto_call);
     let global = scope.get_current_context().global(scope);
     let k = utf8(scope, b"__dom");
     global.set(scope, k.into(), object.into());
@@ -1021,6 +1251,8 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
         text: vec![0],
         error: vec![0],
         dom: std::ptr::null_mut(),
+        uncached: Vec::new(),
+        cache_hits: 0,
         isolate: shared,
     }));
     let world = unsafe { &mut *w };
@@ -1043,6 +1275,13 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
 pub unsafe fn lilyjs_free(js: *mut Lfjs) {
     if js.is_null() {
         return;
+    }
+    // The code caches not written yet: now, before the world goes.
+    if !unsafe { &*(js as *mut World) }.uncached.is_empty() {
+        entry(js, |_, tc| {
+            write_code_caches(tc, true);
+            LFJS_OK
+        });
     }
     let w = unsafe { Box::from_raw(js as *mut World) };
     let dom = w.dom;
@@ -1067,7 +1306,12 @@ fn entry(js: *mut Lfjs, f: impl FnOnce(&mut World, &mut v8::PinnedRef<'_, v8::Tr
         let scope = &mut v8::ContextScope::new(hs, context);
         v8::tc_scope!(let tc, scope);
         let w = world(tc);
-        f(w, tc)
+        let status = f(w, tc);
+        // (The host's own entry, not one made from inside it: the code caches due written.)
+        if world(tc).depth == 1 {
+            write_code_caches(tc, false);
+        }
+        status
     };
     let w = unsafe { &mut *(js as *mut World) };
     if leave(w) && status != LFJS_OK {
@@ -1190,8 +1434,9 @@ pub unsafe fn lilyjs_run_bytecode(_js: *mut Lfjs, _data: *const u8, _length: usi
     LFJS_BAD_BYTECODE
 }
 
-pub unsafe fn lilyjs_bytecode_hits(_js: *mut Lfjs) -> u32 {
-    0
+/// The scripts and modules compiled from their code cache (V8's counterpart of QuickJS's bytecode run).
+pub unsafe fn lilyjs_bytecode_hits(js: *mut Lfjs) -> u32 {
+    unsafe { (*(js as *mut World)).cache_hits }
 }
 
 pub unsafe fn lilyjs_set_dom_bytecode(_js: *mut Lfjs, _data: *const u8, _length: usize) {}

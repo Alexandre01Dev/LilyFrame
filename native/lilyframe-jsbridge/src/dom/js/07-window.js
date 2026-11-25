@@ -652,7 +652,7 @@
     static canParse(url, base) { try { new URL(url, base); return true; } catch { return false; } }
     static parse(url, base) { try { return new URL(url, base); } catch { return null; } }
     static createObjectURL(blob) {
-      const id = 'blob:' + G.location.origin + '/' + G.crypto.randomUUID();
+      const id = 'blob:' + G.location.origin + '/' + systemUUID();
       blobURLs.set(id, blob);
       return id;
     }
@@ -1136,7 +1136,7 @@
     if (body instanceof ArrayBuffer) return { bytes: new Uint8Array(body.slice(0)), type: null };
     if (ArrayBuffer.isView(body)) return { bytes: new Uint8Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength)), type: null };
     if (body instanceof FormData) {
-      const boundary = '----LilyFrameFormBoundary' + Math.random().toString(36).slice(2);
+      const boundary = '----LilyFrameFormBoundary' + systemUUID();
       let text = '';
       for (const [k, v] of body) {
         text += `--${boundary}\r\nContent-Disposition: form-data; name="${k}"`;
@@ -2257,23 +2257,65 @@
     memory: { get: () => ({ usedJSHeapSize: 0, totalJSHeapSize: 0, jsHeapSizeLimit: 0 }) },
   });
 
+  // crypto.getRandomValues and crypto.randomUUID: the system's CSPRNG only (src/crypto: BCryptGenRandom on Windows,
+  // CCRandomGenerateBytes on macOS, /dev/urandom elsewhere), through __dom.crypto, which fills the array's own memory
+  // (its internal slots, natively) and makes the UUID's string. No other source, no fallback. A page may replace any
+  // built-in: what is called here was taken now, before any page script runs, and nothing here reads a getter, a global
+  // or a prototype method of the page's at call time.
+  const cryptoApply = Reflect.apply;
+  const intrinsicGetter = (o, k) => Object.getOwnPropertyDescriptor(o, k).get;
+  const typedArrayTag = intrinsicGetter(Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag);
+  const typedArrayBuffer = intrinsicGetter(Object.getPrototypeOf(Uint8Array.prototype), 'buffer');
+  const typedArrayOffset = intrinsicGetter(Object.getPrototypeOf(Uint8Array.prototype), 'byteOffset');
+  const typedArrayLength = intrinsicGetter(Object.getPrototypeOf(Uint8Array.prototype), 'byteLength');
+  const dataViewLength = intrinsicGetter(DataView.prototype, 'byteLength');
+  const sharedBufferLength = typeof SharedArrayBuffer === 'function' ? intrinsicGetter(SharedArrayBuffer.prototype, 'byteLength') : null;
+  const stringIndexOf = String.prototype.indexOf;
+  const stringSlice = String.prototype.slice;
+  const systemCrypto = N.crypto;
+  const RANDOM_TYPES = Object.freeze(Object.assign(Object.create(null), {
+    Int8Array: true, Uint8Array: true, Uint8ClampedArray: true, Int16Array: true, Uint16Array: true, Int32Array: true,
+    Uint32Array: true, BigInt64Array: true, BigUint64Array: true,
+  }));
+  // The native side's "Name:message", as the exception it names.
+  function systemFailure(r) {
+    const i = cryptoApply(stringIndexOf, r, [':']);
+    const name = cryptoApply(stringSlice, r, [0, i]), message = cryptoApply(stringSlice, r, [i + 1]);
+    return name === 'TypeError' ? new TypeError(message) : fail(name, message);
+  }
+  // A version 4 UUID from the system's CSPRNG (blob: URLs and form boundaries take it here, not from window.crypto).
+  function systemUUID() {
+    const r = cryptoApply(systemCrypto, N, ['uuid']);
+    if (typeof r === 'string') throw systemFailure(r);
+    const uuid = r[0];
+    if (typeof uuid !== 'string' || uuid.length !== 36) throw fail('OperationError', 'The system gave no UUID.');
+    return uuid;
+  }
   const cryptoObject = {
     getRandomValues(array) {
-      if (!ArrayBuffer.isView(array) || array instanceof Float32Array || array instanceof Float64Array || array instanceof DataView)
-        throw fail('TypeMismatchError', 'The array is not an integer typed array.');
-      if (array.byteLength > 65536) throw fail('QuotaExceededError', 'At most 65536 bytes at a time.');
-      const bytes = new Uint8Array(array.buffer, array.byteOffset, array.byteLength);
-      const host = hostCall('random', String(bytes.length));
-      if (typeof host === 'string' && host.length === bytes.length * 2) for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(host.substr(i * 2, 2), 16);
-      else for (let i = 0; i < bytes.length; i++) bytes[i] = (Math.random() * 256) | 0;
+      if (arguments.length < 1) throw new TypeError("Failed to execute 'getRandomValues' on 'Crypto': 1 argument required, but only 0 present.");
+      const tag = array !== null && typeof array === 'object' ? cryptoApply(typedArrayTag, array, []) : undefined;
+      if (tag === undefined) {
+        let view = false;
+        try { cryptoApply(dataViewLength, array, []); view = true; } catch { /* not a DataView */ }
+        if (!view) throw new TypeError("Failed to execute 'getRandomValues' on 'Crypto': parameter 1 is not of type 'ArrayBufferView'.");
+        throw fail('TypeMismatchError', "The provided ArrayBufferView is of type 'DataView', which is not an integer array type.");
+      }
+      if (!(tag in RANDOM_TYPES)) throw fail('TypeMismatchError', `The provided ArrayBufferView is of type '${tag}', which is not an integer array type.`);
+      if (sharedBufferLength) {
+        let shared = false;
+        try { cryptoApply(sharedBufferLength, cryptoApply(typedArrayBuffer, array, []), []); shared = true; } catch { /* not shared */ }
+        // As WebIDL's ArrayBufferView without [AllowShared].
+        if (shared) throw new TypeError("Failed to execute 'getRandomValues' on 'Crypto': The provided ArrayBufferView value must not be shared.");
+      }
+      // Its type, offset and length by the intrinsic getters (they follow a resizable buffer; QuickJS's internal length
+      // does not), checked natively against its internal slots and its buffer as it is now; the quota natively.
+      const r = cryptoApply(systemCrypto, N, ['fill', array, tag, cryptoApply(typedArrayOffset, array, []), cryptoApply(typedArrayLength, array, [])]);
+      if (r !== undefined) throw systemFailure(r);
       return array;
     },
     randomUUID() {
-      const b = cryptoObject.getRandomValues(new Uint8Array(16));
-      b[6] = (b[6] & 0x0f) | 0x40;
-      b[8] = (b[8] & 0x3f) | 0x80;
-      const h = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
-      return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+      return systemUUID();
     },
   };
 

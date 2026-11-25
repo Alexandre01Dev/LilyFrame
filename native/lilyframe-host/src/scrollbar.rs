@@ -50,6 +50,12 @@ pub struct ScrollbarStyle {
 }
 
 impl ScrollbarStyle {
+    /// The gutter of this look's thin bar (`scrollbar-width: thin`): 10 px, as Edge 158 draws it on Windows 11; an
+    /// overlay bar (no gutter) stays one. The C# host's `LilyScrollbarStyle.Thin().Gutter`.
+    pub fn thin_gutter(&self) -> f32 {
+        if self.gutter > 0.0 { 10.0 } else { 0.0 }
+    }
+
     fn base(kind: ScrollbarKind) -> Self {
         Self {
             kind,
