@@ -422,20 +422,26 @@ fn a_pump_gives_the_host_its_turn_after_its_slice_and_an_idle_callbacks_time_run
     let w = World::new();
     w.call("__lily_load", PAGE);
     w.call("__lily_run", "");
-    // Three tasks of 30 ms each (window.postMessage: how VS Code yields to the browser): a pump stops after the second
-    // (60 ms, past its 50 ms slice) and says it is due again at once, so the host draws a frame; the next runs the third.
+    // Three tasks of 60 ms each (window.postMessage: how VS Code yields to the browser): each is past the 50 ms slice
+    // alone, by the clock the pump reads too, so every pump runs one and says it is due again at once while some are
+    // left (the host draws a frame between them), whatever Date.now's step (15.6 ms on Windows) or a preemption adds.
+    // (Tasks shorter than the slice made the count per pump depend on the machine's load.)
     w.eval(
-        "var ran = []; addEventListener('message', (e) => { const end = Date.now() + 30; while (Date.now() < end) {} ran.push(e.data); });
+        "var ran = []; addEventListener('message', (e) => { const end = Date.now() + 60; while (Date.now() < end) {} ran.push(e.data); });
          postMessage(1, '*'); postMessage(2, '*'); postMessage(3, '*');",
     );
+    assert_eq!(w.call("__lily_pump", "5"), "5");
+    assert_eq!(w.eval("ran.join()"), "1");
     assert_eq!(w.call("__lily_pump", "5"), "5");
     assert_eq!(w.eval("ran.join()"), "1,2");
     assert_eq!(w.call("__lily_pump", "5"), "");
     assert_eq!(w.eval("ran.join()"), "1,2,3");
-    // An idle callback's time remaining falls as real time passes (a loop working while it lasts stops, and asks again).
+    // An idle callback's time remaining is at most its 10 ms period and falls to 0 once that much real time has passed
+    // (a loop working while it lasts stops, and asks again). Bounds only: a clock step between the period's start and the
+    // first question may already have used it up.
     w.eval(
-        "var left = []; requestIdleCallback((d) => { left.push(d.timeRemaining() > 0); const end = Date.now() + 15;
-                                                    while (Date.now() < end) {} left.push(d.timeRemaining()); });",
+        "var left = []; requestIdleCallback((d) => { const first = d.timeRemaining(); left.push(first >= 0 && first <= 10);
+                                                    const end = Date.now() + 15; while (Date.now() < end) {} left.push(d.timeRemaining()); });",
     );
     w.call("__lily_pump", "10");
     assert_eq!(w.eval("left.join()"), "true,0");
