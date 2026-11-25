@@ -41,7 +41,61 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyMathFont.cs` (OpenType MATH) | `math_font.rs` | ported |
 | `LilyMathOperators.cs`, `.Data.cs` | `math_operators.rs`, `math_operators_data.rs` (generated from the same measurements, `gen-operators.js`) | ported |
 
-## Checked (with the C# host's `lf-lily-host-gaps`: a table's anonymous objects, broken images, phrasing defaults)
+## Checked (document ABI 44 sent, with the C# host's `lf-lily-hosts-abi44` f43e9f52)
+
+- Written here first, then the C#: `paint::apply_multicol` / `ApplyMulticol` (columns, column-count, column-width,
+  column-fill, column-span, column-rule and its longhands, break-*, page-break-*: Blink's parsing, widths bounded at
+  1e9), `finish::multicol_of` / `MulticolOf` and `node.multicol` / `LilyNode.Multicol`, `column-gap: normal` as 1em in a
+  block container with a count or a width (`column_gap_normal` / `ColumnGapNormal`), bundle prop MULTICOL (51, after
+  MATH), the restyle's display patch for a changed record.
+- Against LilyFrameDesktop of the C# branch (`compile_site --like-csharp`): a page of every case (counts, widths, fill,
+  each rule style, span, breaks, a :hover and a media query changing the columns), the ABI 41/43 case page, bs5-album,
+  h5up-stellar (columns in its CSS), h5up-editorial: NODE, STAT and MDIA identical.
+- Tests: `tests/multicol.rs` (the C# `MulticolTests`, the same cases).
+
+## Checked (document ABIs 41 and 43 sent, with the C# host's `lf-lily-hosts-abi43` 007a6bb4)
+
+- Written here first, then the C# (H4: compiler-rs is the implementation, the C# its copy): `values::box_length` /
+  `BoxLength` (calc() of px and % as `UiLength::Calc`, floats; sizes, limits, flex basis, gaps, padding, margins,
+  insets; never text-indent, vertical-align, contain-intrinsic-size; a part a float cannot hold refused),
+  `values::length_parts` / `LengthParts` (shorthands split outside parentheses), `build::text_wrap_of` / `TextWrapOf`
+  (text flags bits 0 to 3; `word-wrap` renamed `overflow-wrap` in `apply`, as one property), `paint::unicode_bidi` /
+  `UnicodeBidiOf` and `finish::inline_box_only` / `InlineBoxOnly` (bits 4 to 6 on an inline box only), Blink 158's bidi
+  rules in `ua.rs` (both sheets the same text), `CssTransform::to_ui` / `ToUi` keeping the identity,
+  `motion::interpolate_transform` / `LilyTransitionRunner.Interpolate` none only between two nones, the outline's
+  `UiPaintFlags::Outline` beside `node.outline`, `states::changes` / `Changes` (paint flags under RGBA, text flags under
+  CONTENT).
+- Against LilyFrameDesktop of 007a6bb4 (`compile_site --like-csharp`): a page of every case (calc() in each property
+  and shorthand, the text flags, every unicode-bidi source, identity transforms, outlines, :hover, :focus, a media
+  query, an animation of scale(1)), bs5-album, bulma-landing, h5up-editorial: NODE, STAT and MDIA identical. agency and
+  bootstrap-cheatsheet: NODE identical, STAT and MDIA differ by FLAGS bit 32 as before (the same report on LilyFrame main
+  against FrogEngine master). `restyle_props`: the case page, bulma, h5up-e and mdl as on main (prop 7, a hidden field's
+  value, on bulma-forum and the two h5up-editorial pages only, as on main).
+- Tests: `tests/abi41_43.rs` (the C# `Abi41And43Tests`, the same cases), `compiler::states::tests`.
+
+## Checked before (with the C# host's `lf-lily-depth-bounds`: untrusted depths and fonts, audit of 2026-11-25 E5, E6, E7, M11)
+
+- The parser nests the tree no deeper than Chromium's 512 (`html::MAX_DEPTH`, html_construction_site.h): past it an
+  element goes to the current node's parent (`html::parent_for`), html and body counted when implied; the XHTML
+  reader the same. `build` keeps a small frame a level (`build_open` and `build_close` own the element's work, their
+  values in a box: 14 KiB a level before, 70 nested divs overflowed 1 MiB), `build_math` likewise, past 1,024 below the
+  root (a tree scripts made) nothing is built (`TOO_DEEP`); `patch` works from a list; MathML's `space_like` and
+  `core_operator` stop at that depth; `text_content` walks a stack.
+- Selectors (`selector::MAX_NESTING`) and rules (`css_parser::MAX_NESTING`) nest at most 64: a deeper selector is
+  invalid (a forgiving :is() drops it), a deeper block dropped.
+- Costs that grew with a list of siblings: `selector::matches` made the element's sibling lists for every
+  pseudo-class (10,000 sibling divs: 3.4 s, now 0.28 s); `ancestor_keys` stopped at a sibling combinator (the MathML
+  sheet's `… > mprescripts ~ :nth-child(even)` was tried on every element).
+- Fonts: a WOFF decodes to at most 30 MiB and 100 times its file (`woff::decoded_limit`), `zlib` stops at its limit,
+  the cache keeps 256 MiB (`woff::trim_cache`, the fonts used longest ago out first; the C#'s Woff.TrimCache), a
+  format 12 cmap is looked up by halving (`truetype::CharacterMap`, the same in lilyframe-host and lilyframe-svg).
+- Measured on a thread of 1 MiB (`examples/depth_probe`): 100,000 nested divs compile in 3.6 s, restyle and write in
+  15.6 s; spans 21.9 s; tables (500,000 nodes) 70 s; lists 89 s; svg 1.8 s. MathML stays slow past the parser's depth
+  (10,000 nested mrow: 119 s, its rows' children checked again at each level): open.
+- Tests: `tests/untrusted_depth.rs`, `tests/untrusted_fonts.rs` (the C# UntrustedDepthTests, UntrustedFontTests).
+  `examples/restyle_props` unchanged (171 pages, no tree differs, the 33 hidden fields).
+
+## Checked before (with the C# host's `lf-lily-host-gaps`: a table's anonymous objects, broken images, phrasing defaults)
 
 - White space alone directly in a table, a row group or a row (`build::table_white_space`): no box unless a text is
   before it, floats, absolutes and hidden boxes passed over, a line break counting where breaks are kept; the texts of

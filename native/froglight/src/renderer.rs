@@ -394,6 +394,26 @@ impl Renderer {
                     }
                 }
             }
+            // An isolated layer in a mask layer's masked part (a clip-path's content): its picture is multiplied into the
+            // mask, and must clear it wherever the content shows nothing, so it covers the mask's own items as well. Its
+            // items' bounds alone left the rest of the shape showing the mask (white): a box drawing only some of its
+            // borders (VsCompiled's connected editor tab, its right border only: a picture 5 px wide on a tab's mask).
+            if layers[l].isolated && drawn > 0 {
+                let begin = layers[l].begin;
+                let owner = (0..layers.len())
+                    .filter(|&k| k != l && layers[k].begin < begin && layers[k].end.is_some_and(|end| end > begin))
+                    .filter(|&k| layers[k].mask_at.is_some_and(|at| at < begin))
+                    .max_by_key(|&k| layers[k].begin);
+                if let Some(owner) = owner {
+                    let (from, to) = (layers[owner].begin + 1, layers[owner].mask_at.unwrap_or(0));
+                    for i in from..to {
+                        let r = bounds[i];
+                        if !items[i].kind.is_layer_mark() && r.w > 0.0 && r.h > 0.0 {
+                            (x0, y0, x1, y1) = (x0.min(r.x), y0.min(r.y), x1.max(r.right()), y1.max(r.bottom()));
+                        }
+                    }
+                }
+            }
             if drawn == 0 {
                 layers[l].mode = LayerMode::Skip;
                 continue;

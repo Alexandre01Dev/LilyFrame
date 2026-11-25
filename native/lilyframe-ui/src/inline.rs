@@ -213,8 +213,11 @@ fn align(
         VerticalAlign::TextBottom => descent - em.descent,
         // Its middle at the parent's baseline plus half its x-height (half its font size).
         VerticalAlign::Middle => em.size / 4.0 - (ascent - descent) / 2.0,
-        VerticalAlign::Length(length) => length,
-        VerticalAlign::Percent(percent) => percent / 100.0 * line_height,
+        // Within Chromium's layout unit, which saturates there (`LAYOUT_UNIT_MAX`).
+        VerticalAlign::Length(length) => length.clamp(-crate::flex::LAYOUT_UNIT_MAX, crate::flex::LAYOUT_UNIT_MAX),
+        VerticalAlign::Percent(percent) => {
+            (percent / 100.0 * line_height).clamp(-crate::flex::LAYOUT_UNIT_MAX, crate::flex::LAYOUT_UNIT_MAX)
+        }
         VerticalAlign::Top => {
             return Place {
                 shift: 0.0,
@@ -300,6 +303,76 @@ enum Held {
     Open { node: u32, x: f64, baseline: f64, width: f64 },
     Close { node: u32, x: f64, baseline: f64, width: f64 },
     Break { node: u32, x: f64, baseline: f64 },
+}
+
+/// A word at a right-to-left level as it is painted, left to right: its clusters (a character and the marks, joiners and
+/// selectors that hold to it) in reverse order, each cluster's own order kept, and the characters with a mirrored glyph
+/// (UAX #9 rule L4: brackets, guillemets) swapped for their mirror. HarfBuzz hands a right-to-left run's glyphs in this
+/// visual order (Chromium's `ShapeResult`); the core places a word's characters left to right, so it is given them so
+/// (`صحيفة`, its contextual forms from the compiler, reads right to left as Edge 158 draws it).
+fn visual_word(text: &str) -> String {
+    let mut clusters: Vec<&str> = Vec::new();
+    let mut start = 0;
+    let mut last: Option<char> = None;
+    for (index, c) in text.char_indices() {
+        if index > 0 && !holds_to_previous(c) && last != Some('\u{200D}') {
+            clusters.push(&text[start..index]);
+            start = index;
+        }
+        last = Some(c);
+    }
+    clusters.push(&text[start..]);
+    clusters.iter().rev().flat_map(|cluster| cluster.chars()).map(mirrored).collect()
+}
+
+/// A character that belongs to the cluster of the one before it: a combining mark (Latin, Hebrew, Arabic, Syriac,
+/// diacritics for symbols), a joiner, a variation selector.
+fn holds_to_previous(c: char) -> bool {
+    matches!(c as u32,
+        0x0300..=0x036F
+            | 0x0483..=0x0489
+            | 0x0591..=0x05BD
+            | 0x05BF
+            | 0x05C1..=0x05C2
+            | 0x05C4..=0x05C5
+            | 0x05C7
+            | 0x0610..=0x061A
+            | 0x064B..=0x065F
+            | 0x0670
+            | 0x06D6..=0x06DC
+            | 0x06DF..=0x06E4
+            | 0x06E7..=0x06E8
+            | 0x06EA..=0x06ED
+            | 0x0711
+            | 0x0730..=0x074A
+            | 0x08CA..=0x08E1
+            | 0x08E3..=0x08FF
+            | 0x1AB0..=0x1AFF
+            | 0x1DC0..=0x1DFF
+            | 0x200C..=0x200D
+            | 0x20D0..=0x20FF
+            | 0xFE00..=0xFE0F
+            | 0xFE20..=0xFE2F
+            | 0xE0100..=0xE01EF)
+}
+
+/// The mirror of a bidi-mirrored character (BidiMirroring.txt's common pairs), the character itself otherwise.
+fn mirrored(c: char) -> char {
+    match c {
+        '(' => ')',
+        ')' => '(',
+        '[' => ']',
+        ']' => '[',
+        '{' => '}',
+        '}' => '{',
+        '<' => '>',
+        '>' => '<',
+        '«' => '»',
+        '»' => '«',
+        '‹' => '›',
+        '›' => '‹',
+        _ => c,
+    }
 }
 
 /// A line's unit for the bidi algorithm: a word or an atomic inline, the white space between two pieces (`piece`
@@ -454,6 +527,8 @@ impl BidiSink<'_> {
                 .iter()
                 .any(|unit| unit.level != self.paragraph || matches!(unit.class, Class::R | Class::Al | Class::An));
         let mut order: Vec<usize> = Vec::new();
+        // The held words at an odd (right-to-left) level: given in visual order (`visual_word`).
+        let mut right_to_left = vec![false; held.len()];
         if reorders && !units.is_empty() {
             let classes: Vec<Class> = units.iter().map(|unit| unit.class).collect();
             let embedding: Vec<u8> = units.iter().map(|unit| unit.level).collect();
@@ -468,6 +543,11 @@ impl BidiSink<'_> {
                     next = *level;
                 }
             }
+            for (unit, &level) in units.iter().zip(&levels) {
+                if let Some(piece) = unit.piece {
+                    right_to_left[piece] = level % 2 == 1;
+                }
+            }
             bidi::visual_order(&levels, &mut order);
             if self.paragraph % 2 == 1 {
                 order.reverse();
@@ -475,8 +555,13 @@ impl BidiSink<'_> {
         }
         // A line the algorithm leaves in its order is given as it was laid out.
         if order.iter().enumerate().all(|(at, &unit)| at == unit) {
-            for piece in held {
-                self.give(piece);
+            for (index, piece) in held.into_iter().enumerate() {
+                match piece {
+                    Held::Word { node, text, x, width, baseline } if right_to_left[index] => {
+                        self.inner.word(node, &visual_word(&text), x, width, baseline)
+                    }
+                    piece => self.give(piece),
+                }
             }
             return;
         }
@@ -518,11 +603,17 @@ impl BidiSink<'_> {
                     cursor += width;
                 }
             }
-            match units[unit].piece.map(|piece| &held[piece]) {
-                Some(Held::Word { node, text, width, baseline, .. }) => {
-                    self.inner.word(*node, text, cursor, *width, *baseline);
+            match units[unit].piece.map(|piece| (piece, &held[piece])) {
+                Some((piece, Held::Word { node, text, width, baseline, .. })) => {
+                    if right_to_left[piece] {
+                        self.inner.word(*node, &visual_word(text), cursor, *width, *baseline);
+                    } else {
+                        self.inner.word(*node, text, cursor, *width, *baseline);
+                    }
                 }
-                Some(Held::Atomic { node, top, width, .. }) => self.inner.atomic_sized(*node, cursor, *top, *width),
+                Some((_, Held::Atomic { node, top, width, .. })) => {
+                    self.inner.atomic_sized(*node, cursor, *top, *width)
+                }
                 _ => {}
             }
             cursor += units[unit].width;

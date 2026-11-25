@@ -296,7 +296,17 @@ struct Counting<'a, S: PaintSink> {
     /// 65 535 columns fills them alone: without this, 5 000 containers of one such block would draw 3e8 rules. Within it
     /// the display list stays as large as the document (audit of ABI 44, A1).
     rules: usize,
+    /// The fragments whose background and border the display list may still draw (multicol step 2c): four for each
+    /// of the document's live nodes and `FRAGMENTS_PAST_NODES`, for the whole list. A real box spans a few columns,
+    /// as many as hold its content; an empty block cut into 131 070 columns would otherwise draw as many fills and
+    /// borders, and 5 000 of them 1.3e9 (rule 6b). Past it, a box is drawn once, over the union of its fragments.
+    fragments: usize,
 }
+
+/// The fragments a display list draws for each live node (`Counting::fragments`).
+const FRAGMENTS_PER_NODE: usize = 4;
+/// The fragments a display list draws past its nodes' (`Counting::fragments`): a few boxes cut into many columns.
+const FRAGMENTS_PAST_NODES: usize = 256;
 
 impl<S: PaintSink> Counting<'_, S> {
     fn command(&mut self, command: PaintCommand) {
@@ -504,6 +514,10 @@ impl UiDocument {
                 clips: 0,
                 shift: Map::IDENTITY,
                 rules: self.live_count.saturating_add(RULES_PAST_NODES),
+                fragments: self
+                    .live_count
+                    .saturating_mul(FRAGMENTS_PER_NODE)
+                    .saturating_add(FRAGMENTS_PAST_NODES),
             },
             frames: [NO_FRAME; DEPTH],
             pending: [(0, false, Map::IDENTITY); DEPTH],
@@ -682,7 +696,24 @@ impl UiDocument {
             out.shift = caller;
             return (frame, true);
         }
-        if visible(style.rgba) && !border_box.is_empty() {
+        let bordered =
+            border.left > 0.0 || border.top > 0.0 || border.right > 0.0 || border.bottom > 0.0;
+        // A box the columns placed over several columns (multicol step 2c): its background and border in each
+        // fragment, sliced (`box-decoration-break: slice`).
+        // Past the list's budget (`Counting::fragments`), the union of them once, as a box in one piece (audit of step
+        // 2c, C3: a later box drew nothing).
+        let fragments = self.slots[slot as usize]
+            .node
+            .and_then(|node| node.layout)
+            .and_then(|identity| self.engine.box_fragments(identity.era, identity.children))
+            .filter(|fragments| fragments.count as usize <= out.fragments);
+        if let Some(fragments) = fragments {
+            let fills = visible(style.rgba);
+            let borders = bordered && visible(style.border_rgba);
+            if fills || borders {
+                self.paint_fragments(slot, &fragments, border_box, radii, (fills, borders), out);
+            }
+        } else if visible(style.rgba) && !border_box.is_empty() {
             out.command(PaintCommand::Fill {
                 node,
                 rect: border_box,
@@ -690,9 +721,7 @@ impl UiDocument {
                 rgba: style.rgba,
             });
         }
-        let bordered =
-            border.left > 0.0 || border.top > 0.0 || border.right > 0.0 || border.bottom > 0.0;
-        if bordered && visible(style.border_rgba) && !border_box.is_empty() {
+        if fragments.is_none() && bordered && visible(style.border_rgba) && !border_box.is_empty() {
             // A collapsing table's cell draws its whole border centred on its edges: neighbours with the same border
             // draw the same line, and a wider one covers a narrower one.
             let rect = if self.collapsed_cell(slot) {
@@ -775,6 +804,51 @@ impl UiDocument {
         (frame, true)
     }
 
+    /// The background and border of a box the columns placed over several columns (multicol step 2c), drawn in each
+    /// of its `fragments` from its border box `border_box` (the union of them), as Blink paints a fragmented box
+    /// with `box-decoration-break: slice` (`paint/box_fragment_painter.cc`, `NGPhysicalBoxFragment::SidesToInclude`
+    /// @158.0.8127.100, BSD): its block-start border and corners in its first fragment only, its block-end ones in its
+    /// last. Within the list's budget (`Counting::fragments`): past it, `paint_node` draws the box once, over the union.
+    fn paint_fragments<S: PaintSink>(
+        &self,
+        slot: u32,
+        fragments: &crate::flex::pass::multicol::BoxFragments,
+        border_box: PaintRect,
+        radii: Corners,
+        (fills, borders): (bool, bool),
+        out: &mut Counting<'_, S>,
+    ) {
+        let style = &self.styles[slot as usize];
+        let node = self.id_of(slot);
+        out.fragments = out.fragments.saturating_sub(fragments.count as usize);
+        for index in 0..fragments.count {
+            let ([x, y, width, height], first, last) = fragments.fragment(index);
+            let rect = PaintRect { x: border_box.x + x, y: border_box.y + y, width, height };
+            if rect.is_empty() {
+                continue;
+            }
+            let radii = Corners {
+                top_left: if first { radii.top_left } else { 0.0 },
+                top_right: if first { radii.top_right } else { 0.0 },
+                bottom_right: if last { radii.bottom_right } else { 0.0 },
+                bottom_left: if last { radii.bottom_left } else { 0.0 },
+            };
+            let radii = clamped(radii, rect);
+            if fills {
+                out.command(PaintCommand::Fill { node, rect, radii, rgba: style.rgba });
+            }
+            if borders {
+                let border = style.layout.border;
+                let widths = Edges {
+                    top: if first { border.top } else { 0.0 },
+                    bottom: if last { border.bottom } else { 0.0 },
+                    ..border
+                };
+                out.command(PaintCommand::Border { node, rect, radii, widths, rgba: style.border_rgba });
+            }
+        }
+    }
+
     /// A multi-column container's rules: one in the middle of each gap between two columns that hold content, as
     /// tall as its content box, `rule_width` wide. How many columns hold content is what its layout filled
     /// (`Node::columns`), not what the children's boxes suggest: a child moved by a margin or an inset stays in its
@@ -796,24 +870,32 @@ impl UiDocument {
         }
         let rtl = style.layout.text_direction == crate::flex::Direction::Rtl;
         let used = self.slots[slot as usize].node.map_or(0, |node| node.columns);
-        // Within the list's budget (`Counting::rules`): past it, a container draws its first rules only.
-        let rules = usize::from(used.saturating_sub(1)).min(out.rules);
-        out.rules -= rules;
         let node = self.id_of(slot);
-        for gap_index in 1..=rules as u16 {
-            let middle = f64::from(gap_index) * pitch - columns.gap / 2.0;
-            let x = if rtl { content.x + width - middle } else { content.x + middle };
-            out.command(PaintCommand::ColumnRule {
-                node,
-                rect: PaintRect {
-                    x: x - multicol.rule_width / 2.0,
-                    y: content.y,
-                    width: multicol.rule_width,
-                    height: content.height,
-                },
-                rgba: multicol.rule_rgba,
-                style: multicol.rule_style,
-            });
+        // With spanners, each row of columns its own rules, as tall as the row (`Workspace::column_rows`).
+        let rows = self.slots[slot as usize]
+            .node
+            .and_then(|node| node.layout)
+            .and_then(|identity| self.engine.column_rows(identity.era, identity.children, identity.child_count));
+        let whole = [[0.0, content.height, f64::from(used)]];
+        for &[top, height, filled] in rows.unwrap_or(&whole) {
+            // Within the list's budget (`Counting::rules`): past it, a container draws its first rules only.
+            let rules = ((filled as usize).saturating_sub(1)).min(out.rules);
+            out.rules -= rules;
+            for gap_index in 1..=rules {
+                let middle = gap_index as f64 * pitch - columns.gap / 2.0;
+                let x = if rtl { content.x + width - middle } else { content.x + middle };
+                out.command(PaintCommand::ColumnRule {
+                    node,
+                    rect: PaintRect {
+                        x: x - multicol.rule_width / 2.0,
+                        y: content.y + top,
+                        width: multicol.rule_width,
+                        height,
+                    },
+                    rgba: multicol.rule_rgba,
+                    style: multicol.rule_style,
+                });
+            }
         }
     }
 
@@ -904,14 +986,13 @@ impl UiDocument {
         content_box: PaintRect,
         out: &mut Counting<'_, S>,
     ) {
-        // A block the columns broke between its lines (multicol step 2b; it has no border or padding): its lines are
-        // broken again in its first fragment's frame, from its box (the union of its fragments), and each later group
-        // of them moved to its column.
+        // A block the columns broke between its lines (multicol step 2b): its lines are broken again in its first
+        // fragment's content box (`frame`, from its own: the union of its fragments'), and each later group of them
+        // moved to its column.
         let moved = self.slots[slot as usize]
             .node
             .and_then(|node| node.layout)
-            .filter(|identity| identity.era == self.engine.era())
-            .and_then(|identity| self.engine.column_lines(identity.children));
+            .and_then(|identity| self.engine.column_lines(identity.era, identity.children));
         let content_box = match moved {
             Some((frame, _)) => PaintRect {
                 x: content_box.x + frame[0],
@@ -991,8 +1072,7 @@ impl UiDocument {
             let replay = self.slots[slot as usize]
                 .node
                 .and_then(|node| node.layout)
-                .filter(|identity| identity.era == self.engine.era())
-                .and_then(|identity| self.engine.float_rooms(identity.children, first))
+                .and_then(|identity| self.engine.float_rooms(identity.era, identity.children, first))
                 .map(|rooms| crate::flex::pass::float::ReplayShape {
                     rooms,
                     width: content_box.width,

@@ -21,6 +21,7 @@ pub use style::{
 };
 pub use style::{MATH_PARAMS, MathKind, MathStyle, math_flags};
 pub use style::{Multicol, column_rule, multicol_flags};
+pub(crate) use style::LAYOUT_UNIT_MAX;
 
 /// Deepest tree accepted: the root is level 0 and level 128 is the last, as in L5.
 pub const MAX_FLEX_DEPTH: usize = 128;
@@ -224,7 +225,7 @@ impl FlexTree {
         Ok(())
     }
 
-    /// Keep a node whole in columns ([`pass::LayoutSource::unbreakable`]: it paints something of its own).
+    /// Keep a node whole in columns ([`pass::LayoutSource::unbreakable`]: it paints an outline or a transformation).
     pub fn set_unbreakable(&mut self, node: NodeId) -> Result<(), FlexError> {
         let node = self
             .nodes

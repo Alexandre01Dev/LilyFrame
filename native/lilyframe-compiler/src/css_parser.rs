@@ -29,13 +29,18 @@ pub struct Stylesheet {
     pub rules: Vec<Rule>,
 }
 
+/// How deep rules nest (grouping rules, CSS nesting) and selectors (:is(), :not()…, `selector::MAX_NESTING`): a block nested
+/// deeper is dropped whole. Blink 158 has no such bound but a stack of 8 MiB; none of the corpus nests past 6, and 1,500
+/// nested @media overflowed the compiler's stack (the C# CssParser's MaxNesting).
+pub const MAX_NESTING: usize = 64;
+
 /// At-rules whose block holds rules, as a stylesheet does.
 const GROUPING_RULES: &[&str] = &["media", "supports", "layer", "container", "scope", "starting-style", "document", "-moz-document"];
 
 pub fn parse_stylesheet(css: &str) -> Stylesheet {
     let text = strip_comments(css);
     let mut i = 0;
-    Stylesheet { rules: parse_rules(&text, &mut i, false) }
+    Stylesheet { rules: parse_rules(&text, &mut i, false, 0) }
 }
 
 /// The declarations of a block or a `style` attribute, in order.
@@ -47,7 +52,7 @@ fn is_name_byte(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'-' || c == b'_'
 }
 
-fn parse_rules(s: &str, i: &mut usize, nested: bool) -> Vec<Rule> {
+fn parse_rules(s: &str, i: &mut usize, nested: bool, depth: usize) -> Vec<Rule> {
     let b = s.as_bytes();
     let mut rules = Vec::new();
     loop {
@@ -80,7 +85,11 @@ fn parse_rules(s: &str, i: &mut usize, nested: bool) -> Vec<Rule> {
             *i = end + 1;
             // @keyframes: its keyframes as style rules whose selectors are their offsets (from, to, 50%).
             if GROUPING_RULES.contains(&name.as_str()) || name == "keyframes" || name == "-webkit-keyframes" {
-                let inner = parse_rules(s, i, true);
+                if depth + 1 >= MAX_NESTING {
+                    *i = block_end(s, *i);
+                    continue;
+                }
+                let inner = parse_rules(s, i, true, depth + 1);
                 rules.push(Rule::Block { name, prelude, rules: inner });
             } else if name == "font-face" {
                 let end = block_end(s, *i);
@@ -113,13 +122,13 @@ fn parse_rules(s: &str, i: &mut usize, nested: bool) -> Vec<Rule> {
         *i = end;
         // CSS nesting (CSS Nesting 1): the rules in its block flattened after it; at the top level, & is :root.
         let selectors = if nested { selectors } else { top_level(&selectors) };
-        style_rule(&selectors, body, &mut rules);
+        style_rule(&selectors, body, &mut rules, depth);
     }
     rules
 }
 
 /// A style rule and the rules nested in its block, flattened in order (see the C# `StyleRule`).
-fn style_rule(selectors: &str, body: &str, into: &mut Vec<Rule>) {
+fn style_rule(selectors: &str, body: &str, into: &mut Vec<Rule>, depth: usize) {
     let b = body.as_bytes();
     let mut run: Vec<Declaration> = Vec::new();
     let mut first = true;
@@ -140,19 +149,23 @@ fn style_rule(selectors: &str, body: &str, into: &mut Vec<Rule>) {
             let inner = &body[end + 1..content_end];
             i = block;
             flush(&mut run, &mut first, into);
+            // A block nested too deep: dropped (MAX_NESTING).
+            if depth + 1 >= MAX_NESTING {
+                continue;
+            }
             if let Some(rest) = prelude.strip_prefix('@') {
                 let at = rest.bytes().position(|c| !is_name_byte(c)).unwrap_or(rest.len());
                 let name = rest[..at].lower_invariant();
                 let after = rest[at..].trim().to_string();
                 if GROUPING_RULES.contains(&name.as_str()) {
                     let mut nested = Vec::new();
-                    style_rule(selectors, inner, &mut nested);
+                    style_rule(selectors, inner, &mut nested, depth + 1);
                     into.push(Rule::Block { name, prelude: after, rules: nested });
                 } else {
                     into.push(Rule::At { name, prelude: after });
                 }
             } else if !prelude.is_empty() {
-                style_rule(&nest(selectors, prelude), inner, into);
+                style_rule(&nest(selectors, prelude), inner, into, depth + 1);
             }
             continue;
         }

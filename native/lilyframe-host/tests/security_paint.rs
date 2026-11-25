@@ -1,5 +1,5 @@
-//! Security tests for what H4.2 reads and draws from a page (rule 6b of LILYFRAME_STATUS.md): box-shadow records from a
-//! bundle that may be hostile, and the textures their painting makes. Nothing panics, and no shadow
+//! Security tests for what H4.2 reads and draws from a page (rule 6b of LILYFRAME_STATUS.md): box-shadows and media
+//! records from a bundle that may be hostile, and the textures their painting makes. Nothing panics, and no shadow
 //! asks for a texture larger than 4096 × 4096 pixels, whatever its lengths (infinite, NaN, a million pixels and more).
 
 use lilyframe_compiler::node::Shadow;
@@ -226,7 +226,7 @@ fn record(tag: u16, body: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn hostile_box_shadow_records_are_refused_or_read_whole() {
+fn hostile_box_shadow_and_media_records_are_refused_or_read_whole() {
     // Count 255 and nothing after it; one shadow cut short; a well-formed one with NaN and infinite lengths.
     assert!(Node::from_record(&record(prop::BOX_SHADOW, &[255])).is_none());
     let mut cut = vec![1u8];
@@ -242,6 +242,16 @@ fn hostile_box_shadow_records_are_refused_or_read_whole() {
     let shadows = node.shadows.expect("its shadow");
     assert_eq!(shadows.len(), 1);
     assert!(shadows[0].inset, "any byte but 0 is inset");
+    // MEDIA: no second byte, a second byte and more after it, a cut address.
+    let mut media = 4i32.to_le_bytes().to_vec();
+    media.extend_from_slice(b"a.mp");
+    media.push(0b1111);
+    let node = Node::from_record(&record(prop::MEDIA, &media)).expect("an older record");
+    assert!(!node.media.as_ref().unwrap().auto_width);
+    media.extend_from_slice(&[0xFF, 0xFF, 0xFF]);
+    let node = Node::from_record(&record(prop::MEDIA, &media)).expect("extra bytes ignored");
+    assert!(node.media.as_ref().unwrap().auto_width && node.media.as_ref().unwrap().no_picture_in_picture);
+    assert!(Node::from_record(&record(prop::MEDIA, &1000i32.to_le_bytes())).is_none());
 }
 
 #[test]
@@ -259,4 +269,11 @@ fn records_seeded_at_random_never_panic() {
             assert!(host.largest <= LIMIT);
         }
     }
+}
+
+#[test]
+fn a_video_picture_is_drawn_only_from_a_size_that_fits() {
+    use lilyframe_host::video::fits;
+    assert!(fits(1920, 1080) && fits(7680, 4320));
+    assert!(!fits(0, 10) && !fits(16385, 2) && !fits(16384, 16384) && !fits(u32::MAX, u32::MAX));
 }

@@ -229,7 +229,7 @@ pub fn flex(parts: &[&str], s: &mut UiStyle) -> bool {
                 (s.grow, s.shrink, s.basis) = (grow, 1.0, UiLength::Percent(0.0));
                 return grow >= 0.0;
             }
-            if let Some(basis) = length(one, true) {
+            if let Some(basis) = box_length(one, true) {
                 (s.grow, s.shrink, s.basis) = (1.0, 1.0, basis);
                 return true;
             }
@@ -241,14 +241,14 @@ pub fn flex(parts: &[&str], s: &mut UiStyle) -> bool {
                 (s.grow, s.shrink, s.basis) = (g, sh, UiLength::Percent(0.0));
                 return g >= 0.0 && sh >= 0.0;
             }
-            if let Some(bb) = length(b, true) {
+            if let Some(bb) = box_length(b, true) {
                 (s.grow, s.shrink, s.basis) = (g, 1.0, bb);
                 return g >= 0.0;
             }
             false
         }
         [a, b, c] => {
-            let (Some(g3), Some(s3), Some(b3)) = (number(a), number(b), length(c, true)) else { return false };
+            let (Some(g3), Some(s3), Some(b3)) = (number(a), number(b), box_length(c, true)) else { return false };
             (s.grow, s.shrink, s.basis) = (g3, s3, b3);
             g3 >= 0.0 && s3 >= 0.0
         }
@@ -256,14 +256,14 @@ pub fn flex(parts: &[&str], s: &mut UiStyle) -> bool {
     }
 }
 
-/// One to four lengths in CSS's top, right, bottom, left order.
+/// One to four lengths in CSS's top, right, bottom, left order (calc() of a length and a percentage too).
 pub fn edges(parts: &[&str], allow_auto: bool, out: &mut UiEdgeLengths) -> bool {
     if parts.is_empty() || parts.len() > 4 {
         return false;
     }
     let mut values = Vec::with_capacity(parts.len());
     for p in parts {
-        match length(p, allow_auto) {
+        match box_length(p, allow_auto) {
             Some(v) => values.push(v),
             None => return false,
         }
@@ -280,7 +280,7 @@ pub fn edges(parts: &[&str], allow_auto: bool, out: &mut UiEdgeLengths) -> bool 
 
 /// One side (0 left, 1 top, 2 right, 3 bottom).
 pub fn edge(value: &str, allow_auto: bool, edges: &mut UiEdgeLengths, side: i32) -> bool {
-    let Some(l) = length(value, allow_auto) else { return false };
+    let Some(l) = box_length(value, allow_auto) else { return false };
     match side {
         0 => edges.left = l,
         1 => edges.top = l,
@@ -356,7 +356,7 @@ pub fn gap(value: &str) -> Option<UiLength> {
     if value == "normal" {
         return Some(UiLength::Auto);
     }
-    length(value, false)
+    box_length(value, false)
 }
 
 pub fn length(value: &str, allow_auto: bool) -> Option<UiLength> {
@@ -369,6 +369,55 @@ pub fn length(value: &str, allow_auto: bool) -> Option<UiLength> {
         }
     }
     px(value).map(UiLength::Points)
+}
+
+/// A length of a box's size, its limits, the flex basis, a gap, padding, a margin or an inset: a length, a percentage,
+/// or (document ABI 41) a `calc()` of both (`calc_length`). The core takes no calc() for text-indent, the vertical-align
+/// value nor contain-intrinsic-size: those read `length`. The C# `BoxLength`.
+pub fn box_length(value: &str, allow_auto: bool) -> Option<UiLength> {
+    length(value, allow_auto).or_else(|| calc_length(value))
+}
+
+/// A math function left unresolved by `resolve_math` because it adds pixels and a percentage (`calc(100% - 20px)`,
+/// after em, rem and the viewport units are pixels): the core's `LF_UI_LENGTH_CALC` (document ABI 41), its two parts as
+/// floats, as Chromium keeps them (`PixelsAndPercent`; Blink: third_party/blink/renderer/core/css/
+/// css_math_expression_node.cc @158.0.8127.100). None for anything else (a number, a min() or max() of both kinds),
+/// and for a part a float cannot hold (an overflow to an infinity, or NaN): never sent, the declaration unsupported as
+/// before. The C# `CalcLength`.
+pub fn calc_length(value: &str) -> Option<UiLength> {
+    if !["calc(", "min(", "max(", "clamp("].iter().any(|f| value.starts_with(f)) {
+        return None;
+    }
+    let v = MathParser { text: value, i: 0, depth: 0 }.parse()?;
+    if v.has_number {
+        return None;
+    }
+    let (px, percent) = (v.px as f32, v.percent as f32);
+    (px.is_finite() && percent.is_finite()).then(|| UiLength::Calc(px, percent))
+}
+
+/// A shorthand's values split at its spaces, a function's parentheses kept whole (`0 calc(50% - 10px)` is two values).
+/// The C# `LengthParts`.
+pub fn length_parts(value: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let (mut depth, mut start) = (0i32, 0usize);
+    for (i, b) in value.bytes().enumerate() {
+        match b {
+            b'(' => depth += 1,
+            b')' => depth -= 1,
+            b' ' if depth <= 0 => {
+                if i > start {
+                    parts.push(&value[start..i]);
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if value.len() > start {
+        parts.push(&value[start..]);
+    }
+    parts
 }
 
 pub fn px(value: &str) -> Option<f64> {
@@ -593,7 +642,7 @@ pub fn resolve_math(value: &str) -> String {
             return value.to_string();
         }
         let expression = &value[at..end + 1];
-        let evaluated = MathParser { text: expression, i: 0 }.parse();
+        let evaluated = MathParser { text: expression, i: 0, depth: 0 }.parse();
         match evaluated.and_then(|e| e.to_css()) {
             Some(css) => result.push_str(&css),
             None => result.push_str(expression),
@@ -603,12 +652,25 @@ pub fn resolve_math(value: &str) -> String {
     result
 }
 
+/// How deep CSS math nests, as Blink's `kMaxExpressionDepth` (css_math_expression_node.h, BSD): the outer function is 1,
+/// each parenthesis, `calc()`, `min()`, `max()` or `clamp()` inside it one more; and how long a chain of operations kept
+/// as operations grows from where it starts (`MathParser::chained`). Past it the value is not one (Edge 158 drops the
+/// declaration: `calc(` and 99 parentheses are read, 100 are not), and a page nesting a million deep is read on a small
+/// stack (audit of 2026-11-25, C1).
+pub const MAX_MATH_DEPTH: usize = 100;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct MathValue {
     px: f64,
     percent: f64,
     number: f64,
     has_number: bool,
+    /// What Blink keeps as an operation instead of simplifying it to one literal: a sum of pixels and percentages, a
+    /// min(), max() or clamp() of percentages, anything made from one of these. Each step of a chain that gives one adds
+    /// a level to Blink's expression tree.
+    operation: bool,
+    /// A percentage literal (what is not an operation is a number when `has_number`, pixels or this).
+    percentage: bool,
 }
 
 impl MathValue {
@@ -629,10 +691,13 @@ impl MathValue {
     }
 }
 
-/// A recursive-descent reader of CSS math: `+ - * /`, parentheses, nested `calc()`, `min()`, `max()`, `clamp()`.
+/// A recursive-descent reader of CSS math: `+ - * /`, parentheses, nested `calc()`, `min()`, `max()`, `clamp()`; no
+/// deeper than `MAX_MATH_DEPTH`.
 struct MathParser<'a> {
     text: &'a str,
     i: usize,
+    /// The functions and parentheses open where it reads.
+    depth: usize,
 }
 
 impl MathParser<'_> {
@@ -646,8 +711,17 @@ impl MathParser<'_> {
         self.text.as_bytes().get(self.i).copied()
     }
 
+    /// A chain's next operation, `value`, at `chain` levels: one more when it is kept as an operation, back to where the
+    /// chain starts when it is simplified; None past `MAX_MATH_DEPTH` (Blink's ParseAdditiveValueExpression and
+    /// ParseValueMultiplicativeExpression).
+    fn chained(&self, value: MathValue, chain: &mut usize) -> Option<MathValue> {
+        *chain = if value.operation { *chain + 1 } else { self.depth + 1 };
+        (*chain <= MAX_MATH_DEPTH).then_some(value)
+    }
+
     fn term(&mut self) -> Option<MathValue> {
         let mut left = self.factor();
+        let mut chain = self.depth + 1;
         while let Some(l) = left {
             self.skip();
             let Some(op) = self.byte().filter(|&c| c == b'+' || c == b'-') else { break };
@@ -657,28 +731,34 @@ impl MathParser<'_> {
                 return None;
             }
             let sign = if op == b'+' { 1.0 } else { -1.0 };
-            left = Some(MathValue {
+            let operation = l.operation || r.operation || l.percentage != r.percentage;
+            let sum = MathValue {
                 px: l.px + sign * r.px,
                 percent: l.percent + sign * r.percent,
                 number: l.number + sign * r.number,
                 has_number: l.is_number(),
-            });
+                operation,
+                percentage: !operation && l.percentage,
+            };
+            left = Some(self.chained(sum, &mut chain)?);
         }
         left
     }
 
     fn factor(&mut self) -> Option<MathValue> {
         let mut left = self.atom();
+        let mut chain = self.depth + 1;
         while let Some(l) = left {
             self.skip();
             let Some(op) = self.byte().filter(|&c| c == b'*' || c == b'/') else { break };
             self.i += 1;
             let r = self.atom()?;
-            if op == b'*' {
+            let operation = l.operation || r.operation;
+            let product = if op == b'*' {
                 if l.is_number() {
-                    left = Some(MathValue { px: r.px * l.number, percent: r.percent * l.number, number: r.number * l.number, has_number: r.is_number() });
+                    MathValue { px: r.px * l.number, percent: r.percent * l.number, number: r.number * l.number, has_number: r.is_number(), operation, percentage: r.percentage }
                 } else if r.is_number() {
-                    left = Some(MathValue { px: l.px * r.number, percent: l.percent * r.number, number: 0.0, has_number: false });
+                    MathValue { px: l.px * r.number, percent: l.percent * r.number, number: 0.0, has_number: false, operation, percentage: l.percentage }
                 } else {
                     return None;
                 }
@@ -686,8 +766,9 @@ impl MathParser<'_> {
                 if !r.is_number() || r.number == 0.0 {
                     return None;
                 }
-                left = Some(MathValue { px: l.px / r.number, percent: l.percent / r.number, number: l.number / r.number, has_number: l.is_number() });
-            }
+                MathValue { px: l.px / r.number, percent: l.percent / r.number, number: l.number / r.number, has_number: l.is_number(), operation, percentage: l.percentage }
+            };
+            left = Some(self.chained(product, &mut chain)?);
         }
         left
     }
@@ -702,6 +783,11 @@ impl MathParser<'_> {
                 continue;
             }
             self.i += name.len();
+            // A value that does not parse ends the whole expression (no caller goes on): depth is only undone on success.
+            self.depth += 1;
+            if self.depth > MAX_MATH_DEPTH {
+                return None;
+            }
             let mut arguments = Vec::new();
             loop {
                 let argument = self.term()?;
@@ -718,7 +804,8 @@ impl MathParser<'_> {
                 return None;
             }
             self.i += 1;
-            return match name {
+            self.depth -= 1;
+            let value = match name {
                 "min(" => extreme(&arguments, true),
                 "max(" => extreme(&arguments, false),
                 "clamp(" if arguments.len() == 3 => {
@@ -726,8 +813,13 @@ impl MathParser<'_> {
                     extreme(&[inner, arguments[0]], false)
                 }
                 "clamp(" => None,
-                _ => (arguments.len() == 1).then(|| arguments[0]),
+                _ => return (arguments.len() == 1).then(|| arguments[0]),
             };
+            // Blink simplifies a comparison of pixels or of numbers to its result, not one of percentages.
+            return value.map(|v| {
+                let operation = arguments.iter().any(|a| a.operation || a.percentage);
+                MathValue { operation, percentage: !operation && v.percentage, ..v }
+            });
         }
         // \G(?<n>number)(?<u>px|%)?(?![\w])
         let b = self.text.as_bytes();
@@ -746,7 +838,7 @@ impl MathParser<'_> {
         self.i = after;
         match unit {
             "px" => Some(MathValue { px: n, ..Default::default() }),
-            "%" => Some(MathValue { percent: n, ..Default::default() }),
+            "%" => Some(MathValue { percent: n, percentage: true, ..Default::default() }),
             _ => Some(MathValue { number: n, has_number: true, ..Default::default() }),
         }
     }

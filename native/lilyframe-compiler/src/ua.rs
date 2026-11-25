@@ -1,6 +1,7 @@
 //! The browser's default styles, copied from the C# `Css/UserAgentStylesheet.cs` (the HTML Standard's rendering
 //! section as Chromium applies it, the phrasing elements' italics, sizes, offsets and lines included, and Edge 158's form
-//! controls on Windows 11).
+//! controls on Windows 11). Its unicode-bidi rules are Blink 158's html.css (core/html/resources/html.css @158.0.8127.100, the
+//! HTML Standard §15.3.5).
 
 pub const CSS: &str = r#"html, address, blockquote, body, center, dialog, div, figure, figcaption, footer, form, header, hr, legend,
 listing, main, p, plaintext, pre, search, xmp, article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section,
@@ -37,6 +38,12 @@ dialog:not([open]) { display: none; }
 html { line-height: normal; }
 [dir]:dir(ltr), bdi:dir(ltr) { direction: ltr; }
 [dir]:dir(rtl), bdi:dir(rtl) { direction: rtl; }
+address, blockquote, center, div, figure, figcaption, footer, form, header, hr, legend, listing, main, p, plaintext,
+pre, summary, xmp, article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section, search, table, caption, colgroup, col,
+thead, tbody, tfoot, tr, td, th, dir, dd, dl, dt, menu, ol, ul, li, bdi, output, [dir="ltr" i], [dir="rtl" i],
+[dir="auto" i] { unicode-bidi: isolate; }
+bdo, bdo[dir] { unicode-bidi: isolate-override; }
+textarea[dir="auto" i], pre[dir="auto" i] { unicode-bidi: plaintext; }
 body { margin: 8px; }
 p, blockquote, figure, listing, plaintext, pre, xmp, dl { margin-block-start: 1em; margin-block-end: 1em; }
 blockquote, figure { margin-inline-start: 40px; margin-inline-end: 40px; }

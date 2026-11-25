@@ -52,13 +52,15 @@ and `lily-tests`), 399 shots, in 33-35 s on this machine (16 cores, Radeon RX 78
 - `workers` FrogLights at once, the shots shared out by what each took the last time (`times.json` in the cache).
 - `--cs` takes the C# host's pictures again (another C# build or core: 16 hidden LilyFrameDesktops at once, about 9 min)
   as `native-<i>.bmp` in each suite's `cs` folder.
+- A video's first picture is waited for up to `LILYFRAME_VIDEO_WAIT` = 20 s (5 s otherwise): sixteen decoders at once
+  start slowly.
 
 ```powershell
 # config.json: { "desktop": "<LilyFrameDesktop folder>", "froglight": "<froglight.exe>", "cache": "<folder>", "workers": 16,
 #   "suites": [ { "name": "corpus", "sites": "<conformance-data>\\sites", "edge": "<conformance-data>\\report\\fidelity",
 #                 "cs": "<conformance-data>\\report\\<run with the C# host's native-<i>.png>" } ] }
 node fast.mjs config.json --out after.json --before before.json   # pages under the C# host by more than 0.1 point, pages moved
-node fast.mjs config.json --only bs5-blog,bs5-dropdowns --keep-pages bs5-blog
+node fast.mjs config.json --only video,bs5-blog --keep-pages video
 ```
 
 `walkdiff.mjs` finds where the compiler's elements and Edge's walk part when the bench says « documents differ ».

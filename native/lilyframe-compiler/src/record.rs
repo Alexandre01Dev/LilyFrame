@@ -71,10 +71,13 @@ pub mod prop {
     /// Format 13 too: a date or time input's fields as Chromium edits them (its type, read-only, value, then each field's
     /// kind, range, step, value, placeholder and symbols), skipped by older readers (not editable then).
     pub const DATE_INPUT: u16 = 48;
-    /// Format 13 too: a MathML box's layout (see the node's `math`), skipped by older readers (laid out as a flex box).
-    pub const MATH: u16 = 49;
     /// Format 13 too (50: 49 is MATH): an element's box-shadow, skipped by older readers (no shadow drawn).
     pub const BOX_SHADOW: u16 = 50;
+    /// Format 13 too: a MathML box's layout (see the node's `math`), skipped by older readers (laid out as a flex box).
+    pub const MATH: u16 = 49;
+    /// A box's columns (document ABI 44): the core's `lf_ui_multicol`, 32 bytes (see the node's `multicol`), skipped by
+    /// older readers. 50 is BOX_SHADOW (H4.2).
+    pub const MULTICOL: u16 = 51;
 }
 
 /// .NET's `BinaryWriter`, little-endian.
@@ -306,6 +309,17 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
         add(prop::MEDIA, &|b| {
             b.str(video.address.as_deref());
             b.u8((video.controls as u8) | (video.autoplay as u8) << 1 | (video.looping as u8) << 2 | (video.muted as u8) << 3);
+            // A second byte (format 13 too, read only when there): 1 its width the video's own, 2 its height, 4
+            // controlslist nofullscreen, 8 noplaybackrate, 16 disablepictureinpicture (what FrogLight sizes and draws the
+            // controls by, as the C# view does).
+            let token = |t: &str| video.controls_list.iter().any(|c| c == t);
+            b.u8(
+                (video.auto_width as u8)
+                    | (video.auto_height as u8) << 1
+                    | (token("nofullscreen") as u8) << 2
+                    | (token("noplaybackrate") as u8) << 3
+                    | (video.no_picture_in_picture as u8) << 4,
+            );
         });
     }
     // A replaced element's natural size: the host measures its leaf by it.
@@ -460,6 +474,19 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
             for &p in math.parameters() {
                 b.f32(p);
             }
+        });
+    }
+    // MULTICOL (51), a box's columns (document ABI 44): a u32 column count, a u32 of LF_UI_MULTICOL_* flags, the column
+    // width and the rule's width (doubles), the rule's colour (u32) and LF_UI_RULE_* style (u32), as the core's
+    // lf_ui_multicol. After MATH, before ANIMATIONS, as the C# writes it.
+    if let Some(m) = n.multicol.as_deref() {
+        add(prop::MULTICOL, &|b| {
+            b.u32(m.column_count);
+            b.u32(m.flags);
+            b.f64(m.column_width);
+            b.f64(m.rule_width);
+            b.u32(m.rule_rgba);
+            b.u32(m.rule_style);
         });
     }
     if let Some(motion) = n.motion.as_deref()
@@ -626,15 +653,62 @@ fn image(b: &mut Writer, image: &Image) {
     }
 }
 
+/// The deepest tree the core lays out, its root included (`LF_UI_MAX_DEPTH`), read from the core's ABI header when the
+/// compiler is built: the two never differ. The compiled tree goes deeper (the HTML parser nests 512 deep, as Chromium);
+/// `core_parents` flattens what the core is handed to it (audit of 2026-11-25, D2).
+pub const CORE_MAX_DEPTH: usize = header_define(include_str!("../../lilyframe-ui/include/lilyframe_ui.h"), b"#define LF_UI_MAX_DEPTH ");
+
+/// The number a C header defines after `name` (its `u` suffix left); the build fails when it has none.
+const fn header_define(header: &str, name: &[u8]) -> usize {
+    let h = header.as_bytes();
+    let mut i = 0;
+    while i + name.len() <= h.len() {
+        let mut j = 0;
+        while j < name.len() && h[i + j] == name[j] {
+            j += 1;
+        }
+        if j == name.len() {
+            let (mut k, mut value) = (i + j, 0usize);
+            while k < h.len() && h[k].is_ascii_digit() {
+                value = value * 10 + (h[k] - b'0') as usize;
+                k += 1;
+            }
+            assert!(k > i + j, "the define has no number");
+            return value;
+        }
+        i += 1;
+    }
+    panic!("the core's header does not define it");
+}
+
+/// Each node's parent's place in the tree the core is handed (-1 for the root, at depth 1): its own parent's, except
+/// under a node at `CORE_MAX_DEPTH`, which has none there: its nodes go beside it, under its parent, as the HTML parser
+/// puts an element past 512 beside the deepest one. The pre-order is still one, so a node keeps its place (the states'
+/// patches name nodes by it). The C# LilyCoreTree.Parents.
+pub fn core_parents(tree: &Tree, nodes: &[NodeId], index: &HashMap<NodeId, i32>) -> Vec<i32> {
+    let mut parents: Vec<i32> = Vec::with_capacity(nodes.len());
+    let mut depths: Vec<usize> = Vec::with_capacity(nodes.len());
+    for &n in nodes {
+        let mut parent = tree[n].parent.and_then(|p| index.get(&p).copied()).unwrap_or(-1);
+        if parent >= 0 && depths[parent as usize] >= CORE_MAX_DEPTH {
+            parent = parents[parent as usize];
+        }
+        depths.push(if parent < 0 { 1 } else { depths[parent as usize] + 1 });
+        parents.push(parent);
+    }
+    parents
+}
+
 /// The bundle's `NODE` section body: the count, then each node in pre-order with its parent's place (-1 for the
-/// root) and its record.
+/// root) and its record; no deeper than the core lays out (`core_parents`).
 pub fn node_section(tree: &Tree, root: NodeId) -> Vec<u8> {
     let nodes = tree.descendants_and_self(root);
     let index: HashMap<NodeId, i32> = nodes.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
+    let parents = core_parents(tree, &nodes, &index);
     let mut w = Writer::default();
     w.i32(nodes.len() as i32);
-    for &n in &nodes {
-        w.i32(tree[n].parent.and_then(|p| index.get(&p).copied()).unwrap_or(-1));
+    for (&n, &parent) in nodes.iter().zip(&parents) {
+        w.i32(parent);
         w.raw(&record(tree, n, &index));
     }
     w.bytes

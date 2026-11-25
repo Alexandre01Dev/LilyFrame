@@ -3,7 +3,7 @@
 
 use super::treebuilder::{parse_document, parse_fragment, stream_no_shadow_hosts, stream_open, stream_write, StreamParser};
 use super::*;
-use std::ffi::c_char;
+use std::ffi::{c_char, c_int};
 
 /// A world's DOM and its scratch buffers.
 pub struct DomWorld {
@@ -13,11 +13,33 @@ pub struct DomWorld {
     /// The streaming parses going on (the streaming HTML methods), by handle.
     streams: std::collections::HashMap<u32, StreamParser>,
     next_stream: u32,
+    /// The world's IndexedDB side (src/idb): its storage capability, its origin; its connections close with it.
+    pub idb: crate::idb::IdbWorld,
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn lfdom_new() -> *mut DomWorld {
-    Box::into_raw(Box::new(DomWorld { dom: Dom::new(), text: String::new(), ids: Vec::new(), streams: Default::default(), next_stream: 1 }))
+    Box::into_raw(Box::new(DomWorld {
+        dom: Dom::new(),
+        text: String::new(),
+        ids: Vec::new(),
+        streams: Default::default(),
+        next_stream: 1,
+        idb: Default::default(),
+    }))
+}
+
+/// IndexedDB's one entry (`__dom.idb(op, ArrayBuffer)`): the response's bytes, valid until the next call.
+///
+/// # Safety
+/// `w` is a live world; `data` has `n` bytes (or is null when `n` is 0); `length` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_idb(w: *mut DomWorld, realm: c_int, op: u32, data: *const u8, n: usize, length: *mut usize) -> *const u8 {
+    let w = unsafe { &mut *w };
+    let request = if data.is_null() || n == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, n) } };
+    let out = w.idb.call_out(realm, op, request);
+    unsafe { *length = out.len() };
+    out.as_ptr()
 }
 
 /// # Safety
@@ -29,11 +51,13 @@ pub unsafe extern "C" fn lfdom_free(w: *mut DomWorld) {
     }
 }
 
-unsafe fn s<'a>(p: *const c_char, n: usize) -> &'a str {
+/// A string given by the C glue: UTF-8 as it is, else made so (a JS string's lone surrogate as U+FFFD: `wtf8`, the
+/// audit's M4), never taken unchecked.
+unsafe fn s<'a>(p: *const c_char, n: usize) -> std::borrow::Cow<'a, str> {
     if p.is_null() || n == 0 {
-        return "";
+        return std::borrow::Cow::Borrowed("");
     }
-    unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(p as *const u8, n)) }
+    super::wtf8::to_utf8(unsafe { std::slice::from_raw_parts(p as *const u8, n) })
 }
 
 fn out_text(w: &mut DomWorld, text: &str, length: *mut usize) -> *const c_char {
@@ -170,7 +194,7 @@ pub unsafe extern "C" fn lfdom_string(w: *mut DomWorld, id: u32, which: u32, len
 pub unsafe extern "C" fn lfdom_set_data(w: *mut DomWorld, id: u32, text: *const c_char, n: usize) {
     let w = world!(w);
     if valid(w, id) {
-        w.dom.set_data(id, unsafe { s(text, n) });
+        w.dom.set_data(id, &unsafe { s(text, n) });
     }
 }
 
@@ -181,7 +205,7 @@ pub unsafe extern "C" fn lfdom_set_data(w: *mut DomWorld, id: u32, text: *const 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfdom_set_text_content(w: *mut DomWorld, id: u32, text: *const c_char, n: usize) -> u32 {
     let w = world!(w);
-    if valid(w, id) { w.dom.set_text_content(id, unsafe { s(text, n) }) } else { NONE }
+    if valid(w, id) { w.dom.set_text_content(id, &unsafe { s(text, n) }) } else { NONE }
 }
 
 /// # Safety
@@ -219,7 +243,7 @@ pub unsafe extern "C" fn lfdom_attr_at(w: *mut DomWorld, id: u32, index: u32, wh
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfdom_get_attr(w: *mut DomWorld, id: u32, name: *const c_char, n: usize, found: *mut u32, length: *mut usize) -> *const c_char {
     let w = world!(w);
-    let value = if valid(w, id) { w.dom.get_attr(id, unsafe { s(name, n) }).map(str::to_string) } else { None };
+    let value = if valid(w, id) { w.dom.get_attr(id, &unsafe { s(name, n) }).map(str::to_string) } else { None };
     unsafe { *found = value.is_some() as u32 };
     out_text(w, value.as_deref().unwrap_or(""), length)
 }
@@ -242,7 +266,7 @@ fn attr_ns(w: &mut DomWorld, uri: &str, intern: bool) -> Option<(u8, u32)> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfdom_get_attr_ns(w: *mut DomWorld, id: u32, ns: *const c_char, nn: usize, local: *const c_char, ln: usize, found: *mut u32, length: *mut usize) -> *const c_char {
     let w = world!(w);
-    let value = attr_ns(w, unsafe { s(ns, nn) }, false).and_then(|(code, uri)| w.dom.get_attr_uri(id, code, uri, unsafe { s(local, ln) })).map(str::to_string);
+    let value = attr_ns(w, &unsafe { s(ns, nn) }, false).and_then(|(code, uri)| w.dom.get_attr_uri(id, code, uri, &unsafe { s(local, ln) })).map(str::to_string);
     unsafe { *found = value.is_some() as u32 };
     out_text(w, value.as_deref().unwrap_or(""), length)
 }
@@ -253,7 +277,7 @@ pub unsafe extern "C" fn lfdom_get_attr_ns(w: *mut DomWorld, id: u32, ns: *const
 pub unsafe extern "C" fn lfdom_set_attr(w: *mut DomWorld, id: u32, name: *const c_char, n: usize, value: *const c_char, vn: usize) {
     let w = world!(w);
     if valid(w, id) {
-        w.dom.set_attr(id, unsafe { s(name, n) }, unsafe { s(value, vn) });
+        w.dom.set_attr(id, &unsafe { s(name, n) }, &unsafe { s(value, vn) });
     }
 }
 
@@ -265,10 +289,10 @@ pub unsafe extern "C" fn lfdom_set_attr_ns(w: *mut DomWorld, id: u32, ns: *const
     if !valid(w, id) {
         return;
     }
-    let qualified = unsafe { s(qualified, qn) };
+    let qualified: &str = &unsafe { s(qualified, qn) };
     let (prefix, local) = qualified.split_once(':').unwrap_or(("", qualified));
-    let (code, uri) = attr_ns(w, unsafe { s(ns, nn) }, true).unwrap_or((NS_NONE, 0));
-    w.dom.set_attr_uri(id, code, uri, prefix, local, unsafe { s(value, vn) });
+    let (code, uri) = attr_ns(w, &unsafe { s(ns, nn) }, true).unwrap_or((NS_NONE, 0));
+    w.dom.set_attr_uri(id, code, uri, prefix, local, &unsafe { s(value, vn) });
 }
 
 /// # Safety
@@ -276,7 +300,7 @@ pub unsafe extern "C" fn lfdom_set_attr_ns(w: *mut DomWorld, id: u32, ns: *const
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfdom_remove_attr(w: *mut DomWorld, id: u32, name: *const c_char, n: usize) -> u32 {
     let w = world!(w);
-    (valid(w, id) && w.dom.remove_attr(id, unsafe { s(name, n) })) as u32
+    (valid(w, id) && w.dom.remove_attr(id, &unsafe { s(name, n) })) as u32
 }
 
 /// # Safety
@@ -287,7 +311,7 @@ pub unsafe extern "C" fn lfdom_remove_attr_ns(w: *mut DomWorld, id: u32, ns: *co
     if !valid(w, id) {
         return 0;
     }
-    attr_ns(w, unsafe { s(ns, nn) }, false).is_some_and(|(code, uri)| w.dom.remove_attr_uri(id, code, uri, unsafe { s(local, ln) })) as u32
+    attr_ns(w, &unsafe { s(ns, nn) }, false).is_some_and(|(code, uri)| w.dom.remove_attr_uri(id, code, uri, &unsafe { s(local, ln) })) as u32
 }
 
 /// An element in `doc`: its namespace URI and qualified name (its prefix and local name split there).
@@ -298,6 +322,7 @@ pub unsafe extern "C" fn lfdom_remove_attr_ns(w: *mut DomWorld, id: u32, ns: *co
 pub unsafe extern "C" fn lfdom_create_element(w: *mut DomWorld, doc: u32, ns: *const c_char, nn: usize, qualified: *const c_char, qn: usize) -> u32 {
     let w = world!(w);
     let (uri, qualified) = unsafe { (s(ns, nn), s(qualified, qn)) };
+    let (uri, qualified): (&str, &str) = (&uri, &qualified);
     let (prefix, local) = qualified.split_once(':').unwrap_or(("", qualified));
     let code = ns_code(uri);
     let id = w.dom.create_element(doc, code, prefix, local);
@@ -315,6 +340,7 @@ pub unsafe extern "C" fn lfdom_create_element(w: *mut DomWorld, doc: u32, ns: *c
 pub unsafe extern "C" fn lfdom_create_element_local(w: *mut DomWorld, doc: u32, ns: *const c_char, nn: usize, local: *const c_char, ln: usize) -> u32 {
     let w = world!(w);
     let (uri, local) = unsafe { (s(ns, nn), s(local, ln)) };
+    let (uri, local): (&str, &str) = (&uri, &local);
     let code = ns_code(uri);
     let id = w.dom.create_element(doc, code, "", local);
     if code == NS_OTHER {
@@ -330,9 +356,9 @@ pub unsafe extern "C" fn lfdom_create_element_local(w: *mut DomWorld, doc: u32, 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfdom_create_text(w: *mut DomWorld, doc: u32, kind: u32, text: *const c_char, n: usize, target: *const c_char, tn: usize) -> u32 {
     let w = world!(w);
-    let text = unsafe { s(text, n) };
+    let text: &str = &unsafe { s(text, n) };
     if kind as u8 == PROCESSING_INSTRUCTION {
-        return w.dom.create_processing_instruction(doc, unsafe { s(target, tn) }, text);
+        return w.dom.create_processing_instruction(doc, &unsafe { s(target, tn) }, text);
     }
     w.dom.create_text_like(doc, kind as u8, text)
 }
@@ -356,7 +382,7 @@ pub unsafe extern "C" fn lfdom_create_document(w: *mut DomWorld) -> u32 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfdom_create_doctype(w: *mut DomWorld, doc: u32, name: *const c_char, n: usize, public: *const c_char, pn: usize, system: *const c_char, sn: usize) -> u32 {
     let w = world!(w);
-    w.dom.create_doctype(doc, unsafe { s(name, n) }, unsafe { s(public, pn) }, unsafe { s(system, sn) })
+    w.dom.create_doctype(doc, &unsafe { s(name, n) }, &unsafe { s(public, pn) }, &unsafe { s(system, sn) })
 }
 
 /// # Safety
@@ -411,7 +437,7 @@ pub unsafe extern "C" fn lfdom_template_content(w: *mut DomWorld, id: u32) -> u3
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfdom_parse_fragment(w: *mut DomWorld, context: u32, owner: u32, html: *const c_char, n: usize, no_scripting: u32) -> u32 {
     let w = world!(w);
-    parse_fragment(&mut w.dom, context, owner, unsafe { s(html, n) }, no_scripting == 0)
+    parse_fragment(&mut w.dom, context, owner, &unsafe { s(html, n) }, no_scripting == 0)
 }
 
 /// The template element whose contents `fragment` is (0: none).
@@ -449,7 +475,7 @@ pub unsafe extern "C" fn lfdom_stream_open(w: *mut DomWorld, context: u32, paren
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfdom_stream_write(w: *mut DomWorld, handle: u32, chunk: *const c_char, n: usize, last: u32, length: *mut usize) -> *const u32 {
     let w = world!(w);
-    let chunk = unsafe { s(chunk, n) };
+    let chunk: &str = &unsafe { s(chunk, n) };
     let out = match w.streams.get_mut(&handle) {
         Some(p) => stream_write(&mut w.dom, p, chunk, last != 0),
         None => vec![3, NONE],
@@ -464,7 +490,7 @@ pub unsafe extern "C" fn lfdom_stream_write(w: *mut DomWorld, handle: u32, chunk
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfdom_stream_no_shadow_hosts(w: *mut DomWorld, handle: u32, names: *const c_char, n: usize) {
     let w = world!(w);
-    let names = unsafe { s(names, n) };
+    let names: &str = &unsafe { s(names, n) };
     if let Some(p) = w.streams.get_mut(&handle) {
         stream_no_shadow_hosts(p, names);
     }
@@ -487,7 +513,7 @@ pub unsafe extern "C" fn lfdom_stream_free(w: *mut DomWorld, handle: u32) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfdom_parse_document(w: *mut DomWorld, doc: u32, html: *const c_char, n: usize, no_scripting: u32) -> u32 {
     let w = world!(w);
-    parse_document(&mut w.dom, doc, unsafe { s(html, n) }, no_scripting == 0) as u32
+    parse_document(&mut w.dom, doc, &unsafe { s(html, n) }, no_scripting == 0) as u32
 }
 
 /// # Safety
@@ -560,7 +586,7 @@ pub unsafe extern "C" fn lfdom_version(w: *mut DomWorld) -> f64 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfdom_elements(w: *mut DomWorld, root: u32, how: u32, arg: *const c_char, n: usize, length: *mut usize) -> *const u32 {
     let w = world!(w);
-    let arg = unsafe { s(arg, n) };
+    let arg: &str = &unsafe { s(arg, n) };
     let dom = &w.dom;
     let lower = arg.to_ascii_lowercase();
     let classes: Vec<&str> = arg.split_ascii_whitespace().collect();
@@ -604,7 +630,7 @@ pub unsafe extern "C" fn lfdom_elements(w: *mut DomWorld, root: u32, how: u32, a
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfdom_query(w: *mut DomWorld, root: u32, selector: *const c_char, n: usize, all: u32, error: *mut u32, length: *mut usize) -> *const u32 {
     let w = world!(w);
-    let found = w.dom.query(root, unsafe { s(selector, n) }, all != 0);
+    let found = w.dom.query(root, &unsafe { s(selector, n) }, all != 0);
     unsafe { *error = found.is_none() as u32 };
     out_ids(w, found.unwrap_or_default(), length)
 }
@@ -616,7 +642,7 @@ pub unsafe extern "C" fn lfdom_query(w: *mut DomWorld, root: u32, selector: *con
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfdom_matches(w: *mut DomWorld, id: u32, selector: *const c_char, n: usize) -> u32 {
     let w = world!(w);
-    match w.dom.matches_selector(id, unsafe { s(selector, n) }) {
+    match w.dom.matches_selector(id, &unsafe { s(selector, n) }) {
         Some(m) => m as u32,
         None => 2,
     }
@@ -629,7 +655,7 @@ pub unsafe extern "C" fn lfdom_matches(w: *mut DomWorld, id: u32, selector: *con
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfdom_closest(w: *mut DomWorld, id: u32, selector: *const c_char, n: usize, error: *mut u32) -> u32 {
     let w = world!(w);
-    let found = w.dom.closest(id, unsafe { s(selector, n) });
+    let found = w.dom.closest(id, &unsafe { s(selector, n) });
     unsafe { *error = found.is_none() as u32 };
     found.unwrap_or(NONE)
 }

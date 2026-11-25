@@ -34,6 +34,8 @@ const env = {
   FROG_ENGINE: path.join(config.desktop, 'Engine.dll'),
   LILYFRAME_RUST_UI_LIBRARY: path.join(config.desktop, 'lilyframe_ui.dll'),
   FROG_WINDOW_HIDDEN_ON_CREATE: '1',
+  // A video's first picture waited for up to 20 s (5 s otherwise): sixteen FrogLights at once slow its decoder down.
+  LILYFRAME_VIDEO_WAIT: process.env.LILYFRAME_VIDEO_WAIT || '20',
 };
 fs.mkdirSync(config.cache, { recursive: true });
 

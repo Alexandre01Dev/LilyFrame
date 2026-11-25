@@ -22,6 +22,7 @@ mod engine;
 mod heapprof;
 mod host;
 mod js;
+mod media;
 mod webview;
 mod renderer;
 mod resident;
@@ -1189,7 +1190,13 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     if !grants.is_empty() {
         eprintln!("froglight: the page is granted {}", grants.names().join(", "));
     }
-    js::set_capabilities(capabilities(&grants, args.net.as_deref()));
+    let mut granted = capabilities(&grants, args.net.as_deref());
+    // The scripts' storage (IndexedDB), the host's alone and so its line last (a later line for a capability replaces an
+    // earlier one): the application data folder of the project the user named and approved (--project), memory only
+    // for a capture; without such a project, the world's own memory. Never the site's folder nor its manifest's word.
+    let app = if approved { modules.project.as_ref().map(|p| p.to_string_lossy().into_owned()) } else { None };
+    granted.push_str(&js::storage_line(app.as_deref(), capture.is_some()));
+    js::set_capabilities(granted);
     // A JS world only for a page that can run a script (QuickJS and the DOM in it cost megabytes). Made before the
     // window: the bridge loaded and its world started while the engine still makes the graphics device
     // (engine_prepare_context).
@@ -2194,7 +2201,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             // A web view still repainting after a step (or its page): up to 3 s, whatever the frames.
             let web_settling = host.webviews.as_ref().is_some_and(|w| w.animating()) && last_step_at.elapsed() < Duration::from_secs(3);
             let web_first = host.webviews.as_ref().is_some_and(|w| w.pending());
-            if frames >= args.frames && !web_first && !web_settling && steps_done >= args.steps.len() && (!view.settling() || frames >= args.frames + 600) && scripts_idle {
+            if frames >= args.frames && !web_first && !web_settling && steps_done >= args.steps.len() && (!view.settling() || frames >= args.frames + 600) && !view.media_loading() && scripts_idle {
                 if args.memory && trimmed_at.is_none() {
                     report_memory("before the trim", Some(&host));
                     if args.trim {
@@ -2340,6 +2347,34 @@ fn beside_froglight_webview() -> Option<std::path::PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let path = exe.parent()?.join(lilyframe_host::project::library_file("lilyframe_webview"));
     path.is_file().then_some(path)
+}
+
+#[cfg(test)]
+mod frame_site_tests {
+    /// N1 and N1-bis: a bundle's own `site` is never its root (its videos' and its iframes' pages are its own folder's,
+    /// as trust's frame_site has it): neither a drive's root in any form (`D:\\`, `C:/\`, `C://`, `C:\/`), nor a share, a
+    /// device path, a folder beside it, nor an ancestor; only --site names another.
+    #[test]
+    fn a_bundles_own_site_is_never_taken() {
+        let dir = std::env::temp_dir().join(format!("froglight-frame-site-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("site")).unwrap();
+        let bundle = dir.join("site").join("page.lfb");
+        std::fs::write(&bundle, b"").unwrap();
+        let bundle = bundle.to_string_lossy().into_owned();
+        let site = dir.join("site").to_string_lossy().into_owned();
+        let meta = |s: &str| std::collections::HashMap::from([("site".to_string(), s.to_string())]);
+        let root_of = |s: &str| super::frame_site(None, "index.html", &bundle, &meta(s)).unwrap().root;
+        assert_eq!(root_of(&site), site, "its own folder");
+        let ancestor = dir.to_string_lossy().into_owned();
+        for refused in [
+            "D:\\", "C:\\", "D:\\\\", "C:/\\", "C://", "C:\\/", "D:\\\\\\", r"\\127.0.0.1\D$\lf-audit", "//127.0.0.1/D$", r"\\?\C:\Users", r"\\.\C:", "relative",
+            &dir.join("other").to_string_lossy(), &ancestor, &format!("{site}x"),
+        ] {
+            assert_eq!(root_of(refused), site, "{refused}: the bundle's own folder");
+        }
+        assert_eq!(super::frame_site(Some(&ancestor), "index.html", &bundle, &meta("D:\\\\")).unwrap().root, ancestor, "--site names it");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
 
 #[cfg(test)]

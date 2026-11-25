@@ -64,11 +64,17 @@ void lfdom_set_state(DomWorld *w, uint32_t id, uint32_t bits, uint32_t on);
 void lfdom_set_html_document(DomWorld *w, uint32_t doc, uint32_t html);
 void lfdom_set_shadow(DomWorld *w, uint32_t host, uint32_t root);
 const uint32_t *lfdom_elements(DomWorld *w, uint32_t root, uint32_t how, const char *arg, size_t n, size_t *length);
+const uint8_t *lfdom_idb(DomWorld *w, int realm, uint32_t op, const uint8_t *data, size_t n, size_t *length);
+int lilyjs_realm_kind_of(JSContext *ctx);
 /* Web Crypto (src/crypto/mod.rs): a call for its world, its outputs, their wiping once copied. */
 uint32_t lfcrypto_call(void *owner, const uint8_t *const *args, const size_t *lengths, size_t count, size_t *outputs);
 const uint8_t *lfcrypto_output(size_t index, size_t *length);
 void lfcrypto_done(void);
 uint32_t lfcrypto_fill(uint8_t *bytes, size_t length);
+/* A canvas's pixels as PNG or JPEG (src/image/mod.rs): 0 and the file in lfimage_output, else 1 and "Name:message". */
+uint32_t lfimage_encode(uint32_t kind, const uint8_t *rgba, size_t length, uint32_t width, uint32_t height, double quality, uint32_t base64);
+const uint8_t *lfimage_output(size_t *length);
+void lfimage_done(void);
 uint32_t lfcrypto_output_kind(size_t index);
 
 #define W lilyjs_dom_of(ctx)
@@ -82,21 +88,26 @@ static uint32_t u(JSContext *ctx, int argc, JSValueConst *argv, int i)
     return x;
 }
 
-/* A string argument as UTF-8 (an empty one when absent, null or undefined). */
-typedef struct { const char *p; size_t n; } str;
+/* JS strings as UTF-8, a lone surrogate as U+FFFD (lilyjs.c: QuickJS keeps it as WTF-8, which Rust may not take). */
+const char *lilyjs_to_utf8(JSContext *ctx, size_t *length, JSValueConst value, char **own);
+void lilyjs_free_utf8(JSContext *ctx, const char *text, char *own);
+
+/* A string argument as UTF-8 (an empty one when absent, null or undefined); `own` when it had to be made UTF-8. */
+typedef struct { const char *p; size_t n; char *own; } str;
 static int sarg(JSContext *ctx, int argc, JSValueConst *argv, int i, str *s)
 {
     s->p = NULL;
     s->n = 0;
+    s->own = NULL;
     if (i >= argc || JS_IsUndefined(argv[i]) || JS_IsNull(argv[i]))
         return 0;
-    s->p = JS_ToCStringLen(ctx, &s->n, argv[i]);
+    s->p = lilyjs_to_utf8(ctx, &s->n, argv[i], &s->own);
     return s->p == NULL ? -1 : 0;
 }
 static void sfree(JSContext *ctx, str *s)
 {
     if (s->p)
-        JS_FreeCString(ctx, s->p);
+        lilyjs_free_utf8(ctx, s->p, s->own);
 }
 
 #define LINKFN(name) FN(name) { (void)this_val; return JS_NewUint32(ctx, lfdom_##name(W, u(ctx, argc, argv, 0))); }
@@ -465,6 +476,23 @@ FN(set_state) { (void)this_val; lfdom_set_state(W, u(ctx, argc, argv, 0), u(ctx,
 FN(set_html_document) { (void)this_val; lfdom_set_html_document(W, u(ctx, argc, argv, 0), argc > 1 && JS_ToBool(ctx, argv[1])); return JS_UNDEFINED; }
 FN(set_shadow) { (void)this_val; lfdom_set_shadow(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1)); return JS_UNDEFINED; }
 
+/* IndexedDB (src/idb): idb(op, ArrayBuffer) -> ArrayBuffer, the request's and the response's bytes. */
+FN(idb)
+{
+    (void)this_val;
+    size_t n = 0;
+    uint8_t *data = NULL;
+    if (argc > 1) {
+        data = JS_GetArrayBuffer(ctx, &n, argv[1]);
+        if (data == NULL)
+            return JS_EXCEPTION;
+    }
+    size_t length = 0;
+    /* (the realm the call comes from: an iframe's or a worker's gets no storage, src/idb) */
+    const uint8_t *out = lfdom_idb(W, lilyjs_realm_kind_of(ctx), u(ctx, argc, argv, 0), data, n, &length);
+    return JS_NewArrayBufferCopy(ctx, out, length);
+}
+
 /*
  * __dom.crypto(op, ...args): Web Crypto's native side for the world (its keys are the world's). An argument is a
  * string (its UTF-8) or a typed array (its bytes, read in place from its internal slots); the result is an array of
@@ -644,6 +672,56 @@ fail:
     return JS_EXCEPTION;
 }
 
+/*
+ * __dom.image(kind, pixels, width, height, quality, base64): a canvas's bitmap as an image file (src/image): kind 0 PNG,
+ * 1 JPEG; the pixels a typed array, read in place from its internal slots (nothing of the page runs meanwhile). The
+ * result is [the file as an ArrayBuffer] or, with base64, [its base64]; or the string "Name:message" of the
+ * DOMException to throw. The native side checks that the pixels are width * height * 4 bytes.
+ */
+FN(image)
+{
+    (void)this_val;
+    if (argc < 6)
+        return JS_ThrowTypeError(ctx, "image: kind, pixels, width, height, quality, base64");
+    uint32_t kind = u(ctx, argc, argv, 0), width = u(ctx, argc, argv, 2), height = u(ctx, argc, argv, 3);
+    double quality = 0;
+    if (JS_ToFloat64(ctx, &quality, argv[4]))
+        return JS_EXCEPTION;
+    int in_base64 = JS_ToBool(ctx, argv[5]);
+    size_t offset = 0, length = 0, per = 0, size = 0;
+    JSValue buffer = JS_GetTypedArrayBuffer(ctx, argv[1], &offset, &length, &per);
+    if (JS_IsException(buffer))
+        return JS_EXCEPTION;
+    uint8_t *p = JS_GetArrayBuffer(ctx, &size, buffer);
+    JS_FreeValue(ctx, buffer);
+    if (p == NULL && JS_HasException(ctx))
+        return JS_EXCEPTION; /* detached: its TypeError */
+    if ((p == NULL && length != 0) || offset > size || length > size - offset)
+        return JS_NewString(ctx, "InvalidStateError:The pixels' length is not their buffer's.");
+    uint32_t status = lfimage_encode(kind, p == NULL ? NULL : p + offset, length, width, height, quality, (uint32_t)in_base64);
+    size_t n = 0;
+    const uint8_t *out = lfimage_output(&n);
+    JSValue result;
+    if (status != 0) {
+        result = JS_NewStringLen(ctx, (const char *)out, n);
+    } else {
+        JSValue file = in_base64 ? JS_NewStringLen(ctx, (const char *)out, n) : JS_NewArrayBufferCopy(ctx, out, n);
+        if (JS_IsException(file)) {
+            lfimage_done();
+            return JS_EXCEPTION;
+        }
+        result = JS_NewArray(ctx);
+        if (JS_IsException(result)) {
+            JS_FreeValue(ctx, file);
+        } else if (JS_DefinePropertyValueUint32(ctx, result, 0, file, JS_PROP_C_W_E) < 0) {
+            JS_FreeValue(ctx, result);
+            result = JS_EXCEPTION;
+        }
+    }
+    lfimage_done();
+    return result;
+}
+
 static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("query", 3, js_query),
     JS_CFUNC_DEF("matches", 2, js_matches),
@@ -703,7 +781,9 @@ static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("takeRecords", 0, js_take_records),
     JS_CFUNC_DEF("version", 0, js_version),
     JS_CFUNC_DEF("elements", 3, js_elements),
+    JS_CFUNC_DEF("idb", 2, js_idb),
     JS_CFUNC_DEF("crypto", 1, js_crypto),
+    JS_CFUNC_DEF("image", 6, js_image),
 };
 
 /* Puts __dom on the global object (the DOM's script takes it and deletes it). */
