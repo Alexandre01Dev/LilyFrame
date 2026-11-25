@@ -5,6 +5,8 @@
 //! `ffi` (`include/lilyframe_host.h`), becoming a thin layer over it.
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod app_window;
+pub mod approvals;
 pub mod bundle;
 pub mod bytecode;
 pub mod clusters;
@@ -12,11 +14,13 @@ pub mod core;
 mod date_picker;
 mod dates;
 pub mod document;
+pub mod external;
 pub mod draw;
 pub mod ffi;
 pub mod field;
 pub mod files;
 pub mod frames;
+pub mod grants;
 pub mod images;
 pub mod inflate;
 mod input;
@@ -77,6 +81,24 @@ pub fn open_site(folder: &str, page: &str, width: f64, height: f64, options: Opt
     live.set_gutters(&options.as_ref().map_or_else(scrollbar::ScrollbarStyle::platform, |o| o.scrollbar.clone()));
     let bundle = live.compile()?;
     let mut opened = open_bundle(bundle, options)?;
+    opened.live = Some(live);
+    Ok(opened)
+}
+
+/// `open_site` for a site shown as an installed app (FrogLight's `--app`): its manifest's display mode, and with a
+/// Window Controls Overlay (`display_override: ["window-controls-overlay"]`) the page compiled for the title bar area
+/// the window's buttons leave (`env(titlebar-area-*)`) and `View::app_window` set, for the host to draw the buttons
+/// and give the window its title bar regions. A page without a manifest opens as `open_site` opens it.
+pub fn open_app(folder: &str, page: &str, width: f64, height: f64, options: Option<view::ViewOptions>) -> Result<Opened, String> {
+    let mut live = live::LiveSite::open(folder, page, width, height)?;
+    let app = live.app_manifest().map(app_window::AppWindow::new);
+    live.set_titlebar_area(app.as_ref().and_then(|a| a.titlebar_area()));
+    let bundle = live.compile()?;
+    let mut opened = open_bundle(bundle, options)?;
+    if let Some(mut app) = app {
+        app.theme_color = app_window::theme_color_of(live.dom());
+        opened.view.app_window = Some(app);
+    }
     opened.live = Some(live);
     Ok(opened)
 }

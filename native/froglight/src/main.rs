@@ -12,6 +12,7 @@
 //!   froglight --diff a.bmp b.png [--diff-out d.bmp] [--rows y0,y1]
 
 #[cfg(all(windows, target_arch = "x86_64"))]
+mod app;
 mod cpuprof;
 mod diff;
 mod engine;
@@ -240,6 +241,9 @@ struct Args {
     capture: Option<String>,
     /// `--site <folder>`: the page compiled in the process by the Rust compiler (no bundle, no .NET).
     site: Option<String>,
+    /// `--app`: the site shown as an installed app (`lilyframe_host::open_app`): its manifest's display mode, and with a
+    /// Window Controls Overlay its own title bar beside the window's buttons (`app::AppChrome`).
+    app: bool,
     /// `--project <folder>`: where the project's `froglet.fletproj` is looked for (at or above), for the optional
     /// modules it turns on (`frog add lilyframe_jsbridge`); by default the site's folder, or the bundle's.
     project: Option<String>,
@@ -281,6 +285,12 @@ struct Args {
     quit_resident: bool,
     /// Run the page's scripts through the JS bridge (--scripts off: the page as compiled).
     scripts: bool,
+    /// `--net off|site|*|<origin>,…`: the network the page's scripts may reach (the bridge's `net` capability) over
+    /// what the project's manifest grants (its `capability net …` lines); by default only the page's own site.
+    net: Option<String>,
+    /// `--grant fs=<folder>[;<folder>…],pty,clipboard-read,clipboard-write,trusted-bytecode,open-external`: what the
+    /// user grants the page (lilyframe-host's `grants.rs`); nothing by default, whatever the page's path.
+    grant: lilyframe_host::grants::Grants,
     self_test: bool,
     exit_after: Option<f64>,
     bench: Option<(BenchKind, usize)>,
@@ -337,6 +347,79 @@ fn key_of_char(c: char) -> i32 {
     }
 }
 
+/// The capabilities FrogLight declares to the bridge for the page's world: the project's `froglet.fletproj` (the bridge
+/// reads its `capability` lines) when the user approved what it asks for (`approved`; a manifest alone grants nothing),
+/// then what the command line grants (`--grant`, lilyframe-host's `grants.rs`), then `--net` as one more line, which
+/// replaces the manifest's: `off` takes the network away, `site` (the default) adds nothing, `*` grants every origin
+/// but the local network, `https://a,https://b` those origins. An iframe's world is declared nothing.
+fn capabilities(project: Option<&std::path::Path>, approved: bool, grant: &lilyframe_host::grants::Grants, net: Option<&str>) -> String {
+    let mut text = project
+        .filter(|_| approved)
+        .and_then(|root| std::fs::read_to_string(root.join(lilyframe_host::project::MANIFEST)).ok())
+        .unwrap_or_default();
+    text.push('\n');
+    text.push_str(&grant.bridge_lines());
+    match net.map(str::trim) {
+        None | Some("site") | Some("") => {}
+        Some(origins) => {
+            let words: Vec<&str> = origins.split(',').map(str::trim).filter(|o| !o.is_empty()).collect();
+            text.push_str(&format!("\ncapability net {}\n", words.join(" ")));
+        }
+    }
+    text
+}
+
+/// Whether the user approved what the project's manifest asks for (its `capability` lines), and what it asks for among
+/// lilyframe-host's capabilities: asked once at the application's first start (lilyframe-host's `approvals`), the answer
+/// kept for that folder and that request; refused without asking when the run cannot ask (a capture, a hidden window).
+/// A manifest that asks for nothing is approved as it is.
+fn manifest_approval(project: Option<&std::path::Path>, interactive: bool) -> (bool, lilyframe_host::grants::Grants) {
+    use lilyframe_host::grants::Grants;
+    let Some(root) = project else { return (false, Grants::none()) };
+    let text = std::fs::read_to_string(root.join(lilyframe_host::project::MANIFEST)).unwrap_or_default();
+    let lines: Vec<&str> = text
+        .lines()
+        .map(|l| l.split('#').next().unwrap_or("").trim())
+        .filter(|l| l.starts_with("capability ") && !l.ends_with(" off"))
+        .collect();
+    if lines.is_empty() {
+        return (true, Grants::none());
+    }
+    let requested = match Grants::requested_by_manifest(&text, root) {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("froglight: {}: {e}: nothing it asks for is granted", root.join(lilyframe_host::project::MANIFEST).display());
+            return (false, Grants::none());
+        }
+    };
+    let request = lines.join("\n");
+    match lilyframe_host::approvals::decision(root, &request) {
+        Some(allowed) => (allowed, requested),
+        None if interactive => {
+            let mut what = requested.describe();
+            for l in &lines {
+                if l.starts_with("capability net") {
+                    what.push(format!("reach the network: {}", l.trim_start_matches("capability net").trim()));
+                }
+            }
+            let text = format!(
+                "The application in\n{}\nasks to:\n\n- {}\n\nAllow it? (Its pages get none of this otherwise. Your answer is kept for this application and this request.)",
+                lilyframe_host::grants::display(&std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())),
+                what.join("\n- ")
+            );
+            let allowed = sys::ask_user("FrogLight: an application asks for access", &text);
+            if let Err(e) = lilyframe_host::approvals::remember(root, &request, allowed) {
+                eprintln!("froglight: the decision is not kept: {e}");
+            }
+            (allowed, requested)
+        }
+        None => {
+            eprintln!("froglight: the project's capabilities are not granted (not approved yet; this run cannot ask): {}", lines.join("; "));
+            (false, requested)
+        }
+    }
+}
+
 fn floats(s: &str) -> Vec<f32> {
     s.split(',').filter_map(|v| v.trim().parse().ok()).collect()
 }
@@ -349,6 +432,7 @@ fn parse() -> Result<Args, String> {
         scroll: None,
         capture: None,
         site: None,
+        app: false,
         project: None,
         page: "index.html".into(),
         eval: None,
@@ -379,6 +463,8 @@ fn parse() -> Result<Args, String> {
         resident: false,
         quit_resident: false,
         scripts: true,
+        net: None,
+        grant: lilyframe_host::grants::Grants::none(),
         self_test: false,
         exit_after: None,
         bench: None,
@@ -413,6 +499,14 @@ fn parse() -> Result<Args, String> {
             }
             "--capture" => a.capture = Some(value(&mut i)?),
             "--site" => a.site = Some(value(&mut i)?),
+            "--app" => a.app = true,
+            // What the user grants the page beyond the DOM (grants.rs): refused without it, whatever the page's path.
+            "--grant" => {
+                let g = lilyframe_host::grants::Grants::parse_option(&value(&mut i)?)?;
+                a.grant.merge(&g);
+            }
+            // (Before the capabilities: `--grant clipboard-read`, a script reading the clipboard during a gesture.)
+            "--allow-clipboard-read" => a.grant.clipboard_read = true,
             "--project" => a.project = Some(value(&mut i)?),
             "--page" => a.page = value(&mut i)?,
             "--eval" => a.eval = Some(value(&mut i)?),
@@ -556,6 +650,7 @@ fn parse() -> Result<Args, String> {
             "--resident" => a.resident = true,
             "--quit-resident" => a.quit_resident = true,
             "--scripts" => a.scripts = value(&mut i)? != "off",
+            "--net" => a.net = Some(value(&mut i)?),
             "--renderer" => {
                 a.renderer = Some(match value(&mut i)?.to_ascii_lowercase().as_str() {
                     "opengl" | "gl" => 0,
@@ -793,8 +888,11 @@ fn scripted_move(world: &mut World, scripts: &mut PageScripts, view: &mut lilyfr
 /// same again) opens in its place, FrogLight started again on it with the same arguments; a web address opens in the
 /// system's browser. (In the same process later: the page and its scripts replaced in the window.)
 fn navigate(url: &str, site_root: Option<&str>) {
-    if url.starts_with("http://") || url.starts_with("https://") {
-        let _ = std::process::Command::new("explorer").arg(url).spawn();
+    // Another site or a mail never comes here: lilyframe-host hands it to the system's browser or mail client on the
+    // user's gesture or with `open-external` (take_opened), else not at all.
+    let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase();
+    if matches!(scheme.as_str(), "http" | "https" | "mailto") {
+        eprintln!("navigate: {url}: an address outside the app is opened by the host's rules only");
         return;
     }
     let Some(root) = site_root else {
@@ -961,7 +1059,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         Some(site) => {
             let (w, h) = args.size.unwrap_or((1000, 1000));
             let clock = Instant::now();
-            let opened = lilyframe_host::open_site(site, &args.page, w as f64, h as f64, Some(options))?;
+            let opened = if args.app {
+                lilyframe_host::open_app(site, &args.page, w as f64, h as f64, Some(options))?
+            } else {
+                lilyframe_host::open_site(site, &args.page, w as f64, h as f64, Some(options))?
+            };
             println!("{site}: compiled in the process in {:.1} ms ({} nodes)", clock.elapsed().as_secs_f64() * 1000.0, opened.view.page.nodes.len());
             opened
         }
@@ -1069,10 +1171,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     view.frame_site = frame_site(args.site.as_deref(), &page_file, bundle, &opened.meta);
     // A capture runs transitions and animations on a clock of its own, a 60th of a second a frame (as LilyFrameDesktop).
     view.motion_virtual_clock = capture.is_some();
-    // The iframes' pages run their scripts each in a world of the JS bridge, when it is there (as the page's own).
+    // The iframes' pages run their scripts each in a world of the JS bridge, when it is there (as the page's own), with
+    // nothing granted: an iframe inherits no capability from its page (C3, audit 2026-11-25).
     if args.scripts {
         view.worlds = Some(std::rc::Rc::new(|| {
-            js::JsBridge::new().map(|w| Box::new(w) as Box<dyn lilyframe_host::scripts::JsWorld>)
+            js::JsBridge::with_capabilities("").map(|w| Box::new(w) as Box<dyn lilyframe_host::scripts::JsWorld>)
         }));
     }
     // The page's scripts, through the JS bridge (an optional module loaded at run time), started after the first frame
@@ -1082,19 +1185,44 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let mut dom = opened.dom.take();
     let mut bytecode = std::mem::take(&mut opened.scripts);
     // The optional modules the project turns on, as the C# host reads them: only what its froglet.fletproj lists and
-    // .frog/packages has, each native library from its package. Without a project, the bridge is looked for as before.
-    let manifest_folder = args.project.clone().or_else(|| args.site.clone()).or_else(|| {
-        std::path::Path::new(bundle).parent().map(|p| p.to_string_lossy().into_owned()).filter(|p| !p.is_empty())
-    });
-    let modules = manifest_folder
+    // .frog/packages has, each native library from its package. The project is the one the user names (--project),
+    // never one found beside the content or above it (C4, audit 2026-11-25: a manifest put next to a downloaded page,
+    // or in Downloads, named the library FrogLight loaded). Without a project, the bridge is FROG_JSBRIDGE's or the one
+    // beside froglight.
+    if args.project.is_none() {
+        let content = args.site.clone().or_else(|| std::path::Path::new(bundle).parent().map(|p| p.to_string_lossy().into_owned()));
+        if let Some(found) = content.and_then(|c| lilyframe_host::project::find_root(std::path::Path::new(&c))) {
+            eprintln!(
+                "froglight: {} beside the content is not read (its modules and capabilities: --project {} if you trust it)",
+                found.join(lilyframe_host::project::MANIFEST).display(),
+                found.display()
+            );
+        }
+    }
+    let modules = args
+        .project
+        .as_ref()
         .map(|f| {
             lilyframe_host::project::load_project(
-                std::path::Path::new(&f),
+                std::path::Path::new(f),
                 &[lilyframe_host::project::JSBRIDGE, lilyframe_host::project::WEBVIEW],
             )
         })
         .unwrap_or_default();
     let bridge_listed = js::choose(&modules);
+    // What the page's scripts may do beyond the DOM (the capabilities, lilyframe-host's grants.rs): the command line's
+    // --grant, and what the project's manifest asks for once the user approved it at its first start (asked then; a run
+    // that cannot ask grants it nothing), then --net. Nothing granted by default: the page reaches its own site only.
+    let interactive = capture.is_none() && !args.hidden && args.bench.is_none() && !args.self_test && args.exit_after.is_none();
+    let (approved, requested) = manifest_approval(modules.project.as_deref(), interactive);
+    let mut grants = args.grant.clone();
+    if approved {
+        grants.merge(&requested);
+    }
+    if !grants.is_empty() {
+        eprintln!("froglight: the page is granted {}", grants.names().join(", "));
+    }
+    js::set_capabilities(capabilities(modules.project.as_deref(), approved, &grants, args.net.as_deref()));
     // The web view module, as the bridge: the project's package (the application's copy when it has none for this
     // platform), FROG_WEBVIEW or beside froglight without a project; it shows the page's data-lily-webview iframes and
     // those at web addresses (from the page's IFRAME records, read again each time the page is compiled again).
@@ -1246,6 +1374,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let (mut drawn, mut skipped) = (0u64, 0u64);
     let mut stats_at = Instant::now();
     let mut first_error: Option<String> = None;
+    let mut app_chrome = app::AppChrome::default();
+    let mut theme = lilyframe_host::app_window::ThemeWatch::default();
     let mut test = SelfTest::default();
     // FROGLIGHT_TRACE_TIMES=1: where each frame's time went, since the previous frame (see FrameTimes).
     let trace_times = std::env::var_os("FROGLIGHT_TRACE_TIMES").is_some();
@@ -1777,8 +1907,22 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             let root = scripts.as_ref().and_then(|s| s.site_root());
             navigate(&url, root.as_deref());
         }
+        // Another window the page opened on a gesture (window.open, a link with a target): a web or mail address, to the
+        // system's browser or mail client (lilyframe-host's external::open checks it again).
+        for url in scripts.as_mut().map(|s| s.take_opened()).unwrap_or_default() {
+            if let Err(e) = lilyframe_host::external::open(&url) {
+                eprintln!("open: {e}");
+            }
+        }
         list.clear();
         let frame_started = Instant::now();
+        // The system's theme changed: the page restyled for its prefers-color-scheme queries, its scripts told.
+        if let Some(dark) = theme.changed() {
+            view.set_color_scheme(dark);
+            if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
+                s.color_scheme(w, &mut view, dark);
+            }
+        }
         // The CSS animations' and transitions' events of the last frame, to the page's scripts (kept until they start;
         // dropped without any).
         if world.is_none() {
@@ -1804,13 +1948,15 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     s.frame(w, &mut view)
                 }
                 None if view.frames >= 1 => {
-                    let s = lilyframe_host::scripts::Scripts::start_with(
+                    let s = lilyframe_host::scripts::Scripts::start_granted(
                         w,
                         &mut view,
                         dom.as_ref().unwrap(),
                         &bytecode,
                         (bounds.w as f64, bounds.h as f64),
                         live.take(),
+                        "",
+                        grants.clone(),
                     );
                     w.set_budget(250);
                     println!("scripts: started ({} of {} scripts' bytecode given)", s.bytecode_given, bytecode.len());
@@ -1836,6 +1982,12 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         host.scale = scale * view.pinch_raster_scale();
         // The snapshot and the page both drawn: neither gives back the other's faces.
         host.keep_fonts = splash.is_some();
+        // An app's title bar and the window's: regions, buttons' states, title.
+        if app_chrome.sync(e, window, &mut view, scale)
+            && let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut())
+        {
+            s.window_changed(w, &mut view);
+        }
         let view_started = Instant::now();
         times.scripts += ms_since(frame_started, view_started);
         if let Err(err) = view.frame(&mut host, &mut list, bounds, scale) {
@@ -2131,8 +2283,9 @@ fn picture_key(list: &DrawList, width: i32, height: i32, scale: f32) -> u64 {
 }
 
 /// The web view module beside froglight.exe (with its WebView2Loader.dll), when it is there.
-/// Where the page's iframes find their pages (the site's folder, the page's): the site compiled here; for a bundle, the
-/// site LilyFrameDesktop wrote it from (its `site` and `page`) when it is there, else the bundle's folder.
+/// Where the page's iframes find their pages (the site's folder, the page's): the site compiled here (`--site`); for a
+/// bundle, the bundle's folder. (A bundle's own `site` is not taken, C3, audit 2026-11-25: a value read from the bundle
+/// would choose which folder of this computer its iframes, and their scripts' fetch, read from.)
 fn frame_site(
     site: Option<&str>,
     page: &str,
@@ -2147,8 +2300,8 @@ fn frame_site(
     if let Some(site) = site {
         return Some(of(site, page));
     }
-    if let Some(root) = meta.get("site").filter(|s| std::path::Path::new(s).is_dir()) {
-        return Some(of(root, meta.get("page").map_or("index.html", |p| p.as_str())));
+    if let Some(root) = meta.get("site") {
+        eprintln!("froglight: the bundle names its site {root}: not taken (its iframes read from the bundle's folder; --site <folder> shows the site)");
     }
     let folder = std::path::Path::new(bundle).parent()?.to_string_lossy().into_owned();
     let folder = if folder.is_empty() { ".".to_string() } else { folder };
@@ -2159,4 +2312,48 @@ fn beside_froglight_webview() -> Option<std::path::PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let path = exe.parent()?.join(lilyframe_host::project::library_file("lilyframe_webview"));
     path.is_file().then_some(path)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_network_is_the_manifests_then_the_options() {
+        let root = std::env::temp_dir().join(format!("froglight-caps-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join(lilyframe_host::project::MANIFEST), "dependency lilyframe_jsbridge 1\ncapability net https://marketplace.visualstudio.com\n").unwrap();
+        let none = lilyframe_host::grants::Grants::none();
+        let caps = |project: Option<&std::path::Path>, net: Option<&str>| super::capabilities(project, true, &none, net);
+        let manifest = caps(Some(&root), None);
+        assert!(manifest.contains("capability net https://marketplace.visualstudio.com"), "{manifest}");
+        // (The bridge takes the last line for a capability: off wins over the manifest.)
+        assert!(caps(Some(&root), Some("off")).ends_with("\ncapability net off\n"));
+        assert!(caps(Some(&root), Some("https://a.test, https://b.test")).ends_with("\ncapability net https://a.test https://b.test\n"));
+        assert_eq!(caps(None, None).trim(), "");
+        assert_eq!(caps(None, Some("*")).trim(), "capability net *");
+        // Not approved: the manifest's lines are not declared at all; the command line's grants are.
+        let grant = lilyframe_host::grants::Grants::parse_option("pty,clipboard-read").unwrap();
+        let text = super::capabilities(Some(&root), false, &grant, None);
+        assert!(!text.contains("capability net"), "{text}");
+        assert!(text.contains("capability pty\ncapability clipboard-read\n"), "{text}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// C4 (audit 2026-11-25): a manifest beside the content (or above it) is a request: without the user's approval
+    /// nothing it asks for is granted, and a run that cannot ask grants nothing.
+    #[test]
+    fn a_manifest_is_granted_only_once_approved() {
+        let root = std::env::temp_dir().join(format!("froglight-approval-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        // SAFETY (edition 2024): only this test reads the variable.
+        unsafe { std::env::set_var("LILYFRAME_APPROVALS", root.join("approvals.txt")) };
+        std::fs::write(root.join(lilyframe_host::project::MANIFEST), "capability pty\ncapability net *\n").unwrap();
+        let (approved, requested) = super::manifest_approval(Some(&root), false);
+        assert!(!approved && requested.pty, "not asked, not granted");
+        lilyframe_host::approvals::remember(&root, "capability pty\ncapability net *", true).unwrap();
+        assert!(super::manifest_approval(Some(&root), false).0, "approved before");
+        std::fs::write(root.join(lilyframe_host::project::MANIFEST), "capability pty\ncapability net *\ncapability fs\n").unwrap();
+        assert!(!super::manifest_approval(Some(&root), false).0, "asking for more is a new request");
+        unsafe { std::env::remove_var("LILYFRAME_APPROVALS") };
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

@@ -121,6 +121,11 @@ const FLAG_LINE_HEIGHT_FIXED: u32 = 16;
 const FLAG_NO_POINTER: u32 = 32;
 /// A form control the page draws (`appearance: none`): its own frame, no arrow.
 const FLAG_PAGE_LOOK: u32 = 64;
+/// `app-region: drag`: a press on its box drags the window (an app drawing its own title bar); a reader without it
+/// ignores the bit.
+const FLAG_APP_REGION_DRAG: u32 = 128;
+/// `app-region: no-drag`: a press on its box does not, inside a drag region.
+const FLAG_APP_REGION_NO_DRAG: u32 = 256;
 
 /// The node's record; `index` gives a node's place in the bundle's list (for a field's leaf, a counter's label).
 pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> {
@@ -166,7 +171,9 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
         | if n.click { FLAG_CLICK } else { 0 }
         | if n.line_height_fixed { FLAG_LINE_HEIGHT_FIXED } else { 0 }
         | if n.no_pointer { FLAG_NO_POINTER } else { 0 }
-        | if n.page_look { FLAG_PAGE_LOOK } else { 0 };
+        | if n.page_look { FLAG_PAGE_LOOK } else { 0 }
+        | if n.app_region == crate::node::APP_REGION_DRAG { FLAG_APP_REGION_DRAG } else { 0 }
+        | if n.app_region == crate::node::APP_REGION_NO_DRAG { FLAG_APP_REGION_NO_DRAG } else { 0 };
     add(prop::FLAGS, &|b| b.u32(flags));
     if n.cursor.keyword != crate::node::CursorKind::Auto || !n.cursor.images.is_empty() {
         add(prop::CURSOR, &|b| {

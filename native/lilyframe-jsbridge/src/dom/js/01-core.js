@@ -13,7 +13,12 @@
   const N = realmMain ? Object.create(globalThis.__dom, { main: { value: () => realmMain } }) : globalThis.__dom;
   const host = globalThis.__lily_host;
   const evalScript = globalThis.__lily_eval;
-  for (const k of ['__dom', '__lily_host', '__lily_eval', '__lily_realm_main', '__lily_realm_parent', '__lily_new_realm', '__lily_new_worker_realm']) delete globalThis[k];
+  // Bytes to and from binary strings (one character per byte, as the bridge's own operations carry bytes), native: a
+  // loop in script costs QuickJS some 200 ns a byte. Absent from an older engine's glue (the loops below stand in).
+  const nativeBytes = globalThis.__lily_bytes;
+  const nativeBinary = globalThis.__lily_binary;
+  for (const k of ['__dom', '__lily_host', '__lily_eval', '__lily_realm_main', '__lily_realm_parent', '__lily_new_realm', '__lily_new_worker_realm',
+    '__lily_bytes', '__lily_binary']) delete globalThis[k];
   const G = globalThis;
   // queueMicrotask, the web's: quickjs-ng has it; Bellard's QuickJS and V8 leave it to their embedder. An exception in
   // the callback is reported as the window's error (reportError), as a browser does.
@@ -32,6 +37,16 @@
     const r = hostCall(op, arg);
     return r === undefined || r === '' ? undefined : JSON.parse(r);
   };
+  // Capabilities (src/caps.rs): what the host granted this world beyond the DOM (the network; storage, crypto, the GPU,
+  // audio next), declared once as it creates the world and enforced natively. Read on first use, then sealed. An API
+  // whose capability is not granted throws, or rejects with, a NotAllowedError that names the capability.
+  let grantedCapabilities = null;
+  const capabilities = () => grantedCapabilities || (grantedCapabilities = Object.freeze(hostJson('lily.capabilities') || {}));
+  const hasCapability = (name) => Object.prototype.hasOwnProperty.call(capabilities(), name);
+  const capabilityValue = (name) => (hasCapability(name) ? capabilities()[name] : undefined);
+  const capabilityError = (name, what) =>
+    new DOMException(`${what}: the host did not grant the '${name}' capability (lfjs_set_capabilities, or a 'capability ${name}' line in the project's manifest).`, 'NotAllowedError');
+  const requireCapability = (name, what) => { if (!hasCapability(name)) throw capabilityError(name, what); };
 
   const HTML_NS = 'http://www.w3.org/1999/xhtml';
   const SVG_NS = 'http://www.w3.org/2000/svg';

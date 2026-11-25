@@ -1,6 +1,7 @@
 //! Shells on pseudo-terminals for a page's scripts (the DOM's `lilyframe.pty`): an application such as VsCompiled runs
-//! its integrated terminal on them, xterm.js drawing what the shell writes. Like `files`, only a site compiled from a
-//! folder on this computer is given them (`HostData::site_root`).
+//! its integrated terminal on them, xterm.js drawing what the shell writes. Only a world the host granted the `pty`
+//! capability (`grants.rs`: `--grant pty`, an approved application) is given them, never because of where its page came
+//! from: whoever has them runs any program as the user.
 //!
 //! Windows: a ConPTY (Windows 10 1809 and later). A thread per shell reads what it writes, another writes what it is
 //! sent (a paste larger than the pipe would otherwise stop the window), a third waits for it to end; what they read

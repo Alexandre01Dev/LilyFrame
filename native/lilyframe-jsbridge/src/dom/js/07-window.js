@@ -85,6 +85,8 @@
     }
     for (const t of timers.values()) if (t.due < due) due = t.due;
     if (frameDue !== null && frameDue < due) due = frameDue;
+    // The network under way (076-net.js): the host comes back soon to bring its events in.
+    if (netActive() && clock + NET_POLL_MS < due) due = clock + NET_POLL_MS;
     return due === Infinity ? '' : String(due);
   }
   // The host's turn: once a pump has run the page's tasks for this many milliseconds of real time, it stops and says it
@@ -103,6 +105,7 @@
   // turn (pumpSlice), at least one of them.
   function pump(now) {
     if (now > clock) clock = now;
+    netPoll();
     const last = nextTimer;
     const started = Date.now();
     const stats = tracePump ? { tasks: 0, messages: 0, timers: 0, idle: 0, frames: 0, longest: 0, what: '' } : null;
@@ -1025,7 +1028,12 @@
       }
     }
   };
-  const clipboardRead = async () => [new ClipboardItem({ 'text/plain': new Blob([hostCall('clipboard.read') ?? ''], { type: 'text/plain' }) })];
+  // Reading the clipboard: only on a gesture, or with the host's grant (Edge asks the user; a page cannot read it silently).
+  const clipboardDenied = () => new DOMException('Read permission denied.', 'NotAllowedError');
+  const clipboardRead = async () => {
+    if (!clipboardReadAllowed()) throw clipboardDenied();
+    return [new ClipboardItem({ 'text/plain': new Blob([hostCall('clipboard.read') ?? ''], { type: 'text/plain' }) })];
+  };
 
   const formEntries = new WeakMap();
   class FormData {
@@ -1307,11 +1315,20 @@
       abortAlgorithms(s.signal).push(() => { if (!done) { done = true; reject(s.signal.reason); } });
       const requestBody = bodies.get(request);
       const bytesReady = requestBody.stream !== undefined ? readAllBytes(requestBody.stream) : Promise.resolve(requestBody.bytes);
-      bytesReady.then((bytes) => queueTask(() => {
+      bytesReady.then((bytes) => {
+        // Another origin over the network, when the host granted it (076-net.js).
+        if (!done && netRoute(s.url)) {
+          done = true;
+          netFetch(s, bytes).then(resolve, reject);
+          return;
+        }
+        queueTask(() => fetchFromHost(bytes));
+      }, (e) => { if (!done) { done = true; reject(e); } });
+      const fetchFromHost = (bytes) => {
         if (done) return;
         done = true;
         const r = hostFetch(s.url, s.method, s.headers, bytes);
-        if (!r) { reject(new TypeError('Failed to fetch')); return; }
+        if (!r) { reject(new TypeError(netRefusal(s.url) || 'Failed to fetch')); return; }
         const response = new Response(null, { status: r.status < 200 || r.status > 599 ? 200 : r.status, statusText: r.statusText, headers: r.headers });
         const rs = responseState.get(response);
         rs.status = r.status;
@@ -1319,7 +1336,7 @@
         rs.type = 'basic';
         bodies.get(response).bytes = r.bytes;
         resolve(response);
-      }), (e) => { if (!done) { done = true; reject(e); } });
+      };
     });
   }
   class XMLHttpRequestEventTarget extends EventTarget {}
@@ -1353,6 +1370,9 @@
       return new TextDecoderImpl().decode(bytes);
     }
     open(method, url, async = true) {
+      // A request under way over the network ends (076-net.js).
+      if (this._state.netId) { netAbort(this._state.netId); this._state.netId = 0; }
+      if (this._state.netTimer) { timers.delete(this._state.netTimer); this._state.netTimer = 0; }
       Object.assign(this._state, { method: String(method).toUpperCase(), url: new URL(String(url), documentBaseURL(N.main())).href, async: !!async, readyState: 1, headers: new Headers(), response: null, status: 0, sent: false, aborted: false });
       fireEvent(this, new Event('readystatechange'));
     }
@@ -1377,6 +1397,11 @@
       s.sent = true;
       const b = s.method === 'GET' || s.method === 'HEAD' ? { bytes: null } : extractBody(body);
       if (b.type && !s.headers.has('content-type')) s.headers.set('content-type', b.type);
+      // Another origin over the network, when the host granted it (076-net.js).
+      if (netRoute(s.url)) {
+        netXhrSend(this, s, b.bytes);
+        return;
+      }
       const run = () => {
         if (s.aborted) return;
         const r = hostFetch(s.url, s.method, s.headers, b.bytes);
@@ -1404,6 +1429,8 @@
     abort() {
       const s = this._state;
       s.aborted = true;
+      if (s.netId) { netAbort(s.netId); s.netId = 0; }
+      if (s.netTimer) { timers.delete(s.netTimer); s.netTimer = 0; }
       if (s.readyState === 1 && s.sent || s.readyState === 2 || s.readyState === 3) {
         s.readyState = 4;
         fireEvent(this, new Event('readystatechange'));
@@ -1702,7 +1729,11 @@
     const href = N.getAttr(id, 'href');
     const target = N.getAttr(id, 'target');
     if (href === null) return;
-    if (target && target !== '_self') { hostCall('open', JSON.stringify({ url: new URL(href, documentBaseURL(N.owner(id))).href, target })); return; }
+    // Another window (the system's browser): on a gesture only (a script's click() without one is blocked, as popups are).
+    if (target && target !== '_self') {
+      if (consumeActivation()) hostCall('open', JSON.stringify({ url: new URL(href, documentBaseURL(N.owner(id))).href, target }));
+      return;
+    }
     if (/^javascript:/i.test(href.trim())) {
       try { evalScript(decodeURIComponent(href.trim().slice(11)), 'javascript: URL'); } catch (e) { reportException(e); }
       return;
@@ -1884,14 +1915,18 @@
   // ---- matchMedia, getComputedStyle, getSelection, CSS, CSSStyleSheet. ----
 
   const mediaLists = new Set();
+  // A list a change listener was added to lives on as Chromium keeps it (its listeners would hear nothing otherwise):
+  // `matchMedia(q).addEventListener('change', f)`, kept by nobody, is how pages follow the system's theme.
+  const heardMedia = new Set();
   class MediaQueryList extends EventTarget {
     constructor() { if (!allowConstruct) throw new TypeError('Illegal constructor'); super(); }
     get media() { return this._media; }
     get matches() { return evaluateMedia(this._media); }
+    addEventListener(type, ...rest) { if (String(type) === 'change') heardMedia.add(this); return super.addEventListener(type, ...rest); }
     addListener(cb) { this.addEventListener('change', cb); }
     removeListener(cb) { this.removeEventListener('change', cb); }
     get onchange() { return handlerOf(this, 'change'); }
-    set onchange(v) { setHandler(this, 'change', v); }
+    set onchange(v) { heardMedia.add(this); setHandler(this, 'change', v); }
   }
   function matchMedia(query) {
     allowConstruct++;
@@ -1903,6 +1938,112 @@
     return m;
   }
   let colorScheme = 'light';
+
+  // ---- The window the page is shown in, as the host says it (__lily_load's `window`, then __lily_window): its display
+  // mode (an installed web app's: standalone, window-controls-overlay), the system's colour scheme and forced colours,
+  // and the Window Controls Overlay (the title bar area the page draws in, beside the window's own buttons). ----
+  let displayMode = 'browser';
+  let forcedColors = false;
+  let wcoVisible = false;
+  let wcoRect = [0, 0, 0, 0];
+  // The screen the window is on (width, height, availLeft, availTop, availWidth, availHeight in CSS pixels), as the host
+  // says it; null: the viewport stands for it (a capture's window).
+  let screenInfo = null;
+  class WindowControlsOverlay extends EventTarget {
+    constructor() { if (!allowConstruct) throw new TypeError('Illegal constructor'); super(); }
+    get visible() { return wcoVisible; }
+    getTitlebarAreaRect() { return new DOMRect(...(wcoVisible ? wcoRect : [0, 0, 0, 0])); }
+    get ongeometrychange() { return handlerOf(this, 'geometrychange'); }
+    set ongeometrychange(v) { setHandler(this, 'geometrychange', v); }
+  }
+  Object.defineProperty(WindowControlsOverlay.prototype, Symbol.toStringTag, { value: 'WindowControlsOverlay', configurable: true });
+  const windowControlsOverlay = (() => { allowConstruct++; try { return new WindowControlsOverlay(); } finally { allowConstruct--; } })();
+  // What the host says of the window; at the load (initial) nothing fires, as the page has nothing to hear it yet.
+  // Later, a change of the overlay fires geometrychange on it (a task, as Chromium's), and a change of what a media
+  // query reads fires the lists' change events.
+  function applyWindowState(w, initial) {
+    if (!w || typeof w !== 'object') return;
+    let media = false;
+    if (typeof w.displayMode === 'string' && w.displayMode !== displayMode) { displayMode = w.displayMode; media = true; }
+    if ((w.colorScheme === 'dark' || w.colorScheme === 'light') && w.colorScheme !== colorScheme) { colorScheme = w.colorScheme; media = true; }
+    if (typeof w.forcedColors === 'boolean' && w.forcedColors !== forcedColors) { forcedColors = w.forcedColors; media = true; }
+    if (Array.isArray(w.screen) && w.screen.length >= 6) screenInfo = w.screen.slice(0, 6).map((v) => Number(v) || 0);
+    // The host's grant to read the clipboard without a gesture (an app it trusts); never taken back by a page.
+    if (w.permissions && typeof w.permissions.clipboardRead === 'boolean') clipboardReadGranted = w.permissions.clipboardRead;
+    if (w.wco !== undefined) {
+      const visible = !!(w.wco && w.wco.visible);
+      const rect = visible && Array.isArray(w.wco.rect) ? [0, 1, 2, 3].map((i) => Number(w.wco.rect[i]) || 0) : [0, 0, 0, 0];
+      if (visible !== wcoVisible || rect.some((v, i) => v !== wcoRect[i])) {
+        wcoVisible = visible;
+        wcoRect = rect;
+        if (!initial) {
+          queueTask(() => fireEvent(windowControlsOverlay, new WindowControlsOverlayGeometryChangeEvent('geometrychange',
+            { titlebarAreaRect: windowControlsOverlay.getTitlebarAreaRect(), visible })));
+        }
+      }
+    }
+    if (media && !initial) mediaChanged();
+  }
+  // ---- User activation (HTML §6.4.3): a keydown other than Escape, a mousedown or a pointerdown the user made gives the
+  // window transient activation for 5 s (Chromium's span) on the host's clock. What only a gesture may do waits for it:
+  // reading the clipboard (unless the host granted it), opening a window or the system's browser. ----
+  const ACTIVATION_SPAN_MS = 5000;
+  let activationAt = -Infinity;
+  let hasBeenActive = false;
+  let clipboardReadGranted = false;
+  function noteActivation() {
+    activationAt = clock;
+    hasBeenActive = true;
+  }
+  function transientActivation() {
+    return clock - activationAt <= ACTIVATION_SPAN_MS;
+  }
+  // A popup takes the activation it was opened with (Chromium's consumption): one gesture, one window.
+  function consumeActivation() {
+    const had = transientActivation();
+    activationAt = -Infinity;
+    return had;
+  }
+  function clipboardReadAllowed() {
+    return clipboardReadGranted || transientActivation();
+  }
+  const userActivation = Object.freeze(Object.create(Object.create(Object.prototype, { [Symbol.toStringTag]: { value: 'UserActivation', configurable: true } }), {
+    isActive: { get: () => transientActivation(), enumerable: true },
+    hasBeenActive: { get: () => hasBeenActive, enumerable: true },
+  }));
+  // The main document's title, said to the host when it changes (the window's title): at the load, and when a script
+  // sets document.title.
+  let reportedTitle = null;
+  function reportTitle() {
+    const t = documentObject.title;
+    if (t === reportedTitle) return;
+    reportedTitle = t;
+    hostCall('title', windowTitle(t));
+  }
+  // The title as a window's title bar may show it (both hosts set it as given; lilyframe-host's app_window::window_title
+  // is the same): control characters as spaces, the bidirectional controls taken out (an override cannot show
+  // "photo" U+202E "gpj.exe" as "photoexe.jpg"), spaces collapsed, at most 4096 characters (Chromium's kMaxTitleChars).
+  function windowTitle(text) {
+    let out = '';
+    let space = false;
+    let count = 0;
+    for (const c of String(text)) {
+      const cp = c.codePointAt(0);
+      if (cp === 0x200E || cp === 0x200F || cp === 0x061C || (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2066 && cp <= 0x2069)) continue;
+      if (cp < 0x20 || (cp >= 0x7F && cp <= 0x9F) || c.trim() === '') {
+        space = count > 0;
+        continue;
+      }
+      if (space) {
+        out += ' ';
+        count++;
+        space = false;
+      }
+      out += c;
+      if (++count >= 4096) break;
+    }
+    return out;
+  }
   function evaluateMedia(text) {
     if (text === '' || text === 'all') return true;
     return text.split(',').some((q) => {
@@ -1933,14 +2074,14 @@
           case 'prefers-reduced-motion': return value === 'no-preference';
           case 'prefers-contrast': return value === 'no-preference';
           case 'prefers-reduced-transparency': return value === 'no-preference';
-          case 'forced-colors': return value === 'none';
+          case 'forced-colors': return value === undefined ? forcedColors : value === (forcedColors ? 'active' : 'none');
           case 'hover': case 'any-hover': return value === undefined || value === 'hover';
           case 'pointer': case 'any-pointer': return value === undefined || value === 'fine';
           case 'min-resolution': return dpr >= parseFloat(value) / (/dpi$/.test(value) ? 96 : 1);
           case 'max-resolution': return dpr <= parseFloat(value) / (/dpi$/.test(value) ? 96 : 1);
           case '-webkit-min-device-pixel-ratio': case 'min-device-pixel-ratio': return dpr >= parseFloat(value);
           case '-webkit-max-device-pixel-ratio': case 'max-device-pixel-ratio': return dpr <= parseFloat(value);
-          case 'display-mode': return value === 'browser';
+          case 'display-mode': return value === displayMode;
           case 'color': return true;
           case 'scripting': return value === undefined || value === 'enabled';
         }
@@ -2301,7 +2442,7 @@
     deviceMemory: 8,
     clipboard: Object.freeze({
       writeText: (t) => { hostCall('clipboard.write', String(t)); return Promise.resolve(); },
-      readText: () => Promise.resolve(hostCall('clipboard.read') ?? ''),
+      readText: () => clipboardReadAllowed() ? Promise.resolve(hostCall('clipboard.read') ?? '') : Promise.reject(clipboardDenied()),
       write: clipboardWrite, read: clipboardRead,
     }),
     permissions: Object.freeze({ query: (d) => Promise.resolve({ name: d && d.name, state: 'prompt', onchange: null, addEventListener() {}, removeEventListener() {} }) }),
@@ -2310,11 +2451,18 @@
     javaEnabled: () => false,
     vibrate: () => false,
     registerProtocolHandler() {},
+    windowControlsOverlay,
+    userActivation,
   })));
   const screenObject = Object.freeze(Object.create(Object.create(Object.prototype, { [Symbol.toStringTag]: { value: 'Screen', configurable: true } }), {
-    width: { get: () => viewport[0], enumerable: true }, height: { get: () => viewport[1], enumerable: true },
-    availWidth: { get: () => viewport[0], enumerable: true }, availHeight: { get: () => viewport[1], enumerable: true },
-    availLeft: { value: 0, enumerable: true }, availTop: { value: 0, enumerable: true },
+    // The host's screen (pages tell a full screen window by innerHeight === screen.height: VS Code does); else the
+    // viewport's size.
+    width: { get: () => screenInfo ? screenInfo[0] : viewport[0], enumerable: true },
+    height: { get: () => screenInfo ? screenInfo[1] : viewport[1], enumerable: true },
+    availWidth: { get: () => screenInfo ? screenInfo[4] : viewport[0], enumerable: true },
+    availHeight: { get: () => screenInfo ? screenInfo[5] : viewport[1], enumerable: true },
+    availLeft: { get: () => screenInfo ? screenInfo[2] : 0, enumerable: true },
+    availTop: { get: () => screenInfo ? screenInfo[3] : 0, enumerable: true },
     colorDepth: { value: 24, enumerable: true }, pixelDepth: { value: 24, enumerable: true },
     orientation: { value: Object.freeze({ type: 'landscape-primary', angle: 0, addEventListener() {}, removeEventListener() {}, lock: () => Promise.reject(new TypeError('No lock.')), unlock() {} }), enumerable: true },
     isExtended: { value: false, enumerable: true },
