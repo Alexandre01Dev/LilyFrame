@@ -479,6 +479,8 @@ pub struct Scripts {
     pub structures_compiled: u32,
     pub bytecode_given: u32,
     reported: bool,
+    /// The document's geometry as the bridge last heard of it (`report_layout`).
+    laid_out: Option<u64>,
     /// The page compiled in the process: the records are applied to its DOM, which is compiled again when they may
     /// change what is drawn (FrogLight's `--site`). None for a bundle's page.
     pub live: Option<crate::live::LiveSite>,
@@ -568,6 +570,7 @@ impl Scripts {
             structures_compiled: 0,
             bytecode_given: 0,
             reported: false,
+            laid_out: None,
             live,
             compiles: 0,
         };
@@ -657,6 +660,7 @@ impl Scripts {
             self.call(world, view, "__lily_pty", &events);
         }
         self.report_scroll(world, view);
+        self.report_layout(world, view);
         let now = view.script_clock().unwrap_or_else(|| self.started.elapsed().as_secs_f64() * 1000.0);
         if self.next_due.is_some_and(|due| due > now) {
             return;
@@ -686,6 +690,17 @@ impl Scripts {
         }
         if !moved.is_empty() {
             self.call(world, view, "__lily_scrolled", &format!("[{}]", moved.join(",")));
+        }
+    }
+
+    /// The page laid out again since the bridge last heard (an image's size arrived, a transition or an animation moved a
+    /// box, the scripts' own changes): told in one call (`__lily_relaid`), its intersection and resize observers look
+    /// again at its next frame, as a browser's do at each rendering. Nothing while the geometry stands.
+    fn report_layout(&mut self, world: &mut dyn JsWorld, view: &mut View) {
+        let geometry = view.doc.geometry_revision();
+        if self.laid_out != Some(geometry) {
+            self.laid_out = Some(geometry);
+            self.call(world, view, "__lily_relaid", "");
         }
     }
 
