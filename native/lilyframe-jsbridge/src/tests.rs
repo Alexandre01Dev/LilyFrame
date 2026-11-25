@@ -781,6 +781,10 @@ fn the_documents_title_is_said_to_the_host_at_the_load_and_when_a_script_changes
     // A document of its own (not the window's) says nothing.
     w.eval("const d = document.implementation.createHTMLDocument('other'); d.title = 'elsewhere';");
     assert_eq!(w.host.titles.len(), 2);
+    // What a title bar shows: no direction override, no control character, no title longer than Chromium's.
+    w.eval("document.title = 'photo\\u202Egpj.exe'; document.title = 'a\\u0007b\\u2067c\\u2069'; document.title = 'x'.repeat(100000);");
+    assert_eq!(w.host.titles[2..4], ["photogpj.exe", "a bc"]);
+    assert_eq!(w.host.titles[4].chars().count(), 4096);
 }
 
 #[test]

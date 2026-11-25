@@ -1996,7 +1996,31 @@
     const t = documentObject.title;
     if (t === reportedTitle) return;
     reportedTitle = t;
-    hostCall('title', t);
+    hostCall('title', windowTitle(t));
+  }
+  // The title as a window's title bar may show it (both hosts set it as given; lilyframe-host's app_window::window_title
+  // is the same): control characters as spaces, the bidirectional controls taken out (an override cannot show
+  // "photo" U+202E "gpj.exe" as "photoexe.jpg"), spaces collapsed, at most 4096 characters (Chromium's kMaxTitleChars).
+  function windowTitle(text) {
+    let out = '';
+    let space = false;
+    let count = 0;
+    for (const c of String(text)) {
+      const cp = c.codePointAt(0);
+      if (cp === 0x200E || cp === 0x200F || cp === 0x061C || (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2066 && cp <= 0x2069)) continue;
+      if (cp < 0x20 || (cp >= 0x7F && cp <= 0x9F) || c.trim() === '') {
+        space = count > 0;
+        continue;
+      }
+      if (space) {
+        out += ' ';
+        count++;
+        space = false;
+      }
+      out += c;
+      if (++count >= 4096) break;
+    }
+    return out;
   }
   function evaluateMedia(text) {
     if (text === '' || text === 'all') return true;
