@@ -78,6 +78,13 @@ impl LiveStates {
         self.page.unapplied()
     }
 
+    /// The page for another colour scheme; the records of the nodes that changed.
+    pub fn set_dark(&mut self, dark: bool) -> Restyled {
+        let before = self.page.restructured();
+        let (_, patched) = self.page.set_dark(dark);
+        self.restyled(before, patched)
+    }
+
     /// The page for a window of this size; the records of the nodes that changed.
     pub fn resize(&mut self, width: f64, height: f64) -> Restyled {
         let before = self.page.restructured();
@@ -211,7 +218,9 @@ impl Reopen {
             return;
         }
         view.recompile_wanted = false;
+        let area = view.app_window.as_ref().and_then(|a| a.titlebar_area());
         let compiled = LiveSite::open(&self.folder, &self.page, view.bounds.w as f64, view.bounds.h as f64).and_then(|mut site| {
+            site.set_titlebar_area(area);
             site.share_math_budget(view.math_budget.clone(), view.math_budget_key);
             recompile_into(&mut site, view, &self.node_element)
         });
@@ -359,6 +368,22 @@ impl LiveSite {
     /// system's, as the compiler answers its media queries.
     pub fn color_scheme_dark(&self) -> bool {
         self.options.color_scheme_dark.unwrap_or_else(lilyframe_compiler::site::platform_dark)
+    }
+
+    /// The colour scheme the page is compiled for from now on (the system's theme changed).
+    pub fn set_color_scheme(&mut self, dark: bool) {
+        self.options.color_scheme_dark = Some(dark);
+    }
+
+    /// The web app manifest the page links (`<link rel="manifest">`), if any.
+    pub fn app_manifest(&self) -> Option<crate::app_window::AppManifest> {
+        crate::app_window::manifest_of(&self.dom, &self.directory, &self.root)
+    }
+
+    /// The title bar area of the window's Window Controls Overlay the page is compiled for from now on
+    /// (`env(titlebar-area-*)`); None without one.
+    pub fn set_titlebar_area(&mut self, area: Option<lilyframe_compiler::compiler::TitlebarArea>) {
+        self.options.titlebar_area = area;
     }
 
     /// The page's folder (an iframe's srcdoc page: its parent page's).

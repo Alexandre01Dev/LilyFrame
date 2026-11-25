@@ -55,48 +55,50 @@ impl Json {
     }
 }
 
+/// How deep arrays and objects may nest in what the host parses (the bridge's records of a page's DOM nest two levels a
+/// node: a subtree 256 nodes deep, where Blink's parser stops at 512 for a whole page): deeper is no JSON of ours,
+/// refused before the parser's recursion (and the value's drop) runs out of stack. 2048 overflowed a test thread's
+/// 2 MB in a debug build; 512 leaves a debug build's 1 MB main thread room.
+pub const MAX_DEPTH: u32 = 512;
+
 pub fn parse(text: &str) -> Option<Json> {
-    let mut p = Parser { s: text.as_bytes(), at: 0, depth: 0 };
+    parse_limited(text, MAX_DEPTH)
+}
+
+/// `parse` with at most `max_depth` levels of arrays and objects (a file a page names, its manifest: a few).
+pub fn parse_limited(text: &str, max_depth: u32) -> Option<Json> {
+    let mut p = Parser { s: text.as_bytes(), at: 0, depth: 0, max_depth };
     let v = p.value()?;
     p.ws();
     (p.at == p.s.len()).then_some(v)
 }
 
-/// How deep arrays and objects nest in what is read, as the C# host's JsonDocument (MaxDepth 2048): past it the text is
-/// not read (None). A script's inserted subtree is two levels an element: 1,023 elements deep, past the HTML parser's
-/// 512. The reader recurses a level a nesting: 3,000 fit a thread of 1 MiB, 6,000 overflowed it (audit of 2026-11-25, N4).
-pub const MAX_DEPTH: usize = 2048;
-
 struct Parser<'a> {
     s: &'a [u8],
     at: usize,
-    /// The arrays and objects open where it reads.
-    depth: usize,
+    depth: u32,
+    max_depth: u32,
 }
 
 impl Parser<'_> {
+    fn value(&mut self) -> Option<Json> {
+        if self.depth >= self.max_depth {
+            return None;
+        }
+        self.depth += 1;
+        let v = self.value_within();
+        self.depth -= 1;
+        v
+    }
+
     fn ws(&mut self) {
         while self.at < self.s.len() && matches!(self.s[self.at], b' ' | b'\t' | b'\n' | b'\r') {
             self.at += 1;
         }
     }
 
-    fn value(&mut self) -> Option<Json> {
+    fn value_within(&mut self) -> Option<Json> {
         self.ws();
-        if matches!(self.s.get(self.at), Some(b'{' | b'[')) {
-            if self.depth >= MAX_DEPTH {
-                return None;
-            }
-            self.depth += 1;
-            let container = self.container();
-            self.depth -= 1;
-            return container;
-        }
-        self.scalar()
-    }
-
-    /// An object or an array, at `self.at`.
-    fn container(&mut self) -> Option<Json> {
         match *self.s.get(self.at)? {
             b'{' => {
                 self.at += 1;
@@ -146,13 +148,6 @@ impl Parser<'_> {
                     }
                 }
             }
-            _ => None,
-        }
-    }
-
-    /// A string, true, false, null or a number, at `self.at`.
-    fn scalar(&mut self) -> Option<Json> {
-        match *self.s.get(self.at)? {
             b'"' => self.string(),
             b't' if self.s[self.at..].starts_with(b"true") => {
                 self.at += 4;
@@ -249,6 +244,45 @@ pub fn quote(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// JSON nested deeper than the host takes is refused, not parsed until the stack runs out (a manifest of 8 KB nested
+    /// 3 500 times overflowed it): the parser stops at its bound before it recurses further, so 100 000 levels cost no
+    /// more stack than MAX_DEPTH. Run on a thread with a stack of its own (a debug build's frames are larger than a
+    /// release build's), so that the test checks the bound, not the test runner's stack size.
+    #[test]
+    fn json_nested_too_deep_is_refused() {
+        std::thread::Builder::new()
+            .stack_size(16 << 20)
+            .spawn(|| {
+                let deep = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
+                assert!(parse(&deep(MAX_DEPTH as usize)).is_some());
+                assert!(parse(&deep(MAX_DEPTH as usize + 1)).is_none());
+                assert!(parse(&deep(100_000)).is_none());
+                assert!(parse(&format!("{}1{}", "{\"a\":".repeat(100_000), "}".repeat(100_000))).is_none());
+                assert!(parse_limited(&deep(4), 4).is_some());
+                assert!(parse_limited(&deep(5), 4).is_none());
+            })
+            .unwrap()
+            .join()
+            .expect("the deep JSON checks");
+    }
+
+    /// The bound holds whatever the thread's stack: refusing 100 000 levels takes no more of it than MAX_DEPTH levels do,
+    /// checked on a thread with a small stack (256 KB, a quarter of a debug build's 1 MB main thread) with a bound that
+    /// fits it.
+    #[test]
+    fn deep_json_is_refused_before_the_stack_is_used_up() {
+        std::thread::Builder::new()
+            .stack_size(256 << 10)
+            .spawn(|| {
+                let deep = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
+                assert!(parse_limited(&deep(64), 64).is_some());
+                assert!(parse_limited(&deep(1_000_000), 64).is_none());
+            })
+            .unwrap()
+            .join()
+            .expect("the deep JSON refused on a small stack");
+    }
 
     #[test]
     fn reads_records() {

@@ -53,14 +53,17 @@ pub fn dir() -> Option<PathBuf> {
 }
 
 /// Whether a script named so is one worth caching: a resource's (a file, a URL), not a source a page makes up (an
-/// inline script, a timer's string, a javascript: URL, data:), whose files a page could multiply.
+/// inline script or module, a timer's string, a javascript: URL, data:, a blob: worker), whose files a page could
+/// multiply and with them push out other sites' within the quota.
 pub fn cacheable(name: &str) -> bool {
     !(name.is_empty()
         || name == "<script>"
         || name == "timer"
         || name.ends_with("(inline script)")
+        || name.contains("#inline-module-")
         || name.starts_with("javascript:")
-        || name.starts_with("data:"))
+        || name.starts_with("data:")
+        || name.starts_with("blob:"))
 }
 
 /// Whether LFJS_TRACE_CODE_CACHE asks for a line on each hit, miss and write.
@@ -487,6 +490,8 @@ pub fn store(path: &Path, engine: &str, module: bool, source: &SourceId, payload
 /// The payload of a cache file sealed for this engine, build, kind and source; None (the file removed when it was
 /// there) otherwise.
 pub fn load(path: &Path, engine: &str, module: bool, source: &SourceId) -> Option<Vec<u8>> {
+    // (The folder claimed, and its key had, before any of its files is read.)
+    let key = key_of(path.parent()?)?;
     let size = std::fs::metadata(path).ok()?.len();
     if size > MAX_FILE {
         trace("refused (too big)", path, 0);
@@ -494,7 +499,6 @@ pub fn load(path: &Path, engine: &str, module: bool, source: &SourceId) -> Optio
         return None;
     }
     let mut file = std::fs::read(path).ok()?;
-    let key = key_of(path.parent()?)?;
     match unseal(&key, &named(engine, build_id(), module), source, &file) {
         Some(n) => {
             file.truncate(n);
@@ -642,6 +646,10 @@ pub unsafe extern "C" fn lilyjs_cache_file(code: *const std::ffi::c_char, length
     }
     let source = unsafe { std::slice::from_raw_parts(code.cast::<u8>(), length) };
     let Some(p) = self::path(quickjs_tag(), source, module != 0) else { return 0 };
+    // The folder claimed (made the user's own, or set aside) before lilyjs.c maps any file of it.
+    if p.parent().and_then(key_of).is_none() {
+        return 0;
+    }
     let text = p.to_string_lossy();
     if text.len() + 1 > capacity || text.contains('\0') {
         return 0;
@@ -783,8 +791,17 @@ mod tests {
         assert_ne!(a, path_in(dir, "v8", &other, true).unwrap());
         assert!(path_in(dir, "v8", &big[..MIN_SOURCE - 1], true).is_none());
         assert_eq!(fnv1a(b""), 0xcbf2_9ce4_8422_2325);
-        assert!(cacheable("file:///C:/site/out/workbench.js") && cacheable("blob:https://site/1") && cacheable("test.js"));
-        for made_up in ["file:///C:/site/index.html (inline script)", "timer", "javascript: URL", "<script>", "", "data:text/javascript,1"] {
+        assert!(cacheable("file:///C:/site/out/workbench.js") && cacheable("https://site/a.js") && cacheable("test.js"));
+        for made_up in [
+            "file:///C:/site/index.html (inline script)",
+            "file:///C:/site/index.html#inline-module-3",
+            "blob:https://site/0b5c-41d2",
+            "timer",
+            "javascript: URL",
+            "<script>",
+            "",
+            "data:text/javascript,1",
+        ] {
             assert!(!cacheable(made_up), "{made_up}");
         }
         assert_eq!(engine_of("v8-15.2.124.1-rusty-4e3cc6c160d537da-15088691-m.bin"), Some("v8-15.2.124.1-rusty"));
@@ -962,6 +979,41 @@ mod tests {
         assert_eq!(crate::private_dir::read(&dir, "key", 4096), crate::private_dir::Read::Busy);
         done(&dir);
         done(&target);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_or_key_below_medium_integrity_a_key_with_a_null_list_or_one_that_cannot_be_read_is_not_taken() {
+        let sid = crate::private_dir::user_sid().unwrap();
+        // The descriptors as read: a label below medium (low, untrusted), a null access list, an empty one.
+        let own = format!("O:{sid}D:P(A;OICI;FA;;;{sid})");
+        assert!(crate::private_dir::is_own_folder_sddl(&own, sid));
+        assert!(crate::private_dir::is_own_folder_sddl(&format!("{own}S:(ML;OICI;NW;;;ME)"), sid));
+        assert!(crate::private_dir::is_own_folder_sddl(&format!("{own}S:(ML;OICI;NW;;;HI)"), sid));
+        assert!(!crate::private_dir::is_own_folder_sddl(&format!("{own}S:(ML;OICI;NW;;;LW)"), sid));
+        assert!(!crate::private_dir::is_own_folder_sddl(&format!("{own}S:(ML;OICI;NW;;;S-1-16-0)"), sid));
+        assert!(crate::private_dir::is_own_file_sddl(&format!("O:{sid}D:(A;ID;FA;;;{sid})"), sid));
+        assert!(!crate::private_dir::is_own_file_sddl(&format!("O:{sid}D:(A;ID;FA;;;{sid})S:(ML;;NW;;;LW)"), sid));
+        assert!(!crate::private_dir::is_own_file_sddl(&format!("O:{sid}D:NO_ACCESS_CONTROL"), sid));
+        assert!(!crate::private_dir::is_own_file_sddl(&format!("O:{sid}D:PAI"), sid));
+        // On disk: the user's own folder given a low label (what a low-integrity process makes) is set aside.
+        let dir = folder("low");
+        let k = key_of(&dir).unwrap();
+        KEYS.lock().unwrap().retain(|(d, _)| d != &dir);
+        crate::private_dir::release(&dir);
+        let out = std::process::Command::new("icacls").arg(&dir).args(["/setintegritylevel", "(OI)(CI)low"]).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        assert!(crate::private_dir::sddl_of_path(&dir).unwrap().contains(";LW)"));
+        let k2 = key_of(&dir).unwrap();
+        assert_ne!(k2, k, "the low folder's key was taken");
+        assert!(!crate::private_dir::sddl_of_path(&dir).unwrap().contains(";LW)"), "the folder kept its low label");
+        // A key nobody may read (an entry denying everyone): refused at once and made again, not waited for.
+        set_sddl(&dir.join("key"), "D:P(D;;FA;;;WD)");
+        let started = std::time::Instant::now();
+        let k3 = key_of_fresh(&dir).unwrap();
+        assert_ne!(k3, k2);
+        assert!(started.elapsed() < std::time::Duration::from_millis(150), "waited {:?} for an unreadable key", started.elapsed());
+        done(&dir);
     }
 
     #[test]

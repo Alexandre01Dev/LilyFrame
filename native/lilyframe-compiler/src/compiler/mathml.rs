@@ -628,11 +628,27 @@ impl Compilation {
         }
     }
 
+    /// An element built again in a restyling pass: the assembly glyphs its last layout stretched given back (those of a
+    /// pass that keeps the old boxes kept aside, `settle_math_budget`).
+    pub(crate) fn release_assembly_glyphs(&mut self, element: ElementId) {
+        if let Some(glyphs) = self.math_glyphs_held.remove(&element) {
+            self.math_glyphs_total -= glyphs;
+            if self.math_pass_keeps_boxes {
+                let kept = self.math_glyphs_kept.entry(element).or_default();
+                *kept = (*kept).max(glyphs);
+            }
+        }
+    }
+
     /// A restyling pass's start (security audit R1-b): what the document may hold is what its page and frames leave it
-    /// now; what its elements hold stays theirs until they are built again. What they held, to put back if it fails.
-    pub(crate) fn start_math_pass(&mut self) -> HashMap<ElementId, u32> {
+    /// now; what its elements hold stays theirs until they are built again. `keeps_boxes`: the pass patches the old
+    /// boxes and takes those gone only out of the layout (no restructuring), their assembly parts staying in the tree.
+    /// What the elements held, to put back if it fails.
+    pub(crate) fn start_math_pass(&mut self, keeps_boxes: bool) -> HashMap<ElementId, u32> {
         self.math_budget_limit =
             self.options.math_budget.as_ref().map_or(MAX_PAGE_ASSEMBLY_GLYPHS, |(budget, key)| budget.left(*key));
+        self.math_pass_keeps_boxes = keeps_boxes;
+        self.math_glyphs_kept.clear();
         self.math_glyphs_held.clone()
     }
 
@@ -640,19 +656,61 @@ impl Compilation {
     pub(crate) fn restore_math_pass(&mut self, held: HashMap<ElementId, u32>) {
         self.math_glyphs_total = held.values().fold(0u32, |sum, g| sum.saturating_add(*g));
         self.math_glyphs_held = held;
+        self.math_glyphs_kept.clear();
+        self.math_pass_keeps_boxes = false;
     }
 
-    /// After a compilation or a pass: the elements no longer in the page (a pass took their boxes out) hold nothing, and
-    /// the budget the document shares is told what it holds.
+    /// After a compilation or a pass: the elements no longer in the page hold nothing (security audit R1-c: those a pass
+    /// took out, and those whose node is no longer in the tree, a formula hidden by display: none), and the budget the
+    /// document shares is told what it holds.
     pub(crate) fn settle_math_budget(&mut self, pass: bool) {
-        if pass && self.options.states {
-            let node_of = &self.node_of;
-            self.math_glyphs_held.retain(|e, _| node_of.contains_key(e));
-            self.math_glyphs_total = self.math_glyphs_held.values().fold(0u32, |sum, g| sum.saturating_add(*g));
+        // A pass that kept the old boxes kept their parts: each element holds the most of what it held and what it
+        // holds now.
+        for (element, kept) in std::mem::take(&mut self.math_glyphs_kept) {
+            let held = self.math_glyphs_held.entry(element).or_default();
+            *held = (*held).max(kept);
         }
+        self.math_pass_keeps_boxes = false;
+        if pass && self.options.states && !self.math_glyphs_held.is_empty() {
+            let top = self.root_element.and_then(|r| self.node_of.get(&r)).map(|_| self.top_node());
+            let mut in_tree: HashMap<NodeId, bool> = HashMap::new();
+            let owners: Vec<ElementId> = self.math_glyphs_held.keys().copied().collect();
+            for owner in owners {
+                let kept = match (self.node_of.get(&owner), top) {
+                    (Some(&node), Some(top)) => self.in_tree(node, top, &mut in_tree),
+                    _ => false,
+                };
+                if !kept {
+                    self.math_glyphs_held.remove(&owner);
+                }
+            }
+        }
+        self.math_glyphs_total = self.math_glyphs_held.values().fold(0u32, |sum, g| sum.saturating_add(*g));
         if let Some((budget, key)) = &self.options.math_budget {
             budget.take(*key, self.math_glyphs_total);
         }
+    }
+
+    /// Whether a node is in the tree: each box up to the top its parent's child. What it finds on the way is kept in
+    /// `seen` (each box looked at once, however many elements a pass settles).
+    fn in_tree(&self, node: NodeId, top: NodeId, seen: &mut HashMap<NodeId, bool>) -> bool {
+        let mut path = Vec::new();
+        let mut n = node;
+        let found = loop {
+            if let Some(&known) = seen.get(&n) {
+                break known;
+            }
+            path.push(n);
+            match self.tree[n].parent {
+                Some(p) if self.tree[p].children.contains(&n) => n = p,
+                Some(_) => break false,
+                None => break n == top,
+            }
+        };
+        for n in path {
+            seen.insert(n, found);
+        }
+        found
     }
 
     /// The vertical extent a MathML element's box takes, (0, 0) for one not built as a MathML box.
@@ -696,10 +754,6 @@ impl Compilation {
         let font = self.math_font_of(c);
         let display = self.tree[node].style.display;
         let computed = (tag == "mo").then(|| Arc::new(c.clone()));
-        // Built again (a restyling pass), it gives back the assembly glyphs its last layout stretched.
-        if let Some(glyphs) = self.math_glyphs_held.remove(&element) {
-            self.math_glyphs_total -= glyphs;
-        }
         self.math_built.insert(element, MathBuilt { node, font_size: c.font_size, font: font.clone(), display, math: None, computed });
         let k = font.as_ref().map_or(0.0, |f| c.font_size / f.units_per_em as f64);
         let p = |constant: M| -> f32 { font.as_ref().map_or(0.0, |f| (f.get(constant) as f64 * k) as f32) };

@@ -123,6 +123,17 @@ impl Compilation {
         let property = crate::values::logical_to_physical_in(&d.property, &c.writing_mode, &c.direction);
         // pointer-events (inherited): none keeps the box from the pointer (its children still may be its targets); the
         // SVG keywords other than none are auto for a box.
+        // app-region (-webkit-app-region; not inherited): the boxes a press drags the window by, and those inside them it
+        // does not (Chromium's draggable regions, for an app drawing its own title bar).
+        if property == "app-region" || property == "-webkit-app-region" {
+            c.app_region = match lower_invariant(d.value.trim()).as_str() {
+                "drag" => crate::node::APP_REGION_DRAG,
+                "no-drag" => crate::node::APP_REGION_NO_DRAG,
+                "inherit" => parent.app_region,
+                _ => 0,
+            };
+            return;
+        }
         if property == "pointer-events" {
             c.pointer_none = match lower_invariant(d.value.trim()).as_str() {
                 "none" => true,
@@ -146,7 +157,7 @@ impl Compilation {
         }
         if matches!(property.as_str(), "counter-reset" | "counter-increment" | "counter-set") {
             let mut counter = d.value.trim().to_string();
-            if counter.to_ascii_lowercase().contains("var(") {
+            if has_substitution(&counter) {
                 counter = self.substitute(&counter, &c.custom, 0).unwrap_or_else(|| "none".into());
             }
             let kept = match lower_invariant(&counter).as_str() {
@@ -171,7 +182,7 @@ impl Compilation {
         }
         let mut value = d.value.trim().to_string();
         let mut substituted = false;
-        if value.to_ascii_lowercase().contains("var(") {
+        if has_substitution(&value) {
             match self.substitute(&value, &c.custom, 0) {
                 // Invalid at computed-value time: the property is unset.
                 None => value = "unset".into(),
@@ -234,9 +245,27 @@ impl Compilation {
         }
     }
 
-    /// Replaces every `var(--name, fallback)`; None when one cannot be (no value, no fallback, a cycle).
-    pub(crate) fn substitute(&self, value: &str, custom: &CustomProperties, depth: i32) -> Option<String> {
-        substitute(value, custom, depth)
+    /// Replaces every `var(--name, fallback)` and `env(name, fallback)`; None when one cannot be (no value, no
+    /// fallback, a cycle).
+    pub(crate) fn substitute(&mut self, value: &str, custom: &CustomProperties, depth: i32) -> Option<String> {
+        let (area, width) = (self.options.titlebar_area, self.viewport_width);
+        let mut sized = false;
+        let result = substitute_in(value, custom, depth, &mut |name| {
+            let value = environment(name, area, width);
+            sized |= value.is_some() && name.starts_with("titlebar-area-");
+            value
+        });
+        // The title bar area's width follows the viewport's: the element is restyled with it.
+        if sized {
+            self.uses_viewport = true;
+        }
+        result
+    }
+
+    /// `substitute` for what is not restyled with the viewport (a selection's colours, scrollbars' parts).
+    pub(crate) fn substitute_static(&self, value: &str, custom: &CustomProperties, depth: i32) -> Option<String> {
+        let (area, width) = (self.options.titlebar_area, self.viewport_width);
+        substitute_in(value, custom, depth, &mut |name| environment(name, area, width))
     }
 
     /// An element's custom properties: its own declarations over what it inherits, the same layer as before when they
@@ -1130,21 +1159,74 @@ pub fn first_family(families: &str) -> String {
     lower_invariant(families.split(',').next().unwrap_or("").trim().trim_matches(['"', '\'']))
 }
 
+/// Whether a value has a `var()` or an `env()` to substitute.
+pub fn has_substitution(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    lower.contains("var(") || lower.contains("env(")
+}
+
+/// An `env()` variable as a desktop browser defines it (CSS Environment Variables 1): no safe area or virtual keyboard
+/// (their insets 0px), and the Window Controls Overlay's title bar area when the window has one (`area`, its width
+/// from the viewport's); None for any other name (its fallback is used).
+pub fn environment(name: &str, area: Option<super::TitlebarArea>, viewport_width: f64) -> Option<String> {
+    match name {
+        "safe-area-inset-top" | "safe-area-inset-right" | "safe-area-inset-bottom" | "safe-area-inset-left" | "safe-area-max-inset-top"
+        | "safe-area-max-inset-right" | "safe-area-max-inset-bottom" | "safe-area-max-inset-left" | "keyboard-inset-top" | "keyboard-inset-right"
+        | "keyboard-inset-bottom" | "keyboard-inset-left" | "keyboard-inset-width" | "keyboard-inset-height" => Some("0px".into()),
+        "titlebar-area-x" | "titlebar-area-y" | "titlebar-area-width" | "titlebar-area-height" => {
+            let a = area?;
+            let px = match name {
+                "titlebar-area-x" => a.x,
+                "titlebar-area-y" => a.y,
+                "titlebar-area-width" => (viewport_width - a.x - a.right).max(0.0),
+                _ => a.height,
+            };
+            Some(format!("{px}px"))
+        }
+        _ => None,
+    }
+}
+
 /// The longest a value is once its `var()` are substituted, Blink's `kMaxVariableBytes` (css_variable_data.h, BSD: 2 MiB,
 /// as Firefox): past it the value is invalid at computed-value time (CSS Values 5, long substitutions). Variables that
 /// double at each level made 811 bytes of CSS take 9.8 s and 516 MB (audit of 2026-11-25, N2). The C#
 /// HtmlCssCompiler.MaxVariableBytes.
 pub const MAX_VARIABLE_BYTES: usize = 2 << 20;
 
-/// Replaces every `var(--name, fallback)`; None when one cannot be (no value, no fallback, a cycle, longer than
-/// `MAX_VARIABLE_BYTES`).
+/// Replaces every `var(--name, fallback)` and `env(name, fallback)` (the variables of a window with no title bar
+/// overlay); None when one cannot be (no value, no fallback, a cycle, longer than `MAX_VARIABLE_BYTES`).
 pub fn substitute(value: &str, custom: &CustomProperties, depth: i32) -> Option<String> {
-    substitute_in(value, custom, depth, &mut HashMap::new())
+    substitute_in(value, custom, depth, &mut |name| environment(name, None, 0.0))
 }
 
-/// `substitute`, each custom property expanded once at each depth (`expanded`, by name and depth: the same text then, as
-/// each depth is), not once per reference: `--b: var(--c) var(--c)` over 32 levels was expanded 2^32 times, even empty.
-fn substitute_in(value: &str, custom: &CustomProperties, depth: i32, expanded: &mut HashMap<(String, i32), Option<Rc<str>>>) -> Option<String> {
+/// The first `name` (`var(`, `env(`) in `lower` from `from` that is a function's name, not the end of another's
+/// (`--my-env(` has no env()).
+fn function_at(lower: &str, name: &str, mut from: usize) -> Option<usize> {
+    let b = lower.as_bytes();
+    while let Some(p) = lower[from..].find(name) {
+        let at = from + p;
+        if at == 0 || !matches!(b[at - 1], b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_') {
+            return Some(at);
+        }
+        from = at + name.len();
+    }
+    None
+}
+
+/// `substitute`, the environment's variables from `env`.
+fn substitute_in(value: &str, custom: &CustomProperties, depth: i32, env: &mut dyn FnMut(&str) -> Option<String>) -> Option<String> {
+    expand(value, custom, depth, env, &mut HashMap::new())
+}
+
+/// `substitute_in`, each custom property expanded once at each depth (`expanded`, by name and depth: the same text then,
+/// as each depth is), not once per reference: `--b: var(--c) var(--c)` over 32 levels was expanded 2^32 times.
+fn expand(
+    value: &str,
+    custom: &CustomProperties,
+    depth: i32,
+    env: &mut dyn FnMut(&str) -> Option<String>,
+    expanded: &mut HashMap<(String, i32), Option<Rc<str>>>,
+) -> Option<String> {
     if depth > 32 {
         return None;
     }
@@ -1152,12 +1234,26 @@ fn substitute_in(value: &str, custom: &CustomProperties, depth: i32, expanded: &
     let lower = value.to_ascii_lowercase();
     let mut result = String::new();
     let mut i = 0;
+    // The next var( and env( ahead, each searched again only once passed: searched from each var() to the end of the
+    // value for an env( that is not there, a value of 50 000 var() took 4.7 s instead of 20 ms (quadratic).
+    let (mut next_var, mut next_env) = (function_at(&lower, "var(", 0), function_at(&lower, "env(", 0));
     while i < b.len() {
-        let Some(p) = lower[i..].find("var(") else {
+        if next_var.is_some_and(|v| v < i) {
+            next_var = function_at(&lower, "var(", i);
+        }
+        if next_env.is_some_and(|e| e < i) {
+            next_env = function_at(&lower, "env(", i);
+        }
+        let found = match (next_var, next_env) {
+            (Some(v), Some(e)) => Some(if e < v { (e, true) } else { (v, false) }),
+            (Some(v), None) => Some((v, false)),
+            (None, Some(e)) => Some((e, true)),
+            (None, None) => None,
+        };
+        let Some((at, is_env)) = found else {
             result.push_str(&value[i..]);
             break;
         };
-        let at = i + p;
         result.push_str(&value[i..at]);
         let mut depth_count = 0;
         let mut end = at + 3;
@@ -1179,18 +1275,20 @@ fn substitute_in(value: &str, custom: &CustomProperties, depth: i32, expanded: &
         let comma = inside.find(',');
         let name = comma.map_or(inside, |k| &inside[..k]).trim();
         let fallback = comma.map(|k| inside[k + 1..].trim());
-        let piece: Rc<str> = match custom.get(name) {
-            Some(own) => {
-                let key = (name.to_string(), depth + 1);
-                if let Some(done) = expanded.get(&key) {
-                    done.clone()?
-                } else {
-                    let done: Option<Rc<str>> = substitute_in(own, custom, depth + 1, expanded).map(Rc::from);
-                    expanded.insert(key, done.clone());
-                    done?
-                }
+        let piece: Rc<str> = if is_env {
+            let defined = env(&name.to_ascii_lowercase());
+            Rc::from(expand(defined.as_deref().or(fallback)?, custom, depth + 1, env, expanded)?)
+        } else if let Some(own) = custom.get(name) {
+            let key = (name.to_string(), depth + 1);
+            if let Some(done) = expanded.get(&key) {
+                done.clone()?
+            } else {
+                let done: Option<Rc<str>> = expand(own, custom, depth + 1, env, expanded).map(Rc::from);
+                expanded.insert(key, done.clone());
+                done?
             }
-            None => Rc::from(substitute_in(fallback?, custom, depth + 1, expanded)?),
+        } else {
+            Rc::from(expand(fallback?, custom, depth + 1, env, expanded)?)
         };
         result.push_str(&piece);
         if result.len() > MAX_VARIABLE_BYTES {

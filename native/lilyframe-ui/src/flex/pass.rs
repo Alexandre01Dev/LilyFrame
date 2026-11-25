@@ -94,6 +94,12 @@ pub(crate) trait LayoutSource {
     fn multicol(&self, _node: u32) -> Option<&crate::flex::Multicol> {
         None
     }
+    /// Whether a box paints something of its own (a background, an outline, a transformation) that the columns
+    /// would have to paint in each of its fragments, which the display list cannot yet: they keep it whole (document
+    /// ABI 44, step 2a; `FlexTree::set_unbreakable`).
+    fn unbreakable(&self, _node: u32) -> bool {
+        false
+    }
     /// Whether any node's writing mode is not `horizontal-tb` or its direction `ltr`: without, the pass reads every
     /// style as it is.
     fn writing_modes(&self) -> bool {
@@ -643,6 +649,14 @@ pub(crate) struct Workspace {
     /// The rooms runs' lines got beside floats, for the painter (era-scoped, as the records they go with).
     float_lines: Vec<float::FloatLines>,
     float_rooms: Vec<float::Room>,
+    /// The line boxes of blocks whose content is one run, laid out inside columns (`multicol::LineSet`, era-scoped,
+    /// by the block's record's children, in their order): where the columns may break between lines.
+    line_sets: Vec<multicol::LineSet>,
+    line_boxes: Vec<[f64; 2]>,
+    /// The blocks the columns broke between lines (`multicol::ColumnLines`, era-scoped, by their placed record's
+    /// children, in their order) and where each line went: what the painter moves their lines with.
+    column_lines: Vec<multicol::ColumnLines>,
+    column_shifts: Vec<multicol::LineShift>,
     /// Containers whose children the last pass walked for a content size (test instrumentation).
     #[cfg(test)]
     content_walks: usize,
@@ -689,6 +703,10 @@ impl Workspace {
         self.last_baselines.clear();
         self.float_lines.clear();
         self.float_rooms.clear();
+        self.line_sets.clear();
+        self.line_boxes.clear();
+        self.column_lines.clear();
+        self.column_shifts.clear();
         let kept = self.compact_measures();
         for slots in &mut self.sources {
             let (measures, measure_count) = if kept {
@@ -756,6 +774,16 @@ impl Workspace {
             .find(|lines| lines.children == children && lines.first == first)?;
         self.float_rooms
             .get(lines.start as usize..(lines.start + lines.count) as usize)
+    }
+
+    /// How the columns broke a block's lines (multicol step 2b), by its placed record's children (its layout
+    /// identity): its first fragment's border box from its own (the frame its lines are broken in again), and from
+    /// which line on each later group of lines moved by how much.
+    pub(crate) fn column_lines(&self, children: u32) -> Option<([f64; 4], &[multicol::LineShift])> {
+        let at = self.column_lines.partition_point(|lines| lines.children < children);
+        let lines = self.column_lines.get(at).filter(|lines| lines.children == children)?;
+        let shifts = self.column_shifts.get(lines.start as usize..(lines.start + lines.count) as usize)?;
+        Some((lines.frame, shifts))
     }
 
     /// A record's last baseline (see [`BoxRecord::last`]).
@@ -830,6 +858,7 @@ impl Workspace {
             measuring: NONE,
             flexed: NONE,
             cells: 0,
+            columns_depth: 0,
         }
         .run(root, available);
         // Scratch is empty after a successful pass; an error leaves whatever the failed call had pushed.
@@ -1063,6 +1092,9 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     /// How many tables are measuring their cells' min- and max-content widths: an `overflow: auto` box's scrollbar
     /// does not count in them (Edge 158, WPT css-overflow `table-max-content-with-scrollable-descendant`).
     cells: u32,
+    /// How many multi-column containers are laying their children out around the box being laid out: inside one,
+    /// a block whose content is one run keeps its line boxes, which the columns break between (multicol step 2b).
+    columns_depth: u32,
 }
 
 impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
@@ -1931,10 +1963,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // heights fill a definite containing block.
         // An absolute box's room is its containing block less its insets (an auto one counts 0).
         let insets = if style.position.out_of_flow() {
-            let inset = style.inset.resolve(cb_width);
+            let inset = style.inset.resolve_insets(cb_width);
             (
                 inset.horizontal(),
-                style.inset.resolve(cb_height).vertical(),
+                style.inset.resolve_insets(cb_height).vertical(),
             )
         } else {
             (0.0, 0.0)
@@ -3253,10 +3285,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         self.ws.children.truncate(child_base);
         if sum_up && in_flow > 1 && style.display == Display::Flex {
             let gap = if row { style.column_gap } else { style.row_gap };
-            value += (in_flow - 1) as f64
-                * gap
-                    .resolve(if row { inner_width } else { inner_height })
-                    .unwrap_or(0.0);
+            value += (in_flow - 1) as f64 * gap.resolve_gap(if row { inner_width } else { inner_height });
         }
         let value = value.max(floor).max(0.0);
         self.store_intrinsic(node, flags, bits, present, value)?;
@@ -3469,8 +3498,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         room: f64,
         inner_width: Option<f64>,
     ) -> Result<f64, PassError> {
-        let row_gap = style.row_gap.resolve(Some(room)).unwrap_or(0.0);
-        let column_gap = style.column_gap.resolve(inner_width).unwrap_or(0.0);
+        let row_gap = style.row_gap.resolve_gap(Some(room));
+        let column_gap = style.column_gap.resolve_gap(inner_width);
         let (child_base, count) = self.push_children(node)?;
         let flow_base = self.ws.flow.len();
         for index in 0..count {
@@ -3750,11 +3779,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let percent_main = if row { inner_width } else { percent_height };
         let definite_cross = if row { inner_height } else { inner_width };
         let main_gap = (if row { style.column_gap } else { style.row_gap })
-            .resolve(if row { inner_width } else { percent_height })
-            .unwrap_or(0.0);
+            .resolve_gap(if row { inner_width } else { percent_height });
         let cross_gap = (if row { style.row_gap } else { style.column_gap })
-            .resolve(if row { percent_height } else { inner_width })
-            .unwrap_or(0.0);
+            .resolve_gap(if row { percent_height } else { inner_width });
 
         let (child_base, child_count) = self.push_children(node)?;
         let flow_base = self.ws.flow.len();
@@ -4923,6 +4950,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // A multi-column container lays its children out at the width of a column, then shares them out between
         // its columns (`multicol.rs`, document ABI 44).
         let columns = self.columns_of(node, &style, inner_width, (child_base, child_count));
+        self.columns_depth += u32::from(columns.is_some());
         let available_width = inner_width;
         let inner_width = columns.map_or(inner_width, |columns| columns.width);
         let result_base = self.ws.results.len();
@@ -4948,6 +4976,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         });
         let floats_at_entry = self.ws.exclusions.len();
         let lines_at_entry = self.ws.float_lines.len();
+        let sets_at_entry = self.ws.line_sets.len();
         self.floats = space;
         let content_left = style.border.left + padding.left;
         // Margin collapsing (CSS 2.1 §8.3.1). A block box in its parent's formatting context shares its top margin
@@ -5102,6 +5131,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     self.ws.results[result_base + member as usize] = placed;
                 }
                 self.ws.float_children.truncate(scratch);
+                // A run that is all this box holds, inside columns: its line boxes, where the columns may break
+                // (multicol step 2b; none kept when there is no room for them, and the box stays whole).
+                if self.columns_depth > 0 && index == 0 && end == child_count && lines.count > 1 {
+                    self.keep_lines(run_top);
+                }
                 // The run's lines count against a line clamp: the last one it lets in ends this box there.
                 if let Some(left) = self.clamp
                     && left > 0
@@ -5637,6 +5671,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 lines.children = children;
             }
         }
+        for set in &mut self.ws.line_sets[sets_at_entry..] {
+            if set.children == NONE {
+                set.children = children;
+            }
+        }
+        self.columns_depth -= u32::from(columns.is_some());
         self.set_last_baseline(record, last_baseline)?;
         self.ws.results.truncate(result_base);
         self.ws.children.truncate(child_base);
@@ -6651,7 +6691,7 @@ fn clamp_dimension(
     let limit = |length: Length| {
         if !row && length == Length::Stretch {
             let insets = if style.position.out_of_flow() {
-                style.inset.resolve(reference).vertical()
+                style.inset.resolve_insets(reference).vertical()
             } else {
                 0.0
             };

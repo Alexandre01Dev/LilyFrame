@@ -61,6 +61,17 @@ pub enum WeightMatching {
     DirectWrite,
 }
 
+/// The title bar area a Window Controls Overlay leaves to the page, in CSS pixels: from `x` (the window's own buttons
+/// on the left, if any) to `right` short of the viewport's right edge (the buttons on the right), `y` down, `height`
+/// tall. Its width follows the viewport's (`env(titlebar-area-width)`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TitlebarArea {
+    pub x: f64,
+    pub y: f64,
+    pub right: f64,
+    pub height: f64,
+}
+
 /// `CompileOptions`.
 #[derive(Clone)]
 pub struct CompileOptions {
@@ -71,6 +82,10 @@ pub struct CompileOptions {
     /// The colour scheme `prefers-color-scheme` is answered with: Some(true) dark, Some(false) light, None the
     /// platform's (as Edge follows the system's theme: `site::platform_dark`).
     pub color_scheme_dark: Option<bool>,
+    /// The title bar area of a window with a Window Controls Overlay (an installed app drawing its own title bar):
+    /// `env(titlebar-area-*)` then answer it; None (a browser's tab, a window with its system title bar): they are
+    /// undefined and their fallbacks are used.
+    pub titlebar_area: Option<TitlebarArea>,
     /// Shown as a browser running its scripts shows it (Edge; the default): a noscript is not rendered, its content
     /// raw text as the HTML parser reads it then.
     pub scripting: bool,
@@ -125,6 +140,7 @@ impl Default for CompileOptions {
             viewport_width: 1000.0,
             viewport_height: 1000.0,
             color_scheme_dark: None,
+            titlebar_area: None,
             scripting: true,
             root_id: None,
             standards_mode: None,
@@ -347,6 +363,10 @@ pub struct Compilation {
     pub(crate) math_budget_limit: u32,
     pub(crate) math_glyphs_held: HashMap<ElementId, u32>,
     pub(crate) math_glyphs_total: u32,
+    /// In a pass that keeps the old boxes (patched, not restructured), what the elements built again held before it
+    /// (their parts still in the tree).
+    pub(crate) math_glyphs_kept: HashMap<ElementId, u32>,
+    pub(crate) math_pass_keeps_boxes: bool,
 }
 
 impl Compilation {
@@ -406,6 +426,8 @@ impl Compilation {
             math_budget_limit: start,
             math_glyphs_held: HashMap::new(),
             math_glyphs_total: 0,
+            math_glyphs_kept: HashMap::new(),
+            math_pass_keeps_boxes: false,
         }
     }
 

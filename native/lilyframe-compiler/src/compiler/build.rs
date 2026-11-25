@@ -116,6 +116,9 @@ impl Compilation {
             if let Some(kept) = self.kept(element) {
                 return Err(Opened::Done(kept));
             }
+            // Built again, it gives back the assembly glyphs its last layout stretched, whatever it is built as now (a
+            // formula hidden is built as plain boxes).
+            self.release_assembly_glyphs(element);
             // Under an element whose display: none above it came or went, what is under it is built again whatever its own
             // values: hidden now as the page compiled at this width or in this state builds it (no struts, nothing noted),
             // or shown again. Keeping what nothing else changed (43ee119, then the C# host's way) made a node depend on the
@@ -333,6 +336,7 @@ impl Compilation {
             node.tab_index = if inside { None } else { tab_index_of(&self.dom, element) };
             node.cursor = c.cursor.clone().unwrap_or_default();
             node.no_pointer = c.pointer_none || !c.visible;
+            node.app_region = c.app_region;
             node.outline = if inside { None } else { outline_of(&c, &style).map(Box::new) };
             node.natural = if inside { None } else { self.natural.map(Box::new) };
         }
@@ -1159,7 +1163,7 @@ impl Compilation {
                 continue;
             }
             let mut value = cascaded.declaration.value.trim().to_string();
-            if value.to_ascii_lowercase().contains("var(") {
+            if super::apply::has_substitution(&value) {
                 value = self.substitute(&value, &c.custom, 0).unwrap_or_default();
             }
             if let Some(read) = self.try_color(&value.lower_invariant()) {
