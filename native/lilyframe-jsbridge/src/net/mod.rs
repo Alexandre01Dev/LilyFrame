@@ -1,6 +1,7 @@
 //! The network: `fetch`, `XMLHttpRequest` and `WebSocket` to origins other than the page's site, for a world whose host
 //! granted the `net` capability (caps.rs). The system's HTTP stack does the transport (Windows: WinHTTP, `winhttp.rs`;
-//! macOS: NSURLSession next; elsewhere `none.rs` refuses), with the system's TLS and proxy settings; no crate. Requests run on threads of
+//! macOS: NSURLSession, `apple.rs`, written and type-checked on Windows, not yet run; elsewhere `none.rs` refuses), with
+//! the system's TLS and proxy settings; no crate. Requests run on threads of
 //! their own and never block the page's thread: what they bring back waits in the world's inbox until the DOM's event
 //! loop takes it (`net.poll`, from `__lily_pump`), as tasks.
 //!
@@ -22,12 +23,16 @@
 //! (WHATWG's IPv4 spellings read as addresses, IPv6 literals, IPv4 inside IPv6) and the name's resolution against the
 //! local network, Fetch's bad ports, mixed content (an https page reaches neither http nor ws), Fetch's forbidden
 //! request headers (dropped) and methods (refused), CR/LF/NUL in a method, a header or a URL (refused), credentials in a
-//! URL (refused). TLS validation is the system's and nothing turns it off: no operation takes such an option.
+//! URL (refused), more than `maxRequests` under way (refused). TLS validation is the system's and nothing turns it off:
+//! no operation takes such an option.
 //!
 //! Known limits: the name is resolved here and again by the system as it connects (a DNS rebinding between the two is not
 //! caught); behind a proxy, what the proxy reaches is not checked; the poll reads the realm a request belongs to from the
-//! DOM's JavaScript (a page could read its iframe's responses: one world, one trust). Nothing is logged: no URL, header
-//! or body; errors name only the origin.
+//! DOM's JavaScript (a page could read its iframe's responses: one world, one trust); an aborted or timed-out WinHTTP
+//! request's thread may wait for the server (or WinHTTP's own timeouts) before it ends, its results dropped, and counts
+//! against `maxRequests` meanwhile; bodies wait in memory until the page reads them (bounded per request by
+//! `maxResponseBytes`, not per world); macOS's transport is not run yet (NSURLSession's default handling of
+//! authentication challenges stands there). Nothing is logged: no URL, header or body; errors name only the origin.
 //!
 //! # The operations (world.rs answers them; the host never sees them)
 //!
@@ -46,12 +51,16 @@
 mod policy;
 mod url;
 
-#[cfg(not(windows))]
+// NSURLSession's: compiled on every platform so that Windows type-checks it; only macOS uses it.
+mod apple;
+#[cfg(not(any(windows, target_os = "macos")))]
 mod none;
 #[cfg(windows)]
 mod winhttp;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+use apple as sys;
+#[cfg(not(any(windows, target_os = "macos")))]
 use none as sys;
 #[cfg(windows)]
 use winhttp as sys;
@@ -286,6 +295,28 @@ struct Event {
 struct Shared {
     inbox: Mutex<VecDeque<Event>>,
     live: Mutex<HashMap<u64, Arc<Cancel>>>,
+    /// The world's network threads still running (an aborted request's may still be ending): bounded by maxRequests.
+    threads: std::sync::atomic::AtomicUsize,
+}
+
+/// Counts a network thread from before it starts to its end (or a spawn that failed).
+struct Running(Arc<Shared>);
+
+impl Running {
+    fn new(shared: &Arc<Shared>, policy: &Policy) -> Result<Running, String> {
+        let n = shared.threads.fetch_add(1, Ordering::SeqCst);
+        if n >= policy.max_requests {
+            shared.threads.fetch_sub(1, Ordering::SeqCst);
+            return Err(format!("NetworkError: more than {} requests and sockets at once (the 'net' capability's maxRequests)", policy.max_requests));
+        }
+        Ok(Running(shared.clone()))
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.threads.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl Shared {
@@ -462,6 +493,7 @@ fn start_fetch(net: &Net, policy: Policy, arg: &str) -> Result<String, String> {
     let secure_page = j.get("secure").and_then(Json::bool) == Some(true);
     let upload = j.get("upload").and_then(Json::bool) == Some(true);
     policy.check(&url, secure_page)?;
+    let running = Running::new(&net.shared, &policy)?;
     let id = net.id();
     let cancel = Arc::new(Cancel::default());
     net.shared.live.lock().unwrap().insert(id, cancel.clone());
@@ -475,6 +507,7 @@ fn start_fetch(net: &Net, policy: Policy, arg: &str) -> Result<String, String> {
         idle_timeout_ms: policy.idle_timeout_ms,
     };
     let spawned = std::thread::Builder::new().name("lfjs-net".into()).stack_size(STACK).spawn(move || {
+        let _running = running;
         run_fetch(&shared, realm, id, &cancel, &policy, request, redirect, secure_page, upload);
         shared.finish(id);
     });
@@ -625,6 +658,7 @@ fn start_socket(net: &Net, policy: Policy, arg: &str) -> Result<String, String> 
     }
     let secure_page = j.get("secure").and_then(Json::bool) == Some(true);
     policy.check(&url, secure_page)?;
+    let running = Running::new(&net.shared, &policy)?;
     let id = net.id();
     let cancel = Arc::new(Cancel::default());
     net.shared.live.lock().unwrap().insert(id, cancel.clone());
@@ -632,6 +666,7 @@ fn start_socket(net: &Net, policy: Policy, arg: &str) -> Result<String, String> 
     net.sockets.borrow_mut().insert(id, tx);
     let shared = net.shared.clone();
     let spawned = std::thread::Builder::new().name("lfjs-ws".into()).stack_size(STACK).spawn(move || {
+        let _running = running;
         run_socket(&shared, realm, id, &cancel, &policy, url, protocols, rx);
         shared.finish(id);
     });

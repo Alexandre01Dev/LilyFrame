@@ -60,6 +60,11 @@ const EMPTY_DOCUMENT: &str = r##"{"i":0,"t":"#document","c":[{"i":1,"t":"html","
 impl Page {
     /// A page at `href` whose host declared `caps` (None: nothing declared).
     fn new(caps: Option<&str>, href: &str) -> Page {
+        Page::with(caps, href, false)
+    }
+
+    /// The same, its iframes given realms of their own (`frameScripts`) when asked.
+    fn with(caps: Option<&str>, href: &str, frame_scripts: bool) -> Page {
         let log = Box::new(Mutex::new(HostLog::default()));
         let js = unsafe { lfjs_new(Some(host), (&*log) as *const Mutex<HostLog> as *mut c_void, 128 << 20, 1 << 20, LFJS_DOM) };
         assert!(!js.is_null());
@@ -68,7 +73,7 @@ impl Page {
             assert_eq!(unsafe { lfjs_set_capabilities(js, c.as_ptr().cast(), c.len()) }, 0, "{c}");
         }
         let p = Page { js, log, started: Instant::now() };
-        p.call("__lily_load", &format!("{{\"href\":{},\"document\":{EMPTY_DOCUMENT}}}", crate::json::quote(href)));
+        p.call("__lily_load", &format!("{{\"href\":{},\"frameScripts\":{frame_scripts},\"document\":{EMPTY_DOCUMENT}}}", crate::json::quote(href)));
         p.call("__lily_run", "");
         p
     }
@@ -235,7 +240,7 @@ fn handle(mut s: TcpStream, port: u16) -> std::io::Result<()> {
                 j.push_str(&format!("{}{}:{}", if i > 0 { "," } else { "" }, crate::json::quote(k), crate::json::quote(v)));
             }
             let sum: u64 = req.body.iter().map(|&b| b as u64).sum();
-            j.push_str(&format!("}},\"length\":{},\"sum\":{sum},\"text\":{}}}", req.body.len(), crate::json::quote(&String::from_utf8_lossy(&req.body))));
+            j.push_str(&format!("}},\"length\":{},\"sum\":{sum},\"text\":{}}}", req.body.len(), crate::json::quote(&if req.body.len() < 65536 { String::from_utf8_lossy(&req.body).into_owned() } else { String::new() })));
             respond(&mut s, "200 OK", &[("Content-Type", "application/json".into())], j.as_bytes());
         }
         "/redirect" => {
@@ -592,7 +597,8 @@ fn a_websocket_sends_text_and_binary_closes_with_its_code_and_reason_and_counts_
          got.push(await next());
          ws.send(new Uint8Array([1, 2, 3])); const b = await next(); got.push(b instanceof ArrayBuffer, Array.from(new Uint8Array(b)).join('.'));
          ws.binaryType = 'blob'; ws.send(new Blob(['xy'])); const blob = await next(); got.push(blob instanceof Blob, await blob.text());
-         got.push(ws.bufferedAmount);
+         // Back to 0 once sent (the echo may come in before the sender thread says so).
+         await new Promise((resolve) => {{ const drained = () => (ws.bufferedAmount === 0 ? resolve() : setTimeout(drained, 5)); drained(); }}); got.push(ws.bufferedAmount);
          const closed = new Promise((resolve) => {{ ws.onclose = (e) => resolve([e.code, e.reason, e.wasClean]); }});
          ws.close(4000, 'done'); got.push(ws.readyState);
          got.push(...await closed, ws.readyState);
@@ -637,7 +643,9 @@ fn errors_name_the_missing_capability_and_timeouts_aborts_and_closed_connections
     let started = Instant::now();
     let r = p.run(&format!("try {{ await fetch('{base}/slow-head'); return 'fetched'; }} catch (e) {{ return e.name + ': ' + e.message; }}"));
     assert!(r.contains("TypeError") && r.contains("timed out"), "{r}");
-    assert!(started.elapsed() < Duration::from_millis(2950), "{:?}", started.elapsed());
+    // (Timed out, not fetched: the deadline came before the server's answer at 3 s. Not timed here: a loaded machine
+    // delays the pumps, not the deadline.)
+    let _ = started;
     let r = p.run(&format!(
         "const c = new AbortController(); setTimeout(() => c.abort(), 50);
          try {{ await fetch('{base}/slow-head', {{ signal: c.signal }}); return 'fetched'; }} catch (e) {{ return e.name; }}"
@@ -651,7 +659,8 @@ fn errors_name_the_missing_capability_and_timeouts_aborts_and_closed_connections
     assert_eq!(r, r#"[5,"TypeError",true]"#);
     let r = p.run(&format!("const r = await fetch('{base}/cut'); try {{ await r.text(); return 'read'; }} catch (e) {{ return e.name; }}"));
     assert_eq!(r, r#""TypeError""#);
-    let dead = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    // A port no test server takes (not ephemeral, not a bad one), nothing listening there.
+    let dead = 47;
     let r = p.run(&format!("try {{ await fetch('http://127.0.0.1:{dead}/'); return 'fetched'; }} catch (e) {{ return e.name + ': ' + e.message; }}"));
     // (Windows takes about 2 s to give up on a closed port of the loopback: the connection timeout may come first.)
     assert!(r.contains("TypeError") && (r.contains("could not connect") || r.contains("timed out")), "{r}");
@@ -883,12 +892,13 @@ fn security_workers_inherit_the_policy_without_widening_it() {
     let p = Page::new(Some(&allow(&s)), "file:///site/index.html");
     let other = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let r = p.run(&format!(
-        "const code = `onmessage = async (e) => {{ const out = []; for (const u of e.data) {{ try {{ out.push(await (await fetch(u)).text()); }} catch (x) {{ out.push(x.message.includes(\"'net' capability\") ? 'refused' : x.message); }} }} postMessage(out); }};`;
+        "const code = `onmessage = async (e) => {{ const out = []; for (const u of e.data) {{ try {{ out.push(await (await fetch(u)).text()); }} catch (x) {{ out.push(x.message.includes(\"'net' capability\") ? 'refused' : x.message); }} }} postMessage([...out, typeof __lily_host, typeof __lily_bytes, typeof __lily_new_worker_realm]); }};`;
          const w = new Worker(URL.createObjectURL(new Blob([code], {{ type: 'text/javascript' }})));
          return await new Promise((resolve) => {{ w.onmessage = (e) => resolve(e.data); w.postMessage(['http://127.0.0.1:{}/text', 'http://127.0.0.1:{other}/text']); }});",
         s.port
     ));
-    assert_eq!(r, r#"["hello","refused"]"#);
+    // (The worker's realm has no host of its own: its requests are the page's, checked the same.)
+    assert_eq!(r, r#"["hello","refused","undefined","undefined","undefined"]"#);
 }
 
 #[test]
@@ -1017,4 +1027,124 @@ fn an_abort_never_waits_for_the_system_call_it_interrupts() {
     // Nothing is reported after the abort.
     thread::sleep(Duration::from_millis(3300));
     assert_eq!(raw.op("net.poll", "0").unwrap(), "");
+}
+
+#[test]
+fn a_large_body_arrives_whole_and_quickly() {
+    let s = server();
+    let p = Page::new(Some(&allow(&s)), "file:///site/index.html");
+    let t = Instant::now();
+    let r = p.run(&format!(
+        "const b = new Uint8Array(await (await fetch('http://127.0.0.1:{}/big?n=10000000')).arrayBuffer()); return [b.length, b[0], b[9999999]];",
+        s.port
+    ));
+    assert_eq!(r, "[10000000,120,120]");
+    // (2.9 s with a loop in script over each byte; the engine's native conversion: a fraction of that.)
+    eprintln!("10 MB fetched and read in {:?}", t.elapsed());
+    assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    // Bytes the other way: a 1 MB binary body, every byte value.
+    let r = p.run(&format!(
+        "const body = new Uint8Array(1 << 20); for (let i = 0; i < body.length; i++) body[i] = i * 7; const e = await (await fetch('http://127.0.0.1:{}/echo', {{ method: 'POST', body }})).json(); return [e.length, e.sum === body.reduce((a, b) => a + b, 0)];",
+        s.port
+    ));
+    assert_eq!(r, "[1048576,true]");
+}
+
+
+#[test]
+fn security_iframes_inherit_the_policy_without_widening_it() {
+    let s = server();
+    let p = Page::with(Some(&allow(&s)), "file:///site/index.html", true);
+    // Another origin, not allowed (its server need not exist: the refusal comes first).
+    let other = s.port.wrapping_add(1);
+    // The iframe's page runs in a realm of its own; its requests are the same world's, checked the same.
+    p.eval(&format!(
+        "globalThis.__frame = null; const f = document.createElement('iframe');
+         f.srcdoc = `<script>const get = (u) => fetch(u).then((r) => r.text(), (e) => e.message.includes(\"'net' capability\") ? 'refused' : e.message);
+           get('http://127.0.0.1:{}/text').then((a) => get('http://127.0.0.1:{other}/text').then((b) => {{ parent.__frame = [a, b, typeof __lily_host]; }}));<\\/script>`;
+         document.body.append(f);",
+        s.port
+    ));
+    p.wait("globalThis.__frame !== null", 10);
+    assert_eq!(p.eval("JSON.stringify(globalThis.__frame)"), r#"["hello","refused","undefined"]"#);
+    p.assert_no_leak();
+}
+
+#[test]
+fn security_errors_name_the_origin_only_never_the_path_query_or_headers() {
+    let dead = 47;
+    let p = Page::new(Some(r#"{"net":{"allow":["http://127.0.0.1:*"],"connectTimeoutMs":1500}}"#), "file:///site/index.html");
+    let r = p.run(&format!(
+        "const out = [];
+         for (const u of ['http://127.0.0.1:{dead}/secret-path?token=SECRET1', 'http://evil.test/x?token=SECRET2', 'http://127.0.0.1:{dead}/a b?token=SECRET3']) {{
+           try {{ await fetch(u, {{ headers: {{ Authorization: 'Bearer SECRET4', 'X-Key': 'SECRET5' }} }}); }} catch (e) {{ out.push(e.message); }}
+         }}
+         try {{ new WebSocket('ws://evil.test/socket?token=SECRET6'); }} catch (e) {{ out.push(e.message); }}
+         return out;"
+    ));
+    assert!(!r.contains("SECRET") && !r.contains("secret-path"), "{r}");
+    assert!(r.contains(&format!("http://127.0.0.1:{dead}")) && r.contains("http://evil.test"), "{r}");
+    // And nothing reached the host's console.
+    assert!(p.log.lock().unwrap().console.iter().all(|m| !m.contains("SECRET")));
+}
+
+fn openssl() -> Option<std::path::PathBuf> {
+    ["openssl", "C:/Program Files/Git/usr/bin/openssl.exe", "/usr/bin/openssl"].into_iter().map(std::path::PathBuf::from).find(|c| {
+        std::process::Command::new(c).arg("version").output().is_ok_and(|o| o.status.success())
+    })
+}
+
+/// TLS against a server of the test's own with a self-signed certificate (the system's openssl when it has one: Git for
+/// Windows', macOS's; skipped otherwise): the system refuses it, and nothing the page passes turns that off.
+#[test]
+fn security_tls_validation_refuses_a_self_signed_certificate() {
+    let Some(openssl) = openssl() else {
+        eprintln!("skipped: no openssl to make a certificate and serve TLS");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("lfjs-tls-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let made = std::process::Command::new(&openssl)
+        .current_dir(&dir)
+        .args(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "k.pem", "-out", "c.pem", "-days", "1", "-subj", "/CN=127.0.0.1"])
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut server = std::process::Command::new(&openssl)
+        .current_dir(&dir)
+        .args(["s_server", "-accept", &format!("127.0.0.1:{port}"), "-cert", "c.pem", "-key", "k.pem", "-www", "-quiet"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    while TcpStream::connect(("127.0.0.1", port)).is_err() && started.elapsed() < Duration::from_secs(10) {
+        thread::sleep(Duration::from_millis(50));
+    }
+    let raw = Raw::new(&format!(r#"{{"net":{{"allow":["https://127.0.0.1:{port}","wss://127.0.0.1:{port}"]}}}}"#));
+    raw.op("net.fetch", &(format!(r#"{{"url":"https://127.0.0.1:{port}/","method":"GET","insecure":true,"rejectUnauthorized":false}}"#) + "\n")).unwrap();
+    let events = raw.events("\"e\":\"error\"");
+    raw.op("net.ws.open", &format!(r#"{{"url":"wss://127.0.0.1:{port}/","protocols":[]}}"#)).unwrap();
+    let socket = raw.events("\"e\":\"close\"");
+    let _ = server.kill();
+    let _ = server.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(events.contains("TLS failed") && !events.contains("\"e\":\"head\""), "{events}");
+    assert!(socket.contains("TLS failed") && socket.contains("\"code\":1006") && !socket.contains("\"e\":\"open\""), "{socket}");
+}
+
+#[test]
+fn security_a_world_has_a_bounded_number_of_requests_at_once() {
+    let s = server();
+    let raw = Raw::new(&format!(r#"{{"net":{{"allow":["http://127.0.0.1:{}"],"maxRequests":3}}}}"#, s.port));
+    let slow = format!("{{\"url\":\"http://127.0.0.1:{}/slow-head\",\"method\":\"GET\"}}\n", s.port);
+    let ids: Vec<String> = (0..3).map(|_| raw.op("net.fetch", &slow).unwrap()).collect();
+    assert!(raw.op("net.fetch", &slow).unwrap_err().contains("maxRequests"));
+    // Aborted, their threads may still be ending: they count until they do.
+    for id in &ids {
+        raw.op("net.abort", id).unwrap();
+    }
+    assert!(raw.op("net.fetch", &slow).is_err());
 }

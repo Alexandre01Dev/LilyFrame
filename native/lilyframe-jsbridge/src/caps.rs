@@ -12,6 +12,9 @@
 //! ```text
 //! {"net": {"allow": ["https://marketplace.visualstudio.com", "https://*.vsassets.io", "http://127.0.0.1:*"],
 //!          "connectTimeoutMs": 30000, "idleTimeoutMs": 120000}}
+//!   net's members, all optional: allow (origins; none: every origin), localNetwork (true: the user's machine and
+//!   network for every allowed origin, not only those named), connectTimeoutMs (30 000), idleTimeoutMs (120 000),
+//!   maxResponseBytes (512 MB, decompressed), maxMessageBytes (64 MB, a WebSocket message), maxRequests (256 at once, a refusal beyond)
 //! {"net": true}        granted whole (every origin); {"net": "*"} and {"net": ["*"]} too
 //! {"net": false}       not granted (as absent, or null)
 //! {"storage": {"app": "VsCompiled", "quota": 1073741824}}   IndexedDB in the application's data folder (src/idb:
@@ -24,7 +27,9 @@
 //! ```
 //!
 //! A manifest line is `capability <name> [<allow>...] [<key>=<value>...]`: its plain words are the `allow` list, its
-//! `key=value` words the object's members (a number when the value reads as one). A host that declares nothing grants
+//! `key=value` words the object's members (a number when the value reads as one); `capability <name> off` takes it away.
+//! A later line replaces an earlier one, so a host appends its command line's choice to the manifest's text (FrogLight
+//! and LilyFrameDesktop's `--net`: `capability net <origins>`, `capability net *`, `capability net off`). A host that declares nothing grants
 //! nothing: a page still reaches its own site through the host (`fetch`), as before. `LFJS_CAPABILITIES` (JSON or
 //! manifest lines, read from the environment so both hosts have it) is a developer's override, merged over what the
 //! host declared, name by name.
@@ -83,6 +88,11 @@ impl Capabilities {
                 continue;
             }
             let Some(name) = words.get(1) else { return Err(format!("capabilities: '{line}' names no capability")) };
+            // `capability <name> off`: not granted (a host's option over its manifest).
+            if words.len() == 3 && words[2] == "off" {
+                caps.remove(name);
+                continue;
+            }
             let mut allow = Vec::new();
             let mut members = Vec::new();
             for w in &words[2..] {
@@ -256,6 +266,11 @@ mod tests {
         assert_eq!(m.to_json(), r#"{"net":{"allow":["https://marketplace.visualstudio.com:443"],"idleTimeoutMs":60000},"crypto":{}}"#);
         assert!(m.allows_origin("net", "https", "marketplace.visualstudio.com", 443));
         assert!(!m.allows_origin("net", "https", "evil.test", 443));
+        // A later line wins: an option appended to the manifest.
+        let o = Capabilities::parse("capability net *\ncapability crypto\ncapability net off\n").unwrap();
+        assert_eq!(o.to_json(), r#"{"crypto":{}}"#);
+        let o = Capabilities::parse("capability net https://a.test\ncapability net https://b.test\n").unwrap();
+        assert!(o.allows_origin("net", "https", "b.test", 443) && !o.allows_origin("net", "https", "a.test", 443));
         assert_eq!(Capabilities::parse(r#"{"net":"*"}"#).unwrap().allows_origin("net", "ws", "x.test", 9), true);
         assert!(Capabilities::parse("{\"net\":").is_err());
         assert_eq!(Capabilities::parse("").unwrap(), Capabilities::default());

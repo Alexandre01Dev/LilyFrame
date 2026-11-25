@@ -115,6 +115,9 @@
   // The worker's global scope on `global` (its realm's global object), for `worker`.
   function makeWorkerScope(worker, state, name) {
     const g = state.global;
+    // The engine's globals of a realm, but its eval (the worker's scripts run through it): the host and new realms
+    // stay the page's, so that a worker reaches no more than the page does (its fetch is the page's, checked the same).
+    for (const k of ['__lily_host', '__lily_microtasks', '__lily_new_realm', '__lily_new_worker_realm', '__lily_bytes', '__lily_binary']) delete g[k];
     const scope = new EventTarget();
     state.scope = scope;
     for (const k of WORKER_SHARED) if (G[k] !== undefined && g[k] === undefined) g[k] = G[k];

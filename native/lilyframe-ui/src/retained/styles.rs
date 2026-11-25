@@ -29,8 +29,13 @@ pub(crate) struct StyleTable {
     heads: HashMap<u64, u32>,
     /// Styles no slot uses, out of their chains, to be made again.
     free: Vec<u32>,
-    /// Styles whose last slot left during this batch: still findable until `settle`.
+    /// Styles whose last slot left during this batch: still findable until `settle`. Each id once, however often it is
+    /// released in the batch (`queued`).
     released: Vec<u32>,
+    /// Whether each distinct style waits in `released`. A style released, taken again and released again in one batch
+    /// (A, B, A, B on one slot) was pushed there twice, and `settle` freed it twice: two new styles then shared its id,
+    /// and a node read another's style (audit of 2026-11-25, E2).
+    queued: Vec<bool>,
 }
 
 fn failed<E>(_: E) -> RetainedError {
@@ -177,6 +182,7 @@ impl StyleTable {
     /// The batch is over (committed or rolled back): the styles no slot uses any more leave their chains for reuse.
     pub(crate) fn settle(&mut self) {
         while let Some(id) = self.released.pop() {
+            self.queued[id as usize] = false;
             if self.counts[id as usize] != 0 {
                 continue;
             }
@@ -197,6 +203,7 @@ impl StyleTable {
             + vec(&self.next)
             + vec(&self.free)
             + vec(&self.released)
+            + vec(&self.queued)
             + self.heads.capacity() * (std::mem::size_of::<(u64, u32)>() + 1)
     }
 
@@ -235,6 +242,7 @@ impl StyleTable {
                 self.unique.try_reserve(1).map_err(failed)?;
                 self.counts.try_reserve(1).map_err(failed)?;
                 self.next.try_reserve(1).map_err(failed)?;
+                self.queued.try_reserve(1).map_err(failed)?;
                 self.released
                     .try_reserve(self.unique.len() + 1 - self.released.len())
                     .map_err(failed)?;
@@ -245,6 +253,7 @@ impl StyleTable {
                 self.unique.push(style);
                 self.counts.push(1);
                 self.next.push(NONE);
+                self.queued.push(false);
                 id
             }
         };
@@ -255,9 +264,40 @@ impl StyleTable {
 
     fn release(&mut self, id: u32) {
         let count = &mut self.counts[id as usize];
-        *count -= 1;
-        if *count == 0 {
+        // Never released more often than taken (`verify` recounts): the count cannot wrap whatever happens.
+        debug_assert!(*count > 0, "style {id} released more often than it was taken");
+        *count = count.saturating_sub(1);
+        if *count == 0 && !self.queued[id as usize] {
+            self.queued[id as usize] = true;
             self.released.push(id);
+        }
+    }
+
+    /// Checks the table against its slots (tests, after each commit and rollback): every count is the number of slots
+    /// using that style; a free style has none, is free once and is in no chain; a live one is the one its key finds;
+    /// nothing waits in `released` between batches.
+    #[cfg(test)]
+    pub(crate) fn verify(&self) {
+        let mut counts = vec![0u32; self.unique.len()];
+        for &id in &self.ids {
+            counts[id as usize] += 1;
+        }
+        assert_eq!(counts, self.counts, "style counts");
+        assert!(self.released.is_empty(), "styles left in released");
+        assert!(self.queued.iter().all(|&queued| !queued), "styles left queued");
+        let mut free = vec![false; self.unique.len()];
+        for &id in &self.free {
+            assert!(!free[id as usize], "style {id} free twice");
+            free[id as usize] = true;
+            assert_eq!(self.counts[id as usize], 0, "free style {id} in use");
+        }
+        for (id, style) in self.unique.iter().enumerate() {
+            let found = self.find(style, key(style));
+            if free[id] {
+                assert_ne!(found, Some(id as u32), "free style {id} still in its chain");
+            } else if self.counts[id] > 0 {
+                assert_eq!(found, Some(id as u32), "live style {id} not found by its key");
+            }
         }
     }
 
@@ -294,5 +334,45 @@ impl std::ops::Index<usize> for StyleTable {
 
     fn index(&self, index: usize) -> &Style {
         &self.unique[self.ids[index] as usize]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn colored(rgba: u32) -> Style {
+        Style { rgba, ..Style::default() }
+    }
+
+    /// A slot whose style goes A, B, A, B in one batch releases A twice: freed once, two new styles then get two ids
+    /// (before the fix both got A's, and the first slot read the second's style; audit of 2026-11-25, E2).
+    #[test]
+    fn a_style_released_twice_in_a_batch_is_freed_once() {
+        let mut table = StyleTable::default();
+        table.push(colored(1)).unwrap();
+        table.settle();
+        table.set(0, colored(2)).unwrap();
+        table.set(0, colored(1)).unwrap();
+        table.set(0, colored(2)).unwrap();
+        table.settle();
+        table.verify();
+        table.push(colored(3)).unwrap();
+        table.push(colored(4)).unwrap();
+        table.settle();
+        table.verify();
+        let rgba = |table: &StyleTable, index: usize| table.get(index).map(|style| style.rgba);
+        assert_eq!((rgba(&table, 0), rgba(&table, 1), rgba(&table, 2)), (Some(2), Some(3), Some(4)));
+        // A rollback's restore that brings the same style back and forth stays counted too.
+        table.restore(1, colored(1));
+        table.restore(1, colored(3));
+        table.restore(1, colored(1));
+        table.settle();
+        table.verify();
+        table.push(colored(5)).unwrap();
+        table.push(colored(6)).unwrap();
+        table.settle();
+        table.verify();
+        assert_eq!((rgba(&table, 1), rgba(&table, 3), rgba(&table, 4)), (Some(1), Some(5), Some(6)));
     }
 }

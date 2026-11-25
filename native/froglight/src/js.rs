@@ -21,28 +21,38 @@ struct Api {
     load_bytecode: unsafe extern "C" fn(*mut c_void, *const u8, usize) -> i32,
     /// `lfjs_load_bytecode_file`, in bridges since the lazy function bodies (optional).
     load_bytecode_file: Option<unsafe extern "C" fn(*mut c_void, *const c_char) -> i32>,
-    /// `lfjs_set_capabilities`, in bridges since the capabilities (optional).
+    /// `lfjs_set_capabilities`, in bridges since the capabilities (optional: an older bridge grants nothing anyway).
     set_capabilities: Option<unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> i32>,
 }
 
-/// What every world is granted (the bridge's capabilities, JSON), set once before the first world.
-static CAPABILITIES: OnceLock<String> = OnceLock::new();
-
-/// Grants the scripts of every world made from now on what `text` says (`lfjs_set_capabilities`' JSON).
-pub fn set_capabilities(text: String) {
-    let _ = CAPABILITIES.set(text);
-}
-
-/// The application's storage (IndexedDB): its data folder, which the bridge makes from `app` (the project's or the
-/// site's folder, as the C# host gives it), or memory only for a capture (a test leaves the user's data alone).
-pub fn storage_capability(app: Option<&str>, memory_only: bool) -> String {
-    match app {
-        Some(app) if !memory_only => format!(r#"{{"storage":{{"app":{}}}}}"#, lilyframe_host::json::quote(app)),
-        _ => r#"{"storage":{"memory":true}}"#.to_string(),
+/// The application's storage (IndexedDB) as one more manifest line: its data folder, which the bridge makes from
+/// `app` (the site's folder, as a file URL: a manifest's words have no spaces), kept in memory for a capture (a test
+/// leaves the user's data alone; the memory is the application's, not shared with another). The last line for a
+/// capability wins: this one, over a project's own.
+pub fn storage_line(app: Option<&str>, memory_only: bool) -> String {
+    let Some(app) = app else { return "\ncapability storage\n".to_string() };
+    let full = std::fs::canonicalize(app).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| app.to_string());
+    let path = full.strip_prefix(r"\\?\").unwrap_or(&full).replace('\\', "/");
+    let mut url = String::from(if path.starts_with('/') { "file://" } else { "file:///" });
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || b"/:-._~".contains(&b) {
+            url.push(b as char);
+        } else {
+            url.push_str(&format!("%{b:02X}"));
+        }
     }
+    if memory_only { format!("\ncapability storage memory=true app={url}\n") } else { format!("\ncapability storage app={url}\n") }
 }
 
 static API: OnceLock<Option<Api>> = OnceLock::new();
+
+/// What every world is granted beyond the DOM (the bridge's capabilities: JSON or manifest lines), set once by main.
+static CAPABILITIES: OnceLock<String> = OnceLock::new();
+
+/// The capabilities the worlds are created with (main: the project's manifest and --net).
+pub fn set_capabilities(text: String) {
+    let _ = CAPABILITIES.set(text);
+}
 
 const LFJS_DOM: u32 = 1;
 
@@ -284,15 +294,15 @@ impl JsBridge {
         if js.is_null() {
             return None;
         }
-        unsafe { (api.set_budget)(js, 5000) };
-        // What the host grants beyond the DOM (the storage), before the page loads.
-        if let (Some(set), Some(text)) = (api.set_capabilities, CAPABILITIES.get()) {
+        // Declared before the page loads (the bridge seals them once the page reads them).
+        if let (Some(set), Some(text)) = (api.set_capabilities, CAPABILITIES.get())
+            && !text.trim().is_empty()
             // SAFETY: a live world; the text lives through the call.
-            let status = unsafe { set(js, text.as_ptr().cast(), text.len()) };
-            if status != 0 {
-                eprintln!("scripts: the bridge refused the capabilities ({status})");
-            }
+            && unsafe { set(js, text.as_ptr().cast(), text.len()) } != 0
+        {
+            eprintln!("scripts: the JS bridge refused the capabilities (the project's capability lines, --net)");
         }
+        unsafe { (api.set_budget)(js, 5000) };
         Some(JsBridge { js })
     }
 

@@ -281,6 +281,9 @@ struct Args {
     quit_resident: bool,
     /// Run the page's scripts through the JS bridge (--scripts off: the page as compiled).
     scripts: bool,
+    /// `--net off|site|*|<origin>,…`: the network the page's scripts may reach (the bridge's `net` capability) over
+    /// what the project's manifest grants (its `capability net …` lines); by default only the page's own site.
+    net: Option<String>,
     self_test: bool,
     exit_after: Option<f64>,
     bench: Option<(BenchKind, usize)>,
@@ -337,6 +340,23 @@ fn key_of_char(c: char) -> i32 {
     }
 }
 
+/// The capabilities FrogLight declares to the bridge: the project's `froglet.fletproj` (the bridge reads its
+/// `capability` lines), then `--net` as one more line, which replaces the manifest's: `off` takes the network away,
+/// `site` (the default) adds nothing, `*` grants every origin but the local network, `https://a,https://b` those origins.
+fn capabilities(project: Option<&std::path::Path>, net: Option<&str>) -> String {
+    let mut text = project
+        .and_then(|root| std::fs::read_to_string(root.join(lilyframe_host::project::MANIFEST)).ok())
+        .unwrap_or_default();
+    match net.map(str::trim) {
+        None | Some("site") | Some("") => {}
+        Some(origins) => {
+            let words: Vec<&str> = origins.split(',').map(str::trim).filter(|o| !o.is_empty()).collect();
+            text.push_str(&format!("\ncapability net {}\n", words.join(" ")));
+        }
+    }
+    text
+}
+
 fn floats(s: &str) -> Vec<f32> {
     s.split(',').filter_map(|v| v.trim().parse().ok()).collect()
 }
@@ -379,6 +399,7 @@ fn parse() -> Result<Args, String> {
         resident: false,
         quit_resident: false,
         scripts: true,
+        net: None,
         self_test: false,
         exit_after: None,
         bench: None,
@@ -556,6 +577,7 @@ fn parse() -> Result<Args, String> {
             "--resident" => a.resident = true,
             "--quit-resident" => a.quit_resident = true,
             "--scripts" => a.scripts = value(&mut i)? != "off",
+            "--net" => a.net = Some(value(&mut i)?),
             "--renderer" => {
                 a.renderer = Some(match value(&mut i)?.to_ascii_lowercase().as_str() {
                     "opengl" | "gl" => 0,
@@ -1082,10 +1104,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         std::path::Path::new(bundle).parent().map(|p| p.to_string_lossy().into_owned()).filter(|p| !p.is_empty())
     });
     // The scripts' storage (IndexedDB): the site's application data folder (the bridge makes it from the site's folder,
-    // as the C# host names it), each origin a folder in it; memory only for a capture. Set before any world (iframes'
-    // worlds are made later, with the same grants).
+    // as the C# host names it), each origin a folder in it; memory only (the application's) for a capture.
     let app = args.site.clone().or_else(|| manifest_folder.clone());
-    js::set_capabilities(js::storage_capability(app.as_deref(), capture.is_some()));
     let modules = manifest_folder
         .map(|f| {
             lilyframe_host::project::load_project(
@@ -1095,6 +1115,12 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         })
         .unwrap_or_default();
     let bridge_listed = js::choose(&modules);
+    // What the page's scripts may do beyond the DOM (the bridge's capabilities): the project's manifest lines, then
+    // --net over them, then the storage (IndexedDB) line. Set before any world (iframes' worlds are made later, with the
+    // same grants). Nothing else granted by default: the page reaches its own site only.
+    let mut granted = capabilities(modules.project.as_deref(), args.net.as_deref());
+    granted.push_str(&js::storage_line(app.as_deref(), capture.is_some()));
+    js::set_capabilities(granted);
     // The web view module, as the bridge: the project's package (the application's copy when it has none for this
     // platform), FROG_WEBVIEW or beside froglight without a project; it shows the page's data-lily-webview iframes and
     // those at web addresses (from the page's IFRAME records, read again each time the page is compiled again).
@@ -2159,4 +2185,22 @@ fn beside_froglight_webview() -> Option<std::path::PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let path = exe.parent()?.join(lilyframe_host::project::library_file("lilyframe_webview"));
     path.is_file().then_some(path)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_network_is_the_manifests_then_the_options() {
+        let root = std::env::temp_dir().join(format!("froglight-caps-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join(lilyframe_host::project::MANIFEST), "dependency lilyframe_jsbridge 1\ncapability net https://marketplace.visualstudio.com\n").unwrap();
+        let manifest = super::capabilities(Some(&root), None);
+        assert!(manifest.contains("capability net https://marketplace.visualstudio.com"), "{manifest}");
+        // (The bridge takes the last line for a capability: off wins over the manifest.)
+        assert!(super::capabilities(Some(&root), Some("off")).ends_with("\ncapability net off\n"));
+        assert!(super::capabilities(Some(&root), Some("https://a.test, https://b.test")).ends_with("\ncapability net https://a.test https://b.test\n"));
+        assert_eq!(super::capabilities(None, None), "");
+        assert_eq!(super::capabilities(None, Some("*")), "\ncapability net *\n");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

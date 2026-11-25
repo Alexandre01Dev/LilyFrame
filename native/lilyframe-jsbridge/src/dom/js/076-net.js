@@ -14,11 +14,13 @@
   const netActive = () => netHandlers.size > 0;
   // Bytes travel as binary strings (one character per byte) through the bridge's operations.
   function bytesToBinary(bytes) {
+    if (nativeBinary) return nativeBinary(bytes);
     let s = '';
     for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
     return s;
   }
   function binaryToBytes(s, start, n) {
+    if (nativeBytes) return new Uint8Array(nativeBytes(start === 0 && n === s.length ? s : s.slice(start, start + n)));
     const out = new Uint8Array(n);
     for (let i = 0; i < n; i++) out[i] = s.charCodeAt(start + i);
     return out;
