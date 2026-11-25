@@ -66,14 +66,18 @@ impl Page {
     }
 
     fn with(storage: Option<&str>, href: &str, html: &str, files: HashMap<String, String>) -> Page {
+        // as a host declares it (caps.rs): the storage capability among the others
+        Page::declared(storage.map(|s| format!(r#"{{"storage":{s}}}"#)).as_deref(), href, html, files)
+    }
+
+    /// A page whose host declared `caps` (JSON or manifest lines) before loading it (after, it is too late: caps.rs).
+    fn declared(caps: Option<&str>, href: &str, html: &str, files: HashMap<String, String>) -> Page {
         let mut host = Box::new(Host { files, ..Default::default() });
         let user = (&mut *host) as *mut Host as *mut c_void;
         let js = unsafe { lfjs_new(Some(self::host), user, 256 << 20, 1 << 20, LFJS_DOM) };
         assert!(!js.is_null());
         unsafe { lfjs_set_budget(js, 20_000) };
-        if let Some(s) = storage {
-            // as a host declares it (caps.rs): the storage capability among the others
-            let caps = format!(r#"{{"storage":{s}}}"#);
+        if let Some(caps) = caps {
             assert_eq!(unsafe { lfjs_set_capabilities(js, caps.as_ptr().cast(), caps.len()) }, 0, "{caps}");
         }
         let mut page = Page { js, host, clock: 0.0 };
@@ -856,9 +860,10 @@ fn no_capability_means_security_error() {
         r.check("throwsName(() => indexedDB.open('x'), 'SecurityError', 'malformed storage');");
     }
     // `capability storage` alone (a project manifest's line): memory only
-    let mut m = Page::new(None, "https://manifest.example/");
-    let line = "capability storage\n";
-    assert_eq!(unsafe { lfjs_set_capabilities(m.js, line.as_ptr().cast(), line.len()) }, 0);
+    let mut m = Page::declared(Some("capability storage\n"), "https://manifest.example/", "<!doctype html><body></body>", HashMap::new());
+    // declared again once the page loaded: too late (caps.rs), nothing changes
+    let late = r#"{"storage":{"dir":"C:/elsewhere"}}"#;
+    assert_eq!(unsafe { lfjs_set_capabilities(m.js, late.as_ptr().cast(), late.len()) }, -2);
     m.check("const db = await openDb('x', 1, (db) => db.createObjectStore('s')); db.close(); eq((await navigator.storage.estimate()).quota, 536870912, 'default quota');");
 }
 

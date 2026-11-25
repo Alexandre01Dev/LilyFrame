@@ -1,13 +1,24 @@
-//! Platforms without a transport yet (Linux, others): the network is refused with a clear message.
+//! Platforms without a transport (Linux, others; macOS until NSURLSession's has run and been audited there, the
+//! `net-apple` feature): the network is refused with a clear message.
 
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use super::{BodyReader, Cancel, Head, Kind, NetError, Policy, Request, Socket, Url};
 
-pub fn send(req: &Request, _: &Arc<Cancel>, _: &mut dyn FnMut(u64, u64)) -> Result<(Head, Box<dyn BodyReader>), NetError> {
-    Err(NetError::new(Kind::Network, format!("NotSupportedError: {}: the bridge has no network transport on this platform", req.url.origin())))
+fn refused(url: &Url) -> NetError {
+    let why = if cfg!(target_os = "macos") {
+        "the bridge's macOS transport (NSURLSession) is not turned on yet: it has not run nor been audited (feature net-apple)"
+    } else {
+        "the bridge has no network transport on this platform"
+    };
+    NetError::new(Kind::Network, format!("NotSupportedError: {}: {why}", url.origin()))
 }
 
-pub fn connect_socket(url: &Url, _: &[String], _: &Policy, _: &Arc<Cancel>) -> Result<(Arc<dyn Socket>, String), NetError> {
-    Err(NetError::new(Kind::Network, format!("NotSupportedError: {}: the bridge has no network transport on this platform", url.origin())))
+pub fn send(req: &Request, _: &Arc<Cancel>, _: &mut dyn FnMut(u64, u64)) -> Result<(Head, Box<dyn BodyReader>), NetError> {
+    Err(refused(&req.url))
+}
+
+pub fn connect_socket(url: &Url, _: &[String], _: &Policy, _: &Arc<Cancel>) -> Result<(Arc<dyn Socket>, String, Option<IpAddr>), NetError> {
+    Err(refused(url))
 }

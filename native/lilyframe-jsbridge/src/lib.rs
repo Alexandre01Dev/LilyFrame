@@ -193,7 +193,7 @@ pub unsafe extern "C" fn lfjs_free(js: *mut Lfjs) {
 
 /// What the host grants the world's scripts beyond the DOM (caps.rs: the network now; storage, crypto, the GPU, audio
 /// next): JSON or a project manifest's `capability` lines, declared right after `lfjs_new`, before the page loads.
-/// 0: taken; -1: malformed (nothing taken); -2: too late (the page's scripts already read the grants). Nothing declared:
+/// 0: taken; -1: malformed (nothing taken); -2: too late (the host already ran something in it, or a script used the bridge). Nothing declared:
 /// nothing granted.
 ///
 /// # Safety
@@ -227,6 +227,10 @@ fn env_number(name: &str) -> Option<usize> {
 /// `js` is a live world; `code` has `length` bytes; `filename` is null or NUL-terminated.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfjs_eval(js: *mut Lfjs, code: *const c_char, length: usize, filename: *const c_char, module: c_int) -> c_int {
+    // The host runs something: its declaration is over (audit F8).
+    if let Some(w) = world::World::of(js) {
+        w.seal();
+    }
     unsafe { lilyjs_eval(js, code, length, filename, module) }
 }
 
@@ -234,6 +238,9 @@ pub unsafe extern "C" fn lfjs_eval(js: *mut Lfjs, code: *const c_char, length: u
 /// `js` is a live world; `name` is NUL-terminated; `arg` has `length` bytes (or is null).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfjs_call(js: *mut Lfjs, name: *const c_char, arg: *const c_char, length: usize) -> c_int {
+    if let Some(w) = world::World::of(js) {
+        w.seal();
+    }
     // The page's address as the host gives it (not as the page's own script may later claim it): the origin whose
     // storage the world gets (src/idb).
     if !name.is_null() && unsafe { std::ffi::CStr::from_ptr(name) }.to_bytes() == b"__lily_load" {

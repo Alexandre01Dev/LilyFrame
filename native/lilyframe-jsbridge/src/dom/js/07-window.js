@@ -1103,6 +1103,8 @@
       name = String(name);
       if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(name)) throw new TypeError(`'${name}' is not a valid header name.`);
       value = String(value).replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, '');
+      // A byte string without NUL, CR or LF, as Fetch's Headers require (the bridge's network refuses the rest too).
+      if (/[\0\r\n]|[^\0-\xff]/.test(value)) throw new TypeError(`The value of the header '${name}' is not a valid header value.`);
       headerLists.get(this).push([name.toLowerCase(), value]);
     }
     delete(name) { const n = String(name).toLowerCase(); headerLists.set(this, headerLists.get(this).filter(([k]) => k !== n)); }

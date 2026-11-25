@@ -297,7 +297,14 @@
       const size = bytes ? bytes.length : utf8Length(text);
       st.buffered += size;
       if (st.readyState !== 1) return;
-      hostCall('net.ws.send', `${st.id} ${bytes ? 'b' : 't'}\n${bytes ? bytesToBinary(bytes) : text}`);
+      try {
+        hostCall('net.ws.send', `${st.id} ${bytes ? 'b' : 't'}\n${bytes ? bytesToBinary(bytes) : text}`);
+      } catch {
+        // More waiting to be sent than the host allows: the connection fails (an error, then a close), as a browser's.
+        st.readyState = 2;
+        st.closedWhileConnecting = true;
+        hostCall('net.abort', String(st.id));
+      }
     }
     close(code, reason) {
       const st = socketOf(this);

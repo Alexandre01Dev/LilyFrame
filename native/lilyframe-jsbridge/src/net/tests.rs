@@ -12,6 +12,10 @@ use std::time::{Duration, Instant};
 
 use crate::*;
 
+// The independent audit's probes (2026-11-25), replayed with their assertions.
+#[path = "audit_probes.rs"]
+mod audit_probes;
+
 // ---- A world with the DOM, its capabilities, and a host that serves the site's files. ----
 
 #[derive(Default)]
@@ -680,13 +684,15 @@ fn security_each_redirection_hop_is_checked_against_the_allow_list() {
     let p = Page::new(Some(&allow(&a)), "file:///site/index.html");
     let base = format!("http://127.0.0.1:{}", a.port);
     for (to, expect) in [
-        (format!("http://127.0.0.1:{}/text", b.port), format!("http://127.0.0.1:{}: the host did not grant the 'net' capability", b.port)),
-        (format!("http://localhost:{}/text", a.port), format!("http://localhost:{}: the host did not grant the 'net' capability", a.port)),
+        // A refused hop does not say where the server sent the page (audit F4).
+        (format!("http://127.0.0.1:{}/text", b.port), "a redirection to an address the 'net' capability does not reach".to_string()),
+        (format!("http://localhost:{}/text", a.port), "a redirection to an address the 'net' capability does not reach".to_string()),
         ("file:///C:/Windows/win.ini".to_string(), "not a network one".to_string()),
         (format!("http://127.0.0.1:{}@evil.test/", a.port), "credentials".to_string()),
     ] {
         let r = p.run(&format!("try {{ await fetch('{base}/redirect?to=' + encodeURIComponent('{to}')); return 'fetched'; }} catch (e) {{ return e.name + ': ' + e.message; }}"));
         assert!(r.contains("TypeError") && r.contains(&expect), "{to}: {r}");
+        assert!(!r.contains(&b.port.to_string()) && !r.contains("localhost"), "{to}: {r}");
     }
     // Twenty-one hops: refused.
     let r = p.run(&format!(
@@ -699,7 +705,7 @@ fn security_each_redirection_hop_is_checked_against_the_allow_list() {
     let p = Page::new(Some(&format!(r#"{{"net":{{"allow":["http://127.0.0.1:{}","*"]}}}}"#, a.port)), "file:///site/index.html");
     for to in [format!("http://localhost:{}/text", a.port), format!("http://127.0.0.1:{}/text", b.port), format!("http://2130706433:{}/text", b.port), "http://169.254.169.254/latest/meta-data/".to_string()] {
         let r = p.run(&format!("try {{ await fetch('{base}/redirect?to=' + encodeURIComponent('{to}')); return 'fetched'; }} catch (e) {{ return e.message; }}"));
-        assert!(r.contains("local network"), "{to}: {r}");
+        assert!(r.contains("a redirection to an address the 'net' capability does not reach"), "{to}: {r}");
     }
 }
 
@@ -1098,8 +1104,10 @@ fn openssl() -> Option<std::path::PathBuf> {
 /// Windows', macOS's; skipped otherwise): the system refuses it, and nothing the page passes turns that off.
 #[test]
 fn security_tls_validation_refuses_a_self_signed_certificate() {
+    // (Audit F9: not skipped in silence. Without openssl it fails, unless LFJS_NO_OPENSSL says to skip it.)
     let Some(openssl) = openssl() else {
-        eprintln!("skipped: no openssl to make a certificate and serve TLS");
+        assert!(std::env::var_os("LFJS_NO_OPENSSL").is_some(), "no openssl to make a certificate and serve TLS (LFJS_NO_OPENSSL=1 skips this test)");
+        eprintln!("skipped (LFJS_NO_OPENSSL): no openssl to make a certificate and serve TLS");
         return;
     };
     let dir = std::env::temp_dir().join(format!("lfjs-tls-{}", std::process::id()));
@@ -1147,4 +1155,32 @@ fn security_a_world_has_a_bounded_number_of_requests_at_once() {
         raw.op("net.abort", id).unwrap();
     }
     assert!(raw.op("net.fetch", &slow).is_err());
+}
+
+/// Audit E3: the address really connected to is checked, not only the bridge's own resolution. A name the bridge sees
+/// resolve to a public address while the system connects to the loopback (a DNS rebinding, made by the test's hooks):
+/// the page sees neither head nor body, for a request nor a WebSocket. A name that does not resolve is refused.
+#[test]
+fn security_the_address_really_connected_to_is_checked_against_the_local_network() {
+    let s = server();
+    let public: std::net::IpAddr = "93.184.216.34".parse().unwrap();
+    let loopback: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+    super::test_hooks::set("rebind.test", vec![public], Some(loopback));
+    super::test_hooks::set("public.test", vec![public], None);
+    let p = Page::new(Some(r#"{"net":"*"}"#), "file:///site/index.html");
+    let r = p.run(&format!("try {{ const r = await fetch('http://rebind.test:{}/text'); return 'fetched ' + r.status; }} catch (e) {{ return e.message; }}", s.port));
+    assert!(r.contains("the connection reached the user's machine or local network"), "{r}");
+    let r = p.run(&format!(
+        "return await new Promise((resolve) => {{ const ws = new WebSocket('ws://rebind.test:{}/ws'); const ev = []; ws.onopen = () => ev.push('open'); ws.onerror = () => ev.push('error'); ws.onclose = (e) => resolve([...ev, e.code]); }});",
+        s.port
+    ));
+    assert_eq!(r, r#"["error",1006]"#);
+    // Named, the same origin may: the user said so.
+    let p = Page::new(Some(&format!(r#"{{"net":{{"allow":["http://rebind.test:{}"]}}}}"#, s.port)), "file:///site/index.html");
+    assert_eq!(p.run(&format!("return await (await fetch('http://rebind.test:{}/text')).text();", s.port)), r#""hello""#);
+    // Does not resolve here: refused before anything is sent.
+    let p = Page::new(Some(r#"{"net":"*"}"#), "file:///site/index.html");
+    let r = p.run("try { await fetch('http://does-not-resolve.invalid/'); return 'fetched'; } catch (e) { return e.message; }");
+    assert!(r.contains("the name does not resolve"), "{r}");
+    p.assert_no_leak();
 }

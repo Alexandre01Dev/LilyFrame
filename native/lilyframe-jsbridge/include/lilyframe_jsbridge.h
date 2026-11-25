@@ -79,14 +79,14 @@ void lfjs_free(lfjs *js);
  * Capabilities (src/caps.rs): what the host grants the world's scripts beyond the DOM, declared right after lfjs_new,
  * before the page loads. text: JSON or a project manifest's lines (its "capability" lines are read):
  *   {"net": {"allow": ["https://marketplace.visualstudio.com", "https://*.vsassets.io"], "connectTimeoutMs": 30000,
- *            "idleTimeoutMs": 120000}}         or {"net": true} for every origin; absent, false: not granted
+ *            "idleTimeoutMs": 120000}}         or {"net": "*"} for every origin but the local network; no allow list: no origin; absent, false: not granted
  *   capability net https://marketplace.visualstudio.com https://*.vsassets.io idleTimeoutMs=60000
- * Returns 0 (taken), -1 (malformed: nothing taken) or -2 (too late: the page's scripts already read the grants, which
- * never change after). Nothing declared: nothing granted (a page still reaches its own site through the host's fetch).
+ * Returns 0 (taken), -1 (malformed: nothing taken) or -2 (too late: the host already ran something in the world, or its
+ * scripts read the grants; they never change after). Nothing declared: nothing granted (a page still reaches its own site through the host's fetch).
  * The bridge enforces them itself and answers its own operations (lily.*, net.*) without the host. LFJS_CAPABILITIES
- * in the environment (same text) is merged over the host's declaration, a developer's override.
+ * in the environment (same text) may only narrow the host's declaration (it never adds; the host's "off" stands).
  * net: fetch, XMLHttpRequest and WebSocket to http(s)/ws(s) origins other than the page's own, over the system's HTTP
- * stack (WinHTTP, NSURLSession), its TLS; the allow list stands in for CORS; no cookies.
+ * stack (WinHTTP; NSURLSession behind the net-apple feature, macOS refusing the network meanwhile), its TLS; the allow list stands in for CORS; no cookies.
  * storage: IndexedDB (src/idb). {"storage": {"app": "<the application's name or folder>", "quota": <bytes>}} keeps
  * it in the application's data folder (<LILYFRAME_DATA or %LOCALAPPDATA%\LilyFrame>/<app>-<hash>/IndexedDB);
  * {"dir": "<absolute folder>"} in that folder; {"memory": true, "app": ...} in the process only, shared by that

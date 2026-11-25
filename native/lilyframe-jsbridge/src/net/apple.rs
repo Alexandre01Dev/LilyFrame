@@ -6,8 +6,11 @@
 //! (its delegate answers nil) so that mod.rs follows them and checks each hop; bodies decompressed by the system (the
 //! limits count what comes out). Events come on the session's own queue and go to the request's thread by a channel.
 //!
-//! NOT RUN: written on Windows and type-checked there (this file is compiled on every platform; only macOS uses it).
-//! To try on a Mac: `cargo test --release` in native/lilyframe-jsbridge (the network's tests are the same).
+//! NOT RUN: written on Windows and type-checked there (this file is compiled on every platform). macOS uses it only with
+//! the `net-apple` feature, until it has run and been audited there (audit M5); without it macOS refuses the network
+//! (none.rs). To try on a Mac: `cargo test --release --features net-apple` in native/lilyframe-jsbridge. Before it can be
+//! the default: the connected address of each response (mod.rs's check of the local network needs it: a task's
+//! metrics' remoteAddress) and the WinHTTP tests' NTLM and size cases.
 
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #![allow(unused_unsafe)]
@@ -205,6 +208,26 @@ fn error_of(m: &Mac, error: P) -> (Kind, String) {
     (kind, format!("{what} (NSURLError {code})"))
 }
 
+/// NSURLSessionAuthChallengePerformDefaultHandling (1) for the server's trust (the system validates its certificate),
+/// NSURLSessionAuthChallengeCancelAuthenticationChallenge (2) for anything else.
+unsafe fn answer_challenge(challenge: P, handler: P) {
+    let Ok(m) = mac() else { return };
+    let space = send!(m, fn() -> P, challenge, c"protectionSpace");
+    let method = unsafe { string_of(m, send!(m, fn() -> P, space, c"authenticationMethod")) };
+    let disposition = if method == "NSURLAuthenticationMethodServerTrust" { 1usize } else { 2 };
+    // The handler takes (disposition, credential): nil.
+    let invoke: unsafe extern "C" fn(P, usize, P) = unsafe { std::mem::transmute((*(handler as *mut Block)).invoke) };
+    unsafe { invoke(handler, disposition, null_mut()) };
+}
+
+unsafe extern "C" fn session_challenge(_this: P, _cmd: P, _session: P, challenge: P, handler: P) {
+    unsafe { answer_challenge(challenge, handler) };
+}
+
+unsafe extern "C" fn task_challenge(_this: P, _cmd: P, _session: P, _task: P, challenge: P, handler: P) {
+    unsafe { answer_challenge(challenge, handler) };
+}
+
 unsafe extern "C" fn will_redirect(_this: P, _cmd: P, _session: P, _task: P, _response: P, _request: P, handler: P) {
     // No: the 3xx comes back as the response, and mod.rs decides.
     unsafe { call_block(handler, 0) };
@@ -222,7 +245,7 @@ unsafe extern "C" fn did_receive_response(_this: P, _cmd: P, _session: P, task: 
             let value = send!(m, fn(P) -> P, fields, c"objectForKey:", key);
             raw.push_str(&format!("{}: {}\r\n", unsafe { string_of(m, key) }, unsafe { string_of(m, value) }));
         }
-        let head = Head { status: status.clamp(0, 999) as u16, status_text: String::new(), headers: policy::parse_response_headers(&raw) };
+        let head = Head { status: status.clamp(0, 999) as u16, status_text: String::new(), headers: policy::parse_response_headers(&raw), remote: None };
         route(m, task, Event::Head(head));
     }
     // NSURLSessionResponseAllow.
@@ -289,7 +312,11 @@ fn mac() -> Result<&'static Mac, String> {
             (m.pool_pop)(pool);
             return Err("the network's delegate class could not be made".to_string());
         }
-        let methods: [(&CStr, P, &CStr); 7] = [
+        let methods: [(&CStr, P, &CStr); 9] = [
+            // Authentication challenges (audit M5): the server's trust to the system's default handling, every other
+            // one (NTLM, Kerberos, client certificates, a stored password) cancelled: the page's own headers only.
+            (c"URLSession:didReceiveChallenge:completionHandler:", session_challenge as P, c"v@:@@@?"),
+            (c"URLSession:task:didReceiveChallenge:completionHandler:", task_challenge as P, c"v@:@@@@?"),
             (c"URLSession:task:willPerformHTTPRedirection:newRequest:completionHandler:", will_redirect as P, c"v@:@@@@@?"),
             (c"URLSession:dataTask:didReceiveResponse:completionHandler:", did_receive_response as P, c"v@:@@@@?"),
             (c"URLSession:dataTask:didReceiveData:", did_receive_data as P, c"v@:@@@"),
@@ -308,6 +335,9 @@ fn mac() -> Result<&'static Mac, String> {
         send!(&m, fn(usize) -> (), config, c"setHTTPCookieAcceptPolicy:", 1);
         send!(&m, fn(P) -> (), config, c"setHTTPCookieStorage:", null_mut());
         send!(&m, fn(P) -> (), config, c"setURLCache:", null_mut());
+        // No stored credentials; TLS 1.2 at least (tls_protocol_version_TLSv12).
+        send!(&m, fn(P) -> (), config, c"setURLCredentialStorage:", null_mut());
+        send!(&m, fn(u16) -> (), config, c"setTLSMinimumSupportedProtocolVersion:", 0x0303);
         send!(&m, fn(usize) -> (), config, c"setRequestCachePolicy:", 1);
         let delegate = send!(&m, fn() -> P, send!(&m, fn() -> P, delegate_class, c"alloc"), c"init");
         let session = send!(&m, fn(P, P, P) -> P, class(&m, c"NSURLSession"), c"sessionWithConfiguration:delegate:delegateQueue:", config, delegate, null_mut());
@@ -566,6 +596,10 @@ impl Socket for AppleSocket {
         Ok(())
     }
 
+    fn aborted(&self) -> bool {
+        self.task.cancel.is_cancelled()
+    }
+
     fn abort(&self) {
         if let Ok(m) = mac() {
             let _pool = Pool::new(m);
@@ -574,7 +608,7 @@ impl Socket for AppleSocket {
     }
 }
 
-pub fn connect_socket(url: &Url, protocols: &[String], policy: &Policy, cancel: &Arc<Cancel>) -> Result<(Arc<dyn Socket>, String), NetError> {
+pub fn connect_socket(url: &Url, protocols: &[String], policy: &Policy, cancel: &Arc<Cancel>) -> Result<(Arc<dyn Socket>, String, Option<std::net::IpAddr>), NetError> {
     let origin = url.origin();
     let m = mac().map_err(|e| unavailable(&origin, &e))?;
     let (tx, rx) = channel();
@@ -597,7 +631,7 @@ pub fn connect_socket(url: &Url, protocols: &[String], policy: &Policy, cancel: 
     loop {
         match rx.recv() {
             Ok(Event::Open(protocol)) => {
-                return Ok((Arc::new(AppleSocket { task, events: Mutex::new(rx), origin }), protocol));
+                return Ok((Arc::new(AppleSocket { task, events: Mutex::new(rx), origin }), protocol, None));
             }
             Ok(Event::Done(e)) => return Err(net_error(&origin, e.unwrap_or((Kind::Network, "the server did not take the WebSocket".into())))),
             Ok(Event::Closed(..)) => return Err(net_error(&origin, (Kind::Network, "the server did not take the WebSocket".into()))),
