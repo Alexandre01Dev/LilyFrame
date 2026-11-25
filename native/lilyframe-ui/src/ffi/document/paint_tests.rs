@@ -768,3 +768,240 @@ fn abi43_seeded_hostile_documents_never_panic_across_the_abi() {
     // Both paths are exercised: outlines drawn, and hostile operations refused.
     assert!(applied > 200 && refused > 100, "{applied} outlines, {refused} refused");
 }
+
+// ───────────────────────── Style table consistency at the boundary (audit of 2026-11-25, E2) ─────────────────────────
+
+/// E2: a node whose style goes A, B, A, B in one batch released A twice; the table freed it twice and two later new
+/// styles shared its id, so one node read another's style (the audit's probe: P, 20 wide and 0x333333ff, read 30 and
+/// 0x444444ff). Each new node now keeps its own style, and the table recounts after every batch (test builds).
+#[test]
+fn e2_a_style_released_twice_in_a_batch_is_freed_once() {
+    let mut doc = Doc::new();
+    let mut root = sized(300.0, 300.0);
+    root.layout.display = flex::Display::Block;
+    let mut node = sized(10.0, 10.0);
+    node.layout.display = flex::Display::Block;
+    node.rgba = 0x1111_11ff;
+    assert_eq!(doc.apply(&[insert(None, &root), insert(Some(0), &node)], b"").0, OK);
+    let (root_id, node_id) = (doc.inserted[0], doc.inserted[1]);
+    let color = |rgba: u32| raw_patch(node_id, fields::RGBA, RawStyle { rgba, ..RawStyle::default() });
+    // A (0x111111ff) -> B -> A -> B in one batch.
+    let (status, _) = doc.apply(&[color(0x2222_22ff), color(0x1111_11ff), color(0x2222_22ff)], b"");
+    assert_eq!(status, OK);
+    // Two new nodes with styles of their own.
+    let mut p = sized(20.0, 10.0);
+    p.layout.display = flex::Display::Block;
+    p.rgba = 0x3333_33ff;
+    let mut q = sized(30.0, 10.0);
+    q.layout.display = flex::Display::Block;
+    q.rgba = 0x4444_44ff;
+    let (status, _) = doc.apply(
+        &[insert_under(root_id, raw_style(&p)), insert_under(root_id, raw_style(&q))],
+        b"",
+    );
+    assert_eq!(status, OK);
+    let (p_id, q_id) = (doc.inserted[0], doc.inserted[1]);
+    let style = |doc: &mut Doc, id: RawNodeId| {
+        let node = NodeId::from_parts(id.document, id.slot, id.generation);
+        doc.document().style_of(node).map(|style| (style.rgba, style.layout.width))
+    };
+    assert_eq!(style(&mut doc, p_id), Some((0x3333_33ff, Length::Points(20.0))));
+    assert_eq!(style(&mut doc, q_id), Some((0x4444_44ff, Length::Points(30.0))));
+    assert_eq!(style(&mut doc, node_id).map(|(rgba, _)| rgba), Some(0x2222_22ff));
+}
+
+/// E2 and F4, seeded: random batches of patches (colours, outlines, z-indexes from a small palette, so that styles are
+/// shared, released and taken again), removals, reinsertions and rolled-back batches (a last operation that moves the
+/// root) through the C ABI. No status is PANIC; after each batch the document's own consistency check (test builds:
+/// style counts recounted from the slots, no style free twice, \`z_indexed\` and \`outlined\` recounted) holds, every
+/// read of the display list succeeds with its clips balanced and finite rectangles, and an outline only for a live
+/// node whose style has one.
+#[test]
+fn e2_seeded_patches_removals_and_rollbacks_keep_the_styles_consistent() {
+    use crate::flex::Position;
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            self.0 >> 33
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+    let mut random = Lcg(0xe2_5717_u64);
+    let palette = [0x1111_11ff, 0x2222_22ff, 0x3333_33ff, 0x4444_44ff];
+    let (mut committed, mut rolled_back, mut outlines) = (0, 0, 0);
+    for _ in 0..60 {
+        let mut doc = Doc::new();
+        let mut root = sized(400.0, 400.0);
+        root.layout.display = flex::Display::Block;
+        root.layout.position = Position::Relative;
+        assert_eq!(doc.apply(&[insert(None, &root)], b"").0, OK);
+        let root_id = doc.inserted[0];
+        let mut live: Vec<RawNodeId> = vec![root_id];
+        for _ in 0..40 {
+            let mut operations = Vec::new();
+            for _ in 0..(1 + random.below(6)) {
+                match random.below(5) {
+                    // A colour and an outline flag from the palette.
+                    0 | 1 => {
+                        let target = live[random.below(live.len() as u64) as usize];
+                        operations.push(raw_patch(
+                            target,
+                            fields::RGBA,
+                            RawStyle {
+                                rgba: palette[random.below(4) as usize],
+                                paint_flags: if random.below(2) == 0 { PAINT_FLAG_OUTLINE } else { 0 },
+                                ..RawStyle::default()
+                            },
+                        ));
+                    }
+                    // A z-index on or off (the position field).
+                    2 => {
+                        let target = live[random.below(live.len() as u64) as usize];
+                        let mut style = sized(10.0, 10.0);
+                        style.layout.position = if random.below(2) == 0 { Position::Relative } else { Position::Static };
+                        style.z_index = (random.below(2) == 0).then(|| random.below(3) as i32 - 1);
+                        operations.push(raw_patch(target, fields::POSITION, raw_style(&style)));
+                    }
+                    // A new node under a live one, its style from the palette.
+                    3 => {
+                        let parent = live[random.below(live.len() as u64) as usize];
+                        let mut style = sized(10.0 + random.below(3) as f64, 10.0);
+                        style.layout.display = flex::Display::Block;
+                        style.rgba = palette[random.below(4) as usize];
+                        style.outline = random.below(2) == 0;
+                        operations.push(insert_under(parent, raw_style(&style)));
+                    }
+                    // A subtree removed (not the root).
+                    _ => {
+                        if live.len() > 1 {
+                            let target = live[1 + random.below(live.len() as u64 - 1) as usize];
+                            operations.push(RawOperation {
+                                kind: OP_REMOVE_SUBTREE,
+                                target: reference(REF_EXISTING, 0, target),
+                                ..RawOperation::default()
+                            });
+                        }
+                    }
+                }
+            }
+            // One batch in four is rolled back by a last operation the document refuses after staging the others.
+            let roll_back = random.below(4) == 0;
+            if roll_back {
+                operations.push(RawOperation {
+                    kind: OP_MOVE,
+                    target: reference(REF_EXISTING, 0, root_id),
+                    parent: reference(REF_EXISTING, 0, root_id),
+                    ..RawOperation::default()
+                });
+            }
+            let (status, _) = doc.apply(&operations, b"");
+            assert_ne!(status, PANIC);
+            if status == OK {
+                committed += 1;
+            } else {
+                rolled_back += 1;
+            }
+            // The live nodes, from the document.
+            let document = doc.document();
+            live.retain(|id| {
+                let node = NodeId::from_parts(id.document, id.slot, id.generation);
+                document.style_of(node).is_some()
+            });
+            if status == OK {
+                // Inserted ids come in insert order (all zero for one removed in the same batch).
+                let inserts = operations.iter().filter(|operation| operation.kind == OP_INSERT).count();
+                for &id in &doc.inserted[..inserts] {
+                    if id != RawNodeId::default() {
+                        live.push(id);
+                    }
+                }
+            }
+            let (status, info) = doc.read_paint(256, 0);
+            if status == BUFFER_TOO_SMALL {
+                continue;
+            }
+            assert_eq!(status, OK);
+            let commands = doc.paint[..info.command_count as usize].to_vec();
+            let mut clips = 0i64;
+            for command in &commands {
+                match command.kind {
+                    PAINT_PUSH_CLIP => clips += 1,
+                    PAINT_POP_CLIP => clips -= 1,
+                    _ => {}
+                }
+                assert!(clips >= 0);
+                let rect = command.rect;
+                assert!(
+                    rect.x.is_finite() && rect.y.is_finite() && rect.width.is_finite() && rect.height.is_finite(),
+                    "{command:?}"
+                );
+            }
+            assert_eq!(clips, 0);
+            for command in commands.iter().filter(|command| command.kind == PAINT_OUTLINE) {
+                let node = NodeId::from_parts(command.node.document, command.node.slot, command.node.generation);
+                assert_eq!(doc.document().style_of(node).map(|style| style.outline), Some(true));
+                outlines += 1;
+            }
+        }
+    }
+    assert!(committed > 500 && rolled_back > 300 && outlines > 1000, "{committed} {rolled_back} {outlines}");
+}
+
+/// F5 (audit of 2026-11-25): finite but huge transformations, axis-aligned or not, around boxes with backgrounds,
+/// borders, radii and outlines give a display list whose every value is a finite float (rectangles, radii, border
+/// widths, matrices, baselines): within 1e18, never infinite or NaN.
+#[test]
+fn f5_huge_transformations_give_finite_paint_values() {
+    let transforms: [[f64; 10]; 4] = [
+        [1e300, 0.0, 0.0, 1e300, 1e300, -1e300, 0.0, 0.0, 0.0, 0.0],
+        [0.0, 1e300, -1e300, 0.0, 1e300, 1e300, 1e300, 0.0, 0.0, 1e300],
+        [1e-300, 0.0, 0.0, 1e-300, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        [-1e300, 1e300, 1e300, -1e300, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    ];
+    for transform in transforms {
+        let mut doc = Doc::new();
+        let mut root = sized(300.0, 300.0);
+        root.layout.display = flex::Display::Block;
+        let mut boxed = sized(100.0, 100.0);
+        boxed.layout.display = flex::Display::Block;
+        boxed.layout.border = crate::flex::Edges { left: 2.0, top: 2.0, right: 2.0, bottom: 2.0 };
+        boxed.border_rgba = 0xff;
+        boxed.rgba = 0xff00_00ff;
+        boxed.radii = crate::retained::Corners { top_left: 8.0, top_right: 8.0, bottom_right: 8.0, bottom_left: 8.0 };
+        boxed.outline = true;
+        let mut raw = raw_style(&boxed);
+        raw.transform = transform;
+        let mut inner = sized(10.0, 10.0);
+        inner.rgba = 0x00ff_00ff;
+        inner.outline = true;
+        let (status, _) = doc.apply(
+            &[insert(None, &root), RawOperation { style: raw, ..insert(Some(0), &boxed) }, insert(Some(1), &inner)],
+            b"",
+        );
+        assert_eq!(status, OK, "{transform:?}");
+        let (status, info) = doc.read_paint(256, 0);
+        assert_eq!(status, OK);
+        for command in &doc.paint[..info.command_count as usize] {
+            let values = [
+                command.rect.x,
+                command.rect.y,
+                command.rect.width,
+                command.rect.height,
+                command.radii.top_left,
+                command.radii.top_right,
+                command.radii.bottom_right,
+                command.radii.bottom_left,
+                command.border.left,
+                command.border.top,
+                command.border.right,
+                command.border.bottom,
+                command.font_size,
+                command.baseline,
+            ];
+            assert!(values.iter().all(|value| value.is_finite() && value.abs() <= 1e18), "{transform:?} {command:?}");
+        }
+    }
+}

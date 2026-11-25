@@ -294,6 +294,31 @@ impl UiFontKerning {
 
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiTextFlags(pub u32);
+impl UiTextFlags {
+    pub const None: Self = Self(0);
+    pub const OverflowWrapBreakWord: Self = Self(1);
+    pub const OverflowWrapAnywhere: Self = Self(2);
+    pub const WordBreakBreakAll: Self = Self(1 << 2);
+    pub const WordBreakKeepAll: Self = Self(2 << 2);
+    pub const WordBreakBreakWord: Self = Self(3 << 2);
+    pub const UnicodeBidiEmbed: Self = Self(1 << 4);
+    pub const UnicodeBidiIsolate: Self = Self(2 << 4);
+    pub const UnicodeBidiBidiOverride: Self = Self(3 << 4);
+    pub const UnicodeBidiIsolateOverride: Self = Self(4 << 4);
+    pub const UnicodeBidiPlaintext: Self = Self(5 << 4);
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiPaintFlags(pub u32);
+impl UiPaintFlags {
+    pub const None: Self = Self(0);
+    pub const Outline: Self = Self(1);
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct UiWritingMode(pub u32);
 impl UiWritingMode {
     pub const HorizontalTb: Self = Self(0);
@@ -479,34 +504,6 @@ impl UiLengthUnit {
     pub const FitContent: Self = Self(5);
     pub const Stretch: Self = Self(6);
     pub const Calc: Self = Self(7);
-}
-
-/// `lf_ui_style.text_flags` (`LF_UI_TEXT_FLAGS_*`, document ABI 41): a text's `overflow-wrap` (bits 0 and 1) and
-/// `word-break` (bits 2 and 3), an inline box's `unicode-bidi` (bits 4 to 6), or-ed.
-#[repr(transparent)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct UiTextFlags(pub u32);
-impl UiTextFlags {
-    pub const None: Self = Self(0);
-    pub const OverflowWrapBreakWord: Self = Self(1);
-    pub const OverflowWrapAnywhere: Self = Self(2);
-    pub const WordBreakBreakAll: Self = Self(1 << 2);
-    pub const WordBreakKeepAll: Self = Self(2 << 2);
-    pub const WordBreakBreakWord: Self = Self(3 << 2);
-    pub const UnicodeBidiEmbed: Self = Self(1 << 4);
-    pub const UnicodeBidiIsolate: Self = Self(2 << 4);
-    pub const UnicodeBidiBidiOverride: Self = Self(3 << 4);
-    pub const UnicodeBidiIsolateOverride: Self = Self(4 << 4);
-    pub const UnicodeBidiPlaintext: Self = Self(5 << 4);
-}
-
-/// `lf_ui_style.paint_flags` (`LF_UI_PAINT_FLAG_*`, document ABI 43, under the RGBA field).
-#[repr(transparent)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct UiPaintFlags(pub u32);
-impl UiPaintFlags {
-    pub const None: Self = Self(0);
-    pub const Outline: Self = Self(1);
 }
 
 /// `lf_ui_style`, as the C# `UiStyle` lays it out (document ABI 43: 936 bytes).

@@ -61,6 +61,30 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
   value, on bulma-forum and the two h5up-editorial pages only, as on main).
 - Tests: `tests/abi41_43.rs` (the C# `Abi41And43Tests`, the same cases), `compiler::states::tests`.
 
+## Checked (at 47b5b4a2: MathML stretching along the inline axis)
+
+- munder, mover and munderover stretch their inline-stretchy operator children as Blink does (lf-lily-mathml
+  47b5b4a2): `math_operators::inline_axis` and `inline_stretchy` (Blink's inline-axis list and its dictionary's
+  categories A and I, the form from the element siblings with Blink's fallback), `stretch_inline` and `inline_stretchy`
+  (`StretchInline`, `InlineStretchyChild`); a base stretched along the inline axis gets the StretchStack constants as
+  limits. The widths a stretch reaches are the core's, at compile time (`math_widths`: `text_width_of`,
+  `width_of_math`, `box_extra`; the C# `mathWidths`, `TextWidthOf`, `WidthOfMath`, `BoxExtra`), the row's widths added
+  from 0 as LINQ does (Rust's float sum starts at -0). Tests: `tests/mathml.rs` (an arrow over a row, stretchy="false",
+  a stretch stack, with texts measured half an em a character), `math_operators::tests`. lily-tests/mathml,
+  mathml-stretch and a 13-case probe: NODE, STAT and MDIA identical with `compile_site --like-csharp`.
+
+## Checked (at 4b83a8b2: MathML glyph assemblies)
+
+- Stretchy glyphs as Blink's StretchyOperatorShaper takes them (lf-lily-mathml 4b83a8b2): the character's glyph then
+  its variants by their ink, else its GlyphAssembly (`math_font::assembly`, `min_connector_overlap`; `assemble` is
+  `Assemble` in the same float arithmetic, Blink's GetAssemblyParameters), else the largest variant. An assembly's
+  first glyph is the operator's text, each further one a `#part` token no wide placed by margins in whole 64ths
+  (`snapped_width` is the core's `text::shaped` then `ceil_unit`; `unit` rounds half away from zero as the C#'s
+  `MidpointRounding.AwayFromZero`). `MathBuilt` keeps an `mo`'s computed values for its parts' text leaves (the C#
+  reads them from `mathBuilt`). Tests: `tests/mathml.rs` (Cambria Math's assemblies, an 8-row parenthesis assembled, a
+  3-row one not, a radical over 6 rows: the C# MathMLTests). `lily-tests/mathml-stretch` (new) and `lily-tests/mathml`:
+  NODE, STAT and MDIA identical with `compile_site --like-csharp` against LilyFrameDesktop at 4b83a8b2.
+
 ## Checked (at 7cbbc082: MathML Core, document ABI 42)
 
 - MathML Core (lf-lily-mathml 784065a2 to 7cbbc082): `math` and its MathML descendants are MathML boxes
