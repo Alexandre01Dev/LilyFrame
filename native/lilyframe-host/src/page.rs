@@ -1245,6 +1245,13 @@ impl Page {
         self.take_restyled(restyled)
     }
 
+    /// A page compiled in the process, for another colour scheme: what its `prefers-color-scheme` queries restyle.
+    pub fn set_dark(&mut self, dark: bool) -> Vec<Changed> {
+        let Some(live) = self.live.as_mut() else { return Vec::new() };
+        let restyled = live.set_dark(dark);
+        self.take_restyled(restyled)
+    }
+
     /// A live restyle's records assigned, or its new tree kept for the view (`take_tree_change`).
     fn take_restyled(&mut self, restyled: crate::live::Restyled) -> Vec<Changed> {
         match restyled {

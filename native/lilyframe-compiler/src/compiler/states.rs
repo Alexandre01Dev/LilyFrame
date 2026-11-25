@@ -197,6 +197,34 @@ impl Compilation {
         if restyled.is_empty() { 0 } else { self.rebuild(restyled, patched) }
     }
 
+    /// The page for another colour scheme (`prefers-color-scheme`): the rules whose media condition now answers otherwise,
+    /// restyled; returns how many nodes changed.
+    fn set_dark(&mut self, dark: bool, patched: &mut HashSet<NodeId>) -> usize {
+        let before = self.cascade.media();
+        self.options.color_scheme_dark = Some(dark);
+        if before.dark == dark {
+            return 0;
+        }
+        let after = Media { dark, ..before };
+        let flipped = self.cascade.flipped(before, after);
+        self.cascade.set_media(after);
+        if flipped.is_empty() {
+            return 0;
+        }
+        let mut restyled: HashSet<ElementId> = HashSet::new();
+        let elements: Vec<ElementId> = self.node_of.keys().copied().collect();
+        for element in elements {
+            if !self.conditions_of.contains_key(&element) {
+                let lists = self.cascade.conditions_for(&self.dom, element);
+                self.conditions_of.insert(element, lists);
+            }
+            if self.conditions_of[&element].iter().any(|list| list.iter().any(|c| flipped.contains(c))) {
+                restyled.insert(element);
+            }
+        }
+        if restyled.is_empty() { 0 } else { self.rebuild(restyled, patched) }
+    }
+
     /// The window widths from `from` to `to` where a media condition answers otherwise than one pixel narrower.
     fn media_breaks(&mut self, height: f64, from: f64, to: f64) -> Vec<f64> {
         let mut breaks = Vec::new();
@@ -956,6 +984,13 @@ impl CompiledPage {
     pub fn resize(&mut self, width: f64, height: f64) -> (usize, HashSet<NodeId>) {
         let mut patched = HashSet::new();
         let count = self.with_compilation(|c| c.resize(width, height, &mut patched)).unwrap_or(0);
+        (count, patched)
+    }
+
+    /// The page for another colour scheme (the system's theme changed): how many nodes changed, and which.
+    pub fn set_dark(&mut self, dark: bool) -> (usize, HashSet<NodeId>) {
+        let mut patched = HashSet::new();
+        let count = self.with_compilation(|c| c.set_dark(dark, &mut patched)).unwrap_or(0);
         (count, patched)
     }
 

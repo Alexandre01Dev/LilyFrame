@@ -269,6 +269,39 @@ fn draw_symbol(list: &mut DrawList, kind: u8, maximized: bool, r: Rect, ink: u32
     }
 }
 
+/// The system's theme, followed while a page runs as Edge follows it (any page, not only an app's): read again every
+/// second; `changed` says when it is another.
+pub struct ThemeWatch {
+    checked: std::time::Instant,
+    dark: bool,
+}
+
+impl Default for ThemeWatch {
+    fn default() -> Self {
+        ThemeWatch { checked: std::time::Instant::now(), dark: lilyframe_compiler::site::platform_dark() }
+    }
+}
+
+impl ThemeWatch {
+    /// The theme as last read: dark or not.
+    pub fn dark(&self) -> bool {
+        self.dark
+    }
+
+    /// Some(dark) when the system's theme changed since the last look (at most a look a second).
+    pub fn changed(&mut self) -> Option<bool> {
+        if self.checked.elapsed() < std::time::Duration::from_secs(1) {
+            return None;
+        }
+        self.checked = std::time::Instant::now();
+        let dark = lilyframe_compiler::site::platform_dark_now();
+        (dark != self.dark).then(|| {
+            self.dark = dark;
+            dark
+        })
+    }
+}
+
 impl View {
     /// The page's draggable regions (CSS `app-region` on its boxes), in tree order, in the window's CSS pixels: `kind`
     /// 1 drags the window, 0 does not (a part kept inside a drag region). A later region applies over an earlier one,

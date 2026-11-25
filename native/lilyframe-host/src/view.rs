@@ -1596,6 +1596,16 @@ impl View {
     /// A live page whose last restyle added or took out boxes (a state or a width giving an element other boxes, the C#
     /// host's restyle exact): its new tree shown (`rebase`); if that cannot be done, the page compiled again. Whether it
     /// was.
+    /// The system's theme changed (`site::platform_dark_now`): a page compiled in the process restyled for its
+    /// `prefers-color-scheme` queries, as Edge restyles a page then.
+    pub fn set_color_scheme(&mut self, dark: bool) {
+        if self.page.is_live() {
+            let changes = self.page.set_dark(dark);
+            self.restyled(changes);
+            self.restructured();
+        }
+    }
+
     fn restructured(&mut self) -> bool {
         let Some(change) = self.page.take_tree_change() else { return false };
         if change.was.is_empty() {

@@ -938,8 +938,31 @@ pub fn platform_dark() -> bool {
         2 => return true,
         _ => {}
     }
-    static DARK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *DARK.get_or_init(|| {
+    match PLATFORM_DARK.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => platform_dark_now(),
+    }
+}
+
+/// The platform's colour scheme as last read (0 not yet, 1 light, 2 dark).
+static PLATFORM_DARK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// `platform_dark` read again from the system now (a host following the system's theme while a page runs, as Edge
+/// does), and kept for the pages compiled from then on.
+pub fn platform_dark_now() -> bool {
+    match COLOR_SCHEME.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
+    let dark = read_platform_dark();
+    PLATFORM_DARK.store(if dark { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+    dark
+}
+
+fn read_platform_dark() -> bool {
+    {
         #[cfg(windows)]
         {
             #[link(name = "advapi32")]
@@ -959,7 +982,7 @@ pub fn platform_dark() -> bool {
         }
         #[cfg(not(windows))]
         false
-    })
+    }
 }
 
 /// The platforms a desktop page is compiled for (MOSS's `@windows`, `@windows11`, `@macos`, `@linux` blocks): the

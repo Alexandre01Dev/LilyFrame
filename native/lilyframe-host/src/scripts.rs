@@ -746,6 +746,16 @@ impl Scripts {
         self.next_due = None;
     }
 
+    /// The system's theme changed: the page compiled for it from now on, and its scripts told (`matchMedia`'s change
+    /// events: VS Code follows the system's theme so).
+    pub fn color_scheme(&mut self, world: &mut dyn JsWorld, view: &mut View, dark: bool) {
+        if let Some(live) = self.live.as_mut() {
+            live.set_color_scheme(dark);
+        }
+        self.call(world, view, "__lily_window", &format!("{{\"colorScheme\":\"{}\"}}", if dark { "dark" } else { "light" }));
+        self.next_due = None;
+    }
+
     /// Calls one of the page's functions by name (`--eval runScenario`), what it changes applied.
     pub fn call_function(&mut self, world: &mut dyn JsWorld, view: &mut View, name: &str, arg: &str) -> String {
         self.call(world, view, name, arg)

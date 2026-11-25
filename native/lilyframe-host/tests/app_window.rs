@@ -97,3 +97,36 @@ fn an_app_without_the_overlay_keeps_its_fallbacks_and_has_no_title_bar_regions()
     assert!(app.title_regions(view).is_empty());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn the_systems_theme_changing_restyles_the_page_for_its_colour_scheme_queries() {
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-theme-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("index.html"),
+        "<!doctype html><html><head><style>#x { height: 10px } @media (prefers-color-scheme: dark) { #x { height: 30px } }</style></head>\
+         <body style=\"margin: 0\"><div id=\"x\"></div></body></html>",
+    )
+    .unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    let options = ViewOptions { states: true, ..ViewOptions::default() };
+    let mut opened = lilyframe_host::open_site(&folder, "index.html", 800.0, 600.0, Some(options)).unwrap();
+    let view = &mut opened.view;
+    draw(view);
+    let x = view.page.nodes.iter().position(|n| n.name.as_deref() == Some("x")).unwrap();
+    let height = |view: &View| view.doc.box_of(x).unwrap().height;
+    let dark = lilyframe_compiler_dark();
+    assert_eq!(height(view), if dark { 30.0 } else { 10.0 });
+    view.set_color_scheme(!dark);
+    draw(view);
+    assert_eq!(height(view), if dark { 10.0 } else { 30.0 });
+    view.set_color_scheme(dark);
+    draw(view);
+    assert_eq!(height(view), if dark { 30.0 } else { 10.0 });
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The scheme the page was compiled for (the machine's).
+fn lilyframe_compiler_dark() -> bool {
+    lilyframe_host::app_window::ThemeWatch::default().dark()
+}

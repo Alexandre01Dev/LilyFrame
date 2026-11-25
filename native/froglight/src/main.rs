@@ -1252,6 +1252,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let mut stats_at = Instant::now();
     let mut first_error: Option<String> = None;
     let mut app_chrome = app::AppChrome::default();
+    let mut theme = lilyframe_host::app_window::ThemeWatch::default();
     let mut test = SelfTest::default();
     loop {
         if args.exit_after.is_some_and(|s| started.elapsed().as_secs_f64() >= s) {
@@ -1772,6 +1773,13 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         list.clear();
         let frame_started = Instant::now();
+        // The system's theme changed: the page restyled for its prefers-color-scheme queries, its scripts told.
+        if let Some(dark) = theme.changed() {
+            view.set_color_scheme(dark);
+            if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
+                s.color_scheme(w, &mut view, dark);
+            }
+        }
         // The CSS animations' and transitions' events of the last frame, to the page's scripts (kept until they start;
         // dropped without any).
         if world.is_none() {

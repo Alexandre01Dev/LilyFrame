@@ -78,6 +78,13 @@ impl LiveStates {
         self.page.unapplied()
     }
 
+    /// The page for another colour scheme; the records of the nodes that changed.
+    pub fn set_dark(&mut self, dark: bool) -> Restyled {
+        let before = self.page.restructured();
+        let (_, patched) = self.page.set_dark(dark);
+        self.restyled(before, patched)
+    }
+
     /// The page for a window of this size; the records of the nodes that changed.
     pub fn resize(&mut self, width: f64, height: f64) -> Restyled {
         let before = self.page.restructured();
@@ -358,6 +365,11 @@ impl LiveSite {
     /// system's, as the compiler answers its media queries.
     pub fn color_scheme_dark(&self) -> bool {
         self.options.color_scheme_dark.unwrap_or_else(lilyframe_compiler::site::platform_dark)
+    }
+
+    /// The colour scheme the page is compiled for from now on (the system's theme changed).
+    pub fn set_color_scheme(&mut self, dark: bool) {
+        self.options.color_scheme_dark = Some(dark);
     }
 
     /// The web app manifest the page links (`<link rel="manifest">`), if any.
