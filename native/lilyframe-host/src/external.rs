@@ -29,12 +29,32 @@ pub fn allowed(url: &str) -> Option<&str> {
         // A mail address (mailto:someone@example.com, with a subject...), never asking the mail client to attach a file
         // (some honour attach= or attachment=: a file of this machine sent away).
         "mailto" => {
-            let lower = rest.to_ascii_lowercase();
-            let attaches = lower.split(['?', '&']).skip(1).any(|p| p.starts_with("attach"));
+            // Each parameter's name as the mail client decodes it (%61ttach= is attach=).
+            let attaches = rest.split(['?', '&']).skip(1).any(|p| percent_decoded(p.split('=').next().unwrap_or("")).to_ascii_lowercase().starts_with("attach"));
             (!rest.is_empty() && !rest.starts_with('/') && !attaches).then_some(url)
         }
         _ => None,
     }
+}
+
+/// `%XX` escapes decoded (an invalid one left as written), as a mail client reads a parameter's name.
+fn percent_decoded(text: &str) -> String {
+    let b = text.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push(h * 16 + l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Has the system open an address a page may open (`allowed`): the default browser or mail client. Err when it may not
@@ -131,6 +151,8 @@ mod tests {
         an_empty_mail_is_refused: "mailto:";
         a_mail_attaching_a_file_is_refused: "mailto:a@b.c?subject=x&attach=C:/Users/me/secret.txt";
         a_mail_attaching_a_file_first_is_refused: "mailto:a@b.c?ATTACHMENT=file:///C:/secret.txt";
+        a_mail_attaching_a_file_by_escapes_is_refused: "mailto:a@b.c?%61ttach=C:/secret.txt";
+        a_mail_attaching_a_file_by_upper_escapes_is_refused: "mailto:a@b.c?subject=x&AT%54ACH=C:/secret.txt";
         an_overlong_address_is_refused: &format!("https://example.com/{}", "a".repeat(3000));
     }
 }

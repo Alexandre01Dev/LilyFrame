@@ -912,10 +912,12 @@ impl Scripts {
     pub fn key_event(&mut self, world: &mut dyn JsWorld, view: &mut View, k: &KeyInput) -> bool {
         if k.kind == "keydown" && k.key != "Escape" {
             note_user_activation();
-            // The paste keys: Ctrl+V (Cmd+V on macOS), Shift+Insert.
+            // The paste keys: Ctrl+V (Cmd+V on macOS), Shift+Insert; V by its place too (KeyV), for a layout whose key
+            // there types no Latin letter (Cyrillic, Greek...), as the system's paste shortcut follows it.
             let (shift, ctrl, meta) = (k.mods & 1 != 0, k.mods & 2 != 0, k.mods & 8 != 0);
             let command = if cfg!(target_os = "macos") { meta } else { ctrl };
-            if (command && k.key.eq_ignore_ascii_case("v")) || (shift && k.key == "Insert") {
+            let v = k.key.eq_ignore_ascii_case("v") || k.code == "KeyV";
+            if (command && v) || (shift && (k.key == "Insert" || k.code == "Insert")) {
                 note_paste_gesture();
             }
         }

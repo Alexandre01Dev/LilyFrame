@@ -978,6 +978,9 @@ fn the_documents_title_is_said_to_the_host_at_the_load_and_when_a_script_changes
     // Invisible characters out, the joiners kept.
     w.eval("document.title = 'Pay\\u200BPal\\uFEFF\\u2060\\u00AD'; document.title = 'a\\u200Db\\u200Cc';");
     assert_eq!(w.host.titles[5..7], ["PayPal", "a\u{200D}b\u{200C}c"]);
+    // Hangul fillers, variation selectors and tag characters out.
+    w.eval("document.title = 'Bank\\u3164\\u115F'; document.title = '\\u2764\\uFE0FA\\uDB40\\uDD00B';");
+    assert_eq!(w.host.titles[7..9], ["Bank", "\u{2764}AB"]);
 }
 
 #[test]

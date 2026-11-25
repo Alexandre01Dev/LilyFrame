@@ -123,7 +123,11 @@ pub fn window_title(raw: &str) -> String {
         // Invisible characters (zero width space, word joiner, invisible operators, BOM, Mongolian vowel separator, soft
         // hyphen): a name padded with them reads as another. The joiners (U+200C, U+200D) stay: Persian words and emoji
         // sequences need them.
-        let invisible = matches!(c, '\u{200B}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}' | '\u{180E}' | '\u{00AD}');
+        // So are the Hangul fillers (blank letters), the variation selectors (an emoji shown as text instead of a
+        // picture is still the same name) and the tag characters.
+        let invisible = matches!(c, '\u{200B}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}' | '\u{180E}' | '\u{00AD}')
+            || matches!(c, '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}')
+            || matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}' | '\u{E0000}'..='\u{E007F}');
         if bidi || invisible {
             continue;
         }
@@ -464,6 +468,9 @@ mod tests {
         assert_eq!(window_title("\u{202E}\n\u{7}"), "");
         // Invisible characters taken out; the joiners kept (an emoji family, a Persian word).
         assert_eq!(window_title("Pay\u{200B}Pal\u{FEFF}\u{2060}\u{00AD}"), "PayPal");
+        // Hangul fillers (blank letters), variation selectors and tag characters.
+        assert_eq!(window_title("Bank\u{3164}\u{115F}\u{1160}\u{FFA0}"), "Bank");
+        assert_eq!(window_title("\u{2764}\u{FE0F}A\u{FE0E}B\u{E0100}C\u{E0067}\u{E007F}"), "\u{2764}ABC");
         assert_eq!(window_title("\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} \u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0647}\u{0645}").chars().count(), 14);
     }
 
