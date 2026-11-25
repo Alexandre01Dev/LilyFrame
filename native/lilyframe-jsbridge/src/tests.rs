@@ -2071,7 +2071,7 @@ fn an_iframes_realm_says_nothing_of_the_windows_title() {
 }
 
 /// How much of this thread's stack is left below here (Windows).
-#[cfg(all(windows, not(feature = "v8")))]
+#[cfg(windows)]
 #[inline(never)]
 fn thread_stack_left() -> usize {
     #[link(name = "kernel32")]
@@ -2087,7 +2087,7 @@ fn thread_stack_left() -> usize {
 }
 
 /// Uses this thread's stack down to `floor` bytes left, a frame of some 300 bytes at a time.
-#[cfg(all(windows, not(feature = "v8")))]
+#[cfg(windows)]
 #[inline(never)]
 fn burn_stack_to(floor: usize) -> u64 {
     let mut frame = [0u8; 256];
@@ -2096,7 +2096,7 @@ fn burn_stack_to(floor: usize) -> u64 {
     if thread_stack_left() <= floor { frame[0] as u64 } else { burn_stack_to(floor) + frame[1] as u64 }
 }
 
-#[cfg(all(windows, not(feature = "v8")))]
+#[cfg(windows)]
 thread_local! {
     /// The least stack left seen in a host call, and how much each such call uses of it (bytes).
     static LEAST_LEFT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
@@ -2105,7 +2105,7 @@ thread_local! {
 
 /// A host that, asked anything, notes the stack left and uses `HOST_USES` of it, as a reflow under the script's frames
 /// does, when that much is left (an overflow would end the test process, which fails it).
-#[cfg(all(windows, not(feature = "v8")))]
+#[cfg(windows)]
 unsafe extern "C" fn deep_host(_: *mut c_void, _: *mut Lfjs, _: *const c_char, _: usize, _: *const c_char, _: usize) -> c_int {
     let left = thread_stack_left();
     LEAST_LEFT.with(|l| l.set(l.get().min(left)));
@@ -2116,7 +2116,7 @@ unsafe extern "C" fn deep_host(_: *mut c_void, _: *mut Lfjs, _: *const c_char, _
     0
 }
 
-#[cfg(all(windows, not(feature = "v8")))]
+#[cfg(windows)]
 #[test]
 fn a_host_called_at_the_scripts_deepest_keeps_its_reserve_under_them() {
     // The audit's counter-check of 2026-11-25, C-1: FrogLight gives the world a stack size of 0 on its main thread of

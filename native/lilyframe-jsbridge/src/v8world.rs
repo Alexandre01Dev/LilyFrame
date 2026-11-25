@@ -54,6 +54,8 @@ pub struct World {
     in_host: u32,
     depth: u32,
     budget: u32,
+    /// The stack the host asked its scripts to have (0: DEFAULT_STACK), within what it keeps (`limit_stack`).
+    stack_size: usize,
     /// The world's memory limit in bytes (0: none), what a WebAssembly module may weigh, and whether the running script
     /// was stopped for passing the limit.
     memory_limit: usize,
@@ -424,6 +426,8 @@ fn isolate_of(w: &mut World) -> &'static mut v8::Isolate {
 fn enter(w: &mut World) {
     if w.depth == 0 {
         w.watchdog.arm(w.budget);
+        let stack_size = w.stack_size;
+        limit_stack(isolate_of(w), stack_size);
     }
     w.depth += 1;
 }
@@ -1955,7 +1959,95 @@ pub unsafe fn lilyjs_engine_version() -> *const c_char {
     VERSION.get_or_init(|| std::ffi::CString::new(format!("v8 {}", v8::V8::get_version())).unwrap()).as_ptr()
 }
 
-pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize, _stack_size: usize) -> *mut Lfjs {
+/// How much of this thread's stack is left below here (0: not known), as lilyjs.c's stack_left.
+#[inline(never)]
+fn stack_left() -> usize {
+    let here = 0u8;
+    let at = std::hint::black_box(&here) as *const u8 as usize;
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentThreadStackLimits(low: *mut usize, high: *mut usize);
+        }
+        let (mut low, mut high) = (0usize, 0usize);
+        // SAFETY: two out-parameters.
+        unsafe { GetCurrentThreadStackLimits(&mut low, &mut high) };
+        if low != 0 && at > low { at - low } else { 0 }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: the attributes are initialised by pthread_getattr_np and destroyed after.
+        unsafe {
+            let mut attr: libc::pthread_attr_t = std::mem::zeroed();
+            if libc::pthread_getattr_np(libc::pthread_self(), &mut attr) != 0 {
+                return 0;
+            }
+            let (mut low, mut size) = (std::ptr::null_mut(), 0usize);
+            libc::pthread_attr_getstack(&attr, &mut low, &mut size);
+            libc::pthread_attr_destroy(&mut attr);
+            let low = low as usize;
+            if low != 0 && at > low { at - low } else { 0 }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: the calling thread's own attributes.
+        unsafe {
+            let top = libc::pthread_get_stackaddr_np(libc::pthread_self()) as usize;
+            let size = libc::pthread_get_stacksize_np(libc::pthread_self());
+            let low = top.saturating_sub(size);
+            if top != 0 && at > low { at - low } else { 0 }
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = at;
+        0
+    }
+}
+
+/// What the host keeps of the stack left when scripts are entered, under their frames, and what they may use when the host
+/// gives no size: lilyjs.c's HOST_RESERVE and DEFAULT_STACK (half of what is left, 4 MiB once that is more than 8; 1 MiB),
+/// set at each outermost entry (`enter`). V8 left the host 79 KiB at the scripts' deepest on a thread of 1 MiB, and
+/// ignored the size asked (the audit's counter-check of 2026-11-25).
+const HOST_RESERVE: usize = 4 << 20;
+const DEFAULT_STACK: usize = 1 << 20;
+
+// v8::Isolate::SetStackLimit, which the crate does not bind (its CreateParams' limit, given when the isolate is made, is
+// overwritten when V8 sets up the thread's stack guard): a member function, `this` first (the x64 conventions).
+#[cfg(all(windows, target_env = "msvc", target_arch = "x86_64"))]
+unsafe extern "C" {
+    #[link_name = "?SetStackLimit@Isolate@v8@@QEAAX_K@Z"]
+    fn v8_isolate_set_stack_limit(isolate: *mut c_void, limit: usize);
+}
+#[cfg(not(all(windows, target_env = "msvc", target_arch = "x86_64")))]
+unsafe extern "C" {
+    #[link_name = "_ZN2v87Isolate13SetStackLimitEm"]
+    fn v8_isolate_set_stack_limit(isolate: *mut c_void, limit: usize);
+}
+
+/// The scripts' stack limit from here: what the host asked (`stack_size`, DEFAULT_STACK for 0), no more than the thread
+/// has left less what the host keeps (HOST_RESERVE). Nothing when what is left is not known.
+#[inline(never)]
+fn limit_stack(isolate: &mut v8::Isolate, stack_size: usize) {
+    let left = stack_left();
+    if left == 0 {
+        return;
+    }
+    let here = 0u8;
+    let at = std::hint::black_box(&here) as *const u8 as usize;
+    let reserve = (left / 2).min(HOST_RESERVE);
+    let room = (if stack_size == 0 { DEFAULT_STACK } else { stack_size }).min(left - reserve);
+    // SAFETY: a live isolate, locked and run on this thread (its C++ object: the crate's Isolate holds a pointer to it,
+    // UnsafeRawIsolatePtr is that pointer, transparent); an address on this thread's stack, below here.
+    unsafe {
+        let real = std::mem::transmute::<v8::UnsafeRawIsolatePtr, *mut c_void>(isolate.as_raw_isolate_ptr());
+        v8_isolate_set_stack_limit(real, at - room);
+    }
+}
+
+pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize, stack_size: usize) -> *mut Lfjs {
     if host.is_none() {
         return std::ptr::null_mut();
     }
@@ -1992,6 +2084,7 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
         in_host: 0,
         depth: 0,
         budget: 0,
+        stack_size,
         memory_limit,
         wasm_module_bound: wasm_module_bound(memory_limit),
         out_of_memory: false,
