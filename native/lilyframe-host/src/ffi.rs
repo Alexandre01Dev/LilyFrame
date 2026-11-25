@@ -227,13 +227,17 @@ impl Host for Bridge<'_> {
     }
 }
 
+/// What every export runs its work in: a panic is caught there and `fallback` returned (LFH_PANIC for a status, the
+/// empty value otherwise), never unwound into the host, which an `extern "C"` function cannot do: the process aborted
+/// (0xC0000409 on Windows). The security audit of 2026-11-25, H1: `lfh_view_animating`, outside any, aborted the host
+/// on a page's `setTimeout(f, 1e300)`. `tests/ffi_guard.rs` checks that each export of this file goes through it.
 fn guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or(fallback)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn lfh_abi_version() -> u32 {
-    HOST_ABI_VERSION
+    guard(HOST_ABI_VERSION, || HOST_ABI_VERSION)
 }
 
 /// Opens a bundle (`path`, NUL-terminated UTF-8). On success writes a view owned by the caller.
@@ -269,8 +273,8 @@ pub unsafe extern "C" fn lfh_view_open(abi: u32, path: *const c_char, out: *mut 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_destroy(view: *mut LfhView) {
     if !view.is_null() {
-        // SAFETY: as documented.
-        drop(unsafe { Box::from_raw(view) });
+        // SAFETY: as documented. (A panic while the page is dropped leaks what is left of it; it never crosses the ABI.)
+        guard((), || drop(unsafe { Box::from_raw(view) }));
     }
 }
 
@@ -325,9 +329,11 @@ pub unsafe extern "C" fn lfh_view_frame_info(view: *const LfhView, out: *mut Lfh
     if view.is_null() || out.is_null() {
         return LFH_INVALID_ARGUMENT;
     }
-    // SAFETY: as documented.
-    unsafe { out.write((*view).frame_info()) };
-    LFH_OK
+    guard(LFH_PANIC, || {
+        // SAFETY: as documented.
+        unsafe { out.write((*view).frame_info()) };
+        LFH_OK
+    })
 }
 
 /// ABI 2: the last frame's matrices (six floats each: `m11, m12, m21, m22, m31, m32`, a point p drawn at p·m), valid
@@ -341,7 +347,7 @@ pub unsafe extern "C" fn lfh_view_matrices(view: *const LfhView) -> *const [f32;
         return std::ptr::null();
     }
     // SAFETY: as documented.
-    unsafe { (*view).list.matrices.as_ptr() }
+    guard(std::ptr::null(), || unsafe { (*view).list.matrices.as_ptr() })
 }
 
 /// ABI 2: the last frame's filters (`lfh_filter`), valid until the next frame; a LAYER_BEGIN's or a BACKDROP's
@@ -355,7 +361,7 @@ pub unsafe extern "C" fn lfh_view_filters(view: *const LfhView) -> *const LfhFil
         return std::ptr::null();
     }
     // SAFETY: as documented.
-    unsafe { (*view).filters.as_ptr() }
+    guard(std::ptr::null(), || unsafe { (*view).filters.as_ptr() })
 }
 
 /// ABI 2: the steps of the last frame's filters (`lfh_filter_op`), one filter's after another, valid until the next
@@ -369,7 +375,7 @@ pub unsafe extern "C" fn lfh_view_filter_ops(view: *const LfhView) -> *const Lfh
         return std::ptr::null();
     }
     // SAFETY: as documented.
-    unsafe { (*view).filter_ops.as_ptr() }
+    guard(std::ptr::null(), || unsafe { (*view).filter_ops.as_ptr() })
 }
 
 /// The last frame's items (`lfh_draw_item`, 64 bytes each), valid until the next frame.
@@ -382,7 +388,7 @@ pub unsafe extern "C" fn lfh_view_items(view: *const LfhView) -> *const Item {
         return std::ptr::null();
     }
     // SAFETY: as documented.
-    unsafe { (*view).list.items.as_ptr() }
+    guard(std::ptr::null(), || unsafe { (*view).list.items.as_ptr() })
 }
 
 /// The last frame's resolved clips (`lfh_rect`), valid until the next frame.
@@ -395,7 +401,7 @@ pub unsafe extern "C" fn lfh_view_clips(view: *const LfhView) -> *const Rect {
         return std::ptr::null();
     }
     // SAFETY: as documented.
-    unsafe { (*view).list.clips.as_ptr() }
+    guard(std::ptr::null(), || unsafe { (*view).list.clips.as_ptr() })
 }
 
 /// A pointer event: kind 1 move, 2 down, 3 up, 4 wheel (`notches` positive: down).
@@ -479,10 +485,10 @@ pub unsafe extern "C" fn lfh_view_cursor(view: *const LfhView) -> u32 {
         return 0;
     }
     // SAFETY: as documented.
-    match unsafe { (*view).view.cursor } {
+    guard(0, || match unsafe { (*view).view.cursor } {
         CursorShape::Default => 0,
         CursorShape::Keyword(k) => k as u32 + 1,
-    }
+    })
 }
 
 /// Whether the view must be drawn again although nothing happened (1), and in how many seconds it wants its next
@@ -497,13 +503,19 @@ pub unsafe extern "C" fn lfh_view_animating(view: *const LfhView, wake: *mut f64
     }
     // SAFETY: as documented.
     let v = unsafe { &*view };
+    // (After a panic: not animating, no frame wanted.)
+    let (animating, seconds) = guard((0, -1.0), || {
+        let seconds = match wake.is_null() {
+            true => -1.0,
+            false => v.view.wake_at().map(|t| t.saturating_duration_since(std::time::Instant::now()).as_secs_f64()).unwrap_or(-1.0),
+        };
+        (v.view.animating() as u32, seconds)
+    });
     if !wake.is_null() {
-        let seconds =
-            v.view.wake_at().map(|t| t.saturating_duration_since(std::time::Instant::now()).as_secs_f64()).unwrap_or(-1.0);
         // SAFETY: as documented.
         unsafe { wake.write(seconds) };
     }
-    v.view.animating() as u32
+    animating
 }
 
 /// # Safety
@@ -514,7 +526,7 @@ pub unsafe extern "C" fn lfh_view_scroll_y(view: *const LfhView) -> f32 {
         return 0.0;
     }
     // SAFETY: as documented.
-    unsafe { (*view).view.scroll_y() }
+    guard(0.0, || unsafe { (*view).view.scroll_y() })
 }
 
 /// # Safety
@@ -523,7 +535,7 @@ pub unsafe extern "C" fn lfh_view_scroll_y(view: *const LfhView) -> f32 {
 pub unsafe extern "C" fn lfh_view_set_scroll_y(view: *mut LfhView, y: f32) {
     if !view.is_null() {
         // SAFETY: as documented.
-        unsafe { (*view).view.set_scroll_y(y) }
+        guard((), || unsafe { (*view).view.set_scroll_y(y) })
     }
 }
 
