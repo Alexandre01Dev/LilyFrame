@@ -1255,6 +1255,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let mut stats_at = Instant::now();
     let mut first_error: Option<String> = None;
     let mut test = SelfTest::default();
+    // FROGLIGHT_TRACE_TIMES=1: where each frame's time went, since the previous frame (see FrameTimes).
+    let trace_times = std::env::var_os("FROGLIGHT_TRACE_TIMES").is_some();
+    let mut times = FrameTimes::default();
     loop {
         if args.exit_after.is_some_and(|s| started.elapsed().as_secs_f64() >= s) {
             let (ws, private) = sys::memory();
@@ -1366,6 +1369,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         let events: Vec<Event> = EVENTS.with(|q| std::mem::take(&mut *q.borrow_mut()));
         let dirty = !events.is_empty();
+        let input_started = Instant::now();
+        times.events += events.len();
         let traced: Vec<String> = if std::env::var_os("FROGLIGHT_TRACE_FRAMES").is_some() {
             events.iter().map(|e| format!("{e:?}")).collect()
         } else {
@@ -1500,6 +1505,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             trimmed = false;
         }
         let now = Instant::now();
+        times.input += ms_since(input_started, now);
         let script_wake = scripts.as_ref().and_then(|s| s.next_wake());
         // (A shell's output wakes the loop itself: its reading thread posts this thread a message.)
         let woken = view.wake_at().is_some_and(|t| now >= t)
@@ -1543,7 +1549,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             };
             let until = wake.map(|t| t.saturating_duration_since(now)).unwrap_or(Duration::from_millis(500));
             let until = until.min(Duration::from_millis(500).saturating_sub(now.duration_since(last_frame)));
+            let waiting = Instant::now();
             sys::wait_for_input(until.as_millis().clamp(1, 500) as u32);
+            times.waited += ms_since(waiting, Instant::now());
             continue;
         }
         settle = settle.saturating_sub(1);
@@ -1616,6 +1624,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 }
             }
         }
+        let steps_started = Instant::now();
         // Captures' scripted input, as LilyFrameDesktop runs it: from the second frame, one step every other frame.
         if capture.is_some() || !args.steps.is_empty() {
             if tabs > 0 && frames >= 1 {
@@ -1659,6 +1668,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             {
                 let step = args.steps[steps_done].clone();
                 last_step_at = Instant::now();
+                if trace_times {
+                    eprintln!("times: step {steps_done} {step:?} at {:.3}s", started.elapsed().as_secs_f64());
+                }
                 steps_done += 1;
                 // Each step goes as the user's input would: to the page's DOM first, then to the view.
                 match step {
@@ -1765,6 +1777,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 }
             }
         }
+        times.steps += ms_since(steps_started, Instant::now());
         if args.self_test {
             self_test(&mut test, &view, &title, view.frames);
         }
@@ -1831,6 +1844,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         host.scale = scale * view.pinch_raster_scale();
         // The snapshot and the page both drawn: neither gives back the other's faces.
         host.keep_fonts = splash.is_some();
+        let view_started = Instant::now();
+        times.scripts += ms_since(frame_started, view_started);
         if let Err(err) = view.frame(&mut host, &mut list, bounds, scale) {
             if first_error.is_none() {
                 eprintln!("froglight: {err}");
@@ -1842,6 +1857,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 std::process::exit(4);
             }
         }
+        times.view += ms_since(view_started, Instant::now());
         let nodes = view.page.nodes.len();
         if nodes != structure.0 {
             structure = (nodes, Instant::now());
@@ -1908,6 +1924,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         if hidden_window {
             last_frame = Instant::now();
             skipped += 1;
+            if trace_times {
+                times.report(view.frames, started, None);
+            }
             continue;
         }
         if heartbeat_only && target.is_none() && shown == Some(picture) {
@@ -1925,7 +1944,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 }
             }
         }
+        let draw_started = Instant::now();
         renderer.draw(e, &list, fb_w, fb_h, draw_scale, 0xFFFFFFFF);
+        times.draw += ms_since(draw_started, Instant::now());
         if let Some(b) = bench.as_mut()
             && b.started
         {
@@ -2027,7 +2048,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             }
         }
         // Presented even while capturing off screen: a frame never presented leaves its buffers queued in the driver.
+        let present_started = Instant::now();
         unsafe { (e.render_swap_buffers)(window) };
+        if trace_times {
+            times.report(view.frames, started, Some(ms_since(present_started, Instant::now())));
+        }
         shown = Some(picture);
         if let Some(t) = shown_at.take() {
             println!("froglight: window shown again, its first frame in {:.1} ms (--resident)", t.elapsed().as_secs_f64() * 1000.0);
@@ -2050,6 +2075,46 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     }
     unsafe { (e.window_destroy)(window) };
     Ok(())
+}
+
+/// FROGLIGHT_TRACE_TIMES: where the time went since the previous frame, in milliseconds: waiting for input or a timer,
+/// handling the window's input (its events given to the page's scripts and to the view), scripted steps, the scripts'
+/// frame (their timers and tasks, and the page compiled again for what they changed), the view's frame (restyled, laid
+/// out, its draw list made), drawing it, presenting it.
+#[derive(Default)]
+struct FrameTimes {
+    waited: f64,
+    input: f64,
+    events: usize,
+    steps: f64,
+    scripts: f64,
+    view: f64,
+    draw: f64,
+}
+
+impl FrameTimes {
+    /// One line on the error output, then counted from zero again (`present`: None for a frame not drawn).
+    fn report(&mut self, frame: u64, started: Instant, present: Option<f64>) {
+        let drawn = match present {
+            Some(p) => format!("draw {:.1}, present {p:.1}", self.draw),
+            None => "not drawn".to_string(),
+        };
+        eprintln!(
+            "times: frame {frame} at {:.3}s: waited {:.1}, input {:.1} ({} events), steps {:.1}, scripts {:.1}, view {:.1}, {drawn} ms",
+            started.elapsed().as_secs_f64(),
+            self.waited,
+            self.input,
+            self.events,
+            self.steps,
+            self.scripts,
+            self.view
+        );
+        *self = FrameTimes::default();
+    }
+}
+
+fn ms_since(from: Instant, to: Instant) -> f64 {
+    to.saturating_duration_since(from).as_secs_f64() * 1000.0
 }
 
 /// What a frame shows, as one number: its draw list's items and clips (plain `repr(C)` data, hashed as bytes, FNV-1a)

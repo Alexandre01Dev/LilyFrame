@@ -116,6 +116,7 @@ fn patch(target: NodeId, fields: u32, style: Style) -> Mutation {
         fields: StylePatch {
             fields,
             semantics: 0,
+            extras: 0,
             style,
         },
     }
@@ -3489,6 +3490,61 @@ fn auto_fill_repeats_as_many_tracks_as_fit() {
     );
 }
 
+/// A grid with a ratio and a minimum height only repeats `auto-fill` columns to fill the minimum width the ratio
+/// transfers (CSS Sizing 4 §5.2.1; Edge 158, WPT css-grid `grid-definition/grid-auto-repeat-aspect-ratio-001`): an
+/// inline grid `aspect-ratio: 1/1; min-height: 60px` of `repeat(auto-fill, 50px)` has two columns, 100 by 100.
+#[test]
+fn auto_fill_repeats_to_a_minimum_a_ratio_transfers() {
+    use crate::retained::grid_part;
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut grid = grid_container(
+        &mut text,
+        0.0,
+        (0.0, 0.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "repeat(auto-fill, 50px)")],
+    );
+    grid.layout.inline = true;
+    grid.layout.width = Length::Auto;
+    grid.layout.min_height = Length::Points(60.0);
+    grid.layout.aspect_ratio = Some(1.0);
+    let ids = apply(&mut document, &[insert(None, root), insert(Some(0), grid)], &text);
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[1].2, rects[1].3), (100.0, 100.0));
+}
+
+/// A grid whose height comes from its ratio is never shorter than its rows (CSS Sizing 4 §5.1, its automatic minimum;
+/// Edge 158, WPT css-sizing `aspect-ratio/grid-aspect-ratio-039`): 100 wide, `aspect-ratio: 2/1`, it is 50 high empty
+/// and 100 high around a 100 high item; `min-height: 0` keeps it at 50.
+#[test]
+fn a_grid_s_ratio_height_is_never_below_its_rows() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    for (item, min_height, expected) in [
+        (false, Length::Auto, 50.0),
+        (true, Length::Auto, 100.0),
+        (true, Length::Points(0.0), 50.0),
+    ] {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut grid = grid_container(&mut text, 100.0, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, "auto")]);
+        grid.layout.aspect_ratio = Some(2.0);
+        grid.layout.min_height = min_height;
+        let mut operations = vec![insert(None, root), insert(Some(0), grid)];
+        if item {
+            let auto = (GridLine::Auto, GridLine::Auto);
+            operations.push(insert(Some(1), grid_item(100.0, auto, auto)));
+        }
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[1].2, rects[1].3), (100.0, expected), "{item} {min_height:?}");
+    }
+}
+
 /// A grid flex item of two `auto` columns holding "ab" (16) and "cdef" (32), 4 apart, is its max-content wide (52).
 #[test]
 fn a_grid_has_intrinsic_widths() {
@@ -3694,12 +3750,9 @@ fn an_absolute_child_of_a_grid_sits_in_its_area() {
     );
 }
 
-/// `align-items: baseline` in a grid (CSS Grid 1 §10.6, §11.5): two `auto` columns of 50 high grids without a baseline
-/// (their bottom, 50) and 20 high grids whose baseline is their 10 high item's bottom. The first row shares 50, so the
-/// 20 high grid goes down 40 and the row is 60 (its shim counted); the second row starts there, its 20 high grid at 100.
 /// A percentage row gap in a grid of indefinite height is none for the grid's height, then that height's between the
-/// rows (as Chromium; Edge 158, WPT css-grid `alignment/grid-gutters-014`): two rows of 50 make a grid 100 high, 15%
-/// then opens 15 between them, the second row at 65, overflowing.
+/// rows (Edge 158, WPT css-grid `alignment/grid-gutters-014`): two rows of 50 make a grid 100 high, 15% then opens 15
+/// between them, the second row at 65, overflowing.
 #[test]
 fn a_percentage_row_gap_resolves_against_the_height_it_gives() {
     use crate::flex::GridLine;
@@ -3727,6 +3780,65 @@ fn a_percentage_row_gap_resolves_against_the_height_it_gives() {
     assert_eq!((rects[2].1, rects[3].1), (0.0, 65.0));
 }
 
+/// An item whose content's width follows its height sizes its column again once its rows are sized (CSS Grid 2 §12.1
+/// step 3; Edge 158, WPT css-grid `grid-items/grid-item-inline-contribution-002`, `-003`): in a grid of no width with
+/// two `auto` columns, a 10 by 10 canvas `height: 100%` in an item `height: 100%`, or stretched, beside a 100 high
+/// block makes its column 100 wide, the canvas 100 by 100.
+#[test]
+fn an_item_s_content_width_follows_the_height_its_rows_give() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    for (percent, align) in [(true, Align::Auto), (false, Align::Auto), (false, Align::Normal)] {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut grid = grid_container(
+            &mut text,
+            0.0,
+            (0.0, 0.0),
+            &[(grid_part::TEMPLATE_COLUMNS, "auto auto"), (grid_part::TEMPLATE_ROWS, "auto")],
+        );
+        grid.layout.align_items = if align == Align::Normal { Align::Normal } else { Align::Stretch };
+        let line = |number: i32| GridLine::Line { number, named: false };
+        let mut first = grid_item(0.0, (line(1), GridLine::Auto), (line(1), GridLine::Auto));
+        first.layout.display = Display::Block;
+        first.layout.height = if percent { Length::Percent(100.0) } else { Length::Auto };
+        let mut canvas = sized(0.0, 0.0);
+        canvas.layout.display = Display::FlowRoot;
+        canvas.layout.inline = true;
+        canvas.layout.box_sizing = BoxSizing::ContentBox;
+        canvas.layout.width = Length::Auto;
+        canvas.layout.height = Length::Percent(100.0);
+        canvas.layout.aspect_ratio = Some(1.0);
+        let mut second = grid_item(0.0, (line(2), GridLine::Auto), (line(1), GridLine::Auto));
+        second.layout.display = Display::Block;
+        second.layout.height = Length::Auto;
+        let mut tall = sized(0.0, 100.0);
+        tall.layout.display = Display::Block;
+        tall.layout.width = Length::Auto;
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, root),
+                insert(Some(0), grid),
+                insert(Some(1), first),
+                insert(Some(2), canvas),
+                insert(Some(1), second),
+                insert(Some(4), tall),
+            ],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[2].2, rects[2].3), (100.0, 100.0), "{percent} {align:?}");
+        assert_eq!((rects[3].2, rects[3].3), (100.0, 100.0), "{percent} {align:?}");
+        assert_eq!(rects[4].0, 100.0, "{percent} {align:?}");
+    }
+}
+
+/// `align-items: baseline` in a grid (CSS Grid 1 §10.6, §11.5): two `auto` columns of 50 high grids without a baseline
+/// (their bottom, 50) and 20 high grids whose baseline is their 10 high item's bottom. The first row shares 50, so the
+/// 20 high grid goes down 40 and the row is 60 (its shim counted); the second row starts there, its 20 high grid at 100.
 #[test]
 fn grid_items_share_their_row_baseline() {
     use crate::flex::GridLine;
@@ -11837,3 +11949,78 @@ fn grid_rows_see_the_columns_as_justify_content_spreads_them() {
     assert_eq!((rects[1].2, rects[1].3), (200.0, 18.0));
 }
 
+/// A wrapping row of automatic width in no room is as wide as its items' widest min-content contribution, their flex
+/// bases aside (Edge 158, WPT css-flexbox `intrinsic-size/row-wrap-001`): a float of items `flex: 1 1 200px` and
+/// `flex: 1 1 400px`, both `width: 50px` (the first around a 100 wide block), is 50 wide; items `flex: 1 0 50px;
+/// width: 200px` and `flex: 2 0 150px; width: 50px; margin-left: 300px` make it 350.
+#[test]
+fn a_wrapping_row_in_no_room_is_its_widest_min_content_contribution() {
+    use crate::flex::{Float, FlexWrap};
+    let cases: [([(f64, f64, f64, f64, f64); 2], f64); 2] = [
+        ([(200.0, 50.0, 1.0, 1.0, 0.0), (400.0, 50.0, 1.0, 1.0, 0.0)], 50.0),
+        ([(50.0, 200.0, 1.0, 0.0, 0.0), (150.0, 50.0, 2.0, 0.0, 300.0)], 350.0),
+    ];
+    for (items, expected) in cases {
+        let (mut document, _) = document();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut zero = sized(0.0, 100.0);
+        zero.layout.display = Display::Block;
+        let mut flex = sized(0.0, 100.0);
+        flex.layout.display = Display::Flex;
+        flex.layout.width = Length::Auto;
+        flex.layout.wrap = FlexWrap::Wrap;
+        flex.layout.float = Float::Left;
+        flex.layout.align_items = Align::Stretch;
+        let mut operations = vec![insert(None, root), insert(Some(0), zero), insert(Some(1), flex)];
+        for (basis, width, grow, shrink, margin) in items {
+            let mut item = sized(width, 0.0);
+            item.layout.display = Display::Block;
+            item.layout.height = Length::Auto;
+            (item.layout.grow, item.layout.shrink) = (grow, shrink);
+            item.layout.basis = Length::Points(basis);
+            item.layout.margin.left = Length::Points(margin);
+            operations.push(insert(Some(2), item));
+            let mut inner = sized(100.0, 0.0);
+            inner.layout.display = Display::Block;
+            let item = operations.len() - 1;
+            operations.push(insert(Some(item), inner));
+        }
+        let ids = apply(&mut document, &operations, "");
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[2].2, expected, "{items:?}");
+    }
+}
+
+/// A `pre` space offers no break: a line that starts with one keeps what follows it, overflowing (CSS Text 3 §5.1;
+/// Edge 158, WPT css-overflow `text-overflow-014`): in a 20 wide block, a space then a span of "abcdefgh" (64) is one
+/// line, the span after the space (4); with `pre-wrap` the span goes on a second line.
+#[test]
+fn a_pre_space_at_a_line_s_start_keeps_what_follows_it() {
+    use crate::flex::Position;
+    use crate::retained::Strut;
+    use crate::text::WhiteSpace;
+    for (white_space, height, at) in [(WhiteSpace::Pre, 18.0, (4.0, 1.0)), (WhiteSpace::PreWrap, 36.0, (0.0, 19.0))] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(20.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style: SET });
+        let mut space = inline_level(text_leaf(Style::default(), font, &mut text, " "));
+        space.text.as_mut().unwrap().style.white_space = white_space;
+        let mut span = inline_level(Style::default());
+        span.layout.display = Display::Block;
+        let mut word = inline_level(text_leaf(Style::default(), font, &mut text, "abcdefgh"));
+        word.text.as_mut().unwrap().style.white_space = white_space;
+        let ids = apply(
+            &mut document,
+            &[insert(None, block), insert(Some(0), space), insert(Some(0), span), insert(Some(2), word)],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[0].3, height, "{white_space:?}");
+        assert_eq!((rects[2].0, rects[2].1), at, "{white_space:?}");
+    }
+}

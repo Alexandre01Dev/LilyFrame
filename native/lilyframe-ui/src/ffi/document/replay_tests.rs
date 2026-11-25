@@ -155,6 +155,7 @@ fn width_patch(target: NodeId, width: f64) -> Mutation {
         fields: StylePatch {
             fields: fields::WIDTH,
             semantics: 0,
+            extras: 0,
             style: Style {
                 layout: flex::Style {
                     width: flex::Length::Points(width),

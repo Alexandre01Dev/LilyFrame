@@ -295,12 +295,16 @@ pub struct View {
     pub(crate) date_typing: lilyframe_compiler::dates::DateTyping,
     pub(crate) form_inputs: Vec<(usize, String)>,
     pub(crate) dates_touched: Vec<usize>,
+    // The open picker of a date or time input (date_picker.rs).
+    pub(crate) date_picker: Option<Box<crate::date_picker::OpenPicker>>,
     // Fields.
     pub(crate) editing: Option<usize>,
     pub(crate) caret_shown: Instant,
     pub(crate) reveal_caret: bool,
     pub(crate) field_scroll: HashMap<usize, f32>,
     pub(crate) field_scroll_y: HashMap<usize, f32>,
+    /// The boxes the page's scripts scrolled before it was first laid out (node, x, y): scrolled at the first frame.
+    pub(crate) script_box_scrolls: Vec<(usize, f64, f64)>,
     /// The scroller the current precise gesture is latched to (see `precise_scroll`).
     pub(crate) scroll_latch: Option<crate::input::ScrollLatch>,
     /// Boxes of the page that scroll (overflow auto, scroll; the C# host's 90a02fdd): each one's bars (the window's style,
@@ -676,11 +680,13 @@ impl View {
             date_typing: Default::default(),
             form_inputs: Vec::new(),
             dates_touched: Vec::new(),
+            date_picker: None,
             editing: None,
             caret_shown: now,
             reveal_caret: false,
             field_scroll: HashMap::new(),
             field_scroll_y: HashMap::new(),
+            script_box_scrolls: Vec::new(),
             scroll_latch: None,
             box_bars: HashMap::new(),
             scrollports: HashMap::new(),
@@ -1846,6 +1852,7 @@ impl View {
             || self.animations.active()
             || self.adoption.is_some()
             || self.videos.values().any(crate::video::Video::animating)
+            || self.date_picker_settling()
     }
 
     /// Whether the window has to be drawn again for something other than transitions and animations (a scroll easing,
@@ -1862,6 +1869,7 @@ impl View {
             || self.frames_animating()
             || self.rasters_pending
             || self.videos.values().any(crate::video::Video::loading)
+            || self.date_picker_settling()
     }
 
     /// Whether a video's first picture is still coming (for at most five seconds since it was opened): a capture waits
@@ -1968,6 +1976,11 @@ impl View {
         }
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y());
         self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x());
+        // The boxes the page's scripts scrolled before it was laid out: scrolled now, said to them at their next frame
+        // (Document::scroll keeps them for take_scrolled).
+        for (n, x, y) in std::mem::take(&mut self.script_box_scrolls) {
+            self.doc.scroll(n, x, y);
+        }
         self.place_sticky();
         self.select_step();
 
@@ -2207,6 +2220,8 @@ impl View {
                 }
             }
         }
+        // An open date picker over everything.
+        self.paint_date_picker(host, list, scale);
         if sideways != 0.0 {
             // Everything drawn moves left but what stays (its ranges, in order).
             let (mut item, mut clip) = (first_item, first_clip);

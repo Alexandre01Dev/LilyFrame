@@ -26,7 +26,7 @@ impl View {
     }
 
     /// Its picker indicator, when it shows one (not disabled nor read-only).
-    fn date_indicator(&self, input: usize) -> Option<usize> {
+    pub(crate) fn date_indicator(&self, input: usize) -> Option<usize> {
         self.page.nodes[input].children.iter().copied().find(|&c| self.page.nodes[c].name.as_deref() == Some(INDICATOR) && self.page.nodes[c].image.is_some())
     }
 
@@ -39,6 +39,10 @@ impl View {
         if let Some(old) = self.date_node {
             self.show_date_part(old, self.date_part, false);
             self.date_typing.forget();
+            // Its picker goes with the focus.
+            if self.date_picker_input() == Some(old) {
+                self.close_date_picker();
+            }
         }
         self.date_node = focused;
         let Some(n) = focused else { return };
@@ -108,6 +112,10 @@ impl View {
             self.doc.focus(&self.page, Some(input), false);
             self.sync_date_focus(false);
         }
+        // A press on the indicator opens the picker (Edge 158).
+        if part < 0 {
+            self.open_date_picker_for(input);
+        }
         true
     }
 
@@ -141,6 +149,12 @@ impl View {
         let shift = mods & MOD_SHIFT != 0;
         let count = self.page.nodes[n].date_input.as_ref().map_or(0, |d| d.fields.len()) as i32;
         let part = self.date_part;
+        // Alt+Down, F4, Space (and Enter on the indicator) open the picker, as Edge's.
+        if key == F4 || key == DOWN && mods & MOD_ALT != 0 || key == SPACE || matches!(key, ENTER | KP_ENTER) && part < 0 {
+            self.open_date_picker_for(n);
+            self.swallow_text = true;
+            return true;
+        }
         match key {
             TAB if !shift && part >= 0 && self.date_indicator(n).is_some() => self.move_date_part(-1),
             TAB if shift && part < 0 => self.move_date_part(0),
@@ -168,7 +182,7 @@ impl View {
     }
 
     /// A field of `n` changed: its text shown again, the element's value, the scripts told.
-    fn date_changed(&mut self, n: usize) {
+    pub(crate) fn date_changed(&mut self, n: usize) {
         let Some(date) = self.page.nodes[n].date_input.as_deref() else { return };
         let shown: Vec<(usize, String)> = date.fields.iter().filter_map(|f| f.node.map(|b| (b, f.text()))).collect();
         let value = date.value_of_fields();
