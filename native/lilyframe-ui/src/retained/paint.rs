@@ -43,7 +43,7 @@
 
 use super::{Corners, NodeId, Rect, Slot, Style, UiDocument};
 use crate::flex::{Display, Edges, Overflow, Position};
-use crate::inline::{self, Breaker, Em, Item, Run};
+use crate::inline::{self, Breaker, Em, Item, Run, Sink};
 use crate::layout::MAX_DEPTH;
 use crate::text::{self, LineSink, TextAlign};
 
@@ -285,6 +285,11 @@ struct Counting<'a, S: PaintSink> {
     counts: PaintCounts,
     clips: usize,
     shift: Map,
+    /// The column rules the display list may still draw: the document's live nodes and one container's most columns
+    /// (`Multicol::MAX_COUNT`), for the whole list. A container's columns are as many as its content fills, and since
+    /// step 2a an empty block cut into 65 535 columns fills them alone: without this, 5 000 containers of one such block
+    /// would draw 3e8 rules. Within it the display list stays as large as the document (audit of ABI 44, A1).
+    rules: usize,
 }
 
 impl<S: PaintSink> Counting<'_, S> {
@@ -492,6 +497,7 @@ impl UiDocument {
                 counts: PaintCounts::default(),
                 clips: 0,
                 shift: Map::IDENTITY,
+                rules: self.live_count.saturating_add(crate::flex::Multicol::MAX_COUNT as usize),
             },
             frames: [NO_FRAME; DEPTH],
             pending: [(0, false, Map::IDENTITY); DEPTH],
@@ -784,8 +790,11 @@ impl UiDocument {
         }
         let rtl = style.layout.text_direction == crate::flex::Direction::Rtl;
         let used = self.slots[slot as usize].node.map_or(0, |node| node.columns);
+        // Within the list's budget (`Counting::rules`): past it, a container draws its first rules only.
+        let rules = usize::from(used.saturating_sub(1)).min(out.rules);
+        out.rules -= rules;
         let node = self.id_of(slot);
-        for gap_index in 1..used {
+        for gap_index in 1..=rules as u16 {
             let middle = f64::from(gap_index) * pitch - columns.gap / 2.0;
             let x = if rtl { content.x + width - middle } else { content.x + middle };
             out.command(PaintCommand::ColumnRule {
@@ -889,6 +898,24 @@ impl UiDocument {
         content_box: PaintRect,
         out: &mut Counting<'_, S>,
     ) {
+        // A block the columns broke between its lines (multicol step 2b; it has no border or padding): its lines are
+        // broken again in its first fragment's frame, from its box (the union of its fragments), and each later group
+        // of them moved to its column.
+        let moved = self.slots[slot as usize]
+            .node
+            .and_then(|node| node.layout)
+            .filter(|identity| identity.era == self.engine.era())
+            .and_then(|identity| self.engine.column_lines(identity.children));
+        let content_box = match moved {
+            Some((frame, _)) => PaintRect {
+                x: content_box.x + frame[0],
+                y: content_box.y + frame[1],
+                width: frame[2],
+                height: frame[3],
+            },
+            None => content_box,
+        };
+        let shifts = moved.map_or(&[][..], |(_, shifts)| shifts);
         let level = |child: u32| {
             let layout = &self.styles[child as usize].layout;
             layout.inline && !layout.position.out_of_flow() && layout.display != Display::None
@@ -1002,7 +1029,7 @@ impl UiDocument {
                     text: None,
                     text_started: None,
                 };
-                breaker.lay_out(&mut sink);
+                lay_out_moved(&breaker, &mut sink, shifts);
                 sink.end();
                 if let Some(replay) = &replay {
                     replay.next.set(0);
@@ -1016,7 +1043,7 @@ impl UiDocument {
                 anchor: None,
                 current: None,
             };
-            breaker.lay_out(&mut sink);
+            lay_out_moved(&breaker, &mut sink, shifts);
             sink.flush();
             child = end;
         }
@@ -1669,6 +1696,12 @@ impl<S: PaintSink> LineSink for GlyphsOut<'_, '_, S> {
 }
 
 impl<S: PaintSink> inline::Sink for RunPainter<'_, '_, '_, S> {
+    /// A line ends its text: a `Text` command is one line of a text leaf, even where the next line sits on the same
+    /// baseline (the lines of a block the columns broke, each at the top of its column).
+    fn line(&mut self, _top: f64, _height: f64, _baseline: f64) {
+        self.flush();
+    }
+
     fn word(&mut self, node: u32, word: &str, x: f64, width: f64, baseline: f64) {
         let document = self.document;
         if self.anchor.is_none() {
@@ -2253,3 +2286,81 @@ impl<S: PaintSink> Painter<'_, '_, S> {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+/// Lays a run out into `sink`, its lines moved by `shifts` when there are any (`ShiftSink`).
+fn lay_out_moved<Source: inline::Source>(
+    breaker: &Breaker<'_, Source>,
+    sink: &mut dyn Sink,
+    shifts: &[crate::flex::pass::multicol::LineShift],
+) {
+    if shifts.is_empty() {
+        breaker.lay_out(sink);
+    } else {
+        breaker.lay_out(&mut ShiftSink::new(sink, shifts));
+    }
+}
+
+/// A sink that moves a block's lines to the columns they were broken into (multicol step 2b,
+/// `Workspace::column_lines`): from each shift's line on, every piece of a line and the line itself by the shift's
+/// `dx` and `dy`. Lines come piece by piece, then their `line` event.
+struct ShiftSink<'a> {
+    inner: &'a mut dyn Sink,
+    shifts: &'a [crate::flex::pass::multicol::LineShift],
+    line: u32,
+    next: usize,
+    dx: f64,
+    dy: f64,
+}
+
+impl<'a> ShiftSink<'a> {
+    fn new(inner: &'a mut dyn Sink, shifts: &'a [crate::flex::pass::multicol::LineShift]) -> Self {
+        let mut sink = ShiftSink { inner, shifts, line: 0, next: 0, dx: 0.0, dy: 0.0 };
+        sink.settle();
+        sink
+    }
+
+    /// The shift of the current line.
+    fn settle(&mut self) {
+        while let Some(shift) = self.shifts.get(self.next)
+            && shift.from <= self.line
+        {
+            (self.dx, self.dy) = (shift.dx, shift.dy);
+            self.next += 1;
+        }
+    }
+}
+
+impl Sink for ShiftSink<'_> {
+    fn word(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64) {
+        self.inner.word(node, text, x + self.dx, width, baseline + self.dy);
+    }
+    fn atomic(&mut self, node: u32, x: f64, top: f64) {
+        self.inner.atomic(node, x + self.dx, top + self.dy);
+    }
+    fn block(&mut self, node: u32, x: f64, top: f64) {
+        self.inner.block(node, x + self.dx, top + self.dy);
+    }
+    fn open(&mut self, node: u32, x: f64, baseline: f64) {
+        self.inner.open(node, x + self.dx, baseline + self.dy);
+    }
+    fn close(&mut self, node: u32, x: f64, baseline: f64) {
+        self.inner.close(node, x + self.dx, baseline + self.dy);
+    }
+    fn line_break(&mut self, node: u32, x: f64, baseline: f64) {
+        self.inner.line_break(node, x + self.dx, baseline + self.dy);
+    }
+    fn line(&mut self, top: f64, height: f64, baseline: f64) {
+        self.inner.line(top + self.dy, height, baseline + self.dy);
+        self.line = self.line.saturating_add(1);
+        self.settle();
+    }
+    fn atomic_sized(&mut self, node: u32, x: f64, top: f64, width: f64) {
+        self.inner.atomic_sized(node, x + self.dx, top + self.dy, width);
+    }
+    fn open_sized(&mut self, node: u32, x: f64, baseline: f64, width: f64) {
+        self.inner.open_sized(node, x + self.dx, baseline + self.dy, width);
+    }
+    fn close_sized(&mut self, node: u32, x: f64, baseline: f64, width: f64) {
+        self.inner.close_sized(node, x + self.dx, baseline + self.dy, width);
+    }
+}

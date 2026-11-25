@@ -9,6 +9,7 @@ mod finish;
 mod grid;
 mod hints;
 pub(crate) mod mathml;
+pub use mathml::MathBudget;
 pub(crate) mod paint;
 pub(crate) mod pseudo;
 mod states;
@@ -96,6 +97,9 @@ pub struct CompileOptions {
     /// A face's OpenType MATH table, by face name (`cambria math`): MathML boxes take their distances from it. None, or
     /// None for a face: MathML Core's fallbacks (no MATH table).
     pub math_font: Option<MathFontFn>,
+    /// The assembly glyphs the page shares with its frames, and this document's key in it (`MathBudget::key`); None:
+    /// the document's own budget (`mathml::MAX_PAGE_ASSEMBLY_GLYPHS`).
+    pub math_budget: Option<(Rc<mathml::MathBudget>, u64)>,
     /// The static site the page belongs to (its folder, the page's folder): an iframe's `src` names a file of it.
     /// None: only `srcdoc` iframes have a page.
     pub site: Option<(String, String)>,
@@ -138,6 +142,7 @@ impl Default for CompileOptions {
             font_ascent: None,
             resolve_image: None,
             math_font: None,
+            math_budget: None,
             site: None,
             iframe_scripts: true,
             weight_matching: if cfg!(windows) { WeightMatching::DirectWrite } else { WeightMatching::Css },
@@ -227,6 +232,8 @@ pub fn compile_dom(mut dom: Dom, options: CompileOptions) -> CompiledPage {
     };
     let mut compilation = Compilation::new(options, dom);
     let mut page = compilation.run(root);
+    // What it holds of the budget it shares (with its page, or its frames).
+    compilation.settle_math_budget(false);
     if let Some(seed) = &compilation.options.cascade_seed {
         compilation.cascade.keep_indexes(seed);
     }
@@ -330,8 +337,17 @@ pub struct Compilation {
     /// The width each MathML element's box takes (its border box, when known here), for its under or over operators that
     /// stretch along the inline axis.
     pub(crate) math_widths: HashMap<ElementId, f64>,
-    /// The assembly glyphs the page may still have (mathml::MAX_PAGE_ASSEMBLY_GLYPHS at its start).
-    pub(crate) math_assembly_budget: u32,
+    /// The assembly glyphs the document may hold (its own budget, or what its page and frames leave it, read again at
+    /// each restyling pass), and those it holds, by the element whose layout stretched them, with their sum (security
+    /// audit R1-b: an element built again gives its own back first, those of the elements a pass does not build again
+    /// stay theirs).
+    pub(crate) math_budget_limit: u32,
+    pub(crate) math_glyphs_held: HashMap<ElementId, u32>,
+    pub(crate) math_glyphs_total: u32,
+    /// In a pass that keeps the old boxes (patched, not restructured), what the elements built again held before it
+    /// (their parts still in the tree).
+    pub(crate) math_glyphs_kept: HashMap<ElementId, u32>,
+    pub(crate) math_pass_keeps_boxes: bool,
 }
 
 impl Compilation {
@@ -343,6 +359,8 @@ impl Compilation {
         let (inputs, unsupported) = sheet_inputs(&options, &dom);
         cascade.add_all(inputs, options.cascade_seed.as_deref());
         add_site_faces(&mut options, &cascade);
+        // What the document may take of the assembly glyphs: its own budget, or what its page and frames leave it.
+        let start = options.math_budget.as_ref().map_or(mathml::MAX_PAGE_ASSEMBLY_GLYPHS, |(budget, key)| budget.left(*key));
         Compilation {
             viewport_width: options.viewport_width,
             viewport_height: options.viewport_height,
@@ -385,7 +403,11 @@ impl Compilation {
             math_built: HashMap::new(),
             math_metrics: HashMap::new(),
             math_widths: HashMap::new(),
-            math_assembly_budget: mathml::MAX_PAGE_ASSEMBLY_GLYPHS,
+            math_budget_limit: start,
+            math_glyphs_held: HashMap::new(),
+            math_glyphs_total: 0,
+            math_glyphs_kept: HashMap::new(),
+            math_pass_keeps_boxes: false,
         }
     }
 

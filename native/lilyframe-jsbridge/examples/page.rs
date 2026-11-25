@@ -214,7 +214,12 @@ fn main() {
             }
         }
     }
-    let href = format!("http://web-platform.test:8000/{page}");
+    // As wptserve serves them: a `.https.` page from the secure origin (a secure context: crypto.subtle, for one).
+    let href = if page.contains(".https.") {
+        format!("https://web-platform.test:8443/{page}")
+    } else {
+        format!("http://web-platform.test:8000/{page}")
+    };
     // A test runs its iframes' scripts here (each iframe a realm of its own).
     let load = format!("{{\"href\":{},\"viewport\":[800,600,1],\"frameScripts\":{wpt},\"html\":{}}}", json_string(&href), json_string(&html));
     call(js, "__lily_load", &load);

@@ -13,7 +13,9 @@ use crate::math_font::{GlyphAssembly, MathConstant as M, MathFont};
 use crate::math_operators::{self as ops, OperatorForm};
 use crate::node::{Node, NodeId};
 use crate::ui::{math_flags as F, UiDisplay, UiEdgeLengths, UiLength, UiLengthUnit, UiMath, UiMathKind, UiStyle};
-use std::collections::HashSet;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// MathML Core's elements below `math` (but the tables'), as the HTML parser puts them in its namespace.
@@ -329,6 +331,45 @@ const MAX_ASSEMBLY_GLYPHS: u32 = 1024;
 /// operator takes its largest variant, as when its font has no assembly. Each glyph is a node.
 pub(crate) const MAX_PAGE_ASSEMBLY_GLYPHS: u32 = 16384;
 
+/// The assembly glyphs a page and its frames share (security audit R1, 2026-11-25: each frame compiled with a budget
+/// of its own let a page of small iframes have tens of gigabytes of nodes). Each document compiled with it holds what
+/// its last compilation took, under its key: compiled again it takes its share anew, it does not add to it; a
+/// document gone gives its share back (`release`). The C# `LilyMathBudget`.
+#[derive(Debug, Default)]
+pub struct MathBudget {
+    taken: RefCell<HashMap<u64, u32>>,
+    next_key: Cell<u64>,
+}
+
+impl MathBudget {
+    /// A page's budget, its documents' to share (`CompileOptions::math_budget`).
+    pub fn new() -> Rc<MathBudget> {
+        Rc::new(MathBudget::default())
+    }
+
+    /// A key for a document of the page (one per frame, kept by it for its compilations).
+    pub fn key(&self) -> u64 {
+        self.next_key.set(self.next_key.get() + 1);
+        self.next_key.get()
+    }
+
+    /// What a document may take: the page's budget less what the others hold.
+    pub fn left(&self, key: u64) -> u32 {
+        let others: u32 = self.taken.borrow().iter().filter(|entry| *entry.0 != key).fold(0u32, |sum, entry| sum.saturating_add(*entry.1));
+        MAX_PAGE_ASSEMBLY_GLYPHS.saturating_sub(others)
+    }
+
+    /// What a document's last compilation took.
+    pub fn take(&self, key: u64, glyphs: u32) {
+        self.taken.borrow_mut().insert(key, glyphs);
+    }
+
+    /// A document gone: its share back to the others.
+    pub fn release(&self, key: u64) {
+        self.taken.borrow_mut().remove(&key);
+    }
+}
+
 /// A glyph stretched to a size (MathML Core §5.3, as Blink's StretchyOperatorShaper): its first glyph's text and its
 /// token (ink box, italic correction, top accent attachment, raise), whether it is not the character's own glyph, and
 /// an assembly's glyphs after its first, each a token of its own.
@@ -575,6 +616,104 @@ impl Compilation {
         math_scale(self.math_font_of(parent).as_deref(), parent.math_depth, c.math_depth)
     }
 
+    /// What the document may still take of the assembly glyphs: what it may hold less what its elements hold.
+    fn math_budget_left(&self) -> u32 {
+        self.math_budget_limit.saturating_sub(self.math_glyphs_total)
+    }
+
+    /// An assembly's glyphs, held by the element whose layout stretched it until it is built again.
+    fn hold_assembly_glyphs(&mut self, owner: ElementId, glyphs: u32) {
+        if glyphs > 0 {
+            *self.math_glyphs_held.entry(owner).or_default() += glyphs;
+            self.math_glyphs_total += glyphs;
+        }
+    }
+
+    /// An element built again in a restyling pass: the assembly glyphs its last layout stretched given back (those of a
+    /// pass that keeps the old boxes kept aside, `settle_math_budget`).
+    pub(crate) fn release_assembly_glyphs(&mut self, element: ElementId) {
+        if let Some(glyphs) = self.math_glyphs_held.remove(&element) {
+            self.math_glyphs_total -= glyphs;
+            if self.math_pass_keeps_boxes {
+                let kept = self.math_glyphs_kept.entry(element).or_default();
+                *kept = (*kept).max(glyphs);
+            }
+        }
+    }
+
+    /// A restyling pass's start (security audit R1-b): what the document may hold is what its page and frames leave it
+    /// now; what its elements hold stays theirs until they are built again. `keeps_boxes`: the pass patches the old
+    /// boxes and takes those gone only out of the layout (no restructuring), their assembly parts staying in the tree.
+    /// What the elements held, to put back if it fails.
+    pub(crate) fn start_math_pass(&mut self, keeps_boxes: bool) -> HashMap<ElementId, u32> {
+        self.math_budget_limit =
+            self.options.math_budget.as_ref().map_or(MAX_PAGE_ASSEMBLY_GLYPHS, |(budget, key)| budget.left(*key));
+        self.math_pass_keeps_boxes = keeps_boxes;
+        self.math_glyphs_kept.clear();
+        self.math_glyphs_held.clone()
+    }
+
+    /// A pass that failed: its elements hold what they held before it.
+    pub(crate) fn restore_math_pass(&mut self, held: HashMap<ElementId, u32>) {
+        self.math_glyphs_total = held.values().fold(0u32, |sum, g| sum.saturating_add(*g));
+        self.math_glyphs_held = held;
+        self.math_glyphs_kept.clear();
+        self.math_pass_keeps_boxes = false;
+    }
+
+    /// After a compilation or a pass: the elements no longer in the page hold nothing (security audit R1-c: those a pass
+    /// took out, and those whose node is no longer in the tree, a formula hidden by display: none), and the budget the
+    /// document shares is told what it holds.
+    pub(crate) fn settle_math_budget(&mut self, pass: bool) {
+        // A pass that kept the old boxes kept their parts: each element holds the most of what it held and what it
+        // holds now.
+        for (element, kept) in std::mem::take(&mut self.math_glyphs_kept) {
+            let held = self.math_glyphs_held.entry(element).or_default();
+            *held = (*held).max(kept);
+        }
+        self.math_pass_keeps_boxes = false;
+        if pass && self.options.states && !self.math_glyphs_held.is_empty() {
+            let top = self.root_element.and_then(|r| self.node_of.get(&r)).map(|_| self.top_node());
+            let mut in_tree: HashMap<NodeId, bool> = HashMap::new();
+            let owners: Vec<ElementId> = self.math_glyphs_held.keys().copied().collect();
+            for owner in owners {
+                let kept = match (self.node_of.get(&owner), top) {
+                    (Some(&node), Some(top)) => self.in_tree(node, top, &mut in_tree),
+                    _ => false,
+                };
+                if !kept {
+                    self.math_glyphs_held.remove(&owner);
+                }
+            }
+        }
+        self.math_glyphs_total = self.math_glyphs_held.values().fold(0u32, |sum, g| sum.saturating_add(*g));
+        if let Some((budget, key)) = &self.options.math_budget {
+            budget.take(*key, self.math_glyphs_total);
+        }
+    }
+
+    /// Whether a node is in the tree: each box up to the top its parent's child. What it finds on the way is kept in
+    /// `seen` (each box looked at once, however many elements a pass settles).
+    fn in_tree(&self, node: NodeId, top: NodeId, seen: &mut HashMap<NodeId, bool>) -> bool {
+        let mut path = Vec::new();
+        let mut n = node;
+        let found = loop {
+            if let Some(&known) = seen.get(&n) {
+                break known;
+            }
+            path.push(n);
+            match self.tree[n].parent {
+                Some(p) if self.tree[p].children.contains(&n) => n = p,
+                Some(_) => break false,
+                None => break n == top,
+            }
+        };
+        for n in path {
+            seen.insert(n, found);
+        }
+        found
+    }
+
     /// The vertical extent a MathML element's box takes, (0, 0) for one not built as a MathML box.
     fn metrics_of_element(&self, element: ElementId) -> (f64, f64) {
         self.math_metrics.get(&element).copied().unwrap_or((0.0, 0.0))
@@ -625,8 +764,8 @@ impl Compilation {
             {
                 let codepoint = ops::single_code_point(&text).unwrap();
                 let stretched =
-                    stretch(f, k, codepoint, f.get(M::DisplayOperatorMinHeight) as f64 * k, true, p(M::AxisHeight) as f64, UiMathKind::Token, false, self.math_assembly_budget);
-                self.math_assembly_budget -= stretched.assembly_glyphs;
+                    stretch(f, k, codepoint, f.get(M::DisplayOperatorMinHeight) as f64 * k, true, p(M::AxisHeight) as f64, UiMathKind::Token, false, self.math_budget_left());
+                self.hold_assembly_glyphs(element, stretched.assembly_glyphs);
                 text = stretched.text;
                 large = Some(stretched.token);
                 parts = stretched.parts;
@@ -702,7 +841,7 @@ impl Compilation {
                 self.scripts_math(kind, c, &p, kids[in_flow[0]])
             }
             "munder" | "mover" | "munderover" if count == if tag == "munderover" { 3 } else { 2 } => {
-                self.stretch_inline(&kids, &built, &in_flow);
+                self.stretch_inline(element, &kids, &built, &in_flow);
                 let base = kids[in_flow[0]];
                 let core = self.core_operator_text(base);
                 let kind = match tag.as_str() {
@@ -815,8 +954,8 @@ impl Compilation {
                 sign_width = self.text_width_of(&surd_text, c);
                 if let Some(f) = font.as_deref() {
                     let stretched =
-                        stretch(f, k, 0x221A, (math.get(1) + math.get(0)) as f64 + base_ascent + base_descent, false, 0.0, UiMathKind::Surd, false, self.math_assembly_budget);
-                    self.math_assembly_budget -= stretched.assembly_glyphs;
+                        stretch(f, k, 0x221A, (math.get(1) + math.get(0)) as f64 + base_ascent + base_descent, false, 0.0, UiMathKind::Surd, false, self.math_budget_left());
+                    self.hold_assembly_glyphs(element, stretched.assembly_glyphs);
                     (surd_text, surd, parts) = (stretched.text, stretched.token, stretched.parts);
                     // Unstretched, a radical's sign is as wide as its widest variant; stretched, as its variant (or its
                     // assembly).
@@ -967,7 +1106,7 @@ impl Compilation {
     /// MathML Core §3.4.2, as Blink lays out under and over scripts: the children that are operators stretchy along the
     /// inline axis stretch to the widest of the others' boxes (their margins left out), or to nothing when all of them
     /// stretch; all are left as they are when a width is not known here. As Blink: third_party/blink/renderer/core/layout/mathml/math_under_over_layout_algorithm.cc @158.0.8127.100.
-    fn stretch_inline(&mut self, kids: &[ElementId], built: &[NodeId], in_flow: &[usize]) {
+    fn stretch_inline(&mut self, owner: ElementId, kids: &[ElementId], built: &[NodeId], in_flow: &[usize]) {
         let stretchy: Vec<(usize, u32, String)> =
             in_flow.iter().filter_map(|&i| self.inline_stretchy(kids, i).map(|(codepoint, text)| (i, codepoint, text))).collect();
         if stretchy.is_empty() {
@@ -988,8 +1127,8 @@ impl Compilation {
             let core = self.math_built[&mo].clone();
             let Some(font) = core.font.as_deref() else { continue };
             let k = core.font_size / font.units_per_em as f64;
-            let stretched = stretch(font, k, codepoint, target, false, 0.0, UiMathKind::Token, true, self.math_assembly_budget);
-            self.math_assembly_budget -= stretched.assembly_glyphs;
+            let stretched = stretch(font, k, codepoint, target, false, 0.0, UiMathKind::Token, true, self.math_budget_left());
+            self.hold_assembly_glyphs(owner, stretched.assembly_glyphs);
             // Its node when this pass built it (a kept one's node is the page's, which the C# would change in place).
             let node = (core.node == built[index]).then_some(core.node);
             if let Some(node) = node
@@ -1334,8 +1473,8 @@ impl Compilation {
             let k = core.font_size / font.units_per_em as f64;
             let axis = font.get(M::AxisHeight) as f64 * k;
             let half = net_max(ink_ascent - axis, ink_descent + axis);
-            let stretched = stretch(font, k, codepoint, if others.is_empty() { 0.0 } else { 2.0 * half }, true, axis, UiMathKind::Token, false, self.math_assembly_budget);
-            self.math_assembly_budget -= stretched.assembly_glyphs;
+            let stretched = stretch(font, k, codepoint, if others.is_empty() { 0.0 } else { 2.0 * half }, true, axis, UiMathKind::Token, false, self.math_budget_left());
+            self.hold_assembly_glyphs(row, stretched.assembly_glyphs);
             let (glyph, mut token) = (stretched.text, stretched.token);
             token.set(4, (font.preferred_width(font.glyph(codepoint)) as f64 * k) as f32);
             // Its node when this pass built it (a kept one's node is the page's, which the C# would change in place).
