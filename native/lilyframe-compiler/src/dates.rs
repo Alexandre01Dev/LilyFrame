@@ -517,6 +517,64 @@ fn round_down(value: i32, step: i32, base: i32) -> i32 {
 }
 
 impl DateInput {
+    /// The fields set from an element's value (as a picker sets it: yyyy-mm-dd, yyyy-mm, yyyy-Www, hh:mm, their
+    /// datetime-local), all of them empty for "" (the C# `LilyDateInput.SetFromValue`); what was typed is forgotten by
+    /// the caller (`DateTyping::forget`).
+    pub fn set_from_value(&mut self, value: &str) {
+        for f in &mut self.fields {
+            f.value = None;
+        }
+        if value.is_empty() {
+            return;
+        }
+        fn n(s: &str) -> Option<i32> {
+            (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok()).flatten()
+        }
+        let mut set = |kind: &str, v: Option<i32>| {
+            for f in self.fields.iter_mut().filter(|f| f.kind == kind) {
+                f.value = v;
+            }
+        };
+        let local = self.ty == "datetime-local";
+        let at = value.find('T').filter(|&at| at > 0 && local);
+        let date = at.map_or(value, |at| &value[..at]);
+        let time = at.map_or(value, |at| &value[at + 1..]);
+        let parts: Vec<&str> = date.split('-').collect();
+        if matches!(self.ty.as_str(), "date" | "datetime-local") && parts.len() == 3 {
+            set("year", n(parts[0]));
+            set("month", n(parts[1]));
+            set("day", n(parts[2]));
+        } else if self.ty == "month" && parts.len() == 2 {
+            set("year", n(parts[0]));
+            set("month", n(parts[1]).map(|m| m - 1));
+        } else if self.ty == "week"
+            && let Some(w) = date.find("-W").filter(|&w| w >= 4)
+        {
+            set("year", n(&date[..w]));
+            set("week", n(&date[w + 2..]));
+        }
+        let clock: Vec<&str> = time.split(':').collect();
+        if matches!(self.ty.as_str(), "time" | "datetime-local")
+            && clock.len() >= 2
+            && let Some(h) = n(clock[0])
+        {
+            let twelve = self.fields.iter().find(|f| f.kind == "hour").is_some_and(|f| f.maximum == 12);
+            let mut set = |kind: &str, v: Option<i32>| {
+                for f in self.fields.iter_mut().filter(|f| f.kind == kind) {
+                    f.value = v;
+                }
+            };
+            if twelve {
+                set("hour", Some(if h % 12 == 0 { 12 } else { h % 12 }));
+                set("ampm", Some(if h < 12 { 0 } else { 1 }));
+            } else {
+                set("hour", Some(h));
+            }
+            set("minute", n(clock[1]));
+            set("second", if clock.len() > 2 { clock[2].get(..2).map_or(Some(0), n) } else { Some(0) });
+        }
+    }
+
     /// `c` typed into field `index` at `now` seconds: Some(whether the focus moves on to the next field) when the field
     /// takes it, None when it does not.
     pub fn type_into(&mut self, typing: &mut DateTyping, index: usize, c: char, now: f64) -> Option<bool> {

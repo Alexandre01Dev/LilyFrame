@@ -1122,6 +1122,8 @@ pub struct Page {
     /// A page compiled in the process: its compilation, which restyles it for each state and window size (none for a
     /// bundle's page, whose states are its deltas).
     live: Option<crate::live::LiveStates>,
+    /// A live page's new tree, when its last restyle added or took out boxes (`take_tree_change`, `View::rebase`).
+    tree_change: Option<crate::live::TreeChange>,
 }
 
 /// What a change of states did to one node.
@@ -1225,6 +1227,7 @@ impl Page {
             applied: Vec::new(),
             has_states: bundle.meta.get("states").is_some_and(|v| v == "1"),
             live: None,
+            tree_change: None,
         })
     }
 
@@ -1246,8 +1249,24 @@ impl Page {
     /// A page compiled in the process, for a window of this size: what its media queries and viewport units restyle.
     pub fn resize(&mut self, width: f64, height: f64) -> Vec<Changed> {
         let Some(live) = self.live.as_mut() else { return Vec::new() };
-        let records = live.resize(width, height);
-        self.assign_records(records)
+        let restyled = live.resize(width, height);
+        self.take_restyled(restyled)
+    }
+
+    /// A live restyle's records assigned, or its new tree kept for the view (`take_tree_change`).
+    fn take_restyled(&mut self, restyled: crate::live::Restyled) -> Vec<Changed> {
+        match restyled {
+            crate::live::Restyled::Records(records) => self.assign_records(records),
+            crate::live::Restyled::Tree(change) => {
+                self.tree_change = Some(change);
+                Vec::new()
+            }
+        }
+    }
+
+    /// A live page's new tree, when its last restyle added or took out boxes: the view shows it (`View::rebase`).
+    pub fn take_tree_change(&mut self) -> Option<crate::live::TreeChange> {
+        self.tree_change.take()
     }
 
     /// A page compiled in the process: its compilation (its scripts' changes are compiled into it).
@@ -1272,12 +1291,13 @@ impl Page {
             let mut node = match change.records.get(&p) {
                 Some(record) => {
                     let mut fresh = Node::from_record(record).ok_or_else(|| format!("node {p}: a malformed record"))?;
-                    // What the host keeps for itself: a field's text as typed.
+                    // What the host keeps for itself: a field's text as typed, and its colour (`View::rebase` shows
+                    // them in the field's new colours); its font as restyled.
                     if let Some(k) = &kept
                         && k.text.is_some()
                         && parent.is_some_and(|q| nodes[q].field.is_some())
                     {
-                        (fresh.text, fresh.text_style) = (k.text.clone(), k.text_style.clone());
+                        (fresh.text, fresh.text_style.rgba) = (k.text.clone(), k.text_style.rgba);
                     }
                     fresh
                 }
@@ -1403,8 +1423,8 @@ impl Page {
         }
         if let Some(live) = self.live.as_mut() {
             self.key = key;
-            let records = live.apply(key.hover, key.active, key.focus);
-            return self.assign_records(records);
+            let restyled = live.apply(key.hover, key.active, key.focus);
+            return self.take_restyled(restyled);
         }
         let media = key.media.and_then(|m| self.media_slot(m));
         let lookup = |map: &Vec<i32>, node: Option<usize>| -> Option<usize> {
@@ -1457,9 +1477,14 @@ impl Page {
             // A date input's fields as the user changed them, and their texts (the host's too).
             let in_date_field = current.text.is_some()
                 && current.parent.is_some_and(|p| self.nodes[p].name.as_deref() == Some("::-webkit-datetime-edit-field"));
-            if in_field || in_date_field {
+            if in_date_field {
                 value.text = current.text.clone();
                 value.text_style = current.text_style.clone();
+            } else if in_field {
+                // Its font as restyled; its text and colour the field's (`View::restyled` shows them in the field's new
+                // colours: a field shown again by a state or a width shows its placeholder as the page compiled there).
+                value.text = current.text.clone();
+                value.text_style.rgba = current.text_style.rgba;
             }
             if current.date_input.is_some() {
                 value.date_input = current.date_input.clone();

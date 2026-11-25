@@ -924,11 +924,30 @@ pub fn compile_site(folder: &str, page: &str, options: CompileOptions) -> std::i
     Ok(compile(&html, options))
 }
 
+/// The colour scheme a host chose for the process (FrogLight's --color-scheme, as LilyFrameDesktop's): 0 the platform's,
+/// 1 light, 2 dark.
+static COLOR_SCHEME: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Answers `prefers-color-scheme` with light (`Some(false)`), dark (`Some(true)`) or the platform's (`None`) from now on,
+/// for every page the process compiles or restyles.
+pub fn set_color_scheme(dark: Option<bool>) {
+    COLOR_SCHEME.store(match dark {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    }, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The options LilyFrameDesktop compiles a site with on this machine (Windows 11: its 15 px scrollbar, 10 px thin).
-/// The platform's colour scheme as Edge reads it: the apps' theme on Windows
+/// The platform's colour scheme as Edge reads it (or the one `set_color_scheme` chose): the apps' theme on Windows
 /// (`HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme`, 0 for dark); light
 /// elsewhere or when it cannot be read (the C# `LilyColorSchemes.Platform`).
 pub fn platform_dark() -> bool {
+    match COLOR_SCHEME.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
     static DARK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *DARK.get_or_init(|| {
         #[cfg(windows)]
