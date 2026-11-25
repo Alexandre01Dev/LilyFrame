@@ -232,6 +232,14 @@ macro_rules! engine {
                         find(b"font_fallback_runs\0")
                             .map(|p| std::mem::transmute::<*mut c_void, lilyframe_host::font_fallback::RunsFn>(p)),
                     );
+                    // Emoji sequences as their face shapes them (FrogEngine-CPP lf-emoji-sequences on): the hosts' texts given
+                    // to the core with each sequence a stand-in the engine draws as the shaped cluster.
+                    lilyframe_host::clusters::install(
+                        find(b"font_shape_clusters\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, lilyframe_host::clusters::ShapeFn>(p)),
+                        find(b"font_cluster_advance\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, lilyframe_host::clusters::AdvanceFn>(p)),
+                    );
                     let engine = Engine {
                         optional,
                         $($name: {

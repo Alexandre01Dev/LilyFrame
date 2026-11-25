@@ -60,6 +60,21 @@
     renderingWanted = true;
     if (frameDue === null) frameDue = clock + 16;
   }
+  // The scroll events of the next frame (HTML's "run the scroll steps"): each target whose scroll position changed
+  // (the user's scrolling the host reports, or a script's), once however many times it moved; the document's event
+  // bubbles (to the window: window.onscroll, body onscroll), an element's does not. Before the animation frame
+  // callbacks, as Chromium dispatches them; the observers (IntersectionObserver) look again after.
+  const pendingScrolls = new Set();
+  function scrolled(target) {
+    pendingScrolls.add(target);
+    queueRenderingStep();
+  }
+  function runScrollSteps() {
+    if (!pendingScrolls.size) return;
+    const targets = [...pendingScrolls];
+    pendingScrolls.clear();
+    for (const t of targets) runTask(() => fireEvent(t, new Event('scroll', { bubbles: t === documentObject })));
+  }
   // Iframes' realms: their event loops run on this one's clock, after its own tasks.
   const childRealms = new Set();
   function nextDue() {
@@ -106,6 +121,7 @@
   function runFrame() {
     const time = frameDue;
     frameDue = null;
+    runScrollSteps();
     const callbacks = [...frameCallbacks];
     frameCallbacks.clear();
     for (const [, cb] of callbacks) runTask(() => cb(time + PAGE_TIME_OFFSET));

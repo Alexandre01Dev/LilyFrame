@@ -133,3 +133,25 @@ fn times_and_weeks_take_their_fields() {
     assert_eq!(weeks_in_year(2026), 53);
     assert_eq!(weeks_in_year(2025), 52);
 }
+
+#[test]
+fn a_pickers_value_fills_the_fields() {
+    // What a picker chose, into the fields (the C# SetFromValue): a date, a 12-hour time, nothing.
+    let mut d = date();
+    d.set_from_value("2021-03-15");
+    assert_eq!(d.value_of_fields(), "2021-03-15");
+    d.set_from_value("");
+    assert_eq!(d.value_of_fields(), "");
+    let mut t = DateInput {
+        ty: "time".into(),
+        fields: vec![field("hour", 1, 12, "--"), field("minute", 0, 59, "--"), field("ampm", 0, 1, "--")],
+        ..Default::default()
+    };
+    t.set_from_value("20:30");
+    assert_eq!(t.fields.iter().map(|f| f.value).collect::<Vec<_>>(), [Some(8), Some(30), Some(1)]);
+    t.set_from_value("00:05");
+    assert_eq!(t.fields.iter().map(|f| f.value).collect::<Vec<_>>(), [Some(12), Some(5), Some(0)]);
+    let mut w = DateInput { ty: "week".into(), fields: vec![field("week", 1, 53, "--"), field("year", 1, 275760, "----")], ..Default::default() };
+    w.set_from_value("2026-W49");
+    assert_eq!(w.fields.iter().map(|f| f.value).collect::<Vec<_>>(), [Some(49), Some(2026)]);
+}

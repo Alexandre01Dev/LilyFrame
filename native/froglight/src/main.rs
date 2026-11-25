@@ -5,6 +5,7 @@
 //!
 //!   froglight <page.lfb> [--size WxH] [--scroll y] [--capture shot.bmp [--frames n]] [--memory] [--trim on|off]
 //!             [--redraw needed|always] [--states on|off] [--scrollbar chrome|win11|win10|macos|linux|custom]
+//!             [--color-scheme light|dark|system]
 //!             [--wheel chromium|instant|<px>|<pct>%] [--tab n] [--click x,y[;x,y…]] [--wheel-at x,y,n] [--key NAME]
 //!             [--move x,y] [--hover x,y] [--press x,y] [--select-all] [--select-word-at x,y] [--select x0,y0,x1,y1]
 //!             [--edit name=text] [--type text] [--stats] [--project <folder>]
@@ -442,6 +443,16 @@ fn parse() -> Result<Args, String> {
                     [s, n] if *s > 0.0 && *n >= 1.0 => a.steps.push(Step::Pinch(*s, *n as u32, text.ends_with(",hold"))),
                     _ => return Err("--pinch scale,steps[,hold]".into()),
                 }
+            }
+            "--color-scheme" => {
+                // prefers-color-scheme: light, dark, or system (the default: the platform's, as Edge follows it).
+                let dark = match value(&mut i)?.as_str() {
+                    "light" => Some(false),
+                    "dark" => Some(true),
+                    "system" => None,
+                    _ => return Err("--color-scheme light|dark|system".into()),
+                };
+                lilyframe_host::set_color_scheme(dark);
             }
             "--scrollbar" => {
                 a.scrollbar =
