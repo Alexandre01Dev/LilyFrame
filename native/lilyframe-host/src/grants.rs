@@ -198,6 +198,86 @@ impl Grants {
     }
 }
 
+/// The most a host's declaration holds (a manifest is a few lines; a megabyte is no declaration).
+pub const MAX_DECLARATION: usize = 1 << 20;
+
+/// What a host declares for a page's world through the C ABI (`lfh_site_options.capabilities`): the JS bridge's manifest
+/// lines (`capability <name> [<word>…]`, a later line for a name replacing an earlier one, `capability <name> off`
+/// taking it away; other lines, a manifest's `dependency`, ignored as the bridge ignores them). Nothing is implied: not
+/// by the site's path, not by a manifest's folder.
+///
+/// - This host's capabilities (`NAMES`) are granted and checked here: `fs` needs its folders, each absolute and an
+///   existing folder (never a share or a device path: a page must not reach the network through a file's name); the
+///   others take no word.
+/// - The bridge's own (`net`, `storage`, the next ones) go to it as written.
+///
+/// Returns the grants and the bridge's declaration: its own lines, then `bridge_lines` (the names this host granted,
+/// without `fs`'s folders, which stay the host's). Err names what is wrong: nothing is granted then. JSON is not taken
+/// here (the bridge's other form): one form, whose every line this host reads.
+pub fn declared(text: &str) -> Result<(Grants, String), String> {
+    if text.len() > MAX_DECLARATION {
+        return Err(format!("capabilities: {} bytes (at most {MAX_DECLARATION})", text.len()));
+    }
+    let text = text.trim_start_matches('\u{feff}');
+    if text.trim_start().starts_with('{') {
+        return Err("capabilities: the manifest's lines (`capability <name> …`), not JSON".into());
+    }
+    let mut g = Grants::default();
+    let mut bridge = String::new();
+    for raw in text.split('\n') {
+        let line = raw.split('#').next().unwrap_or("").trim().trim_end_matches(';').trim();
+        let words = words(line);
+        if words.first().map(String::as_str) != Some("capability") {
+            continue;
+        }
+        let Some(name) = words.get(1) else { return Err(format!("capabilities: '{line}' names no capability")) };
+        let off = words.len() == 3 && words[2] == "off";
+        let flag = |rest: &[String]| -> Result<bool, String> {
+            if off {
+                return Ok(false);
+            }
+            if !rest.is_empty() {
+                return Err(format!("capabilities: '{line}': {name} takes no word"));
+            }
+            Ok(true)
+        };
+        match name.as_str() {
+            FS => {
+                if off {
+                    g.fs = None;
+                    continue;
+                }
+                if words.len() < 3 {
+                    return Err("capabilities: 'capability fs' needs its folders, absolute (none is implied)".into());
+                }
+                let mut roots = Vec::new();
+                for w in &words[2..] {
+                    let p = Path::new(w);
+                    if !p.is_absolute() {
+                        return Err(format!("capabilities: fs: {w} is not an absolute folder"));
+                    }
+                    let r = root(p)?;
+                    if !roots.contains(&r) {
+                        roots.push(r);
+                    }
+                }
+                g.fs = Some(roots);
+            }
+            PTY => g.pty = flag(&words[2..])?,
+            CLIPBOARD_READ => g.clipboard_read = flag(&words[2..])?,
+            CLIPBOARD_WRITE => g.clipboard_write = flag(&words[2..])?,
+            TRUSTED_BYTECODE => g.trusted_bytecode = flag(&words[2..])?,
+            OPEN_EXTERNAL => g.open_external = flag(&words[2..])?,
+            _ => {
+                bridge.push_str(line);
+                bridge.push('\n');
+            }
+        }
+    }
+    bridge.push_str(&g.bridge_lines());
+    Ok((g, bridge))
+}
+
 /// A folder as the system names it (links, junctions and short names resolved), when it is one: a granted folder.
 fn root(path: &Path) -> Result<PathBuf, String> {
     let text = path.to_string_lossy();

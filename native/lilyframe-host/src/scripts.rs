@@ -52,6 +52,8 @@ pub trait JsWorld {
     fn loads_bytecode_files(&self) -> bool {
         false
     }
+    /// `lfjs_set_budget`: how long a call may run, in milliseconds (a world that cannot say ignores it).
+    fn set_budget(&mut self, _ms: u32) {}
 }
 
 /// The page's DOM as the bundle carries it (`DOMS`).
@@ -106,6 +108,21 @@ struct HostData {
     /// Ctrl+Insert, Shift+Delete): during that call only, the clipboard is the user's to give or take.
     paste_gesture: bool,
     copy_gesture: bool,
+    /// When the user last gave this world's page a gesture (process milliseconds; 0 never): HTML's transient
+    /// activation is the page's own, not the process's (another view's gesture does not count).
+    activated: u64,
+}
+
+impl HostData {
+    /// Whether the user gave this page a gesture in the last 5 s.
+    fn activation_fresh(&self) -> bool {
+        self.activated != 0 && process_ms() - self.activated <= 5000
+    }
+
+    fn activate(&mut self) {
+        self.activated = process_ms();
+        note_user_activation();
+    }
 }
 
 /// Whether the world being called may use the clipboard now (`clipboard.read` or `clipboard.write`), as the host that
@@ -118,8 +135,8 @@ pub fn clipboard_permitted(op: &str) -> bool {
         let Some((data, _, _)) = h.as_ref() else { return false };
         let d = data.borrow();
         match op {
-            "clipboard.read" => d.paste_gesture || (d.grants.clipboard_read && user_activation_fresh()),
-            "clipboard.write" => d.copy_gesture || (d.grants.clipboard_write && user_activation_fresh()),
+            "clipboard.read" => d.paste_gesture || (d.grants.clipboard_read && d.activation_fresh()),
+            "clipboard.write" => d.copy_gesture || (d.grants.clipboard_write && d.activation_fresh()),
             _ => false,
         }
     })
@@ -326,7 +343,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let url = request.get("url").and_then(Json::str).map(str::to_owned)?;
             let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase();
             if matches!(scheme.as_str(), "http" | "https" | "mailto") {
-                if (user_activation_fresh() || data.grants.open_external) && crate::external::allowed(&url).is_some() {
+                if (data.activation_fresh() || data.grants.open_external) && crate::external::allowed(&url).is_some() {
                     data.opened.push(url);
                 } else {
                     eprintln!("navigate: {url} not opened: the user's gesture or the 'open-external' capability is needed");
@@ -360,7 +377,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // Another window: outside the app, a web or mail address only, on the user's gesture or with the
             // `open-external` capability (the bridge asks for the same); the host hands it to the system.
             let url = json::parse(arg)?.get("url")?.str()?.to_owned();
-            if (user_activation_fresh() || data.grants.open_external) && crate::external::allowed(&url).is_some() {
+            if (data.activation_fresh() || data.grants.open_external) && crate::external::allowed(&url).is_some() {
                 data.opened.push(url);
             }
             None
@@ -621,6 +638,7 @@ impl Scripts {
                 grants,
                 paste_gesture: false,
                 copy_gesture: false,
+                activated: 0,
             })),
             text_parent,
             styles,
@@ -818,7 +836,7 @@ impl Scripts {
         };
         let Some(target) = target else { return false };
         if kind == "mousedown" || kind == "pointerdown" {
-            note_user_activation();
+            self.data.borrow_mut().activate();
         }
         let buttons = if kind == "mousedown" { 1 << button } else { 0 };
         let event = format!(
@@ -884,7 +902,7 @@ impl Scripts {
     /// default action (typing in a text control, Tab…) took it: the host does nothing more with it.
     pub fn key_event(&mut self, world: &mut dyn JsWorld, view: &mut View, k: &KeyInput) -> bool {
         if k.kind == "keydown" && k.key != "Escape" {
-            note_user_activation();
+            self.data.borrow_mut().activate();
         }
         let event = format!(
             "{{\"target\":\"active\",\"type\":{},\"class\":\"keyboard\",\"bubbles\":true,\"cancelable\":true,\"init\":{{\"key\":{},\"code\":{},\"keyCode\":{},\"which\":{},\"repeat\":{},\"location\":{},\"shiftKey\":{},\"ctrlKey\":{},\"altKey\":{},\"metaKey\":{}}}}}",
@@ -949,6 +967,11 @@ impl Scripts {
         if kind != "move" && std::env::var_os("FROG_TRACE_POINTER").is_some() {
             let core = view.doc.hit_test((at.0 - view.bounds.x) as f64, (at.1 - view.bounds.y + view.scroll_y()) as f64);
             eprintln!("pointer {kind} at {at:?}: node {node:?} -> element {target:?}; core hit {core:?}; bounds {:?}", (view.bounds.x, view.bounds.y));
+        }
+        // A press is the user's gesture (HTML's activation-triggering input: a mouse or pen down), whatever the page does
+        // with it.
+        if kind == "down" {
+            self.data.borrow_mut().activate();
         }
         let target = target.map(|t| t.to_string()).unwrap_or_else(|| "\"none\"".into());
         let event = format!(

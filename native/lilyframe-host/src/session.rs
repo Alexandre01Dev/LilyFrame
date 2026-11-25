@@ -1,0 +1,371 @@
+//! A live page's session, the same for every host: the user's input given to the page's scripts first, as a browser
+//! gives it to its DOM (they may cancel it), the view getting what they did not take; and, for a host without a loop
+//! of FrogLight's, the scripts' turn before each frame (`LiveScripts`, the C ABI's `lfh_view_open_site`). FrogLight's
+//! loop calls `script_input` for each event and does the same turn in its own order (CSS events, form inputs, the
+//! viewport, the scripts' frame or their start after the view's first frame), which `LiveScripts::before_frame` repeats.
+
+use std::time::Instant;
+
+use crate::bytecode::Bytecode;
+use crate::grants::Grants;
+use crate::input::{Pointer, PointerKind, keys};
+use crate::scripts::{Dom, JsWorld, KeyInput, Scripts};
+use crate::view::{Host, View};
+
+/// How far a notch of the wheel scrolls, in CSS pixels, as the page's scripts hear it (FrogLight's and Chromium's on
+/// Windows at 100 %).
+pub const WHEEL_PIXELS: f64 = 100.0;
+
+/// The user's input, as the page's DOM gets it.
+#[derive(Clone, Copy, Debug)]
+pub enum Input {
+    /// The pointer moved there (the modifiers held).
+    Move((f32, f32), i32),
+    /// A button pressed or released there (GLFW's button: 0 left, 1 right, 2 middle).
+    Button(PointerKind, (f32, f32), u32, i32),
+    /// The wheel there, in CSS pixels down.
+    Wheel((f32, f32), f64, i32),
+    /// A key (GLFW's key, action, modifiers), the character it types when it types one, and whether it is the keyboard's
+    /// (on the user's layout; a scripted key is named by its US place).
+    Key(i32, i32, i32, Option<char>, bool),
+    /// A character typed.
+    Text(u32),
+}
+
+/// Gives the page's scripts the user's input, as a browser makes events of it (the DOM's pointer and text input,
+/// lilyframe_jsbridge 09-host.js); true when the page took it (cancelled it, or its default action did something).
+pub fn script_input(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, input: Input) -> bool {
+    match input {
+        Input::Move(at, mods) => {
+            let node = view.node_at(at.0, at.1);
+            s.pointer_input(w, view, "move", node, at, 0, mods, (0.0, 0.0))
+        }
+        Input::Button(kind, at, button, mods) => {
+            let node = view.node_at(at.0, at.1);
+            // The DOM's buttons: 0 left, 1 middle, 2 right.
+            let button = match button {
+                1 => 2,
+                2 => 1,
+                b => b,
+            };
+            let kind = if kind == PointerKind::Down { "down" } else { "up" };
+            s.pointer_input(w, view, kind, node, at, button, mods, (0.0, 0.0))
+        }
+        Input::Wheel(at, dy, mods) => {
+            let node = view.node_at(at.0, at.1);
+            // Shift turns the wheel sideways, as Chromium does.
+            let delta = if mods & keys::MOD_SHIFT != 0 { (dy, 0.0) } else { (0.0, dy) };
+            s.pointer_input(w, view, "wheel", node, at, 0, mods, delta)
+        }
+        Input::Key(key, action, mods, typed, keyboard) => {
+            let printable = keys::printable(key);
+            let (key_code, on_layout) =
+                if printable && keyboard { layout_key(key).unwrap_or((keys::key_code(key), None)) } else { (keys::key_code(key), None) };
+            let shift = mods & keys::MOD_SHIFT != 0;
+            let name = match (typed, on_layout) {
+                (Some(c), _) => c.to_string(),
+                (None, Some(c)) => {
+                    if shift {
+                        c.to_uppercase().collect()
+                    } else {
+                        c.to_lowercase().collect()
+                    }
+                }
+                _ => keys::name(key, mods),
+            };
+            let kind = if action == keys::RELEASE { "keyup" } else { "keydown" };
+            let k = KeyInput { kind, key: &name, code: keys::code(key), key_code, repeat: action == keys::REPEAT, mods };
+            s.key_event(w, view, &k)
+        }
+        Input::Text(cp) => {
+            let Some(c) = char::from_u32(cp).filter(|&c| (c as u32) >= 0x20 && c != '\u{7F}') else { return false };
+            s.text_input(w, view, &c.to_string())
+        }
+    }
+}
+
+/// A GLFW key as the DOM names it (KeyboardEvent.key), for the keys a page listens to.
+/// A printable key on the user's keyboard layout: its virtual key (KeyboardEvent.keyCode, as browsers give it on
+/// Windows) and the character it types without Shift (KeyboardEvent.key for Ctrl+A on an AZERTY keyboard is "a",
+/// though GLFW names the key by its US place, Q). GLFW's keys are places: their scan codes (set 1) on the layout.
+pub fn layout_key(key: i32) -> Option<(u32, Option<char>)> {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn MapVirtualKeyW(code: u32, map: u32) -> u32;
+        }
+        const LETTERS: [u32; 26] = [
+            0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32, 0x31, 0x18, 0x19, 0x10, 0x13, 0x1F,
+            0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C,
+        ];
+        let scan = match key {
+            k @ 65..=90 => LETTERS[(k - 65) as usize],
+            48 => 0x0B,
+            k @ 49..=57 => (k - 49 + 2) as u32,
+            39 => 0x28,
+            44 => 0x33,
+            45 => 0x0C,
+            46 => 0x34,
+            47 => 0x35,
+            59 => 0x27,
+            61 => 0x0D,
+            91 => 0x1A,
+            92 => 0x2B,
+            93 => 0x1B,
+            96 => 0x29,
+            161 | 162 => 0x56,
+            _ => return None,
+        };
+        // SAFETY: plain lookups in the current keyboard layout.
+        let vk = unsafe { MapVirtualKeyW(scan, 1) };
+        if vk == 0 {
+            return None;
+        }
+        let ch = unsafe { MapVirtualKeyW(vk, 2) };
+        // (A dead key has its top bit set: it types nothing by itself.)
+        let typed = (ch & 0x8000_0000 == 0).then(|| char::from_u32(ch & 0xFFFF)).flatten().filter(|c| !c.is_control());
+        Some((vk, typed))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = key;
+        None
+    }
+}
+
+/// A live page's scripts for a host that has no loop of FrogLight's (the C ABI): the world (none when the page has no
+/// script or the host gave no bridge), the scripts once started after the view's first frame, and what the loop keeps
+/// between frames.
+pub struct LiveScripts {
+    world: Option<Box<dyn JsWorld>>,
+    scripts: Option<Scripts>,
+    /// Given to the world when the scripts start, then given back.
+    dom: Option<Dom>,
+    bytecode: Vec<Bytecode>,
+    live: Option<crate::live::LiveSite>,
+    grants: Grants,
+    /// The viewport the scripts last heard.
+    viewport: Option<(f64, f64)>,
+    /// A key the page took: the character it types is not given to the view.
+    swallow_char: bool,
+    /// The pointer's last move, given to the page's scripts once before anything else (one per frame at most).
+    pending_move: Option<((f32, f32), i32)>,
+    /// The modifiers of the last key or button (a move's are those).
+    mods: i32,
+}
+
+impl LiveScripts {
+    /// A page's session: `world` runs its scripts (None: they do not run), what it was granted (`grants`, which its world
+    /// was declared too).
+    pub fn new(
+        world: Option<Box<dyn JsWorld>>,
+        dom: Option<Dom>,
+        bytecode: Vec<Bytecode>,
+        live: Option<crate::live::LiveSite>,
+        grants: Grants,
+    ) -> LiveScripts {
+        LiveScripts { world, scripts: None, dom, bytecode, live, grants, viewport: None, swallow_char: false, pending_move: None, mods: 0 }
+    }
+
+    /// Whether the page's scripts run (a world was made for them).
+    pub fn has_world(&self) -> bool {
+        self.world.is_some()
+    }
+
+    /// Whether they started (after the view's first frame).
+    pub fn started(&self) -> bool {
+        self.scripts.is_some()
+    }
+
+    /// What the page's world was granted.
+    pub fn grants(&self) -> &Grants {
+        &self.grants
+    }
+
+    fn input(&mut self, view: &mut View, input: Input) -> bool {
+        match (self.world.as_deref_mut(), self.scripts.as_mut()) {
+            (Some(w), Some(s)) => script_input(w, s, view, input),
+            _ => false,
+        }
+    }
+
+    /// The pointer's pending move, to the scripts now (before another input, or the frame).
+    fn flush_move(&mut self, view: &mut View) {
+        if let Some((at, mods)) = self.pending_move.take() {
+            self.input(view, Input::Move(at, mods));
+        }
+    }
+
+    /// The scripts' turn before a frame of `size` (CSS pixels), in FrogLight's order: the pointer's last move, the CSS
+    /// animations' and transitions' events, the values the user gave controls, the viewport, the timers due (or the
+    /// scripts started, once the view has drawn a frame: scripts asking for boxes get them).
+    pub fn before_frame(&mut self, view: &mut View, size: (f64, f64)) {
+        let Some(w) = self.world.as_deref_mut() else {
+            // Without scripts, nobody hears them.
+            view.take_css_events();
+            view.take_form_inputs();
+            return;
+        };
+        match self.scripts.as_mut() {
+            Some(s) => {
+                if let Some((at, mods)) = self.pending_move.take() {
+                    script_input(w, s, view, Input::Move(at, mods));
+                }
+                let events = view.take_css_events();
+                s.css_events(w, view, &events);
+                for (n, value) in view.take_form_inputs() {
+                    s.form_input(w, view, n, &value);
+                }
+                if self.viewport != Some(size) {
+                    if self.viewport.is_some() {
+                        s.viewport(w, view, size.0, size.1);
+                    }
+                    self.viewport = Some(size);
+                }
+                s.frame(w, view);
+            }
+            None if view.frames >= 1 => {
+                let Some(dom) = self.dom.take() else { return };
+                let s = Scripts::start_granted(w, view, &dom, &self.bytecode, size, self.live.take(), "", self.grants.clone());
+                w.set_budget(250);
+                // The DOM's JSON and the bytecode are in the world now: given back.
+                self.bytecode = Vec::new();
+                self.viewport = Some(size);
+                self.scripts = Some(s);
+            }
+            None => {}
+        }
+    }
+
+    /// The pointer (window coordinates in CSS pixels): `kind` as the view's, `notches` the wheel's (positive down),
+    /// `mods` GLFW's modifier bits. The page's scripts first; the view gets what they did not cancel.
+    pub fn pointer(&mut self, view: &mut View, host: &mut dyn Host, p: Pointer, mods: i32) {
+        let at = (p.x, p.y);
+        match p.kind {
+            PointerKind::Move => {
+                view.pointer(host, p);
+                self.pending_move = Some((at, self.mods));
+            }
+            PointerKind::Down | PointerKind::Up => {
+                self.mods = mods;
+                self.flush_move(view);
+                let cancelled = self.input(view, Input::Button(p.kind, at, p.button, mods));
+                // A press the page cancelled: no focus, no selection (a release always ends what the view had going).
+                if !(cancelled && p.kind == PointerKind::Down) {
+                    view.pointer(host, p);
+                }
+            }
+            PointerKind::Scroll => {
+                self.flush_move(view);
+                // A wheel the page cancelled (VS Code scrolls its lists and editors itself) does not scroll the view.
+                if !self.input(view, Input::Wheel(at, p.notches as f64 * WHEEL_PIXELS, mods)) {
+                    view.pointer(host, p);
+                }
+            }
+            _ => {
+                view.pointer(host, p);
+            }
+        }
+    }
+
+    /// A key as GLFW reports it, and the character it types when the host knows it (GLFW gives it right after the key);
+    /// true when the page took it.
+    pub fn key(&mut self, view: &mut View, host: &mut dyn Host, key: i32, action: i32, mods: i32, typed: Option<char>) -> bool {
+        self.mods = mods;
+        self.flush_move(view);
+        let taken = self.input(view, Input::Key(key, action, mods, typed, true));
+        self.swallow_char = taken && action != keys::RELEASE;
+        if !taken {
+            view.key(host, key, action, mods);
+        }
+        taken
+    }
+
+    /// A character typed (after its key): nothing when the page took the key.
+    pub fn text(&mut self, view: &mut View, host: &mut dyn Host, codepoint: u32) {
+        if std::mem::take(&mut self.swallow_char) {
+            return;
+        }
+        if !self.input(view, Input::Text(codepoint)) {
+            view.text(host, codepoint);
+        }
+    }
+
+    /// The system's theme changed: the page restyled for it, its scripts told.
+    pub fn color_scheme(&mut self, view: &mut View, dark: bool) {
+        view.set_color_scheme(dark);
+        if let Some(live) = self.live.as_mut() {
+            live.set_color_scheme(dark);
+        }
+        if let (Some(w), Some(s)) = (self.world.as_deref_mut(), self.scripts.as_mut()) {
+            s.color_scheme(w, view, dark);
+        }
+    }
+
+    /// The window changed otherwise than in size (its screen, an app's buttons): its scripts told.
+    pub fn window_changed(&mut self, view: &mut View) {
+        if let (Some(w), Some(s)) = (self.world.as_deref_mut(), self.scripts.as_mut()) {
+            s.window_changed(w, view);
+        }
+    }
+
+    /// When the scripts want their next turn (a timer), and whether their shells have output coming.
+    pub fn next_wake(&self) -> Option<Instant> {
+        self.scripts.as_ref().and_then(Scripts::next_wake)
+    }
+
+    pub fn io_pending(&self) -> bool {
+        self.scripts.as_ref().is_some_and(Scripts::io_pending)
+    }
+
+    /// Where the page asked to go since the last call.
+    pub fn take_navigation(&mut self) -> Option<String> {
+        self.scripts.as_mut().and_then(Scripts::take_navigation)
+    }
+
+    /// The addresses the page asked to open outside the app (on a gesture or with `open-external`, `external::allowed`).
+    pub fn take_opened(&mut self) -> Vec<String> {
+        self.scripts.as_mut().map(Scripts::take_opened).unwrap_or_default()
+    }
+
+    /// The site's folder, for a page compiled from one.
+    pub fn site_root(&self) -> Option<String> {
+        self.scripts.as_ref().and_then(Scripts::site_root)
+    }
+
+    /// Calls one of the page's functions by name (a test's), what it changes applied; None before the scripts start.
+    pub fn call_function(&mut self, view: &mut View, name: &str, arg: &str) -> Option<String> {
+        let (Some(w), Some(s)) = (self.world.as_deref_mut(), self.scripts.as_mut()) else { return None };
+        Some(s.call_function(w, view, name, arg))
+    }
+}
+
+/// A page of the site the page asked to go to (`location`), as the page's path in the site's folder `root` with its
+/// query or fragment: None for an address outside the site (another site or a mail is the host's rules' only, through
+/// `take_opened`), a share or a device path.
+pub fn page_in_site(url: &str, root: &str) -> Option<String> {
+    let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase();
+    if matches!(scheme.as_str(), "http" | "https" | "mailto") {
+        return None;
+    }
+    let (address, rest) = url.find(['?', '#']).map_or((url, ""), |i| url.split_at(i));
+    let path = crate::files::path_of(address).to_string_lossy().replace('\\', "/");
+    let root = root.replace('\\', "/");
+    let root = root.trim_end_matches('/');
+    if root.is_empty() || path.starts_with("//") {
+        return None;
+    }
+    let inside = path.len() > root.len()
+        && path.as_bytes()[..root.len()].eq_ignore_ascii_case(root.as_bytes())
+        && path.as_bytes()[root.len()] == b'/';
+    if !inside {
+        return None;
+    }
+    let page = path[root.len() + 1..].trim_start_matches('/');
+    // No way out of the folder by its parents.
+    if page.split('/').any(|part| part == "..") || page.is_empty() {
+        return None;
+    }
+    Some(format!("{page}{rest}"))
+}

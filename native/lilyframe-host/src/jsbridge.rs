@@ -1,0 +1,316 @@
+//! The JS bridge (`lilyframe_jsbridge`, its C ABI `lfjs_*` 1) loaded at run time from the library a host names, and its
+//! worlds as the page's scripts run in them ([`JsWorld`]). One loader for every host: FrogLight (which chooses the
+//! library by its project, `FROG_JSBRIDGE` or beside itself) and the C ABI's live pages (`lfh_view_open_site`, which
+//! takes the host's absolute path and looks for nothing). A library is opened once and kept for the process; a world
+//! is declared its capabilities before the page loads, as the bridge requires.
+//!
+//! The bridge asks its host for operations (`__lily_host(op, arg)`): they are answered by `scripts::host_op` for the
+//! view being run, except the clipboard's, which go to the host that owns the clipboard (`ClipboardOp`) only when
+//! `scripts::clipboard_permitted` says the world may, whatever the page's scripts made of the bridge's own check (E2,
+//! audit 2026-11-25). Nothing panics across the callback.
+
+use std::ffi::{CString, c_char, c_void};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+use crate::scripts::JsWorld;
+
+/// The bridge's ABI this loader speaks (`lfjs_abi_version`).
+pub const LFJS_ABI_VERSION: u32 = 1;
+/// `lfjs_new`'s flag for a world with the emulated DOM.
+const LFJS_DOM: u32 = 1;
+/// A world's script memory at most (64 MB, as both hosts give it).
+const MEMORY_LIMIT: usize = 64 << 20;
+
+type HostFn = unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_char, usize, *const c_char, usize) -> i32;
+
+/// The bridge's functions, from one library (kept for the process: a world's callbacks point into it).
+pub struct Api {
+    abi_version: unsafe extern "C" fn() -> u32,
+    new: unsafe extern "C" fn(Option<HostFn>, *mut c_void, usize, usize, u32) -> *mut c_void,
+    free: unsafe extern "C" fn(*mut c_void),
+    set_budget: unsafe extern "C" fn(*mut c_void, u32),
+    call: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char, usize) -> i32,
+    run_jobs: unsafe extern "C" fn(*mut c_void) -> i32,
+    text: unsafe extern "C" fn(*mut c_void, *mut usize) -> *const c_char,
+    error: unsafe extern "C" fn(*mut c_void, *mut usize) -> *const c_char,
+    result: unsafe extern "C" fn(*mut c_void, *const c_char, usize),
+    load_bytecode: unsafe extern "C" fn(*mut c_void, *const u8, usize) -> i32,
+    /// `lfjs_load_bytecode_file`, in bridges since the lazy function bodies (optional).
+    load_bytecode_file: Option<unsafe extern "C" fn(*mut c_void, *const c_char) -> i32>,
+    /// `lfjs_set_capabilities`, in bridges since the capabilities (optional: an older bridge grants nothing anyway).
+    set_capabilities: Option<unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> i32>,
+}
+
+/// The libraries tried, each with its functions or why it could not be used (tried once: a path that failed fails again
+/// without being loaded again).
+static LOADED: OnceLock<Mutex<Vec<(PathBuf, Result<&'static Api, String>)>>> = OnceLock::new();
+
+/// The bridge in the library at `path`: loaded the first time, its ABI checked.
+pub fn load(path: &Path) -> Result<&'static Api, String> {
+    let loaded = LOADED.get_or_init(|| Mutex::new(Vec::new()));
+    let mut loaded = loaded.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, api)) = loaded.iter().find(|(p, _)| p == path) {
+        return api.clone();
+    }
+    let api = open(path).map(|api| &*Box::leak(Box::new(api)));
+    if api.is_ok() {
+        eprintln!("scripts: the JS bridge from {}", path.display());
+    }
+    loaded.push((path.to_path_buf(), api.clone()));
+    api
+}
+
+#[cfg(windows)]
+mod os {
+    use std::ffi::c_void;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LoadLibraryW(name: *const u16) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+    }
+
+    /// The library, loaded for the process (never freed).
+    pub fn open(path: &std::path::Path) -> Result<*mut c_void, String> {
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        // SAFETY: a NUL-terminated path.
+        let module = unsafe { LoadLibraryW(wide.as_ptr()) };
+        if module.is_null() { Err(format!("cannot load {}", path.display())) } else { Ok(module) }
+    }
+
+    /// An export, by its NUL-terminated name.
+    pub fn symbol(module: *mut c_void, name: &[u8]) -> Option<*mut c_void> {
+        // SAFETY: a loaded module, a NUL-terminated name.
+        let p = unsafe { GetProcAddress(module, name.as_ptr()) };
+        (!p.is_null()).then_some(p)
+    }
+}
+
+/// macOS and Linux: dlopen (libSystem / libc: nothing to link).
+#[cfg(unix)]
+mod os {
+    use std::ffi::{CStr, CString, c_char, c_int, c_void};
+    unsafe extern "C" {
+        fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+        fn dlerror() -> *const c_char;
+    }
+    const RTLD_NOW: c_int = 0x2;
+    #[cfg(target_os = "macos")]
+    const RTLD_LOCAL: c_int = 0x4;
+    #[cfg(not(target_os = "macos"))]
+    const RTLD_LOCAL: c_int = 0;
+
+    pub fn open(path: &std::path::Path) -> Result<*mut c_void, String> {
+        use std::os::unix::ffi::OsStrExt;
+        let c = CString::new(path.as_os_str().as_bytes()).map_err(|_| format!("bad path {}", path.display()))?;
+        // SAFETY: a NUL-terminated path; the library stays loaded for the process.
+        unsafe {
+            let handle = dlopen(c.as_ptr(), RTLD_NOW | RTLD_LOCAL);
+            if handle.is_null() {
+                let why = dlerror();
+                let why = if why.is_null() { String::new() } else { CStr::from_ptr(why).to_string_lossy().into_owned() };
+                return Err(format!("cannot load {}: {why}", path.display()));
+            }
+            Ok(handle)
+        }
+    }
+
+    pub fn symbol(handle: *mut c_void, name: &[u8]) -> Option<*mut c_void> {
+        // SAFETY: a loaded library, a NUL-terminated name.
+        let p = unsafe { dlsym(handle, name.as_ptr() as *const c_char) };
+        (!p.is_null()).then_some(p)
+    }
+}
+
+#[cfg(not(any(windows, unix)))]
+mod os {
+    pub fn open(path: &std::path::Path) -> Result<*mut std::ffi::c_void, String> {
+        Err(format!("cannot load {} on this platform", path.display()))
+    }
+    pub fn symbol(_: *mut std::ffi::c_void, _: &[u8]) -> Option<*mut std::ffi::c_void> {
+        None
+    }
+}
+
+fn open(path: &Path) -> Result<Api, String> {
+    let module = os::open(path)?;
+    let sym = |name: &[u8]| os::symbol(module, name);
+    macro_rules! f {
+        ($name:literal) => {
+            // SAFETY: the export's signature is the bridge's (include/lilyframe_jsbridge.h, ABI 1, checked below).
+            unsafe {
+                std::mem::transmute::<*mut c_void, _>(
+                    sym(concat!($name, "\0").as_bytes()).ok_or_else(|| format!("{}: no {}", path.display(), $name))?,
+                )
+            }
+        };
+    }
+    let api = Api {
+        abi_version: f!("lfjs_abi_version"),
+        new: f!("lfjs_new"),
+        free: f!("lfjs_free"),
+        set_budget: f!("lfjs_set_budget"),
+        call: f!("lfjs_call"),
+        run_jobs: f!("lfjs_run_jobs"),
+        text: f!("lfjs_text"),
+        error: f!("lfjs_error"),
+        result: f!("lfjs_result"),
+        load_bytecode: f!("lfjs_load_bytecode"),
+        // SAFETY: as above (optional exports).
+        load_bytecode_file: sym(b"lfjs_load_bytecode_file\0")
+            .map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char) -> i32>(p) }),
+        set_capabilities: sym(b"lfjs_set_capabilities\0")
+            .map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> i32>(p) }),
+    };
+    // SAFETY: a function of no arguments.
+    let abi = unsafe { (api.abi_version)() };
+    if abi != LFJS_ABI_VERSION {
+        return Err(format!("{}: JS bridge ABI {abi}, not {LFJS_ABI_VERSION}", path.display()));
+    }
+    Ok(api)
+}
+
+/// The clipboard of the host that owns it, for the scripts' `clipboard.read` (the text it answers) and `clipboard.write`
+/// (its text, nothing answered): asked only once `scripts::clipboard_permitted` allowed the operation. None: not a
+/// clipboard of this host's (the view's own answer, `scripts::host_op`, is asked instead).
+pub type ClipboardOp = fn(op: &str, arg: &str) -> Option<Option<String>>;
+
+/// What a world's callback needs (owned by the world, at a fixed address for its life).
+struct Context {
+    api: &'static Api,
+    clipboard: Option<ClipboardOp>,
+}
+
+/// The bridge's call for an operation of its host's (`lfjs_host`).
+unsafe extern "C" fn host(ctx: *mut c_void, js: *mut c_void, op: *const c_char, op_len: usize, arg: *const c_char, arg_len: usize) -> i32 {
+    // Nothing unwinds into the bridge's C.
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if ctx.is_null() || js.is_null() || op.is_null() {
+            return;
+        }
+        // SAFETY: the context is the world's own (`World::open`), alive while the world is.
+        let ctx = unsafe { &*(ctx as *const Context) };
+        // SAFETY: the bridge passes valid (pointer, length) pairs for the call.
+        let text = |p: *const c_char, n: usize| unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(p.cast::<u8>(), n)).into_owned() };
+        let (op, arg) = (text(op, op_len), if arg.is_null() { String::new() } else { text(arg, arg_len) });
+        let answer = if op == "clipboard.read" || op == "clipboard.write" {
+            if !crate::scripts::clipboard_permitted(&op) {
+                None
+            } else {
+                match ctx.clipboard.and_then(|f| f(&op, &arg)) {
+                    Some(answer) => answer,
+                    None => crate::scripts::host_op(&op, &arg),
+                }
+            }
+        } else {
+            crate::scripts::host_op(&op, &arg)
+        };
+        // The envelopes the answer's markers name, given by file before the bridge reads the answer.
+        if let Some(load_file) = ctx.api.load_bytecode_file {
+            for path in crate::scripts::take_bytecode_files() {
+                if let Ok(c) = CString::new(path) {
+                    // SAFETY: a live world, a NUL-terminated path.
+                    unsafe { load_file(js, c.as_ptr()) };
+                }
+            }
+        }
+        if let Some(answer) = answer {
+            // SAFETY: a live world; the bridge copies the result.
+            unsafe { (ctx.api.result)(js, answer.as_ptr().cast(), answer.len()) };
+        }
+    }));
+    0
+}
+
+/// One isolated world of the bridge, with the emulated DOM.
+pub struct World {
+    api: &'static Api,
+    js: *mut c_void,
+    /// Boxed: its address is the callback's context for the world's life.
+    _context: Box<Context>,
+    /// The bridge refused the capabilities it was declared (malformed): the world has none of them.
+    pub capabilities_refused: bool,
+}
+
+impl World {
+    /// A world of the bridge `api`, declared `capabilities` (the bridge's JSON or manifest lines; "" for none, as an
+    /// iframe's) before the page loads, with the host's clipboard. None when the bridge cannot make one.
+    pub fn open(api: &'static Api, capabilities: &str, clipboard: Option<ClipboardOp>) -> Option<World> {
+        let mut context = Box::new(Context { api, clipboard });
+        let ctx = &mut *context as *mut Context as *mut c_void;
+        // SAFETY: the callback and its context live as long as the world; 64 MB of script memory at most.
+        let js = unsafe { (api.new)(Some(host), ctx, MEMORY_LIMIT, 0, LFJS_DOM) };
+        if js.is_null() {
+            return None;
+        }
+        let mut capabilities_refused = false;
+        if !capabilities.trim().is_empty() {
+            capabilities_refused = match api.set_capabilities {
+                // SAFETY: a live world; the text lives through the call.
+                Some(set) => (unsafe { set(js, capabilities.as_ptr().cast(), capabilities.len()) }) != 0,
+                // An older bridge grants nothing beyond the DOM.
+                None => true,
+            };
+            if capabilities_refused {
+                eprintln!("scripts: the JS bridge refused the capabilities it was declared: the page's world has none");
+            }
+        }
+        // SAFETY: a live world.
+        unsafe { (api.set_budget)(js, 5000) };
+        Some(World { api, js, _context: context, capabilities_refused })
+    }
+
+    /// How long a call may run, in milliseconds.
+    pub fn set_budget(&mut self, ms: u32) {
+        // SAFETY: a live world.
+        unsafe { (self.api.set_budget)(self.js, ms) };
+    }
+
+    fn string(&self, f: unsafe extern "C" fn(*mut c_void, *mut usize) -> *const c_char) -> String {
+        let mut n = 0usize;
+        // SAFETY: the bridge's buffer is valid until its next call.
+        let p = unsafe { f(self.js, &mut n) };
+        if p.is_null() { String::new() } else { unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(p.cast::<u8>(), n)).into_owned() } }
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        // SAFETY: the world is not used again; its context is freed after it.
+        unsafe { (self.api.free)(self.js) };
+    }
+}
+
+impl JsWorld for World {
+    fn call(&mut self, name: &str, arg: &str) -> Result<String, String> {
+        let name = CString::new(name).map_err(|e| e.to_string())?;
+        // NUL-terminated: QuickJS reads one byte past what it is given.
+        let mut buffer = Vec::with_capacity(arg.len() + 1);
+        buffer.extend_from_slice(arg.as_bytes());
+        buffer.push(0);
+        // SAFETY: both strings live through the call.
+        let status = unsafe { (self.api.call)(self.js, name.as_ptr(), buffer.as_ptr().cast(), arg.len()) };
+        if status == 0 { Ok(self.string(self.api.text)) } else { Err(self.string(self.api.error)) }
+    }
+
+    fn run_jobs(&mut self) -> Result<(), String> {
+        // SAFETY: a live world.
+        if unsafe { (self.api.run_jobs)(self.js) } < 0 { Err(self.string(self.api.error)) } else { Ok(()) }
+    }
+
+    fn load_bytecode(&mut self, envelope: &[u8]) -> bool {
+        // SAFETY: the envelope lives through the call; the bridge checks it (its version and checksum).
+        unsafe { (self.api.load_bytecode)(self.js, envelope.as_ptr(), envelope.len()) == 0 }
+    }
+
+    fn loads_bytecode_files(&self) -> bool {
+        self.api.load_bytecode_file.is_some()
+    }
+
+    fn set_budget(&mut self, ms: u32) {
+        World::set_budget(self, ms);
+    }
+}

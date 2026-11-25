@@ -871,9 +871,8 @@ fn self_test(t: &mut SelfTest, view: &lilyframe_host::view::View, title: &str, f
     }
 }
 
-/// A press or a release sent to the page's scripts too: mousedown, mouseup, and click when both were on one element.
-/// What a wheel notch scrolls, in CSS pixels (WheelEvent.deltaY, as Chromium gives it on Windows).
-const WHEEL_PIXELS: f64 = 100.0;
+/// What a wheel notch scrolls, in CSS pixels (WheelEvent.deltaY, as Chromium gives it on Windows): lilyframe-host's.
+use lilyframe_host::session::{Input, WHEEL_PIXELS};
 
 type World = Option<js::JsBridge>;
 type PageScripts = Option<lilyframe_host::scripts::Scripts>;
@@ -959,24 +958,8 @@ fn scripted_key(
     }
 }
 
-/// The user's input, as the page's DOM gets it.
-#[derive(Clone, Copy)]
-enum Input {
-    /// The pointer moved there (the modifiers held).
-    Move((f32, f32), i32),
-    /// A button pressed or released there (GLFW's button: 0 left, 1 right, 2 middle).
-    Button(PointerKind, (f32, f32), u32, i32),
-    /// The wheel there, in CSS pixels down.
-    Wheel((f32, f32), f64, i32),
-    /// A key (GLFW's key, action, modifiers), the character it types when it types one, and whether it is the keyboard's
-    /// (on the user's layout; a scripted key is named by its US place).
-    Key(i32, i32, i32, Option<char>, bool),
-    /// A character typed.
-    Text(u32),
-}
-
-/// Gives the page's scripts the user's input, as a browser makes events of it (the DOM's pointer and text input,
-/// lilyframe_jsbridge 09-host.js); true when the page took it (cancelled it, or its default action did something).
+/// Gives the page's scripts the user's input (lilyframe-host's `session::script_input`, the same the C ABI's live pages
+/// use); true when the page took it (cancelled it, or its default action did something).
 fn script_input(
     world: &mut Option<js::JsBridge>,
     scripts: &mut Option<lilyframe_host::scripts::Scripts>,
@@ -984,47 +967,7 @@ fn script_input(
     input: Input,
 ) -> bool {
     let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) else { return false };
-    match input {
-        Input::Move(at, mods) => {
-            let node = view.node_at(at.0, at.1);
-            s.pointer_input(w, view, "move", node, at, 0, mods, (0.0, 0.0))
-        }
-        Input::Button(kind, at, button, mods) => {
-            let node = view.node_at(at.0, at.1);
-            // The DOM's buttons: 0 left, 1 middle, 2 right.
-            let button = match button {
-                1 => 2,
-                2 => 1,
-                b => b,
-            };
-            let kind = if kind == PointerKind::Down { "down" } else { "up" };
-            s.pointer_input(w, view, kind, node, at, button, mods, (0.0, 0.0))
-        }
-        Input::Wheel(at, dy, mods) => {
-            let node = view.node_at(at.0, at.1);
-            // Shift turns the wheel sideways, as Chromium does.
-            let delta = if mods & keys::MOD_SHIFT != 0 { (dy, 0.0) } else { (0.0, dy) };
-            s.pointer_input(w, view, "wheel", node, at, 0, mods, delta)
-        }
-        Input::Key(key, action, mods, typed, keyboard) => {
-            let printable = keys::printable(key);
-            let (key_code, on_layout) =
-                if printable && keyboard { js::layout_key(key).unwrap_or((keys::key_code(key), None)) } else { (keys::key_code(key), None) };
-            let shift = mods & keys::MOD_SHIFT != 0;
-            let name = match (typed, on_layout) {
-                (Some(c), _) => c.to_string(),
-                (None, Some(c)) => if shift { c.to_uppercase().collect() } else { c.to_lowercase().collect() },
-                _ => keys::name(key, mods),
-            };
-            let kind = if action == keys::RELEASE { "keyup" } else { "keydown" };
-            let k = lilyframe_host::scripts::KeyInput { kind, key: &name, code: keys::code(key), key_code, repeat: action == keys::REPEAT, mods };
-            s.key_event(w, view, &k)
-        }
-        Input::Text(cp) => {
-            let Some(c) = char::from_u32(cp).filter(|&c| (c as u32) >= 0x20 && c != '\u{7F}') else { return false };
-            s.text_input(w, view, &c.to_string())
-        }
-    }
+    lilyframe_host::session::script_input(w, s, view, input)
 }
 
 fn trace(stage: &str) {

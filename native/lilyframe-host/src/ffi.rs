@@ -1,12 +1,32 @@
-//! The C ABI (`include/lilyframe_host.h`, host ABI 2): a page opened from its bundle, its frames as draw lists, its
-//! input, its cursor and its scroll, for a host in another language (the FrogEngine C# host over P/Invoke). The host
-//! hands its engine calls as a table of callbacks; everything else is the same Rust FrogLight runs.
+//! The C ABI (`include/lilyframe_host.h`, host ABI 3): a page opened from its bundle, or a site's page compiled in the
+//! process with its scripts running (`lfh_view_open_site`), its frames as draw lists, its input, its cursor, its scroll,
+//! its navigations and, shown as an installed app, its window's title bar; for a host in another language (the
+//! FrogEngine C# host over P/Invoke). The host hands its engine calls as a table of callbacks; everything else is the
+//! same Rust FrogLight runs (`session`, `scripts`, `jsbridge`).
 //!
 //! ABI 2 (plan §2.3b, H4.1): the whole draw list FrogLight's renderer reads, not only its quads: the layer marks
 //! (mask, backdrop, a layer's filter, blend mode and isolation, already in the items' fields), the frame's matrices
 //! (`lfh_view_matrices`) and filters (`lfh_view_filters`, their steps flattened into `lfh_view_filter_ops`), what the
 //! list holds (`lfh_view_frame_info`), and the host's colour glyph pages (`lfh_host.texture_is_color`).
+//!
+//! ABI 3 (H4.3): a live page. `lfh_view_open_site` takes a site's folder, a page and a size, the JS bridge's library and
+//! the capabilities the host grants the page's world, explicitly: nothing is inferred from the site's path or from a
+//! manifest beside it (C1, audit 2026-11-25); `fs`, `pty`, the clipboard's, `trusted-bytecode` and `open-external` are
+//! this library's to grant and to check (`grants.rs`), the bridge's own (`net`, `storage`) go to it as declared. The
+//! user's input reaches the page's scripts first (`session.rs`); the page's iframes run in worlds granted nothing. The
+//! host table carries its size, the iframes the host shows itself (`frame_texture`, `frame_pointer`) and reserved room
+//! (media, next); the engine's font fallback and emoji shaping are installed once (`lfh_install_engine`). An app's
+//! window: `lfh_view_app`, `lfh_view_title`, `lfh_view_title_regions`, `lfh_view_set_window` (the window controls
+//! overlay and the title bar FrogLight's `--app` shows).
+//!
+//! Every call on a view is checked before it is touched: a handle this library opened and has not freed (a freed or
+//! forged one is `LFH_INVALID_ARGUMENT`, never read), from the thread that opened it (`LFH_WRONG_THREAD`), not from
+//! inside another call on it, as a host's callback might (`LFH_BUSY`; a destroy then waits for the call's end), and not
+//! after a panic caught in it (`LFH_POISONED`: only destroy is taken).
 
+use std::cell::{Cell, UnsafeCell};
+use std::collections::HashSet;
+use std::sync::Mutex;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -14,9 +34,10 @@ use crate::draw::{DrawList, Item, Rect};
 use crate::images::ImageStore;
 use crate::input::{Pointer, PointerKind};
 use crate::scrollbar::Textures;
+use crate::session::LiveScripts;
 use crate::view::{CursorShape, Glyph, Host, ImageTexture, View};
 
-pub const HOST_ABI_VERSION: u32 = 2;
+pub const HOST_ABI_VERSION: u32 = 3;
 
 /// `lfh_frame_info.flags`: the list holds a layer (`LFH_ITEM_LAYER_BEGIN`).
 pub const LFH_FRAME_LAYERS: u32 = 1;
@@ -61,12 +82,25 @@ pub struct LfhFilterOp {
     pub dy: f32,
     pub rgba: u32,
 }
+
 pub const LFH_OK: u32 = 0;
 pub const LFH_INVALID_ARGUMENT: u32 = 1;
+/// ABI 3: the buffer is too small; the length it needs is written, nothing is taken.
+pub const LFH_BUFFER_TOO_SMALL: u32 = 2;
+pub const LFH_PANIC: u32 = 8;
+/// ABI 3: a panic was caught in an earlier call on this view: it takes nothing but `lfh_view_destroy`.
+pub const LFH_POISONED: u32 = 9;
 pub const LFH_ABI_MISMATCH: u32 = 10;
+/// ABI 3: the view is in a call already (a host's callback called it again); a destroy waits for that call's end.
+pub const LFH_BUSY: u32 = 11;
+/// ABI 3: the view belongs to another thread (its JS world is bound to the thread that opened it).
+pub const LFH_WRONG_THREAD: u32 = 12;
+/// ABI 3: set once for the process, and set already.
+pub const LFH_ALREADY_SET: u32 = 13;
 pub const LFH_OPEN_FAILED: u32 = 40;
 pub const LFH_CORE_FAILED: u32 = 41;
-pub const LFH_PANIC: u32 = 8;
+/// ABI 3: the capabilities are malformed or name what cannot be granted (`grants::declared`): nothing opened.
+pub const LFH_CAPABILITIES_REFUSED: u32 = 42;
 
 /// A glyph as the host rasterized it (`lfh_glyph`, 36 bytes).
 #[repr(C)]
@@ -80,9 +114,38 @@ pub struct LfhGlyph {
     pub uv: Rect,
 }
 
-/// The host's engine calls (`lfh_host`). Strings are NUL-terminated UTF-8, valid for the call.
+/// ABI 3: a picture the host made (`lfh_image`, 12 bytes): an iframe it shows itself.
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct LfhImage {
+    pub texture: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// ABI 3: the pointer over an iframe the host shows itself (`lfh_pointer`, 24 bytes): `kind` as `lfh_view_pointer`'s,
+/// window coordinates in CSS pixels, GLFW's button and modifier bits.
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct LfhPointer {
+    pub kind: u32,
+    pub x: f32,
+    pub y: f32,
+    pub button: u32,
+    pub notches: f32,
+    pub mods: u32,
+}
+
+/// The slots reserved in `lfh_host` (media: H4.2's video, in audit; then what comes next): NULL.
+pub const LFH_HOST_RESERVED: usize = 8;
+
+/// The host's engine calls (`lfh_host`, 136 bytes). Strings are NUL-terminated UTF-8, valid for the call. A callback may
+/// call this library again for another view; for the same view it gets `LFH_BUSY`.
 #[repr(C)]
 pub struct LfhHost {
+    /// ABI 3: `sizeof(lfh_host)`.
+    pub size: u32,
+    pub reserved0: u32,
     pub context: *mut c_void,
     /// A glyph of a font file at a pixel size: 1 with `out` written, 0 when the font has none.
     pub glyph: Option<unsafe extern "C" fn(*mut c_void, *const c_char, i32, u32, *mut LfhGlyph) -> i32>,
@@ -94,21 +157,217 @@ pub struct LfhHost {
     /// ABI 2: 1 when a glyph's texture is a colour page (an emoji's layers composed by the engine), drawn as an image at
     /// the text's alpha rather than as coverage in its colour; NULL or 0: coverage.
     pub texture_is_color: Option<unsafe extern "C" fn(*mut c_void, u32) -> i32>,
+    /// ABI 3: an iframe the host shows itself (`data-lily-webview`, a web address without a page of ours): 1 with its
+    /// picture for its content box (window coordinates, CSS pixels; `scale` the device's) written, 0 for none.
+    pub frame_texture: Option<unsafe extern "C" fn(*mut c_void, u32, *const Rect, f32, *mut LfhImage) -> i32>,
+    /// ABI 3: the pointer over such an iframe: 1 when the host's iframe took it.
+    pub frame_pointer: Option<unsafe extern "C" fn(*mut c_void, u32, *const LfhPointer) -> i32>,
+    /// NULL.
+    pub reserved: [*mut c_void; LFH_HOST_RESERVED],
 }
 
-/// A page and what it draws.
-pub struct LfhView {
+impl LfhHost {
+    /// A table with its size and no callback (a Rust host's or a test's start).
+    pub const fn new() -> LfhHost {
+        LfhHost {
+            size: size_of::<LfhHost>() as u32,
+            reserved0: 0,
+            context: std::ptr::null_mut(),
+            glyph: None,
+            texture: None,
+            clipboard_set: None,
+            clipboard_get: None,
+            texture_is_color: None,
+            frame_texture: None,
+            frame_pointer: None,
+            reserved: [std::ptr::null_mut(); LFH_HOST_RESERVED],
+        }
+    }
+}
+
+impl Default for LfhHost {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// ABI 3: the engine's text functions (`lfh_engine`, 64 bytes), FrogEngine's exports of the same names, for every view
+/// of the process: font fallback by character for the pages compiled here, emoji sequences as their face shapes them.
+#[repr(C)]
+pub struct LfhEngine {
+    /// `sizeof(lfh_engine)`.
+    pub size: u32,
+    pub reserved0: u32,
+    pub font_fallback_runs: Option<crate::font_fallback::RunsFn>,
+    pub font_shape_clusters: Option<crate::clusters::ShapeFn>,
+    pub font_cluster_advance: Option<crate::clusters::AdvanceFn>,
+    /// NULL.
+    pub reserved: [*mut c_void; 4],
+}
+
+/// `lfh_site_options.flags`: the page shown as an installed app (its manifest's display mode; with a Window Controls
+/// Overlay, the page compiled for the title bar area the window's buttons leave).
+pub const LFH_SITE_APP: u32 = 1;
+const LFH_SITE_FLAGS: u32 = LFH_SITE_APP;
+
+/// ABI 3: a site's page to open (`lfh_site_options`, 88 bytes). Strings NUL-terminated UTF-8.
+#[repr(C)]
+pub struct LfhSiteOptions {
+    /// `sizeof(lfh_site_options)`.
+    pub size: u32,
+    /// `LFH_SITE_*` bits.
+    pub flags: u32,
+    /// The site's folder, absolute.
+    pub folder: *const c_char,
+    /// The page in it (`index.html`, `docs/a.html?x=1#y`).
+    pub page: *const c_char,
+    /// The window's size in CSS pixels, which the page is compiled for (its media queries).
+    pub width: f32,
+    pub height: f32,
+    /// The JS bridge's library, an absolute path the host trusts; NULL: the page's scripts do not run.
+    pub jsbridge: *const c_char,
+    /// What the page's world is granted beyond the DOM, the JS bridge's manifest lines (`capability <name> …`), exactly
+    /// `capabilities_length` bytes; NULL or empty: nothing.
+    pub capabilities: *const c_char,
+    pub capabilities_length: u32,
+    pub reserved0: u32,
+    /// NULL.
+    pub reserved: [*mut c_void; 4],
+}
+
+/// `lfh_view_info.flags`: a site's page compiled in the process (not a bundle).
+pub const LFH_VIEW_SITE: u32 = 1;
+/// A world of the JS bridge runs the page's scripts.
+pub const LFH_VIEW_SCRIPTS: u32 = 2;
+/// They started (after the view's first frame).
+pub const LFH_VIEW_STARTED: u32 = 4;
+/// Shown as an installed app (`lfh_view_app`).
+pub const LFH_VIEW_APP: u32 = 8;
+/// The bridge refused the capabilities it was declared: the world has none.
+pub const LFH_VIEW_CAPABILITIES_REFUSED: u32 = 16;
+
+/// `lfh_view_info.granted`: what the page's world was granted (`grants.rs`).
+pub const LFH_GRANT_FS: u32 = 1;
+pub const LFH_GRANT_PTY: u32 = 2;
+pub const LFH_GRANT_CLIPBOARD_READ: u32 = 4;
+pub const LFH_GRANT_CLIPBOARD_WRITE: u32 = 8;
+pub const LFH_GRANT_TRUSTED_BYTECODE: u32 = 16;
+pub const LFH_GRANT_OPEN_EXTERNAL: u32 = 32;
+
+/// ABI 3: what a view is (`lfh_view_info`, 24 bytes).
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct LfhViewInfo {
+    pub flags: u32,
+    pub granted: u32,
+    pub node_count: u32,
+    /// Frames drawn.
+    pub frames: u32,
+    /// The size it was made for (the bundle's viewport, or the window's for a site), CSS pixels.
+    pub viewport_width: f32,
+    pub viewport_height: f32,
+}
+
+/// `lfh_app_info.flags`: the page is shown as an installed app.
+pub const LFH_APP_WINDOW: u32 = 1;
+/// With a Window Controls Overlay: the host takes its window's decorations away and gives it the title bar regions.
+pub const LFH_APP_OVERLAY: u32 = 2;
+/// The view draws the window's buttons at the end of its list (not on macOS: the system's are used).
+pub const LFH_APP_BUTTONS_DRAWN: u32 = 4;
+
+/// ABI 3: an app's window (`lfh_app_info`, 40 bytes), in CSS pixels at the last frame's width.
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct LfhAppInfo {
+    pub flags: u32,
+    /// The title bar's colour, straight 0xRRGGBBAA.
+    pub frame_rgba: u32,
+    /// The title bar area the page draws in (`env(titlebar-area-*)`); zero without the overlay.
+    pub titlebar: Rect,
+    pub button_width: f32,
+    pub button_height: f32,
+    /// The room the window's buttons take on the left (macOS) and on the right.
+    pub controls_left: f32,
+    pub controls_right: f32,
+}
+
+/// ABI 3: a region of an app's title bar (`lfh_title_region`, 20 bytes), window coordinates in CSS pixels: `kind` 0 a
+/// part the page keeps inside a drag region, 1 a drag region, 2 minimise, 3 maximise, 4 close (the engine's
+/// `window_set_title_regions` kinds).
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct LfhTitleRegion {
+    pub rect: Rect,
+    pub kind: u32,
+}
+
+/// `lfh_window_state.flags`.
+pub const LFH_WINDOW_MAXIMIZED: u32 = 1;
+pub const LFH_WINDOW_ACTIVE: u32 = 2;
+/// `screen` is given.
+pub const LFH_WINDOW_SCREEN: u32 = 4;
+
+/// ABI 3: the window as the host sees it (`lfh_window_state`, 40 bytes).
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct LfhWindowState {
+    /// `sizeof(lfh_window_state)`.
+    pub size: u32,
+    pub flags: u32,
+    /// The title bar button hovered and the one pressed (2, 3, 4; 0 for none).
+    pub hovered: u32,
+    pub pressed: u32,
+    /// The screen it is on, CSS pixels: width, height, then the work area's x, y, width, height.
+    pub screen: [f32; 6],
+}
+
+/// What a view holds.
+struct Inner {
     view: View,
     images: ImageStore,
     list: DrawList,
     /// The last frame's filters, flattened for the ABI (`lfh_view_filters`, `lfh_view_filter_ops`).
     filters: Vec<LfhFilter>,
     filter_ops: Vec<LfhFilterOp>,
+    viewport: (f64, f64),
+    /// A site's page: its scripts' session and its folder.
+    live: Option<LiveScripts>,
+    root: Option<String>,
+    capabilities_refused: bool,
+    /// A navigation or an address to open taken from the page but not yet handed over (its buffer was too small).
+    navigation: Option<String>,
+    opened: std::collections::VecDeque<String>,
 }
 
-impl LfhView {
-    fn new(view: View, images: ImageStore) -> Self {
-        Self { view, images, list: DrawList::new(), filters: Vec::new(), filter_ops: Vec::new() }
+const IDLE: u8 = 0;
+const IN_CALL: u8 = 1;
+const POISONED: u8 = 2;
+
+/// A page and what it draws, behind the checks every call makes.
+pub struct LfhView {
+    /// The thread that opened it: its JS world, its `Rc`s and its core document are that thread's.
+    thread: std::thread::ThreadId,
+    state: Cell<u8>,
+    /// Destroyed during a call on it: freed when that call ends.
+    doomed: Cell<bool>,
+    inner: UnsafeCell<Inner>,
+}
+
+impl Inner {
+    fn new(view: View, images: ImageStore, viewport: (f64, f64)) -> Inner {
+        Inner {
+            view,
+            images,
+            list: DrawList::new(),
+            filters: Vec::new(),
+            filter_ops: Vec::new(),
+            viewport,
+            live: None,
+            root: None,
+            capabilities_refused: false,
+            navigation: None,
+            opened: std::collections::VecDeque::new(),
+        }
     }
 
     /// The list's filters in the ABI's form, after a frame (the vectors kept between frames: no allocation once they
@@ -140,6 +399,183 @@ impl LfhView {
             filter_op_count: self.filter_ops.len() as u32,
         }
     }
+
+    /// What the page's scripts asked for since the last call: a page of its site to go to, addresses to open.
+    fn collect(&mut self) {
+        let Some(live) = self.live.as_mut() else { return };
+        if let Some(url) = live.take_navigation() {
+            match self.root.as_deref().and_then(|root| crate::session::page_in_site(&url, root)) {
+                Some(page) => self.navigation = Some(page),
+                None => eprintln!("lfh: navigation to {url}: not a page of the site (an address outside it opens by take_opened only)"),
+            }
+        }
+        for url in live.take_opened() {
+            // The host hands these to the system; only what `external::allowed` lets through ever reaches it.
+            if crate::external::allowed(&url).is_some() && self.opened.len() < 64 {
+                self.opened.push_back(url);
+            }
+        }
+    }
+}
+
+/// The views this library opened and has not freed, by address: a handle is checked here before it is read.
+static VIEWS: Mutex<Option<HashSet<usize>>> = Mutex::new(None);
+
+fn registered(view: *const LfhView) -> bool {
+    VIEWS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.contains(&(view as usize)))
+}
+
+/// Whether `view` is a view this library opened and has not freed (a test's check that a destroy was done).
+pub fn is_open(view: *const LfhView) -> bool {
+    !view.is_null() && registered(view)
+}
+
+/// A call on a view, entered: the view's state set back when it ends, a destroy made meanwhile done then.
+struct Call {
+    view: *const LfhView,
+}
+
+impl Call {
+    /// Enters a call on `view` when it may be called now; else the status that says why.
+    ///
+    /// # Safety
+    /// `view` is null or comes from `lfh_view_open*` and was not freed.
+    unsafe fn enter(view: *const LfhView) -> Result<Call, u32> {
+        if view.is_null() || !registered(view) {
+            return Err(LFH_INVALID_ARGUMENT);
+        }
+        // SAFETY: a registered view is alive (it leaves the registry before it is freed, on its own thread, never during a
+        // call on it); only shared references to the handle are made, its contents are behind `inner`.
+        let v = unsafe { &*view };
+        if v.thread != std::thread::current().id() {
+            return Err(LFH_WRONG_THREAD);
+        }
+        match v.state.get() {
+            IDLE => {}
+            IN_CALL => return Err(LFH_BUSY),
+            _ => return Err(LFH_POISONED),
+        }
+        v.state.set(IN_CALL);
+        Ok(Call { view })
+    }
+
+    fn handle(&self) -> &LfhView {
+        // SAFETY: the view lives until this call ends (a destroy meanwhile only marks it).
+        unsafe { &*self.view }
+    }
+
+    /// The view's contents, for this call only (no other call is in it: `enter`).
+    #[allow(clippy::mut_from_ref)]
+    fn inner(&self) -> &mut Inner {
+        // SAFETY: the state is IN_CALL, set by this call alone: no other reference to the contents exists.
+        unsafe { &mut *self.handle().inner.get() }
+    }
+
+    /// Runs `f` on the view's contents with `host` as the current host for the page's scripts' clipboard; a panic
+    /// caught poisons the view.
+    fn run<T>(&self, host: *const LfhHost, fallback: T, f: impl FnOnce(&mut Inner) -> T) -> T {
+        let previous = CURRENT_HOST.with(|h| h.replace(host));
+        let result = catch_unwind(AssertUnwindSafe(|| f(self.inner())));
+        CURRENT_HOST.with(|h| h.set(previous));
+        match result {
+            Ok(value) => value,
+            Err(_) => {
+                eprintln!("lfh: a panic was caught: the view takes no more calls but lfh_view_destroy");
+                self.handle().state.set(POISONED);
+                fallback
+            }
+        }
+    }
+}
+
+impl Drop for Call {
+    fn drop(&mut self) {
+        let v = self.handle();
+        if v.state.get() == IN_CALL {
+            v.state.set(IDLE);
+        }
+        if v.doomed.get() {
+            // SAFETY: destroyed during this call, which was the last use; the box is the one `lfh_view_open*` made.
+            free(self.view as *mut LfhView);
+        }
+    }
+}
+
+fn free(view: *mut LfhView) {
+    if let Some(set) = VIEWS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        set.remove(&(view as usize));
+    }
+    // SAFETY: the caller owns the box; a panic in the page's teardown stays here.
+    let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(view) })));
+}
+
+thread_local! {
+    /// The host table of the call being made on this thread, for the page's scripts' clipboard (`clipboard_op`).
+    static CURRENT_HOST: Cell<*const LfhHost> = const { Cell::new(std::ptr::null()) };
+}
+
+/// The page's scripts' clipboard operations, to the host of the call being made (asked only once
+/// `scripts::clipboard_permitted` allowed them, `jsbridge`).
+fn clipboard_op(op: &str, arg: &str) -> Option<Option<String>> {
+    let host = CURRENT_HOST.with(Cell::get);
+    if host.is_null() {
+        return None;
+    }
+    // SAFETY: set for the duration of a call by `Call::run`, which the host made with a valid table.
+    let host = unsafe { &*host };
+    match op {
+        "clipboard.write" => {
+            clipboard_set(host, arg);
+            Some(None)
+        }
+        "clipboard.read" => Some(Some(clipboard_get(host).unwrap_or_default())),
+        _ => None,
+    }
+}
+
+fn clipboard_set(host: &LfhHost, text: &str) {
+    if let (Some(f), Ok(t)) = (host.clipboard_set, CString::new(text.replace('\0', ""))) {
+        // SAFETY: the host promised a valid callback when it gave one; the string lives through the call.
+        unsafe { f(host.context, t.as_ptr()) }
+    }
+}
+
+fn clipboard_get(host: &LfhHost) -> Option<String> {
+    let f = host.clipboard_get?;
+    let mut buffer = vec![0u8; 4096];
+    // SAFETY: as above; the buffer has the capacity given.
+    let n = unsafe { f(host.context, buffer.as_mut_ptr().cast(), buffer.len() as u32) } as usize;
+    if n >= buffer.len() {
+        // A clipboard as large as the host says, up to 64 MB.
+        buffer = vec![0u8; n.min(64 << 20) + 1];
+        // SAFETY: as above.
+        let again = unsafe { f(host.context, buffer.as_mut_ptr().cast(), buffer.len() as u32) } as usize;
+        if again >= buffer.len() {
+            return None;
+        }
+        buffer.truncate(again);
+    } else {
+        buffer.truncate(n);
+    }
+    String::from_utf8(buffer).ok()
+}
+
+/// Checks a host table: its size, its reserved slots.
+///
+/// # Safety
+/// `host` is null or points to a table at least as large as its `size` says.
+unsafe fn host_table<'a>(host: *const LfhHost) -> Option<&'a LfhHost> {
+    if host.is_null() {
+        return None;
+    }
+    // SAFETY: as documented; the size is read before the rest.
+    let size = unsafe { std::ptr::addr_of!((*host).size).read_unaligned() };
+    if (size as usize) < size_of::<LfhHost>() {
+        return None;
+    }
+    // SAFETY: the table is as large as this library's.
+    let host = unsafe { &*host };
+    host.reserved.iter().all(|p| p.is_null()).then_some(host)
 }
 
 struct Bridge<'a> {
@@ -201,10 +637,7 @@ impl Host for Bridge<'_> {
     }
 
     fn clipboard_set(&mut self, text: &str) {
-        if let (Some(f), Ok(t)) = (self.host.clipboard_set, CString::new(text.replace('\0', ""))) {
-            // SAFETY: as above.
-            unsafe { f(self.host.context, t.as_ptr()) }
-        }
+        clipboard_set(self.host, text);
     }
 
     fn texture_is_color(&mut self, texture: u32) -> bool {
@@ -213,27 +646,144 @@ impl Host for Bridge<'_> {
     }
 
     fn clipboard_get(&mut self) -> Option<String> {
-        let f = self.host.clipboard_get?;
-        let mut buffer = vec![0u8; 4096];
-        // SAFETY: as above.
-        let n = unsafe { f(self.host.context, buffer.as_mut_ptr().cast(), buffer.len() as u32) } as usize;
-        if n >= buffer.len() {
-            buffer = vec![0u8; n + 1];
-            // SAFETY: as above.
-            unsafe { f(self.host.context, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
+        clipboard_get(self.host)
+    }
+
+    fn frame_texture(&mut self, node: usize, content: Rect, scale: f32) -> Option<ImageTexture> {
+        let f = self.host.frame_texture?;
+        let mut out = LfhImage::default();
+        // SAFETY: as above; the rectangle and the output live through the call.
+        if unsafe { f(self.host.context, node as u32, &content, scale, &mut out) } != 1 || out.texture == 0 {
+            return None;
         }
-        buffer.truncate(n.min(buffer.len()));
-        String::from_utf8(buffer).ok()
+        Some(ImageTexture { texture: out.texture, width: out.width, height: out.height })
+    }
+
+    fn frame_pointer(&mut self, node: usize, pointer: &Pointer) -> bool {
+        let Some(f) = self.host.frame_pointer else { return false };
+        let p = LfhPointer {
+            kind: pointer_kind_code(pointer.kind),
+            x: pointer.x,
+            y: pointer.y,
+            button: pointer.button,
+            notches: pointer.notches,
+            mods: pointer.shift as u32,
+        };
+        // SAFETY: as above.
+        unsafe { f(self.host.context, node as u32, &p) == 1 }
     }
 }
 
-fn guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
-    catch_unwind(AssertUnwindSafe(f)).unwrap_or(fallback)
+fn pointer_kind(kind: u32) -> Option<PointerKind> {
+    Some(match kind {
+        1 => PointerKind::Move,
+        2 => PointerKind::Down,
+        3 => PointerKind::Up,
+        4 => PointerKind::Scroll,
+        5 => PointerKind::Pixels,
+        _ => return None,
+    })
+}
+
+fn pointer_kind_code(kind: PointerKind) -> u32 {
+    match kind {
+        PointerKind::Move => 1,
+        PointerKind::Down => 2,
+        PointerKind::Up => 3,
+        PointerKind::Scroll => 4,
+        PointerKind::Pixels => 5,
+        #[allow(unreachable_patterns)]
+        _ => 0,
+    }
+}
+
+/// A NUL-terminated UTF-8 string argument; None for null or not UTF-8.
+///
+/// # Safety
+/// `p` is null or a NUL-terminated string.
+unsafe fn text<'a>(p: *const c_char) -> Option<&'a str> {
+    if p.is_null() {
+        return None;
+    }
+    // SAFETY: as documented.
+    unsafe { CStr::from_ptr(p) }.to_str().ok()
+}
+
+/// Writes `value` (UTF-8, NUL-terminated) into `buffer` when it fits, its length in bytes into `length`.
+///
+/// # Safety
+/// `buffer` has `capacity` bytes (or is null with 0); `length` is writable.
+unsafe fn give(value: &str, buffer: *mut c_char, capacity: u32, length: *mut u32) -> bool {
+    let n = value.len().min(u32::MAX as usize - 1);
+    // SAFETY: as documented.
+    unsafe { length.write(n as u32) };
+    if buffer.is_null() || (capacity as usize) < n + 1 {
+        return false;
+    }
+    // SAFETY: as documented; `n + 1` bytes fit.
+    unsafe {
+        std::ptr::copy_nonoverlapping(value.as_ptr(), buffer.cast::<u8>(), n);
+        buffer.add(n).write(0);
+    }
+    true
+}
+
+fn boxed(inner: Inner) -> *mut LfhView {
+    let view = Box::into_raw(Box::new(LfhView {
+        thread: std::thread::current().id(),
+        state: Cell::new(IDLE),
+        doomed: Cell::new(false),
+        inner: UnsafeCell::new(inner),
+    }));
+    VIEWS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashSet::new).insert(view as usize);
+    view
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn lfh_abi_version() -> u32 {
     HOST_ABI_VERSION
+}
+
+/// ABI 3: installs the engine's text functions for the process, before the first view opens. The first call counts:
+/// `LFH_ALREADY_SET` after it (or once a page was compiled without them).
+///
+/// # Safety
+/// `engine` is null or a table at least as large as its `size` says, its functions the engine's.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfh_install_engine(abi: u32, engine: *const LfhEngine) -> u32 {
+    if abi != HOST_ABI_VERSION {
+        return LFH_ABI_MISMATCH;
+    }
+    if engine.is_null() {
+        return LFH_INVALID_ARGUMENT;
+    }
+    // SAFETY: as documented; the size first.
+    let size = unsafe { std::ptr::addr_of!((*engine).size).read_unaligned() };
+    if (size as usize) < size_of::<LfhEngine>() {
+        return LFH_INVALID_ARGUMENT;
+    }
+    // SAFETY: as documented.
+    let e = unsafe { &*engine };
+    if !e.reserved.iter().all(|p| p.is_null()) {
+        return LFH_INVALID_ARGUMENT;
+    }
+    let fallback = crate::font_fallback::install(e.font_fallback_runs);
+    let clusters = crate::clusters::install(e.font_shape_clusters, e.font_cluster_advance);
+    if fallback && clusters { LFH_OK } else { LFH_ALREADY_SET }
+}
+
+/// ABI 3: prefers-color-scheme for every page the process compiles or restyles from now on: 0 the system's, 1 light, 2
+/// dark (FrogLight's --color-scheme).
+#[unsafe(no_mangle)]
+pub extern "C" fn lfh_set_color_scheme(scheme: u32) -> u32 {
+    let dark = match scheme {
+        0 => None,
+        1 => Some(false),
+        2 => Some(true),
+        _ => return LFH_INVALID_ARGUMENT,
+    };
+    crate::set_color_scheme(dark);
+    LFH_OK
 }
 
 /// Opens a bundle (`path`, NUL-terminated UTF-8). On success writes a view owned by the caller.
@@ -249,32 +799,221 @@ pub unsafe extern "C" fn lfh_view_open(abi: u32, path: *const c_char, out: *mut 
         return LFH_INVALID_ARGUMENT;
     }
     // SAFETY: checked non-null; the caller promised a C string.
-    let Ok(path) = unsafe { CStr::from_ptr(path) }.to_str() else { return LFH_INVALID_ARGUMENT };
-    guard(LFH_PANIC, || match crate::open(std::path::Path::new(path), None) {
+    let Some(path) = (unsafe { text(path) }) else { return LFH_INVALID_ARGUMENT };
+    catch_unwind(AssertUnwindSafe(|| match crate::open(std::path::Path::new(path), None) {
         Ok(opened) => {
-            let view = Box::new(LfhView::new(opened.view, ImageStore::new(opened.images)));
+            let inner = Inner::new(opened.view, ImageStore::new(opened.images), opened.viewport);
             // SAFETY: checked non-null.
-            unsafe { out.write(Box::into_raw(view)) };
+            unsafe { out.write(boxed(inner)) };
             LFH_OK
         }
         Err(e) => {
             eprintln!("lfh_view_open: {e}");
             LFH_OPEN_FAILED
         }
+    }))
+    .unwrap_or(LFH_PANIC)
+}
+
+/// ABI 3: compiles the page `options.page` of the site in `options.folder` in the process for a window of
+/// `options.width` by `options.height`, its scripts run by the JS bridge `options.jsbridge` (none without it) with the
+/// capabilities `options.capabilities` granted and nothing else; writes a view owned by the caller.
+///
+/// # Safety
+/// `options` is null or a table at least as large as its `size` says, its strings valid; `out` writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfh_view_open_site(abi: u32, options: *const LfhSiteOptions, out: *mut *mut LfhView) -> u32 {
+    if abi != HOST_ABI_VERSION {
+        return LFH_ABI_MISMATCH;
+    }
+    if options.is_null() || out.is_null() {
+        return LFH_INVALID_ARGUMENT;
+    }
+    // SAFETY: as documented; the size first.
+    let size = unsafe { std::ptr::addr_of!((*options).size).read_unaligned() };
+    if (size as usize) < size_of::<LfhSiteOptions>() {
+        return LFH_INVALID_ARGUMENT;
+    }
+    // SAFETY: as documented.
+    let o = unsafe { &*options };
+    if o.flags & !LFH_SITE_FLAGS != 0 || o.reserved0 != 0 || !o.reserved.iter().all(|p| p.is_null()) {
+        return LFH_INVALID_ARGUMENT;
+    }
+    // SAFETY: the strings are the caller's, valid for the call.
+    let (Some(folder), Some(page)) = (unsafe { text(o.folder) }, unsafe { text(o.page) }) else { return LFH_INVALID_ARGUMENT };
+    let folder_path = std::path::Path::new(folder);
+    if !folder_path.is_absolute() || page.is_empty() || page.contains('\0') {
+        return LFH_INVALID_ARGUMENT;
+    }
+    if !(o.width.is_finite() && o.height.is_finite() && o.width >= 1.0 && o.height >= 1.0 && o.width <= 16384.0 && o.height <= 16384.0) {
+        return LFH_INVALID_ARGUMENT;
+    }
+    let jsbridge = if o.jsbridge.is_null() {
+        None
+    } else {
+        // SAFETY: as above.
+        match unsafe { text(o.jsbridge) } {
+            Some(p) if std::path::Path::new(p).is_absolute() => Some(std::path::PathBuf::from(p)),
+            _ => return LFH_INVALID_ARGUMENT,
+        }
+    };
+    let declared = if o.capabilities.is_null() || o.capabilities_length == 0 {
+        ""
+    } else {
+        // SAFETY: the caller gives `capabilities_length` bytes.
+        let bytes = unsafe { std::slice::from_raw_parts(o.capabilities.cast::<u8>(), o.capabilities_length as usize) };
+        match std::str::from_utf8(bytes) {
+            Ok(t) => t,
+            Err(_) => return LFH_CAPABILITIES_REFUSED,
+        }
+    };
+    let (grants, bridge_text) = match crate::grants::declared(declared) {
+        Ok(g) => g,
+        Err(why) => {
+            eprintln!("lfh_view_open_site: {why}: nothing opened");
+            return LFH_CAPABILITIES_REFUSED;
+        }
+    };
+    let app = o.flags & LFH_SITE_APP != 0;
+    let (width, height) = (o.width as f64, o.height as f64);
+    catch_unwind(AssertUnwindSafe(|| {
+        let opened = if app {
+            crate::open_app(folder, page, width, height, None)
+        } else {
+            crate::open_site(folder, page, width, height, None)
+        };
+        let mut opened = match opened {
+            Ok(o) => o,
+            Err(e) => {
+                eprintln!("lfh_view_open_site: {e}");
+                return LFH_OPEN_FAILED;
+            }
+        };
+        let mut view = opened.view;
+        // Where the page's iframes find their pages: the site's folder and the page's.
+        let page_file = page.split(['?', '#']).next().unwrap_or(page);
+        let directory = folder_path.join(page_file).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| folder.to_owned());
+        view.frame_site = Some(crate::frames::FrameSite { root: folder.to_owned(), directory });
+        let dom = opened.dom.take();
+        let has_scripts = !opened.scripts.is_empty() || dom.as_ref().is_some_and(|d| d.has_scripts());
+        let mut refused = false;
+        let world: Option<Box<dyn crate::scripts::JsWorld>> = match (&jsbridge, has_scripts) {
+            (Some(path), true) => match crate::jsbridge::load(path) {
+                Ok(api) => {
+                    // The page's iframes: each in a world of the same bridge, granted nothing (C3).
+                    view.worlds = Some(std::rc::Rc::new(move || {
+                        crate::jsbridge::World::open(api, "", Some(clipboard_op)).map(|w| Box::new(w) as Box<dyn crate::scripts::JsWorld>)
+                    }));
+                    crate::jsbridge::World::open(api, &bridge_text, Some(clipboard_op)).map(|w| {
+                        refused = w.capabilities_refused;
+                        Box::new(w) as Box<dyn crate::scripts::JsWorld>
+                    })
+                }
+                Err(why) => {
+                    eprintln!("lfh_view_open_site: {why}: the page's scripts do not run");
+                    None
+                }
+            },
+            _ => None,
+        };
+        let live = LiveScripts::new(world, dom, std::mem::take(&mut opened.scripts), opened.live.take(), grants);
+        let mut inner = Inner::new(view, ImageStore::new(std::mem::take(&mut opened.images)), (width, height));
+        inner.live = Some(live);
+        inner.root = Some(folder.to_owned());
+        inner.capabilities_refused = refused;
+        // SAFETY: checked non-null.
+        unsafe { out.write(boxed(inner)) };
+        LFH_OK
+    }))
+    .unwrap_or(LFH_PANIC)
+}
+
+/// Frees a view: `LFH_OK`; `LFH_BUSY` when called from inside a call on it (a host's callback), freed when that call
+/// ends; `LFH_WRONG_THREAD` (not freed) from another thread than the one that opened it.
+///
+/// A handle already freed, or never opened, is `LFH_INVALID_ARGUMENT`.
+///
+/// # Safety
+/// `view` must come from `lfh_view_open*` and not be used afterwards.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfh_view_destroy(view: *mut LfhView) -> u32 {
+    if view.is_null() || !registered(view) {
+        return LFH_INVALID_ARGUMENT;
+    }
+    // SAFETY: as documented.
+    let v = unsafe { &*view };
+    if v.thread != std::thread::current().id() {
+        return LFH_WRONG_THREAD;
+    }
+    if v.state.get() == IN_CALL {
+        v.doomed.set(true);
+        return LFH_BUSY;
+    }
+    free(view);
+    LFH_OK
+}
+
+/// ABI 3: what the view is (`lfh_view_info`).
+///
+/// # Safety
+/// `view` must be valid and `out` writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfh_view_info(view: *const LfhView, out: *mut LfhViewInfo) -> u32 {
+    if out.is_null() {
+        return LFH_INVALID_ARGUMENT;
+    }
+    // SAFETY: as documented.
+    let call = match unsafe { Call::enter(view) } {
+        Ok(c) => c,
+        Err(status) => return status,
+    };
+    call.run(std::ptr::null(), LFH_PANIC, |v| {
+        let mut flags = 0;
+        let mut granted = 0;
+        if let Some(live) = &v.live {
+            flags |= LFH_VIEW_SITE;
+            if live.has_world() {
+                flags |= LFH_VIEW_SCRIPTS;
+            }
+            if live.started() {
+                flags |= LFH_VIEW_STARTED;
+            }
+            let g = live.grants();
+            for (on, bit) in [
+                (g.fs.is_some(), LFH_GRANT_FS),
+                (g.pty, LFH_GRANT_PTY),
+                (g.clipboard_read, LFH_GRANT_CLIPBOARD_READ),
+                (g.clipboard_write, LFH_GRANT_CLIPBOARD_WRITE),
+                (g.trusted_bytecode, LFH_GRANT_TRUSTED_BYTECODE),
+                (g.open_external, LFH_GRANT_OPEN_EXTERNAL),
+            ] {
+                if on {
+                    granted |= bit;
+                }
+            }
+        }
+        if v.view.app_window.is_some() {
+            flags |= LFH_VIEW_APP;
+        }
+        if v.capabilities_refused {
+            flags |= LFH_VIEW_CAPABILITIES_REFUSED;
+        }
+        let info = LfhViewInfo {
+            flags,
+            granted,
+            node_count: v.view.page.nodes.len() as u32,
+            frames: v.view.frames.min(u32::MAX as u64) as u32,
+            viewport_width: v.viewport.0 as f32,
+            viewport_height: v.viewport.1 as f32,
+        };
+        // SAFETY: as documented.
+        unsafe { out.write(info) };
+        LFH_OK
     })
 }
 
-/// # Safety
-/// `view` must come from `lfh_view_open` and not be used afterwards.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn lfh_view_destroy(view: *mut LfhView) {
-    if !view.is_null() {
-        // SAFETY: as documented.
-        drop(unsafe { Box::from_raw(view) });
-    }
-}
-
-/// Lays the page out in `x, y, w, h` and draws a frame; `lfh_view_items` and `lfh_view_clips` then hold it.
+/// Lays the page out in `x, y, w, h` and draws a frame; `lfh_view_items` and `lfh_view_clips` then hold it. A site's page
+/// has its scripts' turn first (their timers, the viewport, their start after the first frame).
 ///
 /// # Safety
 /// `view` and `host` must be valid; the counts writable.
@@ -290,14 +1029,26 @@ pub unsafe extern "C" fn lfh_view_frame(
     item_count: *mut u32,
     clip_count: *mut u32,
 ) -> u32 {
-    if view.is_null() || host.is_null() || item_count.is_null() || clip_count.is_null() {
+    if item_count.is_null() || clip_count.is_null() {
         return LFH_INVALID_ARGUMENT;
     }
     // SAFETY: as documented.
-    let (v, host) = unsafe { (&mut *view, &*host) };
-    guard(LFH_PANIC, || {
+    let Some(table) = (unsafe { host_table(host) }) else { return LFH_INVALID_ARGUMENT };
+    if ![x, y, w, h, scale].iter().all(|v| v.is_finite()) || w < 0.0 || h < 0.0 || scale <= 0.0 {
+        return LFH_INVALID_ARGUMENT;
+    }
+    // SAFETY: as documented.
+    let call = match unsafe { Call::enter(view) } {
+        Ok(c) => c,
+        Err(status) => return status,
+    };
+    call.run(host, LFH_PANIC, |v| {
+        if let Some(live) = v.live.as_mut() {
+            live.before_frame(&mut v.view, (w as f64, h as f64));
+        }
+        v.collect();
         v.list.clear();
-        let mut bridge = Bridge { host, images: &mut v.images };
+        let mut bridge = Bridge { host: table, images: &mut v.images };
         let status = match v.view.frame(&mut bridge, &mut v.list, Rect::new(x, y, w, h), scale) {
             Ok(()) => LFH_OK,
             Err(e) => {
@@ -322,12 +1073,30 @@ pub unsafe extern "C" fn lfh_view_frame(
 /// `view` must be valid and `out` writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_frame_info(view: *const LfhView, out: *mut LfhFrameInfo) -> u32 {
-    if view.is_null() || out.is_null() {
+    if out.is_null() {
         return LFH_INVALID_ARGUMENT;
     }
     // SAFETY: as documented.
-    unsafe { out.write((*view).frame_info()) };
+    let call = match unsafe { Call::enter(view) } {
+        Ok(c) => c,
+        Err(status) => return status,
+    };
+    let info = call.inner().frame_info();
+    // SAFETY: as documented.
+    unsafe { out.write(info) };
     LFH_OK
+}
+
+/// A pointer into the last frame's tables, valid until the next frame; null when the view cannot be read now.
+///
+/// # Safety
+/// `view` is null or valid.
+unsafe fn table<T>(view: *const LfhView, of: impl FnOnce(&Inner) -> *const T) -> *const T {
+    // SAFETY: as documented.
+    match unsafe { Call::enter(view) } {
+        Ok(call) => of(call.inner()),
+        Err(_) => std::ptr::null(),
+    }
 }
 
 /// ABI 2: the last frame's matrices (six floats each: `m11, m12, m21, m22, m31, m32`, a point p drawn at p·m), valid
@@ -337,11 +1106,8 @@ pub unsafe extern "C" fn lfh_view_frame_info(view: *const LfhView, out: *mut Lfh
 /// `view` must be valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_matrices(view: *const LfhView) -> *const [f32; 6] {
-    if view.is_null() {
-        return std::ptr::null();
-    }
     // SAFETY: as documented.
-    unsafe { (*view).list.matrices.as_ptr() }
+    unsafe { table(view, |v| v.list.matrices.as_ptr()) }
 }
 
 /// ABI 2: the last frame's filters (`lfh_filter`), valid until the next frame; a LAYER_BEGIN's or a BACKDROP's
@@ -351,11 +1117,8 @@ pub unsafe extern "C" fn lfh_view_matrices(view: *const LfhView) -> *const [f32;
 /// `view` must be valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_filters(view: *const LfhView) -> *const LfhFilter {
-    if view.is_null() {
-        return std::ptr::null();
-    }
     // SAFETY: as documented.
-    unsafe { (*view).filters.as_ptr() }
+    unsafe { table(view, |v| v.filters.as_ptr()) }
 }
 
 /// ABI 2: the steps of the last frame's filters (`lfh_filter_op`), one filter's after another, valid until the next
@@ -365,11 +1128,8 @@ pub unsafe extern "C" fn lfh_view_filters(view: *const LfhView) -> *const LfhFil
 /// `view` must be valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_filter_ops(view: *const LfhView) -> *const LfhFilterOp {
-    if view.is_null() {
-        return std::ptr::null();
-    }
     // SAFETY: as documented.
-    unsafe { (*view).filter_ops.as_ptr() }
+    unsafe { table(view, |v| v.filter_ops.as_ptr()) }
 }
 
 /// The last frame's items (`lfh_draw_item`, 64 bytes each), valid until the next frame.
@@ -378,11 +1138,8 @@ pub unsafe extern "C" fn lfh_view_filter_ops(view: *const LfhView) -> *const Lfh
 /// `view` must be valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_items(view: *const LfhView) -> *const Item {
-    if view.is_null() {
-        return std::ptr::null();
-    }
     // SAFETY: as documented.
-    unsafe { (*view).list.items.as_ptr() }
+    unsafe { table(view, |v| v.list.items.as_ptr()) }
 }
 
 /// The last frame's resolved clips (`lfh_rect`), valid until the next frame.
@@ -391,14 +1148,13 @@ pub unsafe extern "C" fn lfh_view_items(view: *const LfhView) -> *const Item {
 /// `view` must be valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_clips(view: *const LfhView) -> *const Rect {
-    if view.is_null() {
-        return std::ptr::null();
-    }
     // SAFETY: as documented.
-    unsafe { (*view).list.clips.as_ptr() }
+    unsafe { table(view, |v| v.list.clips.as_ptr()) }
 }
 
-/// A pointer event: kind 1 move, 2 down, 3 up, 4 wheel (`notches` positive: down).
+/// A pointer event: kind 1 move, 2 down, 3 up, 4 wheel (`notches` positive: down), 5 pixels; window coordinates in CSS
+/// pixels; GLFW's button and, ABI 3, its modifier bits (`mods`: 1 shift, 2 control, 4 alt, 8 super). A site's page has
+/// it first: what its scripts cancel does not reach the view.
 ///
 /// # Safety
 /// `view` and `host` must be valid.
@@ -411,42 +1167,75 @@ pub unsafe extern "C" fn lfh_view_pointer(
     y: f32,
     button: u32,
     notches: f32,
-    shift: u32,
+    mods: u32,
 ) -> u32 {
-    if view.is_null() || host.is_null() {
+    // SAFETY: as documented.
+    let Some(table) = (unsafe { host_table(host) }) else { return LFH_INVALID_ARGUMENT };
+    let Some(kind) = pointer_kind(kind) else { return LFH_INVALID_ARGUMENT };
+    if !(x.is_finite() && y.is_finite() && notches.is_finite()) || button > 7 {
         return LFH_INVALID_ARGUMENT;
     }
-    let kind = match kind {
-        1 => PointerKind::Move,
-        2 => PointerKind::Down,
-        3 => PointerKind::Up,
-        4 => PointerKind::Scroll,
-        5 => PointerKind::Pixels,
-        _ => return LFH_INVALID_ARGUMENT,
-    };
     // SAFETY: as documented.
-    let (v, host) = unsafe { (&mut *view, &*host) };
-    guard(LFH_PANIC, || {
-        let mut bridge = Bridge { host, images: &mut v.images };
-        v.view.pointer(&mut bridge, Pointer { kind, x, y, button, notches, shift: shift != 0 });
+    let call = match unsafe { Call::enter(view) } {
+        Ok(c) => c,
+        Err(status) => return status,
+    };
+    call.run(host, LFH_PANIC, |v| {
+        let mods = (mods & 0x3F) as i32;
+        let p = Pointer { kind, x, y, button, notches, shift: mods & crate::keys::MOD_SHIFT != 0 };
+        let mut bridge = Bridge { host: table, images: &mut v.images };
+        match v.live.as_mut() {
+            Some(live) => live.pointer(&mut v.view, &mut bridge, p, mods),
+            None => {
+                v.view.pointer(&mut bridge, p);
+            }
+        }
+        v.collect();
         LFH_OK
     })
 }
 
-/// A key as GLFW reports it: key code, action (0 release, 1 press, 2 repeat), modifier bits.
+/// A key as GLFW reports it: key code, action (0 release, 1 press, 2 repeat), modifier bits; ABI 3: the character it
+/// types when the host knows it (GLFW gives it right after the key; 0 for none), and `taken` (may be null) set to 1 when
+/// the page's scripts took it (its character, given next by `lfh_view_text`, is then not typed).
 ///
 /// # Safety
-/// `view` and `host` must be valid.
+/// `view` and `host` must be valid; `taken` null or writable.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lfh_view_key(view: *mut LfhView, host: *const LfhHost, key: i32, action: i32, mods: i32) -> u32 {
-    if view.is_null() || host.is_null() {
+pub unsafe extern "C" fn lfh_view_key(
+    view: *mut LfhView,
+    host: *const LfhHost,
+    key: i32,
+    action: i32,
+    mods: i32,
+    typed: u32,
+    taken: *mut u32,
+) -> u32 {
+    // SAFETY: as documented.
+    let Some(table) = (unsafe { host_table(host) }) else { return LFH_INVALID_ARGUMENT };
+    if !(0..=2).contains(&action) {
         return LFH_INVALID_ARGUMENT;
     }
+    let typed = if typed == 0 { None } else { char::from_u32(typed).filter(|c| !c.is_control()) };
     // SAFETY: as documented.
-    let (v, host) = unsafe { (&mut *view, &*host) };
-    guard(LFH_PANIC, || {
-        let mut bridge = Bridge { host, images: &mut v.images };
-        v.view.key(&mut bridge, key, action, mods);
+    let call = match unsafe { Call::enter(view) } {
+        Ok(c) => c,
+        Err(status) => return status,
+    };
+    call.run(host, LFH_PANIC, |v| {
+        let mut bridge = Bridge { host: table, images: &mut v.images };
+        let took = match v.live.as_mut() {
+            Some(live) => live.key(&mut v.view, &mut bridge, key, action, mods & 0x3F, typed),
+            None => {
+                v.view.key(&mut bridge, key, action, mods & 0x3F);
+                false
+            }
+        };
+        v.collect();
+        if !taken.is_null() {
+            // SAFETY: as documented.
+            unsafe { taken.write(took as u32) };
+        }
         LFH_OK
     })
 }
@@ -457,14 +1246,47 @@ pub unsafe extern "C" fn lfh_view_key(view: *mut LfhView, host: *const LfhHost, 
 /// `view` and `host` must be valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_text(view: *mut LfhView, host: *const LfhHost, codepoint: u32) -> u32 {
-    if view.is_null() || host.is_null() {
+    // SAFETY: as documented.
+    let Some(table) = (unsafe { host_table(host) }) else { return LFH_INVALID_ARGUMENT };
+    if char::from_u32(codepoint).is_none() {
         return LFH_INVALID_ARGUMENT;
     }
     // SAFETY: as documented.
-    let (v, host) = unsafe { (&mut *view, &*host) };
-    guard(LFH_PANIC, || {
-        let mut bridge = Bridge { host, images: &mut v.images };
-        v.view.text(&mut bridge, codepoint);
+    let call = match unsafe { Call::enter(view) } {
+        Ok(c) => c,
+        Err(status) => return status,
+    };
+    call.run(host, LFH_PANIC, |v| {
+        let mut bridge = Bridge { host: table, images: &mut v.images };
+        match v.live.as_mut() {
+            Some(live) => live.text(&mut v.view, &mut bridge, codepoint),
+            None => v.view.text(&mut bridge, codepoint),
+        }
+        v.collect();
+        LFH_OK
+    })
+}
+
+/// ABI 3: the system's theme changed: the page restyled for its prefers-color-scheme queries, its scripts told.
+///
+/// # Safety
+/// `view` and `host` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfh_view_set_color_scheme(view: *mut LfhView, host: *const LfhHost, dark: u32) -> u32 {
+    // SAFETY: as documented.
+    if unsafe { host_table(host) }.is_none() {
+        return LFH_INVALID_ARGUMENT;
+    }
+    // SAFETY: as documented.
+    let call = match unsafe { Call::enter(view) } {
+        Ok(c) => c,
+        Err(status) => return status,
+    };
+    call.run(host, LFH_PANIC, |v| {
+        match v.live.as_mut() {
+            Some(live) => live.color_scheme(&mut v.view, dark != 0),
+            None => v.view.set_color_scheme(dark != 0),
+        }
         LFH_OK
     })
 }
@@ -475,56 +1297,252 @@ pub unsafe extern "C" fn lfh_view_text(view: *mut LfhView, host: *const LfhHost,
 /// `view` must be valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_cursor(view: *const LfhView) -> u32 {
-    if view.is_null() {
-        return 0;
-    }
     // SAFETY: as documented.
-    match unsafe { (*view).view.cursor } {
+    let Ok(call) = (unsafe { Call::enter(view) }) else { return 0 };
+    match call.inner().view.cursor {
         CursorShape::Default => 0,
         CursorShape::Keyword(k) => k as u32 + 1,
     }
 }
 
 /// Whether the view must be drawn again although nothing happened (1), and in how many seconds it wants its next
-/// frame at the latest (`wake`, negative for never).
+/// frame at the latest (`wake`, negative for never): its animations', its iframes' and, ABI 3, its scripts' timers.
 ///
 /// # Safety
 /// `view` must be valid; `wake` writable or null.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_animating(view: *const LfhView, wake: *mut f64) -> u32 {
-    if view.is_null() {
-        return 0;
-    }
     // SAFETY: as documented.
-    let v = unsafe { &*view };
+    let Ok(call) = (unsafe { Call::enter(view) }) else { return 0 };
+    let v = call.inner();
+    let scripts = v.live.as_ref().and_then(LiveScripts::next_wake);
+    let at = match (v.view.wake_at(), scripts) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
     if !wake.is_null() {
-        let seconds =
-            v.view.wake_at().map(|t| t.saturating_duration_since(std::time::Instant::now()).as_secs_f64()).unwrap_or(-1.0);
+        let seconds = at.map(|t| t.saturating_duration_since(std::time::Instant::now()).as_secs_f64()).unwrap_or(-1.0);
         // SAFETY: as documented.
         unsafe { wake.write(seconds) };
     }
-    v.view.animating() as u32
+    (v.view.animating() || v.live.as_ref().is_some_and(LiveScripts::io_pending)) as u32
 }
 
 /// # Safety
 /// `view` must be valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_scroll_y(view: *const LfhView) -> f32 {
-    if view.is_null() {
-        return 0.0;
-    }
     // SAFETY: as documented.
-    unsafe { (*view).view.scroll_y() }
+    let Ok(call) = (unsafe { Call::enter(view) }) else { return 0.0 };
+    call.inner().view.scroll_y()
 }
 
 /// # Safety
 /// `view` must be valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfh_view_set_scroll_y(view: *mut LfhView, y: f32) {
-    if !view.is_null() {
-        // SAFETY: as documented.
-        unsafe { (*view).view.set_scroll_y(y) }
+    if !y.is_finite() {
+        return;
     }
+    // SAFETY: as documented.
+    if let Ok(call) = unsafe { Call::enter(view) } {
+        call.run(std::ptr::null(), (), |v| v.view.set_scroll_y(y));
+    }
+}
+
+/// ABI 3: the page of its site the page asked to go to (`location`), its path in the site's folder with its query or
+/// fragment, for the host to open in its place (`lfh_view_open_site` with the same folder): `length` 0 when none. An
+/// address outside the site never comes here.
+///
+/// # Safety
+/// `view` must be valid; `buffer` has `capacity` bytes (or is null with 0); `length` writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfh_view_take_navigation(view: *mut LfhView, buffer: *mut c_char, capacity: u32, length: *mut u32) -> u32 {
+    if length.is_null() {
+        return LFH_INVALID_ARGUMENT;
+    }
+    // SAFETY: as documented.
+    let call = match unsafe { Call::enter(view) } {
+        Ok(c) => c,
+        Err(status) => return status,
+    };
+    let v = call.inner();
+    let Some(page) = v.navigation.as_deref() else {
+        // SAFETY: as documented.
+        unsafe { length.write(0) };
+        return LFH_OK;
+    };
+    // SAFETY: as documented.
+    if unsafe { give(page, buffer, capacity, length) } {
+        v.navigation = None;
+        LFH_OK
+    } else {
+        LFH_BUFFER_TOO_SMALL
+    }
+}
+
+/// ABI 3: the next address the page asked to open outside the app (a web or mail address, on the user's gesture or with
+/// `open-external`; only http, https and mailto ever), for the host to hand the system: `length` 0 when none.
+///
+/// # Safety
+/// As `lfh_view_take_navigation`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfh_view_take_opened(view: *mut LfhView, buffer: *mut c_char, capacity: u32, length: *mut u32) -> u32 {
+    if length.is_null() {
+        return LFH_INVALID_ARGUMENT;
+    }
+    // SAFETY: as documented.
+    let call = match unsafe { Call::enter(view) } {
+        Ok(c) => c,
+        Err(status) => return status,
+    };
+    let v = call.inner();
+    let Some(url) = v.opened.front() else {
+        // SAFETY: as documented.
+        unsafe { length.write(0) };
+        return LFH_OK;
+    };
+    // SAFETY: as documented.
+    if unsafe { give(url, buffer, capacity, length) } {
+        v.opened.pop_front();
+        LFH_OK
+    } else {
+        LFH_BUFFER_TOO_SMALL
+    }
+}
+
+/// ABI 3: the window's title: the page's (`document.title`, as a title bar may show it), else an app's name; `length` 0
+/// when it has none.
+///
+/// # Safety
+/// As `lfh_view_take_navigation`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfh_view_title(view: *const LfhView, buffer: *mut c_char, capacity: u32, length: *mut u32) -> u32 {
+    if length.is_null() {
+        return LFH_INVALID_ARGUMENT;
+    }
+    // SAFETY: as documented.
+    let call = match unsafe { Call::enter(view) } {
+        Ok(c) => c,
+        Err(status) => return status,
+    };
+    let v = &call.inner().view;
+    let title = v
+        .document_title
+        .clone()
+        .filter(|t| !t.trim().is_empty())
+        .or_else(|| v.app_window.as_ref().and_then(|a| a.manifest.name.as_deref().map(crate::app_window::window_title)))
+        .unwrap_or_default();
+    // SAFETY: as documented.
+    if unsafe { give(&title, buffer, capacity, length) } || title.is_empty() { LFH_OK } else { LFH_BUFFER_TOO_SMALL }
+}
+
+/// ABI 3: an app's window (`lfh_app_info`): flags 0 for a page not shown as an app.
+///
+/// # Safety
+/// `view` must be valid and `out` writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfh_view_app(view: *const LfhView, out: *mut LfhAppInfo) -> u32 {
+    if out.is_null() {
+        return LFH_INVALID_ARGUMENT;
+    }
+    // SAFETY: as documented.
+    let call = match unsafe { Call::enter(view) } {
+        Ok(c) => c,
+        Err(status) => return status,
+    };
+    let v = &call.inner().view;
+    let mut info = LfhAppInfo::default();
+    if let Some(app) = &v.app_window {
+        info.flags = LFH_APP_WINDOW;
+        info.frame_rgba = app.frame_rgba();
+        if let Some(c) = app.controls {
+            info.flags |= LFH_APP_OVERLAY | if c.drawn { LFH_APP_BUTTONS_DRAWN } else { 0 };
+            info.titlebar = app.titlebar_rect(v.bounds.w).unwrap_or_default();
+            (info.button_width, info.button_height, info.controls_left, info.controls_right) = (c.button_width, c.height, c.left, c.right);
+        }
+    }
+    // SAFETY: as documented.
+    unsafe { out.write(info) };
+    LFH_OK
+}
+
+/// ABI 3: an app's title bar regions (`lfh_title_region`), the page's then the buttons', at the last frame's width:
+/// `count` written; `LFH_BUFFER_TOO_SMALL` when more than `capacity` (none written then). None without the overlay.
+///
+/// # Safety
+/// `view` must be valid; `regions` has `capacity` entries (or is null with 0); `count` writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfh_view_title_regions(view: *const LfhView, regions: *mut LfhTitleRegion, capacity: u32, count: *mut u32) -> u32 {
+    if count.is_null() {
+        return LFH_INVALID_ARGUMENT;
+    }
+    // SAFETY: as documented.
+    let call = match unsafe { Call::enter(view) } {
+        Ok(c) => c,
+        Err(status) => return status,
+    };
+    call.run(std::ptr::null(), LFH_PANIC, |v| {
+        let list = v.view.app_window.as_ref().map(|a| a.title_regions(&v.view)).unwrap_or_default();
+        // SAFETY: as documented.
+        unsafe { count.write(list.len() as u32) };
+        if list.is_empty() {
+            return LFH_OK;
+        }
+        if regions.is_null() || (capacity as usize) < list.len() {
+            return LFH_BUFFER_TOO_SMALL;
+        }
+        for (i, r) in list.iter().enumerate() {
+            // SAFETY: `capacity` entries, checked.
+            unsafe { regions.add(i).write(LfhTitleRegion { rect: r.rect, kind: r.kind as u32 }) };
+        }
+        LFH_OK
+    })
+}
+
+/// ABI 3: the window as the host sees it (`lfh_window_state`): an app's buttons' states, maximised, focused, and the
+/// screen it is on; its scripts told when that changes what they hear (the screen).
+///
+/// # Safety
+/// `view` and `host` must be valid; `state` a table at least as large as its `size` says.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfh_view_set_window(view: *mut LfhView, host: *const LfhHost, state: *const LfhWindowState) -> u32 {
+    // SAFETY: as documented.
+    if unsafe { host_table(host) }.is_none() || state.is_null() {
+        return LFH_INVALID_ARGUMENT;
+    }
+    // SAFETY: as documented; the size first.
+    let size = unsafe { std::ptr::addr_of!((*state).size).read_unaligned() };
+    if (size as usize) < size_of::<LfhWindowState>() {
+        return LFH_INVALID_ARGUMENT;
+    }
+    // SAFETY: as documented.
+    let s = unsafe { *state };
+    let screen_given = s.flags & LFH_WINDOW_SCREEN != 0;
+    if screen_given && !s.screen.iter().all(|v| v.is_finite() && (0.0..=1.0e6).contains(&v.abs())) {
+        return LFH_INVALID_ARGUMENT;
+    }
+    // SAFETY: as documented.
+    let call = match unsafe { Call::enter(view) } {
+        Ok(c) => c,
+        Err(status) => return status,
+    };
+    call.run(host, LFH_PANIC, |v| {
+        let button = |b: u32| if (2..=4).contains(&b) { b as u8 } else { 0 };
+        if let Some(app) = v.view.app_window.as_mut() {
+            (app.hovered, app.pressed) = (button(s.hovered), button(s.pressed));
+            app.maximized = s.flags & LFH_WINDOW_MAXIMIZED != 0;
+            app.active = s.flags & LFH_WINDOW_ACTIVE != 0;
+        }
+        let screen = screen_given.then_some(s.screen);
+        if screen.is_some() && screen != v.view.screen {
+            v.view.screen = screen;
+            if let Some(live) = v.live.as_mut() {
+                live.window_changed(&mut v.view);
+            }
+        }
+        LFH_OK
+    })
 }
 
 const _: () = {
@@ -535,4 +1553,47 @@ const _: () = {
     assert!(size_of::<LfhFilter>() == 8);
     assert!(size_of::<LfhFilterOp>() == 68);
     assert!(size_of::<[f32; 6]>() == 24);
+    assert!(size_of::<LfhImage>() == 12);
+    assert!(size_of::<LfhPointer>() == 24);
+    assert!(size_of::<LfhHost>() == 136);
+    assert!(size_of::<LfhEngine>() == 64);
+    assert!(size_of::<LfhSiteOptions>() == 88);
+    assert!(size_of::<LfhViewInfo>() == 24);
+    assert!(size_of::<LfhAppInfo>() == 40);
+    assert!(size_of::<LfhTitleRegion>() == 20);
+    assert!(size_of::<LfhWindowState>() == 40);
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A panic caught in a call poisons the view: it takes nothing more but destroy, which frees it.
+    #[test]
+    fn a_panic_poisons_the_view_and_only_destroy_is_taken() {
+        if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("lfh-poison-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "<p>p</p>").unwrap();
+        let opened = crate::open_site(&dir.to_string_lossy(), "index.html", 300.0, 200.0, None).unwrap();
+        let view = boxed(Inner::new(opened.view, ImageStore::new(opened.images), (300.0, 200.0)));
+        // SAFETY: a view of this test's, called on its thread.
+        unsafe {
+            let call = Call::enter(view).unwrap();
+            assert_eq!(call.run(std::ptr::null(), LFH_PANIC, |_| -> u32 { panic!("a bug in a page's call") }), LFH_PANIC);
+            drop(call);
+            let mut info = LfhViewInfo::default();
+            assert_eq!(lfh_view_info(view, &mut info), LFH_POISONED);
+            let host = LfhHost::new();
+            let (mut items, mut clips) = (0, 0);
+            assert_eq!(lfh_view_frame(view, &host, 0.0, 0.0, 300.0, 200.0, 1.0, &mut items, &mut clips), LFH_POISONED);
+            assert!(lfh_view_items(view).is_null());
+            assert_eq!(lfh_view_destroy(view), LFH_OK);
+            assert!(!is_open(view));
+            assert_eq!(lfh_view_destroy(view), LFH_INVALID_ARGUMENT, "a freed handle is refused, never read");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

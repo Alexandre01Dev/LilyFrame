@@ -54,7 +54,7 @@ public sealed unsafe partial class RustHostView
         {
             return;
         }
-        _destroy(_view);
+        _ = _destroy(_view);
         _view = IntPtr.Zero;
         NativeLibrary.Free(_module);
     }
