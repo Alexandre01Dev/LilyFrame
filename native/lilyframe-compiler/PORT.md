@@ -41,7 +41,28 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyMathFont.cs` (OpenType MATH) | `math_font.rs` | ported |
 | `LilyMathOperators.cs`, `.Data.cs` | `math_operators.rs`, `math_operators_data.rs` (generated from the same measurements, `gen-operators.js`) | ported |
 
-## Checked (at 7cbbc082: MathML Core, document ABI 42)
+## Checked (with the C# host's `lf-lily-host-gaps`: a table's anonymous objects, broken images, phrasing defaults)
+
+- White space alone directly in a table, a row group or a row (`build::table_white_space`): no box unless a text is
+  before it, floats, absolutes and hidden boxes passed over, a line break counting where breaks are kept; the texts of
+  an element that has only texts dropped up to the first other one. As Edge 158 on 30 measured cases (CSS2
+  table-anonymous-objects-201/-202), white-space: pre included.
+- What is no part of a table in a table or a row group (`build::anonymous_rows`): into the anonymous row open before it,
+  as Blink's LayoutTable adds a child; a row, a group, a caption or a column ends it; hidden and absolute boxes open
+  none. A table holding no part of a table keeps its content (the core's anonymous cell). Wikipedia's figures (an image
+  beside a `table-caption`) were 0 by 0 in a table as wide as its caption.
+- A broken image (`compute::fallback_image`): no address, or one this host does not reach, never `loading="lazy"`; with
+  both sizes (or a ratio and one) and no alt a replaced box as before, else an inline box: empty (an inline-block of no
+  size) or `#broken-image-icon` (16 by 16, an inline-block on the text's bottom) and its alt (else title).
+- The browser's sheet (`ua.rs`): italics, small/big/sub/sup, u/ins/s/strike/del/abbr[title], as Chromium's html.css.
+- `examples/compile_site --oracle` warns when it has no per-character fallback (no `FROG_ENGINE`): fx-media-queries'
+  " ▾" was one text here and a run box in the C# for that alone (553 nodes against 568); with the engine both split it
+  as Edge does (Segoe UI Semibold, then Cambria Math), NODE, STAT and MDIA identical.
+- Tests: `tests/table_anonymous_objects.rs`, `tests/broken_images.rs`, `tests/ua_phrasing.rs` (the C#
+  AnonymousTableTests, BrokenImageTests, UserAgentPhrasingTests). `examples/restyle_props` on 171 pages: no tree
+  differs, the 33 hidden fields as before.
+
+## Checked before (at 7cbbc082: MathML Core, document ABI 42)
 
 - MathML Core (lf-lily-mathml 784065a2 to 7cbbc082): `math` and its MathML descendants are MathML boxes
   (`UiDisplay::Math`, `InlineMath`: display `math`, `inline math`, `block math`, blockified to block math) laid out by
