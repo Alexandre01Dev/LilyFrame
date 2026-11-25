@@ -285,6 +285,11 @@ struct Counting<'a, S: PaintSink> {
     counts: PaintCounts,
     clips: usize,
     shift: Map,
+    /// The column rules the display list may still draw: the document's live nodes and one container's most columns
+    /// (`Multicol::MAX_COUNT`), for the whole list. A container's columns are as many as its content fills, and since
+    /// step 2a an empty block cut into 65 535 columns fills them alone: without this, 5 000 containers of one such block
+    /// would draw 3e8 rules. Within it the display list stays as large as the document (audit of ABI 44, A1).
+    rules: usize,
 }
 
 impl<S: PaintSink> Counting<'_, S> {
@@ -492,6 +497,7 @@ impl UiDocument {
                 counts: PaintCounts::default(),
                 clips: 0,
                 shift: Map::IDENTITY,
+                rules: self.live_count.saturating_add(crate::flex::Multicol::MAX_COUNT as usize),
             },
             frames: [NO_FRAME; DEPTH],
             pending: [(0, false, Map::IDENTITY); DEPTH],
@@ -784,8 +790,11 @@ impl UiDocument {
         }
         let rtl = style.layout.text_direction == crate::flex::Direction::Rtl;
         let used = self.slots[slot as usize].node.map_or(0, |node| node.columns);
+        // Within the list's budget (`Counting::rules`): past it, a container draws its first rules only.
+        let rules = usize::from(used.saturating_sub(1)).min(out.rules);
+        out.rules -= rules;
         let node = self.id_of(slot);
-        for gap_index in 1..used {
+        for gap_index in 1..=rules as u16 {
             let middle = f64::from(gap_index) * pitch - columns.gap / 2.0;
             let x = if rtl { content.x + width - middle } else { content.x + middle };
             out.command(PaintCommand::ColumnRule {

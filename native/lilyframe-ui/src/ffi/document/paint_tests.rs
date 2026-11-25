@@ -1906,3 +1906,49 @@ fn abi44_seeded_split_paragraphs_never_panic_across_the_abi() {
     }
     assert!(laid_out > 80 && split > 20, "{laid_out} {split}");
 }
+
+/// ABI 44 step 2a security: the column rules of the whole display list stay within the document's size. 2 000
+/// containers of 65 535 columns, each holding one empty block 1e5 high cut into all of them, would draw 1.3e8 rules (one
+/// per gap of each); the list draws at most the live nodes plus 65 535 of them, the first containers' (`Counting::rules`).
+#[test]
+fn abi44_column_rules_stay_within_the_documents_size() {
+    use crate::flex::Multicol;
+    let mut doc = Doc::new();
+    doc.inserted.resize(10_000, RawNodeId::default());
+    doc.commands.resize(16_384, RawSceneCommand::default());
+    doc.paint.resize(160_000, RawPaintCommand::default());
+    let mut root = sized(1024.0, 0.0);
+    root.layout.display = flex::Display::Block;
+    root.layout.height = Length::Auto;
+    let mut operations = vec![insert(None, &root)];
+    for _ in 0..2_000 {
+        let mut container = sized(1024.0, 0.0);
+        container.layout.display = flex::Display::Block;
+        container.layout.height = Length::Auto;
+        container.layout.column_gap = Length::Points(0.0);
+        container.layout.position = crate::flex::Position::Static;
+        let mut operation = insert(Some(0), &container);
+        operation.extras = extras::MULTICOL;
+        operation.multicol = RawMulticol { column_count: Multicol::MAX_COUNT, column_width: 0.0, ..columns_record() };
+        let at = operations.len() as u32;
+        operations.push(operation);
+        let mut block = sized(0.0, 1e5);
+        block.layout.display = flex::Display::Block;
+        block.layout.width = Length::Auto;
+        block.layout.position = crate::flex::Position::Static;
+        operations.push(insert(Some(at), &block));
+    }
+    let started = std::time::Instant::now();
+    let (status, _) = doc.apply(&operations, b"");
+    assert!(status == OK || status == GEOMETRY_LIMIT, "{status}");
+    let (read, info) = doc.read_paint(doc.paint.len() as u32, 0);
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+    if status == OK {
+        assert_eq!(read, OK, "{} commands", info.command_count);
+        let rules = doc.paint[..info.command_count as usize]
+            .iter()
+            .filter(|command| command.kind == PAINT_COLUMN_RULE)
+            .count();
+        assert!(rules > 60_000 && rules <= operations.len() + usize::from(u16::MAX), "{rules}");
+    }
+}

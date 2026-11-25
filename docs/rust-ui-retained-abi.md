@@ -1289,7 +1289,10 @@ wide, 12 apart) at 0, 104 and 208, two in each, the container 60 high; floats wi
 
 The pieces are balanced as before. The columns are at least as tall as the tallest piece kept whole; a piece that may
 be cut runs on into the next columns, at most 131 070 of them, and the rest overflows the last. A forced break before
-or after a box goes before its first piece or after its last.
+or after a box goes before its first piece or after its last. The work is the document's, not the columns': cuts are counted, a
+cut piece's columns are one segment of tops, the balancing estimate searches the 1/64 px lattice (about 36 × 17 steps
+per run whatever the count), and the whole display list draws at most the live nodes plus 65 535 column rules (the
+first containers'): 2 000 containers each filling 65 535 columns with one cut block would otherwise ask 1.3e8.
 
 **Step 2b: lines split between columns.** A block whose content is one run of text and inline boxes is split between
 its lines, `orphans` and `widows` at their initial 2, as Edge 158 (probed with 20 px line boxes):

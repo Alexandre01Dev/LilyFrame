@@ -145,24 +145,24 @@ const MAX_SLICED_COLUMNS: u32 = 2 * Multicol::MAX_COUNT;
 /// others at their first item's border box (the margin truncated at the break, as Blink's block fragmentation does) or
 /// where the item they go on with was cut. Returns the number of columns used and the smallest amount by which a
 /// taller column would have kept a whole item in its column (none when every item fits). `tops`, when given, receives
-/// each column's top, from the content box's top in the single column.
+/// the columns' tops (from the content box's top, in the single column) as [`Tops`] segments.
 fn fill(
     items: &[ColumnItem],
     height: f64,
     placement: &mut [(u32, u32)],
-    mut tops: Option<&mut Vec<f64>>,
+    mut tops: Option<&mut Vec<Tops>>,
 ) -> Result<(u32, Option<f64>), FlexError> {
-    let record = |tops: &mut Option<&mut Vec<f64>>, top: f64| -> Result<(), FlexError> {
+    let record = |tops: &mut Option<&mut Vec<Tops>>, segment: Tops| -> Result<(), FlexError> {
         if let Some(tops) = tops.as_deref_mut() {
             tops.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
-            tops.push(top);
+            tops.push(segment);
         }
         Ok(())
     };
     if let Some(tops) = tops.as_deref_mut() {
         tops.clear();
     }
-    record(&mut tops, 0.0)?;
+    record(&mut tops, Tops { column: 0, top: 0.0, step: 0.0 })?;
     let mut column = 0u32;
     let mut start = 0usize;
     let mut column_top = 0.0;
@@ -197,7 +197,7 @@ fn fill(
                 column += 1;
                 start = at;
                 column_top = items[at].top;
-                record(&mut tops, column_top)?;
+                record(&mut tops, Tops { column, top: column_top, step: 0.0 })?;
                 index = at;
             }
         }
@@ -206,15 +206,13 @@ fn fill(
         let sliced = item.sliceable && cuts;
         let first = column;
         if sliced {
-            // Cut at each column's end until the rest fits: counted, not walked, so that a pass costs one step per
-            // item however many columns an item runs into (only the last pass writes their tops).
+            // Cut at each column's end until the rest fits: counted, not walked, and one segment of tops for all the
+            // columns it runs into, so that a pass costs one step per item however many columns it reaches.
             let over = item.bottom() - column_top - height - 1e-9;
             if over > 0.0 {
                 let cuts = (over / height).ceil().min(f64::from(MAX_SLICED_COLUMNS.saturating_sub(column))) as u32;
-                if tops.is_some() {
-                    for cut in 1..=cuts {
-                        record(&mut tops, column_top + f64::from(cut) * height)?;
-                    }
+                if cuts > 0 {
+                    record(&mut tops, Tops { column: column + 1, top: column_top + height, step: height })?;
                 }
                 if cuts > 0 {
                     column_top += f64::from(cuts) * height;
@@ -229,6 +227,23 @@ fn fill(
     Ok((column + u32::from(!items.is_empty()), shortage))
 }
 
+/// Columns' tops from `column` on (from the content box's top, in the single column): `top`, then `step` lower for
+/// each later column until the next segment (the columns an item cut at their ends runs into, `step` its height), or
+/// `top` for the one column (`step` 0).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Tops {
+    pub column: u32,
+    pub top: f64,
+    pub step: f64,
+}
+
+/// Column `column`'s top in `tops` (segments in column order, the first at column 0).
+fn top_of(tops: &[Tops], column: u32) -> f64 {
+    let at = tops.partition_point(|segment| segment.column <= column);
+    tops.get(at.wrapping_sub(1))
+        .map_or(0.0, |segment| segment.top + f64::from(column - segment.column) * segment.step)
+}
+
 /// The block size `content` needs when broken into `parts` columns, rounded up to 1/64 px from a float division
 /// (Blink's `ContentRun::ColumnBlockSize`, `LayoutUnit::FromFloatCeil`).
 fn part_size(content: f64, parts: u32) -> f64 {
@@ -238,50 +253,58 @@ fn part_size(content: f64, parts: u32) -> f64 {
 
 /// Blink's `ContentRuns::DistributeImplicitBreaks` and `ColumnBlockSize`: the runs between forced breaks (`runs`, their
 /// block sizes) with one implicit break after the other assumed in the run whose parts are tallest so far, until they
-/// make `count` columns; returns the tallest part. Through a heap, and done as soon as the tallest part is no taller
-/// than `floor` (the tallest item, which the columns are at least anyway): the same height as Blink's scan of every
-/// run for every break, which took 1e9 comparisons for 65 535 columns of 32 768 runs (audit of 2026-11-25, A2).
-/// Which of two equally tall runs takes a break does not change the result: giving each break to a tallest run gives
-/// the smallest tallest part any distribution can.
+/// make `count` columns; returns the tallest part, or `floor` (the tallest item, which the columns are at least anyway)
+/// when that is no taller. Giving each break to a tallest run gives the smallest tallest part any distribution of the
+/// breaks can (whatever the ties), and every part size is on the 1/64 px lattice (`part_size`): so it is the smallest
+/// size on the lattice for which each run's fewest parts no taller add up to `count` at most, found by halving the
+/// lattice and each run's parts. That costs `runs` times about 36 times 17 steps whatever the count; walking the
+/// breaks one by one cost the count (audit of 2026-11-25, A2: 1e9 comparisons for 65 535 columns of 32 768 runs by
+/// scanning, and, through a heap, still 65 535 steps for every container of one run, 2.6e8 for 2 000 of them).
 fn distribute_implicit_breaks(runs: &[f64], count: u32, floor: f64) -> Result<f64, FlexError> {
-    use std::cmp::Ordering;
-    use std::collections::BinaryHeap;
-    #[derive(Clone, Copy)]
-    struct Run {
-        size: f64,
-        content: f64,
-        parts: u32,
+    let tallest = runs.iter().map(|&content| part_size(content, 1)).fold(0.0, f64::max);
+    if runs.len() as u64 >= u64::from(count) || tallest <= floor {
+        return Ok(tallest);
     }
-    impl PartialEq for Run {
-        fn eq(&self, other: &Self) -> bool {
-            self.size.total_cmp(&other.size) == Ordering::Equal
+    // The fewest parts of a run no taller than `size` (part sizes only shrink as the parts grow), `count + 1` for none.
+    let parts = |content: f64, size: f64| -> u64 {
+        if part_size(content, count) > size {
+            return u64::from(count) + 1;
+        }
+        let (mut low, mut high) = (1u32, count);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if part_size(content, middle) <= size {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        u64::from(low)
+    };
+    let fits = |size: f64| {
+        let mut total = 0u64;
+        for &content in runs {
+            total += parts(content, size);
+            if total > u64::from(count) {
+                return false;
+            }
+        }
+        true
+    };
+    if fits(floor) {
+        return Ok(floor);
+    }
+    // In 64ths: `low` does not fit (it is at most `floor`), `high` does (one part per run).
+    let (mut low, mut high) = ((floor * 64.0).floor().max(0.0) as u64, (tallest * 64.0).ceil() as u64);
+    while low + 1 < high {
+        let middle = low + (high - low) / 2;
+        if fits(middle as f64 / 64.0) {
+            high = middle;
+        } else {
+            low = middle;
         }
     }
-    impl Eq for Run {}
-    impl PartialOrd for Run {
-        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-            Some(self.cmp(other))
-        }
-    }
-    impl Ord for Run {
-        fn cmp(&self, other: &Self) -> Ordering {
-            self.size.total_cmp(&other.size)
-        }
-    }
-    let mut heap = BinaryHeap::new();
-    heap.try_reserve(runs.len()).map_err(|_| FlexError::AllocationFailed)?;
-    for &content in runs {
-        heap.push(Run { size: part_size(content, 1), content, parts: 1 });
-    }
-    for _ in runs.len() as u32..count {
-        let Some(mut tallest) = heap.peek_mut() else { break };
-        if tallest.size <= floor {
-            break;
-        }
-        tallest.parts += 1;
-        tallest.size = part_size(tallest.content, tallest.parts);
-    }
-    Ok(heap.peek().map_or(0.0, |run| run.size))
+    Ok(high as f64 / 64.0)
 }
 
 /// The balanced column height for `items` in `count` columns, within `limit` (a definite or maximum height of the
@@ -293,7 +316,7 @@ pub(crate) fn balanced_height(
     count: u32,
     limit: Option<f64>,
     placement: &mut [(u32, u32)],
-    tops: &mut Vec<f64>,
+    tops: &mut Vec<Tops>,
 ) -> Result<f64, FlexError> {
     if items.is_empty() {
         return Ok(0.0);
@@ -682,7 +705,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         &mut self,
         boxes: &mut [ColumnBox],
         placement: &[(u32, u32)],
-        tops: &[f64],
+        tops: &[Tops],
         placed: &Placed,
     ) -> Result<(), PassError> {
         let Placed { columns, rtl, available, content_top, height } = *placed;
@@ -694,7 +717,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 f64::from(column) * pitch
             }
         };
-        let top_of = |column: u32| tops.get(column as usize).copied().unwrap_or(0.0);
+        let top_of = |column: u32| top_of(tops, column);
         // Each box's new border box, from the container's border-box origin.
         let mut rects: Vec<Rect> = Vec::new();
         rects.try_reserve(boxes.len()).map_err(|_| allocation_failed())?;
@@ -958,10 +981,10 @@ mod tests {
         assert_eq!(placement, [0, 0, 1]);
     }
 
-    /// The heap gives the height Blink's scan gives (`DistributeImplicitBreaks`: each break to the first tallest run),
+    /// The search gives the height Blink's scan gives (`DistributeImplicitBreaks`: each break to the first tallest run),
     /// on seeded runs and counts, ties and runs shorter than the tallest item included (audit of 2026-11-25, A2).
     #[test]
-    fn implicit_breaks_through_a_heap_are_blink_s() {
+    fn implicit_breaks_are_blink_s() {
         fn scan(runs: &[f64], count: u32) -> f64 {
             let mut parts: Vec<(f64, u32)> = runs.iter().map(|&content| (content, 1)).collect();
             for _ in runs.len() as u32..count {
@@ -982,7 +1005,8 @@ mod tests {
         };
         for _ in 0..400 {
             let runs: Vec<f64> = (0..1 + next(12)).map(|_| (next(6) * 25 + next(3)) as f64 / 3.0).collect();
-            let count = runs.len() as u32 + next(40) as u32;
+            // Most counts a little over the runs; one case in twenty up to the most columns.
+            let count = runs.len() as u32 + if next(20) == 0 { next(65_535 - 12) as u32 } else { next(40) as u32 };
             let floor = (next(4) * 10) as f64;
             let tallest = scan(&runs, count).max(floor);
             assert_eq!(distribute_implicit_breaks(&runs, count, floor).unwrap().max(floor), tallest, "{runs:?} {count} {floor}");
