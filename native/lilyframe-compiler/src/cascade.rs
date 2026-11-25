@@ -121,6 +121,9 @@ pub struct Cascade {
     invalidation_index: Option<[HashMap<selector::Name, Vec<u32>>; 3]>,
     /// What a change of each reaches, found once asked.
     invalidation_cache: [HashMap<selector::Name, Rc<Invalidation>>; 3],
+    /// What a change of an element's children can restyle among its children and next siblings that stay
+    /// (`positional_reach`); None until first asked.
+    positional: Option<Rc<Positional>>,
     /// Valid CSS the compiler cannot evaluate yet, once in the stylesheets.
     pub unsupported: HashSet<String>,
     /// What the browser drops: invalid selectors and the like.
@@ -144,6 +147,8 @@ pub struct Invalidation {
     pub tags: HashSet<selector::Name>,
     pub ids: HashSet<selector::Name>,
     pub classes: HashSet<selector::Name>,
+    /// The root element (`:root`).
+    pub root: bool,
     /// The elements whose style attribute sets an animation too (@keyframes changed: `Cascade::changed_since`).
     pub inline_animation: bool,
     /// The elements of these types, ids or classes whose whole subtree may be restyled: a rule whose subject names
@@ -160,6 +165,7 @@ impl Invalidation {
             && self.tags.is_empty()
             && self.ids.is_empty()
             && self.classes.is_empty()
+            && !self.root
             && !self.inline_animation
             && self.under_tags.is_empty()
             && self.under_ids.is_empty()
@@ -179,6 +185,7 @@ impl Invalidation {
         self.tags.extend(other.tags.iter().cloned());
         self.ids.extend(other.ids.iter().cloned());
         self.classes.extend(other.classes.iter().cloned());
+        self.root |= other.root;
         self.inline_animation |= other.inline_animation;
         self.under_tags.extend(other.under_tags.iter().cloned());
         self.under_ids.extend(other.under_ids.iter().cloned());
@@ -199,8 +206,58 @@ impl Invalidation {
             || element.tag.bytes().any(|b| b.is_ascii_uppercase())
             || element.id().is_some_and(|i| self.ids.contains(i))
             || element.attr("class").is_some_and(|c| crate::html::class_words(c).any(|w| self.classes.contains(w)))
+            || (self.root && element.parent == Some(crate::html::DOCUMENT))
             || (self.inline_animation && element.attr("style").is_some_and(|s| s.to_ascii_lowercase().contains("animation")))
     }
+}
+
+/// What a change of an element's children (one inserted, removed or moved) can restyle among the elements that stay
+/// around it, besides the element itself and what is new under it (`Cascade::positional_reach`): the children and
+/// next siblings `element` may be, and those `subtree` may be with what is under them; every child of an element
+/// `children_of` may be, and every child's subtree of one `subtrees_of` may be (a rule whose positional compound names
+/// nothing, under a parent that does: `math mfrac > :nth-child(2)`).
+#[derive(Default, Debug)]
+pub struct Positional {
+    pub element: Invalidation,
+    pub subtree: Invalidation,
+    pub children_of: Invalidation,
+    pub subtrees_of: Invalidation,
+}
+
+/// The pseudo-classes that match by an element's place among its siblings.
+const POSITIONAL: &[&str] = &[
+    "first-child", "last-child", "only-child", "first-of-type", "last-of-type", "only-of-type", "nth-child", "nth-last-child",
+    "nth-of-type", "nth-last-of-type",
+];
+
+/// Whether a compound matches by its element's place among its siblings (a positional pseudo-class, in it or in a
+/// one-compound selector list inside one of its pseudo-classes: `:not(:first-child)`), and whether a longer list
+/// inside it matches by places or siblings (`:is(.a + .b)`, `:not(.a :first-child)`: anything around may be reached).
+/// A longer list without either (`:is(.list .row.action) .title`, in VS Code's workbench) matches by ancestors only.
+fn positional_of(compound: &selector::Compound) -> (bool, bool) {
+    let (mut positional, mut unbounded) = (false, false);
+    for part in compound.parts.iter() {
+        if let Simple::Pseudo(p) = part {
+            positional |= POSITIONAL.contains(&p.name.as_str());
+            if let Some(list) = &p.selectors {
+                for complex in &list.selectors {
+                    let mut inner = false;
+                    for compound in complex.compounds.iter() {
+                        let (a, b) = positional_of(compound);
+                        inner |= a;
+                        unbounded |= b;
+                    }
+                    let siblings = complex.combinators.iter().any(|&c| c == b'+' || c == b'~');
+                    if complex.compounds.len() > 1 && (inner || siblings) {
+                        unbounded = true;
+                    } else {
+                        positional |= inner;
+                    }
+                }
+            }
+        }
+    }
+    (positional, unbounded)
 }
 
 /// Whether a rule's declarations name one of these @keyframes in an animation (`animation`, `animation-name`, their
@@ -248,7 +305,7 @@ fn reach_of_rule(selector: &Complex) -> Invalidation {
     subject
 }
 
-/// A compound's types, ids and classes; every element when it names none.
+/// A compound's types, ids and classes, and `:root`; every element when it names none of them.
 fn keys_of(compound: &selector::Compound) -> Invalidation {
     let mut subject = Invalidation::default();
     for part in compound.parts.iter() {
@@ -262,6 +319,8 @@ fn keys_of(compound: &selector::Compound) -> Invalidation {
             Simple::Class(n) => {
                 subject.classes.insert(n.clone());
             }
+            // (`:root { --x: … }`, a theme's colours: the root element, and what inherits from it as it changes.)
+            Simple::Pseudo(p) if p.name == "root" => subject.root = true,
             _ => {}
         }
     }
@@ -369,6 +428,7 @@ impl Cascade {
             state_reach: HashMap::new(),
             invalidation_index: None,
             invalidation_cache: Default::default(),
+            positional: None,
             unsupported: HashSet::new(),
             warnings: Vec::new(),
             keyframes: HashMap::new(),
@@ -675,6 +735,7 @@ impl Cascade {
         self.all_conditions = None;
         self.invalidation_index = None;
         self.invalidation_cache = Default::default();
+        self.positional = None;
     }
 
     fn import(&mut self, prelude: &str, origin: Origin, layer_name: Option<&str>) {
@@ -1170,6 +1231,76 @@ impl Cascade {
         reach
     }
 
+    /// What a change of an element's children can restyle among its children and next siblings that stay: the elements
+    /// a compound that matches by place (`:first-child`, `:nth-child()`, `:last-of-type`…) or by its previous siblings
+    /// (the one after `+` or `~`) may be, by their types, ids and classes; as the rule's subject, the element; before a
+    /// descendant or child combinator, what is under it too. Every element (and subtree) when such a compound names
+    /// none, or a selector list inside a pseudo-class has a combinator. As Blink, which marks a parent whose children
+    /// positional rules match (ChildrenAffectedByForwardPositionalRules and its backward kin) and restyles only those
+    /// when its children change (core/css/style_engine.cc, PossiblyScheduleNthPseudoInvalidations).
+    pub fn positional_reach(&mut self) -> Rc<Positional> {
+        if let Some(p) = &self.positional {
+            return p.clone();
+        }
+        let mut p = Positional::default();
+        // (Each Invalidation names its elements by tag, id or class; `all` when it names none: every element.)
+        'entries: for entry in &self.entries {
+            if entry.unknown.is_some() {
+                continue;
+            }
+            let s = &entry.selector;
+            let n = s.compounds.len();
+            for i in 0..n {
+                let (positional, unbounded) = positional_of(&s.compounds[i]);
+                if unbounded {
+                    if std::env::var_os("LF_TRACE_POSITIONAL").is_some() {
+                        eprintln!("positional: every subtree (a selector list with a combinator) from {}", entry.source);
+                    }
+                    p.element.all = true;
+                    p.subtree.all = true;
+                    break 'entries;
+                }
+                let after_sibling = i > 0 && matches!(s.combinators[i - 1], b'+' | b'~');
+                if !positional && !after_sibling {
+                    continue;
+                }
+                let keys = keys_of(&s.compounds[i]);
+                let subject = i == n - 1;
+                let under = !subject && s.combinators[i..].iter().all(|c| matches!(c, b' ' | b'>'));
+                if !subject && !under {
+                    // (A sibling combinator after it: the sibling it reaches is the compound past that combinator,
+                    // itself taken by its own turn of this loop.)
+                    continue;
+                }
+                if keys.all {
+                    // Naming nothing: the compound of the children's parent (past the sibling combinators on its left,
+                    // the one before a child combinator) may name what that parent is.
+                    let mut j = i;
+                    while j > 0 && matches!(s.combinators[j - 1], b'+' | b'~') {
+                        j -= 1;
+                    }
+                    if j > 0 && s.combinators[j - 1] == b'>' {
+                        let parent = keys_of(&s.compounds[j - 1]);
+                        if !parent.all {
+                            if subject { p.children_of.add(&parent) } else { p.subtrees_of.add(&parent) }
+                            continue;
+                        }
+                    }
+                    // LF_TRACE_POSITIONAL=1: the rules that reach every child (or subtree) of any element.
+                    if std::env::var_os("LF_TRACE_POSITIONAL").is_some() {
+                        eprintln!("positional: every {} from {}", if subject { "child" } else { "subtree" }, entry.source);
+                    }
+                }
+                if subject { p.element.add(&keys) } else { p.subtree.add(&keys) }
+                // (A sibling combinator after it: the sibling it reaches is the compound past that combinator, itself
+                // taken by its own turn of this loop.)
+            }
+        }
+        let p = Rc::new(p);
+        self.positional = Some(p.clone());
+        p
+    }
+
     /// What a change of these (kind 1 an id, 2 a class, 3 an attribute's name, as `compiler::structure` finds them) on an
     /// element can restyle besides the element itself, as a browser's invalidation sets: for every rule naming one in a
     /// compound before a descendant or child combinator, the elements under it its subject may be (by its type, id or
@@ -1225,15 +1356,23 @@ impl Cascade {
     /// rules are about, not the page.
     pub fn changed_since(&self, before: &Cascade) -> Invalidation {
         let mut out = Invalidation::default();
+        // LF_TRACE_REGION=1: why a style sheet's change restyles every element.
+        let why_all = |what: &str| {
+            if std::env::var_os("LF_TRACE_REGION").is_some() {
+                eprintln!("trace: style sheets restyle every element: {what}");
+            }
+        };
         if self.font_faces != before.font_faces {
+            why_all("the @font-face fonts changed");
             out.all = true;
             return out;
         }
         // @keyframes added, changed or removed: the elements whose animations name them, not the page (VS Code adds two
         // with each menu's style sheet: 511 of 513 elements restyled, 91 ms). As Blink invalidates the keyframe effects of
         // the animations that name them (core/css/resolver/scoped_style_resolver.cc, KeyframesRulesAdded): the subjects
-        // of the rules, of either cascade, whose animation names one, and the elements whose style attribute sets an
-        // animation; every element when such a name goes through var().
+        // of the rules, of either cascade, whose animation names one or goes through var() (it may name one: still only
+        // on the elements the rule matches; VS Code's menu sheet sets `animation: <name> var(--duration)`), and the
+        // elements whose style attribute sets an animation.
         let changed: Vec<&str> = self
             .keyframes
             .keys()
@@ -1245,11 +1384,11 @@ impl Cascade {
             out.inline_animation = true;
             for e in self.entries.iter().chain(&before.entries) {
                 match names_animation(e, &changed) {
-                    Some(true) => out.add(&reach_of_rule(&e.selector)),
+                    Some(true) | None => out.add(&reach_of_rule(&e.selector)),
                     Some(false) => {}
-                    None => out.all = true,
                 }
                 if out.all {
+                    why_all(&format!("@keyframes named (or perhaps, through var()) by a rule whose subject and ancestors name nothing: {}", e.source));
                     return out;
                 }
             }
@@ -1264,9 +1403,18 @@ impl Cascade {
         while last < new.len() - first && last < old.len() - first && same(&new[new.len() - 1 - last], &old[old.len() - 1 - last]) {
             last += 1;
         }
+        if std::env::var_os("LF_TRACE_RULES").is_some() {
+            for e in new[first..new.len() - last].iter() {
+                eprintln!("trace: rule added {}", e.source);
+            }
+            for e in old[first..old.len() - last].iter() {
+                eprintln!("trace: rule removed {}", e.source);
+            }
+        }
         for e in new[first..new.len() - last].iter().chain(&old[first..old.len() - last]) {
             out.add(&reach_of_rule(&e.selector));
             if out.all {
+                why_all(&format!("a rule changed whose subject and ancestors name nothing: {}", e.source));
                 return out;
             }
         }
