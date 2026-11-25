@@ -68,7 +68,7 @@ public sealed class RustUiDocumentTests
             ("GridTemplateColumnsOffset", 640), ("GridTemplateColumnsLength", 644), ("GridTemplateRowsOffset", 648),
             ("GridTemplateRowsLength", 652), ("GridTemplateAreasOffset", 656), ("GridTemplateAreasLength", 660),
             ("GridAutoColumnsOffset", 664), ("GridAutoColumnsLength", 668), ("GridAutoRowsOffset", 672),
-            ("GridAutoRowsLength", 676), ("GridAutoFlow", 680), ("_gridReserved", 684), ("GridRowStart", 688),
+            ("GridAutoRowsLength", 676), ("GridAutoFlow", 680), ("PaintFlags", 684), ("GridRowStart", 688),
             ("GridRowEnd", 704), ("GridColumnStart", 720), ("GridColumnEnd", 736), ("Cursor", 752),
             ("CursorImage", 756), ("UserSelect", 760), ("Pointer", 764), ("MarginTrim", 768),
             ("WritingMode", 772), ("Float", 776), ("Clear", 780),
@@ -110,11 +110,11 @@ public sealed class RustUiDocumentTests
     {
         using RustUiDocument document = new(Library);
         Assert.Equal(1u, document.AbiVersion);
-        Assert.Equal(42u, document.DocumentAbiVersion);
+        Assert.Equal(43u, document.DocumentAbiVersion);
         // A document holds more than the flat layout's 10,000 nodes (LF_UI_DOCUMENT_MAX_NODES).
         using (RustUiDocument large = new(Library, 10_001))
         {
-            Assert.Equal(42u, large.DocumentAbiVersion);
+            Assert.Equal(43u, large.DocumentAbiVersion);
         }
         Assert.Throws<ArgumentOutOfRangeException>(() => new RustUiDocument(Library, (1u << 20) + 1));
         Assert.Throws<ArgumentException>(() => new RustUiDocument("relative/library.dylib"));
@@ -132,16 +132,16 @@ public sealed class RustUiDocumentTests
                 NativeLibrary.GetExport(module, "lf_ui_document_create"));
             DestroyDocument destroy = Marshal.GetDelegateForFunctionPointer<DestroyDocument>(
                 NativeLibrary.GetExport(module, "lf_ui_document_destroy"));
-            Assert.Equal(42u, version());
+            Assert.Equal(43u, version());
             IntPtr sentinel = 0x5a5a;
-            foreach (uint refused in new uint[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 43, uint.MaxValue })
+            foreach (uint refused in new uint[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 44, uint.MaxValue })
             {
                 IntPtr document = sentinel;
                 Assert.Equal(UiDocumentStatus.AbiMismatch, create(refused, 0, ref document));
                 Assert.Equal(sentinel, document); // Nothing is written on a refusal.
             }
             IntPtr created = IntPtr.Zero;
-            Assert.Equal(UiDocumentStatus.Ok, create(42, 0, ref created));
+            Assert.Equal(UiDocumentStatus.Ok, create(43, 0, ref created));
             Assert.NotEqual(IntPtr.Zero, created);
             destroy(created);
         }

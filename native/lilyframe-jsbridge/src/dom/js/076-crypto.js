@@ -611,7 +611,8 @@
           }
           // Only the system's CSPRNG, into the array's own memory: its type (the intrinsic tag, checked natively against
           // its element size), quota and memory are read natively from its internal slots.
-          const r = R(cryptoNative, N, ['fill', array, tag]);
+          // (its offset and length by the intrinsic getters: they follow a resizable buffer, QuickJS's internal length does not)
+          const r = R(cryptoNative, N, ['fill', array, tag, R(taOffset, array, []), R(taLength, array, [])]);
           if (r !== undefined) throw systemFailure(r);
           return array;
         }

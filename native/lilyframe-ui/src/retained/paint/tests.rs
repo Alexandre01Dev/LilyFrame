@@ -12024,3 +12024,140 @@ fn a_pre_space_at_a_line_s_start_keeps_what_follows_it() {
         assert_eq!((rects[2].0, rects[2].1), at, "{white_space:?}");
     }
 }
+
+/// Outlines go where Chromium paints them (document ABI 43, `PaintLayerPainter`): a flex item (painted atomically)
+/// right after its own content; the other in-flow boxes' after all the stacking context's in-flow content, in tree
+/// order, each inside its ancestors' clips but not its own; then the context's own; then the positioned boxes, each
+/// with its own after its content. An outline is paint only: patching it with the background lays nothing out.
+#[test]
+fn outlines_are_painted_where_chromium_paints_them() {
+    use crate::flex::{Overflow, Position};
+    let (mut document, _) = document();
+    let block = |width: f64, height: f64, outline: bool| {
+        let mut style = sized(width, height);
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        style.rgba = 0x0000_ffff;
+        style.outline = outline;
+        style
+    };
+    let mut root = block(400.0, 400.0, true);
+    root.layout.position = Position::Relative;
+    let mut clipping = block(100.0, 50.0, true);
+    clipping.layout.overflow = Overflow::Clip;
+    let mut flex = block(100.0, 50.0, false);
+    flex.layout.display = Display::Flex;
+    let mut positioned = block(30.0, 30.0, true);
+    positioned.layout.position = Position::Relative;
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), clipping),
+            insert(Some(1), block(200.0, 20.0, true)),
+            insert(Some(0), block(100.0, 50.0, false)),
+            insert(Some(0), flex),
+            insert(Some(4), block(20.0, 20.0, true)),
+            insert(Some(0), positioned),
+        ],
+        "",
+    );
+    let order = |document: &UiDocument| -> Vec<(&'static str, usize)> {
+        let at = |node: NodeId| ids.iter().position(|&id| id == node).unwrap();
+        document
+            .display_list()
+            .commands
+            .iter()
+            .map(|command| match *command {
+                PaintCommand::Fill { node, .. } => ("fill", at(node)),
+                PaintCommand::PushClip { node, .. } => ("clip", at(node)),
+                PaintCommand::PopClip { node } => ("unclip", at(node)),
+                PaintCommand::Outline { node, .. } => ("outline", at(node)),
+                ref other => panic!("{other:?}"),
+            })
+            .collect()
+    };
+    assert_eq!(
+        order(&document),
+        [
+            ("fill", 0),
+            ("fill", 1),
+            ("clip", 1),
+            ("fill", 2),
+            ("unclip", 1),
+            ("fill", 3),
+            ("fill", 4),
+            ("fill", 5),
+            ("outline", 5),
+            ("outline", 1),
+            ("clip", 1),
+            ("outline", 2),
+            ("unclip", 1),
+            ("outline", 0),
+            ("fill", 6),
+            ("outline", 6),
+        ]
+    );
+    // The outline is the border box, where the box is drawn.
+    let rect = document.display_list().commands.iter().find_map(|command| match *command {
+        PaintCommand::Outline { node, rect } if node == ids[2] => Some(rect),
+        _ => None,
+    });
+    assert_eq!(rect.map(|r| (r.x, r.y, r.width, r.height)), Some((0.0, 0.0, 200.0, 20.0)));
+
+    // Paint only: an outline given to the second block comes after the first's, layout not run.
+    let invocations = document.layout_invocations;
+    let outlined = Style {
+        rgba: 0x0000_ffff,
+        outline: true,
+        ..Style::default()
+    };
+    apply(&mut document, &[patch(ids[3], fields::RGBA, outlined)], "");
+    assert_eq!(document.layout_invocations, invocations);
+    let after: Vec<_> = order(&document).into_iter().filter(|(kind, _)| *kind == "outline").collect();
+    assert_eq!(after, [("outline", 5), ("outline", 1), ("outline", 2), ("outline", 3), ("outline", 0), ("outline", 6)]);
+
+    // Without any outline left, no command and no walk.
+    let plain = Style {
+        rgba: 0x0000_ffff,
+        ..Style::default()
+    };
+    let operations: Vec<_> = [0, 1, 2, 3, 5, 6].iter().map(|&index| patch(ids[index], fields::RGBA, plain)).collect();
+    apply(&mut document, &operations, "");
+    assert!(order(&document).iter().all(|(kind, _)| *kind != "outline"));
+}
+
+/// The deepest tree, every box static and outlined, paints one outline per painted box, on a stack no deeper than the
+/// layout's (the outline walks recurse as the in-flow walk does).
+#[test]
+fn the_deepest_outlined_tree_paints_one_outline_per_box() {
+    let worker = std::thread::Builder::new()
+        .stack_size(if cfg!(debug_assertions) { 4 << 20 } else { 1 << 20 })
+        .spawn(|| {
+            use crate::flex::Position;
+            let (mut document, _) = document();
+            let mut operations = Vec::new();
+            for index in 0..crate::layout::MAX_DEPTH as usize {
+                let mut style = sized(10.0, 10.0);
+                style.layout.display = Display::Block;
+                style.layout.position = if index == 0 { Position::Relative } else { Position::Static };
+                style.rgba = 0x0000_ffff;
+                style.outline = true;
+                operations.push(insert(index.checked_sub(1), style));
+            }
+            apply(&mut document, &operations, "");
+            let list = document.display_list();
+            let count = |outline: bool| {
+                list.commands
+                    .iter()
+                    .filter(|command| matches!(command, PaintCommand::Outline { .. }) == outline)
+                    .count()
+            };
+            assert!(count(true) > 1);
+            assert_eq!(count(true), count(false));
+        })
+        .unwrap();
+    if let Err(panic) = worker.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
