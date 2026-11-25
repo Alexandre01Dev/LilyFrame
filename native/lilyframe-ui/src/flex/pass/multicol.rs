@@ -1216,9 +1216,10 @@ pub(crate) struct ColumnRows {
 mod tests {
     use super::*;
 
-    /// The painter's tables of the era before (`PreviousEra`): when an era ends, what the painter reads by the
-    /// identities of the era before stays readable by them, never by this era's, and goes when the next era ends. A
-    /// batch refused after its layout ended an era leaves the committed boxes with identities of the era before.
+    /// The painter's tables of the era before (`PreviousEra`, the fragments of boxes among them): when an era ends,
+    /// what the painter reads by the identities of the era before stays readable by them, never by this era's, and
+    /// goes when the next era ends. A batch refused after its layout ended an era leaves the committed boxes with
+    /// identities of the era before.
     #[test]
     fn the_era_before_s_painter_tables_are_read_by_its_identities() {
         let mut ws = Workspace::default();
@@ -1226,12 +1227,16 @@ mod tests {
         ws.row_boxes.push([0.0, 40.0, 3.0]);
         ws.column_lines.push(ColumnLines { children: 7, frame: [0.0, 0.0, 92.0, 20.0], start: 0, count: 1 });
         ws.column_shifts.push(LineShift { from: 2, dx: 104.0, dy: -40.0 });
+        let fragments =
+            BoxFragments { children: 9, count: 2, x: 0.0, step: 104.0, top: 0.0, bottom: 20.0, width: 92.0, height: 40.0 };
+        ws.box_fragments.push(fragments);
         let rows: &[[f64; 3]] = &[[0.0, 40.0, 3.0]];
         let era = ws.era();
         for (when, at) in [("this era", era), ("the era before", era)] {
             assert_eq!(ws.column_rows(at, 4, 2), Some(rows), "{when}");
             assert_eq!(ws.column_rows(at, 4, 0), None, "{when}: an empty record");
             assert_eq!(ws.column_lines(at, 7).map(|(_, shifts)| shifts.len()), Some(1), "{when}");
+            assert_eq!(ws.box_fragments(at, 9), Some(fragments), "{when}");
             if when == "this era" {
                 ws.clear();
                 assert_ne!(ws.era(), era);
@@ -1241,6 +1246,7 @@ mod tests {
         ws.clear();
         assert_eq!(ws.column_rows(era, 4, 2), None, "two eras before");
         assert_eq!(ws.column_lines(era, 7), None, "two eras before");
+        assert_eq!(ws.box_fragments(era, 9), None, "two eras before");
     }
 
     fn item(top: f64, height: f64) -> ColumnItem {
