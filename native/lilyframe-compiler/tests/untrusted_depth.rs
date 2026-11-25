@@ -383,3 +383,36 @@ fn nested_colours_and_conditions_stop_at_their_depth() {
         assert_eq!(media(format!("not all and {}", around("(", "max-width: 1px", ")", conditions))), UiLength::Points(10.0));
     });
 }
+
+#[test]
+fn the_tree_handed_to_the_core_is_no_deeper_than_it_lays_out() {
+    // The audit of 2026-11-25, D2: the compiled tree goes as deep as the parser (512); the NODE section the core is
+    // handed is flattened to its LF_UI_MAX_DEPTH (read from its header), each node kept in its place and order.
+    use lilyframe_compiler::record::{node_section, read_nodes, CORE_MAX_DEPTH};
+    on_small_stack(|| {
+        for n in [CORE_MAX_DEPTH - 10, CORE_MAX_DEPTH - 2, CORE_MAX_DEPTH, 200, 600, 100_000] {
+            let p = compiled(format!("<!DOCTYPE html><body>{}deep{}<p>after</p>", "<div>".repeat(n), "</div>".repeat(n)));
+            let root = p.root.expect("a root");
+            let order = p.tree.descendants_and_self(root);
+            let nodes = read_nodes(&node_section(&p.tree, root));
+            assert_eq!(nodes.len(), order.len(), "{n}");
+            let (mut depth, mut compiled_depth) = (vec![0usize; nodes.len()], vec![0usize; nodes.len()]);
+            let place: std::collections::HashMap<_, _> = order.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+            for (i, (parent, _)) in nodes.iter().enumerate() {
+                assert!(*parent < i as i32, "{n}: node {i} before its parent");
+                depth[i] = if *parent < 0 { 1 } else { depth[*parent as usize] + 1 };
+                assert!(depth[i] <= CORE_MAX_DEPTH, "{n}: node {i} at depth {}", depth[i]);
+                let own = p.tree[order[i]].parent.and_then(|q| place.get(&q).copied());
+                compiled_depth[i] = own.map_or(1, |q| compiled_depth[q] + 1);
+                // Under the limit, the node's own parent; past it, beside the deepest.
+                if compiled_depth[i] <= CORE_MAX_DEPTH {
+                    assert_eq!(*parent, own.map_or(-1, |q| q as i32), "{n}: node {i}");
+                } else {
+                    assert_eq!(depth[i], CORE_MAX_DEPTH, "{n}: node {i}");
+                }
+            }
+            let deepest = compiled_depth.iter().copied().max().unwrap_or(0);
+            assert_eq!(depth.iter().copied().max().unwrap_or(0), deepest.min(CORE_MAX_DEPTH), "{n}");
+        }
+    });
+}

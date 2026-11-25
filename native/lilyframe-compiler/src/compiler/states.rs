@@ -223,6 +223,23 @@ impl Compilation {
     /// under it (VS Code's) took a fifth of VS Code's start. (A map of the whole document, made at the first change,
     /// walked every element of a big page and brought it all back in memory: only the parents met are indexed.)
     pub(super) fn document_order(&self, elements: &HashSet<ElementId>) -> Vec<ElementId> {
+        // Many elements (a resize restyles a whole page): their order from one walk of the document, rather than from each
+        // one's path from the top, which costs its depth (100,000 nested divs, 512 deep: 6 s of a resize, audit of
+        // 2026-11-25 D4). A few (a hover): their paths, cheaper than the whole page. One the walk does not meet (not in the
+        // document) is ordered by the paths, as before.
+        if elements.len() > 64 {
+            let mut order = Vec::with_capacity(elements.len());
+            let mut stack = vec![crate::html::DOCUMENT];
+            while let Some(e) = stack.pop() {
+                if elements.contains(&e) {
+                    order.push(e);
+                }
+                stack.extend(self.dom[e].children.iter().rev());
+            }
+            if order.len() == elements.len() {
+                return order;
+            }
+        }
         let mut index_of: HashMap<ElementId, usize> = HashMap::new();
         let mut indexed: HashSet<ElementId> = HashSet::new();
         let mut keyed: Vec<(Vec<usize>, ElementId)> = Vec::with_capacity(elements.len());
