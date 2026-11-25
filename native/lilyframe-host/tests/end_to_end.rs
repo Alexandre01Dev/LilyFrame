@@ -841,6 +841,7 @@ fn a_bundles_abi_41_and_43_fields_are_taken_and_out_of_domain_ones_refused_witho
         assert!(frame(&bad).is_err(), "refused: paint {paint:#x}, text {text:#x}");
         std::fs::remove_file(bad).ok();
     }
+}
 
 #[test]
 fn frames_share_their_page_s_mathml_assembly_glyphs() {
