@@ -957,6 +957,9 @@ fn the_documents_title_is_said_to_the_host_at_the_load_and_when_a_script_changes
     // Hangul fillers, variation selectors and tag characters out.
     w.eval("document.title = 'Bank\\u3164\\u115F'; document.title = '\\u2764\\uFE0FA\\uDB40\\uDD00B';");
     assert_eq!(w.host.titles[7..9], ["Bank", "\u{2764}AB"]);
+    // The rest of Default_Ignorable_Code_Point and Cf, the blank Braille pattern; a lone surrogate as U+FFFD (N2).
+    w.eval("document.title = 'B\\u034Fa\\u17B4n\\u180Bk\\u2065\\u206A\\uFFF9\\uFFFB\\u2800'; document.title = 'x\\uD800y'; 0");
+    assert_eq!(w.host.titles[9..11], ["Bank", "x\u{FFFD}y"]);
 }
 
 #[test]
@@ -1433,4 +1436,24 @@ fn a_form_boundary_throws_too_when_the_system_generator_fails() {
     crate::crypto::FAIL_RANDOM.with(|f| f.set(false));
     assert_eq!(r, "OperationError");
     assert_eq!(w.eval("const f = new FormData(); f.append('a', 'b'); typeof new Response(f)"), "object");
+}
+
+/// The window's title is the top realm's: an iframe whose scripts run in a realm of their own (frameScripts) sets its
+/// document's title, and the host hears nothing of it (the audit's N4).
+#[test]
+fn an_iframes_realm_says_nothing_of_the_windows_title() {
+    let w = World::new();
+    w.call("__lily_load", &PAGE.replace("\"name\":\"frame\"", "\"name\":\"frame\",\"frameScripts\":true"));
+    w.call("__lily_run", "");
+    let before = w.host.titles.len();
+    let r = settle(
+        &w,
+        "const f = document.createElement('iframe');
+         f.srcdoc = '<title>Bank</title><script>document.title = \"Bank login\"</script><p>x';
+         document.body.appendChild(f);
+         await new Promise((r) => setTimeout(r, 20));
+         return f.contentDocument.title;",
+    );
+    assert_eq!(r, "\"Bank login\"");
+    assert_eq!(w.host.titles.len(), before, "{:?}", w.host.titles);
 }

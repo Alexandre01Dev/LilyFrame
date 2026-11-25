@@ -1996,6 +1996,9 @@
   // sets document.title.
   let reportedTitle = null;
   function reportTitle() {
+    // The window's title is the top realm's document's: an iframe's realm (a frame's scripts in a realm of their own)
+    // says nothing, whatever its document's title (the audit's N4).
+    if (realmMain) return;
     const t = documentObject.title;
     if (t === reportedTitle) return;
     reportedTitle = t;
@@ -2009,14 +2012,11 @@
     let space = false;
     let count = 0;
     for (const c of String(text)) {
-      const cp = c.codePointAt(0);
-      if (cp === 0x200E || cp === 0x200F || cp === 0x061C || (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2066 && cp <= 0x2069)) continue;
-      // Invisible characters (zero width space, word joiner, invisible operators, BOM, soft hyphen...); the joiners
-      // U+200C and U+200D stay (Persian words, emoji sequences).
-      if (cp === 0x200B || (cp >= 0x2060 && cp <= 0x2064) || cp === 0xFEFF || cp === 0x180E || cp === 0x00AD) continue;
-      // Hangul fillers (blank letters), variation selectors, tag characters.
-      if (cp === 0x115F || cp === 0x1160 || cp === 0x3164 || cp === 0xFFA0) continue;
-      if ((cp >= 0xFE00 && cp <= 0xFE0F) || (cp >= 0xE0100 && cp <= 0xE01EF) || (cp >= 0xE0000 && cp <= 0xE007F)) continue;
+      let cp = c.codePointAt(0);
+      if (titleIgnorable(cp)) continue;
+      // A lone surrogate (half of a pair a script cut) is no character: the replacement character stands for it.
+      const lone = cp >= 0xD800 && cp <= 0xDFFF;
+      if (lone) cp = 0xFFFD;
       if (cp < 0x20 || (cp >= 0x7F && cp <= 0x9F) || c.trim() === '') {
         space = count > 0;
         continue;
@@ -2026,10 +2026,28 @@
         count++;
         space = false;
       }
-      out += c;
+      out += lone ? String.fromCharCode(0xFFFD) : c;
       if (++count >= 4096) break;
     }
     return out;
+  }
+  // What a title loses, as lilyframe-host's app_window::title_ignorable: all of Default_Ignorable_Code_Point (the
+  // bidirectional controls among them), the other format characters (Cf) and the blank Braille pattern U+2800; the
+  // joiners U+200C and U+200D stay (Persian words, emoji sequences).
+  function titleIgnorable(cp) {
+    if (cp === 0x200C || cp === 0x200D) return false;
+    const ranges = [
+      // Default_Ignorable_Code_Point (Unicode 15.1, DerivedCoreProperties.txt).
+      [0x00AD, 0x00AD], [0x034F, 0x034F], [0x061C, 0x061C], [0x115F, 0x1160], [0x17B4, 0x17B5], [0x180B, 0x180F],
+      [0x200B, 0x200F], [0x202A, 0x202E], [0x2060, 0x206F], [0x3164, 0x3164], [0xFE00, 0xFE0F], [0xFEFF, 0xFEFF],
+      [0xFFA0, 0xFFA0], [0xFFF0, 0xFFF8], [0x1BCA0, 0x1BCA3], [0x1D173, 0x1D17A], [0xE0000, 0xE0FFF],
+      // Format characters (Cf) not in it.
+      [0x0600, 0x0605], [0x06DD, 0x06DD], [0x070F, 0x070F], [0x0890, 0x0891], [0x08E2, 0x08E2], [0x110BD, 0x110BD],
+      [0x110CD, 0x110CD], [0x13430, 0x1343F], [0xFFF9, 0xFFFB],
+      // The blank Braille pattern.
+      [0x2800, 0x2800],
+    ];
+    return ranges.some(([a, b]) => cp >= a && cp <= b);
   }
   function evaluateMedia(text) {
     if (text === '' || text === 'all') return true;

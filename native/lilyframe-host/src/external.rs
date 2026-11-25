@@ -28,13 +28,47 @@ pub fn allowed(url: &str) -> Option<&str> {
         }
         // A mail address (mailto:someone@example.com, with a subject...), never asking the mail client to attach a file
         // (some honour attach= or attachment=: a file of this machine sent away).
-        "mailto" => {
-            // Each parameter's name as the mail client decodes it (%61ttach= is attach=).
-            let attaches = rest.split(['?', '&']).skip(1).any(|p| percent_decoded(p.split('=').next().unwrap_or("")).to_ascii_lowercase().starts_with("attach"));
-            (!rest.is_empty() && !rest.starts_with('/') && !attaches).then_some(url)
-        }
+        "mailto" => mail_allowed(rest).then_some(url),
         _ => None,
     }
+}
+
+/// A mail as a page may hand it to the mail client (RFC 6068): an address, then only the fields of a message, `to`,
+/// `cc`, `bcc`, `subject` and `body`, each name decoded as far as it goes (a name still holding a `%` is none of them).
+/// Once decoded, the address holds no `?`, `&`, `;` or `=` and no value hides another field after a `?`, `&` or `;`
+/// starting with `attach`: a client that decodes the whole address before cutting it, or cleans the names, finds no
+/// attachment to add either (the audit's N3: `%2561ttach`, `a@b.c%3Fattach=`, `subject=x%26attach%3D`, `%20attach`,
+/// a zero width space before it, `a@b.c;attach=`).
+fn mail_allowed(rest: &str) -> bool {
+    if rest.is_empty() || rest.starts_with('/') {
+        return false;
+    }
+    let (address, query) = rest.split_once('?').map_or((rest, None), |(a, q)| (a, Some(q)));
+    if fully_decoded(address).contains(['?', '&', ';', '=']) {
+        return false;
+    }
+    let Some(query) = query else { return true };
+    query.split('&').all(|field| {
+        let (name, value) = field.split_once('=').unwrap_or((field, ""));
+        let name = fully_decoded(name);
+        let known = !name.contains('%') && matches!(name.to_ascii_lowercase().as_str(), "to" | "cc" | "bcc" | "subject" | "body");
+        let value = fully_decoded(value).to_ascii_lowercase();
+        let hides = ['?', '&', ';'].iter().any(|&s| value.split(s).skip(1).any(|p| p.trim_start().starts_with("attach")));
+        known && !hides
+    })
+}
+
+/// `percent_decoded` again until nothing changes (a few times at most): `%2561` is `%61`, then `a`.
+fn fully_decoded(text: &str) -> String {
+    let mut text = text.to_owned();
+    for _ in 0..4 {
+        let next = percent_decoded(&text);
+        if next == text {
+            break;
+        }
+        text = next;
+    }
+    text
 }
 
 /// `%XX` escapes decoded (an invalid one left as written), as a mail client reads a parameter's name.
@@ -102,6 +136,8 @@ mod tests {
             "HTTPS://Example.com/",
             "mailto:someone@example.com",
             "mailto:a@b.c?subject=Hello%20there",
+            "mailto:a@b.c?cc=d@e.f&bcc=g@h.i&subject=Re%3A%20the%20attachment&body=See%20attached.",
+            "mailto:?to=a@b.c&subject=x",
             // A comma is an address's (ShellExecuteW reads no switch in it).
             "https://maps.example.com/@48.85,2.35,12z",
         ] {
@@ -153,6 +189,13 @@ mod tests {
         a_mail_attaching_a_file_first_is_refused: "mailto:a@b.c?ATTACHMENT=file:///C:/secret.txt";
         a_mail_attaching_a_file_by_escapes_is_refused: "mailto:a@b.c?%61ttach=C:/secret.txt";
         a_mail_attaching_a_file_by_upper_escapes_is_refused: "mailto:a@b.c?subject=x&AT%54ACH=C:/secret.txt";
+        a_mail_attaching_by_a_double_escape_is_refused: "mailto:a@b.c?%2561ttach=C:/secret.txt";
+        a_mail_attaching_through_an_escaped_question_mark_is_refused: "mailto:a@b.c%3Fattach=C:/secret.txt";
+        a_mail_attaching_inside_a_subject_is_refused: "mailto:a@b.c?subject=x%26attach%3DC:/secret.txt";
+        a_mail_attaching_after_a_space_is_refused: "mailto:a@b.c?%20attach=C:/secret.txt";
+        a_mail_attaching_after_a_zero_width_space_is_refused: "mailto:a@b.c?%E2%80%8Battach=C:/secret.txt";
+        a_mail_attaching_after_a_semicolon_is_refused: "mailto:a@b.c;attach=C:/secret.txt";
+        a_mail_with_another_field_is_refused: "mailto:a@b.c?x-command=run";
         an_overlong_address_is_refused: &format!("https://example.com/{}", "a".repeat(3000));
     }
 }

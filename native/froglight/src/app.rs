@@ -20,7 +20,33 @@ pub struct AppChrome {
     refusals: u8,
 }
 
+/// What FrogLight does with the engine's answer to the page's title bar regions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// The system hit-tests them: the overlay stays.
+    Hit,
+    /// Not yet: asked again at the next frame (an engine that answers only once the window's frame is out).
+    AskAgain,
+    /// Not after three more frames: the window takes its frame back and the overlay goes.
+    GiveUp,
+}
+
 impl AppChrome {
+    /// The engine's answer (`window_set_title_regions`), taken: yes, or "not yet" for three more frames (window_set_decorated
+    /// is applied at the next event pump; the engine of lf-window-controls 40331df on answers for the queued change, an
+    /// older one only once applied), then no.
+    pub fn answered(&mut self, hit_test: bool) -> Answer {
+        self.system_hit_test = hit_test;
+        if hit_test {
+            Answer::Hit
+        } else if self.refusals < 3 {
+            self.refusals += 1;
+            Answer::AskAgain
+        } else {
+            Answer::GiveUp
+        }
+    }
+
     /// Before each frame: what the window says to the page's title bar, and what the page's title bar says to the window.
     /// `scale` turns the page's CSS pixels into the window's client pixels. Returns true when the screen the window is
     /// on changed (the page's scripts are to hear it: `Scripts::window_changed`).
@@ -67,27 +93,26 @@ impl AppChrome {
         if (first || rects != self.rects || kinds != self.kinds)
             && let Some(set) = e.optional.window_set_title_regions
         {
-            self.system_hit_test = unsafe { set(window, rects.as_ptr(), kinds.as_ptr(), kinds.len() as i32) } != 0;
+            let hit_test = unsafe { set(window, rects.as_ptr(), kinds.as_ptr(), kinds.len() as i32) } != 0;
             (self.rects, self.kinds) = (rects, kinds);
-            // Not yet: an engine that answers only once the frame is out (window_set_decorated is applied at the next event
-            // pump; the engine of lf-window-controls 40331df on answers for the queued change) is asked again over the
-            // next frames before anything is decided.
-            if !self.system_hit_test && self.refusals < 3 {
-                self.refusals += 1;
-                (self.rects, self.kinds) = (Vec::new(), Vec::new());
-                return screen_changed;
-            }
-            // The engine does not hit-test them after all: a window without its frame could then be neither moved nor
-            // resized by the title bar. It takes its system title bar back, the overlay goes.
-            if !self.system_hit_test {
-                eprintln!("froglight: the engine does not hit-test the page's title bar; the window keeps the system's");
-                if let Some(decorate) = e.optional.window_set_decorated {
-                    unsafe { decorate(window, 1) };
+            match self.answered(hit_test) {
+                Answer::Hit => {}
+                Answer::AskAgain => {
+                    (self.rects, self.kinds) = (Vec::new(), Vec::new());
+                    return screen_changed;
                 }
-                if let Some(app) = view.app_window.as_mut() {
-                    app.controls = None;
+                Answer::GiveUp => {
+                    eprintln!("froglight: the engine does not hit-test the page's title bar; the window keeps the system's");
+                    if let Some(decorate) = e.optional.window_set_decorated {
+                        unsafe { decorate(window, 1) };
+                    }
+                    // The page told: its overlay gone (navigator.windowControlsOverlay.visible false, geometrychange,
+                    // display-mode standalone), through the window's state its scripts hear.
+                    if let Some(app) = view.app_window.as_mut() {
+                        app.controls = None;
+                    }
+                    return true;
                 }
-                return screen_changed;
             }
         }
         let state = e.optional.window_title_button_state.map_or(0, |f| unsafe { f(window) });
@@ -98,5 +123,25 @@ impl AppChrome {
             (app.maximized, app.active) = (maximized, active);
         }
         screen_changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AppChrome, Answer};
+
+    /// The engine's "no" is taken as "not yet" for three frames, then as "no" (the audit's N5): an engine answering only
+    /// once the window's frame is out keeps the overlay; one that never hit-tests gives the window its frame back.
+    #[test]
+    fn the_engines_no_is_asked_again_three_times_then_taken() {
+        let mut chrome = AppChrome::default();
+        assert_eq!([chrome.answered(false), chrome.answered(true)], [Answer::AskAgain, Answer::Hit]);
+        assert!(chrome.system_hit_test);
+        let mut never = AppChrome::default();
+        let answers: Vec<Answer> = (0..4).map(|_| never.answered(false)).collect();
+        assert_eq!(answers, [Answer::AskAgain, Answer::AskAgain, Answer::AskAgain, Answer::GiveUp]);
+        assert!(!never.system_hit_test);
+        let mut at_once = AppChrome::default();
+        assert_eq!(at_once.answered(true), Answer::Hit);
     }
 }
