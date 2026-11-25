@@ -12,9 +12,12 @@ use crate::style::Style;
 /// 43: the identity is a transformation (only all zero is none), `paint_flags` at 684 under the RGBA field
 /// (`PAINT_FLAG_OUTLINE`, the compiler sets it with an outline), and the `PAINT_OUTLINE` command for such a node, at which
 /// the view draws its ring (`View::paint_outline`).
-pub const DOCUMENT_ABI: u32 = 43;
+/// 44: multi-column layout, the operation's `lf_ui_multicol` (`lf_ui_op` 1120 bytes) and `PAINT_COLUMN_RULE`.
+pub const DOCUMENT_ABI: u32 = 44;
 /// `LF_UI_EXTRA_MATH` (document ABI 42): an insert or a patch sets the node's MathML layout.
 pub const EXTRA_MATH: u32 = 1;
+/// `LF_UI_EXTRA_MULTICOL` (document ABI 44): an insert or a patch sets the node's columns.
+pub const EXTRA_MULTICOL: u32 = 2;
 /// The most operations one batch carries (`LF_UI_MAX_OPERATIONS`); a document holds up to 2^20 nodes.
 pub const MAX_OPERATIONS: usize = 10_000;
 pub const DOCUMENT_MAX_NODES: u32 = 1 << 20;
@@ -47,6 +50,8 @@ pub const PAINT_POP_CLIP: u32 = 6;
 /// the commands inside as laid out, within the transformations already pushed.
 pub const PAINT_PUSH_TRANSFORM: u32 = 7;
 pub const PAINT_POP_TRANSFORM: u32 = 8;
+/// Document ABI 44: a rule between two columns (`node` the container, `rect` the rule, `rgba`, `content` its style).
+pub const PAINT_COLUMN_RULE: u32 = 10;
 /// Document ABI 43: a node's outline (its border box in `rect`), where Chromium paints it; the host draws the ring.
 pub const PAINT_OUTLINE: u32 = 9;
 /// `LF_UI_PAINT_FLAG_OUTLINE` (document ABI 43), in the style's `paint_flags` (684).
@@ -113,6 +118,21 @@ pub struct Op {
     pub extras: u32,
     /// A MathML box's layout, with [`EXTRA_MATH`].
     pub math: Math,
+    /// A box's columns, with [`EXTRA_MULTICOL`] (document ABI 44).
+    pub multicol: Multicol,
+}
+
+/// `lf_ui_multicol` (document ABI 44): a multi-column container's `column-count` (0 auto), flags
+/// (`LF_UI_MULTICOL_*`), `column-width` (0 auto) and rule (width, colour, `LF_UI_RULE_*` style); a child's flags.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(C)]
+pub struct Multicol {
+    pub column_count: u32,
+    pub flags: u32,
+    pub column_width: f64,
+    pub rule_width: f64,
+    pub rule_rgba: u32,
+    pub rule_style: u32,
 }
 
 /// `lf_ui_math` (document ABI 42): a MathML box's kind (`LF_UI_MATH_*`, 0 for none), flags and parameters in
@@ -379,7 +399,9 @@ pub type MeasureFn = Option<unsafe extern "C" fn(*mut c_void, *const MeasureRequ
 const _: () = {
     assert!(size_of::<NodeId>() == 16);
     assert!(size_of::<NodeRef>() == 24);
-    assert!(size_of::<Op>() == 1088);
+    assert!(size_of::<Op>() == 1120);
+    assert!(std::mem::offset_of!(Op, multicol) == 1088);
+    assert!(size_of::<Multicol>() == 32);
     assert!(size_of::<Math>() == 64);
     assert!(core::mem::offset_of!(Op, style) == 80);
     assert!(core::mem::offset_of!(Op, semantics) == 1016);

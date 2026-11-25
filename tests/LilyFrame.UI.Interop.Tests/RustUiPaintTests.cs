@@ -118,7 +118,43 @@ public sealed class RustUiPaintTests
             (uint)UiPaintKind.Text, (uint)UiPaintKind.Content, (uint)UiPaintKind.PushClip, (uint)UiPaintKind.PopClip));
         Assert.Equal((7u, 8u, 9u, 1u), ((uint)UiPaintKind.PushTransform, (uint)UiPaintKind.PopTransform,
             (uint)UiPaintKind.Outline, (uint)UiPaintFlags.Outline));
+        Assert.Equal((10u, 2u, 4u, 16u), ((uint)UiPaintKind.ColumnRule, (uint)UiExtras.Multicol,
+            (uint)UiColumnRule.Solid, (uint)UiMulticolFlags.BreakAfter));
         Assert.Equal((32u, 33u), ((uint)UiDocumentStatus.InvalidFont, (uint)UiDocumentStatus.InvalidText));
+    }
+
+    [Fact]
+    public void AMulticolContainerSharesItsChildrenAndPaintsItsRules()
+    {
+        using Fixture fixture = new();
+        UiStyle container = Box(300, 0, 0x2020_20ff);
+        container.Display = UiDisplay.Block;
+        container.Position = UiPosition.Static;
+        container.Height = UiLength.Auto;
+        container.ColumnGap = UiLength.Points(12);
+        UiMulticol columns = new() { ColumnCount = 3, RuleWidth = 2, RuleRgba = 0xff00_00ff, RuleStyle = UiColumnRule.Dashed };
+        UiOperation[] operations = new UiOperation[7];
+        operations[0] = UiOperation.Insert(UiNodeRef.None, container, columns);
+        for (int index = 1; index < 7; index++)
+        {
+            UiStyle child = Box(0, 20, 0x1122_33ff);
+            child.Display = UiDisplay.Block;
+            child.Position = UiPosition.Static;
+            child.Width = UiLength.Auto;
+            child.Margin = new UiEdgeLengths(UiLength.Points(0), UiLength.Points(0), UiLength.Points(0), UiLength.Points(10));
+            operations[index] = UiOperation.Insert(UiNodeRef.Inserted(0), child);
+        }
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(operations, new UiBatchText(), out _));
+        UiDisplayList list = new(commandCapacity: 1, glyphCapacity: 1);
+        Assert.True(list.Refresh(fixture.Document));
+        UiPaintCommand[] commands = list.Commands.ToArray();
+        // Three columns 92 wide, 12 apart, two children in each (Edge 158 lays this out the same).
+        UiPaintCommand[] fills = commands.Where(command => command.Kind == UiPaintKind.Fill).ToArray();
+        Assert.Equal(new UiPaintRect(0, 0, 300, 60), fills[0].Rect);
+        Assert.Equal([0f, 0f, 104f, 104f, 208f, 208f], fills.Skip(1).Select(fill => fill.Rect.X));
+        UiPaintCommand[] rules = commands.Where(command => command.Kind == UiPaintKind.ColumnRule).ToArray();
+        Assert.Equal([new UiPaintRect(97, 0, 2, 60), new UiPaintRect(201, 0, 2, 60)], rules.Select(rule => rule.Rect));
+        Assert.All(rules, rule => Assert.Equal((0xff00_00ffu, (ulong)UiColumnRule.Dashed), (rule.Rgba, rule.Content)));
     }
 
     [Fact]
