@@ -48,6 +48,7 @@ pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
 /// The file `path` names when it is in the site `root`'s folder or below: its `..` taken as written (the site's own
 /// links trusted, as its author laid them out), compared without case; None for any other (another folder, a folder
 /// whose name only starts like the site's, another drive, a share, a device path). Windows' form, as `full_path`.
+/// (The compiler's one rule of confinement, `site::within_root`: by component, and once links and junctions are resolved.)
 pub fn inside_site(root: &str, path: &str) -> Option<String> {
     let path = path.trim();
     if path.starts_with("\\\\") || path.starts_with("//") || path.is_empty() {
@@ -55,8 +56,8 @@ pub fn inside_site(root: &str, path: &str) -> Option<String> {
     }
     let full = lilyframe_compiler::site::full_path(path);
     let root = lilyframe_compiler::site::full_path(root);
-    let (f, r) = (full.to_lowercase(), root.trim_end_matches('\\').to_lowercase());
-    (f.len() > r.len() && f.starts_with(&r) && f.as_bytes()[r.len()] == b'\\').then_some(full)
+    let below = full.trim_end_matches('\\').len() > root.trim_end_matches('\\').len();
+    (below && lilyframe_compiler::site::within_root(&root, &full)).then_some(full)
 }
 
 /// The site's file a page's address names (`file:///C:/site/x.json`, or a path), as `inside_site`: None for any
@@ -166,120 +167,19 @@ fn readdir(path: &Path) -> String {
     }
 }
 
-/// What a page's path names inside the granted folders `roots`, or why not (`EACCES`). The path is read as the system
-/// would read it, then resolved:
-/// - refused before anything touches the file system: a share or a device path (`\\server\share`, `//server`,
-///   `\\?\`, `\\.\`: a `stat` alone would send the user's credentials to that server), a relative or drive-relative path,
-///   an alternate data stream (`a.txt:stream`), a NUL, a name Windows would trim (ending with a dot or a space);
-/// - `.` and `..` taken as the system takes them (by the path's text), then the deepest part that exists resolved
-///   (`canonicalize`: links, junctions and short names), the rest appended;
-/// - inside a root when its components start with the root's (compared without case on Windows), never by a prefix of
-///   text (`C:\site-other` is not in `C:\site`).
-///
-/// `follow`: the operation reads or writes through a link (stat, read, write, readdir, copy): the link's target must be
-/// inside too. An operation on the entry itself (delete, rename, mkdir) needs its folder inside. The path returned is
-/// the resolved one, to operate on.
+/// What a page's path (a `file:` URL or a path) names inside the granted folders `roots`, or why not (`EACCES`): the
+/// compiler's one rule of confinement (`site::confine`, shared with the site's own addresses): shares and device paths
+/// refused before any access, `..` taken as the system takes it, links, junctions and short names resolved, compared
+/// by component. `follow`: the operation reads or writes through a link (its target must be inside too).
 pub fn in_scope(roots: &[PathBuf], text: &str, follow: bool) -> Result<PathBuf, &'static str> {
-    let raw = path_of(text);
-    let s = raw.to_string_lossy().replace('\\', "/");
-    if s.starts_with("//") || s.contains('\0') || roots.is_empty() {
-        return Err("EACCES");
-    }
-    let (prefix, rest) = if cfg!(windows) {
-        let b = s.as_bytes();
-        if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'/' {
-            return Err("EACCES");
-        }
-        (format!("{}:\\", (b[0] as char).to_ascii_uppercase()), &s[3..])
-    } else {
-        match s.strip_prefix('/') {
-            Some(r) => ("/".to_string(), r),
-            None => return Err("EACCES"),
-        }
-    };
-    let mut parts: Vec<&str> = Vec::new();
-    for part in rest.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            p => {
-                if cfg!(windows) && (p.contains(':') || p.ends_with('.') || p.ends_with(' ')) {
-                    return Err("EACCES");
-                }
-                parts.push(p);
-            }
-        }
-    }
-    let mut full = PathBuf::from(&prefix);
-    for p in &parts {
-        full.push(p);
-    }
-    // The deepest folder that exists, resolved; the names below it appended as written.
-    let resolve = |path: &Path| -> Option<PathBuf> {
-        let mut existing = path.to_path_buf();
-        let mut tail: Vec<std::ffi::OsString> = Vec::new();
-        loop {
-            if let Ok(c) = fs::canonicalize(&existing) {
-                let mut out = c;
-                for t in tail.iter().rev() {
-                    out.push(t);
-                }
-                return Some(out);
-            }
-            tail.push(existing.file_name()?.to_os_string());
-            existing = existing.parent()?.to_path_buf();
-        }
-    };
-    let inside = |p: &Path| roots.iter().any(|r| within(r, p) || same(r, p));
-    // The entry itself: its folder resolved, its own name kept (a link is the link, not what it names).
-    let entry = match (full.parent(), full.file_name()) {
-        (Some(parent), Some(name)) => {
-            let mut e = resolve(parent).ok_or("EACCES")?;
-            e.push(name);
-            e
-        }
-        // A drive's or the file system's root.
-        _ => resolve(&full).ok_or("EACCES")?,
-    };
-    // What it names once resolved (a link followed), when it exists.
-    let target = fs::canonicalize(&full).ok();
-    match target {
-        Some(t) if follow => {
-            if inside(&t) {
-                Ok(t)
-            } else {
-                Err("EACCES")
-            }
-        }
-        // The granted folder itself, named through what leads to it.
-        Some(t) if roots.iter().any(|r| same(r, &t)) => Ok(t),
-        // A link that names nothing (yet): written through, it could make a file anywhere.
-        None if follow && fs::symlink_metadata(&entry).is_ok() => Err("EACCES"),
-        _ if inside(&entry) => Ok(entry),
-        _ => Err("EACCES"),
-    }
+    lilyframe_compiler::site::confine(roots, &path_of(text).to_string_lossy(), follow)
 }
 
-/// Whether `path` is below `root` (both resolved), component by component.
-fn within(root: &Path, path: &Path) -> bool {
-    let (r, p): (Vec<_>, Vec<_>) = (root.components().collect(), path.components().collect());
-    p.len() > r.len() && r.iter().zip(&p).all(|(a, b)| component_eq(a, b))
-}
-
+/// Whether `path` is one of the granted folders itself.
 fn same(root: &Path, path: &Path) -> bool {
-    let (r, p): (Vec<_>, Vec<_>) = (root.components().collect(), path.components().collect());
-    p.len() == r.len() && r.iter().zip(&p).all(|(a, b)| component_eq(a, b))
+    lilyframe_compiler::site::components_within(root, path) && root.components().count() == path.components().count()
 }
 
-fn component_eq(a: &std::path::Component, b: &std::path::Component) -> bool {
-    if cfg!(windows) {
-        a.as_os_str().to_string_lossy().to_lowercase() == b.as_os_str().to_string_lossy().to_lowercase()
-    } else {
-        a == b
-    }
-}
 
 /// The answer of an operation refused for its path.
 fn refused(code: &str) -> String {
