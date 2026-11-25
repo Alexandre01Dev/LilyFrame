@@ -200,21 +200,25 @@ pub fn in_scope(roots: &[PathBuf], text: &str, follow: bool) -> Result<PathBuf, 
 /// included): the JS bridge's private folder (its code cache and the key that seals it, FrogLight's start-up snapshots:
 /// the bridge's `private_dir.rs`, `code_cache::dir`'s rule, `LFJS_CODE_CACHE` and `LILYFRAME_CACHE` in its place) and
 /// the user's decisions on what applications may do (`approvals.rs`). A page that could write there would run code of
-/// its own at the next start, or grant itself capabilities.
+/// its own at the next start, or grant itself capabilities. LilyFrame's usual folders are protected whatever
+/// `LILYFRAME_CACHE` says (the counter-check 2 of 2026-11-25, R3-bis: with it set, the user's decisions, which stay in
+/// `%LOCALAPPDATA%\LilyFrame` or `~/.local/share/lilyframe`, were in reach), and so is the folder of the decisions' file
+/// as `approvals.rs` finds it.
 pub fn protected_folders() -> Vec<PathBuf> {
     let variable = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
     let mut out = Vec::new();
-    match variable("LILYFRAME_CACHE") {
-        Some(root) => out.push(PathBuf::from(root)),
-        None => {
-            if let Some(local) = variable("LOCALAPPDATA") {
-                out.push(Path::new(&local).join("LilyFrame"));
-            }
-            if let Some(home) = variable("HOME") {
-                out.push(Path::new(&home).join(".cache").join("lilyframe"));
-                out.push(Path::new(&home).join(".local").join("share").join("lilyframe"));
-            }
-        }
+    if let Some(root) = variable("LILYFRAME_CACHE") {
+        out.push(PathBuf::from(root));
+    }
+    if let Some(local) = variable("LOCALAPPDATA") {
+        out.push(Path::new(&local).join("LilyFrame"));
+    }
+    if let Some(home) = variable("HOME").or_else(|| variable("USERPROFILE")) {
+        out.push(Path::new(&home).join(".cache").join("lilyframe"));
+        out.push(Path::new(&home).join(".local").join("share").join("lilyframe"));
+    }
+    if let Some(dir) = crate::approvals::file().and_then(|f| f.parent().map(Path::to_path_buf)) {
+        out.push(dir);
     }
     if let Some(v) = variable("LFJS_CODE_CACHE").filter(|v| v != "0" && v != "1") {
         out.push(PathBuf::from(v));
@@ -611,7 +615,31 @@ mod protected_tests {
         assert_eq!(operate(&roots, "fs.write", &format!("[{},\"aGk=\",true,true]", crate::json::quote(&s(&cache.join("js").join("planted"))))).unwrap(), "{\"e\":\"EACCES\"}");
         assert_eq!(operate(&roots, "fs.delete", &format!("[{},true]", crate::json::quote(&s(&cache)))).unwrap(), "{\"e\":\"EACCES\"}");
         assert!(crate::grants::Grants::parse_option(&format!("fs={}", cache.display())).is_err(), "not grantable itself");
-        unsafe { std::env::remove_var("LILYFRAME_CACHE") };
+        // R3-bis (the counter-check 2): with LILYFRAME_CACHE elsewhere, the user's decisions, in LilyFrame's usual
+        // folder, stay out of reach of a grant of the folder around them.
+        let elsewhere = home.join("portable-cache");
+        fs::create_dir_all(&elsewhere).unwrap();
+        let local = home.join("Local");
+        let decisions = local.join("LilyFrame");
+        fs::create_dir_all(&decisions).unwrap();
+        fs::write(decisions.join("approvals.txt"), b"").unwrap();
+        let local_before = std::env::var_os("LOCALAPPDATA");
+        // SAFETY (edition 2024): only this test changes these variables.
+        unsafe {
+            std::env::set_var("LILYFRAME_CACHE", &elsewhere);
+            std::env::set_var("LOCALAPPDATA", &local);
+        }
+        let planted = format!("[{},\"MDEyMzQ1Njc4OWFiY2RlZiBhbGxvdyBDOlxccHJvamVjdAo=\",true,true]", crate::json::quote(&s(&decisions.join("approvals.txt"))));
+        let refused = operate(&roots, "fs.write", &planted);
+        unsafe {
+            std::env::remove_var("LILYFRAME_CACHE");
+            match local_before {
+                Some(v) => std::env::set_var("LOCALAPPDATA", v),
+                None => std::env::remove_var("LOCALAPPDATA"),
+            }
+        }
+        assert_eq!(refused.unwrap(), "{\"e\":\"EACCES\"}", "the user's decisions, LILYFRAME_CACHE elsewhere");
+        assert_eq!(fs::read(decisions.join("approvals.txt")).unwrap(), b"");
         let _ = fs::remove_dir_all(&home);
     }
 }
