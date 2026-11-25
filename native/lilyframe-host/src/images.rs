@@ -1,7 +1,9 @@
 //! The page's images as a host shows them: read from the bundle (packed until first shown), uploaded once through the
 //! host's texture call, their pixels let go once on the GPU, a rounded variant cut per shown size and radius. An SVG
 //! image the bundle does not carry (a page compiled in the process, an iframe's page) is read from its file or data:
-//! URL the first time it is asked for and drawn at each size it is shown at (`svg::render`, the C# LilySvg).
+//! URL the first time it is asked for and drawn at each size it is shown at (`svg::render`, the C# LilySvg). A raster
+//! image the bundle does not carry (a PNG, a JPEG… of a page compiled in the process) is read from the site's folder
+//! only (`set_site`; or a data: URL) and decoded by the system's codecs (`decode`) when it is first shown.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -25,6 +27,12 @@ pub struct ImageStore {
     svg_texts: RefCell<HashMap<String, Option<(Rc<str>, (u32, u32))>>>,
     /// The large gradient rasters being made on a worker, by key: drawn once made.
     rendering: HashMap<String, std::thread::JoinHandle<Vec<u8>>>,
+    /// The folder of the site a page compiled in the process comes from (`set_site`): its raster images are read from
+    /// it, and from nowhere else. None (a bundle's page): none is read.
+    site: Option<String>,
+    /// The raster images read and decoded so far, by address: their natural size (None: not the site's, not there, or
+    /// not an image the system decodes). Their pixels are let go once uploaded.
+    rasters: RefCell<HashMap<String, Option<(u32, u32)>>>,
 }
 
 /// A gradient raster this large is made on a worker: a page of large gradients scrolls without waiting for them (the C#
@@ -49,11 +57,52 @@ impl ImageStore {
             texture_bytes: 0,
             svg_texts: RefCell::new(HashMap::new()),
             rendering: HashMap::new(),
+            site: None,
+            rasters: RefCell::new(HashMap::new()),
         }
     }
 
+    /// The folder of the site the page is compiled from (`open_site`'s): its raster images are read from it, from
+    /// nowhere else (`files::inside_site`).
+    pub fn set_site(&mut self, folder: Option<String>) {
+        self.site = folder;
+        self.rasters.borrow_mut().clear();
+    }
+
+    /// The file or data: URL a raster image's address may be read from: a data: URL, or a file of the site's folder.
+    fn raster_address(&self, address: &str) -> Option<String> {
+        if self.images.contains_key(address) || self.is_svg(address) || lilyframe_compiler::gradient::is_gradient(address) || address.contains('|') {
+            return None;
+        }
+        if address.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:")) {
+            return Some(address.to_owned());
+        }
+        crate::files::inside_site(self.site.as_deref()?, address)
+    }
+
+    /// A raster image's pixels (width, height, straight RGBA), read and decoded; its natural size kept.
+    fn raster_pixels(&self, address: &str) -> Option<(u32, u32, Vec<u8>)> {
+        let decoded = self
+            .raster_address(address)
+            .and_then(|a| lilyframe_compiler::site::read_image(&a))
+            .and_then(|bytes| crate::decode::decode(&bytes));
+        self.rasters.borrow_mut().insert(address.to_owned(), decoded.as_ref().map(|d| (d.0, d.1)));
+        decoded
+    }
+
+    /// A raster image's natural size, decoded the first time (its pixels then let go).
+    fn raster_size(&self, address: &str) -> Option<(u32, u32)> {
+        if let Some(&known) = self.rasters.borrow().get(address) {
+            return known;
+        }
+        if self.raster_address(address).is_none() {
+            return None;
+        }
+        self.raster_pixels(address).map(|d| (d.0, d.1))
+    }
+
     pub fn has(&self, key: &str) -> bool {
-        self.images.get(key).is_some_and(|i| i.has_pixels()) || self.svg_of(key).is_some() || gradient_of(key).is_some()
+        self.images.get(key).is_some_and(|i| i.has_pixels()) || self.svg_of(key).is_some() || gradient_of(key).is_some() || self.raster_size(key).is_some()
     }
 
     pub fn is_svg(&self, address: &str) -> bool {
@@ -135,6 +184,9 @@ impl ImageStore {
             if lilyframe_compiler::gradient::is_gradient(key) {
                 return self.gradient_image(key, upload, suffix);
             }
+            if self.raster_address(key).is_some() {
+                return self.raster_image(key, rounded, shown, upload, suffix);
+            }
             return self.svg_image(key, rounded, upload, suffix);
         }
         let image = self.images.get(key)?;
@@ -164,6 +216,52 @@ impl ImageStore {
         }
         if let Some((w, h, r)) = rounded {
             crate::paint::round_corners(&mut rgba, tw as usize, th as usize, w, h, r);
+        }
+        let texture = upload(&upload_key, tw, th, &rgba);
+        let t = ImageTexture { texture, width, height };
+        if texture != 0 {
+            self.textures += 1;
+            self.texture_bytes += rgba.len();
+        }
+        self.uploaded.insert(cache_key, t);
+        Some(t)
+    }
+
+    /// A raster image the bundle does not carry (a page compiled in the process), decoded and uploaded as a bundle's is:
+    /// at its own size or (displayed) what it is drawn at, its corners rounded per shown size and radius.
+    fn raster_image(
+        &mut self,
+        key: &str,
+        rounded: Option<(f32, f32, f32)>,
+        shown: (f32, f32),
+        upload: &mut dyn FnMut(&str, u32, u32, &[u8]) -> u32,
+        suffix: &str,
+    ) -> Option<ImageTexture> {
+        let (width, height) = self.raster_size(key)?;
+        let (tw, th) = if self.displayed && shown.0 >= 1.0 && shown.1 >= 1.0 && shown.0 < width as f32 && shown.1 < height as f32
+        {
+            (shown.0.ceil() as u32, shown.1.ceil() as u32)
+        } else {
+            (width, height)
+        };
+        let mut cache_key = match rounded {
+            Some((w, h, r)) => format!("{key}|{w:.0}x{h:.0}|{r:.1}"),
+            None => key.to_owned(),
+        };
+        if (tw, th) != (width, height) {
+            cache_key.push_str(&format!("@{tw}x{th}"));
+        }
+        let upload_key = cache_key.clone();
+        cache_key.push_str(suffix);
+        if let Some(t) = self.uploaded.get(&cache_key) {
+            return Some(*t);
+        }
+        let (w, h, mut rgba) = self.raster_pixels(key)?;
+        if (tw, th) != (w, h) {
+            rgba = downscale(&rgba, w as usize, h as usize, tw as usize, th as usize);
+        }
+        if let Some((bw, bh, r)) = rounded {
+            crate::paint::round_corners(&mut rgba, tw as usize, th as usize, bw, bh, r);
         }
         let texture = upload(&upload_key, tw, th, &rgba);
         let t = ImageTexture { texture, width, height };
@@ -302,7 +400,7 @@ impl ImageStore {
     pub fn size(&self, key: &str) -> Option<(u32, u32)> {
         match self.images.get(key) {
             Some(i) => Some((i.width, i.height)),
-            None => self.svg_of(key).map(|s| s.1),
+            None => self.svg_of(key).map(|s| s.1).or_else(|| self.raster_size(key)),
         }
     }
 }

@@ -3,7 +3,8 @@
 //! until it has settled exactly as `--capture` does, then compares the picture with Edge's and the C# host's on the
 //! spot: no process started per shot (3 s of start-up each), no PNG written and read again.
 //!
-//! The plan: one shot a line, tab-separated: name, shot number, bundle, scroll, Edge's picture, the C# host's picture
+//! The plan: one shot a line, tab-separated: name, shot number, bundle (or a site's folder: its index.html compiled in
+//! the process, as `--site` shows it), scroll, Edge's picture, the C# host's picture
 //! (PNG or BMP; `-` for none), where to keep FrogLight's picture (`-`: not kept), and optionally the page's site folder (its iframes' pages,
 //! as `--site`; never the folder the bundle names). Each shot prints a line:
 //! `RESULT name shot fl_vs_edge cs_vs_edge fl_vs_cs ms frames` (the share of pixels within 8 on every channel, in %), or
@@ -185,8 +186,15 @@ fn capture(
     scratch: &str,
 ) -> Result<(diff::Picture, u64), String> {
     let started = Instant::now();
-    let mut opened = lilyframe_host::open(std::path::Path::new(&shot.bundle), Some(options.clone()))?;
+    // A site's folder: its page compiled in the process (FrogLight --site's way), its images read from the folder.
+    let mut opened = if std::path::Path::new(&shot.bundle).is_dir() {
+        let (w, h) = args.size.unwrap_or((1000, 1000));
+        lilyframe_host::open_site(&shot.bundle, "index.html", f64::from(w), f64::from(h), Some(options.clone()))?
+    } else {
+        lilyframe_host::open(std::path::Path::new(&shot.bundle), Some(options.clone()))?
+    };
     host.images = ImageStore::new(std::mem::take(&mut opened.images));
+    host.images.set_site(opened.site.clone());
     host.images.displayed = args.images_displayed;
     let mut view = opened.view;
     if let Some(bar) = args.scrollbar.clone() {

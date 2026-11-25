@@ -10,6 +10,7 @@ pub mod bundle;
 pub mod bytecode;
 pub mod clusters;
 pub mod core;
+mod decode;
 mod date_picker;
 mod dates;
 pub mod document;
@@ -65,6 +66,9 @@ pub struct Opened {
     pub dom: Option<scripts::Dom>,
     /// The page compiled in the process (`open_site`), compiled again as its scripts change it.
     pub live: Option<live::LiveSite>,
+    /// The site's folder of a page compiled in the process (`open_site`, `open_app`): its raster images are read from it
+    /// (`ImageStore::set_site`). None for a bundle's page, whose images it carries.
+    pub site: Option<String>,
 }
 
 /// Reads a bundle and builds its page and document (not laid out yet: the first frame does).
@@ -86,6 +90,7 @@ pub fn open_site(folder: &str, page: &str, width: f64, height: f64, options: Opt
     let mut opened = open_bundle(bundle, options)?;
     (opened.view.math_budget, opened.view.math_budget_key) = (budget, key);
     opened.live = Some(live);
+    opened.site = Some(folder.to_owned());
     Ok(opened)
 }
 
@@ -113,6 +118,7 @@ pub fn open_app(folder: &str, page: &str, width: f64, height: f64, options: Opti
         opened.view.app_window = Some(app);
     }
     opened.live = Some(live);
+    opened.site = Some(folder.to_owned());
     Ok(opened)
 }
 
@@ -152,5 +158,6 @@ pub fn open_bundle(mut bundle: bundle::Bundle, options: Option<view::ViewOptions
         scripts: std::mem::take(&mut bundle.scripts),
         dom: bundle.dom.take(),
         live: None,
+        site: None,
     })
 }
