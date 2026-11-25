@@ -145,7 +145,8 @@ fn outer_texture(cache: &mut Cache, host: &mut dyn Textures, list: &mut DrawList
     }
     let k = p.key;
     let (w, h, s) = (k.width, k.height, f32::from_bits(k.sigma));
-    let name = format!("box-shadow:{w}x{h}:{}:{:08x}:{}", k.radius, k.sigma, k.margin);
+    let name = format!("box-shadow#{}:{w}x{h}:{}:{:08x}:{}", cache.id, k.radius, k.sigma, k.margin);
+    cache.wanted(&name);
     let t = host.texture(&name, (w + 2 * k.margin) as u32, (h + 2 * k.margin) as u32, &mut || make_outer(w, h, k.radius, s, k.margin));
     if t != 0 {
         let pixels = ((w + 2 * k.margin) as u64) * ((h + 2 * k.margin) as u64);
@@ -183,13 +184,50 @@ struct InsetKey {
 
 /// The view's shadow textures by what they hold: the host asked once for each (`Textures::texture`, under a key made
 /// then), found again without a string or an allocation.
-#[derive(Default)]
+///
+/// A texture's name is the view's own (`id`, a number no other cache of the process has): the host keeps its textures by
+/// name, a page and its iframes paint with the same host, and a name shared between two views let one's cache give
+/// back a texture the other went on drawing (E1 of shadow-cache-evict's short check: a use after free, a page drawing
+/// 12 items a frame with a texture its iframe had returned).
+///
+/// Nothing is given back while a frame is being made: the names to return wait in `returned`, which a page's cache
+/// shares with its iframes' (`share_returns`), and only the page's own cache, at the start of its frame, tells the host
+/// (`forget_texture`): an iframe's frame starts in the middle of its page's, whose list is not drawn yet. A cache that
+/// goes (an iframe removed or navigated) leaves its names there too (M2: 200 views gone left 130 M pixels with the
+/// host).
 pub struct Cache {
     outer: HashMap<OuterKey, Entry>,
     inset: HashMap<InsetKey, Entry>,
     /// The frames counted (`begin_frame`), and the pixels the textures kept hold.
     frame: u64,
     pixels: u64,
+    id: u64,
+    /// The names to give back to the host, and whether another cache does it (an iframe's: its page's).
+    returned: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    nested: bool,
+}
+
+impl Default for Cache {
+    fn default() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Cache {
+            outer: HashMap::new(),
+            inset: HashMap::new(),
+            frame: 0,
+            pixels: 0,
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            returned: Default::default(),
+            nested: false,
+        }
+    }
+}
+
+impl Drop for Cache {
+    fn drop(&mut self) {
+        let mut returned = self.returned.borrow_mut();
+        returned.extend(self.outer.drain().map(|(_, e)| e.name));
+        returned.extend(self.inset.drain().map(|(_, e)| e.name));
+    }
 }
 
 /// A texture kept: its host's id and name (to give it back), its pixels, the last frame that drew it.
@@ -200,15 +238,19 @@ struct Entry {
     used: u64,
 }
 
-/// The most pixels the shadow textures kept may hold (64 MB of RGBA): past them, the least recently drawn are given back.
+/// The most pixels the shadow textures kept may hold (64 MB of RGBA): past them, the least recently drawn are given
+/// back, but none the frame before drew (what a page shows at once may hold more).
 pub const MAX_CACHED_PIXELS: u64 = 16 << 20;
 /// The frames a shadow texture is kept without being drawn (about 10 s at 60 frames a second).
 pub const MAX_IDLE_FRAMES: u64 = 600;
 
 impl Cache {
     /// A new frame: the textures no frame drew for `MAX_IDLE_FRAMES`, then the least recently drawn while they hold more
-    /// than `MAX_CACHED_PIXELS`, given back to the host (`Textures::forget_texture`). The short check of
-    /// shadow-blur-budget: sixty sizes of a window kept 1,037 textures (65 M pixels) for good.
+    /// than `MAX_CACHED_PIXELS`, given back (`returned`; the page's own cache then tells the host,
+    /// `Textures::forget_texture`). The short check of shadow-blur-budget: sixty sizes of a window kept 1,037 textures
+    /// (65 M pixels) for good. A texture the frame before drew is never given back: it would be made again at once, a
+    /// texture a frame for ever when what is in view holds more than the bound (M1: 40 large blurs in view never
+    /// settled).
     pub fn begin_frame(&mut self, host: &mut dyn Textures) {
         self.frame += 1;
         let frame = self.frame;
@@ -223,13 +265,15 @@ impl Cache {
                 gone.push(Entry { texture: e.texture, name: std::mem::take(&mut e.name), pixels: e.pixels, used: e.used });
                 false
             });
-            for e in &gone {
+            for e in gone {
                 self.pixels -= e.pixels;
-                host.forget_texture(&e.name);
+                self.returned.borrow_mut().push(e.name);
             }
+            // (Not drawn by the frame before: `used` is then that frame's number, one less than this one's.)
+            let unused = |e: &Entry| e.used + 1 < frame;
             while self.pixels > MAX_CACHED_PIXELS {
-                let oldest_outer = self.outer.iter().min_by_key(|(_, e)| e.used).map(|(k, e)| (*k, e.used));
-                let oldest_inset = self.inset.iter().min_by_key(|(_, e)| e.used).map(|(k, e)| (*k, e.used));
+                let oldest_outer = self.outer.iter().filter(|(_, e)| unused(e)).min_by_key(|(_, e)| e.used).map(|(k, e)| (*k, e.used));
+                let oldest_inset = self.inset.iter().filter(|(_, e)| unused(e)).min_by_key(|(_, e)| e.used).map(|(k, e)| (*k, e.used));
                 let e = match (oldest_outer, oldest_inset) {
                     (Some((k, a)), Some((_, b))) if a <= b => self.outer.remove(&k),
                     (_, Some((k, _))) => self.inset.remove(&k),
@@ -238,15 +282,61 @@ impl Cache {
                 };
                 if let Some(e) = e {
                     self.pixels -= e.pixels;
-                    host.forget_texture(&e.name);
+                    self.returned.borrow_mut().push(e.name);
                 }
             }
         }
+        if !self.nested {
+            self.give_back(host);
+        }
+    }
+
+    /// The names waiting are given back to the host: by the page's cache at the start of its frame (no list being made
+    /// draws them), and by whoever ends a view for good (`View::release`).
+    pub fn give_back(&mut self, host: &mut dyn Textures) {
+        let names = std::mem::take(&mut *self.returned.borrow_mut());
+        for name in &names {
+            host.forget_texture(name);
+        }
+    }
+
+    /// Every texture kept is given back (the view is going, nothing draws them any more): at once by a page's cache,
+    /// at its page's next frame by an iframe's.
+    pub fn release(&mut self, host: &mut dyn Textures) {
+        let mut names: Vec<String> = self.outer.drain().map(|(_, e)| e.name).collect();
+        names.extend(self.inset.drain().map(|(_, e)| e.name));
+        self.pixels = 0;
+        self.returned.borrow_mut().extend(names);
+        if !self.nested {
+            self.give_back(host);
+        }
+    }
+
+    /// An iframe's cache gives its names back through its page's (`page`): what it had waiting moves there.
+    pub fn share_returns(&mut self, page: &Cache) {
+        if std::rc::Rc::ptr_eq(&self.returned, &page.returned) {
+            return;
+        }
+        let waiting = std::mem::take(&mut *self.returned.borrow_mut());
+        page.returned.borrow_mut().extend(waiting);
+        self.returned = page.returned.clone();
+        self.nested = true;
+    }
+
+    /// A name about to be asked of the host again is no longer to be given back (a texture returned, then wanted before
+    /// the host was told: the host still has it under that name).
+    fn wanted(&mut self, name: &str) {
+        self.returned.borrow_mut().retain(|n| n != name);
     }
 
     /// The textures kept and their pixels.
     pub fn held(&self) -> (usize, u64) {
         (self.outer.len() + self.inset.len(), self.pixels)
+    }
+
+    /// The names waiting to be given back.
+    pub fn waiting(&self) -> usize {
+        self.returned.borrow().len()
     }
 }
 
@@ -579,9 +669,10 @@ fn inset_texture(cache: &mut Cache, host: &mut dyn Textures, list: &mut DrawList
     }
     let k = p.key;
     let name = format!(
-        "box-shadow-inset:{}x{}:{}:{:08x}:{}:{}:{}:{}:{}:{}",
-        k.width, k.height, k.radius, k.sigma, k.margin, k.hole_x, k.hole_y, k.hole_width, k.hole_height, k.hole_radius
+        "box-shadow-inset#{}:{}x{}:{}:{:08x}:{}:{}:{}:{}:{}:{}",
+        cache.id, k.width, k.height, k.radius, k.sigma, k.margin, k.hole_x, k.hole_y, k.hole_width, k.hole_height, k.hole_radius
     );
+    cache.wanted(&name);
     let sigma = f32::from_bits(k.sigma);
     let t = host.texture(&name, k.width as u32, k.height as u32, &mut || make_inset(&k, sigma, k.margin));
     if t != 0 {
@@ -989,6 +1080,176 @@ mod tests {
         forgotten.sort();
         forgotten.dedup();
         assert_eq!(forgotten.len(), made, "each given back once");
+    }
+
+    /// A host that keeps its textures by name, as FrogLight's does, never gives an id twice, and knows which live.
+    #[derive(Default)]
+    struct Named {
+        by_name: HashMap<String, u32>,
+        made: u32,
+        forgotten: Vec<String>,
+    }
+
+    impl Named {
+        fn alive(&self, texture: u32) -> bool {
+            self.by_name.values().any(|&t| t == texture)
+        }
+        /// The textures a list draws that the host no longer has.
+        fn dead_in(&self, list: &DrawList) -> usize {
+            list.items.iter().filter(|i| i.kind == crate::draw::ItemKind::Image && !self.alive(i.texture)).count()
+        }
+    }
+
+    impl Textures for Named {
+        fn texture(&mut self, name: &str, _: u32, _: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
+            if let Some(&t) = self.by_name.get(name) {
+                return t;
+            }
+            make();
+            self.made += 1;
+            self.by_name.insert(name.to_owned(), self.made);
+            self.made
+        }
+        fn forget_texture(&mut self, name: &str) {
+            self.by_name.remove(name);
+            self.forgotten.push(name.to_owned());
+        }
+    }
+
+    /// E1 of shadow-cache-evict's short check: a page and its iframe draw the same shadow with the same host. Each
+    /// has a texture of its own (the names are each cache's), so the iframe's cache giving its texture back (idle for
+    /// MAX_IDLE_FRAMES) takes nothing from the page, which draws no texture the host has not, at any frame; and the
+    /// iframe's cache tells the host nothing itself (its frame starts in the middle of its page's): its page's does, at
+    /// the start of a frame.
+    #[test]
+    fn a_page_and_its_iframe_share_no_texture_and_only_the_page_gives_back() {
+        let (mut page, mut frame, mut host) = (Cache::default(), Cache::default(), Named::default());
+        frame.share_returns(&page);
+        let rect = Rect::new(0.0, 0.0, 120.0, 80.0);
+        let mut list = DrawList::new();
+        let draw = |page: &mut Cache, frame: &mut Cache, host: &mut Named, list: &mut DrawList, frame_draws: bool| {
+            list.clear();
+            page.begin_frame(host);
+            paint_outer(page, host, list, rect, 0.0, &[shadow(20.0)], 0xFF, 1.0, false);
+            let forgotten = host.forgotten.len();
+            frame.begin_frame(host);
+            assert_eq!(host.forgotten.len(), forgotten, "an iframe's frame gives nothing back itself");
+            if frame_draws {
+                paint_outer(frame, host, list, rect, 0.0, &[shadow(20.0)], 0xFF, 1.0, false);
+            }
+            assert_eq!(host.dead_in(list), 0, "a texture drawn that the host no longer has");
+        };
+        draw(&mut page, &mut frame, &mut host, &mut list, true);
+        assert_eq!(host.made, 2, "one texture each, of the same shadow");
+        let textures: Vec<u32> = list.items.iter().filter(|i| i.kind == crate::draw::ItemKind::Image).map(|i| i.texture).collect();
+        assert!(textures.contains(&1) && textures.contains(&2), "{textures:?}");
+        // The iframe stops drawing its shadow (a media query changed it): its texture goes once idle, the page's stays.
+        for _ in 0..MAX_IDLE_FRAMES + 3 {
+            draw(&mut page, &mut frame, &mut host, &mut list, false);
+        }
+        assert_eq!(host.forgotten.len(), 1, "the iframe's texture given back: {:?}", host.forgotten);
+        assert!(host.alive(1) && !host.alive(2));
+        assert_eq!((page.held().0, frame.held().0), (1, 0));
+        // It draws it again: made again, under the same name, and the page's untouched.
+        draw(&mut page, &mut frame, &mut host, &mut list, true);
+        assert_eq!(host.made, 3);
+        assert!(host.alive(1));
+    }
+
+    /// A texture given back and wanted again before the host was told is not taken from the host (which still has it
+    /// under its name): it is no longer among the names to return.
+    #[test]
+    fn a_texture_wanted_again_before_the_host_was_told_is_kept() {
+        let (mut page, mut frame, mut host) = (Cache::default(), Cache::default(), Named::default());
+        frame.share_returns(&page);
+        let rect = Rect::new(0.0, 0.0, 120.0, 80.0);
+        frame.begin_frame(&mut host);
+        paint_outer(&mut frame, &mut host, &mut DrawList::new(), rect, 0.0, &[shadow(20.0)], 0xFF, 1.0, false);
+        // Idle for long, then the iframe's frame: returned, waiting for the page's frame.
+        frame.frame += MAX_IDLE_FRAMES + 1;
+        frame.begin_frame(&mut host);
+        assert_eq!((frame.held().0, frame.waiting(), host.forgotten.len()), (0, 1, 0));
+        // Drawn again in that same frame of the page: the host's texture, found by its name.
+        let mut list = DrawList::new();
+        paint_outer(&mut frame, &mut host, &mut list, rect, 0.0, &[shadow(20.0)], 0xFF, 1.0, false);
+        assert_eq!((host.made, frame.waiting()), (1, 0));
+        page.begin_frame(&mut host);
+        assert!(host.forgotten.is_empty(), "{:?}", host.forgotten);
+        assert_eq!(host.dead_in(&list), 0);
+    }
+
+    /// M1: what a page shows at once may hold more than MAX_CACHED_PIXELS. Nothing the frame before drew is given back
+    /// (it was, and made again, a texture a frame for ever): the page completes, then makes and returns nothing.
+    #[test]
+    fn shadows_in_view_past_the_bound_are_kept_and_the_page_completes() {
+        let (mut cache, mut host) = (Cache::default(), Named::default());
+        let mut list = DrawList::new();
+        let frame = |cache: &mut Cache, host: &mut Named, list: &mut DrawList| {
+            list.clear();
+            cache.begin_frame(host);
+            let mut pending = false;
+            for k in 0..40 {
+                pending |= paint_outer(cache, host, list, Rect::new(0.0, 0.0, 300.0 + k as f32, 200.0), 0.0, &[shadow(160.0)], 0xFF, 1.0, false);
+            }
+            // (An inset one too: its pixels count as an outer one's.)
+            pending |= paint_inset(cache, host, list, Rect::new(0.0, 0.0, 900.0, 700.0), 0.0, &[Shadow { inset: true, ..shadow(40.0) }], 1.0);
+            assert_eq!(host.dead_in(list), 0);
+            pending
+        };
+        let mut frames = 0;
+        while frame(&mut cache, &mut host, &mut list) {
+            frames += 1;
+            assert!(frames < 400, "never complete: {} made, {} given back", host.made, host.forgotten.len());
+        }
+        assert!(cache.held().1 > MAX_CACHED_PIXELS, "the page's shadows hold {:?}: past the bound", cache.held());
+        // (The stand-ins drawn while the textures waited are no longer drawn: those go, over the next frames.)
+        let made = host.made;
+        for _ in 0..50 {
+            assert!(!frame(&mut cache, &mut host, &mut list), "complete for good");
+        }
+        let forgotten = host.forgotten.len();
+        for _ in 0..50 {
+            assert!(!frame(&mut cache, &mut host, &mut list), "complete for good");
+        }
+        assert_eq!((host.made, host.forgotten.len()), (made, forgotten), "nothing made again, nothing more given back");
+        // The inset texture's pixels are counted (the short check's mutant M8).
+        let inset_pixels: u64 = cache.inset.values().map(|e| e.pixels).sum();
+        let outer_pixels: u64 = cache.outer.values().map(|e| e.pixels).sum();
+        assert!(inset_pixels > 0, "an inset texture kept");
+        assert_eq!(cache.held().1, inset_pixels + outer_pixels, "the pixels counted are those kept");
+        // Out of view for a frame, they may go: back within the bound, the least recently drawn first.
+        cache.begin_frame(&mut host);
+        cache.begin_frame(&mut host);
+        assert!(cache.held().1 <= MAX_CACHED_PIXELS, "{:?}", cache.held());
+        assert!(host.forgotten.len() > forgotten);
+    }
+
+    /// M2: a view that goes gives its textures back: an iframe's through its page's next frame (200 views gone left
+    /// 130 M pixels with the host), a page's own at once when it is released; each once.
+    #[test]
+    fn a_cache_that_goes_gives_its_textures_back() {
+        let (mut page, mut host) = (Cache::default(), Named::default());
+        for k in 0..20 {
+            let mut frame = Cache::default();
+            frame.share_returns(&page);
+            frame.begin_frame(&mut host);
+            let shadows = [shadow(8.0 + k as f64), Shadow { inset: true, ..shadow(6.0) }];
+            paint_outer(&mut frame, &mut host, &mut DrawList::new(), Rect::new(0.0, 0.0, 60.0, 40.0), 0.0, &shadows[..1], 0xFF, 1.0, false);
+            paint_inset(&mut frame, &mut host, &mut DrawList::new(), Rect::new(0.0, 0.0, 60.0, 40.0), 0.0, &shadows[1..], 1.0);
+            assert_eq!(frame.held().0, 2);
+        }
+        assert_eq!((host.made, host.by_name.len(), host.forgotten.len()), (40, 40, 0), "kept until the page's frame");
+        page.begin_frame(&mut host);
+        assert_eq!((host.by_name.len(), host.forgotten.len()), (0, 40), "every texture of the views gone given back");
+        // The page's own, when it goes while its host stays.
+        paint_outer(&mut page, &mut host, &mut DrawList::new(), Rect::new(0.0, 0.0, 60.0, 40.0), 0.0, &[shadow(8.0)], 0xFF, 1.0, false);
+        assert_eq!(host.by_name.len(), 1);
+        page.release(&mut host);
+        assert_eq!((host.by_name.len(), page.held(), page.waiting()), (0, (0, 0), 0));
+        let mut names = host.forgotten.clone();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), host.forgotten.len(), "each given back once");
     }
 
     /// An inset shadow of no blur is drawn whatever the frame's budget and stand-ins (it may hide what is under it): a
