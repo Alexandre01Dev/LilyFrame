@@ -457,12 +457,20 @@ fn resolve_run(classes: &[Class], paragraph: u8, start: u8, end: u8, levels: &mu
         }
     }
     pairs.sort_unstable();
+    // The strong type before the pair being resolved: read once, left to right, as the pairs come in the order of
+    // their opening brackets (those resolved before count, as N0 says), so that a line of pairs costs its length.
+    let (mut scanned, mut before) = (0, sos);
     for (open, close) in pairs {
+        while scanned < open {
+            if let Some(class) = strong(types[scanned]) {
+                before = class;
+            }
+            scanned += 1;
+        }
         let mut inside = types[open + 1..close].iter().filter_map(|&class| strong(class));
         let found = if inside.clone().any(|class| class == embedding) {
             Some(embedding)
         } else if let Some(other) = inside.next() {
-            let before = types[..open].iter().rev().find_map(|&class| strong(class)).unwrap_or(sos);
             Some(if before == other { other } else { embedding })
         } else {
             None
@@ -665,6 +673,57 @@ mod tests {
         };
         assert_eq!(order(&[1, 0, 1, 0, 0]), [4, 3, 2, 1, 0]);
         assert_eq!(order(&[0, 0, 0, 0, 0]), [4, 3, 0, 1, 2]);
+    }
+
+    /// Hostile lines stay within bounds and cost their length: 100,000 opening brackets never closed (the stack holds
+    /// 63, as UAX #9 BD16, then pairing stops), 150,000 pairs with nothing strong in or before them, isolates nested
+    /// far past the deepest level (the embeddings refuse them past 125; the resolution takes any count), and a line
+    /// of a million characters. Each must end well inside the time a quadratic pass would take (minutes).
+    #[test]
+    fn hostile_brackets_isolates_and_long_lines_cost_their_length() {
+        use Class::*;
+        let started = std::time::Instant::now();
+        let order = |classes: &[Class], paragraph: u8| {
+            let (mut levels, mut order) = (Vec::new(), Vec::new());
+            resolve(classes, &vec![paragraph; classes.len()], paragraph, &mut levels);
+            visual_order(&levels, &mut order);
+            (levels, order)
+        };
+        // Unclosed opening brackets: all neutral, at the paragraph's level.
+        let (levels, _) = order(&vec![Open(0); 100_000], 1);
+        assert!(levels.iter().all(|&level| level == 1));
+        // Closing brackets with no opening one, then pairs of three kinds interleaved.
+        let (levels, _) = order(&vec![Close(1); 100_000], 0);
+        assert!(levels.iter().all(|&level| level == 0));
+        let pairs: Vec<Class> = (0..150_000u32).flat_map(|i| [Open((i % 3) as u8), Close((i % 3) as u8)]).collect();
+        let (levels, _) = order(&pairs, 1);
+        assert_eq!(levels.len(), 300_000);
+        // Brackets nested past 63: the first 63 pair with the last closing ones, pairing stops there.
+        let mut nested = vec![Open(0); 500];
+        nested.push(L);
+        nested.extend(vec![Close(0); 500]);
+        assert_eq!(order(&nested, 1).0.len(), 1001);
+        // The embeddings stop at the deepest level: 10,000 isolates opened by characters, then closed.
+        let mut embeddings = Embeddings::default();
+        let deep = "\u{2067}".repeat(10_000) + "x";
+        let (level, _) = embeddings.word(&deep, 0);
+        assert!(level <= MAX_DEPTH);
+        assert!(embeddings.isolates() <= MAX_DEPTH);
+        embeddings.word(&"\u{2069}".repeat(20_000), 0);
+        assert_eq!(embeddings.here(0), (0, None));
+        // The resolution with isolates nested 200 deep (more than the embeddings ever give), each depth 500 units.
+        let depths: Vec<u8> = (0..200u8).flat_map(|depth| vec![depth; 500]).chain((0..200u8).rev()).collect();
+        let classes: Vec<Class> = depths.iter().map(|&depth| if depth % 2 == 0 { L } else { R }).collect();
+        let embedding: Vec<u8> = depths.iter().map(|&depth| depth.min(MAX_DEPTH)).collect();
+        let mut levels = Vec::new();
+        resolve_isolated(&classes, &embedding, &depths, 0, &mut levels);
+        assert_eq!(levels.len(), depths.len());
+        // A line of a million characters, mixed.
+        let line: Vec<Class> =
+            (0..1_000_000).map(|i| [L, R, En, Cs, En, Et, N, Al, Nsm, Open(0), An, Close(0), Es][i % 13]).collect();
+        let (levels, order) = order(&line, 1);
+        assert_eq!((levels.len(), order.len()), (1_000_000, 1_000_000));
+        assert!(started.elapsed().as_secs() < 60, "took {:?}", started.elapsed());
     }
 
     /// A line resolved character by character reads as Edge 158 draws it (one span per character, in a box wide enough,
