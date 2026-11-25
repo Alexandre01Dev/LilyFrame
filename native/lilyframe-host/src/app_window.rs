@@ -1,0 +1,334 @@
+//! An app's window that draws its own title bar, as Edge shows an installed web app: the manifest's display mode and
+//! its Window Controls Overlay (`display_override: ["window-controls-overlay"]`), the title bar area the window's
+//! buttons leave to the page (CSS `env(titlebar-area-*)`, the JS bridge's `navigator.windowControlsOverlay`), the
+//! page's draggable regions (CSS `app-region`) for the window to hit-test, and the window's three buttons drawn over
+//! the page. Nothing here is VS Code's: any web app with such a manifest gets it, in FrogLight and (through these
+//! calls) the C# host.
+
+use crate::draw::{DrawList, Rect};
+use crate::view::View;
+use lilyframe_compiler::compiler::TitlebarArea;
+use lilyframe_compiler::html::Dom;
+
+/// What a web app's manifest says of its window (Web App Manifest; Window Controls Overlay).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AppManifest {
+    pub name: Option<String>,
+    pub display: Option<String>,
+    pub display_override: Vec<String>,
+    /// `theme_color`, straight 0xRRGGBBAA: the title bar's colour until the page says another (`<meta name=theme-color>`).
+    pub theme_color: Option<u32>,
+    pub background_color: Option<u32>,
+}
+
+/// The display modes an app's window on a desktop has, in the order Chromium falls back through them.
+const DESKTOP_MODES: [&str; 4] = ["window-controls-overlay", "standalone", "minimal-ui", "browser"];
+
+impl AppManifest {
+    /// The manifest's JSON; None when it is not an object.
+    pub fn parse(text: &str) -> Option<AppManifest> {
+        let json = crate::json::parse(text.trim_start_matches('\u{feff}'))?;
+        let string = |key: &str| json.get(key).and_then(|v| v.str()).map(|s| s.trim().to_owned());
+        let color = |key: &str| string(key).and_then(|s| lilyframe_compiler::compiler::parse_color(&s.to_ascii_lowercase()));
+        if !matches!(json, crate::json::Json::Object(_)) {
+            return None;
+        }
+        Some(AppManifest {
+            name: string("name").or_else(|| string("short_name")),
+            display: string("display"),
+            display_override: json
+                .get("display_override")
+                .map(|v| v.array().iter().filter_map(|m| m.str().map(|s| s.trim().to_owned())).collect())
+                .unwrap_or_default(),
+            theme_color: color("theme_color"),
+            background_color: color("background_color"),
+        })
+    }
+
+    /// The display mode the app's window takes: the first of `display_override` a desktop window has, then `display`
+    /// if it has it, else standalone (an installed app's window; `fullscreen` falls back to it on a desktop).
+    pub fn display_mode(&self) -> &'static str {
+        let known = |m: &str| DESKTOP_MODES.iter().copied().find(|d| *d == m);
+        self.display_override
+            .iter()
+            .find_map(|m| known(m))
+            .or_else(|| self.display.as_deref().and_then(known).filter(|m| *m != "window-controls-overlay"))
+            .unwrap_or("standalone")
+    }
+}
+
+/// The manifest a page links (`<link rel="manifest" href>`, the first), read from the page's folder `directory`.
+pub fn manifest_of(dom: &Dom, directory: &str) -> Option<AppManifest> {
+    let href = dom.nodes.iter().find_map(|e| {
+        let rel = e.attr("rel")?;
+        (e.tag == "link" && rel.split_ascii_whitespace().any(|r| r.eq_ignore_ascii_case("manifest"))).then(|| e.attr("href")).flatten()
+    })?;
+    let href = href.trim();
+    if href.contains("://") && !href.starts_with("file:") {
+        return None;
+    }
+    let relative = href.trim_start_matches("file:///").split(['?', '#']).next().unwrap_or("");
+    let path = std::path::Path::new(directory).join(relative.replace('/', std::path::MAIN_SEPARATOR_STR));
+    AppManifest::parse(&std::fs::read_to_string(path).ok()?)
+}
+
+/// The page's theme colour (`<meta name="theme-color" content>`, the first that is a colour), which Edge gives an
+/// installed app's title bar over the manifest's.
+pub fn theme_color_of(dom: &Dom) -> Option<u32> {
+    dom.nodes.iter().find_map(|e| {
+        if e.tag != "meta" || !e.attr("name")?.trim().eq_ignore_ascii_case("theme-color") {
+            return None;
+        }
+        lilyframe_compiler::compiler::parse_color(&e.attr("content")?.trim().to_ascii_lowercase())
+    })
+}
+
+/// The window's own buttons the host draws on an overlay, as Edge draws them on this platform, in CSS pixels: each
+/// `button_width` wide and `height` tall (the title bar area's), on the right; on macOS the system's own buttons sit on
+/// the left (the engine's `window_install_system_buttons`) and the host draws none.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Controls {
+    pub button_width: f32,
+    pub height: f32,
+    /// The area the buttons take on the left (macOS) and on the right.
+    pub left: f32,
+    pub right: f32,
+    /// Whether the host draws the buttons (not on macOS).
+    pub drawn: bool,
+}
+
+impl Controls {
+    /// This platform's.
+    pub fn platform() -> Controls {
+        if cfg!(target_os = "macos") {
+            Controls { button_width: 0.0, height: 28.0, left: 72.0, right: 0.0, drawn: false }
+        } else {
+            Controls { button_width: 46.0, height: 33.0, left: 0.0, right: 3.0 * 46.0, drawn: true }
+        }
+    }
+
+    pub fn titlebar_area(&self) -> TitlebarArea {
+        TitlebarArea { x: self.left as f64, y: 0.0, right: self.right as f64, height: self.height as f64 }
+    }
+}
+
+/// The buttons of [`AppWindow`] (as the engine's `window_set_title_regions` kinds).
+pub const MINIMIZE: u8 = 2;
+pub const MAXIMIZE: u8 = 3;
+pub const CLOSE: u8 = 4;
+
+/// A region of the window's title bar for the window to hit-test, in the window's CSS pixels: `kind` 0 a part the page
+/// keeps inside a drag region, 1 a drag region, then [`MINIMIZE`], [`MAXIMIZE`], [`CLOSE`] (the engine's kinds).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TitleRegion {
+    pub rect: Rect,
+    pub kind: u8,
+}
+
+/// An app's window: what its manifest asked, whether the page draws its title bar under an overlay, and the state the
+/// buttons are drawn in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppWindow {
+    pub manifest: AppManifest,
+    /// Some while the overlay is shown: the page draws the title bar beside these buttons.
+    pub controls: Option<Controls>,
+    /// The page's theme colour (`theme_color_of`), over the manifest's.
+    pub theme_color: Option<u32>,
+    /// The button hovered and the one pressed (the engine's `window_title_button_state`), 0 for none.
+    pub hovered: u8,
+    pub pressed: u8,
+    pub maximized: bool,
+    /// The window has the focus (its buttons' symbols are dimmed when it has not, as Edge's).
+    pub active: bool,
+}
+
+impl AppWindow {
+    /// The window an app's manifest asks for on this platform.
+    pub fn new(manifest: AppManifest) -> AppWindow {
+        let controls = (manifest.display_mode() == "window-controls-overlay").then(Controls::platform);
+        AppWindow { manifest, controls, theme_color: None, hovered: 0, pressed: 0, maximized: false, active: true }
+    }
+
+    /// The display mode its page sees (`display-mode` media queries).
+    pub fn display_mode(&self) -> &'static str {
+        if self.controls.is_some() { "window-controls-overlay" } else if self.manifest.display_mode() == "window-controls-overlay" { "standalone" } else { self.manifest.display_mode() }
+    }
+
+    /// The title bar area for the compiler (`env(titlebar-area-*)`); None without the overlay.
+    pub fn titlebar_area(&self) -> Option<TitlebarArea> {
+        self.controls.map(|c| c.titlebar_area())
+    }
+
+    /// The title bar area in a viewport `width` wide (`getTitlebarAreaRect`).
+    pub fn titlebar_rect(&self, width: f32) -> Option<Rect> {
+        self.controls.map(|c| Rect::new(c.left, 0.0, (width - c.left - c.right).max(0.0), c.height))
+    }
+
+    /// The window as the JS bridge hears it (`__lily_load`'s `window`, `__lily_window`).
+    pub fn window_json(&self, width: f32) -> String {
+        let wco = match self.titlebar_rect(width) {
+            Some(r) => format!("{{\"visible\":true,\"rect\":[{},{},{},{}]}}", r.x, r.y, r.w, r.h),
+            None => "{\"visible\":false}".into(),
+        };
+        format!("{{\"displayMode\":\"{}\",\"wco\":{wco}}}", self.display_mode())
+    }
+
+    /// The buttons the host draws, in a viewport `width` wide: minimise, maximise (restore), close from left to right.
+    pub fn buttons(&self, width: f32) -> Vec<(u8, Rect)> {
+        let Some(c) = self.controls.filter(|c| c.drawn) else { return Vec::new() };
+        [MINIMIZE, MAXIMIZE, CLOSE]
+            .iter()
+            .enumerate()
+            .map(|(i, &kind)| (kind, Rect::new(width - c.right + i as f32 * c.button_width, 0.0, c.button_width, c.height)))
+            .collect()
+    }
+
+    /// The title bar's colour: the page's theme colour, else the manifest's, else Edge's light frame.
+    pub fn frame_rgba(&self) -> u32 {
+        self.theme_color.or(self.manifest.theme_color).map_or(0xFFFF_FFFF, |c| c | 0xFF)
+    }
+
+    /// The window's title bar regions: the page's (`View::app_regions`), then the buttons over them.
+    pub fn title_regions(&self, view: &View) -> Vec<TitleRegion> {
+        if self.controls.is_none() {
+            return Vec::new();
+        }
+        let mut regions = view.app_regions();
+        regions.extend(self.buttons(view.bounds.w).into_iter().map(|(kind, rect)| TitleRegion { rect, kind }));
+        regions
+    }
+
+    /// The buttons drawn over the page (the end of the frame's list), in CSS pixels of a viewport `width` wide.
+    pub fn draw(&self, list: &mut DrawList, width: f32) {
+        let buttons = self.buttons(width);
+        let Some(first) = buttons.first() else { return };
+        let frame = self.frame_rgba();
+        let symbol = contrasting(frame);
+        // The overlay's ground: the title bar's colour under all three buttons.
+        let all = Rect::new(first.1.x, 0.0, width - first.1.x, first.1.h);
+        list.rect(all, frame, 0.0, None);
+        for (kind, r) in buttons {
+            let hot = self.hovered == kind;
+            let down = self.pressed == kind && hot;
+            let (ground, ink) = if kind == CLOSE && (hot || down) {
+                (if down { 0xC42B_1CE6 } else { 0xC42B_1CFF }, 0xFFFF_FFFF)
+            } else if down {
+                (with_alpha(symbol, 0x33), symbol)
+            } else if hot {
+                (with_alpha(symbol, 0x1A), symbol)
+            } else {
+                (0, symbol)
+            };
+            if ground != 0 {
+                list.rect(r, ground, 0.0, None);
+            }
+            let ink = if self.active || hot { ink } else { with_alpha(ink, 0x66) };
+            draw_symbol(list, kind, self.maximized, r, ink);
+        }
+    }
+}
+
+/// Black or white, whichever stands out more against `rgba` (Chromium's GetColorWithMaxContrast).
+fn contrasting(rgba: u32) -> u32 {
+    let channel = |shift: u32| {
+        let c = ((rgba >> shift) & 0xFF) as f32 / 255.0;
+        if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    let luminance = 0.2126 * channel(24) + 0.7152 * channel(16) + 0.0722 * channel(8);
+    if luminance > 0.179_129 { 0x0000_00FF } else { 0xFFFF_FFFF }
+}
+
+fn with_alpha(rgba: u32, alpha: u32) -> u32 {
+    (rgba & 0xFFFF_FF00) | alpha
+}
+
+/// A button's symbol, 10 by 10 CSS pixels in its middle, in 1-pixel strokes: a bar, a square, two squares (restore),
+/// a cross.
+fn draw_symbol(list: &mut DrawList, kind: u8, maximized: bool, r: Rect, ink: u32) {
+    let (x, y) = ((r.x + (r.w - 10.0) / 2.0).round(), (r.y + (r.h - 10.0) / 2.0).round());
+    match kind {
+        MINIMIZE => list.rect(Rect::new(x, y + 5.0, 10.0, 1.0), ink, 0.0, None),
+        MAXIMIZE if maximized => {
+            // The window behind: its top and right edges, then the window in front.
+            list.rect(Rect::new(x + 2.0, y, 7.0, 1.0), ink, 0.0, None);
+            list.rect(Rect::new(x + 9.0, y, 1.0, 8.0), ink, 0.0, None);
+            list.ring(Rect::new(x, y + 2.0, 8.0, 8.0), ink, 1.0, 1.0);
+        }
+        MAXIMIZE => list.ring(Rect::new(x, y, 10.0, 10.0), ink, 1.0, 1.0),
+        _ => {
+            // Two strokes through the middle, turned a quarter of a right angle each way.
+            let (cx, cy) = (x + 5.0, y + 5.0);
+            let length = 10.0 * std::f32::consts::SQRT_2;
+            for angle in [std::f32::consts::FRAC_PI_4, -std::f32::consts::FRAC_PI_4] {
+                let (s, c) = angle.sin_cos();
+                list.push_matrix([c, s, -s, c, cx - c * cx + s * cy, cy - s * cx - c * cy]);
+                list.rect(Rect::new(cx - length / 2.0, cy - 0.5, length, 1.0), ink, 0.0, None);
+                list.pop_matrix();
+            }
+        }
+    }
+}
+
+impl View {
+    /// The page's draggable regions (CSS `app-region` on its boxes), in tree order, in the window's CSS pixels: `kind`
+    /// 1 drags the window, 0 does not (a part kept inside a drag region). A later region applies over an earlier one,
+    /// as Chromium's draggable regions.
+    pub fn app_regions(&self) -> Vec<TitleRegion> {
+        let mut regions = Vec::new();
+        for (n, node) in self.page.nodes.iter().enumerate() {
+            if node.app_region == 0 {
+                continue;
+            }
+            let Some(b) = self.doc.box_of(n) else { continue };
+            let dy = self.shift(Some(n));
+            let rect = Rect::new(b.x as f32, b.y as f32 + dy, b.width as f32, b.height as f32);
+            regions.push(TitleRegion { rect, kind: if node.app_region == crate::page::APP_REGION_DRAG { 1 } else { 0 } });
+        }
+        regions
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_manifests_display_mode_falls_back_as_chromiums_does() {
+        let m = AppManifest::parse(r##"{"name":"Code","display":"standalone","display_override":["tabbed","window-controls-overlay"],"theme_color":"#1F1F1F"}"##).unwrap();
+        assert_eq!(m.display_mode(), "window-controls-overlay");
+        assert_eq!(m.theme_color, Some(0x1F1F_1FFF));
+        assert_eq!(AppManifest::parse(r#"{"display":"minimal-ui"}"#).unwrap().display_mode(), "minimal-ui");
+        assert_eq!(AppManifest::parse(r#"{"display":"fullscreen"}"#).unwrap().display_mode(), "standalone");
+        assert_eq!(AppManifest::parse("{}").unwrap().display_mode(), "standalone");
+        assert!(AppManifest::parse("[1]").is_none());
+    }
+
+    #[test]
+    fn the_overlay_leaves_the_title_bar_area_beside_the_buttons_and_draws_them_in_the_frames_colour() {
+        let mut w = AppWindow::new(AppManifest { display_override: vec!["window-controls-overlay".into()], ..Default::default() });
+        assert_eq!(w.display_mode(), "window-controls-overlay");
+        let c = Controls::platform();
+        if !c.drawn {
+            return;
+        }
+        let area = w.titlebar_rect(800.0).unwrap();
+        assert_eq!((area.x, area.w, area.h), (0.0, 800.0 - c.right, c.height));
+        assert_eq!(w.window_json(800.0), format!("{{\"displayMode\":\"window-controls-overlay\",\"wco\":{{\"visible\":true,\"rect\":[0,0,{},{}]}}}}", 800.0 - c.right, c.height));
+        let buttons = w.buttons(800.0);
+        assert_eq!(buttons.iter().map(|b| b.0).collect::<Vec<_>>(), [MINIMIZE, MAXIMIZE, CLOSE]);
+        assert_eq!(buttons[2].1.right(), 800.0);
+        // A dark theme colour: white symbols; a light one, black.
+        w.theme_color = Some(0x1F1F_1FFF);
+        assert_eq!(contrasting(w.frame_rgba()), 0xFFFF_FFFF);
+        w.theme_color = Some(0xF3F3_F3FF);
+        assert_eq!(contrasting(w.frame_rgba()), 0x0000_00FF);
+        let mut list = DrawList::new();
+        w.hovered = CLOSE;
+        w.draw(&mut list, 800.0);
+        assert!(list.items.len() >= 6, "{}", list.items.len());
+        // Without the overlay (a standalone app), nothing is drawn and the page has no title bar area.
+        let plain = AppWindow::new(AppManifest { display: Some("standalone".into()), ..Default::default() });
+        assert!(plain.titlebar_area().is_none() && plain.buttons(800.0).is_empty());
+        assert_eq!(plain.window_json(800.0), "{\"displayMode\":\"standalone\",\"wco\":{\"visible\":false}}");
+    }
+}

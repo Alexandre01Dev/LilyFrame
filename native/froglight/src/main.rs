@@ -12,6 +12,7 @@
 //!   froglight --diff a.bmp b.png [--diff-out d.bmp] [--rows y0,y1]
 
 #[cfg(all(windows, target_arch = "x86_64"))]
+mod app;
 mod cpuprof;
 mod diff;
 mod engine;
@@ -240,6 +241,9 @@ struct Args {
     capture: Option<String>,
     /// `--site <folder>`: the page compiled in the process by the Rust compiler (no bundle, no .NET).
     site: Option<String>,
+    /// `--app`: the site shown as an installed app (`lilyframe_host::open_app`): its manifest's display mode, and with a
+    /// Window Controls Overlay its own title bar beside the window's buttons (`app::AppChrome`).
+    app: bool,
     /// `--project <folder>`: where the project's `froglet.fletproj` is looked for (at or above), for the optional
     /// modules it turns on (`frog add lilyframe_jsbridge`); by default the site's folder, or the bundle's.
     project: Option<String>,
@@ -349,6 +353,7 @@ fn parse() -> Result<Args, String> {
         scroll: None,
         capture: None,
         site: None,
+        app: false,
         project: None,
         page: "index.html".into(),
         eval: None,
@@ -413,6 +418,7 @@ fn parse() -> Result<Args, String> {
             }
             "--capture" => a.capture = Some(value(&mut i)?),
             "--site" => a.site = Some(value(&mut i)?),
+            "--app" => a.app = true,
             "--project" => a.project = Some(value(&mut i)?),
             "--page" => a.page = value(&mut i)?,
             "--eval" => a.eval = Some(value(&mut i)?),
@@ -956,7 +962,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         Some(site) => {
             let (w, h) = args.size.unwrap_or((1000, 1000));
             let clock = Instant::now();
-            let opened = lilyframe_host::open_site(site, &args.page, w as f64, h as f64, Some(options))?;
+            let opened = if args.app {
+                lilyframe_host::open_app(site, &args.page, w as f64, h as f64, Some(options))?
+            } else {
+                lilyframe_host::open_site(site, &args.page, w as f64, h as f64, Some(options))?
+            };
             println!("{site}: compiled in the process in {:.1} ms ({} nodes)", clock.elapsed().as_secs_f64() * 1000.0, opened.view.page.nodes.len());
             opened
         }
@@ -1241,6 +1251,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let (mut drawn, mut skipped) = (0u64, 0u64);
     let mut stats_at = Instant::now();
     let mut first_error: Option<String> = None;
+    let mut app_chrome = app::AppChrome::default();
     let mut test = SelfTest::default();
     loop {
         if args.exit_after.is_some_and(|s| started.elapsed().as_secs_f64() >= s) {
@@ -1818,6 +1829,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         host.scale = scale * view.pinch_raster_scale();
         // The snapshot and the page both drawn: neither gives back the other's faces.
         host.keep_fonts = splash.is_some();
+        // An app's title bar and the window's: regions, buttons' states, title.
+        app_chrome.sync(e, window, &mut view, scale);
         if let Err(err) = view.frame(&mut host, &mut list, bounds, scale) {
             if first_error.is_none() {
                 eprintln!("froglight: {err}");

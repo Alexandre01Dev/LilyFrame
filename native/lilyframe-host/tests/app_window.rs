@@ -1,0 +1,99 @@
+//! A site shown as an installed app (`open_app`): its manifest's Window Controls Overlay gives the page the title bar
+//! area beside the window's buttons (`env(titlebar-area-*)`), the buttons drawn over the page, and the window's title
+//! bar regions (the page's `app-region` boxes, then the buttons) for the engine to hit-test.
+use lilyframe_host::draw::{DrawList, Rect};
+
+use lilyframe_host::scrollbar::Textures;
+use lilyframe_host::view::{Glyph, Host, ImageTexture, View, ViewOptions};
+
+struct FakeHost;
+
+impl Textures for FakeHost {
+    fn texture(&mut self, _: &str, _: u32, _: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
+        make();
+        1
+    }
+}
+
+impl Host for FakeHost {
+    fn glyph(&mut self, _: &str, _: f32, codepoint: u32) -> Option<Glyph> {
+        (codepoint != ' ' as u32).then_some(Glyph { texture: 7, width: 8.0, height: 11.0, bearing_x: 0.0, bearing_y: 11.0, uv: Rect::new(0.0, 0.0, 1.0, 1.0) })
+    }
+    fn image(&mut self, _: &str, _: Option<(f32, f32, f32)>, _: (f32, f32)) -> Option<ImageTexture> {
+        None
+    }
+    fn image_size(&self, _: &str) -> Option<(u32, u32)> {
+        None
+    }
+    fn has_image(&self, _: &str) -> bool {
+        false
+    }
+    fn is_svg(&self, _: &str) -> bool {
+        false
+    }
+    fn clipboard_set(&mut self, _: &str) {}
+    fn clipboard_get(&mut self) -> Option<String> {
+        None
+    }
+}
+
+fn draw(view: &mut View) -> DrawList {
+    let mut list = DrawList::new();
+    view.frame(&mut FakeHost, &mut list, Rect::new(0.0, 0.0, 800.0, 600.0), 1.0).expect("a frame");
+    list
+}
+
+const PAGE: &str = r##"<!doctype html><html><head><link rel="manifest" href="app.webmanifest">
+<meta name="theme-color" content="#1f1f1f"></head><body style="margin: 0">
+<div id="bar" style="position: fixed; top: 0; left: env(titlebar-area-x, 0); width: env(titlebar-area-width, 100%); height: env(titlebar-area-height, 35px); app-region: drag">
+<div id="menu" style="width: 100px; height: 20px; app-region: no-drag"></div></div>
+</body></html>"##;
+
+fn site(manifest: &str) -> (std::path::PathBuf, String) {
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-app-window-{}-{}", std::process::id(), manifest.len()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), PAGE).unwrap();
+    std::fs::write(dir.join("app.webmanifest"), manifest).unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    (dir, folder)
+}
+
+#[test]
+fn an_app_with_a_window_controls_overlay_draws_its_title_bar_beside_the_buttons() {
+    let (dir, folder) = site(r##"{"name":"App","display":"standalone","display_override":["window-controls-overlay"],"theme_color":"#ffffff"}"##);
+    let mut opened = lilyframe_host::open_app(&folder, "index.html", 800.0, 600.0, Some(ViewOptions::default())).unwrap();
+    let view = &mut opened.view;
+    let app = view.app_window.clone().expect("an app window");
+    let controls = app.controls.expect("the overlay");
+    assert_eq!(app.display_mode(), "window-controls-overlay");
+    // The page's theme colour, over the manifest's.
+    assert_eq!(app.theme_color, Some(0x1F1F_1FFF));
+    let list = draw(view);
+    // The bar fills the title bar area: env(titlebar-area-*) answered.
+    let regions = view.app_regions();
+    assert_eq!(regions.len(), 2, "{regions:?}");
+    let (bar, menu) = (regions[0], regions[1]);
+    assert_eq!((bar.kind, bar.rect.x, bar.rect.y, bar.rect.w, bar.rect.h), (1, 0.0, 0.0, 800.0 - controls.right, controls.height));
+    assert_eq!((menu.kind, menu.rect.w, menu.rect.h), (0, 100.0, 20.0));
+    // The window's title bar: the page's regions, then the three buttons on the right.
+    let title = app.title_regions(view);
+    assert_eq!(title.iter().map(|r| r.kind).collect::<Vec<_>>(), [1, 0, 2, 3, 4]);
+    assert_eq!(title[4].rect.right(), 800.0);
+    // The buttons drawn last, over the page: the overlay's ground in the theme colour.
+    assert!(list.items.iter().any(|i| i.rgba == 0x1F1F_1FFF && i.rect.x == 800.0 - controls.right && i.rect.w == controls.right), "no overlay ground");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn an_app_without_the_overlay_keeps_its_fallbacks_and_has_no_title_bar_regions() {
+    let (dir, folder) = site(r#"{"name":"App","display":"standalone"}"#);
+    let mut opened = lilyframe_host::open_app(&folder, "index.html", 800.0, 600.0, Some(ViewOptions::default())).unwrap();
+    let view = &mut opened.view;
+    let app = view.app_window.clone().expect("an app window");
+    assert_eq!((app.display_mode(), app.controls), ("standalone", None));
+    draw(view);
+    // env(titlebar-area-height, 35px): the fallback; the regions still there for a host that wants them.
+    assert_eq!(view.app_regions()[0].rect.h, 35.0);
+    assert!(app.title_regions(view).is_empty());
+    std::fs::remove_dir_all(&dir).ok();
+}

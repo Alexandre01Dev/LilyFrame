@@ -100,6 +100,13 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
     }
     let mut data = data.borrow_mut();
     match op {
+        // The main document's title (the window's): an iframe's says nothing of the window.
+        "title" => {
+            if !view.nested {
+                view.document_title = Some(arg.to_string());
+            }
+            None
+        }
         "console" => {
             let a = json::parse(arg)?;
             let (level, text) = (a.array().first()?.str().unwrap_or("log"), a.array().get(1)?.str().unwrap_or(""));
@@ -464,8 +471,10 @@ impl Scripts {
         // sheets do: a page that picks its theme in script (Bootstrap's color-modes.js) follows the system's dark theme
         // as Edge does (the C# host's LilyFrameScripts sends it the same way).
         let dark = scripts.live.as_ref().map_or_else(lilyframe_compiler::site::platform_dark, |l| l.color_scheme_dark());
+        // An app's window (its display mode, its Window Controls Overlay), for the page's first scripts to see.
+        let window = view.app_window.as_ref().map(|a| format!(",\"window\":{}", a.window_json(viewport.0 as f32))).unwrap_or_default();
         let load = format!(
-            "{{\"href\":{},\"name\":{},\"viewport\":[{},{},1],\"colorScheme\":\"{}\",\"document\":{}}}",
+            "{{\"href\":{},\"name\":{},\"viewport\":[{},{},1],\"colorScheme\":\"{}\"{window},\"document\":{}}}",
             json::quote(&dom.href),
             json::quote(name),
             viewport.0,
@@ -729,6 +738,10 @@ impl Scripts {
     /// The window resized: the DOM's viewport (media queries and innerWidth in scripts).
     pub fn viewport(&mut self, world: &mut dyn JsWorld, view: &mut View, width: f64, height: f64) {
         self.call(world, view, "__lily_viewport", &format!("[{width},{height},1]"));
+        // An app's title bar area follows the window's width (geometrychange).
+        if let Some(window) = view.app_window.as_ref().map(|a| a.window_json(width as f32)) {
+            self.call(world, view, "__lily_window", &window);
+        }
         // its resize event is a task: the next frame runs it, whatever timer was due later
         self.next_due = None;
     }
@@ -934,6 +947,10 @@ impl Scripts {
         // What the records changed, compiled into the page's tree in place (as a browser restyles and lays out only what
         // changed); the whole page compiled again only when that cannot be done.
         let changes = self.live.as_mut().map(|l| l.take_changes()).unwrap_or_default();
+        // An app's title bar takes the page's theme colour as its scripts change it (VS Code sets it from its theme).
+        if let (Some(app), Some(live)) = (view.app_window.as_mut(), self.live.as_ref()) {
+            app.theme_color = crate::app_window::theme_color_of(live.dom());
+        }
         if (self.needs_compile > before || props) && compile && !changes.is_empty() && self.restructure(view, &changes, &list) {
             return;
         }

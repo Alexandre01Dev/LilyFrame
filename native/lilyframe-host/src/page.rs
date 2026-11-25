@@ -228,6 +228,11 @@ pub struct GridLine {
     pub name: String,
 }
 
+/// `Node::app_region`: a press on the box drags the window (an app drawing its own title bar).
+pub const APP_REGION_DRAG: u8 = 1;
+/// `Node::app_region`: it does not, inside a drag region.
+pub const APP_REGION_NO_DRAG: u8 = 2;
+
 /// One node of the page.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Node {
@@ -246,6 +251,8 @@ pub struct Node {
     pub no_pointer: bool,
     /// A form control the page draws (`appearance: none`): its own frame, no arrow (FLAGS bit 32).
     pub page_look: bool,
+    /// CSS `app-region`: [`APP_REGION_DRAG`] (FLAGS bit 128), [`APP_REGION_NO_DRAG`] (bit 256) or 0.
+    pub app_region: u8,
     pub cursor: Cursor,
     pub field: Option<Box<FieldSpec>>,
     pub control: Control,
@@ -534,6 +541,7 @@ impl Node {
                 self.line_height_fixed = flags & 16 != 0;
                 self.no_pointer = flags & 32 != 0;
                 self.page_look = flags & 64 != 0;
+                self.app_region = if flags & 128 != 0 { APP_REGION_DRAG } else if flags & 256 != 0 { APP_REGION_NO_DRAG } else { 0 };
             }
             prop::CURSOR => {
                 let keyword = r.u8()?;
