@@ -558,10 +558,11 @@ fn documents_sharing_a_budget_share_its_glyphs_and_take_their_share_anew_when_co
 }
 
 
-/// Blocks of four fences, each stretched to an assembly of 1 024 glyphs (4 096 a block), hidden by their class.
-fn formula_blocks(count: usize, class: &str, style: &str) -> String {
-    let block = format!("<math><mrow><mspace height=\"20000px\" width=\"1px\"></mspace>{}</mrow></math>", "<mo>(</mo>".repeat(4));
-    let blocks: String = (0..count).map(|i| format!("<div id=\"b{i}\" class=\"{class}\">{block}</div>")).collect();
+/// Blocks of fences, each stretched to an assembly of 1 024 glyphs (4 096 a block of four, the page's whole budget one of
+/// sixteen), hidden by their class; each formula in a span of class f.
+fn formula_blocks(count: usize, fences: usize, class: &str, style: &str) -> String {
+    let block = format!("<math><mrow><mspace height=\"20000px\" width=\"1px\"></mspace>{}</mrow></math>", "<mo>(</mo>".repeat(fences));
+    let blocks: String = (0..count).map(|i| format!("<div id=\"b{i}\" class=\"{class}\"><span class=\"f\">{block}</span></div>")).collect();
     format!("<!DOCTYPE html><html><head><style>.hide {{ display: none }} {style}</style></head><body style=\"font-size: 22px\">{blocks}</body></html>")
 }
 
@@ -599,7 +600,7 @@ fn hidden_formulas_shown_one_by_one_hold_no_more_than_the_page_s_budget() {
     }
     let budget = MathBudget::new();
     let key = budget.key();
-    let mut page = compile(&formula_blocks(6, "hide", ""), sharing(&budget, key));
+    let mut page = compile(&formula_blocks(6, 4, "hide", ""), sharing(&budget, key));
     let other = budget.key();
     let lefts = reveal_one_by_one(&mut page, 6, || budget.left(other), 0);
     assert_eq!(lefts, [16384, 12288, 8192, 4096, 0, 0, 0]);
@@ -615,9 +616,9 @@ fn hidden_formulas_shown_one_by_one_in_a_frame_share_its_page_s_budget() {
     }
     let budget = MathBudget::new();
     let (page_key, frame_key) = (budget.key(), budget.key());
-    let page = compile(&formula_blocks(1, "", ""), sharing(&budget, page_key));
+    let page = compile(&formula_blocks(1, 4, "", ""), sharing(&budget, page_key));
     assert_eq!(parts_in_tree(&page), 4 * 1023);
-    let mut frame = compile(&formula_blocks(6, "hide", ""), sharing(&budget, frame_key));
+    let mut frame = compile(&formula_blocks(6, 4, "hide", ""), sharing(&budget, frame_key));
     let lefts = reveal_one_by_one(&mut frame, 6, || budget.left(page_key), parts_in_tree(&page));
     // What the page may take: all but what the frame holds (three blocks, all the page leaves it).
     assert_eq!(lefts, [16384, 12288, 8192, 4096, 4096, 4096, 4096]);
@@ -638,7 +639,7 @@ fn a_hover_that_restructures_formulas_neither_exceeds_the_page_s_budget_nor_wear
     let budget = MathBudget::new();
     let key = budget.key();
     let style = "div:hover::before { content: \"*\" } div:hover math { color: red }";
-    let mut page = compile(&formula_blocks(6, "", style), sharing(&budget, key));
+    let mut page = compile(&formula_blocks(6, 4, "", style), sharing(&budget, key));
     page.set_restructures(true);
     let held = 4 * 4 * 1023;
     assert_eq!(parts_in_tree(&page), held, "four blocks stretched, the page's budget all taken");
@@ -658,4 +659,84 @@ fn a_hover_that_restructures_formulas_neither_exceeds_the_page_s_budget_nor_wear
     page.apply_states(None, None, None, false);
     assert_eq!(parts_in_tree(&page), held);
     assert_eq!(16384 - budget.left(budget.key()), 16384);
+}
+
+#[test]
+fn a_formula_shown_then_hidden_gives_its_glyphs_back_to_the_next_one() {
+    // Security audit R1-c: a formula shown then hidden by display: none kept its glyphs (its element still had a node,
+    // no longer in the tree): the next one shown had no assembly, and the page's budget stayed spent.
+    use lilyframe_compiler::compiler::MathBudget;
+    if !has_math_font() {
+        return;
+    }
+    let budget = MathBudget::new();
+    let key = budget.key();
+    let mut page = compile(&formula_blocks(6, 16, "hide", ""), sharing(&budget, key));
+    let other = budget.key();
+    let set_class = |page: &mut CompiledPage, i: usize, class: Option<&str>| {
+        let block = page.dom.find_by_id(lilyframe_compiler::html::DOCUMENT, &format!("b{i}")).unwrap();
+        page.restyle_attributes(&[(block, "class".into(), class.map(str::to_string))]).expect("compiled in place");
+    };
+    for i in 0..6 {
+        set_class(&mut page, i, None);
+        assert_eq!(parts_in_tree(&page), 16 * 1023, "b{i} shown: its assemblies, the page's whole budget");
+        assert_eq!(budget.left(other), 0, "b{i} shown");
+        set_class(&mut page, i, Some("hide"));
+        assert_eq!(parts_in_tree(&page), 0, "b{i} hidden");
+        assert_eq!(budget.left(other), 16384, "b{i} hidden: its glyphs back");
+    }
+}
+
+#[test]
+fn formulas_a_hover_shows_take_the_page_s_budget_in_turn() {
+    // The same for formulas a :hover shows: each block hovered gets its assemblies, all the budget back once none is.
+    use lilyframe_compiler::compiler::MathBudget;
+    if !has_math_font() {
+        return;
+    }
+    let budget = MathBudget::new();
+    let key = budget.key();
+    let mut page = compile(&formula_blocks(6, 16, "", ".f { display: none } div:hover .f { display: inline }"), sharing(&budget, key));
+    page.set_restructures(true);
+    let other = budget.key();
+    assert_eq!(parts_in_tree(&page), 0);
+    let block = |page: &CompiledPage, i: usize| {
+        page.tree.descendants_and_self(page.root.unwrap()).into_iter().find(|&n| page.tree[n].name.as_deref() == Some(&format!("b{i}"))).unwrap()
+    };
+    for round in 0..3 {
+        for i in 0..6 {
+            let n = block(&page, i);
+            page.apply_states(Some(n), None, None, false);
+            assert_eq!(parts_in_tree(&page), 16 * 1023, "round {round}, b{i} hovered");
+            assert_eq!(budget.left(other), 0);
+        }
+    }
+    page.apply_states(None, None, None, false);
+    assert_eq!(parts_in_tree(&page), 0);
+    assert_eq!(budget.left(other), 16384, "none hovered: the whole budget back");
+}
+
+#[test]
+fn a_formula_hidden_by_a_pass_that_keeps_its_boxes_still_counts_what_they_hold() {
+    // Without restructuring (the bundle writer's passes), a formula a hover hides is only taken out of the layout: its
+    // parts stay in the tree, and what the page's budget is told still covers them.
+    use lilyframe_compiler::compiler::MathBudget;
+    if !has_math_font() {
+        return;
+    }
+    let budget = MathBudget::new();
+    let key = budget.key();
+    let mut page = compile(&formula_blocks(2, 16, "", "div:hover .f { display: none }"), sharing(&budget, key));
+    page.set_restructures(false);
+    let other = budget.key();
+    assert_eq!(parts_in_tree(&page), 16 * 1023, "the first block takes the whole budget");
+    let b0 = page.tree.descendants_and_self(page.root.unwrap()).into_iter().find(|&n| page.tree[n].name.as_deref() == Some("b0")).unwrap();
+    for round in 0..3 {
+        page.apply_states(Some(b0), None, None, false);
+        assert_eq!(parts_in_tree(&page), 16 * 1023, "round {round}, hidden: its boxes kept");
+        assert_eq!(budget.left(other), 0, "round {round}, hidden: still counted");
+        page.apply_states(None, None, None, false);
+        assert_eq!(parts_in_tree(&page), 16 * 1023, "round {round}, shown again");
+        assert_eq!(budget.left(other), 0, "round {round}, shown again");
+    }
 }
