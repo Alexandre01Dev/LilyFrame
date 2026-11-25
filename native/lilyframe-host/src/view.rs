@@ -111,6 +111,12 @@ pub trait Host: Textures {
         let _ = (node, content, scale);
         None
     }
+    /// A `<video>`'s player for `address` (a file path or a web address), the platform's (FrogLight: Media Foundation's
+    /// Media Engine): None where the host has none (the video then shows its poster, without controls).
+    fn open_video(&mut self, address: &str, muted: bool, looping: bool, autoplay: bool) -> Option<Box<dyn crate::video::VideoPlayer>> {
+        let _ = (address, muted, looping, autoplay);
+        None
+    }
     /// The pointer over an iframe's node (window coordinates, as the content box `frame_texture` was given): true when
     /// the host's iframe took it.
     fn frame_pointer(&mut self, node: usize, pointer: &crate::Pointer) -> bool {
@@ -308,6 +314,9 @@ pub struct View {
     clip_textures: std::collections::VecDeque<String>,
     /// The box-shadow textures asked of the host, by what they hold (found again without a string).
     shadow_textures: crate::shadow::Cache,
+    /// The page's `<video>` nodes, and what the view keeps of each (its player, its picture).
+    media_nodes: Vec<usize>,
+    videos: HashMap<usize, crate::video::Video>,
     /// The right end of each line of the blocks that ellipsize (text-overflow), by block and baseline: their text runs'
     /// furthest right edge in this frame's commands.
     ellipsis_lines: HashMap<(usize, u32), f32>,
@@ -602,6 +611,7 @@ impl View {
 
     pub fn new(page: Page, doc: Document, options: ViewOptions) -> View {
         let now = Instant::now();
+        let media_nodes = page.nodes.iter().enumerate().filter(|(_, n)| n.media.is_some()).map(|(i, _)| i).collect();
         let mut fields = HashMap::new();
         for (n, node) in page.nodes.iter().enumerate() {
             if let Some(spec) = &node.field {
@@ -677,6 +687,8 @@ impl View {
             box_geometry: Vec::new(),
             clip_textures: std::collections::VecDeque::new(),
             shadow_textures: crate::shadow::Cache::default(),
+            media_nodes,
+            videos: HashMap::new(),
             ellipsis_lines: HashMap::new(),
             box_drag: None,
             keys_scroll_from: None,
@@ -1607,6 +1619,14 @@ impl View {
     /// then left half changed and the page must be compiled again.
     pub fn rebase(&mut self, change: &crate::live::TreeChange) -> Result<(), String> {
         let old_parents: Vec<Option<usize>> = self.page.nodes.iter().map(|n| n.parent).collect();
+        // Its videos by their new places (one whose node went is let go).
+        let mut new_place: HashMap<usize, usize> = HashMap::new();
+        for (p, was) in change.was.iter().enumerate() {
+            if let Some(o) = was {
+                new_place.insert(*o, p);
+            }
+        }
+        self.videos = std::mem::take(&mut self.videos).into_iter().filter_map(|(o, v)| new_place.get(&o).map(|&p| (p, v))).collect();
         // How the kept nodes sent again were drawn (their colours, transformation, lengths, font, group opacity): what
         // they move from over their transitions once restyled (as `adopted` does for a page compiled again).
         let drawn: HashMap<usize, (crate::motion::Values, Option<f64>)> = change
@@ -1621,6 +1641,7 @@ impl View {
             })
             .collect();
         let old_to_new = self.page.rebase(change)?;
+        self.media_nodes = self.page.nodes.iter().enumerate().filter(|(_, n)| n.media.is_some()).map(|(i, _)| i).collect();
         let recorded: HashSet<usize> = change.records.keys().copied().collect();
         self.doc.rebase(&self.page, &change.was, &old_parents, &recorded).map_err(|e| e.0)?;
         let place = |o: usize| old_to_new.get(o).copied().flatten();
@@ -1824,6 +1845,7 @@ impl View {
             || self.transitions.active()
             || self.animations.active()
             || self.adoption.is_some()
+            || self.videos.values().any(crate::video::Video::animating)
     }
 
     /// Whether the window has to be drawn again for something other than transitions and animations (a scroll easing,
@@ -1839,6 +1861,7 @@ impl View {
                 && (self.bar.visibility() > 0.0 || self.max_scroll_x() > 0.0 && self.hbar.visibility() > 0.0))
             || self.frames_animating()
             || self.rasters_pending
+            || self.videos.values().any(crate::video::Video::loading)
     }
 
     /// When the next frame is wanted at the latest (a caret's next blink).
@@ -1894,6 +1917,7 @@ impl View {
             }
         }
         self.advance_motion();
+        self.update_videos(host);
         self.doc.layout(&self.page, bounds.w as f64, bounds.h as f64)?;
         if let Some((n, visible)) = self.refocus.take() {
             self.doc.focus(&self.page, Some(n), visible);
@@ -2444,6 +2468,12 @@ impl View {
             );
             crate::shadow::paint_inset(&mut self.shadow_textures, host, list, padding, (top - left.max(border_top) as f32).max(0.0), shadows, scale);
         }
+        // A video's picture and controls.
+        if let Some(n) = owner
+            && self.page.nodes[n].media.is_some()
+        {
+            self.paint_video(host, list, n, rect, scale);
+        }
         // A canvas: what its page's scripts drew, in its content box (scaled to it, as a browser shows its bitmap).
         if let Some(n) = owner
             && let Some(&id) = self.canvas_at.get(&n)
@@ -2469,6 +2499,52 @@ impl View {
                 list.image(picture.texture, content, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFFFFFF);
             }
         }
+    }
+
+    /// Opens what is to play, takes each video's new picture, sizes a video by its metadata; before the page is laid out
+    /// (the C# `UpdateMedia`).
+    fn update_videos(&mut self, host: &mut dyn Host) {
+        for i in 0..self.media_nodes.len() {
+            let n = self.media_nodes[i];
+            let Some(media) = self.page.nodes.get(n).and_then(|node| node.media.as_deref()) else { continue };
+            if media.address.is_empty() {
+                continue;
+            }
+            if !self.videos.contains_key(&n) {
+                let player = host.open_video(&media.address, media.muted, media.looping, media.autoplay);
+                self.videos.insert(n, crate::video::Video::new(player, n));
+            }
+            let Some(video) = self.videos.get_mut(&n) else { continue };
+            if let Some(size) = video.metadata() {
+                let media = media.clone();
+                let fields = crate::video::size_by_metadata(&mut self.page.nodes[n].style, &media, size);
+                if fields != 0 {
+                    self.doc.restyle(&self.page, n, fields, 0);
+                }
+            }
+            if video.take_frame(host) {
+                // Playing: the poster gives way to the pictures.
+                self.page.nodes[n].image = None;
+            }
+        }
+    }
+
+    /// A video's picture and controls in its content box (its border and padding in pixels left out, as the C#
+    /// `ContentBox`).
+    fn paint_video(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, rect: Rect, scale: f32) {
+        let node = &self.page.nodes[n];
+        let Some(media) = node.media.as_deref() else { return };
+        let b = node.style.border();
+        let px = |l: crate::style::Length| if let crate::style::Length::Points(p) = l { p } else { 0.0 };
+        let p = node.style.padding();
+        let (left, top) = ((b[0] + px(p[0])) as f32, (b[1] + px(p[1])) as f32);
+        let (right, bottom) = ((b[2] + px(p[2])) as f32, (b[3] + px(p[3])) as f32);
+        let content = Rect::new(rect.x + left, rect.y + top, (rect.w - left - right).max(0.0), (rect.h - top - bottom).max(0.0));
+        let has_poster = node.image.is_some();
+        let Some(video) = self.videos.get_mut(&n) else { return };
+        let face = self.doc.fonts.metrics(crate::video::TIME_FACE_NAME);
+        let file = self.doc.fonts.file_of(crate::video::TIME_FACE_NAME);
+        video.paint(host, list, media, has_poster, content, scale, face.as_deref().map(|f| (file, f)));
     }
 
     /// A node's content box from its border box `rect`: less its borders and padding (whatever the padding's units, as

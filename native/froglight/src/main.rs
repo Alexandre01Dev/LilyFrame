@@ -19,6 +19,7 @@ mod engine;
 mod heapprof;
 mod host;
 mod js;
+mod media;
 mod webview;
 mod renderer;
 mod resident;

@@ -297,6 +297,17 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
         add(prop::MEDIA, &|b| {
             b.str(video.address.as_deref());
             b.u8((video.controls as u8) | (video.autoplay as u8) << 1 | (video.looping as u8) << 2 | (video.muted as u8) << 3);
+            // A second byte (format 13 too, read only when there): 1 its width the video's own, 2 its height, 4
+            // controlslist nofullscreen, 8 noplaybackrate, 16 disablepictureinpicture (what FrogLight sizes and draws the
+            // controls by, as the C# view does).
+            let token = |t: &str| video.controls_list.iter().any(|c| c == t);
+            b.u8(
+                (video.auto_width as u8)
+                    | (video.auto_height as u8) << 1
+                    | (token("nofullscreen") as u8) << 2
+                    | (token("noplaybackrate") as u8) << 3
+                    | (video.no_picture_in_picture as u8) << 4,
+            );
         });
     }
     // A replaced element's natural size: the host measures its leaf by it.

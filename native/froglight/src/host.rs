@@ -374,6 +374,10 @@ impl Host for EngineHost<'_> {
         (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned())
     }
 
+    fn open_video(&mut self, address: &str, muted: bool, looping: bool, autoplay: bool) -> Option<Box<dyn lilyframe_host::video::VideoPlayer>> {
+        crate::media::open(address, muted, looping, autoplay)
+    }
+
     fn frame_texture(&mut self, node: usize, content: Rect, scale: f32) -> Option<ImageTexture> {
         let mut views = self.webviews.take()?;
         let (e, window) = (self.e, self.window);
