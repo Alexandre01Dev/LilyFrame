@@ -389,6 +389,9 @@ struct Unit {
     /// Its explicit embedding level.
     level: u8,
     empty: bool,
+    /// Of a word, the bytes of its text it holds: a character before the levels are resolved, then a run of them at one
+    /// level (`None`: the whole piece).
+    range: Option<(usize, usize)>,
 }
 
 /// An inline box on a line: the held pieces of its start and end edges, `None` when it starts on a line before or ends
@@ -422,6 +425,8 @@ struct BidiSink<'a> {
     embeddings: crate::bidi::Embeddings,
     /// Each inline box's embedding (`Source::embedding`).
     embedding: &'a dyn Fn(u32) -> Option<(crate::text::UnicodeBidi, bool)>,
+    /// How wide a part of a text node's word is set alone (a run of one level of a word the bidi algorithm cuts).
+    measure: &'a dyn Fn(u32, &str) -> f64,
 }
 
 impl BidiSink<'_> {
@@ -465,7 +470,15 @@ impl BidiSink<'_> {
                 if gap > crate::text::UNIT + 1e-9 {
                     let (level, over) = self.embeddings.here(self.paragraph);
                     let class = over.unwrap_or(Class::N);
-                    units.push(Unit { piece: None, at: 2 * index - 1, width: gap, class, level, empty: false });
+                    units.push(Unit {
+                        piece: None,
+                        at: 2 * index - 1,
+                        width: gap,
+                        class,
+                        level,
+                        empty: false,
+                        range: None,
+                    });
                 } else if let Some(last) = units.last_mut() {
                     last.width = (last.width + gap).max(0.0);
                 }
@@ -486,9 +499,27 @@ impl BidiSink<'_> {
                 _ => {}
             }
             let (class, level) = match piece {
+                // A word: a unit a character, each of its own class (the override's in one), the word's width on its
+                // last (where what the line breaker rounded goes too).
+                Held::Word { text, .. } if !text.is_empty() => {
+                    let (level, over) = self.embeddings.word(text, self.paragraph);
+                    let last = text.char_indices().next_back().map_or(0, |(at, _)| at);
+                    for (at, c) in text.char_indices() {
+                        units.push(Unit {
+                            piece: Some(index),
+                            at: 2 * index,
+                            width: if at == last { width } else { 0.0 },
+                            class: over.unwrap_or_else(|| bidi::char_class(c)),
+                            level,
+                            empty: false,
+                            range: Some((at, at + c.len_utf8())),
+                        });
+                    }
+                    continue;
+                }
                 Held::Word { text, .. } => {
                     let (level, over) = self.embeddings.word(text, self.paragraph);
-                    (over.unwrap_or_else(|| bidi::text_class(text)), level)
+                    (over.unwrap_or(Class::N), level)
                 }
                 Held::Atomic { .. } => {
                     let (level, over) = self.embeddings.here(self.paragraph);
@@ -496,7 +527,7 @@ impl BidiSink<'_> {
                 }
                 _ => continue,
             };
-            units.push(Unit { piece: Some(index), at: 2 * index, width, class, level, empty: false });
+            units.push(Unit { piece: Some(index), at: 2 * index, width, class, level, empty: false, range: None });
         }
         // Each box with nothing on the line holds an empty unit, before its end edge (or at the line's end); inner
         // boxes first, as an outer box holds what they hold.
@@ -509,7 +540,7 @@ impl BidiSink<'_> {
             let line_box = boxes[index];
             if !units.iter().any(|unit| line_box.holds(unit.at)) {
                 let at = line_box.close.map_or(2 * held.len(), |close| 2 * close - 1);
-                units.push(Unit { piece: None, at, width: 0.0, class: Class::N, level: 0, empty: true });
+                units.push(Unit { piece: None, at, width: 0.0, class: Class::N, level: 0, empty: true, range: None });
             }
         }
         units.sort_by_key(|unit| unit.at);
@@ -526,13 +557,11 @@ impl BidiSink<'_> {
             || units
                 .iter()
                 .any(|unit| unit.level != self.paragraph || matches!(unit.class, Class::R | Class::Al | Class::An));
-        let mut order: Vec<usize> = Vec::new();
-        // The held words at an odd (right-to-left) level: given in visual order (`visual_word`).
-        let mut right_to_left = vec![false; held.len()];
+        // The levels, character by character: resolved, or the embedding levels where nothing reorders.
+        let mut levels: Vec<u8> = units.iter().map(|unit| unit.level).collect();
         if reorders && !units.is_empty() {
             let classes: Vec<Class> = units.iter().map(|unit| unit.class).collect();
             let embedding: Vec<u8> = units.iter().map(|unit| unit.level).collect();
-            let mut levels = Vec::new();
             bidi::resolve(&classes, &embedding, self.paragraph, &mut levels);
             // An empty box takes the level of what follows it (the paragraph's at the line's end).
             let mut next = self.paragraph;
@@ -543,18 +572,65 @@ impl BidiSink<'_> {
                     next = *level;
                 }
             }
-            for (unit, &level) in units.iter().zip(&levels) {
-                if let Some(piece) = unit.piece {
-                    right_to_left[piece] = level % 2 == 1;
-                }
+        }
+        // A word's characters at one level make one run: Edge 158 reverses only the Hebrew of `abc אבגdef` and puts
+        // the ° of `٢٨°` left of its Arabic-Indic digits, each run its own glyphs.
+        let mut runs: Vec<Unit> = Vec::with_capacity(units.len());
+        let mut run_levels: Vec<u8> = Vec::with_capacity(units.len());
+        for (unit, &level) in units.iter().zip(&levels) {
+            if let (Some(last), Some(&last_level)) = (runs.last_mut(), run_levels.last())
+                && last.piece.is_some()
+                && last.piece == unit.piece
+                && last_level == level
+                && let (Some((start, _)), Some((_, end))) = (last.range, unit.range)
+            {
+                last.range = Some((start, end));
+                last.width += unit.width;
+                continue;
             }
-            bidi::visual_order(&levels, &mut order);
+            runs.push(*unit);
+            run_levels.push(level);
+        }
+        // A word cut into runs: each but its last as wide as it is set alone, the last what is left of the word.
+        let mut split = false;
+        let mut first_run = 0;
+        while first_run < runs.len() {
+            let piece = runs[first_run].piece;
+            let mut end = first_run + 1;
+            while end < runs.len() && piece.is_some() && runs[end].piece == piece && runs[end].range.is_some() {
+                end += 1;
+            }
+            if end - first_run > 1
+                && let Some(Held::Word { node, text, .. }) = piece.map(|piece| &held[piece])
+            {
+                split = true;
+                let total: f64 = runs[first_run..end].iter().map(|run| run.width).sum();
+                let mut used = 0.0;
+                for run in &mut runs[first_run..end - 1] {
+                    let (from, to) = run.range.unwrap_or((0, 0));
+                    run.width = (self.measure)(*node, &text[from..to]);
+                    used += run.width;
+                }
+                runs[end - 1].width = (total - used).max(0.0);
+            }
+            first_run = end;
+        }
+        let mut order: Vec<usize> = Vec::new();
+        if reorders && !runs.is_empty() {
+            bidi::visual_order(&run_levels, &mut order);
             if self.paragraph % 2 == 1 {
                 order.reverse();
             }
         }
-        // A line the algorithm leaves in its order is given as it was laid out.
-        if order.iter().enumerate().all(|(at, &unit)| at == unit) {
+        // A line the algorithm leaves in its order, its words whole, is given as it was laid out; a word at an odd
+        // (right-to-left) level in visual order (`visual_word`).
+        if !split && order.iter().enumerate().all(|(at, &unit)| at == unit) {
+            let mut right_to_left = vec![false; held.len()];
+            for (run, &level) in runs.iter().zip(&run_levels) {
+                if let Some(piece) = run.piece {
+                    right_to_left[piece] = level % 2 == 1;
+                }
+            }
             for (index, piece) in held.into_iter().enumerate() {
                 match piece {
                     Held::Word { node, text, x, width, baseline } if right_to_left[index] => {
@@ -565,6 +641,7 @@ impl BidiSink<'_> {
             }
             return;
         }
+        let units = runs;
         // Each box's first and last places in the new order; boxes in logical order are outer before inner.
         let mut first: Vec<usize> = vec![usize::MAX; boxes.len()];
         let mut last: Vec<usize> = vec![0; boxes.len()];
@@ -603,17 +680,18 @@ impl BidiSink<'_> {
                     cursor += width;
                 }
             }
-            match units[unit].piece.map(|piece| (piece, &held[piece])) {
-                Some((piece, Held::Word { node, text, width, baseline, .. })) => {
-                    if right_to_left[piece] {
-                        self.inner.word(*node, &visual_word(text), cursor, *width, *baseline);
+            match units[unit].piece.map(|piece| &held[piece]) {
+                Some(Held::Word { node, text, width, baseline, .. }) => {
+                    // A run of the word, or the whole word (as wide as the line breaker set it).
+                    let (from, to) = units[unit].range.unwrap_or((0, text.len()));
+                    let run_width = if (from, to) == (0, text.len()) { *width } else { units[unit].width };
+                    if run_levels[unit] % 2 == 1 {
+                        self.inner.word(*node, &visual_word(&text[from..to]), cursor, run_width, *baseline);
                     } else {
-                        self.inner.word(*node, text, cursor, *width, *baseline);
+                        self.inner.word(*node, &text[from..to], cursor, run_width, *baseline);
                     }
                 }
-                Some((_, Held::Atomic { node, top, width, .. })) => {
-                    self.inner.atomic_sized(*node, cursor, *top, *width)
-                }
+                Some(Held::Atomic { node, top, width, .. }) => self.inner.atomic_sized(*node, cursor, *top, *width),
                 _ => {}
             }
             cursor += units[unit].width;
@@ -2030,6 +2108,10 @@ impl<'s, S: Source> Breaker<'s, S> {
                 held: Vec::new(),
                 embeddings: crate::bidi::Embeddings::default(),
                 embedding: &|node| self.source.embedding(node),
+                measure: &|node, part| match self.source.item(node) {
+                    Item::Text { font, style, .. } => text::word_width(font, style, part),
+                    _ => 0.0,
+                },
             };
             return self.lay_out_into(&mut bidi);
         }

@@ -2,8 +2,10 @@
 //! inlines, inline box edges, the white space between them) are its units, each with a bidi class; their embedding
 //! levels are resolved in a paragraph of a base direction, with the explicit embeddings, overrides and isolates its
 //! text opens ([`Embeddings`]: rules X1 to X8, a word taking the state at its first character that is not one of
-//! them, an isolate taken as an embedding), by rules W2, W3, W7, N1, N2, I1 and I2 in each run of one embedding level
-//! (a word takes the class of its first strong character), and the units are reordered by them (rule L2).
+//! them, an isolate taken as an embedding), by rules W1 to W7, N1, N2, I1 and I2 in each run of one embedding level,
+//! and the units are reordered by them (rule L2). A line's words are resolved character by character
+//! ([`char_class`]: Edge 158 reverses only the Hebrew of `abc אבגdef`, puts ° left of `٢٨°` and % left of `و11%`), and
+//! cut into runs of one level (`inline::BidiSink`).
 
 /// A unit's bidi class (UAX #9 §3.2), as the rules this module applies see it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,6 +22,77 @@ pub(crate) enum Class {
     An,
     /// Neutral: white space, punctuation, symbols, inline box edges, atomic inlines.
     N,
+    /// European separators (`+`, `-`): a European number's sign, one between two such numbers (W4).
+    Es,
+    /// European terminators (`#`, `$`, `%`, `°`, currency signs, per mille, primes): with a European number (W5).
+    Et,
+    /// Common separators (`,`, `.`, `/`, `:`, the no-break space, the Arabic comma): one between two numbers (W4).
+    Cs,
+    /// Non-spacing marks: the class of the character before them (W1).
+    Nsm,
+    /// An opening paired bracket of a kind (`(` 0, `[` 1, `{` 2): neutral, but a pair takes a direction (N0).
+    Open(u8),
+    /// A closing paired bracket of a kind.
+    Close(u8),
+}
+
+/// A character's class with the separators, terminators and marks the weak rules tell apart (`class_of` folds them into
+/// neutrals, which a whole word's class needs no more).
+pub(crate) fn char_class(c: char) -> Class {
+    match c as u32 {
+        0x28 => Class::Open(0),
+        0x29 => Class::Close(0),
+        0x5B => Class::Open(1),
+        0x5D => Class::Close(1),
+        0x7B => Class::Open(2),
+        0x7D => Class::Close(2),
+        0x2B | 0x2D | 0x207A | 0x207B | 0x208A | 0x208B | 0x2212 | 0xFB29 | 0xFE62 | 0xFE63 | 0xFF0B | 0xFF0D => {
+            Class::Es
+        }
+        0x23..=0x25
+        | 0xA2..=0xA5
+        | 0xB0
+        | 0xB1
+        | 0x609..=0x60A
+        | 0x66A
+        | 0x9F2..=0x9F3
+        | 0x20A0..=0x20CF
+        | 0x2030..=0x2034
+        | 0x212E
+        | 0x2213
+        | 0xFE5F
+        | 0xFE69..=0xFE6A
+        | 0xFF03..=0xFF05
+        | 0xFFE0..=0xFFE1
+        | 0xFFE5..=0xFFE6 => Class::Et,
+        0x2C | 0x2E | 0x2F | 0x3A | 0xA0 | 0x60C | 0x202F | 0x2044 | 0xFE50 | 0xFE52 | 0xFE55 | 0xFF0C | 0xFF0E
+        | 0xFF0F | 0xFF1A => Class::Cs,
+        0x300..=0x36F
+        | 0x483..=0x489
+        | 0x591..=0x5BD
+        | 0x5BF
+        | 0x5C1..=0x5C2
+        | 0x5C4..=0x5C5
+        | 0x5C7
+        | 0x610..=0x61A
+        | 0x64B..=0x65F
+        | 0x670
+        | 0x6D6..=0x6DC
+        | 0x6DF..=0x6E4
+        | 0x6E7..=0x6E8
+        | 0x6EA..=0x6ED
+        | 0x711
+        | 0x730..=0x74A
+        | 0x8CA..=0x8E1
+        | 0x8E3..=0x8FF
+        | 0x1AB0..=0x1AFF
+        | 0x1DC0..=0x1DFF
+        | 0x20D0..=0x20FF
+        | 0xFE00..=0xFE0F
+        | 0xFE20..=0xFE2F
+        | 0xE0100..=0xE01EF => Class::Nsm,
+        _ => class_of(c),
+    }
 }
 
 /// A character's class.
@@ -188,7 +261,9 @@ impl Embeddings {
     }
 }
 
-/// A word's class: its first strong character's (L, R or AL), else EN or AN when it holds such a number, else N.
+/// A word's class: its first strong character's (L, R or AL), else EN or AN when it holds such a number, else N (the
+/// tests that resolve whole words; a line is resolved character by character, `char_class`).
+#[cfg(test)]
 pub(crate) fn text_class(text: &str) -> Class {
     let mut number = Class::N;
     for c in text.chars() {
@@ -230,6 +305,14 @@ fn direction(level: u8) -> Class {
 fn resolve_run(classes: &[Class], paragraph: u8, start: u8, end: u8, levels: &mut Vec<u8>) {
     let (sos, eos) = (direction(start), direction(end));
     let mut types: Vec<Class> = classes.to_vec();
+    // W1: a non-spacing mark takes the class of the character before it (the run's start direction at its start).
+    let mut before = sos;
+    for class in &mut types {
+        if *class == Class::Nsm {
+            *class = before;
+        }
+        before = *class;
+    }
     // W2: a European number after Arabic letters (the strong type before it) is an Arabic number. W3: AL is R.
     let mut last_strong = sos;
     for class in &mut types {
@@ -243,6 +326,39 @@ fn resolve_run(classes: &[Class], paragraph: u8, start: u8, end: u8, levels: &mu
             _ => {}
         }
     }
+    // W4: one European separator between two European numbers is one too; one common separator between two numbers of
+    // one type is of that type (`84.6`, `1,000`, `25/11/2026`).
+    for at in 1..types.len().saturating_sub(1) {
+        let (left, right) = (types[at - 1], types[at + 1]);
+        types[at] = match types[at] {
+            Class::Es if left == Class::En && right == Class::En => Class::En,
+            Class::Cs if left == right && matches!(left, Class::En | Class::An) => left,
+            class => class,
+        };
+    }
+    // W5: a sequence of European terminators next to a European number is one (`11%`, `$100`, `٢٨°` is not: AN).
+    let mut at = 0;
+    while at < types.len() {
+        if types[at] != Class::Et {
+            at += 1;
+            continue;
+        }
+        let start = at;
+        while at < types.len() && types[at] == Class::Et {
+            at += 1;
+        }
+        let next_to_number =
+            start.checked_sub(1).is_some_and(|b| types[b] == Class::En) || types.get(at) == Some(&Class::En);
+        if next_to_number {
+            types[start..at].fill(Class::En);
+        }
+    }
+    // W6: the separators and terminators left are neutral.
+    for class in &mut types {
+        if matches!(*class, Class::Es | Class::Et | Class::Cs) {
+            *class = Class::N;
+        }
+    }
     // W7: a European number after a left-to-right strong type (or the run's start in one) is L.
     let mut last_strong = sos;
     for class in &mut types {
@@ -252,13 +368,57 @@ fn resolve_run(classes: &[Class], paragraph: u8, start: u8, end: u8, levels: &mu
             _ => {}
         }
     }
-    // N1, N2: a run of neutrals takes the direction around it when both sides agree (numbers count as R), else the
-    // paragraph's.
     let strong = |class: Class| match class {
         Class::L => Some(Class::L),
         Class::R | Class::En | Class::An => Some(Class::R),
         _ => None,
     };
+    // N0: a pair of brackets (BD16: each closing one matched with the nearest open one of its kind, 63 deep at most)
+    // takes the run's direction when what it holds has a strong type of it, else the other direction when what it
+    // holds has that one and so does what comes before its opening bracket (Edge 158: in an `rtl` block,
+    // "version (PDF, 2 pages)?" keeps ")" with the Latin, "?" goes left).
+    let embedding = direction(paragraph);
+    let mut stack: Vec<(u8, usize)> = Vec::new();
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    for (at, class) in types.iter().enumerate() {
+        match *class {
+            Class::Open(kind) => {
+                if stack.len() == 63 {
+                    break;
+                }
+                stack.push((kind, at));
+            }
+            Class::Close(kind) => {
+                if let Some(depth) = stack.iter().rposition(|&(open, _)| open == kind) {
+                    pairs.push((stack[depth].1, at));
+                    stack.truncate(depth);
+                }
+            }
+            _ => {}
+        }
+    }
+    pairs.sort_unstable();
+    for (open, close) in pairs {
+        let mut inside = types[open + 1..close].iter().filter_map(|&class| strong(class));
+        let found = if inside.clone().any(|class| class == embedding) {
+            Some(embedding)
+        } else if let Some(other) = inside.next() {
+            let before = types[..open].iter().rev().find_map(|&class| strong(class)).unwrap_or(sos);
+            Some(if before == other { other } else { embedding })
+        } else {
+            None
+        };
+        if let Some(resolved) = found {
+            (types[open], types[close]) = (resolved, resolved);
+        }
+    }
+    for class in &mut types {
+        if matches!(*class, Class::Open(_) | Class::Close(_)) {
+            *class = Class::N;
+        }
+    }
+    // N1, N2: a run of neutrals takes the direction around it when both sides agree (numbers count as R), else the
+    // paragraph's.
     let mut index = 0;
     while index < types.len() {
         if types[index] != Class::N {
@@ -427,5 +587,35 @@ mod tests {
         assert_eq!(text_class("."), Class::N);
         assert!(has_right_to_left("abc אבג"));
         assert!(!has_right_to_left("abc def"));
+    }
+
+    /// A line resolved character by character reads as Edge 158 draws it (one span per character, in a box wide enough,
+    /// the spaces left out of what is compared): the weak rules W1 to W7 and the paired brackets (N0).
+    #[test]
+    fn characters_are_ordered_as_edge_orders_them() {
+        let visual = |text: &str, paragraph: u8| -> String {
+            let chars: Vec<char> = text.chars().collect();
+            let classes: Vec<Class> = chars.iter().map(|&c| char_class(c)).collect();
+            order_of(&classes, paragraph).into_iter().map(|at| chars[at]).filter(|&c| c != ' ').collect()
+        };
+        for (text, paragraph, edge) in [
+            ("abc אבגdef ghi", 0, "abcגבאdefghi"),
+            ("אבגdef הוז", 1, "זוהdefגבא"),
+            ("٢٨° مشمس", 1, "سمشم°٢٨"),
+            ("٢٨° مشمس", 0, "سمشم°٢٨"),
+            ("و11% للصحة", 1, "ةحصلل%11و"),
+            ("بزيادة 6.2% عن", 1, "نع%6.2ةدايزب"),
+            ("الأرض (رمزها: ⊕) هي", 1, "يه)⊕:اهزمر(ضرألا"),
+            ("English · Français · עברית", 1, "תירבע·English·Français"),
+            ("عام 2027 بإجمالي 84.6 مليار", 1, "رايلم84.6يلامجإب2027ماع"),
+            ("version (PDF, 2 pages)?", 1, "?version(PDF,2pages)"),
+            ("price 100 ₪ (שקל) end", 0, "price100₪(לקש)end"),
+            ("موقع example.com/a?b هنا", 1, "انهexample.com/a?bعقوم"),
+            ("التاريخ 25/11/2026 اليوم", 1, "مويلا25/11/2026خيراتلا"),
+            ("مرحبا!", 1, "!ابحرم"),
+            ("שלום, world!", 0, "םולש,world!"),
+        ] {
+            assert_eq!(visual(text, paragraph), edge, "{text} in {paragraph}");
+        }
     }
 }
