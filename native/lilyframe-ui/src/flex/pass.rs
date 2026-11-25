@@ -6286,10 +6286,13 @@ impl Diffuser {
         }
     }
 
-    /// round(total · step / count), half up, in 64ths.
+    /// round(total · step / count), half up, in 64ths, in `i128`: twice the total times a step passes `i64` when the
+    /// total does (Z0, the verifier of 2026-11-25: a flex row 1e300 px wide spreading its items, its free space
+    /// saturated to `i64::MAX` 64ths, overflowed there, a panic in a debug build).
     fn at(&self, step: i32) -> i64 {
-        let count = i64::from(self.count);
-        (2 * self.total * i64::from(step) + count).div_euclid(2 * count)
+        let count = i128::from(self.count);
+        let at = (2 * i128::from(self.total) * i128::from(step) + count).div_euclid(2 * count);
+        at.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
     }
 
     /// The next step, in px (backward: step `from`, then the ones before it, then 0).
