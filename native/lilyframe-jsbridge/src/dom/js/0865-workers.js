@@ -60,7 +60,7 @@
           break;
         }
         if (value instanceof Blob || value instanceof DOMException) { out = structuredCloneValue(value); break; }
-        if (isCryptoKey(value)) { out = cloneCryptoKey(value); break; }
+        if (isCryptoKey(value)) { out = cloneCryptoKey(value, realm); break; }
         if (tag !== '[object Object]') throw fail('DataCloneError', `${tag} could not be cloned.`);
         out = new R.Object();
         memory.set(value, out);
@@ -87,7 +87,6 @@
   const WORKER_SHARED = ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', 'queueMicrotask', 'fetch',
     'Request', 'Response', 'Headers', 'URL', 'URLSearchParams', 'Blob', 'File', 'FileReader', 'TextEncoder', 'TextDecoder',
     'crypto', 'performance', 'structuredClone', 'atob', 'btoa', 'MessageChannel', 'MessagePort', 'MessageEvent', 'Event',
-    'Crypto', 'SubtleCrypto', 'CryptoKey',
     'EventTarget', 'ErrorEvent', 'CustomEvent', 'AbortController', 'AbortSignal', 'DOMException', 'XMLHttpRequest',
     'ReadableStream', 'WritableStream', 'TransformStream', 'BroadcastChannel', 'navigator', 'indexedDB', 'caches',
     'TextEncoderStream', 'TextDecoderStream', 'CompressionStream', 'DecompressionStream', 'FormData', 'ImageData',
@@ -118,6 +117,8 @@
     const scope = new EventTarget();
     state.scope = scope;
     for (const k of WORKER_SHARED) if (G[k] !== undefined && g[k] === undefined) g[k] = G[k];
+    // Its own Web Crypto (its own keys; the page's secure context).
+    workerCrypto(g);
     // Its own console (a worker may replace its methods: VS Code's extension host sends its logs to the page, whose console
     // would then send them back) and the page's performance (the engine's own has no marks).
     // What the worker puts in place of a method still runs, and the host still prints the line (an extension host's logs

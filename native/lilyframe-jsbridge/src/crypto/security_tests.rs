@@ -47,29 +47,26 @@ fn a_non_extractable_key_never_leaves_as_bytes() {
         let p = format!(r#"{{"format":"{format}","key":{h},"wrappingKey":{wrapper},"alg":{{"name":"AES-CBC"}}}}"#);
         assert_eq!(err(o, &[b"wrap", p.as_bytes(), &[0; 16]]), "InvalidAccessError", "wrap {format}");
     }
-    // A clone (postMessage, structuredClone) is the same key, non-extractable still.
-    let clone = handle_of(&ok(o, &[b"clone", h.as_bytes()])[0]);
+    // A clone (postMessage, structuredClone, a worker) is the same key in the receiving store, non-extractable still.
+    let clone = handle_of(&ok(o, &[b"clone", format!(r#"{{"key":{h},"into":""}}"#).as_bytes()])[0]);
     assert_eq!(err(o, &[b"export", format!(r#"{{"format":"raw","key":{clone}}}"#).as_bytes()]), "InvalidAccessError");
-    let encrypt = |k: &str| ok(o, &[b"encrypt", params(k, r#"{"name":"AES-CBC"}"#).as_bytes(), b"same", &[1; 16]]).remove(0);
-    assert_eq!(encrypt(&h), encrypt(&clone));
-    // IndexedDB's record: sealed, the key's bytes nowhere in it; unsealed, the same key, non-extractable still.
-    let sealed = ok(o, &[b"seal", h.as_bytes()]).remove(0);
-    assert!(!sealed.windows(secret.len()).any(|w| w == secret));
-    let again = handle_of(&ok(o, &[b"unseal", &sealed])[0]);
-    assert_eq!(err(o, &[b"export", format!(r#"{{"format":"raw","key":{again}}}"#).as_bytes()]), "InvalidAccessError");
-    assert_eq!(encrypt(&h), encrypt(&again));
-    // A record changed anywhere, cut, or another's: refused.
-    for i in 0..sealed.len() {
-        let mut bad = sealed.clone();
-        bad[i] ^= 0x01;
-        assert_eq!(err(o, &[b"unseal", &bad]), "DataError", "byte {i}");
-    }
-    assert_eq!(err(o, &[b"unseal", &sealed[..sealed.len() - 1]]), "DataError");
-    assert_eq!(err(o, &[b"unseal", b""]), "DataError");
-    // An extractable key's description says so; a sealed extractable key stays extractable.
-    let x = import(o, "raw", r#"{"name":"AES-CBC"}"#, true, r#"["encrypt"]"#, secret);
-    let back = handle_of(&ok(o, &[b"unseal", &ok(o, &[b"seal", x.as_bytes()])[0]])[0]);
-    assert_eq!(ok(o, &[b"export", format!(r#"{{"format":"raw","key":{back}}}"#).as_bytes()])[0], secret);
+    let encrypt = |k: &str, store: &str| ok(o, &[b"encrypt", format!(r#"{{"store":"{store}","alg":{{"name":"AES-CBC"}},"key":{k}}}"#).as_bytes(), b"same", &[1; 16]]).remove(0);
+    assert_eq!(encrypt(&h, ""), encrypt(&clone, ""));
+    // Into another store (a worker's): there it works, here its handle names nothing; and the original's handle names
+    // nothing there. A store's keys are its own.
+    let other = handle_of(&ok(o, &[b"clone", format!(r#"{{"key":{h},"into":"worker-store"}}"#).as_bytes()])[0]);
+    assert_eq!(encrypt(&h, ""), encrypt(&other, "worker-store"));
+    assert_eq!(err(o, &[b"encrypt", format!(r#"{{"alg":{{"name":"AES-CBC"}},"key":{other}}}"#).as_bytes(), b"x", &[1; 16]]), "TypeError");
+    assert_eq!(err(o, &[b"encrypt", format!(r#"{{"store":"worker-store","alg":{{"name":"AES-CBC"}},"key":{h}}}"#).as_bytes(), b"x", &[1; 16]]), "TypeError");
+    assert_eq!(err(o, &[b"export", format!(r#"{{"store":"worker-store","format":"raw","key":{other}}}"#).as_bytes()]), "InvalidAccessError");
+    // No sealed records any more (IndexedDB keeps no CryptoKey until a key the system keeps can bind them).
+    assert_eq!(err(o, &[b"seal", format!(r#"{{"key":{h}}}"#).as_bytes()]), "NotSupportedError");
+    assert_eq!(err(o, &[b"unseal", b"{}"]), "NotSupportedError");
+    // Handles: 64 random bits, in no order (a page cannot guess its neighbour's).
+    let a = import(o, "raw", r#"{"name":"AES-CBC"}"#, true, r#"["encrypt"]"#, secret);
+    let b = import(o, "raw", r#"{"name":"AES-CBC"}"#, true, r#"["encrypt"]"#, secret);
+    let n = |h: &str| u64::from_str_radix(h.trim_matches('"'), 16).unwrap();
+    assert!(n(&a).abs_diff(n(&b)) > 1 << 32, "{a} {b}");
 }
 
 #[test]
@@ -154,7 +151,7 @@ fn a_page_that_replaces_built_ins_sees_no_key_bytes_and_cannot_forge_a_key() {
     let v = json::parse(seen.as_bytes()).unwrap_or_else(|_| panic!("{seen}"));
     assert_eq!(super::tests::to_json(v.get("forged").unwrap()), r#"["TypeError","TypeError","TypeError"]"#);
     // Every key of the world's store: its bytes, as hex, appear nowhere in what the page saw.
-    let materials: Vec<String> = with_stores(|s| s.get(&w.owner()).map(|st| st.keys.values().map(|k| to_hex(&k.material)).collect()).unwrap_or_default());
+    let materials: Vec<String> = world_materials(w.owner()).iter().map(|m| to_hex(m)).collect();
     // k, hk, ek (two), d, and their clones while the engine keeps them (V8 collects later than QuickJS).
     assert!(materials.len() >= 5, "{}", materials.len());
     let seen = super::tests::to_json(v.get("seen").unwrap());
@@ -326,7 +323,8 @@ fn mutate(rng: &mut Rng, valid: &[u8]) -> Vec<u8> {
 
 /// JWKs broken at the JSON level: members dropped, replaced by other types, base64url damaged.
 fn mutate_jwk(rng: &mut Rng, valid: &[u8]) -> Vec<u8> {
-    let json::Value::Object(mut members) = json::parse(valid).unwrap() else { unreachable!() };
+    let mut parsed = json::parse(valid).unwrap();
+    let json::Value::Object(members) = &mut parsed else { unreachable!() };
     for _ in 0..1 + rng.below(3) {
         if members.is_empty() {
             break;
@@ -355,7 +353,7 @@ fn mutate_jwk(rng: &mut Rng, valid: &[u8]) -> Vec<u8> {
             _ => return mutate(rng, valid),
         }
     }
-    super::tests::to_json(&json::Value::Object(members)).into_bytes()
+    super::tests::to_json(&parsed).into_bytes()
 }
 
 #[test]
@@ -555,7 +553,7 @@ fn system_handles_are_destroyed_and_key_material_wiped() {
     let h = import(o, "raw", r#"{"name":"AES-CBC"}"#, false, r#"["encrypt"]"#, &[0x42; 32]);
     let n = stored_keys(o);
     let start = WIPED_BYTES.with(|c| c.get());
-    ok(o, &[b"release", h.as_bytes()]);
+    ok(o, &[b"release", format!(r#"{{"key":{h}}}"#).as_bytes()]);
     assert_eq!(stored_keys(o), n - 1);
     assert!(WIPED_BYTES.with(|c| c.get()) - start >= 32);
     assert!(start > before, "the import's own copies are wiped too");

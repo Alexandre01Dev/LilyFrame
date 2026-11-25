@@ -129,6 +129,7 @@
     }, 1);
   }
   // An iframe's page in a realm of its own: its document is built and its scripts run there.
+  const frameJson = JSON.stringify;
   function loadRealm(iframe, url, html, atOnce) {
     const doc = newDocument('html', 'text/html', url);
     retire(frames.get(iframe));
@@ -140,7 +141,7 @@
     Object.defineProperty(realm, 'frameElement', { value: wrap(iframe), configurable: true, writable: true });
     Object.defineProperty(realm, 'name', { value: N.getAttr(iframe, 'name') ?? '', configurable: true, writable: true });
     documents.get(doc).readyState = 'complete';
-    realm.__lily_load(JSON.stringify({ href: url, html, viewport, frameScripts }));
+    realm.__lily_load(frameJson({ __proto__: null, href: url, html, viewport: [viewport[0], viewport[1], viewport[2]], frameScripts, secureContext: frameSecureContext(url) }));
     realm.__lily_run();
     if (atOnce) {
       fireEvent(wrap(iframe), new Event('load'));

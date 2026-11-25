@@ -257,7 +257,7 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 
 pub fn pbkdf2(hash: Hash, password: &[u8], salt: &[u8], iterations: u32, length: usize) -> Result<Secret> {
     let password: &[u8] = if password.is_empty() { &[0] } else { password };
-    let mut out = Secret::zeroed(length);
+    let mut out = Secret::try_zeroed(length)?;
     let status = unsafe {
         BCryptDeriveKeyPBKDF2(
             HMAC[hash_index(hash)].get()?,
@@ -301,7 +301,7 @@ pub(super) fn hkdf_cng(hash: Hash, ikm: &[u8], salt: &[u8], info: &[u8], length:
     )?;
     let mut buffer = Buffer { length: len32(info.len())?, kind: KDF_HKDF_INFO, data: ptr(info) as *mut c_void };
     let desc = BufferDesc { version: 0, count: 1, buffers: &mut buffer };
-    let mut out = Secret::zeroed(length);
+    let mut out = Secret::try_zeroed(length)?;
     let mut written = 0u32;
     check(unsafe { BCryptKeyDerivation(key.0, &desc, out.as_mut_ptr(), len32(length)?, &mut written, 0) }, "BCryptKeyDerivation (HKDF)")?;
     if written as usize != length {
@@ -321,7 +321,7 @@ fn symmetric(provider: &Provider, secret: &[u8]) -> Result<Key> {
 
 pub fn aes_ecb_encrypt(key: &[u8], blocks: &[u8]) -> Result<Secret> {
     let k = symmetric(&AES_ECB, key)?;
-    let mut out = Secret::zeroed(blocks.len());
+    let mut out = Secret::try_zeroed(blocks.len())?;
     let mut written = 0u32;
     let n = len32(blocks.len())?;
     check(
@@ -335,7 +335,7 @@ pub fn aes_cbc(encrypt: bool, key: &[u8], iv: &[u8], data: &[u8]) -> Result<Secr
     let k = symmetric(&AES_CBC, key)?;
     let mut iv = iv.to_vec();
     let capacity = if encrypt { data.len() / 16 * 16 + 16 } else { data.len() };
-    let mut out = Secret::zeroed(capacity);
+    let mut out = Secret::try_zeroed(capacity)?;
     let mut written = 0u32;
     let status = unsafe {
         let f = if encrypt { BCryptEncrypt } else { BCryptDecrypt };
@@ -344,7 +344,7 @@ pub fn aes_cbc(encrypt: bool, key: &[u8], iv: &[u8], data: &[u8]) -> Result<Secr
     if status < 0 {
         return Err(operation_error(if encrypt { "AES-CBC encryption failed." } else { "The data could not be decrypted (AES-CBC padding)." }));
     }
-    out.0.truncate(written as usize);
+    out.truncate(written as usize);
     Ok(out)
 }
 
@@ -370,7 +370,7 @@ fn gcm_info(iv: &[u8], aad: &[u8], tag: &mut [u8]) -> AuthInfo {
 pub fn aes_gcm_encrypt(key: &[u8], iv: &[u8], aad: &[u8], data: &[u8], tag_length: usize) -> Result<Secret> {
     let k = symmetric(&AES_GCM, key)?;
     len32(aad.len())?;
-    let mut out = Secret::zeroed(data.len() + tag_length);
+    let mut out = Secret::try_zeroed(data.len() + tag_length)?;
     let (body, tag) = out.0.split_at_mut(data.len());
     let info = gcm_info(iv, aad, tag);
     let mut written = 0u32;
@@ -387,7 +387,7 @@ pub fn aes_gcm_decrypt(key: &[u8], iv: &[u8], aad: &[u8], ciphertext: &[u8], tag
     len32(aad.len())?;
     let mut tag = tag.to_vec();
     let info = gcm_info(iv, aad, &mut tag);
-    let mut out = Secret::zeroed(ciphertext.len());
+    let mut out = Secret::try_zeroed(ciphertext.len())?;
     let mut written = 0u32;
     let n = len32(ciphertext.len())?;
     let status =
@@ -441,9 +441,9 @@ fn export_blob(key: &Key, kind: &str) -> Result<Secret> {
     let kind = wide(kind);
     let mut n = 0u32;
     check(unsafe { BCryptExportKey(key.0, null_mut(), kind.as_ptr(), null_mut(), 0, &mut n, 0) }, "BCryptExportKey")?;
-    let mut out = Secret::zeroed(n as usize);
+    let mut out = Secret::try_zeroed(n as usize)?;
     check(unsafe { BCryptExportKey(key.0, null_mut(), kind.as_ptr(), out.as_mut_ptr(), n, &mut n, 0) }, "BCryptExportKey")?;
-    out.0.truncate(n as usize);
+    out.truncate(n as usize);
     Ok(out)
 }
 
@@ -525,9 +525,9 @@ pub fn ecdh(curve: Curve, private: &[u8], public: &[u8]) -> Result<Secret> {
     let kdf = wide("TRUNCATE"); // BCRYPT_KDF_RAW_SECRET: the secret itself, little-endian
     let mut n = 0u32;
     check(unsafe { BCryptDeriveKey(secret.0, kdf.as_ptr(), null(), null_mut(), 0, &mut n, 0) }, "BCryptDeriveKey")?;
-    let mut out = Secret::zeroed(n as usize);
+    let mut out = Secret::try_zeroed(n as usize)?;
     check(unsafe { BCryptDeriveKey(secret.0, kdf.as_ptr(), null(), out.as_mut_ptr(), n, &mut n, 0) }, "BCryptDeriveKey")?;
-    out.0.truncate(n as usize);
+    out.truncate(n as usize);
     out.reverse();
     Ok(out)
 }
@@ -671,7 +671,7 @@ pub fn rsa_oaep(encrypt: bool, hash: Hash, label: &[u8], rsa: &Rsa, data: &[u8])
     let key = rsa_import(rsa)?;
     let id = hash_id(hash);
     let info = OaepInfo { algorithm: id.as_ptr(), label: if label.is_empty() { null_mut() } else { label.as_ptr() as *mut u8 }, label_length: len32(label.len())? };
-    let mut out = Secret::zeroed(rsa.n.len());
+    let mut out = Secret::try_zeroed(rsa.n.len())?;
     let mut written = 0u32;
     let status = unsafe {
         let f = if encrypt { BCryptEncrypt } else { BCryptDecrypt };
@@ -680,6 +680,6 @@ pub fn rsa_oaep(encrypt: bool, hash: Hash, label: &[u8], rsa: &Rsa, data: &[u8])
     if status < 0 {
         return Err(operation_error(if encrypt { "RSA-OAEP encryption failed (the data too long for the key?)." } else { "The data could not be decrypted (RSA-OAEP)." }));
     }
-    out.0.truncate(written as usize);
+    out.truncate(written as usize);
     Ok(out)
 }

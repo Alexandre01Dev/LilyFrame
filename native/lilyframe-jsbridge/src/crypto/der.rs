@@ -2,7 +2,7 @@
 //! RSAPublicKey and RSAPrivateKey, SEC 1's ECPrivateKey. An encoding, no cryptography: strict DER is read (definite
 //! lengths in their shortest form, positive integers), and written the way Chrome and Node write it.
 
-use super::{Curve, Error, Result, data_error, not_supported};
+use super::{Curve, Error, Result, Secret, data_error, not_supported};
 
 pub const TAG_INTEGER: u8 = 0x02;
 pub const TAG_BIT_STRING: u8 = 0x03;
@@ -122,42 +122,43 @@ impl<'a> Reader<'a> {
     }
 }
 
-pub fn tlv(tag: u8, contents: &[u8]) -> Vec<u8> {
+pub fn tlv(tag: u8, contents: &[u8]) -> Secret {
     let n = contents.len();
-    let mut out = Vec::with_capacity(n + 6);
-    out.push(tag);
+    // (its whole length reserved: no reallocation leaves a copy of a private number behind)
+    let mut out = Secret(Vec::with_capacity(n + 6));
+    out.0.push(tag);
     if n < 0x80 {
-        out.push(n as u8);
+        out.0.push(n as u8);
     } else {
         let bytes = (n as u32).to_be_bytes();
         let skip = bytes.iter().take_while(|&&b| b == 0).count();
-        out.push(0x80 | (4 - skip) as u8);
-        out.extend_from_slice(&bytes[skip..]);
+        out.0.push(0x80 | (4 - skip) as u8);
+        out.0.extend_from_slice(&bytes[skip..]);
     }
-    out.extend_from_slice(contents);
+    out.0.extend_from_slice(contents);
     out
 }
 
-pub fn sequence(parts: &[&[u8]]) -> Vec<u8> {
-    tlv(TAG_SEQUENCE, &parts.concat())
+pub fn sequence(parts: &[&[u8]]) -> Secret {
+    tlv(TAG_SEQUENCE, &Secret(parts.concat()))
 }
 
 /// An INTEGER from big-endian unsigned bytes.
-pub fn integer(value: &[u8]) -> Vec<u8> {
+pub fn integer(value: &[u8]) -> Secret {
     let skip = value.iter().take_while(|&&b| b == 0).count();
     let value = &value[skip..];
-    let mut c = Vec::with_capacity(value.len() + 1);
+    let mut c = Secret(Vec::with_capacity(value.len() + 1));
     if value.is_empty() || value[0] & 0x80 != 0 {
-        c.push(0);
+        c.0.push(0);
     }
-    c.extend_from_slice(value);
+    c.0.extend_from_slice(value);
     tlv(TAG_INTEGER, &c)
 }
 
-pub fn bit_string(value: &[u8]) -> Vec<u8> {
-    let mut c = Vec::with_capacity(value.len() + 1);
-    c.push(0);
-    c.extend_from_slice(value);
+pub fn bit_string(value: &[u8]) -> Secret {
+    let mut c = Secret(Vec::with_capacity(value.len() + 1));
+    c.0.push(0);
+    c.0.extend_from_slice(value);
     tlv(TAG_BIT_STRING, &c)
 }
 
@@ -193,7 +194,7 @@ fn read_ec_algorithm(r: &mut Reader, curve: Curve, ecdh: bool) -> Result<()> {
     Ok(())
 }
 
-fn ec_algorithm(curve: Curve) -> Vec<u8> {
+fn ec_algorithm(curve: Curve) -> Secret {
     sequence(&[&tlv(TAG_OID, OID_EC_PUBLIC_KEY), &tlv(TAG_OID, curve_oid(curve))])
 }
 
@@ -208,7 +209,7 @@ pub fn ec_spki_read(data: &[u8], curve: Curve, ecdh: bool) -> Result<Vec<u8>> {
     Ok(point.to_vec())
 }
 
-pub fn ec_spki_write(curve: Curve, point: &[u8]) -> Vec<u8> {
+pub fn ec_spki_write(curve: Curve, point: &[u8]) -> Secret {
     sequence(&[&ec_algorithm(curve), &bit_string(point)])
 }
 
@@ -261,7 +262,7 @@ pub fn ec_pkcs8_read(data: &[u8], curve: Curve, ecdh: bool) -> Result<(Vec<u8>, 
 }
 
 /// As Chrome and Node write it: the curve in the AlgorithmIdentifier only, the public key in [1].
-pub fn ec_pkcs8_write(curve: Curve, d: &[u8], point: &[u8]) -> Vec<u8> {
+pub fn ec_pkcs8_write(curve: Curve, d: &[u8], point: &[u8]) -> Secret {
     let ec = sequence(&[&integer(&[1]), &tlv(TAG_OCTET_STRING, d), &tlv(TAG_CONTEXT_1, &bit_string(point))]);
     sequence(&[&integer(&[0]), &ec_algorithm(curve), &tlv(TAG_OCTET_STRING, &ec)])
 }
@@ -313,7 +314,7 @@ impl Rsa {
     }
 
     /// PKCS #1: RSAPrivateKey for a private key, RSAPublicKey for a public one (the key's form inside the bridge).
-    pub fn pkcs1(&self) -> Vec<u8> {
+    pub fn pkcs1(&self) -> Secret {
         if self.is_private() {
             sequence(&[
                 &integer(&[0]),
@@ -364,7 +365,7 @@ impl Rsa {
         Ok(k)
     }
 
-    fn algorithm() -> Vec<u8> {
+    fn algorithm() -> Secret {
         sequence(&[&tlv(TAG_OID, OID_RSA_ENCRYPTION), &tlv(TAG_NULL, &[])])
     }
 
@@ -389,7 +390,7 @@ impl Rsa {
         Rsa::from_pkcs1(key, false)
     }
 
-    pub fn spki(&self) -> Vec<u8> {
+    pub fn spki(&self) -> Secret {
         let public = Rsa::public(self.n.clone(), self.e.clone());
         sequence(&[&Rsa::algorithm(), &bit_string(&public.pkcs1())])
     }
@@ -412,7 +413,7 @@ impl Rsa {
         Rsa::from_pkcs1(key, true)
     }
 
-    pub fn pkcs8(&self) -> Vec<u8> {
+    pub fn pkcs8(&self) -> Secret {
         sequence(&[&integer(&[0]), &Rsa::algorithm(), &tlv(TAG_OCTET_STRING, &self.pkcs1())])
     }
 }
@@ -429,9 +430,9 @@ mod tests {
             assert_eq!(r.read(TAG_OCTET_STRING).unwrap().len(), n);
             r.finish().unwrap();
         }
-        assert_eq!(integer(&[0x80]), [2, 2, 0, 0x80]);
-        assert_eq!(integer(&[0, 0, 1]), [2, 1, 1]);
-        assert_eq!(integer(&[]), [2, 1, 0]);
+        assert_eq!(&integer(&[0x80])[..], [2, 2, 0, 0x80]);
+        assert_eq!(&integer(&[0, 0, 1])[..], [2, 1, 1]);
+        assert_eq!(&integer(&[])[..], [2, 1, 0]);
         // Not minimal, negative, indefinite: refused.
         assert!(Reader::new(&[2, 2, 0, 1]).unsigned().is_err());
         assert!(Reader::new(&[2, 1, 0x80]).unsigned().is_err());

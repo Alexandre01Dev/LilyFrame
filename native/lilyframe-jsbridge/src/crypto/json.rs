@@ -16,6 +16,18 @@ pub enum Value {
 
 const MAX_DEPTH: usize = 16;
 
+/// A value's strings (a JWK's k, d, p...) and member names are wiped when it is dropped, a parse that fails half-way
+/// included (each value built so far is dropped as the error goes up).
+impl Drop for Value {
+    fn drop(&mut self) {
+        match self {
+            Value::String(s) => wipe_string(s),
+            Value::Object(members) => members.iter_mut().for_each(|(k, _)| wipe_string(k)),
+            _ => {}
+        }
+    }
+}
+
 impl Value {
     pub fn get(&self, key: &str) -> Option<&Value> {
         match self {
@@ -177,6 +189,10 @@ impl Parser<'_> {
 
     fn hex4(&mut self) -> Result<u32> {
         let h = self.s.get(self.i..self.i + 4).ok_or_else(bad)?;
+        // Four hex digits exactly (from_str_radix would also take a sign).
+        if !h.iter().all(u8::is_ascii_hexdigit) {
+            return Err(bad());
+        }
         self.i += 4;
         let text = std::str::from_utf8(h).map_err(|_| bad())?;
         u32::from_str_radix(text, 16).map_err(|_| bad())
@@ -284,7 +300,8 @@ mod tests {
         let v = parse(br#" {"a":[1,-2.5e3,true,null],"b":"x\u00e9\ud83d\ude00\n"} "#).unwrap();
         assert_eq!(v.get("b").unwrap().as_str().unwrap(), "x\u{e9}\u{1f600}\n");
         assert_eq!(v.get("a"), Some(&Value::Array(vec![Value::Number(1.0), Value::Number(-2500.0), Value::Bool(true), Value::Null])));
-        for bad in [&b"{"[..], b"{\"a\":}", b"[1,]", b"01", b"\"\x01\"", b"{} x", b"tru", b"\"\\x\"", b"1.", b"-"] {
+        // (and an escape with a sign or a space in its four digits: the audit's \u+004)
+        for bad in [&b"{"[..], b"{\"a\":}", b"[1,]", b"01", b"\"\x01\"", b"{} x", b"tru", b"\"\\x\"", b"1.", b"-", b"\"\\u+004\"", b"\"\\u-001\"", b"\"\\u 041\""] {
             assert!(parse(bad).is_err(), "{:?}", String::from_utf8_lossy(bad));
         }
         let deep = "[".repeat(100) + &"]".repeat(100);

@@ -35,10 +35,11 @@ pub(super) fn err(owner: usize, args: &[&[u8]]) -> &'static str {
     }
 }
 
+/// A key's handle from its description, as JSON (a quoted string: `{"key":{h}}` is then valid).
 pub(super) fn handle_of(desc: &[u8]) -> String {
     let v = json::parse(desc).unwrap();
     match v.get("h") {
-        Some(json::Value::Number(n)) => (*n as u32).to_string(),
+        Some(json::Value::String(h)) if h.len() == 16 => json::quote(h),
         _ => panic!("no handle in {}", String::from_utf8_lossy(desc)),
     }
 }
@@ -46,7 +47,7 @@ pub(super) fn handle_of(desc: &[u8]) -> String {
 pub(super) fn pair_handles(desc: &[u8]) -> (String, String) {
     let v = json::parse(desc).unwrap();
     let h = |k: &str| match v.get(k).and_then(|x| x.get("h")) {
-        Some(json::Value::Number(n)) => (*n as u32).to_string(),
+        Some(json::Value::String(h)) if h.len() == 16 => json::quote(h),
         _ => panic!("no {k}"),
     };
     (h("publicKey"), h("privateKey"))
@@ -519,6 +520,8 @@ fn subtle_agrees_with_node_22() {
     let seed: u32 = std::env::var("LFCRYPTO_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(20261125);
     let rounds: u32 = std::env::var("LFCRYPTO_ROUNDS").ok().and_then(|s| s.parse().ok()).unwrap_or(40);
     if std::process::Command::new("node").arg("--version").output().is_err() {
+        // Under CI (or LFCRYPTO_REQUIRE_NODE), a missing Node is a failure, not a silent pass.
+        assert!(std::env::var_os("CI").is_none() && std::env::var_os("LFCRYPTO_REQUIRE_NODE").is_none(), "Node 22 is required for the comparison");
         eprintln!("Node is not installed: the comparison is skipped");
         return;
     }

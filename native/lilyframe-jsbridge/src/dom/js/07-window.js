@@ -31,7 +31,9 @@
       reportException(r.error);
     }
   }
-  function queueTask(fn) { tasks.push(fn); }
+  // (A definition, not push: a page's setter on Array.prototype[0] would take the task of an empty queue.)
+  const defineTask = Object.defineProperty;
+  function queueTask(fn) { defineTask(tasks, tasks.length, { __proto__: null, value: fn, writable: true, enumerable: true, configurable: true }); }
   function runTask(fn) {
     try { fn(); } catch (e) { reportException(e); }
     checkpoint();

@@ -25,4 +25,4 @@ cc = "1"
 
 # lfcrypto_apple_check: type-checks the macOS Web Crypto backend (src/crypto/apple.rs) on another system.
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(lfcrypto_apple_check)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(lfcrypto_apple_check)", "cfg(lfcrypto_apple)"] }

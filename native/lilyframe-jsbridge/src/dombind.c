@@ -69,6 +69,7 @@ uint32_t lfcrypto_call(void *owner, const uint8_t *const *args, const size_t *le
 const uint8_t *lfcrypto_output(size_t index, size_t *length);
 void lfcrypto_done(void);
 uint32_t lfcrypto_fill(uint8_t *bytes, size_t length);
+uint32_t lfcrypto_output_kind(size_t index);
 
 #define W lilyjs_dom_of(ctx)
 #define FN(name) static JSValue js_##name(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
@@ -467,7 +468,8 @@ FN(set_shadow) { (void)this_val; lfdom_set_shadow(W, u(ctx, argc, argv, 0), u(ct
 /*
  * __dom.crypto(op, ...args): Web Crypto's native side for the world (its keys are the world's). An argument is a
  * string (its UTF-8) or a typed array (its bytes, read in place from its internal slots); the result is an array of
- * ArrayBuffers ("uuid": of one string), or the string "Name:message" of the DOMException to throw. The array is made
+ * the outputs (an ArrayBuffer each, or a string for a text: a key's description, a JWK, a UUID), or the string
+ * "Name:message" of the DOMException to throw. The array is made
  * with own properties (no setter of Array.prototype runs), and every output is copied before lfcrypto_done wipes
  * them, so nothing of the page runs in between (no call can come back in meanwhile).
  *
@@ -570,7 +572,6 @@ FN(crypto)
             goto fail;
         }
     }
-    int uuid = n >= 1 && lengths[0] == 4 && strings[0] && memcmp(strings[0], "uuid", 4) == 0;
     size_t outputs = 0;
     uint32_t status = lfcrypto_call(JS_GetContextOpaque(ctx), ptrs, lengths, (size_t)n, &outputs);
     for (i = 0; i < n; i++)
@@ -590,7 +591,7 @@ FN(crypto)
     for (size_t k = 0; ok && k < outputs; k++) {
         size_t length = 0;
         const uint8_t *p = lfcrypto_output(k, &length);
-        values[k] = uuid ? JS_NewStringLen(ctx, (const char *)p, length) : JS_NewArrayBufferCopy(ctx, p, length);
+        values[k] = lfcrypto_output_kind(k) ? JS_NewStringLen(ctx, (const char *)p, length) : JS_NewArrayBufferCopy(ctx, p, length);
         if (JS_IsException(values[k]))
             ok = 0;
         else

@@ -1,13 +1,31 @@
-//! Other systems (Linux, Android): randomness from the kernel (`/dev/urandom`), and `crypto.subtle`'s operations
-//! refused with a NotSupportedError until a backend is written for them.
+//! Other systems, and macOS until apple.rs has run there: randomness from the system (macOS: CCRandomGenerateBytes;
+//! Linux, Android: the kernel's `/dev/urandom`), and `crypto.subtle`'s operations refused with a NotSupportedError.
 
 use super::{Curve, Hash, Result, Rsa, Secret, not_supported, operation_error};
+#[cfg(not(target_os = "macos"))]
 use std::io::Read;
 
 fn none<T>() -> Result<T> {
+    if cfg!(target_os = "macos") {
+        return Err(not_supported("Web Crypto's subtle operations are not yet verified on macOS (build with --cfg lfcrypto_apple to try them)."));
+    }
     Err(not_supported("Web Crypto's subtle operations are not implemented on this system."))
 }
 
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn CCRandomGenerateBytes(bytes: *mut std::ffi::c_void, count: usize) -> i32;
+}
+
+#[cfg(target_os = "macos")]
+pub fn random(out: &mut [u8]) -> Result<()> {
+    if !out.is_empty() && unsafe { CCRandomGenerateBytes(out.as_mut_ptr().cast(), out.len()) } != 0 {
+        return Err(operation_error("The system's random generator failed."));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn random(out: &mut [u8]) -> Result<()> {
     std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(out))

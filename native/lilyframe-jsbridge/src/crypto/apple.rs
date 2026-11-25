@@ -273,7 +273,7 @@ pub fn pbkdf2(hash: Hash, password: &[u8], salt: &[u8], iterations: u32, length:
         Hash::Sha384 => 4,
         Hash::Sha512 => 5,
     };
-    let mut out = Secret::zeroed(length);
+    let mut out = Secret::try_zeroed(length)?;
     let status =
         unsafe { CCKeyDerivationPBKDF(K_CC_PBKDF2, password.as_ptr(), password.len(), salt.as_ptr(), salt.len(), prf, iterations, out.as_mut_ptr(), length) };
     if status != 0 {
@@ -287,7 +287,7 @@ pub fn hkdf(hash: Hash, ikm: &[u8], salt: &[u8], info: &[u8], length: usize) -> 
 }
 
 fn crypt(op: u32, options: u32, key: &[u8], iv: Option<&[u8]>, input: &[u8], capacity: usize) -> std::result::Result<Secret, i32> {
-    let mut out = Secret::zeroed(capacity);
+    let mut out = Secret::try_zeroed(capacity).map_err(|_| -4302)?; // kCCMemoryFailure
     let mut moved = 0usize;
     let status = unsafe {
         CCCrypt(
@@ -307,7 +307,7 @@ fn crypt(op: u32, options: u32, key: &[u8], iv: Option<&[u8]>, input: &[u8], cap
     if status != 0 {
         return Err(status);
     }
-    out.0.truncate(moved);
+    out.truncate(moved);
     Ok(out)
 }
 
@@ -323,7 +323,7 @@ pub fn aes_cbc(encrypt: bool, key: &[u8], iv: &[u8], input: &[u8]) -> Result<Sec
 }
 
 pub fn aes_gcm_encrypt(key: &[u8], iv: &[u8], aad: &[u8], input: &[u8], tag_length: usize) -> Result<Secret> {
-    let mut out = Secret::zeroed(input.len() + tag_length);
+    let mut out = Secret::try_zeroed(input.len() + tag_length)?;
     let (body, tag) = out.0.split_at_mut(input.len());
     let status = unsafe {
         CCCryptorGCMOneshotEncrypt(
@@ -348,7 +348,7 @@ pub fn aes_gcm_encrypt(key: &[u8], iv: &[u8], aad: &[u8], input: &[u8], tag_leng
 }
 
 pub fn aes_gcm_decrypt(key: &[u8], iv: &[u8], aad: &[u8], ciphertext: &[u8], tag: &[u8]) -> Result<Secret> {
-    let mut out = Secret::zeroed(ciphertext.len());
+    let mut out = Secret::try_zeroed(ciphertext.len())?;
     let status = unsafe {
         CCCryptorGCMOneshotDecrypt(
             K_CC_ALGORITHM_AES,
@@ -463,7 +463,7 @@ pub fn ecdh(curve: Curve, private: &[u8], public: &[u8]) -> Result<Secret> {
 }
 
 pub fn rsa_check(rsa: &Rsa) -> Result<()> {
-    let der = Secret(rsa.pkcs1());
+    let der = rsa.pkcs1();
     import(true, rsa.is_private(), rsa.modulus_bits() as i32, &der).map(drop).ok_or_else(|| data_error("The RSA key is not valid."))
 }
 
@@ -479,7 +479,7 @@ pub fn rsa_generate(bits: u32, e: &[u8]) -> Result<Rsa> {
 }
 
 fn rsa_key(rsa: &Rsa) -> Result<Key> {
-    let der = Secret(rsa.pkcs1());
+    let der = rsa.pkcs1();
     import(true, rsa.is_private(), rsa.modulus_bits() as i32, &der).ok_or_else(|| data_error("The RSA key is not valid."))
 }
 
