@@ -8,6 +8,7 @@ mod counter_styles;
 mod finish;
 mod grid;
 mod hints;
+pub(crate) mod mathml;
 pub(crate) mod paint;
 pub(crate) mod pseudo;
 mod states;
@@ -34,6 +35,7 @@ pub type FontMetricsFn = Rc<dyn Fn(&str, f64) -> Option<(f64, f64)>>;
 pub type TextWidthFn = Rc<dyn Fn(&str, f64, &str) -> Option<f64>>;
 pub type FontAscentFn = Rc<dyn Fn(&str, f64) -> Option<f64>>;
 pub type ResolveFn = Rc<dyn Fn(&str) -> Option<String>>;
+pub type MathFontFn = Rc<dyn Fn(&str) -> Option<std::sync::Arc<crate::math_font::MathFont>>>;
 
 /// The platform a page is compiled for (`LilyPlatform`): its attributes on the root element.
 #[derive(Clone, Debug, Default)]
@@ -106,6 +108,9 @@ pub struct CompileOptions {
     /// or square goes and how big it is; None when the face is not known (0.9 em is taken then).
     pub font_ascent: Option<FontAscentFn>,
     pub resolve_image: Option<ResolveFn>,
+    /// A face's OpenType MATH table, by face name (`cambria math`): MathML boxes take their distances from it. None, or
+    /// None for a face: MathML Core's fallbacks (no MATH table).
+    pub math_font: Option<MathFontFn>,
     /// The static site the page belongs to (its folder, the page's folder): an iframe's `src` names a file of it.
     /// None: only `srcdoc` iframes have a page.
     pub site: Option<(String, String)>,
@@ -148,6 +153,7 @@ impl Default for CompileOptions {
             font_fallback: None,
             font_ascent: None,
             resolve_image: None,
+            math_font: None,
             site: None,
             iframe_scripts: true,
             weight_matching: if cfg!(windows) { WeightMatching::DirectWrite } else { WeightMatching::Css },
@@ -196,7 +202,7 @@ pub struct CompiledPage {
 pub const IGNORED: &[&str] = &["background", "background-color", "background-image", "background-position", "background-size", "background-repeat", "background-clip", "background-origin", "background-attachment", "background-blend-mode", "color", "border-color", "border-left-color", "border-top-color", "border-right-color", "border-bottom-color", "border-inline-color", "border-block-color", "border-radius", "border-top-left-radius", "border-top-right-radius", "border-bottom-left-radius", "border-bottom-right-radius", "border-image", "outline", "outline-color", "outline-style", "outline-width", "outline-offset", "cursor", "box-shadow", "text-shadow", "text-decoration", "text-decoration-line", "text-decoration-color", "text-decoration-style", "text-decoration-thickness", "-webkit-text-decoration", "-webkit-text-decoration-line", "-webkit-text-decoration-color", "-webkit-text-decoration-style", "text-underline-offset", "opacity", "z-index", "filter", "backdrop-filter", "mix-blend-mode", "isolation", "visibility", "pointer-events", "user-select", "-webkit-user-select", "will-change", "caret-color", "accent-color", "appearance", "-webkit-appearance", "list-style", "list-style-type", "list-style-image", "quotes", "counter-reset", "counter-increment", "counter-set", "font-variant", "font-feature-settings", "font-variant-ligatures", "font-variant-numeric", "font-synthesis", "-webkit-font-smoothing", "-moz-osx-font-smoothing", "text-rendering", "image-rendering", "object-fit", "object-position", "resize", "scroll-behavior", "scroll-snap-type", "scroll-snap-align", "scroll-margin", "scroll-padding", "scrollbar-color", "scrollbar-gutter", "overscroll-behavior", "touch-action", "mask", "mask-image", "clip-path", "print-color-adjust", "-webkit-print-color-adjust", "color-scheme", "forced-color-adjust", "unicode-bidi", "text-orientation", "content", "overflow-clip-margin", "-webkit-tap-highlight-color", "tab-size", "orphans", "widows", "page-break-before", "page-break-after", "page-break-inside", "break-before", "break-after", "break-inside", "speak", "fill", "stroke", "stroke-width", "font-optical-sizing", "font-palette", "text-size-adjust", "-webkit-text-size-adjust", "-webkit-text-fill-color", "-webkit-text-stroke", "empty-cells", "column-rule", "column-fill", "scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left", "scroll-margin-block", "scroll-margin-inline", "scroll-margin-block-start", "scroll-margin-block-end", "scroll-margin-inline-start", "scroll-margin-inline-end", "scroll-padding-top", "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-left", "scroll-padding-block", "scroll-padding-inline", "overflow-anchor", "overscroll-behavior-x", "overscroll-behavior-y", "overscroll-behavior-block", "overscroll-behavior-inline", "backface-visibility", "-webkit-backface-visibility", "text-anchor", "text-underline-position", "font-variant-alternates", "text-decoration-skip-ink", "column-span", "-webkit-box-align", "-webkit-box-pack", "-webkit-box-flex", "-webkit-box-ordinal-group", "-webkit-box-direction", "-webkit-box-lines", "-webkit-box-flex-group"];
 
 /// Inherited properties the compiler reads.
-pub const INHERITED: &[&str] = &["font-size", "line-height", "font-family", "font-weight", "font-style", "text-align", "direction", "white-space", "letter-spacing", "word-spacing", "writing-mode", "text-transform", "text-indent", "word-break", "overflow-wrap", "word-wrap", "line-break", "hyphens", "text-wrap", "text-wrap-mode", "white-space-collapse", "font-stretch", "font-kerning"];
+pub const INHERITED: &[&str] = &["font-size", "line-height", "font-family", "font-weight", "font-style", "text-align", "direction", "white-space", "letter-spacing", "word-spacing", "writing-mode", "text-transform", "text-indent", "word-break", "overflow-wrap", "word-wrap", "line-break", "hyphens", "text-wrap", "text-wrap-mode", "white-space-collapse", "font-stretch", "font-kerning", "math-depth", "math-style", "math-shift"];
 
 pub const INVALID_PREFIX: &str = "ignored, invalid CSS: ";
 
@@ -333,6 +339,10 @@ pub struct Compilation {
     pub(crate) built: HashMap<ElementId, NodeId>,
     /// The custom properties' layers made (`custom_layer`), by their declarations and the layer they are over.
     pub(crate) custom_layers: HashMap<u64, Vec<Rc<crate::computed::CustomProperties>>>,
+    /// What each MathML element built: its node, its computed values, its display and layout (for its parent's).
+    pub(crate) math_built: HashMap<ElementId, mathml::MathBuilt>,
+    /// The vertical extent each MathML element's box takes (its ascent and descent), for its parent's stretchy operators.
+    pub(crate) math_metrics: HashMap<ElementId, (f64, f64)>,
 }
 
 impl Compilation {
@@ -383,6 +393,8 @@ impl Compilation {
             natural: None,
             built: HashMap::new(),
             custom_layers: HashMap::new(),
+            math_built: HashMap::new(),
+            math_metrics: HashMap::new(),
         }
     }
 

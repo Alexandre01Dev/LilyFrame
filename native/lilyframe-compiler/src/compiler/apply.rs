@@ -84,12 +84,13 @@ impl Compilation {
         } else {
             list
         };
-        // The writing mode before anything (the logical properties map in it), the family before the size, the size's
-        // change with the generic family, then the line height.
+        // The writing mode before anything (the logical properties map in it), MathML's math-style, math-shift and
+        // math-depth (font-size: math reads the depth), the family before the size, the size's change with the generic
+        // family, then the line height.
         for d in list.iter().filter(|d| d.property == "writing-mode" || d.property == "direction") {
             self.apply(c, parent, d, sink, not_drawn, is_root_element);
         }
-        for first in ["font-family", "font-size"] {
+        for first in ["math-style", "math-shift", "math-depth", "font-family", "font-size"] {
             for d in list.iter().filter(|d| d.property == first) {
                 self.apply(c, parent, d, sink, not_drawn, is_root_element);
             }
@@ -99,7 +100,11 @@ impl Compilation {
             self.apply(c, parent, d, sink, not_drawn, is_root_element);
         }
         for d in list.iter().filter(|d| {
-            !d.property.starts_with("--") && !matches!(d.property.as_str(), "font-family" | "font-size" | "line-height" | "content" | "writing-mode")
+            !d.property.starts_with("--")
+                && !matches!(
+                    d.property.as_str(),
+                    "font-family" | "font-size" | "line-height" | "content" | "writing-mode" | "math-style" | "math-shift" | "math-depth"
+                )
         }) {
             self.apply(c, parent, d, sink, not_drawn, is_root_element);
         }
@@ -299,6 +304,7 @@ impl Compilation {
         let (vw, vh) = (self.viewport_width, self.viewport_height);
         let face = std::cell::OnceCell::new();
         let metrics = self.options.font_metrics.clone();
+        let math_font = self.options.math_font.clone();
         let mut uses = false;
         let out = replace_unit_numbers(value, &mut |n, unit| {
             let n = parse_double(n)?;
@@ -307,6 +313,12 @@ impl Compilation {
                 "em" => Some(n * font_size),
                 "rem" => Some(n * rem_size),
                 "ex" if ahem => Some(n * font_size * 0.8),
+                // In a MathML box (the math font): its x-height (MathML Core's mtd padding is 0.5ex).
+                "ex" => math_font
+                    .as_ref()
+                    .and_then(|m| m(&face_of()))
+                    .filter(|m| m.x_height > 0)
+                    .map(|m| n * font_size * m.x_height as f64 / m.units_per_em as f64),
                 "ch" if ahem => Some(n * font_size),
                 "ch" => metrics.as_ref().and_then(|m| m(&face_of(), font_size)).map(|f| n * f.0),
                 "lh" if c.line_height_kind == LineHeightKind::Normal => {
@@ -395,6 +407,8 @@ impl Compilation {
                         | "table-header-group" | "table-footer-group" | "table-row" | "table-cell" | "table-caption"
                         | "table-column" | "table-column-group" | "grid" | "inline-grid" | "block grid" | "inline grid"
                         | "contents"
+                        // MathML Core §3.1 (document ABI 42).
+                        | "math" | "inline math" | "block math"
                 );
                 if !ok {
                     return false;
@@ -410,6 +424,8 @@ impl Compilation {
                     "inline flex" => "inline-flex",
                     "block flow-root" => "flow-root",
                     "list-item block" | "block list-item" => "list-item",
+                    "math" | "inline math" => "inline-math",
+                    "block math" => "block-math",
                     v => v,
                 }
                 .to_string();
@@ -670,7 +686,24 @@ impl Compilation {
                 c.scrollbar_keyword = value.to_string();
                 matches!(value, "auto" | "none" | "thin")
             }
+            // font-size: math (MathML Core §4.5): the parent's scaled by the change of math-depth.
+            "font-size" if value == "math" => {
+                c.font_size = parent.font_size * self.math_scale_between(parent, c);
+                true
+            }
             "font-size" => set!(c.font_size, font_size(value, parent.font_size)),
+            "math-depth" => super::mathml::math_depth_of(value, parent, c),
+            "math-style" | "math-shift" => {
+                if !matches!(value, "normal" | "compact") {
+                    return false;
+                }
+                if property == "math-style" {
+                    c.math_compact = value == "compact";
+                } else {
+                    c.math_shift_compact = value == "compact";
+                }
+                true
+            }
             "line-height" => {
                 if value == "normal" {
                     (c.line_height_kind, c.line_height) = (LineHeightKind::Normal, 0.0);

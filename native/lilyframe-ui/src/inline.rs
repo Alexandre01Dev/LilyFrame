@@ -748,6 +748,9 @@ struct Cursor<'s, S: Source> {
     context: Context,
     /// A look-ahead for the kerning after a text's last word: it does not look further.
     peeking: bool,
+    /// The last character of the last word given, while only edges and opportunities came after it: the next text's
+    /// first word touches it, and CJK text may break between them (`text::breaks_ideographic`).
+    last: Option<char>,
 }
 
 impl<S: Source> Clone for Cursor<'_, S> {
@@ -764,6 +767,7 @@ impl<S: Source> Clone for Cursor<'_, S> {
             root: self.root,
             context: self.context,
             peeking: self.peeking,
+            last: self.last,
         }
     }
 }
@@ -786,6 +790,7 @@ impl<'s, S: Source> Cursor<'s, S> {
             root,
             context: root,
             peeking: false,
+            last: None,
         }
     }
 
@@ -800,6 +805,8 @@ impl<'s, S: Source> Cursor<'s, S> {
         loop {
             match peek.next_raw() {
                 Some(Piece::Open { width, .. } | Piece::Close { width, .. }) if width == 0.0 => {}
+                // Where CJK text may break between the two texts: they kern all the same when the line goes on.
+                Some(Piece::Opportunity) => {}
                 Some(Piece::Word {
                     text,
                     place: next_place,
@@ -903,7 +910,18 @@ impl<'s, S: Source> Cursor<'s, S> {
     }
 
     /// The next piece, a word to cut given as its start (an opportunity and its rest read ahead, before what was).
+    /// Remembers the last character of a word given (`last`) until something other than an edge or an opportunity.
     fn next_raw(&mut self) -> Option<Piece<'s>> {
+        let piece = self.next_cut()?;
+        match piece {
+            Piece::Word { text, .. } => self.last = text.chars().next_back(),
+            Piece::Opportunity | Piece::Open { .. } | Piece::Close { .. } => {}
+            _ => self.last = None,
+        }
+        Some(piece)
+    }
+
+    fn next_cut(&mut self) -> Option<Piece<'s>> {
         let piece = self.next_piece()?;
         if let Some(cut) = self.cut
             && let Piece::Word { node, text, width, ascent, descent, place } = piece
@@ -986,6 +1004,16 @@ impl<'s, S: Source> Cursor<'s, S> {
                     }
                     // A break inside the word (a zero-width space, after a hyphen), where lines wrap.
                     if !first && breaks {
+                        queue(&mut self.queued, piece);
+                        return Some(Piece::Opportunity);
+                    }
+                    // A text's first word touching the previous text's last one: a break between them where CJK text
+                    // breaks, as between two words of one text (Edge 158 breaks `が<a>水平線</a>が` around 水平線).
+                    if first
+                        && breaks
+                        && let (Some(last), Some(next)) = (self.last, word.text.chars().next())
+                        && text::breaks_ideographic(last, next, style.wrap.keeps_all())
+                    {
                         queue(&mut self.queued, piece);
                         return Some(Piece::Opportunity);
                     }
@@ -1539,6 +1567,9 @@ impl<'s, S: Source> Breaker<'s, S> {
         // Edges of no width after a pending space, from where they start and how many pieces: they wait for what
         // follows the space (after it if the line goes on; the end edges end the line if it breaks there).
         let mut deferred: Option<(Cursor<'s, S>, usize)> = None;
+        // The white space before the next segment offers no break: a `pre` or `nowrap` space (CSS Text 3 §5.1; Edge
+        // 158, WPT css-overflow `text-overflow-014`: a `pre` block's leading space and a span after it on one line).
+        let mut glued = false;
         loop {
             let before = cursor.clone();
             let piece = cursor.next();
@@ -1570,8 +1601,10 @@ impl<'s, S: Source> Breaker<'s, S> {
                     node,
                     width: space,
                     kept,
+                    breaks,
                     ..
                 }) => {
+                    glued = !breaks;
                     if kept && !placed {
                         // Kept spaces that start the line indent it.
                         width += snap.before(Some(node), space) + space;
@@ -1584,7 +1617,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                         None => (space, node),
                     });
                 }
-                Some(Piece::Opportunity) => {}
+                Some(Piece::Opportunity) => glued = false,
                 Some(Piece::Block {
                     node,
                     width: block,
@@ -1690,7 +1723,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                         continue;
                     }
                     // Up to one layout unit past the room still fits (`text::UNIT`).
-                    if placed && reach > line_width + text::UNIT + FIT_EPSILON {
+                    if placed && !glued && reach > line_width + text::UNIT + FIT_EPSILON {
                         // From the first edge waiting after the space, if any.
                         let from = deferred.take().map_or(before, |(from, _)| from);
                         if pending.is_some() {
@@ -1731,6 +1764,7 @@ impl<'s, S: Source> Breaker<'s, S> {
                     extent = extent.join(piece_extent);
                     placed = true;
                     pending = None;
+                    glued = false;
                     cursor = after;
                 }
             }

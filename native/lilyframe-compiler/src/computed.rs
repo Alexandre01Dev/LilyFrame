@@ -143,6 +143,11 @@ pub struct Computed {
     /// How the font size was given (a keyword 1 to 8, else absolute or relative), inherited with it.
     pub font_size_keyword: i32,
     pub font_size_absolute: bool,
+    /// MathML Core §4 (inherited): math-depth (a script level), math-style compact (else normal: display style),
+    /// math-shift compact (cramped superscripts).
+    pub math_depth: i32,
+    pub math_compact: bool,
+    pub math_shift_compact: bool,
     /// The display of the element whose box this one's is laid out in: its parent's, past display: contents.
     pub parent_display: Option<String>,
     pub counter_reset: Option<String>,
@@ -342,6 +347,9 @@ impl Computed {
             font_size: 16.0,
             font_size_keyword: 4,
             font_size_absolute: false,
+            math_depth: 0,
+            math_compact: false,
+            math_shift_compact: false,
             parent_display: None,
             counter_reset: None,
             counter_increment: None,
@@ -470,6 +478,7 @@ impl Computed {
         c.font_size = parent.font_size;
         c.font_size_keyword = parent.font_size_keyword;
         c.font_size_absolute = parent.font_size_absolute;
+        (c.math_depth, c.math_compact, c.math_shift_compact) = (parent.math_depth, parent.math_compact, parent.math_shift_compact);
         c.parent_display = Some(if parent.display == "contents" {
             parent.parent_display.clone().unwrap_or_else(|| "block".into())
         } else {

@@ -37,6 +37,45 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyNode.cs` and the node's parts | `node.rs` | ported |
 | `LilyBundle.cs` (records, NODE section) | `record.rs` | ported |
 | `LilyBundle.cs` (STAT and MDIA sections) | `states.rs`, `zlib.rs` (MDIA in stored blocks; the C# packs with .NET's zlib) | ported (a delta by the nodes patched: a state of animations alone kept, `lily/froglight-bundle` with FrogLight) |
+| `HtmlCssCompiler.MathML.cs` | `compiler/mathml.rs` | ported |
+| `LilyMathFont.cs` (OpenType MATH) | `math_font.rs` | ported |
+| `LilyMathOperators.cs`, `.Data.cs` | `math_operators.rs`, `math_operators_data.rs` (generated from the same measurements, `gen-operators.js`) | ported |
+
+## Checked (at 7cbbc082: MathML Core, document ABI 42)
+
+- MathML Core (lf-lily-mathml 784065a2 to 7cbbc082): `math` and its MathML descendants are MathML boxes
+  (`UiDisplay::Math`, `InlineMath`: display `math`, `inline math`, `block math`, blockified to block math) laid out by
+  the core from their node's `math` (`UiMath`: a kind, flags and fourteen parameters, a zero always positive), written
+  as bundle prop MATH (49: a byte, a u16, fourteen f32, after BLEND 46 and before ANIMATIONS as the C# writes it).
+  `compiler/mathml.rs` is `BuildMath` and what it calls: tokens (white space collapsed, the invisible operators
+  dropped, a single letter of an `mi` in its italic form, a display large operator's variant), containers (fractions
+  and their `#bar`, scripts, under/over and their accents and limits, `msqrt`/`mroot` and their `#radical` sign and
+  `#bar`, `mspace`, `mpadded`, `mtable`, rows), the metrics a parent's fences stretch to (`metrics_of`, .NET's Math.Max
+  and LINQ's Max kept), embellished operators spaced by their margins (the dictionary's eighteenths of an em on the em
+  in whole pixels, truncated to a 64th: 6b85a640), fences stretched to their row's ink and as wide as their widest
+  variant (a variant as its glyph code point U+100000 + glyph). What each element built is kept as its node's display
+  and layout (`MathBuilt`): a restyling pass reads a kept child as the C# reads its node (a pass's nodes are dropped).
+- `math_font.rs` reads a face's MATH constants, cmap 12 and 4, glyf boxes, hmtx, italic corrections, top accents,
+  MathVariants constructions and the OS/2 x-height, a collection's face as `path#index`, once per file
+  (`CompileOptions::math_font`, `site::platform_math_font` by default for a site). CSS: math-depth (auto-add, add(n),
+  an integer), math-style and math-shift, inherited and applied before the font (`font-size: math` scales by the
+  font's script percentages); MathML's attributes as hints (displaystyle, scriptlevel, mathcolor, mathbackground,
+  mathsize, mathvariant="normal"); `font-family: math` is Cambria Math; `ex` is the math font's x-height; the browser's
+  MathML rules (`ua.rs`); text-transform: math-auto compiled; `math` no longer a replaced element.
+- Fonts: the platform's collections are read (`site::collection_faces`: each face by its full name as
+  `path#index`, `cambria math` is `C:\Windows\Fonts\cambria.ttc#1`), `TrueType` reads a collection's face, a glyph
+  code point has its glyph's advance, and `site::text_width` adds advances by code point (the C# `PlatformFonts.Width`).
+- Tests: `tests/mathml.rs` (the C# MathMLTests: a tree of distinct nodes, a fraction and its bar, the dictionary's
+  spacing at 14.4, 16, 18 and 10 px; Cambria Math's table), `math_operators::tests`, `compiler::mathml::tests`.
+- Against LilyFrameDesktop at 6b85a640, its bundles' MATH props renumbered 48 to 49 as 7cbbc082 writes them (that commit
+  changes the number alone): `lily-tests/mathml` and a second page
+  (display and inline sums, integrals, products, stretched parentheses, braces, bars and angle brackets around
+  fractions, a table and a radical, radicals nested and empty, accents, line thicknesses, displaystyle, scriptlevel,
+  mathsize, lspace/rspace/form, mspace, mpadded, mmultiscripts, a :hover resizing its tokens, a media query) NODE,
+  STAT and MDIA identical with `compile_site --like-csharp` (FLAGS bits 32 and 64 left out, as before: an `mphantom`
+  is visibility: hidden). big-wikipedia-earth (its Hill radius) and big-wikipedia-ja-earth: every MathML node
+  identical; both pages differed before this port and still do by what is not ported (font fallback runs by
+  character, prop 47 text-overflow, a language's generic families on the Japanese page, FLAGS 32).
 
 ## Checked (at 5c1ef83f, lf-lily-emoji-sequences)
 
