@@ -13351,3 +13351,125 @@ fn z0_seeded_huge_sizes_end_in_bounded_time() {
         assert!(started.elapsed().as_secs() < 30, "case {case}: {:?}", started.elapsed());
     }
 }
+
+/// The verification of e7b8b37, R1: content past the core's coordinates in one column but not in its columns is laid
+/// out, as before Z0's guard (it searched no column for such content, and refused the batch). Two bordered blocks 6e8
+/// px high in two columns, three of 4e8 in three, 9 000 of 2e5 in 65 535, two of 5.1e8 in two, an empty block 1.5e9 high
+/// in two (cut: 7.5e8 a column) and one 1e10 high in 65 535: each laid out, its columns within the coordinates.
+#[test]
+fn content_past_the_coordinates_in_one_column_is_shared_out() {
+    use crate::flex::Multicol;
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    for (count, children, height, bordered) in [
+        (2u32, 2usize, 6e8, true),
+        (3, 3, 4e8, true),
+        (Multicol::MAX_COUNT, 9_000, 2e5, true),
+        (2, 2, 5.1e8, true),
+        (2, 1, 1.5e9, false),
+        (Multicol::MAX_COUNT, 1, 1e10, false),
+    ] {
+        let (mut document, _) = document();
+        let mut container = static_block(300.0, 0.0);
+        container.layout.height = Length::Auto;
+        container.layout.column_gap = Length::Points(0.0);
+        container.multicol = Some(Multicol { count, ..Multicol::default() });
+        let mut operations = vec![insert(None, root), insert(Some(0), container)];
+        for _ in 0..children {
+            let mut block = static_block(0.0, height);
+            block.layout.width = Length::Auto;
+            if bordered {
+                (block.layout.border, block.border_rgba) = (edges(1.0), INK);
+            }
+            operations.push(insert(Some(1), block));
+        }
+        let label = format!("{children} of {height} in {count}");
+        let revision = document.document_revision();
+        let result = document.apply_batch_text(revision, &operations, "", Some(&mut Host));
+        let ids: Vec<NodeId> = result.unwrap_or_else(|error| panic!("{label}: {error:?}")).inserted_ids.into_iter().flatten().collect();
+        let rects = rects_of(&document, &ids);
+        assert!(rects[1].3 <= crate::layout::MAX_COORDINATE, "{label}: {}", rects[1].3);
+        let expected = height * children as f64 / f64::from(count.min(children as u32).max(1));
+        if !bordered {
+            assert!((rects[1].3 - height / f64::from(count)).abs() < 1.0, "{label}: {}", rects[1].3);
+        } else {
+            assert!(rects[1].3 >= height && rects[1].3 < expected + 64.0, "{label}: {}", rects[1].3);
+        }
+    }
+}
+
+/// The verification of e7b8b37, R2: a table's sums of 64ths saturate instead of overflowing (a panic in a debug build).
+/// A table 1e300 wide, and one 1e18 wide, of three cells 2e17 wide; one 1e300 high of two rows 2e17 high; one 5e17 wide
+/// of four cells of three inline-blocks 1e17 wide: each laid out with finite boxes or refused with `GeometryLimit`.
+#[test]
+fn a_table_s_sums_of_64ths_saturate() {
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let cell = |width: f64, height: f64| {
+        let mut cell = sized(width, height);
+        cell.layout.display = Display::TableCell;
+        cell
+    };
+    let row = |height: f64| {
+        let mut row = sized(0.0, height);
+        (row.layout.display, row.layout.width) = (Display::TableRow, Length::Auto);
+        if height == 0.0 {
+            row.layout.height = Length::Auto;
+        }
+        row
+    };
+    for case in ["1e300 wide", "1e18 wide", "1e300 high", "inline-blocks"] {
+        let (mut document, _) = document();
+        let mut table = static_block(0.0, 0.0);
+        table.layout.display = Display::Table;
+        (table.layout.width, table.layout.height) = (Length::Auto, Length::Auto);
+        let mut operations = vec![insert(None, root)];
+        match case {
+            "1e300 wide" | "1e18 wide" => {
+                table.layout.width = Length::Points(if case == "1e300 wide" { 1e300 } else { 1e18 });
+                operations.push(insert(Some(0), table));
+                operations.push(insert(Some(1), row(0.0)));
+                for _ in 0..3 {
+                    operations.push(insert(Some(2), cell(2e17, 10.0)));
+                }
+            }
+            "1e300 high" => {
+                table.layout.height = Length::Points(1e300);
+                operations.push(insert(Some(0), table));
+                for _ in 0..2 {
+                    let at = operations.len();
+                    operations.push(insert(Some(1), row(2e17)));
+                    operations.push(insert(Some(at), cell(10.0, 10.0)));
+                }
+            }
+            _ => {
+                table.layout.width = Length::Points(5e17);
+                operations.push(insert(Some(0), table));
+                operations.push(insert(Some(1), row(0.0)));
+                for _ in 0..4 {
+                    let at = operations.len();
+                    let mut auto = cell(0.0, 10.0);
+                    auto.layout.width = Length::Auto;
+                    operations.push(insert(Some(2), auto));
+                    for _ in 0..3 {
+                        let mut inline_block = sized(1e17, 10.0);
+                        (inline_block.layout.display, inline_block.layout.inline) = (Display::FlowRoot, true);
+                        operations.push(insert(Some(at), inline_block));
+                    }
+                }
+            }
+        }
+        let started = std::time::Instant::now();
+        let revision = document.document_revision();
+        let result = document.apply_batch_text(revision, &operations, "", Some(&mut Host));
+        assert!(started.elapsed().as_secs() < 5, "{case}: {:?}", started.elapsed());
+        match result {
+            Ok(result) => {
+                let ids: Vec<NodeId> = result.inserted_ids.into_iter().flatten().collect();
+                let rects = rects_of(&document, &ids);
+                assert!(rects.iter().all(|r| [r.0, r.1, r.2, r.3].iter().all(|value| value.is_finite())), "{case}");
+            }
+            Err(error) => assert_eq!(error, RetainedError::GeometryLimit, "{case}"),
+        }
+    }
+}
