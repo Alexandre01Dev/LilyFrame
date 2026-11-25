@@ -12597,3 +12597,259 @@ fn a_painted_block_stays_whole_and_its_paint_lays_columns_out_again() {
         assert_eq!(rects[2], outer_rect, "{rgba:#x}");
     }
 }
+
+/// Paragraphs of 20 px lines for the multicol line tests: each word `aaaaaaaaaa` (80 wide in the test font) alone on
+/// its line in a column 92 or 144 wide.
+fn column_paragraph(font: u32, text: &mut String, lines: usize) -> (Style, Style) {
+    use crate::retained::Strut;
+    let style = TextStyle { line_height: crate::text::LineHeight::Number(1.25), ..SET };
+    let mut block = static_block(0.0, 0.0);
+    (block.layout.width, block.layout.height) = (Length::Auto, Length::Auto);
+    block.strut = Some(Strut { font, style });
+    let words = vec!["aaaaaaaaaa"; lines].join(" ");
+    let mut leaf = text_leaf(Style::default(), font, text, &words);
+    if let Some(leaf_text) = leaf.text.as_mut() {
+        leaf_text.style = style;
+    }
+    leaf.layout.display = Display::Block;
+    leaf.layout.inline = true;
+    leaf.layout.shrink = 1.0;
+    (block, leaf)
+}
+
+/// The tops and lefts of the lines the display list draws for `node`, in order.
+fn drawn_lines(document: &UiDocument, node: NodeId) -> Vec<(f64, f64)> {
+    document
+        .display_list()
+        .commands
+        .iter()
+        .filter_map(|command| match *command {
+            PaintCommand::Text { node: of, line, .. } if of == node => Some((line.x, line.y)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Multicol step 2b: blocks whose content is a run of text are split between their lines as Edge 158 splits them
+/// (probed 2026-11-25 with 20 px line boxes, `orphans` and `widows` 2): seven lines in three columns are 3 + 2 + 2
+/// (not 3 + 3 + 1), 60 high; four blocks of three lines in three columns are 100 high, the second block's last line
+/// alone at the top of the second column (2 + 1: three lines cannot give two to each side, the break goes where they
+/// overflow); a 20 high block then four lines in two columns are 60 high, two lines in each (50 would leave one in the
+/// first). Each split block is the union of its fragments; its lines are drawn in their columns.
+#[test]
+fn lines_are_split_between_columns_as_edge_splits_them() {
+    use crate::flex::Multicol;
+    // (count, paragraphs' line counts (0: an empty block 20 high), container height, each paragraph's lines (x, y))
+    #[allow(clippy::type_complexity)]
+    let cases: [(u32, Vec<usize>, f64, Vec<Vec<(f64, f64)>>); 3] = [
+        (
+            3,
+            vec![7],
+            60.0,
+            vec![vec![(0.0, 0.0), (0.0, 20.0), (0.0, 40.0), (104.0, 0.0), (104.0, 20.0), (208.0, 0.0), (208.0, 20.0)]],
+        ),
+        (
+            3,
+            vec![3, 3, 3, 3],
+            100.0,
+            vec![
+                vec![(0.0, 0.0), (0.0, 20.0), (0.0, 40.0)],
+                vec![(0.0, 60.0), (0.0, 80.0), (104.0, 0.0)],
+                vec![(104.0, 20.0), (104.0, 40.0), (104.0, 60.0)],
+                vec![(208.0, 0.0), (208.0, 20.0), (208.0, 40.0)],
+            ],
+        ),
+        (2, vec![0, 4], 60.0, vec![vec![], vec![(0.0, 20.0), (0.0, 40.0), (156.0, 0.0), (156.0, 20.0)]]),
+    ];
+    for (count, paragraphs, height, expected) in cases {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = static_block(300.0, 0.0);
+        container.layout.height = Length::Auto;
+        container.layout.column_gap = Length::Points(12.0);
+        container.multicol = Some(Multicol { count, ..Multicol::default() });
+        let mut operations = vec![insert(None, root), insert(Some(0), container)];
+        let mut leaves = Vec::new();
+        for &lines in &paragraphs {
+            if lines == 0 {
+                let mut empty = static_block(0.0, 20.0);
+                empty.layout.width = Length::Auto;
+                operations.push(insert(Some(1), empty));
+                leaves.push(None);
+                continue;
+            }
+            let (block, leaf) = column_paragraph(font, &mut text, lines);
+            let at = operations.len();
+            operations.push(insert(Some(1), block));
+            leaves.push(Some(operations.len()));
+            operations.push(insert(Some(at), leaf));
+        }
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[1].3, height, "{paragraphs:?}");
+        // Each paragraph's box: Edge's `getBoundingClientRect`, the union of its fragments.
+        let boxes: Vec<(f64, f64, f64, f64)> =
+            leaves.iter().flatten().map(|&leaf| rects[leaf - 1]).collect();
+        let unions: &[(f64, f64, f64, f64)] = match paragraphs.len() {
+            1 => &[(0.0, 0.0, 300.0, 60.0)],
+            4 => &[(0.0, 0.0, 92.0, 60.0), (0.0, 0.0, 196.0, 100.0), (104.0, 20.0, 92.0, 60.0), (208.0, 0.0, 92.0, 60.0)],
+            _ => &[(0.0, 0.0, 300.0, 60.0)],
+        };
+        assert_eq!(boxes, unions, "{paragraphs:?}");
+        for (index, leaf) in leaves.iter().enumerate() {
+            if let Some(leaf) = *leaf {
+                assert_eq!(drawn_lines(&document, ids[leaf]), expected[index], "{paragraphs:?} paragraph {index}");
+            }
+        }
+    }
+}
+
+/// Step 2b: an inline box over a column break is drawn in each column its lines went to (its fragments move with their
+/// lines), and a paragraph holding an atomic inline (an inline-block: painted from its own box) stays whole.
+#[test]
+fn split_lines_carry_their_inline_boxes_and_atomics_keep_a_block_whole() {
+    use crate::flex::Multicol;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(300.0, 0.0);
+    container.layout.height = Length::Auto;
+    container.layout.column_gap = Length::Points(12.0);
+    container.multicol = Some(Multicol { count: 3, ..Multicol::default() });
+    // Seven words, one per line: two, then three in a span with a background, then two.
+    let (block, mut leaf) = column_paragraph(font, &mut text, 2);
+    let style = leaf.text.unwrap().style;
+    let mut span = Style { rgba: 0xff00_00ff, strut: Some(crate::retained::Strut { font, style }), ..Style::default() };
+    span.layout.display = Display::Block;
+    span.layout.inline = true;
+    span.layout.shrink = 1.0;
+    let inner = |text: &mut String, words: &str| {
+        let mut inner = text_leaf(Style::default(), font, text, words);
+        if let Some(inner_text) = inner.text.as_mut() {
+            inner_text.style = style;
+        }
+        inner.layout.display = Display::Block;
+        inner.layout.inline = true;
+        inner.layout.shrink = 1.0;
+        inner
+    };
+    if let Some(leaf_text) = leaf.text.as_mut() {
+        leaf_text.length += 1;
+        text.push(' ');
+    }
+    let middle = inner(&mut text, "aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa ");
+    let last = inner(&mut text, "aaaaaaaaaa aaaaaaaaaa");
+    let operations = [
+        insert(None, root),
+        insert(Some(0), container),
+        insert(Some(1), block),
+        insert(Some(2), leaf),
+        insert(Some(2), span),
+        insert(Some(4), middle),
+        insert(Some(2), last),
+    ];
+    let ids = apply(&mut document, &operations, &text);
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[1].3, 60.0);
+    assert_eq!(rects[2], (0.0, 0.0, 300.0, 60.0));
+    // The span's three fragments: the third line, at the bottom of the first column, then the first two lines of the
+    // second column.
+    let fills: Vec<(f64, f64)> = document
+        .display_list()
+        .commands
+        .iter()
+        .filter_map(|command| match *command {
+            PaintCommand::Fill { node, rect, .. } if node == ids[4] => Some((rect.x, rect.y)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fills.len(), 3, "{fills:?}");
+    assert_eq!(fills.iter().map(|fill| fill.0).collect::<Vec<_>>(), [0.0, 104.0, 104.0], "{fills:?}");
+    assert!((40.0..60.0).contains(&fills[0].1) && (0.0..20.0).contains(&fills[1].1) && (20.0..40.0).contains(&fills[2].1));
+    // The lines of all three leaves, in their columns.
+    let mut lines = drawn_lines(&document, ids[3]);
+    lines.extend(drawn_lines(&document, ids[5]));
+    lines.extend(drawn_lines(&document, ids[6]));
+    let columns: Vec<f64> = lines.iter().map(|line| line.0).collect();
+    assert_eq!(columns, [0.0, 0.0, 0.0, 104.0, 104.0, 208.0, 208.0], "{lines:?}");
+
+    // An inline-block among the words: the paragraph stays whole, in one column.
+    let (mut document, font) = self::document();
+    let mut text = String::new();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(300.0, 0.0);
+    container.layout.height = Length::Auto;
+    container.layout.column_gap = Length::Points(12.0);
+    container.multicol = Some(Multicol { count: 3, ..Multicol::default() });
+    let (block, leaf) = column_paragraph(font, &mut text, 6);
+    let mut atomic = sized(10.0, 10.0);
+    atomic.layout.display = Display::FlowRoot;
+    atomic.layout.inline = true;
+    let ids = apply(
+        &mut document,
+        &[insert(None, root), insert(Some(0), container), insert(Some(1), block), insert(Some(2), leaf), insert(Some(2), atomic)],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[2].2, 92.0, "{:?}", rects[2]);
+    assert!(drawn_lines(&document, ids[3]).iter().all(|line| line.0 == 0.0));
+}
+
+/// Step 2b with incremental layout: a paragraph split between its lines and laid out again (the column count patched
+/// from three to two and back, the container narrowed) gives what a document laid out from scratch gives, display
+/// list and boxes alike.
+#[test]
+fn split_lines_laid_out_again_are_as_laid_out_afresh() {
+    use crate::flex::Multicol;
+    let build = |count: u32, width: f64| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = static_block(width, 0.0);
+        container.layout.height = Length::Auto;
+        container.layout.column_gap = Length::Points(12.0);
+        container.multicol = Some(Multicol { count, ..Multicol::default() });
+        let (block, leaf) = column_paragraph(font, &mut text, 7);
+        let (second, second_leaf) = column_paragraph(font, &mut text, 4);
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, root),
+                insert(Some(0), container),
+                insert(Some(1), block),
+                insert(Some(2), leaf),
+                insert(Some(1), second),
+                insert(Some(4), second_leaf),
+            ],
+            &text,
+        );
+        (document, ids)
+    };
+    let picture = |document: &UiDocument, ids: &[NodeId]| {
+        let lines: Vec<(f64, f64)> = [ids[3], ids[5]].iter().flat_map(|&leaf| drawn_lines(document, leaf)).collect();
+        (rects_of(document, ids), lines)
+    };
+    let (mut document, ids) = build(3, 300.0);
+    for (count, width) in [(2, 300.0), (3, 300.0), (3, 240.0), (5, 600.0)] {
+        let mut style = static_block(width, 0.0);
+        style.layout.height = Length::Auto;
+        style.multicol = Some(Multicol { count, ..Multicol::default() });
+        let patch = Mutation::Patch {
+            target: NodeRef::Existing(ids[1]),
+            fields: StylePatch {
+                fields: fields::WIDTH,
+                semantics: 0,
+                extras: crate::retained::extras::MULTICOL,
+                style,
+            },
+        };
+        apply(&mut document, &[patch], "");
+        let (fresh, fresh_ids) = build(count, width);
+        assert_eq!(picture(&document, &ids), picture(&fresh, &fresh_ids), "{count} columns, {width} wide");
+    }
+}

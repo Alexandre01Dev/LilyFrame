@@ -1,16 +1,18 @@
 //! Multi-column layout (CSS Multi-column Layout 1, document ABI 44): a multi-column container's in-flow block-level
 //! children are laid out at the width of a column, then shared out between the columns, balanced as Blink balances
 //! them. Step 2a (CSS Fragmentation 3, as Edge 158 breaks): a block is split between its block children, and an empty
-//! block with a height anywhere; a split box is the union of its fragments, as Edge's `getBoundingClientRect`.
+//! block with a height anywhere; a split box is the union of its fragments, as Edge's `getBoundingClientRect`. Step
+//! 2b: a block whose content is one run of text and inline boxes is split between its lines, `orphans` and `widows`
+//! at their initial 2; the painter breaks its lines again in its first fragment and moves each one to its column.
 //!
 //! As Blink: `third_party/blink/renderer/core/layout/column_layout_algorithm.cc` and `length_utils.cc`
 //! (`ResolveUsedColumnCount`, `ResolveUsedColumnInlineSize`) @158.0.8127.100, read and reimplemented; the splitting
 //! (step 2a) after `fragmentation_utils.cc` (`CalculateBreakAppealBefore`, `CalculateBreakAppealInside`),
 //! `block_layout_algorithm.cc` (breaking between children and lines) and `break_appeal.h`, same version, all BSD.
 //!
-//! Not yet: lines split between columns (a box whose content is in lines stays whole, step 2b), each fragment's own
-//! background and border (a box that paints one, or has a border or padding, stays whole, step 2c), `orphans` and
-//! `widows`, `column-span: all`, floats and absolute boxes inside the columns (they stay where the single column puts
+//! Not yet: lines of a run with an atomic inline (an inline-block, an image: painted from its own box, which would
+//! move line by line) or a float, each fragment's own background and border (a box that paints one, or has a border
+//! or padding, stays whole, step 2c), `orphans` and `widows` other than 2, `column-span: all`, floats and absolute boxes inside the columns (they stay where the single column puts
 //! them), columns in a vertical writing mode, a container whose content is inline-level (laid out as one column).
 
 use super::*;
@@ -54,6 +56,8 @@ pub(crate) fn columns_for(multicol: &Multicol, style: &Style, available: f64) ->
 /// A piece of the content placed in the single column, a box the columns do not split further: its border box's top (from the content box's top) and height, its bottom
 /// margin, how it breaks, and whether it may be cut anywhere (an empty block with a height, CSS Fragmentation 3 §4.4:
 /// Edge 158 cuts one 100 high in two columns into two 50 high).
+/// A line of a block split between its lines is a piece too: `group` is its block (an index into the boxes), `line`
+/// its index in the block's lines and `lines` how many the block has (`group` is [`NONE`] for any other piece).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ColumnItem {
     pub top: f64,
@@ -61,6 +65,69 @@ pub(crate) struct ColumnItem {
     pub margin_after: f64,
     pub flags: u32,
     pub sliceable: bool,
+    pub group: u32,
+    pub line: u32,
+    pub lines: u32,
+}
+
+/// CSS Fragmentation 3 §3.3 `orphans` and `widows`, at their initial values (not in the ABI yet): the fewest lines
+/// of a block a column starts or ends with, when it can.
+const ORPHANS: usize = 2;
+const WIDOWS: usize = 2;
+
+/// The line boxes a block whose content is one run got inside columns (`Pass::keep_lines`): its record's children
+/// (its layout identity, [`NONE`] until the record is made) and its lines in `Workspace::line_boxes` (their tops
+/// from its border box's top, and heights).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LineSet {
+    pub children: u32,
+    pub start: u32,
+    pub count: u32,
+}
+
+/// A block the columns broke between its lines: its placed record's children (its layout identity), its first
+/// fragment's border box from its own (x, y, width, height: the frame its lines are broken in again), and how its
+/// later lines moved (`Workspace::column_shifts`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ColumnLines {
+    pub children: u32,
+    pub frame: [f64; 4],
+    pub start: u32,
+    pub count: u32,
+}
+
+/// From line `from` on, a block's lines are `dx` and `dy` from where its first fragment's frame puts them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct LineShift {
+    pub from: u32,
+    pub dx: f64,
+    pub dy: f64,
+}
+
+/// Where the column after a line of a block that does not fit starts (as Blink's `BreakBeforeChildIfNeeded` and
+/// `UpdateEarlyBreakBetweenLines`, `orphans` and `widows` 2): before the block's first line in this column when
+/// fewer than `orphans` (on a later fragment, as many as `widows` too) would stay and something comes before it;
+/// earlier by the lines `widows` needs after the break when as many stay; else before the line (a break that violates
+/// them, Blink's last resort). `start` is the column's first item.
+fn line_break(items: &[ColumnItem], index: usize, start: usize) -> usize {
+    let item = items[index];
+    let mut first = index;
+    while first > start && items[first - 1].group == item.group {
+        first -= 1;
+    }
+    let here = index - first;
+    let need = if items[first].line == 0 { ORPHANS } else { ORPHANS.max(WIDOWS) };
+    let remaining = (item.lines - item.line) as usize;
+    if here < need {
+        return if first > start { first } else { index };
+    }
+    if remaining < WIDOWS {
+        let back = WIDOWS - remaining;
+        if here >= need + back && index - back > start {
+            return index - back;
+        }
+    }
+    index
 }
 
 impl ColumnItem {
@@ -102,7 +169,9 @@ fn fill(
     let mut shortage: Option<f64> = None;
     // A column shorter than 1/64 px cuts nothing: every cut moves the content on by at least that.
     let cuts = height >= 1.0 / 64.0;
-    for (index, item) in items.iter().enumerate() {
+    let mut index = 0;
+    while index < items.len() {
+        let item = &items[index];
         let sliced = item.sliceable && cuts;
         if index > start {
             let forced = item.flags & multicol_flags::BREAK_BEFORE != 0
@@ -115,16 +184,26 @@ fn fill(
                 forced || used > height + 1e-9
             };
             if breaks {
+                // A line of a split block may take lines before it along (`orphans`, `widows`): the column starts
+                // there, and they are placed again in it.
+                let mut at = index;
                 if !forced && !sliced {
                     let short = used - height;
                     shortage = Some(shortage.map_or(short, |known: f64| known.min(short)));
+                    if item.group != NONE {
+                        at = line_break(items, index, start);
+                    }
                 }
                 column += 1;
-                start = index;
-                column_top = item.top;
+                start = at;
+                column_top = items[at].top;
                 record(&mut tops, column_top)?;
+                index = at;
             }
         }
+        // The item the column goes on with (an earlier line, when the break went back).
+        let item = &items[index];
+        let sliced = item.sliceable && cuts;
         let first = column;
         if sliced {
             // Cut at each column's end until the rest fits: counted, not walked, so that a pass costs one step per
@@ -145,6 +224,7 @@ fn fill(
             }
         }
         placement[index] = (first, column);
+        index += 1;
     }
     Ok((column + u32::from(!items.is_empty()), shortage))
 }
@@ -413,17 +493,69 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             return Fragmentation::Slice;
         }
         let children = record.children as usize..record.children as usize + record.child_count as usize;
-        for &child in &self.ws.record_children[children] {
+        let mut inline = 0usize;
+        for &child in &self.ws.record_children[children.clone()] {
             let child = &self.ws.records[child as usize];
-            if child.flags & PENDING != 0
-                || !self.in_flow(child.node)
-                || self.floating(child.node)
-                || self.inline_level(child.node)
-            {
+            if child.flags & PENDING != 0 || !self.in_flow(child.node) || self.floating(child.node) {
                 return Fragmentation::Whole;
             }
+            inline += usize::from(self.inline_level(child.node));
         }
-        Fragmentation::Split
+        match inline {
+            0 => Fragmentation::Split,
+            all if all == children.len() => self.lines_of(record).map_or(Fragmentation::Whole, Fragmentation::Lines),
+            _ => Fragmentation::Whole,
+        }
+    }
+
+    /// The line boxes a block whose content is one run kept inside columns (`keep_lines`; at least two), when its run
+    /// holds only text and inline boxes (an atomic inline is painted from its own box, which would have to move with
+    /// its line, and a float or an absolute box would stay where the single column put it).
+    fn lines_of(&self, record: &BoxRecord) -> Option<u32> {
+        let at = self.ws.line_sets.partition_point(|set| set.children < record.children);
+        self.ws.line_sets.get(at).filter(|set| set.children == record.children && set.count >= 2)?;
+        // Every box below: a text run or an inline box (`InlineKind::Text`, `InlineKind::Box`).
+        let mut stack: Vec<u32> = Vec::new();
+        stack.try_reserve(record.child_count as usize).ok()?;
+        let range = record.children as usize..record.children as usize + record.child_count as usize;
+        stack.extend_from_slice(&self.ws.record_children[range]);
+        let mut seen = 0usize;
+        while let Some(child) = stack.pop() {
+            seen += 1;
+            if seen > self.ws.records.len() {
+                return None;
+            }
+            let child = &self.ws.records[child as usize];
+            if child.flags & PENDING != 0
+                || child.node & VARIANT != 0
+                || !matches!(self.inline_kind(child.node), super::inline_run::InlineKind::Text | super::inline_run::InlineKind::Box)
+            {
+                return None;
+            }
+            let range = child.children as usize..child.children as usize + child.child_count as usize;
+            stack.try_reserve(range.len()).ok()?;
+            stack.extend_from_slice(&self.ws.record_children[range]);
+        }
+        Some(at as u32)
+    }
+
+    /// Keeps the line boxes the run just laid out (`Workspace::run_lines`, from `run_top` in the box being laid out)
+    /// as a pending [`LineSet`], which the box's record completes: nothing when there is no room for them (the box
+    /// then stays whole in columns).
+    pub(super) fn keep_lines(&mut self, run_top: f64) {
+        let ws = &mut *self.ws;
+        let count = ws.run_lines.len();
+        let start = ws.line_boxes.len();
+        if start + count >= NONE as usize
+            || ws.line_boxes.try_reserve(count).is_err()
+            || ws.line_sets.try_reserve(1).is_err()
+        {
+            return;
+        }
+        for &[top, height, _] in &ws.run_lines {
+            ws.line_boxes.push([run_top + top, height]);
+        }
+        ws.line_sets.push(LineSet { children: NONE, start: start as u32, count: count as u32 });
     }
 
     /// The boxes below a container's in-flow child `top` (a placed record) that the columns place, in document order
@@ -469,8 +601,34 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 end: index as u32 + 1,
                 split: fragmentation == Fragmentation::Split,
                 after: flags & multicol_flags::BREAK_AFTER,
+                lines: match fragmentation {
+                    Fragmentation::Lines(set) => set,
+                    _ => NONE,
+                },
+                width: laid.width,
+                height: laid.height,
             });
-            if fragmentation == Fragmentation::Split {
+            if let Fragmentation::Lines(set) = fragmentation {
+                let set = pass.ws.line_sets[set as usize];
+                let lines = &pass.ws.line_boxes[set.start as usize..(set.start + set.count) as usize];
+                items.try_reserve(lines.len()).map_err(|_| FlexError::AllocationFailed)?;
+                for (line, &[top, height]) in lines.iter().enumerate() {
+                    let last = line + 1 == lines.len();
+                    items.push(ColumnItem {
+                        top: y - content_top + top,
+                        height,
+                        margin_after: if last { laid.margins.bottom } else { 0.0 },
+                        flags: if line == 0 { before } else { 0 }
+                            | if last { flags & multicol_flags::BREAK_AFTER } else { 0 },
+                        sliceable: false,
+                        group: index as u32,
+                        line: line as u32,
+                        lines: set.count,
+                    });
+                }
+                before = 0;
+                boxes[index].last = items.len() as u32;
+            } else if fragmentation == Fragmentation::Split {
                 open.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
                 open.push((index, 0));
             } else {
@@ -480,6 +638,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     margin_after: laid.margins.bottom,
                     flags: before | (flags & multicol_flags::BREAK_AFTER),
                     sliceable: fragmentation == Fragmentation::Slice,
+                    group: NONE,
+                    line: 0,
+                    lines: 0,
                 });
                 before = 0;
                 boxes[index].last = items.len() as u32;
@@ -537,6 +698,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // Each box's new border box, from the container's border-box origin.
         let mut rects: Vec<Rect> = Vec::new();
         rects.try_reserve(boxes.len()).map_err(|_| allocation_failed())?;
+        // Each box's first and last column.
+        let mut spans: Vec<(u32, u32)> = Vec::new();
+        spans.try_reserve(boxes.len()).map_err(|_| allocation_failed())?;
         for laid_box in boxes.iter() {
             let laid = self.ws.records[laid_box.record as usize];
             let (first, last) = if laid_box.last > laid_box.first {
@@ -544,6 +708,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             } else {
                 (0, 0)
             };
+            spans.push((first, last));
             rects.push(if first == last {
                 Rect {
                     x: layout_unit(laid_box.x + shift(first)),
@@ -569,6 +734,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 // A child of the container: its placed copy.
                 let record = &mut self.ws.records[current as usize];
                 (record.x, record.y, record.width, record.height) = (rect.x, rect.y, rect.width, rect.height);
+            }
+            // A block split between its lines: its lines are broken again in its first fragment and moved.
+            if boxes[index].lines != NONE {
+                let (first, last) = spans[index];
+                if first != last {
+                    let moves = Moves { first, placement, shift: &shift, top_of: &top_of };
+                    self.place_lines(&boxes[index], rect, &moves)?;
+                }
+                continue;
             }
             if !boxes[index].split {
                 continue;
@@ -598,6 +772,66 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         }
         Ok(())
     }
+
+    /// Places a block the columns broke between its lines (`laid_box`, its new border box `rect`, the union of its
+    /// fragments): its first fragment's frame is where the single column put it, moved to its first column; its
+    /// children (the run's boxes, copied) are placed again from `rect` where that frame puts them; and each later
+    /// line moves by its column's shift less the first's (`Workspace::column_lines`, for the painter).
+    fn place_lines(&mut self, laid_box: &ColumnBox, rect: Rect, moves: &Moves<'_>) -> Result<(), PassError> {
+        let Moves { first, placement, shift, top_of } = *moves;
+        let laid = self.ws.records[laid_box.record as usize];
+        let (dx, dy) = (shift(first), -top_of(first));
+        let frame = [
+            layout_unit(laid_box.x + dx) - rect.x,
+            layout_unit(laid_box.y + dy) - rect.y,
+            laid_box.width,
+            laid_box.height,
+        ];
+        let start = self.ws.record_children.len();
+        let count = laid.child_count as usize;
+        if start + count >= NONE as usize {
+            return Err(allocation_failed());
+        }
+        for index in 0..count {
+            let child = self.ws.record_children[laid.children as usize + index];
+            let own = self.ws.records[child as usize];
+            let copy = self.push_record(BoxRecord { x: own.x + frame[0], y: own.y + frame[1], ..own })?;
+            push(&mut self.ws.record_children, copy)?;
+        }
+        let shifts = self.ws.column_shifts.len();
+        let mut previous = first;
+        for (line, item) in (laid_box.first..laid_box.last).enumerate() {
+            let column = placement[item as usize].0;
+            if column != previous {
+                self.ws.column_shifts.try_reserve(1).map_err(|_| allocation_failed())?;
+                self.ws.column_shifts.push(LineShift {
+                    from: line as u32,
+                    dx: shift(column) - dx,
+                    dy: -top_of(column) - dy,
+                });
+                previous = column;
+            }
+        }
+        self.ws.column_lines.try_reserve(1).map_err(|_| allocation_failed())?;
+        self.ws.column_lines.push(ColumnLines {
+            children: start as u32,
+            frame,
+            start: shifts as u32,
+            count: (self.ws.column_shifts.len() - shifts) as u32,
+        });
+        self.ws.records[laid_box.record as usize].children = start as u32;
+        Ok(())
+    }
+}
+
+/// What `Pass::place_lines` moves a block's lines with: its first column, where the pieces went, and each column's
+/// shift (inline) and top (in the single column).
+#[derive(Clone, Copy)]
+struct Moves<'a> {
+    first: u32,
+    placement: &'a [(u32, u32)],
+    shift: &'a dyn Fn(u32) -> f64,
+    top_of: &'a dyn Fn(u32) -> f64,
 }
 
 /// How the columns may break a box (`Pass::fragmentation`).
@@ -609,6 +843,8 @@ enum Fragmentation {
     Split,
     /// An empty block: cut anywhere, a piece in as many columns as it reaches.
     Slice,
+    /// Split between its lines: its line set (`Workspace::line_sets`), a piece per line.
+    Lines(u32),
 }
 
 /// A box the columns place (`Pass::collect_pieces`): its record (the container's placed copy, or once its parent is
@@ -626,6 +862,11 @@ struct ColumnBox {
     end: u32,
     split: bool,
     after: u32,
+    /// Its line set when it is split between its lines (`NONE` otherwise).
+    lines: u32,
+    /// Its border box's size in the single column.
+    width: f64,
+    height: f64,
 }
 
 /// What `Pass::place_pieces` places the pieces with: the columns, the direction, the container's content width and
@@ -644,7 +885,7 @@ mod tests {
     use super::*;
 
     fn item(top: f64, height: f64) -> ColumnItem {
-        ColumnItem { top, height, margin_after: 0.0, flags: 0, sliceable: false }
+        ColumnItem { top, height, margin_after: 0.0, flags: 0, sliceable: false, group: NONE, line: 0, lines: 0 }
     }
 
     /// `balanced_height` with each item's first column in `starts`.
