@@ -2120,6 +2120,12 @@ impl View {
                 continue;
             }
             let mut seen = if sideways != 0.0 && !fixed_here { Rect::new(rect.x - sideways, rect.y, rect.w, rect.h) } else { rect };
+            // The window and its margin where this command's rectangles are (moved by the sideways scroll): what a dashed
+            // or dotted side draws of itself (security audit E1). Inside a transformation, None: drawn whole, capped.
+            let view = (matrices == 0).then(|| {
+                let shift = rect.x - seen.x;
+                Rect::new(bounds.x - CULL_MARGIN + shift, bounds.y - CULL_MARGIN, bounds.w + 2.0 * CULL_MARGIN, bounds.h + 2.0 * CULL_MARGIN)
+            });
             // A box with shadows can show from further away (256 px, as the C# host's InView).
             if c.kind == core::PAINT_FILL && owner.is_some_and(|n| self.page.nodes[n].shadows.is_some()) {
                 const SHADOW_REACH: f32 = 256.0 - CULL_MARGIN;
@@ -2129,14 +2135,14 @@ impl View {
                 // Inside a transformation the rectangles are not where they are drawn: all of them are drawn.
                 core::PAINT_FILL | core::PAINT_BORDER | core::PAINT_TEXT if matrices == 0 && !shown(&seen) => {}
                 core::PAINT_FILL => self.paint_fill(host, list, c, owner, rect, scale, &commands),
-                core::PAINT_BORDER => self.paint_border(host, list, c, owner, rect, scale),
+                core::PAINT_BORDER => self.paint_border(host, list, c, owner, rect, scale, view),
                 core::PAINT_TEXT => self.paint_glyphs(host, list, c, owner, dy, step.command, false),
                 // A rule between two columns (document ABI 44), right after its container's background and border.
                 core::PAINT_COLUMN_RULE => paint_column_rule(list, c.rgba, c.content, rect),
                 // Its outline, where Chromium paints it (document ABI 43): `rect` is its border box as drawn.
                 core::PAINT_OUTLINE => {
                     if let Some(n) = owner {
-                        self.paint_outline(list, n, rect, scale);
+                        self.paint_outline(list, n, rect, scale, view);
                     }
                 }
                 core::PAINT_PUSH_CLIP => {
@@ -2529,7 +2535,16 @@ impl View {
         )
     }
 
-    fn paint_border(&self, host: &mut dyn Host, list: &mut DrawList, c: &core::PaintCommand, owner: Option<usize>, rect: Rect, scale: f32) {
+    fn paint_border(
+        &self,
+        host: &mut dyn Host,
+        list: &mut DrawList,
+        c: &core::PaintCommand,
+        owner: Option<usize>,
+        rect: Rect,
+        scale: f32,
+        view: Option<Rect>,
+    ) {
         let [left, top, right, bottom] = c.border;
         if let Some(n) = owner {
             if self.page.nodes[n].control != Control::None && !self.page.nodes[n].page_look {
@@ -2547,7 +2562,7 @@ impl View {
                 if radii != [0.0; 4] {
                     crate::rounded::rounded_border(list, rect, [top, right, bottom, left], radii, sides, scale);
                 } else {
-                    paint::border_sides(list, rect, [top, right, bottom, left], sides);
+                    paint::border_sides(list, rect, [top, right, bottom, left], sides, view);
                 }
                 return;
             }
@@ -3324,20 +3339,28 @@ impl View {
             let n = self.outlined.as_ref().unwrap()[i];
             let Some(b) = self.doc.box_of(n) else { continue };
             let border_box = Rect::new(self.bounds.x + b.x as f32, self.bounds.y + b.y as f32 + self.shift(Some(n)), b.width as f32, b.height as f32);
-            self.paint_outline(list, n, border_box, scale);
+            self.paint_outline(list, n, border_box, scale, None);
         }
     }
 
     /// A node's outline (document ABI 43: at its `PAINT_OUTLINE` command, where Chromium paints it, within its ancestors'
     /// clips): a ring around its border box, outside it by the outline's offset; its width, style, colour and radii the
-    /// host's. A form control's focus ring is its control's to draw.
-    fn paint_outline(&self, list: &mut DrawList, n: usize, border_box: Rect, scale: f32) {
+    /// host's. A form control's focus ring is its control's to draw. Its dashes or dots drawn where they reach `view`
+    /// (all of them, capped, when None).
+    fn paint_outline(&self, list: &mut DrawList, n: usize, border_box: Rect, scale: f32, view: Option<Rect>) {
         let node = &self.page.nodes[n];
         let Some(outline) = &node.outline else { return };
         if outline.auto && node.control != Control::None || outline.rgba & 0xFF == 0 {
             return;
         }
-        let outside = (outline.offset + outline.width) as f32;
+        // Its offset and width within the core's coordinates (LF_UI_MAX_COORDINATE, as the compilers bound them; a
+        // bundle could say more), none at all out of any float.
+        const MAX_COORDINATE: f64 = 1e9;
+        if !(outline.offset.is_finite() && outline.width.is_finite()) {
+            return;
+        }
+        let (offset, width) = (outline.offset.clamp(-MAX_COORDINATE, MAX_COORDINATE), outline.width.min(MAX_COORDINATE));
+        let outside = (offset + width) as f32;
         let mut ring = Rect::new(border_box.x - outside, border_box.y - outside, border_box.w + 2.0 * outside, border_box.h + 2.0 * outside);
         // A ring of no size, or one a huge offset or width puts out of any float: nothing to draw.
         if !(ring.w > 0.0 && ring.h > 0.0 && ring.x.is_finite() && ring.y.is_finite() && ring.w.is_finite() && ring.h.is_finite()) {
@@ -3345,12 +3368,12 @@ impl View {
         }
         let radius = node.corner_radius.max(node.style.radii()[0] as f32);
         ring = snap(ring, scale);
-        let width = outline.width as f32;
+        let width = width as f32;
         if radius > 0.0 {
             list.ring(ring, outline.rgba, width, (radius + outside).max(0.0));
         } else if outline.line != crate::page::BorderLine::Solid || outline.sides.is_some() {
             let side = crate::page::BorderSide { line: outline.line, rgba: outline.rgba, inner_rgba: outline.rgba };
-            paint::border_sides(list, ring, [width; 4], &outline.sides.unwrap_or([side; 4]));
+            paint::border_sides(list, ring, [width; 4], &outline.sides.unwrap_or([side; 4]), view);
         } else {
             paint::ring(list, ring, [width; 4], [outline.rgba; 4]);
         }

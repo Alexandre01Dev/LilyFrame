@@ -1661,7 +1661,10 @@ fn outline_of(c: &Computed, style: &UiStyle) -> Option<Outline> {
     if !auto && c.outline_width <= 0.0 {
         return None;
     }
-    let mut offset = c.outline_offset;
+    // Its offset and width within the core's coordinates (LF_UI_MAX_COORDINATE; security audit E1 of the hosts at
+    // ABI 41/43: an offset of 1e8 px drew a ring of 400 million dots). The C# `OutlineOf` does the same.
+    const MAX_COORDINATE: f64 = 1e9;
+    let mut offset = c.outline_offset.clamp(-MAX_COORDINATE, MAX_COORDINATE);
     if auto {
         let bordered = style.border.top > 0.0 || style.border.right > 0.0 || style.border.bottom > 0.0 || style.border.left > 0.0;
         offset -= 1.0 + if bordered { 1.0 } else { 0.0 };
@@ -1674,7 +1677,7 @@ fn outline_of(c: &Computed, style: &UiStyle) -> Option<Outline> {
     } else {
         None
     };
-    Some(Outline { width: if auto { 2.0 } else { c.outline_width }, offset, rgba: color, auto, line, sides })
+    Some(Outline { width: if auto { 2.0 } else { c.outline_width.min(MAX_COORDINATE) }, offset, rgba: color, auto, line, sides })
 }
 
 /// A date or time input's type (date, time, datetime-local, month, week); None for anything else.
