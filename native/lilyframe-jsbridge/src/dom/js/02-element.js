@@ -484,12 +484,13 @@
     const h = N.hostId(id);
     const r = h === h ? hostJson('scroll', JSON.stringify([h, s.left, s.top])) : undefined;
     if (Array.isArray(r)) [s.left, s.top] = r;
-    boxScrolledTo(id, s.left, s.top, was);
+    boxScrolledTo(id, s.left, s.top, was, true);
   }
-  // A box is at (left, top): its state, and a scroll event on it at the next frame when it moved.
-  function boxScrolledTo(id, left, top, was = scrollState.get(id)) {
+  // A box is at (left, top): its state, and a scroll event on it at the next frame when it moved (then scrollend: at
+  // once for a script's scroll, once the host's has come to rest).
+  function boxScrolledTo(id, left, top, was = scrollState.get(id), byScript = false) {
     scrollState.set(id, { left, top });
-    if (!was || was.left !== left || was.top !== top) scrolled(wrap(id));
+    if (!was || was.left !== left || was.top !== top) scrolled(wrap(id), byScript);
   }
   // Whether an element's scrolling is the window's: its document's scrolling element (the root element, the body in
   // quirks mode), the main document's.
