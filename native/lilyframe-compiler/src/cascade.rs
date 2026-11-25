@@ -494,7 +494,9 @@ impl Cascade {
             } else {
                 layer.to_string()
             };
-            key = direct_rules(&self.register(&p));
+            // A layer named too deep: the sheet is not added (an @import whose layer() is invalid).
+            let Some(path) = self.register(&p) else { return };
+            key = direct_rules(&path);
             prefix = Some(p);
         }
         let source: Rc<str> = Rc::from(source);
@@ -530,8 +532,9 @@ impl Cascade {
                         None => n,
                         Some(l) => format!("{l}.{n}"),
                     };
-                    let path = direct_rules(&self.register(&full));
-                    self.flatten(rules, origin, source, &path, Some(&full), unknown);
+                    // A layer named too deep: the block is dropped, its rules with it.
+                    let Some(path) = self.register(&full) else { continue };
+                    self.flatten(rules, origin, source, &direct_rules(&path), Some(&full), unknown);
                 }
                 Rule::Block { name, rules, .. } if name == "container" || name == "scope" => {
                     let why = unknown.map(str::to_string).unwrap_or_else(|| format!("@{name}"));
@@ -796,20 +799,32 @@ impl Cascade {
     // Layers: each named layer gets a path of indices (its parent's, then its rank among its siblings); a layer's
     // own rules come after its sublayers; rules outside any layer come last.
 
-    fn register(&mut self, name: &str) -> Rc<[i32]> {
+    /// A layer's path, each layer it is in (each prefix of `a.b.c`) registered before it, from the outermost; None for a
+    /// name of more than `MAX_LAYER_SEGMENTS` segments, whose rule is then dropped.
+    fn register(&mut self, name: &str) -> Option<Rc<[i32]>> {
         if let Some(existing) = self.layers.get(name) {
-            return existing.clone();
+            return Some(existing.clone());
         }
-        let dot = name.rfind('.');
-        let parent = dot.map_or("", |d| &name[..d]).to_string();
-        let parent_path: Rc<[i32]> = if dot.is_none() { Rc::from(Vec::new()) } else { self.register(&parent) };
-        let index = *self.child_count.get(&parent).unwrap_or(&0);
-        self.child_count.insert(parent, index + 1);
-        let mut path = parent_path.to_vec();
-        path.push(index);
-        let path: Rc<[i32]> = Rc::from(path);
-        self.layers.insert(name.to_string(), path.clone());
-        path
+        if name.split('.').count() > MAX_LAYER_SEGMENTS {
+            return None;
+        }
+        let mut path: Vec<i32> = Vec::new();
+        let (mut parent, mut from) = ("", 0);
+        loop {
+            let dot = name[from..].find('.').map(|d| from + d);
+            let prefix = &name[..dot.unwrap_or(name.len())];
+            if let Some(existing) = self.layers.get(prefix) {
+                path = existing.to_vec();
+            } else {
+                let index = *self.child_count.get(parent).unwrap_or(&0);
+                self.child_count.insert(parent.to_string(), index + 1);
+                path.push(index);
+                self.layers.insert(prefix.to_string(), Rc::from(path.as_slice()));
+            }
+            let Some(dot) = dot else { break };
+            (parent, from) = (prefix, dot + 1);
+        }
+        Some(Rc::from(path))
     }
 
     // Media queries (Media Queries level 4, the parts a static screen answers): true, false, or None when unknown.
@@ -1598,6 +1613,12 @@ pub const MAX_CONDITION_DEPTH: usize = crate::css_parser::MAX_NESTING;
 
 /// A query nested past `MAX_CONDITION_DEPTH`: the whole query is false.
 struct TooDeep;
+
+/// How many segments a layer's name has at most (`a.b.c` has three, the layers it is nested in counted): past it the
+/// @layer rule is dropped, its rules with it (an @import's layer() too). Blink has no bound; each prefix of a name is a
+/// layer, registered once per segment: `@layer a.a.….a` of 6 KB overflowed the stack in a recursion, and 40 KB took 1.5 GB
+/// in the C# (audit of 2026-11-25, N1). The C# CssCascade.MaxLayerSegments.
+pub const MAX_LAYER_SEGMENTS: usize = 64;
 
 /// Feature queries; false past `MAX_CONDITION_DEPTH`.
 pub fn supports(condition: &str) -> bool {

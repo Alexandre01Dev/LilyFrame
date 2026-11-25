@@ -416,3 +416,32 @@ fn the_tree_handed_to_the_core_is_no_deeper_than_it_lays_out() {
         }
     });
 }
+
+#[test]
+fn layer_names_stop_at_their_segments_on_a_small_stack() {
+    // The audit of 2026-11-25, N1: each prefix of a layer's name is a layer, registered in a recursion (6 KB of `a.a.….a`
+    // overflowed the stack). Now in a loop, and a name of more than 64 segments (its enclosing layers' counted) drops its
+    // rule, its rules with it.
+    use lilyframe_compiler::cascade::MAX_LAYER_SEGMENTS;
+    use lilyframe_compiler::ui::UiLength;
+    assert_eq!(MAX_LAYER_SEGMENTS, 64);
+    on_small_stack(|| {
+        let name = |n: usize| vec!["a"; n].join(".");
+        let width = |css: String| {
+            let p = compiled(format!(r#"<!DOCTYPE html><style>{css}</style><body><div id="a">x</div>"#));
+            p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("a")).expect("#a").style.width
+        };
+        let ten = UiLength::Points(10.0);
+        assert_eq!(width(format!("@layer {} {{ #a {{ width: 10px }} }}", name(64))), ten);
+        assert_ne!(width(format!("@layer {} {{ #a {{ width: 10px }} }}", name(65))), ten);
+        assert_eq!(width(format!("@layer {} {{ @layer {} {{ #a {{ width: 10px }} }} }}", name(32), name(32))), ten);
+        assert_ne!(width(format!("@layer {} {{ @layer {} {{ #a {{ width: 10px }} }} }}", name(32), name(33))), ten);
+        // Their order kept: the layer named later wins, a statement naming them first orders them.
+        assert_eq!(width(format!("@layer {0}, b; @layer b {{ #a {{ width: 20px }} }} @layer {0} {{ #a {{ width: 10px }} }}", name(64))), UiLength::Points(20.0));
+        assert_eq!(width(format!("@layer b, {0}; @layer {0} {{ #a {{ width: 10px }} }} @layer b {{ #a {{ width: 20px }} }}", name(64))), ten);
+        // A hundred thousand segments, as a block and as a statement: dropped, at once.
+        let t = Instant::now();
+        assert_ne!(width(format!("@layer {}; @layer {} {{ #a {{ width: 10px }} }}", name(100_000), name(100_000))), ten);
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    });
+}
