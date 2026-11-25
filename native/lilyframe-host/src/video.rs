@@ -169,8 +169,18 @@ pub fn is_local_path(a: &str) -> bool {
 /// The links on a path (symbolic links, junctions), each read without being followed: none may lead off the drive's
 /// files (a share, a device, a volume by its name), so that the system is never made to open a share before the gate
 /// refuses it (N4 of the video audit's counter-check: `canonicalize` followed a site's link to `\\host\…` and
-/// touched it). A local link is followed to read the next part through it, as the system would.
+/// touched it). A local link's target is walked in its turn the same way before the system is let through it (N4-bis of
+/// the short check: a link to a local link to a share was followed, 21 s against an address that does not answer),
+/// `MAX_LINKS` links at most, as the system's own limit.
 fn no_link_off_the_drive(path: &Path) -> Result<(), &'static str> {
+    let mut links = 0;
+    walk_links(path, &mut links)
+}
+
+/// The most links a path may go through (Windows' and Linux's own limit).
+const MAX_LINKS: usize = 40;
+
+fn walk_links(path: &Path, links: &mut usize) -> Result<(), &'static str> {
     let mut here = PathBuf::new();
     for (i, part) in path.components().enumerate() {
         here.push(part);
@@ -181,10 +191,22 @@ fn no_link_off_the_drive(path: &Path) -> Result<(), &'static str> {
         if !meta.file_type().is_symlink() {
             continue;
         }
+        *links += 1;
+        if *links > MAX_LINKS {
+            return Err("too many links");
+        }
         let target = std::fs::read_link(&here).map_err(|_| "a link that cannot be read")?;
         if leaves_the_drive(&target) {
             return Err("a link to a share or a device");
         }
+        // Its target read in its turn (a local link may lead to another, to a share), then the system let through it.
+        let text = target.to_string_lossy();
+        let target = match text.strip_prefix(r"\??\") {
+            Some(rest) => PathBuf::from(format!(r"\\?\{rest}")),
+            None => target.clone(),
+        };
+        let next = if target.has_root() || target.is_absolute() { target } else { here.parent().map_or(target.clone(), |p| p.join(&target)) };
+        walk_links(&next, links)?;
     }
     Ok(())
 }
@@ -786,16 +808,144 @@ mod gate_tests {
             let through = link.join("clip.mp4");
             assert!(playable(&shown(&through), &shown(&site)).is_err());
             assert_eq!(no_link_off_the_drive(&through), Err("a link to a share or a device"));
+            // Each call refuses by the walk, not later by a file the share does not have (the short check's mutants): the
+            // address's (canonical_file) and the folder's (playable's root).
+            assert_eq!(local_file(&shown(&through)), Err("a link to a share or a device"));
+            let clip = site.join("clip.mp4");
+            std::fs::write(&clip, b"\0\0\0\x18ftypmp42").unwrap();
+            assert_eq!(playable(&shown(&clip), &shown(&link)), Err("a link to a share or a device"));
         } else {
             eprintln!("no symbolic link on this machine: the walk's link part skipped");
         }
         std::fs::remove_dir_all(&site).ok();
     }
 
+    /// N4-bis: a chain of links, local ones first, to a share at the end (directories and files), refused before the
+    /// system follows it (no share contacted); a loop of links refused, not walked for ever.
+    #[test]
+    fn a_chain_of_links_to_a_share_is_never_followed() {
+        let site = folder("chain");
+        #[cfg(windows)]
+        let (dir, file) = (
+            |t: &str, l: &Path| std::os::windows::fs::symlink_dir(t, l).is_ok(),
+            |t: &str, l: &Path| std::os::windows::fs::symlink_file(t, l).is_ok(),
+        );
+        #[cfg(unix)]
+        let (dir, file) = (|t: &str, l: &Path| std::os::unix::fs::symlink(t, l).is_ok(), |t: &str, l: &Path| std::os::unix::fs::symlink(t, l).is_ok());
+        let share = if cfg!(windows) { r"\\127.0.0.1\C$" } else { "//127.0.0.1/C$" };
+        // A -> B (relative, local) -> the share; f.mp4 -> g.mp4 -> a file of the share.
+        if !(dir("B", &site.join("A")) && dir(share, &site.join("B"))) {
+            eprintln!("no symbolic link on this machine: skipped");
+            std::fs::remove_dir_all(&site).ok();
+            return;
+        }
+        let started = Instant::now();
+        let through = site.join("A").join("clip.mp4");
+        assert_eq!(no_link_off_the_drive(&through), Err("a link to a share or a device"));
+        assert_eq!(playable(&shown(&through), &shown(&site)), Err("a link to a share or a device"));
+        let share_file = format!("{share}{}clip.mp4", std::path::MAIN_SEPARATOR);
+        assert!(file("g.mp4", &site.join("f.mp4")) && file(&share_file, &site.join("g.mp4")));
+        assert_eq!(local_file(&shown(&site.join("f.mp4"))), Err("a link to a share or a device"));
+        assert!(started.elapsed() < Duration::from_secs(2), "refused by the walk, not after a share's wait: {:?}", started.elapsed());
+        // A loop: refused once it has gone through MAX_LINKS links.
+        assert!(dir("L2", &site.join("L1")) && dir("L1", &site.join("L2")));
+        assert_eq!(no_link_off_the_drive(&site.join("L1").join("x.mp4")), Err("too many links"));
+        std::fs::remove_dir_all(&site).ok();
+    }
+
+    /// E3 through the video itself (the short check's mutant): a picture of another size counts its bytes again in
+    /// the process's budget (replacing the old size's, not adding to it); one past what is left lets the video go.
+    #[test]
+    fn a_videos_picture_of_another_size_is_counted_again() {
+        let _serial = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+        let player = Sizes(std::cell::Cell::new(0), vec![(100, 100), (200, 100), (4096, 4096)]);
+        let mut video = Video::new(Some(Box::new(player)), "clip", Slot::acquire());
+        let bytes = |v: &Video| v.slot.as_ref().map(|s| s.bytes);
+        let mut host = NoHost;
+        video.take_frame(&mut host);
+        assert_eq!(bytes(&video), Some(100 * 100 * 4));
+        video.take_frame(&mut host);
+        assert_eq!(bytes(&video), Some(200 * 100 * 4), "the new size's bytes, not both");
+        // The rest of the budget held elsewhere: a 4096 by 4096 picture does not fit, the video is let go.
+        let mut other = Slot::acquire().unwrap();
+        assert!(other.reserve(PICTURE_BUDGET - 4096 * 4096 * 4 + 1));
+        video.take_frame(&mut host);
+        assert!(video.player.is_none() && video.slot.is_none(), "past the budget: let go");
+        drop(other);
+    }
+
+    /// A player that gives a picture of each of its sizes in turn.
+    struct Sizes(std::cell::Cell<usize>, Vec<(u32, u32)>);
+
+    impl VideoPlayer for Sizes {
+        fn video_size(&self) -> Option<(u32, u32)> {
+            self.1.first().copied()
+        }
+        fn duration(&self) -> f64 {
+            1.0
+        }
+        fn current_time(&self) -> f64 {
+            0.0
+        }
+        fn paused(&self) -> bool {
+            false
+        }
+        fn muted(&self) -> bool {
+            true
+        }
+        fn volume(&self) -> f64 {
+            0.0
+        }
+        fn failed(&self) -> bool {
+            false
+        }
+        fn read_frame(&mut self, rgba: &mut Vec<u8>) -> Option<(u32, u32)> {
+            let (w, h) = *self.1.get(self.0.get())?;
+            self.0.set(self.0.get() + 1);
+            rgba.resize(w as usize * h as usize * 4, 255);
+            Some((w, h))
+        }
+    }
+
+    /// A host that makes every texture 1 and has nothing else.
+    struct NoHost;
+
+    impl crate::scrollbar::Textures for NoHost {
+        fn texture(&mut self, _: &str, _: u32, _: u32, _: &mut dyn FnMut() -> Vec<u8>) -> u32 {
+            1
+        }
+    }
+
+    impl Host for NoHost {
+        fn glyph(&mut self, _: &str, _: f32, _: u32) -> Option<crate::view::Glyph> {
+            None
+        }
+        fn image(&mut self, _: &str, _: Option<(f32, f32, f32)>, _: (f32, f32)) -> Option<crate::view::ImageTexture> {
+            None
+        }
+        fn image_size(&self, _: &str) -> Option<(u32, u32)> {
+            None
+        }
+        fn has_image(&self, _: &str) -> bool {
+            false
+        }
+        fn is_svg(&self, _: &str) -> bool {
+            false
+        }
+        fn clipboard_set(&mut self, _: &str) {}
+        fn clipboard_get(&mut self) -> Option<String> {
+            None
+        }
+    }
+
+    /// The tests that hold the process's slots, one at a time.
+    static SLOTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// N2: the process's players, all views together, within MAX_PLAYERS; a place given back when it is dropped; the
     /// budget counted again as a picture changes size.
     #[test]
     fn the_process_holds_at_most_its_players_and_budget() {
+        let _serial = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
         let slots: Vec<Slot> = (0..MAX_PLAYERS).map_while(|_| Slot::acquire()).collect();
         assert_eq!(slots.len(), MAX_PLAYERS);
         assert!(Slot::acquire().is_none(), "one more than the cap");
