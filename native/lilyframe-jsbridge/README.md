@@ -245,17 +245,25 @@ draw no pixels. What a script can read back is what it drew.
 - To a worker (a realm that shares no object with the page: the audit of lily/wasm-canvas, E7), an `ImageData` or an
   `ImageBitmap` (cloned, or transferred: the sender's closed) passes as its size and its pixels, copied by the bridge
   into the message that `src/ports.rs` carries, and becomes an object of the worker's own; an ImageBitmap's taint is
-  written by the sending bridge from its own slots, never read from the message. An `OffscreenCanvas` is transferred
+  written by the sending bridge from its own slots beside the message, never in its text. An `OffscreenCanvas` is transferred
   only (`DataCloneError` otherwise; `InvalidStateError` once it has a context): the worker gets an OffscreenCanvas of
   its own of the same size and, when the original was a placeholder's, the id of a native port to the page's realm. At
   the end of each turn of its event loop the worker sends the bitmap it drew there (size, pixels, taint), and the page
   makes it its canvas element's bitmap as it takes it: the host shows it, `toDataURL` and `drawImage` read it, a
-  tainted frame taints the placeholder for good. The worker never holds the element.
+  tainted frame taints the placeholder for good. The worker never holds the element. A frame larger than what a world's
+  messages may hold at once (64 MiB, a pixel byte of 128 or more counting two: from some 2,900 x 2,900 pixels, less
+  when other messages wait) is lost, and the console says so; the element keeps showing the frame before.
 - Taint: an image, SVG image or video of another origin drawn into a bitmap (or a pattern of one, or a canvas or
   ImageBitmap it tainted) makes `toDataURL`, `toBlob`, `convertToBlob` and `getImageData` throw a `SecurityError`, as in
   a browser. data: URLs and the page's own origin are clean (a site's files: file: to file:). The host does not say
   whether an image's CORS check passed, so a `crossorigin` image of another origin taints all the same; resizing a
-  tainted canvas does not clean it. The pixels and the flag live behind WeakMaps, out of the page's reach.
+  tainted canvas does not clean it. The pixels and the flag are kept behind WeakMaps whose methods are taken before the
+  page's first script, and a message carries a bitmap's taint beside its text (ports.rs), so that a page cannot clean a
+  bitmap it sends nor one it receives by what it writes. But they are not out of reach of a page that replaces the
+  realm's built-ins: the bridge's canvas code still calls some on the pixels (typed arrays' methods, the constructors it
+  makes bitmaps with), and such a page can read, or change, what its own canvases hold (the check of lily/wasm-canvas,
+  N2, and the audit's F1). That gives nothing of another origin's today, since the bridge decodes no image; it would the
+  day it does, and the pixels and the taint must then be held natively, behind an opaque handle.
 - Bounds: a bitmap of more than 32767 pixels a side or 2^28 pixels has none (drawing does nothing, `toDataURL` gives
   `data:,`); an ImageData past that, or that the world's memory refuses, is a `RangeError`; a data: URL is at most
   500,000,000 characters.
@@ -282,7 +290,10 @@ reads and changes the module's bytes first):
   `instantiateStreaming` over the bridge's `Response` (fetch's or one made by script): type exactly `application/wasm`,
   status ok, body unused, as the JS API asks; a `Module` passes to a worker or `structuredClone` (the same compiled
   code, a Module of the receiving realm): its compiled code waits natively under a random token, which is all the
-  message carries, and the receiving realm claims it once (counted in the world meanwhile, at most 4096 waiting).
+  message carries, and the receiving realm claims it once (counted in the world meanwhile, at most 4096 waiting). A
+  message that never arrives gives its Modules back: posted to a port whose peer is closed, waiting for a port that is
+  closed (a terminated worker's), dropped unread by its realm; and one that waits more than two minutes is forgotten
+  (a `messageerror` if it is taken after all).
   `src/wasm.js` hands that park and claim to its realm's DOM natively (`__dom.wasm()`), never on a global. `compile` and `instantiate` compile in the call (V8 compiles lazily: about
   1.3 ms for vscode-oniguruma's 456 KB), so the entry's time budget covers it and nothing waits on V8's threads.
 - The world's limits (`LFJS_MEMORY_MB`; 0 lifts them, as VsCompiled's launcher does), after the audit of 2026-11-25:
