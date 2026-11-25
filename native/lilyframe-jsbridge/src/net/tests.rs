@@ -895,7 +895,7 @@ fn security_mixed_content_websocket_policy_and_protocols_the_page_did_not_offer(
 }
 
 #[test]
-fn security_workers_inherit_the_policy_without_widening_it() {
+fn security_workers_are_granted_no_network() {
     let s = server();
     let p = Page::new(Some(&allow(&s)), "file:///site/index.html");
     let other = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
@@ -905,8 +905,8 @@ fn security_workers_inherit_the_policy_without_widening_it() {
          return await new Promise((resolve) => {{ w.onmessage = (e) => resolve(e.data); w.postMessage(['http://127.0.0.1:{}/text', 'http://127.0.0.1:{other}/text']); }});",
         s.port
     ));
-    // (The worker's realm has no host of its own: its requests are the page's, checked the same.)
-    assert_eq!(r, r#"["hello","refused","undefined","undefined","undefined"]"#);
+    // (C2, audit 2026-11-25: a worker is granted nothing; its realm has no host function of its own in reach.)
+    assert_eq!(r, r#"["refused","refused","undefined","undefined","undefined"]"#);
 }
 
 #[test]
@@ -1077,12 +1077,13 @@ fn a_large_body_arrives_whole_and_quickly() {
 
 
 #[test]
-fn security_iframes_inherit_the_policy_without_widening_it() {
+fn security_iframes_are_granted_no_network() {
     let s = server();
     let p = Page::with(Some(&allow(&s)), "file:///site/index.html", true);
     // Another origin, not allowed (its server need not exist: the refusal comes first).
     let other = s.port.wrapping_add(1);
-    // The iframe's page runs in a realm of its own; its requests are the same world's, checked the same.
+    // The iframe's page runs in a realm of its own, granted nothing (the security audit of 2026-11-25: no capability is
+    // inherited; lily-trust): even the origin its page may reach is refused it.
     p.eval(&format!(
         "globalThis.__frame = null; const f = document.createElement('iframe');
          f.srcdoc = `<script>const get = (u) => fetch(u).then((r) => r.text(), (e) => e.message.includes(\"'net' capability\") ? 'refused' : e.message);
@@ -1091,7 +1092,7 @@ fn security_iframes_inherit_the_policy_without_widening_it() {
         s.port
     ));
     p.wait("globalThis.__frame !== null", 10);
-    assert_eq!(p.eval("JSON.stringify(globalThis.__frame)"), r#"["hello","refused","undefined"]"#);
+    assert_eq!(p.eval("JSON.stringify(globalThis.__frame)"), r#"["refused","refused","undefined"]"#);
     p.assert_no_leak();
 }
 

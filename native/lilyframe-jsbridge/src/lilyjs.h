@@ -123,6 +123,12 @@ LILYJS_API void lilyjs_set_dom_bytecode(lilyjs *js, const uint8_t *data, size_t 
 /* How many evaluations ran bytecode instead of their source. */
 LILYJS_API uint32_t lilyjs_bytecode_hits(lilyjs *js);
 
+/* The realm whose script is in the host call in progress: 0 the main one, else its id; *kind 0 main, 1 an iframe's
+   window, 2 a worker's scope. 0 outside a host call. */
+LILYJS_API int lilyjs_calling_realm(lilyjs *js, int *kind);
+/* The user pointer given to lilyjs_new (the bridge's World: what a world is known by, not its address). */
+LILYJS_API void *lilyjs_user(lilyjs *js);
+
 #ifdef __cplusplus
 }
 #endif
