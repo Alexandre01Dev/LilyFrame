@@ -67,8 +67,9 @@ pub enum ItemKind {
     Backdrop = 7,
     /// A rectangle whose four corners are ellipses of their own, filled, or the ring of a border whose four sides have
     /// widths of their own (UI shader mode 11): its radii and widths in `DrawList::shapes`[texture - 1]; `thickness`
-    /// the sides it draws when not 0 (1 top, 2 right, 4 bottom, 8 left: one colour of a border of several). Only in a
-    /// list whose renderer draws them (`DrawList::round_shapes`).
+    /// the sides it draws when not 0 (bits 0 to 3: 1 top, 2 right, 4 bottom, 8 left: one colour of a border of several),
+    /// and from bit 4 each side's line, two bits a side from the top (0 solid, 1 dashed, 2 dotted). Only in a list whose
+    /// renderer draws them (`DrawList::round_shapes`).
     Shape = 8,
 }
 
@@ -80,6 +81,9 @@ pub struct Shape {
     pub rx: Corners,
     pub ry: Corners,
     pub widths: [f32; 4],
+    /// A dashed or dotted border's corners' lengths along its centre line, as Skia measures them
+    /// (`rounded::centre_line_corners`): where its pattern falls. Zero otherwise.
+    pub arcs: [f32; 4],
 }
 
 impl ItemKind {
@@ -563,7 +567,7 @@ impl DrawList {
         // One shape where the renderer draws them (its corners analytic, turned or not).
         if self.round_shapes && !(radii[0] == radii[1] && radii[3] == radii[2]) && !rect.is_empty() && rgba & 0xFF != 0 {
             let r = fit_corners(radii, rect.w, rect.h);
-            self.shape(rect, rgba, Shape { rx: r, ry: r, widths: [0.0; 4] }, 0);
+            self.shape(rect, rgba, Shape { rx: r, ry: r, widths: [0.0; 4], arcs: [0.0; 4] }, 0);
             return;
         }
         if (radii[0] == radii[1] && radii[3] == radii[2]) || self.has_matrix() || rect.is_empty() || rgba & 0xFF == 0 {
@@ -601,17 +605,21 @@ impl DrawList {
     }
 
     /// A shape (`ItemKind::Shape`): `rect` its border box, its corners' radii fitted to its sides already, its widths
-    /// (none: filled), `sides` the ones it draws (0: all; 1 top, 2 right, 4 bottom, 8 left). Only where `round_shapes`.
+    /// (none: filled), `sides` the ones it draws (0: all; 1 top, 2 right, 4 bottom, 8 left) and from bit 4 their lines
+    /// (two bits a side: 0 solid, 1 dashed, 2 dotted; the corners' lengths then measured here). Only where `round_shapes`.
     pub fn shape(&mut self, rect: Rect, rgba: u32, shape: Shape, sides: u32) {
         let clean = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
-        let shape = Shape { rx: shape.rx.map(clean), ry: shape.ry.map(clean), widths: shape.widths.map(clean) };
+        let (rx, ry, widths) = (shape.rx.map(clean), shape.ry.map(clean), shape.widths.map(clean));
+        let lines = (sides >> 4) & 0xFF;
+        let arcs = if lines != 0 { crate::rounded::centre_line_corners(widths, rx, ry) } else { [0.0; 4] };
+        let shape = Shape { rx, ry, widths, arcs };
         if !self.round_shapes || !(rect.w.is_finite() && rect.h.is_finite() && rect.x.is_finite() && rect.y.is_finite()) {
             return;
         }
         let index = self.shapes.len() as u32 + 1;
         if let Some(item) = self.push(ItemKind::Shape, rect, rgba) {
             item.texture = index;
-            item.thickness = (sides & 0xF) as f32;
+            item.thickness = (sides & 0xFFF) as f32;
             self.shapes.push(shape);
         }
     }
@@ -626,7 +634,7 @@ impl DrawList {
         }
         if self.round_shapes && !radii.iter().all(|&r| r == radii[0]) && !rect.is_empty() && rgba & 0xFF != 0 {
             let r = fit_corners(radii, rect.w, rect.h);
-            self.shape(rect, rgba, Shape { rx: r, ry: r, widths: [thickness; 4] }, 0);
+            self.shape(rect, rgba, Shape { rx: r, ry: r, widths: [thickness; 4], arcs: [0.0; 4] }, 0);
             return;
         }
         if radii.iter().all(|&r| r == radii[0]) || self.has_matrix() || rect.is_empty() || rgba & 0xFF == 0 {
@@ -1114,7 +1122,7 @@ mod tests {
         assert_eq!(list.items.len(), 2);
         assert!(list.items.iter().all(|i| i.kind == ItemKind::Shape && i.clip == -1));
         assert_eq!((list.items[0].texture, list.items[1].texture), (1, 2));
-        assert_eq!(list.shapes[0], Shape { rx: [0.0, 16.0, 16.0, 0.0], ry: [0.0, 16.0, 16.0, 0.0], widths: [0.0; 4] });
+        assert_eq!(list.shapes[0], Shape { rx: [0.0, 16.0, 16.0, 0.0], ry: [0.0, 16.0, 16.0, 0.0], widths: [0.0; 4], arcs: [0.0; 4] });
         assert_eq!(list.shapes[1].rx, [35.0, 0.0, 0.0, 35.0], "fitted: 500 + 500 over 70");
         assert_eq!(list.shapes[1].widths, [2.0; 4]);
         // Turned: a shape all the same (its corners analytic in its own space).
@@ -1127,8 +1135,9 @@ mod tests {
         list.rect_corners(rect, 0xFF, [6.0, 6.0, 2.0, 2.0], 1.0);
         assert_eq!(list.items[3].kind, ItemKind::Rect);
         // A side mask, hostile numbers cleaned; nothing without shapes; the table cleared with the list, the switch kept.
-        list.shape(rect, 0xFF, Shape { rx: [f32::NAN, -1.0, f32::INFINITY, 4.0], ry: [1.0; 4], widths: [1.0; 4] }, 0x12);
-        assert_eq!(list.items[4].thickness, 2.0);
+        list.shape(rect, 0xFF, Shape { rx: [f32::NAN, -1.0, f32::INFINITY, 4.0], ry: [1.0; 4], widths: [1.0; 4], arcs: [0.0; 4] }, 0x12);
+        assert_eq!(list.items[4].thickness, 18.0, "side 2 and its line kept");
+        assert!(list.shapes[3].arcs[3] > 0.0, "a dashed side: its corners measured");
         assert_eq!(list.shapes[3].rx, [0.0, 0.0, 0.0, 4.0]);
         list.clear();
         assert!(list.shapes.is_empty() && list.round_shapes);

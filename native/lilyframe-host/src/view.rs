@@ -4151,17 +4151,25 @@ fn skipping_ink(into: &mut Vec<Rect>, x: f32, width: f32, y: f32, thickness: f32
     }
 }
 
-/// A border around rounded corners as shapes (`ItemKind::Shape`), where the renderer draws them and its sides are all
-/// solid: one shape a colour, drawing the sides of that colour (all of them when they share one), each corner split
-/// between its two sides as Chromium splits it. `widths` top, right, bottom, left, as `sides`. False when it cannot be
-/// (another line style, or no shapes): the caller rasterizes it.
+/// A border around rounded corners as shapes (`ItemKind::Shape`), where the renderer draws them and its sides are solid,
+/// dashed or dotted: one shape a colour, drawing the sides of that colour (all of them when they share one), each corner
+/// split between its two sides as Chromium splits it, a dashed or dotted side's pattern along the centre line (UI shader
+/// mode 11, as the rasterizer placed it). `widths` top, right, bottom, left, as `sides`. False when it cannot be
+/// (double, groove, ridge, inset or outset, or no shapes): the caller rasterizes it.
 fn border_shapes(list: &mut DrawList, rect: Rect, widths: [f32; 4], radii: Corners, sides: &crate::page::BorderSides) -> bool {
     use crate::page::BorderLine;
-    if !list.round_shapes || (0..4).any(|i| widths[i] > 0.0 && sides[i].line != BorderLine::Solid) {
+    let line = |i: usize| match sides[i].line {
+        BorderLine::Solid => Some(0u32),
+        BorderLine::Dashed => Some(1),
+        BorderLine::Dotted => Some(2),
+        _ => None,
+    };
+    if !list.round_shapes || (0..4).any(|i| widths[i] > 0.0 && line(i).is_none()) {
         return false;
     }
+    let lines = (0..4).fold(0u32, |m, i| m | if widths[i] > 0.0 { line(i).unwrap_or(0) << (2 * i) } else { 0 });
     let r = crate::draw::fit_corners(radii, rect.w, rect.h);
-    let shape = crate::draw::Shape { rx: r, ry: r, widths };
+    let shape = crate::draw::Shape { rx: r, ry: r, widths, arcs: [0.0; 4] };
     let present = (0..4).filter(|&i| widths[i] > 0.0).fold(0u32, |m, i| m | 1 << i);
     let mut done = 0u32;
     for i in 0..4 {
@@ -4171,7 +4179,7 @@ fn border_shapes(list: &mut DrawList, rect: Rect, widths: [f32; 4], radii: Corne
         let rgba = sides[i].rgba;
         let mask = (0..4).filter(|&j| widths[j] > 0.0 && sides[j].rgba == rgba).fold(0u32, |m, j| m | 1 << j);
         done |= mask;
-        list.shape(rect, rgba, shape, if mask == present { 0 } else { mask });
+        list.shape(rect, rgba, shape, (if mask == present { 0 } else { mask }) | lines << 4);
     }
     true
 }

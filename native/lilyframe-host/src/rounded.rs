@@ -321,6 +321,41 @@ fn centre_line(g: &mut Geometry) {
     }
 }
 
+/// The lengths of a border's four corners along its centre line (the box inset by half the widths: top, right, bottom,
+/// left), top-left, top-right, bottom-right, bottom-left, as Skia measures them (`arc_table`'s chords): what the UI
+/// shader's mode 11 places a dashed or dotted border's pattern with, as this file's rasterizer does. Kept by radii.
+pub fn centre_line_corners(widths: [f32; 4], rx: [f32; 4], ry: [f32; 4]) -> [f32; 4] {
+    let [t, r, b, l] = widths;
+    let beside = [l / 2.0, r / 2.0, r / 2.0, l / 2.0];
+    let above = [t / 2.0, t / 2.0, b / 2.0, b / 2.0];
+    std::array::from_fn(|c| corner_length((rx[c] - beside[c]).max(0.0), (ry[c] - above[c]).max(0.0), c == 0 || c == 2))
+}
+
+thread_local! {
+    /// Corners' lengths by their radii's bits and direction (a page's few radii; let go past 4,096).
+    static CORNER_LENGTHS: RefCell<HashMap<(u32, u32, bool), f32>> = RefCell::new(HashMap::new());
+}
+
+/// A quarter ellipse's whole length as `arc_table` measures it (its last entry), kept.
+fn corner_length(rx: f32, ry: f32, from_vertical: bool) -> f32 {
+    if !(rx > 0.0 && ry > 0.0 && rx.is_finite() && ry.is_finite()) {
+        return 0.0;
+    }
+    let key = (rx.to_bits(), ry.to_bits(), from_vertical);
+    if let Some(known) = CORNER_LENGTHS.with(|m| m.borrow().get(&key).copied()) {
+        return known;
+    }
+    let length = arc_table(rx, ry, from_vertical)[ARC_STEPS];
+    CORNER_LENGTHS.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.len() >= 4096 {
+            m.clear();
+        }
+        m.insert(key, length);
+    });
+    length
+}
+
 // A quarter ellipse's length from its start, every 1/32 of its parametric angle, as Skia measures it: a conic of weight
 // √2/2 cut in halves while its middle is more than half a pixel from the chord's (SkContourMeasure), each piece a chord.
 fn arc_table(rx: f32, ry: f32, from_vertical: bool) -> Vec<f32> {

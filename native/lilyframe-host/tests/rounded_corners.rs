@@ -130,10 +130,47 @@ fn a_renderer_that_draws_shapes_gets_each_rounded_box_as_one() {
     let mut masks: Vec<(u32, u32)> = colours.iter().map(|(i, _)| (i.rgba, i.thickness as u32)).collect();
     masks.sort();
     assert_eq!(masks, vec![(0x3B82_F6FF, 2 | 8), (0xE11D_48FF, 1 | 4)]);
-    // Dashes: not a shape (rasterized, as before).
-    assert!(at(530.0).is_empty());
-    // No corner pieces through clips for the shaped boxes (the dashed one, rasterized, has its own).
-    assert!(list.items.iter().filter(|i| i.rect.x < 520.0).all(|i| i.clip < 0 || i.kind != ItemKind::Rect || i.rgba != 0x5555_55FF), "no corner pieces");
+    // Dashes: one shape too, each side's line dashed (two bits a side from bit 4), its corners' lengths along the centre
+    // line measured (a 20 px corner less half the 6 px width: a quarter of a 17 px circle by Skia's chords).
+    let dashed = at(530.0);
+    assert_eq!(dashed.len(), 1);
+    assert_eq!(dashed[0].0.thickness as u32, 0b0101_0101 << 4);
+    let arc = dashed[0].1.arcs[0];
+    assert!(arc > 25.0 && arc < 17.0 * std::f32::consts::FRAC_PI_2 + 1e-3, "{arc}");
+    assert!(dashed[0].1.arcs.iter().all(|&a| a == arc));
+    // No corner pieces through clips, no rasterized runs: every box one item a colour.
+    assert!(list.items.iter().all(|i| i.clip < 0 || i.kind != ItemKind::Rect || i.rgba != 0x5555_55FF), "no corner pieces");
+}
+
+#[test]
+fn a_thousand_large_dashed_circles_cost_a_frame_nothing_much_as_shapes() {
+    if !fonts() {
+        return;
+    }
+    // The check of N1-ter's E1: identical dashed circles of 2,000 px, which the rasterizer drew as millions of runs.
+    let mut page = String::from("<!doctype html><style>body{margin:0}.c{position:absolute;left:0;top:0;width:2000px;height:2000px;box-sizing:border-box;border:3px dashed #555;border-radius:50%}</style>");
+    for _ in 0..1000 {
+        page.push_str("<div class=c></div>");
+    }
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-corners-circles-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), &page).unwrap();
+    let mut view: View = lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 680.0, 230.0, None).unwrap().view;
+    let mut list = DrawList::new();
+    view.frame(&mut ShapesHost, &mut list, Rect::new(0.0, 0.0, 680.0, 230.0), 1.0).expect("a frame");
+    let mut times = Vec::new();
+    for _ in 0..5 {
+        list.clear();
+        let start = std::time::Instant::now();
+        view.frame(&mut ShapesHost, &mut list, Rect::new(0.0, 0.0, 680.0, 230.0), 1.0).expect("a frame");
+        times.push(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    times.sort_by(f64::total_cmp);
+    let shapes = list.items.iter().filter(|i| i.kind == ItemKind::Shape).count();
+    eprintln!("1,000 dashed circles of 2,000 px: {} items, {shapes} shapes, frame {:.2} ms (median of 5)", list.items.len(), times[2]);
+    assert_eq!(shapes, 1000);
+    assert!(list.items.len() < 1100, "one item a circle, not runs: {}", list.items.len());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Whether an item covers a point's pixel as the UI shader draws it (its top corners rounded by `radius`, its bottom ones
