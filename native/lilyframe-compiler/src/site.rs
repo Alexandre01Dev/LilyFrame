@@ -1252,8 +1252,25 @@ mod tests {
         let lower = format!("{}{}", &url[..8], url[8..].to_string().replacen(&url[8..9], &url[8..9].to_ascii_lowercase(), 1));
         assert_eq!(image_address(&root, &dir, &format!("{lower}/site/img/a.png")).as_deref(), Some(&*a_png), "its drive in lower case");
         assert_eq!(image_address(&root, &dir, &format!("{url}/site/img/%61.png?v=1")).as_deref(), Some(&*a_png), "escapes and query");
-        for outside in [format!("{url}/site-secret/key.txt"), format!("{url}/site/../site-secret/key.txt"), "file://server/share/a.png".to_owned()] {
+        for outside in [
+            format!("{url}/site-secret/key.txt"),
+            format!("{url}/site/../site-secret/key.txt"),
+            format!("{url}/site/%2e%2e/site-secret/key.txt"),
+            format!("{url}/site/img%5c..%5c..%5csite-secret%5ckey.txt"),
+            format!("{url}/SITE-SECRET/key.txt"),
+            format!("{url}/site./img/a.png"),
+            "file://server/share/a.png".to_owned(),
+            "file:////server/share/a.png".to_owned(),
+            "file:///%5c%5cserver%5cshare%5ca.png".to_owned(),
+            "file:///%5c%5c%3f%5cC:%5ca.png".to_owned(),
+            "file:///img/a.png".to_owned(),
+        ] {
             assert_eq!(image_address(&root, &dir, &outside), None, "{outside}");
+        }
+        // A stream of the site's file, a name Windows trims: refused as by a path.
+        #[cfg(windows)]
+        for odd in ["a.png:hidden", "a.png::$DATA", "a.png.", "a.png%20"] {
+            assert_eq!(image_address(&root, &dir, &format!("{url}/site/img/{odd}")), None, "{odd}");
         }
         // Through a junction (no privilege needed) or a link (when the system lets this process make one).
         #[cfg(windows)]
@@ -1264,10 +1281,12 @@ mod tests {
                 .is_ok_and(|o| o.status.success());
             if made {
                 assert_eq!(resolve(&root, &root, "out/key.txt"), None, "through a junction");
+                assert_eq!(image_address(&root, &root, &format!("{url}/site/out/key.txt")), None, "a file: URL through a junction");
                 assert!(!within_root(&root, &full_path(&site.join("out").join("new.txt").to_string_lossy())), "a file to be made through it");
             }
             if std::os::windows::fs::symlink_file(base.join("site-secret").join("key.txt"), site.join("link.txt")).is_ok() {
                 assert_eq!(resolve(&root, &root, "link.txt"), None, "through a symbolic link");
+                assert_eq!(image_address(&root, &root, &format!("{url}/site/link.txt")), None, "a file: URL through a symbolic link");
             }
         }
         // The folders a host grants: the same rule, refusing shares and device paths before any access.
