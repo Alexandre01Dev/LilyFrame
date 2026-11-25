@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 use crate::*;
 
 // The independent audit's probes (2026-11-25), replayed with their assertions.
+#[path = "audit_counter.rs"]
+mod audit_counter;
 #[path = "audit_probes.rs"]
 mod audit_probes;
 
@@ -1035,19 +1037,36 @@ fn an_abort_never_waits_for_the_system_call_it_interrupts() {
     assert_eq!(raw.op("net.poll", "0").unwrap(), "");
 }
 
+/// The calling thread's CPU time (user and kernel): what the page's thread spent, whatever the machine's load.
+fn thread_cpu() -> Duration {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThread() -> *mut std::ffi::c_void;
+        fn GetThreadTimes(h: *mut std::ffi::c_void, creation: *mut [u32; 2], exit: *mut [u32; 2], kernel: *mut [u32; 2], user: *mut [u32; 2]) -> i32;
+    }
+    let (mut c, mut e, mut k, mut u) = ([0u32; 2], [0u32; 2], [0u32; 2], [0u32; 2]);
+    // SAFETY: the current thread's pseudo-handle; four FILETIMEs of ours.
+    unsafe { GetThreadTimes(GetCurrentThread(), &mut c, &mut e, &mut k, &mut u) };
+    let ticks = |t: [u32; 2]| ((t[1] as u64) << 32) | t[0] as u64;
+    Duration::from_nanos((ticks(k) + ticks(u)) * 100)
+}
+
 #[test]
 fn a_large_body_arrives_whole_and_quickly() {
     let s = server();
     let p = Page::new(Some(&allow(&s)), "file:///site/index.html");
     let t = Instant::now();
+    let cpu = thread_cpu();
     let r = p.run(&format!(
         "const b = new Uint8Array(await (await fetch('http://127.0.0.1:{}/big?n=10000000')).arrayBuffer()); return [b.length, b[0], b[9999999]];",
         s.port
     ));
     assert_eq!(r, "[10000000,120,120]");
-    // (2.9 s with a loop in script over each byte; the engine's native conversion: a fraction of that.)
-    eprintln!("10 MB fetched and read in {:?}", t.elapsed());
-    assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    // (2.9 s with a loop in script over each byte; the engine's native conversion: a fraction of that.) The page's
+    // thread's CPU time, not the wall clock, which the tests beside this one stretch.
+    let spent = thread_cpu() - cpu;
+    eprintln!("10 MB fetched and read in {:?}, the page's thread busy {spent:?}", t.elapsed());
+    assert!(spent < Duration::from_millis(1500), "{spent:?}");
     // Bytes the other way: a 1 MB binary body, every byte value.
     let r = p.run(&format!(
         "const body = new Uint8Array(1 << 20); for (let i = 0; i < body.length; i++) body[i] = i * 7; const e = await (await fetch('http://127.0.0.1:{}/echo', {{ method: 'POST', body }})).json(); return [e.length, e.sum === body.reduce((a, b) => a + b, 0)];",
@@ -1146,12 +1165,33 @@ fn security_tls_validation_refuses_a_self_signed_certificate() {
 
 #[test]
 fn security_a_world_has_a_bounded_number_of_requests_at_once() {
-    let s = server();
-    let raw = Raw::new(&format!(r#"{{"net":{{"allow":["http://127.0.0.1:{}"],"maxRequests":3}}}}"#, s.port));
-    let slow = format!("{{\"url\":\"http://127.0.0.1:{}/slow-head\",\"method\":\"GET\"}}\n", s.port);
+    // A server of its own that counts the requests it holds (their heads read, no answer for 3 s).
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let held = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let h2 = held.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let held = h2.clone();
+            thread::spawn(move || {
+                let mut s = stream;
+                if read_request(&mut s).is_some() {
+                    held.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    thread::sleep(Duration::from_millis(3000));
+                }
+            });
+        }
+    });
+    let raw = Raw::new(&format!(r#"{{"net":{{"allow":["http://127.0.0.1:{port}"],"maxRequests":3}}}}"#));
+    let slow = format!("{{\"url\":\"http://127.0.0.1:{port}/slow-head\",\"method\":\"GET\"}}\n");
     let ids: Vec<String> = (0..3).map(|_| raw.op("net.fetch", &slow).unwrap()).collect();
     assert!(raw.op("net.fetch", &slow).unwrap_err().contains("maxRequests"));
-    // Aborted, their threads may still be ending: they count until they do.
+    // Once the three wait in WinHTTP for their heads (the server holds them), aborted: their threads end only when
+    // their calls are interrupted, after the grace, and count until they do.
+    let started = Instant::now();
+    while held.load(std::sync::atomic::Ordering::SeqCst) < 3 && started.elapsed() < Duration::from_secs(10) {
+        thread::sleep(Duration::from_millis(5));
+    }
     for id in &ids {
         raw.op("net.abort", id).unwrap();
     }

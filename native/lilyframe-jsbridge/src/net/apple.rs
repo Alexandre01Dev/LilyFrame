@@ -441,7 +441,14 @@ impl BodyReader for AppleBody {
     }
 }
 
-pub fn send(req: &Request, cancel: &Arc<Cancel>, progress: &mut dyn FnMut(u64, u64)) -> Result<(Head, Box<dyn BodyReader>), NetError> {
+/// (`connected` is not called: NSURLSession does not say where it connected before the response; see the module's
+/// documentation, a condition before `net-apple` can be the default.)
+pub fn send(
+    req: &Request,
+    cancel: &Arc<Cancel>,
+    progress: &mut dyn FnMut(u64, u64),
+    _connected: &dyn Fn(Option<std::net::IpAddr>) -> Result<(), NetError>,
+) -> Result<(Head, Box<dyn BodyReader>), NetError> {
     let origin = req.url.origin();
     let m = mac().map_err(|e| unavailable(&origin, &e))?;
     let (tx, rx) = channel();
@@ -565,7 +572,7 @@ impl Socket for AppleSocket {
         }
     }
 
-    fn receive(&self, _limit: u64) -> Result<Message, NetError> {
+    fn receive(&self, _limit: u64, _more: &mut dyn FnMut(usize) -> bool) -> Result<Message, NetError> {
         let m = mac().map_err(|e| unavailable(&self.origin, &e))?;
         let (tx, rx) = channel::<Done>();
         {
@@ -608,7 +615,13 @@ impl Socket for AppleSocket {
     }
 }
 
-pub fn connect_socket(url: &Url, protocols: &[String], policy: &Policy, cancel: &Arc<Cancel>) -> Result<(Arc<dyn Socket>, String, Option<std::net::IpAddr>), NetError> {
+pub fn connect_socket(
+    url: &Url,
+    protocols: &[String],
+    policy: &Policy,
+    cancel: &Arc<Cancel>,
+    _connected: &dyn Fn(Option<std::net::IpAddr>) -> Result<(), NetError>,
+) -> Result<(Arc<dyn Socket>, String, Option<std::net::IpAddr>), NetError> {
     let origin = url.origin();
     let m = mac().map_err(|e| unavailable(&origin, &e))?;
     let (tx, rx) = channel();
