@@ -138,6 +138,41 @@ unsafe fn unwind(context: &mut Context, frames: &mut [usize; FRAMES]) {
 unsafe extern "system" {
     fn SymInitialize(process: *mut c_void, search: *const u8, invade: i32) -> i32;
     fn SymSetOptions(options: u32) -> u32;
+    fn SymGetLineFromAddrW64(process: *mut c_void, address: u64, displacement: *mut u32, line: *mut LineW64) -> i32;
+}
+
+/// dbghelp's IMAGEHLP_LINEW64.
+#[repr(C)]
+struct LineW64 {
+    size: u32,
+    key: *mut c_void,
+    line: u32,
+    file: *const u16,
+    address: u64,
+}
+
+/// The source line an address is on (a build with line tables: CARGO_PROFILE_RELEASE_DEBUG=line-tables-only), as
+/// `file.rs:line` with the file's path from `native/` on; None where the image has none.
+fn line_of(process: *mut c_void, address: usize, lines: &mut HashMap<usize, Option<String>>) -> Option<String> {
+    lines
+        .entry(address)
+        .or_insert_with(|| {
+            let mut l = LineW64 { size: std::mem::size_of::<LineW64>() as u32, key: std::ptr::null_mut(), line: 0, file: std::ptr::null(), address: 0 };
+            let mut displacement = 0u32;
+            // SAFETY: a valid process handle (SymInitialize'd) and an out structure of the size it says.
+            if unsafe { SymGetLineFromAddrW64(process, address as u64, &mut displacement, &mut l) } == 0 || l.file.is_null() {
+                return None;
+            }
+            // SAFETY: dbghelp's NUL-terminated path, valid until the next call.
+            let mut n = 0;
+            while unsafe { *l.file.add(n) } != 0 {
+                n += 1;
+            }
+            let path = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(l.file, n) }).replace('\\', "/");
+            let short = path.find("native/").map_or(path.as_str(), |i| &path[i + 7..]).to_string();
+            Some(format!("{short}:{}", l.line))
+        })
+        .clone()
 }
 
 /// A Rust v0 symbol's identifiers joined by `::` (dbghelp leaves them mangled): `_RNvMNtCs…_18lilyframe_compiler7cascade
@@ -207,7 +242,7 @@ pub fn report() {
     }
     let search = std::ffi::CString::new(folders.join(";")).unwrap_or_default();
     unsafe {
-        SymSetOptions(0x2 | 0x4); // SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS
+        SymSetOptions(0x2 | 0x4 | 0x10); // SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES
         SymInitialize(process, search.as_ptr().cast(), 1);
     }
     let mut names: HashMap<usize, String> = HashMap::new();
@@ -247,6 +282,38 @@ pub fn report() {
     println!("  own:");
     for (name, n) in by.iter().take(30) {
         println!("  {:>6.1}%  {}", pct(**n), short(name));
+    }
+    // FROG_CPU_PROFILE_LINES=1 (a build with line tables): own time by source line, where inlining leaves a function its
+    // callees' code; and by line of LilyFrame's own code anywhere in the stack (the line that called what cost).
+    if std::env::var_os("FROG_CPU_PROFILE_LINES").is_some() {
+        let mut lines: HashMap<usize, Option<String>> = HashMap::new();
+        let mut own_lines: HashMap<String, usize> = HashMap::new();
+        let mut ours: HashMap<String, usize> = HashMap::new();
+        for frames in &samples {
+            let mut seen: HashSet<String> = HashSet::new();
+            for (i, &f) in frames.iter().take_while(|&&f| f != 0).enumerate() {
+                let at = if i == 0 { f } else { f - 1 };
+                let Some(line) = line_of(process, at, &mut lines) else { continue };
+                if i == 0 {
+                    *own_lines.entry(line.clone()).or_default() += 1;
+                }
+                if line.starts_with("lilyframe") && seen.insert(line.clone()) {
+                    *ours.entry(line).or_default() += 1;
+                }
+            }
+        }
+        let mut by: Vec<_> = own_lines.iter().collect();
+        by.sort_by(|a, b| b.1.cmp(a.1));
+        println!("  own, by line:");
+        for (line, n) in by.iter().take(40) {
+            println!("  {:>6.1}%  {line}", pct(**n));
+        }
+        let mut by: Vec<_> = ours.iter().collect();
+        by.sort_by(|a, b| b.1.cmp(a.1));
+        println!("  LilyFrame's lines in the stack:");
+        for (line, n) in by.iter().take(60) {
+            println!("  {:>6.1}%  {line}", pct(**n));
+        }
     }
     // FROG_CPU_PROFILE_CALLERS=name: who calls the functions whose name holds it (their nearest caller outside them).
     if let Ok(needle) = std::env::var("FROG_CPU_PROFILE_CALLERS") {
