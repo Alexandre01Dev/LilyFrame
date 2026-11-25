@@ -368,7 +368,10 @@ fn large_images_drawn_small_are_decoded_off_the_frame_and_uploaded_small() {
     if !windows() {
         return;
     }
-    let big = large_png(4096);
+    // (A debug build decodes and shrinks ten times slower, beside this file's other tests and their two workers: a
+    // smaller image there, still past what is uploaded at its own size.)
+    let side: u32 = if cfg!(debug_assertions) { 2304 } else { 4096 };
+    let big = large_png(side);
     assert!(big.len() < 500_000, "{} bytes", big.len());
     let files: Vec<(String, Vec<u8>)> = (0..12).map(|k| (format!("b{k}.png"), big.clone())).collect();
     let files: Vec<(&str, Vec<u8>)> = files.iter().map(|(n, b)| (n.as_str(), b.clone())).collect();
@@ -382,11 +385,11 @@ fn large_images_drawn_small_are_decoded_off_the_frame_and_uploaded_small() {
     assert!(view.animating() && view.settling() && view.media_loading(), "the view asks for another frame");
     let started = std::time::Instant::now();
     let (longest, count) = frames(&mut view, &mut host);
-    eprintln!("12 images of 4,096 px drawn at 10 px: {count} frames in {:?}, the longest {longest:?}", started.elapsed());
+    eprintln!("12 images of {side} px drawn at 10 px: {count} frames in {:?}, the longest {longest:?}", started.elapsed());
     assert_eq!(host.uploads.len(), 12, "{:?}", host.uploads);
     assert!(host.uploads.iter().all(|u| (u.1, u.2) == (10, 10)), "each at the size it is drawn: {:?}", host.uploads);
     assert_eq!(host.images.raster_texture_pixels, 12 * 100);
-    assert_eq!(host.images.raster_decoded_pixels, 12 * 4096 * 4096, "each decoded once");
+    assert_eq!(host.images.raster_decoded_pixels, 12 * u64::from(side) * u64::from(side), "each decoded once");
     assert!(count > 3, "decoded over frames, not in one");
     assert!(!view.media_loading(), "at rest once they are all drawn");
     if !cfg!(debug_assertions) {
