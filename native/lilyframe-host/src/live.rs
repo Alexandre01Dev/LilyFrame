@@ -150,6 +150,7 @@ pub fn recompile_into(
     node_element: &HashMap<usize, i32>,
 ) -> Result<Option<crate::scripts::Dom>, String> {
     live.set_viewport(view.bounds.w as f64, view.bounds.h as f64);
+    live.set_gutters(&view.options.scrollbar);
     let (focused, visible) = view.doc.focused();
     let focused = focused.and_then(|n| crate::scripts::element_of(&view.page, node_element, n));
     let trace = crate::trace::enabled().then(|| (std::time::Instant::now(), crate::trace::private_mb()));
@@ -367,6 +368,15 @@ impl LiveSite {
         if width > 0.0 && height > 0.0 {
             (self.width, self.height) = (width, height);
         }
+    }
+
+    /// The room the window's scrollbar takes beside the page, and a thin bar's (`scrollbar-width: thin`), as the
+    /// scrollbar style the page is shown with leaves it: none for an overlay bar (macOS). The C# host compiles with its
+    /// style's `Gutter` and `Thin().Gutter` alike (LilyFrameDesktop); without this the page kept the default 15 px and
+    /// a centred page sat 7 px left of Edge's with `--scrollbar macos`.
+    pub fn set_gutters(&mut self, style: &crate::scrollbar::ScrollbarStyle) {
+        self.options.scrollbar_width = style.gutter as f64;
+        self.options.thin_scrollbar_width = style.thin_gutter() as f64;
     }
 
     /// The page compiled from its DOM as it is now, as a bundle (in memory): its nodes in their window, the fonts they
