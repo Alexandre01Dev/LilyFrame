@@ -2298,3 +2298,36 @@ fn the_parser_nests_no_deeper_than_blinks_and_a_deep_insertion_comes_in_records_
 // Canvas (toDataURL, toBlob, ImageData, OffscreenCanvas, ImageBitmap, taint, bounds) and WebAssembly.
 #[path = "tests_media.rs"]
 mod media;
+
+#[test]
+fn match_media_reads_math_as_the_compiler_does() {
+    // The audit's counter-check of 2026-11-25, a weak point: matchMedia read no calc() ((min-width: calc(1px)) was false)
+    // where the compiler applies it (f3bb883). As the compiler's media_length: px, em and rem at 16 px, vw and vh the
+    // viewport's (400 by 300 here), calc(), min(), max(), clamp(); a percentage is none, and so the query matches nothing,
+    // `not` or not; 99 levels of parentheses read, 100 not; a hundred thousand at once.
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let queries = [
+        ("(min-width: calc(1px))", true),
+        ("(max-width: calc(399px + 1px))", true),
+        ("(max-width: calc(399px))", false),
+        ("(min-width: calc(50vw))", true),
+        ("(max-width: calc(100vw - 1px))", false),
+        ("(min-width: calc(2em * 12.5))", true),
+        ("(min-width: min(10px, 2em)) and (max-width: max(1px, 25em))", true),
+        ("(max-width: clamp(100px, 50vw, 300px))", false),
+        ("(min-width: calc(1px + 0%))", false),
+        ("not (min-width: calc(1%))", false),
+        ("(min-width: calc(1))", false),
+        ("(min-width: 25em)", true),
+        ("(min-width: 401px)", false),
+    ];
+    for (query, matches) in queries {
+        assert_eq!(w.eval(&format!("matchMedia('{query}').matches")), matches.to_string(), "{query}");
+    }
+    let nested = |n: usize| format!("{}1px{}", "calc(".repeat(n), ")".repeat(n));
+    assert_eq!(w.eval(&format!("matchMedia('(min-width: {})').matches", nested(99))), "true");
+    assert_eq!(w.eval(&format!("matchMedia('(min-width: {})').matches", nested(100))), "false");
+    assert_eq!(w.eval("const n = 100000; matchMedia('(min-width: ' + 'calc('.repeat(n) + '1px' + ')'.repeat(n) + ')').matches"), "false");
+}
