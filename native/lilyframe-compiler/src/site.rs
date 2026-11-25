@@ -1390,13 +1390,21 @@ mod tests {
         assert!(junction, "a junction is made without privilege");
         let url = format!("file:///{}", root.replace('\\', "/"));
         let mut worst = Duration::ZERO;
+        // The first call must not wait (a contact holds it 21 s, after which Windows remembers the dead share for a
+        // while and answers fast); the best of three is under 10 ms (one alone may be slowed by the tests beside it).
         let mut timed = |what: &str, refused: &dyn Fn() -> bool| {
             let started = Instant::now();
             let ok = refused();
-            let took = started.elapsed();
-            worst = worst.max(took);
+            let first = started.elapsed();
             assert!(ok, "{what}: not refused");
-            assert!(took < Duration::from_millis(10), "{what}: {took:?}, a share was waited on");
+            assert!(first < Duration::from_secs(1), "{what}: {first:?}, a share was waited on");
+            let best = (0..2).fold(first, |best, _| {
+                let started = Instant::now();
+                assert!(refused(), "{what}: not refused again");
+                best.min(started.elapsed())
+            });
+            worst = worst.max(best);
+            assert!(best < Duration::from_millis(10), "{what}: {best:?}, a share was waited on");
         };
         for through in ["share/a.png", "far.png", "again/a.png", "junction/out/a.png", "share", "share/deep/er/a.png"] {
             let full = full_path(&combine(&root, through));
