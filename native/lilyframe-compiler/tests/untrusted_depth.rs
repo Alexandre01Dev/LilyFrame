@@ -479,3 +479,25 @@ fn variables_expand_once_and_stop_at_blinks_two_mebibytes() {
         assert_eq!(before(string(MAX_VARIABLE_BYTES + 1)), None);
     });
 }
+
+#[test]
+fn layers_are_kept_by_segment_and_an_empty_segment_drops_the_rule() {
+    // The audit of 2026-11-25, N1-bis: each prefix of a name kept whole as a key cost 50 to 70 times the name (64
+    // segments of 64 KB: 285 MB). Layers are now found by their parent and their segment. A name with an empty segment
+    // is none: Edge 158 drops `@layer a..b` and `@layer .c` (probed), as here.
+    use lilyframe_compiler::ui::UiLength;
+    on_small_stack(|| {
+        let width = |css: String| {
+            let p = compiled(format!(r#"<!DOCTYPE html><style>{css}</style><body><div id="a">x</div>"#));
+            p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("a")).expect("#a").style.width
+        };
+        let ten = UiLength::Points(10.0);
+        assert_ne!(width("@layer a..b { #a { width: 10px } }".into()), ten);
+        assert_ne!(width("@layer .c { #a { width: 10px } }".into()), ten);
+        assert_eq!(width("@layer d.e { #a { width: 10px } }".into()), ten);
+        let long = vec!["a".repeat(64 << 10); 64].join(".");
+        let t = Instant::now();
+        assert_eq!(width(format!("@layer {long}; @layer {long} {{ #a {{ width: 10px }} }}")), ten);
+        assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+    });
+}

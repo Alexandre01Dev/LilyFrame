@@ -67,8 +67,11 @@ pub struct SheetInput {
 #[derive(Clone)]
 struct SheetState {
     entries: usize,
-    layers: HashMap<String, Rc<[i32]>>,
-    child_count: HashMap<String, i32>,
+    /// Each layer's id by its parent's (0: the top) and its own segment of the name: the names' prefixes kept whole as
+    /// keys cost 50 to 70 times a name (audit of 2026-11-25, N1-bis).
+    layer_ids: HashMap<(u32, String), u32>,
+    /// Each layer's path and how many layers it holds, by its id (0: the top, an empty path).
+    layer_paths: Vec<(Rc<[i32]>, i32)>,
     anonymous: i32,
     order: i32,
     unsupported: HashSet<String>,
@@ -101,8 +104,11 @@ pub struct Cascade {
     viewport: Media,
     load: Option<Loader>,
     entries: Vec<Rc<Entry>>,
-    layers: HashMap<String, Rc<[i32]>>,
-    child_count: HashMap<String, i32>,
+    /// Each layer's id by its parent's (0: the top) and its own segment of the name: the names' prefixes kept whole as
+    /// keys cost 50 to 70 times a name (audit of 2026-11-25, N1-bis).
+    layer_ids: HashMap<(u32, String), u32>,
+    /// Each layer's path and how many layers it holds, by its id (0: the top, an empty path).
+    layer_paths: Vec<(Rc<[i32]>, i32)>,
     anonymous: i32,
     order: i32,
     stateful: Option<Rc<RuleIndex>>,
@@ -416,8 +422,8 @@ impl Cascade {
             viewport: media,
             load,
             entries: Vec::new(),
-            layers: HashMap::new(),
-            child_count: HashMap::new(),
+            layer_ids: HashMap::new(),
+            layer_paths: vec![(Rc::from(Vec::new()), 0)],
             anonymous: 0,
             order: 0,
             stateful: None,
@@ -452,8 +458,8 @@ impl Cascade {
         if common > 0 {
             let at = &seed.states[common - 1];
             self.entries = seed.entries[..at.entries].to_vec();
-            self.layers = at.layers.clone();
-            self.child_count = at.child_count.clone();
+            self.layer_ids = at.layer_ids.clone();
+            self.layer_paths = at.layer_paths.clone();
             self.anonymous = at.anonymous;
             self.order = at.order;
             self.unsupported = at.unsupported.clone();
@@ -470,8 +476,8 @@ impl Cascade {
             self.add(&i.css, i.origin, &i.source, i.media.as_deref(), None);
             states.push(SheetState {
                 entries: self.entries.len(),
-                layers: self.layers.clone(),
-                child_count: self.child_count.clone(),
+                layer_ids: self.layer_ids.clone(),
+                layer_paths: self.layer_paths.clone(),
                 anonymous: self.anonymous,
                 order: self.order,
                 unsupported: self.unsupported.clone(),
@@ -861,31 +867,29 @@ impl Cascade {
     // own rules come after its sublayers; rules outside any layer come last.
 
     /// A layer's path, each layer it is in (each prefix of `a.b.c`) registered before it, from the outermost; None for a
-    /// name of more than `MAX_LAYER_SEGMENTS` segments, whose rule is then dropped.
+    /// name of more than `MAX_LAYER_SEGMENTS` segments, or with an empty one (`a..b`: no layer name, as Edge drops its
+    /// rule), whose rule is then dropped. Each layer is found by its parent's id and its segment (`layer_ids`).
     fn register(&mut self, name: &str) -> Option<Rc<[i32]>> {
-        if let Some(existing) = self.layers.get(name) {
-            return Some(existing.clone());
-        }
-        if name.split('.').count() > MAX_LAYER_SEGMENTS {
+        if name.split('.').count() > MAX_LAYER_SEGMENTS || name.split('.').any(str::is_empty) {
             return None;
         }
-        let mut path: Vec<i32> = Vec::new();
-        let (mut parent, mut from) = ("", 0);
-        loop {
-            let dot = name[from..].find('.').map(|d| from + d);
-            let prefix = &name[..dot.unwrap_or(name.len())];
-            if let Some(existing) = self.layers.get(prefix) {
-                path = existing.to_vec();
-            } else {
-                let index = *self.child_count.get(parent).unwrap_or(&0);
-                self.child_count.insert(parent.to_string(), index + 1);
-                path.push(index);
-                self.layers.insert(prefix.to_string(), Rc::from(path.as_slice()));
-            }
-            let Some(dot) = dot else { break };
-            (parent, from) = (prefix, dot + 1);
+        let mut id = 0u32;
+        for segment in name.split('.') {
+            id = match self.layer_ids.get(&(id, segment.to_string())) {
+                Some(&known) => known,
+                None => {
+                    let parent = &mut self.layer_paths[id as usize];
+                    let index = parent.1;
+                    parent.1 += 1;
+                    let path: Rc<[i32]> = parent.0.iter().copied().chain(std::iter::once(index)).collect();
+                    let new = self.layer_paths.len() as u32;
+                    self.layer_paths.push((path, 0));
+                    self.layer_ids.insert((id, segment.to_string()), new);
+                    new
+                }
+            };
         }
-        Some(Rc::from(path))
+        Some(self.layer_paths[id as usize].0.clone())
     }
 
     // Media queries (Media Queries level 4, the parts a static screen answers): true, false, or None when unknown.

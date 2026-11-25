@@ -848,3 +848,44 @@ fn a_page_nested_deeper_than_the_core_lays_out_is_flattened_and_drawn() {
         std::fs::remove_dir_all(&folder).ok();
     }
 }
+
+#[test]
+fn flattening_hides_what_a_display_none_holds_and_refuses_what_it_would_unclip() {
+    // The audit of 2026-11-25's decision (N6): past the core's depth a node flattened beside an element display: none is
+    // not shown; one flattened beside an element whose clip, opacity, filter, transform or position it would lose makes
+    // the page refused, with why, instead of shown otherwise than Edge shows it.
+    if !std::path::Path::new(ARIAL).exists() {
+        return;
+    }
+    let open = |style: &str| {
+        let folder = std::env::temp_dir().join(format!("lilyframe-host-flat-{}-{}", std::process::id(), style.len()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut html = String::from("<!DOCTYPE html><body>");
+        for k in 1..=200 {
+            html.push_str(if k == 150 { "<div class=x>" } else { "<div>" });
+            if k == 140 {
+                html.push_str("seen");
+            }
+        }
+        html.push_str("SECRET");
+        html.push_str(&"</div>".repeat(200));
+        std::fs::write(folder.join("index.html"), format!("<style>.x {{ {style} }}</style>{html}")).unwrap();
+        let opened = lilyframe_host::open_site(folder.to_str().unwrap(), "index.html", 400.0, 300.0, Some(options()));
+        std::fs::remove_dir_all(&folder).ok();
+        opened
+    };
+    let glyphs = |mut opened: lilyframe_host::Opened| {
+        let mut list = DrawList::new();
+        opened.view.frame(&mut FakeHost::default(), &mut list, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap();
+        list.items.iter().filter(|i| i.kind == ItemKind::Glyph).count()
+    };
+    // "seen" (4) and "SECRET" (6); under display: none only "seen".
+    assert_eq!(glyphs(open("color: black").unwrap()), 10);
+    assert_eq!(glyphs(open("display: none").unwrap()), 4);
+    // A relative element its insets do not move is no containing block the flattening loses (as the anonymous boxes).
+    assert_eq!(glyphs(open("position: relative").unwrap()), 10);
+    for style in ["overflow: hidden; height: 0", "opacity: 0", "filter: opacity(0)", "transform: translateX(-9999px)", "position: relative; left: -9999px"] {
+        let refused = open(style).err().unwrap_or_else(|| panic!("{style}: shown"));
+        assert!(refused.contains("deeper than the core lays out"), "{style}: {refused}");
+    }
+}

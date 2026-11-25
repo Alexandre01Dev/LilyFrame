@@ -116,7 +116,12 @@ impl LiveStates {
         let was: Vec<Option<usize>> = order.iter().map(|n| old_index.get(n).map(|&p| p as usize)).collect();
         // No deeper than the core lays out: the places the bundle's NODE section gives (record::core_parents), not the
         // compiled tree's, past the core's depth (audit of 2026-11-25, D2 and N4: a script's subtree 723 deep was refused).
-        let parents: Vec<Option<usize>> = lilyframe_compiler::record::core_parents(&self.page.tree, &order, &index)
+        let (parents, refused) = lilyframe_compiler::record::core_tree(&self.page.tree, &order, &index);
+        // One it could not (N6): compiled again, which says why.
+        if refused.is_some() {
+            return Err("the page nests deeper than the core lays out under an element whose effect flattening would lose");
+        }
+        let parents: Vec<Option<usize>> = parents
             .into_iter()
             .map(|p| usize::try_from(p).ok())
             .collect();
@@ -436,6 +441,10 @@ impl LiveSite {
         let Some(root) = viewport_root_in(&mut page, canvas, no_scrolling) else {
             return Err(format!("the page is not compiled: {}", page.unsupported.join("; ")));
         };
+        // A tree the core could not be handed flattened (audit of 2026-11-25, N6): the page is not shown, and why.
+        if let Some(why) = lilyframe_compiler::record::core_refusal(&page.tree, root) {
+            return Err(why);
+        }
         let section = node_section(&page.tree, root);
         let nodes = read_nodes(&section);
         let order = page.tree.descendants_and_self(root);
