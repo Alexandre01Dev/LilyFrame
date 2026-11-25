@@ -226,7 +226,8 @@ pub fn multicol_of(c: &Computed) -> Option<UiMulticol> {
         m.flags |= c.multicol_flags & multicol_flags::FILL_AUTO;
         m.rule_style = c.column_rule_style;
         if !matches!(c.column_rule_style, column_rule::NONE | column_rule::HIDDEN) {
-            m.rule_width = c.column_rule_width;
+            // Rounded as a line width (security audit N2: a rule 0.01 px wide was dotted at that pitch).
+            m.rule_width = super::build::line_width(c.column_rule_width);
             m.rule_rgba = super::paint::fade(c.column_rule_color.unwrap_or(c.color), if c.visible { c.group_opacity() } else { 0.0 });
         }
     }

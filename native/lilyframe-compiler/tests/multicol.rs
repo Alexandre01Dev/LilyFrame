@@ -201,3 +201,15 @@ fn the_record_is_laid_out_as_the_c_header_says() {
         assert_eq!(column_rule::of(&name.to_lowercase()), Some(style));
     }
 }
+
+#[test]
+fn a_rules_width_is_rounded_as_a_line_width() {
+    // Security audit N2: a width under a pixel is a pixel, others whole pixels rounded down (Blink's ClampLineWidth).
+    let p = page(
+        "#a { columns: 2; column-rule: 1e-30px dotted red } #b { columns: 2; column-rule: 0.01px dashed red } #c { columns: 2; column-rule: 2.5px solid red }",
+        "<div id=a>a</div><div id=b>b</div><div id=c>c</div>",
+    );
+    assert_eq!(multicol(&p, "a").rule_width, 1.0);
+    assert_eq!(multicol(&p, "b").rule_width, 1.0);
+    assert_eq!(multicol(&p, "c").rule_width, 2.0);
+}

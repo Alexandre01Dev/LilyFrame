@@ -117,3 +117,19 @@ fn a_dotted_rule_as_tall_as_a_huge_container_draws_what_shows() {
     assert!(red > 50 && red < 1_000, "{red} dots");
     assert!(list.items.len() < 50_000 && took.as_millis() < 500, "{} rectangles, {took:?}", list.items.len());
 }
+
+#[test]
+fn a_frame_of_many_rules_draws_a_bounded_number_of_dashes() {
+    // Security audit N2: 2,000 dotted rules 0.01 px wide under rotate(1deg) drew 16.4 million dots a frame. Rounded to a
+    // pixel by the compiler, and a frame draws at most DASHES_PER_FRAME dashes.
+    let rules: String = (0..2000)
+        .map(|_| r#"<div style="columns: 2; column-rule: 0.01px dotted rgb(255, 0, 0); width: 40px"><div style="height: 3000px"></div><div style="height: 3000px"></div></div>"#)
+        .collect();
+    let page = format!(r#"<!doctype html><html><body style="margin: 0"><div style="transform: rotate(1deg)">{rules}</div></body></html>"#);
+    let Some(mut view) = open(&page, "many-rules", 800.0) else { return };
+    let started = std::time::Instant::now();
+    let list = draw(&mut view, 800.0);
+    let took = started.elapsed();
+    eprintln!("2,000 rules, rotated: {} rectangles, {took:?}", list.items.len());
+    assert!(list.items.len() < 500_000 && took.as_millis() < 2_000, "{} rectangles, {took:?}", list.items.len());
+}
