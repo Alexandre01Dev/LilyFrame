@@ -1164,12 +1164,33 @@ fn security_tls_validation_refuses_a_self_signed_certificate() {
 
 #[test]
 fn security_a_world_has_a_bounded_number_of_requests_at_once() {
-    let s = server();
-    let raw = Raw::new(&format!(r#"{{"net":{{"allow":["http://127.0.0.1:{}"],"maxRequests":3}}}}"#, s.port));
-    let slow = format!("{{\"url\":\"http://127.0.0.1:{}/slow-head\",\"method\":\"GET\"}}\n", s.port);
+    // A server of its own that counts the requests it holds (their heads read, no answer for 3 s).
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let held = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let h2 = held.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let held = h2.clone();
+            thread::spawn(move || {
+                let mut s = stream;
+                if read_request(&mut s).is_some() {
+                    held.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    thread::sleep(Duration::from_millis(3000));
+                }
+            });
+        }
+    });
+    let raw = Raw::new(&format!(r#"{{"net":{{"allow":["http://127.0.0.1:{port}"],"maxRequests":3}}}}"#));
+    let slow = format!("{{\"url\":\"http://127.0.0.1:{port}/slow-head\",\"method\":\"GET\"}}\n");
     let ids: Vec<String> = (0..3).map(|_| raw.op("net.fetch", &slow).unwrap()).collect();
     assert!(raw.op("net.fetch", &slow).unwrap_err().contains("maxRequests"));
-    // Aborted, their threads may still be ending: they count until they do.
+    // Once the three wait in WinHTTP for their heads (the server holds them), aborted: their threads end only when
+    // their calls are interrupted, after the grace, and count until they do.
+    let started = Instant::now();
+    while held.load(std::sync::atomic::Ordering::SeqCst) < 3 && started.elapsed() < Duration::from_secs(10) {
+        thread::sleep(Duration::from_millis(5));
+    }
     for id in &ids {
         raw.op("net.abort", id).unwrap();
     }
