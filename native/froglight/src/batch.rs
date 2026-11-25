@@ -3,7 +3,8 @@
 //! until it has settled exactly as `--capture` does, then compares the picture with Edge's and the C# host's on the
 //! spot: no process started per shot (3 s of start-up each), no PNG written and read again.
 //!
-//! The plan: one shot a line, tab-separated: name, shot number, bundle, scroll, Edge's picture, the C# host's picture
+//! The plan: one shot a line, tab-separated: name, shot number, bundle (or a picture another host took, .bmp or .png:
+//! compared in place of FrogLight's), scroll, Edge's picture, the C# host's picture
 //! (PNG or BMP; `-` for none), where to keep FrogLight's picture (`-`: not kept), and optionally the page's site folder (its iframes' pages,
 //! as `--site`; never the folder the bundle names). Each shot prints a line:
 //! `RESULT name shot fl_vs_edge cs_vs_edge fl_vs_cs ms frames` (the share of pixels within 8 on every channel, in %), or
@@ -137,7 +138,12 @@ pub fn run(args: Args, plan_path: &str) -> Result<(), String> {
     let scratch = scratch.to_string_lossy().into_owned();
     for shot in &shots {
         let clock = Instant::now();
-        let result = capture(e, window, fbo, (fb_w, fb_h), scale, &args, &options, &mut host, &mut renderer, &mut list, shot, &scratch);
+        let picture = [".bmp", ".png"].iter().any(|x| shot.bundle.to_ascii_lowercase().ends_with(x));
+        let result = if picture {
+            diff::read(&shot.bundle).map(|p| (p, 0))
+        } else {
+            capture(e, window, fbo, (fb_w, fb_h), scale, &args, &options, &mut host, &mut renderer, &mut list, shot, &scratch)
+        };
         // What the page uploaded, let go of.
         for t in host.textures.drain().map(|(_, t)| t).chain(host.images.take_textures()) {
             unsafe { (e.texture_delete)(t, window) };
