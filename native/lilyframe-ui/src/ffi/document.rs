@@ -130,7 +130,11 @@ pub use pointer::{
 /// beside the style it sets) and `lf_ui_op` ends with an `lf_ui_math` (64 bytes, `lf_ui_op` 1088): a MathML box's
 /// kind (`LF_UI_MATH_*`), flags and fourteen float parameters in points, set by an INSERT or a PATCH with
 /// `LF_UI_EXTRA_MATH` (zero otherwise). The style is unchanged (936 bytes).
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 42;
+/// Version 43: a transformation equal to the identity is a transformation (`transform: scale(1)` is a stacking
+/// context and contains absolute and fixed boxes); only all zero is none. The style's word at 684 (reserved since
+/// version 16) is `paint_flags` (`LF_UI_PAINT_FLAG_*`), under `LF_UI_FIELD_RGBA`: `LF_UI_PAINT_FLAG_OUTLINE` gives the
+/// node an `LF_UI_PAINT_OUTLINE` command (9) at its place in the paint order. No structure changes.
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 43;
 
 /// `LF_UI_MATH_*`: a MathML box's layout (0 is none: only with `LF_UI_EXTRA_MATH` unset).
 const MATH_KINDS: [MathKind; 16] = [
@@ -339,6 +343,10 @@ const PAINT_POP_CLIP: u32 = 6;
 /// bottom left; `e f` in `rect.x`, `rect.y`), and popped.
 const PAINT_PUSH_TRANSFORM: u32 = 7;
 const PAINT_POP_TRANSFORM: u32 = 8;
+/// Document ABI 43: a node's outline, where Chromium paints it; `rect` is its border box, the host draws the ring.
+const PAINT_OUTLINE: u32 = 9;
+/// `LF_UI_PAINT_FLAG_OUTLINE` (document ABI 43), in the style's `paint_flags`: the node has an outline.
+pub(crate) const PAINT_FLAG_OUTLINE: u32 = 1;
 
 /// `lf_ui_node_id`: all-zero means "no node".
 #[repr(C)]
@@ -494,7 +502,8 @@ pub struct RawStyle {
     pub grid_auto_rows_length: u32,
     /// `LF_UI_GRID_FLOW_ROW` or `_COLUMN`, `_DENSE` or-ed.
     pub grid_auto_flow: u32,
-    pub grid_reserved: u32,
+    /// `LF_UI_PAINT_FLAG_*` bits (document ABI 43), under `LF_UI_FIELD_RGBA`: `PAINT_FLAG_OUTLINE`.
+    pub paint_flags: u32,
     /// A grid item's `grid-row-start`, `-end`, `grid-column-start`, `-end`.
     pub grid_row_start: RawGridLine,
     pub grid_row_end: RawGridLine,
@@ -1431,6 +1440,12 @@ fn raw_paint(command: PaintCommand) -> RawPaintCommand {
             node: raw_id(Some(node)),
             ..RawPaintCommand::default()
         },
+        PaintCommand::Outline { node, rect: area } => RawPaintCommand {
+            kind: PAINT_OUTLINE,
+            node: raw_id(Some(node)),
+            rect: rect(area),
+            ..RawPaintCommand::default()
+        },
     }
 }
 
@@ -1760,9 +1775,6 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             && raw.row_span == 0
             && grid(raw) == Some((GridStyle::DEFAULT, None))
     );
-    if raw.grid_reserved != 0 {
-        return None;
-    }
     field!(
         fields::DIRECTION,
         layout.direction = direction(raw.direction)?,
@@ -1836,7 +1848,14 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
         raw.box_sizing == 0
     );
     field!(fields::ORDER, layout.order = raw.order, raw.order == 0);
-    field!(fields::RGBA, style.rgba = raw.rgba, raw.rgba == 0);
+    field!(
+        fields::RGBA,
+        {
+            style.rgba = raw.rgba;
+            style.outline = paint_flags(raw.paint_flags)?;
+        },
+        raw.rgba == 0 && raw.paint_flags == 0
+    );
     let layout = &mut style.layout;
     field!(
         fields::GROW,
@@ -2906,7 +2925,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         } else {
             0
         },
-        grid_reserved: 0,
+        paint_flags: if style.outline { PAINT_FLAG_OUTLINE } else { 0 },
         grid_row_start: raw_grid_line(layout.grid.row_start, grid_parts[grid_part::ROW_START]),
         grid_row_end: raw_grid_line(layout.grid.row_end, grid_parts[grid_part::ROW_END]),
         grid_column_start: raw_grid_line(
@@ -2957,7 +2976,8 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
     }
 }
 
-/// A style's transformation (document ABI 36): `None` when it is not finite; all zero or the identity is none.
+/// A style's transformation (document ABI 36): `None` when it is not finite; all zero is none. The identity is a
+/// transformation (document ABI 43; before, it was none too).
 fn transform(raw: &[f64; 10]) -> Option<Option<crate::retained::Transform>> {
     if raw.iter().all(|value| value.to_bits() == 0) {
         return Some(None);
@@ -2978,7 +2998,12 @@ fn transform(raw: &[f64; 10]) -> Option<Option<crate::retained::Transform>> {
         eh,
         fh,
     };
-    Some((transform != crate::retained::Transform::IDENTITY).then_some(transform))
+    Some(Some(transform))
+}
+
+/// `LF_UI_PAINT_FLAG_*` bits (document ABI 43): whether the box has an outline; `None` for an unknown bit.
+fn paint_flags(raw: u32) -> Option<bool> {
+    (raw & !PAINT_FLAG_OUTLINE == 0).then_some(raw & PAINT_FLAG_OUTLINE != 0)
 }
 
 /// `LF_UI_CONTAIN_*` bits: any of the two.

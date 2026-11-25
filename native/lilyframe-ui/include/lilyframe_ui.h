@@ -384,10 +384,22 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * bytes): a MathML box's kind (LF_UI_MATH_*), LF_UI_MATH_FLAG_* flags and fourteen float parameters in
  * points, which the host resolved from the font's OpenType MATH table (it is all zero without
  * LF_UI_EXTRA_MATH). lf_ui_style is unchanged (936 bytes). Document ABIs 1 to 41 are refused.
+ * Document ABI 43: a transform equal to the identity is a transformation (CSS transform: scale(1) or
+ * translate(0) makes a stacking context and contains absolute and fixed boxes, as Chromium); only all
+ * zero is none. The style's reserved word at 684 is paint_flags (LF_UI_PAINT_FLAG_*, under
+ * LF_UI_FIELD_RGBA, paint only): a node with LF_UI_PAINT_FLAG_OUTLINE (CSS outline-style not none, or
+ * auto) gets an LF_UI_PAINT_OUTLINE command (9: node, rect its border box; the host draws the ring with
+ * its width, style, colour and offset) where Chromium paints it: a float, an atomic inline or a flex or
+ * grid item gives its in-flow descendants' outlines, then its own, right after what is painted inside
+ * it; the other in-flow boxes' come after all of their stacking context's in-flow boxes, in tree order,
+ * then the context's own (a positioned box's after the in-flow boxes inside it), before the positioned
+ * boxes and the contexts of z-index 0 and above. An outline is clipped by its ancestors' clips, not by
+ * its own box's (which is popped around it and pushed again). No structure changes. Document ABIs 1 to
+ * 42 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 42u
+#define LF_UI_DOCUMENT_ABI_VERSION 43u
 #define LF_UI_MAX_OPERATIONS 10000u
 /* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
 #define LF_UI_DOCUMENT_MAX_NODES 1048576u
@@ -898,7 +910,7 @@ typedef struct lf_ui_style {
     uint32_t grid_auto_rows_offset;        /* offset 672 */
     uint32_t grid_auto_rows_length;        /* offset 676 */
     uint32_t grid_auto_flow;               /* offset 680: LF_UI_GRID_FLOW_* */
-    uint32_t grid_reserved;                /* offset 684: zero */
+    uint32_t paint_flags;                  /* offset 684: RGBA (ABI 43): LF_UI_PAINT_FLAG_* */
     lf_ui_grid_line grid_row_start;        /* offset 688: a grid item's lines */
     lf_ui_grid_line grid_row_end;          /* offset 704 */
     lf_ui_grid_line grid_column_start;     /* offset 720 */
@@ -919,7 +931,8 @@ typedef struct lf_ui_style {
     uint32_t line_clamp;        /* offset 788: lines, 0 for none (ABI 32, FIELD_DISPLAY) */
     lf_ui_length contain_intrinsic_width;  /* offset 792: POINTS, or AUTO for none */
     lf_ui_length contain_intrinsic_height; /* offset 808 */
-    double transform[10];       /* offset 824: a b c d e f ew fw eh fh (ABI 37, FIELD_POSITION); zero for none */
+    double transform[10];       /* offset 824: a b c d e f ew fw eh fh (ABI 37, FIELD_POSITION); zero for none
+                                   (ABI 43: the identity is a transformation) */
     /* ABI 38, FIELD_CONTENT */
     lf_ui_length text_indent;   /* offset 904: a block container's text-indent: AUTO for none, POINTS or PERCENT */
     double word_spacing;        /* offset 920: TEXT: added after each space and no-break space, any sign */
@@ -1561,6 +1574,9 @@ uint32_t lf_ui_text_measure(const lf_ui_text_font *font, const uint8_t *text, ui
 #define LF_UI_PAINT_POP_CLIP 6u
 #define LF_UI_PAINT_PUSH_TRANSFORM 7u  /* ABI 37: a b c d in radii, e f in rect.x, rect.y */
 #define LF_UI_PAINT_POP_TRANSFORM 8u
+#define LF_UI_PAINT_OUTLINE 9u         /* ABI 43: a node's outline, rect its border box */
+/* lf_ui_style.paint_flags (document ABI 43, under LF_UI_FIELD_RGBA) */
+#define LF_UI_PAINT_FLAG_OUTLINE (1u << 0)
 
 typedef struct lf_ui_paint_rect {
     float x;                /* offset 0 */
