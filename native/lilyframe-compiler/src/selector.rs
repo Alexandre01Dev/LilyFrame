@@ -465,6 +465,94 @@ pub fn is_state(name: &str) -> bool {
     matches!(name, "hover" | "active" | "focus" | "focus-visible" | "focus-within")
 }
 
+/// The pseudo-class a relative selector of `:has()` starts with, matching only the element `:has()` is on (`HAS_ANCHOR`);
+/// no author's selector can name it.
+const HAS_ANCHOR_NAME: &str = "-lily-has-anchor";
+
+/// How many elements one compilation, or one restyling pass, tries for `:has()` in all: past it `:has()` is unknown
+/// again, as it was before it was evaluated. Each `:has()` looks under its element (and after it, with a sibling
+/// combinator), so a page of nested elements each asking one is quadratic. The C# CssSelector.MaxHasCandidates.
+pub const MAX_HAS_CANDIDATES: u32 = 1_000_000;
+
+thread_local! {
+    /// The element the `:has()` being matched is on.
+    static HAS_ANCHOR: std::cell::Cell<Option<ElementId>> = const { std::cell::Cell::new(None) };
+    /// What `:has()` has tried so far (`MAX_HAS_CANDIDATES`).
+    static HAS_TRIED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// A compilation's or a restyling pass's start: its own `MAX_HAS_CANDIDATES`.
+pub fn start_has_budget() {
+    HAS_TRIED.with(|t| t.set(0));
+}
+
+/// `:has(list)` on `element` (Selectors 4 §4.5): some element its relative selectors reach from it matches; each tried
+/// as the selector anchored to `element`, among its descendants and, with a sibling combinator, the siblings after it
+/// and theirs. Unknown past `MAX_HAS_CANDIDATES`, or for a list naming a state (kept empty).
+fn match_has(dom: &Dom, list: &SelectorList, element: ElementId, unknown: &mut Option<String>) -> Match {
+    if list.selectors.is_empty() {
+        if unknown.is_none() {
+            *unknown = Some(":has()".into());
+        }
+        return Match::Unknown;
+    }
+    // Past the budget, at once (not after listing what is under it).
+    if HAS_TRIED.with(|t| t.get()) >= MAX_HAS_CANDIDATES {
+        if unknown.is_none() {
+            *unknown = Some(":has() past its budget".into());
+        }
+        return Match::Unknown;
+    }
+    let outer = HAS_ANCHOR.with(|a| a.replace(Some(element)));
+    let mut result = Match::No;
+    'all: for complex in &list.selectors {
+        let mut candidates = dom.descendants_and_self(element);
+        candidates.remove(0);
+        if complex.combinators.iter().any(|&c| c == b'+' || c == b'~') {
+            for sibling in dom.next_elements(element) {
+                candidates.extend(dom.descendants_and_self(sibling));
+            }
+        }
+        for candidate in candidates {
+            if dom[candidate].is_text() {
+                continue;
+            }
+            let tried = HAS_TRIED.with(|t| {
+                let n = t.get();
+                t.set(n.saturating_add(1));
+                n
+            });
+            if tried >= MAX_HAS_CANDIDATES {
+                if unknown.is_none() {
+                    *unknown = Some(":has() past its budget".into());
+                }
+                result = Match::Unknown;
+                break 'all;
+            }
+            match matches(dom, complex, candidate, unknown) {
+                Match::Yes => {
+                    result = Match::Yes;
+                    break 'all;
+                }
+                Match::Unknown => result = Match::Unknown,
+                Match::No => {}
+            }
+        }
+    }
+    HAS_ANCHOR.with(|a| a.set(outer));
+    result
+}
+
+/// Whether `selector` has a `:has()` anywhere (none may be in another).
+fn uses_has(selector: &Complex) -> bool {
+    selector.compounds.iter().any(|compound| {
+        compound.parts.iter().any(|part| match part {
+            Simple::Pseudo(p) => p.name == "has" || p.selectors.as_ref().is_some_and(|l| l.selectors.iter().any(uses_has)),
+            _ => false,
+        })
+    })
+}
+
 /// Whether `selector` names a state of the pointer or the focus anywhere, in `:is()` and `:not()` too.
 pub fn uses_state(selector: &Complex) -> bool {
     selector.compounds.iter().any(|compound| {
@@ -590,12 +678,8 @@ fn match_pseudo(dom: &Dom, pseudo: &PseudoClass, element: ElementId, unknown: &m
             Match::Unknown => Match::Unknown,
         },
         "is" | "where" | "matches" => match_list(dom, pseudo.selectors.as_ref().unwrap(), element, unknown),
-        "has" => {
-            if unknown.is_none() {
-                *unknown = Some(":has()".into());
-            }
-            Match::Unknown
-        }
+        "has" => match_has(dom, pseudo.selectors.as_ref().unwrap(), element, unknown),
+        HAS_ANCHOR_NAME => of(HAS_ANCHOR.with(|a| a.get()) == Some(element)),
         "link" | "any-link" | "-webkit-any-link" => of((tag == "a" || tag == "area") && e.has_attr("href")),
         "defined" => Match::Yes,
         "checked" => of((tag == "input" && e.has_attr("checked")) || (tag == "option" && e.has_attr("selected"))),
@@ -726,7 +810,7 @@ fn compound_specificity(compound: &Compound) -> Specificity {
                 Simple::Type(n) if &**n == "*" => Specificity::default(),
                 Simple::Type(_) => Specificity::new(0, 0, 1),
                 Simple::Id(_) => Specificity::new(1, 0, 0),
-                Simple::Pseudo(p) if p.name == "where" => Specificity::default(),
+                Simple::Pseudo(p) if p.name == "where" || p.name == HAS_ANCHOR_NAME => Specificity::default(),
                 Simple::Pseudo(p) if matches!(p.name.as_str(), "not" | "is" | "matches" | "has") => {
                     max_of(p.selectors.as_ref().unwrap())
                 }
@@ -857,8 +941,45 @@ fn parse_pseudo_class(name: &str, argument: Option<String>) -> Result<PseudoClas
         return invalid(format!("unknown pseudo-class :{name}()"));
     }
     match name {
-        // Relative selectors, not evaluated yet: whatever depends on them is unknown.
-        "has" => Ok(pc(Some(SelectorList::default()), None, argument)),
+        // Relative selectors (Selectors 4 §4.5): each its leading combinator (a descendant's when none) and the rest,
+        // anchored to the element :has() is on (HAS_ANCHOR_NAME). Unforgiving; no :has() in another and no pseudo-element
+        // in it (invalid in Blink). One naming a state of the pointer or the focus stays unknown, as all were: a state's
+        // restyle does not look above the element it changes.
+        "has" => {
+            let mut list = SelectorList::default();
+            let mut states = false;
+            for part in split_top_level(&argument, b',') {
+                let part = part.trim();
+                let (lead, rest) = match part.as_bytes().first() {
+                    Some(&c @ (b'>' | b'+' | b'~')) => (c, part[1..].trim_start()),
+                    _ => (b' ', part),
+                };
+                let inner = match parse(rest, false) {
+                    Ok(inner) => inner,
+                    Err(ParseError::Invalid(why)) => return invalid(format!(":has({argument}): {why}")),
+                    Err(other) => return Err(other),
+                };
+                for complex in inner.selectors {
+                    if uses_has(&complex) || complex.pseudo_element().is_some() {
+                        return invalid(format!(":has({argument}): a :has() or a pseudo-element in it"));
+                    }
+                    states |= uses_state(&complex);
+                    let anchor = Compound {
+                        parts: vec![Simple::Pseudo(Box::new(PseudoClass { name: HAS_ANCHOR_NAME.to_string(), selectors: None, nth: None, argument: String::new() }))].into_boxed_slice(),
+                        pseudo_element: None,
+                    };
+                    list.selectors.push(Complex {
+                        compounds: std::iter::once(anchor).chain(complex.compounds.iter().cloned()).collect(),
+                        combinators: std::iter::once(lead).chain(complex.combinators.iter().copied()).collect(),
+                        specificity: complex.specificity,
+                    });
+                }
+            }
+            if list.selectors.is_empty() {
+                return invalid(":has() without a selector");
+            }
+            Ok(pc(Some(if states { SelectorList::default() } else { list }), None, argument))
+        }
         "not" | "is" | "where" | "matches" => {
             let forgiving = name != "not";
             let list = match parse(&argument, forgiving) {
@@ -1199,7 +1320,10 @@ mod tests {
         assert_eq!(matches_on(html, ":lang(fr)", "b"), Match::Yes);
         assert_eq!(matches_on(html, "[data-k=va i]:last-child", "c"), Match::Yes);
         assert_eq!(matches_on(html, "li:not(.x) ~ li", "c"), Match::Yes);
-        assert_eq!(matches_on(html, "li:has(b)", "c"), Match::Unknown);
+        // :has() is evaluated (the audit's diagnosis of VsCompiled's edges): none under #c, a later sibling of #a.
+        assert_eq!(matches_on(html, "li:has(b)", "c"), Match::No);
+        assert_eq!(matches_on(html, "li:has(~ [lang])", "a"), Match::Yes);
+        assert_eq!(matches_on(html, "li:has(:hover)", "a"), Match::Unknown);
         assert_eq!(matches_on(html, "li:nth-last-child(-n+2)", "a"), Match::No);
         assert_eq!(an_plus_b(" -2n + 3 "), Some((-2, 3)));
         assert_eq!(an_plus_b("n- 1"), Some((1, -1)));

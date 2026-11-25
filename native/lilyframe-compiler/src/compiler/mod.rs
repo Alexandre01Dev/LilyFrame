@@ -370,6 +370,7 @@ pub struct Compilation {
 
 impl Compilation {
     pub fn new(options: CompileOptions, dom: Dom) -> Compilation {
+        crate::selector::start_has_budget();
         let mut options = options;
         let dark = options.color_scheme_dark.unwrap_or_else(crate::site::platform_dark);
         let media = Media { width: options.viewport_width, height: options.viewport_height, dark, scripting: options.scripting };

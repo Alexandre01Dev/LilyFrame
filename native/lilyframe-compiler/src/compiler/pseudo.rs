@@ -101,6 +101,9 @@ impl Compilation {
         node.app_region = p.app_region;
         // Its mix-blend-mode, as an element's (a duotone's tint: ::after { background: ...; mix-blend-mode: multiply }).
         node.blend = p.mix_blend;
+        // Its clip-path, as an element's: VsCompiled's active tab draws its shoulder as an ::after whose shadow
+        // clip-path: inset(0) cuts (it spread square past it).
+        node.clip_path = p.clip_path.as_deref().cloned().map(Box::new);
         let node = self.tree.add_node(node);
         // Its url() images among its text, each a box of its natural size on the baseline (Chromium's anonymous image;
         // the C# host's 72060ac9).

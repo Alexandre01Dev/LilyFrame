@@ -190,6 +190,10 @@ impl Compilation {
             match self.substitute(&value, &c.custom, 0) {
                 // Invalid at computed-value time: the property is unset.
                 None => value = "unset".into(),
+                // A CSS-wide keyword is a value alone: beside others (`var(--absent, unset) solid 1px`) invalid at
+                // computed-value time too, the property unset whatever it is, a paint one as well (VsCompiled's panel
+                // tabs drew a 1 px outline in currentColor that Edge does not draw).
+                Some(result) if wide_keyword_among_others(&result) => value = "unset".into(),
                 Some(result) => {
                     value = result;
                     substituted = true;
@@ -1196,6 +1200,15 @@ pub fn environment(name: &str, area: Option<super::TitlebarArea>, viewport_width
         }
         _ => None,
     }
+}
+
+/// Whether `value` holds a CSS-wide keyword (inherit, initial, unset, revert, revert-layer) beside other tokens: as a
+/// value substituted, invalid at computed-value time (CSS Variables 1 §3, CSS Cascade 5 §7.3: a CSS-wide keyword is a
+/// whole value). The C# HtmlCssCompiler.WideKeywordAmongOthers.
+pub(crate) fn wide_keyword_among_others(value: &str) -> bool {
+    let lower = lower_invariant(value);
+    let tokens: Vec<&str> = lower.split(|c: char| c.is_whitespace() || c == ',' || c == '/').filter(|t| !t.is_empty()).collect();
+    tokens.len() > 1 && tokens.iter().any(|t| crate::validity::WIDE_KEYWORDS.contains(t))
 }
 
 /// Replaces every `var(--name, fallback)` and `env(name, fallback)` (the variables of a window with no title bar
