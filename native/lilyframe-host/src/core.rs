@@ -58,6 +58,9 @@ pub const PAINT_COLUMN_RULE: u32 = 10;
 pub const PAINT_OUTLINE: u32 = 9;
 /// `LF_UI_PAINT_FLAG_OUTLINE` (document ABI 43), in the style's `paint_flags` (684).
 pub const PAINT_FLAG_OUTLINE: u32 = 1;
+/// `LF_UI_PAINT_FLAG_STACKING_CONTEXT` (document ABI 45): a stacking context the core does not see (`isolation`, ...),
+/// which the compilers mark.
+pub const PAINT_FLAG_STACKING_CONTEXT: u32 = 2;
 
 pub const KEY_FOCUS_NEXT: u32 = 4;
 pub const KEY_FOCUS_PREVIOUS: u32 = 5;

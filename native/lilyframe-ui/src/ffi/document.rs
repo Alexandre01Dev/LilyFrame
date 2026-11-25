@@ -145,7 +145,8 @@ pub use pointer::{
 /// `baseline_flags` (940, `LF_UI_BASELINE_*`: an inline-level box's baseline whatever its overflow, and the edge one is
 /// synthesized from without one, as the user agent's style of Blink's buttons sets them), under
 /// `LF_UI_FIELD_DISPLAY` (`lf_ui_style` 944 bytes, `lf_ui_op` 1128: `semantics` 1024, `extras` 1028, `math`
-/// 1032, `multicol` 1096).
+/// 1032, `multicol` 1096). `paint_flags` gains `LF_UI_PAINT_FLAG_STACKING_CONTEXT` (2, under `LF_UI_FIELD_RGBA`): the
+/// node is a stacking context the core does not see (`isolation`, opacity, a filter...); and a sticky box is one.
 pub(crate) const DOCUMENT_ABI_VERSION: u32 = 45;
 
 /// `LF_UI_MATH_*`: a MathML box's layout (0 is none: only with `LF_UI_EXTRA_MATH` unset).
@@ -408,6 +409,9 @@ const PAINT_OUTLINE: u32 = 9;
 const PAINT_COLUMN_RULE: u32 = 10;
 /// `LF_UI_PAINT_FLAG_OUTLINE` (document ABI 43), in the style's `paint_flags`: the node has an outline.
 pub(crate) const PAINT_FLAG_OUTLINE: u32 = 1;
+/// `LF_UI_PAINT_FLAG_STACKING_CONTEXT` (document ABI 45): the node is a stacking context for a reason the core does
+/// not see (`retained::Style::stacking_context`).
+pub(crate) const PAINT_FLAG_STACKING_CONTEXT: u32 = 2;
 /// The style's `baseline_flags` (document ABI 45, `flex::InlineBaseline`): `LF_UI_BASELINE_IGNORES_OVERFLOW`, and in
 /// bits 1 and 2 `LF_UI_BASELINE_EDGE_*` (margin 0, border, content; 3 is malformed).
 pub(crate) const BASELINE_IGNORES_OVERFLOW: u32 = 1;
@@ -1997,7 +2001,7 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
         fields::RGBA,
         {
             style.rgba = raw.rgba;
-            style.outline = paint_flags(raw.paint_flags)?;
+            (style.outline, style.stacking_context) = paint_flags(raw.paint_flags)?;
         },
         raw.rgba == 0 && raw.paint_flags == 0
     );
@@ -3070,7 +3074,8 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         } else {
             0
         },
-        paint_flags: if style.outline { PAINT_FLAG_OUTLINE } else { 0 },
+        paint_flags: if style.outline { PAINT_FLAG_OUTLINE } else { 0 }
+            | if style.stacking_context { PAINT_FLAG_STACKING_CONTEXT } else { 0 },
         grid_row_start: raw_grid_line(layout.grid.row_start, grid_parts[grid_part::ROW_START]),
         grid_row_end: raw_grid_line(layout.grid.row_end, grid_parts[grid_part::ROW_END]),
         grid_column_start: raw_grid_line(
@@ -3149,9 +3154,11 @@ fn transform(raw: &[f64; 10]) -> Option<Option<crate::retained::Transform>> {
     Some(Some(transform))
 }
 
-/// `LF_UI_PAINT_FLAG_*` bits (document ABI 43): whether the box has an outline; `None` for an unknown bit.
-fn paint_flags(raw: u32) -> Option<bool> {
-    (raw & !PAINT_FLAG_OUTLINE == 0).then_some(raw & PAINT_FLAG_OUTLINE != 0)
+/// `LF_UI_PAINT_FLAG_*` bits (document ABIs 43 and 45): whether the box has an outline, whether it is a stacking
+/// context; `None` for an unknown bit.
+fn paint_flags(raw: u32) -> Option<(bool, bool)> {
+    (raw & !(PAINT_FLAG_OUTLINE | PAINT_FLAG_STACKING_CONTEXT) == 0)
+        .then_some((raw & PAINT_FLAG_OUTLINE != 0, raw & PAINT_FLAG_STACKING_CONTEXT != 0))
 }
 
 /// `LF_UI_CONTAIN_*` bits: any of the two.

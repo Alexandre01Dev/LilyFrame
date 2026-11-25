@@ -594,8 +594,9 @@ fn abi43_hostile_paint_flags_are_refused_and_commit_nothing() {
     let mut child = raw_style(&sized(10.0, 10.0));
     child.rgba = 0xff00_00ff;
     let valid = raw_patch(root_id, fields::RGBA, RawStyle { rgba: 0x00ff_00ff, ..RawStyle::default() });
-    let mut hostile: Vec<u32> = (1..32).map(|bit| 1u32 << bit).collect();
-    hostile.extend([u32::MAX, u32::MAX - 1, 0x8000_0001, 3, PAINT_FLAG_OUTLINE | (1 << 7)]);
+    // Bit 1 is the stacking context's marker since document ABI 45.
+    let mut hostile: Vec<u32> = (2..32).map(|bit| 1u32 << bit).collect();
+    hostile.extend([u32::MAX, u32::MAX - 1, 0x8000_0001, 7, PAINT_FLAG_OUTLINE | (1 << 7)]);
     let mut cases = Vec::new();
     for &flags in &hostile {
         cases.push(insert_under(root_id, RawStyle { paint_flags: flags, ..child }));
@@ -1781,9 +1782,9 @@ fn abi44_split_lines_stay_within_bounds() {
 }
 
 /// ABI 45 security (rule 6b): `orphans` and `widows` at their extremes (1, and 65 535: every break violates them, and
-/// the balancing makes the columns taller for at most 256 passes) on the paragraphs of the ABI 44 bounds cases: 5 000
-/// lines in 65 535 columns 15 px wide and of 1/64 px, 3 000 lines in two columns, 1 000 paragraphs of three lines in
-/// 65 535 columns. Each lays out in bounded time (test builds also hold each pass of the columns to its steps), its
+/// the balancing stretches the columns, then searches the lattice for them) on the paragraphs of the ABI 44 bounds
+/// cases: 5 000 lines in 65 535 columns 15 px wide and of 1/64 px, 3 000 lines in two columns, 1 000 paragraphs of
+/// three lines in 65 535 columns. Each lays out in bounded time (test builds also hold each pass of the columns to its steps), its
 /// display list finite, every line drawn once.
 #[test]
 fn abi45_extreme_orphans_and_widows_stay_within_bounds() {
@@ -1892,6 +1893,17 @@ fn abi45_hostile_orphans_widows_and_baselines_are_refused_and_commit_nothing() {
     assert_eq!(doc.apply(&[patch], b"").0, OK);
     let button = flex::InlineBaseline { ignores_overflow: true, edge: flex::BaselineEdge::Content };
     assert_eq!(kept(&mut doc), Some((0x0000_ffff, 4, 1, button)));
+    // The stacking context's marker goes with the background (document ABI 45), and comes off with it.
+    let marked = |doc: &mut Doc| doc.document().style_of(node).map(|style| (style.stacking_context, style.outline));
+    let marker = RawStyle { rgba: 0x0000_ffff, paint_flags: PAINT_FLAG_STACKING_CONTEXT, ..RawStyle::default() };
+    assert_eq!(doc.apply(&[raw_patch(root_id, fields::RGBA, marker)], b"").0, OK);
+    assert_eq!(marked(&mut doc), Some((true, false)));
+    let both = RawStyle { paint_flags: PAINT_FLAG_STACKING_CONTEXT | PAINT_FLAG_OUTLINE, ..marker };
+    assert_eq!(doc.apply(&[raw_patch(root_id, fields::RGBA, both)], b"").0, OK);
+    assert_eq!(marked(&mut doc), Some((true, true)));
+    let none = RawStyle { paint_flags: 0, ..marker };
+    assert_eq!(doc.apply(&[raw_patch(root_id, fields::RGBA, none)], b"").0, OK);
+    assert_eq!(marked(&mut doc), Some((false, false)));
 }
 
 /// ABI 44 step 2b security, seeded: random paragraphs (one to forty words of one to twelve letters), empty and

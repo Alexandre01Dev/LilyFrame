@@ -351,6 +351,12 @@ impl Style {
         self.transform() != [0.0; 10]
     }
 
+    /// Marked as a stacking context by its compiler (document ABI 45, `paint_flags` at 684): `isolation: isolate`,
+    /// `mix-blend-mode`, `contain: paint`, `will-change`...
+    pub fn stacking_context(&self) -> bool {
+        self.u32_at(684) & crate::core::PAINT_FLAG_STACKING_CONTEXT != 0
+    }
+
     /// What decides where its box is painted, of the Position field: that field's members but the transformation's
     /// numbers (the position scheme, z-index, float), and whether it is transformed. A Position patch keeping them only
     /// turns a transformation (the painting order holds).

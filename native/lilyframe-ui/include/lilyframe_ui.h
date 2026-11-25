@@ -424,7 +424,12 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * default, border or content). Blink's user agent style (@158) sets IGNORES_OVERFLOW | EDGE_CONTENT on
  * buttons (<button>, input type=button, submit, reset), IGNORES_OVERFLOW | EDGE_BORDER on checkboxes and
  * radios, IGNORES_OVERFLOW alone on file, text and date/time inputs and a select's inner box,
- * EDGE_BORDER alone on range inputs; other boxes zero.
+ * EDGE_BORDER alone on range inputs; other boxes zero. paint_flags gains LF_UI_PAINT_FLAG_STACKING_CONTEXT
+ * (under LF_UI_FIELD_RGBA, paint and hit-testing only): the node is a stacking context for a reason the
+ * core does not see, painted as a transformed box is (at its z-index, 0 for auto): isolation: isolate, a
+ * mix-blend-mode other than normal, opacity below 1, a filter or backdrop-filter, a clip-path or a mask,
+ * contain: paint, layout, strict or content, will-change of a property that would make one. A sticky box
+ * is a stacking context too, as in Chromium.
  * Document ABIs 1 to 44 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
@@ -1647,6 +1652,7 @@ uint32_t lf_ui_text_measure(const lf_ui_text_font *font, const uint8_t *text, ui
 #define LF_UI_PAINT_COLUMN_RULE 10u    /* ABI 44: rect the rule, rgba, content its LF_UI_RULE_* style */
 /* lf_ui_style.paint_flags (document ABI 43, under LF_UI_FIELD_RGBA) */
 #define LF_UI_PAINT_FLAG_OUTLINE (1u << 0)
+#define LF_UI_PAINT_FLAG_STACKING_CONTEXT (1u << 1) /* ABI 45: a stacking context the core does not see */
 
 typedef struct lf_ui_paint_rect {
     float x;                /* offset 0 */

@@ -123,6 +123,12 @@ pub struct Style {
     /// where Chromium paints it, and the host draws the ring around the command's border box (its width, style,
     /// colour and offset are the host's). Paint only.
     pub outline: bool,
+    /// The box is a stacking context for a reason the core does not see (document ABI 45,
+    /// `LF_UI_PAINT_FLAG_STACKING_CONTEXT`): `isolation: isolate`, a `mix-blend-mode`, `opacity` below 1, a `filter`,
+    /// a `clip-path` or a mask, `contain: paint`, `will-change` of such a property, as the host's compiler finds them.
+    /// It is painted as a transformed box is, at its `z-index` (0 for auto). Paint and hit-testing only: it changes no
+    /// layout (the containing blocks some of those make are not given by it).
+    pub stacking_context: bool,
     /// A MathML box's layout (document ABI 42): its kind and parameters, for a `display: math` box; `None` for
     /// any other (a `display: math` box without one is a row).
     pub math: Option<flex::MathStyle>,
@@ -806,10 +812,12 @@ impl StylePatch {
             style.z_index = self.style.z_index;
             style.transform = self.style.transform;
         }
-        // The outline goes with the background (document ABI 43): paint only.
+        // The outline goes with the background (document ABI 43), and so does the stacking context's marker (45): paint
+        // only.
         if has(fields::RGBA) {
             style.rgba = self.style.rgba;
             style.outline = self.style.outline;
+            style.stacking_context = self.style.stacking_context;
         }
         if has(fields::CONTENT) {
             style.content = self.style.content;

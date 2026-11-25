@@ -1673,6 +1673,26 @@ fn text_flags_round_trip_through_the_abi() {
     }
 }
 
+/// The stacking context's marker is a paint flag (document ABI 45, bit 1 of `paint_flags`) under the background's mask,
+/// beside the outline: each decodes and encodes back alone and with the other; set without that mask, malformed.
+#[test]
+fn a_stacking_context_marker_round_trips_through_the_abi() {
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    for (flags, marked, outline) in [
+        (0, false, false),
+        (PAINT_FLAG_STACKING_CONTEXT, true, false),
+        (PAINT_FLAG_STACKING_CONTEXT | PAINT_FLAG_OUTLINE, true, true),
+    ] {
+        let raw = RawStyle { paint_flags: flags, ..base };
+        let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
+        assert_eq!((style.stacking_context, style.outline), (marked, outline), "{flags}");
+        assert_eq!(raw_style(&style).paint_flags, flags);
+    }
+    let alone = RawStyle { paint_flags: PAINT_FLAG_STACKING_CONTEXT, ..RawStyle::default() };
+    assert!(decode_style(&alone, FIELD_RGBA, 0).is_some());
+    assert!(decode_style(&alone, FIELD_ALL & !FIELD_RGBA, semantic_fields::ALL).is_none());
+}
+
 /// A box's outline is a paint flag (document ABI 43, `paint_flags` at 684) under the background's mask: it decodes and
 /// encodes back; set without that mask, or with an unknown bit, the style is malformed.
 #[test]
@@ -1687,7 +1707,7 @@ fn an_outline_round_trips_through_the_abi() {
     assert!(style.outline);
     assert_eq!(raw_style(&style).paint_flags, PAINT_FLAG_OUTLINE);
     assert!(decode_style(&outlined, FIELD_ALL & !FIELD_RGBA, semantic_fields::ALL).is_none());
-    for unknown in [2, 1 << 31] {
+    for unknown in [4, 1 << 31] {
         let raw = RawStyle {
             paint_flags: unknown,
             ..base

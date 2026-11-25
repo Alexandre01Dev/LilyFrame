@@ -1,8 +1,9 @@
 //! The display list: what a renderer draws for the committed document, in painter order.
 //!
 //! Boxes are painted in CSS 2 Appendix E's stacking order, which hit-testing follows backwards. A stacking context is
-//! the root, or a positioned box (`position` other than static) or a flex item with an integer `z-index`. Within
-//! one, in this order:
+//! the root, a positioned box (`position` other than static) or a flex item with an integer `z-index`, or a fixed,
+//! sticky or transformed box, or one whose style marks it as a context (document ABI 45: `isolation`, opacity, a
+//! filter, as the host's compiler finds them), whatever its `z-index` (0 for auto). Within one, in this order:
 //!
 //! 1. its own box;
 //! 2. the stacking contexts it holds with a negative `z-index`, from the lowest, in tree order for equal ones;
@@ -1857,8 +1858,13 @@ impl UiDocument {
         if style.layout.display == Display::Contents {
             return Layer::Flow;
         }
-        // A fixed box always is a context (as Chromium); so is a transformed one (CSS Transforms 1 §3, document ABI 37).
-        if style.layout.position == Position::Fixed || style.transform.is_some() {
+        // A fixed box always is a context (as Chromium); so is a transformed one (CSS Transforms 1 §3, document ABI
+        // 37), a sticky one (CSS Positioned Layout 3 §3.4, as Chromium), and one the host marks (document ABI 45:
+        // `Style::stacking_context`).
+        if matches!(style.layout.position, Position::Fixed | Position::Sticky)
+            || style.transform.is_some()
+            || style.stacking_context
+        {
             return Layer::Context(style.z_index.unwrap_or(0));
         }
         let positioned = style.layout.position != Position::Static;

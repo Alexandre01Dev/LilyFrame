@@ -882,8 +882,11 @@ pub(crate) fn reference_order(document: &UiDocument) -> Vec<u32> {
             .is_some_and(|parent| document.styles[parent as usize].layout.display == Display::Flex)
             && !style.layout.position.out_of_flow();
         match style.z_index {
-            // A fixed box always makes a context (as Chromium).
-            z if style.layout.position == Position::Fixed => Kind::Context(z.unwrap_or(0)),
+            // A fixed or sticky box always makes a context (as Chromium), and so does one the host marks (document
+            // ABI 45).
+            z if matches!(style.layout.position, Position::Fixed | Position::Sticky) || style.stacking_context => {
+                Kind::Context(z.unwrap_or(0))
+            }
             Some(z) if positioned || in_flex => Kind::Context(z),
             _ if positioned => Kind::Positioned,
             _ => Kind::Flow,
@@ -1563,6 +1566,76 @@ fn boxes_are_painted_in_stacking_order() {
         [body, under, clipping, row, flat, bar, badge, raised]
     );
     assert_eq!(drawn(&document.display_list()), reference(&document));
+}
+
+/// Document ABI 45: a box the host marks as a stacking context (`isolation: isolate`, opacity, a filter...:
+/// `Style::stacking_context`) is one, as a sticky box is: a positioned box with z-index auto holding a cover of
+/// z-index -1 and one of 1, then a sibling of z-index 0. Unmarked, the covers are the root context's: the negative one
+/// under the box's background, the positive one over the sibling. Marked or sticky, the box is a context of z-index 0: both stay
+/// in it, after its background, under the later sibling. Hit-testing follows: the positive cover is under the sibling
+/// at the point they share once the box is a context.
+#[test]
+fn a_marked_or_sticky_box_is_a_stacking_context() {
+    use crate::flex::Position;
+    for (marked, position, contained) in [
+        (false, Position::Relative, false),
+        (true, Position::Relative, true),
+        (false, Position::Sticky, true),
+        (true, Position::Static, true),
+    ] {
+        let (mut document, _) = document();
+        let mut root = sized(400.0, 400.0);
+        root.layout.display = Display::Block;
+        root.rgba = 0x1111_11ff;
+        let mut boxed = sized(100.0, 100.0);
+        boxed.layout.position = position;
+        boxed.rgba = 0x2222_22ff;
+        boxed.stacking_context = marked;
+        let cover = |z: i32, rgba: u32| {
+            let mut style = sized(100.0, 100.0);
+            style.layout.position = Position::Absolute;
+            style.layout.inset =
+                EdgeLengths { left: Length::Points(0.0), top: Length::Points(0.0), ..EdgeLengths::AUTO };
+            style.z_index = Some(z);
+            style.rgba = rgba;
+            style
+        };
+        let mut sibling = sized(100.0, 100.0);
+        sibling.layout.position = Position::Relative;
+        sibling.layout.margin.top = Length::Points(-100.0);
+        sibling.z_index = Some(0);
+        sibling.rgba = 0x5555_55ff;
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, root),
+                insert(Some(0), boxed),
+                insert(Some(1), cover(-1, 0x3333_33ff)),
+                insert(Some(1), cover(1, 0x4444_44ff)),
+                insert(Some(0), sibling),
+            ],
+            "",
+        );
+        let [body, boxed, under, over, sibling] = ids[..] else { panic!("{ids:?}") };
+        let fills: Vec<NodeId> = document
+            .display_list()
+            .commands
+            .iter()
+            .filter_map(|command| match *command {
+                PaintCommand::Fill { node, .. } => Some(node),
+                _ => None,
+            })
+            .collect();
+        let label = format!("marked {marked}, {position:?}");
+        if contained {
+            assert_eq!(fills, [body, boxed, under, over, sibling], "{label}");
+        } else {
+            assert_eq!(fills, [body, under, boxed, sibling, over], "{label}");
+        }
+        assert_eq!(drawn(&document.display_list()), reference(&document), "{label}");
+        let hit = document.hit_test(50.0, 50.0);
+        assert_eq!(hit, Some(if contained { sibling } else { over }), "{label}");
+    }
 }
 
 /// Documents that never say static, or always do, and set no z-index paint in tree order, as before.
