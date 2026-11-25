@@ -410,6 +410,7 @@ fn patch(target: NodeId, fields: u32, style: Style) -> Mutation {
         fields: StylePatch {
             fields,
             semantics: 0,
+            extras: 0,
             style,
         },
     }

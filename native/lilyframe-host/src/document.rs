@@ -186,6 +186,8 @@ pub struct Document {
     /// A scroll container moved since the display list was read (the core's offsets leave the document's revision as it
     /// is): read again at the next paint.
     scrolled_since_read: bool,
+    /// The scroll containers moved since the page's scripts last heard (`take_scrolled`): their scroll events.
+    pub(crate) scrolled: Vec<usize>,
     /// Those colours' patches, not sent to the core yet: they go with the next batch that does more (the core applying
     /// even a colour patch walked its whole document, all of it back in memory).
     deferred: Vec<(usize, Pending)>,
@@ -281,6 +283,7 @@ impl Document {
             recoloured: HashMap::new(),
             recolour_current: false,
             scrolled_since_read: false,
+            scrolled: Vec::new(),
             deferred: Vec::new(),
             filled: None,
             scene: Vec::new(),
@@ -700,7 +703,9 @@ impl Document {
                 before: core::NodeRef::default(),
                 style,
                 semantics: semantic::ALL,
-                reserved: 0,
+                // A MathML box's layout (bundle prop MATH, document ABI 42).
+                extras: page.nodes[n].math.as_ref().map_or(0, Op::extras_of),
+                math: page.nodes[n].math.unwrap_or_default(),
             });
         }
         self.flush_build(page, &mut ops, &mut batch, &mut all_ids)?;
@@ -984,7 +989,8 @@ impl Document {
                     before: core::NodeRef::default(),
                     style: Style::default(),
                     semantics: 0,
-                    reserved: 0,
+                    extras: 0,
+                    math: core::Math::default(),
                 });
             }
         }
@@ -1008,7 +1014,7 @@ impl Document {
         }
         for (key, chars) in wanted {
             let missing = match self.by_size.get(&key) {
-                Some(entry) => chars.iter().any(|&c| !entry.characters.contains(&c)),
+                Some(entry) => chars.iter().any(|&c| !(0xD800..=0xDFFF).contains(&c) && !entry.characters.contains(&c)),
                 None => true,
             };
             if !missing {
@@ -1071,7 +1077,8 @@ impl Document {
             let style = self.style_of(page, p);
             in_batch.insert(p, ops.len() as u32);
             batch.push(p);
-            ops.push(Op { kind: core::OP_INSERT, fields: field::ALL, target: core::NodeRef::default(), parent, before, style, semantics: semantic::ALL, reserved: 0 });
+            let math = page.nodes[p].math.unwrap_or_default();
+            ops.push(Op { kind: core::OP_INSERT, fields: field::ALL, target: core::NodeRef::default(), parent, before, style, semantics: semantic::ALL, extras: Op::extras_of(&math), math });
         }
         self.flush_inserts(page, &mut ops, &mut batch)?;
         self.text.clear();
@@ -1204,7 +1211,8 @@ impl Document {
                 before: core::NodeRef::default(),
                 style: style.masked(p.fields, p.semantics),
                 semantics: p.semantics,
-                reserved: 0,
+                extras: 0,
+                math: core::Math::default(),
             });
         }
         let places: Vec<usize> = ops.iter().map(|op| self.nodes_by_id.get(&op.target.id).copied().unwrap_or(usize::MAX)).collect();
@@ -1295,7 +1303,15 @@ impl Document {
         }
         // The commands' places changed, not their order: the list is read again (the plan holds while its shape does).
         self.scrolled_since_read = true;
+        if !self.scrolled.contains(&n) {
+            self.scrolled.push(n);
+        }
         Some(state)
+    }
+
+    /// The scroll containers moved since the last call (each once), for the page's scripts.
+    pub fn take_scrolled(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.scrolled)
     }
 
     /// A scroll container's state: where it is scrolled and how far it scrolls (zeros for a box that does not); None for a

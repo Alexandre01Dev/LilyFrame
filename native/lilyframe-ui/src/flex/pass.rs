@@ -30,6 +30,7 @@ pub(crate) mod float;
 pub(crate) mod frame;
 mod grid;
 mod inline_run;
+mod math;
 mod table;
 
 use float::FloatSpace;
@@ -81,6 +82,11 @@ pub(crate) trait LayoutSource {
     /// A node's grid strings (`crate::grid`'s syntax): a grid container's track lists, template areas and auto
     /// tracks, a grid item's line names, by part, NUL between them; `None` without any.
     fn grid_text(&self, _node: u32) -> Option<&str> {
+        None
+    }
+    /// A MathML box's layout (document ABI 42): its kind and parameters; `None` for any other box (a `display: math`
+    /// box without one is a row).
+    fn math(&self, _node: u32) -> Option<&crate::flex::MathStyle> {
         None
     }
     /// Whether any node's writing mode is not `horizontal-tb` or its direction `ltr`: without, the pass reads every
@@ -2359,10 +2365,24 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let outer = self.clamp.take();
             let record = self.table(node, depth, sizes, limit_width);
             self.clamp = outer;
-            record?
+            let record = record?;
+            // An `mtable` (MathML Core §3.5.1): its middle on the math axis, its baseline the axis height below it.
+            if let Some(math) = self.source.math(self.source_of(node))
+                && math.kind == crate::flex::MathKind::Table
+            {
+                let laid = &mut self.ws.records[record as usize];
+                laid.baseline = laid.height / 2.0 + f64::from(math.params[0]);
+                laid.last = NONE;
+            }
+            record
         } else if style.display == Display::Grid {
             let outer = self.clamp.take();
             let record = self.grid(node, depth, sizes, limit_width);
+            self.clamp = outer;
+            record?
+        } else if style.display == Display::Math {
+            let outer = self.clamp.take();
+            let record = self.math(node, depth, sizes, limit_width);
             self.clamp = outer;
             record?
         } else if style.display.is_block()
@@ -3030,6 +3050,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         if style.display == Display::Grid {
             let value = self.grid_content(node, depth, row, minimum, cb_width, cb_height)?;
+            self.store_intrinsic(node, flags, bits, present, value)?;
+            return Ok(value);
+        }
+        // A MathML box never breaks: its min- and max-content sizes are its laid-out content's.
+        if style.display == Display::Math {
+            let record = self.compute(
+                node, depth, cb_width, cb_height, None, None, None, None, false, false,
+            )?;
+            let laid = self.ws.records[record as usize];
+            let size = if row { laid.width } else { laid.height };
+            let value = (size - extra_of(&style, row, cb_width)).max(0.0);
             self.store_intrinsic(node, flags, bits, present, value)?;
             return Ok(value);
         }
@@ -3947,20 +3978,23 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
         }
         if row && definite_main.is_none() && style.wrap != FlexWrap::NoWrap {
-            // A wrapping row sized by its content is fit-content wide, as CSS and Chromium size it: its max-content
-            // width (every item on one line) within the space it has, but never less than its widest item. Its
-            // longest line is not its width (L5 used it).
-            let (mut max_content, mut min_content) = (0.0, 0.0f64);
+            // A wrapping row sized by its content is fit-content wide: its max-content width (every item on one line)
+            // within the space it has, but never less than its min-content width, its items' widest min-content
+            // contribution, their flex bases aside (Edge 158, WPT css-flexbox `intrinsic-size/row-wrap-001`: a float
+            // with items `flex: 1 1 400px; width: 50px` in no room is 50 wide). Its longest line is not its width.
+            let mut max_content = 0.0;
             for index in item_base..item_base + item_count {
                 let item = &self.ws.items[index];
-                let outer = item.hypothetical() + sum(item.margins, row);
-                max_content += outer;
-                min_content = min_content.max(outer);
+                max_content += item.hypothetical() + sum(item.margins, row);
             }
             max_content += item_count.saturating_sub(1) as f64 * main_gap;
             let fit = match main_cap {
-                Some(cap) => f64::max(min_content, f64::min(max_content, cap)),
-                None => max_content,
+                Some(cap) if cap < max_content => {
+                    let min_content =
+                        self.intrinsic_content(node, depth, true, true, cb_width, cb_height, None)?;
+                    f64::max(min_content, cap)
+                }
+                Some(_) | None => max_content,
             };
             main_size =
                 (clamp_dimension(fit + main_inset, &style, row, main_reference, main_extra)

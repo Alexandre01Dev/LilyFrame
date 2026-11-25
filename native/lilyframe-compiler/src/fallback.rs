@@ -72,6 +72,8 @@ pub fn generic(name: &str, script: &str) -> Option<&'static str> {
         ("fantasy", _) => "impact",
         ("system-ui", _) => "segoe ui",
         ("courier", _) => "courier new",
+        // MathML (font-family: math): Cambria Math, as Edge 158 on Windows.
+        ("math", _) => "cambria math",
         _ => return None,
     })
 }

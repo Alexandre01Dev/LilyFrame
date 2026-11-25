@@ -154,12 +154,15 @@ internal sealed partial class LayoutPass
             }
         }
         if (row && !definiteMain.HasValue && style.Wrap != FlexWrap.NoWrap) {
-            // A wrapping row sized by its content is fit-content wide, as CSS and Chromium size it: max-content (every
-            // item on one line) within the space it has, never less than its widest item; not its longest line.
+            // A wrapping row sized by its content is fit-content wide: max-content (every item on one line) within the
+            // space it has, never less than its min-content width, its items' widest min-content contribution, their
+            // flex bases aside (Edge 158, WPT css-flexbox intrinsic-size/row-wrap-001; the Rust core mirrors it). Not
+            // its longest line.
             double maxContent = items.Sum(item => item.Hypothetical + Sum(item.Margins, row))
                 + Math.Max(0, items.Count - 1) * mainGap;
-            double minContent = items.Count == 0 ? 0 : items.Max(item => item.Hypothetical + Sum(item.Margins, row));
-            double fit = mainCap.HasValue ? Math.Max(minContent, Math.Min(maxContent, mainCap.Value)) : maxContent;
+            double fit = mainCap is double cap && cap < maxContent
+                ? Math.Max(IntrinsicContent(node, true, true, cbWidth, cbHeight), cap)
+                : maxContent;
             mainSize = Math.Max(0, ClampDimension(fit + mainExtra, style, row, cbWidth, mainExtra) - mainExtra);
         }
         lines = CollectLines(items, style.Wrap, mainSize, mainGap, row);
