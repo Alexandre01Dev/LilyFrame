@@ -247,6 +247,20 @@ fn an_outlines_offset_and_width_stay_within_the_cores_coordinates() {
     assert_eq!(outline("d"), Some((1.0, 0.0)));
 }
 
+#[test]
+fn an_outlines_width_is_rounded_as_a_line_width() {
+    // Security audit N2: a width under a pixel is a pixel, others whole pixels rounded down (Blink's ClampLineWidth).
+    let p = page(
+        "#a { outline: 1e-30px dotted red } #b { outline: 0.5px dashed red } #c { outline: 2.7px solid red } #d { outline: thin dotted red }",
+        "<div id=a>a</div><div id=b>b</div><div id=c>c</div><div id=d>d</div>",
+    );
+    let width = |id: &str| node(&p, id).outline.as_ref().map(|o| o.width);
+    assert_eq!(width("a"), Some(1.0));
+    assert_eq!(width("b"), Some(1.0));
+    assert_eq!(width("c"), Some(2.0));
+    assert_eq!(width("d"), Some(1.0));
+}
+
 const STATES: &str = "#x:hover { outline: 2px solid blue; width: calc(50% - 4px); word-break: break-all; transform: scale(1) }
     #y:focus { outline: auto } #z:hover { unicode-bidi: bidi-override; overflow-wrap: anywhere }
     @media (max-width: 600px) { #x { margin: 0 calc(10% + 2px) } #z { unicode-bidi: isolate } #w { word-wrap: break-word } }";

@@ -1677,7 +1677,14 @@ fn outline_of(c: &Computed, style: &UiStyle) -> Option<Outline> {
     } else {
         None
     };
-    Some(Outline { width: if auto { 2.0 } else { c.outline_width.min(MAX_COORDINATE) }, offset, rgba: color, auto, line, sides })
+    Some(Outline { width: if auto { 2.0 } else { line_width(c.outline_width.min(MAX_COORDINATE)) }, offset, rgba: color, auto, line, sides })
+}
+
+/// A line's width as Blink keeps it (StyleBuilderConverter's ClampLineWidth, core/css/resolver/style_builder_converter.cc
+/// @158.0.8127.100; read, not copied): under a pixel but above none, a pixel; otherwise whole pixels, rounded down
+/// (security audit N2: an outline 1e-30 px wide was dotted at that pitch). The C# `LineWidth`.
+pub(crate) fn line_width(width: f64) -> f64 {
+    if width > 0.0 && width < 1.0 { 1.0 } else { width.floor() }
 }
 
 /// A date or time input's type (date, time, datetime-local, month, week); None for anything else.
