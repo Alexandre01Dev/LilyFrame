@@ -9,7 +9,8 @@
 
 use std::path::{Path, PathBuf};
 
-fn file() -> Option<PathBuf> {
+/// The decisions' file (its folder is LilyFrame's own: `files::protected_folders`).
+pub(crate) fn file() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("LILYFRAME_APPROVALS").filter(|p| !p.is_empty()) {
         return Some(PathBuf::from(p));
     }

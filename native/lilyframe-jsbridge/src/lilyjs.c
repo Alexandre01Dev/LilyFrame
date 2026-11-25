@@ -488,6 +488,95 @@ static void set_buffer(char **buffer, size_t *length, const char *text, size_t t
     *length = text_length;
 }
 
+/* JS strings as UTF-8 (the audit's M4). QuickJS (quickjs-ng and Bellard's alike) writes a string as UTF-8 except for a
+   lone surrogate, an unpaired half of a UTF-16 pair ('x\uD800y', a pair cut at the end, its halves inverted), kept as
+   its own three bytes ED A0..BF 80..BF (WTF-8): not UTF-8, which Rust's str and the host are promised. Each becomes
+   U+FFFD (EF BF BD, as long), as the web's conversion to a USVString does; a pair written as two halves (CESU-8, which
+   JS_ToCStringLen does not write) becomes its character, four bytes for six. Nothing else changes: QuickJS writes no
+   other invalid byte (and src/dom/wtf8.rs checks again for the DOM). */
+
+/* The code unit of a surrogate written as three bytes at s[i], else 0. */
+static unsigned surrogate_at(const unsigned char *s, size_t n, size_t i)
+{
+    if (i + 3 > n || s[i] != 0xED || s[i + 1] < 0xA0 || s[i + 1] > 0xBF || (s[i + 2] & 0xC0) != 0x80)
+        return 0;
+    return 0xD000u | ((s[i + 1] & 0x3Fu) << 6) | (s[i + 2] & 0x3Fu);
+}
+
+static int holds_surrogate(const char *text, size_t length)
+{
+    const unsigned char *s = (const unsigned char *)text;
+    const unsigned char *p = s;
+    while ((p = (const unsigned char *)memchr(p, 0xED, length - (size_t)(p - s))) != NULL) {
+        if (surrogate_at(s, length, (size_t)(p - s)))
+            return 1;
+        p++;
+    }
+    return 0;
+}
+
+/* Rewrites `text` (its `length` bytes, NUL after them) as UTF-8, in place; returns its length now (never more). */
+size_t lilyjs_utf8_in_place(char *text, size_t length)
+{
+    unsigned char *s = (unsigned char *)text;
+    if (text == NULL || !holds_surrogate(text, length))
+        return length;
+    size_t r = 0, w = 0;
+    while (r < length) {
+        unsigned unit = surrogate_at(s, length, r);
+        if (unit == 0) {
+            s[w++] = s[r++];
+            continue;
+        }
+        unsigned low = unit < 0xDC00 ? surrogate_at(s, length, r + 3) : 0;
+        if (low >= 0xDC00) {
+            unsigned c = 0x10000u + ((unit - 0xD800u) << 10) + (low - 0xDC00u);
+            s[w++] = (unsigned char)(0xF0 | (c >> 18));
+            s[w++] = (unsigned char)(0x80 | ((c >> 12) & 0x3F));
+            s[w++] = (unsigned char)(0x80 | ((c >> 6) & 0x3F));
+            s[w++] = (unsigned char)(0x80 | (c & 0x3F));
+            r += 6;
+        } else {
+            s[w++] = 0xEF;
+            s[w++] = 0xBF;
+            s[w++] = 0xBD;
+            r += 3;
+        }
+    }
+    s[w] = 0;
+    return w;
+}
+
+/* JS_ToCStringLen as UTF-8: the engine's own string when it holds no lone surrogate, else a copy made UTF-8, in *own.
+   Freed by lilyjs_free_utf8 with the same *own. NULL with an exception pending, as JS_ToCStringLen. */
+const char *lilyjs_to_utf8(JSContext *ctx, size_t *length, JSValueConst value, char **own)
+{
+    *own = NULL;
+    const char *text = JS_ToCStringLen(ctx, length, value);
+    if (text == NULL || !holds_surrogate(text, *length))
+        return text;
+    char *copy = (char *)malloc(*length + 1);
+    if (copy == NULL) {
+        JS_FreeCString(ctx, text);
+        JS_ThrowOutOfMemory(ctx);
+        return NULL;
+    }
+    memcpy(copy, text, *length);
+    copy[*length] = 0;
+    JS_FreeCString(ctx, text);
+    *length = lilyjs_utf8_in_place(copy, *length);
+    *own = copy;
+    return copy;
+}
+
+void lilyjs_free_utf8(JSContext *ctx, const char *text, char *own)
+{
+    if (own != NULL)
+        free(own);
+    else if (text != NULL)
+        JS_FreeCString(ctx, text);
+}
+
 static int interrupt_handler(JSContext *ctx, void *opaque)
 {
     lilyjs *js = (lilyjs *)opaque;
@@ -550,7 +639,7 @@ static void take_exception(lilyjs *js)
         text[at] = 0;
         free(js->error);
         js->error = text;
-        js->error_length = at;
+        js->error_length = lilyjs_utf8_in_place(text, at);
     }
     if (message)
         JS_FreeCString(ctx, message);
@@ -578,6 +667,7 @@ static int take_value(lilyjs *js, JSValue value)
         }
         set_buffer(&js->text, &js->text_length, text, length);
         JS_FreeCString(js->ctx, text);
+        js->text_length = lilyjs_utf8_in_place(js->text, js->text_length);
     }
     JS_FreeValue(js->ctx, value);
     return LILYJS_OK;
@@ -590,14 +680,15 @@ static JSValue host_call(JSContext *ctx, JSValueConst this_val, int argc, JSValu
     if (argc < 1)
         return JS_ThrowTypeError(ctx, "__lily_host(op, arg): no operation");
     size_t op_length = 0, arg_length = 0;
-    const char *op = JS_ToCStringLen(ctx, &op_length, argv[0]);
+    char *op_own = NULL, *arg_own = NULL;
+    const char *op = lilyjs_to_utf8(ctx, &op_length, argv[0], &op_own);
     if (op == NULL)
         return JS_EXCEPTION;
     const char *arg = NULL;
     if (argc > 1 && !JS_IsUndefined(argv[1]) && !JS_IsNull(argv[1])) {
-        arg = JS_ToCStringLen(ctx, &arg_length, argv[1]);
+        arg = lilyjs_to_utf8(ctx, &arg_length, argv[1], &arg_own);
         if (arg == NULL) {
-            JS_FreeCString(ctx, op);
+            lilyjs_free_utf8(ctx, op, op_own);
             return JS_EXCEPTION;
         }
     }
@@ -616,9 +707,9 @@ static JSValue host_call(JSContext *ctx, JSValueConst this_val, int argc, JSValu
     js->calling_kind = saved_kind;
     JSValue result = js->result;
     js->result = saved;
-    JS_FreeCString(ctx, op);
+    lilyjs_free_utf8(ctx, op, op_own);
     if (arg)
-        JS_FreeCString(ctx, arg);
+        lilyjs_free_utf8(ctx, arg, arg_own);
     if (status != 0) {
         JSValue error = JS_NewError(ctx);
         if (JS_IsString(result))
@@ -835,9 +926,22 @@ static JSModuleDef *module_loader(JSContext *ctx, const char *name, void *opaque
     } else {
         JSValue saved = js->result;
         js->result = JS_UNDEFINED;
+        /* The name as UTF-8 for the host (a specifier's lone surrogate as U+FFFD). */
+        size_t name_length = strlen(name);
+        char *clean = NULL;
+        if (holds_surrogate(name, name_length)) {
+            if ((clean = (char *)malloc(name_length + 1)) == NULL) {
+                js->result = saved;
+                JS_ThrowOutOfMemory(ctx);
+                return NULL;
+            }
+            memcpy(clean, name, name_length + 1);
+            name_length = lilyjs_utf8_in_place(clean, name_length);
+        }
         js->in_host++;
-        int status = js->host(js->user, js, "module.load", 11, name, strlen(name));
+        int status = js->host(js->user, js, "module.load", 11, clean ? clean : name, name_length);
         js->in_host--;
+        free(clean);
         source = status == 0 ? js->result : JS_UNDEFINED;
         if (status != 0)
             JS_FreeValue(ctx, js->result);
@@ -1000,10 +1104,11 @@ static struct lilyjs_realm *add_realm(lilyjs *js, int kind)
 }
 
 /*
- * __lily_new_realm(document, parent, shared): an iframe's window. A new context of the world's runtime (its own globals
- * and intrinsics; objects pass between them), with the same native DOM, running the DOM's bytecode with document as its
- * main document, parent as its window's parent and `shared` the DOM's state of the world (given here, never through a
- * global a page could read). [its global object, its host entries] is returned.
+ * __lily_new_realm(document, parent, shared, secure): an iframe's window. A new context of the world's runtime (its own
+ * globals and intrinsics; objects pass between them), with the same native DOM, running the DOM's bytecode with document
+ * as its main document, parent as its window's parent, `shared` the DOM's state of the world (given here, never through
+ * a global a page could read) and `secure` its secure context as the parent decided it. [its global object, its host
+ * entries] is returned.
  */
 static JSValue new_realm_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
@@ -1024,6 +1129,8 @@ static JSValue new_realm_call(JSContext *ctx, JSValueConst this_val, int argc, J
     JS_SetPropertyStr(realm, global, "__lily_realm_main", argc > 0 ? JS_DupValue(ctx, argv[0]) : JS_UNDEFINED);
     JS_SetPropertyStr(realm, global, "__lily_realm_parent", argc > 1 ? JS_DupValue(ctx, argv[1]) : JS_UNDEFINED);
     JS_SetPropertyStr(realm, global, "__lily_realm_shared", argc > 2 ? JS_DupValue(ctx, argv[2]) : JS_UNDEFINED);
+    /* Its secure context as the parent decided it (Web Crypto reads it as it starts: 076-crypto.js). */
+    JS_SetPropertyStr(realm, global, "__lily_realm_secure", JS_NewBool(realm, argc > 3 && JS_ToBool(ctx, argv[3]) > 0));
     dombind_install(realm);
     JSValue done = run_payload(realm, payload, payload_length, flags, NULL);
     if (JS_IsException(done)) {
@@ -1031,9 +1138,10 @@ static JSValue new_realm_call(JSContext *ctx, JSValueConst this_val, int argc, J
         return JS_Throw(ctx, JS_GetException(realm));
     }
     JS_FreeValue(realm, done);
+    /* Defined, not set: a setter a page put on Array.prototype is never handed the realm or its entries. */
     JSValue pair = JS_NewArray(ctx);
-    JS_SetPropertyUint32(ctx, pair, 0, global);
-    JS_SetPropertyUint32(ctx, pair, 1, JS_DupValue(realm, r->entries));
+    JS_DefinePropertyValueUint32(ctx, pair, 0, global, JS_PROP_C_W_E);
+    JS_DefinePropertyValueUint32(ctx, pair, 1, JS_DupValue(realm, r->entries), JS_PROP_C_W_E);
     return pair;
 }
 

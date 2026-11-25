@@ -21,7 +21,8 @@
 //! Kerberos answer with the user's Windows identity, audit E1; no client certificate; `Authorization` dropped on a
 //! redirection to another origin); other requests (a cancelled request's handle is never used again, whatever world
 //! opens the next one: audit E2); the process (limits on response and message sizes, decompressed bytes counted; on the
-//! bytes waiting for a world and on its threads; strict parsing that fails cleanly; no URL read twice).
+//! bytes waiting for a world, a WebSocket message being assembled included, and on its threads; a removed iframe's
+//! requests cancelled and their bytes freed, audit M2; strict parsing that fails cleanly; no URL read twice).
 //!
 //! Enforced here, natively, at each request and each redirection hop: the origin against the allow list, the address
 //! (WHATWG's IPv4 spellings read as addresses, IPv6 literals, IPv4 inside IPv6), the name's resolution, and the address
@@ -32,12 +33,14 @@
 //! code or reason the protocol forbids (refused). TLS validation is the system's (TLS 1.2 at least) and nothing turns it
 //! off: no operation takes such an option.
 //!
-//! Known limits: the address connected to is checked once the request was sent (a request may reach a local service
-//! before it is refused; the page sees nothing of the answer); behind a proxy on the local network, a wildcard grant
+//! Known limits: the address connected to is checked once WinHTTP has sent the request's line and headers, before its
+//! body (a local service may get a request's head before it is refused, never its body; the page sees nothing of the
+//! answer: audit E3); behind a proxy on the local network, a wildcard grant
 //! reaches nothing (an origin named does); the poll and the mixed-content check read the realm and the page's scheme
 //! from the DOM's JavaScript (a page could read its iframe's responses: one world, one trust; it can only lower its own
-//! mixed-content protection); a WinHTTP call cancelled in the instant between its check and its entry (5 ms of grace)
-//! could still reach a reused handle, as only WinHTTP's asynchronous mode would close; an aborted or timed-out
+//! mixed-content protection); a WinHTTP call cancelled in the instant between its check and its entry (50 ms of grace:
+//! a thread preempted longer) could still reach a reused handle, as only WinHTTP's asynchronous mode would close (audit
+//! E2, not done); an aborted or timed-out
 //! request's thread may wait for the server (or WinHTTP's own timeouts) before it ends, its results dropped, and counts
 //! against `maxRequests` meanwhile; revocation is not checked (WinHTTP would fail closed where a CRL server cannot be
 //! reached). Nothing is logged: no URL, header or body; errors name only the origin, and a refused redirection hop not
@@ -112,6 +115,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use crate::json::{quote, Json};
 use crate::world::World;
 pub use policy::Policy;
+#[cfg(test)]
+pub use policy::DEFAULT_MAX_RESPONSE_BYTES;
 pub use url::Url;
 
 // ---- What the transports share. ----
@@ -301,8 +306,9 @@ pub enum Message {
 /// A WebSocket once open: one thread receives while another sends.
 pub trait Socket: Send + Sync {
     fn send(&self, binary: bool, data: &[u8]) -> Result<(), NetError>;
-    /// The next whole message (no larger than `limit` bytes), or the server's close.
-    fn receive(&self, limit: u64) -> Result<Message, NetError>;
+    /// The next whole message (no larger than `limit` bytes), or the server's close. `more(assembled)` is asked before
+    /// each fragment after the first (the world's budget counts a message being assembled: audit M2, R4): false stops it.
+    fn receive(&self, limit: u64, more: &mut dyn FnMut(usize) -> bool) -> Result<Message, NetError>;
     /// Sends the close frame (the server's answers through `receive`).
     fn shutdown(&self, code: u16, reason: &str) -> Result<(), NetError>;
     /// Closes the connection at once (a blocked call returns).
@@ -343,6 +349,8 @@ struct Event {
 struct Inbox {
     events: VecDeque<Event>,
     bytes: usize,
+    /// The socket assembling a message of several fragments (one at a time: what it holds counts in the budget).
+    assembler: Option<u64>,
 }
 
 #[derive(Default)]
@@ -352,7 +360,12 @@ struct Shared {
     space: Condvar,
     /// The bytes the inbox may hold before a request's thread waits (the policy's maxBufferedBytes).
     budget: AtomicUsize,
-    live: Mutex<HashMap<u64, Arc<Cancel>>>,
+    /// Requests and sockets under way, with their realm.
+    live: Mutex<HashMap<u64, (u32, Arc<Cancel>)>>,
+    /// Realms gone (their iframe removed): their events are dropped (audit M2, R5).
+    closed_realms: Mutex<std::collections::HashSet<u32>>,
+    /// Sockets' sender threads running (each ends with its socket).
+    senders: AtomicUsize,
     /// The world's network threads still running (an aborted request's may still be ending; a socket's sender and
     /// receiver count once): bounded by maxRequests.
     threads: AtomicUsize,
@@ -396,6 +409,11 @@ impl Shared {
         if cancel.is_cancelled() && kind != "close" && kind != "error" {
             return;
         }
+        // A realm gone (its iframe removed): nothing more for it. Asked under the inbox's lock, which close_realm takes
+        // to drain it once the realm is marked: an event is either dropped here or drained there.
+        if self.closed_realms.lock().unwrap().contains(&realm) {
+            return;
+        }
         inbox.bytes += size;
         // Bytes that follow bytes of the same request join them: one event, one task.
         if kind == "data"
@@ -414,6 +432,67 @@ impl Shared {
     fn finish(&self, id: u64) {
         self.live.lock().unwrap().remove(&id);
     }
+
+    /// Waits while the inbox and `extra` bytes held elsewhere are over the budget: false once cancelled.
+    fn wait_room(&self, cancel: &Cancel, extra: usize) -> bool {
+        let budget = self.budget.load(Ordering::SeqCst).max(1);
+        let mut inbox = self.inbox.lock().unwrap();
+        while inbox.bytes + extra > budget {
+            if cancel.is_cancelled() {
+                return false;
+            }
+            inbox = self.space.wait_timeout(inbox, std::time::Duration::from_millis(100)).unwrap().0;
+        }
+        !cancel.is_cancelled()
+    }
+
+    /// The right to assemble a message of several fragments, one socket at a time: false once cancelled.
+    fn take_assembly(&self, id: u64, cancel: &Cancel) -> bool {
+        let mut inbox = self.inbox.lock().unwrap();
+        while inbox.assembler.is_some_and(|a| a != id) {
+            if cancel.is_cancelled() {
+                return false;
+            }
+            inbox = self.space.wait_timeout(inbox, std::time::Duration::from_millis(100)).unwrap().0;
+        }
+        inbox.assembler = Some(id);
+        true
+    }
+
+    fn drop_assembly(&self, id: u64) {
+        let mut inbox = self.inbox.lock().unwrap();
+        if inbox.assembler == Some(id) {
+            inbox.assembler = None;
+            drop(inbox);
+            self.space.notify_all();
+        }
+    }
+
+    /// A realm gone: its requests and sockets cancelled, its waiting events dropped, nothing more taken for it.
+    fn close_realm(&self, realm: u32) {
+        self.closed_realms.lock().unwrap().insert(realm);
+        let cancels: Vec<Arc<Cancel>> = {
+            let mut live = self.live.lock().unwrap();
+            let ids: Vec<u64> = live.iter().filter(|(_, (r, _))| *r == realm).map(|(id, _)| *id).collect();
+            ids.into_iter().filter_map(|id| live.remove(&id)).map(|(_, c)| c).collect()
+        };
+        for c in cancels {
+            c.cancel();
+        }
+        let mut inbox = self.inbox.lock().unwrap();
+        let (mut kept, mut freed) = (VecDeque::with_capacity(inbox.events.len()), 0usize);
+        while let Some(ev) = inbox.events.pop_front() {
+            if ev.realm == realm {
+                freed += ev.payload.len();
+            } else {
+                kept.push_back(ev);
+            }
+        }
+        inbox.events = kept;
+        inbox.bytes -= freed.min(inbox.bytes);
+        drop(inbox);
+        self.space.notify_all();
+    }
 }
 
 enum WsCommand {
@@ -423,6 +502,7 @@ enum WsCommand {
 
 /// The page's side of a socket: its sender's channel, and the bytes queued there (bounded: audit M2).
 struct SocketSide {
+    realm: u32,
     tx: Sender<WsCommand>,
     queued: Arc<AtomicUsize>,
     limit: usize,
@@ -441,7 +521,7 @@ pub struct Net {
 impl Drop for Net {
     fn drop(&mut self) {
         // The world is going: every request and socket stops (their threads end on their own).
-        let live: Vec<Arc<Cancel>> = self.shared.live.lock().unwrap().drain().map(|(_, c)| c).collect();
+        let live: Vec<Arc<Cancel>> = self.shared.live.lock().unwrap().drain().map(|(_, (_, c))| c).collect();
         for c in live {
             c.cancel();
         }
@@ -459,7 +539,7 @@ impl Net {
     /// A realm the request names: one this world issued, or 0 (audit M2: no events for a realm nobody polls).
     fn realm(&self, j: &Json) -> Result<u32, String> {
         let r = j.get("realm").and_then(Json::num).unwrap_or(0.0);
-        if r < 0.0 || r.fract() != 0.0 || r > self.next_realm.get() as f64 {
+        if r < 0.0 || r.fract() != 0.0 || r > self.next_realm.get() as f64 || self.shared.closed_realms.lock().unwrap().contains(&(r as u32)) {
             return Err("TypeError: no such realm".into());
         }
         Ok(r as u32)
@@ -497,10 +577,19 @@ pub fn op(world: &World, op: &str, arg: &str) -> Result<String, String> {
             return Ok(r.to_string());
         }
         "net.poll" => return Ok(poll(net, arg.trim().parse().unwrap_or(0))),
+        "net.realm.close" => {
+            if let Ok(realm) = arg.trim().parse::<u32>()
+                && realm != 0
+            {
+                net.shared.close_realm(realm);
+                net.sockets.borrow_mut().retain(|_, side| side.realm != realm);
+            }
+            return Ok(String::new());
+        }
         "net.abort" => {
             if let Ok(id) = arg.trim().parse::<u64>() {
                 let c = net.shared.live.lock().unwrap().remove(&id);
-                if let Some(c) = c {
+                if let Some((_, c)) = c {
                     c.cancel();
                 }
                 net.sockets.borrow_mut().remove(&id);
@@ -617,7 +706,7 @@ fn start_fetch(net: &Net, policy: Policy, arg: &str) -> Result<String, String> {
     let running = Running::new(&net.shared, &policy)?;
     let id = net.id();
     let cancel = Arc::new(Cancel::default());
-    net.shared.live.lock().unwrap().insert(id, cancel.clone());
+    net.shared.live.lock().unwrap().insert(id, (realm, cancel.clone()));
     let shared = net.shared.clone();
     let request = Request {
         url,
@@ -693,7 +782,11 @@ fn run_fetch(shared: &Arc<Shared>, realm: u32, id: u64, cancel: &Arc<Cancel>, po
                 emit("upload", format!(",\"loaded\":{loaded},\"total\":{total}"), Payload::None);
             }
         };
-        let (head, mut body) = match sys::send(&req, cancel, &mut progress) {
+        // The address connected to, checked before the request's body goes (audit E3: the head is sent, not the body).
+        let connected = |remote: Option<std::net::IpAddr>| {
+            check_remote(policy, &req.url, remote).map_err(|e| if hop > 0 { refused_hop() } else { NetError::new(Kind::Network, e) })
+        };
+        let (head, mut body) = match sys::send(&req, cancel, &mut progress, &connected) {
             Ok(r) => r,
             Err(e) => return fail(e),
         };
@@ -807,10 +900,10 @@ fn start_socket(net: &Net, policy: Policy, arg: &str) -> Result<String, String> 
     let running = Arc::new(Running::new(&net.shared, &policy)?);
     let id = net.id();
     let cancel = Arc::new(Cancel::default());
-    net.shared.live.lock().unwrap().insert(id, cancel.clone());
+    net.shared.live.lock().unwrap().insert(id, (realm, cancel.clone()));
     let (tx, rx) = channel::<WsCommand>();
     let queued = Arc::new(AtomicUsize::new(0));
-    net.sockets.borrow_mut().insert(id, SocketSide { tx, queued: queued.clone(), limit: policy.max_buffered_bytes });
+    net.sockets.borrow_mut().insert(id, SocketSide { realm, tx, queued: queued.clone(), limit: policy.max_buffered_bytes });
     let shared = net.shared.clone();
     let spawned = std::thread::Builder::new().name("lfjs-ws".into()).stack_size(STACK).spawn(move || {
         run_socket(&shared, realm, id, &cancel, &policy, url, protocols, rx, queued, &running);
@@ -863,7 +956,8 @@ fn run_socket(
         return failed(&NetError::new(Kind::Network, e));
     }
     cancel.arm(policy.connect_timeout_ms.saturating_add(policy.idle_timeout_ms));
-    let (socket, protocol, remote) = match sys::connect_socket(&url, &protocols, policy, cancel) {
+    let connected = |remote: Option<std::net::IpAddr>| check_remote(policy, &url, remote).map_err(|e| NetError::new(Kind::Network, e));
+    let (socket, protocol, remote) = match sys::connect_socket(&url, &protocols, policy, cancel, &connected) {
         Ok(s) => s,
         Err(e) => return failed(&e),
     };
@@ -892,8 +986,11 @@ fn run_socket(
     let we_closed = Arc::new(AtomicBool::new(false));
     {
         let (socket, shared, done, we_closed, cancel, running) = (socket.clone(), shared.clone(), done.clone(), we_closed.clone(), cancel.clone(), running.clone());
+        shared.senders.fetch_add(1, Ordering::SeqCst);
+        let ended = SenderEnd(shared.clone());
         let _ = std::thread::Builder::new().name("lfjs-ws-send".into()).stack_size(STACK).spawn(move || {
             let _running = running;
+            let _ended = ended;
             loop {
                 let command = match rx.recv_timeout(std::time::Duration::from_millis(100)) {
                     Ok(c) => c,
@@ -926,10 +1023,30 @@ fn run_socket(
             }
         });
     }
-    // What the server sends goes to the page only while the socket stands (audit E2).
+    // What the server sends goes to the page only while the socket stands (audit E2). A message is no larger than the
+    // world's budget, the socket is not read while the inbox is over it, and a message of several fragments counts in
+    // it as it is assembled, one socket at a time (audit M2, R4).
     let standing = || !cancel.is_cancelled() && !socket.aborted();
+    let limit = policy.max_message_bytes.min(policy.max_buffered_bytes as u64);
     loop {
-        match socket.receive(policy.max_message_bytes) {
+        if !shared.wait_room(cancel, 0) {
+            done.store(true, Ordering::SeqCst);
+            closed(1006, "", false);
+            break;
+        }
+        let mut assembling = false;
+        let mut more = |assembled: usize| {
+            if !assembling {
+                if !shared.take_assembly(id, cancel) {
+                    return false;
+                }
+                assembling = true;
+            }
+            shared.wait_room(cancel, assembled)
+        };
+        let received = socket.receive(limit, &mut more);
+        shared.drop_assembly(id);
+        match received {
             Ok(Message::Text(t)) if standing() => shared.push(cancel, realm, id, "message", ",\"binary\":false".into(), Payload::Text(t)),
             Ok(Message::Binary(b)) if standing() => shared.push(cancel, realm, id, "message", ",\"binary\":true".into(), Payload::Bytes(b)),
             Ok(Message::Text(_) | Message::Binary(_)) => {
@@ -966,4 +1083,13 @@ fn run_socket(
         }
     }
     cancel.take_closer();
+}
+
+/// A socket's sender thread ending (counted in `Shared::senders`).
+struct SenderEnd(Arc<Shared>);
+
+impl Drop for SenderEnd {
+    fn drop(&mut self) {
+        self.0.senders.fetch_sub(1, Ordering::SeqCst);
+    }
 }

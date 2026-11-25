@@ -111,6 +111,29 @@ pub const MAX_TITLE_CHARS: usize = 4096;
 /// The most regions a page's `app-region` boxes give the window (the engine keeps as many; the buttons are always kept).
 pub const MAX_TITLE_REGIONS: usize = 512;
 
+/// What a title loses: the characters a text shows nothing of, so that a name padded or split with them reads as
+/// another. All of Unicode's Default_Ignorable_Code_Point (the bidirectional controls among them: an override that would
+/// show "photo" U+202E "gpj.exe" as "photoexe.jpg"; zero width spaces, word joiners, invisible operators, BOM, soft
+/// hyphen, Hangul fillers, variation selectors, tags, the deprecated format characters) and the other format characters
+/// (Cf: Arabic and Syriac marks, interlinear annotation, Egyptian format controls), and the blank Braille pattern
+/// U+2800, which shows as a space. The joiners U+200C and U+200D stay: Persian words and emoji sequences need them.
+/// The JS bridge's windowTitle takes out the same.
+pub fn title_ignorable(c: char) -> bool {
+    if matches!(c, '\u{200C}' | '\u{200D}') {
+        return false;
+    }
+    matches!(c as u32,
+        // Default_Ignorable_Code_Point (Unicode 15.1, DerivedCoreProperties.txt).
+        0x00AD | 0x034F | 0x061C | 0x115F..=0x1160 | 0x17B4..=0x17B5 | 0x180B..=0x180F | 0x200B..=0x200F
+        | 0x202A..=0x202E | 0x2060..=0x206F | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xFFF0..=0xFFF8
+        | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0000..=0xE0FFF
+        // Format characters (Cf) not in it.
+        | 0x0600..=0x0605 | 0x06DD | 0x070F | 0x0890..=0x0891 | 0x08E2 | 0x110BD | 0x110CD | 0x13430..=0x1343F
+        | 0xFFF9..=0xFFFB
+        // The blank Braille pattern.
+        | 0x2800)
+}
+
 /// A page's title as the system shows it in the window's title bar and the taskbar: its control characters (a new
 /// line, a bell, C1 controls) as spaces, the bidirectional controls taken out (an override that would show
 /// "photo" U+202E "gpj.exe" as "photoexe.jpg", isolates, embeddings, marks), spaces collapsed, at most
@@ -119,12 +142,7 @@ pub fn window_title(raw: &str) -> String {
     let mut out = String::new();
     let mut space = false;
     for c in raw.chars() {
-        let bidi = matches!(c, '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
-        // Invisible characters (zero width space, word joiner, invisible operators, BOM, Mongolian vowel separator, soft
-        // hyphen): a name padded with them reads as another. The joiners (U+200C, U+200D) stay: Persian words and emoji
-        // sequences need them.
-        let invisible = matches!(c, '\u{200B}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}' | '\u{180E}' | '\u{00AD}');
-        if bidi || invisible {
+        if title_ignorable(c) {
             continue;
         }
         if c.is_control() || c.is_whitespace() {
@@ -464,6 +482,24 @@ mod tests {
         assert_eq!(window_title("\u{202E}\n\u{7}"), "");
         // Invisible characters taken out; the joiners kept (an emoji family, a Persian word).
         assert_eq!(window_title("Pay\u{200B}Pal\u{FEFF}\u{2060}\u{00AD}"), "PayPal");
+        // Hangul fillers (blank letters), variation selectors and tag characters.
+        assert_eq!(window_title("Bank\u{3164}\u{115F}\u{1160}\u{FFA0}"), "Bank");
+        assert_eq!(window_title("\u{2764}\u{FE0F}A\u{FE0E}B\u{E0100}C\u{E0067}\u{E007F}"), "\u{2764}ABC");
+        // The rest of Default_Ignorable_Code_Point and of Cf, and the blank Braille pattern (the audit's N2).
+        assert_eq!(
+            window_title("B\u{034F}a\u{17B4}\u{17B5}n\u{180B}\u{180F}k\u{2065}\u{206A}\u{206F}\u{FFF0}\u{FFF9}\u{FFFB}\u{1D173}\u{1D17A}\u{13430}\u{1BCA0}\u{0600}\u{06DD}\u{2800}"),
+            "Bank"
+        );
+        for c in ['\u{034F}', '\u{17B4}', '\u{180D}', '\u{2065}', '\u{206D}', '\u{FFF8}', '\u{FFFA}', '\u{1D179}', '\u{1343F}', '\u{1BCA3}', '\u{2800}', '\u{E0FFF}'] {
+            assert!(title_ignorable(c), "{:04X}", c as u32);
+        }
+        // Kaithi's number signs (Cf, outside the Basic Multilingual Plane: the audit's mutant H2).
+        assert_eq!(window_title("K\u{110BD}ai\u{110CD}thi"), "Kaithi");
+        assert!(title_ignorable('\u{110BD}') && title_ignorable('\u{110CD}'));
+        assert!(!title_ignorable('\u{110BC}') && !title_ignorable('\u{110CE}'));
+        for c in ['a', ' ', '\u{200C}', '\u{200D}', '\u{0645}', '\u{2764}', '\u{2801}'] {
+            assert!(!title_ignorable(c), "{:04X}", c as u32);
+        }
         assert_eq!(window_title("\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} \u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0647}\u{0645}").chars().count(), 14);
     }
 

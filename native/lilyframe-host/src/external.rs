@@ -28,13 +28,81 @@ pub fn allowed(url: &str) -> Option<&str> {
         }
         // A mail address (mailto:someone@example.com, with a subject...), never asking the mail client to attach a file
         // (some honour attach= or attachment=: a file of this machine sent away).
-        "mailto" => {
-            let lower = rest.to_ascii_lowercase();
-            let attaches = lower.split(['?', '&']).skip(1).any(|p| p.starts_with("attach"));
-            (!rest.is_empty() && !rest.starts_with('/') && !attaches).then_some(url)
-        }
+        "mailto" => mail_allowed(rest).then_some(url),
         _ => None,
     }
+}
+
+/// A mail as a page may hand it to the mail client (RFC 6068): an address, then only the fields of a message, `to`,
+/// `cc`, `bcc`, `subject` and `body`, each name decoded as far as it goes (a name still holding a `%` is none of them).
+/// Once decoded, the address holds no `?`, `&`, `;` or `=` and no value hides another field after a `?`, `&` or `;`
+/// whose name, read past what a client may clean from it, starts with `attach`: a client that decodes the whole address
+/// before cutting it, or cleans the names, finds no attachment to add either (the audit's N3: `%2561ttach`,
+/// `a@b.c%3Fattach=`, `subject=x%26attach%3D`, `%20attach`, a zero width space before it, `a@b.c;attach=`; N3-bis:
+/// after a decoded `&`, a zero width space, a `+`, a byte order mark, or an escape repeated past what is decoded).
+fn mail_allowed(rest: &str) -> bool {
+    if rest.is_empty() || rest.starts_with('/') {
+        return false;
+    }
+    let (address, query) = rest.split_once('?').map_or((rest, None), |(a, q)| (a, Some(q)));
+    if fully_decoded(address).is_none_or(|a| a.contains(['?', '&', ';', '='])) {
+        return false;
+    }
+    let Some(query) = query else { return true };
+    query.split('&').all(|field| {
+        let (name, value) = field.split_once('=').unwrap_or((field, ""));
+        let (Some(name), Some(value)) = (fully_decoded(name), fully_decoded(value)) else { return false };
+        let known = !name.contains('%') && matches!(name.to_ascii_lowercase().as_str(), "to" | "cc" | "bcc" | "subject" | "body");
+        known && !hides_attachment(&value)
+    })
+}
+
+/// Whether a decoded value holds another field named `attach...` after a `?`, `&` or `;`, its name read without what a
+/// client may clean from one: spaces and controls, `+` (a space in a form's encoding), the characters a text shows
+/// nothing of (`title_ignorable`, and the joiners).
+fn hides_attachment(value: &str) -> bool {
+    let cleaned = |c: char| c.is_whitespace() || c.is_control() || c == '+' || matches!(c, '\u{200C}' | '\u{200D}') || crate::app_window::title_ignorable(c);
+    value.char_indices().any(|(i, c)| {
+        matches!(c, '?' | '&' | ';') && {
+            let name: String = value[i + c.len_utf8()..].chars().filter(|&c| !cleaned(c)).take(6).collect();
+            name.eq_ignore_ascii_case("attach")
+        }
+    })
+}
+
+/// `percent_decoded` again until nothing changes: `%2561` is `%61`, then `a`. None when it still changes after
+/// `MAX_DECODINGS` rounds (an escape repeated past them hides what a client decoding further would read).
+fn fully_decoded(text: &str) -> Option<String> {
+    const MAX_DECODINGS: usize = 8;
+    let mut text = text.to_owned();
+    for _ in 0..MAX_DECODINGS {
+        let next = percent_decoded(&text);
+        if next == text {
+            return Some(text);
+        }
+        text = next;
+    }
+    None
+}
+
+/// `%XX` escapes decoded (an invalid one left as written), as a mail client reads a parameter's name.
+fn percent_decoded(text: &str) -> String {
+    let b = text.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push(h * 16 + l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Has the system open an address a page may open (`allowed`): the default browser or mail client. Err when it may not
@@ -82,6 +150,11 @@ mod tests {
             "HTTPS://Example.com/",
             "mailto:someone@example.com",
             "mailto:a@b.c?subject=Hello%20there",
+            "mailto:a@b.c?cc=d@e.f&bcc=g@h.i&subject=Re%3A%20the%20attachment&body=See%20attached.",
+            "mailto:?to=a@b.c&subject=x",
+            // A percent sign written as one, a question and answer, an attachment named in a sentence.
+            "mailto:a@b.c?subject=100%25%20sure",
+            "mailto:a@b.c?subject=Q%26A&body=Attached%3A%20nothing",
             // A comma is an address's (ShellExecuteW reads no switch in it).
             "https://maps.example.com/@48.85,2.35,12z",
         ] {
@@ -131,6 +204,24 @@ mod tests {
         an_empty_mail_is_refused: "mailto:";
         a_mail_attaching_a_file_is_refused: "mailto:a@b.c?subject=x&attach=C:/Users/me/secret.txt";
         a_mail_attaching_a_file_first_is_refused: "mailto:a@b.c?ATTACHMENT=file:///C:/secret.txt";
+        a_mail_attaching_a_file_by_escapes_is_refused: "mailto:a@b.c?%61ttach=C:/secret.txt";
+        a_mail_attaching_a_file_by_upper_escapes_is_refused: "mailto:a@b.c?subject=x&AT%54ACH=C:/secret.txt";
+        a_mail_attaching_by_a_double_escape_is_refused: "mailto:a@b.c?%2561ttach=C:/secret.txt";
+        a_mail_attaching_through_an_escaped_question_mark_is_refused: "mailto:a@b.c%3Fattach=C:/secret.txt";
+        a_mail_attaching_inside_a_subject_is_refused: "mailto:a@b.c?subject=x%26attach%3DC:/secret.txt";
+        a_mail_attaching_after_a_space_is_refused: "mailto:a@b.c?%20attach=C:/secret.txt";
+        a_mail_attaching_after_a_zero_width_space_is_refused: "mailto:a@b.c?%E2%80%8Battach=C:/secret.txt";
+        a_mail_attaching_after_a_semicolon_is_refused: "mailto:a@b.c;attach=C:/secret.txt";
+        // A value escaped twice: one decoding shows no field, a client decoding again finds one (the audit's mutant E3).
+        a_mail_attaching_inside_a_doubly_escaped_subject_is_refused: "mailto:a@b.c?subject=x%2526attach%253DC:/secret.txt";
+        // After an escaped & in a value, what a client may clean from the name before it (the audit's N3-bis).
+        a_mail_attaching_after_an_ampersand_and_a_zero_width_space_is_refused: "mailto:a@b.c?subject=x%26%E2%80%8Battach%3DC:/secret.txt";
+        a_mail_attaching_after_an_ampersand_and_a_plus_is_refused: "mailto:a@b.c?subject=x%26+attach%3DC:/secret.txt";
+        a_mail_attaching_after_an_ampersand_and_a_byte_order_mark_is_refused: "mailto:a@b.c?subject=x%26%EF%BB%BFattach%3DC:/secret.txt";
+        a_mail_attaching_with_a_zero_width_space_inside_the_name_is_refused: "mailto:a@b.c?body=x%26at%E2%80%8Btach%3DC:/secret.txt";
+        a_mail_escaped_past_what_is_decoded_is_refused: "mailto:a@b.c?subject=x%25252525252525252526attach%3DC:/secret.txt";
+        an_address_escaped_past_what_is_decoded_is_refused: "mailto:a@b.c%25252525252525252526attach=C:/secret.txt";
+        a_mail_with_another_field_is_refused: "mailto:a@b.c?x-command=run";
         an_overlong_address_is_refused: &format!("https://example.com/{}", "a".repeat(3000));
     }
 }

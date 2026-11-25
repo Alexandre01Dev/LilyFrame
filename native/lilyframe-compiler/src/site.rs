@@ -118,10 +118,20 @@ pub fn components_within(root: &std::path::Path, path: &std::path::Path) -> bool
 }
 
 /// `lexically_within`, and once the system resolves it (links, junctions, short names): a link inside the site that
-/// leads out of it is out. A path that is not there yet is judged by its deepest folder that is.
+/// leads out of it is out. A path that is not there yet is judged by its deepest folder that is. On Windows its names
+/// below the root are plain ones: no alternate data stream (a colon), no name the system would trim (a final dot or
+/// space), as `confine` has them (the counter-checks of 2026-11-25). A hard link is the file itself under another name:
+/// one in the site is the site's (making one needs the site's folder writable, and the file, since Windows' hard-link
+/// mitigation).
 pub fn within_root(root: &str, full: &str) -> bool {
     if !lexically_within(root, full) {
         return false;
+    }
+    if cfg!(windows) {
+        let below = full.trim_end_matches('\\').get(full_path(root).trim_end_matches('\\').len()..).unwrap_or("");
+        if below.split(['\\', '/']).any(|p| p.contains(':') || (p.ends_with('.') && !p.trim_matches('.').is_empty()) || p.ends_with(' ')) {
+            return false;
+        }
     }
     let Ok(r) = std::fs::canonicalize(&*os_path(&full_path(root))) else { return true };
     let mut at = std::path::PathBuf::from(&*os_path(full));
@@ -810,6 +820,13 @@ fn full_name(table: &[u8]) -> Option<String> {
 
 #[cfg(windows)]
 fn read_faces() -> HashMap<String, String> {
+    read_faces_checking(false)
+}
+
+/// The registry's faces; `per_file`: each file's presence asked of the file itself (what the listing replaces: the tests
+/// compare the two tables).
+#[cfg(windows)]
+fn read_faces_checking(per_file: bool) -> HashMap<String, String> {
     use std::ffi::c_void;
     #[link(name = "advapi32")]
     unsafe extern "system" {
@@ -826,6 +843,31 @@ fn read_faces() -> HashMap<String, String> {
     let system = format!("{windows}\\Fonts");
     let sub: Vec<u16> = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts\0".encode_utf16().collect();
     let mut faces = HashMap::new();
+    // The buffers made once (a value's name, its data, an expanded path), not zeroed again for each of the hundreds of
+    // values: 96 KB a value made most of the table's 75 to 115 ms here.
+    let mut name = vec![0u16; 16384];
+    let mut data = vec![0u8; 65536];
+    let mut dst = vec![0u16; 32768];
+    // Whether a font file is there, from one listing of its folder (lower case: Windows' names ignore case) rather
+    // than a query of each file: 373 of them took 32 to 40 ms here, a folder's listing a few. A folder that cannot be
+    // listed asks for the file itself.
+    let mut listed: HashMap<String, Option<std::collections::HashSet<String>>> = HashMap::new();
+    let mut is_there = |path: &str| -> bool {
+        if per_file {
+            return std::path::Path::new(path).exists();
+        }
+        let Some(cut) = path.rfind(['\\', '/']) else { return std::path::Path::new(path).exists() };
+        let (folder, file) = (crate::compiler::lower_invariant(&path[..cut]), crate::compiler::lower_invariant(&path[cut + 1..]));
+        let names = listed.entry(folder).or_insert_with_key(|folder| {
+            std::fs::read_dir(&*os_path(folder)).ok().map(|entries| {
+                entries.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file())).map(|e| crate::compiler::lower_invariant(&e.file_name().to_string_lossy())).collect()
+            })
+        });
+        match names {
+            Some(names) => names.contains(&file),
+            None => std::path::Path::new(path).exists(),
+        }
+    };
     for hive in [0x80000002u32 as i32 as isize, 0x80000001u32 as i32 as isize] {
         let mut key: isize = 0;
         // SAFETY: plain Win32 registry calls on buffers this function owns.
@@ -835,10 +877,8 @@ fn read_faces() -> HashMap<String, String> {
             }
             let mut index = 0;
             loop {
-                let mut name = vec![0u16; 16384];
                 let mut name_len = name.len() as u32;
                 let mut ty = 0u32;
-                let mut data = vec![0u8; 65536];
                 let mut data_len = data.len() as u32;
                 let r = RegEnumValueW(key, index, name.as_mut_ptr(), &mut name_len, std::ptr::null_mut(), &mut ty, data.as_mut_ptr(), &mut data_len);
                 if r != 0 {
@@ -854,7 +894,6 @@ fn read_faces() -> HashMap<String, String> {
                 let mut file = String::from_utf16_lossy(&wide[..end]);
                 if ty == 2 {
                     let src: Vec<u16> = file.encode_utf16().chain(std::iter::once(0)).collect();
-                    let mut dst = vec![0u16; 32768];
                     let n = ExpandEnvironmentStringsW(src.as_ptr(), dst.as_mut_ptr(), dst.len() as u32);
                     if n > 0 {
                         file = String::from_utf16_lossy(&dst[..(n as usize - 1).min(dst.len())]);
@@ -877,7 +916,7 @@ fn read_faces() -> HashMap<String, String> {
                 }
                 let face = strip_font_kind(&name).trim().to_string();
                 let face = crate::compiler::lower_invariant(&face);
-                if std::path::Path::new(&path).exists() {
+                if is_there(&path) {
                     faces.entry(face).or_insert(path);
                 }
             }
@@ -1194,6 +1233,11 @@ mod tests {
         assert!(!lexically_within("C:\\site", "C:\\site-secret\\key.txt"));
         assert!(!lexically_within("C:\\site", "C:\\site.\\key.txt"));
         assert!(lexically_within("C:\\site", "C:\\site\\key.txt") && lexically_within("C:\\Site\\", "c:\\SITE\\Key.txt"));
+        // A stream of a file of the site, a name Windows trims: not plain names, refused as `confine` refuses them.
+        #[cfg(windows)]
+        for odd in ["a.png:hidden", "a.png::$DATA", "a.png.", "a.png%20", "%2e%2e%5c%2e%2e%5csite-secret%5ckey.txt"] {
+            assert_eq!(resolve(&root, &dir, odd), None, "{odd}");
+        }
         assert_eq!(font_source(&root, &dir, &format!("file:///{}/site-secret/key.txt", base.to_string_lossy().replace('\\', "/"))), None);
         // Through a junction (no privilege needed) or a link (when the system lets this process make one).
         #[cfg(windows)]
@@ -1279,5 +1323,23 @@ pub fn decode_text(bytes: &[u8]) -> String {
         utf16(&bytes[2..], true)
     } else {
         String::from_utf8_lossy(bytes).into_owned()
+    }
+}
+
+#[cfg(all(test, windows))]
+mod system_faces {
+    #[test]
+    fn the_system_faces_found_from_their_folders_listings_are_those_found_file_by_file() {
+        let listed = super::read_faces();
+        let by_file = super::read_faces_checking(true);
+        assert!(listed.len() > 20, "{} faces", listed.len());
+        assert_eq!(listed, by_file);
+        // (The time each takes, for the record: `cargo test system_faces -- --nocapture`.)
+        let t = std::time::Instant::now();
+        super::read_faces();
+        let a = t.elapsed();
+        let t = std::time::Instant::now();
+        super::read_faces_checking(true);
+        eprintln!("system faces: {} in {:.1} ms from listings, {:.1} ms file by file", listed.len(), a.as_secs_f64() * 1e3, t.elapsed().as_secs_f64() * 1e3);
     }
 }

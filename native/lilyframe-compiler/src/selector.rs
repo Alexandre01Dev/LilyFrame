@@ -200,7 +200,33 @@ pub enum ParseError {
     Unsupported(String),
 }
 
+/// How deep selectors nest in :is(), :not(), :where(), :has() and An+B of S: as deep as rules (`css_parser::MAX_NESTING`).
+/// A selector nested deeper is invalid (700 nested :is( overflowed the compiler's stack; the C# CssSelector's).
+pub const MAX_NESTING: usize = crate::css_parser::MAX_NESTING;
+
+thread_local! {
+    /// How many `parse` calls are open on this thread (a selector in a selector's argument).
+    static NESTING: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Leaves one level of `NESTING` when a `parse` returns.
+struct Nested;
+
+impl Drop for Nested {
+    fn drop(&mut self) {
+        NESTING.with(|n| n.set(n.get() - 1));
+    }
+}
+
 pub fn parse(text: &str, forgiving: bool) -> Result<SelectorList, ParseError> {
+    let depth = NESTING.with(|n| {
+        n.set(n.get() + 1);
+        n.get()
+    });
+    let _nested = Nested;
+    if depth > MAX_NESTING {
+        return Err(ParseError::Invalid(format!("selectors nested deeper than {MAX_NESTING}")));
+    }
     let mut selectors = Vec::new();
     for part in split_top_level(text, b',') {
         match parse_complex(part.trim()) {
@@ -226,8 +252,10 @@ pub fn parse(text: &str, forgiving: bool) -> Result<SelectorList, ParseError> {
 pub fn ancestor_keys(selector: &Complex) -> Box<[(u8, Name)]> {
     let mut keys = Vec::new();
     for i in (0..selector.compounds.len().saturating_sub(1)).rev() {
+        // A compound joined by a descendant or child combinator is an ancestor of the subject, however many sibling
+        // combinators come after it (A > B ~ C: A is C's parent too); one joined by a sibling combinator is not.
         if !matches!(selector.combinators[i], b' ' | b'>') {
-            break;
+            continue;
         }
         for part in selector.compounds[i].parts.iter() {
             match part {
@@ -514,21 +542,23 @@ fn match_pseudo(dom: &Dom, pseudo: &PseudoClass, element: ElementId, unknown: &m
         });
     }
     let e = &dom[element];
-    let before = dom.previous_elements(element);
-    let after = dom.next_elements(element);
+    // The element's siblings, only for the pseudo-classes that count them: made for every one (:is, :not, :dir…), a long
+    // list of siblings was scanned again for each of them (10,000 sibling divs: 3.4 s).
+    let before = || dom.previous_elements(element);
+    let after = || dom.next_elements(element);
     let control = FORM_CONTROLS.contains(&e.tag.as_str());
     let tag = e.tag.as_str();
     match name {
         "root" | "scope" => of(parent_element(dom, element).is_none()),
         "empty" => of(e.children.iter().all(|&c| dom[c].is_text() && dom[c].text.as_deref().is_none_or(str::is_empty))),
-        "first-child" => of(before.is_empty()),
-        "last-child" => of(after.is_empty()),
-        "only-child" => of(before.is_empty() && after.is_empty()),
-        "first-of-type" => of(before.iter().all(|&x| dom[x].tag != tag)),
-        "last-of-type" => of(after.iter().all(|&x| dom[x].tag != tag)),
-        "only-of-type" => of(before.iter().chain(after.iter()).all(|&x| dom[x].tag != tag)),
+        "first-child" => of(before().is_empty()),
+        "last-child" => of(after().is_empty()),
+        "only-child" => of(before().is_empty() && after().is_empty()),
+        "first-of-type" => of(before().iter().all(|&x| dom[x].tag != tag)),
+        "last-of-type" => of(after().iter().all(|&x| dom[x].tag != tag)),
+        "only-of-type" => of(before().iter().chain(after().iter()).all(|&x| dom[x].tag != tag)),
         "nth-child" | "nth-last-child" => {
-            let siblings = if name == "nth-child" { &before } else { &after };
+            let siblings = if name == "nth-child" { before() } else { after() };
             let nth = pseudo.nth.unwrap_or_default();
             if let Some(list) = &pseudo.selectors {
                 // An+B of S: the element must match S, and only siblings matching S count.
@@ -537,7 +567,7 @@ fn match_pseudo(dom: &Dom, pseudo: &PseudoClass, element: ElementId, unknown: &m
                     return own;
                 }
                 let mut count = 0;
-                for &sibling in siblings {
+                for &sibling in &siblings {
                     let m = match_list(dom, list, sibling, unknown);
                     if m == Match::Unknown {
                         return Match::Unknown;
@@ -550,9 +580,9 @@ fn match_pseudo(dom: &Dom, pseudo: &PseudoClass, element: ElementId, unknown: &m
             }
             of(nth_matches(nth, siblings.len() as i32 + 1))
         }
-        "nth-of-type" => of(nth_matches(pseudo.nth.unwrap_or_default(), before.iter().filter(|&&x| dom[x].tag == tag).count() as i32 + 1)),
+        "nth-of-type" => of(nth_matches(pseudo.nth.unwrap_or_default(), before().iter().filter(|&&x| dom[x].tag == tag).count() as i32 + 1)),
         "nth-last-of-type" => {
-            of(nth_matches(pseudo.nth.unwrap_or_default(), after.iter().filter(|&&x| dom[x].tag == tag).count() as i32 + 1))
+            of(nth_matches(pseudo.nth.unwrap_or_default(), after().iter().filter(|&&x| dom[x].tag == tag).count() as i32 + 1))
         }
         "not" => match match_list(dom, pseudo.selectors.as_ref().unwrap(), element, unknown) {
             Match::Yes => Match::No,

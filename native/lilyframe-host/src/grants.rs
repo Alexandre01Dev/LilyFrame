@@ -19,6 +19,7 @@
 //! | Name | What it grants |
 //! |---|---|
 //! | `fs` | `lilyframe.fs` and `fetch` of `file:` addresses, in the folders granted only (links, junctions and short names resolved; never a share or a device path) |
+//! | `fs-read` | the same, to read only: folders the page reads and never changes (an application's own code: VsCompiled's site) |
 //! | `pty` | `lilyframe.pty`: programs started on pseudo-terminals (an application's integrated terminal), the process's environment |
 //! | `clipboard-read` | a script reads the clipboard (`navigator.clipboard.readText`, `execCommand('paste')`) during the user's gesture; the user's own paste (Ctrl+V) needs no capability |
 //! | `clipboard-write` | a script writes the clipboard during the user's gesture; the user's own copy (Ctrl+C) needs none |
@@ -26,23 +27,30 @@
 //! | `open-external` | a page has the system open a web or mail address (`location`, `window.open`) without the user's gesture; with a gesture none is needed; only http, https and mailto ever (`external`) |
 //!
 //! The bridge's `net` (its own network) is declared the same way and stays the bridge's (`caps.rs`).
+//!
+//! Whatever the grant, `fs` never changes what is loaded as code at the next start (`files::loaded_as_code`: the
+//! site's own folder, FrogLight's and its libraries', a project's `.frog` packages and its `froglet.fletproj`, native
+//! libraries; the counter-check of 2026-11-25, R2 and R3), nor LilyFrame's own folders (`files::protected`).
 
 use std::path::{Path, PathBuf};
 
 /// The capabilities' names, as `--grant`, manifests and the JS bridge write them.
 pub const FS: &str = "fs";
+pub const FS_READ: &str = "fs-read";
 pub const PTY: &str = "pty";
 pub const CLIPBOARD_READ: &str = "clipboard-read";
 pub const CLIPBOARD_WRITE: &str = "clipboard-write";
 pub const TRUSTED_BYTECODE: &str = "trusted-bytecode";
 pub const OPEN_EXTERNAL: &str = "open-external";
-pub const NAMES: [&str; 6] = [FS, PTY, CLIPBOARD_READ, CLIPBOARD_WRITE, TRUSTED_BYTECODE, OPEN_EXTERNAL];
+pub const NAMES: [&str; 7] = [FS, FS_READ, PTY, CLIPBOARD_READ, CLIPBOARD_WRITE, TRUSTED_BYTECODE, OPEN_EXTERNAL];
 
 /// What the host granted one world. `Default` is nothing.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Grants {
     /// `fs`: the folders its operations stay in (each resolved as the system names it); None: not granted.
     pub fs: Option<Vec<PathBuf>>,
+    /// `fs-read`: folders read and never changed (the bridge is told `fs`: the host refuses their changes).
+    pub fs_read: Vec<PathBuf>,
     pub pty: bool,
     pub clipboard_read: bool,
     pub clipboard_write: bool,
@@ -83,6 +91,15 @@ impl Grants {
                         roots.push(root(Path::new(f))?);
                     }
                     g.fs = Some(roots);
+                }
+                FS_READ => {
+                    let folders: Vec<&str> = value.unwrap_or("").split([';', '|']).map(str::trim).filter(|f| !f.is_empty()).collect();
+                    if folders.is_empty() {
+                        return Err("--grant fs-read needs its folders: fs-read=<folder>[;<folder>…]".into());
+                    }
+                    for f in folders {
+                        g.fs_read.push(root(Path::new(f))?);
+                    }
                 }
                 PTY => g.pty = true,
                 CLIPBOARD_READ => g.clipboard_read = true,
@@ -125,6 +142,19 @@ impl Grants {
                     }
                     g.fs = Some(roots);
                 }
+                FS_READ => {
+                    g.fs_read.clear();
+                    if off {
+                        continue;
+                    }
+                    for w in &words[2..] {
+                        let p = Path::new(w);
+                        g.fs_read.push(root(&if p.is_absolute() { p.to_path_buf() } else { base.join(p) })?);
+                    }
+                    if g.fs_read.is_empty() {
+                        g.fs_read.push(root(base)?);
+                    }
+                }
                 PTY => g.pty = !off,
                 CLIPBOARD_READ => g.clipboard_read = !off,
                 CLIPBOARD_WRITE => g.clipboard_write = !off,
@@ -151,6 +181,11 @@ impl Grants {
                 }
             }
         }
+        for r in &other.fs_read {
+            if !self.fs_read.contains(r) {
+                self.fs_read.push(r.clone());
+            }
+        }
         self.pty |= other.pty;
         self.clipboard_read |= other.clipboard_read;
         self.clipboard_write |= other.clipboard_write;
@@ -164,8 +199,9 @@ impl Grants {
     /// The names granted.
     pub fn names(&self) -> Vec<&'static str> {
         let mut out = Vec::new();
+        // (`fs-read` is `fs` to the bridge: the host refuses the changes.)
         for (on, name) in [
-            (self.fs.is_some(), FS),
+            (self.fs.is_some() || !self.fs_read.is_empty(), FS),
             (self.pty, PTY),
             (self.clipboard_read, CLIPBOARD_READ),
             (self.clipboard_write, CLIPBOARD_WRITE),
@@ -202,6 +238,10 @@ impl Grants {
         if let Some(roots) = &self.fs {
             let shown: Vec<String> = roots.iter().map(|r| display(r)).collect();
             out.push(format!("read, change and delete the files in {}", shown.join(", ")));
+        }
+        if !self.fs_read.is_empty() {
+            let shown: Vec<String> = self.fs_read.iter().map(|r| display(r)).collect();
+            out.push(format!("read the files in {}", shown.join(", ")));
         }
         if self.pty {
             out.push("run programs on this computer (terminals), and read its environment".into());
@@ -392,6 +432,11 @@ mod tests {
         assert_eq!(g.fs.as_ref().map(Vec::len), Some(2));
         assert!(g.pty && g.clipboard_read && !g.clipboard_write && !g.trusted_bytecode && !g.open_external);
         assert_eq!(g.bridge_lines(), "capability fs\ncapability pty\ncapability clipboard-read\n");
+        // fs-read: read only, `fs` to the bridge (the host refuses the changes).
+        let r = Grants::parse_option(&format!("fs-read={}", a.display())).unwrap();
+        assert_eq!((r.fs.is_none(), r.fs_read.len()), (true, 1));
+        assert_eq!(r.bridge_lines(), "capability fs\n");
+        assert!(Grants::parse_option("fs-read").is_err(), "fs-read without its folders");
         assert!(Grants::parse_option("fs").is_err(), "fs without its folders");
         assert!(Grants::parse_option("everything").is_err());
         assert!(Grants::parse_option(r"fs=\\server\share").is_err(), "a share");

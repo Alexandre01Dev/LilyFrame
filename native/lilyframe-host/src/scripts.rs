@@ -8,7 +8,7 @@
 //! restyle, an element inserted or removed, a style sheet's text) needs the compiler, which the C# host runs again and
 //! FrogLight does not have: those records are counted in `needs_compile` and reported once.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Instant;
@@ -161,6 +161,10 @@ impl HostData {
 /// capability (`clipboard-read`, `clipboard-write`) during the user's gesture (`user_activation_fresh`). False outside
 /// a world's call.
 pub fn clipboard_permitted(op: &str) -> bool {
+    // (The page's alone: never an iframe's realm or a worker's.)
+    if !asked_by_page() {
+        return false;
+    }
     HOST.with(|h| {
         let h = h.borrow();
         let Some((data, _, _)) = h.as_ref() else { return false };
@@ -193,6 +197,42 @@ fn clipboard_key(k: &KeyInput) -> (bool, bool) {
 thread_local! {
     // While a world is called: what its host operations answer from (the page's view and the scripts' data).
     static HOST: RefCell<Option<(Rc<RefCell<HostData>>, *mut View, *mut Scripts)>> = const { RefCell::new(None) };
+    // The realm of the world whose script asks (`with_calling_realm`): the page's unless its host says otherwise.
+    static CALLER: Cell<i32> = const { Cell::new(REALM_PAGE) };
+}
+
+/// The realms of a world, as the JS bridge names the one that asks (`lfjs_calling_realm`): the page's, an iframe's
+/// realm (frameScripts), a worker's.
+pub const REALM_PAGE: i32 = 0;
+pub const REALM_FRAME: i32 = 1;
+pub const REALM_WORKER: i32 = 2;
+/// A bridge that cannot say which realm asks (one without `lfjs_calling_realm`): served as another realm than the page's
+/// (no grant), since its workers may run in the page's realm.
+pub const REALM_UNKNOWN: i32 = -1;
+
+/// Runs `f` (a host operation's answer: `host_op`, the clipboard) as asked by `realm`: what the host granted is the
+/// page's alone, another realm is served what a page granted nothing is (its site's files; no `fs`, `pty`, clipboard,
+/// or opener). The counter-check of 2026-11-25, R1: a worker (VsCompiled's extension host, any extension) read the
+/// page's granted folders through `fetch('file:…')` and `importScripts`.
+pub fn with_calling_realm<T>(realm: i32, f: impl FnOnce() -> T) -> T {
+    struct Restore(i32);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CALLER.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(CALLER.with(|c| c.replace(realm)));
+    f()
+}
+
+/// `host_op` as asked by `realm` (`with_calling_realm`).
+pub fn host_op_in(realm: i32, op: &str, arg: &str) -> Option<String> {
+    with_calling_realm(realm, || host_op(op, arg))
+}
+
+/// Whether the page's own realm asks (not an iframe's, not a worker's).
+fn asked_by_page() -> bool {
+    CALLER.with(|c| c.get()) == REALM_PAGE
 }
 
 /// A host operation the DOM asked for (`__lily_host(op, arg)`), answered from the view being run; `None`: no answer.
@@ -213,6 +253,14 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         return Some("1".into());
     }
     let mut data = data.borrow_mut();
+    // What the host granted is the page's: an iframe's realm or a worker asks with none of it (`with_calling_realm`).
+    let page = asked_by_page();
+    // (The folders read: `fs`'s and `fs-read`'s.)
+    let granted_fs: Vec<std::path::PathBuf> = if page {
+        data.grants.fs.iter().flatten().chain(data.grants.fs_read.iter()).cloned().collect()
+    } else {
+        Vec::new()
+    };
     match op {
         // The main document's title (the window's): an iframe's says nothing of the window.
         "title" => {
@@ -297,7 +345,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 return known;
             }
             let root = data.site_root.clone()?;
-            let file = crate::files::within_site_granted(&root, src, data.grants.fs.as_deref().unwrap_or(&[]))?;
+            let file = crate::files::within_site_granted(&root, src, &granted_fs)?;
             // With an envelope from the site's build: its marker, the envelope given by file, the text never read.
             if data.markers
                 && let Some((marker, envelope)) = bytecode_of_file(&root, &file)
@@ -344,13 +392,26 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         }
         // The local files (`lilyframe.fs`): the `fs` capability only, in its folders (`files::in_scope`); never because
         // the site is a folder of this computer. Without it, nothing is answered (the DOM shows no `lilyframe.fs`).
+        // Changed only in `fs`'s folders, never in `fs-read`'s nor what is loaded as code (the site's own folder,
+        // FrogLight's, a project's packages and manifest, native libraries: `files::loaded_as_code`).
         op if op.starts_with("fs.") => {
-            let roots = data.grants.fs.as_ref()?;
-            crate::files::operate(roots, op, arg)
+            if !page || granted_fs.is_empty() {
+                return None;
+            }
+            let write = data.grants.fs.clone().unwrap_or_default();
+            let code: Vec<std::path::PathBuf> = data
+                .site_root
+                .iter()
+                .map(|r| {
+                    let p = lilyframe_compiler::site::os_path(r).into_owned();
+                    std::fs::canonicalize(&p).unwrap_or_else(|_| std::path::PathBuf::from(p))
+                })
+                .collect();
+            crate::files::operate_in(&crate::files::FsScope { read: &granted_fs, write: &write, code: &code }, op, arg)
         }
         // Programs on pseudo-terminals (`lilyframe.pty`, VsCompiled's integrated terminal): the `pty` capability only.
         op if op.starts_with("pty.") => {
-            if !data.grants.pty {
+            if !data.grants.pty || !page {
                 return None;
             }
             crate::pty::operate(op, arg)
@@ -376,7 +437,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let url = request.get("url").and_then(Json::str).map(str::to_owned)?;
             let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase();
             if matches!(scheme.as_str(), "http" | "https" | "mailto") {
-                if crate::external::allowed(&url).is_some() && (data.grants.open_external || data.take_activation()) {
+                if page && crate::external::allowed(&url).is_some() && (data.grants.open_external || data.take_activation()) {
                     data.opened.push(url);
                 } else {
                     eprintln!("navigate: {url} not opened: the user's gesture or the 'open-external' capability is needed");
@@ -396,13 +457,13 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             }
             // The path checked is the one read (not the address parsed again another way): the site's (by component,
             // links resolved, one leading out of it only into a granted folder), or one of the `fs` folders'.
-            let granted = data.grants.fs.as_deref().unwrap_or(&[]);
+            // (Another realm than the page's, a worker's: the site's files only.)
             let path = data
                 .site_root
                 .as_ref()
-                .and_then(|root| crate::files::within_site_granted(root, url, granted))
+                .and_then(|root| crate::files::within_site_granted(root, url, &granted_fs))
                 .map(|p| lilyframe_compiler::site::os_path(&p).into_owned())
-                .or_else(|| data.grants.fs.as_ref().and_then(|roots| crate::files::in_scope(roots, url, true).ok()).map(|p| crate::grants::display(&p)));
+                .or_else(|| (!granted_fs.is_empty()).then(|| crate::files::in_scope(&granted_fs, url, true).ok()).flatten().map(|p| crate::grants::display(&p)));
             match path {
                 Some(p) => Some(crate::files::fetch_path(&p)),
                 None => Some("{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into()),
@@ -413,8 +474,8 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // `open-external` capability (the bridge asks for the same); the host hands it to the system.
             let url = json::parse(arg)?.get("url")?.str()?.to_owned();
             // (One window a gesture, this page's gesture taken, as lily/window-controls has it; open-external opens
-            // without one.)
-            if crate::external::allowed(&url).is_some() && (data.grants.open_external || data.take_activation()) {
+            // without one; only the page's realm opens one.)
+            if page && crate::external::allowed(&url).is_some() && (data.grants.open_external || data.take_activation()) {
                 data.opened.push(url);
             }
             None
@@ -940,10 +1001,12 @@ impl Scripts {
     pub fn key_event(&mut self, world: &mut dyn JsWorld, view: &mut View, k: &KeyInput) -> bool {
         if k.kind == "keydown" && k.key != "Escape" {
             self.data.borrow_mut().activate();
-            // The paste keys: Ctrl+V (Cmd+V on macOS), Shift+Insert.
+            // The paste keys: Ctrl+V (Cmd+V on macOS), Shift+Insert; V by its place too (KeyV), for a layout whose key
+            // there types no Latin letter (Cyrillic, Greek...), as the system's paste shortcut follows it.
             let (shift, ctrl, meta) = (k.mods & 1 != 0, k.mods & 2 != 0, k.mods & 8 != 0);
             let command = if cfg!(target_os = "macos") { meta } else { ctrl };
-            if (command && k.key.eq_ignore_ascii_case("v")) || (shift && k.key == "Insert") {
+            let v = k.key.eq_ignore_ascii_case("v") || k.code == "KeyV";
+            if (command && v) || (shift && (k.key == "Insert" || k.code == "Insert")) {
                 note_paste_gesture();
             }
         }

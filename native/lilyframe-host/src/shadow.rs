@@ -40,9 +40,10 @@ pub fn disabled() -> bool {
     *OFF.get_or_init(|| std::env::var("LILYFRAME_NO_BOX_SHADOW").is_ok_and(|v| v == "1"))
 }
 
-/// Whether a shadow's lengths can be drawn (finite, within a million pixels).
+/// Whether a shadow's lengths can be drawn (finite, within a million pixels; its blur not negative: CSS refuses one,
+/// and a bundle's would make the blur's margin and kernel negative).
 fn sane(s: &Shadow) -> bool {
-    [s.x, s.y, s.blur, s.spread].iter().all(|v| v.is_finite() && v.abs() <= MAX_LENGTH)
+    [s.x, s.y, s.blur, s.spread].iter().all(|v| v.is_finite() && v.abs() <= MAX_LENGTH) && s.blur >= 0.0
 }
 
 /// .NET's `Math.Round` of a single (promoted to a double): halves to even.
@@ -352,6 +353,8 @@ struct Outer {
 
 /// A Gaussian of deviation `sigma` over -radius..=radius, normalized (the C# `Kernel`).
 fn kernel(sigma: f32, radius: i32) -> Vec<f32> {
+    // (No negative radius, whatever calls it: its length would be no usize.)
+    let radius = radius.max(0);
     let mut k = vec![0f32; (2 * radius + 1) as usize];
     let mut sum = 0f32;
     for i in -radius..=radius {

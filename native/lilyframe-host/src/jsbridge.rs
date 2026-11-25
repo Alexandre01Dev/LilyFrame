@@ -41,6 +41,9 @@ pub struct Api {
     load_bytecode_file: Option<unsafe extern "C" fn(*mut c_void, *const c_char) -> i32>,
     /// `lfjs_set_capabilities`, in bridges since the capabilities (optional: an older bridge grants nothing anyway).
     set_capabilities: Option<unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> i32>,
+    /// `lfjs_calling_realm`, in bridges since the realms of their own (optional: an older bridge runs its workers in the
+    /// page's realm, and is served no grant).
+    calling_realm: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
 }
 
 /// The libraries tried, each with its functions or why it could not be used (tried once: a path that failed fails again
@@ -164,7 +167,11 @@ fn open(path: &Path) -> Result<Api, String> {
             .map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char) -> i32>(p) }),
         set_capabilities: sym(b"lfjs_set_capabilities\0")
             .map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> i32>(p) }),
+        calling_realm: sym(b"lfjs_calling_realm\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(p) }),
     };
+    if api.calling_realm.is_none() {
+        eprintln!("scripts: {} does not say which realm asks (no lfjs_calling_realm): the page is served none of what it was granted", path.display());
+    }
     // SAFETY: a function of no arguments.
     let abi = unsafe { (api.abi_version)() };
     if abi != LFJS_ABI_VERSION {
@@ -196,18 +203,25 @@ unsafe extern "C" fn host(ctx: *mut c_void, js: *mut c_void, op: *const c_char, 
         // SAFETY: the bridge passes valid (pointer, length) pairs for the call.
         let text = |p: *const c_char, n: usize| unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(p.cast::<u8>(), n)).into_owned() };
         let (op, arg) = (text(op, op_len), if arg.is_null() { String::new() } else { text(arg, arg_len) });
-        let answer = if op == "clipboard.read" || op == "clipboard.write" {
-            if !crate::scripts::clipboard_permitted(&op) {
-                None
-            } else {
-                match ctx.clipboard.and_then(|f| f(&op, &arg)) {
-                    Some(answer) => answer,
-                    None => crate::scripts::host_op(&op, &arg),
+        // The realm that asks (the page's, an iframe's, a worker's): what the page was granted is served to the page only
+        // (trust's counter-check 2 of 2026-11-25); a bridge that cannot say is served no grant (its workers may run in
+        // the page's realm).
+        // SAFETY: a live world, inside its host call.
+        let realm = ctx.api.calling_realm.map_or(crate::scripts::REALM_UNKNOWN, |f| unsafe { f(js) });
+        let answer = crate::scripts::with_calling_realm(realm, || {
+            if op == "clipboard.read" || op == "clipboard.write" {
+                if !crate::scripts::clipboard_permitted(&op) {
+                    None
+                } else {
+                    match ctx.clipboard.and_then(|f| f(&op, &arg)) {
+                        Some(answer) => answer,
+                        None => crate::scripts::host_op(&op, &arg),
+                    }
                 }
+            } else {
+                crate::scripts::host_op(&op, &arg)
             }
-        } else {
-            crate::scripts::host_op(&op, &arg)
-        };
+        });
         // The envelopes the answer's markers name, given by file before the bridge reads the answer.
         if let Some(load_file) = ctx.api.load_bytecode_file {
             for path in crate::scripts::take_bytecode_files() {

@@ -8,10 +8,41 @@ use std::net::ToSocketAddrs;
 use super::url::{bad_port, is_local_ip, Host, Url};
 use crate::caps::{pattern_matches, Capabilities};
 
+/// An override's word on the network (`Capabilities::restrict`): a second policy that must allow too.
+#[derive(Clone, Debug)]
+struct Narrow {
+    allow: Option<Vec<String>>,
+    local_network: Option<bool>,
+}
+
+impl Narrow {
+    /// Whether it lets the local network be reached for this URL: it names the origin, or says localNetwork; with
+    /// neither an allow list nor a word on the local network, it leaves the host's decision alone.
+    fn local_allowed(&self, url: &Url) -> bool {
+        if self.local_network == Some(true) {
+            return true;
+        }
+        match &self.allow {
+            Some(allow) => names_host(allow.iter().map(String::as_str), url),
+            None => self.local_network != Some(false),
+        }
+    }
+}
+
+/// Whether one of these patterns names this very host (no wildcard): the explicit grant the local network needs.
+fn names_host<'a>(patterns: impl Iterator<Item = &'a str>, url: &Url) -> bool {
+    patterns.into_iter().any(|p| {
+        let host_part = p.split_once("://").map_or(p, |(_, r)| r);
+        !host_part.trim().starts_with('*') && pattern_matches(p, &url.scheme, &url.host.text(), url.port)
+    })
+}
+
 /// The `net` capability as a request reads it.
 #[derive(Clone, Debug)]
 pub struct Policy {
     caps: Capabilities,
+    /// The overrides' narrowing (audit M1): each must allow as well, the local network included.
+    narrow: Vec<Narrow>,
     pub connect_timeout_ms: u32,
     pub idle_timeout_ms: u32,
     pub max_response_bytes: u64,
@@ -35,9 +66,29 @@ impl Policy {
     /// None: the capability is not granted.
     pub fn of(caps: &Capabilities) -> Option<Policy> {
         caps.get("net")?;
-        let n = |member: &str, default: f64, max: f64| caps.number("net", member).filter(|v| *v > 0.0).unwrap_or(default).min(max);
+        let narrowers = caps.narrowers("net");
+        // A limit: the host's (its default when it gives none, or none that is a positive number), lowered by each
+        // override's positive, finite value; nothing else an override says changes it (audit M1).
+        let n = |member: &str, default: f64, max: f64| {
+            let positive = |v: f64| v.is_finite() && v > 0.0;
+            let mut v = caps.number("net", member).filter(|v| positive(*v)).unwrap_or(default).min(max);
+            for o in &narrowers {
+                if let Some(x) = o.get(member).and_then(|x| x.num()).filter(|x| positive(*x)) {
+                    v = v.min(x);
+                }
+            }
+            v
+        };
+        let narrow: Vec<Narrow> = narrowers
+            .iter()
+            .map(|o| Narrow {
+                allow: o.get("allow").map(|a| a.array().iter().filter_map(|p| p.str().map(str::to_owned)).collect()),
+                local_network: o.get("localNetwork").and_then(|v| v.bool()),
+            })
+            .collect();
         Some(Policy {
             caps: caps.clone(),
+            narrow,
             connect_timeout_ms: n("connectTimeoutMs", DEFAULT_CONNECT_TIMEOUT_MS as f64, 600_000.0) as u32,
             idle_timeout_ms: n("idleTimeoutMs", DEFAULT_IDLE_TIMEOUT_MS as f64, 3_600_000.0) as u32,
             max_response_bytes: n("maxResponseBytes", DEFAULT_MAX_RESPONSE_BYTES as f64, (16u64 << 30) as f64) as u64,
@@ -48,13 +99,10 @@ impl Policy {
         })
     }
 
-    /// Whether an allow pattern names this very host (no wildcard): the explicit grant the local network needs.
+    /// Whether the host's allow list names this very host (no wildcard): the explicit grant the local network needs.
     fn names_host(&self, url: &Url) -> bool {
         let Some(allow) = self.caps.get("net").and_then(|v| v.get("allow")) else { return false };
-        allow.array().iter().filter_map(|p| p.str()).any(|p| {
-            let host_part = p.split_once("://").map_or(p, |(_, r)| r);
-            !host_part.starts_with('*') && pattern_matches(p, &url.scheme, &url.host.text(), url.port)
-        })
+        names_host(allow.array().iter().filter_map(|p| p.str()), url)
     }
 
     /// Whether a request to `url` may be made from a page (`secure_page`: an https page, which may not reach http).
@@ -74,7 +122,15 @@ impl Policy {
         if !self.caps.allows_origin("net", &url.scheme, &url.host.text(), url.port) {
             return Err(crate::caps::refusal("net", &origin));
         }
-        if url.is_local() && !self.local_network && !self.names_host(url) {
+        // An override's allow list must allow it too.
+        for n in &self.narrow {
+            if let Some(allow) = &n.allow
+                && !allow.iter().any(|p| pattern_matches(p, &url.scheme, &url.host.text(), url.port))
+            {
+                return Err(crate::caps::refusal("net", &origin));
+            }
+        }
+        if url.is_local() && !self.local_allowed(url) {
             return Err(format!(
                 "NotAllowedError: {origin}: the user's machine or local network, which the 'net' capability reaches only for an origin it names (or with localNetwork)"
             ));
@@ -84,7 +140,7 @@ impl Policy {
 
     /// Whether the policy reaches the local network for this URL: `localNetwork`, or an origin it names.
     fn local_allowed(&self, url: &Url) -> bool {
-        self.local_network || self.names_host(url)
+        (self.local_network || self.names_host(url)) && self.narrow.iter().all(|n| n.local_allowed(url))
     }
 
     /// A name's addresses, checked as its literal would be: a public name that resolves to the local network (an internal

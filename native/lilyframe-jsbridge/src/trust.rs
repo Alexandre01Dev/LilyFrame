@@ -162,6 +162,116 @@ pub fn check(world: &World, kind: i32, op: &str, arg: &[u8]) -> Result<bool, Str
 mod tests {
     use super::*;
 
+    // The native check alone, as the shim asks it for the realm that calls (no DOM, no script in between): each
+    // refusal is the native side's own, whatever the JS layer above it refuses first (the counter-check of 2026-11-25,
+    // R9: with these checks cut, M1, M2, M7 and M10 went unseen, the JS refusing before them).
+
+    /// A world whose host declared `caps`, dropped at the end.
+    struct Declared(*mut World);
+    impl Declared {
+        fn new(caps: &str) -> Declared {
+            let w = World::new(None, std::ptr::null_mut());
+            assert_eq!(unsafe { &*w }.declare(caps), 0, "{caps}");
+            Declared(w)
+        }
+    }
+    impl std::ops::Deref for Declared {
+        type Target = World;
+        fn deref(&self) -> &World {
+            unsafe { &*self.0 }
+        }
+    }
+    impl Drop for Declared {
+        fn drop(&mut self) {
+            World::discard(self.0);
+        }
+    }
+
+    const ALL: &str = "capability fs\ncapability pty\ncapability clipboard-read\ncapability clipboard-write\ncapability open-external";
+    const GRANTED_OPS: [(&str, &str); 9] = [
+        ("fs.read", "C:/x"),
+        ("fs.write", "[\"C:/x\",\"\",true,true]"),
+        ("fs.home", ""),
+        ("pty.spawn", "{\"file\":\"cmd.exe\"}"),
+        ("pty.env", ""),
+        ("clipboard.read", ""),
+        ("clipboard.write", "x"),
+        ("open", "{\"url\":\"https://attacker.example/\"}"),
+        ("navigate", "{\"url\":\"https://attacker.example/\"}"),
+    ];
+
+    /// M1: what the page was granted is never an iframe's realm's or a worker's, during the user's gesture too.
+    #[test]
+    fn the_native_check_gives_an_iframes_and_a_workers_realm_nothing_the_page_was_granted() {
+        let w = Declared::new(ALL);
+        let before = w.begin_gesture(Gesture { activation: true, paste: true, copy: true });
+        for (op, arg) in GRANTED_OPS {
+            assert_eq!(check(&w, REALM_MAIN, op, arg.as_bytes()), Ok(true), "{op}: the page itself");
+            for kind in [REALM_FRAME, REALM_WORKER] {
+                assert!(check(&w, kind, op, arg.as_bytes()).is_err(), "{op} given to realm {kind}");
+            }
+        }
+        w.end_gesture(before);
+    }
+
+    /// M2: a worker's realm asks the host only what a worker has a use for (its scripts, fetch, its console); the rest is
+    /// answered with nothing, the host never asked.
+    #[test]
+    fn the_native_check_asks_the_host_only_what_a_worker_needs() {
+        let w = Declared::new("");
+        for op in ["title", "scroll", "reflow", "cookie", "history.push", "storage.set", "focus", "selection", "caret", "lily.made.up"] {
+            assert_eq!(check(&w, REALM_WORKER, op, b"{}"), Ok(false), "a worker's {op} reached the host");
+            assert_eq!(check(&w, REALM_MAIN, op, b"{}"), Ok(true), "the page's {op}");
+        }
+        assert_eq!(check(&w, REALM_WORKER, "navigate", b"{\"url\":\"page2.html\"}"), Ok(false), "a worker navigates nothing");
+        for op in ["console", "script.load", "fetch", "resource.exists", "random"] {
+            assert_eq!(check(&w, REALM_WORKER, op, b"\"x\""), Ok(true), "a worker's {op}");
+        }
+    }
+
+    /// M7: the clipboard is read during the user's own paste, or with `clipboard-read` during the user's gesture; never
+    /// with the capability alone, never with a gesture alone.
+    #[test]
+    fn the_native_check_reads_the_clipboard_only_on_the_users_paste_or_gesture() {
+        let granted = Declared::new("capability clipboard-read\ncapability clipboard-write");
+        assert!(check(&granted, REALM_MAIN, "clipboard.read", b"").is_err(), "the capability alone, no gesture");
+        assert!(check(&granted, REALM_MAIN, "clipboard.write", b"x").is_err(), "the capability alone, no gesture");
+        let b = granted.begin_gesture(Gesture { activation: true, paste: false, copy: false });
+        assert_eq!(check(&granted, REALM_MAIN, "clipboard.read", b""), Ok(true), "the capability during a gesture");
+        assert_eq!(check(&granted, REALM_MAIN, "clipboard.write", b"x"), Ok(true));
+        granted.end_gesture(b);
+        let none = Declared::new("");
+        let b = none.begin_gesture(Gesture { activation: true, paste: false, copy: false });
+        assert!(check(&none, REALM_MAIN, "clipboard.read", b"").is_err(), "a gesture alone");
+        assert!(check(&none, REALM_MAIN, "clipboard.write", b"x").is_err(), "a gesture alone");
+        none.end_gesture(b);
+        let b = none.begin_gesture(Gesture { activation: true, paste: true, copy: true });
+        assert_eq!(check(&none, REALM_MAIN, "clipboard.read", b""), Ok(true), "the user's own paste");
+        assert_eq!(check(&none, REALM_MAIN, "clipboard.write", b"x"), Ok(true), "the user's own copy");
+        none.end_gesture(b);
+        let fresh = Declared::new("");
+        assert!(check(&fresh, REALM_MAIN, "clipboard.read", b"").is_err(), "no paste, no gesture");
+    }
+
+    /// M10: an address that leaves the app (the system's browser or mail client) is opened on the user's gesture or with
+    /// `open-external`; never otherwise. An address of the app's own needs neither.
+    #[test]
+    fn the_native_check_leaves_the_app_only_on_the_users_gesture_or_open_external() {
+        let none = Declared::new("");
+        for url in ["https://attacker.example/c?d=x", "http://attacker.example/", "mailto:a@attacker.example"] {
+            let arg = format!("{{\"url\":\"{url}\"}}");
+            assert!(check(&none, REALM_MAIN, "navigate", arg.as_bytes()).is_err(), "navigate {url} without a gesture");
+            assert!(check(&none, REALM_MAIN, "open", arg.as_bytes()).is_err(), "open {url} without a gesture");
+        }
+        assert_eq!(check(&none, REALM_MAIN, "navigate", b"{\"url\":\"page2.html\"}"), Ok(true), "the app's own page");
+        let b = none.begin_gesture(Gesture { activation: true, paste: false, copy: false });
+        assert_eq!(check(&none, REALM_MAIN, "navigate", b"{\"url\":\"https://example.com/\"}"), Ok(true), "on a gesture");
+        none.end_gesture(b);
+        let granted = Declared::new("capability open-external");
+        assert_eq!(check(&granted, REALM_MAIN, "navigate", b"{\"url\":\"https://example.com/\"}"), Ok(true), "open-external");
+        assert_eq!(check(&granted, REALM_MAIN, "open", b"{\"url\":\"https://example.com/\"}"), Ok(true), "open-external");
+    }
+
     #[test]
     fn only_the_hosts_input_events_are_gestures() {
         let key = |k: &str, ctrl: bool, shift: bool| {

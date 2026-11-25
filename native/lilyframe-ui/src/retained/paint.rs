@@ -43,7 +43,7 @@
 
 use super::{Corners, NodeId, Rect, Slot, Style, UiDocument};
 use crate::flex::{Display, Edges, Overflow, Position};
-use crate::inline::{self, Breaker, Em, Item, Run};
+use crate::inline::{self, Breaker, Em, Item, Run, Sink};
 use crate::layout::MAX_DEPTH;
 use crate::text::{self, LineSink, TextAlign};
 
@@ -280,11 +280,22 @@ const NO_FRAME: Frame = Frame {
 };
 
 /// Counts what goes to the sink, moved by `shift` (the scroll offsets and transformations of the boxes it is inside).
+/// The column rules a display list draws past one per live node: a page's frames are documents of their own, each with
+/// this much, so a small one (the counter-check of ABI 44's audit: 1 000 `srcdoc` frames, each one container of
+/// 65 535 columns filled by one cut block, asked 6.5e7 rules when it was 65 535) adds 256 at most. Columns a page means
+/// to rule are far fewer than its nodes: a real multi-column container has tens of columns at most.
+const RULES_PAST_NODES: usize = 256;
+
 struct Counting<'a, S: PaintSink> {
     sink: &'a mut S,
     counts: PaintCounts,
     clips: usize,
     shift: Map,
+    /// The column rules the display list may still draw: the document's live nodes and [`RULES_PAST_NODES`], for the
+    /// whole list. A container's columns are as many as its content fills, and since step 2a an empty block cut into
+    /// 65 535 columns fills them alone: without this, 5 000 containers of one such block would draw 3e8 rules. Within it
+    /// the display list stays as large as the document (audit of ABI 44, A1).
+    rules: usize,
 }
 
 impl<S: PaintSink> Counting<'_, S> {
@@ -492,6 +503,7 @@ impl UiDocument {
                 counts: PaintCounts::default(),
                 clips: 0,
                 shift: Map::IDENTITY,
+                rules: self.live_count.saturating_add(RULES_PAST_NODES),
             },
             frames: [NO_FRAME; DEPTH],
             pending: [(0, false, Map::IDENTITY); DEPTH],
@@ -784,8 +796,11 @@ impl UiDocument {
         }
         let rtl = style.layout.text_direction == crate::flex::Direction::Rtl;
         let used = self.slots[slot as usize].node.map_or(0, |node| node.columns);
+        // Within the list's budget (`Counting::rules`): past it, a container draws its first rules only.
+        let rules = usize::from(used.saturating_sub(1)).min(out.rules);
+        out.rules -= rules;
         let node = self.id_of(slot);
-        for gap_index in 1..used {
+        for gap_index in 1..=rules as u16 {
             let middle = f64::from(gap_index) * pitch - columns.gap / 2.0;
             let x = if rtl { content.x + width - middle } else { content.x + middle };
             out.command(PaintCommand::ColumnRule {
@@ -889,6 +904,24 @@ impl UiDocument {
         content_box: PaintRect,
         out: &mut Counting<'_, S>,
     ) {
+        // A block the columns broke between its lines (multicol step 2b; it has no border or padding): its lines are
+        // broken again in its first fragment's frame, from its box (the union of its fragments), and each later group
+        // of them moved to its column.
+        let moved = self.slots[slot as usize]
+            .node
+            .and_then(|node| node.layout)
+            .filter(|identity| identity.era == self.engine.era())
+            .and_then(|identity| self.engine.column_lines(identity.children));
+        let content_box = match moved {
+            Some((frame, _)) => PaintRect {
+                x: content_box.x + frame[0],
+                y: content_box.y + frame[1],
+                width: frame[2],
+                height: frame[3],
+            },
+            None => content_box,
+        };
+        let shifts = moved.map_or(&[][..], |(_, shifts)| shifts);
         let level = |child: u32| {
             let layout = &self.styles[child as usize].layout;
             layout.inline && !layout.position.out_of_flow() && layout.display != Display::None
@@ -905,6 +938,11 @@ impl UiDocument {
                 .map(|font| text::line_metrics(font, &strut.style))
         });
         let align = strut.map_or(TextAlign::Start, |strut| strut.style.align);
+        // The layout sets a right-to-left container's lines in its own frame, start on the left, then mirrors them
+        // (`frame.rs`): the painter does the same (`MirrorSink`; To do 0j: an `rtl` line "ABC" laid out at 541 was
+        // painted at 0, and its pieces in the order of the start edge).
+        let mirror = (self.styles[slot as usize].layout.text_direction == crate::flex::Direction::Rtl)
+            .then_some(content_box.width);
         let em = self.em_of(slot);
         let source = PaintSource {
             document: self,
@@ -1002,7 +1040,7 @@ impl UiDocument {
                     text: None,
                     text_started: None,
                 };
-                breaker.lay_out(&mut sink);
+                lay_out_moved(&breaker, &mut sink, shifts, mirror);
                 sink.end();
                 if let Some(replay) = &replay {
                     replay.next.set(0);
@@ -1016,7 +1054,7 @@ impl UiDocument {
                 anchor: None,
                 current: None,
             };
-            breaker.lay_out(&mut sink);
+            lay_out_moved(&breaker, &mut sink, shifts, mirror);
             sink.flush();
             child = end;
         }
@@ -1669,6 +1707,12 @@ impl<S: PaintSink> LineSink for GlyphsOut<'_, '_, S> {
 }
 
 impl<S: PaintSink> inline::Sink for RunPainter<'_, '_, '_, S> {
+    /// A line ends its text: a `Text` command is one line of a text leaf, even where the next line sits on the same
+    /// baseline (the lines of a block the columns broke, each at the top of its column).
+    fn line(&mut self, _top: f64, _height: f64, _baseline: f64) {
+        self.flush();
+    }
+
     fn word(&mut self, node: u32, word: &str, x: f64, width: f64, baseline: f64) {
         let document = self.document;
         if self.anchor.is_none() {
@@ -2253,3 +2297,169 @@ impl<S: PaintSink> Painter<'_, '_, S> {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+/// Lays a run out into `sink`: mirrored into a right-to-left container's content box `mirror` wide when it is one
+/// (`MirrorSink`), its lines moved by `shifts` when there are any (`ShiftSink`).
+fn lay_out_moved<Source: inline::Source>(
+    breaker: &Breaker<'_, Source>,
+    sink: &mut dyn Sink,
+    shifts: &[crate::flex::pass::multicol::LineShift],
+    mirror: Option<f64>,
+) {
+    match (shifts.is_empty(), mirror) {
+        (true, None) => {
+            breaker.lay_out(sink);
+        }
+        (false, None) => {
+            breaker.lay_out(&mut ShiftSink::new(sink, shifts));
+        }
+        (true, Some(width)) => {
+            breaker.lay_out(&mut MirrorSink::new(sink, width));
+        }
+        (false, Some(width)) => {
+            let mut shifted = ShiftSink::new(sink, shifts);
+            breaker.lay_out(&mut MirrorSink::new(&mut shifted, width));
+        }
+    }
+}
+
+/// A piece of a line `MirrorSink` holds until the line ends.
+enum Mirrored {
+    Word { node: u32, text: String, x: f64, width: f64, baseline: f64 },
+    Atomic { node: u32, x: f64, top: f64, width: f64 },
+    Block { node: u32, x: f64, top: f64 },
+    Open { node: u32, x: f64, baseline: f64, width: f64 },
+    Close { node: u32, x: f64, baseline: f64, width: f64 },
+    Break { node: u32, x: f64, baseline: f64 },
+}
+
+/// A right-to-left container's run as the layout lays it out: in the container's own frame, its start on the left
+/// (`flex::pass::frame`), then mirrored into its content box `width` wide. Each line's pieces come out in reverse, each
+/// at `width - x - its width`, an inline box's start edge as its end edge and the other way round: what the painters
+/// read still goes left to right, a box opening before what it holds.
+struct MirrorSink<'a> {
+    inner: &'a mut dyn Sink,
+    width: f64,
+    held: Vec<Mirrored>,
+}
+
+impl<'a> MirrorSink<'a> {
+    fn new(inner: &'a mut dyn Sink, width: f64) -> Self {
+        MirrorSink { inner, width, held: Vec::new() }
+    }
+}
+
+impl Sink for MirrorSink<'_> {
+    fn word(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64) {
+        self.held.push(Mirrored::Word { node, text: text.to_string(), x, width, baseline });
+    }
+    fn atomic(&mut self, node: u32, x: f64, top: f64) {
+        self.held.push(Mirrored::Atomic { node, x, top, width: 0.0 });
+    }
+    fn atomic_sized(&mut self, node: u32, x: f64, top: f64, width: f64) {
+        self.held.push(Mirrored::Atomic { node, x, top, width });
+    }
+    fn block(&mut self, node: u32, x: f64, top: f64) {
+        self.held.push(Mirrored::Block { node, x, top });
+    }
+    fn open(&mut self, node: u32, x: f64, baseline: f64) {
+        self.held.push(Mirrored::Open { node, x, baseline, width: 0.0 });
+    }
+    fn open_sized(&mut self, node: u32, x: f64, baseline: f64, width: f64) {
+        self.held.push(Mirrored::Open { node, x, baseline, width });
+    }
+    fn close(&mut self, node: u32, x: f64, baseline: f64) {
+        self.held.push(Mirrored::Close { node, x, baseline, width: 0.0 });
+    }
+    fn close_sized(&mut self, node: u32, x: f64, baseline: f64, width: f64) {
+        self.held.push(Mirrored::Close { node, x, baseline, width });
+    }
+    fn line_break(&mut self, node: u32, x: f64, baseline: f64) {
+        self.held.push(Mirrored::Break { node, x, baseline });
+    }
+    fn line(&mut self, top: f64, height: f64, baseline: f64) {
+        let width = self.width;
+        for piece in self.held.drain(..).rev() {
+            match piece {
+                Mirrored::Word { node, text, x, width: own, baseline } => {
+                    self.inner.word(node, &text, width - x - own, own, baseline);
+                }
+                Mirrored::Atomic { node, x, top, width: own } => self.inner.atomic_sized(node, width - x - own, top, own),
+                Mirrored::Block { node, x, top } => self.inner.block(node, x, top),
+                Mirrored::Open { node, x, baseline, width: own } => {
+                    self.inner.close_sized(node, width - x - own, baseline, own);
+                }
+                Mirrored::Close { node, x, baseline, width: own } => {
+                    self.inner.open_sized(node, width - x - own, baseline, own);
+                }
+                Mirrored::Break { node, x, baseline } => self.inner.line_break(node, width - x, baseline),
+            }
+        }
+        self.inner.line(top, height, baseline);
+    }
+}
+
+/// A sink that moves a block's lines to the columns they were broken into (multicol step 2b,
+/// `Workspace::column_lines`): from each shift's line on, every piece of a line and the line itself by the shift's
+/// `dx` and `dy`. Lines come piece by piece, then their `line` event.
+struct ShiftSink<'a> {
+    inner: &'a mut dyn Sink,
+    shifts: &'a [crate::flex::pass::multicol::LineShift],
+    line: u32,
+    next: usize,
+    dx: f64,
+    dy: f64,
+}
+
+impl<'a> ShiftSink<'a> {
+    fn new(inner: &'a mut dyn Sink, shifts: &'a [crate::flex::pass::multicol::LineShift]) -> Self {
+        let mut sink = ShiftSink { inner, shifts, line: 0, next: 0, dx: 0.0, dy: 0.0 };
+        sink.settle();
+        sink
+    }
+
+    /// The shift of the current line.
+    fn settle(&mut self) {
+        while let Some(shift) = self.shifts.get(self.next)
+            && shift.from <= self.line
+        {
+            (self.dx, self.dy) = (shift.dx, shift.dy);
+            self.next += 1;
+        }
+    }
+}
+
+impl Sink for ShiftSink<'_> {
+    fn word(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64) {
+        self.inner.word(node, text, x + self.dx, width, baseline + self.dy);
+    }
+    fn atomic(&mut self, node: u32, x: f64, top: f64) {
+        self.inner.atomic(node, x + self.dx, top + self.dy);
+    }
+    fn block(&mut self, node: u32, x: f64, top: f64) {
+        self.inner.block(node, x + self.dx, top + self.dy);
+    }
+    fn open(&mut self, node: u32, x: f64, baseline: f64) {
+        self.inner.open(node, x + self.dx, baseline + self.dy);
+    }
+    fn close(&mut self, node: u32, x: f64, baseline: f64) {
+        self.inner.close(node, x + self.dx, baseline + self.dy);
+    }
+    fn line_break(&mut self, node: u32, x: f64, baseline: f64) {
+        self.inner.line_break(node, x + self.dx, baseline + self.dy);
+    }
+    fn line(&mut self, top: f64, height: f64, baseline: f64) {
+        self.inner.line(top + self.dy, height, baseline + self.dy);
+        self.line = self.line.saturating_add(1);
+        self.settle();
+    }
+    fn atomic_sized(&mut self, node: u32, x: f64, top: f64, width: f64) {
+        self.inner.atomic_sized(node, x + self.dx, top + self.dy, width);
+    }
+    fn open_sized(&mut self, node: u32, x: f64, baseline: f64, width: f64) {
+        self.inner.open_sized(node, x + self.dx, baseline + self.dy, width);
+    }
+    fn close_sized(&mut self, node: u32, x: f64, baseline: f64, width: f64) {
+        self.inner.close_sized(node, x + self.dx, baseline + self.dy, width);
+    }
+}

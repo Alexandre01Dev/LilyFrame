@@ -49,8 +49,11 @@ const PAGE: &str = r##"<!doctype html><html><head><link rel="manifest" href="app
 <div id="menu" style="width: 100px; height: 20px; app-region: no-drag"></div></div>
 </body></html>"##;
 
+/// A folder of its own for each call (the tests run in parallel; the manifest's length alone told two of them apart).
 fn site(manifest: &str) -> (std::path::PathBuf, String) {
-    let dir = std::env::temp_dir().join(format!("lilyframe-host-app-window-{}-{}", std::process::id(), manifest.len()));
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-app-window-{}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("index.html"), PAGE).unwrap();
     std::fs::write(dir.join("app.webmanifest"), manifest).unwrap();
@@ -194,5 +197,58 @@ fn without_a_hit_tested_title_bar_an_app_is_a_standalone_one() {
     draw(view);
     assert_eq!(view.app_regions()[0].rect.h, 35.0);
     assert!(app.title_regions(view).is_empty() && app.buttons(800.0).is_empty());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A world that only answers the bridge's calls (no JS): enough for the host's own side of the user's keys.
+#[derive(Default)]
+struct QuietWorld;
+
+impl lilyframe_host::scripts::JsWorld for QuietWorld {
+    fn call(&mut self, name: &str, _: &str) -> Result<String, String> {
+        Ok(if name == "__lily_mutations" { "[]".into() } else { String::new() })
+    }
+    fn run_jobs(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn load_bytecode(&mut self, _: &[u8]) -> bool {
+        true
+    }
+}
+
+/// The paste keys, as the host gives them to the page, let it read the clipboard once: Ctrl+V (Cmd+V on macOS) by its
+/// letter or by its place (KeyV: a Cyrillic layout types "м" there), Shift+Insert; another key does not.
+#[test]
+fn the_paste_keys_let_the_page_read_the_clipboard_once_whatever_the_layout() {
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-paste-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), "<!doctype html><html><body><p>x</p></body></html>").unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    let mut opened = lilyframe_host::open_site(&folder, "index.html", 800.0, 600.0, Some(ViewOptions::default())).unwrap();
+    let view = &mut opened.view;
+    draw(view);
+    let dom = lilyframe_host::scripts::Dom {
+        href: "file:///index.html".into(),
+        document: r##"{"i":0,"t":"#document","a":{},"c":[]}"##.into(),
+        map: vec![],
+        sources: Default::default(),
+    };
+    let mut world = QuietWorld;
+    let mut scripts = lilyframe_host::scripts::Scripts::start(&mut world, view, &dom, &[], (800.0, 600.0));
+    let command = if cfg!(target_os = "macos") { 8 } else { 2 };
+    fn key<'a>(key: &'a str, code: &'a str, mods: i32) -> lilyframe_host::scripts::KeyInput<'a> {
+        lilyframe_host::scripts::KeyInput { kind: "keydown", key, code, key_code: 86, repeat: false, mods }
+    }
+    let _ = lilyframe_host::scripts::take_paste_gesture();
+    scripts.key_event(&mut world, view, &key("v", "KeyV", command));
+    assert!(lilyframe_host::scripts::take_paste_gesture());
+    assert!(!lilyframe_host::scripts::take_paste_gesture());
+    scripts.key_event(&mut world, view, &key("\u{43C}", "KeyV", command));
+    assert!(lilyframe_host::scripts::take_paste_gesture(), "Ctrl+V on a Cyrillic layout");
+    scripts.key_event(&mut world, view, &key("Insert", "Insert", 1));
+    assert!(lilyframe_host::scripts::take_paste_gesture(), "Shift+Insert");
+    scripts.key_event(&mut world, view, &key("v", "KeyV", 0));
+    scripts.key_event(&mut world, view, &key("c", "KeyC", command));
+    assert!(!lilyframe_host::scripts::take_paste_gesture(), "V alone, Ctrl+C");
     std::fs::remove_dir_all(&dir).ok();
 }

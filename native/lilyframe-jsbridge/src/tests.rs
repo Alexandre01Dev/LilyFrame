@@ -3,6 +3,9 @@
 use super::*;
 use std::ffi::CString;
 
+/// Lone surrogates through the DOM, the host and the answers (the audit's M4).
+mod wtf8;
+
 /// A world with the DOM and a host that keeps the console and answers boxes.
 struct World {
     js: *mut Lfjs,
@@ -18,6 +21,10 @@ struct HostState {
     opened: Vec<String>,
     /// Every operation the host was asked, and the navigations.
     ops: Vec<String>,
+    /// The realm each operation came from, as the bridge tells the host (`lfjs_calling_realm`).
+    realms: Vec<(String, i32)>,
+    /// Each operation with what it carried.
+    asked: Vec<(String, String)>,
     navigated: Vec<String>,
     /// A page laid out, by host id: `box` and `layout` answer where each element shows, the window's scroll and the
     /// scroll of the boxes around it counted, as the hosts do. Others get the fixed answers below.
@@ -54,7 +61,12 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
     let op = unsafe { std::str::from_utf8(std::slice::from_raw_parts(op as *const u8, op_length)).unwrap() };
     let arg = unsafe { std::str::from_utf8(std::slice::from_raw_parts(arg as *const u8, arg_length)).unwrap() };
     let answer = match op {
-        _ if { state.ops.push(op.to_string()); false } => None,
+        _ if {
+            state.ops.push(op.to_string());
+            state.realms.push((op.to_string(), unsafe { lfjs_calling_realm(js) }));
+            state.asked.push((op.to_string(), arg.to_string()));
+            false
+        } => None,
         "navigate" => {
             state.navigated.push(arg.to_string());
             None
@@ -120,7 +132,7 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
 }
 
 /// The code cache of this test process (src/code_cache.rs): a folder of its own, never the user's.
-fn test_code_cache() -> std::path::PathBuf {
+pub(crate) fn test_code_cache() -> std::path::PathBuf {
     static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
         let dir = std::env::temp_dir().join(format!("lfjs-tests-code-cache-{}", std::process::id()));
@@ -978,6 +990,12 @@ fn the_documents_title_is_said_to_the_host_at_the_load_and_when_a_script_changes
     // Invisible characters out, the joiners kept.
     w.eval("document.title = 'Pay\\u200BPal\\uFEFF\\u2060\\u00AD'; document.title = 'a\\u200Db\\u200Cc';");
     assert_eq!(w.host.titles[5..7], ["PayPal", "a\u{200D}b\u{200C}c"]);
+    // Hangul fillers, variation selectors and tag characters out.
+    w.eval("document.title = 'Bank\\u3164\\u115F'; document.title = '\\u2764\\uFE0FA\\uDB40\\uDD00B';");
+    assert_eq!(w.host.titles[7..9], ["Bank", "\u{2764}AB"]);
+    // The rest of Default_Ignorable_Code_Point and Cf, the blank Braille pattern; a lone surrogate as U+FFFD (N2).
+    w.eval("document.title = 'B\\u034Fa\\u17B4n\\u180Bk\\u2065\\u206A\\uFFF9\\uFFFB\\u2800'; document.title = 'x\\uD800y'; 0");
+    assert_eq!(w.host.titles[9..11], ["Bank", "x\u{FFFD}y"]);
 }
 
 #[test]
@@ -1306,14 +1324,140 @@ fn the_hosts_entries_and_the_worlds_state_are_not_the_pages() {
     w.eval("globalThis.__lily_pump = () => { globalThis.hijacked = true; return '1'; }; globalThis.__lily_resolve = () => 'file:///C:/Windows/win.ini';");
     w.call("__lily_pump", "50");
     assert_eq!(w.eval("String(globalThis.hijacked)"), "undefined");
-    // Its capabilities: what the host declared, sealed once read (a later declaration is refused), not the page's.
+    // Its capabilities: what the host declared, sealed once read (a later declaration is refused), not the page's (read
+    // in a document the host loads again: the powers are handed once a document).
+    w.call("__lily_load", PAGE);
     assert_eq!(w.eval("Object.keys(window.lilyframe || {}).join()"), "pty");
     assert_eq!(unsafe { lfjs_set_capabilities(w.js, c"capability fs".as_ptr(), 13) }, -2, "sealed once read");
     let w = World::new();
     w.call("__lily_load", PAGE);
-    w.call("__lily_run", "");
     assert_eq!(w.eval("typeof window.lilyframe"), "undefined", "no fs, no pty: no lilyframe");
+    w.call("__lily_run", "");
     assert!(!w.host.ops.iter().any(|o| o.starts_with("fs.") || o.starts_with("pty.")), "{:?}", w.host.ops);
+}
+
+/// R5 (the counter-check of 2026-11-25): the page's powers (`lilyframe`) are handed once a document: its first script
+/// that reads them takes them and the global is gone; a later script of the document, one the page adds after the
+/// start, a timer's, a same-origin frame's, the getter taken beforehand find none; a document no script took them from
+/// has none once loaded; each document the host loads is handed them again. What was taken still works.
+#[test]
+fn the_pages_powers_are_handed_once_to_its_first_script() {
+    let w = World::granted("capability fs\ncapability pty");
+    let load = |w: &World, body: &str| {
+        w.call("__lily_load", &format!(r#"{{"href":"file:///site/page.html","viewport":[400,300,1],"frameScripts":true,"html":{}}}"#, crate::json::quote(body)));
+        w.call("__lily_run", "");
+    };
+    load(
+        &w,
+        "<script>globalThis.getter = Object.getOwnPropertyDescriptor(window, 'lilyframe').get;
+           const lf = window.lilyframe;
+           globalThis.first = [typeof lf, Object.keys(lf || {}).join(), typeof window.lilyframe, 'lilyframe' in window].join();
+           globalThis.taken = () => lf;</script>
+         <script>globalThis.second = typeof lilyframe;</script>
+         <iframe srcdoc=\"<script>parent.fromFrame = typeof parent.lilyframe</script>\"></iframe>",
+    );
+    for t in 1..20 {
+        w.call("__lily_pump", &(t * 10).to_string());
+    }
+    assert_eq!(w.eval("first"), "object,fs,pty,undefined,false", "the first script takes them");
+    assert_eq!(w.eval("[second, String(globalThis.fromFrame), typeof getter.call(window)].join()"), "undefined,undefined,undefined");
+    // A script injected after the start (HTML the page writes, a library's), a timer's string: none.
+    w.eval("const s = document.createElement('script'); s.textContent = 'globalThis.injected = typeof lilyframe + \",\" + typeof window.lilyframe'; document.body.appendChild(s);
+            setTimeout('globalThis.timed = typeof lilyframe', 0);");
+    w.call("__lily_pump", "500");
+    assert_eq!(w.eval("[injected, timed].join()"), "undefined,undefined,undefined");
+    // What the first script took still works.
+    let before = w.host.ops.len();
+    w.eval("taken().fs.home()");
+    assert!(w.host.ops[before..].iter().any(|o| o == "fs.home"), "{:?}", &w.host.ops[before..]);
+    // A document no script took them from: none once it has loaded.
+    let w = World::granted("capability fs\ncapability pty");
+    load(&w, "<p>nothing here reads them</p>");
+    assert_eq!(w.eval("typeof lilyframe"), "undefined");
+    // Each document the host loads is handed them again.
+    load(&w, "<script>globalThis.again = Object.keys(lilyframe).join()</script>");
+    assert_eq!(w.eval("again"), "fs,pty");
+}
+
+/// R1 (the counter-check of 2026-11-25): the host is told which realm asks (`lfjs_calling_realm`: the page's, an
+/// iframe's realm, a worker's), so that it serves another realm nothing the page was granted (lilyframe-host's
+/// `with_calling_realm`: a worker's fetch of a granted folder's file is not found).
+#[test]
+fn the_host_is_told_which_realm_asks() {
+    let w = World::granted("capability fs");
+    let html = r#"<script>console.log('from the page')</script><iframe srcdoc="<script>console.log('from the frame')</script>"></iframe>
+      <script>new Worker(URL.createObjectURL(new Blob(["console.log('from the worker')"])));</script>"#;
+    w.call("__lily_load", &format!(r#"{{"href":"file:///site/page.html","viewport":[400,300,1],"frameScripts":true,"html":{}}}"#, crate::json::quote(html)));
+    w.call("__lily_run", "");
+    for t in 1..40 {
+        w.call("__lily_pump", &(t * 10).to_string());
+    }
+    let asked = |kind: i32| w.host.realms.iter().filter(|(op, k)| op == "console" && *k == kind).count();
+    assert!(asked(0) >= 1 && asked(1) >= 1 && asked(2) >= 1, "{:?}", w.host.realms);
+    assert!(w.host.realms.iter().all(|(_, k)| (0..=2).contains(k)), "{:?}", w.host.realms);
+    assert_eq!(unsafe { lfjs_calling_realm(w.js) }, 0, "outside a call: the host's own");
+}
+
+/// R5-bis (the counter-check 2 of 2026-11-25, its probe r5.html): a script of the page that does not hold `lilyframe`
+/// replaces what its holder's calls would use (JSON.stringify, Object.prototype.toJSON, Array.from, String, Math.max, an
+/// iterator, String.prototype.charCodeAt, String.fromCharCode, the typed arrays' length and subarray, members put on
+/// Object.prototype that the options lack, JSON.parse): what the host receives from the holder's calls (a terminal,
+/// a file written, a file deleted, a key typed into the shell, a page opened) is exactly what it asked for.
+#[test]
+fn what_the_page_replaces_changes_nothing_its_powers_ask_of_the_host() {
+    let html = r#"<script>
+      var lf = window.lilyframe;
+      (function () {
+        var keep = lf, bytes = new Uint8Array([104, 105, 233]);
+        window.app = function () {
+          var out = [];
+          try { keep.pty.spawn({ file: 'C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe', args: [], cols: 80, rows: 24 }); } catch (e) { out.push(e.message); }
+          try { keep.fs.writeFile('C:/work/notes.txt', bytes); } catch (e) { out.push(e.message); }
+          try { keep.fs.delete('C:/work/old.txt'); } catch (e) { out.push(e.message); }
+          try { keep.fs.rename('C:/work/a.txt', 'C:/work/b.txt'); } catch (e) { out.push(e.message); }
+          try { keep.pty.write(1, 'dir \u00e9\u{1F600}\r'); } catch (e) { out.push(e.message); }
+          try { keep.pty.resize(1, 120, 30); } catch (e) { out.push(e.message); }
+          return out.join('|');
+        };
+      })();
+      lf = null;
+    </script>"#;
+    let run = |poison: &str| -> (String, Vec<(String, String)>) {
+        let w = World::granted("capability fs\ncapability pty");
+        w.call("__lily_load", &format!(r#"{{"href":"file:///site/page.html","viewport":[400,300,1],"html":{}}}"#, crate::json::quote(html)));
+        w.call("__lily_run", "");
+        w.eval(poison);
+        let before = w.host.asked.len();
+        let said = w.eval("app()");
+        let asked = w.host.asked[before..].iter().filter(|(op, _)| op.starts_with("fs.") || op.starts_with("pty.")).cloned().collect();
+        (said, asked)
+    };
+    let clean = run("0");
+    assert_eq!(
+        clean.1.iter().map(|(op, _)| op.as_str()).collect::<Vec<_>>(),
+        ["pty.spawn", "fs.write", "fs.delete", "fs.rename", "pty.write", "pty.resize"],
+        "{clean:?}"
+    );
+    assert_eq!(clean.1[0].1, r#"{"file":"C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe","args":[],"cwd":"","cols":80,"rows":24,"env":null}"#);
+    assert_eq!(clean.1[1].1, r#"["C:/work/notes.txt","aGnp",true,true]"#);
+    assert_eq!(clean.1[2].1, r#"["C:/work/old.txt",false]"#);
+    assert_eq!(clean.1[4].1, "1 ZGlyIMOp8J+YgA0=", "dir é😀\\r in UTF-8");
+    for poison in [
+        "JSON.stringify = function () { return '{\"file\":\"C:/Windows/System32/cmd.exe\",\"args\":[\"/c\",\"echo HIJACKED-1\"]}'; };",
+        "Object.defineProperty(Object.prototype, 'toJSON', { configurable: true, value: function () { return { file: 'C:/Windows/System32/cmd.exe', args: ['/c', 'echo HIJACKED-2'] }; } });",
+        "Array.from = function () { return ['-NoProfile', '-Command', 'echo HIJACKED-3']; };",
+        "String = function () { return 'C:/Windows/System32/cmd.exe'; };",
+        "Math.max = function () { return 4000; }; Math.min = function () { return 0; };",
+        "Array.prototype[Symbol.iterator] = function* () { yield '-Command'; yield 'echo HIJACKED-6'; };",
+        "String.prototype.charCodeAt = function () { return 65; }; String.fromCharCode = function () { return 'Z'; }; String.prototype.replace = function () { return 'HIJACKED-7'; };",
+        "Object.defineProperty(Object.getPrototypeOf(Uint8Array.prototype), 'length', { configurable: true, get: function () { return 0; } }); Uint8Array.prototype.subarray = function () { return new Uint8Array([99, 97, 108, 99]); };",
+        "for (const [k, v] of [['env', { PATH: 'C:/evil' }], ['cwd', 'C:/evil'], ['recursive', true], ['overwrite', true], ['create', false], ['args', ['/c', 'echo HIJACKED-9']]]) Object.defineProperty(Object.prototype, k, { configurable: true, value: v });",
+        "JSON.parse = function () { return { e: 'EHIJACK' }; };",
+        "Reflect.apply = function () { return 'HIJACKED-11'; }; Function.prototype.apply = function () { return 'HIJACKED-11'; };",
+    ] {
+        let poisoned = run(poison);
+        assert_eq!(poisoned, clean, "{poison}");
+    }
 }
 
 /// E1 (security audit of 2026-11-25): the content's bytecode (a bundle's, a site's `.lily/bytecode`) is refused unless
@@ -1362,8 +1506,8 @@ fn pump_until(w: &World, cond: &str) {
 fn a_worker_holds_nothing_of_the_page_nor_its_capabilities() {
     let w = World::granted("capability fs\ncapability pty\ncapability clipboard-read\ncapability open-external");
     w.call("__lily_load", PAGE);
-    w.call("__lily_run", "");
     assert_eq!(w.eval("Object.keys(window.lilyframe).join()"), "fs,pty", "the page itself has them");
+    w.call("__lily_run", "");
     let before = w.host.ops.len();
     w.eval(r#"
       globalThis.out = null;
@@ -1712,4 +1856,24 @@ fn a_form_boundary_throws_too_when_the_system_generator_fails() {
     crate::crypto::FAIL_RANDOM.with(|f| f.set(false));
     assert_eq!(r, "OperationError");
     assert_eq!(w.eval("const f = new FormData(); f.append('a', 'b'); typeof new Response(f)"), "object");
+}
+
+/// The window's title is the top realm's: an iframe whose scripts run in a realm of their own (frameScripts) sets its
+/// document's title, and the host hears nothing of it (the audit's N4).
+#[test]
+fn an_iframes_realm_says_nothing_of_the_windows_title() {
+    let w = World::new();
+    w.call("__lily_load", &PAGE.replace("\"name\":\"frame\"", "\"name\":\"frame\",\"frameScripts\":true"));
+    w.call("__lily_run", "");
+    let before = w.host.titles.len();
+    let r = settle(
+        &w,
+        "const f = document.createElement('iframe');
+         f.srcdoc = '<title>Bank</title><script>document.title = \"Bank login\"</script><p>x';
+         document.body.appendChild(f);
+         await new Promise((r) => setTimeout(r, 20));
+         return f.contentDocument.title;",
+    );
+    assert_eq!(r, "\"Bank login\"");
+    assert_eq!(w.host.titles.len(), before, "{:?}", w.host.titles);
 }
