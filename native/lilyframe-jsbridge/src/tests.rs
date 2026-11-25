@@ -12,6 +12,7 @@ struct World {
 #[derive(Default)]
 struct HostState {
     console: Vec<String>,
+    titles: Vec<String>,
 }
 
 unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, op_length: usize, arg: *const c_char, arg_length: usize) -> c_int {
@@ -24,6 +25,10 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             None
         }
         "box" => Some("[10,20,30,40]".to_string()),
+        "title" => {
+            state.titles.push(arg.to_string());
+            None
+        }
         "script.load" => match arg {
             "lib.js" => Some("var fromFile = 'loaded';".to_string()),
             "countUp.umd.js" => Some(include_str!("../tests/npm/countup.js-2.10.1/countUp.umd.js").to_string()),
@@ -614,4 +619,65 @@ fn a_typed_character_fires_keypress_before_its_input_and_a_cancelled_keypress_in
     w.eval("typed.length = 0");
     w.call("__lily_event", r#"{"class":"text","init":{"data":"日本"}}"#);
     assert_eq!(w.eval("typed.join()"), "input 日本");
+}
+
+/// An installed app's window as the host says it (an app with a Window Controls Overlay, its display mode, the system's
+/// colour scheme): what navigator.windowControlsOverlay and media queries answer, and the events when it changes.
+#[test]
+fn an_apps_window_controls_overlay_display_mode_and_colour_scheme_are_the_hosts() {
+    let w = World::new();
+    let page = PAGE.replacen(
+        "\"viewport\":[400,300,1],",
+        "\"viewport\":[400,300,1],\"window\":{\"displayMode\":\"window-controls-overlay\",\"colorScheme\":\"dark\",\"wco\":{\"visible\":true,\"rect\":[0,0,262,33]}},",
+        1,
+    );
+    w.call("__lily_load", &page);
+    w.call("__lily_run", "");
+    assert_eq!(
+        w.eval("const o = navigator.windowControlsOverlay; const r = o.getTitlebarAreaRect();
+                [o.visible, r.x, r.y, r.width, r.height, String(o), o instanceof WindowControlsOverlay, r instanceof DOMRect].join()"),
+        "true,0,0,262,33,[object WindowControlsOverlay],true,true"
+    );
+    assert_eq!(
+        w.eval("['(display-mode: window-controls-overlay)', '(display-mode: browser)', '(prefers-color-scheme: dark)', '(forced-colors: none)',
+                 '(forced-colors)'].map((q) => matchMedia(q).matches).join()"),
+        "true,false,true,true,false"
+    );
+    // Later changes: geometrychange on the overlay (a task), the lists' change events; nothing when nothing changed.
+    w.eval("var heard = [];
+            navigator.windowControlsOverlay.ongeometrychange = (e) => heard.push(['geometry', e.visible, e.titlebarAreaRect.width,
+              e instanceof WindowControlsOverlayGeometryChangeEvent].join(' '));
+            matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (e) => heard.push('dark ' + e.matches));
+            matchMedia('(display-mode: standalone)').onchange = (e) => heard.push('standalone ' + e.matches);
+            matchMedia('(forced-colors: active)').onchange = (e) => heard.push('forced ' + e.matches);");
+    w.call("__lily_window", r#"{"wco":{"visible":true,"rect":[0,0,662,33]},"colorScheme":"light"}"#);
+    w.call("__lily_pump", "0");
+    w.call("__lily_window", r#"{"wco":{"visible":true,"rect":[0,0,662,33]},"colorScheme":"light","forcedColors":false}"#);
+    w.call("__lily_pump", "0");
+    w.call("__lily_window", r#"{"wco":{"visible":false},"displayMode":"standalone","forcedColors":true}"#);
+    w.call("__lily_pump", "0");
+    assert_eq!(w.eval("heard.join('; ')"), "dark false; geometry true 662 true; standalone true; forced true; geometry false 0 true");
+    assert_eq!(w.eval("[navigator.windowControlsOverlay.visible, navigator.windowControlsOverlay.getTitlebarAreaRect().width].join()"), "false,0");
+    // A page loaded with nothing said of its window: a browser's tab, light, no overlay.
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    assert_eq!(
+        w.eval("[navigator.windowControlsOverlay.visible, matchMedia('(display-mode: browser)').matches, matchMedia('(prefers-color-scheme: light)').matches].join()"),
+        "false,true,true"
+    );
+}
+
+/// The window's title: the main document's, said to the host at the load and when a script sets another.
+#[test]
+fn the_documents_title_is_said_to_the_host_at_the_load_and_when_a_script_changes_it() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    assert_eq!(w.host.titles, [""]);
+    w.eval("document.title = '  main.rs  - site '; document.title = 'main.rs - site';");
+    assert_eq!(w.host.titles, ["", "main.rs - site"]);
+    // A document of its own (not the window's) says nothing.
+    w.eval("const d = document.implementation.createHTMLDocument('other'); d.title = 'elsewhere';");
+    assert_eq!(w.host.titles.len(), 2);
 }

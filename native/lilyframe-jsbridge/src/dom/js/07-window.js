@@ -1832,14 +1832,18 @@
   // ---- matchMedia, getComputedStyle, getSelection, CSS, CSSStyleSheet. ----
 
   const mediaLists = new Set();
+  // A list a change listener was added to lives on as Chromium keeps it (its listeners would hear nothing otherwise):
+  // `matchMedia(q).addEventListener('change', f)`, kept by nobody, is how pages follow the system's theme.
+  const heardMedia = new Set();
   class MediaQueryList extends EventTarget {
     constructor() { if (!allowConstruct) throw new TypeError('Illegal constructor'); super(); }
     get media() { return this._media; }
     get matches() { return evaluateMedia(this._media); }
+    addEventListener(type, ...rest) { if (String(type) === 'change') heardMedia.add(this); return super.addEventListener(type, ...rest); }
     addListener(cb) { this.addEventListener('change', cb); }
     removeListener(cb) { this.removeEventListener('change', cb); }
     get onchange() { return handlerOf(this, 'change'); }
-    set onchange(v) { setHandler(this, 'change', v); }
+    set onchange(v) { heardMedia.add(this); setHandler(this, 'change', v); }
   }
   function matchMedia(query) {
     allowConstruct++;
@@ -1851,6 +1855,55 @@
     return m;
   }
   let colorScheme = 'light';
+
+  // ---- The window the page is shown in, as the host says it (__lily_load's `window`, then __lily_window): its display
+  // mode (an installed web app's: standalone, window-controls-overlay), the system's colour scheme and forced colours,
+  // and the Window Controls Overlay (the title bar area the page draws in, beside the window's own buttons). ----
+  let displayMode = 'browser';
+  let forcedColors = false;
+  let wcoVisible = false;
+  let wcoRect = [0, 0, 0, 0];
+  class WindowControlsOverlay extends EventTarget {
+    constructor() { if (!allowConstruct) throw new TypeError('Illegal constructor'); super(); }
+    get visible() { return wcoVisible; }
+    getTitlebarAreaRect() { return new DOMRect(...(wcoVisible ? wcoRect : [0, 0, 0, 0])); }
+    get ongeometrychange() { return handlerOf(this, 'geometrychange'); }
+    set ongeometrychange(v) { setHandler(this, 'geometrychange', v); }
+  }
+  Object.defineProperty(WindowControlsOverlay.prototype, Symbol.toStringTag, { value: 'WindowControlsOverlay', configurable: true });
+  const windowControlsOverlay = (() => { allowConstruct++; try { return new WindowControlsOverlay(); } finally { allowConstruct--; } })();
+  // What the host says of the window; at the load (initial) nothing fires, as the page has nothing to hear it yet.
+  // Later, a change of the overlay fires geometrychange on it (a task, as Chromium's), and a change of what a media
+  // query reads fires the lists' change events.
+  function applyWindowState(w, initial) {
+    if (!w || typeof w !== 'object') return;
+    let media = false;
+    if (typeof w.displayMode === 'string' && w.displayMode !== displayMode) { displayMode = w.displayMode; media = true; }
+    if ((w.colorScheme === 'dark' || w.colorScheme === 'light') && w.colorScheme !== colorScheme) { colorScheme = w.colorScheme; media = true; }
+    if (typeof w.forcedColors === 'boolean' && w.forcedColors !== forcedColors) { forcedColors = w.forcedColors; media = true; }
+    if (w.wco !== undefined) {
+      const visible = !!(w.wco && w.wco.visible);
+      const rect = visible && Array.isArray(w.wco.rect) ? [0, 1, 2, 3].map((i) => Number(w.wco.rect[i]) || 0) : [0, 0, 0, 0];
+      if (visible !== wcoVisible || rect.some((v, i) => v !== wcoRect[i])) {
+        wcoVisible = visible;
+        wcoRect = rect;
+        if (!initial) {
+          queueTask(() => fireEvent(windowControlsOverlay, new WindowControlsOverlayGeometryChangeEvent('geometrychange',
+            { titlebarAreaRect: windowControlsOverlay.getTitlebarAreaRect(), visible })));
+        }
+      }
+    }
+    if (media && !initial) mediaChanged();
+  }
+  // The main document's title, said to the host when it changes (the window's title): at the load, and when a script
+  // sets document.title.
+  let reportedTitle = null;
+  function reportTitle() {
+    const t = documentObject.title;
+    if (t === reportedTitle) return;
+    reportedTitle = t;
+    hostCall('title', t);
+  }
   function evaluateMedia(text) {
     if (text === '' || text === 'all') return true;
     return text.split(',').some((q) => {
@@ -1881,14 +1934,14 @@
           case 'prefers-reduced-motion': return value === 'no-preference';
           case 'prefers-contrast': return value === 'no-preference';
           case 'prefers-reduced-transparency': return value === 'no-preference';
-          case 'forced-colors': return value === 'none';
+          case 'forced-colors': return value === undefined ? forcedColors : value === (forcedColors ? 'active' : 'none');
           case 'hover': case 'any-hover': return value === undefined || value === 'hover';
           case 'pointer': case 'any-pointer': return value === undefined || value === 'fine';
           case 'min-resolution': return dpr >= parseFloat(value) / (/dpi$/.test(value) ? 96 : 1);
           case 'max-resolution': return dpr <= parseFloat(value) / (/dpi$/.test(value) ? 96 : 1);
           case '-webkit-min-device-pixel-ratio': case 'min-device-pixel-ratio': return dpr >= parseFloat(value);
           case '-webkit-max-device-pixel-ratio': case 'max-device-pixel-ratio': return dpr <= parseFloat(value);
-          case 'display-mode': return value === 'browser';
+          case 'display-mode': return value === displayMode;
           case 'color': return true;
           case 'scripting': return value === undefined || value === 'enabled';
         }
@@ -2219,6 +2272,7 @@
     javaEnabled: () => false,
     vibrate: () => false,
     registerProtocolHandler() {},
+    windowControlsOverlay,
   })));
   const screenObject = Object.freeze(Object.create(Object.create(Object.prototype, { [Symbol.toStringTag]: { value: 'Screen', configurable: true } }), {
     width: { get: () => viewport[0], enumerable: true }, height: { get: () => viewport[1], enumerable: true },

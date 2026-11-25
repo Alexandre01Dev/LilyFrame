@@ -81,7 +81,7 @@
     Node, Element, CharacterData, Text, CDATASection, Comment, ProcessingInstruction, DocumentType, DocumentFragment, ShadowRoot, Attr,
     Document, HTMLDocument, XMLDocument, DOMImplementation, NodeList, HTMLCollection, NamedNodeMap, DOMTokenList, DOMStringMap,
     HTMLElement, HTMLUnknownElement, HTMLFormControlsCollection, HTMLOptionsCollection, RadioNodeList, SVGElement, SVGGraphicsElement,
-    SVGGeometryElement, MathMLElement, CSSStyleDeclaration, CSSStyleSheet, StyleSheet, CSSRule, MediaQueryList, Selection,
+    SVGGeometryElement, MathMLElement, CSSStyleDeclaration, CSSStyleSheet, StyleSheet, CSSRule, MediaQueryList, WindowControlsOverlay, WindowControlsOverlayGeometryChangeEvent, Selection,
     DOMException, DOMRect, DOMRectReadOnly, DOMPoint, DOMPointReadOnly, DOMParser, XMLSerializer, NodeFilter, NodeIterator, TreeWalker,
     Range, StaticRange, AbstractRange,
     MutationObserver, MutationRecord, ResizeObserver, ResizeObserverEntry, IntersectionObserver, IntersectionObserverEntry, PerformanceObserver,
@@ -995,6 +995,8 @@
       frameName = m.name || '';
       if (m.viewport) viewport = m.viewport;
       if (m.colorScheme) colorScheme = m.colorScheme;
+      if (m.window) applyWindowState(m.window, true);
+      reportedTitle = null;
       if (m.cookie) for (const c of String(m.cookie).split(';')) setCookie(c);
       timeOrigin = m.timeOrigin || Date.now();
       N.setRecording(false);
@@ -1050,6 +1052,7 @@
       currentScript = null;
       fireEvent(documentObject, new Event('readystatechange'));
       checkpoint();
+      reportTitle();
       fireEvent(documentObject, new Event('DOMContentLoaded', { bubbles: true }));
       checkpoint();
       readyState = 'complete';
@@ -1133,6 +1136,7 @@
       mediaChanged();
       queueTask(() => fireEvent(G, new Event('resize')));
     },
+    __lily_window(text) { applyWindowState(JSON.parse(text), false); return ''; },
     __lily_visibility(text) {
       const hidden = text === 'hidden';
       if (hidden === pageHidden) return;
