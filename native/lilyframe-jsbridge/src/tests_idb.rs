@@ -1698,7 +1698,9 @@ fn audit_d_rewriting_a_long_multientry_record_is_linear() {
     };
     put(&record(0.0));
     let took = put(&record(-1.0));
-    assert!(took < std::time::Duration::from_secs(if cfg!(debug_assertions) { 30 } else { 1 }), "the rewrite took {took:?}");
+    // (about 0.5 s alone in release; up to 1.4 s measured with the other tests running beside it on a loaded machine;
+    // the quadratic rewrite took minutes)
+    assert!(took < std::time::Duration::from_secs(if cfg!(debug_assertions) { 30 } else { 5 }), "the rewrite took {took:?}");
     eprintln!("audit D: a 200 000-key multiEntry record rewritten in {took:?}");
 }
 
@@ -1806,6 +1808,88 @@ fn the_worlds_origin_is_pinned_to_the_hosts_first_load() {
     p.call("__lily_load", r#"{"href":"https://first.example/"}"#);
     p.eval(HARNESS);
     p.check("throwsName(() => indexedDB.open('x'), 'SecurityError', 'back to the first: still none');");
+}
+
+/// An opaque first page pins too (the second counter-verification's remark): an origin of its own with no storage, so
+/// that what it left behind (here a timer) never reaches the storage of a page the host loads after it in the world.
+/// No host does so today (FrogLight and the C# host load one page per world), which this guards should one start.
+#[test]
+fn an_opaque_first_page_pins_a_world_without_storage() {
+    for first in ["about:blank", "data:text/html,<p>x"] {
+        let mut p = Page::new(Some(&memory(1 << 20)), first);
+        p.check(
+            r#"
+            throwsName(() => indexedDB.open('x'), 'SecurityError', 'opaque: no storage');
+            globalThis.leftover = () => { try { indexedDB.open('stolen'); return 'opened'; } catch (e) { return e.name; } };
+            "#,
+        );
+        p.call("__lily_load", r#"{"href":"https://real.example/"}"#);
+        p.eval(HARNESS);
+        p.check("eq(leftover(), 'SecurityError', 'the opaque page\\'s leftover reaches nothing'); throwsName(() => indexedDB.open('x'), 'SecurityError', 'nor the page after it');");
+    }
+}
+
+/// Fits alone (the second counter-verification's mutant: with Txn::fits neutralised and the operations' own checks kept,
+/// every other test passed): key generations and clears, each a few bytes of undo and redo that only Txn::fits bounds,
+/// under a 64 KB quota (pending room 128 KB). Refused after about two quotas (the counter-verification: 2,148
+/// generations, 200,000 and 44 MB without fits), the transaction doomed, its commit refused, the heap flat.
+#[test]
+fn cv2_generate_key_bounded_by_fits() {
+    let _heavy = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
+    use crate::idb::wire::Writer;
+    let dir = TempDir::new("cv2-gen");
+    let p = Page::new(Some(&dir.storage(64 << 10)), "https://gen.example/");
+    let mut w = Writer::default();
+    w.text("g").f64(1.0);
+    let conn = id_of(&native(&p, 2, &w.b));
+    let mut w = Writer::default();
+    w.f64(conn).f64(1.0);
+    let up = id_of(&native(&p, 4, &w.b));
+    let mut w = Writer::default();
+    w.f64(up).text("s").u8(0).u8(1);
+    assert_eq!(native(&p, 20, &w.b)[0], 0);
+    let commit = |txn: f64| {
+        let mut w = Writer::default();
+        w.f64(txn);
+        native(&p, 12, &w.b)
+    };
+    assert_eq!(commit(up)[0], 0, "upgrade committed");
+    let begin = || {
+        let mut w = Writer::default();
+        w.f64(conn).u8(1).u8(0).u32(1).u32(0);
+        let txn = id_of(&native(&p, 10, &w.b));
+        let mut w = Writer::default();
+        w.f64(txn);
+        native(&p, 11, &w.b);
+        txn
+    };
+    // op 30 GENERATE_KEY, then op 36 CLEAR: neither checks anything before Txn::fits
+    for (op, what) in [(30u32, "key generations"), (36, "clears")] {
+        let txn = begin();
+        let mark = heap_mark();
+        let mut accepted = 0;
+        let mut refusal = String::new();
+        for _ in 0..200_000 {
+            let mut w = Writer::default();
+            w.f64(txn).u32(0);
+            let r = native(&p, op, &w.b);
+            if r[0] != 0 {
+                refusal = String::from_utf8_lossy(&r).into_owned();
+                break;
+            }
+            accepted += 1;
+        }
+        let grew = heap_peak_mb(mark);
+        eprintln!("cv2: {accepted} {what} taken (quota 64 KB), native heap peak {grew} MB");
+        assert!(refusal.contains("QuotaExceededError"), "{what}: refused with {refusal:?} after {accepted}");
+        assert!((500..10_000).contains(&accepted), "{what}: about two quotas of pending work, {accepted} taken");
+        assert!(grew < 4, "{what}: the native heap grew {grew} MB");
+        // doomed: its next request and its commit refused, the transaction aborted
+        let mut w = Writer::default();
+        w.f64(txn).u32(0);
+        assert!(String::from_utf8_lossy(&native(&p, op, &w.b)).contains("QuotaExceededError"), "{what}: doomed");
+        assert!(String::from_utf8_lossy(&commit(txn)).contains("QuotaExceededError"), "{what}: its commit refused");
+    }
 }
 
 /// G (M1): memory-only storage is the world's, or its application's: two applications of one process never share it.

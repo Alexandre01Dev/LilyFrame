@@ -216,4 +216,21 @@ mod tests {
         restrict_by_override(&mut d, Some("capability storage off"));
         assert_eq!(d.to_json(), "{}");
     }
+
+    /// A host that declares no quota grants the default one (512 MB): the environment may lower it (the smaller of the
+    /// two, the counter-verification's remark), never raise it; a quota that does not read leaves no storage.
+    #[test]
+    fn the_environment_lowers_a_default_quota_never_raises_it() {
+        let quota = |host: &str, env: &str| {
+            let mut d = Capabilities::parse(host).unwrap();
+            restrict_by_override(&mut d, Some(env));
+            crate::idb::storage_from(d.get("storage").unwrap()).map(|s| s.quota)
+        };
+        assert_eq!(quota(r#"{"storage":{"app":"A"}}"#, r#"{"storage":{"quota":2}}"#), Ok(2));
+        assert_eq!(quota("capability storage", "capability storage quota=65536"), Ok(65536));
+        assert_eq!(quota(r#"{"storage":{"app":"A"}}"#, r#"{"storage":{"quota":1e18}}"#), Ok(crate::idb::DEFAULT_QUOTA));
+        assert_eq!(quota(r#"{"storage":{"app":"A","quota":1000}}"#, r#"{"storage":{"quota":1e18}}"#), Ok(1000));
+        assert_eq!(quota(r#"{"storage":{"memory":true}}"#, r#"{"storage":{"quota":"lots"}}"#), Err(()));
+        assert_eq!(quota(r#"{"storage":{"memory":true}}"#, r#"{"storage":{"memory":"no"}}"#), Ok(crate::idb::DEFAULT_QUOTA));
+    }
 }

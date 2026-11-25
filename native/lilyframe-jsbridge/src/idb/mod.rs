@@ -101,9 +101,10 @@ pub struct IdbWorld {
     pub js: usize,
     /// The origin of the address the host loaded (None: opaque, never loaded, or another than the first: `host_loaded`).
     pub top_origin: Option<String>,
-    /// The first origin the host loaded in the world, which no later load changes; and whether it loaded another since
-    /// (from then on the world has no storage: that page's scripts may have left code behind).
-    pinned: Option<String>,
+    /// The origin of the first address the host loaded in the world, which no later load changes (None: never loaded;
+    /// Some(None): an opaque one, pinned as an origin with no storage); and whether it loaded another since (from then
+    /// on the world has no storage: that page's scripts may have left code behind).
+    pinned: Option<Option<String>>,
     strayed: bool,
     /// The storage capability as last read and what it gave (made once per declaration: the environment and the
     /// application's folder are read then, not at each operation).
@@ -123,12 +124,15 @@ impl IdbWorld {
     /// The host loaded `href` in the world (its `__lily_load`): the world's storage is its origin's. The first origin
     /// is pinned: once the host loads another, the world has no storage any more, whatever it loads next, since its
     /// connections, transactions and JS state mix both pages' (the counter-verification's hardening; no host loads two
-    /// pages of different origins in one world: FrogLight starts a process, the C# host a world, for each).
+    /// pages of different origins in one world: FrogLight starts a process, the C# host a world, for each). An opaque
+    /// first page pins too, as an origin of its own with no storage: no page loaded after it, of whatever origin,
+    /// inherits a storage its leftovers could reach (two opaque pages are two origins, as in a browser).
     pub fn host_loaded(&mut self, href: Option<&str>) {
         let origin = href.and_then(origin_of);
         match &self.pinned {
-            Some(first) => self.strayed |= origin.as_ref() != Some(first),
-            None => self.pinned = origin.clone(),
+            Some(Some(first)) => self.strayed |= origin.as_ref() != Some(first),
+            Some(None) => self.strayed = true,
+            None => self.pinned = Some(origin.clone()),
         }
         self.top_origin = if self.strayed { None } else { origin };
     }
