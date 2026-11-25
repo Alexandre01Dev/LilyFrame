@@ -144,17 +144,17 @@ impl Capabilities {
 
     /// These narrowed by `by` (an override that may only take away: audit M1). A capability `by` turns off goes; one
     /// `by` leaves out stays as it is; one both have keeps only what both grant: the allow patterns of `by` that these
-    /// cover (`*`, or the same pattern), the smaller of two numbers (limits, timeouts; an override's zero, negative or
-    /// infinite number is ignored), for each boolean the more restrictive (true only where both say true; storage's
-    /// "memory", the narrower when true, true where either says it). Nothing `by` has alone is added.
-    ///
-    /// The network is not merged: its object stays as the host declared it, and `by` is kept beside it as a second
-    /// policy that must allow too, at the moment of each check (`narrowers`, read by `net/policy.rs`: the origins, the
-    /// local network, the smaller of each limit), since a merged allow list would name, as the host's never did, a
-    /// local origin the host's `*` covers (audit M1, R3).
+    /// cover (`*`, or the same pattern), the smaller of two numbers (limits, timeouts), true only where both say true.
+    /// Nothing `by` has alone is added.
     pub fn restrict(&mut self, by: &Capabilities) {
         self.granted.retain(|(n, _)| !by.removed.contains(n));
         for (name, value) in self.granted.iter_mut() {
+            // The network is not merged: its object stays as the host declared it, and `by` is kept beside it as a
+            // second policy that must allow too, at the moment of each check (`narrowers`, read by `net/policy.rs`: the
+            // origins, the local network, the smaller of each limit), since a merged allow list would name, as the
+            // host's never did, a local origin the host's `*` covers (audit M1, R3). For each other capability, each
+            // boolean is the more restrictive (storage's "memory" is lily/indexeddb's: true wins there), and an
+            // override's zero, negative or infinite number narrows nothing.
             if name == "net" {
                 continue;
             }
@@ -180,17 +180,10 @@ impl Capabilities {
                     // A zero, negative or infinite number would read as a default or no limit: it narrows nothing.
                     (_, Json::Num(_), Some(Json::Num(b))) if !(b.is_finite() && *b > 0.0) => v,
                     (_, Json::Num(a), Some(Json::Num(b))) => Json::Num(a.min(*b)),
-                    // storage's "memory" is the narrower when true (nothing on the disk), so either side's true stands
-                    ("memory", Json::Bool(a), Some(Json::Bool(b))) if name == "storage" => Json::Bool(*a || *b),
                     (_, Json::Bool(a), Some(Json::Bool(b))) => Json::Bool(*a && *b),
                     _ => v,
                 };
                 out.push((k, kept));
-            }
-            // An override's storage "memory": true keeps the databases in the process even when the host gave a place on
-            // the disk (with "dir", the two together read as malformed: no storage at all, narrower still).
-            if name == "storage" && !out.iter().any(|(k, _)| k == "memory") && theirs.iter().any(|(k, v)| k == "memory" && *v == Json::Bool(true)) {
-                out.push(("memory".to_string(), Json::Bool(true)));
             }
             *value = Json::Obj(out);
         }
@@ -402,14 +395,15 @@ mod tests {
         // The host's defaults are what an override lowers, never raises.
         let p = Policy::of(&narrowed("capability net *", "capability net * maxResponseBytes=1e15")).unwrap();
         assert_eq!(p.max_response_bytes, crate::net::DEFAULT_MAX_RESPONSE_BYTES);
-        // Another capability's object is merged: the more restrictive of each boolean (storage's "memory": true is the
-        // narrower, lily/indexeddb 9a7a657), the smaller positive number; a zero or negative one narrows nothing.
-        let c = narrowed(r#"{"storage":{"memory":true,"quota":1000,"persist":true}}"#, r#"{"storage":{"memory":false,"quota":-1,"persist":false,"dir":"C:/x"}}"#);
-        assert_eq!(c.to_json(), r#"{"storage":{"memory":true,"quota":1000,"persist":false}}"#);
-        let c = narrowed(r#"{"storage":{"quota":1000}}"#, r#"{"storage":{"memory":true,"quota":10}}"#);
-        assert_eq!(c.to_json(), r#"{"storage":{"quota":10,"memory":true}}"#);
-        let c = narrowed(r#"{"storage":{"quota":1000}}"#, r#"{"storage":{"quota":0}}"#);
-        assert_eq!(c.to_json(), r#"{"storage":{"quota":1000}}"#);
+        // Another capability's object is merged: the more restrictive of each boolean (storage's "memory", true the
+        // narrower, is lily/indexeddb's, tested there), the smaller positive number; a zero or negative one narrows
+        // nothing, nor does a member the host does not have.
+        let c = narrowed(r#"{"x":{"on":true,"limit":1000,"persist":true}}"#, r#"{"x":{"on":false,"limit":-1,"persist":false,"dir":"C:/x"}}"#);
+        assert_eq!(c.to_json(), r#"{"x":{"on":false,"limit":1000,"persist":false}}"#);
+        let c = narrowed(r#"{"x":{"limit":1000}}"#, r#"{"x":{"limit":10}}"#);
+        assert_eq!(c.to_json(), r#"{"x":{"limit":10}}"#);
+        let c = narrowed(r#"{"x":{"limit":1000}}"#, r#"{"x":{"limit":0}}"#);
+        assert_eq!(c.to_json(), r#"{"x":{"limit":1000}}"#);
         // The network's object stays the host's (its narrowing is the second policy above).
         let c = narrowed("capability net *", "capability net http://127.0.0.1:* maxRequests=1");
         assert_eq!((c.to_json().as_str(), c.narrowers("net").len()), (r#"{"net":{"allow":["*"]}}"#, 1));
