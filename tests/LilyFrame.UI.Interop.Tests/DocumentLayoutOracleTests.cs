@@ -31,8 +31,8 @@ public sealed class DocumentLayoutOracleTests
     public void StyleEnumerationsListTheLayoutMembersInDeclarationOrder()
     {
         // The inline displays (document ABI 13) and the table ones (15) come after LilyFrame.Layout's.
-        // The grid displays (document ABI 16) and `contents` (22) too.
-        AssertSameMembers<Display, UiDisplay>(uiOnly: 16);
+        // The grid displays (document ABI 16), `contents` (22) and the math ones (42) too.
+        AssertSameMembers<Display, UiDisplay>(uiOnly: 18);
         AssertSameMembers<FlexDirection, UiFlexDirection>();
         AssertSameMembers<FlexWrap, UiFlexWrap>(uiOnly: 1);
         // Stretch (document ABI 16) is the UI's only.

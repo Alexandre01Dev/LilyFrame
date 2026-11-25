@@ -377,10 +377,17 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * box's unicode-bidi in bits 4 to 6 (with its strut: in its direction, what RLE/LRE, RLI/LRI, RLO/LRO or
  * both an isolate and an override open for the bidi algorithm, from its start edge to its end edge),
  * the others zero. No structure changes. Document ABIs 1 to 40 are refused.
+ * Document ABI 42 (MathML Core; 41 is the style's text_flags and calc lengths): LF_UI_DISPLAY_MATH (20)
+ * and LF_UI_DISPLAY_INLINE_MATH (21), display: math (MathML Core §3.1), laid out by the node's
+ * lf_ui_math. lf_ui_op's reserved word becomes extras (LF_UI_EXTRA_*: the fields beside the style an
+ * INSERT or a PATCH sets) and lf_ui_op ends with an lf_ui_math (offset 1024, 64 bytes; lf_ui_op 1088
+ * bytes): a MathML box's kind (LF_UI_MATH_*), LF_UI_MATH_FLAG_* flags and fourteen float parameters in
+ * points, which the host resolved from the font's OpenType MATH table (it is all zero without
+ * LF_UI_EXTRA_MATH). lf_ui_style is unchanged (936 bytes). Document ABIs 1 to 41 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 41u
+#define LF_UI_DOCUMENT_ABI_VERSION 42u
 #define LF_UI_MAX_OPERATIONS 10000u
 /* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
 #define LF_UI_DOCUMENT_MAX_NODES 1048576u
@@ -582,6 +589,8 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_DISPLAY_GRID 17u                /* ABI 16: a grid container (CSS Grid 1) */
 #define LF_UI_DISPLAY_CONTENTS 19u            /* ABI 22: no box; its children in its place */
 #define LF_UI_DISPLAY_INLINE_GRID 18u         /* an inline-level grid: one unbreakable box in a line */
+#define LF_UI_DISPLAY_MATH 20u                /* ABI 42: display: block math (MathML Core), by its lf_ui_math */
+#define LF_UI_DISPLAY_INLINE_MATH 21u         /* ABI 42: display: inline math, one unbreakable box in a line */
 #define LF_UI_TABLE_LAYOUT_AUTO 0u
 #define LF_UI_TABLE_LAYOUT_FIXED 1u
 #define LF_UI_BORDER_SEPARATE 0u
@@ -946,6 +955,56 @@ typedef struct lf_ui_style {
  * Tags and reserved fields are checked per operation (LF_UI_MALFORMED_OPERATION); style values
  * are validated against the final tree of the batch, not per operation (LF_UI_INVALID_NODE).
  */
+/* Document ABI 42: a MathML box's layout (MathML Core §3), in points; the kinds' parameters:
+ * TOKEN, SURD: ink ascent, ink descent, italic correction, top accent attachment (with
+ *   LF_UI_MATH_FLAG_TOP_ACCENT).
+ * FRACTION: thickness, numerator shift (a stack's top shift), numerator gap (a stack's gap min),
+ *   denominator shift (a stack's bottom shift), denominator gap, axis height.
+ * SUB, SUP, SUBSUP: subscript shift down, subscript top max, subscript baseline drop min,
+ *   superscript shift up, superscript bottom min, superscript baseline drop max, sub/superscript gap
+ *   min, superscript bottom max with subscript, space after script, the base's italic correction.
+ * UNDER, OVER, UNDEROVER: underscript shift min, gap, extra descender; overscript shift min, gap,
+ *   extra ascender; accent base height; the base's italic correction; the overscript's top accent
+ *   attachment.
+ * SQRT, ROOT: vertical gap, rule thickness, extra ascender, kern before degree, kern after degree,
+ *   degree bottom raise (a fraction of the radical's height).
+ * SPACE: width, height, depth. PADDED: width, height, depth, lspace, voffset. TABLE (on an inline
+ * table): axis height. ROW, BAR: none. A BAR child (a fraction's bar, a radical's overbar) and a SURD
+ * child (a radical's sign) are sized and placed by their parent. */
+#define LF_UI_EXTRA_MATH 1u
+#define LF_UI_MATH_ROW 1u
+#define LF_UI_MATH_TOKEN 2u
+#define LF_UI_MATH_FRACTION 3u
+#define LF_UI_MATH_SUB 4u
+#define LF_UI_MATH_SUP 5u
+#define LF_UI_MATH_SUBSUP 6u
+#define LF_UI_MATH_UNDER 7u
+#define LF_UI_MATH_OVER 8u
+#define LF_UI_MATH_UNDEROVER 9u
+#define LF_UI_MATH_SQRT 10u
+#define LF_UI_MATH_ROOT 11u
+#define LF_UI_MATH_SPACE 12u
+#define LF_UI_MATH_PADDED 13u
+#define LF_UI_MATH_TABLE 14u
+#define LF_UI_MATH_BAR 15u
+#define LF_UI_MATH_SURD 16u
+#define LF_UI_MATH_FLAG_STACK (1u << 0)
+#define LF_UI_MATH_FLAG_LARGEOP_BASE (1u << 1)
+#define LF_UI_MATH_FLAG_ACCENT (1u << 2)
+#define LF_UI_MATH_FLAG_ACCENT_UNDER (1u << 3)
+#define LF_UI_MATH_FLAG_UNDER_LIMIT (1u << 4)
+#define LF_UI_MATH_FLAG_OVER_LIMIT (1u << 5)
+#define LF_UI_MATH_FLAG_TOP_ACCENT (1u << 6)
+#define LF_UI_MATH_FLAG_AUTO_WIDTH (1u << 7)
+#define LF_UI_MATH_FLAG_AUTO_HEIGHT (1u << 8)
+#define LF_UI_MATH_FLAG_AUTO_DEPTH (1u << 9)
+#define LF_UI_MATH_FLAG_CENTER (1u << 10)
+typedef struct lf_ui_math {
+    uint32_t kind;          /* offset 0: LF_UI_MATH_* */
+    uint32_t flags;         /* offset 4: LF_UI_MATH_FLAG_* */
+    float params[14];       /* offset 8: finite */
+} lf_ui_math;               /* size 64 */
+
 typedef struct lf_ui_op {
     uint32_t kind;          /* offset 0: LF_UI_OP_* */
     uint32_t fields;        /* offset 4: LF_UI_FIELD_* mask */
@@ -954,8 +1013,9 @@ typedef struct lf_ui_op {
     lf_ui_node_ref before;  /* offset 56 */
     lf_ui_style style;      /* offset 80 */
     uint32_t semantics;     /* offset 1016: LF_UI_SEMANTIC_* mask */
-    uint32_t reserved;      /* offset 1020: zero */
-} lf_ui_op;                 /* size 1024 */
+    uint32_t extras;        /* offset 1020: LF_UI_EXTRA_* (document ABI 42), zero for MOVE and REMOVE */
+    lf_ui_math math;        /* offset 1024: with LF_UI_EXTRA_MATH, else zero */
+} lf_ui_op;                 /* size 1088 */
 
 /* One axis of a measure request: LF_UI_MEASURE_*; size is set for EXACTLY and AT_MOST, else 0. */
 typedef struct lf_ui_measure_axis {

@@ -297,6 +297,8 @@ pub struct View {
     pub(crate) reveal_caret: bool,
     pub(crate) field_scroll: HashMap<usize, f32>,
     pub(crate) field_scroll_y: HashMap<usize, f32>,
+    /// The boxes the page's scripts scrolled before it was first laid out (node, x, y): scrolled at the first frame.
+    pub(crate) script_box_scrolls: Vec<(usize, f64, f64)>,
     /// The scroller the current precise gesture is latched to (see `precise_scroll`).
     pub(crate) scroll_latch: Option<crate::input::ScrollLatch>,
     /// Boxes of the page that scroll (overflow auto, scroll; the C# host's 90a02fdd): each one's bars (the window's style,
@@ -672,6 +674,7 @@ impl View {
             reveal_caret: false,
             field_scroll: HashMap::new(),
             field_scroll_y: HashMap::new(),
+            script_box_scrolls: Vec::new(),
             scroll_latch: None,
             box_bars: HashMap::new(),
             scrollports: HashMap::new(),
@@ -1940,6 +1943,11 @@ impl View {
         }
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y());
         self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x());
+        // The boxes the page's scripts scrolled before it was laid out: scrolled now, said to them at their next frame
+        // (Document::scroll keeps them for take_scrolled).
+        for (n, x, y) in std::mem::take(&mut self.script_box_scrolls) {
+            self.doc.scroll(n, x, y);
+        }
         self.place_sticky();
         self.select_step();
 
