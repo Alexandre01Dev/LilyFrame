@@ -34,13 +34,32 @@ public sealed class RustHostViewTests
         Assert.Equal(16 + 5 * IntPtr.Size + 40, (int)Marshal.OffsetOf<LfhFrame>(nameof(LfhFrame.Picture)));
         Assert.Equal(32, Unsafe.SizeOf<LfhEvent>());
         Assert.Equal(36, Unsafe.SizeOf<LfhGlyph>());
+        Assert.Equal(40, Unsafe.SizeOf<LfhGlyphVariant>());
+        Assert.Equal(8 + 8 * IntPtr.Size, (int)Marshal.OffsetOf<RustHostView.HostTable>(nameof(RustHostView.HostTable.GlyphVariant)));
     }
 
     /// <summary>A host that counts the glyphs it is asked for (each a box of the size's proportions).</summary>
-    private sealed class CountingHost : ILfhHost
+    private sealed class CountingHost(bool variants = false) : ILfhHost
     {
         public int Glyphs;
         public string? Clipboard;
+        public readonly List<(float Size, int Quarter, bool Gray)> Variants = [];
+
+        public LfhHostFlags Flags => LfhHostFlags.None;
+
+        public bool GlyphVariant(string fontFile, float size, uint codepoint, int quarter, bool grayscale, out LfhGlyph glyph, out LfhGlyphFlags flags)
+        {
+            flags = LfhGlyphFlags.QuarterPens | LfhGlyphFlags.Corrected;
+            glyph = default;
+            if (!variants)
+            {
+                return false;
+            }
+            Glyphs++;
+            Variants.Add((size, quarter, grayscale));
+            glyph = new LfhGlyph { Texture = grayscale ? 8u : 7u, Width = size * 0.5f, Height = size * 0.7f, BearingY = size * 0.7f };
+            return true;
+        }
 
         public bool Glyph(string fontFile, int size, uint codepoint, out LfhGlyph glyph)
         {
@@ -77,7 +96,7 @@ public sealed class RustHostViewTests
             return; // scripts/test-host-abi.sh sets LILYFRAME_HOST_LIBRARY
         }
         string site = Site("render", "<!doctype html><html><body><p style='opacity:.5'>Hello glyphs</p><div style='transform:rotate(5deg);width:40px;height:40px;background:red'></div></body></html>");
-        CountingHost host = new();
+        CountingHost host = new(variants: true);
         RustHostView view = RustHostView.OpenSite(Library, site, "index.html", 400, 300);
         try
         {
@@ -95,7 +114,7 @@ public sealed class RustHostViewTests
             }
             Assert.True(glyphs >= 11, $"{glyphs} glyphs drawn");
             int asked = host.Glyphs;
-            Assert.InRange(asked, 1, glyphs - 1); // "l" three times: asked once
+            Assert.InRange(asked, 1, 4 * glyphs); // at most a variant a pen's quarter
             for (int i = 0; i < 5; i++)
             {
                 Assert.Equal(LfhStatus.Ok, view.Render(0, 0, 400, 300, 1));
@@ -114,6 +133,40 @@ public sealed class RustHostViewTests
             view.Dispose();
         }
         Assert.Throws<ObjectDisposedException>(() => view.Items.Length);
+        Directory.Delete(site, true);
+    }
+
+    /// <summary>H4.4: a host's glyph variants, at the page's fractional size and a pen's quarter, each asked once.</summary>
+    [Fact]
+    public void AHostsGlyphVariantsAreAskedAtThePagesSize()
+    {
+        if (Library is null)
+        {
+            return;
+        }
+        string site = Site("variants", "<!doctype html><html><body style='margin:0;font-family:Arial'><p style='font-size:13.333px'>abba abba</p><p style='filter:blur(1px)'>bb</p></body></html>");
+        CountingHost host = new(variants: true);
+        using (RustHostView view = RustHostView.OpenSite(Library, site, "index.html", 400, 300))
+        {
+            view.SetHost(host);
+            Assert.Equal(LfhStatus.Ok, view.Render(0, 0, 400, 300, 1));
+            Assert.Contains(host.Variants, v => MathF.Abs(v.Size - 13.33f) < 0.01f);
+            Assert.Contains(host.Variants, v => v.Quarter != 0);
+            Assert.Contains(host.Variants, v => v.Gray);
+            int asked = host.Glyphs;
+            int drawn = 0;
+            foreach (LfhDrawItem item in view.Items)
+            {
+                if (item.Kind == LfhItemKind.Glyph)
+                {
+                    Assert.Equal(MathF.Round(item.Rect.X), item.Rect.X);
+                    drawn++;
+                }
+            }
+            Assert.True(drawn >= 10);
+            Assert.Equal(LfhStatus.Ok, view.Render(0, 0, 400, 300, 1));
+            Assert.Equal(asked, host.Glyphs);
+        }
         Directory.Delete(site, true);
     }
 
@@ -138,7 +191,7 @@ public sealed class RustHostViewTests
             """);
         using (RustHostView view = RustHostView.OpenSite(Library, site, "index.html", 400, 300, bridge))
         {
-            view.SetHost(new CountingHost());
+            view.SetHost(new CountingHost(variants: true));
             for (int i = 0; i < 50 && view.Title != "ready"; i++)
             {
                 Assert.Equal(LfhStatus.Ok, view.Render(0, 0, 400, 300, 1));
@@ -186,7 +239,7 @@ public sealed class RustHostViewTests
             page.Append($"<div style='position:absolute;left:{i % 25 * 64}px;top:{i / 25 * 22}px;width:60px;height:18px;background:#{0x203040 + i * 97:x6};font:12px sans-serif'>{i}</div>");
         }
         string site = Site("hud", page.Append("</body></html>").ToString());
-        CountingHost host = new();
+        CountingHost host = new(variants: true);
         using (RustHostView view = RustHostView.OpenSite(Library, site, "index.html", 1600, 500))
         {
             view.SetHost(host);

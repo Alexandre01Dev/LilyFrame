@@ -39,6 +39,8 @@ public sealed unsafe partial class RustHostView
         _host.ClipboardSet = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, byte*, void>)&ClipboardSetCall;
         _host.ClipboardGet = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, byte*, uint, uint>)&ClipboardGetCall;
         _host.TextureIsColor = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, uint, int>)&TextureIsColorCall;
+        _host.GlyphVariant = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, byte*, float, uint, uint, LfhGlyphVariant*, int>)&GlyphVariantCall;
+        _host.Flags = host.Flags;
     }
 
     /// <summary>
@@ -106,6 +108,25 @@ public sealed unsafe partial class RustHostView
                 return 0;
             }
             *output = glyph;
+            return 1;
+        }
+        catch
+        {
+            return 0; // nothing thrown across the native frames
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static int GlyphVariantCall(IntPtr context, byte* fontFile, float size, uint codepoint, uint variant, LfhGlyphVariant* output)
+    {
+        try
+        {
+            if (Of(context)?._hostCalls is not { } host || output == null || !float.IsFinite(size) || size <= 0
+                || !host.GlyphVariant(Utf8(fontFile), size, codepoint, (int)(variant & 3), (variant & 4) != 0, out LfhGlyph glyph, out LfhGlyphFlags flags))
+            {
+                return 0;
+            }
+            *output = new LfhGlyphVariant { Glyph = glyph, Flags = flags };
             return 1;
         }
         catch

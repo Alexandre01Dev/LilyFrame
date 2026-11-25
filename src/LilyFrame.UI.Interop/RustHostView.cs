@@ -20,9 +20,10 @@ public sealed unsafe partial class RustHostView : IDisposable
     [StructLayout(LayoutKind.Sequential)]
     internal struct HostTable
     {
-        public uint Size, Reserved0;
-        public IntPtr Context, Glyph, Texture, ClipboardSet, ClipboardGet, TextureIsColor, FrameTexture, FramePointer;
-        public IntPtr R0, R1, R2, R3, R4, R5, R6, R7;
+        public uint Size;
+        public LfhHostFlags Flags;
+        public IntPtr Context, Glyph, Texture, ClipboardSet, ClipboardGet, TextureIsColor, FrameTexture, FramePointer, GlyphVariant;
+        public IntPtr R0, R1, R2, R3, R4, R5, R6;
     }
 
     private readonly IntPtr _module;

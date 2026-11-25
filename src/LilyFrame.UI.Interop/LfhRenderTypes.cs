@@ -15,6 +15,36 @@ public struct LfhGlyph
     public LfhRect Uv;
 }
 
+/// <summary>A glyph's variant as the host rasterized it (<c>lfh_glyph_variant</c>, 40 bytes, H4.4).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct LfhGlyphVariant
+{
+    public LfhGlyph Glyph;
+    public LfhGlyphFlags Flags;
+}
+
+/// <summary>A glyph's face, as its variant says (<c>LFH_GLYPH_*</c>).</summary>
+[Flags]
+public enum LfhGlyphFlags : uint
+{
+    None = 0,
+    /// <summary>A colour page (an emoji's): drawn as an image at the text's alpha.</summary>
+    Color = 1,
+    /// <summary>The face places its glyphs at quarter-pixel pens (the pen plus an eighth, its quarter the variant).</summary>
+    QuarterPens = 2,
+    /// <summary>The face's text is drawn corrected: grayscale variants, turned text at twice its size.</summary>
+    Corrected = 4,
+}
+
+/// <summary>What the host's renderer does (<c>lfh_host.flags</c>, <c>LFH_HOST_*</c>).</summary>
+[Flags]
+public enum LfhHostFlags : uint
+{
+    None = 0,
+    /// <summary>It blurs a layer's picture: a blurred text shadow is cast from the text's silhouette.</summary>
+    BlursLayers = 1,
+}
+
 /// <summary>
 /// A frame in one call (<c>lfh_frame</c>, 104 bytes, H4.4): the list and its tables (valid until the view's next frame),
 /// the cursor, whether it animates, when it wants its next frame, the scroll, and the picture's number (the same as the
@@ -83,8 +113,18 @@ public struct LfhEvent
 public interface ILfhHost
 {
     /// <summary>A glyph of a face's file at a whole pixel size (logical), rasterized at the host's scale; false when the
-    /// face has none.</summary>
+    /// face has none. Asked only of a host without <see cref="GlyphVariant"/>.</summary>
     bool Glyph(string fontFile, int size, uint codepoint, out LfhGlyph glyph);
+
+    /// <summary>
+    /// A glyph at the page's size (fractional: 13.333) in a variant: the pen's quarter <paramref name="quarter"/> (0 to 3,
+    /// for a face at quarter-pixel pens), in grayscale when <paramref name="grayscale"/> (for a face drawn corrected), in
+    /// logical pixels, and its face's flags; false when the face has none. Asked once a glyph and variant.
+    /// </summary>
+    bool GlyphVariant(string fontFile, float size, uint codepoint, int quarter, bool grayscale, out LfhGlyph glyph, out LfhGlyphFlags flags);
+
+    /// <summary>What the host's renderer does, read when the host is set.</summary>
+    LfhHostFlags Flags { get; }
 
     /// <summary>Uploads straight RGBA (top row first) under <paramref name="key"/>; its texture, 0 on failure.</summary>
     uint Texture(string key, int width, int height, ReadOnlySpan<byte> rgba);
