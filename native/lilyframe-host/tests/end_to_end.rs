@@ -1044,3 +1044,33 @@ fn a_restyle_past_the_cores_depth_hides_what_flattening_put_beside_and_a_lost_ef
     assert!(list.items.is_empty());
     std::fs::remove_file(path).ok();
 }
+
+#[test]
+fn a_hover_restyles_a_page_compiled_in_the_process() {
+    // A page FrogLight opens from its folder (--site, compiled in the process): its :hover restyles it as the pointer
+    // moves, at one level and at three (the audit's counter-check of 2026-11-25 saw a hover not applied in such a page).
+    if !std::path::Path::new(ARIAL).exists() {
+        return;
+    }
+    for (levels, at) in [(1usize, 50.0f32), (3, 50.0)] {
+        let folder = std::env::temp_dir().join(format!("lilyframe-host-site-hover-{}-{levels}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let html = format!(
+            "<!DOCTYPE html><style>body {{ margin: 0 }} div {{ height: 100px }} #x:hover {{ color: rgb(255, 0, 0) }}</style><body>{}<div id=x>SECRET</div>{}",
+            "<section>".repeat(levels - 1),
+            "</section>".repeat(levels - 1)
+        );
+        std::fs::write(folder.join("index.html"), html).unwrap();
+        let mut opened = lilyframe_host::open_site(folder.to_str().unwrap(), "index.html", 400.0, 300.0, Some(options())).unwrap();
+        std::fs::remove_dir_all(&folder).ok();
+        let (mut host, mut list) = (FakeHost::default(), DrawList::new());
+        let bounds = Rect::new(0.0, 0.0, 400.0, 300.0);
+        opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+        let red = |list: &DrawList| list.items.iter().filter(|i| i.kind == ItemKind::Glyph && i.rgba == 0xFF0000FF).count();
+        assert_eq!(red(&list), 0, "{levels}: red before the hover");
+        opened.view.pointer(&mut host, Pointer { kind: PointerKind::Move, x: 50.0, y: at, button: 0, notches: 0.0, shift: false });
+        list.clear();
+        opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+        assert_eq!(red(&list), 6, "{levels}: not red under the pointer");
+    }
+}
