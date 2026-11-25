@@ -41,6 +41,18 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyMathFont.cs` (OpenType MATH) | `math_font.rs` | ported |
 | `LilyMathOperators.cs`, `.Data.cs` | `math_operators.rs`, `math_operators_data.rs` (generated from the same measurements, `gen-operators.js`) | ported |
 
+## Checked (document ABI 44 sent, with the C# host's `lf-lily-hosts-abi44` f43e9f52)
+
+- Written here first, then the C#: `paint::apply_multicol` / `ApplyMulticol` (columns, column-count, column-width,
+  column-fill, column-span, column-rule and its longhands, break-*, page-break-*: Blink's parsing, widths bounded at
+  1e9), `finish::multicol_of` / `MulticolOf` and `node.multicol` / `LilyNode.Multicol`, `column-gap: normal` as 1em in a
+  block container with a count or a width (`column_gap_normal` / `ColumnGapNormal`), bundle prop MULTICOL (51, after
+  MATH), the restyle's display patch for a changed record.
+- Against LilyFrameDesktop of the C# branch (`compile_site --like-csharp`): a page of every case (counts, widths, fill,
+  each rule style, span, breaks, a :hover and a media query changing the columns), the ABI 41/43 case page, bs5-album,
+  h5up-stellar (columns in its CSS), h5up-editorial: NODE, STAT and MDIA identical.
+- Tests: `tests/multicol.rs` (the C# `MulticolTests`, the same cases).
+
 ## Checked (document ABIs 41 and 43 sent, with the C# host's `lf-lily-hosts-abi43` 007a6bb4)
 
 - Written here first, then the C# (H4: compiler-rs is the implementation, the C# its copy): `values::box_length` /
