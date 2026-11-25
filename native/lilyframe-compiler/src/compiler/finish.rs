@@ -57,12 +57,16 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
             "inline-flex" => "flex",
             "inline-table" => "table",
             "inline-grid" => "grid",
+            "inline-math" => "block-math",
             "table-row-group" | "table-header-group" | "table-footer-group" | "table-row" | "table-cell" | "table-caption" | "table-column"
             | "table-column-group" => "block",
             d => d,
         };
     }
     s.display = match display {
+        // MathML boxes (MathML Core §3.1, document ABI 42), laid out by their MathML layout.
+        "block-math" => UiDisplay::Math,
+        "inline-math" => UiDisplay::InlineMath,
         // The root element starts the page's formatting context (Chromium): its children's margins do not collapse
         // through it.
         "block" | "list-item" => {

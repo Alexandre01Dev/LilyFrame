@@ -81,4 +81,31 @@ input[type="color" i] { inline-size: 50px; block-size: 27px; border: 1px solid #
   background-color: #efefef; }
 progress { display: inline-block; box-sizing: border-box; inline-size: 10em; block-size: 1em; vertical-align: -0.2em; }
 meter { display: inline-block; box-sizing: border-box; inline-size: 5em; block-size: 1em; vertical-align: -0.2em; }
-:focus-visible { outline: auto 1px #101010; }"#;
+:focus-visible { outline: auto 1px #101010; }
+math { direction: ltr; text-indent: 0; letter-spacing: normal; line-height: normal; word-spacing: normal; font-family: math;
+  font-size: inherit; font-style: normal; font-weight: normal; display: inline math; math-shift: normal; math-style: compact;
+  math-depth: 0; }
+math[display="block" i] { display: block math; math-style: normal; }
+math[display="inline" i] { display: inline math; math-style: compact; }
+math mrow, math mi, math mn, math mo, math mtext, math ms, math mspace, math mfrac, math msqrt, math mroot, math msub, math msup, math msubsup, math munder, math mover, math munderover, math mmultiscripts, math mprescripts, math none, math mstyle, math merror, math mpadded, math mphantom, math semantics, math maction, math annotation, math annotation-xml { display: block math; font-size: math; }
+math mtable { display: inline-table; math-style: compact; font-size: math; }
+math mtr { display: table-row; font-size: math; }
+math mtd { display: table-cell; text-align: center; padding: 0.5ex 0.4em; font-size: math; }
+math semantics > :not(:first-child), math maction > :not(:first-child) { display: none; }
+math mphantom { visibility: hidden; }
+math merror { border: 1px solid red; background-color: lightyellow; }
+math mi { text-transform: math-auto; }
+math mfrac { padding-inline: 1px; }
+math mfrac > * { math-depth: auto-add; math-style: compact; }
+math mfrac > :nth-child(2) { math-shift: compact; }
+math mroot > :not(:first-child) { math-depth: add(2); math-style: compact; }
+math mroot, math msqrt { math-shift: compact; }
+math msub > :not(:first-child), math msup > :not(:first-child), math msubsup > :not(:first-child),
+  math mmultiscripts > :not(:first-child), math munder > :not(:first-child), math mover > :not(:first-child),
+  math munderover > :not(:first-child) { math-depth: add(1); math-style: compact; }
+math munder[accentunder="true" i] > :nth-child(2), math mover[accent="true" i] > :nth-child(2),
+  math munderover[accentunder="true" i] > :nth-child(2), math munderover[accent="true" i] > :nth-child(3) { font-size: inherit; }
+math msub > :nth-child(2), math msubsup > :nth-child(2), math mmultiscripts > :nth-child(even),
+  math mmultiscripts > mprescripts ~ :nth-child(odd), math mover[accent="true" i] > :first-child,
+  math munderover[accent="true" i] > :first-child { math-shift: compact; }
+math mmultiscripts > mprescripts ~ :nth-child(even) { math-shift: inherit; }"#;

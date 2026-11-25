@@ -14,6 +14,7 @@ use std::slice;
 use super::text::UiTextFont;
 use super::{BUFFER_TOO_SMALL, INVALID_ARGUMENT, OK, PANIC, checked_range, overlaps};
 use crate::flex::Direction;
+use crate::flex::{MATH_PARAMS, MathKind, MathStyle, math_flags};
 use crate::flex::{
     Align, AlignContent, BoxSizing, Clear, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
     Float, GridLine, GridStyle, Justify, JustifyAlign, JustifyContent, Length, MeasureAxis,
@@ -25,7 +26,7 @@ use crate::retained::{
     Corners, Failure, GridText, KeyInput, Label, MAX_DOCUMENT_NODES, MAX_OPERATIONS,
     MAX_TEXT_BYTES, Measurer, Mutation, NodeId, NodeRef, PaintCommand, PaintGlyph, PaintSink,
     PointerInput, RetainedError, Role, SceneCommand, Strut, Style, StylePatch, Text, UiDocument,
-    access, cursor, fields, pointer_flags, semantic_fields, user_select,
+    access, cursor, extras, fields, pointer_flags, semantic_fields, user_select,
 };
 use crate::text::{
     FontKerning, LineHeight, OverflowWrap, TextAlign, TextIndent, TextStyle, TextWrap, UnicodeBidi, WhiteSpace,
@@ -124,7 +125,74 @@ pub use pointer::{
 /// Version 40: a text's or strut's `font_size` may be 0 (CSS `font-size: 0`). No structure changes.
 /// Version 41: `calc()` of a length and a percentage (`LF_UI_LENGTH_CALC`, `Length::Calc`), wherever a length is
 /// taken but `text_indent`, the vertical-align value and `contain-intrinsic-size`. No structure changes.
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 41;
+/// Version 42 (MathML Core; 41 is the style's `text_flags` and calc lengths): `LF_UI_DISPLAY_MATH` (20) and
+/// `LF_UI_DISPLAY_INLINE_MATH` (21); the operation's reserved word becomes `extras` (`LF_UI_EXTRA_*`: the fields
+/// beside the style it sets) and `lf_ui_op` ends with an `lf_ui_math` (64 bytes, `lf_ui_op` 1088): a MathML box's
+/// kind (`LF_UI_MATH_*`), flags and fourteen float parameters in points, set by an INSERT or a PATCH with
+/// `LF_UI_EXTRA_MATH` (zero otherwise). The style is unchanged (936 bytes).
+/// Version 43: a transformation equal to the identity is a transformation (`transform: scale(1)` is a stacking
+/// context and contains absolute and fixed boxes); only all zero is none. The style's word at 684 (reserved since
+/// version 16) is `paint_flags` (`LF_UI_PAINT_FLAG_*`), under `LF_UI_FIELD_RGBA`: `LF_UI_PAINT_FLAG_OUTLINE` gives the
+/// node an `LF_UI_PAINT_OUTLINE` command (9) at its place in the paint order. No structure changes.
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 43;
+
+/// `LF_UI_MATH_*`: a MathML box's layout (0 is none: only with `LF_UI_EXTRA_MATH` unset).
+const MATH_KINDS: [MathKind; 16] = [
+    MathKind::Row,
+    MathKind::Token,
+    MathKind::Fraction,
+    MathKind::Sub,
+    MathKind::Sup,
+    MathKind::SubSup,
+    MathKind::Under,
+    MathKind::Over,
+    MathKind::UnderOver,
+    MathKind::Sqrt,
+    MathKind::Root,
+    MathKind::Space,
+    MathKind::Padded,
+    MathKind::Table,
+    MathKind::Bar,
+    MathKind::Surd,
+];
+
+/// `lf_ui_math` (document ABI 42): a MathML box's layout; see [`crate::flex::MathStyle`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RawMath {
+    /// `LF_UI_MATH_*`, from 1 (row).
+    pub kind: u32,
+    /// `LF_UI_MATH_FLAG_*` (`flex::math_flags`).
+    pub flags: u32,
+    pub params: [f32; MATH_PARAMS],
+}
+
+/// A MathML box's layout from its raw record: a known kind, known flags, finite parameters.
+fn decode_math(raw: &RawMath) -> Option<MathStyle> {
+    let kind = *MATH_KINDS.get((raw.kind as usize).checked_sub(1)?)?;
+    if raw.flags & !math_flags::ALL != 0 || raw.params.iter().any(|value| !value.is_finite()) {
+        return None;
+    }
+    // Stored canonically (every zero +0), as styles are.
+    let params = raw.params.map(|value| if value == 0.0 { 0.0 } else { value });
+    Some(MathStyle {
+        kind,
+        flags: raw.flags,
+        params,
+    })
+}
+
+/// An operation's fields beside its style: its math, when `extras` says it sets it (an all-zero record otherwise).
+fn decode_extras(raw: &RawOperation) -> Option<Option<MathStyle>> {
+    if raw.extras & !extras::ALL != 0 {
+        return None;
+    }
+    if raw.extras & extras::MATH != 0 {
+        decode_math(&raw.math).map(Some)
+    } else {
+        (raw.math == RawMath::default()).then_some(None)
+    }
+}
 
 /// `LF_UI_FONT_KERNING_*`: CSS `font-kerning`.
 const FONT_KERNINGS: [FontKerning; 3] = [FontKerning::Auto, FontKerning::Normal, FontKerning::None];
@@ -275,6 +343,10 @@ const PAINT_POP_CLIP: u32 = 6;
 /// bottom left; `e f` in `rect.x`, `rect.y`), and popped.
 const PAINT_PUSH_TRANSFORM: u32 = 7;
 const PAINT_POP_TRANSFORM: u32 = 8;
+/// Document ABI 43: a node's outline, where Chromium paints it; `rect` is its border box, the host draws the ring.
+const PAINT_OUTLINE: u32 = 9;
+/// `LF_UI_PAINT_FLAG_OUTLINE` (document ABI 43), in the style's `paint_flags`: the node has an outline.
+pub(crate) const PAINT_FLAG_OUTLINE: u32 = 1;
 
 /// `lf_ui_node_id`: all-zero means "no node".
 #[repr(C)]
@@ -430,7 +502,8 @@ pub struct RawStyle {
     pub grid_auto_rows_length: u32,
     /// `LF_UI_GRID_FLOW_ROW` or `_COLUMN`, `_DENSE` or-ed.
     pub grid_auto_flow: u32,
-    pub grid_reserved: u32,
+    /// `LF_UI_PAINT_FLAG_*` bits (document ABI 43), under `LF_UI_FIELD_RGBA`: `PAINT_FLAG_OUTLINE`.
+    pub paint_flags: u32,
     /// A grid item's `grid-row-start`, `-end`, `grid-column-start`, `-end`.
     pub grid_row_start: RawGridLine,
     pub grid_row_end: RawGridLine,
@@ -631,7 +704,10 @@ pub struct RawOperation {
     pub style: RawStyle,
     /// `LF_UI_SEMANTIC_*`: the semantic fields an INSERT (all) or a PATCH (any subset) sets.
     pub semantics: u32,
-    pub reserved: u32,
+    /// `LF_UI_EXTRA_*` (document ABI 42): the fields beside the style an INSERT or a PATCH sets.
+    pub extras: u32,
+    /// A MathML box's layout, with `LF_UI_EXTRA_MATH` (document ABI 42).
+    pub math: RawMath,
 }
 
 /// `lf_ui_scene_command`: one display-list edit; unused fields are zero.
@@ -722,8 +798,11 @@ const _: () = {
     assert!(size_of::<RawMeasureRequest>() == 56);
     assert!(std::mem::offset_of!(RawMeasureRequest, width) == 24);
     assert!(size_of::<RawSize>() == 16);
-    assert!(size_of::<RawOperation>() == 1024);
+    assert!(size_of::<RawOperation>() == 1088);
     assert!(std::mem::offset_of!(RawOperation, semantics) == 1016);
+    assert!(std::mem::offset_of!(RawOperation, extras) == 1020);
+    assert!(std::mem::offset_of!(RawOperation, math) == 1024);
+    assert!(size_of::<RawMath>() == 64);
     assert!(size_of::<RawStyle>() == 936);
     assert!(std::mem::offset_of!(RawStyle, transform) == 824);
     assert!(std::mem::offset_of!(RawStyle, text_indent) == 904);
@@ -732,7 +811,7 @@ const _: () = {
     assert!(std::mem::offset_of!(RawStyle, contain) == 784);
     assert!(std::mem::offset_of!(RawStyle, contain_intrinsic_width) == 792);
     assert!(std::mem::offset_of!(RawStyle, contain_intrinsic_height) == 808);
-    assert!(DISPLAYS.len() == 20);
+    assert!(DISPLAYS.len() == 22);
     assert!(std::mem::offset_of!(RawStyle, margin_trim) == 768);
     assert!(std::mem::offset_of!(RawStyle, float_side) == 776);
     assert!(std::mem::offset_of!(RawStyle, cursor) == 752);
@@ -1361,6 +1440,12 @@ fn raw_paint(command: PaintCommand) -> RawPaintCommand {
             node: raw_id(Some(node)),
             ..RawPaintCommand::default()
         },
+        PaintCommand::Outline { node, rect: area } => RawPaintCommand {
+            kind: PAINT_OUTLINE,
+            node: raw_id(Some(node)),
+            rect: rect(area),
+            ..RawPaintCommand::default()
+        },
     }
 }
 
@@ -1578,40 +1663,44 @@ fn decode_operation(raw: &RawOperation) -> Option<Mutation> {
         OP_INSERT => {
             if raw.fields != fields::ALL
                 || raw.semantics != semantic_fields::ALL
-                || raw.reserved != 0
                 || raw.target.kind != REF_NONE
                 || !none_ref(&raw.target)
             {
                 return None;
             }
+            let mut style = decode_style(&raw.style, fields::ALL, semantic_fields::ALL)?;
+            style.math = decode_extras(raw)?;
             Some(Mutation::Insert {
                 parent: optional_ref(&raw.parent)?,
                 before: optional_ref(&raw.before)?,
-                style: decode_style(&raw.style, fields::ALL, semantic_fields::ALL)?,
+                style,
             })
         }
         OP_PATCH => {
             // Every bit of the style mask names a field (`fields::ALL` is all 32).
             if raw.semantics & !semantic_fields::ALL != 0
-                || raw.reserved != 0
                 || !none_ref(&raw.parent)
                 || !none_ref(&raw.before)
             {
                 return None;
             }
+            let mut style = decode_style(&raw.style, raw.fields, raw.semantics)?;
+            style.math = decode_extras(raw)?;
             Some(Mutation::Patch {
                 target: required_ref(&raw.target)?,
                 fields: StylePatch {
                     fields: raw.fields,
                     semantics: raw.semantics,
-                    style: decode_style(&raw.style, raw.fields, raw.semantics)?,
+                    extras: raw.extras,
+                    style,
                 },
             })
         }
         OP_MOVE => {
             if raw.fields != 0
                 || raw.semantics != 0
-                || raw.reserved != 0
+                || raw.extras != 0
+                || raw.math != RawMath::default()
                 || decode_style(&raw.style, 0, 0).is_none()
             {
                 return None;
@@ -1625,7 +1714,8 @@ fn decode_operation(raw: &RawOperation) -> Option<Mutation> {
         OP_REMOVE_SUBTREE => {
             if raw.fields != 0
                 || raw.semantics != 0
-                || raw.reserved != 0
+                || raw.extras != 0
+                || raw.math != RawMath::default()
                 || decode_style(&raw.style, 0, 0).is_none()
                 || !none_ref(&raw.parent)
                 || !none_ref(&raw.before)
@@ -1685,9 +1775,6 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             && raw.row_span == 0
             && grid(raw) == Some((GridStyle::DEFAULT, None))
     );
-    if raw.grid_reserved != 0 {
-        return None;
-    }
     field!(
         fields::DIRECTION,
         layout.direction = direction(raw.direction)?,
@@ -1761,7 +1848,14 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
         raw.box_sizing == 0
     );
     field!(fields::ORDER, layout.order = raw.order, raw.order == 0);
-    field!(fields::RGBA, style.rgba = raw.rgba, raw.rgba == 0);
+    field!(
+        fields::RGBA,
+        {
+            style.rgba = raw.rgba;
+            style.outline = paint_flags(raw.paint_flags)?;
+        },
+        raw.rgba == 0 && raw.paint_flags == 0
+    );
     let layout = &mut style.layout;
     field!(
         fields::GROW,
@@ -2117,7 +2211,7 @@ fn tag<T: Copy>(value: u32, table: &[T]) -> Option<T> {
 }
 
 /// `LF_UI_DISPLAY_*`: the inner display, and whether the outer one is inline.
-const DISPLAYS: [(Display, bool); 20] = [
+const DISPLAYS: [(Display, bool); 22] = [
     (Display::Flex, false),
     (Display::Block, false),
     (Display::None, false),
@@ -2138,6 +2232,8 @@ const DISPLAYS: [(Display, bool); 20] = [
     (Display::Grid, false),
     (Display::Grid, true),
     (Display::Contents, false),
+    (Display::Math, false),
+    (Display::Math, true),
 ];
 
 /// A table's and its parts' fields: known tags, spans within HTML's limits (the spacing's range is the style's
@@ -2829,7 +2925,7 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
         } else {
             0
         },
-        grid_reserved: 0,
+        paint_flags: if style.outline { PAINT_FLAG_OUTLINE } else { 0 },
         grid_row_start: raw_grid_line(layout.grid.row_start, grid_parts[grid_part::ROW_START]),
         grid_row_end: raw_grid_line(layout.grid.row_end, grid_parts[grid_part::ROW_END]),
         grid_column_start: raw_grid_line(
@@ -2880,7 +2976,8 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
     }
 }
 
-/// A style's transformation (document ABI 36): `None` when it is not finite; all zero or the identity is none.
+/// A style's transformation (document ABI 36): `None` when it is not finite; all zero is none. The identity is a
+/// transformation (document ABI 43; before, it was none too).
 fn transform(raw: &[f64; 10]) -> Option<Option<crate::retained::Transform>> {
     if raw.iter().all(|value| value.to_bits() == 0) {
         return Some(None);
@@ -2901,7 +2998,12 @@ fn transform(raw: &[f64; 10]) -> Option<Option<crate::retained::Transform>> {
         eh,
         fh,
     };
-    Some((transform != crate::retained::Transform::IDENTITY).then_some(transform))
+    Some(Some(transform))
+}
+
+/// `LF_UI_PAINT_FLAG_*` bits (document ABI 43): whether the box has an outline; `None` for an unknown bit.
+fn paint_flags(raw: u32) -> Option<bool> {
+    (raw & !PAINT_FLAG_OUTLINE == 0).then_some(raw & PAINT_FLAG_OUTLINE != 0)
 }
 
 /// `LF_UI_CONTAIN_*` bits: any of the two.

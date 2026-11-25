@@ -28,6 +28,8 @@ impl UiDisplay {
     pub const Grid: Self = Self(17);
     pub const InlineGrid: Self = Self(18);
     pub const Contents: Self = Self(19);
+    pub const Math: Self = Self(20);
+    pub const InlineMath: Self = Self(21);
 }
 
 #[repr(transparent)]

@@ -135,6 +135,91 @@ impl UiTransform {
     }
 }
 
+/// Which MathML Core layout lays out a `UiDisplay::Math` box (`LF_UI_MATH_*`, document ABI 42; the C# `UiMathKind`).
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiMathKind(pub u32);
+
+impl UiMathKind {
+    pub const None: Self = Self(0);
+    pub const Row: Self = Self(1);
+    pub const Token: Self = Self(2);
+    pub const Fraction: Self = Self(3);
+    pub const Sub: Self = Self(4);
+    pub const Sup: Self = Self(5);
+    pub const SubSup: Self = Self(6);
+    pub const Under: Self = Self(7);
+    pub const Over: Self = Self(8);
+    pub const UnderOver: Self = Self(9);
+    pub const Sqrt: Self = Self(10);
+    pub const Root: Self = Self(11);
+    pub const Space: Self = Self(12);
+    pub const Padded: Self = Self(13);
+    pub const Table: Self = Self(14);
+    pub const Bar: Self = Self(15);
+    pub const Surd: Self = Self(16);
+}
+
+/// `UiMath::flags` bits (`LF_UI_MATH_FLAG_*`; the C# `UiMathFlags`).
+pub mod math_flags {
+    pub const NONE: u32 = 0;
+    /// A fraction of no thickness: a stack.
+    pub const STACK: u32 = 1 << 0;
+    /// A script's or a limit's base is an embellished large operator.
+    pub const LARGE_OP_BASE: u32 = 1 << 1;
+    pub const ACCENT: u32 = 1 << 2;
+    pub const ACCENT_UNDER: u32 = 1 << 3;
+    /// An underscript or overscript is a limit (a large or stretchy base), else a bar.
+    pub const UNDER_LIMIT: u32 = 1 << 4;
+    pub const OVER_LIMIT: u32 = 1 << 5;
+    /// A token or an overscript has a top accent attachment (else half its width).
+    pub const TOP_ACCENT: u32 = 1 << 6;
+    /// An `mpadded` keeps its content's width, height or depth.
+    pub const AUTO_WIDTH: u32 = 1 << 7;
+    pub const AUTO_HEIGHT: u32 = 1 << 8;
+    pub const AUTO_DEPTH: u32 = 1 << 9;
+    /// A block `math`: its content centred in its box.
+    pub const CENTER: u32 = 1 << 10;
+}
+
+/// A MathML box's layout (`lf_ui_math`, document ABI 42; the C# interop's `UiMath`): its kind, flags and fourteen
+/// parameters in points (see the C# for each kind's). A parameter of zero is kept a positive zero, as the C# keeps it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct UiMath {
+    pub kind: UiMathKind,
+    pub flags: u32,
+    parameters: [f32; UiMath::PARAMETER_COUNT],
+}
+
+impl UiMath {
+    /// How many parameters it carries.
+    pub const PARAMETER_COUNT: usize = 14;
+
+    pub fn new(kind: UiMathKind, flags: u32, parameters: &[f32]) -> UiMath {
+        assert!(parameters.len() <= Self::PARAMETER_COUNT, "at most fourteen parameters");
+        let mut math = UiMath { kind, flags, parameters: [0.0; Self::PARAMETER_COUNT] };
+        for (i, &p) in parameters.iter().enumerate() {
+            math.set(i, p);
+        }
+        math
+    }
+
+    /// A parameter, by index.
+    pub fn get(&self, index: usize) -> f32 {
+        self.parameters[index]
+    }
+
+    /// Sets a parameter (a negative zero as a positive one).
+    pub fn set(&mut self, index: usize, value: f32) {
+        self.parameters[index] = if value == 0.0 { 0.0 } else { value };
+    }
+
+    /// Its parameters in order.
+    pub fn parameters(&self) -> &[f32; Self::PARAMETER_COUNT] {
+        &self.parameters
+    }
+}
+
 /// A string's place in a batch's text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UiTextRange {
