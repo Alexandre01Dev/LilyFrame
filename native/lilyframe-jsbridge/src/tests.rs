@@ -3,6 +3,9 @@
 use super::*;
 use std::ffi::CString;
 
+/// Lone surrogates through the DOM, the host and the answers (the audit's M4).
+mod wtf8;
+
 /// A world with the DOM and a host that keeps the console and answers boxes.
 struct World {
     js: *mut Lfjs,
