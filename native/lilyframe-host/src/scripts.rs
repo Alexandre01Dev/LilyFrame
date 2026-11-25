@@ -129,7 +129,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         // The main document's title (the window's): an iframe's says nothing of the window.
         "title" => {
             if !view.nested {
-                view.document_title = Some(arg.to_string());
+                view.document_title = Some(crate::app_window::window_title(arg));
             }
             None
         }

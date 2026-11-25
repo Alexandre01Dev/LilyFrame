@@ -34,7 +34,7 @@ impl AppManifest {
             return None;
         }
         Some(AppManifest {
-            name: string("name").or_else(|| string("short_name")),
+            name: string("name").or_else(|| string("short_name")).map(|n| window_title(&n)),
             display: string("display"),
             display_override: json
                 .get("display_override")
@@ -86,6 +86,39 @@ pub fn theme_color_of(dom: &Dom) -> Option<u32> {
         }
         lilyframe_compiler::compiler::parse_color(&e.attr("content")?.trim().to_ascii_lowercase())
     })
+}
+
+/// The longest window title a page may give (Chromium's kMaxTitleChars).
+pub const MAX_TITLE_CHARS: usize = 4096;
+/// The most regions a page's `app-region` boxes give the window (the engine keeps as many; the buttons are always kept).
+pub const MAX_TITLE_REGIONS: usize = 512;
+
+/// A page's title as the system shows it in the window's title bar and the taskbar: its control characters (a new
+/// line, a bell, C1 controls) as spaces, the bidirectional controls taken out (an override that would show
+/// "photo" U+202E "gpj.exe" as "photoexe.jpg", isolates, embeddings, marks), spaces collapsed, at most
+/// [`MAX_TITLE_CHARS`] characters: a page cannot spoof another application's name by direction or layout tricks.
+pub fn window_title(raw: &str) -> String {
+    let mut out = String::new();
+    let mut space = false;
+    for c in raw.chars() {
+        let bidi = matches!(c, '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+        if bidi {
+            continue;
+        }
+        if c.is_control() || c.is_whitespace() {
+            space = !out.is_empty();
+            continue;
+        }
+        if space {
+            out.push(' ');
+            space = false;
+        }
+        out.push(c);
+        if out.chars().count() >= MAX_TITLE_CHARS {
+            break;
+        }
+    }
+    out
 }
 
 /// The window's own buttons the host draws on an overlay, as Edge draws them on this platform, in CSS pixels: each
@@ -201,6 +234,8 @@ impl AppWindow {
             return Vec::new();
         }
         let mut regions = view.app_regions();
+        // A page with more app-region boxes than the window takes: the first ones (the buttons are always added).
+        regions.truncate(MAX_TITLE_REGIONS);
         regions.extend(self.buttons(view.bounds.w).into_iter().map(|(kind, rect)| TitleRegion { rect, kind }));
         regions
     }
@@ -367,6 +402,20 @@ mod tests {
             assert!(with(href).is_none(), "{href}");
         }
         std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// A page's title in the window's title bar: no control character, no bidirectional control to show another name,
+    /// no title longer than Chromium's.
+    #[test]
+    fn a_pages_title_cannot_spoof_the_window_title() {
+        assert_eq!(window_title("  main.rs  \n\t- VsCompiled "), "main.rs - VsCompiled");
+        assert_eq!(window_title("a\u{7}b\u{1b}[31mc\u{85}d\u{0}"), "a b [31mc d");
+        assert_eq!(window_title("photo\u{202E}gpj.exe"), "photogpj.exe");
+        assert_eq!(window_title("\u{2067}evil\u{2069} \u{200F}Bank\u{200E}\u{202B}\u{202C}"), "evil Bank");
+        assert_eq!(window_title("\u{5E2}\u{5D1}\u{5E8}\u{5D9}\u{5EA} \u{627}\u{644}\u{639}\u{631}\u{628}\u{64A}\u{629}").chars().count(), 13);
+        let giant = "é".repeat(100_000);
+        assert_eq!(window_title(&giant).chars().count(), MAX_TITLE_CHARS);
+        assert_eq!(window_title("\u{202E}\n\u{7}"), "");
     }
 
     #[test]

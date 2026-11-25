@@ -161,3 +161,23 @@ fn a_page_cannot_cover_the_windows_buttons() {
     assert_eq!(kinds, [1, 0, 2, 3, 4]);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A page with far more app-region boxes than the window takes: the first ones given, the three buttons always there.
+#[test]
+fn a_page_with_too_many_regions_keeps_the_windows_buttons() {
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-regions-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("app.webmanifest"), r#"{"display_override":["window-controls-overlay"]}"#).unwrap();
+    let boxes: String = (0..1000).map(|i| format!("<div style=\"position: absolute; left: {}px; top: 0; width: 1px; height: 10px; app-region: {}\"></div>", i % 600, if i % 2 == 0 { "drag" } else { "no-drag" })).collect();
+    std::fs::write(dir.join("index.html"), format!("<!doctype html><html><head><link rel=\"manifest\" href=\"app.webmanifest\"></head><body style=\"margin: 0\">{boxes}</body></html>")).unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    let mut opened = lilyframe_host::open_app(&folder, "index.html", 800.0, 600.0, Some(ViewOptions::default())).unwrap();
+    let view = &mut opened.view;
+    draw(view);
+    assert_eq!(view.app_regions().len(), 1000);
+    let app = view.app_window.clone().unwrap();
+    let regions = app.title_regions(view);
+    assert_eq!(regions.len(), lilyframe_host::app_window::MAX_TITLE_REGIONS + 3);
+    assert_eq!(regions[regions.len() - 3..].iter().map(|r| r.kind).collect::<Vec<_>>(), [2, 3, 4]);
+    std::fs::remove_dir_all(&dir).ok();
+}
