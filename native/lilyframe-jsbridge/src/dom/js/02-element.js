@@ -500,8 +500,8 @@
   }
   // Element.scrollIntoView (CSSOM View, "scroll an element into view"): each box that scrolls around the element,
   // innermost first, then the window, scrolled so that it shows it as block and inline ask ('start', 'center', 'end',
-  // 'nearest'). The host's boxes are where the layout put them, the window's scroll counted and not the boxes' (as
-  // `box` answers): what the boxes between scroll is taken off.
+  // 'nearest'). The host's boxes are where they show, the window's and the boxes' scroll counted (as `box` and `layout`
+  // answer): the element followed as each box around it scrolls.
   function scrollIntoViewOf(id, block, inline) {
     const delta = (start, size, portStart, portSize, how) => {
       const end = start + size, portEnd = portStart + portSize;
@@ -514,20 +514,20 @@
     };
     if (N.kind(id) !== 1 || !isConnected(id)) return;
     const e = boxOf(id);
-    let [offX, offY] = [0, 0];
+    let [x, y] = [e.x, e.y];
     for (let p = N.parent(id); p && N.kind(p) === 1 && !scrollsViewport(p); p = N.parent(p)) {
       const l = layoutOf(p);
       if (!l || !(l.flags & 1)) continue;
       const s = scrollState.get(p) || { left: l.scrollX, top: l.scrollY };
-      const b = boxOf(p);
-      const dx = delta(e.x - offX - s.left, e.width, b.x + l.border[0], l.clientWidth, inline);
-      const dy = delta(e.y - offY - s.top, e.height, b.y + l.border[1], l.clientHeight, block);
+      // Its scrollport: its padding box less its scrollbars.
+      const dx = delta(x, e.width, l.x + l.border[0], l.clientWidth, inline);
+      const dy = delta(y, e.height, l.y + l.border[1], l.clientHeight, block);
       if (dx || dy) scrollTo(p, s.left + dx, s.top + dy);
       const now = scrollState.get(p) || s;
-      offX += now.left;
-      offY += now.top;
+      x -= now.left - s.left;
+      y -= now.top - s.top;
     }
-    const dx = delta(e.x - offX, e.width, 0, viewport[0], inline), dy = delta(e.y - offY, e.height, 0, viewport[1], block);
+    const dx = delta(x, e.width, 0, viewport[0], inline), dy = delta(y, e.height, 0, viewport[1], block);
     if (dx || dy) scrollWindow(windowScroll.x + dx, windowScroll.y + dy, false);
   }
 

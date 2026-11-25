@@ -12,6 +12,34 @@ struct World {
 #[derive(Default)]
 struct HostState {
     console: Vec<String>,
+    /// A page laid out, by host id: `box` and `layout` answer where each element shows, the window's scroll and the
+    /// scroll of the boxes around it counted, as the hosts do. Others get the fixed answers below.
+    laid_out: std::collections::HashMap<&'static str, Laid>,
+    /// Where the window (`null`) and each box are scrolled, as the host has them.
+    scrolled: std::collections::HashMap<String, (f64, f64)>,
+}
+
+/// An element of the page laid out: its border box in the document, the box around it that scrolls it, how far it
+/// scrolls itself (None: it does not scroll).
+#[derive(Clone, Copy)]
+struct Laid {
+    rect: [f64; 4],
+    around: Option<&'static str>,
+    scrolls: Option<f64>,
+}
+
+impl HostState {
+    fn shown(&self, id: &str) -> Option<([f64; 4], Laid)> {
+        let laid = *self.laid_out.get(id)?;
+        let (mut dx, mut dy) = self.scrolled.get("null").copied().unwrap_or_default();
+        let mut around = laid.around;
+        while let Some(a) = around {
+            let (x, y) = self.scrolled.get(a).copied().unwrap_or_default();
+            (dx, dy) = (dx + x, dy + y);
+            around = self.laid_out[a].around;
+        }
+        Some(([laid.rect[0] - dx, laid.rect[1] - dy, laid.rect[2], laid.rect[3]], laid))
+    }
 }
 
 unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, op_length: usize, arg: *const c_char, arg_length: usize) -> c_int {
@@ -23,15 +51,29 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             state.console.push(arg.to_string());
             None
         }
+        "box" if state.laid_out.contains_key(arg) => {
+            let ([x, y, w, h], _) = state.shown(arg).unwrap();
+            Some(format!("[{x},{y},{w},{h}]"))
+        }
+        // Its overflow as its style computes it (the core's number): auto for a box that scrolls, visible for the others.
+        "overflow" if state.laid_out.contains_key(arg) => Some(if state.laid_out[arg].scrolls.is_some() { "3" } else { "0" }.to_string()),
+        "layout" if state.laid_out.contains_key(arg) => {
+            let ([x, y, w, h], laid) = state.shown(arg).unwrap();
+            let (sx, sy) = state.scrolled.get(arg).copied().unwrap_or_default();
+            let max = laid.scrolls.unwrap_or(0.0);
+            Some(format!("[{x},{y},{w},{h},{},0,0,0,0,0,0,0,0,0,0,0,0,{w},{h},{w},{},{sx},{sy},-1,{},{}]", laid.scrolls.is_some() as u8, h + max, laid.rect[0], laid.rect[1]))
+        }
         // #outer (host id 7) a box 60 px tall that scrolls, #go (8) below its bottom in the layout; others anywhere.
         "box" => Some(match arg { "7" => "[0,100,200,60]", "8" => "[10,180,30,20]", _ => "[10,20,30,40]" }.to_string()),
         "layout" => (arg == "7").then(|| "[0,100,200,60,1,0,0,0,0,0,0,0,0,0,0,0,0,200,60,200,300,0,0,-1,0,100]".to_string()),
-        // A scroll asked by a script: where it got, the window clamped at 1000, a box at 50.
+        // A scroll asked by a script: where it got, the window clamped at 1000, a box at how far it scrolls (50 for one
+        // not laid out); kept.
         "scroll" => {
             let v: Vec<&str> = arg.trim_matches(['[', ']']).split(',').collect();
-            let max = if v[0] == "null" { 1000.0 } else { 50.0 };
-            let (x, y) = (v[1].parse::<f64>().unwrap(), v[2].parse::<f64>().unwrap());
-            Some(format!("[{},{}]", x.min(max), y.min(max)))
+            let max = if v[0] == "null" { 1000.0 } else { state.laid_out.get(v[0]).and_then(|l| l.scrolls).unwrap_or(50.0) };
+            let (x, y) = (v[1].parse::<f64>().unwrap().clamp(0.0, max), v[2].parse::<f64>().unwrap().clamp(0.0, max));
+            state.scrolled.insert(v[0].to_string(), (x, y));
+            Some(format!("[{x},{y}]"))
         }
         "script.load" => match arg {
             "lib.js" => Some("var fromFile = 'loaded';".to_string()),
@@ -74,6 +116,15 @@ impl World {
         unsafe { lfjs_run_jobs(self.js) };
         assert_eq!(status, LFJS_OK, "{}", self.error());
         self.text()
+    }
+
+    /// The user scrolled the window (`null`) and boxes (by host id): the host has them there, and reports it.
+    fn scroll(&mut self, report: &[(&str, f64, f64)]) {
+        for &(id, x, y) in report {
+            self.host.scrolled.insert(id.to_string(), (x, y));
+        }
+        let list: Vec<String> = report.iter().map(|(id, x, y)| format!("[{id},{x},{y}]")).collect();
+        self.call("__lily_scrolled", &format!("[{}]", list.join(",")));
     }
 
     fn text(&self) -> String {
@@ -204,6 +255,30 @@ fn timers_run_on_the_hosts_clock_and_tree_changes_are_recorded() {
     assert!(changes.contains(r#"{"o":"insert","p":3,"b":null,"n":{"i":-"#), "{changes}");
     assert!(changes.contains(r#""t":"li","a":{"class":"new"},"c":[{"i":-"#), "{changes}");
     assert!(changes.contains(r#"{"o":"attr","i":-"#) && changes.contains(r#""n":"data-x","v":"1"}"#), "{changes}");
+}
+
+#[test]
+fn a_pump_gives_the_host_its_turn_after_its_slice_and_an_idle_callbacks_time_runs_out() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    // Three tasks of 30 ms each (window.postMessage: how VS Code yields to the browser): a pump stops after the second
+    // (60 ms, past its 50 ms slice) and says it is due again at once, so the host draws a frame; the next runs the third.
+    w.eval(
+        "var ran = []; addEventListener('message', (e) => { const end = Date.now() + 30; while (Date.now() < end) {} ran.push(e.data); });
+         postMessage(1, '*'); postMessage(2, '*'); postMessage(3, '*');",
+    );
+    assert_eq!(w.call("__lily_pump", "5"), "5");
+    assert_eq!(w.eval("ran.join()"), "1,2");
+    assert_eq!(w.call("__lily_pump", "5"), "");
+    assert_eq!(w.eval("ran.join()"), "1,2,3");
+    // An idle callback's time remaining falls as real time passes (a loop working while it lasts stops, and asks again).
+    w.eval(
+        "var left = []; requestIdleCallback((d) => { left.push(d.timeRemaining() > 0); const end = Date.now() + 15;
+                                                    while (Date.now() < end) {} left.push(d.timeRemaining()); });",
+    );
+    w.call("__lily_pump", "10");
+    assert_eq!(w.eval("left.join()"), "true,0");
 }
 
 #[test]
@@ -660,28 +735,137 @@ fn the_users_scrolling_and_the_scripts_reach_scroll_y_and_one_scroll_event_a_fra
     assert_eq!(w.eval("box.scrollTop + ' ' + box.scrollLeft"), "50 0");
     w.call("__lily_pump", "100");
     assert_eq!(w.eval("seen.slice(6).join()"), "box 50 false");
+    // A host that does not say an element's overflow: the layout's (#outer scrolls, the body does not).
+    assert_eq!(w.eval("getComputedStyle(document.getElementById('outer')).overflowY + ' ' + getComputedStyle(document.body).overflowY"), "auto visible");
 }
 
 #[test]
 fn the_root_scrolls_the_window_and_scroll_into_view_scrolls_the_boxes_around_then_the_window() {
-    let w = World::new();
+    let mut w = World::new();
+    // #outer (host id 7) a box 60 px tall at 300 in the document that scrolls 50 px, #go (8) 80 px into it (below its
+    // bottom); the host's boxes are where they show (the window's scroll and #outer's counted).
+    w.host.laid_out.insert("7", Laid { rect: [0.0, 300.0, 200.0, 60.0], around: None, scrolls: Some(50.0) });
+    w.host.laid_out.insert("8", Laid { rect: [10.0, 380.0, 30.0, 20.0], around: Some("7"), scrolls: None });
     w.call("__lily_load", PAGE);
     w.call("__lily_run", "");
     // The scrolling element (the root element in standards mode) is the window's, read and set.
     w.eval("document.documentElement.scrollTop = 300");
     assert_eq!(w.eval("scrollY + ' ' + document.documentElement.scrollTop + ' ' + document.scrollingElement.scrollTop + ' ' + document.body.scrollTop"), "300 300 300 0");
     // The host's report of what the user scrolled in a frame: the window and a box at once.
-    w.call("__lily_scrolled", "[[null,0,200],[7,0,10]]");
+    w.scroll(&[("null", 0.0, 200.0), ("7", 0.0, 10.0)]);
     assert_eq!(w.eval("scrollY + ' ' + document.getElementById('outer').scrollTop"), "200 10");
-    // #go (180 to 200 in the layout) inside #outer (a box 60 px tall from 100, at 10): #outer scrolls it to its top
-    // as far as it goes (50 of 80), then the window brings what is left (180 - 50) to its top.
+    assert_eq!(w.eval("['outer', 'go'].map((id) => document.getElementById(id).getBoundingClientRect().top).join()"), "100,170");
+    // #go (170 in the viewport) inside #outer (at 100): #outer scrolls it to its top as far as it goes (50 of 80), then
+    // the window brings what is left (170 - 40) to its top.
     w.eval("document.getElementById('go').scrollIntoView()");
     assert_eq!(w.eval("document.getElementById('outer').scrollTop + ' ' + scrollY"), "50 330");
-    // Already in view: 'nearest' leaves the window where it is.
+    assert_eq!(w.eval("document.getElementById('go').getBoundingClientRect().top"), "0");
+    // Already in view: 'nearest' leaves the boxes and the window where they are.
     w.eval("document.getElementById('go').scrollIntoView({ block: 'nearest' })");
-    assert_eq!(w.eval("scrollY"), "330");
-    // At the bottoms (false: 'end'): #outer's (its 150 to 160: up 10, to 40), then the window's (its 140 + 20 to 300:
-    // up 140).
+    assert_eq!(w.eval("document.getElementById('outer').scrollTop + ' ' + scrollY"), "50 330");
+    // At the bottoms (false: 'end'): #outer's (its scrollport ends at 30, #go at 20: up 10, to 40), then the window's
+    // (#go's end, now 30, to 300: up 270).
     w.eval("document.getElementById('go').scrollIntoView(false)");
-    assert_eq!(w.eval("document.getElementById('outer').scrollTop + ' ' + scrollY"), "40 190");
+    assert_eq!(w.eval("document.getElementById('outer').scrollTop + ' ' + scrollY"), "40 60");
+    assert_eq!(w.eval("document.getElementById('go').getBoundingClientRect().bottom"), "300");
+}
+
+/// Sections a page scrolls through, as a scroll spy watches them, and a box that scrolls with an element in it.
+const SECTIONS: &str = r##"{"href":"file:///site/spy.html","viewport":[400,300,1],"document":{"i":0,"t":"#document","c":[
+ {"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[
+  {"i":4,"t":"section","a":{"id":"s1"},"c":[]},{"i":5,"t":"section","a":{"id":"s2"},"c":[]},{"i":6,"t":"section","a":{"id":"s3"},"c":[]},
+  {"i":7,"t":"div","a":{"id":"box"},"c":[{"i":8,"t":"div","a":{"id":"in"},"c":[]}]}]}]}]}}"##;
+
+#[test]
+fn intersection_observers_take_their_root_margin_thresholds_and_scrolling_root_as_edge_does() {
+    let mut w = World::new();
+    // Three sections 200 px tall from the top of a 300 px window; #box (100 px tall at 700, scrolling 200 px) with #in
+    // (50 px tall) 150 px into it, below its scrollport.
+    for (id, y) in [("4", 0.0), ("5", 200.0), ("6", 400.0)] {
+        w.host.laid_out.insert(id, Laid { rect: [0.0, y, 400.0, 200.0], around: None, scrolls: None });
+    }
+    w.host.laid_out.insert("7", Laid { rect: [0.0, 700.0, 200.0, 100.0], around: None, scrolls: Some(200.0) });
+    w.host.laid_out.insert("8", Laid { rect: [0.0, 850.0, 100.0, 50.0], around: Some("7"), scrolls: None });
+    w.call("__lily_load", SECTIONS);
+    w.call("__lily_run", "");
+    // Bootstrap's ScrollSpy (agency's root margin, its thresholds); an element box as the root, 10 px around it; the
+    // viewport.
+    w.eval(
+        "var seen = [];
+         const show = (name) => (es, o) => { for (const e of es) seen.push([name, e.target.id, e.isIntersecting, e.intersectionRatio, e.intersectionRect.y, e.intersectionRect.height, e.rootBounds.y, e.rootBounds.height].join(' ')); };
+         var spy = new IntersectionObserver(show('spy'), { rootMargin: '0px 0px -40%', threshold: [0.1, 0.5, 1] });
+         for (const id of ['s1', 's2', 's3']) spy.observe(document.getElementById(id));
+         var inBox = new IntersectionObserver(show('box'), { root: document.getElementById('box'), rootMargin: '10px', threshold: [0, 1] });
+         inBox.observe(document.getElementById('in'));
+         var inView = new IntersectionObserver(show('view'));
+         inView.observe(document.getElementById('in'));",
+    );
+    // The overflow ScrollSpy reads to choose its root: the host's (the style's, before any layout), the element's own
+    // style first; both axes of the core's one value.
+    assert_eq!(
+        w.eval(
+            "const ov = (id) => { const s = getComputedStyle(document.getElementById(id)); return [s.overflow, s.overflowX, s.overflowY].join('/'); };
+             document.getElementById('s3').style.overflow = 'hidden scroll';
+             [ov('box'), ov('s1'), ov('s3'), getComputedStyle(document.body).overflowY].join(' ')"
+        ),
+        "auto/auto/auto visible/visible/visible hidden scroll/hidden/scroll visible"
+    );
+    w.eval("document.getElementById('s3').removeAttribute('style')");
+    // What the options read back as, and what they refuse.
+    assert_eq!(
+        w.eval("[spy.rootMargin, spy.thresholds.join(), inBox.rootMargin, inView.rootMargin, inView.thresholds.join(), String(inView.root), inBox.root.id, spy.scrollMargin].join('|')"),
+        "0px 0px -40% 0px|0.10000000149011612,0.5,1|10px 10px 10px 10px|0px 0px 0px 0px|0|null|box|0px 0px 0px 0px"
+    );
+    assert_eq!(
+        w.eval(
+            "const fails = (o) => { try { new IntersectionObserver(() => {}, o); return 'ok'; } catch (e) { return e.name; } };
+             [fails({ rootMargin: '1em' }), fails({ rootMargin: '1px 2px 3px 4px 5px' }), fails({ threshold: 2 }), fails({ threshold: NaN }), fails({ root: 5 }),
+              new IntersectionObserver(() => {}, { rootMargin: '1.7px -2.5px 12.25%', threshold: [1, 0.5, 0.5] }).rootMargin,
+              new IntersectionObserver(() => {}, { threshold: [1, 0.5, 0.5] }).thresholds.join()].join('|')"
+        ),
+        "SyntaxError|SyntaxError|RangeError|TypeError|TypeError|1px -3px 12.25% -3px|0.5,0.5,1"
+    );
+    // The first frame: every target's first observation. #s1 shows 180 of its 200 px above the root margin (the
+    // bottom 40 % of the window, 120 px, taken off); #in is below #box's scrollport.
+    w.call("__lily_pump", "20");
+    let ratio = |v: f32| (v as f64).to_string();
+    assert_eq!(
+        w.eval("seen.splice(0).join('\\n')"),
+        [
+            format!("spy s1 true {} 0 180 0 180", ratio(0.9)),
+            "spy s2 false 0 0 0 0 180".to_string(),
+            "spy s3 false 0 0 0 0 180".to_string(),
+            "box in false 0 0 0 690 120".to_string(),
+            "view in false 0 0 0 0 300".to_string(),
+        ]
+        .join("\n")
+    );
+    // Scrolled 100: #s1 shows half of itself (its threshold index stays 2: no entry), #s2 40 %.
+    w.scroll(&[("null", 0.0, 100.0)]);
+    w.call("__lily_pump", "40");
+    assert_eq!(w.eval("seen.splice(0).join('\\n')"), format!("spy s2 true {} 100 80 0 180", ratio(0.4)));
+    // 150: #s1 under half, #s2 over.
+    w.scroll(&[("null", 0.0, 150.0)]);
+    w.call("__lily_pump", "60");
+    assert_eq!(w.eval("seen.splice(0).join('\\n')"), ["spy s1 true 0.25 0 50 0 180".to_string(), format!("spy s2 true {} 50 130 0 180", ratio(0.65))].join("\n"));
+    // 195: #s1 shows 5 px, under the lowest threshold: an entry that is not intersecting, with what shows of it.
+    w.scroll(&[("null", 0.0, 195.0)]);
+    w.call("__lily_pump", "80");
+    assert_eq!(w.eval("seen.splice(0).join('\\n')"), format!("spy s1 false {} 0 5 0 180", ratio(0.025)));
+    // 600: #s2 gone; #s3 only touches the window's top (no area: index 0, as before); #in is in the window but #box
+    // (100 to 200) clips it.
+    w.scroll(&[("null", 0.0, 600.0)]);
+    w.call("__lily_pump", "100");
+    assert_eq!(w.eval("seen.splice(0).join('\\n')"), "spy s2 false 0 0 0 0 180");
+    assert_eq!(w.eval("document.getElementById('in').getBoundingClientRect().top"), "250");
+    // #box scrolled 100: #in shows, to #box and to the window.
+    w.scroll(&[("7", 0.0, 100.0)]);
+    w.call("__lily_pump", "120");
+    assert_eq!(w.eval("seen.splice(0).join('\\n')"), "box in true 1 150 50 90 120\nview in true 1 150 50 0 300");
+    // Back at the top, #box still scrolled: #in leaves the window, not #box (index 2 still); a target observed again
+    // keeps its state, one unobserved (#s1, which would show) is not looked at.
+    w.eval("inView.observe(document.getElementById('in')); spy.unobserve(document.getElementById('s1'))");
+    w.scroll(&[("null", 0.0, 0.0)]);
+    w.call("__lily_pump", "140");
+    assert_eq!(w.eval("seen.splice(0).join('\\n') + '|' + inView.takeRecords().length"), "view in false 0 0 0 0 300|0");
 }
