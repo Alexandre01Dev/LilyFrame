@@ -1037,6 +1037,24 @@ fn the_users_scrolling_and_the_scripts_reach_scroll_y_and_one_scroll_event_a_fra
     assert_eq!(w.eval("getComputedStyle(document.getElementById('outer')).overflowY + ' ' + getComputedStyle(document.body).overflowY"), "auto visible");
 }
 
+/// The computed zoom is 1, Chromium's initial value, also where a style sets another (the core applies none: what the
+/// page is drawn at). VS Code's getDomNodeZoomLevel, as its context menus call it on their anchor, gets 1 (it got 0 from
+/// '', and its menus opened at 0,0).
+#[test]
+fn the_computed_zoom_is_one_as_the_page_is_drawn() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    assert_eq!(w.eval("[getComputedStyle(document.body).zoom, getComputedStyle(document.getElementById('go')).getPropertyValue('zoom')].join()"), "1,1");
+    w.eval("document.getElementById('outer').style.zoom = '2'");
+    assert_eq!(w.eval("document.getElementById('outer').style.zoom + ' ' + getComputedStyle(document.getElementById('outer')).zoom"), "2 1");
+    let level = "(() => { let e = document.getElementById('bold'), zoom = 1.0;
+        do { const z = getComputedStyle(e).zoom; if (z !== null && z !== undefined && z !== '1') zoom *= z; e = e.parentElement; }
+        while (e !== null && e !== e.ownerDocument.documentElement);
+        return zoom; })()";
+    assert_eq!(w.eval(level), "1");
+}
+
 #[test]
 fn the_root_scrolls_the_window_and_scroll_into_view_scrolls_the_boxes_around_then_the_window() {
     let mut w = World::new();
