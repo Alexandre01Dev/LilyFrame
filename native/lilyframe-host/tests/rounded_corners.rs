@@ -292,3 +292,44 @@ fn a_round_box_clips_by_its_percentages() {
     let mask = list.items[..red].iter().rev().find(|m| m.kind == ItemKind::Rect && m.rgba == 0xFFFF_FFFF).expect("a round mask");
     assert_eq!((mask.rect, mask.radius), (Rect::new(10.0, 10.0, 64.0, 64.0), 32.0));
 }
+
+#[test]
+fn twenty_thousand_small_distinct_dotted_borders_stay_cheap_as_shapes() {
+    if !fonts() {
+        return;
+    }
+    // The check of N1-ter's E2: small dotted borders, each its own size and radius (the rasterizer: 285 to 470 ms a frame).
+    let mut page = String::from("<!doctype html><style>body{margin:0}div{position:absolute;box-sizing:border-box;border:2px dotted #555}</style>");
+    for k in 0..20_000 {
+        page.push_str(&format!(
+            "<div style='left:{}px;top:{}px;width:{}px;height:{}px;border-radius:{}px'></div>",
+            (k % 100) * 7,
+            (k / 100) % 40 * 6,
+            12 + k % 17,
+            10 + k % 13,
+            1 + k % 9
+        ));
+    }
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-corners-dots-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), &page).unwrap();
+    let mut view: View = lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 680.0, 230.0, None).unwrap().view;
+    let mut list = DrawList::new();
+    view.frame(&mut ShapesHost, &mut list, Rect::new(0.0, 0.0, 680.0, 230.0), 1.0).expect("a frame");
+    let mut times = Vec::new();
+    for _ in 0..5 {
+        list.clear();
+        let start = std::time::Instant::now();
+        view.frame(&mut ShapesHost, &mut list, Rect::new(0.0, 0.0, 680.0, 230.0), 1.0).expect("a frame");
+        times.push(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    times.sort_by(f64::total_cmp);
+    let shapes = list.items.iter().filter(|i| i.kind == ItemKind::Shape).count();
+    eprintln!("20,000 small dotted borders: {} items, {shapes} shapes, frame {:.2} ms (median of 5)", list.items.len(), times[2]);
+    assert!(shapes > 1000, "{shapes}");
+    assert!(list.items.iter().all(|i| i.kind != ItemKind::Rect || i.clip < 0), "no rasterized runs");
+    if !cfg!(debug_assertions) {
+        assert!(times[2] < 100.0, "{times:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
