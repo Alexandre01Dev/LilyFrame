@@ -288,7 +288,7 @@ impl Compilation {
         set_states(self.page_state);
         let ordered = self.document_order(&restyled);
         self.pass = Some(RestylePass { restyled, ..Default::default() });
-        let math_held = self.start_math_pass();
+        let math_held = self.start_math_pass(false);
         let arena = self.tree.nodes.len();
         let mut st = Reconcile::default();
         for element in ordered {
@@ -388,7 +388,7 @@ impl Compilation {
     }
 
     /// The tree's top node (the viewport's, above the root element's).
-    fn top_node(&self) -> NodeId {
+    pub(super) fn top_node(&self) -> NodeId {
         let mut n = self.node_of[&self.root_element.unwrap()];
         while let Some(p) = self.tree[n].parent {
             n = p;
