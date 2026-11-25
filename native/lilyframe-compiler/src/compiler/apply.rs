@@ -9,7 +9,7 @@ use crate::number::parse_double;
 use crate::ui::*;
 use crate::validity::{is_valid, WIDE_KEYWORDS};
 use crate::values::*;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 /// `int.TryParse(value, NumberStyles.AllowLeadingSign)`: a sign and digits, nothing else.
@@ -1130,8 +1130,21 @@ pub fn first_family(families: &str) -> String {
     lower_invariant(families.split(',').next().unwrap_or("").trim().trim_matches(['"', '\'']))
 }
 
-/// Replaces every `var(--name, fallback)`; None when one cannot be.
+/// The longest a value is once its `var()` are substituted, Blink's `kMaxVariableBytes` (css_variable_data.h, BSD: 2 MiB,
+/// as Firefox): past it the value is invalid at computed-value time (CSS Values 5, long substitutions). Variables that
+/// double at each level made 811 bytes of CSS take 9.8 s and 516 MB (audit of 2026-11-25, N2). The C#
+/// HtmlCssCompiler.MaxVariableBytes.
+pub const MAX_VARIABLE_BYTES: usize = 2 << 20;
+
+/// Replaces every `var(--name, fallback)`; None when one cannot be (no value, no fallback, a cycle, longer than
+/// `MAX_VARIABLE_BYTES`).
 pub fn substitute(value: &str, custom: &CustomProperties, depth: i32) -> Option<String> {
+    substitute_in(value, custom, depth, &mut HashMap::new())
+}
+
+/// `substitute`, each custom property expanded once at each depth (`expanded`, by name and depth: the same text then, as
+/// each depth is), not once per reference: `--b: var(--c) var(--c)` over 32 levels was expanded 2^32 times, even empty.
+fn substitute_in(value: &str, custom: &CustomProperties, depth: i32, expanded: &mut HashMap<(String, i32), Option<Rc<str>>>) -> Option<String> {
     if depth > 32 {
         return None;
     }
@@ -1166,12 +1179,26 @@ pub fn substitute(value: &str, custom: &CustomProperties, depth: i32) -> Option<
         let comma = inside.find(',');
         let name = comma.map_or(inside, |k| &inside[..k]).trim();
         let fallback = comma.map(|k| inside[k + 1..].trim());
-        let replacement = custom.get(name).or(fallback)?;
-        let expanded = substitute(replacement, custom, depth + 1)?;
-        result.push_str(&expanded);
+        let piece: Rc<str> = match custom.get(name) {
+            Some(own) => {
+                let key = (name.to_string(), depth + 1);
+                if let Some(done) = expanded.get(&key) {
+                    done.clone()?
+                } else {
+                    let done: Option<Rc<str>> = substitute_in(own, custom, depth + 1, expanded).map(Rc::from);
+                    expanded.insert(key, done.clone());
+                    done?
+                }
+            }
+            None => Rc::from(substitute_in(fallback?, custom, depth + 1, expanded)?),
+        };
+        result.push_str(&piece);
+        if result.len() > MAX_VARIABLE_BYTES {
+            return None;
+        }
         i = end + 1;
     }
-    Some(result.trim().to_string())
+    (result.len() <= MAX_VARIABLE_BYTES).then(|| result.trim().to_string())
 }
 
 /// justify-items' and justify-self's physical keyword, when the value ends with one.

@@ -445,3 +445,37 @@ fn layer_names_stop_at_their_segments_on_a_small_stack() {
         assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
     });
 }
+
+#[test]
+fn variables_expand_once_and_stop_at_blinks_two_mebibytes() {
+    // The audit of 2026-11-25, N2: variables that double at each level expanded 2^n times (811 bytes of CSS: 9.8 s,
+    // 516 MB). Each custom property is now expanded once at each depth, and a value longer than Blink's
+    // kMaxVariableBytes (2 MiB) once substituted is invalid at computed-value time (its ::before has no content).
+    use lilyframe_compiler::compiler::MAX_VARIABLE_BYTES;
+    assert_eq!(MAX_VARIABLE_BYTES, 2 << 20);
+    on_small_stack(|| {
+        // The variables on the element (its ::before inherits them), the content on its ::before.
+        let before = |css: String| {
+            let (vars, content) = css.rsplit_once("content:").expect("a content");
+            let p = compiled(format!(r#"<!DOCTYPE html><style>#a {{ {vars} }} #a::before {{ content:{content} }}</style><body><div id="a">x</div>"#));
+            p.tree.nodes.iter().filter_map(|n| n.text.as_deref()).find(|t| *t != "x").map(str::len)
+        };
+        let doubling = |leaf: &str, levels: usize| {
+            let mut css = format!("--v0: {leaf}; ");
+            for k in 1..=levels {
+                css.push_str(&format!("--v{k}: var(--v{0}) var(--v{0}); ", k - 1));
+            }
+            css
+        };
+        let t = Instant::now();
+        // 2^30 copies: past 2 MiB, refused as soon as it is; 2^18 copies, a quarter of it, kept (an empty custom property
+        // is none here: a chain of them stops at its first).
+        assert_eq!(before(format!("{} content: 'ok' var(--v30)", doubling("'a'", 30))), None);
+        assert_eq!(before(format!("{} content: 'ok' var(--v18)", doubling("'a'", 18))), Some(2 + (1 << 18)));
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        // Exactly 2 MiB once substituted: kept; one byte more: not.
+        let string = |n: usize| format!("--s: '{}'; content: var(--s)", "x".repeat(n - 2));
+        assert_eq!(before(string(MAX_VARIABLE_BYTES)), Some(MAX_VARIABLE_BYTES - 2));
+        assert_eq!(before(string(MAX_VARIABLE_BYTES + 1)), None);
+    });
+}

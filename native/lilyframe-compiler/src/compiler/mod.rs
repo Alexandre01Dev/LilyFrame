@@ -2,6 +2,7 @@
 //! core's node tree. Each C# partial is a module here, each adding to `Compilation`'s `impl`.
 
 mod apply;
+pub use apply::MAX_VARIABLE_BYTES;
 mod build;
 mod compute;
 mod counter_styles;
