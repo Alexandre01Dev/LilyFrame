@@ -22,6 +22,17 @@ pub struct LiveStates {
     /// Each node of the page by its place, and back.
     nodes: Vec<NodeId>,
     index: HashMap<NodeId, i32>,
+    /// The compilation of the site's DOM the page's copy of it (`page.dom`) follows (`Touched::epoch`).
+    epoch: u64,
+}
+
+/// The elements of a site's DOM its scripts' records changed since the page's states last took them
+/// (`LiveSite::take_touched`), and the compilation of that DOM they are of: what the states need to bring their copy of
+/// the DOM up to date without copying it whole.
+#[derive(Debug, Default)]
+pub struct Touched {
+    pub epoch: u64,
+    pub elements: Vec<ElementId>,
 }
 
 impl std::fmt::Debug for LiveStates {
@@ -41,9 +52,9 @@ pub enum Restyled {
 impl LiveStates {
     /// The states of a page compiled in the process, its nodes by their place (`order`, pre-order from the viewport's
     /// node): restyles restructure its tree.
-    pub fn new(mut page: CompiledPage, order: Vec<NodeId>, index: HashMap<NodeId, i32>) -> LiveStates {
+    pub fn new(mut page: CompiledPage, order: Vec<NodeId>, index: HashMap<NodeId, i32>, epoch: u64) -> LiveStates {
         page.set_restructures(true);
-        LiveStates { page, nodes: order, index }
+        LiveStates { page, nodes: order, index, epoch }
     }
 
     /// What a restyle did (`restructured`: the compilation's count of restructurings before it): the records of the
@@ -92,13 +103,58 @@ impl LiveStates {
         self.restyled(before, patched)
     }
 
-    /// The page after its scripts changed its DOM (`dom`, the site's as it is now; `changes`, what changed): the
-    /// changes compiled into its tree in place (`CompiledPage::restructure`), and what that did in the page's places.
-    /// Err (why) when it cannot be done in place: the page must then be compiled again.
-    pub fn restructure(&mut self, dom: &Dom, changes: &DomChanges) -> Result<TreeChange, &'static str> {
-        self.page.dom = dom.clone();
+    /// The page after its scripts changed its DOM (`dom`, the site's as it is now; `touched`, the elements the records
+    /// changed; `changes`, what changed): its copy of the DOM brought up to date, the changes compiled into its tree in
+    /// place (`CompiledPage::restructure`), and what that did in the page's places. Err (why) when it cannot be done in
+    /// place: the page must then be compiled again. `LF_TRACE_LIVE` says how long each part took.
+    pub fn restructure(&mut self, dom: &Dom, touched: &Touched, changes: &DomChanges) -> Result<TreeChange, &'static str> {
+        let t0 = std::time::Instant::now();
+        let copied = self.follow(dom, touched);
+        let t1 = std::time::Instant::now();
         let r = self.page.restructure(changes)?;
-        self.retree(r.remap.as_deref(), &r.patched)
+        let t2 = std::time::Instant::now();
+        let out = self.retree(r.remap.as_deref(), &r.patched);
+        if std::env::var_os("LF_TRACE_LIVE").is_some() {
+            let copied = copied.map_or("whole".to_string(), |n| format!("{n} elements"));
+            eprintln!(
+                "trace: live: DOM ({} elements) brought up to date in {:.2} ms ({copied}), restructured in {:.2} ms, places in {:.2} ms",
+                dom.nodes.len(),
+                (t1 - t0).as_secs_f64() * 1000.0,
+                (t2 - t1).as_secs_f64() * 1000.0,
+                t2.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        out
+    }
+
+    /// The page's copy of the site's DOM made `dom`: the elements the records touched copied again and the new ones
+    /// added (how many were copied); copied whole (None) when the copy is of another compilation's DOM (the page was
+    /// compiled again since, and this one kept) or longer than it. `LF_VERIFY_LIVE_DOM` checks the copy against the DOM
+    /// (and copies it whole when they differ).
+    fn follow(&mut self, dom: &Dom, touched: &Touched) -> Option<usize> {
+        let copy = &mut self.page.dom;
+        if touched.epoch != self.epoch || copy.nodes.len() > dom.nodes.len() {
+            *copy = dom.clone();
+            self.epoch = touched.epoch;
+            return None;
+        }
+        let kept = copy.nodes.len();
+        let mut copied = 0;
+        for &e in &touched.elements {
+            if e < kept {
+                copy.nodes[e].clone_from(&dom.nodes[e]);
+                copied += 1;
+            }
+        }
+        copy.nodes.extend_from_slice(&dom.nodes[kept..]);
+        if std::env::var_os("LF_VERIFY_LIVE_DOM").is_some() {
+            if let Some(e) = first_difference(copy, dom) {
+                eprintln!("verify: the page's copy of the DOM differs from the site's at element {e} ({}): copied whole", dom.nodes.get(e).map_or("", |x| x.tag.as_str()));
+                *copy = dom.clone();
+                return None;
+            }
+        }
+        Some(copied + dom.nodes.len() - kept)
     }
 
     /// The page's places after its tree changed (`remap`: the nodes' new ids when the tree was compacted; `patched`:
@@ -245,8 +301,10 @@ pub struct LiveSite {
     href: String,
     /// An iframe's page: the box it fills is the frame's (a transparent canvas; no scrolling with `scrolling="no"`).
     frame: Option<bool>,
-    /// The compiler's DOM (scripts change it).
-    dom: Dom,
+    /// The compiler's DOM (scripts change it), each element they change noted.
+    dom: TrackedDom,
+    /// How many times its DOM was handed to a compilation (the states made from it follow it from there).
+    epoch: u64,
     /// Each DOM node's id, as the JS bridge knows it, and back.
     ids: HashMap<ElementId, i32>,
     by_id: HashMap<i32, ElementId>,
@@ -338,7 +396,8 @@ impl LiveSite {
             directory,
             href,
             frame,
-            dom,
+            dom: TrackedDom { dom, touched: Vec::new() },
+            epoch: 0,
             ids: HashMap::new(),
             by_id: HashMap::new(),
             width,
@@ -415,12 +474,14 @@ impl LiveSite {
     /// The page compiled from its DOM as it is now, as a bundle (in memory): its nodes in their window, the fonts they
     /// use, and its DOM for its scripts.
     pub fn compile(&mut self) -> Result<Bundle, String> {
-        let dom = std::mem::take(&mut self.dom);
+        let dom = std::mem::take(&mut self.dom.dom);
         let mut page = compile_dom(dom, CompileOptions { viewport_width: self.width, viewport_height: self.height, ..self.options.clone() });
         self.compiles += 1;
+        // (The states this compilation makes copy its DOM: what was touched before is in it.)
+        self.epoch += 1;
         let dom = std::mem::take(&mut page.dom);
         let bundle = self.bundle(page, &dom);
-        self.dom = dom;
+        self.dom = TrackedDom { dom, touched: Vec::new() };
         bundle
     }
 
@@ -500,7 +561,7 @@ impl LiveSite {
             (page.elements, page.unsupported, page.warnings, page.not_drawn) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
             page.built = HashMap::new();
             page.dom = dom.clone();
-            bundle.live = Some(LiveStates::new(page, order, index));
+            bundle.live = Some(LiveStates::new(page, order, index, self.epoch));
         }
         Ok(bundle)
     }
@@ -559,9 +620,9 @@ impl LiveSite {
                     self.changes.note_previous(e, name, before.as_deref());
                 }
                 match m.get("v").and_then(Json::str) {
-                    Some(v) => self.dom[e].set_attr(name, v.to_string()),
+                    Some(v) => self.dom.el(e).set_attr(name, v.to_string()),
                     None => {
-                        self.dom[e].remove_attr(name);
+                        self.dom.el(e).remove_attr(name);
                     }
                 }
                 !name.starts_with("on")
@@ -578,22 +639,22 @@ impl LiveSite {
                     "value" => {
                         let v = value.and_then(Json::str).unwrap_or("").to_string();
                         if self.dom[e].tag == "textarea" {
-                            let children = std::mem::take(&mut self.dom[e].children);
+                            let children = std::mem::take(&mut self.dom.el(e).children);
                             for c in children {
-                                self.dom[c].parent = None;
+                                self.dom.el(c).parent = None;
                             }
                             let t = self.dom.create(Element { tag: "#text".into(), text: Some(v), ..Default::default() });
                             self.dom.add(e, t);
                         } else {
-                            self.dom[e].set_attr("value", v);
+                            self.dom.el(e).set_attr("value", v);
                         }
                     }
                     "checked" | "selected" => {
                         let on = value.and_then(Json::boolean).unwrap_or(false);
                         if on {
-                            self.dom[e].set_attr(name, String::new());
+                            self.dom.el(e).set_attr(name, String::new());
                         } else {
-                            self.dom[e].remove_attr(name);
+                            self.dom.el(e).remove_attr(name);
                         }
                     }
                     _ => return false,
@@ -604,9 +665,9 @@ impl LiveSite {
                 let (Some(e), Some(x)) = (get(self, "i"), m.get("x").and_then(Json::str)) else { return false };
                 self.changes.parents.insert(e);
                 self.changes.sheets |= self.is_sheet(e);
-                let children = std::mem::take(&mut self.dom[e].children);
+                let children = std::mem::take(&mut self.dom.el(e).children);
                 for c in children {
-                    self.dom[c].parent = None;
+                    self.dom.el(c).parent = None;
                 }
                 if let Some(t) = id("t") {
                     let node = self.dom.create(Element { tag: "#text".into(), text: Some(x.to_string()), ..Default::default() });
@@ -625,7 +686,7 @@ impl LiveSite {
                     }
                     _ => self.changes.sheets |= self.is_sheet(e),
                 }
-                self.dom[e].text = Some(x.to_string());
+                self.dom.el(e).text = Some(x.to_string());
                 m.get("o").and_then(Json::str) == Some("data") || self.dom[e].tag == "style"
             }
             "insert" => {
@@ -665,7 +726,13 @@ impl LiveSite {
 
     /// The page's DOM as its scripts left it.
     pub fn dom(&self) -> &Dom {
-        &self.dom
+        &self.dom.dom
+    }
+
+    /// The elements the records changed since the last call (and forgets them), for the page's states
+    /// (`LiveStates::restructure`).
+    pub fn take_touched(&mut self) -> Touched {
+        Touched { epoch: self.epoch, elements: std::mem::take(&mut self.dom.touched) }
     }
 
     /// What the records applied since the last call changed (and forgets it).
@@ -729,7 +796,7 @@ impl LiveSite {
         if n.get("t").and_then(Json::str).is_none() {
             let text = n.get("x").and_then(Json::str).unwrap_or("");
             if self.dom[node].text.as_deref() != Some(text) {
-                self.dom[node].text = Some(text.to_string());
+                self.dom.el(node).text = Some(text.to_string());
                 if let Some(p) = self.dom[node].parent {
                     self.changes.parents.insert(p);
                     self.changes.sheets |= self.is_sheet(p);
@@ -747,14 +814,15 @@ impl LiveSite {
             // (Any attribute may have changed: its subtree restyled.)
             self.changes.note_previous(node, "\0prop", None);
             self.changes.sheets |= self.is_sheet(node);
-            self.dom[node].attributes.clear();
+            let element = self.dom.el(node);
+            element.attributes.clear();
             for (k, v) in sent {
-                self.dom[node].set_attr(k, v.to_string());
+                element.set_attr(k, v.to_string());
             }
         }
         if let Some(raw) = n.get("r").and_then(Json::str) {
             if self.dom[node].text.as_deref() != Some(raw) {
-                self.dom[node].text = Some(raw.to_string());
+                self.dom.el(node).text = Some(raw.to_string());
                 self.changes.sheets |= self.is_sheet(node);
             }
             return;
@@ -762,9 +830,9 @@ impl LiveSite {
         let kids: Vec<ElementId> = n.get("c").map(Json::array).unwrap_or(&[]).iter().map(|c| self.materialize(c)).collect();
         if self.dom[node].children != kids {
             self.changes.parents.insert(node);
-            for old in std::mem::take(&mut self.dom[node].children) {
+            for old in std::mem::take(&mut self.dom.el(node).children) {
                 if self.dom[old].parent == Some(node) {
-                    self.dom[old].parent = None;
+                    self.dom.el(old).parent = None;
                 }
             }
             for k in kids {
@@ -776,6 +844,72 @@ impl LiveSite {
             }
         }
     }
+}
+
+/// The site's DOM as its scripts change it, each element they change noted (`LiveSite::take_touched`): what the page's
+/// states need to bring their copy of it up to date without copying it whole (`LiveStates::restructure`). It changes
+/// only through it (it has no `IndexMut`): no change goes unnoted. A new element is past the end of the copy.
+#[derive(Default)]
+struct TrackedDom {
+    dom: Dom,
+    touched: Vec<ElementId>,
+}
+
+impl std::ops::Deref for TrackedDom {
+    type Target = Dom;
+    fn deref(&self) -> &Dom {
+        &self.dom
+    }
+}
+
+impl TrackedDom {
+    /// The element, to change it.
+    fn el(&mut self, e: ElementId) -> &mut Element {
+        self.touched.push(e);
+        &mut self.dom[e]
+    }
+
+    fn create(&mut self, element: Element) -> ElementId {
+        self.dom.create(element)
+    }
+
+    fn add(&mut self, parent: ElementId, child: ElementId) {
+        self.touched.extend([parent, child]);
+        self.dom.add(parent, child);
+    }
+
+    fn insert_before(&mut self, parent: ElementId, child: ElementId, before: Option<ElementId>) {
+        if let Some(from) = self.dom[child].parent {
+            self.touched.push(from);
+        }
+        self.touched.extend([parent, child]);
+        self.dom.insert_before(parent, child, before);
+    }
+
+    fn detach(&mut self, child: ElementId) {
+        if let Some(from) = self.dom[child].parent {
+            self.touched.push(from);
+        }
+        self.touched.push(child);
+        self.dom.detach(child);
+    }
+}
+
+/// The first element where two DOMs differ (their lengths aside: past the shorter one's end), None when they are the same.
+fn first_difference(a: &Dom, b: &Dom) -> Option<ElementId> {
+    let same = |x: &Element, y: &Element| {
+        x.tag == y.tag
+            && x.local == y.local
+            && x.namespace == y.namespace
+            && x.attributes == y.attributes
+            && x.children == y.children
+            && x.parent == y.parent
+            && x.text == y.text
+    };
+    (0..a.nodes.len().max(b.nodes.len())).find(|&i| match (a.nodes.get(i), b.nodes.get(i)) {
+        (Some(x), Some(y)) => !same(x, y),
+        _ => true,
+    })
 }
 
 /// This node and every node under it, text included, in document order.
@@ -793,7 +927,61 @@ fn nodes_and_self(dom: &Dom, n: ElementId) -> Vec<ElementId> {
 
 #[cfg(test)]
 mod tests {
-    use super::file_href;
+    use super::*;
+
+    /// A record (`__lily_mutations`) from its JSON.
+    fn record_of(text: &str) -> Json {
+        crate::json::parse(text).unwrap_or_else(|| panic!("not JSON: {text}"))
+    }
+
+    #[test]
+    fn the_states_copy_of_the_dom_follows_the_elements_the_records_touched_and_is_the_scripts_dom() {
+        let html = "<!doctype html><style>p:hover{color:red}</style><body><div id=a class=x><p id=p1>one</p><p id=p2>two</p></div>\
+                    <textarea id=t>old</textarea><ul id=u><li id=l1>1</li><li id=l2>2</li></ul></body>";
+        let options = desktop_options(800.0, 600.0);
+        let mut live = LiveSite::from_html(options, String::new(), String::new(), "about:blank".into(), html, None, 800.0, 600.0);
+        let mut states = live.compile().unwrap().live.expect("a page with :hover has states");
+        let id = |live: &LiveSite, name: &str| live.js_id(live.dom().find_by_id(DOCUMENT, name).unwrap()).unwrap();
+        let (a, p1, p2, t, u, l1, l2) =
+            (id(&live, "a"), id(&live, "p1"), id(&live, "p2"), id(&live, "t"), id(&live, "u"), id(&live, "l1"), id(&live, "l2"));
+        let p2_text = live.js_id(live.dom()[live.element(p2).unwrap()].children[0]).unwrap();
+        // Each record on its own (none marks for another what it changed).
+        let records = [
+            format!(r#"{{"o":"attr","i":{a},"n":"class","v":"y"}}"#),
+            format!(r#"{{"o":"attr","i":{a},"n":"title","v":null}}"#),
+            format!(r#"{{"o":"prop","i":{t},"n":"value","v":"new"}}"#),
+            format!(r#"{{"o":"text","i":{p1},"x":"uno","t":9001}}"#),
+            format!(r#"{{"o":"data","i":{p2_text},"x":"dos"}}"#),
+            // A node taken out; a node of the page moved; new nodes, one of the page's (a list item) moved into them.
+            format!(r#"{{"o":"remove","p":{u},"i":{l2}}}"#),
+            format!(r#"{{"o":"insert","p":{u},"b":{l1},"n":{{"i":{p1},"t":"p","a":{{"id":"p1"}},"c":[{{"i":9001,"x":"uno"}}]}}}}"#),
+            format!(r#"{{"o":"insert","p":{a},"b":{p2},"n":{{"i":9002,"t":"span","a":{{"class":"n"}},"c":[{{"i":9003,"x":"new"}},{{"i":{l1},"t":"li","a":{{"id":"l1"}},"c":[]}}]}}}}"#),
+            // A node of the page sent again elsewhere with other attributes and children (`sync`).
+            format!(r#"{{"o":"insert","p":{u},"b":null,"n":{{"i":{p2},"t":"p","a":{{"title":"moved"}},"c":[{{"i":9004,"x":"synced"}}]}}}}"#),
+        ];
+        for r in &records {
+            live.apply(&record_of(r));
+            let touched = live.take_touched();
+            assert!(!touched.elements.is_empty());
+            assert!(states.follow(live.dom(), &touched).is_some(), "copied whole within one compilation");
+            assert_eq!(first_difference(&states.page.dom, live.dom()), None, "after {r}");
+        }
+        // The changes compiled in place from the copy.
+        live.apply(&record_of(&format!(r#"{{"o":"attr","i":{a},"n":"class","v":"z"}}"#)));
+        let (touched, changes) = (live.take_touched(), live.take_changes());
+        assert!(states.restructure(live.dom(), &touched, &changes).is_ok());
+        assert_eq!(first_difference(&states.page.dom, live.dom()), None);
+
+        // States kept from an older compilation (the page compiled again, the new one not shown): their copy is taken
+        // whole, what the records touched before the compilation being forgotten with it.
+        live.apply(&record_of(&format!(r#"{{"o":"attr","i":{a},"n":"class","v":"before"}}"#)));
+        let _newer = live.compile().unwrap();
+        live.apply(&record_of(&format!(r#"{{"o":"attr","i":{a},"n":"class","v":"after"}}"#)));
+        let touched = live.take_touched();
+        assert_eq!(states.follow(live.dom(), &touched), None);
+        assert_eq!(first_difference(&states.page.dom, live.dom()), None);
+        assert_eq!(live.dom()[live.element(a).unwrap()].attr("class"), Some("after"));
+    }
 
     #[test]
     fn a_files_address_has_three_slashes_on_every_system() {

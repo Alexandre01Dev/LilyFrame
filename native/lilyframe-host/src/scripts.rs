@@ -1153,10 +1153,12 @@ impl Scripts {
     /// The DOM's changes compiled into the page's tree and shown (`LiveStates::restructure`, `View::rebase`); false when
     /// that cannot be done (the page is then compiled again: the view may be half changed).
     fn restructure(&mut self, view: &mut View, changes: &lilyframe_compiler::compiler::DomChanges, list: &Json) -> bool {
+        // (Taken even when the page has no states: those it may have later copy its DOM whole.)
+        let Some(touched) = self.live.as_mut().map(crate::live::LiveSite::take_touched) else { return false };
         let Some(live) = self.live.as_ref() else { return false };
         let started = Instant::now();
         let Some(states) = view.page.live_mut() else { return false };
-        let change = match states.restructure(live.dom(), changes) {
+        let change = match states.restructure(live.dom(), &touched, changes) {
             Ok(c) => c,
             Err(why) => {
                 self.structures_compiled += 1;
