@@ -1,6 +1,7 @@
 //! The network: `fetch`, `XMLHttpRequest` and `WebSocket` to origins other than the page's site, for a world whose host
 //! granted the `net` capability (caps.rs). The system's HTTP stack does the transport (Windows: WinHTTP, `winhttp.rs`;
-//! macOS: NSURLSession next; elsewhere `none.rs` refuses), with the system's TLS and proxy settings; no crate. Requests run on threads of
+//! macOS: NSURLSession, `apple.rs`, written and type-checked on Windows, not yet run; elsewhere `none.rs` refuses), with
+//! the system's TLS and proxy settings; no crate. Requests run on threads of
 //! their own and never block the page's thread: what they bring back waits in the world's inbox until the DOM's event
 //! loop takes it (`net.poll`, from `__lily_pump`), as tasks.
 //!
@@ -46,12 +47,16 @@
 mod policy;
 mod url;
 
-#[cfg(not(windows))]
+// NSURLSession's: compiled on every platform so that Windows type-checks it; only macOS uses it.
+mod apple;
+#[cfg(not(any(windows, target_os = "macos")))]
 mod none;
 #[cfg(windows)]
 mod winhttp;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+use apple as sys;
+#[cfg(not(any(windows, target_os = "macos")))]
 use none as sys;
 #[cfg(windows)]
 use winhttp as sys;

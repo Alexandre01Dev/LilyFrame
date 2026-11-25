@@ -39,7 +39,7 @@ capability net https://marketplace.visualstudio.com https://*.vsassets.io idleTi
 ## The network
 
 With the `net` capability, `fetch`, `XMLHttpRequest` and `WebSocket` reach other origins than the page's site over the
-system's HTTP stack (`src/net`: WinHTTP on Windows, by hand, `winhttp.dll`; NSURLSession on macOS next; refused
+system's HTTP stack (`src/net`: WinHTTP on Windows, by hand, `winhttp.dll`; NSURLSession on macOS, `apple.rs`, by the Objective-C runtime, written and type-checked on Windows but not yet run on a Mac; refused
 elsewhere), with the system's TLS, certificate validation and proxy. A same-origin request, and any request when `net`
 is not granted, stays the host's (its `fetch` operation, the site's files), as before. Requests run on threads of their
 own; their events wait in the world's inbox and enter the page as tasks at the next `__lily_pump` (while something is
