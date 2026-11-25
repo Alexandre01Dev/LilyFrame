@@ -2173,7 +2173,10 @@ fn frame_site(
     if let Some(site) = site {
         return Some(of(site, page));
     }
-    if let Some(root) = meta.get("site").filter(|s| std::path::Path::new(s).is_dir()) {
+    // The site a bundle names (where its iframes' pages and its videos are): only a local folder that holds the bundle,
+    // checked by its form before the disk is read (N1 of the video audit's counter-check: `D:\` played a video off
+    // the bundle's folder, a share was touched as the bundle opened). Else the bundle's own folder.
+    if let Some(root) = meta.get("site").filter(|s| holds(s, bundle) && std::path::Path::new(s).is_dir()) {
         return Some(of(root, meta.get("page").map_or("index.html", |p| p.as_str())));
     }
     let folder = std::path::Path::new(bundle).parent()?.to_string_lossy().into_owned();
@@ -2181,8 +2184,43 @@ fn frame_site(
     Some(lilyframe_host::frames::FrameSite { root: folder.clone(), directory: folder })
 }
 
+/// Whether the folder `root` (a bundle's `site`) is a local one that holds the file `bundle`, by their forms alone
+/// (no share, no device path; compared up to a separator, case aside): nothing on the disk is read.
+fn holds(root: &str, bundle: &str) -> bool {
+    if !lilyframe_host::video::is_local_path(root) {
+        return false;
+    }
+    let Ok(file) = std::path::absolute(bundle) else { return false };
+    let norm = |s: &str| s.replace('\\', "/").trim_end_matches('/').to_lowercase();
+    let (root, file) = (norm(root), norm(&file.to_string_lossy()));
+    lilyframe_host::video::is_local_path(&file) && file.len() > root.len() + 1 && file.starts_with(&root) && file.as_bytes()[root.len()] == b'/'
+}
+
 fn beside_froglight_webview() -> Option<std::path::PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let path = exe.parent()?.join(lilyframe_host::project::library_file("lilyframe_webview"));
     path.is_file().then_some(path)
+}
+
+#[cfg(test)]
+mod frame_site_tests {
+    /// N1: a bundle's own `site` is its root only when it is a local folder that holds the bundle; a drive's root, a
+    /// share, a device path, a folder beside it are not taken (its own folder is).
+    #[test]
+    fn a_bundle_names_its_site_only_around_itself() {
+        let dir = std::env::temp_dir().join(format!("froglight-frame-site-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("site")).unwrap();
+        let bundle = dir.join("site").join("page.lfb");
+        std::fs::write(&bundle, b"").unwrap();
+        let bundle = bundle.to_string_lossy().into_owned();
+        let site = dir.join("site").to_string_lossy().into_owned();
+        let meta = |s: &str| std::collections::HashMap::from([("site".to_string(), s.to_string())]);
+        let root_of = |s: &str| super::frame_site(None, "index.html", &bundle, &meta(s)).unwrap().root;
+        assert_eq!(root_of(&site), site, "the folder that holds it");
+        for refused in ["D:\\", "C:\\", r"\\127.0.0.1\D$\lf-audit", "//127.0.0.1/D$", r"\\?\C:\Users", r"\\.\C:", "relative", &dir.join("other").to_string_lossy()] {
+            assert_eq!(root_of(refused), site, "{refused}: the bundle's own folder");
+        }
+        assert!(!super::holds(&format!("{site}x"), &bundle), "a sibling whose name starts as the root's");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

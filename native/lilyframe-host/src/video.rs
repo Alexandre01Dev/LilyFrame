@@ -9,15 +9,75 @@ use crate::draw::{DrawList, Rect};
 use crate::page::MediaSpec;
 use crate::view::Host;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-/// The most videos a view plays at once (the video audit's E3: each player costs some 70 MB, 700 handles and 20 threads
-/// of the platform's): beyond, a video shows its poster until one of them is let go.
+/// The most videos the process plays at once, all its views and their iframes together (the video audit's E3 and its
+/// counter-check's N2: each player costs some 70 MB, 700 handles and 20 threads of the platform's, and each iframe is
+/// a view of its own): beyond, a video shows its poster until one of them is let go.
 pub const MAX_PLAYERS: usize = 16;
-/// The most bytes of pictures a view's videos hold at once (four bytes a pixel): a video whose size would go beyond
-/// is let go (its poster shown).
+/// The most bytes of pictures the process's videos hold at once (four bytes a pixel), counted again each time a
+/// video's picture changes size: a video whose pictures would go beyond is let go (its poster shown).
 pub const PICTURE_BUDGET: u64 = 256 << 20;
+
+/// The players open in the process, and the bytes of pictures they hold.
+static PLAYERS: AtomicUsize = AtomicUsize::new(0);
+static PICTURE_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// How many players are open in the process (a test's check of the cap).
+pub fn players_open() -> usize {
+    PLAYERS.load(Ordering::Acquire)
+}
+
+/// A player's place in the process's cap and budget, given back when it is dropped.
+pub(crate) struct Slot {
+    bytes: u64,
+}
+
+impl Slot {
+    /// A place, while fewer than `MAX_PLAYERS` are open.
+    pub(crate) fn acquire() -> Option<Slot> {
+        let mut n = PLAYERS.load(Ordering::Acquire);
+        loop {
+            if n >= MAX_PLAYERS {
+                return None;
+            }
+            match PLAYERS.compare_exchange_weak(n, n + 1, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return Some(Slot { bytes: 0 }),
+                Err(now) => n = now,
+            }
+        }
+    }
+
+    /// This player's pictures now `bytes`, within the process's budget: false (nothing changed) when they would go
+    /// beyond it.
+    pub(crate) fn reserve(&mut self, bytes: u64) -> bool {
+        if bytes <= self.bytes {
+            PICTURE_BYTES.fetch_sub(self.bytes - bytes, Ordering::AcqRel);
+            self.bytes = bytes;
+            return true;
+        }
+        let more = bytes - self.bytes;
+        let mut held = PICTURE_BYTES.load(Ordering::Acquire);
+        loop {
+            let Some(total) = held.checked_add(more).filter(|&t| t <= PICTURE_BUDGET) else { return false };
+            match PICTURE_BYTES.compare_exchange_weak(held, total, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => {
+                    self.bytes = bytes;
+                    return true;
+                }
+                Err(now) => held = now,
+            }
+        }
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        PICTURE_BYTES.fetch_sub(self.bytes, Ordering::AcqRel);
+        PLAYERS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 /// How near the view a video's box must be for its player to open (as a lazy iframe's): one far down the page opens
 /// as it is scrolled to.
 pub const OPEN_DISTANCE: f32 = crate::frames::LAZY_DISTANCE;
@@ -35,7 +95,12 @@ pub fn playable(address: &str, root: &str) -> Result<PathBuf, &'static str> {
         return Err("no address");
     }
     let file = canonical_file(a)?;
-    let base = std::fs::canonicalize(root.trim()).map_err(|_| "no folder to play from")?;
+    let root = root.trim();
+    if !is_local_path(root) {
+        return Err("no local folder to play from");
+    }
+    no_link_off_the_drive(Path::new(root))?;
+    let base = std::fs::canonicalize(root).map_err(|_| "no folder to play from")?;
     if is_share(&base) {
         return Err("a share");
     }
@@ -66,6 +131,7 @@ fn canonical_file(a: &str) -> Result<PathBuf, &'static str> {
         return Err("a share or a device path");
     }
     local_form(a)?;
+    no_link_off_the_drive(Path::new(a))?;
     let file = std::fs::canonicalize(a).map_err(|_| "no such file")?;
     if is_share(&file) {
         return Err("a share");
@@ -93,6 +159,47 @@ fn local_form(a: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Whether a path is an absolute local one by its form alone (a drive letter's on Windows, `/` elsewhere; no share, no
+/// device path, no scheme): nothing on the disk is read to say so.
+pub fn is_local_path(a: &str) -> bool {
+    let two: Vec<char> = a.chars().take(2).collect();
+    !(two.len() == 2 && matches!(two[0], '\\' | '/') && matches!(two[1], '\\' | '/')) && local_form(a).is_ok()
+}
+
+/// The links on a path (symbolic links, junctions), each read without being followed: none may lead off the drive's
+/// files (a share, a device, a volume by its name), so that the system is never made to open a share before the gate
+/// refuses it (N4 of the video audit's counter-check: `canonicalize` followed a site's link to `\\host\…` and
+/// touched it). A local link is followed to read the next part through it, as the system would.
+fn no_link_off_the_drive(path: &Path) -> Result<(), &'static str> {
+    let mut here = PathBuf::new();
+    for (i, part) in path.components().enumerate() {
+        here.push(part);
+        if i == 0 || matches!(part, std::path::Component::RootDir) {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&here) else { return Ok(()) };
+        if !meta.file_type().is_symlink() {
+            continue;
+        }
+        let target = std::fs::read_link(&here).map_err(|_| "a link that cannot be read")?;
+        if leaves_the_drive(&target) {
+            return Err("a link to a share or a device");
+        }
+    }
+    Ok(())
+}
+
+/// Whether a link's target is off the drive's files: a share (`\\host\…`, `//host/…`, `\\?\UNC\…`), a device
+/// or a volume by its name (`\\.\…`, `\\?\Volume{…}`). A drive's path, with or without `\\?\`, and a relative one are on it.
+pub(crate) fn leaves_the_drive(target: &Path) -> bool {
+    let s = target.to_string_lossy().replace('/', "\\");
+    let rest = s.strip_prefix(r"\\?\").or_else(|| s.strip_prefix(r"\??\"));
+    match rest {
+        Some(r) => !(r.len() >= 2 && r.as_bytes()[0].is_ascii_alphabetic() && r.as_bytes()[1] == b':'),
+        None => s.starts_with(r"\\"),
+    }
+}
+
 /// A path the system resolved to a share (`\\?\UNC\…`, a mapped network drive's).
 fn is_share(p: &Path) -> bool {
     let s = p.to_string_lossy();
@@ -114,7 +221,8 @@ fn plain(p: PathBuf) -> PathBuf {
 pub fn container(path: &Path) -> Result<(), &'static str> {
     use std::io::Read;
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-    let mut head = [0u8; 12];
+    let length = std::fs::metadata(path).map_err(|_| "unreadable")?.len();
+    let mut head = [0u8; 64];
     let mut n = 0;
     let mut f = std::fs::File::open(path).map_err(|_| "unreadable")?;
     while n < head.len() {
@@ -124,14 +232,28 @@ pub fn container(path: &Path) -> Result<(), &'static str> {
             Err(_) => return Err("unreadable"),
         }
     }
-    let mp4 = n >= 8 && &head[4..8] == b"ftyp";
-    let webm = n >= 4 && head[..4] == [0x1A, 0x45, 0xDF, 0xA3];
+    // N3 (the counter-check): four bytes are no container. An MP4's first box is its `ftyp`, whose size (big-endian, 16
+    // or more, a whole number of brands, within the file) holds it and whose major brand is an MP4's; a WebM starts with
+    // EBML's header and says it is one (DocType "webm"). A RIFF file (WAV, AVI) that carries "ftyp" where its size is
+    // is neither.
+    let size = u32::from_be_bytes([head[0], head[1], head[2], head[3]]);
+    let mp4 = n >= 16
+        && &head[4..8] == b"ftyp"
+        && size >= 16
+        && size % 4 == 0
+        && u64::from(size) <= length
+        && MP4_BRANDS.iter().any(|b| &head[8..12] == *b);
+    let webm = n >= 4 && head[..4] == [0x1A, 0x45, 0xDF, 0xA3] && head[..n].windows(7).any(|w| w == b"\x42\x82\x84webm");
     match ext.as_deref() {
         Some("mp4" | "m4v") if mp4 => Ok(()),
         Some("webm") if webm => Ok(()),
         _ => Err("not an MP4 or WebM file"),
     }
 }
+
+/// The major brands of the MP4 files a video may be (ISO base media, MP4 and its H.264, DASH and Apple's M4V).
+const MP4_BRANDS: [&[u8; 4]; 14] =
+    [b"isom", b"iso2", b"iso3", b"iso4", b"iso5", b"iso6", b"iso8", b"mp41", b"mp42", b"avc1", b"M4V ", b"dash", b"mmp4", b"msnv"];
 
 /// Each video's texture key its own (the video audit's M2: a key by node index was shared after the page's tree changed).
 static NEXT_KEY: AtomicU64 = AtomicU64::new(1);
@@ -165,6 +287,8 @@ pub(crate) struct Video {
     /// The address it was opened for (MEDIA's): another one makes another video.
     pub(crate) address: String,
     player: Option<Box<dyn VideoPlayer>>,
+    /// Its place in the process's cap and budget while its player is open.
+    slot: Option<Slot>,
     opened_at: Instant,
     rgba: Vec<u8>,
     /// Its picture's texture (0: none yet), its key, its size.
@@ -226,10 +350,13 @@ fn loading_wait() -> Duration {
 }
 
 impl Video {
-    pub(crate) fn new(player: Option<Box<dyn VideoPlayer>>, address: &str) -> Video {
+    pub(crate) fn new(player: Option<Box<dyn VideoPlayer>>, address: &str, slot: Option<Slot>) -> Video {
+        // (No place held without a player.)
+        let slot = if player.is_some() { slot } else { None };
         Video {
             address: address.to_string(),
             player,
+            slot,
             opened_at: Instant::now(),
             rgba: Vec::new(),
             texture: 0,
@@ -261,6 +388,11 @@ impl Video {
         if !fits(w, h) || self.rgba.len() < w as usize * h as usize * 4 {
             return false;
         }
+        // A picture of another size (a stream that changes its resolution): the budget counted again, or it is let go.
+        if (w, h) != (self.width, self.height) && !self.slot.as_mut().is_some_and(|s| s.reserve(u64::from(w) * u64::from(h) * 4)) {
+            self.close();
+            return false;
+        }
         self.texture = host.replace_texture(&self.key, w, h, &self.rgba[..w as usize * h as usize * 4]);
         (self.width, self.height) = (w, h);
         if !player.paused() && !self.played {
@@ -270,21 +402,34 @@ impl Video {
         false
     }
 
-    /// Whether its player is open.
-    pub(crate) fn playing(&self) -> bool {
-        self.player.is_some()
-    }
+}
 
-    /// The bytes of pictures it holds (its last picture's, or its size once known), for the view's budget.
-    pub(crate) fn picture_bytes(&self) -> u64 {
-        let (w, h) = if self.width > 0 { (self.width, self.height) } else { self.player.as_ref().and_then(|p| p.video_size()).unwrap_or((0, 0)) };
-        u64::from(w) * u64::from(h) * 4
+/// The view's videos after its tree changed (`View::rebase`): each kept at its node's new place, those whose node went
+/// returned apart, for their textures to be given back at the next frame (M2).
+pub(crate) fn rebase_videos(videos: std::collections::HashMap<usize, Video>, new_place: &std::collections::HashMap<usize, usize>) -> (std::collections::HashMap<usize, Video>, Vec<Video>) {
+    let (mut kept, mut gone) = (std::collections::HashMap::new(), Vec::new());
+    for (old, v) in videos {
+        match new_place.get(&old) {
+            Some(&place) => {
+                kept.insert(place, v);
+            }
+            None => gone.push(v),
+        }
     }
+    (kept, gone)
+}
 
+impl Video {
     /// Lets its player go (its poster shown from now on, its picture's texture kept until `forget`).
     pub(crate) fn close(&mut self) {
         self.player = None;
+        self.slot = None;
         self.rgba = Vec::new();
+    }
+
+    /// Its pictures `bytes` from now on, within the process's budget: false when they would go beyond it.
+    pub(crate) fn reserve(&mut self, bytes: u64) -> bool {
+        self.slot.as_mut().is_some_and(|s| s.reserve(bytes))
     }
 
     /// Lets it go: its player closed, its picture's texture given back to the host.
@@ -522,7 +667,7 @@ mod gate_tests {
     use super::*;
 
     const MP4: &[u8] = b"\0\0\0\x18ftypisom\0\0\x02\0isomiso2";
-    const WEBM: &[u8] = b"\x1a\x45\xdf\xa3\x9f\x42\x86\x81\x01";
+    const WEBM: &[u8] = b"\x1a\x45\xdf\xa3\x9f\x42\x86\x81\x01\x42\x82\x84webm\x42\x87\x81\x04";
 
     fn folder(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("lf-video-gate-{name}-{}", std::process::id()));
@@ -601,13 +746,86 @@ mod gate_tests {
         }
         std::fs::write(site.join("empty.mp4"), b"").unwrap();
         assert!(container(&site.join("empty.mp4")).is_err());
+        // N3: what four bytes let through. A RIFF file carrying "ftyp" where its size is (WAV, AVI: Media Foundation read
+        // the WAV), an ftyp box larger than its file or of no MP4 brand, a Matroska named .webm: refused.
+        let refused: [(&str, &[u8]); 7] = [
+            ("wave.mp4", b"RIFF\x18\0\0\0ftypWAVEfmt \x10\0\0\0\x01\0\x01\0"),
+            ("riffavi.mp4", b"RIFF\x18\0\0\0ftypAVI LIST\0\0\0\0"),
+            ("long.mp4", b"\0\0\x10\0ftypisom\0\0\x02\0isomiso2"),
+            ("short.mp4", b"\0\0\0\x08ftypisom\0\0\x02\0isomiso2"),
+            ("odd.mp4", b"\0\0\0\x17ftypisom\0\0\x02\0isomiso"),
+            ("quicktime.mp4", b"\0\0\0\x14ftypqt  \0\0\x02\0qt  "),
+            ("matroska.webm", b"\x1a\x45\xdf\xa3\x9f\x42\x86\x81\x01\x42\x82\x88matroska"),
+        ];
+        for (name, bytes) in refused {
+            std::fs::write(site.join(name), bytes).unwrap();
+            assert!(container(&site.join(name)).is_err(), "{name}");
+        }
         std::fs::remove_dir_all(&site).ok();
+    }
+
+    /// N4: a link's target off the drive (a share, a device, a volume by its name) is refused before it is followed; a
+    /// drive's path is not.
+    #[test]
+    fn a_link_to_a_share_is_never_followed() {
+        for off in [r"\\host\share", "//host/share", r"\\?\UNC\host\share", r"\??\UNC\host\share", r"\\.\C:", r"\\?\Volume{1}\x"] {
+            assert!(leaves_the_drive(Path::new(off)), "{off}");
+        }
+        for on in [r"C:\x", r"\\?\C:\x", r"\??\D:\x", "x", r"..\x"] {
+            assert!(!leaves_the_drive(Path::new(on)), "{on}");
+        }
+        // A site's link to a share, when this machine lets a test make one: refused by the gate (its target read, not
+        // followed).
+        let site = folder("link");
+        let link = site.join("share");
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_dir(r"\\127.0.0.1\C$", &link).is_ok();
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink("//127.0.0.1/C$", &link).is_ok();
+        if made {
+            let through = link.join("clip.mp4");
+            assert!(playable(&shown(&through), &shown(&site)).is_err());
+            assert_eq!(no_link_off_the_drive(&through), Err("a link to a share or a device"));
+        } else {
+            eprintln!("no symbolic link on this machine: the walk's link part skipped");
+        }
+        std::fs::remove_dir_all(&site).ok();
+    }
+
+    /// N2: the process's players, all views together, within MAX_PLAYERS; a place given back when it is dropped; the
+    /// budget counted again as a picture changes size.
+    #[test]
+    fn the_process_holds_at_most_its_players_and_budget() {
+        let slots: Vec<Slot> = (0..MAX_PLAYERS).map_while(|_| Slot::acquire()).collect();
+        assert_eq!(slots.len(), MAX_PLAYERS);
+        assert!(Slot::acquire().is_none(), "one more than the cap");
+        drop(slots);
+        let (mut a, mut b) = (Slot::acquire().unwrap(), Slot::acquire().unwrap());
+        assert!(a.reserve(PICTURE_BUDGET / 2) && b.reserve(PICTURE_BUDGET / 2));
+        assert!(!b.reserve(PICTURE_BUDGET / 2 + 1), "past the budget");
+        assert!(a.reserve(16) && b.reserve(PICTURE_BUDGET / 2 + 1), "a smaller picture frees room");
+    }
+
+    /// M2: a video whose node went in `rebase` comes back apart, for its texture to be given back; the others follow
+    /// their nodes.
+    #[test]
+    fn rebase_returns_the_videos_whose_node_went() {
+        let mut videos = std::collections::HashMap::new();
+        for (n, address) in [(3, "a"), (7, "b"), (9, "c")] {
+            videos.insert(n, Video::new(None, address, None));
+        }
+        let new_place = std::collections::HashMap::from([(3, 4), (9, 2)]);
+        let (kept, gone) = rebase_videos(videos, &new_place);
+        let mut kept: Vec<(usize, String)> = kept.into_iter().map(|(n, v)| (n, v.address)).collect();
+        kept.sort();
+        assert_eq!(kept, [(2, "c".to_string()), (4, "a".to_string())]);
+        assert_eq!(gone.iter().map(|v| v.address.as_str()).collect::<Vec<_>>(), ["b"]);
     }
 
     /// M2: each video its own texture key.
     #[test]
     fn every_video_has_a_key_of_its_own() {
-        let (a, b) = (Video::new(None, "a"), Video::new(None, "a"));
+        let (a, b) = (Video::new(None, "a", None), Video::new(None, "a", None));
         assert_ne!(a.key, b.key);
     }
 }

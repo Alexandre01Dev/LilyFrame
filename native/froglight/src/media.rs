@@ -296,8 +296,29 @@ mod windows {
         manager: Com,
     }
 
+    thread_local! {
+        /// D3D11 devices made on this thread (a test's check that every video shares one).
+        pub(super) static DEVICES_MADE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        /// The device every video of this thread decodes with (the window's thread opens them all): made once, the
+        /// first time one is asked for (the video audit's E3: one a video, made on the window's thread, took up to
+        /// 3.8 s each). None until made; a device that could not be made is asked for again next time.
+        static SHARED: std::cell::RefCell<Option<std::rc::Rc<D3d>>> = const { std::cell::RefCell::new(None) };
+    }
+
     impl D3d {
+        /// The thread's shared device.
+        fn shared() -> Option<std::rc::Rc<D3d>> {
+            SHARED.with(|s| {
+                let mut s = s.borrow_mut();
+                if s.is_none() {
+                    *s = D3d::create().map(std::rc::Rc::new);
+                }
+                s.clone()
+            })
+        }
+
         fn create() -> Option<D3d> {
+            DEVICES_MADE.with(|d| d.set(d.get() + 1));
             type CreateDevice =
                 unsafe extern "system" fn(Ptr, i32, Ptr, u32, Ptr, u32, u32, *mut Ptr, *mut i32, *mut Ptr) -> Hresult;
             type CreateManager = unsafe extern "system" fn(*mut u32, *mut Ptr) -> Hresult;
@@ -358,7 +379,7 @@ mod windows {
     pub struct MediaEngineVideo {
         engine: Com,
         notify: *mut Notify,
-        d3d: Option<D3d>,
+        d3d: Option<std::rc::Rc<D3d>>,
         target: Option<(Com, Com, u32, u32)>,
         wic: Option<Com>,
         bitmap: Option<(Com, u32, u32)>,
@@ -431,7 +452,7 @@ mod windows {
                 let set_unknown: unsafe extern "system" fn(Ptr, *const Guid, Ptr) -> Hresult = attributes.method(27);
                 let set_u32: unsafe extern "system" fn(Ptr, *const Guid, u32) -> Hresult = attributes.method(21);
                 // The GPU, when it can: the engine decodes with its video device.
-                let d3d = if hardware { D3d::create() } else { None };
+                let d3d = if hardware { D3d::shared() } else { None };
                 if let Some(d3d) = &d3d
                     && set_unknown(attributes.0, &MF_MEDIA_ENGINE_DXGI_MANAGER, d3d.manager.0) < 0
                 {
@@ -815,6 +836,52 @@ mod tests {
         let (before, after) = (first.unwrap(), handles());
         assert!(after <= before + 200, "handles grew from {before} to {after} over two more rounds");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// E3's rest: several videos decode with one D3D11 device, made once (not at each opening on the window's thread).
+    #[cfg(windows)]
+    #[test]
+    fn every_video_shares_one_device() {
+        let Some(clip) = test_clip() else { return };
+        let before = super::windows::DEVICES_MADE.with(|d| d.get());
+        let videos: Vec<_> = (0..3).filter_map(|_| super::windows::MediaEngineVideo::open(&clip, true, false, false, true)).collect();
+        assert_eq!(videos.len(), 3);
+        let made = super::windows::DEVICES_MADE.with(|d| d.get()) - before;
+        assert!(made <= 1, "{made} devices for 3 videos");
+    }
+
+    /// F2: a video plays by itself only muted (Chromium's autoplay policy without the user's gesture); asked for sound,
+    /// it stays paused.
+    #[cfg(windows)]
+    #[test]
+    fn autoplay_plays_muted_only() {
+        use lilyframe_host::video::VideoPlayer;
+        let Some(clip) = test_clip() else { return };
+        let mut rgba = Vec::new();
+        let mut paused = |muted: bool| {
+            let mut v = super::windows::MediaEngineVideo::open(&clip, muted, false, true, false).expect("a player");
+            let start = std::time::Instant::now();
+            while start.elapsed() < std::time::Duration::from_millis(2500) && (v.paused() || v.video_size().is_none()) && !v.failed() {
+                let _ = v.read_frame(&mut rgba);
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            (v.paused(), v.muted())
+        };
+        assert_eq!(paused(false), (true, false), "with sound: paused");
+        assert_eq!(paused(true), (false, true), "muted: it plays");
+    }
+
+    /// The clip the tests decode: `LILYFRAME_TEST_CLIP`, else the corpus's beside this repository; None (skipped) without.
+    #[cfg(windows)]
+    fn test_clip() -> Option<String> {
+        let clip = std::env::var("LILYFRAME_TEST_CLIP")
+            .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../../conformance-data/sites/video/clip.mp4").to_string());
+        if std::path::Path::new(&clip).exists() {
+            Some(clip)
+        } else {
+            eprintln!("no clip ({clip}): skipped");
+            None
+        }
     }
 
     /// A real clip decoded by Media Foundation, as the C# host decodes it: its metadata, then a picture

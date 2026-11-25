@@ -99,6 +99,12 @@ impl Host for FakeHost {
 /// An MP4 file's first bytes (its `ftyp` box): what the gate's sniffing looks for.
 const MP4: &[u8] = b"\0\0\0\x18ftypisom\0\0\x02\0isomiso2";
 
+/// The process's players are one cap (N2): its tests one at a time.
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn fonts() -> bool {
     std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists()
 }
@@ -133,6 +139,7 @@ fn texture_of(host: &FakeHost, key: impl Fn(&str) -> bool) -> Option<u32> {
 
 #[test]
 fn a_video_is_sized_by_its_metadata_and_drawn_with_its_controls() {
+    let _serial = serial();
     if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
         return;
     }
@@ -147,6 +154,10 @@ fn a_video_is_sized_by_its_metadata_and_drawn_with_its_controls() {
     let mut opened = open(&dir, 1000.0, 800.0);
     let mut host = FakeHost::default();
     let bounds = Rect::new(0.0, 0.0, 1000.0, 800.0);
+    // Its player opens once its box is laid out (the first frame lays it out, the second opens it).
+    let mut list = DrawList::new();
+    opened.view.frame(&mut host, &mut list, bounds, 1.0).expect("a frame");
+    assert!(host.opened.is_empty(), "not laid out yet: not opened");
     let mut list = DrawList::new();
     opened.view.frame(&mut host, &mut list, bounds, 1.0).expect("a frame");
     assert_eq!(host.opened.len(), 1, "its player opened once");
@@ -180,6 +191,7 @@ fn a_video_is_sized_by_its_metadata_and_drawn_with_its_controls() {
 /// as the site's, another container never do.
 #[test]
 fn a_page_plays_only_a_file_of_its_site() {
+    let _serial = serial();
     if !fonts() {
         return;
     }
@@ -217,6 +229,7 @@ fn a_page_plays_only_a_file_of_its_site() {
 /// folder never reach the host's player; one of its folder does.
 #[test]
 fn a_forged_bundles_media_never_reaches_the_player() {
+    let _serial = serial();
     if !fonts() {
         return;
     }
@@ -249,6 +262,7 @@ fn a_forged_bundles_media_never_reaches_the_player() {
 /// E3: a page of a thousand videos opens no more players than the view may hold, near the view only.
 #[test]
 fn a_thousand_videos_open_at_most_sixteen_players() {
+    let _serial = serial();
     if !fonts() {
         return;
     }
@@ -264,6 +278,7 @@ fn a_thousand_videos_open_at_most_sixteen_players() {
 /// E3: the videos' pictures within the view's budget: a third 8K video is let go.
 #[test]
 fn the_videos_pictures_stay_within_the_views_budget() {
+    let _serial = serial();
     if !fonts() {
         return;
     }
@@ -282,6 +297,7 @@ fn the_videos_pictures_stay_within_the_views_budget() {
 /// the new one has a key of its own.
 #[test]
 fn a_video_let_go_gives_its_texture_back() {
+    let _serial = serial();
     if !fonts() {
         return;
     }
@@ -303,5 +319,49 @@ fn a_video_let_go_gives_its_texture_back() {
     opened.view.page.nodes[n].media = None;
     frames(&mut opened, &mut host, 2);
     assert_eq!(host.forgotten.len(), 2, "no longer a video: let go too");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// N2 (the counter-check): each iframe is a view of its own; thirty iframes of sixteen videos still open at most
+/// MAX_PLAYERS players in the process.
+#[test]
+fn iframes_of_videos_share_the_processs_cap() {
+    let _serial = serial();
+    if !fonts() {
+        return;
+    }
+    let frame = "<video src=clip.mp4 width=10 height=10></video>".repeat(16).replace('"', "&quot;");
+    let page = format!(
+        "<!doctype html><html><body style='margin:0'>{}</body></html>",
+        format!("<iframe srcdoc=\"{frame}\" style='width:300px;height:40px'></iframe>").repeat(30)
+    );
+    let dir = site("iframes", &page);
+    let mut opened = open(&dir, 1000.0, 800.0);
+    let mut host = FakeHost::default();
+    frames(&mut opened, &mut host, 6);
+    assert!(!host.opened.is_empty(), "the iframes' videos open (the cap, not the gate, holds them)");
+    assert!(host.opened.len() <= lilyframe_host::video::MAX_PLAYERS, "{} players for 30 iframes", host.opened.len());
+    assert!(lilyframe_host::video::players_open() <= lilyframe_host::video::MAX_PLAYERS);
+    drop(opened);
+    assert_eq!(lilyframe_host::video::players_open(), 0, "every place given back with its views");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// E3 (near_view): a video far down the page opens its player only once it is scrolled near the window.
+#[test]
+fn a_video_opens_when_it_comes_near_the_window() {
+    let _serial = serial();
+    if !fonts() {
+        return;
+    }
+    let page = "<!doctype html><html><body style='margin:0'><div style='height:6000px'></div><video id=v src=clip.mp4 width=40 height=30></video></body></html>";
+    let dir = site("near", page);
+    let mut opened = open(&dir, 1000.0, 800.0);
+    let mut host = FakeHost::default();
+    frames(&mut opened, &mut host, 3);
+    assert!(host.opened.is_empty(), "6000 px down: not opened ({:?})", host.opened);
+    opened.view.set_scroll_y(5200.0);
+    frames(&mut opened, &mut host, 3);
+    assert_eq!(host.opened.len(), 1, "scrolled near it: opened");
     std::fs::remove_dir_all(&dir).ok();
 }

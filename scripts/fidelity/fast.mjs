@@ -126,7 +126,7 @@ for (const p of pages) {
     const keep = argv.includes('--keep') || keepPages?.includes(p.name) ? path.join(p.cs, `flfast-${i}.bmp`) : '-';
     const key = `${p.suite}/${p.name}`;
     const cost = times[`${key}#${i}`] ?? 300 + size / 2000;
-    shots.push({ key, index: i, line: [key, i, p.bundle, y, pic(p.edge, 'edgegpu'), pic(p.cs, 'native'), keep].join('\t'), cost });
+    shots.push({ key, index: i, line: [key, i, p.bundle, y, pic(p.edge, 'edgegpu'), pic(p.cs, 'native'), keep, p.site].join('\t'), cost });
   });
 }
 shots.sort((a, b) => b.cost - a.cost);

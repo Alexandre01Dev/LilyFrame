@@ -1642,16 +1642,9 @@ impl View {
                 new_place.insert(*o, p);
             }
         }
-        let mut kept = HashMap::new();
-        for (o, v) in std::mem::take(&mut self.videos) {
-            match new_place.get(&o) {
-                Some(&p) => {
-                    kept.insert(p, v);
-                }
-                None => self.retired_videos.push(v),
-            }
-        }
+        let (kept, gone) = crate::video::rebase_videos(std::mem::take(&mut self.videos), &new_place);
         self.videos = kept;
+        self.retired_videos.extend(gone);
         // How the kept nodes sent again were drawn (their colours, transformation, lengths, font, group opacity): what
         // they move from over their transitions once restyled (as `adopted` does for a page compiled again).
         let drawn: HashMap<usize, (crate::motion::Values, Option<f64>)> = change
@@ -2563,8 +2556,6 @@ impl View {
         }
         // The folder a video may play from: the site's, or the bundle's (`frame_site`); none, none plays.
         let root = self.frame_site.as_ref().map(|s| s.root.clone());
-        let mut players = self.videos.values().filter(|v| v.playing()).count();
-        let mut bytes: u64 = self.videos.values().filter(|v| v.playing()).map(crate::video::Video::picture_bytes).sum();
         for i in 0..self.media_nodes.len() {
             let n = self.media_nodes[i];
             let Some(media) = self.page.nodes.get(n).and_then(|node| node.media.as_deref()) else { continue };
@@ -2572,38 +2563,37 @@ impl View {
                 continue;
             }
             if !self.videos.contains_key(&n) {
-                // A player for as many videos as the view may hold, near the view only (E3).
-                if players >= crate::video::MAX_PLAYERS || !self.near_view(n, crate::video::OPEN_DISTANCE) {
+                // Near the view only, and a place in the process's cap (E3, N2: the views and their iframes together).
+                if !self.near_view(n, crate::video::OPEN_DISTANCE) {
                     continue;
                 }
                 let player = match root.as_deref().map(|r| crate::video::playable(&media.address, r)) {
-                    Some(Ok(file)) => host.open_video(&file.to_string_lossy(), media.muted, media.looping, media.autoplay),
+                    Some(Ok(file)) => {
+                        let Some(slot) = crate::video::Slot::acquire() else { continue };
+                        host.open_video(&file.to_string_lossy(), media.muted, media.looping, media.autoplay).map(|p| (p, slot))
+                    }
                     Some(Err(why)) => {
                         eprintln!("video: {} not played: {why}", media.address);
                         None
                     }
                     None => None,
                 };
-                players += player.is_some() as usize;
-                self.videos.insert(n, crate::video::Video::new(player, &media.address));
+                let (player, slot) = player.map_or((None, None), |(p, s)| (Some(p), Some(s)));
+                self.videos.insert(n, crate::video::Video::new(player, &media.address, slot));
             }
             let Some(video) = self.videos.get_mut(&n) else { continue };
             if video.stalled() {
                 eprintln!("video: {} gave nothing in the time waited: let go", media.address);
                 video.close();
-                players -= 1;
                 continue;
             }
             if let Some(size) = video.metadata() {
-                // Its pictures within the view's budget, or it is let go.
-                let more = u64::from(size.0) * u64::from(size.1) * 4;
-                if bytes + more > crate::video::PICTURE_BUDGET {
-                    eprintln!("video: {} not played: its pictures would take the view past {} MB", media.address, crate::video::PICTURE_BUDGET >> 20);
+                // Its pictures within the process's budget, or it is let go.
+                if !video.reserve(u64::from(size.0) * u64::from(size.1) * 4) {
+                    eprintln!("video: {} not played: its pictures would take the process past {} MB", media.address, crate::video::PICTURE_BUDGET >> 20);
                     video.close();
-                    players -= 1;
                     continue;
                 }
-                bytes += more;
                 let media = media.clone();
                 let fields = crate::video::size_by_metadata(&mut self.page.nodes[n].style, &media, size);
                 if fields != 0 {
@@ -2617,9 +2607,10 @@ impl View {
         }
     }
 
-    /// Whether node `n`'s box is within `distance` of the view (above, below or beside it); a node not laid out yet is.
+    /// Whether node `n`'s box is within `distance` of the view (above, below or beside it). A node not laid out yet (the
+    /// page's first frame) or not shown is not: its player waits for its box.
     fn near_view(&self, n: usize, distance: f32) -> bool {
-        let Some(b) = self.doc.box_of(n) else { return true };
+        let Some(b) = self.doc.box_of(n) else { return false };
         let v = self.bounds;
         let (x, y) = (v.x + b.x as f32, v.y + b.y as f32 + self.shift(Some(n)));
         let (w, h) = (b.width as f32, b.height as f32);

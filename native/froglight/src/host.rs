@@ -170,6 +170,18 @@ impl<'a> EngineHost<'a> {
     }
 }
 
+/// The last step before the platform's player: `address` checked again (`video::local_file`: an absolute local MP4 or
+/// WebM file, not on a share), then given to `open` as the file it names; nothing else reaches `open`.
+pub fn open_checked<T>(address: &str, open: impl FnOnce(&str) -> Option<T>) -> Option<T> {
+    match lilyframe_host::video::local_file(address) {
+        Ok(file) => open(&file.to_string_lossy()),
+        Err(why) => {
+            eprintln!("video: {address} not opened: {why}");
+            None
+        }
+    }
+}
+
 impl Textures for EngineHost<'_> {
     fn texture(&mut self, key: &str, width: u32, height: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
         if let Some(&t) = self.textures.get(key) {
@@ -379,13 +391,7 @@ impl Host for EngineHost<'_> {
     fn open_video(&mut self, address: &str, muted: bool, looping: bool, autoplay: bool) -> Option<Box<dyn lilyframe_host::video::VideoPlayer>> {
         // The view gives a file it checked against its page's folder (`video::playable`); its form, its share and its
         // container checked again here, the last step before the platform's player (the video audit's E2, M3).
-        match lilyframe_host::video::local_file(address) {
-            Ok(file) => crate::media::open(&file.to_string_lossy(), muted, looping, autoplay),
-            Err(why) => {
-                eprintln!("video: {address} not opened: {why}");
-                None
-            }
-        }
+        open_checked(address, |file| crate::media::open(file, muted, looping, autoplay))
     }
 
     fn frame_texture(&mut self, node: usize, content: Rect, scale: f32) -> Option<ImageTexture> {
@@ -401,5 +407,44 @@ impl Host for EngineHost<'_> {
 
     fn frame_pointer(&mut self, node: usize, pointer: &lilyframe_host::Pointer) -> bool {
         self.webviews.as_mut().is_some_and(|w| w.pointer(node, pointer))
+    }
+}
+
+#[cfg(test)]
+mod open_checked_tests {
+    /// E2's re-check before the player (its mutant survived the audit's counter-check): only a local MP4 or WebM file
+    /// reaches the opener, as the file it names; a URL, a share, a device path, another container never do.
+    #[test]
+    fn only_a_checked_file_reaches_the_player() {
+        let dir = std::env::temp_dir().join(format!("froglight-open-checked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clip = dir.join("clip.mp4");
+        std::fs::write(&clip, b"\0\0\0\x18ftypisom\0\0\x02\0isomiso2").unwrap();
+        std::fs::write(dir.join("riff.mp4"), b"RIFF\0\0\0\x18ftypisomWAVEfmt ").unwrap();
+        let clip = clip.to_string_lossy().into_owned();
+        let mut given = Vec::new();
+        assert!(super::open_checked(&clip, |f| {
+            given.push(f.to_string());
+            Some(())
+        })
+        .is_some());
+        for refused in [
+            "http://127.0.0.1/clip.mp4".to_string(),
+            format!("file:///{}", clip.replace('\\', "/")),
+            r"\\127.0.0.1\D$\clip.mp4".into(),
+            format!(r"\\?\{clip}"),
+            "data:/../clip.mp4".into(),
+            dir.join("riff.mp4").to_string_lossy().into_owned(),
+            dir.join("missing.mp4").to_string_lossy().into_owned(),
+        ] {
+            assert!(super::open_checked(&refused, |f| {
+                given.push(f.to_string());
+                Some(())
+            })
+            .is_none(), "{refused}");
+        }
+        assert_eq!(given.len(), 1, "{given:?}");
+        assert!(given[0].ends_with("clip.mp4"));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

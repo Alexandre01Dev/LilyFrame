@@ -4,7 +4,8 @@
 //! spot: no process started per shot (3 s of start-up each), no PNG written and read again.
 //!
 //! The plan: one shot a line, tab-separated: name, shot number, bundle, scroll, Edge's picture, the C# host's picture
-//! (PNG or BMP; `-` for none), where to keep FrogLight's picture (`-`: not kept). Each shot prints a line:
+//! (PNG or BMP; `-` for none), where to keep FrogLight's picture (`-`: not kept), and optionally the page's site folder (its iframes' pages,
+//! as `--site`; never the folder the bundle names). Each shot prints a line:
 //! `RESULT name shot fl_vs_edge cs_vs_edge fl_vs_cs ms frames` (the share of pixels within 8 on every channel, in %), or
 //! `ERROR name shot why`. With `FROGLIGHT_BATCH_BOXES=1`, a line a node with a box-shadow:
 //! `BOX name shot node tag name x y width height` (its border box in the page).
@@ -26,6 +27,8 @@ struct Shot {
     edge: Option<String>,
     cs: Option<String>,
     keep: Option<String>,
+    /// The page's site folder, for its iframes (as `--site`): given by the plan, never taken from the bundle (C3).
+    site: Option<String>,
 }
 
 fn plan(path: &str) -> Result<Vec<Shot>, String> {
@@ -46,6 +49,7 @@ fn plan(path: &str) -> Result<Vec<Shot>, String> {
                 edge: opt(f[4]),
                 cs: opt(f[5]),
                 keep: opt(f[6]),
+                site: f.get(7).and_then(|s| opt(s)),
             })
         })
         .collect()
@@ -191,7 +195,7 @@ fn capture(
     if shot.scroll > 0.0 {
         view.set_scroll_y(shot.scroll);
     }
-    view.frame_site = crate::frame_site(None, "index.html", &shot.bundle, &opened.meta);
+    view.frame_site = crate::frame_site(shot.site.as_deref(), "index.html", &shot.bundle, &opened.meta);
     view.motion_virtual_clock = true;
     let soon = Duration::from_secs(1);
     loop {
