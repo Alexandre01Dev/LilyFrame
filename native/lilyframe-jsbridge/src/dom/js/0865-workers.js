@@ -89,7 +89,9 @@
     'EventTarget', 'ErrorEvent', 'CustomEvent', 'AbortController', 'AbortSignal', 'DOMException', 'XMLHttpRequest',
     'ReadableStream', 'WritableStream', 'TransformStream', 'BroadcastChannel', 'navigator', 'indexedDB', 'caches',
     'TextEncoderStream', 'TextDecoderStream', 'CompressionStream', 'DecompressionStream', 'FormData', 'ImageData',
-    'OffscreenCanvas', 'WebSocket', 'requestAnimationFrame', 'cancelAnimationFrame'];
+    'OffscreenCanvas', 'WebSocket', 'requestAnimationFrame', 'cancelAnimationFrame', 'IDBFactory', 'IDBDatabase',
+    'IDBTransaction', 'IDBRequest', 'IDBOpenDBRequest', 'IDBObjectStore', 'IDBIndex', 'IDBCursor', 'IDBCursorWithValue',
+    'IDBKeyRange', 'IDBVersionChangeEvent', 'DOMStringList'];
 
   // A script's text by its address: a blob: URL's own bytes, a file of the site through the host.
   function workerScriptText(href) {

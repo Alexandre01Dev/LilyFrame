@@ -356,7 +356,8 @@
   function getTheParent(target, event, path) {
     if (target === G) return null;
     const id = idOf(target);
-    if (id === undefined) return null;
+    // (IndexedDB's: a request's parent is its transaction, a transaction's its connection)
+    if (id === undefined) return idbParent(target);
     const kind = N.kind(id);
     if (kind === 9) return state(event).type === 'load' || id !== N.main() ? null : G;
     if (shadowRoots.has(id)) {
@@ -391,7 +392,8 @@
       let parent = getTheParent(target, event, path);
       while (parent) {
         relatedTarget = s.relatedTarget ? retarget(s.relatedTarget, parent) : null;
-        if (parent === G || (idOf(parent) !== undefined && shadowIncludingInclusiveAncestor(rootOf(target), idOf(parent)))) {
+        // (A parent that is no node, IndexedDB's transaction or connection, keeps the target as browsers do.)
+        if (parent === G || idOf(parent) === undefined || shadowIncludingInclusiveAncestor(rootOf(target), idOf(parent))) {
           if (isActivation && s.bubbles && !activationTarget && parent !== G && activationOf(idOf(parent))) activationTarget = parent;
           appendToPath(event, parent, null, relatedTarget, false, path);
         } else if (parent === relatedTarget) parent = null;

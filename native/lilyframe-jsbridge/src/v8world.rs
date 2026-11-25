@@ -919,6 +919,33 @@ fn set_shadow(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: 
     unsafe { dom::lfdom_set_shadow(dom_of(scope), host, root) };
 }
 
+/// IndexedDB (src/idb): idb(op, ArrayBuffer) -> ArrayBuffer, the request's and the response's bytes.
+fn idb(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let op = u(scope, &args, 0);
+    let request: Vec<u8> = match v8::Local::<v8::ArrayBuffer>::try_from(args.get(1)) {
+        Ok(buffer) => match buffer.data() {
+            // SAFETY: the buffer's bytes, alive through the call; copied before anything runs.
+            Some(p) if buffer.byte_length() > 0 => unsafe { std::slice::from_raw_parts(p.as_ptr() as *const u8, buffer.byte_length()) }.to_vec(),
+            _ => Vec::new(),
+        },
+        Err(_) => {
+            throw_error(scope, "idb(op, ArrayBuffer): not an ArrayBuffer");
+            return;
+        }
+    };
+    let w = dom_of(scope);
+    // SAFETY: the world's live DOM.
+    let out = unsafe { (*w).idb.call_out(op, &request) }.to_vec();
+    let buffer = v8::ArrayBuffer::new(scope, out.len());
+    if let Some(p) = buffer.data()
+        && !out.is_empty()
+    {
+        // SAFETY: a new buffer of exactly that length.
+        unsafe { std::ptr::copy_nonoverlapping(out.as_ptr(), p.as_ptr() as *mut u8, out.len()) };
+    }
+    rv.set(buffer.into());
+}
+
 /// Puts __dom on the current context's global object (the DOM's script takes it and deletes it).
 fn install_dom(scope: &mut v8::PinScope) {
     let object = v8::Object::new(scope);
@@ -937,7 +964,7 @@ fn install_dom(scope: &mut v8::PinScope) {
         "streamFree" => stream_free, "streamNoShadowHosts" => stream_no_shadow_hosts, "templateHost" => template_host,
         "parseDocument" => parse_document, "setQuirks" => set_quirks, "setHostId" => set_host_id, "hostId" => host_id,
         "byHostId" => by_host_id, "setRecording" => set_recording, "takeRecords" => take_records, "version" => version,
-        "elements" => elements);
+        "elements" => elements, "idb" => idb);
     let global = scope.get_current_context().global(scope);
     let k = utf8(scope, b"__dom");
     global.set(scope, k.into(), object.into());
@@ -1164,6 +1191,11 @@ pub unsafe fn lilyjs_bytecode_hits(_js: *mut Lfjs) -> u32 {
 }
 
 pub unsafe fn lilyjs_set_dom_bytecode(_js: *mut Lfjs, _data: *const u8, _length: usize) {}
+
+/// The world's native DOM (null for a world without it).
+pub unsafe fn lilyjs_dom(js: *mut Lfjs) -> *mut c_void {
+    unsafe { (*(js as *mut World)).dom as *mut c_void }
+}
 
 pub unsafe fn lilyjs_install_dom(js: *mut Lfjs, dom_world: *mut c_void) {
     let w = unsafe { &mut *(js as *mut World) };

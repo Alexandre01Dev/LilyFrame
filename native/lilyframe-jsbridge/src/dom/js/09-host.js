@@ -92,6 +92,7 @@
     ReadableStreamBYOBRequest, WritableStream, WritableStreamDefaultWriter, WritableStreamDefaultController, TransformStream,
     TransformStreamDefaultController, CountQueuingStrategy, ByteLengthQueuingStrategy, TextEncoderStream, TextDecoderStream,
     WebKitMutationObserver: MutationObserver,
+    ...idbGlobals,
   };
   for (const [name, value] of Object.entries(globals))
     Object.defineProperty(G, name, { value, writable: true, configurable: true, enumerable: false });
@@ -989,6 +990,7 @@
       const m = JSON.parse(text);
       const url = m.href || 'about:blank';
       mainState().url = url;
+      idbLoaded(url);
       sessionHistory.length = 0;
       sessionHistory.push({ url, state: null });
       historyIndex = 0;

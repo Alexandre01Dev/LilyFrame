@@ -1,0 +1,1272 @@
+//! IndexedDB through the bridge, as pages use it (no host code: the host only declares the storage capability):
+//! IndexedDB 3's behaviours (cases after the web-platform-tests' IndexedDB directory, named after its files),
+//! persistence, an interrupted write, the quota, and the security tests (origins, names aimed at the disk, damaged
+//! files, two processes, hostile values).
+
+use super::*;
+use std::collections::HashMap;
+use std::ffi::CString;
+use std::path::{Path, PathBuf};
+
+#[derive(Default)]
+struct Host {
+    console: Vec<String>,
+    /// what `script.load` answers (iframes' pages, workers' scripts)
+    files: HashMap<String, String>,
+}
+
+unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, op_length: usize, arg: *const c_char, arg_length: usize) -> c_int {
+    let state = unsafe { &mut *(user as *mut Host) };
+    let op = unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(op as *const u8, op_length)) }.into_owned();
+    let arg = unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(arg as *const u8, arg_length)) }.into_owned();
+    let answer = match op.as_str() {
+        "console" => {
+            state.console.push(arg);
+            None
+        }
+        "script.load" => state.files.get(&arg).cloned(),
+        _ => None,
+    };
+    if let Some(text) = answer {
+        unsafe { lfjs_result(js, text.as_ptr().cast(), text.len()) };
+    }
+    0
+}
+
+/// A page with the DOM, its storage capability declared as a host would.
+struct Page {
+    js: *mut Lfjs,
+    host: Box<Host>,
+    clock: f64,
+}
+
+const HARNESS: &str = r#"
+globalThis.__fails = []; globalThis.__done = false; globalThis.__out = '';
+globalThis.eq = (a, b, label) => { const x = JSON.stringify(a), y = JSON.stringify(b); if (x !== y) __fails.push(label + ': ' + x + ' !== ' + y); };
+globalThis.ok = (c, label) => { if (!c) __fails.push(label); };
+globalThis.throwsName = (fn, name, label) => { try { fn(); __fails.push(label + ': did not throw ' + name); } catch (e) { if (!e || e.name !== name) __fails.push(label + ': threw ' + (e && e.name) + ' (' + (e && e.message) + ') not ' + name); } };
+globalThis.rejectsName = async (p, name, label) => { try { await p; __fails.push(label + ': did not reject'); } catch (e) { if (!e || e.name !== name) __fails.push(label + ': rejected ' + (e && e.name) + ' (' + (e && e.message) + ') not ' + name); } };
+globalThis.req = (r) => new Promise((res, rej) => { r.addEventListener('success', () => res(r.result)); r.addEventListener('error', (e) => { e.preventDefault(); rej(r.error); }); });
+globalThis.done = (tx) => new Promise((res, rej) => { tx.addEventListener('complete', () => res('complete')); tx.addEventListener('abort', () => rej(tx.error || new DOMException('aborted', 'AbortError'))); });
+globalThis.openDb = (name, version, upgrade) => new Promise((res, rej) => {
+  const r = version === undefined ? indexedDB.open(name) : indexedDB.open(name, version);
+  r.onupgradeneeded = (e) => { if (upgrade) upgrade(r.result, r.transaction, e); };
+  r.onsuccess = () => res(r.result);
+  r.onerror = (e) => { e.preventDefault(); rej(r.error); };
+});
+globalThis.deleteDb = (name) => req(indexedDB.deleteDatabase(name));
+globalThis.tick = () => new Promise((r) => setTimeout(r, 0));
+globalThis.main = (fn) => setTimeout(() => { Promise.resolve().then(fn).then((v) => { __out = JSON.stringify(v === undefined ? __fails : v); __done = true; },
+  (e) => { __out = JSON.stringify(['FAIL ' + (e && e.name) + ': ' + (e && e.message) + ' ' + (e && e.stack)].concat(__fails)); __done = true; }); }, 0);
+"#;
+
+impl Page {
+    fn new(storage: Option<&str>, href: &str) -> Page {
+        Page::with(storage, href, "<!doctype html><title>t</title><body></body>", HashMap::new())
+    }
+
+    fn with(storage: Option<&str>, href: &str, html: &str, files: HashMap<String, String>) -> Page {
+        let mut host = Box::new(Host { files, ..Default::default() });
+        let user = (&mut *host) as *mut Host as *mut c_void;
+        let js = unsafe { lfjs_new(Some(self::host), user, 256 << 20, 1 << 20, LFJS_DOM) };
+        assert!(!js.is_null());
+        unsafe { lfjs_set_budget(js, 20_000) };
+        if let Some(s) = storage {
+            let name = CString::new("storage").unwrap();
+            assert_eq!(unsafe { lfjs_set_capability(js, name.as_ptr(), s.as_ptr().cast(), s.len()) }, 0, "{s}");
+        }
+        let mut page = Page { js, host, clock: 0.0 };
+        let load = format!(r#"{{"href":{},"html":{},"frameScripts":true}}"#, json_str(href), json_str(html));
+        page.call("__lily_load", &load);
+        page.call("__lily_run", "");
+        page.eval(HARNESS);
+        page
+    }
+
+    fn call(&mut self, name: &str, arg: &str) -> String {
+        let name = CString::new(name).unwrap();
+        let mut a = arg.as_bytes().to_vec();
+        a.push(0);
+        let status = unsafe { lfjs_call(self.js, name.as_ptr(), a.as_ptr().cast(), arg.len()) };
+        unsafe { lfjs_run_jobs(self.js) };
+        assert_eq!(status, LFJS_OK, "{}", self.error());
+        self.text()
+    }
+
+    fn eval(&mut self, code: &str) -> String {
+        let mut c = code.as_bytes().to_vec();
+        c.push(0);
+        let status = unsafe { lfjs_eval(self.js, c.as_ptr().cast(), code.len(), c"idb-test.js".as_ptr(), 0) };
+        unsafe { lfjs_run_jobs(self.js) };
+        assert_eq!(status, LFJS_OK, "{}", self.error());
+        self.text()
+    }
+
+    fn text(&self) -> String {
+        let mut n = 0usize;
+        let p = unsafe { lfjs_text(self.js, &mut n) };
+        unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(p as *const u8, n)) }.into_owned()
+    }
+
+    fn error(&self) -> String {
+        let mut n = 0usize;
+        let p = unsafe { lfjs_error(self.js, &mut n) };
+        unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(p as *const u8, n)) }.into_owned()
+    }
+
+    /// Runs an async body (`main(async () => { ... })`) on the event loop until it settles: what it returned (the
+    /// failed checks by default), as JSON.
+    fn run(&mut self, body: &str) -> String {
+        self.eval("__done = false; __out = ''; __fails = [];");
+        self.eval(&format!("main(async () => {{\n{body}\n}});"));
+        self.settle()
+    }
+
+    fn settle(&mut self) -> String {
+        for _ in 0..200_000 {
+            let next = self.call("__lily_pump", &self.clock.to_string());
+            if self.eval("__done") == "true" {
+                return self.eval("__out");
+            }
+            let due: f64 = next.trim().parse().unwrap_or(self.clock + 1.0);
+            self.clock = due.max(self.clock + 0.5);
+        }
+        panic!("the test did not settle; console: {:?}", self.host.console);
+    }
+
+    /// Runs a body that returns the failed checks, and asserts there are none.
+    fn check(&mut self, body: &str) {
+        let out = self.run(body);
+        assert_eq!(out, "[]", "console: {:?}", self.host.console);
+    }
+}
+
+impl Drop for Page {
+    fn drop(&mut self) {
+        unsafe { lfjs_free(self.js) };
+    }
+}
+
+fn json_str(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// A folder of its own for a test (removed at the end).
+struct TempDir(PathBuf);
+impl TempDir {
+    fn new(name: &str) -> TempDir {
+        let p = std::env::temp_dir().join(format!("lfidb-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        TempDir(p)
+    }
+    fn storage(&self, quota: u64) -> String {
+        format!(r#"{{"dir":{},"quota":{quota}}}"#, json_str(&self.0.to_string_lossy()))
+    }
+}
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn memory(quota: u64) -> String {
+    format!(r#"{{"memory":true,"quota":{quota}}}"#)
+}
+
+/// Every file under a folder (relative paths, sorted).
+fn files_under(root: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                out.push(p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+// ---- IndexedDB 3's behaviours. ----
+
+#[test]
+fn idbfactory_open_upgrade_success_and_versions() {
+    let mut p = Page::new(Some(&memory(1 << 20)), "https://open.example/");
+    p.check(
+        r#"
+        // idbfactory_open: upgradeneeded then success, versions, the transaction during the upgrade
+        const events = [];
+        const db = await new Promise((res, rej) => {
+          const r = indexedDB.open('db1', 3);
+          eq(r.readyState, 'pending', 'pending at first');
+          throwsName(() => r.result, 'InvalidStateError', 'result before done');
+          r.onupgradeneeded = (e) => {
+            events.push('upgradeneeded ' + e.oldVersion + ' ' + e.newVersion);
+            ok(e instanceof IDBVersionChangeEvent, 'an IDBVersionChangeEvent');
+            eq(r.transaction.mode, 'versionchange', 'upgrade mode');
+            eq(r.result.version, 3, 'the connection has the new version during upgrade');
+            r.result.createObjectStore('s');
+          };
+          r.onsuccess = () => { events.push('success'); eq(r.transaction, null, 'no transaction after'); res(r.result); };
+          r.onerror = () => rej(r.error);
+        });
+        eq(events, ['upgradeneeded 0 3', 'success'], 'event order');
+        eq(db.name, 'db1', 'name');
+        eq(db.version, 3, 'version');
+        eq([...db.objectStoreNames], ['s'], 'store names');
+        db.close();
+        // opening with no version: the current one, no upgrade
+        const again = await openDb('db1', undefined, () => __fails.push('no upgrade expected'));
+        eq(again.version, 3, 'current version');
+        again.close();
+        // a lower version: VersionError
+        await rejectsName(openDb('db1', 2), 'VersionError', 'lower version');
+        // version 0 and invalid versions: TypeError at once
+        throwsName(() => indexedDB.open('db1', 0), 'TypeError', 'version 0');
+        throwsName(() => indexedDB.open('db1', -1), 'TypeError', 'version -1');
+        throwsName(() => indexedDB.open('db1', NaN), 'TypeError', 'version NaN');
+        // a new database without a version: 1
+        const fresh = await openDb('db2', undefined, (db, tx, e) => eq([e.oldVersion, e.newVersion], [0, 1], 'default version 1'));
+        eq(fresh.version, 1, 'fresh version');
+        fresh.close();
+        const list = await indexedDB.databases();
+        eq(list.map((d) => d.name + '@' + d.version), ['db1@3', 'db2@1'], 'databases()');
+        // deleteDatabase: success with oldVersion, newVersion null
+        const d = await new Promise((res) => { const r = indexedDB.deleteDatabase('db2'); r.onsuccess = (e) => res([e.oldVersion, e.newVersion, r.result]); });
+        eq(d, [1, null, null], 'deleteDatabase event');
+        eq((await indexedDB.databases()).map((x) => x.name), ['db1'], 'deleted');
+        const none = await new Promise((res) => { const r = indexedDB.deleteDatabase('never'); r.onsuccess = (e) => res(e.oldVersion); });
+        eq(none, 0, 'deleting a database that does not exist');
+        "#,
+    );
+}
+
+#[test]
+fn idbobjectstore_put_add_get_delete_count_clear_and_keys() {
+    let mut p = Page::new(Some(&memory(4 << 20)), "https://store.example/");
+    p.check(
+        r#"
+        const db = await openDb('d', 1, (db) => {
+          db.createObjectStore('out');
+          const inl = db.createObjectStore('inline', { keyPath: 'id' });
+          eq(inl.keyPath, 'id', 'keyPath');
+          eq(inl.autoIncrement, false, 'autoIncrement');
+          const auto = db.createObjectStore('auto', { autoIncrement: true });
+          db.createObjectStore('autoInline', { keyPath: 'a.b', autoIncrement: true });
+          db.createObjectStore('compound', { keyPath: ['x', 'y'] });
+          throwsName(() => db.createObjectStore('out'), 'ConstraintError', 'duplicate store');
+          throwsName(() => db.createObjectStore('bad', { keyPath: 'not valid' }), 'SyntaxError', 'bad key path');
+          throwsName(() => db.createObjectStore('bad2', { keyPath: '', autoIncrement: true }), 'InvalidAccessError', 'empty key path + autoIncrement');
+          throwsName(() => db.createObjectStore('bad3', { keyPath: ['a'], autoIncrement: true }), 'InvalidAccessError', 'array key path + autoIncrement');
+        });
+        let tx = db.transaction(['out', 'inline', 'auto', 'autoInline', 'compound'], 'readwrite');
+        const out = tx.objectStore('out'), inl = tx.objectStore('inline'), auto = tx.objectStore('auto');
+        ok(tx.objectStore('out') === out, 'same IDBObjectStore object');
+        eq(await req(out.put('one', 1)), 1, 'put returns the key');
+        eq(await req(out.add({ v: 2 }, 'two')), 'two', 'add string key');
+        await rejectsName(req(out.add('again', 1)), 'ConstraintError', 'add over an existing key');
+        throwsName(() => out.put('x'), 'DataError', 'out-of-line without key');
+        throwsName(() => inl.put({ id: 1 }, 1), 'DataError', 'in-line with key');
+        throwsName(() => inl.put({ noid: 1 }), 'DataError', 'in-line key missing');
+        throwsName(() => inl.put({ id: {} }), 'DataError', 'in-line key invalid');
+        throwsName(() => out.put('x', {}), 'DataError', 'invalid key');
+        throwsName(() => out.put('x', NaN), 'DataError', 'NaN key');
+        eq(await req(inl.put({ id: 5, n: 'five' })), 5, 'in-line put');
+        eq(await req(auto.add('a')), 1, 'generated 1');
+        eq(await req(auto.add('b')), 2, 'generated 2');
+        eq(await req(auto.put('c', 10)), 10, 'explicit 10');
+        eq(await req(auto.add('d')), 11, 'generator after 10');
+        eq(await req(auto.put('e', 3.5)), 3.5, 'explicit 3.5 does not move it');
+        eq(await req(auto.add('f')), 12, 'still 12');
+        const ai = tx.objectStore('autoInline');
+        const k = await req(ai.add({ v: 1 }));
+        eq(k, 1, 'injected key');
+        eq(await req(ai.get(1)), { v: 1, a: { b: 1 } }, 'the key injected into the value');
+        throwsName(() => ai.add({ a: 5 }), 'DataError', 'cannot inject into a number');
+        eq(await req(tx.objectStore('compound').put({ x: 1, y: 'b' })), [1, 'b'], 'compound key');
+        eq(await req(out.get(1)), 'one', 'get');
+        eq(await req(out.get(99)), undefined, 'get missing');
+        eq(await req(out.getKey(IDBKeyRange.lowerBound(1, true))), 'two', 'getKey on a range');
+        eq(await req(out.count()), 2, 'count');
+        eq(await req(auto.count(IDBKeyRange.bound(2, 11))), 4, 'count range');
+        eq(await req(auto.getAll()), ['a', 'b', 'e', 'c', 'd', 'f'], 'getAll in key order');
+        eq(await req(auto.getAll(null, 2)), ['a', 'b'], 'getAll with count');
+        eq(await req(auto.getAllKeys(IDBKeyRange.upperBound(10, true))), [1, 2, 3.5], 'getAllKeys');
+        eq(await req(auto.delete(IDBKeyRange.bound(2, 10))), undefined, 'delete range');
+        eq(await req(auto.getAllKeys()), [1, 11, 12], 'after delete range');
+        throwsName(() => out.delete(), 'TypeError', 'delete needs an argument');
+        throwsName(() => out.get(null), 'DataError', 'get(null)');
+        await req(out.clear());
+        eq(await req(out.count()), 0, 'cleared');
+        await done(tx);
+        // readonly
+        tx = db.transaction('out');
+        eq(tx.mode, 'readonly', 'default mode');
+        eq(tx.durability, 'default', 'default durability');
+        throwsName(() => tx.objectStore('out').put(1, 1), 'ReadOnlyError', 'put in readonly');
+        throwsName(() => tx.objectStore('nope'), 'NotFoundError', 'unknown store');
+        throwsName(() => db.transaction('nope'), 'NotFoundError', 'unknown store in scope');
+        throwsName(() => db.transaction([]), 'InvalidAccessError', 'empty scope');
+        throwsName(() => db.transaction('out', 'versionchange'), 'TypeError', 'bad mode');
+        eq(db.transaction('out', 'readwrite', { durability: 'strict' }).durability, 'strict', 'durability');
+        await done(tx);
+        db.close();
+        throwsName(() => db.transaction('out'), 'InvalidStateError', 'closed connection');
+        "#,
+    );
+}
+
+#[test]
+fn key_comparison_ranges_and_values() {
+    let mut p = Page::new(Some(&memory(4 << 20)), "https://keys.example/");
+    p.check(
+        r#"
+        // idbfactory_cmp: number < date < string < binary < array
+        const keys = [-Infinity, -1, 0, 1e-300, 1, Infinity, new Date(-5), new Date(0), '', '\u0000', 'A', 'a', 'ab', '\uD800', '\uE000', '\uFFFF',
+          new ArrayBuffer(0), new Uint8Array([0]).buffer, new Uint8Array([255]), [], [1], [1, 2], ['a'], [[]]];
+        for (let i = 0; i < keys.length; i++) for (let j = 0; j < keys.length; j++)
+          eq(indexedDB.cmp(keys[i], keys[j]), Math.sign(i - j), 'cmp ' + i + ' ' + j);
+        eq(indexedDB.cmp(-0, 0), 0, '-0 is 0');
+        throwsName(() => indexedDB.cmp(NaN, 1), 'DataError', 'NaN');
+        throwsName(() => indexedDB.cmp({}, 1), 'DataError', 'object');
+        throwsName(() => indexedDB.cmp(null, 1), 'DataError', 'null');
+        throwsName(() => indexedDB.cmp(new Date(NaN), 1), 'DataError', 'invalid date');
+        const a = [1]; a.push(a);
+        throwsName(() => indexedDB.cmp(a, 1), 'DataError', 'cyclic array');
+        const shared = [1];
+        throwsName(() => indexedDB.cmp([shared, shared], 1), 'DataError', 'an array met twice (the spec keeps seen)');
+        throwsName(() => indexedDB.cmp([1, , 3], 1), 'DataError', 'a hole');
+        throwsName(() => indexedDB.cmp(1), 'TypeError', 'one argument');
+        // idbkeyrange
+        const r = IDBKeyRange.bound(1, 5, true, false);
+        eq([r.lower, r.upper, r.lowerOpen, r.upperOpen], [1, 5, true, false], 'bound');
+        ok(r.includes(5) && !r.includes(1) && r.includes(3), 'includes');
+        eq(IDBKeyRange.only('x').lower, 'x', 'only');
+        eq(IDBKeyRange.lowerBound(2).upper, undefined, 'lowerBound');
+        eq(IDBKeyRange.upperBound(2, true).upperOpen, true, 'upperBound');
+        throwsName(() => IDBKeyRange.bound(5, 1), 'DataError', 'lower > upper');
+        throwsName(() => IDBKeyRange.bound(1, 1, true, false), 'DataError', 'empty open range');
+        throwsName(() => IDBKeyRange.only({}), 'DataError', 'only invalid');
+        throwsName(() => new IDBKeyRange(), 'TypeError', 'no constructor');
+        ok(IDBKeyRange.only(new Date(7)).lower instanceof Date, 'date key back as a Date');
+        ok(IDBKeyRange.only(new Uint8Array([1, 2])).lower instanceof ArrayBuffer, 'binary key back as an ArrayBuffer');
+        eq(Object.prototype.toString.call(IDBKeyRange.only(1)), '[object IDBKeyRange]', 'toStringTag');
+        // keys stored and read back in order, of every type
+        const db = await openDb('k', 1, (db) => db.createObjectStore('s'));
+        const tx = db.transaction('s', 'readwrite');
+        const s = tx.objectStore('s');
+        const shuffled = keys.slice().reverse();
+        for (const k of shuffled) s.put(String(indexedDB.cmp(k, k)), k);
+        const back = await req(s.getAllKeys());
+        eq(back.length, keys.length, 'all keys');
+        for (let i = 0; i < keys.length; i++) eq(indexedDB.cmp(back[i], keys[i]), 0, 'key ' + i + ' in order');
+        await done(tx);
+        db.close();
+        "#,
+    );
+}
+
+#[test]
+fn structured_clone_values_round_trip() {
+    let mut p = Page::new(Some(&memory(4 << 20)), "https://values.example/");
+    p.check(
+        r#"
+        const db = await openDb('v', 1, (db) => db.createObjectStore('s'));
+        const buffer = new ArrayBuffer(8);
+        const view1 = new Uint8Array(buffer, 2, 4), view2 = new DataView(buffer);
+        view1.set([1, 2, 3, 4]);
+        const cyclic = { name: 'c' }; cyclic.self = cyclic;
+        const sparse = []; sparse[5] = 'five'; sparse.extra = 'x';
+        const values = {
+          number: -0, nan: NaN, str: 'lone \uD800 surrogate é', big: 12345678901234567890n, bool: new Boolean(false), numObj: new Number(3),
+          strObj: new String('s'), date: new Date(1234), re: /a+b/gi, buffer, view1, view2, f64: new Float64Array([1.5, -2]),
+          map: new Map([[1, 'a'], [{ k: 1 }, [2]]]), set: new Set(['x', 1]), blob: new Blob(['hello'], { type: 'text/plain' }),
+          file: new File(['abc'], 'a.txt', { type: 'text/x', lastModified: 99 }), err: new RangeError('bad'), cyclic, sparse,
+          nested: { a: [1, { b: [2, [3]] }] }, undef: undefined, nul: null, dom: new DOMException('m', 'DataError'),
+        };
+        let tx = db.transaction('s', 'readwrite');
+        tx.objectStore('s').put(values, 'all');
+        await done(tx);
+        tx = db.transaction('s');
+        const v = await req(tx.objectStore('s').get('all'));
+        ok(Object.is(v.number, -0), '-0 kept');
+        ok(Number.isNaN(v.nan), 'NaN kept');
+        eq(v.str, values.str, 'string with a lone surrogate');
+        eq(typeof v.big === 'bigint' && v.big === values.big, true, 'bigint');
+        ok(v.bool instanceof Boolean && v.bool.valueOf() === false, 'Boolean object');
+        ok(v.numObj instanceof Number && +v.numObj === 3, 'Number object');
+        ok(v.strObj instanceof String && String(v.strObj) === 's', 'String object');
+        ok(v.date instanceof Date && v.date.getTime() === 1234, 'Date');
+        ok(v.re instanceof RegExp && v.re.source === 'a+b' && v.re.flags === 'gi', 'RegExp');
+        ok(v.view1.buffer === v.buffer && v.view2.buffer === v.buffer, 'views share their buffer');
+        eq([...v.view1], [1, 2, 3, 4], 'view contents');
+        eq([v.view1.byteOffset, v.view1.length], [2, 4], 'view window');
+        ok(v.view2 instanceof DataView && v.view2.getUint8(3) === 2, 'DataView');
+        ok(v.f64 instanceof Float64Array && v.f64[1] === -2, 'Float64Array');
+        ok(v.map instanceof Map && v.map.get(1) === 'a' && v.map.size === 2, 'Map');
+        ok(v.set instanceof Set && v.set.has('x') && v.set.has(1), 'Set');
+        ok(v.blob instanceof Blob && v.blob.type === 'text/plain' && v.blob.size === 5, 'Blob');
+        eq(await v.blob.text(), 'hello', 'Blob bytes');
+        ok(v.file instanceof File && v.file.name === 'a.txt' && v.file.lastModified === 99 && v.file.type === 'text/x', 'File');
+        eq(await v.file.text(), 'abc', 'File bytes');
+        ok(v.err instanceof RangeError && v.err.message === 'bad', 'Error');
+        ok(v.cyclic.self === v.cyclic, 'cycle kept');
+        eq(v.sparse.length, 6, 'sparse length');
+        ok(!(0 in v.sparse) && v.sparse[5] === 'five' && v.sparse.extra === 'x', 'sparse array and its extra property');
+        eq(v.nested, values.nested, 'nested');
+        ok('undef' in v && v.undef === undefined && v.nul === null, 'undefined and null');
+        ok(v.dom instanceof DOMException && v.dom.name === 'DataError', 'DOMException');
+        // a value read twice: two clones
+        const w = await req(tx.objectStore('s').get('all'));
+        ok(w !== v && w.cyclic !== v.cyclic, 'each read is a new clone');
+        db.close();
+        "#,
+    );
+}
+
+#[test]
+fn hostile_values_throw_cleanly() {
+    let mut p = Page::new(Some(&memory(64 << 20)), "https://hostile.example/");
+    p.check(
+        r#"
+        const db = await openDb('h', 1, (db) => db.createObjectStore('s'));
+        const tx = db.transaction('s', 'readwrite');
+        const s = tx.objectStore('s');
+        // a getter that throws: its own exception, nothing stored
+        const boom = { get x() { throw new RangeError('getter'); } };
+        throwsName(() => s.put(boom, 1), 'RangeError', 'getter that throws');
+        // a getter cannot place a request meanwhile: the transaction is inactive during the clone
+        let inner = null;
+        s.put({ get x() { try { s.put(1, 2); } catch (e) { inner = e.name; } return 1; } }, 3);
+        eq(inner, 'TransactionInactiveError', 'inactive during the clone');
+        throwsName(() => s.put(() => 1, 1), 'DataCloneError', 'a function');
+        throwsName(() => s.put({ f() {} }, 1), 'DataCloneError', 'a method');
+        throwsName(() => s.put(Symbol('x'), 1), 'DataCloneError', 'a symbol');
+        throwsName(() => s.put(document.body, 1), 'DataCloneError', 'a DOM node');
+        throwsName(() => s.put(new WeakMap(), 1), 'DataCloneError', 'a WeakMap');
+        // cycles, and a huge sparse array (its length, not its holes)
+        const a = []; a[0] = a;
+        await req(s.put(a, 'cycle'));
+        const huge = []; huge.length = 4294967295; huge[7] = 'x';
+        await req(s.put(huge, 'huge'));
+        const back = await req(s.get('huge'));
+        eq([back.length, back[7], Object.keys(back).length], [4294967295, 'x', 1], 'huge sparse array');
+        const c = await req(s.get('cycle'));
+        ok(c[0] === c, 'cycle');
+        // deep nesting: an error, not a crash
+        let deep = {}; for (let i = 0; i < 100000; i++) deep = { d: deep };
+        let deepError = null;
+        try { s.put(deep, 'deep'); } catch (e) { deepError = e; }
+        ok(deepError !== null, 'a very deep value throws');
+        await done(tx);
+        db.close();
+        "#,
+    );
+}
+
+#[test]
+fn indexes_unique_multientry_and_index_reads() {
+    let mut p = Page::new(Some(&memory(4 << 20)), "https://index.example/");
+    p.check(
+        r#"
+        const db = await openDb('i', 1, (db, tx) => {
+          const s = db.createObjectStore('people', { keyPath: 'id' });
+          s.put({ id: 1, name: 'b', tags: ['x', 'y', 'x'], email: 'one@x' });
+          s.put({ id: 2, name: 'a', tags: 'z', email: 'two@x' });
+          s.put({ id: 3, name: 'b', tags: [], email: 'three@x' });
+          s.put({ id: 4, tags: [{}, 'w'], email: 'four@x' });
+          const byName = s.createIndex('byName', 'name');
+          eq([byName.name, byName.keyPath, byName.unique, byName.multiEntry], ['byName', 'name', false, false], 'index attributes');
+          s.createIndex('byTag', 'tags', { multiEntry: true });
+          s.createIndex('byEmail', 'email', { unique: true });
+          s.createIndex('byBoth', ['name', 'id']);
+          throwsName(() => s.createIndex('byName', 'x'), 'ConstraintError', 'duplicate index');
+          throwsName(() => s.createIndex('bad', 'a..b'), 'SyntaxError', 'bad key path');
+          throwsName(() => s.createIndex('bad', ['a'], { multiEntry: true }), 'InvalidAccessError', 'multiEntry with an array path');
+          eq([...s.indexNames], ['byBoth', 'byEmail', 'byName', 'byTag'], 'indexNames sorted');
+        });
+        const tx = db.transaction('people', 'readwrite');
+        const s = tx.objectStore('people');
+        const byName = s.index('byName'), byTag = s.index('byTag');
+        ok(s.index('byName') === byName, 'same IDBIndex');
+        eq(await req(byName.getAllKeys()), [2, 1, 3], 'index order: key then primary key');
+        eq(await req(byName.count('b')), 2, 'count in index');
+        eq((await req(byName.get('b'))).id, 1, 'get first of a key');
+        eq(await req(byName.getKey('a')), 2, 'getKey gives the primary key');
+        eq((await req(byName.getAll('b'))).map((x) => x.id), [1, 3], 'getAll in index');
+        eq(await req(byTag.getAllKeys()), [4, 1, 1, 2], 'multiEntry: w, x, y, z; the object is skipped');
+        eq(await req(byTag.count()), 4, 'multiEntry entries');
+        eq(await req(s.index('byBoth').getAllKeys(IDBKeyRange.lowerBound(['b']))), [1, 3], 'compound index');
+        await rejectsName(req(s.put({ id: 9, email: 'one@x' })), 'ConstraintError', 'unique index');
+        // after the error was prevented, the transaction goes on
+        eq(await req(s.put({ id: 1, name: 'c', tags: ['q'], email: 'one@x' })), 1, 'overwrite with the same unique key');
+        eq(await req(byName.getAllKeys()), [2, 3, 1], 'index follows the overwrite');
+        eq(await req(byTag.getAllKeys('x')), [], 'old multiEntry keys gone');
+        await req(s.delete(3));
+        eq(await req(byName.getAllKeys()), [2, 1], 'index follows the delete');
+        await done(tx);
+        db.close();
+        // a unique index created over duplicates aborts the upgrade with ConstraintError
+        const r = indexedDB.open('i', 2);
+        r.onupgradeneeded = () => {
+          const s = r.transaction.objectStore('people');
+          s.put({ id: 10, name: 'dup' });
+          s.put({ id: 11, name: 'dup' });
+          r.result.createObjectStore('later');
+          s.createIndex('u', 'name', { unique: true });
+        };
+        const err = await new Promise((res) => { r.onerror = (e) => { e.preventDefault(); res(r.error.name); }; r.onsuccess = () => res('success'); });
+        eq(err, 'AbortError', 'the upgrade aborted');
+        const again = await openDb('i');
+        eq(again.version, 1, 'version reverted');
+        eq([...again.objectStoreNames], ['people'], 'store created in the aborted upgrade is gone');
+        again.close();
+        "#,
+    );
+}
+
+#[test]
+fn cursors_directions_continue_advance_update_delete() {
+    let mut p = Page::new(Some(&memory(4 << 20)), "https://cursor.example/");
+    p.check(
+        r#"
+        const db = await openDb('c', 1, (db) => {
+          const s = db.createObjectStore('s');
+          for (const [k, v] of [[1, 'a'], [2, 'b'], [3, 'b'], [4, 'c'], [5, 'c'], [6, 'd']]) s.put({ v }, k);
+          s.createIndex('v', 'v');
+        });
+        const walk = (source, range, dir, keyOnly) => new Promise((res, rej) => {
+          const seen = [];
+          const r = keyOnly ? source.openKeyCursor(range, dir) : source.openCursor(range, dir);
+          r.onsuccess = () => { const c = r.result; if (!c) return res(seen); seen.push(c.key + ':' + c.primaryKey + (keyOnly ? '' : ':' + c.value.v)); c.continue(); };
+          r.onerror = () => rej(r.error);
+        });
+        let tx = db.transaction('s', 'readwrite');
+        const s = tx.objectStore('s'), ix = s.index('v');
+        eq(await walk(s, null, 'next'), ['1:1:a', '2:2:b', '3:3:b', '4:4:c', '5:5:c', '6:6:d'], 'store next');
+        eq(await walk(s, IDBKeyRange.bound(2, 5, false, true), 'prev'), ['4:4:c', '3:3:b', '2:2:b'], 'store prev in a range');
+        eq(await walk(ix, null, 'nextunique', true), ['a:1', 'b:2', 'c:4', 'd:6'], 'index nextunique');
+        eq(await walk(ix, null, 'prevunique', true), ['d:6', 'c:4', 'b:2', 'a:1'], 'index prevunique: the first of each key');
+        eq(await walk(ix, 'c', 'prev'), ['c:5:c', 'c:4:c'], 'index prev of one key');
+        throwsName(() => s.openCursor(null, 'sideways'), 'TypeError', 'bad direction');
+        // continue(key), advance, continuePrimaryKey
+        const steps = await new Promise((res) => {
+          const out = [];
+          const r = ix.openCursor();
+          let n = 0;
+          r.onsuccess = () => {
+            const c = r.result;
+            if (!c) return res(out);
+            out.push(c.primaryKey);
+            n++;
+            if (n === 1) { throwsName(() => c.continue('a'), 'DataError', 'continue to a key not after'); c.continue('c'); }
+            else if (n === 2) { throwsName(() => c.continuePrimaryKey('c', 4), 'DataError', 'continuePrimaryKey not after'); c.continuePrimaryKey('c', 5); }
+            else if (n === 3) c.advance(1);
+            else if (n === 4) { throwsName(() => c.advance(0), 'TypeError', 'advance(0)'); c.continue(); }
+            throwsName(() => c.continue(), 'InvalidStateError', 'continue while iterating');
+          };
+        });
+        eq(steps, [1, 4, 5, 6], 'continue(key), continuePrimaryKey, advance');
+        await new Promise((res) => {
+          const r = s.openCursor();
+          r.onsuccess = () => {
+            throwsName(() => r.result.continuePrimaryKey(1, 1), 'InvalidAccessError', 'continuePrimaryKey on a store cursor');
+            const u = ix.openCursor(null, 'nextunique');
+            u.onsuccess = () => { throwsName(() => u.result.continuePrimaryKey('a', 1), 'InvalidAccessError', 'continuePrimaryKey on a unique direction'); res(); };
+          };
+        });
+        // update and delete through a cursor
+        await new Promise((res) => {
+          const r = s.openCursor();
+          r.onsuccess = () => {
+            const c = r.result;
+            if (!c) return res();
+            if (c.key === 2) c.update({ v: 'B' });
+            if (c.key === 3) c.delete();
+            c.continue();
+          };
+        });
+        eq(await req(s.getAll()), [{ v: 'a' }, { v: 'B' }, { v: 'c' }, { v: 'c' }, { v: 'd' }], 'after update and delete');
+        // a key cursor cannot update; the cursor's request is the same object each step
+        await new Promise((res) => {
+          const r = s.openKeyCursor();
+          let first = null;
+          r.onsuccess = () => {
+            const c = r.result;
+            if (!c) return res();
+            if (!first) first = c.request;
+            ok(c.request === r && first === r, 'the same request');
+            ok(!('value' in c), 'no value on a key cursor');
+            throwsName(() => c.update(1), 'InvalidStateError', 'key cursor update');
+            throwsName(() => c.delete(), 'InvalidStateError', 'key cursor delete');
+            c.continue();
+          };
+        });
+        await done(tx);
+        db.close();
+        "#,
+    );
+}
+
+#[test]
+fn transaction_lifetime_events_commit_and_abort() {
+    let mut p = Page::new(Some(&memory(4 << 20)), "https://tx.example/");
+    p.check(
+        r#"
+        const db = await openDb('t', 1, (db) => db.createObjectStore('s', { autoIncrement: true }));
+        // inactive after its task: TransactionInactiveError
+        const tx1 = db.transaction('s', 'readwrite');
+        const s1 = tx1.objectStore('s');
+        await tick();
+        throwsName(() => s1.put(1), 'TransactionInactiveError', 'inactive in another task');
+        throwsName(() => tx1.objectStore('s'), 'InvalidStateError', 'objectStore() of a finished transaction');
+        // a promise's reaction after a request's success: still active (the microtasks run after each event)
+        const tx2 = db.transaction('s', 'readwrite');
+        const s2 = tx2.objectStore('s');
+        const k1 = await req(s2.add('x'));
+        const k2 = await req(s2.add('y'));
+        eq([k1, k2], [1, 2], 'chained requests in await');
+        eq(await done(tx2), 'complete', 'auto-commit');
+        // events: success at the request; error bubbles request -> transaction -> database; complete does not bubble
+        const order = [];
+        const tx3 = db.transaction('s', 'readwrite');
+        db.onerror = (e) => order.push('db error ' + e.target.constructor.name);
+        tx3.onerror = (e) => order.push('tx error ' + (e.target === r3));
+        tx3.oncomplete = () => order.push('complete');
+        db.addEventListener('complete', () => order.push('db complete (wrong)'));
+        const r3 = tx3.objectStore('s').add('z', 1);
+        r3.onerror = (e) => { order.push('request error ' + r3.error.name); e.preventDefault(); };
+        tx3.objectStore('s').add('w', 7).onsuccess = () => order.push('success');
+        await new Promise((res) => { tx3.addEventListener('complete', res); });
+        eq(order, ['request error ConstraintError', 'tx error true', 'db error IDBRequest', 'success', 'complete'], 'event path and order');
+        db.onerror = null;
+        // an error not prevented aborts the transaction with it; pending requests fail with AbortError
+        const tx4 = db.transaction('s', 'readwrite');
+        const s4 = tx4.objectStore('s');
+        const bad = s4.add('dup', 1);
+        bad.onerror = () => {};
+        const later = s4.put('later', 50);
+        const laterError = new Promise((res) => { later.onerror = (e) => { e.preventDefault(); res(later.error.name); }; later.onsuccess = () => res('success'); });
+        eq(await laterError, 'AbortError', 'a request after the error is aborted');
+        await rejectsName(done(tx4), 'ConstraintError', 'aborted with the request error');
+        eq(tx4.error.name, 'ConstraintError', 'transaction error');
+        let tx = db.transaction('s');
+        eq(await req(tx.objectStore('s').get(50)), undefined, 'nothing of the aborted transaction stayed');
+        // abort(): pending requests get AbortError; the key generator reverts (transaction-abort-generator-revert)
+        tx = db.transaction('s', 'readwrite');
+        const s5 = tx.objectStore('s');
+        eq(await req(s5.add('gen')), 8, 'generated after the explicit 7');
+        const p1 = s5.add('gen2');
+        const p1e = new Promise((res) => { p1.onerror = (e) => { e.preventDefault(); res(p1.error.name); }; p1.onsuccess = () => res('success'); });
+        tx.abort();
+        throwsName(() => tx.abort(), 'InvalidStateError', 'abort twice');
+        eq(await p1e, 'AbortError', 'pending request aborted');
+        await rejectsName(done(tx), 'AbortError', 'abort event');
+        tx = db.transaction('s', 'readwrite');
+        eq(await req(tx.objectStore('s').add('after')), 8, 'generator went back');
+        await done(tx);
+        // commit(): no more requests; complete
+        tx = db.transaction('s', 'readwrite');
+        tx.objectStore('s').put('c', 100);
+        tx.commit();
+        throwsName(() => tx.objectStore('s').put('d', 101), 'TransactionInactiveError', 'after commit()');
+        throwsName(() => tx.commit(), 'InvalidStateError', 'commit twice');
+        eq(await done(tx), 'complete', 'commit completes');
+        throwsName(() => tx.objectStore('s'), 'InvalidStateError', 'objectStore after finish');
+        // an exception in a success handler aborts the transaction
+        tx = db.transaction('s', 'readwrite');
+        const thrower = tx.objectStore('s').put('t', 200);
+        thrower.onsuccess = () => { throw new Error('handler'); };
+        const swallow = (e) => e.preventDefault();
+        window.addEventListener('error', swallow);
+        await rejectsName(done(tx), 'AbortError', 'exception in a handler aborts');
+        window.removeEventListener('error', swallow);
+        tx = db.transaction('s');
+        eq(await req(tx.objectStore('s').get(200)), undefined, 'its write undone');
+        db.close();
+        "#,
+    );
+}
+
+#[test]
+fn versionchange_blocked_close_and_upgrade_rules() {
+    let mut p = Page::new(Some(&memory(4 << 20)), "https://vc.example/");
+    p.check(
+        r#"
+        const a = await openDb('vc', 1, (db) => db.createObjectStore('s'));
+        const b = await openDb('vc');
+        const log = [];
+        a.onversionchange = (e) => { log.push('a versionchange ' + e.oldVersion + '>' + e.newVersion); };
+        b.onversionchange = (e) => { log.push('b versionchange'); b.close(); };
+        const r = indexedDB.open('vc', 2);
+        r.onblocked = (e) => { log.push('blocked ' + e.oldVersion + '>' + e.newVersion); setTimeout(() => { a.close(); log.push('a closed'); }, 5); };
+        r.onupgradeneeded = (e) => {
+          log.push('upgrade');
+          const db = r.result;
+          throwsName(() => db.transaction('s'), 'InvalidStateError', 'no transaction during an upgrade');
+          db.createObjectStore('t');
+          const st = r.transaction.objectStore('s');
+          st.name = 'renamed';
+          eq([...db.objectStoreNames], ['renamed', 't'], 'renamed in the upgrade');
+          throwsName(() => { st.name = 't'; }, 'ConstraintError', 'rename onto an existing store');
+          db.deleteObjectStore('t');
+          throwsName(() => db.deleteObjectStore('t'), 'NotFoundError', 'deleted twice');
+        };
+        const c = await new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+        eq(log, ['a versionchange 1>2', 'b versionchange', 'blocked 1>2', 'a closed', 'upgrade'], 'versionchange, blocked, upgrade');
+        eq([...c.objectStoreNames], ['renamed'], 'committed schema');
+        throwsName(() => c.createObjectStore('x'), 'InvalidStateError', 'createObjectStore outside an upgrade');
+        // deleteDatabase waits for the connection too
+        const dl = [];
+        c.onversionchange = (e) => { dl.push('versionchange ' + e.newVersion); c.close(); };
+        await new Promise((res) => { const d = indexedDB.deleteDatabase('vc'); d.onsuccess = (e) => { dl.push('deleted ' + e.oldVersion); res(); }; d.onblocked = () => dl.push('blocked'); });
+        eq(dl, ['versionchange null', 'deleted 2'], 'delete after versionchange');
+        // close() during upgradeneeded: the open request fails with AbortError
+        const r2 = indexedDB.open('vc2', 1);
+        r2.onupgradeneeded = () => { r2.result.createObjectStore('s'); r2.result.close(); };
+        eq(await new Promise((res) => { r2.onerror = (e) => { e.preventDefault(); res(r2.error.name); }; r2.onsuccess = () => res('success'); }), 'AbortError', 'close in upgrade');
+        // abort() of the upgrade: version and stores back, the request fails with AbortError
+        const before = await openDb('vc3', 1, (db) => db.createObjectStore('keep'));
+        before.close();
+        const r3 = indexedDB.open('vc3', 5);
+        let upgradeDb, keep;
+        r3.onupgradeneeded = () => {
+          upgradeDb = r3.result;
+          keep = r3.transaction.objectStore('keep');
+          keep.name = 'renamed';
+          upgradeDb.createObjectStore('new');
+          r3.transaction.abort();
+        };
+        eq(await new Promise((res) => { r3.onerror = (e) => { e.preventDefault(); res(r3.error.name); }; }), 'AbortError', 'aborted upgrade');
+        eq(upgradeDb.version, 1, 'connection version reverted');
+        eq([...upgradeDb.objectStoreNames], ['keep'], 'names reverted');
+        eq(keep.name, 'keep', 'the store handle\'s name reverted');
+        const after = await openDb('vc3');
+        eq(after.version, 1, 'database version kept');
+        after.close();
+        "#,
+    );
+}
+
+#[test]
+fn interfaces_scheduling_generator_limit_and_renames() {
+    let dir = TempDir::new("misc");
+    let storage = dir.storage(16 << 20);
+    let mut p = Page::new(Some(&storage), "https://misc.example/");
+    p.check(
+        r#"
+        // interfaces: no constructors, their chain and tags
+        for (const C of [IDBFactory, IDBDatabase, IDBTransaction, IDBRequest, IDBOpenDBRequest, IDBObjectStore, IDBIndex, IDBCursor, IDBCursorWithValue, DOMStringList])
+          throwsName(() => new C(), 'TypeError', 'new ' + C.name);
+        ok(IDBOpenDBRequest.prototype instanceof IDBRequest && IDBRequest.prototype instanceof EventTarget, 'request chain');
+        ok(IDBCursorWithValue.prototype instanceof IDBCursor, 'cursor chain');
+        eq(Object.prototype.toString.call(indexedDB), '[object IDBFactory]', 'factory tag');
+        const ev = new IDBVersionChangeEvent('versionchange', { oldVersion: 2, newVersion: 3 });
+        eq([ev.type, ev.oldVersion, ev.newVersion], ['versionchange', 2, 3], 'constructible event');
+        // renames persist; the key generator's limit; scheduling of overlapping transactions
+        const db = await openDb('m', 1, (db) => {
+          const s = db.createObjectStore('a', { autoIncrement: true });
+          s.createIndex('i', 'x');
+          db.createObjectStore('b');
+        });
+        const names = db.objectStoreNames;
+        eq([names.length, names.item(0), names.item(5), names.contains('b'), names.contains('z'), names[1]], [2, 'a', null, true, false, 'b'], 'DOMStringList');
+        let tx = db.transaction('a', 'readwrite');
+        const a = tx.objectStore('a');
+        eq(await req(a.put({ x: 1 }, 2 ** 53)), 2 ** 53, 'a key at the limit');
+        await rejectsName(req(a.add({ x: 2 })), 'ConstraintError', 'the generator is spent');
+        eq(await req(a.add({ x: 3 }, -5)), -5, 'explicit keys still work');
+        await done(tx);
+        // scheduling: a readwrite before a readonly on the same store runs first; one on another store does not wait
+        const order = [];
+        const w1 = db.transaction('a', 'readwrite');
+        w1.objectStore('a').put({ x: 9 }, 1).onsuccess = () => order.push('write a');
+        const r1 = db.transaction('a');
+        r1.objectStore('a').get(1).onsuccess = (e) => order.push('read a ' + (e.target.result && e.target.result.x));
+        const w2 = db.transaction('b', 'readwrite');
+        w2.objectStore('b').put(1, 1).onsuccess = () => order.push('write b');
+        await Promise.all([done(w1), done(r1), done(w2)]);
+        eq(order.indexOf('read a 9') > order.indexOf('write a'), true, 'the read saw the earlier write: ' + order.join(', '));
+        db.close();
+        const up = await openDb('m', 2, (db, t) => {
+          const s = t.objectStore('a');
+          s.name = 'A';
+          s.index('i').name = 'I';
+          s.index('I').name = 'I';
+          throwsName(() => { s.name = 'b'; }, 'ConstraintError', 'rename onto another store');
+        });
+        up.close();
+        const again = await openDb('m');
+        tx = again.transaction('A');
+        eq([...again.objectStoreNames], ['A', 'b'], 'store rename persisted');
+        eq([...tx.objectStore('A').indexNames], ['I'], 'index rename persisted');
+        eq(await req(tx.objectStore('A').index('I').getAllKeys()), [9007199254740992, -5, 1], 'the index under its new name (x: 1, 3, 9)');
+        await done(tx);
+        // strict durability (synced to the disk)
+        tx = again.transaction('b', 'readwrite', { durability: 'strict' });
+        tx.objectStore('b').put('durable', 2);
+        await done(tx);
+        again.close();
+        "#,
+    );
+}
+
+#[test]
+fn no_capability_means_security_error() {
+    let mut p = Page::new(None, "https://nostorage.example/");
+    p.check(
+        r#"
+        ok(typeof indexedDB === 'object' && indexedDB instanceof IDBFactory, 'indexedDB is defined');
+        throwsName(() => indexedDB.open('x'), 'SecurityError', 'open');
+        throwsName(() => indexedDB.deleteDatabase('x'), 'SecurityError', 'deleteDatabase');
+        await rejectsName(indexedDB.databases(), 'SecurityError', 'databases()');
+        eq(await navigator.storage.estimate(), { usage: 0, quota: 0 }, 'estimate');
+        eq(indexedDB.cmp(1, 2), -1, 'cmp needs no storage');
+        "#,
+    );
+    // an opaque origin, storage or not: SecurityError
+    let mut q = Page::new(Some(&memory(1 << 20)), "about:blank");
+    q.check("throwsName(() => indexedDB.open('x'), 'SecurityError', 'opaque origin');");
+    // a malformed capability is refused by the ABI
+    let name = CString::new("storage").unwrap();
+    for bad in [r#"{"dir":"relative"}"#, r#"{"quota":1}"#, "[", r#"{"memory":"yes"}"#] {
+        assert_eq!(unsafe { lfjs_set_capability(q.js, name.as_ptr(), bad.as_ptr().cast(), bad.len()) }, 2, "{bad}");
+    }
+    let unknown = CString::new("teleport").unwrap();
+    assert_eq!(unsafe { lfjs_set_capability(q.js, unknown.as_ptr(), c"{}".as_ptr(), 2) }, 1);
+}
+
+// ---- Persistence, interrupted writes, quota. ----
+
+const WRITE_SOME: &str = r#"
+    const db = await openDb('persist', 2, (db) => {
+      const s = db.createObjectStore('notes', { keyPath: 'id', autoIncrement: true });
+      s.createIndex('byTitle', 'title', { unique: true });
+      db.createObjectStore('blobs');
+    });
+    let tx = db.transaction(['notes', 'blobs'], 'readwrite');
+    for (let i = 0; i < 50; i++) tx.objectStore('notes').add({ title: 'note ' + i, body: 'x'.repeat(i) });
+    tx.objectStore('blobs').put(new Blob([new Uint8Array([1, 2, 3])]), 'b');
+    tx.objectStore('blobs').put(new Date(5), 'd');
+    await done(tx);
+    tx = db.transaction('notes', 'readwrite');
+    tx.objectStore('notes').delete(IDBKeyRange.bound(10, 19));
+    tx.objectStore('notes').put({ id: 3, title: 'three', body: 'changed' });
+    await done(tx);
+    db.close();
+"#;
+
+const READ_BACK: &str = r#"
+    const db = await openDb('persist', undefined, () => __fails.push('no upgrade after reopening'));
+    eq(db.version, 2, 'version');
+    eq([...db.objectStoreNames], ['blobs', 'notes'], 'stores');
+    const tx = db.transaction(['notes', 'blobs']);
+    const notes = tx.objectStore('notes');
+    eq(notes.keyPath, 'id', 'keyPath kept');
+    eq(notes.autoIncrement, true, 'autoIncrement kept');
+    eq(await req(notes.count()), 40, 'records');
+    eq((await req(notes.get(3))).body, 'changed', 'overwritten record');
+    eq(await req(notes.index('byTitle').getKey('note 49')), 50, 'index rebuilt');
+    eq([...notes.indexNames], ['byTitle'], 'index kept');
+    const b = await req(tx.objectStore('blobs').get('b'));
+    eq([...new Uint8Array(await b.arrayBuffer())], [1, 2, 3], 'blob');
+    ok((await req(tx.objectStore('blobs').get('d'))) instanceof Date, 'date');
+    await done(tx);
+    const t2 = db.transaction('notes', 'readwrite');
+    eq(await req(t2.objectStore('notes').add({ title: 'next' })), 51, 'the key generator kept');
+    t2.abort();
+    db.close();
+"#;
+
+#[test]
+fn data_persists_after_close_and_reopen() {
+    let dir = TempDir::new("persist");
+    let storage = dir.storage(64 << 20);
+    {
+        let mut p = Page::new(Some(&storage), "https://persist.example/app");
+        p.check(WRITE_SOME);
+    }
+    // a new world (the next run of the application): everything is there, from the file
+    let mut p = Page::new(Some(&storage), "https://persist.example/other-page");
+    p.check(READ_BACK);
+    // the files: one origin folder, one database, its lock
+    let files = files_under(&dir.0);
+    assert_eq!(files.len(), 2, "{files:?}");
+    assert!(files.iter().all(|f| f.starts_with("https___persist.example-")), "{files:?}");
+    assert!(files.iter().any(|f| f.ends_with(".lfidb")) && files.iter().any(|f| f.ends_with(".lock")), "{files:?}");
+}
+
+#[test]
+fn an_interrupted_write_loses_only_its_own_transaction() {
+    let dir = TempDir::new("torn");
+    let storage = dir.storage(64 << 20);
+    {
+        let mut p = Page::new(Some(&storage), "https://torn.example/");
+        p.check(WRITE_SOME);
+    }
+    let file = files_under(&dir.0).into_iter().find(|f| f.ends_with(".lfidb")).map(|f| dir.0.join(f)).unwrap();
+    let whole = std::fs::read(&file).unwrap();
+    // the last transaction was cut in the middle of its frame (a power cut): the database before it, whole
+    let frames = crate::idb::journal::frames(&whole).unwrap();
+    let last_start = frames.payloads.last().unwrap().0 - 8;
+    for cut in [last_start + 3, last_start + 9, whole.len() - 1] {
+        std::fs::write(&file, &whole[..cut]).unwrap();
+        let mut p = Page::new(Some(&storage), "https://torn.example/");
+        p.check(
+            r#"
+            const db = await openDb('persist');
+            const tx = db.transaction('notes');
+            eq(await req(tx.objectStore('notes').count()), 50, 'the last transaction (delete 10-19, change 3) is gone whole');
+            eq((await req(tx.objectStore('notes').get(3))).body, 'xx', 'record 3 as before');
+            db.close();
+            "#,
+        );
+        // the file was repaired: cut back to its last whole frame
+        assert_eq!(std::fs::metadata(&file).unwrap().len() as usize, last_start);
+    }
+    // damage in the middle (a bad frame followed by good ones): the database does not open, deleteDatabase removes it
+    let mut damaged = whole.clone();
+    damaged[frames.payloads[1].0 + 2] ^= 0x40;
+    std::fs::write(&file, &damaged).unwrap();
+    let mut p = Page::new(Some(&storage), "https://torn.example/");
+    p.check(
+        r#"
+        await rejectsName(openDb('persist'), 'UnknownError', 'a damaged database does not open');
+        await deleteDb('persist');
+        const db = await openDb('persist', 1, (db) => db.createObjectStore('fresh'));
+        eq([...db.objectStoreNames], ['fresh'], 'made anew after deleting');
+        db.close();
+        "#,
+    );
+    assert!(!p.host.console.iter().any(|l| l.contains("note ") || l.contains("persist")), "nothing of the data in the logs: {:?}", p.host.console);
+}
+
+#[test]
+fn the_quota_is_kept_with_small_and_big_writes() {
+    let dir = TempDir::new("quota");
+    let storage = dir.storage(256 << 10);
+    let mut p = Page::new(Some(&storage), "https://quota.example/");
+    p.check(
+        r#"
+        const db = await openDb('q', 1, (db) => db.createObjectStore('s'));
+        // many small writes, a transaction each: refused once the quota is reached
+        let stored = 0, error = null;
+        for (let i = 0; i < 100000 && !error; i++) {
+          const tx = db.transaction('s', 'readwrite');
+          tx.objectStore('s').put('v'.repeat(100), i);
+          try { await done(tx); stored++; } catch (e) { error = e; }
+        }
+        eq(error && error.name, 'QuotaExceededError', 'small writes end with QuotaExceededError');
+        ok(stored > 500 && stored < 2000, 'about quota / record size: ' + stored);
+        const est = await navigator.storage.estimate();
+        eq(est.quota, 262144, 'estimate quota');
+        ok(est.usage <= est.quota, 'usage within the quota: ' + est.usage);
+        // a big value at once: refused; the request's error, then the transaction's
+        let tx = db.transaction('s', 'readwrite');
+        const big = tx.objectStore('s').put(new Uint8Array(1 << 20), 'big');
+        await rejectsName(req(big), 'QuotaExceededError', 'a big value');
+        await done(tx);
+        // freeing space lets writes in again
+        tx = db.transaction('s', 'readwrite');
+        tx.objectStore('s').clear();
+        tx.objectStore('s').put(new Uint8Array(100 << 10), 'fits');
+        await done(tx);
+        db.close();
+        "#,
+    );
+    // the file on the disk stays within reach of the quota (compacted)
+    let size: u64 = files_under(&dir.0).iter().map(|f| std::fs::metadata(dir.0.join(f)).unwrap().len()).sum();
+    assert!(size < 2 * (256 << 10) + (64 << 10), "{size} bytes on disk");
+    // memory-only storage has its quota too
+    let mut m = Page::new(Some(&memory(32 << 10)), "https://quota-memory.example/");
+    m.check(
+        r#"
+        const db = await openDb('q', 1, (db) => db.createObjectStore('s'));
+        const tx = db.transaction('s', 'readwrite');
+        await rejectsName(req(tx.objectStore('s').put('x'.repeat(40000), 1)), 'QuotaExceededError', 'memory quota');
+        db.close();
+        "#,
+    );
+}
+
+// ---- Security. ----
+
+#[test]
+fn origins_are_isolated_across_worlds_iframes_and_workers() {
+    let dir = TempDir::new("origins");
+    let storage = dir.storage(8 << 20);
+    {
+        let mut a = Page::new(Some(&storage), "https://a.example/");
+        a.check(
+            r#"
+            const db = await openDb('secret', 4, (db) => db.createObjectStore('s').put('A data', 1));
+            db.close();
+            "#,
+        );
+    }
+    let mut b = Page::new(Some(&storage), "https://b.example/");
+    b.check(
+        r#"
+        eq(await indexedDB.databases(), [], 'B lists none of A');
+        const db = await openDb('secret', 1, (db, tx, e) => { eq(e.oldVersion, 0, 'B gets a new database of its own'); db.createObjectStore('s'); });
+        const tx = db.transaction('s');
+        eq(await req(tx.objectStore('s').get(1)), undefined, 'B reads none of A');
+        db.close();
+        await deleteDb('secret');
+        // the page claims another address through the host protocol's global: its storage stays its own
+        __lily_load(JSON.stringify({ href: 'https://a.example/' }));
+        eq(await indexedDB.databases(), [], 'still B after a page-made __lily_load');
+        "#,
+    );
+    drop(b);
+    let mut a = Page::new(Some(&storage), "https://a.example/");
+    a.check(
+        r#"
+        eq((await indexedDB.databases()).map((d) => d.name + '@' + d.version), ['secret@4'], 'A still has its database');
+        const db = await openDb('secret');
+        const tx = db.transaction('s');
+        eq(await req(tx.objectStore('s').get(1)), 'A data', 'A data intact');
+        db.close();
+        "#,
+    );
+    drop(a);
+    // iframes: a cross-origin iframe's realm gets a partition, a same-origin one the page's own; an opaque one none
+    let mut files = HashMap::new();
+    files.insert("https://evil.example/frame.html".to_string(), "<!doctype html><script>parent.fromEvil = indexedDB;</script>".to_string());
+    files.insert("/same.html".to_string(), "<!doctype html><script>parent.fromSame = indexedDB;</script>".to_string());
+    let html = r#"<!doctype html><iframe src="https://evil.example/frame.html"></iframe><iframe src="/same.html"></iframe><iframe srcdoc="<script>parent.fromSrcdoc = indexedDB;</script>"></iframe>"#;
+    let mut f = Page::with(Some(&storage), "https://a.example/", html, files);
+    f.check(
+        r#"
+        for (let i = 0; i < 20 && !(window.fromEvil && window.fromSame && window.fromSrcdoc); i++) await tick();
+        ok(window.fromEvil && window.fromSame && window.fromSrcdoc, 'the frames ran');
+        eq((await fromSame.databases()).map((d) => d.name), ['secret'], 'a same-origin iframe sees the page\'s');
+        eq(await fromEvil.databases(), [], 'a cross-origin iframe sees none of the page\'s');
+        const r = fromEvil.open('secret', 1);
+        const v = await new Promise((res) => { let seen = 'existing'; r.onupgradeneeded = (e) => { seen = 'new ' + e.oldVersion; }; r.onsuccess = () => { r.result.close(); res(seen); }; });
+        eq(v, 'new 0', 'its own partition');
+        eq((await indexedDB.databases()).map((d) => d.name + '@' + d.version), ['secret@4'], 'the page\'s own untouched');
+        throwsName(() => fromSrcdoc.open('secret'), 'SecurityError', 'an opaque srcdoc frame has none');
+        "#,
+    );
+    let all = files_under(&dir.0);
+    assert!(all.iter().any(|p| p.contains("/partitions/https___evil.example-")), "the partition lives under the page's folder: {all:?}");
+    assert!(!all.iter().any(|p| p.starts_with("https___evil.example-")), "no top-level folder for the iframe's origin: {all:?}");
+    drop(f);
+    // a worker of the page uses the page's storage
+    let mut w = Page::new(Some(&storage), "https://a.example/");
+    w.check(
+        r#"
+        const src = 'indexedDB.databases().then((l) => postMessage(l.map((d) => d.name)), (e) => postMessage("error " + e.name));';
+        const worker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+        const names = await new Promise((res) => { worker.onmessage = (e) => res(e.data); });
+        eq(names, ['secret'], 'the worker sees its page\'s databases, no other');
+        "#,
+    );
+}
+
+#[test]
+fn names_aimed_at_the_disk_stay_hashed_in_their_folder() {
+    let dir = TempDir::new("names");
+    let root = dir.0.join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    let storage = format!(r#"{{"dir":{},"quota":{}}}"#, json_str(&root.to_string_lossy()), 64 << 20);
+    let mut p = Page::new(Some(&storage), "https://names.example/");
+    p.check(
+        r#"
+        const names = ['../escape', '..\\escape', '../../../../../../etc/passwd', 'C:\\Windows\\win.ini', '/abs/path', 'CON', 'NUL', 'COM1', 'LPT1',
+          'a:b', 'a:b:$DATA', 'x'.repeat(10000), '\u00e9', 'e\u0301', 'A', 'a', '', '.', '..', ' trailing ', 'name\u0000nul', '\uD800'];
+        for (const n of names) {
+          const db = await openDb(n, 1, (db) => { db.createObjectStore('../store'); db.createObjectStore('CON'); });
+          const tx = db.transaction(['../store', 'CON'], 'readwrite');
+          tx.objectStore('../store').put(n, 1);
+          await done(tx);
+          db.close();
+        }
+        const listed = (await indexedDB.databases()).map((d) => d.name);
+        eq(listed.length, names.length, 'one database per name (case and normalization kept apart)');
+        for (const n of names) ok(listed.includes(n), 'listed exactly: ' + JSON.stringify(n.slice(0, 20)));
+        for (const n of names) {
+          const db = await openDb(n);
+          const tx = db.transaction('../store');
+          eq(await req(tx.objectStore('../store').get(1)), n, 'its own data');
+          db.close();
+        }
+        await deleteDb('../escape');
+        ok(!(await indexedDB.databases()).some((d) => d.name === '../escape'), 'deleted by name');
+        ok((await indexedDB.databases()).some((d) => d.name === '..\\escape'), 'the other one kept');
+        "#,
+    );
+    // nothing outside the root; inside, one origin folder of hashed file names only
+    let outside: Vec<String> = files_under(&dir.0).into_iter().filter(|f| !f.starts_with("root/")).collect();
+    assert!(outside.is_empty(), "{outside:?}");
+    let files = files_under(&root);
+    for f in &files {
+        let (folder, file) = f.split_once('/').unwrap();
+        assert!(folder.starts_with("https___names.example-"), "{f}");
+        let stem = file.trim_end_matches(".lfidb").trim_end_matches(".lock");
+        let hash = stem.split('-').next().unwrap();
+        assert!(hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()), "{f}");
+    }
+}
+
+#[test]
+fn damaged_database_files_never_crash_the_page() {
+    let dir = TempDir::new("fuzz");
+    let storage = dir.storage(64 << 20);
+    {
+        let mut p = Page::new(Some(&storage), "https://fuzz.example/");
+        p.check(WRITE_SOME);
+    }
+    let file = files_under(&dir.0).into_iter().find(|f| f.ends_with(".lfidb")).map(|f| dir.0.join(f)).unwrap();
+    let whole = std::fs::read(&file).unwrap();
+    let mut seed: u64 = 0x2545F4914F6CDD1D;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let (mut opened, mut refused) = (0, 0);
+    let mut p = Page::new(Some(&storage), "https://fuzz.example/");
+    for _ in 0..120 {
+        let mut b = whole.clone();
+        for _ in 0..1 + next() % 6 {
+            let i = (next() as usize) % b.len();
+            match next() % 3 {
+                0 => b[i] ^= 1 << (next() % 8),
+                1 => b[i] = next() as u8,
+                _ => b.truncate(i.max(9)),
+            }
+        }
+        std::fs::write(&file, &b).unwrap();
+        // (a database made anew beside a file whose name no longer matches is removed: the next round reads the file)
+        for f in files_under(&dir.0) {
+            if f.contains("-2.lfidb") || f.contains("-2.lock") {
+                let _ = std::fs::remove_file(dir.0.join(f));
+            }
+        }
+        // whatever the file holds: the page gets a database or an error, reads what it can, and goes on
+        let out = p.run(
+            r#"
+            try {
+              const db = await openDb('persist');
+              const names = [...db.objectStoreNames];
+              for (const n of names) {
+                const tx = db.transaction(n);
+                try { await req(tx.objectStore(n).getAll()); } catch (e) { if (e.name !== 'UnknownError') throw e; }
+                for (const i of tx.objectStore(n).indexNames) await req(tx.objectStore(n).index(i).getAll());
+              }
+              db.close();
+              return 'opened';
+            } catch (e) {
+              if (e.name !== 'UnknownError' && e.name !== 'VersionError') throw e;
+              return 'refused';
+            }
+            "#,
+        );
+        match out.as_str() {
+            "\"opened\"" => opened += 1,
+            "\"refused\"" => refused += 1,
+            other => panic!("{other}"),
+        }
+    }
+    assert!(opened > 0 && refused > 0, "{opened} opened, {refused} refused");
+}
+
+#[test]
+fn a_database_another_process_holds_is_refused_not_corrupted() {
+    let dir = TempDir::new("lock");
+    let storage = dir.storage(8 << 20);
+    {
+        let mut p = Page::new(Some(&storage), "https://lock.example/");
+        p.check("const db = await openDb('shared', 1, (db) => db.createObjectStore('s').put('kept', 1)); db.close();");
+    }
+    let file = files_under(&dir.0).into_iter().find(|f| f.ends_with(".lfidb")).map(|f| dir.0.join(f)).unwrap();
+    // another process (here a second handle: the lock is per handle on Windows, per open file on Unix) holds it
+    let holder = std::fs::OpenOptions::new().read(true).write(true).open(crate::idb::journal::lock_path(&file)).unwrap();
+    holder.lock().unwrap();
+    let mut p = Page::new(Some(&storage), "https://lock.example/");
+    p.check(
+        r#"
+        await rejectsName(openDb('shared'), 'UnknownError', 'in use by another process');
+        await rejectsName(deleteDb('shared'), 'UnknownError', 'cannot be deleted under another process');
+        "#,
+    );
+    holder.unlock().unwrap();
+    drop(holder);
+    p.check(
+        r#"
+        const db = await openDb('shared');
+        const tx = db.transaction('s');
+        eq(await req(tx.objectStore('s').get(1)), 'kept', 'intact once released');
+        db.close();
+        "#,
+    );
+}
+
+/// The second process of `two_processes_on_one_folder` (run by it, never alone).
+#[test]
+#[ignore]
+fn lock_holder_process() {
+    let Ok(dir) = std::env::var("LFIDB_HOLDER_DIR") else { return };
+    let storage = format!(r#"{{"dir":{},"quota":{}}}"#, json_str(&dir), 8 << 20);
+    let mut p = Page::new(Some(&storage), "https://twoproc.example/");
+    p.check("globalThis.held = await openDb('shared', 1, (db) => db.createObjectStore('s')); const tx = held.transaction('s', 'readwrite'); tx.objectStore('s').put('from the other process', 1); await done(tx);");
+    std::fs::write(Path::new(&dir).join("holding"), b"1").unwrap();
+    // keeps the database open a while, writing, then leaves
+    for i in 0..20 {
+        p.check(&format!("const tx = held.transaction('s', 'readwrite'); tx.objectStore('s').put({i}, 'n{i}'); await done(tx);"));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn two_processes_on_one_folder() {
+    let dir = TempDir::new("twoproc");
+    let exe = std::env::current_exe().unwrap();
+    let mut child = std::process::Command::new(exe)
+        .args(["--exact", "tests_idb::lock_holder_process", "--ignored", "--nocapture", "--test-threads=1"])
+        .env("LFIDB_HOLDER_DIR", &dir.0)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let marker = dir.0.join("holding");
+    for _ in 0..600 {
+        if marker.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(marker.exists(), "the other process did not start");
+    let storage = dir.storage(8 << 20);
+    let mut p = Page::new(Some(&storage), "https://twoproc.example/");
+    p.check("await rejectsName(openDb('shared'), 'UnknownError', 'held by the other process');");
+    assert!(child.wait().unwrap().success());
+    p.check(
+        r#"
+        const db = await openDb('shared');
+        const tx = db.transaction('s');
+        eq(await req(tx.objectStore('s').get(1)), 'from the other process', 'its writes');
+        eq(await req(tx.objectStore('s').count()), 21, 'all of them, none torn');
+        db.close();
+        "#,
+    );
+}

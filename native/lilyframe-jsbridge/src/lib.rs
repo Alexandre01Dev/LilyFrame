@@ -4,6 +4,7 @@
 //! one library. See `include/lilyframe_jsbridge.h` for the protocol.
 
 pub mod dom;
+pub mod idb;
 
 use std::ffi::{c_char, c_int, c_void};
 
@@ -43,6 +44,7 @@ pub static DOM_SOURCE: &str = concat!(
     include_str!("dom/js/085-insertion.js"),
     include_str!("dom/js/086-frames.js"),
     include_str!("dom/js/0865-workers.js"),
+    include_str!("dom/js/0866-indexeddb.js"),
     include_str!("dom/js/087-observable.js"),
     include_str!("dom/js/088-xpath.js"),
     include_str!("dom/js/089-opaque-range.js"),
@@ -78,6 +80,7 @@ unsafe extern "C" {
     fn lilyjs_bytecode_hits(js: *mut Lfjs) -> u32;
     fn lilyjs_set_dom_bytecode(js: *mut Lfjs, data: *const u8, length: usize);
     fn lilyjs_install_dom(js: *mut Lfjs, dom: *mut c_void);
+    fn lilyjs_dom(js: *mut Lfjs) -> *mut c_void;
 }
 
 pub const LFJS_BAD_BYTECODE: c_int = 4;
@@ -172,7 +175,51 @@ pub unsafe extern "C" fn lfjs_eval(js: *mut Lfjs, code: *const c_char, length: u
 /// `js` is a live world; `name` is NUL-terminated; `arg` has `length` bytes (or is null).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfjs_call(js: *mut Lfjs, name: *const c_char, arg: *const c_char, length: usize) -> c_int {
+    // The page's address as the host gives it (not as the page's own script may later claim it): the origin whose
+    // storage the world gets (src/idb).
+    if !name.is_null() && unsafe { std::ffi::CStr::from_ptr(name) }.to_bytes() == b"__lily_load" {
+        let dom = unsafe { lilyjs_dom(js) } as *mut dom::ffi::DomWorld;
+        if !dom.is_null() {
+            let text = if arg.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(arg as *const u8, length) } };
+            let href = std::str::from_utf8(text).ok().and_then(idb::load_href);
+            unsafe { (*dom).idb.top_origin = href.as_deref().and_then(idb::origin_of) };
+        }
+    }
     unsafe { lilyjs_call(js, name, arg, length) }
+}
+
+/// The host declares what a world may use (call it before the page runs). `name` is NUL-terminated; `value` is
+/// UTF-8 JSON of `length` bytes. Known capabilities:
+/// - `"storage"`: IndexedDB's storage. `{"dir": "<absolute folder>", "quota": <bytes>}` (each origin a folder under
+///   it, `<dir>/<origin>-<hash>`), `{"memory": true, "quota": <bytes>}` (kept in the process only), `null` (none: the
+///   page's `indexedDB.open` throws SecurityError, as a browser's with storage blocked). The quota is per origin
+///   (512 MB when not given); writing past it fails with QuotaExceededError.
+///
+/// 0: taken; 1: unknown capability (or a world without the DOM); 2: malformed value.
+///
+/// # Safety
+/// `js` is a live world; `name` is NUL-terminated; `value` has `length` bytes (or is null).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_set_capability(js: *mut Lfjs, name: *const c_char, value: *const c_char, length: usize) -> c_int {
+    if js.is_null() || name.is_null() {
+        return 1;
+    }
+    let dom = unsafe { lilyjs_dom(js) } as *mut dom::ffi::DomWorld;
+    if dom.is_null() {
+        return 1;
+    }
+    let text = if value.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(value as *const u8, length) } };
+    let Ok(text) = std::str::from_utf8(text) else { return 2 };
+    match unsafe { std::ffi::CStr::from_ptr(name) }.to_bytes() {
+        b"storage" => match idb::parse_storage(text) {
+            Ok(storage) => {
+                unsafe { (*dom).idb.storage = storage };
+                0
+            }
+            Err(()) => 2,
+        },
+        _ => 1,
+    }
 }
 
 /// # Safety
@@ -284,3 +331,5 @@ pub unsafe extern "C" fn lfjs_bytecode_hits(js: *mut Lfjs) -> u32 {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_idb;

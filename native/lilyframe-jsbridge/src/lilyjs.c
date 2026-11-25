@@ -88,6 +88,12 @@ void *lilyjs_dom_of(JSContext *ctx)
     return ((lilyjs *)JS_GetContextOpaque(ctx))->dom;
 }
 
+/* The world's native DOM (NULL for a world without it): its capabilities are kept there. */
+void *lilyjs_dom(lilyjs *js)
+{
+    return js->dom;
+}
+
 LILYJS_API void lilyjs_install_dom(lilyjs *js, void *dom)
 {
     js->dom = dom;
