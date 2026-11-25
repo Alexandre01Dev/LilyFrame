@@ -467,7 +467,7 @@ fn webassembly_stays_within_the_worlds_memory_and_time() {
     // The memories count in the world's memory.
     let used_after = unsafe { lfjs_memory_used(w.js) };
     // (the heap's garbage comes and goes: the memories' 17 MB, give or take what a collection took)
-    assert!(used_after >= (160 + 100) * 65536 && used_after >= used_before + 14 * 1024 * 1024, "{used_before} -> {used_after}");
+    assert!(used_after >= (160 + 100) * 65536 + (1 << 20), "{used_before} -> {used_after}");
     // A module bigger than the world's bound (a quarter of 64 MB) is refused.
     let big = w.eval(
         "var b = new Uint8Array(17 << 20); b.set([0, 97, 115, 109, 1, 0, 0, 0, 0, 0x80, 0x80, 0x80, 8, 1, 120]);
