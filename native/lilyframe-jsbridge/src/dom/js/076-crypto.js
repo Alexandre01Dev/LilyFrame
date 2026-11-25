@@ -19,13 +19,14 @@
   // local site is file:), localhost and *.localhost, 127.0.0.0/8 and [::1], about:blank, about:srcdoc, data:, and a
   // blob: URL by its creator (one of this realm's own blob: URLs, or one whose origin is trustworthy; not blob:null at
   // the top). An iframe's is decided by its parent (in its realm's first __lily_load). The host may decide its page's
-  // (`secureContext` in the first __lily_load); a later __lily_load can only lower it (a page can call __lily_load
-  // itself until the host's entry points are its own: lily/trust-capabilities). isSecureContext reads it. ----
+  // (`secureContext` in the first __lily_load); a later __lily_load can only lower it (the host's entry points are no
+  // page's to call since lily/trust-capabilities, and the rule stays). A worker's realm is its page's, given as it is
+  // made (0865-workers.js). isSecureContext reads it. ----
 
   // (Its own scope: only these names are the DOM's.)
   const { cryptoObject, Crypto, SubtleCrypto, CryptoKey, isCryptoKey, cloneCryptoKey, applySecureContext, frameSecureContext,
-    workerCrypto, systemUUID } = (() => {
-    // This realm's secure context as its parent decided it when it made the realm (__lily_new_realm's third argument;
+    workerCrypto, systemUUID, parkCryptoKey, claimCryptoKey, pageSecureContext, lowerSecureContext } = (() => {
+    // This realm's secure context as its parent decided it when it made the realm (__lily_new_realm's fourth argument;
     // none at the top, where the host's first __lily_load decides).
     const realmSecure = globalThis.__lily_realm_secure === true;
     delete globalThis.__lily_realm_secure;
@@ -319,6 +320,30 @@
       p.into = to.store;
       p.key = R(wmGet, from.keys, [key]).h;
       return to.keysOf(native('clone', toJson(p))[0]);
+    }
+    // A key sent to a realm that shares no object with this one (a worker's, 0865-workers.js): a copy in a store of its
+    // own, named by a random token only the message carries ({ s: token, h: handle }); the receiving realm copies it into
+    // its own store and forgets the transit's (claimCryptoKey). Made natively: nothing of the key passes here.
+    function parkCryptoKey(key) {
+      const from = surfaceOf(key);
+      const p = record();
+      p.store = from.store;
+      p.into = systemUUID();
+      p.key = R(wmGet, from.keys, [key]).h;
+      const d = jsonParse(native('clone', toJson(p))[0]);
+      return { __proto__: null, s: p.into, h: own(d, 'h') };
+    }
+    function claimCryptoKey(transit, h) {
+      const p = record();
+      p.store = StringOf(transit);
+      p.into = main.store;
+      p.key = StringOf(h);
+      const key = main.keysOf(native('clone', toJson(p))[0]);
+      const r = record();
+      r.store = p.store;
+      r.key = p.key;
+      try { R(cryptoNative, N, ['release', toJson(r)]); } catch { /* already gone */ }
+      return key;
     }
 
     function makeSurface(secure) {
@@ -774,6 +799,16 @@
       }
       exposeInterfaces(G, main);
     }
+    // Lowered by the realm that made this one (a worker's, as its page is lowered): it stays so.
+    function lowerSecureContext() {
+      decided = true;
+      for (let i = 0; i < surfaces.length; i++) surfaces[i].setSecure(false);
+      if (!accessor) {
+        defineProperty(G, 'isSecureContext', { __proto__: null, get: () => main.secure, enumerable: true, configurable: true });
+        accessor = true;
+      }
+      exposeInterfaces(G, main);
+    }
     // SubtleCrypto and CryptoKey on a global, in a secure context only.
     function exposeInterfaces(g, s) {
       const names = ['SubtleCrypto', 'CryptoKey'], classes = [s.SubtleCrypto, s.CryptoKey];
@@ -794,6 +829,10 @@
 
     return {
       cryptoObject: main.cryptoObject, Crypto: main.Crypto, SubtleCrypto: main.SubtleCrypto, CryptoKey: main.CryptoKey, isCryptoKey,
-      cloneCryptoKey, applySecureContext, frameSecureContext, workerCrypto, systemUUID,
+      cloneCryptoKey, applySecureContext, frameSecureContext, workerCrypto, systemUUID, parkCryptoKey, claimCryptoKey,
+      // This realm's secure context as decided (a worker's realm is given its page's: 0865-workers.js), and lowered
+      // there when its page's is (a later load at an untrustworthy address).
+      pageSecureContext: () => main.secure,
+      lowerSecureContext,
     };
   })();
