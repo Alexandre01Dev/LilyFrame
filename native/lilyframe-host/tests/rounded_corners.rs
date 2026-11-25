@@ -779,7 +779,8 @@ fn an_iframe_is_lent_half_of_what_a_frame_may_measure_and_rasterize() {
     if !fonts() {
         return;
     }
-    let frames_of = |name: &str, inner: &str, host: &mut dyn Host, mut each: Box<dyn FnMut(&DrawList)>| {
+    // The first frame in which the page's iframe (its srcdoc `inner`) draws something: its list.
+    let first_drawn = |name: &str, inner: &str, host: &mut dyn Host, drawn: &dyn Fn(&DrawList) -> bool| {
         let page = format!("<!doctype html><html><body style=\"margin: 0\"><iframe style=\"width: 300px; height: 200px; border: 0\" srcdoc=\"{inner}\"></iframe></body></html>");
         let (mut view, dir) = open_page(name, &page);
         let site = dir.to_string_lossy().into_owned();
@@ -788,27 +789,37 @@ fn an_iframe_is_lent_half_of_what_a_frame_may_measure_and_rasterize() {
         for _ in 0..6 {
             list.clear();
             view.frame(host, &mut list, Rect::new(0.0, 0.0, 680.0, 230.0), 1.0).expect("a frame");
-            each(&list);
+            if drawn(&list) {
+                break;
+            }
         }
         let _ = std::fs::remove_dir_all(&dir);
+        assert!(drawn(&list), "the iframe drew");
+        list
     };
-    // Dashed circles of sizes of their own in a frame, more to measure than a whole frame's budget: it spends its half,
-    // the page keeps the other.
+    // 800 dashed circles of sizes of their own in a frame, more to measure than a whole frame's budget (a circle of r
+    // costs about 2√r: 32 to 51 here): the frame measures what half the budget holds, the other circles take their closed
+    // form (a quarter circle exactly, the chords a little less), and the page keeps its half.
     let circles: String = (0..800).map(|k| format!("<div style='width:{0}px;height:{0}px'></div>", 500 + k)).collect();
     let inner = format!("<style>body{{margin:0}}div{{position:absolute;left:0;top:0;box-sizing:border-box;border:3px dashed #555;border-radius:50%}}</style>{circles}");
+    let list = first_drawn("iframe-corners", &inner, &mut ShapesHost, &|list| !shapes_of(list).is_empty());
+    let shapes = shapes_of(&list);
+    assert_eq!(shapes.len(), 800);
+    let measured = shapes.iter().filter(|(_, s)| s.arcs[0] < std::f32::consts::FRAC_PI_2 * (s.rx[0] - 1.0) - 0.02).count();
     let full = lilyframe_host::rounded::CORNER_WORK_PER_FRAME;
-    let least = std::rc::Rc::new(std::cell::Cell::new(full));
-    let seen = least.clone();
-    frames_of("iframe-corners", &inner, &mut ShapesHost, Box::new(move |list| seen.set(seen.get().min(list.corner_budget))));
-    assert!(least.get() >= full / 2 && least.get() < full / 2 + 200, "the frame measured {} of {full}", full - least.get());
-    // Double circles in a frame where the renderer draws no shapes, more to rasterize than a frame's work: likewise.
+    assert!((300..=520).contains(&measured), "{measured} circles measured in the frame's half of {full}");
+    assert!(list.corner_budget >= full / 2 && list.corner_budget < full / 2 + 200, "{} left of {full}", list.corner_budget);
+    // 20 double circles of 100 to 119 px in a frame where the renderer draws no shapes (10,000 px and more each to
+    // rasterize): three fit the frame's half of a frame's work, the others are square cornered meanwhile (four upright
+    // bands each).
     let circles: String = (0..20).map(|k| format!("<div style='width:{0}px;height:{0}px'></div>", 100 + k)).collect();
     let inner = format!("<style>body{{margin:0}}div{{position:absolute;left:0;top:0;box-sizing:border-box;border:6px double #123456;border-radius:50%}}</style>{circles}");
+    let list = first_drawn("iframe-rasters", &inner, &mut FakeHost, &|list| list.items.iter().any(|i| i.rgba >> 8 == 0x12_3456));
+    let upright = list.items.iter().filter(|i| i.rgba >> 8 == 0x12_3456 && i.rect.h > 50.0).count();
+    assert_eq!(upright % 4, 0, "{upright}");
+    assert_eq!(20 - upright / 4, 3, "circles rasterized in the frame's half");
     let full = lilyframe_host::rounded::RASTER_WORK_PER_FRAME;
-    let least = std::rc::Rc::new(std::cell::Cell::new(full));
-    let seen = least.clone();
-    frames_of("iframe-rasters", &inner, &mut FakeHost, Box::new(move |list| seen.set(seen.get().min(list.raster_budget))));
-    assert!(least.get() >= full / 2 && least.get() < full / 2 + 14_200, "the frame rasterized {} of {full}", full - least.get());
+    assert!(list.raster_budget >= full / 2 && list.raster_budget < full, "{} left of {full}", list.raster_budget);
 }
 
 #[test]
