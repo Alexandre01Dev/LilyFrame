@@ -13,6 +13,14 @@
 typedef struct DomWorld DomWorld;
 
 DomWorld *lilyjs_dom_of(JSContext *ctx);
+int lilyjs_past_budget(JSContext *ctx);
+
+/* A native query that stopped at the scripts' budget (dom/selectors.rs): the script is interrupted, not answered. */
+#define STOPPED_AT_BUDGET() \
+    do { \
+        if (lilyjs_past_budget(ctx)) \
+            return JS_ThrowInternalError(ctx, "interrupted: the script ran past its time budget"); \
+    } while (0)
 
 #define LINK(name) uint32_t lfdom_##name(DomWorld *w, uint32_t id);
 LINK(parent) LINK(first) LINK(last) LINK(prev) LINK(next) LINK(owner) LINK(kind) LINK(ns) LINK(root) LINK(index)
@@ -435,6 +443,7 @@ FN(query)
     size_t n = 0;
     const uint32_t *ids = lfdom_query(W, u(ctx, argc, argv, 0), sel.p, sel.n, argc > 2 && JS_ToBool(ctx, argv[2]), &error, &n);
     sfree(ctx, &sel);
+    STOPPED_AT_BUDGET();
     if (error)
         return JS_NULL;
     JSValue array = JS_NewArray(ctx);
@@ -451,6 +460,7 @@ FN(matches)
         return JS_EXCEPTION;
     uint32_t r = lfdom_matches(W, u(ctx, argc, argv, 0), sel.p, sel.n);
     sfree(ctx, &sel);
+    STOPPED_AT_BUDGET();
     return r == 2 ? JS_NULL : JS_NewBool(ctx, r);
 }
 
@@ -463,6 +473,7 @@ FN(closest)
     uint32_t error = 0;
     uint32_t id = lfdom_closest(W, u(ctx, argc, argv, 0), sel.p, sel.n, &error);
     sfree(ctx, &sel);
+    STOPPED_AT_BUDGET();
     return error ? JS_NULL : JS_NewUint32(ctx, id);
 }
 

@@ -6,6 +6,22 @@ pub mod entities;
 pub mod ffi;
 mod html5lib;
 pub mod selectors;
+
+thread_local! {
+    /// When the script being run on this thread runs out of its budget (`lfdom_set_native_budget`), None for never.
+    static NATIVE_DEADLINE: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether the script being run on this thread is past its budget: a long native operation stops (the script is
+/// stopped as it goes on). The audit's counter-check of 2026-11-25, C-2-bis.
+pub(crate) fn past_budget() -> bool {
+    NATIVE_DEADLINE.with(|d| d.get().is_some_and(|at| std::time::Instant::now() > at))
+}
+
+/// The scripts' budget from now, in milliseconds (0: none), as the engine set it at its entry point.
+pub fn set_native_budget(ms: u64) {
+    NATIVE_DEADLINE.with(|d| d.set((ms > 0).then(|| std::time::Instant::now() + std::time::Duration::from_millis(ms))));
+}
 pub mod serialize;
 pub mod tokenizer;
 pub mod treebuilder;

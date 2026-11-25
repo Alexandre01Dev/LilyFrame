@@ -146,6 +146,7 @@ impl Watchdog {
         let mut s = self.state.lock().unwrap();
         s.fired = false;
         s.deadline = (budget > 0).then(|| Instant::now() + Duration::from_millis(budget as u64));
+        crate::dom::set_native_budget(budget as u64);
         self.wake.notify_one();
     }
 
@@ -153,6 +154,7 @@ impl Watchdog {
     fn disarm(&self) -> bool {
         let mut s = self.state.lock().unwrap();
         s.deadline = None;
+        crate::dom::set_native_budget(0);
         std::mem::take(&mut s.fired)
     }
 

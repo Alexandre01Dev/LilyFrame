@@ -93,6 +93,7 @@ struct lilyjs {
     int in_host;         /* host calls in progress */
     uint32_t budget;     /* milliseconds per entry point, 0 for none */
     uint64_t deadline;   /* when the current entry point runs out, 0 for never */
+    uint64_t outer_native_deadline; /* the native operations' deadline when this world was entered (another world's) */
     int interrupted;
     int depth;           /* entry points in progress (a host call may call back in) */
     size_t stack_size;   /* the stack scripts may use, as the host asked (0: QuickJS's own) */
@@ -164,11 +165,26 @@ static struct lilyjs_realm *realm_of(lilyjs *js, JSContext *ctx, int *id)
     return NULL;
 }
 
+extern uint32_t lfdom_past_budget(void);
+
 void *lilyjs_dom_of(JSContext *ctx)
 {
     lilyjs *js = (lilyjs *)JS_GetContextOpaque(ctx);
     struct lilyjs_realm *r = realm_of(js, ctx, NULL);
     return r && r->dom ? r->dom : js->dom;
+}
+
+/* Whether the world ctx runs is past its budget, then interrupted: a long native operation (dombind.c's queries) that
+   stopped there throws instead of answering with what it found so far, and the script ends interrupted (the audit's
+   counter-check of 2026-11-25, C-2-bis). */
+int lilyjs_past_budget(JSContext *ctx)
+{
+    lilyjs *js = (lilyjs *)JS_GetContextOpaque(ctx);
+    /* The clock the native operations stopped on (dom/mod.rs, past_budget), not this one's 16 ms ticks. */
+    if (js == NULL || js->deadline == 0 || !lfdom_past_budget())
+        return 0;
+    js->interrupted = 1;
+    return 1;
 }
 
 LILYJS_API int lilyjs_calling_realm(lilyjs *js, int *kind)
@@ -635,6 +651,24 @@ static int interrupt_handler(JSContext *ctx, void *opaque)
     return 0;
 }
 
+/* The native operations' view of the budget (dom/ffi.rs): the milliseconds left, 0 for none. */
+extern void lfdom_set_native_budget(uint64_t ms);
+
+#if defined(_MSC_VER)
+#  define LILYJS_THREAD __declspec(thread)
+#else
+#  define LILYJS_THREAD _Thread_local
+#endif
+/* The deadline the native operations see on this thread: the innermost world's being run, 0 for none. */
+static LILYJS_THREAD uint64_t native_deadline;
+
+static void tell_native_deadline(uint64_t deadline)
+{
+    uint64_t now = now_ms();
+    native_deadline = deadline;
+    lfdom_set_native_budget(deadline == 0 ? 0 : deadline > now ? deadline - now : 1);
+}
+
 /* Entering from the host: the stack's top here, and the budget from now (the outermost entry only). */
 static void enter(lilyjs *js)
 {
@@ -653,13 +687,17 @@ static void enter(lilyjs *js)
         JS_SetMaxStackSize(js->rt, limit);
         js->interrupted = 0;
         js->deadline = js->budget ? now_ms() + js->budget : 0;
+        js->outer_native_deadline = native_deadline;
+        tell_native_deadline(js->deadline);
     }
 }
 
 static void leave(lilyjs *js)
 {
-    if (--js->depth == 0)
+    if (--js->depth == 0) {
         js->deadline = 0;
+        tell_native_deadline(js->outer_native_deadline);
+    }
 }
 
 /* The pending exception as text: its message and, for an Error, its stack. */
