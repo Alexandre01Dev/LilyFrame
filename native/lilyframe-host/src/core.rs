@@ -14,7 +14,9 @@ use crate::style::Style;
 /// the view draws its ring (`View::paint_outline`).
 /// 44: multi-column layout, the operation's `lf_ui_multicol` (`lf_ui_op` 1120 bytes) and `PAINT_COLUMN_RULE` (nothing
 /// sends columns yet on this branch: lily/hosts-abi44 does).
-pub const DOCUMENT_ABI: u32 = 44;
+/// 45: the style's `orphans`, `widows` and `baseline_flags` (936 to 944, under the display field; `lf_ui_op` 1128
+/// bytes): bundles' styles are 936 bytes, read zero-extended (the initial values), until the compilers write them.
+pub const DOCUMENT_ABI: u32 = 45;
 /// `LF_UI_EXTRA_MATH` (document ABI 42): an insert or a patch sets the node's MathML layout.
 pub const EXTRA_MATH: u32 = 1;
 /// `LF_UI_EXTRA_MULTICOL` (document ABI 44): an insert or a patch sets the node's columns.
@@ -400,12 +402,12 @@ pub type MeasureFn = Option<unsafe extern "C" fn(*mut c_void, *const MeasureRequ
 const _: () = {
     assert!(size_of::<NodeId>() == 16);
     assert!(size_of::<NodeRef>() == 24);
-    assert!(size_of::<Op>() == 1120);
-    assert!(std::mem::offset_of!(Op, multicol) == 1088);
+    assert!(size_of::<Op>() == 1128);
+    assert!(std::mem::offset_of!(Op, multicol) == 1096);
     assert!(size_of::<Multicol>() == 32);
     assert!(size_of::<Math>() == 64);
     assert!(core::mem::offset_of!(Op, style) == 80);
-    assert!(core::mem::offset_of!(Op, semantics) == 1016);
+    assert!(core::mem::offset_of!(Op, semantics) == 1024);
     assert!(size_of::<BatchResult>() == 48);
     assert!(size_of::<SceneCommand>() == 88);
     assert!(size_of::<SceneItem>() == 56);

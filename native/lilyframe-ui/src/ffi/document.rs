@@ -16,6 +16,7 @@ use super::{BUFFER_TOO_SMALL, INVALID_ARGUMENT, OK, PANIC, checked_range, overla
 use crate::flex::Direction;
 use crate::flex::{MATH_PARAMS, MathKind, MathStyle, math_flags};
 use crate::flex::Multicol;
+use crate::flex::{BaselineEdge, InlineBaseline};
 use crate::flex::{
     Align, AlignContent, BoxSizing, Clear, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
     Float, GridLine, GridStyle, Justify, JustifyAlign, JustifyContent, Length, MeasureAxis,
@@ -139,7 +140,13 @@ pub use pointer::{
 /// by an INSERT or a PATCH with `LF_UI_EXTRA_MULTICOL` (zero otherwise): a container's `column-count`, `column-width`,
 /// `column-fill` and rule, a child's `column-span`, `break-inside` and breaks (`flex::Multicol`); the display list
 /// gains `LF_UI_PAINT_COLUMN_RULE` (10). The style is unchanged (936 bytes).
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 44;
+/// Version 45: a block container's CSS Fragmentation 3 `orphans` and `widows` (936 and 938, `u16`, 0 for their
+/// initial 2: the fewest of its lines the columns leave before a break between them and carry after it) and
+/// `baseline_flags` (940, `LF_UI_BASELINE_*`: an inline-level box's baseline whatever its overflow, and the edge one is
+/// synthesized from without one, as the user agent's style of Blink's buttons sets them), under
+/// `LF_UI_FIELD_DISPLAY` (`lf_ui_style` 944 bytes, `lf_ui_op` 1128: `semantics` 1024, `extras` 1028, `math`
+/// 1032, `multicol` 1096).
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 45;
 
 /// `LF_UI_MATH_*`: a MathML box's layout (0 is none: only with `LF_UI_EXTRA_MATH` unset).
 const MATH_KINDS: [MathKind; 16] = [
@@ -401,6 +408,44 @@ const PAINT_OUTLINE: u32 = 9;
 const PAINT_COLUMN_RULE: u32 = 10;
 /// `LF_UI_PAINT_FLAG_OUTLINE` (document ABI 43), in the style's `paint_flags`: the node has an outline.
 pub(crate) const PAINT_FLAG_OUTLINE: u32 = 1;
+/// The style's `baseline_flags` (document ABI 45, `flex::InlineBaseline`): `LF_UI_BASELINE_IGNORES_OVERFLOW`, and in
+/// bits 1 and 2 `LF_UI_BASELINE_EDGE_*` (margin 0, border, content; 3 is malformed).
+pub(crate) const BASELINE_IGNORES_OVERFLOW: u32 = 1;
+pub(crate) const BASELINE_EDGE_BORDER: u32 = 2;
+pub(crate) const BASELINE_EDGE_CONTENT: u32 = 4;
+const BASELINE_EDGE: u32 = BASELINE_EDGE_BORDER | BASELINE_EDGE_CONTENT;
+
+/// How an inline-level box finds its baseline, from the style's `baseline_flags`: known bits and a known edge.
+fn inline_baseline(flags: u32) -> Option<InlineBaseline> {
+    if flags & !(BASELINE_IGNORES_OVERFLOW | BASELINE_EDGE) != 0 {
+        return None;
+    }
+    let edge = match flags & BASELINE_EDGE {
+        0 => BaselineEdge::Margin,
+        BASELINE_EDGE_BORDER => BaselineEdge::Border,
+        BASELINE_EDGE_CONTENT => BaselineEdge::Content,
+        _ => return None,
+    };
+    Some(InlineBaseline {
+        ignores_overflow: flags & BASELINE_IGNORES_OVERFLOW != 0,
+        edge,
+    })
+}
+
+/// The style's `baseline_flags` for `baseline`, the inverse of [`inline_baseline`].
+fn baseline_flags(baseline: InlineBaseline) -> u32 {
+    u32::from(baseline.ignores_overflow)
+        | match baseline.edge {
+            BaselineEdge::Margin => 0,
+            BaselineEdge::Border => BASELINE_EDGE_BORDER,
+            BaselineEdge::Content => BASELINE_EDGE_CONTENT,
+        }
+}
+
+/// `orphans` or `widows` from the style: 0 is the initial 2.
+fn lines_kept(raw: u16) -> u16 {
+    if raw == 0 { 2 } else { raw }
+}
 
 /// `lf_ui_node_id`: all-zero means "no node".
 #[repr(C)]
@@ -593,6 +638,11 @@ pub struct RawStyle {
     /// 41: `overflow-wrap` and `word-break`), under `LF_UI_FIELD_CONTENT`.
     pub font_kerning: u32,
     pub text_flags: u32,
+    /// A block container's `orphans` and `widows` (0 for their initial 2) and how an inline-level box finds its
+    /// baseline (`LF_UI_BASELINE_*`), under `LF_UI_FIELD_DISPLAY` (document ABI 45).
+    pub orphans: u16,
+    pub widows: u16,
+    pub baseline_flags: u32,
 }
 
 /// `lf_ui_grid_line`: one end of a grid item's placement: `LF_UI_GRID_LINE_*`, an integer and a name in the batch's
@@ -854,16 +904,19 @@ const _: () = {
     assert!(size_of::<RawMeasureRequest>() == 56);
     assert!(std::mem::offset_of!(RawMeasureRequest, width) == 24);
     assert!(size_of::<RawSize>() == 16);
-    assert!(size_of::<RawOperation>() == 1120);
-    assert!(std::mem::offset_of!(RawOperation, multicol) == 1088);
+    assert!(size_of::<RawOperation>() == 1128);
+    assert!(std::mem::offset_of!(RawOperation, multicol) == 1096);
     assert!(size_of::<RawMulticol>() == 32);
     assert!(std::mem::offset_of!(RawMulticol, column_width) == 8);
     assert!(std::mem::offset_of!(RawMulticol, rule_style) == 28);
-    assert!(std::mem::offset_of!(RawOperation, semantics) == 1016);
-    assert!(std::mem::offset_of!(RawOperation, extras) == 1020);
-    assert!(std::mem::offset_of!(RawOperation, math) == 1024);
+    assert!(std::mem::offset_of!(RawOperation, semantics) == 1024);
+    assert!(std::mem::offset_of!(RawOperation, extras) == 1028);
+    assert!(std::mem::offset_of!(RawOperation, math) == 1032);
     assert!(size_of::<RawMath>() == 64);
-    assert!(size_of::<RawStyle>() == 936);
+    assert!(size_of::<RawStyle>() == 944);
+    assert!(std::mem::offset_of!(RawStyle, orphans) == 936);
+    assert!(std::mem::offset_of!(RawStyle, widows) == 938);
+    assert!(std::mem::offset_of!(RawStyle, baseline_flags) == 940);
     assert!(std::mem::offset_of!(RawStyle, transform) == 824);
     assert!(std::mem::offset_of!(RawStyle, text_indent) == 904);
     assert!(std::mem::offset_of!(RawStyle, word_spacing) == 920);
@@ -1844,6 +1897,9 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             layout.contain_intrinsic_width = intrinsic_size(&raw.contain_intrinsic_width)?;
             layout.contain_intrinsic_height = intrinsic_size(&raw.contain_intrinsic_height)?;
             layout.line_clamp = raw.line_clamp;
+            layout.orphans = lines_kept(raw.orphans);
+            layout.widows = lines_kept(raw.widows);
+            layout.inline_baseline = inline_baseline(raw.baseline_flags)?;
         },
         raw.display == 0
             && raw.writing_mode == 0
@@ -1852,6 +1908,9 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
             && zero_length(&raw.contain_intrinsic_width)
             && zero_length(&raw.contain_intrinsic_height)
             && raw.line_clamp == 0
+            && raw.orphans == 0
+            && raw.widows == 0
+            && raw.baseline_flags == 0
             && raw.table_layout == 0
             && raw.border_collapse == 0
             && raw.border_spacing_x.to_bits() == 0
@@ -3059,6 +3118,9 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
             FontKerning::None => 2,
         }),
         text_flags: text.map_or(0, |(_, text)| text_flags(text.wrap, text.bidi)),
+        orphans: if layout.orphans == 2 { 0 } else { layout.orphans },
+        widows: if layout.widows == 2 { 0 } else { layout.widows },
+        baseline_flags: baseline_flags(layout.inline_baseline),
     }
 }
 

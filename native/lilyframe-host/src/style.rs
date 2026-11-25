@@ -1,7 +1,10 @@
-//! The core's style record (`lf_ui_style`, document ABI 43, 936 bytes) as raw bytes, the members each patch field
+//! The core's style record (`lf_ui_style`, document ABI 45, 944 bytes) as raw bytes, the members each patch field
 //! (`LF_UI_FIELD_*`) and semantic field (`LF_UI_SEMANTIC_*`) covers, and typed reads of what the host needs.
 
-pub const STYLE_SIZE: usize = 936;
+pub const STYLE_SIZE: usize = 944;
+/// The style before document ABI 45 (`orphans`, `widows`, `baseline_flags`), as bundles hold it: read zero-extended
+/// (their initial values).
+pub const STYLE_SIZE_ABI44: usize = 936;
 /// The style before document ABI 38 (text-indent, word-spacing, font-kerning), as bundles of format 12 hold it.
 pub const STYLE_SIZE_ABI37: usize = 904;
 /// The style of bundles 8 and 9 (document ABI 33): read zero-extended.
@@ -59,8 +62,9 @@ pub mod semantic {
 /// The byte ranges of `lf_ui_style` each field bit covers (its decoder reads them, a patch zeroes them outside its mask).
 const FIELD_RANGES: [&[(usize, usize)]; 32] = [
     // DISPLAY: display, a table's fields, a grid's strings and an item's lines, the writing mode (ABI 25), the direction
-    // (ABI 27), size containment and its intrinsic sizes (ABI 29), the line clamp (ABI 32).
-    &[(0, 4), (600, 640), (640, 684), (688, 752), (772, 776), (784, 824)],
+    // (ABI 27), size containment and its intrinsic sizes (ABI 29), the line clamp (ABI 32), orphans, widows and the
+    // baseline flags (ABI 45).
+    &[(0, 4), (600, 640), (640, 684), (688, 752), (772, 776), (784, 824), (936, 944)],
     &[(4, 8)],
     &[(8, 12)],
     &[(12, 16)],
@@ -99,7 +103,7 @@ const FIELD_RANGES: [&[(usize, usize)]; 32] = [
 
 const SEMANTIC_RANGES: [&[(usize, usize)]; 4] = [&[(536, 544)], &[(544, 552)], &[(552, 560)], &[(752, 768)]];
 
-/// The core's style as its 936 bytes, read and written by offset.
+/// The core's style as its 944 bytes, read and written by offset.
 #[derive(Clone, PartialEq, Eq, Hash)]
 #[repr(C, align(8))]
 pub struct Style(pub [u8; STYLE_SIZE]);
@@ -248,7 +252,11 @@ impl Default for Style {
 impl Style {
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
         // An older style: the members added since are zero (text-indent auto, word-spacing 0, font-kerning auto).
-        if bytes.len() == STYLE_SIZE_ABI26 || bytes.len() == STYLE_SIZE_ABI33 || bytes.len() == STYLE_SIZE_ABI37 {
+        if bytes.len() == STYLE_SIZE_ABI26
+            || bytes.len() == STYLE_SIZE_ABI33
+            || bytes.len() == STYLE_SIZE_ABI37
+            || bytes.len() == STYLE_SIZE_ABI44
+        {
             let mut array = [0u8; STYLE_SIZE];
             array[..bytes.len()].copy_from_slice(bytes);
             return Some(Style(array));

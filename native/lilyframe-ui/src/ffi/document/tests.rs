@@ -343,7 +343,7 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
         );
     }
     assert_eq!(handle.addr(), 0x10);
-    assert_eq!(lf_ui_document_abi_version(), 44);
+    assert_eq!(lf_ui_document_abi_version(), 45);
     // The earlier document ABIs (1: fixed boxes; 2: flexbox without measured leaves; 3: no paint or text, records
     // 80 bytes shorter; 4: pointer events without paths; 5: no semantic block, records 32 bytes shorter) are refused
     // explicitly, never misread as version 9; 6 had the label range reserved, 7 every box a containing block, 8
@@ -356,10 +356,11 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
     // sticky`, 30 no subgrids, 31 no line clamp, 32 no balanced flex lines, 33 no font removal, 34 no
     // replaced elements, 35 no justified baselines, 36 styles 80 bytes shorter (no transforms), 37 styles 24 bytes
     // shorter, 38 styles 8 bytes shorter, 39 no font size of 0, 40 no `calc()` lengths, 41 no MathML (operations 64 bytes shorter), 42 the identity
-    // transformation none and no outlines, 43 operations 32 bytes shorter (no columns).
+    // transformation none and no outlines, 43 operations 32 bytes shorter (no columns), 44 styles 8 bytes shorter (no
+    // `orphans`, `widows` or baseline flags).
     for refused in [
         1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-        26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43,
+        26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44,
     ] {
         // SAFETY: live writable slot; the error must not write it.
         assert_eq!(
@@ -1692,6 +1693,56 @@ fn an_outline_round_trips_through_the_abi() {
             ..base
         };
         assert!(decode_style(&raw, FIELD_ALL, semantic_fields::ALL).is_none());
+    }
+}
+
+/// A block container's `orphans` and `widows` and an inline-level box's `baseline_flags` (document ABI 45, at 936, 938
+/// and 940) decode under the display's mask and encode back: 0 is the initial 2 (and 2 encodes as 0), any other value
+/// is kept; an unknown flag or both edges at once is malformed, and so is any of them set outside that mask.
+#[test]
+fn orphans_widows_and_baselines_round_trip_through_the_abi() {
+    use crate::flex::{BaselineEdge, InlineBaseline};
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    for (orphans, widows, used) in [(0u16, 0u16, (2u16, 2u16)), (1, 3, (1, 3)), (2, 2, (2, 2)), (u16::MAX, 7, (u16::MAX, 7))] {
+        let raw = RawStyle { orphans, widows, ..base };
+        let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
+        assert_eq!((style.layout.orphans, style.layout.widows), used);
+        let encoded = |value: u16| if value == 2 { 0 } else { value };
+        let back = raw_style(&style);
+        assert_eq!((back.orphans, back.widows), (encoded(used.0), encoded(used.1)));
+    }
+    for (flags, baseline) in [
+        (0, InlineBaseline::default()),
+        (BASELINE_IGNORES_OVERFLOW, InlineBaseline { ignores_overflow: true, edge: BaselineEdge::Margin }),
+        (BASELINE_EDGE_BORDER, InlineBaseline { ignores_overflow: false, edge: BaselineEdge::Border }),
+        (BASELINE_EDGE_CONTENT, InlineBaseline { ignores_overflow: false, edge: BaselineEdge::Content }),
+        (
+            BASELINE_IGNORES_OVERFLOW | BASELINE_EDGE_CONTENT,
+            InlineBaseline { ignores_overflow: true, edge: BaselineEdge::Content },
+        ),
+        (
+            BASELINE_IGNORES_OVERFLOW | BASELINE_EDGE_BORDER,
+            InlineBaseline { ignores_overflow: true, edge: BaselineEdge::Border },
+        ),
+    ] {
+        let raw = RawStyle { baseline_flags: flags, ..base };
+        let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
+        assert_eq!(style.layout.inline_baseline, baseline, "{flags}");
+        assert_eq!(raw_style(&style).baseline_flags, flags);
+    }
+    for flags in [6, 7, 8, 1 << 31, u32::MAX] {
+        let raw = RawStyle { baseline_flags: flags, ..base };
+        assert!(decode_style(&raw, FIELD_ALL, semantic_fields::ALL).is_none(), "{flags}");
+    }
+    // Outside the display's mask: each alone makes an otherwise empty style malformed.
+    assert!(decode_style(&RawStyle::default(), 0, 0).is_some());
+    for raw in [
+        RawStyle { orphans: 3, ..RawStyle::default() },
+        RawStyle { widows: 1, ..RawStyle::default() },
+        RawStyle { baseline_flags: BASELINE_IGNORES_OVERFLOW, ..RawStyle::default() },
+    ] {
+        assert!(decode_style(&raw, 0, 0).is_none(), "{raw:?}");
+        assert!(decode_style(&raw, FIELD_ALL & !fields::DISPLAY, semantic_fields::ALL).is_none(), "{raw:?}");
     }
 }
 

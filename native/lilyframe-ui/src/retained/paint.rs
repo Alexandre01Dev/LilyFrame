@@ -1165,11 +1165,16 @@ impl inline::Source for PaintSource<'_> {
             let rect = entry.rect.unwrap_or(Rect::EMPTY);
             let margins = layout.margin.resolve(Some(self.containing));
             let height = rect.height + margins.vertical();
-            let baseline = if entry.baseline.is_nan() || layout.overflow != Overflow::Visible {
-                height
-            } else {
-                margins.top + entry.baseline
-            };
+            // As the layout found it (`flex::InlineBaseline::baseline`): its own, or one of its edges.
+            let padding = layout.padding.resolve(Some(self.containing));
+            let bar = f64::from(entry.scroller[3]);
+            let baseline = layout.inline_baseline.baseline(
+                (!entry.baseline.is_nan()).then_some(entry.baseline),
+                layout.overflow,
+                rect.height,
+                (margins.top, margins.bottom),
+                (layout.border.top + padding.top, layout.border.bottom + padding.bottom + bar),
+            );
             Item::Atomic {
                 width: rect.width + margins.horizontal(),
                 height,

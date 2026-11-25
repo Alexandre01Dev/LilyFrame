@@ -307,6 +307,12 @@ fn the_style_record_is_laid_out_as_the_c_header_says() {
         let declaration = line[..at].trim().trim_end_matches(';');
         let name = declaration.rsplit(' ').next().unwrap().split('[').next().unwrap();
         let offset: usize = line[at + 10..].split(|c: char| !c.is_ascii_digit()).next().unwrap().parse().unwrap();
+        // Document ABI 45's `orphans`, `widows` and `baseline_flags` (936 to 944) are not in the bundles' record yet:
+        // the hosts read its 936 bytes zero-extended (their initial values).
+        if offset >= 936 {
+            assert!(matches!(name, "orphans" | "widows" | "baseline_flags"), "{name} at {offset}");
+            continue;
+        }
         // The generated record keeps the C# names: zindex for z_index, float for float_side.
         let rust = match name {
             "z_index_kind" => "zindex_kind",
@@ -320,7 +326,7 @@ fn the_style_record_is_laid_out_as_the_c_header_says() {
     }
     assert!(checked >= 96, "{checked} members");
     assert_eq!(core::mem::size_of::<UiStyle>(), 936);
-    assert!(header.contains("} lf_ui_style;                  /* size 936 */"));
+    assert!(header.contains("} lf_ui_style;                  /* size 944 */"));
     assert_eq!(core::mem::size_of::<UiLength>(), 16);
     assert!(header.contains("#define LF_UI_LENGTH_CALC 7u"));
     assert_eq!(UiLengthUnit::Calc.0, 7);

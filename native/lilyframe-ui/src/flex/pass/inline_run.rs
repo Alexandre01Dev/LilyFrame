@@ -649,7 +649,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     }
                     let height = laid.height + margins.vertical();
                     // An inline-block's last line box's baseline (CSS 2.1 §10.8.1), an inline-flex's or inline-table's
-                    // first baseline; its bottom margin edge when it has none or clips its content.
+                    // first baseline; its bottom margin edge when it has none or clips its content, unless its style
+                    // says otherwise (a button's, `InlineBaseline`).
                     let own = if matches!(
                         style.display,
                         Display::Flex | Display::Table | Display::Grid | Display::Math
@@ -658,12 +659,17 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     } else {
                         self.ws.last_baseline(&laid)
                     };
-                    let baseline = match own {
-                        Some(baseline) if style.overflow == Overflow::Visible => {
-                            margins.top + baseline
-                        }
-                        _ => height,
-                    };
+                    let bar = if laid.flags & HORIZONTAL_BAR != 0 { style.scrollbar_width } else { 0.0 };
+                    let baseline = style.inline_baseline.baseline(
+                        own,
+                        style.overflow,
+                        laid.height,
+                        (margins.top, margins.bottom),
+                        (
+                            style.border.top + laid.padding.top,
+                            style.border.bottom + laid.padding.bottom + bar,
+                        ),
+                    );
                     // A block's line is the whole line, as tall as its margin box.
                     let width = if block {
                         inner_width.unwrap_or(laid.width + margins.horizontal())

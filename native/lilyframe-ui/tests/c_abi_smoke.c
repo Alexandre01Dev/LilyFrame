@@ -25,7 +25,8 @@ _Static_assert(offsetof(lf_ui_node_id, slot) == 8 && offsetof(lf_ui_node_id, gen
 _Static_assert(sizeof(lf_ui_node_ref) == 24 && offsetof(lf_ui_node_ref, id) == 8, "node ref layout");
 _Static_assert(sizeof(lf_ui_length) == 16 && offsetof(lf_ui_length, value) == 8, "length layout");
 _Static_assert(sizeof(lf_ui_edge_lengths) == 64 && sizeof(lf_ui_edges) == 32, "edges layout");
-_Static_assert(sizeof(lf_ui_style) == 936 && _Alignof(lf_ui_style) == 8, "style size/alignment");
+_Static_assert(sizeof(lf_ui_style) == 944 && _Alignof(lf_ui_style) == 8, "style size/alignment");
+_Static_assert(offsetof(lf_ui_style, orphans) == 936 && offsetof(lf_ui_style, widows) == 938 && offsetof(lf_ui_style, baseline_flags) == 940 && LF_UI_BASELINE_IGNORES_OVERFLOW == 1u && LF_UI_BASELINE_EDGE_BORDER == 2u && LF_UI_BASELINE_EDGE_CONTENT == 4u, "orphans, widows and baselines (document ABI 45)");
 _Static_assert(offsetof(lf_ui_style, transform) == 824 && LF_UI_PAINT_PUSH_TRANSFORM == 7u && LF_UI_PAINT_POP_TRANSFORM == 8u, "transforms (document ABI 37)");
 _Static_assert(offsetof(lf_ui_style, font_kerning) == 928 && offsetof(lf_ui_style, text_flags) == 932 && LF_UI_FONT_KERNING_NONE == 2u, "font-kerning (document ABI 39), text flags (41)");
 _Static_assert(offsetof(lf_ui_style, text_indent) == 904 && offsetof(lf_ui_style, word_spacing) == 920, "text-indent and word-spacing (document ABI 38)");
@@ -54,7 +55,7 @@ _Static_assert(sizeof(lf_ui_key_input) == 40 && offsetof(lf_ui_key_input, node) 
 _Static_assert(sizeof(lf_ui_key_event) == 48 && offsetof(lf_ui_key_event, target) == 24, "key event layout");
 _Static_assert(sizeof(lf_ui_access_node) == 56 && offsetof(lf_ui_access_node, bounds) == 40, "access node layout");
 _Static_assert(sizeof(lf_ui_access_info) == 24 && offsetof(lf_ui_access_info, focused) == 16, "access info layout");
-_Static_assert(LF_UI_POSITION_STATIC == 2u && LF_UI_DOCUMENT_ABI_VERSION == 44u && LF_UI_LENGTH_CALC == 7u && offsetof(lf_ui_style, text_flags) == 932 && LF_UI_TEXT_FLAGS_WORD_BREAK_BREAK_WORD == 12u && LF_UI_TEXT_FLAGS_UNICODE_BIDI_PLAINTEXT == 80u, "static position (document ABI 8), calc() lengths and text flags (41), math (42)");
+_Static_assert(LF_UI_POSITION_STATIC == 2u && LF_UI_DOCUMENT_ABI_VERSION == 45u && LF_UI_LENGTH_CALC == 7u && offsetof(lf_ui_style, text_flags) == 932 && LF_UI_TEXT_FLAGS_WORD_BREAK_BREAK_WORD == 12u && LF_UI_TEXT_FLAGS_UNICODE_BIDI_PLAINTEXT == 80u, "static position (document ABI 8), calc() lengths and text flags (41), math (42)");
 _Static_assert(offsetof(lf_ui_style, paint_flags) == 684 && LF_UI_PAINT_FLAG_OUTLINE == 1u && LF_UI_PAINT_OUTLINE == 9u, "outlines (document ABI 43)");
 _Static_assert(LF_UI_POSITION_FIXED == 3u, "fixed position (document ABI 19)");
 _Static_assert(sizeof(lf_ui_scroll) == 48 && offsetof(lf_ui_scroll, x) == 16 && offsetof(lf_ui_scroll, max_y) == 40, "scroll states (document ABI 18)");
@@ -85,10 +86,10 @@ _Static_assert(sizeof(lf_ui_measure_axis) == 16 && offsetof(lf_ui_measure_axis, 
 _Static_assert(sizeof(lf_ui_measure_request) == 56 && offsetof(lf_ui_measure_request, width) == 24, "measure request layout");
 _Static_assert(offsetof(lf_ui_measure_request, content) == 16 && offsetof(lf_ui_measure_request, height) == 40, "measure request tail");
 _Static_assert(sizeof(lf_ui_size) == 16, "size layout");
-_Static_assert(sizeof(lf_ui_op) == 1120 && _Alignof(lf_ui_op) == 8, "op size/alignment");
-_Static_assert(offsetof(lf_ui_op, multicol) == 1088 && sizeof(lf_ui_multicol) == 32 && offsetof(lf_ui_multicol, column_width) == 8 && offsetof(lf_ui_multicol, rule_style) == 28 && LF_UI_EXTRA_MULTICOL == 2u && LF_UI_PAINT_COLUMN_RULE == 10u && LF_UI_RULE_OUTSET == 9u && LF_UI_MULTICOL_BREAK_AFTER == 16u, "columns (document ABI 44)");
-_Static_assert(offsetof(lf_ui_op, extras) == 1020 && offsetof(lf_ui_op, math) == 1024 && sizeof(lf_ui_math) == 64, "op math (document ABI 42)");
-_Static_assert(offsetof(lf_ui_op, semantics) == 1016, "op semantics");
+_Static_assert(sizeof(lf_ui_op) == 1128 && _Alignof(lf_ui_op) == 8, "op size/alignment");
+_Static_assert(offsetof(lf_ui_op, multicol) == 1096 && sizeof(lf_ui_multicol) == 32 && offsetof(lf_ui_multicol, column_width) == 8 && offsetof(lf_ui_multicol, rule_style) == 28 && LF_UI_EXTRA_MULTICOL == 2u && LF_UI_PAINT_COLUMN_RULE == 10u && LF_UI_RULE_OUTSET == 9u && LF_UI_MULTICOL_BREAK_AFTER == 16u, "columns (document ABI 44)");
+_Static_assert(offsetof(lf_ui_op, extras) == 1028 && offsetof(lf_ui_op, math) == 1032 && sizeof(lf_ui_math) == 64, "op math (document ABI 42; 45 moved it)");
+_Static_assert(offsetof(lf_ui_op, semantics) == 1024, "op semantics");
 _Static_assert(offsetof(lf_ui_op, target) == 8 && offsetof(lf_ui_op, parent) == 32, "op refs");
 _Static_assert(offsetof(lf_ui_op, before) == 56 && offsetof(lf_ui_op, style) == 80, "op before/style");
 _Static_assert(sizeof(lf_ui_scene_command) == 88 && offsetof(lf_ui_scene_command, x) == 56, "command layout");

@@ -412,10 +412,24 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * middle of each gap between two columns that hold content: node the container, rect the rule, rgba its
  * colour, content its LF_UI_RULE_* style (the host draws it as one side of a border). Document ABIs 1 to
  * 43 are refused.
+ * Document ABI 45: lf_ui_style grows to 944 bytes (lf_ui_op 1128: semantics 1016 -> 1024, extras 1020
+ * -> 1028, math 1024 -> 1032, multicol 1088 -> 1096), under LF_UI_FIELD_DISPLAY: orphans and widows
+ * (936, 938; CSS Fragmentation 3 §3.3, 0 for their initial 2, larger values clamped to 65535 by the
+ * host), the fewest lines of a block container a column ends with before a break between its lines and
+ * starts with after one, when the columns can keep them (as Blink's block fragmentation: otherwise the
+ * break goes before the block, or violates them); and baseline_flags (940, LF_UI_BASELINE_*): where an
+ * inline-level box finds its baseline in its line. LF_UI_BASELINE_IGNORES_OVERFLOW keeps its own
+ * baseline (an inline-block's last line box's) whatever its overflow; LF_UI_BASELINE_EDGE_* is the edge
+ * of its box the baseline is synthesized from when it has none, or its overflow hides it (margin, the
+ * default, border or content). Blink's user agent style (@158) sets IGNORES_OVERFLOW | EDGE_CONTENT on
+ * buttons (<button>, input type=button, submit, reset), IGNORES_OVERFLOW | EDGE_BORDER on checkboxes and
+ * radios, IGNORES_OVERFLOW alone on file, text and date/time inputs and a select's inner box,
+ * EDGE_BORDER alone on range inputs; other boxes zero.
+ * Document ABIs 1 to 44 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 44u
+#define LF_UI_DOCUMENT_ABI_VERSION 45u
 #define LF_UI_MAX_OPERATIONS 10000u
 /* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
 #define LF_UI_DOCUMENT_MAX_NODES 1048576u
@@ -955,7 +969,18 @@ typedef struct lf_ui_style {
     /* ABI 39, FIELD_CONTENT */
     uint32_t font_kerning;      /* offset 928: TEXT: LF_UI_FONT_KERNING_* */
     uint32_t text_flags;        /* offset 932: TEXT (document ABI 41): LF_UI_TEXT_FLAGS_* */
-} lf_ui_style;                  /* size 936 */
+    /* ABI 45, FIELD_DISPLAY */
+    uint16_t orphans;           /* offset 936: a block container's orphans, 0 for the initial 2 */
+    uint16_t widows;            /* offset 938: its widows, 0 for the initial 2 */
+    uint32_t baseline_flags;    /* offset 940: an inline-level box's LF_UI_BASELINE_* */
+} lf_ui_style;                  /* size 944 */
+
+/* lf_ui_style.baseline_flags (document ABI 45): IGNORES_OVERFLOW, or-ed with one edge (bits 1 and 2;
+ * both set is malformed). */
+#define LF_UI_BASELINE_IGNORES_OVERFLOW 1u
+#define LF_UI_BASELINE_EDGE_MARGIN 0u
+#define LF_UI_BASELINE_EDGE_BORDER 2u
+#define LF_UI_BASELINE_EDGE_CONTENT 4u
 
 /* CSS font-kerning (document ABI 39): the font's kerning pairs apply but with NONE. */
 #define LF_UI_FONT_KERNING_AUTO 0u
@@ -1068,11 +1093,11 @@ typedef struct lf_ui_op {
     lf_ui_node_ref parent;  /* offset 32 */
     lf_ui_node_ref before;  /* offset 56 */
     lf_ui_style style;      /* offset 80 */
-    uint32_t semantics;     /* offset 1016: LF_UI_SEMANTIC_* mask */
-    uint32_t extras;        /* offset 1020: LF_UI_EXTRA_* (document ABI 42), zero for MOVE and REMOVE */
-    lf_ui_math math;        /* offset 1024: with LF_UI_EXTRA_MATH, else zero */
-    lf_ui_multicol multicol; /* offset 1088: with LF_UI_EXTRA_MULTICOL, else zero (document ABI 44) */
-} lf_ui_op;                 /* size 1120 */
+    uint32_t semantics;     /* offset 1024 (1016 before document ABI 45): LF_UI_SEMANTIC_* mask */
+    uint32_t extras;        /* offset 1028: LF_UI_EXTRA_* (document ABI 42), zero for MOVE and REMOVE */
+    lf_ui_math math;        /* offset 1032: with LF_UI_EXTRA_MATH, else zero */
+    lf_ui_multicol multicol; /* offset 1096: with LF_UI_EXTRA_MULTICOL, else zero (document ABI 44) */
+} lf_ui_op;                 /* size 1128 */
 
 /* One axis of a measure request: LF_UI_MEASURE_*; size is set for EXACTLY and AT_MOST, else 0. */
 typedef struct lf_ui_measure_axis {

@@ -677,6 +677,54 @@ pub enum Overflow {
     Clip,
 }
 
+/// [`Style::inline_baseline`]: where an inline-level box finds its baseline in its line (CSS 2.1 §10.8.1). By default
+/// its own (an inline-block's last line box's, an inline-flex's first), or its bottom margin edge when it has none or
+/// its overflow is not `visible`. Blink's `ShouldIgnoreOverflowPropertyForInlineBlockBaseline` and
+/// `InlineBlockBaselineEdge`, which the user agent's style sets on form controls (`html_button_element.cc`,
+/// `HTMLButtonElement::AdjustStyle`, @158.0.8127.100: a `<button>` keeps its last line's baseline whatever its
+/// overflow, and has its content box's bottom edge without one).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InlineBaseline {
+    /// Its own baseline even when its overflow is not `visible`.
+    pub ignores_overflow: bool,
+    /// The edge its baseline is synthesized from when it has none (or its overflow hides it).
+    pub edge: BaselineEdge,
+}
+
+/// The bottom edge an inline-level box's baseline is synthesized from (Blink's `EInlineBlockBaselineEdge`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BaselineEdge {
+    #[default]
+    Margin,
+    Border,
+    Content,
+}
+
+impl InlineBaseline {
+    /// An inline-level box's baseline from its margin box's top, as Blink's `LogicalBoxFragment::BaselineMetrics`
+    /// (`logical_box_fragment.cc`, @158.0.8127.100, BSD; read and reimplemented): `own` (from its border box's top)
+    /// unless it has none or `overflow` hides it; else its edge's bottom. `height` is its border box's,
+    /// `margins` its top and bottom margins, `insets` its border, padding and scrollbar above and below its content
+    /// box (only the content edge reads them).
+    pub(crate) fn baseline(
+        self,
+        own: Option<f64>,
+        overflow: Overflow,
+        height: f64,
+        margins: (f64, f64),
+        insets: (f64, f64),
+    ) -> f64 {
+        match own {
+            Some(own) if overflow == Overflow::Visible || self.ignores_overflow => margins.0 + own,
+            _ => match self.edge {
+                BaselineEdge::Margin => margins.0 + height + margins.1,
+                BaselineEdge::Border => margins.0 + height,
+                BaselineEdge::Content => margins.0 + insets.0 + (height - insets.0 - insets.1).max(0.0),
+            },
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BoxSizing {
     #[default]
@@ -760,6 +808,13 @@ pub struct Style {
     /// A replaced element (an image, a canvas, an iframe): measured content sized as CSS sizes replaced boxes (its
     /// natural size, not its line, the other side from its ratio), unlike host-measured text.
     pub replaced: bool,
+    /// CSS Fragmentation 3 §3.3 `orphans` and `widows` of a block container: the fewest of its lines a column ends
+    /// with before a break between them (`orphans`) and starts with after one (`widows`), when the columns can keep
+    /// them; 2 initially, 0 taken as 1.
+    pub orphans: u16,
+    pub widows: u16,
+    /// Where it finds its baseline as an inline-level box.
+    pub inline_baseline: InlineBaseline,
 }
 
 /// [`Style::contain`] bits, in the box's own writing mode.
@@ -882,6 +937,12 @@ impl Style {
         contain_intrinsic_height: Length::Auto,
         line_clamp: 0,
         replaced: false,
+        orphans: 2,
+        widows: 2,
+        inline_baseline: InlineBaseline {
+            ignores_overflow: false,
+            edge: BaselineEdge::Margin,
+        },
     };
 
     /// The same style with every zero stored as +0, so that equal styles have equal bits.
@@ -911,6 +972,9 @@ impl Style {
         }
         self.grow = zero(self.grow);
         self.shrink = zero(self.shrink);
+        // `orphans` and `widows` 0 (malformed CSS, possible through the Rust API) are 1.
+        self.orphans = self.orphans.max(1);
+        self.widows = self.widows.max(1);
         for value in [
             &mut self.basis,
             &mut self.width,

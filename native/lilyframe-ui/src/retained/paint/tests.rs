@@ -2995,6 +2995,70 @@ fn an_inline_block_sits_on_its_last_line() {
     assert_eq!(boxed, (16.0, 0.0, 20.0, 36.0));
 }
 
+/// A box whose baseline ignores its overflow (document ABI 45, `InlineBaseline`, as Blink's user agent style sets it on
+/// a `<button>`: `html_button_element.cc`, `HTMLButtonElement::AdjustStyle`, @158.0.8127.100) sits on its last line
+/// though it clips its content, as the inline-block or as the block child it ends with (36 high, its last baseline 31
+/// down, "ab" 12 above its own); without a line, its baseline is its style's edge's bottom: the margin box's by default
+/// (an empty box with a 2 border, a 4 padding and a 3 bottom margin: 15 down), the border box's (12), the content box's
+/// (6). The painted lines agree (`beside_ab`).
+#[test]
+fn a_button_sits_on_its_last_line_whatever_its_overflow() {
+    use crate::flex::{BaselineEdge, InlineBaseline};
+    let button = InlineBaseline {
+        ignores_overflow: true,
+        edge: BaselineEdge::Content,
+    };
+    for (baseline, ab_top) in [(InlineBaseline::default(), 24.0), (button, 19.0)] {
+        // The inline-block clips its two lines.
+        let (ab, boxed) = beside_ab(
+            |_, _| {
+                let mut style = Style::default();
+                style.layout.overflow = Overflow::Hidden;
+                style.layout.inline_baseline = baseline;
+                style
+            },
+            |operations, at, font, text| operations.push(insert(Some(at), block_text(font, text, "cd ef"))),
+        );
+        assert_eq!(ab, (0.0, ab_top, 16.0, 16.0), "{baseline:?}");
+        assert_eq!(boxed, (16.0, 0.0, 20.0, 36.0), "{baseline:?}");
+        // Its block child does.
+        let (ab, boxed) = beside_ab(
+            |_, _| Style::default(),
+            |operations, at, font, text| {
+                let mut clipped = block_text(font, text, "cd ef");
+                clipped.layout.overflow = Overflow::Hidden;
+                clipped.layout.inline_baseline = baseline;
+                operations.push(insert(Some(at), clipped));
+            },
+        );
+        assert_eq!(ab, (0.0, ab_top, 16.0, 16.0), "child {baseline:?}");
+        assert_eq!(boxed, (16.0, 0.0, 20.0, 36.0), "child {baseline:?}");
+    }
+    // Empty: (edge, "ab"'s top, the box's top); the strut's baseline is 13 down the line, lower when the box's is.
+    for (edge, ab_top, box_top) in
+        [(BaselineEdge::Margin, 3.0, 0.0), (BaselineEdge::Border, 1.0, 1.0), (BaselineEdge::Content, 1.0, 7.0)]
+    {
+        for ignores_overflow in [false, true] {
+            let (ab, boxed) = beside_ab(
+                |_, _| {
+                    let mut style = Style::default();
+                    style.layout.border = Edges::all(2.0);
+                    style.layout.padding = padding(Length::Points(4.0));
+                    style.layout.margin = EdgeLengths {
+                        bottom: Length::Points(3.0),
+                        ..padding(Length::Points(0.0))
+                    };
+                    style.layout.inline_baseline = InlineBaseline { ignores_overflow, edge };
+                    style
+                },
+                |_, _, _, _| {},
+            );
+            assert_eq!(ab, (0.0, ab_top, 16.0, 16.0), "{edge:?}");
+            assert_eq!(boxed, (16.0, box_top, 32.0, 12.0), "{edge:?}");
+        }
+    }
+}
+
 /// A cell's own height is the least its row gets, and its content is aligned in the row by the height that content
 /// takes (CSS 2.1 §17.5.3, as Chromium): three cells 60 high holding one 18 px line, top, middle and bottom aligned,
 /// put it at 0, 21 and 42; collapsed 1 px borders make them 61 high (60 and half of each edge) with the text 1 down
@@ -12740,6 +12804,119 @@ fn lines_are_split_between_columns_as_edge_splits_them() {
                 assert_eq!(drawn_lines(&document, ids[leaf]), expected[index], "{paragraphs:?} paragraph {index}");
             }
         }
+    }
+}
+
+/// Document ABI 45: each block's own `orphans` and `widows` break its lines between columns as Edge 158 breaks them
+/// (probed 2026-11-25, 20 px line boxes in a 300 wide container, a gap of 12). Fewer than `widows` lines left: the
+/// break goes before line `max(lines - widows, orphans)` of the column, even when that leaves fewer (`widows: 3`,
+/// seven lines in three columns: 3 + 2 + 2, as with 2). A break that violates them makes the balanced columns taller
+/// (`orphans: 1000`: all seven lines in one column 140 high; `widows: 1000`: 2 + 5 in columns 100 high), not columns of
+/// a definite height filled one after the other.
+#[test]
+fn orphans_and_widows_break_lines_between_columns_as_edge_does() {
+    use crate::flex::{Multicol, multicol_flags};
+    let col3 = |column: u32, line: u32| (f64::from(column) * 104.0, f64::from(line) * 20.0);
+    let col2 = |column: u32, line: u32| (f64::from(column) * 156.0, f64::from(line) * 20.0);
+    let seven_3_2_2 = vec![col3(0, 0), col3(0, 1), col3(0, 2), col3(1, 0), col3(1, 1), col3(2, 0), col3(2, 1)];
+    let seven_3_3_1 = vec![col3(0, 0), col3(0, 1), col3(0, 2), col3(1, 0), col3(1, 1), col3(1, 2), col3(2, 0)];
+    // (count, paragraphs' line counts (0: an empty block 20 high), orphans, widows, a definite height filled one column
+    // after the other, the container's height, each paragraph's lines (x, y))
+    #[allow(clippy::type_complexity)]
+    let cases: Vec<(u32, Vec<usize>, u16, u16, Option<f64>, f64, Vec<Vec<(f64, f64)>>)> = vec![
+        (3, vec![7], 2, 3, None, 60.0, vec![seven_3_2_2]),
+        (3, vec![7], 3, 2, None, 60.0, vec![seven_3_3_1.clone()]),
+        (3, vec![7], 1, 1, None, 60.0, vec![seven_3_3_1]),
+        (
+            3,
+            vec![3, 3, 3, 3],
+            1,
+            1,
+            None,
+            80.0,
+            vec![
+                vec![col3(0, 0), col3(0, 1), col3(0, 2)],
+                vec![col3(0, 3), col3(1, 0), col3(1, 1)],
+                vec![col3(1, 2), col3(1, 3), col3(2, 0)],
+                vec![col3(2, 1), col3(2, 2), col3(2, 3)],
+            ],
+        ),
+        (2, vec![10], 2, 4, None, 100.0, vec![(0..10).map(|line| col2(line / 5, line % 5)).collect()]),
+        (2, vec![0, 4], 3, 2, None, 80.0, vec![vec![col2(0, 1), col2(0, 2), col2(0, 3), col2(1, 0)]]),
+        (2, vec![0, 4], 2, 3, None, 60.0, vec![vec![col2(0, 1), col2(0, 2), col2(1, 0), col2(1, 1)]]),
+        (
+            3,
+            vec![7],
+            2,
+            1000,
+            None,
+            100.0,
+            vec![vec![col3(0, 0), col3(0, 1), col3(1, 0), col3(1, 1), col3(1, 2), col3(1, 3), col3(1, 4)]],
+        ),
+        (3, vec![7], 1000, 2, None, 140.0, vec![(0..7).map(|line| col3(0, line)).collect()]),
+        (
+            2,
+            vec![7],
+            2,
+            3,
+            Some(100.0),
+            100.0,
+            vec![vec![col2(0, 0), col2(0, 1), col2(0, 2), col2(0, 3), col2(1, 0), col2(1, 1), col2(1, 2)]],
+        ),
+        (2, vec![0, 0, 0, 0, 4], 3, 2, Some(100.0), 100.0, vec![(0..4).map(|line| col2(1, line)).collect()]),
+        (3, vec![0, 0, 0, 4], 2, 3, Some(100.0), 100.0, vec![vec![col3(0, 3), col3(0, 4), col3(1, 0), col3(1, 1)]]),
+    ];
+    for (count, paragraphs, orphans, widows, definite, height, expected) in cases {
+        let label = format!("{paragraphs:?} in {count}, orphans {orphans}, widows {widows}, {definite:?}");
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = static_block(300.0, 0.0);
+        container.layout.height = definite.map_or(Length::Auto, Length::Points);
+        container.layout.column_gap = Length::Points(12.0);
+        let flags = if definite.is_some() { multicol_flags::FILL_AUTO } else { 0 };
+        container.multicol = Some(Multicol { count, flags, ..Multicol::default() });
+        let mut operations = vec![insert(None, root), insert(Some(0), container)];
+        let mut leaves = Vec::new();
+        for &lines in &paragraphs {
+            if lines == 0 {
+                let mut empty = static_block(0.0, 20.0);
+                empty.layout.width = Length::Auto;
+                operations.push(insert(Some(1), empty));
+                continue;
+            }
+            let (mut block, leaf) = column_paragraph(font, &mut text, lines);
+            (block.layout.orphans, block.layout.widows) = (orphans, widows);
+            let at = operations.len();
+            operations.push(insert(Some(1), block));
+            leaves.push(operations.len());
+            operations.push(insert(Some(at), leaf));
+        }
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[1].3, height, "{label}");
+        let drawn: Vec<Vec<(f64, f64)>> = leaves.iter().map(|&leaf| drawn_lines(&document, ids[leaf])).collect();
+        assert_eq!(drawn, expected, "{label}");
+    }
+    // A patch of the display's members lays the columns out again: `orphans: 1000`, then 2 again, on seven lines.
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(300.0, 0.0);
+    container.layout.height = Length::Auto;
+    container.layout.column_gap = Length::Points(12.0);
+    container.multicol = Some(Multicol { count: 3, ..Multicol::default() });
+    let (mut block, leaf) = column_paragraph(font, &mut text, 7);
+    let operations = vec![insert(None, root), insert(Some(0), container), insert(Some(1), block), insert(Some(2), leaf)];
+    let ids = apply(&mut document, &operations, &text);
+    assert_eq!(rects_of(&document, &ids)[1].3, 60.0);
+    for (orphans, height, column) in [(1000, 140.0, 0.0), (2, 60.0, 208.0)] {
+        block.layout.orphans = orphans;
+        apply(&mut document, &[patch(ids[2], fields::DISPLAY, block)], "");
+        assert_eq!(rects_of(&document, &ids)[1].3, height, "orphans {orphans}");
+        assert_eq!(drawn_lines(&document, ids[3]).last().map(|line| line.0), Some(column), "orphans {orphans}");
     }
 }
 

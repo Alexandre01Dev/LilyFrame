@@ -705,6 +705,11 @@ impl StylePatch {
             to.contain_intrinsic_height = from.contain_intrinsic_height;
             // So does the line clamp (document ABI 32).
             to.line_clamp = from.line_clamp;
+            // And a block container's `orphans` and `widows`, and where an inline-level box finds its baseline (document
+            // ABI 45).
+            to.orphans = from.orphans;
+            to.widows = from.widows;
+            to.inline_baseline = from.inline_baseline;
             style.grid = self.style.grid;
         }
         if has(fields::DIRECTION) {
