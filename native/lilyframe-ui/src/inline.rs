@@ -392,6 +392,8 @@ struct Unit {
     /// Of a word, the bytes of its text it holds: a character before the levels are resolved, then a run of them at one
     /// level (`None`: the whole piece).
     range: Option<(usize, usize)>,
+    /// How many isolates it is in (`bidi::resolve_isolated`).
+    isolates: u8,
 }
 
 /// An inline box on a line: the held pieces of its start and end edges, `None` when it starts on a line before or ends
@@ -478,6 +480,7 @@ impl BidiSink<'_> {
                         level,
                         empty: false,
                         range: None,
+                        isolates: self.embeddings.isolates(),
                     });
                 } else if let Some(last) = units.last_mut() {
                     last.width = (last.width + gap).max(0.0);
@@ -502,6 +505,8 @@ impl BidiSink<'_> {
                 // A word: a unit a character, each of its own class (the override's in one), the word's width on its
                 // last (where what the line breaker rounded goes too).
                 Held::Word { text, .. } if !text.is_empty() => {
+                    // The isolates the boxes around it opened (one its own text opens is taken as an embedding).
+                    let isolates = self.embeddings.isolates();
                     let (level, over) = self.embeddings.word(text, self.paragraph);
                     let last = text.char_indices().next_back().map_or(0, |(at, _)| at);
                     for (at, c) in text.char_indices() {
@@ -513,6 +518,7 @@ impl BidiSink<'_> {
                             level,
                             empty: false,
                             range: Some((at, at + c.len_utf8())),
+                            isolates,
                         });
                     }
                     continue;
@@ -527,7 +533,8 @@ impl BidiSink<'_> {
                 }
                 _ => continue,
             };
-            units.push(Unit { piece: Some(index), at: 2 * index, width, class, level, empty: false, range: None });
+            let isolates = self.embeddings.isolates();
+            units.push(Unit { piece: Some(index), at: 2 * index, width, class, level, empty: false, range: None, isolates });
         }
         // Each box with nothing on the line holds an empty unit, before its end edge (or at the line's end); inner
         // boxes first, as an outer box holds what they hold.
@@ -540,17 +547,26 @@ impl BidiSink<'_> {
             let line_box = boxes[index];
             if !units.iter().any(|unit| line_box.holds(unit.at)) {
                 let at = line_box.close.map_or(2 * held.len(), |close| 2 * close - 1);
-                units.push(Unit { piece: None, at, width: 0.0, class: Class::N, level: 0, empty: true, range: None });
+                units.push(Unit {
+                    piece: None,
+                    at,
+                    width: 0.0,
+                    class: Class::N,
+                    level: 0,
+                    empty: true,
+                    range: None,
+                    isolates: 0,
+                });
             }
         }
         units.sort_by_key(|unit| unit.at);
         // An empty box is at the embedding level of what is before it.
-        let mut before = self.paragraph;
+        let mut before = (self.paragraph, 0);
         for unit in &mut units {
             if unit.empty {
-                unit.level = before;
+                (unit.level, unit.isolates) = before;
             } else {
-                before = unit.level;
+                before = (unit.level, unit.isolates);
             }
         }
         let reorders = self.paragraph % 2 == 1
@@ -562,7 +578,8 @@ impl BidiSink<'_> {
         if reorders && !units.is_empty() {
             let classes: Vec<Class> = units.iter().map(|unit| unit.class).collect();
             let embedding: Vec<u8> = units.iter().map(|unit| unit.level).collect();
-            bidi::resolve(&classes, &embedding, self.paragraph, &mut levels);
+            let isolates: Vec<u8> = units.iter().map(|unit| unit.isolates).collect();
+            bidi::resolve_isolated(&classes, &embedding, &isolates, self.paragraph, &mut levels);
             // An empty box takes the level of what follows it (the paragraph's at the line's end).
             let mut next = self.paragraph;
             for (unit, level) in units.iter().zip(levels.iter_mut()).rev() {

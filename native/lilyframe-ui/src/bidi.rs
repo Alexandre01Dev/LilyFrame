@@ -176,6 +176,11 @@ impl Embeddings {
         self.stack.last().map_or((paragraph, None), |entry| (entry.level, entry.over))
     }
 
+    /// How many isolates are open at this point.
+    pub(crate) fn isolates(&self) -> u8 {
+        self.stack.iter().filter(|entry| entry.isolate).count().min(255) as u8
+    }
+
     /// Goes past `text`: the level and the override at its first character that is not an explicit formatting one
     /// (at its end when it has none).
     pub(crate) fn word(&mut self, text: &str, paragraph: u8) -> (u8, Option<Class>) {
@@ -293,6 +298,60 @@ pub(crate) fn resolve(classes: &[Class], embedding: &[u8], paragraph: u8, levels
         let after = embedding.get(end).copied().unwrap_or(paragraph);
         resolve_run(&classes[start..end], level, level.max(before), level.max(after), levels);
         start = end;
+    }
+}
+
+/// As `resolve`, with isolates: `isolates` is how many isolates each unit is in. What an isolate holds is resolved on
+/// its own, between sides at the level around it, and counts for one neutral in the units around it, which go on past
+/// it as one sequence (UAX #9 X10's isolating run sequences). Edge 158 orders `<a dir=ltr>English</a> · <a
+/// dir=ltr>Français</a> · עברית` in an `rtl` block right to left, English rightmost: as embeddings the two links
+/// would pull the dot between them into one left-to-right run. Two isolates with nothing between them are taken as one.
+pub(crate) fn resolve_isolated(classes: &[Class], embedding: &[u8], isolates: &[u8], paragraph: u8, levels: &mut Vec<u8>) {
+    levels.clear();
+    levels.resize(classes.len(), paragraph);
+    let depth = isolates.iter().copied().min().unwrap_or(0);
+    resolve_span(classes, embedding, isolates, 0, classes.len(), depth, paragraph, levels);
+}
+
+/// The units `from..to`, `depth` isolates deep, between sides at the level `outer`.
+#[allow(clippy::too_many_arguments)]
+fn resolve_span(
+    classes: &[Class],
+    embedding: &[u8],
+    isolates: &[u8],
+    from: usize,
+    to: usize,
+    depth: u8,
+    outer: u8,
+    levels: &mut [u8],
+) {
+    // The sequence at this depth: its own units, and one neutral for each isolate in it (`None`), at the level of
+    // the unit before it (the side's at the start).
+    let mut items: Vec<(Option<usize>, Class, u8)> = Vec::new();
+    let mut at = from;
+    while at < to {
+        if isolates[at] <= depth {
+            items.push((Some(at), classes[at], embedding[at]));
+            at += 1;
+            continue;
+        }
+        let start = at;
+        while at < to && isolates[at] > depth {
+            at += 1;
+        }
+        let level = items.last().map_or(outer, |item| item.2);
+        items.push((None, Class::N, level));
+        let inner = isolates[start..at].iter().copied().min().unwrap_or(depth + 1);
+        resolve_span(classes, embedding, isolates, start, at, inner, level, levels);
+    }
+    let item_classes: Vec<Class> = items.iter().map(|item| item.1).collect();
+    let item_levels: Vec<u8> = items.iter().map(|item| item.2).collect();
+    let mut resolved = Vec::new();
+    resolve(&item_classes, &item_levels, outer, &mut resolved);
+    for (item, level) in items.iter().zip(resolved) {
+        if let Some(unit) = item.0 {
+            levels[unit] = level;
+        }
     }
 }
 
@@ -587,6 +646,25 @@ mod tests {
         assert_eq!(text_class("."), Class::N);
         assert!(has_right_to_left("abc אבג"));
         assert!(!has_right_to_left("abc def"));
+    }
+
+    /// Isolated boxes each count for one neutral around them: in an `rtl` block, two left-to-right isolates with a dot
+    /// between them, then a Hebrew word (typo-rtl's `<a dir=ltr>English</a> · <a dir=ltr>Français</a> · עברית`), read
+    /// right to left as Edge 158 orders them, the first isolate rightmost; as embeddings (no isolates) the dot goes
+    /// with them and they stay in their order.
+    #[test]
+    fn isolates_are_one_neutral_each_in_what_holds_them() {
+        use Class::*;
+        // English, dot, Français, dot, Hebrew.
+        let (classes, embedding) = ([L, N, L, N, R], [2, 1, 2, 1, 1]);
+        let order = |isolates: &[u8]| {
+            let (mut levels, mut order) = (Vec::new(), Vec::new());
+            resolve_isolated(&classes, &embedding, isolates, 1, &mut levels);
+            visual_order(&levels, &mut order);
+            order
+        };
+        assert_eq!(order(&[1, 0, 1, 0, 0]), [4, 3, 2, 1, 0]);
+        assert_eq!(order(&[0, 0, 0, 0, 0]), [4, 3, 0, 1, 2]);
     }
 
     /// A line resolved character by character reads as Edge 158 draws it (one span per character, in a box wide enough,
