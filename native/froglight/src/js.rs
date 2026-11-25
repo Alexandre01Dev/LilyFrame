@@ -27,10 +27,11 @@ struct Api {
 
 static API: OnceLock<Option<Api>> = OnceLock::new();
 
-/// What every world is granted beyond the DOM (the bridge's capabilities: JSON or manifest lines), set once by main.
+/// What the page's world is granted beyond the DOM (the bridge's capabilities: JSON or manifest lines), set once by
+/// main. An iframe's world is declared nothing (`JsBridge::with_capabilities("")`).
 static CAPABILITIES: OnceLock<String> = OnceLock::new();
 
-/// The capabilities the worlds are created with (main: the project's manifest and --net).
+/// The capabilities the page's world is created with (main: --grant, the approved manifest, --net).
 pub fn set_capabilities(text: String) {
     let _ = CAPABILITIES.set(text);
 }
@@ -49,17 +50,20 @@ static SOURCE: OnceLock<Source> = OnceLock::new();
 /// clipboard of the window, given once the window exists.
 static CLIPBOARD: OnceLock<(unsafe extern "C" fn(i32) -> *const c_char, unsafe extern "C" fn(i32, *const c_char), i32)> = OnceLock::new();
 
-/// The host's grant to read the clipboard without a gesture (`--allow-clipboard-read`: an app the user trusts).
-pub static CLIPBOARD_READ_GRANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 /// Gives the scripts the window's clipboard.
 pub fn set_clipboard(get: unsafe extern "C" fn(i32) -> *const c_char, set: unsafe extern "C" fn(i32, *const c_char), window: i32) {
     let _ = CLIPBOARD.set((get, set, window));
 }
 
-/// The scripts' clipboard operations: `clipboard.write` (its text) answers nothing, `clipboard.read` the text.
+/// The scripts' clipboard operations: `clipboard.write` (its text) answers nothing, `clipboard.read` the text. Each
+/// only when lilyframe-host says the world being called may (`clipboard_permitted`: the user's own paste or copy, or
+/// the `clipboard-read` / `clipboard-write` capability during the user's gesture), whatever the page's scripts made of
+/// the bridge's own check (E2, audit 2026-11-25).
 fn clipboard_op(op: &str, arg: &str) -> Option<Option<String>> {
     let &(get, set, window) = CLIPBOARD.get()?;
+    if (op == "clipboard.read" || op == "clipboard.write") && !lilyframe_host::scripts::clipboard_permitted(op) {
+        return Some(None);
+    }
     match op {
         "clipboard.write" => {
             let text = std::ffi::CString::new(arg.replace('\0', "")).ok()?;
@@ -68,11 +72,6 @@ fn clipboard_op(op: &str, arg: &str) -> Option<Option<String>> {
             Some(None)
         }
         "clipboard.read" => {
-            // Only on the user's gesture (or the host's grant): a page never reads the clipboard on its own, whatever it
-            // made of the bridge's own check.
-            if !lilyframe_host::scripts::user_activation_fresh() && !CLIPBOARD_READ_GRANTED.load(std::sync::atomic::Ordering::Relaxed) {
-                return Some(None);
-            }
             // SAFETY: as above.
             let p = unsafe { get(window) };
             // SAFETY: GLFW owns the string until the next clipboard call; it is copied at once.
@@ -275,8 +274,13 @@ pub struct JsBridge {
 }
 
 impl JsBridge {
-    /// A world, when the bridge can be found and loaded.
+    /// The page's world, when the bridge can be found and loaded: declared what main granted it (`set_capabilities`).
     pub fn new() -> Option<JsBridge> {
+        Self::with_capabilities(CAPABILITIES.get().map_or("", String::as_str))
+    }
+
+    /// A world declared these capabilities (an iframe's: none).
+    pub fn with_capabilities(text: &str) -> Option<JsBridge> {
         let api = api()?;
         // SAFETY: the callback lives for the program; 64 MB of script memory at most.
         let js = unsafe { (api.new)(Some(host), std::ptr::null_mut(), 64 << 20, 0, LFJS_DOM) };
@@ -284,7 +288,7 @@ impl JsBridge {
             return None;
         }
         // Declared before the page loads (the bridge seals them once the page reads them).
-        if let (Some(set), Some(text)) = (api.set_capabilities, CAPABILITIES.get())
+        if let Some(set) = api.set_capabilities
             && !text.trim().is_empty()
             // SAFETY: a live world; the text lives through the call.
             && unsafe { set(js, text.as_ptr().cast(), text.len()) } != 0

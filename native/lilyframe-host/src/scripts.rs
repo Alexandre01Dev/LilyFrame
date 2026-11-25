@@ -100,6 +100,44 @@ struct HostData {
     opened: Vec<String>,
     /// Where the bridge has the window scrolled (scrollX, scrollY): what was reported to it or a script made it.
     window_scroll: (f64, f64),
+    /// What the host granted this world (`grants.rs`): nothing unless it decided so, whatever the site's path.
+    grants: crate::grants::Grants,
+    /// The user's own clipboard gesture being given to the page (`key_event`: Ctrl+V, Shift+Insert; Ctrl+C, Ctrl+X,
+    /// Ctrl+Insert, Shift+Delete): during that call only, the clipboard is the user's to give or take.
+    paste_gesture: bool,
+    copy_gesture: bool,
+}
+
+/// Whether the world being called may use the clipboard now (`clipboard.read` or `clipboard.write`), as the host that
+/// owns the clipboard asks before it answers (FrogLight's clipboard): during the user's own paste or copy, or with the
+/// capability (`clipboard-read`, `clipboard-write`) during the user's gesture (`user_activation_fresh`). False outside
+/// a world's call.
+pub fn clipboard_permitted(op: &str) -> bool {
+    HOST.with(|h| {
+        let h = h.borrow();
+        let Some((data, _, _)) = h.as_ref() else { return false };
+        let d = data.borrow();
+        match op {
+            "clipboard.read" => d.paste_gesture || (d.grants.clipboard_read && user_activation_fresh()),
+            "clipboard.write" => d.copy_gesture || (d.grants.clipboard_write && user_activation_fresh()),
+            _ => false,
+        }
+    })
+}
+
+/// Whether the user's key is their own paste or copy (cut): what gives the page the clipboard without a capability.
+fn clipboard_key(k: &KeyInput) -> (bool, bool) {
+    const SHIFT: i32 = 1;
+    const CONTROL: i32 = 2;
+    const SUPER: i32 = 8;
+    if k.kind != "keydown" {
+        return (false, false);
+    }
+    let command = k.mods & (CONTROL | SUPER) != 0;
+    let key = k.key.to_ascii_lowercase();
+    let paste = (command && key == "v") || (k.mods & SHIFT != 0 && k.key == "Insert");
+    let copy = (command && (key == "c" || key == "x" || k.key == "Insert")) || (k.mods & SHIFT != 0 && k.key == "Delete");
+    (paste, copy)
 }
 
 thread_local! {
@@ -254,11 +292,19 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             }
             Some(format!("[{}]", rects.join(",")))
         }
-        // The local files (`lilyframe.fs`, `fetch` of `file:` URLs): for a site compiled from a folder here only (an
-        // application), not for a bundle from elsewhere.
-        op if op.starts_with("fs.") => data.site_root.as_ref().and_then(|_| crate::files::operate(op, arg)),
-        // Shells on pseudo-terminals (`lilyframe.pty`, VsCompiled's integrated terminal): the same applications only.
-        op if op.starts_with("pty.") => data.site_root.as_ref().and_then(|_| crate::pty::operate(op, arg)),
+        // The local files (`lilyframe.fs`): the `fs` capability only, in its folders (`files::in_scope`); never because
+        // the site is a folder of this computer. Without it, nothing is answered (the DOM shows no `lilyframe.fs`).
+        op if op.starts_with("fs.") => {
+            let roots = data.grants.fs.as_ref()?;
+            crate::files::operate(roots, op, arg)
+        }
+        // Programs on pseudo-terminals (`lilyframe.pty`, VsCompiled's integrated terminal): the `pty` capability only.
+        op if op.starts_with("pty.") => {
+            if !data.grants.pty {
+                return None;
+            }
+            crate::pty::operate(op, arg)
+        }
         "canvas" => {
             // A canvas drawn into: its element's id, its bitmap's width and height, its RGBA pixels in base64.
             let mut parts = arg.splitn(4, ' ');
@@ -273,27 +319,48 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             Some("1".into())
         }
         "navigate" => {
-            // {url, replace} or {url, reload}: the host opens it after the call (the page is replaced).
+            // {url, replace} or {url, reload}: the host opens it after the call (the page is replaced). A web or mail
+            // address leaves the app: to the system's browser or mail client (`external`), on the user's gesture or with
+            // the `open-external` capability only (a page sending what it read to a site of its choice, unasked).
             let request = json::parse(arg)?;
-            data.navigation = request.get("url").and_then(Json::str).map(str::to_owned);
+            let url = request.get("url").and_then(Json::str).map(str::to_owned)?;
+            let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase();
+            if matches!(scheme.as_str(), "http" | "https" | "mailto") {
+                if (user_activation_fresh() || data.grants.open_external) && crate::external::allowed(&url).is_some() {
+                    data.opened.push(url);
+                } else {
+                    eprintln!("navigate: {url} not opened: the user's gesture or the 'open-external' capability is needed");
+                }
+                return Some("1".into());
+            }
+            data.navigation = Some(url);
             Some("1".into())
         }
         "fetch" => {
-            // The site's own files only (Edge fetches no file: address at all): another file of this machine is not
-            // found, whether it exists or not.
-            let root = data.site_root.clone()?;
+            // The site's own files (Edge fetches no file: address at all), and with the `fs` capability its folders:
+            // another file of this machine is not found, whether it exists or not.
             let request = json::parse(arg)?;
             let url = request.get("url")?.str()?;
-            if url.starts_with("file:") && crate::files::within_site(&root, url).is_none() {
-                return Some("{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into());
+            if url.starts_with("file:") {
+                // (The site's folder resolved too: a junction or a link in it does not lead out.)
+                let in_site = data.site_root.as_ref().is_some_and(|root| {
+                    crate::files::within_site(root, url).is_some()
+                        && std::fs::canonicalize(root).is_ok_and(|r| crate::files::in_scope(&[r], url, true).is_ok())
+                });
+                let granted = data.grants.fs.as_ref().is_some_and(|roots| crate::files::in_scope(roots, url, true).is_ok());
+                if !in_site && !granted {
+                    return Some("{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into());
+                }
+            } else {
+                data.site_root.as_ref()?;
             }
             crate::files::fetch(url)
         }
         "open" => {
-            // Another window: outside the app, a web or mail address only, on the user's gesture (the bridge asks for one
-            // too); the host hands it to the system.
+            // Another window: outside the app, a web or mail address only, on the user's gesture or with the
+            // `open-external` capability (the bridge asks for the same); the host hands it to the system.
             let url = json::parse(arg)?.get("url")?.str()?.to_owned();
-            if user_activation_fresh() && crate::external::allowed(&url).is_some() {
+            if (user_activation_fresh() || data.grants.open_external) && crate::external::allowed(&url).is_some() {
                 data.opened.push(url);
             }
             None
@@ -469,7 +536,8 @@ fn simple(text: &str) -> bool {
 }
 
 impl Scripts {
-    /// Loads the page's DOM into the world and runs its scripts (the bundle's bytecode given first).
+    /// Loads the page's DOM into the world and runs its scripts, nothing granted (`grants.rs`): the bundle's bytecode is
+    /// not given (its sources run), the page has no files, shells, clipboard of its own or opener.
     pub fn start(world: &mut dyn JsWorld, view: &mut View, dom: &Dom, bytecode: &[Bytecode], viewport: (f64, f64)) -> Scripts {
         Self::start_with(world, view, dom, bytecode, viewport, None)
     }
@@ -483,10 +551,11 @@ impl Scripts {
         viewport: (f64, f64),
         live: Option<crate::live::LiveSite>,
     ) -> Scripts {
-        Self::start_named(world, view, dom, bytecode, viewport, live, "")
+        Self::start_granted(world, view, dom, bytecode, viewport, live, "", crate::grants::Grants::none())
     }
 
-    /// As `start_with`, in a window of that name (`window.name`: an iframe's `name`).
+    /// As `start_with`, in a window of that name (`window.name`: an iframe's `name`), nothing granted: an iframe's world
+    /// inherits nothing from its page.
     pub fn start_named(
         world: &mut dyn JsWorld,
         view: &mut View,
@@ -496,6 +565,25 @@ impl Scripts {
         live: Option<crate::live::LiveSite>,
         name: &str,
     ) -> Scripts {
+        Self::start_granted(world, view, dom, bytecode, viewport, live, name, crate::grants::Grants::none())
+    }
+
+    /// As `start_named`, with what the host granted this world on the user's decision (`grants.rs`); the world must have
+    /// been declared the same capabilities (`Grants::bridge_lines`), which the bridge checks natively too. The bundle's
+    /// bytecode and the site's `.lily/bytecode` are given only with `trusted-bytecode`: content's bytecode is not checked
+    /// as a hostile input by the engine that reads it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_granted(
+        world: &mut dyn JsWorld,
+        view: &mut View,
+        dom: &Dom,
+        bytecode: &[Bytecode],
+        viewport: (f64, f64),
+        live: Option<crate::live::LiveSite>,
+        name: &str,
+        grants: crate::grants::Grants,
+    ) -> Scripts {
+        let trusted_bytecode = grants.trusted_bytecode;
         let mut text_parent = HashMap::new();
         let mut styles = std::collections::HashSet::new();
         if let Some(tree) = json::parse(&dom.document) {
@@ -525,11 +613,14 @@ impl Scripts {
                 element_node,
                 node_element,
                 messages: Vec::new(),
-                markers: world.loads_bytecode_files(),
+                markers: trusted_bytecode && world.loads_bytecode_files(),
                 bytecode_files: Vec::new(),
                 navigation: None,
                 opened: Vec::new(),
                 window_scroll: (0.0, 0.0),
+                grants,
+                paste_gesture: false,
+                copy_gesture: false,
             })),
             text_parent,
             styles,
@@ -544,9 +635,12 @@ impl Scripts {
             live,
             compiles: 0,
         };
-        for code in bytecode {
-            if world.load_bytecode(&code.envelope) {
-                scripts.bytecode_given += 1;
+        // E1 (audit 2026-11-25): the content's bytecode only when the host trusts it; else its sources are compiled.
+        if trusted_bytecode {
+            for code in bytecode {
+                if world.load_bytecode(&code.envelope) {
+                    scripts.bytecode_given += 1;
+                }
             }
         }
         // The colour scheme the page is compiled for (a bundle's: the platform's), for matchMedia to answer as its style
@@ -806,7 +900,25 @@ impl Scripts {
             k.mods & 4 != 0,
             k.mods & 8 != 0
         );
-        self.call(world, view, "__lily_event", &event) == "prevented"
+        // The user's own paste or copy: the clipboard is theirs to give the page during this call (`clipboard_permitted`).
+        let (paste, copy) = clipboard_key(k);
+        {
+            let mut d = self.data.borrow_mut();
+            d.paste_gesture = paste;
+            d.copy_gesture = copy;
+        }
+        let prevented = self.call(world, view, "__lily_event", &event) == "prevented";
+        {
+            let mut d = self.data.borrow_mut();
+            d.paste_gesture = false;
+            d.copy_gesture = false;
+        }
+        prevented
+    }
+
+    /// What the host granted this world.
+    pub fn grants(&self) -> crate::grants::Grants {
+        self.data.borrow().grants.clone()
     }
 
     /// Text typed (after its key): into the text control that has the focus in the page's DOM; true when it took it.
@@ -1120,9 +1232,8 @@ fn window_state(view: &View, width: f32) -> Option<String> {
     if let Some(s) = view.screen {
         fields.push(format!("\"screen\":[{},{},{},{},{},{}]", s[0], s[1], s[2], s[3], s[4], s[5]));
     }
-    if view.clipboard_read_granted {
-        fields.push("\"permissions\":{\"clipboardRead\":true}".into());
-    }
+    // (Reading the clipboard is the `clipboard-read` capability now, declared to the bridge with the others: not a field
+    // of the window's that the page's own state could hold.)
     (!fields.is_empty()).then(|| format!("{{{}}}", fields.join(",")))
 }
 

@@ -1,0 +1,287 @@
+//! What a host grants a page's world beyond the DOM: refused by default, granted explicitly, never inferred from where
+//! the page came from (a folder of this computer, a bundle, a manifest beside it).
+//!
+//! # The trust model
+//!
+//! - A page is content: opening a folder, a bundle or a page someone else made must not run a program of theirs, nor
+//!   read or change the user's files. Whatever path it came by (`--site`, a bundle, an iframe), its scripts get the
+//!   emulated DOM, its own site's files (`script.load`, `fetch` of the site's addresses) and nothing else.
+//! - A capability is granted by the host alone, on a decision of the user's: an option on the command line
+//!   (FrogLight's `--grant fs=<folder>,pty`), or the manifest of an application the user installed and approved at its
+//!   first start. A manifest found beside the content is a request, never a grant.
+//! - Nothing is inherited: an iframe's world (its srcdoc, a file of the site, `sandbox` or not) and a worker get none.
+//! - Each capability is checked where the operation is done (here, for the host's operations: files, shells, the
+//!   clipboard, the system's opener), whatever the page's scripts made of the JS bridge, and the bridge checks the same
+//!   names natively (its `caps.rs`): a page that subverts one layer meets the other.
+//!
+//! # The capabilities (all refused by default)
+//!
+//! | Name | What it grants |
+//! |---|---|
+//! | `fs` | `lilyframe.fs` and `fetch` of `file:` addresses, in the folders granted only (links, junctions and short names resolved; never a share or a device path) |
+//! | `pty` | `lilyframe.pty`: programs started on pseudo-terminals (an application's integrated terminal), the process's environment |
+//! | `clipboard-read` | a script reads the clipboard (`navigator.clipboard.readText`, `execCommand('paste')`) during the user's gesture; the user's own paste (Ctrl+V) needs no capability |
+//! | `clipboard-write` | a script writes the clipboard during the user's gesture; the user's own copy (Ctrl+C) needs none |
+//! | `trusted-bytecode` | the content's precompiled QuickJS bytecode (a bundle's, the site's `.lily/bytecode`) is run; without it the sources are compiled (the bridge's own sealed code cache is another thing) |
+//! | `open-external` | a page has the system open a web or mail address (`location`, `window.open`) without the user's gesture; with a gesture none is needed; only http, https and mailto ever (`external`) |
+//!
+//! The bridge's `net` (its own network) is declared the same way and stays the bridge's (`caps.rs`).
+
+use std::path::{Path, PathBuf};
+
+/// The capabilities' names, as `--grant`, manifests and the JS bridge write them.
+pub const FS: &str = "fs";
+pub const PTY: &str = "pty";
+pub const CLIPBOARD_READ: &str = "clipboard-read";
+pub const CLIPBOARD_WRITE: &str = "clipboard-write";
+pub const TRUSTED_BYTECODE: &str = "trusted-bytecode";
+pub const OPEN_EXTERNAL: &str = "open-external";
+pub const NAMES: [&str; 6] = [FS, PTY, CLIPBOARD_READ, CLIPBOARD_WRITE, TRUSTED_BYTECODE, OPEN_EXTERNAL];
+
+/// What the host granted one world. `Default` is nothing.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Grants {
+    /// `fs`: the folders its operations stay in (each resolved as the system names it); None: not granted.
+    pub fs: Option<Vec<PathBuf>>,
+    pub pty: bool,
+    pub clipboard_read: bool,
+    pub clipboard_write: bool,
+    pub trusted_bytecode: bool,
+    pub open_external: bool,
+}
+
+impl Grants {
+    /// Nothing granted: an iframe's world, a page opened without a decision of the user's.
+    pub fn none() -> Grants {
+        Grants::default()
+    }
+
+    /// Whether nothing is granted.
+    pub fn is_empty(&self) -> bool {
+        *self == Grants::default()
+    }
+
+    /// A command line's `--grant`: names separated by commas, `fs=<folder>[;<folder>…]` with its folders (`|` also
+    /// separates them). Each folder must exist; a share or a device path is refused (a page must not reach the network
+    /// through a file's name). Err names what is wrong: nothing is granted then.
+    pub fn parse_option(text: &str) -> Result<Grants, String> {
+        let mut g = Grants::default();
+        for item in text.split(',').map(str::trim).filter(|w| !w.is_empty()) {
+            let (name, value) = item.split_once('=').map_or((item, None), |(n, v)| (n.trim(), Some(v.trim())));
+            match name.to_ascii_lowercase().as_str() {
+                FS => {
+                    let folders: Vec<&str> = value.unwrap_or("").split([';', '|']).map(str::trim).filter(|f| !f.is_empty()).collect();
+                    if folders.is_empty() {
+                        return Err("--grant fs needs its folders: fs=<folder>[;<folder>…]".into());
+                    }
+                    let mut roots = g.fs.take().unwrap_or_default();
+                    for f in folders {
+                        roots.push(root(Path::new(f))?);
+                    }
+                    g.fs = Some(roots);
+                }
+                PTY => g.pty = true,
+                CLIPBOARD_READ => g.clipboard_read = true,
+                CLIPBOARD_WRITE => g.clipboard_write = true,
+                TRUSTED_BYTECODE => g.trusted_bytecode = true,
+                OPEN_EXTERNAL => g.open_external = true,
+                other => return Err(format!("--grant: no capability '{other}' (known: {})", NAMES.join(", "))),
+            }
+        }
+        Ok(g)
+    }
+
+    /// A manifest's requests (`capability <name> [<folder>…]` lines, as the JS bridge reads them; `fs`'s folders relative
+    /// to the manifest's folder `base`, words in double quotes when they hold a space). What the user is asked to
+    /// approve; granted only once approved. Lines of other capabilities (`net`) are left to the bridge.
+    pub fn requested_by_manifest(text: &str, base: &Path) -> Result<Grants, String> {
+        let mut g = Grants::default();
+        for raw in text.split('\n') {
+            let line = raw.split('#').next().unwrap_or("").trim().trim_end_matches(';').trim();
+            let words = words(line);
+            if words.first().map(String::as_str) != Some("capability") {
+                continue;
+            }
+            let Some(name) = words.get(1) else { continue };
+            let off = words.len() == 3 && words[2] == "off";
+            match name.as_str() {
+                FS => {
+                    if off {
+                        g.fs = None;
+                        continue;
+                    }
+                    let mut roots = Vec::new();
+                    for w in &words[2..] {
+                        let p = Path::new(w);
+                        roots.push(root(&if p.is_absolute() { p.to_path_buf() } else { base.join(p) })?);
+                    }
+                    if roots.is_empty() {
+                        roots.push(root(base)?);
+                    }
+                    g.fs = Some(roots);
+                }
+                PTY => g.pty = !off,
+                CLIPBOARD_READ => g.clipboard_read = !off,
+                CLIPBOARD_WRITE => g.clipboard_write = !off,
+                TRUSTED_BYTECODE => g.trusted_bytecode = !off,
+                OPEN_EXTERNAL => g.open_external = !off,
+                _ => {}
+            }
+        }
+        Ok(g)
+    }
+
+    /// Both grants: `other`'s capabilities added, its folders after these.
+    pub fn merge(&mut self, other: &Grants) {
+        if let Some(more) = &other.fs {
+            let roots = self.fs.get_or_insert_with(Vec::new);
+            for r in more {
+                if !roots.contains(r) {
+                    roots.push(r.clone());
+                }
+            }
+        }
+        self.pty |= other.pty;
+        self.clipboard_read |= other.clipboard_read;
+        self.clipboard_write |= other.clipboard_write;
+        self.trusted_bytecode |= other.trusted_bytecode;
+        self.open_external |= other.open_external;
+    }
+
+    /// The names granted.
+    pub fn names(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        for (on, name) in [
+            (self.fs.is_some(), FS),
+            (self.pty, PTY),
+            (self.clipboard_read, CLIPBOARD_READ),
+            (self.clipboard_write, CLIPBOARD_WRITE),
+            (self.trusted_bytecode, TRUSTED_BYTECODE),
+            (self.open_external, OPEN_EXTERNAL),
+        ] {
+            if on {
+                out.push(name);
+            }
+        }
+        out
+    }
+
+    /// The JS bridge's declaration of these (its `capability` lines, `lfjs_set_capabilities`): the bridge checks the same
+    /// names natively and its DOM shows only what is granted. (`fs`'s folders stay the host's: it does the operations.)
+    pub fn bridge_lines(&self) -> String {
+        self.names().iter().map(|n| format!("capability {n}\n")).collect()
+    }
+
+    /// What each capability lets the page do, in words, for the user to approve.
+    pub fn describe(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(roots) = &self.fs {
+            let shown: Vec<String> = roots.iter().map(|r| display(r)).collect();
+            out.push(format!("read, change and delete the files in {}", shown.join(", ")));
+        }
+        if self.pty {
+            out.push("run programs on this computer (terminals), and read its environment".into());
+        }
+        if self.clipboard_read {
+            out.push("read the clipboard when you click or type in it".into());
+        }
+        if self.clipboard_write {
+            out.push("write the clipboard when you click or type in it".into());
+        }
+        if self.trusted_bytecode {
+            out.push("run the precompiled code it comes with".into());
+        }
+        if self.open_external {
+            out.push("open web and mail addresses in other applications without asking".into());
+        }
+        out
+    }
+}
+
+/// A folder as the system names it (links, junctions and short names resolved), when it is one: a granted folder.
+fn root(path: &Path) -> Result<PathBuf, String> {
+    let text = path.to_string_lossy();
+    if text.starts_with("\\\\") || text.starts_with("//") {
+        return Err(format!("fs: {text}: a share or a device path is not granted"));
+    }
+    let resolved = std::fs::canonicalize(path).map_err(|e| format!("fs: {text}: {e}"))?;
+    if !resolved.is_dir() {
+        return Err(format!("fs: {text} is not a folder"));
+    }
+    Ok(resolved)
+}
+
+/// A folder as the user reads it (without Windows' `\\?\`).
+pub fn display(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    s.strip_prefix(r"\\?\").map(str::to_owned).unwrap_or_else(|| s.into_owned())
+}
+
+/// A manifest line's words: split by spaces and tabs, a word in double quotes kept whole.
+fn words(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = line.chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c == ' ' || c == '\t' {
+            chars.next();
+            continue;
+        }
+        let mut word = String::new();
+        if c == '"' {
+            chars.next();
+            for c in chars.by_ref() {
+                if c == '"' {
+                    break;
+                }
+                word.push(c);
+            }
+        } else {
+            while let Some(&c) = chars.peek() {
+                if c == ' ' || c == '\t' {
+                    break;
+                }
+                word.push(c);
+                chars.next();
+            }
+        }
+        out.push(word);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("lf-grants-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn nothing_is_granted_by_default_and_an_option_grants_what_it_names() {
+        assert!(Grants::default().is_empty());
+        assert_eq!(Grants::none().bridge_lines(), "");
+        let a = folder("a");
+        let b = folder("b");
+        let g = Grants::parse_option(&format!("fs={};{},pty,clipboard-read", a.display(), b.display())).unwrap();
+        assert_eq!(g.fs.as_ref().map(Vec::len), Some(2));
+        assert!(g.pty && g.clipboard_read && !g.clipboard_write && !g.trusted_bytecode && !g.open_external);
+        assert_eq!(g.bridge_lines(), "capability fs\ncapability pty\ncapability clipboard-read\n");
+        assert!(Grants::parse_option("fs").is_err(), "fs without its folders");
+        assert!(Grants::parse_option("everything").is_err());
+        assert!(Grants::parse_option(r"fs=\\server\share").is_err(), "a share");
+        assert!(Grants::parse_option(&format!("fs={}", a.join("missing").display())).is_err());
+    }
+
+    #[test]
+    fn a_manifest_only_requests_and_its_folders_stay_its_own() {
+        let base = folder("manifest");
+        std::fs::create_dir_all(base.join("data dir")).unwrap();
+        let g = Grants::requested_by_manifest("dependency lilyframe_jsbridge 1\ncapability net *\ncapability fs \"data dir\"\ncapability pty\ncapability pty off\n", &base).unwrap();
+        assert_eq!(g.fs.as_ref().unwrap()[0], std::fs::canonicalize(base.join("data dir")).unwrap());
+        assert!(!g.pty);
+        assert_eq!(g.names(), vec![FS]);
+    }
+}

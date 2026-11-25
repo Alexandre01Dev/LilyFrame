@@ -6,6 +6,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod app_window;
+pub mod approvals;
 pub mod bundle;
 pub mod bytecode;
 pub mod clusters;
@@ -19,6 +20,7 @@ pub mod ffi;
 pub mod field;
 pub mod files;
 pub mod frames;
+pub mod grants;
 pub mod images;
 pub mod inflate;
 mod input;
