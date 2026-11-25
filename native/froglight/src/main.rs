@@ -12,6 +12,7 @@
 //!   froglight --diff a.bmp b.png [--diff-out d.bmp] [--rows y0,y1]
 
 #[cfg(all(windows, target_arch = "x86_64"))]
+mod batch;
 mod cpuprof;
 mod diff;
 mod engine;
@@ -293,6 +294,8 @@ struct Args {
     memory_profile: bool,
     /// Images uploaded no larger than they are drawn (--images displayed).
     images_displayed: bool,
+    /// `--batch <plan>`: the fidelity bench's fast mode (batch.rs).
+    batch: Option<String>,
 }
 
 fn key_code(name: &str) -> Option<i32> {
@@ -387,6 +390,7 @@ fn parse() -> Result<Args, String> {
         renderer: None,
         memory_profile: true,
         images_displayed: false,
+        batch: None,
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -413,6 +417,7 @@ fn parse() -> Result<Args, String> {
                 a.steps.push(Step::Window(w.parse().map_err(|_| "--resize-window WxH")?, h.parse().map_err(|_| "--resize-window WxH")?));
             }
             "--capture" => a.capture = Some(value(&mut i)?),
+            "--batch" => a.batch = Some(value(&mut i)?),
             "--site" => a.site = Some(value(&mut i)?),
             "--project" => a.project = Some(value(&mut i)?),
             "--page" => a.page = value(&mut i)?,
@@ -647,6 +652,13 @@ fn main() {
             std::process::exit(64);
         }
     };
+    if let Some(plan) = args.batch.clone() {
+        if let Err(e) = batch::run(args, &plan) {
+            eprintln!("froglight: {e}");
+            std::process::exit(1);
+        }
+        std::process::exit(0);
+    }
     let Some(bundle) = args.bundle.clone().or_else(|| args.site.clone()) else {
         eprintln!(
             "usage: froglight <page.lfb> [options]; make a bundle with: LilyFrameDesktop --site <folder> --bundle page.lfb"
@@ -1989,7 +2001,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             // A web view still repainting after a step (or its page): up to 3 s, whatever the frames.
             let web_settling = host.webviews.as_ref().is_some_and(|w| w.animating()) && last_step_at.elapsed() < Duration::from_secs(3);
             let web_first = host.webviews.as_ref().is_some_and(|w| w.pending());
-            if frames >= args.frames && !web_first && !web_settling && steps_done >= args.steps.len() && (!view.settling() || frames >= args.frames + 600) && scripts_idle {
+            if frames >= args.frames && !web_first && !web_settling && steps_done >= args.steps.len() && (!view.settling() || frames >= args.frames + 600) && !view.media_loading() && scripts_idle {
                 if args.memory && trimmed_at.is_none() {
                     report_memory("before the trim", Some(&host));
                     if args.trim {

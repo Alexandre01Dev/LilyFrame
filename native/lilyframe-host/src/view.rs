@@ -1864,6 +1864,12 @@ impl View {
             || self.videos.values().any(crate::video::Video::loading)
     }
 
+    /// Whether a video's first picture is still coming (for at most five seconds since it was opened): a capture waits
+    /// for it in time, however many frames that takes (a frame count runs out sooner on a fast or a loaded machine).
+    pub fn media_loading(&self) -> bool {
+        self.videos.values().any(crate::video::Video::loading)
+    }
+
     /// When the next frame is wanted at the latest (a caret's next blink).
     pub fn wake_at(&self) -> Option<Instant> {
         match (self.wake, self.frames_wake_at()) {
@@ -2380,11 +2386,12 @@ impl View {
     ) {
         let (top, bottom) = self.corners(c, owner, rect);
         // Its outer shadows, under its background (box-shadow; the C# host's LilyShadowPainter.Paint), left out of the box
-        // where its background does not cover it (transparent, translucent, or not under its border), as Chromium does.
+        // when its background colour is not opaque, as Blink decides it (by the colour alone: a white menu whose
+        // background stops at its padding keeps the shadow under its translucent border, as Edge 158 shows it).
         if let Some(n) = owner
             && let Some(shadows) = self.page.nodes[n].shadows.as_deref()
         {
-            let covered = c.rgba != FILL_MARKER && self.doc.fill_rgba(c) & 0xFF == 0xFF && self.page.nodes[n].background_clip == 0;
+            let covered = c.rgba != FILL_MARKER && self.doc.fill_rgba(c) & 0xFF == 0xFF;
             crate::shadow::paint_outer(&mut self.shadow_textures, host, list, rect, top, shadows, 0x0000_00FF, scale, !covered);
         }
         let mut fill = if owner == Some(self.page.root()) && top == 0.0 && bottom == 0.0 {

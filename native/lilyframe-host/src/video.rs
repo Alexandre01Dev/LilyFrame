@@ -81,8 +81,15 @@ const VOLUME_OFF_ICON: &str = "M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45
 const FULLSCREEN_ICON: &str = "M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z";
 const MENU_ICON: &str = "M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z";
 
-/// How long a video may take to give its first picture before the window stops waiting for it.
-const LOADING: Duration = Duration::from_secs(5);
+/// How long a video may take to give its first picture before the window stops waiting for it: 5 s as the C# host, or
+/// `LILYFRAME_VIDEO_WAIT` seconds (the fast bench, whose sixteen FrogLights slow each other's decoders down).
+fn loading_wait() -> Duration {
+    static WAIT: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+    *WAIT.get_or_init(|| {
+        let s = std::env::var("LILYFRAME_VIDEO_WAIT").ok().and_then(|v| v.parse::<f64>().ok()).filter(|s| *s > 0.0).unwrap_or(5.0);
+        Duration::from_secs_f64(s)
+    })
+}
 
 impl Video {
     pub(crate) fn new(player: Option<Box<dyn VideoPlayer>>, n: usize) -> Video {
@@ -126,7 +133,7 @@ impl Video {
 
     /// Whether the window waits for it: its first picture still coming (for at most five seconds).
     pub(crate) fn loading(&self) -> bool {
-        self.player.as_ref().is_some_and(|p| self.texture == 0 && !p.failed() && self.opened_at.elapsed() < LOADING)
+        self.player.as_ref().is_some_and(|p| self.texture == 0 && !p.failed() && self.opened_at.elapsed() < loading_wait())
     }
 
     /// Whether it keeps the window drawing: playing, or loading.

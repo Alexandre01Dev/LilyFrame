@@ -10,8 +10,67 @@ use lilyframe_host::video::VideoPlayer;
 
 #[cfg(windows)]
 pub fn open(address: &str, muted: bool, looping: bool, autoplay: bool) -> Option<Box<dyn VideoPlayer>> {
-    windows::MediaEngineVideo::open(address, muted, looping, autoplay, std::env::var("FROGLIGHT_VIDEO_CPU").is_err())
-        .map(|v| Box::new(v) as Box<dyn VideoPlayer>)
+    let hardware = std::env::var("FROGLIGHT_VIDEO_CPU").is_err();
+    let video = windows::MediaEngineVideo::open(address, muted, looping, autoplay, hardware)?;
+    Some(Box::new(Player { video, address: address.to_string(), flags: (muted, looping, autoplay), on_cpu: !hardware, pictures: 0 }))
+}
+
+/// A video decoded on the GPU that falls back on the CPU: a GPU decoder that reports an error before its first picture
+/// (seen with sixteen FrogLights decoding at once) is replaced by one on the CPU, which the C# host does not do.
+#[cfg(windows)]
+struct Player {
+    video: windows::MediaEngineVideo,
+    address: String,
+    flags: (bool, bool, bool),
+    on_cpu: bool,
+    pictures: u32,
+}
+
+#[cfg(windows)]
+impl Player {
+    fn fall_back(&mut self) {
+        if self.on_cpu || self.pictures > 0 || !self.video.failed() {
+            return;
+        }
+        self.on_cpu = true;
+        let (muted, looping, autoplay) = self.flags;
+        eprintln!("froglight: {}: the GPU's decoder failed ({}), decoded on the CPU", self.address, self.video.error_text());
+        if let Some(v) = windows::MediaEngineVideo::open(&self.address, muted, looping, autoplay, false) {
+            self.video = v;
+        }
+    }
+}
+
+#[cfg(windows)]
+impl VideoPlayer for Player {
+    fn video_size(&self) -> Option<(u32, u32)> {
+        self.video.video_size()
+    }
+    fn duration(&self) -> f64 {
+        self.video.duration()
+    }
+    fn current_time(&self) -> f64 {
+        self.video.current_time()
+    }
+    fn paused(&self) -> bool {
+        self.video.paused()
+    }
+    fn muted(&self) -> bool {
+        self.video.muted()
+    }
+    fn volume(&self) -> f64 {
+        self.video.volume()
+    }
+    fn failed(&self) -> bool {
+        // A GPU decoder's error is not the video's while the CPU is still to be tried.
+        self.video.failed() && (self.on_cpu || self.pictures > 0)
+    }
+    fn read_frame(&mut self, rgba: &mut Vec<u8>) -> Option<(u32, u32)> {
+        self.fall_back();
+        let size = self.video.read_frame(rgba);
+        self.pictures += size.is_some() as u32;
+        size
+    }
 }
 
 #[cfg(not(windows))]
@@ -397,6 +456,12 @@ mod windows {
                 free(bstr);
                 (hr >= 0).then_some(video)
             }
+        }
+
+        /// The error the engine reported, as its HRESULT.
+        pub fn error_text(&self) -> String {
+            // SAFETY: the notify object lives while the player holds its reference.
+            format!("0x{:08X}", unsafe { (*self.notify).error.load(Ordering::Acquire) })
         }
 
         fn get_bool(&self, index: usize) -> bool {
