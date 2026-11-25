@@ -248,6 +248,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         independent_context(&style)
             || matches!(style.display, Display::Flex | Display::Table)
             || self.is_measured(node)
+            || self.multicol_of(node).is_some()
     }
 
     /// The current context's floats.

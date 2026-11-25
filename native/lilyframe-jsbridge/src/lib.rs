@@ -4,6 +4,8 @@
 //! one library. See `include/lilyframe_jsbridge.h` for the protocol.
 
 pub mod caps;
+pub mod code_cache;
+pub mod private_dir;
 pub mod dom;
 pub mod idb;
 mod json;

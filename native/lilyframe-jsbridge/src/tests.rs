@@ -93,8 +93,21 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
     0
 }
 
+/// The code cache of this test process (src/code_cache.rs): a folder of its own, never the user's.
+fn test_code_cache() -> std::path::PathBuf {
+    static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("lfjs-tests-code-cache-{}", std::process::id()));
+        // SAFETY: set once, before this process's first world (every test makes its worlds through World::new).
+        unsafe { std::env::set_var("LFJS_CODE_CACHE", &dir) };
+        dir
+    })
+    .clone()
+}
+
 impl World {
     fn new() -> World {
+        test_code_cache();
         let mut state = Box::new(HostState::default());
         let user = (&mut *state) as *mut HostState as *mut c_void;
         let js = unsafe { lfjs_new(Some(host), user, 64 << 20, 1 << 20, LFJS_DOM) };
@@ -255,6 +268,153 @@ fn timers_run_on_the_hosts_clock_and_tree_changes_are_recorded() {
     assert!(changes.contains(r#"{"o":"insert","p":3,"b":null,"n":{"i":-"#), "{changes}");
     assert!(changes.contains(r#""t":"li","a":{"class":"new"},"c":[{"i":-"#), "{changes}");
     assert!(changes.contains(r#"{"o":"attr","i":-"#) && changes.contains(r#""n":"data-x","v":"1"}"#), "{changes}");
+}
+
+#[test]
+fn a_big_script_compiled_once_runs_from_the_code_cache_in_the_next_world() {
+    // A script past the cache's threshold: a function per line, their sum.
+    let mut source = String::from("var total = 0;\n");
+    for i in 0..1200 {
+        source.push_str(&format!("function cached{i}(x) {{ return x + {i}; }} total += cached{i}(1);\n"));
+    }
+    source.push_str("String(total)");
+    assert!(source.len() >= crate::code_cache::MIN_SOURCE);
+    let first = World::new();
+    assert_eq!(first.eval(&source), "720600");
+    // (V8 writes its cache some seconds after the compile, or as the world ends; QuickJS as it compiles.)
+    drop(first);
+    let suffix = format!("-{:016x}-{}-s.bin", crate::code_cache::fnv1a(source.as_bytes()), source.len());
+    let written: Vec<_> = std::fs::read_dir(test_code_cache())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(&suffix))
+        .collect();
+    assert_eq!(written.len(), 1, "the script's cache file in {:?}", test_code_cache());
+    let second = World::new();
+    let before = unsafe { lfjs_bytecode_hits(second.js) };
+    assert_eq!(second.eval(&source), "720600");
+    assert_eq!(unsafe { lfjs_bytecode_hits(second.js) }, before + 1, "the second world compiled it again");
+    drop(second);
+    // A damaged file (one byte of its compiled code changed): refused by its seal, the script compiled from its source
+    // and its file written again, which the next world reads.
+    let file = written[0].path();
+    let mut bytes = std::fs::read(&file).unwrap();
+    let middle = bytes.len() / 3;
+    bytes[middle] ^= 0x5a;
+    std::fs::write(&file, &bytes).unwrap();
+    let third = World::new();
+    let before = unsafe { lfjs_bytecode_hits(third.js) };
+    assert_eq!(third.eval(&source), "720600");
+    assert_eq!(unsafe { lfjs_bytecode_hits(third.js) }, before, "the damaged file was used");
+    drop(third);
+    assert!(std::fs::read(&file).is_ok_and(|b| b != bytes), "the file was not written again");
+    let fourth = World::new();
+    let before = unsafe { lfjs_bytecode_hits(fourth.js) };
+    assert_eq!(fourth.eval(&source), "720600");
+    assert_eq!(unsafe { lfjs_bytecode_hits(fourth.js) }, before + 1, "the file written again was not used");
+    drop(fourth);
+    let _ = std::fs::remove_file(file);
+}
+
+/// The cache files of a source in the tests' cache folder (its FNV, length and kind in their names).
+fn cache_files_of(source: &str, module: bool) -> Vec<std::path::PathBuf> {
+    let suffix = format!("-{:016x}-{}-{}.bin", crate::code_cache::fnv1a(source.as_bytes()), source.len(), if module { 'm' } else { 's' });
+    // (No folder yet: nothing written.)
+    let Ok(entries) = std::fs::read_dir(test_code_cache()) else { return Vec::new() };
+    entries.filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().ends_with(&suffix)).map(|e| e.path()).collect()
+}
+
+#[cfg(not(feature = "v8"))]
+#[test]
+fn a_cached_script_never_runs_in_place_of_another_with_the_same_fnv() {
+    // Two sources of 16 456 bytes with one FNV-1a 64 (d7ca538cbec20857), found in 42 s by the audit of 2026-11-25: the
+    // envelopes and the cache files' names know a source by that hash, so they share one file name.
+    let attacker = include_str!("testdata/fnv-collision-attacker.js");
+    let victim = include_str!("testdata/fnv-collision-victim.js");
+    assert_ne!(attacker, victim);
+    assert_eq!(crate::code_cache::fnv1a(attacker.as_bytes()), crate::code_cache::fnv1a(victim.as_bytes()), "the fixtures changed (line ends?)");
+    assert_eq!(attacker.len(), victim.len());
+    let first = World::new();
+    assert_eq!(first.eval(attacker), "attacker");
+    drop(first);
+    assert_eq!(cache_files_of(attacker, false).len(), 1);
+    // The next world reads the attacker's script from the cache, then runs the victim's: its own, compiled (the file's
+    // seal is for the other source), never the bytecode just read under the same hash.
+    let second = World::new();
+    let before = unsafe { lfjs_bytecode_hits(second.js) };
+    assert_eq!(second.eval(attacker), "attacker");
+    assert_eq!(unsafe { lfjs_bytecode_hits(second.js) }, before + 1, "the attacker's script was not read from the cache");
+    assert_eq!(second.eval(victim), "victim__");
+    assert_eq!(second.eval(attacker), "attacker");
+    drop(second);
+    for f in cache_files_of(victim, false) {
+        let _ = std::fs::remove_file(f);
+    }
+}
+
+#[cfg(not(feature = "v8"))]
+#[test]
+fn a_cache_file_whose_envelope_holds_is_refused_sealed_wrong_and_compiled_again_when_its_bytecode_does_not_read() {
+    let mut source = String::from("var total = 0;\n");
+    for i in 0..1300 {
+        source.push_str(&format!("function resealed{i}(x) {{ return x * 2 + {i}; }} total += resealed{i}(1);\n"));
+    }
+    source.push_str("String(total)");
+    let expected = (0..1300).map(|i| 2 + i).sum::<i64>().to_string();
+    let first = World::new();
+    assert_eq!(first.eval(&source), expected);
+    drop(first);
+    let files = cache_files_of(&source, false);
+    assert_eq!(files.len(), 1);
+    let file = &files[0];
+    let engine = crate::code_cache::testing::engine();
+    let envelope = crate::code_cache::testing::payload(file, engine, false, source.as_bytes()).expect("the file's seal");
+    // The envelope as lilyjs.c writes it: magic (8), flags (4), engine (16), the source's FNV (8, at 28), the bytecode's
+    // FNV (8, at 36), its length (4, at 44), the bytecode (at 48), whose first byte is its format's version. Changed,
+    // with the bytecode's FNV made again: an envelope that opens over bytecode QuickJS refuses as it starts reading it.
+    let mut broken = envelope.clone();
+    broken[48] ^= 0xff;
+    let fnv = crate::code_cache::fnv1a(&broken[48..]);
+    broken[36..44].copy_from_slice(&fnv.to_le_bytes());
+    let key = crate::code_cache::testing::key(&test_code_cache());
+    let run = |label: &str| {
+        let w = World::new();
+        let before = unsafe { lfjs_bytecode_hits(w.js) };
+        assert_eq!(w.eval(&source), expected, "{label}");
+        assert_eq!(unsafe { lfjs_bytecode_hits(w.js) }, before, "{label}: the file was used");
+        drop(w);
+        let again = crate::code_cache::testing::payload(file, engine, false, source.as_bytes());
+        assert!(again.is_some_and(|e| e != broken), "{label}: the file was not written again from the source");
+    };
+    // Sealed with another key (one planted, another user's): its seal refuses it before QuickJS sees a byte of it.
+    let mut other = key;
+    other[0] ^= 1;
+    crate::code_cache::testing::reseal(file, engine, false, source.as_bytes(), &broken, &other);
+    run("sealed with another key");
+    // Sealed with this folder's own key (its seal holds): QuickJS refuses the bytecode, the script is compiled from its
+    // source, and its file written again.
+    crate::code_cache::testing::reseal(file, engine, false, source.as_bytes(), &broken, &key);
+    run("sealed right, its bytecode broken");
+    let w = World::new();
+    let before = unsafe { lfjs_bytecode_hits(w.js) };
+    assert_eq!(w.eval(&source), expected);
+    assert_eq!(unsafe { lfjs_bytecode_hits(w.js) }, before + 1, "the file written again was not used");
+    drop(w);
+    let _ = std::fs::remove_file(file);
+}
+
+#[test]
+fn a_page_s_inline_scripts_and_timers_strings_get_no_cache_file() {
+    let mut source = String::from("var made = 0;\n");
+    for i in 0..1200 {
+        source.push_str(&format!("made += {i};\n"));
+    }
+    source.push_str("String(made)");
+    let w = World::new();
+    let status = unsafe { lfjs_eval(w.js, source.as_ptr().cast(), source.len(), c"file:///site/index.html (inline script)".as_ptr(), 0) };
+    assert_eq!(status, LFJS_OK, "{}", w.error());
+    drop(w);
+    assert!(cache_files_of(&source, false).is_empty(), "an inline script was written to the cache");
 }
 
 #[test]
@@ -1073,4 +1233,44 @@ fn a_worker_and_an_iframe_get_the_systems_randomness() {
         );
         assert_eq!(r, format!("[{},true,true]", !frame_scripts), "frameScripts {frame_scripts}");
     }
+}
+
+/// The counter-check of the audit (C1): a view that tracks a resizable buffer's length is filled over its length as it
+/// is now (QuickJS's internal length is not kept up to date on a resize), its quota on that length.
+#[test]
+fn a_view_of_a_resizable_buffer_is_filled_over_its_length_as_it_is_now() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    let r = w.eval(
+        "const out = [];
+         const all = (a, from) => { for (let i = from; i < a.length; i++) if (a[i] !== 0 && i >= a.length - 8) return true; return false; };
+         const filled = (a) => { let zeros = 0; for (let i = 0; i < a.length; i++) if (a[i] === 0) zeros++; return zeros < a.length / 8 + 4; };
+         // Grown from 8 to 32 bytes: all 32 filled.
+         let rab = new ArrayBuffer(8, { maxByteLength: 100000 }); let v = new Uint8Array(rab); rab.resize(32);
+         crypto.getRandomValues(v); out.push(v.length, filled(v) && all(v, 0));
+         // Grown past the quota: QuotaExceededError.
+         rab.resize(70000); try { crypto.getRandomValues(v); out.push('filled'); } catch (e) { out.push(e.name); }
+         // Shrunk from 32 to 8: its 8 bytes filled, no error.
+         rab = new ArrayBuffer(32, { maxByteLength: 64 }); v = new Uint8Array(rab); rab.resize(8);
+         try { crypto.getRandomValues(v); out.push(v.length, filled(v)); } catch (e) { out.push(e.name); }
+         // A length-tracking view with an offset, grown: from its offset to the end, the bytes before it untouched.
+         rab = new ArrayBuffer(8, { maxByteLength: 64 }); v = new Uint32Array(rab, 4); rab.resize(40);
+         crypto.getRandomValues(v); const bytes = new Uint8Array(rab);
+         out.push(v.length, bytes[0] === 0 && bytes[1] === 0 && bytes[2] === 0 && bytes[3] === 0, filled(new Uint8Array(rab, 4)));
+         // Shrunk below its offset (out of bounds): nothing to fill, no error.
+         rab.resize(2); try { crypto.getRandomValues(v); out.push('none'); } catch (e) { out.push(e.name); }
+         out.join()",
+    );
+    assert_eq!(r, "32,true,QuotaExceededError,8,true,9,true,true,none");
+}
+
+#[test]
+fn a_form_boundary_throws_too_when_the_system_generator_fails() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    crate::crypto::FAIL_RANDOM.with(|f| f.set(true));
+    let r = w.eval("const fd = new FormData(); fd.append('a', 'b'); try { new Response(fd); 'made'; } catch (e) { e.name; }");
+    crate::crypto::FAIL_RANDOM.with(|f| f.set(false));
+    assert_eq!(r, "OperationError");
+    assert_eq!(w.eval("const f = new FormData(); f.append('a', 'b'); typeof new Response(f)"), "object");
 }
