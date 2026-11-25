@@ -1084,6 +1084,12 @@ fn abi44_hostile_multicol_records_are_refused_and_commit_nothing() {
         RawMulticol { rule_width: f64::NAN, ..good },
         RawMulticol { rule_width: f64::NEG_INFINITY, ..good },
         RawMulticol { rule_width: -0.5, ..good },
+        // Finite but past the core's coordinate limit (audit of 2026-11-25, A4: a rule 1e300 wide was an infinite
+        // rectangle in the display list).
+        RawMulticol { column_width: 1e300, ..good },
+        RawMulticol { column_width: crate::layout::MAX_COORDINATE * 2.0, ..good },
+        RawMulticol { rule_width: 1e300, ..good },
+        RawMulticol { rule_width: f64::MAX, ..good },
         RawMulticol { rule_style: crate::flex::column_rule::LAST + 1, ..good },
         RawMulticol { rule_style: u32::MAX, ..good },
     ];
@@ -1137,7 +1143,7 @@ fn abi44_hostile_multicol_records_are_refused_and_commit_nothing() {
 }
 
 /// ABI 44 security: the extreme columns a record may ask for lay out and paint in bounded time with finite boxes: the
-/// most columns (65 535) in a box 10 wide and in one 1e8 wide, a column width of 1e300 and of 1e-300, a zero
+/// most columns (65 535) in a box 10 wide and in one 1e8 wide, a column width at the coordinate limit and of 1e-300, a zero
 /// count and width with every flag (a child's place, not a container), `column-fill: auto` in a height of 0, rules of
 /// 1e6, gaps of 0 and 1e8; the display list has at most one rule fewer than the container's children. Columns that would
 /// lie past the core's coordinate limit refuse the batch (`GEOMETRY_LIMIT`), committing nothing.
@@ -1147,11 +1153,11 @@ fn abi44_extreme_columns_lay_out_and_paint_within_bounds() {
     let cases: [(f64, f64, RawMulticol); 8] = [
         (10.0, 0.0, RawMulticol { column_count: Multicol::MAX_COUNT, column_width: 0.0, ..columns_record() }),
         (1e8, 0.0, RawMulticol { column_count: Multicol::MAX_COUNT, column_width: 0.0, ..columns_record() }),
-        (300.0, 0.0, RawMulticol { column_count: 0, column_width: 1e300, ..columns_record() }),
+        (300.0, 0.0, RawMulticol { column_count: 0, column_width: crate::layout::MAX_COORDINATE, ..columns_record() }),
         (300.0, 0.0, RawMulticol { column_count: 0, column_width: 1e-300, ..columns_record() }),
         (300.0, 0.0, RawMulticol { column_count: 0, column_width: 0.0, flags: multicol_flags::ALL, ..columns_record() }),
         (300.0, 1e8, RawMulticol { column_count: 2, flags: multicol_flags::FILL_AUTO, ..columns_record() }),
-        (300.0, 0.0, RawMulticol { column_count: 4, rule_width: 1e6, ..columns_record() }),
+        (300.0, 0.0, RawMulticol { column_count: 4, rule_width: crate::layout::MAX_COORDINATE, ..columns_record() }),
         (300.0, 1e8, RawMulticol { column_count: 3, ..columns_record() }),
     ];
     for (width, gap, record) in cases {
@@ -1297,4 +1303,121 @@ fn abi44_seeded_hostile_columns_never_panic_across_the_abi() {
         }
     }
     assert!(applied > 1000 && refused > 50 && rules > 20, "{applied} applied, {refused} refused, {rules} rules");
+}
+
+/// ABI 44 security (audit of 2026-11-25, A1): children moved by a margin of 1e6 to 1e9, or by `position: relative`
+/// with `left: 1e9`, in two columns and in 65 535 columns of 1/64 px, give fewer rules than children, whatever their
+/// boxes say: the rules are the columns layout filled. A child past the coordinate limit refuses the batch.
+#[test]
+fn abi44_offset_children_draw_fewer_rules_than_children() {
+    use crate::flex::{Multicol, Position};
+    let mut laid_out = 0;
+    for (count, width) in [(2, 300.0), (Multicol::MAX_COUNT, 1024.0)] {
+        for offset in [1e6, 1e7, 1e8, 1e9] {
+            for relative in [false, true] {
+                let mut doc = Doc::new();
+                let mut container = sized(width, 0.0);
+                container.layout.display = flex::Display::Block;
+                container.layout.height = Length::Auto;
+                container.layout.column_gap = Length::Points(0.0);
+                let mut operations = vec![insert(None, &container)];
+                operations[0].extras = extras::MULTICOL;
+                operations[0].multicol = RawMulticol { column_count: count, column_width: 0.0, ..columns_record() };
+                for index in 0..8u32 {
+                    let mut child = sized(0.0, 10.0);
+                    child.layout.display = flex::Display::Block;
+                    child.layout.width = Length::Auto;
+                    child.layout.position = Position::Static;
+                    if index % 2 == 0 {
+                        if relative {
+                            child.layout.position = Position::Relative;
+                            child.layout.inset.left = Length::Points(offset);
+                        } else {
+                            child.layout.margin.left = Length::Points(offset);
+                        }
+                    }
+                    operations.push(insert(Some(0), &child));
+                }
+                let started = std::time::Instant::now();
+                let (status, _) = doc.apply(&operations, b"");
+                let (read, info) = doc.read_paint(256, 0);
+                assert_eq!(read, OK);
+                assert!(started.elapsed().as_secs() < 5, "{count} {offset} {relative}");
+                if status == GEOMETRY_LIMIT {
+                    assert_eq!(info.command_count, 0);
+                    continue;
+                }
+                assert_eq!(status, OK, "{count} {offset} {relative}");
+                laid_out += 1;
+                let rules =
+                    doc.paint[..info.command_count as usize].iter().filter(|command| command.kind == PAINT_COLUMN_RULE).count();
+                assert!(rules < 8, "{count} columns, offset {offset}, relative {relative}: {rules} rules");
+                // Two columns of four, or eight columns of one: a rule between each two.
+                assert_eq!(rules, if count == 2 { 1 } else { 7 }, "{count} columns, offset {offset}, relative {relative}");
+            }
+        }
+    }
+    assert!(laid_out >= 12, "{laid_out}");
+}
+
+/// ABI 44 security (audit of 2026-11-25, A2): 19 999 children with `break-before: column` on every other one, in
+/// 65 535 columns, lay out within a second or so (the estimate's implicit breaks through a heap; before, 3 s for
+/// 10 000 children in a release build, about 20 s at the worst).
+#[test]
+fn abi44_many_runs_in_the_most_columns_lay_out_quickly() {
+    use crate::flex::Multicol;
+    let mut doc = Doc::new();
+    // Room for a batch of 10 000 inserts and the scene updates of 20 000 nodes.
+    doc.inserted.resize(10_000, RawNodeId::default());
+    doc.commands.resize(65_536, RawSceneCommand::default());
+    let mut container = sized(1e6, 0.0);
+    container.layout.display = flex::Display::Block;
+    container.layout.height = Length::Auto;
+    container.layout.column_gap = Length::Points(0.0);
+    let mut operations = vec![insert(None, &container)];
+    operations[0].extras = extras::MULTICOL;
+    operations[0].multicol = RawMulticol { column_count: Multicol::MAX_COUNT, column_width: 0.0, ..columns_record() };
+    let child_of = |index: u32| {
+        let mut child = sized(0.0, f64::from(index % 5) + 1.0);
+        child.layout.display = flex::Display::Block;
+        child.layout.width = Length::Auto;
+        child.layout.position = crate::flex::Position::Static;
+        let (extras, multicol) = if index % 2 == 1 {
+            (
+                extras::MULTICOL,
+                RawMulticol {
+                    flags: crate::flex::multicol_flags::BREAK_BEFORE,
+                    column_count: 0,
+                    column_width: 0.0,
+                    ..columns_record()
+                },
+            )
+        } else {
+            (0, RawMulticol::default())
+        };
+        (child, extras, multicol)
+    };
+    // A batch holds at most 10 000 operations: the container and 9 999 children, then 10 001 more in a second batch
+    // that lays the 20 000 out again (as the audit's probe did).
+    for index in 0..9_999u32 {
+        let (child, extras, multicol) = child_of(index);
+        operations.push(RawOperation { extras, multicol, ..insert(Some(0), &child) });
+    }
+    assert_eq!(doc.apply(&operations, b"").0, OK);
+    let container_id = doc.inserted[0];
+    let more: Vec<RawOperation> = (9_999..19_999u32)
+        .map(|index| {
+            let (child, extras, multicol) = child_of(index);
+            RawOperation { extras, multicol, ..insert_under(container_id, raw_style(&child)) }
+        })
+        .collect();
+    let started = std::time::Instant::now();
+    let (status, _) = doc.apply(&more, b"");
+    let elapsed = started.elapsed();
+    assert_eq!(status, OK);
+    // A debug build with the consistency checks: generous, still far below the seconds of the scan.
+    assert!(elapsed.as_secs_f64() < 4.0, "{elapsed:?}");
+    let (read, info) = doc.read_paint(256, 0);
+    assert!(read == OK || read == BUFFER_TOO_SMALL);
+    assert!(info.command_count < 60_000, "{}", info.command_count);
 }

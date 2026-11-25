@@ -278,6 +278,18 @@ impl Multicol {
     pub fn has_rule(&self) -> bool {
         self.rule_width > 0.0 && self.rule_style > column_rule::HIDDEN
     }
+
+    /// What the core accepts, from the C ABI or its Rust API alike (audit of 2026-11-25, A3 and A4): at most
+    /// [`Multicol::MAX_COUNT`] columns, known flags and rule styles, widths finite, not negative and within the
+    /// core's coordinate limit.
+    pub fn is_valid(&self) -> bool {
+        let size = |value: f64| (0.0..=crate::layout::MAX_COORDINATE).contains(&value);
+        self.count <= Self::MAX_COUNT
+            && self.flags & !multicol_flags::ALL == 0
+            && self.rule_style <= column_rule::LAST
+            && size(self.width)
+            && size(self.rule_width)
+    }
 }
 
 /// [`Multicol::flags`] bits (`LF_UI_MULTICOL_*`).

@@ -100,18 +100,71 @@ fn part_size(content: f64, parts: u32) -> f64 {
     (f64::from(size) * 64.0).ceil() / 64.0
 }
 
+/// Blink's `ContentRuns::DistributeImplicitBreaks` and `ColumnBlockSize`: the runs between forced breaks (`runs`, their
+/// block sizes) with one implicit break after the other assumed in the run whose parts are tallest so far, until they
+/// make `count` columns; returns the tallest part. Through a heap, and done as soon as the tallest part is no taller
+/// than `floor` (the tallest item, which the columns are at least anyway): the same height as Blink's scan of every
+/// run for every break, which took 1e9 comparisons for 65 535 columns of 32 768 runs (audit of 2026-11-25, A2).
+/// Which of two equally tall runs takes a break does not change the result: giving each break to a tallest run gives
+/// the smallest tallest part any distribution can.
+fn distribute_implicit_breaks(runs: &[f64], count: u32, floor: f64) -> Result<f64, FlexError> {
+    use std::cmp::Ordering;
+    use std::collections::BinaryHeap;
+    #[derive(Clone, Copy)]
+    struct Run {
+        size: f64,
+        content: f64,
+        parts: u32,
+    }
+    impl PartialEq for Run {
+        fn eq(&self, other: &Self) -> bool {
+            self.size.total_cmp(&other.size) == Ordering::Equal
+        }
+    }
+    impl Eq for Run {}
+    impl PartialOrd for Run {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+    impl Ord for Run {
+        fn cmp(&self, other: &Self) -> Ordering {
+            self.size.total_cmp(&other.size)
+        }
+    }
+    let mut heap = BinaryHeap::new();
+    heap.try_reserve(runs.len()).map_err(|_| FlexError::AllocationFailed)?;
+    for &content in runs {
+        heap.push(Run { size: part_size(content, 1), content, parts: 1 });
+    }
+    for _ in runs.len() as u32..count {
+        let Some(mut tallest) = heap.peek_mut() else { break };
+        if tallest.size <= floor {
+            break;
+        }
+        tallest.parts += 1;
+        tallest.size = part_size(tallest.content, tallest.parts);
+    }
+    Ok(heap.peek().map_or(0.0, |run| run.size))
+}
+
 /// The balanced column height for `items` in `count` columns, within `limit` (a definite or maximum height of the
 /// container's content box): Blink's initial estimate (`ResolveColumnAutoBlockSizeInternal`: the content between
 /// forced breaks split by implicit breaks assumed in the tallest run, never below the tallest item), then stretched
 /// by the smallest shortage until every item fits in `count` columns (the balancing passes of `LayoutLine`).
-pub(crate) fn balanced_height(items: &[ColumnItem], count: u32, limit: Option<f64>, columns: &mut [u32]) -> f64 {
+pub(crate) fn balanced_height(
+    items: &[ColumnItem],
+    count: u32,
+    limit: Option<f64>,
+    columns: &mut [u32],
+) -> Result<f64, FlexError> {
     if items.is_empty() {
-        return 0.0;
+        return Ok(0.0);
     }
     // Content runs between forced breaks: the first from the content box's top, the last to its last item's bottom
     // margin (a multi-column container holds its content's margins, as the root of a formatting context; Edge 158:
     // six 20 high blocks with 10 below each in three columns are 60 high, 180 / 3).
-    let mut runs: Vec<(f64, u32)> = Vec::new();
+    let mut runs: Vec<f64> = Vec::new();
     let mut start_top = 0.0;
     for index in 1..=items.len() {
         let last = index == items.len();
@@ -120,7 +173,8 @@ pub(crate) fn balanced_height(items: &[ColumnItem], count: u32, limit: Option<f6
             || items[index - 1].flags & multicol_flags::BREAK_AFTER != 0;
         if forced {
             let end = items[index - 1].bottom() + if last { items[index - 1].margin_after.max(0.0) } else { 0.0 };
-            runs.push((end - start_top, 0));
+            runs.try_reserve(1).map_err(|_| FlexError::AllocationFailed)?;
+            runs.push(end - start_top);
             if !last {
                 start_top = items[index].top;
             }
@@ -128,7 +182,7 @@ pub(crate) fn balanced_height(items: &[ColumnItem], count: u32, limit: Option<f6
     }
     let forced_breaks = runs.len() as u32 - 1;
     let tallest_item = items.iter().map(|item| item.height).fold(0.0, f64::max);
-    let tallest_run = runs.iter().map(|run| run.0).fold(0.0, f64::max);
+    let tallest_run = runs.iter().copied().fold(0.0, f64::max);
     let constrain = |size: f64| {
         let size = size.max(tallest_item);
         limit.map_or(size, |limit| size.min(limit.max(0.0)))
@@ -136,15 +190,7 @@ pub(crate) fn balanced_height(items: &[ColumnItem], count: u32, limit: Option<f6
     let mut height = if tallest_item >= tallest_run {
         constrain(tallest_item)
     } else {
-        for _ in runs.len() as u32..count {
-            let tallest = (0..runs.len())
-                .max_by(|&a, &b| {
-                    part_size(runs[a].0, runs[a].1 + 1).total_cmp(&part_size(runs[b].0, runs[b].1 + 1))
-                })
-                .unwrap_or(0);
-            runs[tallest].1 += 1;
-        }
-        constrain(runs.iter().map(|run| part_size(run.0, run.1 + 1)).fold(0.0, f64::max))
+        constrain(distribute_implicit_breaks(&runs, count, tallest_item)?)
     };
     // Each pass either fits or makes the columns taller by at least the smallest item that did not fit: at most one
     // pass per item.
@@ -161,7 +207,7 @@ pub(crate) fn balanced_height(items: &[ColumnItem], count: u32, limit: Option<f6
         height = taller;
     }
     fill(items, height, columns);
-    height
+    Ok(height)
 }
 
 /// A multi-column container's min-content or max-content width from its content's as one column (Blink's
@@ -214,10 +260,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     }
 
     /// Share a multi-column container's in-flow children out between its columns, from where the single column put
-    /// them (`content_top` its content box's top, `available` its width): moves their
-    /// records to their columns and returns the columns' height. `definite` is the content box's definite height
-    /// (then the columns are that tall when `column-fill: auto`, at most that tall when balanced), `maximum` its
-    /// maximum.
+    /// them (`content_top` its content box's top, `available` its width): moves their records to their columns and
+    /// returns the columns' height and how many columns hold content (at most `u16::MAX`, which the display list's
+    /// rules use: audit of 2026-11-25, A1). `definite` is the content box's definite height (then the columns are
+    /// that tall when `column-fill: auto`, at most that tall when balanced), `maximum` its maximum.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn share_columns(
         &mut self,
@@ -229,7 +275,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         (content_top, available): (f64, f64),
         definite: Option<f64>,
         maximum: Option<f64>,
-    ) -> Result<f64, PassError> {
+    ) -> Result<(f64, u16), PassError> {
         let mut items: Vec<ColumnItem> = Vec::new();
         for index in 0..child_count {
             let child = self.ws.children[child_base + index];
@@ -249,7 +295,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             });
         }
         if items.is_empty() {
-            return Ok(0.0);
+            return Ok((0.0, 0));
         }
         let mut placement = Vec::new();
         placement
@@ -263,7 +309,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 fill(&items, height, &mut placement);
                 definite.max(0.0)
             }
-            _ => balanced_height(&items, columns.count, definite.or(maximum), &mut placement),
+            _ => balanced_height(&items, columns.count, definite.or(maximum), &mut placement)
+                .map_err(|error| self.fail(node, error))?,
         };
         // Each column's content starts at the top of its first item (its margin truncated at the break, as Blink's
         // block fragmentation does).
@@ -284,7 +331,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             record.x = layout_unit(record.x + shift_x);
             record.y = layout_unit(record.y - shift_y);
         }
-        Ok(height)
+        // Placement only grows: the last item's column is the last column.
+        let filled = placement.last().map_or(0, |&column| column.saturating_add(1));
+        Ok((height, u16::try_from(filled).unwrap_or(u16::MAX)))
     }
 }
 
@@ -322,32 +371,63 @@ mod tests {
         let items: Vec<ColumnItem> =
             (0..6).map(|i| ColumnItem { margin_after: 10.0, ..item(f64::from(i) * 30.0, 20.0) }).collect();
         let mut placement = vec![0; items.len()];
-        assert_eq!(balanced_height(&items, 3, None, &mut placement), 60.0);
+        assert_eq!(balanced_height(&items, 3, None, &mut placement).unwrap(), 60.0);
         assert_eq!(placement, [0, 0, 1, 1, 2, 2]);
         // Without the last margin, 170 / 3 rounds up to 1/64 px.
         let mut placement = vec![0; items.len()];
         let bare: Vec<ColumnItem> = (0..6).map(|i| item(f64::from(i) * 30.0, 20.0)).collect();
-        assert_eq!(balanced_height(&bare, 3, None, &mut placement), (170.0f64 / 3.0 * 64.0).ceil() / 64.0);
+        assert_eq!(balanced_height(&bare, 3, None, &mut placement).unwrap(), (170.0f64 / 3.0 * 64.0).ceil() / 64.0);
         // An item taller than the estimate: the columns are at least its height.
         let tall = [item(0.0, 100.0), item(100.0, 10.0), item(110.0, 10.0)];
         let mut placement = vec![0; 3];
-        assert_eq!(balanced_height(&tall, 3, None, &mut placement), 100.0);
+        assert_eq!(balanced_height(&tall, 3, None, &mut placement).unwrap(), 100.0);
         assert_eq!(placement, [0, 1, 1]);
         // Stretched by the smallest shortage: 3 items of 40 in 2 columns, 120 / 2 = 60 fits one each; stretch to 80.
         let three = [item(0.0, 40.0), item(40.0, 40.0), item(80.0, 40.0)];
         let mut placement = vec![0; 3];
-        assert_eq!(balanced_height(&three, 2, None, &mut placement), 80.0);
+        assert_eq!(balanced_height(&three, 2, None, &mut placement).unwrap(), 80.0);
         assert_eq!(placement, [0, 0, 1]);
         // A limit keeps the columns shorter; more columns then overflow.
         let mut placement = vec![0; 3];
-        assert_eq!(balanced_height(&three, 2, Some(50.0), &mut placement), 50.0);
+        assert_eq!(balanced_height(&three, 2, Some(50.0), &mut placement).unwrap(), 50.0);
         assert_eq!(placement, [0, 1, 2]);
         // A forced break before the third: two runs.
         let mut forced = three;
         forced[2].flags = multicol_flags::BREAK_BEFORE;
         let mut placement = vec![0; 3];
-        balanced_height(&forced, 2, None, &mut placement);
+        balanced_height(&forced, 2, None, &mut placement).unwrap();
         assert_eq!(placement, [0, 0, 1]);
+    }
+
+    /// The heap gives the height Blink's scan gives (`DistributeImplicitBreaks`: each break to the first tallest run),
+    /// on seeded runs and counts, ties and runs shorter than the tallest item included (audit of 2026-11-25, A2).
+    #[test]
+    fn implicit_breaks_through_a_heap_are_blink_s() {
+        fn scan(runs: &[f64], count: u32) -> f64 {
+            let mut parts: Vec<(f64, u32)> = runs.iter().map(|&content| (content, 1)).collect();
+            for _ in runs.len() as u32..count {
+                let mut tallest = 0;
+                for index in 1..parts.len() {
+                    if part_size(parts[index].0, parts[index].1) > part_size(parts[tallest].0, parts[tallest].1) {
+                        tallest = index;
+                    }
+                }
+                parts[tallest].1 += 1;
+            }
+            parts.iter().map(|&(content, parts)| part_size(content, parts)).fold(0.0, f64::max)
+        }
+        let mut seed = 0xa2_u64;
+        let mut next = |below: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % below
+        };
+        for _ in 0..400 {
+            let runs: Vec<f64> = (0..1 + next(12)).map(|_| (next(6) * 25 + next(3)) as f64 / 3.0).collect();
+            let count = runs.len() as u32 + next(40) as u32;
+            let floor = (next(4) * 10) as f64;
+            let tallest = scan(&runs, count).max(floor);
+            assert_eq!(distribute_implicit_breaks(&runs, count, floor).unwrap().max(floor), tallest, "{runs:?} {count} {floor}");
+        }
     }
 
     #[test]
@@ -355,11 +435,11 @@ mod tests {
         // Thousands of tiny items in the most columns, and items far apart, end with every item placed.
         let items: Vec<ColumnItem> = (0..5000).map(|i| item(f64::from(i) * 1e6, 1.0)).collect();
         let mut placement = vec![0; items.len()];
-        let height = balanced_height(&items, Multicol::MAX_COUNT, None, &mut placement);
+        let height = balanced_height(&items, Multicol::MAX_COUNT, None, &mut placement).unwrap();
         assert!(height.is_finite());
         assert!(placement.windows(2).all(|pair| pair[0] <= pair[1]));
         let mut placement = vec![0; items.len()];
-        balanced_height(&items, 2, None, &mut placement);
+        balanced_height(&items, 2, None, &mut placement).unwrap();
         assert!(placement.iter().all(|&column| column <= 5000));
     }
 }

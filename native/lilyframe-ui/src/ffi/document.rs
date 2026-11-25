@@ -15,7 +15,7 @@ use super::text::UiTextFont;
 use super::{BUFFER_TOO_SMALL, INVALID_ARGUMENT, OK, PANIC, checked_range, overlaps};
 use crate::flex::Direction;
 use crate::flex::{MATH_PARAMS, MathKind, MathStyle, math_flags};
-use crate::flex::{Multicol, column_rule, multicol_flags};
+use crate::flex::Multicol;
 use crate::flex::{
     Align, AlignContent, BoxSizing, Clear, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
     Float, GridLine, GridStyle, Justify, JustifyAlign, JustifyContent, Length, MeasureAxis,
@@ -208,21 +208,18 @@ pub struct RawMulticol {
 /// A box's columns from their raw record: a count within its limit, known flags and rule style, finite sizes not
 /// below zero.
 fn decode_multicol(raw: &RawMulticol) -> Option<Multicol> {
-    let size = |value: f64| (value.is_finite() && value >= 0.0).then_some(if value == 0.0 { 0.0 } else { value });
-    if raw.column_count > Multicol::MAX_COUNT
-        || raw.flags & !multicol_flags::ALL != 0
-        || raw.rule_style > column_rule::LAST
-    {
-        return None;
-    }
-    Some(Multicol {
+    // -0 is 0; NaN, negative, infinite and finite widths past the coordinate limit are refused by `is_valid` (audit of
+    // 2026-11-25, A4: a rule 1e300 wide reached the display list as an infinite rectangle).
+    let size = |value: f64| if value == 0.0 { 0.0 } else { value };
+    let multicol = Multicol {
         count: raw.column_count,
-        width: size(raw.column_width)?,
+        width: size(raw.column_width),
         flags: raw.flags,
-        rule_width: size(raw.rule_width)?,
+        rule_width: size(raw.rule_width),
         rule_rgba: raw.rule_rgba,
         rule_style: raw.rule_style,
-    })
+    };
+    multicol.is_valid().then_some(multicol)
 }
 
 /// An operation's fields beside its style: its math and its columns, each when `extras` says it sets it (an all-zero

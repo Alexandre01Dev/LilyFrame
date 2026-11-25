@@ -140,6 +140,10 @@ pub(crate) struct BoxRecord {
     pub collapse: u32,
     /// [`PENDING`], [`ESCAPING`] and [`THROUGH`].
     pub flags: u8,
+    /// A multi-column container's columns as its layout filled them (each holds at least one child; overflow columns
+    /// of `column-fill: auto` or of a height limit included, at most `u16::MAX`), 0 for any other box: the
+    /// display list draws a rule in each gap between two of them (audit of 2026-11-25, A1). In the record's padding.
+    pub columns: u16,
 }
 
 impl BoxRecord {
@@ -1338,6 +1342,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 last: NONE,
                 collapse: NONE,
                 flags: 0,
+                columns: 0,
             },
             base,
             count,
@@ -5433,12 +5438,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         // Margins that collapsed through every child into this box's top margin are not counted again below; a
         // block-end margin-trim drops the last child's bottom margin and all that collapses with it.
+        let mut columns_filled = 0u16;
         if let Some(columns) = columns {
             let multicol = self.multicol_of(node).unwrap_or_default();
             let content_top = style.border.top + padding.top;
             let maximum = dimension(style.max_height, cb_height, extra_height, &style)
                 .map(|maximum| (maximum - extra_height - gutter_height).max(0.0));
-            let columns_height = self.share_columns(
+            let (columns_height, filled) = self.share_columns(
                 node,
                 &style,
                 multicol,
@@ -5450,6 +5456,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             )?;
             committed = content_top + columns_height;
             active = MarginSet::ZERO;
+            columns_filled = filled;
         }
         let trailing = if (collapsing_first && own_top) || trim_end {
             MarginSet::ZERO
@@ -5620,6 +5627,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let record_mut = &mut self.ws.records[record as usize];
         record_mut.baseline = first_baseline.unwrap_or(f64::NAN);
         record_mut.collapse = collapse;
+        record_mut.columns = columns_filled;
         if !own_context && self.ws.exclusions.len() > floats_at_entry {
             record_mut.flags |= FLOATS;
         }
@@ -5710,6 +5718,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     last: NONE,
                     collapse: NONE,
                     flags: PENDING,
+                    columns: 0,
                 })?;
                 self.ws.results[result_base + index] = pending;
                 continue;

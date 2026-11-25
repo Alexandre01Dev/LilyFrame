@@ -124,6 +124,27 @@ struct FontEntry {
 #[derive(Debug, Clone)]
 pub struct CoreError(pub String);
 
+/// `buffer` made `len` long, or an error when that much memory cannot be had, instead of the abort `resize` gives: a
+/// display list too large to hold is a page this view cannot draw, not a reason to end the process (audit of
+/// 2026-11-25, A1: a display list of 640 million column rules asked for 83 GB).
+fn grow<T: Clone + Default>(buffer: &mut Vec<T>, len: usize, what: &str) -> Result<(), CoreError> {
+    buffer
+        .try_reserve(len.saturating_sub(buffer.len()))
+        .map_err(|_| CoreError(format!("reading the display list: no room for {len} {what}")))?;
+    buffer.resize(len, T::default());
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn a_buffer_too_large_to_hold_is_an_error() {
+    let mut buffer: Vec<core::PaintCommand> = Vec::new();
+    assert!(grow(&mut buffer, usize::MAX / 2, "paint commands").is_err());
+    assert!(buffer.is_empty());
+    grow(&mut buffer, 40, "paint commands").unwrap();
+    assert_eq!(buffer.len(), 40);
+}
+
 impl std::fmt::Display for CoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
@@ -1271,8 +1292,8 @@ impl Document {
         if status == core::BUFFER_TOO_SMALL {
             // A quarter more than asked: a page laid out again at another width rarely needs a second read.
             let more = |n: u32| n as usize + n as usize / 4 + 16;
-            self.paint.resize(more(info.command_count), core::PaintCommand::default());
-            self.glyphs.resize(more(info.glyph_count), core::PaintGlyph::default());
+            grow(&mut self.paint, more(info.command_count), "paint commands")?;
+            grow(&mut self.glyphs, more(info.glyph_count), "glyphs")?;
             status = read(self, &mut info);
         }
         if status != core::OK {

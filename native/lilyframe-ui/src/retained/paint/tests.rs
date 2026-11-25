@@ -12341,3 +12341,123 @@ fn column_rules_are_painted_between_columns_with_content() {
         }
     }
 }
+
+/// Column rules follow the columns the layout filled, not where the children's boxes went (audit of 2026-11-25, A1):
+/// a child pushed far to the right by its margin or by `position: relative` stays in its column and adds no rule.
+/// Before, the rules were counted from the children's boxes, and one child 1e7 px to the right of 65 535 columns of
+/// 1/64 px made 640 million of them.
+#[test]
+fn column_rules_follow_the_columns_layout_filled() {
+    use crate::flex::{Multicol, Position, column_rule};
+    // (count, container width, gap, children's (margin-left, relative left, height), rules)
+    let cases: [(u32, f64, f64, Vec<(f64, f64, f64)>, usize); 6] = [
+        // Six blocks in three columns, two in each, one pushed right by its margin and one by its inset: two rules.
+        (
+            3,
+            300.0,
+            12.0,
+            vec![(1000.0, 0.0, 20.0), (0.0, 0.0, 20.0), (0.0, 500.0, 20.0), (0.0, 0.0, 20.0), (0.0, 0.0, 20.0), (0.0, 0.0, 20.0)],
+            2,
+        ),
+        // One child, far to the right: one column, no rule.
+        (2, 300.0, 10.0, vec![(1e6, 0.0, 20.0)], 0),
+        (2, 300.0, 10.0, vec![(0.0, 1e6, 20.0)], 0),
+        // Two children in two columns, the first far to the right: one rule.
+        (2, 300.0, 10.0, vec![(0.0, 1e6, 20.0), (0.0, 0.0, 20.0)], 1),
+        // The most columns, 1/64 px wide: three children in three of them, the first 1e7 to the right: two rules.
+        (Multicol::MAX_COUNT, 1024.0, 0.0, vec![(1e7, 0.0, 20.0), (0.0, 0.0, 20.0), (0.0, 0.0, 20.0)], 2),
+        (Multicol::MAX_COUNT, 1024.0, 0.0, vec![(0.0, 1e8, 20.0)], 0),
+    ];
+    for (count, width, gap, children, expected) in cases {
+        let (mut document, _) = document();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = static_block(width, 0.0);
+        container.layout.height = Length::Auto;
+        container.layout.column_gap = Length::Points(gap);
+        container.multicol = Some(Multicol {
+            count,
+            rule_width: 1.0,
+            rule_rgba: 0xff,
+            rule_style: column_rule::SOLID,
+            ..Multicol::default()
+        });
+        let mut operations = vec![insert(None, root), insert(Some(0), container)];
+        for &(margin, left, height) in &children {
+            let mut child = static_block(0.0, height);
+            child.layout.width = Length::Auto;
+            child.layout.margin.left = Length::Points(margin);
+            if left != 0.0 {
+                child.layout.position = Position::Relative;
+                child.layout.inset.left = Length::Points(left);
+            }
+            operations.push(insert(Some(1), child));
+        }
+        let ids = apply(&mut document, &operations, "");
+        let rules = document
+            .display_list()
+            .commands
+            .iter()
+            .filter(|command| matches!(command, PaintCommand::ColumnRule { node, .. } if *node == ids[1]))
+            .count();
+        assert_eq!(rules, expected, "{count} columns {width} wide, children {children:?}");
+    }
+}
+
+/// The Rust API refuses what the C ABI refuses (audit of 2026-11-25, A3): a count past 65 535, NaN, negative, infinite
+/// or past-the-limit widths, an unknown flag or rule style are `InvalidStyle`, in an insert as in a patch, and the
+/// batch commits nothing. `FlexTree::set_multicol` refuses them too.
+#[test]
+fn invalid_multicol_records_are_refused_by_the_rust_api() {
+    use crate::flex::{Multicol, column_rule, multicol_flags};
+    let good = Multicol { count: 3, rule_width: 1.0, rule_rgba: 0xff, rule_style: column_rule::SOLID, ..Multicol::default() };
+    let bad = [
+        Multicol { count: Multicol::MAX_COUNT + 1, ..good },
+        Multicol { count: 100_000_000, ..good },
+        Multicol { width: f64::NAN, ..good },
+        Multicol { width: -1.0, ..good },
+        Multicol { width: f64::INFINITY, ..good },
+        Multicol { width: 1e300, ..good },
+        Multicol { rule_width: f64::INFINITY, ..good },
+        Multicol { rule_width: f64::NAN, ..good },
+        Multicol { rule_width: -0.5, ..good },
+        Multicol { rule_width: crate::layout::MAX_COORDINATE * 2.0, ..good },
+        Multicol { rule_style: 99, ..good },
+        Multicol { flags: multicol_flags::ALL + 1, ..good },
+    ];
+    let (mut document, _) = document();
+    let mut root = sized(300.0, 300.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(300.0, 0.0);
+    container.multicol = Some(good);
+    let ids = apply(&mut document, &[insert(None, root), insert(Some(0), container)], "");
+    let before = document.document_revision();
+    for multicol in bad {
+        assert!(!multicol.is_valid(), "{multicol:?}");
+        let mut style = static_block(300.0, 0.0);
+        style.multicol = Some(multicol);
+        let inserted = Mutation::Insert { parent: Some(NodeRef::Existing(ids[0])), before: None, style };
+        let patched = Mutation::Patch {
+            target: NodeRef::Existing(ids[1]),
+            fields: StylePatch { fields: 0, semantics: 0, extras: crate::retained::extras::MULTICOL, style },
+        };
+        for operation in [inserted, patched] {
+            let result = document.apply_batch_text(before, &[operation], "", Some(&mut Host));
+            assert_eq!(result.err(), Some(RetainedError::InvalidStyle), "{multicol:?}");
+            assert_eq!(document.document_revision(), before);
+        }
+        let mut tree = crate::flex::FlexTree::new(crate::flex::Style::DEFAULT);
+        let node = crate::flex::NodeId::ROOT;
+        assert!(matches!(tree.set_multicol(node, multicol), Err(crate::flex::FlexError::InvalidStyle(_))));
+    }
+    // The largest values the limits allow are taken.
+    let edge = Multicol {
+        count: Multicol::MAX_COUNT,
+        width: crate::layout::MAX_COORDINATE,
+        flags: multicol_flags::ALL,
+        rule_width: crate::layout::MAX_COORDINATE,
+        rule_style: column_rule::LAST,
+        ..good
+    };
+    assert!(edge.is_valid());
+}

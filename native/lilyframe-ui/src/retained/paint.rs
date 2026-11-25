@@ -763,8 +763,11 @@ impl UiDocument {
         (frame, true)
     }
 
-    /// A multi-column container's rules: one in the middle of each gap between two columns that hold content (its
-    /// in-flow children's columns, from where layout put them), as tall as its content box, `rule_width` wide.
+    /// A multi-column container's rules: one in the middle of each gap between two columns that hold content, as
+    /// tall as its content box, `rule_width` wide. How many columns hold content is what its layout filled
+    /// (`Node::columns`), not what the children's boxes suggest: a child moved by a margin or an inset stays in its
+    /// column, and the rules are never more than the columns (audit of 2026-11-25, A1: one child 1e7 px to the right
+    /// made 640 million rules).
     fn column_rules<S: PaintSink>(
         &self,
         slot: u32,
@@ -780,31 +783,7 @@ impl UiDocument {
             return;
         }
         let rtl = style.layout.text_direction == crate::flex::Direction::Rtl;
-        let mut used = 0u32;
-        let mut child = self.slots[slot as usize].node.and_then(|node| node.first_child);
-        let mut steps = self.live_count;
-        while let Some(current) = child {
-            let layout = &self.styles[current as usize].layout;
-            if !layout.position.out_of_flow()
-                && layout.display != Display::None
-                && layout.float == crate::flex::Float::None
-                && let Some(geometry) = self.geometry(current, Some(width))
-            {
-                let border_box = geometry.border_box;
-                let offset = if rtl {
-                    content.x + width - (border_box.x + border_box.width)
-                } else {
-                    border_box.x - content.x
-                };
-                let column = ((offset + 0.5) / pitch).floor();
-                if column.is_finite() && column >= 0.0 {
-                    used = used.max((column as u32).saturating_add(1));
-                }
-            }
-            let Some(rest) = steps.checked_sub(1) else { break };
-            steps = rest;
-            child = self.slots[current as usize].node.and_then(|node| node.next_sibling);
-        }
+        let used = self.slots[slot as usize].node.map_or(0, |node| node.columns);
         let node = self.id_of(slot);
         for gap_index in 1..used {
             let middle = f64::from(gap_index) * pitch - columns.gap / 2.0;

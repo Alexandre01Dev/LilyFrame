@@ -1055,8 +1055,8 @@ typedef struct lf_ui_math {
 typedef struct lf_ui_multicol {
     uint32_t column_count;  /* offset 0: 0 auto, <= LF_UI_MULTICOL_MAX_COUNT */
     uint32_t flags;         /* offset 4: LF_UI_MULTICOL_* */
-    double column_width;    /* offset 8: points, finite, >= 0; 0 auto */
-    double rule_width;      /* offset 16: points, finite, >= 0 */
+    double column_width;    /* offset 8: points, finite, 0 to 1e9; 0 auto */
+    double rule_width;      /* offset 16: points, finite, 0 to 1e9 */
     uint32_t rule_rgba;     /* offset 24: straight 0xRRGGBBAA */
     uint32_t rule_style;    /* offset 28: LF_UI_RULE_* */
 } lf_ui_multicol;           /* size 32 */

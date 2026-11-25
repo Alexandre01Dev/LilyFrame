@@ -1253,7 +1253,7 @@ are refused.
 `PatchMulticol`): a container's `column_count` (0 auto, at most 65 535), `column_width` (points, 0 auto),
 `LF_UI_MULTICOL_FILL_AUTO` and its rule (`rule_width`, `rule_rgba`, `rule_style` an `LF_UI_RULE_*` value in CSS's
 order); a child's `_SPAN_ALL`, `_AVOID_BREAK_INSIDE`, `_BREAK_BEFORE`, `_BREAK_AFTER`. Strict: a count past the limit,
-a width that is not finite or negative, an unknown flag or rule style, a record without its extra, an unknown extra, a
+a width that is not finite, negative or past the core's coordinate limit (1e9), an unknown flag or rule style, a record without its extra, an unknown extra, a
 record in a MOVE or a REMOVE make the operation malformed. `column-gap` is the style's `column_gap` (the host resolves
 `normal` to 1em; a percentage is of the content width).
 
@@ -1285,9 +1285,14 @@ content is inline-level (one column), vertical writing modes.
 
 The display list gives `LF_UI_PAINT_COLUMN_RULE` (10, C# `UiPaintKind.ColumnRule`) after the container's background
 and border (where Blink paints gap decorations, `paint/box_fragment_painter.cc`), with what scrolls inside it: one in
-the middle of each gap between two columns that hold content, `rule_width` wide and as tall as the content box;
+the middle of each gap between two columns that hold content (the columns its layout filled, never more: a child
+moved by a margin or an inset stays in its column), `rule_width` wide and as tall as the content box;
 `node` the container, `rgba` its colour, `content` its `LF_UI_RULE_*` style, which the host draws as one side of a
 border. Security tests (`abi44_*` in `ffi/document/paint_tests.rs`): hostile records refused whole, the extreme counts
 and widths a record may give laid out in bounded time with finite boxes (columns past the coordinate limit refuse the
 batch with `LF_UI_GEOMETRY_LIMIT`), and a seeded fuzz of random containers through the C ABI without a panic.
+After the audit of 2026-11-25 (`audit-abi44-multicol`): children moved by margins and insets of 1e6 to 1e9 give fewer
+rules than children (A1), 19 999 children with a forced break on every other one in 65 535 columns lay out within a
+second (A2: the balancing estimate's implicit breaks through a heap), and the Rust API (`Style::multicol`,
+`FlexTree::set_multicol`) refuses what the C ABI refuses (A3, A4: `Multicol::is_valid`).
 Document ABIs 1 to 43 are refused.

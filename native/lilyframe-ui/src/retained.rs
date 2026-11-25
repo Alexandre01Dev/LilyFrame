@@ -1109,6 +1109,9 @@ struct Node {
     /// and the scrollbars the layout gave it (the vertical bar's width, the horizontal bar's height); zero for any
     /// other box. Single precision: padding and scrollbars in points, and nodes stay small.
     scroller: [f32; 4],
+    /// A multi-column container's columns as its layout filled them (`BoxRecord::columns`), 0 for any other box: its
+    /// rules go in the gaps between them (audit of 2026-11-25, A1).
+    columns: u16,
     /// A fixed box is below it: hit-testing does not prune it by its bounds or its clip.
     fixed_inside: bool,
 }
@@ -2472,6 +2475,7 @@ impl UiDocument {
                     || (style.text.is_none() && style.content.is_none() && node.first_child.is_none()));
             if measured_parent
                 || !flex::valid_style(&style.layout)
+                || style.multicol.is_some_and(|multicol| !multicol.is_valid())
                 || !style.radii.is_valid()
                 || style.access & !access::ALL != 0
                 || !text_valid
@@ -2750,6 +2754,7 @@ impl UiDocument {
             staged.layout = None;
             staged.baseline = f64::NAN;
             staged.scroller = [0.0; 4];
+            staged.columns = 0;
         }
         Ok(Placement {
             slot,
@@ -2862,6 +2867,7 @@ impl UiDocument {
             && node.layout == Some(identity)
             && node.baseline.to_bits() == baseline.to_bits()
             && node.scroller == scroller
+            && node.columns == laid_out.columns
         {
             return Ok(None);
         }
@@ -2873,6 +2879,7 @@ impl UiDocument {
         staged.layout = Some(identity);
         staged.baseline = baseline;
         staged.scroller = scroller;
+        staged.columns = laid_out.columns;
         Ok(Some(Placement {
             slot,
             record,
@@ -3192,6 +3199,7 @@ impl UiDocument {
             layout: None,
             baseline: f64::NAN,
             scroller: [0.0; 4],
+            columns: 0,
             fixed_inside: false,
         };
         if self.staged_free.last().is_some() {

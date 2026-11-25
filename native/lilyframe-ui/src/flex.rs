@@ -221,8 +221,12 @@ impl FlexTree {
         Ok(())
     }
 
-    /// Give a node its columns (a multi-column container) or its place among its parent's (document ABI 44).
+    /// Give a node its columns (a multi-column container) or its place among its parent's (document ABI 44); a
+    /// record [`Multicol::is_valid`] refuses is `InvalidStyle`.
     pub fn set_multicol(&mut self, node: NodeId, multicol: Multicol) -> Result<(), FlexError> {
+        if !multicol.is_valid() {
+            return Err(FlexError::InvalidStyle(node));
+        }
         let node = self
             .nodes
             .get_mut(node.index())
