@@ -32,8 +32,10 @@
 //! and LilyFrameDesktop's `--net`: `capability net <origins>`, `capability net *`, `capability net off`). A host that declares nothing grants
 //! nothing: a page still reaches its own site through the host (`fetch`), as before. `LFJS_CAPABILITIES` (JSON or
 //! manifest lines, read from the environment) may only narrow what the host declared (`Capabilities::restrict`: audit
-//! M1): it turns capabilities off, keeps the allow patterns the host's cover, the smaller limits; it never adds one, and
-//! a host's `off` stands. The bridge says on its error stream when it applies one.
+//! M1): it turns capabilities off, keeps the allow patterns the host's cover, the smaller limits, for each boolean the
+//! more restrictive; it never adds one, and a host's `off` stands. For the network it is a second policy, checked with
+//! the host's at each request, the local network included (audit M1, R3). The bridge says on its error stream when it
+//! applies one.
 //!
 //! # Values
 //!
@@ -62,6 +64,8 @@ pub struct Capabilities {
     granted: Vec<(String, Json)>,
     /// The names explicitly taken away (`capability <name> off`, `"<name>": false`): what an override takes away.
     removed: Vec<String>,
+    /// Overrides that narrow these (`restrict`): each a second policy that must allow as well.
+    narrowers: Vec<Capabilities>,
 }
 
 impl Capabilities {
@@ -140,11 +144,20 @@ impl Capabilities {
 
     /// These narrowed by `by` (an override that may only take away: audit M1). A capability `by` turns off goes; one
     /// `by` leaves out stays as it is; one both have keeps only what both grant: the allow patterns of `by` that these
-    /// cover (`*`, or the same pattern), the smaller of two numbers (limits, timeouts), true only where both say true.
-    /// Nothing `by` has alone is added.
+    /// cover (`*`, or the same pattern), the smaller of two numbers (limits, timeouts; an override's zero, negative or
+    /// infinite number is ignored), for each boolean the more restrictive (true only where both say true; storage's
+    /// "memory", the narrower when true, true where either says it). Nothing `by` has alone is added.
+    ///
+    /// The network is not merged: its object stays as the host declared it, and `by` is kept beside it as a second
+    /// policy that must allow too, at the moment of each check (`narrowers`, read by `net/policy.rs`: the origins, the
+    /// local network, the smaller of each limit), since a merged allow list would name, as the host's never did, a
+    /// local origin the host's `*` covers (audit M1, R3).
     pub fn restrict(&mut self, by: &Capabilities) {
         self.granted.retain(|(n, _)| !by.removed.contains(n));
         for (name, value) in self.granted.iter_mut() {
+            if name == "net" {
+                continue;
+            }
             let Some(narrow) = by.get(name) else { continue };
             let (Json::Obj(mine), Json::Obj(theirs)) = (value.clone(), narrow) else { continue };
             let mut out = Vec::new();
@@ -164,14 +177,34 @@ impl Capabilities {
                         }
                         Json::Arr(kept)
                     }
+                    // A zero, negative or infinite number would read as a default or no limit: it narrows nothing.
+                    (_, Json::Num(_), Some(Json::Num(b))) if !(b.is_finite() && *b > 0.0) => v,
                     (_, Json::Num(a), Some(Json::Num(b))) => Json::Num(a.min(*b)),
+                    // storage's "memory" is the narrower when true (nothing on the disk), so either side's true stands
+                    ("memory", Json::Bool(a), Some(Json::Bool(b))) if name == "storage" => Json::Bool(*a || *b),
                     (_, Json::Bool(a), Some(Json::Bool(b))) => Json::Bool(*a && *b),
                     _ => v,
                 };
                 out.push((k, kept));
             }
+            // An override's storage "memory": true keeps the databases in the process even when the host gave a place on
+            // the disk (with "dir", the two together read as malformed: no storage at all, narrower still).
+            if name == "storage" && !out.iter().any(|(k, _)| k == "memory") && theirs.iter().any(|(k, v)| k == "memory" && *v == Json::Bool(true)) {
+                out.push(("memory".to_string(), Json::Bool(true)));
+            }
             *value = Json::Obj(out);
         }
+        if self.granted("net") && by.get("net").is_some() {
+            self.narrowers.push(by.clone());
+        }
+    }
+
+    /// What the overrides say of a capability the host declared, each a second policy (`restrict`).
+    pub fn narrowers(&self, name: &str) -> Vec<&Json> {
+        if !self.granted(name) {
+            return Vec::new();
+        }
+        self.narrowers.iter().filter_map(|n| n.get(name)).collect()
     }
 
     /// A granted capability's object.
@@ -326,23 +359,64 @@ mod tests {
 
     #[test]
     fn an_override_only_narrows_what_the_host_declared() {
-        let host = Capabilities::parse(r#"{"net":{"allow":["*"],"idleTimeoutMs":5000,"localNetwork":false},"storage":{}}"#).unwrap();
+        use crate::net::{Policy, Url};
+        let u = |s: &str| Url::parse(s).unwrap();
+        let narrowed = |host: &str, by: &str| {
+            let mut c = Capabilities::parse(host).unwrap();
+            c.restrict(&Capabilities::parse(by).unwrap());
+            c
+        };
         // It turns a capability off.
-        let mut c = host.clone();
-        c.restrict(&Capabilities::parse("capability net off").unwrap());
+        let c = narrowed(r#"{"net":{"allow":["*"]},"storage":{}}"#, "capability net off");
         assert!(!c.granted("net") && c.granted("storage"));
-        // It never widens: no local network, no larger limit, no capability the host did not declare.
-        let mut c = host.clone();
-        c.restrict(&Capabilities::parse("capability net https://a.test localNetwork=true idleTimeoutMs=999999\ncapability gpu").unwrap());
-        assert_eq!(c.to_json(), r#"{"net":{"allow":["https://a.test"],"idleTimeoutMs":5000,"localNetwork":false},"storage":{}}"#);
-        // Origins the host did not grant are dropped.
-        let mut c = Capabilities::parse("capability net https://a.test").unwrap();
-        c.restrict(&Capabilities::parse("capability net https://a.test https://evil.test").unwrap());
-        assert_eq!(c.to_json(), r#"{"net":{"allow":["https://a.test"]}}"#);
+        // Audit M1, R3: an override that names a local origin does not give the local network a host's "*" leaves out.
+        for (by, target) in [
+            ("capability net http://127.0.0.1:*", "http://127.0.0.1:8080/"),
+            ("capability net http://192.168.1.1", "http://192.168.1.1/"),
+            ("capability net http://169.254.169.254", "http://169.254.169.254/latest/meta-data/"),
+            ("capability net localhost", "http://localhost/"),
+            ("capability net * localNetwork=true", "http://10.0.0.1/"),
+        ] {
+            let p = Policy::of(&narrowed("capability net *", by)).unwrap();
+            assert!(p.check(&u(target), false).is_err(), "{by} -> {target}");
+        }
+        // Nor an origin the host does not grant; it narrows the host's "*" to its own.
+        let p = Policy::of(&narrowed("capability net https://a.test", "capability net https://a.test https://evil.test")).unwrap();
+        assert!(p.check(&u("https://a.test/"), false).is_ok() && p.check(&u("https://evil.test/"), false).is_err());
+        let p = Policy::of(&narrowed("capability net *", "capability net https://a.test")).unwrap();
+        assert!(p.check(&u("https://a.test/"), false).is_ok() && p.check(&u("https://b.test/"), false).is_err());
+        // A local origin both name: reachable (the host said so first).
+        let p = Policy::of(&narrowed("capability net http://127.0.0.1:*", "capability net http://127.0.0.1:*")).unwrap();
+        assert!(p.check(&u("http://127.0.0.1:8080/"), false).is_ok());
+        // Audit M1, R3: numbers an override gives can only lower the host's limits (0, negative, NaN, infinite: ignored).
+        let host = "capability net https://a.test maxResponseBytes=1000 maxRequests=2 idleTimeoutMs=500 maxBufferedBytes=4096 maxMessageBytes=100";
+        for by in [
+            "capability net * maxResponseBytes=0 maxRequests=-1 idleTimeoutMs=0 maxBufferedBytes=-5 maxMessageBytes=-inf",
+            "capability net * maxResponseBytes=NaN maxRequests=inf idleTimeoutMs=999999 maxBufferedBytes=1e12 maxMessageBytes=1e30",
+        ] {
+            let p = Policy::of(&narrowed(host, by)).unwrap();
+            assert_eq!((p.max_response_bytes, p.max_requests, p.idle_timeout_ms, p.max_buffered_bytes, p.max_message_bytes), (1000, 2, 500, 4096, 100), "{by}");
+        }
+        let p = Policy::of(&narrowed(host, "capability net * maxResponseBytes=10 idleTimeoutMs=50")).unwrap();
+        assert_eq!((p.max_response_bytes, p.idle_timeout_ms), (10, 50));
+        // The host's defaults are what an override lowers, never raises.
+        let p = Policy::of(&narrowed("capability net *", "capability net * maxResponseBytes=1e15")).unwrap();
+        assert_eq!(p.max_response_bytes, crate::net::DEFAULT_MAX_RESPONSE_BYTES);
+        // Another capability's object is merged: the more restrictive of each boolean (storage's "memory": true is the
+        // narrower, lily/indexeddb 9a7a657), the smaller positive number; a zero or negative one narrows nothing.
+        let c = narrowed(r#"{"storage":{"memory":true,"quota":1000,"persist":true}}"#, r#"{"storage":{"memory":false,"quota":-1,"persist":false,"dir":"C:/x"}}"#);
+        assert_eq!(c.to_json(), r#"{"storage":{"memory":true,"quota":1000,"persist":false}}"#);
+        let c = narrowed(r#"{"storage":{"quota":1000}}"#, r#"{"storage":{"memory":true,"quota":10}}"#);
+        assert_eq!(c.to_json(), r#"{"storage":{"quota":10,"memory":true}}"#);
+        let c = narrowed(r#"{"storage":{"quota":1000}}"#, r#"{"storage":{"quota":0}}"#);
+        assert_eq!(c.to_json(), r#"{"storage":{"quota":1000}}"#);
+        // The network's object stays the host's (its narrowing is the second policy above).
+        let c = narrowed("capability net *", "capability net http://127.0.0.1:* maxRequests=1");
+        assert_eq!((c.to_json().as_str(), c.narrowers("net").len()), (r#"{"net":{"allow":["*"]}}"#, 1));
         // Nothing declared: the override grants nothing.
-        let mut c = Capabilities::default();
-        c.restrict(&Capabilities::parse("capability net * localNetwork=true").unwrap());
+        let c = narrowed("", "capability net * localNetwork=true");
         assert_eq!(c.to_json(), "{}");
+        assert!(Policy::of(&c).is_none());
     }
 
     /// A world without the DOM keeps `__lily_host` as a global: what the DOM asks, asked directly.

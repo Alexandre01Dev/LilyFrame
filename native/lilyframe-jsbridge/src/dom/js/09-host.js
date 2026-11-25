@@ -1143,6 +1143,7 @@
     },
     __lily_pump(text) { return pump(+text || 0); },
     __lily_next() { return nextDue(); },
+    __lily_net_close() { netCloseRealm(); return ''; },
     __lily_pty(text) { deliverPty(text); return ''; },
     __lily_mutations() {
       flushCanvases();

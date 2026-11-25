@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 use crate::*;
 
 // The independent audit's probes (2026-11-25), replayed with their assertions.
+#[path = "audit_counter.rs"]
+mod audit_counter;
 #[path = "audit_probes.rs"]
 mod audit_probes;
 
@@ -1035,19 +1037,36 @@ fn an_abort_never_waits_for_the_system_call_it_interrupts() {
     assert_eq!(raw.op("net.poll", "0").unwrap(), "");
 }
 
+/// The calling thread's CPU time (user and kernel): what the page's thread spent, whatever the machine's load.
+fn thread_cpu() -> Duration {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThread() -> *mut std::ffi::c_void;
+        fn GetThreadTimes(h: *mut std::ffi::c_void, creation: *mut [u32; 2], exit: *mut [u32; 2], kernel: *mut [u32; 2], user: *mut [u32; 2]) -> i32;
+    }
+    let (mut c, mut e, mut k, mut u) = ([0u32; 2], [0u32; 2], [0u32; 2], [0u32; 2]);
+    // SAFETY: the current thread's pseudo-handle; four FILETIMEs of ours.
+    unsafe { GetThreadTimes(GetCurrentThread(), &mut c, &mut e, &mut k, &mut u) };
+    let ticks = |t: [u32; 2]| ((t[1] as u64) << 32) | t[0] as u64;
+    Duration::from_nanos((ticks(k) + ticks(u)) * 100)
+}
+
 #[test]
 fn a_large_body_arrives_whole_and_quickly() {
     let s = server();
     let p = Page::new(Some(&allow(&s)), "file:///site/index.html");
     let t = Instant::now();
+    let cpu = thread_cpu();
     let r = p.run(&format!(
         "const b = new Uint8Array(await (await fetch('http://127.0.0.1:{}/big?n=10000000')).arrayBuffer()); return [b.length, b[0], b[9999999]];",
         s.port
     ));
     assert_eq!(r, "[10000000,120,120]");
-    // (2.9 s with a loop in script over each byte; the engine's native conversion: a fraction of that.)
-    eprintln!("10 MB fetched and read in {:?}", t.elapsed());
-    assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    // (2.9 s with a loop in script over each byte; the engine's native conversion: a fraction of that.) The page's
+    // thread's CPU time, not the wall clock, which the tests beside this one stretch.
+    let spent = thread_cpu() - cpu;
+    eprintln!("10 MB fetched and read in {:?}, the page's thread busy {spent:?}", t.elapsed());
+    assert!(spent < Duration::from_millis(1500), "{spent:?}");
     // Bytes the other way: a 1 MB binary body, every byte value.
     let r = p.run(&format!(
         "const body = new Uint8Array(1 << 20); for (let i = 0; i < body.length; i++) body[i] = i * 7; const e = await (await fetch('http://127.0.0.1:{}/echo', {{ method: 'POST', body }})).json(); return [e.length, e.sum === body.reduce((a, b) => a + b, 0)];",

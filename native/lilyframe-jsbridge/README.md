@@ -25,7 +25,9 @@ format). Nothing declared, nothing granted. The bridge enforces the grants nativ
 (`lily.*`, `net.*`: `src/world.rs`) before the host's callback is asked, so both hosts get the same rules without code
 of their own; an API whose capability is missing throws, or rejects with, a `NotAllowedError` that names it.
 `LFJS_CAPABILITIES` in the environment may only narrow the host's declaration: it turns capabilities off, keeps the
-origins and limits both grant, never adds one (a developer's override).
+origins and limits both grant (an override's zero or negative number narrows nothing), for each boolean the more
+restrictive, never adds one (a developer's override). For `net` it is a second policy, checked with the host's at each
+request: both must allow the origin, the local network included, and each limit is the smaller of the two.
 
 ```text
 {"net": {"allow": ["https://marketplace.visualstudio.com", "https://*.vsassets.io"], "idleTimeoutMs": 60000}}
@@ -54,7 +56,8 @@ Instead of CORS, the host's allow list: a page reads what it may reach. The thre
 of `src/net/mod.rs`: the origins, the local network (loopback, private and link-local addresses, local names, names
 that resolve to them) refused unless named, WHATWG's IPv4 spellings read as addresses, Fetch's bad ports, mixed content,
 forbidden request headers and methods, CR/LF in a request, credentials in a URL, response and message sizes (decompressed
-bytes counted), timeouts (`connectTimeoutMs`, `idleTimeoutMs`, a watchdog exact to 50 ms). Tests: `src/net/tests.rs`,
+bytes counted; a WebSocket message counted in the world's budget as it is assembled, 1009 beyond), a removed iframe's
+requests cancelled, timeouts (`connectTimeoutMs`, `idleTimeoutMs`, a watchdog exact to 50 ms). Tests: `src/net/tests.rs`,
 against HTTP and WebSocket servers of the test's own on the loopback (no internet), seeded fuzzing of the parsers.
 
 ## Bytecode compiled ahead of time
