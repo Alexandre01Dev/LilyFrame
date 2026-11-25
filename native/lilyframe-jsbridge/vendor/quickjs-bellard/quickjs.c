@@ -7820,8 +7820,11 @@ static JSValue JS_ThrowTypeErrorNotASymbol(JSContext *ctx)
 static JSValue JS_ThrowReferenceErrorNotDefined(JSContext *ctx, JSAtom name)
 {
     char buf[ATOM_GET_STR_BUF_SIZE];
-    return JS_ThrowReferenceError(ctx, "'%s' is not defined",
-                                  JS_AtomGetStr(ctx, buf, sizeof(buf), name));
+    const char *s = JS_AtomGetStr(ctx, buf, sizeof(buf), name);
+    /* LilyFrame: WebAssembly is V8's only; a script that uses it here is told which bridge it needs */
+    if (strcmp(s, "WebAssembly") == 0)
+        return JS_ThrowReferenceError(ctx, "'%s' is not defined: this JavaScript engine (QuickJS) has no WebAssembly: run the application with the bridge built on V8 (lilyframe_jsbridge_v8; FrogLight: FROG_JSBRIDGE=<its path>)", s);
+    return JS_ThrowReferenceError(ctx, "'%s' is not defined", s);
 }
 
 static JSValue JS_ThrowReferenceErrorUninitialized(JSContext *ctx, JSAtom name)

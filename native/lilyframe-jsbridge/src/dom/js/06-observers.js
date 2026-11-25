@@ -325,14 +325,15 @@
       layoutObserverState.get(this).targets.delete(idOf(target));
     }
   }
-  // Whether an observer watches a target: the page changing (its tree, its styles, the viewport) is then looked at
-  // again at the next frame.
-  function intersectionsWatched() {
-    for (const o of intersectionObservers) if (layoutObserverState.get(o).targets.size) return true;
+  // Whether an intersection or resize observer watches a target: the page changing (its tree, its styles, the viewport,
+  // the host laying it out again on its own) is then looked at again at the next frame.
+  function layoutWatched() {
+    for (const set of [intersectionObservers, resizeObservers])
+      for (const o of set) if (layoutObserverState.get(o).targets.size) return true;
     return false;
   }
   function layoutChanged() {
-    if (intersectionsWatched()) queueRenderingStep();
+    if (layoutWatched()) queueRenderingStep();
   }
   // The layout as one frame's observations read it, each element's once (targets share their ancestors): the host's
   // `layout` answer (null for no box), or its `box` for a host that does not give it.

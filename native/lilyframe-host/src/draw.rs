@@ -139,6 +139,10 @@ pub struct DrawList {
     unmasked: bool,
     /// The rounded clips' masks opened since the list was cleared (`MAX_ROUNDED_MASKS` a frame).
     masks_made: u32,
+    /// The kernel taps box-shadow textures may still cost this frame (`shadow::BLUR_WORK_PER_FRAME` when cleared).
+    pub blur_budget: u64,
+    /// The shadows' stand-ins this frame may still make (`shadow::STAND_INS_PER_FRAME` when cleared).
+    pub stand_ins: u32,
 }
 
 /// The most rounded clips' masks a frame opens (each two layers, each a render target of the renderer's): past them,
@@ -185,6 +189,8 @@ impl DrawList {
             masking: false,
             unmasked: false,
             masks_made: 0,
+            blur_budget: crate::shadow::BLUR_WORK_PER_FRAME,
+            stand_ins: crate::shadow::STAND_INS_PER_FRAME,
         }
     }
 
@@ -210,6 +216,8 @@ impl DrawList {
         self.masking = false;
         self.unmasked = false;
         self.masks_made = 0;
+        self.blur_budget = crate::shadow::BLUR_WORK_PER_FRAME;
+        self.stand_ins = crate::shadow::STAND_INS_PER_FRAME;
     }
 
     /// Whether what is drawn now is inside a layer pushed with a filter, an empty one included (CSS's filter, any function):

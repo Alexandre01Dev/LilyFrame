@@ -111,6 +111,12 @@ pub trait Host: Textures {
         let _ = (node, content, scale);
         None
     }
+    /// A `<video>`'s player for `address` (a file path or a web address), the platform's (FrogLight: Media Foundation's
+    /// Media Engine): None where the host has none (the video then shows its poster, without controls).
+    fn open_video(&mut self, address: &str, muted: bool, looping: bool, autoplay: bool) -> Option<Box<dyn crate::video::VideoPlayer>> {
+        let _ = (address, muted, looping, autoplay);
+        None
+    }
     /// The pointer over an iframe's node (window coordinates, as the content box `frame_texture` was given): true when
     /// the host's iframe took it.
     fn frame_pointer(&mut self, node: usize, pointer: &crate::Pointer) -> bool {
@@ -320,6 +326,12 @@ pub struct View {
     clip_textures: std::collections::VecDeque<String>,
     /// The box-shadow textures asked of the host, by what they hold (found again without a string).
     shadow_textures: crate::shadow::Cache,
+    /// The page's `<video>` nodes, and what the view keeps of each (its player, its picture).
+    media_nodes: Vec<usize>,
+    videos: HashMap<usize, crate::video::Video>,
+    /// Videos let go while the host was not at hand (their nodes went in `rebase`): their textures given back at the
+    /// next frame.
+    retired_videos: Vec<crate::video::Video>,
     /// The right end of each line of the blocks that ellipsize (text-overflow), by block and baseline: their text runs'
     /// furthest right edge in this frame's commands.
     ellipsis_lines: HashMap<(usize, u32), f32>,
@@ -620,6 +632,7 @@ impl View {
 
     pub fn new(page: Page, doc: Document, options: ViewOptions) -> View {
         let now = Instant::now();
+        let media_nodes = page.nodes.iter().enumerate().filter(|(_, n)| n.media.is_some()).map(|(i, _)| i).collect();
         let mut fields = HashMap::new();
         for (n, node) in page.nodes.iter().enumerate() {
             if let Some(spec) = &node.field {
@@ -700,6 +713,9 @@ impl View {
             box_geometry: Vec::new(),
             clip_textures: std::collections::VecDeque::new(),
             shadow_textures: crate::shadow::Cache::default(),
+            media_nodes,
+            videos: HashMap::new(),
+            retired_videos: Vec::new(),
             ellipsis_lines: HashMap::new(),
             box_drag: None,
             keys_scroll_from: None,
@@ -1642,6 +1658,16 @@ impl View {
     /// then left half changed and the page must be compiled again.
     pub fn rebase(&mut self, change: &crate::live::TreeChange) -> Result<(), String> {
         let old_parents: Vec<Option<usize>> = self.page.nodes.iter().map(|n| n.parent).collect();
+        // Its videos by their new places (one whose node went is let go).
+        let mut new_place: HashMap<usize, usize> = HashMap::new();
+        for (p, was) in change.was.iter().enumerate() {
+            if let Some(o) = was {
+                new_place.insert(*o, p);
+            }
+        }
+        let (kept, gone) = crate::video::rebase_videos(std::mem::take(&mut self.videos), &new_place);
+        self.videos = kept;
+        self.retired_videos.extend(gone);
         // How the kept nodes sent again were drawn (their colours, transformation, lengths, font, group opacity): what
         // they move from over their transitions once restyled (as `adopted` does for a page compiled again).
         let drawn: HashMap<usize, (crate::motion::Values, Option<f64>)> = change
@@ -1656,6 +1682,7 @@ impl View {
             })
             .collect();
         let old_to_new = self.page.rebase(change)?;
+        self.media_nodes = self.page.nodes.iter().enumerate().filter(|(_, n)| n.media.is_some()).map(|(i, _)| i).collect();
         let recorded: HashSet<usize> = change.records.keys().copied().collect();
         self.doc.rebase(&self.page, &change.was, &old_parents, &recorded).map_err(|e| e.0)?;
         let place = |o: usize| old_to_new.get(o).copied().flatten();
@@ -1859,6 +1886,7 @@ impl View {
             || self.transitions.active()
             || self.animations.active()
             || self.adoption.is_some()
+            || self.videos.values().any(crate::video::Video::animating)
             || self.date_picker_settling()
     }
 
@@ -1875,7 +1903,14 @@ impl View {
                 && (self.bar.visibility() > 0.0 || self.max_scroll_x() > 0.0 && self.hbar.visibility() > 0.0))
             || self.frames_animating()
             || self.rasters_pending
+            || self.videos.values().any(crate::video::Video::loading)
             || self.date_picker_settling()
+    }
+
+    /// Whether a video's first picture is still coming (for at most five seconds since it was opened): a capture waits
+    /// for it in time, however many frames that takes (a frame count runs out sooner on a fast or a loaded machine).
+    pub fn media_loading(&self) -> bool {
+        self.videos.values().any(crate::video::Video::loading)
     }
 
     /// When the next frame is wanted at the latest (a caret's next blink).
@@ -1931,6 +1966,7 @@ impl View {
             }
         }
         self.advance_motion();
+        self.update_videos(host);
         self.doc.layout(&self.page, bounds.w as f64, bounds.h as f64)?;
         if let Some((n, visible)) = self.refocus.take() {
             self.doc.focus(&self.page, Some(n), visible);
@@ -2163,6 +2199,8 @@ impl View {
                 core::PAINT_FILL => self.paint_fill(host, list, c, owner, rect, scale, &commands),
                 core::PAINT_BORDER => self.paint_border(host, list, c, owner, rect, scale, view),
                 core::PAINT_TEXT => self.paint_glyphs(host, list, c, owner, dy, step.command, false),
+                // A rule between two columns (document ABI 44), right after its container's background and border.
+                core::PAINT_COLUMN_RULE => paint_column_rule(list, c.rgba, c.content, rect, view),
                 // Its outline, where Chromium paints it (document ABI 43): `rect` is its border box as drawn.
                 core::PAINT_OUTLINE => {
                     if let Some(n) = owner {
@@ -2454,7 +2492,8 @@ impl View {
             && let Some(shadows) = self.page.nodes[n].shadows.as_deref()
         {
             let covered = c.rgba != FILL_MARKER && self.doc.fill_rgba(c) & 0xFF == 0xFF;
-            crate::shadow::paint_outer(&mut self.shadow_textures, host, list, rect, radii, shadows, 0x0000_00FF, scale, !covered);
+            // A shadow waiting for its texture (past the frame's budget): another frame wanted.
+            self.rasters_pending |= crate::shadow::paint_outer(&mut self.shadow_textures, host, list, rect, radii, shadows, 0x0000_00FF, scale, !covered);
         }
         let mut fill = if owner == Some(self.page.root()) && radii == [0.0; 4] {
             Rect::new(rect.x - 1.0, rect.y - 1.0, rect.w + 2.0, rect.h + 2.0)
@@ -2557,7 +2596,13 @@ impl View {
                 less(radii[2], right, border_bottom),
                 less(radii[3], left, border_bottom),
             ];
-            crate::shadow::paint_inset(&mut self.shadow_textures, host, list, padding, inner, shadows, scale);
+            self.rasters_pending |= crate::shadow::paint_inset(&mut self.shadow_textures, host, list, padding, inner, shadows, scale);
+        }
+        // A video's picture and controls.
+        if let Some(n) = owner
+            && self.page.nodes[n].media.is_some()
+        {
+            self.paint_video(host, list, n, rect, scale);
         }
         // A canvas: what its page's scripts drew, in its content box (scaled to it, as a browser shows its bitmap).
         if let Some(n) = owner
@@ -2584,6 +2629,107 @@ impl View {
                 list.image(picture.texture, content, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFFFFFF);
             }
         }
+    }
+
+    /// Opens what is to play, takes each video's new picture, sizes a video by its metadata; before the page is laid out
+    /// (the C# `UpdateMedia`).
+    fn update_videos(&mut self, host: &mut dyn Host) {
+        // Videos whose node went: their textures given back.
+        for v in std::mem::take(&mut self.retired_videos) {
+            v.forget(host);
+        }
+        // A video whose node is no longer a video, or whose address changed, is let go (F7: its player played on).
+        let gone: Vec<usize> = self
+            .videos
+            .iter()
+            .filter(|(n, v)| self.page.nodes.get(**n).and_then(|node| node.media.as_deref()).is_none_or(|m| m.address != v.address))
+            .map(|(n, _)| *n)
+            .collect();
+        for n in gone {
+            if let Some(v) = self.videos.remove(&n) {
+                v.forget(host);
+            }
+        }
+        // The folder a video may play from: the site's, or the bundle's (`frame_site`); none, none plays.
+        let root = self.frame_site.as_ref().map(|s| s.root.clone());
+        for i in 0..self.media_nodes.len() {
+            let n = self.media_nodes[i];
+            let Some(media) = self.page.nodes.get(n).and_then(|node| node.media.as_deref()) else { continue };
+            if media.address.is_empty() {
+                continue;
+            }
+            if !self.videos.contains_key(&n) {
+                // Near the view only, and a place in the process's cap (E3, N2: the views and their iframes together).
+                if !self.near_view(n, crate::video::OPEN_DISTANCE) {
+                    continue;
+                }
+                let player = match root.as_deref().map(|r| crate::video::playable(&media.address, r)) {
+                    Some(Ok(file)) => {
+                        let Some(slot) = crate::video::Slot::acquire() else { continue };
+                        host.open_video(&file.to_string_lossy(), media.muted, media.looping, media.autoplay).map(|p| (p, slot))
+                    }
+                    Some(Err(why)) => {
+                        eprintln!("video: {} not played: {why}", media.address);
+                        None
+                    }
+                    None => None,
+                };
+                let (player, slot) = player.map_or((None, None), |(p, s)| (Some(p), Some(s)));
+                self.videos.insert(n, crate::video::Video::new(player, &media.address, slot));
+            }
+            let Some(video) = self.videos.get_mut(&n) else { continue };
+            if video.stalled() {
+                eprintln!("video: {} gave nothing in the time waited: let go", media.address);
+                video.close();
+                continue;
+            }
+            if let Some(size) = video.metadata() {
+                // Its pictures within the process's budget, or it is let go.
+                if !video.reserve(u64::from(size.0) * u64::from(size.1) * 4) {
+                    eprintln!("video: {} not played: its pictures would take the process past {} MB", media.address, crate::video::PICTURE_BUDGET >> 20);
+                    video.close();
+                    continue;
+                }
+                let media = media.clone();
+                let fields = crate::video::size_by_metadata(&mut self.page.nodes[n].style, &media, size);
+                if fields != 0 {
+                    self.doc.restyle(&self.page, n, fields, 0);
+                }
+            }
+            if video.take_frame(host) {
+                // Playing: the poster gives way to the pictures.
+                self.page.nodes[n].image = None;
+            }
+        }
+    }
+
+    /// Whether node `n`'s box is within `distance` of the view (above, below or beside it). A node not laid out yet (the
+    /// page's first frame) or not shown is not: its player waits for its box.
+    fn near_view(&self, n: usize, distance: f32) -> bool {
+        let Some(b) = self.doc.box_of(n) else { return false };
+        let v = self.bounds;
+        let (x, y) = (v.x + b.x as f32, v.y + b.y as f32 + self.shift(Some(n)));
+        let (w, h) = (b.width as f32, b.height as f32);
+        let away = (v.y - (y + h)).max(y - (v.y + v.h)).max((v.x - (x + w)).max(x - (v.x + v.w)));
+        away <= distance
+    }
+
+    /// A video's picture and controls in its content box (its border and padding in pixels left out, as the C#
+    /// `ContentBox`).
+    fn paint_video(&mut self, host: &mut dyn Host, list: &mut DrawList, n: usize, rect: Rect, scale: f32) {
+        let node = &self.page.nodes[n];
+        let Some(media) = node.media.as_deref() else { return };
+        let b = node.style.border();
+        let px = |l: crate::style::Length| if let crate::style::Length::Points(p) = l { p } else { 0.0 };
+        let p = node.style.padding();
+        let (left, top) = ((b[0] + px(p[0])) as f32, (b[1] + px(p[1])) as f32);
+        let (right, bottom) = ((b[2] + px(p[2])) as f32, (b[3] + px(p[3])) as f32);
+        let content = Rect::new(rect.x + left, rect.y + top, (rect.w - left - right).max(0.0), (rect.h - top - bottom).max(0.0));
+        let has_poster = node.image.is_some();
+        let Some(video) = self.videos.get_mut(&n) else { return };
+        let face = self.doc.fonts.metrics(crate::video::TIME_FACE_NAME);
+        let file = self.doc.fonts.file_of(crate::video::TIME_FACE_NAME);
+        video.paint(host, list, media, has_poster, content, scale, face.as_deref().map(|f| (file, f)));
     }
 
     /// A node's content box from its border box `rect`: less its borders and padding (whatever the padding's units, as
@@ -3996,4 +4142,32 @@ fn skipping_ink(into: &mut Vec<Rect>, x: f32, width: f32, y: f32, thickness: f32
 /// Pops the clip pushed last (a rounded one's mask closed with it: `DrawList::pop_rounded_clip`).
 fn close_clip(list: &mut DrawList, rounded: &mut Vec<bool>) {
     list.pop_rounded_clip(rounded.pop().unwrap_or(false));
+}
+
+/// A rule between two columns (`PAINT_COLUMN_RULE`, document ABI 44): `rect` the rule, `rgba` its colour, `style` its
+/// `LF_UI_RULE_*` style, drawn as the left side of a border (Blink's gap decorations draw a column rule with
+/// `BoxBorderPainter::DrawBoxSide`, its inset as ridge and outset as groove: core/paint/gap_decorations_painter.cc,
+/// `ComputedStyle::CollapsedBorderStyle` in core/style/computed_style.h @158.0.8127.100). None or hidden, transparent,
+/// empty or out of any float: nothing (the C# host's `PaintColumnRule`). Dashed or dotted, what reaches `view` (security
+/// audit E1: a rule as tall as its multicol container, which the core lets be 1e9 px).
+pub(crate) fn paint_column_rule(list: &mut DrawList, rgba: u32, style: u64, rect: Rect, view: Option<Rect>) {
+    use crate::page::{BorderLine, BorderSide};
+    let finite = rect.x.is_finite() && rect.y.is_finite() && rect.w.is_finite() && rect.h.is_finite();
+    if rgba & 0xFF == 0 || !finite || rect.w <= 0.0 || rect.h <= 0.0 {
+        return;
+    }
+    let (dark, light) = (paint::shade(rgba, false), paint::shade(rgba, true));
+    let side = |line, outer, inner| BorderSide { line, rgba: outer, inner_rgba: inner };
+    let left = match style {
+        2 => side(BorderLine::Dotted, rgba, rgba),
+        3 => side(BorderLine::Dashed, rgba, rgba),
+        4 => side(BorderLine::Solid, rgba, rgba),
+        5 => side(BorderLine::Double, rgba, rgba),
+        // groove, and outset drawn as groove: dark outside on a left side, light inside.
+        6 | 9 => side(BorderLine::TwoTone, dark, light),
+        // ridge, and inset drawn as ridge.
+        7 | 8 => side(BorderLine::TwoTone, light, dark),
+        _ => return,
+    };
+    paint::border_sides(list, rect, [0.0, 0.0, 0.0, rect.w], &[left; 4], view);
 }
