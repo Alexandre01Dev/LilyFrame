@@ -112,7 +112,7 @@ public enum UiSemanticFields : uint
 }
 
 /// <summary>
-/// One mutation of a batch (<c>lf_ui_op</c>, 872 bytes, document ABI 21). Build values with the factory methods,
+/// One mutation of a batch (<c>lf_ui_op</c>, 1088 bytes, document ABI 42). Build values with the factory methods,
 /// which zero every member the kind does not use; Rust validates every raw field and rejects anything malformed.
 /// Style values are validated against the batch's final tree.
 /// </summary>
@@ -133,10 +133,14 @@ public readonly struct UiOperation
     public readonly UiStyle Style;
     /// <summary>Semantic fields carried by this operation.</summary>
     public readonly UiSemanticFields Semantics;
-    private readonly uint _reserved;
+    /// <summary>The fields beside the style it sets (document ABI 42).</summary>
+    public readonly UiExtras Extras;
+    /// <summary>A MathML box's layout, with <see cref="UiExtras.Math"/> (document ABI 42); zero otherwise.</summary>
+    public readonly UiMath Math;
 
     private UiOperation(UiOperationKind kind, UiStyleFields fields, UiNodeRef target, UiNodeRef parent,
-        UiNodeRef before, in UiStyle style, UiSemanticFields semantics = UiSemanticFields.None)
+        UiNodeRef before, in UiStyle style, UiSemanticFields semantics = UiSemanticFields.None,
+        UiExtras extras = UiExtras.None, in UiMath math = default)
     {
         Kind = kind;
         Fields = fields;
@@ -145,7 +149,8 @@ public readonly struct UiOperation
         Before = before;
         Style = style;
         Semantics = semantics;
-        _reserved = 0;
+        Extras = extras;
+        Math = (extras & UiExtras.Math) != 0 ? math : default;
     }
 
     /// <summary>
@@ -154,6 +159,23 @@ public readonly struct UiOperation
     /// </summary>
     public static UiOperation Insert(UiNodeRef parent, in UiStyle style, UiNodeRef before = default) =>
         new(UiOperationKind.Insert, UiStyleFields.All, default, parent, before, style, UiSemanticFields.All);
+
+    /// <summary>
+    /// Inserts a MathML box (a <see cref="UiDisplay.Math"/> one, or an <c>mtable</c>'s inline table) with its layout
+    /// (document ABI 42); a <see cref="UiMathKind.None"/> layout inserts it as <see cref="Insert"/> does.
+    /// </summary>
+    public static UiOperation Insert(UiNodeRef parent, in UiStyle style, in UiMath math, UiNodeRef before = default) =>
+        new(UiOperationKind.Insert, UiStyleFields.All, default, parent, before, style, UiSemanticFields.All,
+            math.Kind == UiMathKind.None ? UiExtras.None : UiExtras.Math, math);
+
+    /// <summary>
+    /// Replaces <paramref name="target"/>'s MathML layout (none with <see cref="UiMathKind.None"/>), with the style
+    /// members named by <paramref name="fields"/> (document ABI 42).
+    /// </summary>
+    public static UiOperation PatchMath(UiNodeRef target, in UiMath math, UiStyleFields fields = UiStyleFields.None,
+        in UiStyle style = default) =>
+        new(UiOperationKind.Patch, fields, target, default, default, style.Masked(fields, UiSemanticFields.None),
+            UiSemanticFields.None, UiExtras.Math, math.Kind == UiMathKind.None ? default : math);
 
     /// <summary>
     /// Replaces the members of <paramref name="target"/>'s style named by <paramref name="fields"/> with those of

@@ -584,6 +584,9 @@ pub struct Node {
     pub background_clip: u8,
     /// A text leaf whose line height is a length: it keeps its pixels while a transition moves its size.
     pub line_height_fixed: bool,
+    /// A MathML box's layout (MathML Core, document ABI 42): its kind and distances in points, which the core lays it
+    /// out by (a `display: math` box, or an `mtable`'s inline table); None for any other node (the C# `MathLayout`).
+    pub math: Option<Box<crate::ui::UiMath>>,
     pub children: Vec<NodeId>,
     pub parent: Option<NodeId>,
 }
@@ -659,6 +662,7 @@ impl Node {
             text_overflow: false,
             background_clip: BACKGROUND_CLIP_BORDER_BOX,
             line_height_fixed: false,
+            math: None,
             children: Vec::new(),
             parent: None,
         }

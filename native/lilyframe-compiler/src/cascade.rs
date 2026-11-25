@@ -1587,10 +1587,25 @@ impl RuleIndex {
     fn new(entries: &[Rc<Entry>], rules: Vec<usize>) -> RuleIndex {
         let mut index =
             RuleIndex { rules, by_id: HashMap::new(), by_class: HashMap::new(), by_tag: HashMap::new(), anywhere: Vec::new() };
+        // How many rules' last compounds name each class: a rule goes under the rarest class of its last compound (an
+        // element must have them all), `.codicon.codicon-gear` under codicon-gear, not under codicon, which VS Code's
+        // hundreds of icon rules name: its buttons were each tried against 400 rules.
+        let mut named: HashMap<&selector::Name, usize> = HashMap::new();
+        for &r in &index.rules {
+            for p in &entries[r].selector.compounds.last().unwrap().parts {
+                if let Simple::Class(n) = p {
+                    *named.entry(n).or_default() += 1;
+                }
+            }
+        }
         for i in 0..index.rules.len() {
             let last = entries[index.rules[i]].selector.compounds.last().unwrap();
             let id = last.parts.iter().find_map(|p| if let Simple::Id(n) = p { Some(n) } else { None });
-            let class = last.parts.iter().find_map(|p| if let Simple::Class(n) = p { Some(n) } else { None });
+            let class = last
+                .parts
+                .iter()
+                .filter_map(|p| if let Simple::Class(n) = p { Some(n) } else { None })
+                .min_by_key(|n| named.get(n).copied().unwrap_or(0));
             let ty = last.parts.iter().find_map(|p| if let Simple::Type(n) = p { (&**n != "*").then_some(n) } else { None });
             if let Some(id) = id {
                 index.by_id.entry(id.clone()).or_default().push(i);
@@ -1688,5 +1703,33 @@ mod tests {
         assert_eq!(c.evaluate("not all and (monochrome)"), Some(true));
         assert!(supports("(display: grid) and (not (display: inline-grid))") == false);
         assert!(supports("selector(:is(a))"));
+    }
+
+    #[test]
+    fn a_rule_is_found_under_the_rarest_class_of_its_subject() {
+        let dom = parse("<p id=x class='icon gear'>t</p><p id=y class='icon other'>u</p><div class=icon><p id=z class=gear>v</p></div>", false);
+        let mut c = Cascade::new(Media { width: 800.0, height: 600.0, dark: false, scripting: true }, None);
+        c.add(
+            ".icon { color: red } .icon.gear { color: blue } .icon .gear { margin: 0 } .icon.other { padding: 0 } .x, .icon { border: 0 } p.gear.icon { top: 0 }",
+            Origin::Author,
+            "a.css",
+            None,
+            None,
+        );
+        let mut found = |id: &str| {
+            let e = dom.find_by_id(DOCUMENT, id).unwrap();
+            let mut pseudo = Vec::new();
+            let values: Vec<String> =
+                c.cascade(&dom, e, None, &mut pseudo).iter().map(|f| format!("{}:{}", f.declaration.property, f.declaration.value)).collect();
+            values
+        };
+        // Found from several buckets, in precedence order (specificity, then the style sheet's order).
+        assert_eq!(found("x"), ["color:red", "border:0", "color:blue", "top:0"]);
+        assert_eq!(found("y"), ["color:red", "border:0", "padding:0"]);
+        assert_eq!(found("z"), ["margin:0"]);
+        // `.icon.gear` and `p.gear.icon` under gear (3 subjects name it), not icon (5); `.icon.other` under other.
+        let index = c.index.as_ref().unwrap();
+        let rules_of = |class: &str| index.by_class.get(class).map_or(0, |r| r.len());
+        assert_eq!((rules_of("icon"), rules_of("gear"), rules_of("other")), (2, 3, 1));
     }
 }

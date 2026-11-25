@@ -316,6 +316,7 @@ fn a_focus_lost_by_removal_or_style_is_reported_by_the_next_batch() {
                 fields: StylePatch {
                     fields: 0,
                     semantics: semantic_fields::ROLE,
+                    extras: 0,
                     style: disabled,
                 },
             }],
