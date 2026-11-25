@@ -1596,8 +1596,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     }
 
     /// A block child's part in an inline-block's baseline (Chromium's, for CSS 2.1 §10.8.1), from the child's top:
-    /// a scroll container's bottom margin edge (a replaced leaf's excepted); a block container's or a text leaf's
-    /// last baseline; a flex container's or a table's first.
+    /// a scroll container's bottom margin edge (a replaced leaf's excepted, and a box whose baseline ignores its
+    /// overflow, a button's: Blink's `ForceInlineBaselineSynthesis`); a block container's or a text leaf's last
+    /// baseline; a flex container's or a table's first.
     fn inline_block_part(&self, child: u32, placed: &BoxRecord) -> Option<f64> {
         let style = self.style(child);
         let measured = self.is_measured(child);
@@ -1607,7 +1608,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     .inline_content(NodeId(self.source_of(child)))
                     .is_some()
             });
-        if !matches!(style.overflow, Overflow::Visible | Overflow::Clip) && (!measured || text) {
+        if !matches!(style.overflow, Overflow::Visible | Overflow::Clip)
+            && !style.inline_baseline.ignores_overflow
+            && (!measured || text)
+        {
             return Some(placed.height + placed.margins.bottom);
         }
         if measured {

@@ -1381,4 +1381,4 @@ flex track moved by `translate3d`: the core's drawn boxes are Edge's to the hund
 (`transformed_boxes_read_where_they_are_drawn`). Each step is kept within ±1e18, NaN as 0, as the display list's values
 (audit F5): 120 nested boxes
 each scaled by 1e300, then one scaled by 0 and one by `f64::MAX`, give finite drawn boxes
-(`hostile_transformations_keep_the_drawn_box_finite`). Document ABIs 1 to 45 are refused (45 is another branch's: the core's orphans and widows).
+(`hostile_transformations_keep_the_drawn_box_finite`). Document ABIs 1 to 45 are refused (45: orphans, widows, baselines, the stacking-context marker and elliptical corners). The C# interop stays at 44 until the hosts' side of 45 and 46 (it refuses both cores).

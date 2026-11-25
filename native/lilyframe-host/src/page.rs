@@ -246,6 +246,9 @@ pub struct Node {
     pub line_break: bool,
     pub selectable: bool,
     pub fixed: bool,
+    /// Its style is of document ABI 45 or later: its compiler marks the stacking contexts the core does not see
+    /// (`Style::stacking_context`), so a box without the marker is none (`paint_order`).
+    pub contexts_marked: bool,
     pub click: bool,
     /// Never the pointer's target (`pointer-events: none`, `visibility: hidden`): the core's hit test passes through it.
     pub no_pointer: bool,
@@ -567,7 +570,12 @@ impl Node {
         let mut r = Reader::new(bytes);
         let text = || std::str::from_utf8(bytes).ok().map(str::to_owned);
         match tag {
-            prop::STYLE => self.style = Style::from_bytes(bytes)?.into(),
+            prop::STYLE => {
+                self.style = Style::from_bytes(bytes)?.into();
+                // A style of document ABI 45 or later (976 bytes): its compiler marks the stacking contexts the core
+                // does not see.
+                self.contexts_marked = bytes.len() >= crate::style::STYLE_SIZE;
+            }
             prop::TEXT => self.text = Some(text()?),
             prop::TEXT_STYLE => self.text_style = text_style(&mut r)?,
             prop::STRUT => self.strut = Some(Box::new(text_style(&mut r)?)),

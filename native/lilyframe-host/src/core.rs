@@ -13,6 +13,10 @@ use crate::style::Style;
 /// (`PAINT_FLAG_OUTLINE`, the compiler sets it with an outline), and the `PAINT_OUTLINE` command for such a node, at which
 /// the view draws its ring (`View::paint_outline`).
 /// 44: multi-column layout, the operation's `lf_ui_multicol` (`lf_ui_op` 1120 bytes) and `PAINT_COLUMN_RULE`.
+/// 45: the style's `orphans`, `widows` and `baseline_flags` (936 to 944, under the display field), the stacking
+/// context's paint flag, elliptical corners' `radii_y` (944 to 976, under RADII; the paint command's at 104,
+/// `PaintCommand` 120 bytes; `lf_ui_op` 1160): bundles' styles are 936 bytes, read zero-extended (the initial values,
+/// circular corners), until the compilers write them; the view still draws a corner's horizontal radius on both axes.
 /// 46: `lf_ui_box` ends with the box where it is drawn, through the transformations (`LayoutBox::drawn_*`, 264 bytes).
 pub const DOCUMENT_ABI: u32 = 46;
 /// `LF_UI_EXTRA_MATH` (document ABI 42): an insert or a patch sets the node's MathML layout.
@@ -57,6 +61,9 @@ pub const PAINT_COLUMN_RULE: u32 = 10;
 pub const PAINT_OUTLINE: u32 = 9;
 /// `LF_UI_PAINT_FLAG_OUTLINE` (document ABI 43), in the style's `paint_flags` (684).
 pub const PAINT_FLAG_OUTLINE: u32 = 1;
+/// `LF_UI_PAINT_FLAG_STACKING_CONTEXT` (document ABI 45): a stacking context the core does not see (`isolation`, ...),
+/// which the compilers mark.
+pub const PAINT_FLAG_STACKING_CONTEXT: u32 = 2;
 
 pub const KEY_FOCUS_NEXT: u32 = 4;
 pub const KEY_FOCUS_PREVIOUS: u32 = 5;
@@ -252,6 +259,8 @@ pub struct PaintCommand {
     pub font_size: f32,
     pub baseline: f32,
     pub reserved: u32,
+    /// The corners' vertical radii (document ABI 45), as `radii`.
+    pub radii_y: [f32; 4],
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -430,17 +439,17 @@ pub type MeasureFn = Option<unsafe extern "C" fn(*mut c_void, *const MeasureRequ
 const _: () = {
     assert!(size_of::<NodeId>() == 16);
     assert!(size_of::<NodeRef>() == 24);
-    assert!(size_of::<Op>() == 1120);
-    assert!(std::mem::offset_of!(Op, multicol) == 1088);
+    assert!(size_of::<Op>() == 1160);
+    assert!(std::mem::offset_of!(Op, multicol) == 1128);
     assert!(size_of::<Multicol>() == 32);
     assert!(size_of::<Math>() == 64);
     assert!(core::mem::offset_of!(Op, style) == 80);
-    assert!(core::mem::offset_of!(Op, semantics) == 1016);
+    assert!(core::mem::offset_of!(Op, semantics) == 1056);
     assert!(size_of::<BatchResult>() == 48);
     assert!(size_of::<SceneCommand>() == 88);
     assert!(size_of::<SceneItem>() == 56);
     assert!(size_of::<SceneInfo>() == 24);
-    assert!(size_of::<PaintCommand>() == 104);
+    assert!(size_of::<PaintCommand>() == 120);
     assert!(core::mem::offset_of!(PaintCommand, content) == 72);
     assert!(core::mem::offset_of!(PaintCommand, baseline) == 96);
     assert!(size_of::<PaintGlyph>() == 8);

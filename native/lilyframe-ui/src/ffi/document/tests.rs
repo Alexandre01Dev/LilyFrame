@@ -356,8 +356,8 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
     // sticky`, 30 no subgrids, 31 no line clamp, 32 no balanced flex lines, 33 no font removal, 34 no
     // replaced elements, 35 no justified baselines, 36 styles 80 bytes shorter (no transforms), 37 styles 24 bytes
     // shorter, 38 styles 8 bytes shorter, 39 no font size of 0, 40 no `calc()` lengths, 41 no MathML (operations 64 bytes shorter), 42 the identity
-    // transformation none and no outlines, 43 operations 32 bytes shorter (no columns), 44 boxes 32 bytes shorter (no
-    // drawn box), 45 another branch's (the core's orphans and widows).
+    // transformation none and no outlines, 43 operations 32 bytes shorter (no columns), 44 styles 8 bytes shorter (no
+    // `orphans`, `widows` or baseline flags), 45 boxes 32 bytes shorter (no drawn box).
     for refused in [
         1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
         26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45,
@@ -1673,6 +1673,54 @@ fn text_flags_round_trip_through_the_abi() {
     }
 }
 
+/// Elliptical corners' vertical radii (document ABI 45, `radii_y` at 944) decode under the radii's mask beside the
+/// horizontal ones and encode back; set without that mask, the style is malformed.
+#[test]
+fn elliptical_radii_round_trip_through_the_abi() {
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    let raw_corners = |values: [f64; 4]| RawCorners {
+        top_left: values[0],
+        top_right: values[1],
+        bottom_right: values[2],
+        bottom_left: values[3],
+    };
+    let raw = RawStyle { radii: raw_corners([10.0, 20.0, 30.0, 0.0]), radii_y: raw_corners([5.0, 0.0, 15.0, 0.0]), ..base };
+    let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
+    assert_eq!(
+        style.border_radii(),
+        crate::retained::Radii {
+            x: Corners { top_left: 10.0, top_right: 20.0, bottom_right: 30.0, bottom_left: 0.0 },
+            // A vertical 0 takes the horizontal radius.
+            y: Corners { top_left: 5.0, top_right: 20.0, bottom_right: 15.0, bottom_left: 0.0 },
+        }
+    );
+    let back = raw_style(&style);
+    assert_eq!((back.radii, back.radii_y), (raw.radii, raw.radii_y));
+    let alone = RawStyle { radii_y: raw_corners([0.0, 0.0, 1.0, 0.0]), ..RawStyle::default() };
+    assert!(decode_style(&alone, fields::RADII, 0).is_some());
+    assert!(decode_style(&alone, FIELD_ALL & !fields::RADII, semantic_fields::ALL).is_none());
+}
+
+/// The stacking context's marker is a paint flag (document ABI 45, bit 1 of `paint_flags`) under the background's mask,
+/// beside the outline: each decodes and encodes back alone and with the other; set without that mask, malformed.
+#[test]
+fn a_stacking_context_marker_round_trips_through_the_abi() {
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    for (flags, marked, outline) in [
+        (0, false, false),
+        (PAINT_FLAG_STACKING_CONTEXT, true, false),
+        (PAINT_FLAG_STACKING_CONTEXT | PAINT_FLAG_OUTLINE, true, true),
+    ] {
+        let raw = RawStyle { paint_flags: flags, ..base };
+        let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
+        assert_eq!((style.stacking_context, style.outline), (marked, outline), "{flags}");
+        assert_eq!(raw_style(&style).paint_flags, flags);
+    }
+    let alone = RawStyle { paint_flags: PAINT_FLAG_STACKING_CONTEXT, ..RawStyle::default() };
+    assert!(decode_style(&alone, FIELD_RGBA, 0).is_some());
+    assert!(decode_style(&alone, FIELD_ALL & !FIELD_RGBA, semantic_fields::ALL).is_none());
+}
+
 /// A box's outline is a paint flag (document ABI 43, `paint_flags` at 684) under the background's mask: it decodes and
 /// encodes back; set without that mask, or with an unknown bit, the style is malformed.
 #[test]
@@ -1687,12 +1735,62 @@ fn an_outline_round_trips_through_the_abi() {
     assert!(style.outline);
     assert_eq!(raw_style(&style).paint_flags, PAINT_FLAG_OUTLINE);
     assert!(decode_style(&outlined, FIELD_ALL & !FIELD_RGBA, semantic_fields::ALL).is_none());
-    for unknown in [2, 1 << 31] {
+    for unknown in [4, 1 << 31] {
         let raw = RawStyle {
             paint_flags: unknown,
             ..base
         };
         assert!(decode_style(&raw, FIELD_ALL, semantic_fields::ALL).is_none());
+    }
+}
+
+/// A block container's `orphans` and `widows` and an inline-level box's `baseline_flags` (document ABI 45, at 936, 938
+/// and 940) decode under the display's mask and encode back: 0 is the initial 2 (and 2 encodes as 0), any other value
+/// is kept; an unknown flag or both edges at once is malformed, and so is any of them set outside that mask.
+#[test]
+fn orphans_widows_and_baselines_round_trip_through_the_abi() {
+    use crate::flex::{BaselineEdge, InlineBaseline};
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    for (orphans, widows, used) in [(0u16, 0u16, (2u16, 2u16)), (1, 3, (1, 3)), (2, 2, (2, 2)), (u16::MAX, 7, (u16::MAX, 7))] {
+        let raw = RawStyle { orphans, widows, ..base };
+        let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
+        assert_eq!((style.layout.orphans, style.layout.widows), used);
+        let encoded = |value: u16| if value == 2 { 0 } else { value };
+        let back = raw_style(&style);
+        assert_eq!((back.orphans, back.widows), (encoded(used.0), encoded(used.1)));
+    }
+    for (flags, baseline) in [
+        (0, InlineBaseline::default()),
+        (BASELINE_IGNORES_OVERFLOW, InlineBaseline { ignores_overflow: true, edge: BaselineEdge::Margin }),
+        (BASELINE_EDGE_BORDER, InlineBaseline { ignores_overflow: false, edge: BaselineEdge::Border }),
+        (BASELINE_EDGE_CONTENT, InlineBaseline { ignores_overflow: false, edge: BaselineEdge::Content }),
+        (
+            BASELINE_IGNORES_OVERFLOW | BASELINE_EDGE_CONTENT,
+            InlineBaseline { ignores_overflow: true, edge: BaselineEdge::Content },
+        ),
+        (
+            BASELINE_IGNORES_OVERFLOW | BASELINE_EDGE_BORDER,
+            InlineBaseline { ignores_overflow: true, edge: BaselineEdge::Border },
+        ),
+    ] {
+        let raw = RawStyle { baseline_flags: flags, ..base };
+        let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
+        assert_eq!(style.layout.inline_baseline, baseline, "{flags}");
+        assert_eq!(raw_style(&style).baseline_flags, flags);
+    }
+    for flags in [6, 7, 8, 1 << 31, u32::MAX] {
+        let raw = RawStyle { baseline_flags: flags, ..base };
+        assert!(decode_style(&raw, FIELD_ALL, semantic_fields::ALL).is_none(), "{flags}");
+    }
+    // Outside the display's mask: each alone makes an otherwise empty style malformed.
+    assert!(decode_style(&RawStyle::default(), 0, 0).is_some());
+    for raw in [
+        RawStyle { orphans: 3, ..RawStyle::default() },
+        RawStyle { widows: 1, ..RawStyle::default() },
+        RawStyle { baseline_flags: BASELINE_IGNORES_OVERFLOW, ..RawStyle::default() },
+    ] {
+        assert!(decode_style(&raw, 0, 0).is_none(), "{raw:?}");
+        assert!(decode_style(&raw, FIELD_ALL & !fields::DISPLAY, semantic_fields::ALL).is_none(), "{raw:?}");
     }
 }
 
