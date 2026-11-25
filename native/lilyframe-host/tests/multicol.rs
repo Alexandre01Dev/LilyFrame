@@ -103,3 +103,17 @@ fn a_width_that_changes_the_columns_patches_them() {
     // One column: the second child under the first.
     assert_eq!(view.doc.box_of(node(&view, "b")).unwrap().y, 50.0);
 }
+
+#[test]
+fn a_dotted_rule_as_tall_as_a_huge_container_draws_what_shows() {
+    // Security audit E1: a rule is a border side as long as its columns, which the core lets be 1e9 px; a 1 px dotted one
+    // 1e8 px tall was 50 million dots. Drawn where they reach the window.
+    let page = PAGE.replace("4px solid", "2px dotted").replace("height: 50px; background: rgb(0, 255, 0)", "height: 100000000px; background: rgb(0, 255, 0)");
+    let Some(mut view) = open(&page, "tall-rule", 800.0) else { return };
+    let started = std::time::Instant::now();
+    let list = draw(&mut view, 800.0);
+    let took = started.elapsed();
+    let red = list.items.iter().filter(|i| i.rgba == 0xFF0000FF).count();
+    assert!(red > 50 && red < 1_000, "{red} dots");
+    assert!(list.items.len() < 50_000 && took.as_millis() < 500, "{} rectangles, {took:?}", list.items.len());
+}

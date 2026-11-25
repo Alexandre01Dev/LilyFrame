@@ -2138,7 +2138,7 @@ impl View {
                 core::PAINT_BORDER => self.paint_border(host, list, c, owner, rect, scale, view),
                 core::PAINT_TEXT => self.paint_glyphs(host, list, c, owner, dy, step.command, false),
                 // A rule between two columns (document ABI 44), right after its container's background and border.
-                core::PAINT_COLUMN_RULE => paint_column_rule(list, c.rgba, c.content, rect),
+                core::PAINT_COLUMN_RULE => paint_column_rule(list, c.rgba, c.content, rect, view),
                 // Its outline, where Chromium paints it (document ABI 43): `rect` is its border box as drawn.
                 core::PAINT_OUTLINE => {
                     if let Some(n) = owner {
@@ -3907,8 +3907,9 @@ fn skipping_ink(into: &mut Vec<Rect>, x: f32, width: f32, y: f32, thickness: f32
 /// `LF_UI_RULE_*` style, drawn as the left side of a border (Blink's gap decorations draw a column rule with
 /// `BoxBorderPainter::DrawBoxSide`, its inset as ridge and outset as groove: core/paint/gap_decorations_painter.cc,
 /// `ComputedStyle::CollapsedBorderStyle` in core/style/computed_style.h @158.0.8127.100). None or hidden, transparent,
-/// empty or out of any float: nothing (the C# host's `PaintColumnRule`).
-pub(crate) fn paint_column_rule(list: &mut DrawList, rgba: u32, style: u64, rect: Rect) {
+/// empty or out of any float: nothing (the C# host's `PaintColumnRule`). Dashed or dotted, what reaches `view` (security
+/// audit E1: a rule as tall as its multicol container, which the core lets be 1e9 px).
+pub(crate) fn paint_column_rule(list: &mut DrawList, rgba: u32, style: u64, rect: Rect, view: Option<Rect>) {
     use crate::page::{BorderLine, BorderSide};
     let finite = rect.x.is_finite() && rect.y.is_finite() && rect.w.is_finite() && rect.h.is_finite();
     if rgba & 0xFF == 0 || !finite || rect.w <= 0.0 || rect.h <= 0.0 {
@@ -3927,5 +3928,5 @@ pub(crate) fn paint_column_rule(list: &mut DrawList, rgba: u32, style: u64, rect
         7 | 8 => side(BorderLine::TwoTone, light, dark),
         _ => return,
     };
-    paint::border_sides(list, rect, [0.0, 0.0, 0.0, rect.w], &[left; 4]);
+    paint::border_sides(list, rect, [0.0, 0.0, 0.0, rect.w], &[left; 4], view);
 }
