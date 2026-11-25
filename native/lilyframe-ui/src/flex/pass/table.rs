@@ -107,6 +107,9 @@ pub(super) struct Column {
     group: u32,
     /// The fixed layout gave it a percentage of the room.
     from_percent: bool,
+    /// Its column element (or group) gives it a width or a percentage above 0: not mergeable, as Blink names a column
+    /// without (`TableTypes::CreateColumn`), which an automatic table drops past its last cell.
+    definite: bool,
 }
 
 impl Column {
@@ -122,6 +125,7 @@ impl Column {
         element: NONE,
         group: NONE,
         from_percent: false,
+        definite: false,
     };
 
     /// The width it takes when the table has room for everything: its fixed width, else its max-content width.
@@ -147,6 +151,9 @@ struct Grid {
     column_count: usize,
     min: f64,
     max: f64,
+    /// Its max-content width with what its columns' percentages ask (`percent_max`): what an automatic table is laid
+    /// out within, and its max-content width where Blink allows column percentages.
+    max_percent: f64,
     /// A collapsing table's own border (half its widest outer edges); `None` when borders are separate.
     collapsed: Option<Edges>,
     /// Its captions' widest min-content (margin box): they are outside its border, and it is at least that wide.
@@ -185,6 +192,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             column_count: 0,
             min: 0.0,
             max: 0.0,
+            max_percent: 0.0,
             collapsed: None,
             captions: 0.0,
         };
@@ -337,6 +345,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let span = self.declared_columns(child, Some(column))?;
             column += span;
         }
+        // An automatic table drops the columns past its last cell that have neither a width nor a percentage (as
+        // Blink, `table_layout_utils.cc`: "Trim mergeable columns off the end"; Edge 158, WPT css-tables
+        // `col-definite-size-001`: four columns `calc(100px + 1%)` over two cells space two columns, a table 56 wide).
+        if !style.table.fixed {
+            while grid.column_count > columns && !self.ws.table_columns[grid.columns + grid.column_count - 1].definite {
+                grid.column_count -= 1;
+            }
+            self.ws.table_columns.truncate(grid.columns + grid.column_count);
+        }
         self.ws.children.truncate(child_base);
         if style.table.collapse {
             grid.collapsed = Some(self.collapse_borders(&grid, style.border)?);
@@ -368,9 +385,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             self.cells -= 1;
             let (min, max) = measured?;
             let (min, max) = (min + extra, max + extra);
-            let (fixed, percent) = match cell_style.width {
-                Length::Points(_) => (
-                    dimension(cell_style.width, None, extra, &cell_style).unwrap_or(f64::NAN),
+            let (fixed, percent) = match table_width(cell_style.width) {
+                width @ Length::Points(_) => (
+                    dimension(width, None, extra, &cell_style).unwrap_or(f64::NAN),
                     f64::NAN,
                 ),
                 Length::Percent(percent) => (f64::NAN, percent),
@@ -467,6 +484,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         grid.min = columns.iter().map(|column| column.min).sum::<f64>() + spacing_total;
         grid.max = columns.iter().map(Column::widest).sum::<f64>() + spacing_total;
         grid.max = grid.max.max(grid.min);
+        grid.max_percent = percent_max(columns, grid.max - spacing_total).max(grid.min - spacing_total) + spacing_total;
         grid.captions = captions_min;
         Ok(grid)
     }
@@ -1203,6 +1221,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 minimum = self.source.style(group).min_width;
             }
         }
+        // A width or a percentage above 0 (not a `min-width` alone, nor a `calc()` of a length, which a column takes as
+        // `auto`: `table_width`).
+        let width = table_width(width);
+        let definite = match width {
+            Length::Points(value) | Length::Percent(value) => value > 0.0,
+            _ => false,
+        };
         let width = match (width, minimum) {
             (Length::Points(value), Length::Points(least)) => Length::Points(value.max(least)),
             (Length::Auto, Length::Points(least)) => Length::Points(least),
@@ -1220,6 +1245,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             if entry.element == NONE && entry.group == NONE {
                 (entry.element, entry.group) = (element, group);
             }
+            entry.definite |= definite;
             match width {
                 Length::Points(value) => {
                     let value = crate::flex::style::layout_unit(value);
@@ -1392,9 +1418,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 // A percentage is of the room, for the cell's box as `box-sizing` says: a content box's padding and
                 // border come on top (Edge 158: `width: 50%` in a 190 wide room, padding 1 and border 1, is 99 wide).
                 let extra = extra_of(&style, true, None);
-                let width = match style.width {
-                    Length::Points(_) => dimension(style.width, None, extra, &style),
-                    Length::Percent(_) => dimension(style.width, Some(room), extra, &style),
+                let length = table_width(style.width);
+                let width = match length {
+                    Length::Points(_) => dimension(length, None, extra, &style),
+                    Length::Percent(_) => dimension(length, Some(room), extra, &style),
                     _ => None,
                 };
                 // Within its minimum and maximum widths, its minimum alone a width (Edge 158: a first-row cell
@@ -1413,7 +1440,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let first_column = grid.columns + entry.column as usize;
                 let last = (first_column + entry.columns as usize).min(range.end);
                 let share = width / (last - first_column).max(1) as f64;
-                let percent = matches!(style.width, Length::Percent(_));
+                let percent = matches!(length, Length::Percent(_));
                 for column in &mut self.ws.table_columns[first_column..last] {
                     if column.width.is_nan() {
                         column.width = share;
@@ -1484,7 +1511,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         if row {
             let grid = self.table_grid(node, depth)?;
             self.end_grid(grid);
-            let value = if minimum { grid.min } else { grid.max };
+            let value = if minimum {
+                grid.min
+            } else if self.column_percentages(node) {
+                grid.max_percent
+            } else {
+                grid.max
+            };
             // `intrinsic` adds the style's border and padding; a collapsing table has its collapsed border instead.
             // Its captions are outside both: its border box is at least as wide as they are.
             let style = self.style(node);
@@ -1501,6 +1534,34 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         )?;
         let extra = extra_of(&style, false, cb_width) + scroll_gutter(&style);
         Ok((self.ws.records[record as usize].height - extra).max(0.0))
+    }
+
+    /// Whether a box is a flex or a grid item: its parent is a flex or a grid container.
+    fn flex_or_grid_item(&self, node: u32) -> bool {
+        self.source
+            .parent(self.source_of(node))
+            .is_some_and(|parent| matches!(self.source.style(parent).display, Display::Flex | Display::Grid))
+    }
+
+    /// Whether a table's max-content width takes its columns' percentages (Blink's `TableNode::AllowColumnPercentages`,
+    /// `table_node.cc` @158.0.8127.100, BSD): not for `width: max-content`, nor inside a table cell, a flex or a grid
+    /// container, where its size is measured for another algorithm.
+    fn column_percentages(&self, node: u32) -> bool {
+        if self.style(node).width == Length::MaxContent {
+            return false;
+        }
+        let mut current = self.source.parent(self.source_of(node));
+        let mut steps = self.source.capacity();
+        while let Some(ancestor) = current {
+            let display = self.source.style(ancestor).display;
+            if matches!(display, Display::TableCell | Display::Flex | Display::Grid) {
+                return false;
+            }
+            let Some(rest) = steps.checked_sub(1) else { return false };
+            steps = rest;
+            current = self.source.parent(ancestor);
+        }
+        true
     }
 
     /// `record` with its children moved down by `dy` (a cell's content aligned in its row): a new record.
@@ -1581,7 +1642,17 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             Some(width) if fixed_layout => width,
             Some(width) => width.max(outer_min),
             None => {
-                let widest = grid.max + extra_width + gutter_width;
+                // What its columns' percentages ask: Blink's layout pass always takes them (Edge 158, WPT css-tables
+                // `percent-width-ignored-001`: a table in a cell, its cell of 1% as wide as the room), but for
+                // `width: max-content`, and for a flex or a grid item, which Blink lays out at the width its container
+                // gave it and the core measures here without one (WPT css-flexbox
+                // `table-with-infinite-max-intrinsic-width`: cells of 100% and auto keep the item 100 wide, not 10^6).
+                let max = if style.width == Length::MaxContent || self.flex_or_grid_item(node) {
+                    grid.max
+                } else {
+                    grid.max_percent
+                };
+                let widest = max + extra_width + gutter_width;
                 let fit = limit_width.map_or(widest, |limit| widest.min(limit));
                 clamp_dimension(fit, &style, true, cb_width, extra_width).max(outer_min)
             }
@@ -2254,15 +2325,20 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         (top, bottom): (f64, f64),
     ) -> Result<u32, PassError> {
         self.note_computed(child);
+        // A column past the table's (one an automatic table dropped) is empty, at its first column's left (Edge 158,
+        // WPT css-tables `col-definite-size-001`: no geometry, as Blink gives none, `ColumnGeometriesBuilder`).
         let bounds = |pass: &Self, first: usize, span: usize| {
             let end = (first + span).min(grid.columns + grid.column_count);
             if first >= end {
-                return (0.0, 0.0);
+                let left = pass.ws.table_columns.get(grid.columns).filter(|_| grid.column_count > 0).map_or(0.0, |column| column.x);
+                return (left, 0.0);
             }
             let left = pass.ws.table_columns[first].x;
             let last = &pass.ws.table_columns[end - 1];
             (left, last.x + last.width - left)
         };
+        // A column box as wide as nothing is as high as nothing (Edge 158: columns 0 wide over no cell).
+        let tall = |width: f64| if width > 0.0 { (bottom - top).max(0.0) } else { 0.0 };
         let (left, width) = bounds(self, first, span);
         let (child_base, child_count) = self.push_children(child)?;
         let base = self.ws.results.len();
@@ -2284,7 +2360,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     inner,
                     Size {
                         width: inner_width,
-                        height: (bottom - top).max(0.0),
+                        height: tall(inner_width),
                     },
                     Edges::default(),
                     Edges::default(),
@@ -2301,7 +2377,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             child,
             Size {
                 width,
-                height: (bottom - top).max(0.0),
+                height: tall(width),
             },
             Edges::default(),
             Edges::default(),
@@ -2311,6 +2387,51 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         self.ws.results.truncate(base);
         self.ws.children.truncate(child_base);
         self.place(record, left, top, Edges::default(), None, None)
+    }
+}
+
+/// The widest Blink's `ComputeGridInlineMinMax` (`table_layout_utils.cc` @158.0.8127.100, BSD) lets an automatic
+/// table's columns be: their max-content widths' sum `max`, and what their percentages ask (CSS Tables 3 leaves them
+/// to the UA): a column of max-content width X at Y% needs a table of X / Y%; the non-percentage columns' max-content
+/// widths M need M / (100% - T%), T% all the percentages (at most 100%; a table of 10^6 when they are 100% and M is not
+/// 0). Edge 158, WPT css-tables `calc-percent-plus-0px-auto`: a cell of 50% beside one of 100 px makes a table of 200
+/// plus its spacing.
+fn percent_max(columns: &[Column], max: f64) -> f64 {
+    const MOST: f64 = 1_000_000.0;
+    let (mut estimate, mut others, mut sum) = (0.0f64, 0.0f64, 0.0f64);
+    for column in columns {
+        let widest = column.widest();
+        if column.percent > 0.0 {
+            if widest > 0.0 {
+                estimate = estimate.max(100.0 / column.percent * widest);
+            }
+            sum += column.percent;
+        } else {
+            others += widest;
+        }
+    }
+    let sum = sum.min(100.0);
+    if sum <= 0.0 {
+        return max;
+    }
+    let from_others = if others == 0.0 {
+        0.0
+    } else if sum >= 100.0 {
+        MOST
+    } else {
+        100.0 / (100.0 - sum) * others
+    };
+    max.max(from_others).max(estimate).min(MOST.max(max))
+}
+
+/// A width as a table column or cell takes it (Blink's `InlineSizesFromStyle`, `table_layout_algorithm_types.cc`
+/// @158.0.8127.100, BSD): a `calc()` of a percentage and 0 px is that percentage ("crbug.com/1154376 … %+0px case"),
+/// any other `calc()` is `auto` (Edge 158, WPT css-tables `calc-percent-plus-0px-auto`, `auto-layout-calc-width-001`).
+fn table_width(length: Length) -> Length {
+    match length {
+        Length::Calc { px, percent, .. } if px == 0.0 => Length::Percent(f64::from(percent)),
+        Length::Calc { .. } => Length::Auto,
+        other => other,
     }
 }
 

@@ -65,6 +65,13 @@ impl Length {
         }
     }
 
+    /// A gap: its points, or its percentage of `reference`; without one, a percentage is 0 and a `calc()` its length, as
+    /// Chromium resolves a gap against an indefinite size (Edge 158, WPT css-grid `grid-gutters-009`: an inline grid of
+    /// auto size, `gap: calc(20px + 5%)`, keeps gaps of 20).
+    pub(crate) fn resolve_gap(self, reference: Option<f64>) -> f64 {
+        self.resolve(reference).or_else(|| self.resolve(Some(0.0))).unwrap_or(0.0)
+    }
+
     /// Its points, or its percentage of `reference`, in Chromium's layout unit ([`layout_unit`]): the percentage
     /// taken in floats, as `MinimumValueForLength` does (Edge 158 makes 33.3333 % of 300 99.984375).
     pub(crate) fn resolve(self, reference: Option<f64>) -> Option<f64> {
@@ -149,12 +156,27 @@ impl EdgeLengths {
         }
     }
 
+    /// Margins, padding or borders: each edge's points, or its percentage of `width`; without a width, a percentage is 0
+    /// and a `calc()` its length, as Chromium resolves them against 0 (`MinimumValueForLength`; Edge 158, WPT css-sizing
+    /// `calc-margins-*`: `margin-left: calc(10% + 100px)` adds 100 to a min-content width).
     pub(crate) fn resolve(&self, width: Option<f64>) -> Edges {
+        let edge = |length: Length| length.resolve(width).or_else(|| length.resolve(Some(0.0))).unwrap_or(0.0);
         Edges {
-            left: self.left.resolve(width).unwrap_or(0.0),
-            top: self.top.resolve(width).unwrap_or(0.0),
-            right: self.right.resolve(width).unwrap_or(0.0),
-            bottom: self.bottom.resolve(width).unwrap_or(0.0),
+            left: edge(self.left),
+            top: edge(self.top),
+            right: edge(self.right),
+            bottom: edge(self.bottom),
+        }
+    }
+
+    /// Insets: each edge's points, or its percentage of `reference`; without one, a percentage or a `calc()` with one
+    /// is 0 (none).
+    pub(crate) fn resolve_insets(&self, reference: Option<f64>) -> Edges {
+        Edges {
+            left: self.left.resolve(reference).unwrap_or(0.0),
+            top: self.top.resolve(reference).unwrap_or(0.0),
+            right: self.right.resolve(reference).unwrap_or(0.0),
+            bottom: self.bottom.resolve(reference).unwrap_or(0.0),
         }
     }
 
