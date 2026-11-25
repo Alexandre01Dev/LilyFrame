@@ -1522,6 +1522,52 @@ pub unsafe extern "C" fn lfh_view_forget_glyphs(view: *mut LfhView) -> u32 {
     })
 }
 
+/// An absolute local folder by its form alone: a drive letter's on Windows (`C:\…` or `C:/…`, no other colon), `/`
+/// elsewhere; never a share or a device path (`\\host\…`, `//…`, `\\?\`, `\\.\`). Nothing on the disk is read to say so.
+fn local_folder(a: &str) -> bool {
+    let b = a.as_bytes();
+    if b.len() >= 2 && matches!(b[0], b'\\' | b'/') && matches!(b[1], b'\\' | b'/') {
+        return false;
+    }
+    if cfg!(windows) {
+        b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/') && !a[2..].contains(':')
+    } else {
+        a.starts_with('/')
+    }
+}
+
+/// H4.4: the site a bundle's view belongs to, named by its host (as FrogLight's --site): where its iframes find their
+/// pages, `folder` its root and `page` the page's path in it (its folder the iframes' relative addresses start from).
+/// Never inferred from the bundle (trust's C3: a bundle's own `site` is not taken). `folder` must be an absolute local
+/// folder that exists (no share, no device path); `page` a relative path in it.
+///
+/// # Safety
+/// `view` must be valid; `folder` and `page` NUL-terminated UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfh_view_set_site(view: *mut LfhView, folder: *const c_char, page: *const c_char) -> u32 {
+    // SAFETY: the caller's strings, valid for the call.
+    let (Some(folder), Some(page)) = (unsafe { text(folder) }, unsafe { text(page) }) else { return LFH_INVALID_ARGUMENT };
+    let page = page.split(['?', '#']).next().unwrap_or("");
+    let relative = !page.is_empty() && !std::path::Path::new(page).has_root() && !page.contains(':') && !page.split(['/', '\\']).any(|p| p == "..");
+    if !local_folder(folder) || !relative {
+        return LFH_INVALID_ARGUMENT;
+    }
+    let root = std::path::Path::new(folder);
+    if !root.is_dir() {
+        return LFH_INVALID_ARGUMENT;
+    }
+    let directory = root.join(page).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| folder.to_owned());
+    // SAFETY: as documented.
+    let call = match unsafe { Call::enter(view) } {
+        Ok(c) => c,
+        Err(status) => return status,
+    };
+    call.run(std::ptr::null(), LFH_PANIC, |v| {
+        v.view.frame_site = Some(crate::frames::FrameSite { root: folder.to_owned(), directory: directory.clone() });
+        LFH_OK
+    })
+}
+
 /// H4.4: the view's clock for its transitions and animations: `on` 1, a frame a 60th of a second whatever the
 /// machine's speed (a capture's or a test's, as FrogLight's --capture and the C# host's captures count it); 0, the real
 /// time (the default). Another value is refused.

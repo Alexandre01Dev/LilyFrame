@@ -364,6 +364,10 @@ uint32_t lfh_view_forget_glyphs(lfh_view *view);
 /* H4.4: the view's clock for its transitions and animations: on = 1, a frame a 60th of a second whatever the machine's
  * speed (a capture's, a test's); 0, the real time (the default). Another value: LFH_INVALID_ARGUMENT. */
 uint32_t lfh_view_set_virtual_clock(lfh_view *view, uint32_t on);
+/* H4.4: the site a bundle's view belongs to, named by its host (never inferred from the bundle): where its iframes
+ * find their pages. folder: an absolute local folder that exists (no share, no device path); page: a relative path in
+ * it. LFH_INVALID_ARGUMENT otherwise. */
+uint32_t lfh_view_set_site(lfh_view *view, const char *folder, const char *page);
 
 /* ABI 3: what the page's scripts asked of the host, taken once: *length 0 when nothing; LFH_BUFFER_TOO_SMALL with the
  * length needed (the request kept). A page of its own site to go to (location), its path in the site's folder with

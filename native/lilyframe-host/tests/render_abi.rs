@@ -414,3 +414,28 @@ fn a_virtual_clock_counts_frames_not_time() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// H4.4: a bundle's view given its site by its host (lfh_view_set_site): only an absolute local folder that exists, a
+/// relative page in it; a share, a device path, a relative or missing folder, a page out of it refused.
+#[test]
+fn a_bundles_site_is_the_hosts_explicit_folder() {
+    let dir = site("set-site", &[("index.html", "<!doctype html><p>p</p>"), ("sub/page.html", "<!doctype html><p>q</p>")]);
+    let view = open(&dir, "index.html", None, "");
+    let c = |s: &str| std::ffi::CString::new(s).unwrap();
+    let folder = plain(&dir);
+    // SAFETY: a live view, NUL-terminated strings.
+    unsafe {
+        assert_eq!(lfh_view_set_site(view, c(&folder).as_ptr(), c("index.html").as_ptr()), LFH_OK);
+        assert_eq!(lfh_view_set_site(view, c(&folder).as_ptr(), c("sub/page.html?x#y").as_ptr()), LFH_OK);
+        for refused_folder in [r"\\127.0.0.1\C$", "//127.0.0.1/C$", r"\\?\C:\", r"\\.\C:", "relative", &format!("{folder}-missing")] {
+            assert_eq!(lfh_view_set_site(view, c(refused_folder).as_ptr(), c("index.html").as_ptr()), LFH_INVALID_ARGUMENT, "{refused_folder}");
+        }
+        for refused_page in ["", "../index.html", "sub/../../x.html", r"C:\x.html", "/index.html", r"\\host\x.html"] {
+            assert_eq!(lfh_view_set_site(view, c(&folder).as_ptr(), c(refused_page).as_ptr()), LFH_INVALID_ARGUMENT, "{refused_page}");
+        }
+        assert_eq!(lfh_view_set_site(view, std::ptr::null(), c("index.html").as_ptr()), LFH_INVALID_ARGUMENT);
+        assert_ne!(lfh_view_set_site(std::ptr::null_mut(), c(&folder).as_ptr(), c("index.html").as_ptr()), LFH_OK);
+    }
+    destroy(view);
+    let _ = std::fs::remove_dir_all(&dir);
+}
