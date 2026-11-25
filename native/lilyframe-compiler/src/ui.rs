@@ -23,6 +23,15 @@ impl UiLength {
     pub fn Percent(value: f64) -> UiLength {
         UiLength { unit: UiLengthUnit::Percent, reserved: 0, value }
     }
+    /// `calc(px + percent%)` (document ABI 41, `LF_UI_LENGTH_CALC`): both parts kept as floats, as Chromium keeps them
+    /// (`PixelsAndPercent`): the pixels in `value`, the percentage's float bits in `reserved` (the C# `UiLength.Calc`).
+    pub fn Calc(px: f32, percent: f32) -> UiLength {
+        UiLength { unit: UiLengthUnit::Calc, reserved: percent.to_bits(), value: px as f64 }
+    }
+    /// The percentage part of a `Calc` length (0 for the others; the C# `UiLength.CalcPercent`).
+    pub fn calc_percent(&self) -> f32 {
+        if self.unit == UiLengthUnit::Calc { f32::from_bits(self.reserved) } else { 0.0 }
+    }
     pub const MinContent: UiLength = UiLength { unit: UiLengthUnit::MinContent, reserved: 0, value: 0.0 };
     pub const MaxContent: UiLength = UiLength { unit: UiLengthUnit::MaxContent, reserved: 0, value: 0.0 };
     pub const FitContent: UiLength = UiLength { unit: UiLengthUnit::FitContent, reserved: 0, value: 0.0 };
@@ -94,8 +103,9 @@ impl UiCorners {
 }
 
 /// `lf_ui_style.transform` (document ABI 36): the map of the points of a box's border box, relative to its top left
-/// corner, x' = a x + c y + e + ew w + eh h and y' = b x + d y + f + fw w + fh h for a border box w by h; all zero, or
-/// the identity, for none (the C# `UiTransform`).
+/// corner, x' = a x + c y + e + ew w + eh h and y' = b x + d y + f + fw w + fh h for a border box w by h; all zero for
+/// none (the C# `UiTransform`). Since document ABI 43 the identity is a transformation (CSS Transforms 1 §2: a stacking
+/// context and the containing block of its absolute and fixed descendants, as Chromium).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct UiTransform {
@@ -118,9 +128,9 @@ impl UiTransform {
         UiTransform { a, b, c, d, e, f, ew, fw, eh, fh }
     }
     pub const IDENTITY: UiTransform = UiTransform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0, ew: 0.0, fw: 0.0, eh: 0.0, fh: 0.0 };
-    /// None: the default (all zero) or the identity.
+    /// None: the default (all zero). The identity is a transformation (document ABI 43; the C# `UiTransform.IsNone`).
     pub fn is_none(&self) -> bool {
-        *self == UiTransform::default() || *self == UiTransform::IDENTITY
+        *self == UiTransform::default()
     }
     /// It only moves and scales along the axes, without flipping: what the core draws transformed.
     pub fn axis_aligned(&self) -> bool {
@@ -180,6 +190,70 @@ pub mod math_flags {
     pub const AUTO_DEPTH: u32 = 1 << 9;
     /// A block `math`: its content centred in its box.
     pub const CENTER: u32 = 1 << 10;
+}
+
+/// `UiMulticol::flags` bits (`LF_UI_MULTICOL_*`, document ABI 44; the C# `UiMulticolFlags`).
+pub mod multicol_flags {
+    /// A container's `column-fill: auto` (else balanced).
+    pub const FILL_AUTO: u32 = 1 << 0;
+    /// A child's `column-span: all`.
+    pub const SPAN_ALL: u32 = 1 << 1;
+    /// A child's `break-inside: avoid` or `avoid-column`.
+    pub const AVOID_BREAK_INSIDE: u32 = 1 << 2;
+    /// A child's `break-before: column`, `page` or `always`.
+    pub const BREAK_BEFORE: u32 = 1 << 3;
+    /// A child's `break-after: column`, `page` or `always`.
+    pub const BREAK_AFTER: u32 = 1 << 4;
+    /// The bits a child carries (any box), the others a container's.
+    pub const CHILD: u32 = SPAN_ALL | AVOID_BREAK_INSIDE | BREAK_BEFORE | BREAK_AFTER;
+}
+
+/// `lf_ui_multicol` (document ABI 44; the C# interop's `UiMulticol`, 32 bytes): a multi-column container's
+/// `column-count` (0 auto, at most `MAX_COUNT`), flags, `column-width` in points (0 auto) and rule (its width in points,
+/// colour and `LF_UI_RULE_*` style); a child's flags. Sent with `LF_UI_EXTRA_MULTICOL`, written as bundle prop MULTICOL.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct UiMulticol {
+    pub column_count: u32,
+    pub flags: u32,
+    pub column_width: f64,
+    pub rule_width: f64,
+    pub rule_rgba: u32,
+    pub rule_style: u32,
+}
+const _: () = assert!(core::mem::size_of::<UiMulticol>() == 32);
+
+impl UiMulticol {
+    /// The most columns a container may ask for (`LF_UI_MULTICOL_MAX_COUNT`; Blink keeps the count in 16 bits).
+    pub const MAX_COUNT: u32 = 65535;
+    /// The largest column or rule width the core takes, in points.
+    pub const MAX_WIDTH: f64 = 1e9;
+    /// A container: a count or a width.
+    pub fn is_container(&self) -> bool {
+        self.column_count > 0 || self.column_width > 0.0
+    }
+}
+
+/// `UiMulticol::rule_style` (`LF_UI_RULE_*`, CSS's order; the C# `UiColumnRule`).
+pub mod column_rule {
+    pub const NONE: u32 = 0;
+    pub const HIDDEN: u32 = 1;
+    /// A border style keyword's rule style, None for no keyword of it.
+    pub fn of(value: &str) -> Option<u32> {
+        Some(match value {
+            "none" => 0,
+            "hidden" => 1,
+            "dotted" => 2,
+            "dashed" => 3,
+            "solid" => 4,
+            "double" => 5,
+            "groove" => 6,
+            "ridge" => 7,
+            "inset" => 8,
+            "outset" => 9,
+            _ => return None,
+        })
+    }
 }
 
 /// A MathML box's layout (`lf_ui_math`, document ABI 42; the C# interop's `UiMath`): its kind, flags and fourteen

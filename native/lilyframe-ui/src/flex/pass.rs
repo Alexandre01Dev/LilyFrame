@@ -94,9 +94,9 @@ pub(crate) trait LayoutSource {
     fn multicol(&self, _node: u32) -> Option<&crate::flex::Multicol> {
         None
     }
-    /// Whether a box paints something of its own (a background, an outline, a transformation) that the columns
-    /// would have to paint in each of its fragments, which the display list cannot yet: they keep it whole (document
-    /// ABI 44, step 2a; `FlexTree::set_unbreakable`).
+    /// Whether a box paints something the columns would have to paint in each of its fragments, which the display
+    /// list cannot yet (an outline, a transformation): they keep it whole (document ABI 44, steps 2a and 2c;
+    /// `FlexTree::set_unbreakable`). A background and a border are drawn in each fragment (`Workspace::box_fragments`).
     fn unbreakable(&self, _node: u32) -> bool {
         false
     }
@@ -555,12 +555,12 @@ fn variant_slack(slack: usize) -> usize {
     (slack / 8).max(2)
 }
 
-/// What the painter reads of an era's layout by its records' identities (the rooms of lines beside floats, the lines
-/// and the rows of columns), kept for the era of the committed layout when it ends (`Workspace::clear`): batches
-/// refused after their layout ended eras leave the committed boxes with identities of that era, painted from these.
-/// The verification of 939d3e4: the rows of a container were lost, its rules drawn across its spanners. Its
-/// verification after 2f9d32d, P1: kept for the era before only, the tables were lost after two refused batches in a
-/// row (rules across a spanner, 3 lines of 9 in a paragraph cut into 3 columns).
+/// What the painter reads of an era's layout by its records' identities (the rooms of lines beside floats, the lines,
+/// the rows of columns and the fragments of boxes), kept for the era of the committed layout when it ends
+/// (`Workspace::clear`): batches refused after their layout ended eras leave the committed boxes with identities of
+/// that era, painted from these. The verification of 939d3e4: the rows of a container were lost, its rules drawn across
+/// its spanners. Its verification after 2f9d32d, P1: kept for the era before only, the tables were lost after two
+/// refused batches in a row (rules across a spanner, 3 lines of 9 in a paragraph cut into 3 columns).
 #[derive(Default)]
 struct CommittedEra {
     era: Option<u64>,
@@ -570,6 +570,7 @@ struct CommittedEra {
     column_shifts: Vec<multicol::LineShift>,
     column_rows: Vec<multicol::ColumnRows>,
     row_boxes: Vec<[f64; 3]>,
+    box_fragments: Vec<multicol::BoxFragments>,
 }
 
 /// Everything a layout pass creates; see the module documentation.
@@ -678,6 +679,9 @@ pub(crate) struct Workspace {
     /// children, in their order): where the painter draws their rules.
     column_rows: Vec<multicol::ColumnRows>,
     row_boxes: Vec<[f64; 3]>,
+    /// The boxes the columns placed over several columns (`multicol::BoxFragments`, era-scoped, by their placed
+    /// record's children, in their order): where the painter draws each fragment's background and border (step 2c).
+    box_fragments: Vec<multicol::BoxFragments>,
     /// The painter's tables of the era of the committed layout once it ended (`CommittedEra`).
     committed: CommittedEra,
     /// The era of the last layout committed (`Workspace::note_committed`).
@@ -737,6 +741,7 @@ impl Workspace {
             std::mem::swap(&mut self.column_shifts, &mut committed.column_shifts);
             std::mem::swap(&mut self.column_rows, &mut committed.column_rows);
             std::mem::swap(&mut self.row_boxes, &mut committed.row_boxes);
+            std::mem::swap(&mut self.box_fragments, &mut committed.box_fragments);
         }
         self.float_lines.clear();
         self.float_rooms.clear();
@@ -746,6 +751,7 @@ impl Workspace {
         self.column_shifts.clear();
         self.column_rows.clear();
         self.row_boxes.clear();
+        self.box_fragments.clear();
         let kept = self.compact_measures();
         for slots in &mut self.sources {
             let (measures, measure_count) = if kept {
@@ -845,6 +851,21 @@ impl Workspace {
         let lines = column_lines.get(at).filter(|lines| lines.children == children)?;
         let shifts = column_shifts.get(lines.start as usize..(lines.start + lines.count) as usize)?;
         Some((lines.frame, shifts))
+    }
+
+    /// The fragments of a box the columns placed over several columns (multicol step 2c), by its placed record's
+    /// children (its layout identity).
+    /// Of the layout identity's `era`: this one or the committed one (`CommittedEra`).
+    pub(crate) fn box_fragments(&self, era: u64, children: u32) -> Option<multicol::BoxFragments> {
+        let box_fragments = if era == self.era {
+            &self.box_fragments
+        } else if self.committed.era == Some(era) {
+            &self.committed.box_fragments
+        } else {
+            return None;
+        };
+        let at = box_fragments.partition_point(|fragments| fragments.children < children);
+        box_fragments.get(at).filter(|fragments| fragments.children == children).copied()
     }
 
     /// The rows of columns of a multi-column container with spanners, by its record's children and their count (its
@@ -6386,10 +6407,13 @@ impl Diffuser {
         }
     }
 
-    /// round(total · step / count), half up, in 64ths.
+    /// round(total · step / count), half up, in 64ths, in `i128`: twice the total times a step passes `i64` when the
+    /// total does (Z0, the verifier of 2026-11-25: a flex row 1e300 px wide spreading its items, its free space
+    /// saturated to `i64::MAX` 64ths, overflowed there, a panic in a debug build).
     fn at(&self, step: i32) -> i64 {
-        let count = i64::from(self.count);
-        (2 * self.total * i64::from(step) + count).div_euclid(2 * count)
+        let count = i128::from(self.count);
+        let at = (2 * i128::from(self.total) * i128::from(step) + count).div_euclid(2 * count);
+        at.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
     }
 
     /// The next step, in px (backward: step `from`, then the ones before it, then 0).

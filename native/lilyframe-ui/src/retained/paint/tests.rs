@@ -11450,6 +11450,43 @@ fn a_line_is_reordered_by_the_bidi_algorithm() {
     }
 }
 
+/// Text set straight in a block (no inline boxes) is painted where the bidi algorithm puts it, and a right-to-left word
+/// is painted right to left, its last letter leftmost, a mark kept after its letter (HarfBuzz gives a right-to-left
+/// run's glyphs in visual order; Edge 158 draws `<p dir=rtl>abc def</p>` right-aligned, `صحيفة` right to left).
+#[test]
+fn text_in_a_right_to_left_line_is_painted_in_visual_order() {
+    use crate::flex::Direction;
+    use crate::retained::Strut;
+    // The test font with three Hebrew letters 10, 11 and 12 wide and a mark (dagesh) of no advance.
+    let mut glyphs: Vec<(u32, f64)> = vec![(' ' as u32, 4.0)];
+    glyphs.extend(('a'..='z').map(|letter| (letter as u32, 8.0)));
+    glyphs.extend([(0x5BC, 0.0), (0x5D0, 10.0), (0x5D1, 11.0), (0x5D2, 12.0)]);
+    glyphs.sort_unstable_by_key(|&(codepoint, _)| codepoint);
+    let metrics = FontMetrics { pixel_size: 16.0, ascent: 12.0, descent: -4.0, line_gap: 2.0, missing_advance: 0.0 };
+    let hebrew = Arc::new(Font::new(metrics, &glyphs).unwrap());
+    for (rtl, string, expected) in [
+        // "abc def" (52) right-aligned in 300: from 248, Latin left to right.
+        (true, "abc def", vec![('a', 248.0), ('b', 256.0), ('c', 264.0), ('d', 276.0), ('e', 284.0), ('f', 292.0)]),
+        // A Hebrew word after "xy" (and a space of 4) in a left-to-right line: gimel, bet, then alef with its dagesh.
+        (false, "xy אּבג", vec![('x', 0.0), ('y', 8.0), ('ג', 20.0), ('ב', 32.0), ('א', 43.0), ('\u{5BC}', 53.0)]),
+    ] {
+        let (mut document, _) = document();
+        let font = document.add_font(Arc::clone(&hebrew)).unwrap();
+        let mut text = String::new();
+        let mut block = sized(300.0, 100.0);
+        block.layout.display = Display::Block;
+        block.layout.text_direction = if rtl { Direction::Rtl } else { Direction::Ltr };
+        block.strut = Some(Strut { font, style: SET });
+        let leaf = inline_level(text_leaf(Style::default(), font, &mut text, string));
+        apply(&mut document, &[insert(None, block), insert(Some(0), leaf)], &text);
+        // Where each glyph is, left to right (a mirrored line gives its words right to left).
+        let mut glyphs: Vec<(char, f64)> =
+            document.display_list().glyphs.iter().map(|glyph| (glyph.character, glyph.x)).collect();
+        glyphs.sort_by(|a, b| a.1.total_cmp(&b.1));
+        assert_eq!(glyphs, expected, "rtl {rtl}");
+    }
+}
+
 /// An inline box's `unicode-bidi` opens for the bidi algorithm what the explicit characters would (document ABI 41):
 /// in an `rtl` block, `<bdo dir=rtl>abc</bdo> 123` (`isolate-override`, right to left) puts 123 left of the box, as
 /// Edge 158 does in WPT css-overflow `text-overflow-028`; without it, Latin and digits read left to right, "abc" first.
@@ -12320,14 +12357,15 @@ fn column_rules_are_painted_between_columns_with_content() {
             ..Multicol::default()
         });
         let mut operations = vec![insert(None, root), insert(Some(0), container)];
-        // "Four": two whole blocks of a background, 90 and 40 high, in two of the three columns (90 high).
+        // "Four": two whole blocks with an outline, 90 and 40 high, in two of the three columns (90 high).
         let (count, height) = if children == 4 { (2, 40.0) } else { (children, if children == 2 { 30.0 } else { 20.0 }) };
         for index in 0..count {
             let mut child = static_block(0.0, height);
             child.layout.width = Length::Auto;
             child.layout.margin.bottom = Length::Points(10.0);
             if children == 4 {
-                child.rgba = 0x8080_80ff;
+                // Outlined, so kept whole (step 2c splits a box with a background).
+                child.outline = true;
                 child.layout.height = Length::Points(if index == 0 { 90.0 } else { 40.0 });
             }
             operations.push(insert(Some(1), child));
@@ -12398,8 +12436,8 @@ fn column_rules_follow_the_columns_layout_filled() {
         for &(margin, left, height) in &children {
             let mut child = static_block(0.0, height);
             child.layout.width = Length::Auto;
-            // Painted, so kept whole: the columns would cut an empty block (step 2a).
-            child.rgba = 0x8080_80ff;
+            // Outlined, so kept whole: the columns would cut an empty block (step 2a), one with a background too (2c).
+            child.outline = true;
             child.layout.margin.left = Length::Points(margin);
             if left != 0.0 {
                 child.layout.position = Position::Relative;
@@ -12559,11 +12597,12 @@ fn blocks_are_split_between_columns_as_edge_splits_them() {
     }
 }
 
-/// Step 2a keeps whole a box that paints something of its own (its fragments would each need their background, step
-/// 2c), and lays the columns out again when it starts or stops: a block of three 30 high blocks, then one 30 high, in
-/// three columns is split while transparent (40 high), whole with a background (90 high), split again without.
+/// The columns keep whole a box with an outline (drawn once, not in each fragment; steps 2a and 2c) and lay out again
+/// when it gains or loses one: a block of three 30 high blocks, then one 30 high, in three columns is split while
+/// transparent (40 high), split with a background (drawn in each of its three fragments, step 2c), whole with an
+/// outline (90 high), split again without.
 #[test]
-fn a_painted_block_stays_whole_and_its_paint_lays_columns_out_again() {
+fn an_outlined_block_stays_whole_and_its_outline_lays_columns_out_again() {
     use crate::flex::Multicol;
     let (mut document, _) = document();
     let mut root = sized(1000.0, 600.0);
@@ -12585,16 +12624,33 @@ fn a_painted_block_stays_whole_and_its_paint_lays_columns_out_again() {
     operations.push(insert(Some(1), last));
     let ids = apply(&mut document, &operations, "");
     assert_eq!(rects_of(&document, &ids)[1].3, 40.0);
-    let style = |rgba: u32| Style { rgba, ..Style::default() };
-    for (rgba, height, outer_rect) in [
-        (0x3366_99ff, 90.0, (0.0, 0.0, 92.0, 90.0)),
-        (0x0000_0000, 40.0, (0.0, 0.0, 300.0, 40.0)),
-        (0x0000_0001, 90.0, (0.0, 0.0, 92.0, 90.0)),
+    // The background and the outline go under one mask.
+    let style = |rgba: u32, outline: bool| Style { rgba, outline, ..Style::default() };
+    for (rgba, outline, height, outer_rect) in [
+        (0x3366_99ff, false, 40.0, (0.0, 0.0, 300.0, 40.0)),
+        (0x0000_0000, true, 90.0, (0.0, 0.0, 92.0, 90.0)),
+        (0x0000_0000, false, 40.0, (0.0, 0.0, 300.0, 40.0)),
+        (0x3366_99ff, true, 90.0, (0.0, 0.0, 92.0, 90.0)),
     ] {
-        apply(&mut document, &[patch(ids[2], fields::RGBA, style(rgba))], "");
+        apply(&mut document, &[patch(ids[2], fields::RGBA, style(rgba, outline))], "");
         let rects = rects_of(&document, &ids);
-        assert_eq!(rects[1].3, height, "{rgba:#x}");
-        assert_eq!(rects[2], outer_rect, "{rgba:#x}");
+        assert_eq!(rects[1].3, height, "{rgba:#x} {outline}");
+        assert_eq!(rects[2], outer_rect, "{rgba:#x} {outline}");
+        let fills: Vec<(f64, f64, f64, f64)> = document
+            .display_list()
+            .commands
+            .iter()
+            .filter_map(|command| match *command {
+                PaintCommand::Fill { node, rect, .. } if node == ids[2] => Some((rect.x, rect.y, rect.width, rect.height)),
+                _ => None,
+            })
+            .collect();
+        let expected: &[(f64, f64, f64, f64)] = match (rgba != 0, outline) {
+            (false, _) => &[],
+            (true, false) => &[(0.0, 0.0, 92.0, 40.0), (104.0, 0.0, 92.0, 40.0), (208.0, 0.0, 92.0, 10.0)],
+            (true, true) => &[(0.0, 0.0, 92.0, 90.0)],
+        };
+        assert_eq!(fills, expected, "{rgba:#x} {outline}");
     }
 }
 
@@ -13097,6 +13153,314 @@ fn spanners_cut_the_column_rules_into_rows() {
     assert_eq!(rules, [(97.0, 0.0, 2.0, 40.0), (201.0, 0.0, 2.0, 40.0), (97.0, 90.0, 2.0, 20.0), (201.0, 90.0, 2.0, 20.0)]);
 }
 
+/// Multicol step 2c: a box with a background, a border or padding is split between columns as Edge 158 splits it
+/// (probed 2026-11-25 with `getClientRects`, 300 wide, 12 apart), its border and padding sliced at the breaks: the
+/// block-start ones in its first fragment, the block-end ones in its last (`box-decoration-break: slice`), and the
+/// display list fills and borders each fragment. Six 20 px lines in a box with a border of 2 and padding of 3, three
+/// columns: 45 high, two lines in each, at 5 in the first and at the top of the others; four blocks 30 high in such a
+/// box: 43.34 high (130 / 3), the second and third cut; an empty block 90 high with a border of 5, two columns: 50 and
+/// 50; two blocks 40 high then padding of 30 below them, two columns: 55, the padding in the second; a box with a
+/// border of 4 around a block 20 high, a box with a border of 2 and padding of 3 around three blocks 25 high, and a
+/// block 20 high: each box in three fragments, the inner one 20.34, 44.34 and 20.31 high; two blocks 30 high in a box
+/// with a bottom border of 10, `column-fill: auto` 60 high: the second block goes on to the second column with the
+/// border (a break before it is a last resort); a box 10 below the top with a top border of 6 and padding of 4 around
+/// a block 8 below it: its first fragment from 10, 54 high.
+#[test]
+fn decorated_boxes_are_split_between_columns_as_edge_splits_them() {
+    use crate::flex::{Multicol, multicol_flags};
+    const GRAY: u32 = 0xcccc_ccff;
+    type Boxes = Vec<(f64, f64, f64, f64)>;
+    let fills_of = |document: &UiDocument, node: NodeId| -> Boxes {
+        document
+            .display_list()
+            .commands
+            .iter()
+            .filter_map(|command| match *command {
+                PaintCommand::Fill { node: of, rect, .. } if of == node => Some((rect.x, rect.y, rect.width, rect.height)),
+                _ => None,
+            })
+            .collect()
+    };
+    // Each border's top and bottom widths, and that it is drawn around its fill.
+    let borders_of = |document: &UiDocument, node: NodeId| -> Vec<(f64, f64)> {
+        let fills = fills_of(document, node);
+        document
+            .display_list()
+            .commands
+            .iter()
+            .filter_map(|command| match *command {
+                PaintCommand::Border { node: of, rect, widths, .. } if of == node => {
+                    assert!(fills.contains(&(rect.x, rect.y, rect.width, rect.height)), "{rect:?}");
+                    Some((widths.top, widths.bottom))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let root = || {
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        root
+    };
+    let container = |count: u32| {
+        let mut container = static_block(300.0, 0.0);
+        container.layout.height = Length::Auto;
+        container.layout.column_gap = Length::Points(12.0);
+        container.multicol = Some(Multicol { count, ..Multicol::default() });
+        container
+    };
+    let block = |height: Option<f64>| {
+        let mut block = static_block(0.0, height.unwrap_or(0.0));
+        block.layout.width = Length::Auto;
+        if height.is_none() {
+            block.layout.height = Length::Auto;
+        }
+        block
+    };
+    let decorated = |mut style: Style, border: Edges, padding: EdgeLengths| {
+        (style.layout.border, style.layout.padding) = (border, padding);
+        (style.rgba, style.border_rgba) = (GRAY, INK);
+        // Edge's, as probed.
+        style.layout.box_sizing = BoxSizing::ContentBox;
+        style
+    };
+    let none = padding(Length::Points(0.0));
+    let only = |top: f64, bottom: f64| Edges { top, bottom, ..Edges::default() };
+
+    // Lines.
+    let (mut page, font) = document();
+    let mut text = String::new();
+    let (paragraph, leaf) = column_paragraph(font, &mut text, 6);
+    let paragraph = decorated(paragraph, Edges::all(2.0), padding(Length::Points(3.0)));
+    let operations = [insert(None, root()), insert(Some(0), container(3)), insert(Some(1), paragraph), insert(Some(2), leaf)];
+    let ids = apply(&mut page, &operations, &text);
+    let rects = rects_of(&page, &ids);
+    assert_eq!((rects[1].3, rects[2]), (45.0, (0.0, 0.0, 300.0, 45.0)), "lines");
+    let lines = [(5.0, 5.0), (5.0, 25.0), (109.0, 0.0), (109.0, 20.0), (213.0, 0.0), (213.0, 20.0)];
+    assert_eq!(drawn_lines(&page, ids[3]), lines);
+    assert_eq!(fills_of(&page, ids[2]), [(0.0, 0.0, 92.0, 45.0), (104.0, 0.0, 92.0, 45.0), (208.0, 0.0, 92.0, 45.0)]);
+    assert_eq!(borders_of(&page, ids[2]), [(2.0, 0.0), (0.0, 0.0), (0.0, 2.0)]);
+
+    // Blocks.
+    let (mut page, _) = document();
+    let mut operations = vec![insert(None, root()), insert(Some(0), container(3))];
+    operations.push(insert(Some(1), decorated(block(None), Edges::all(2.0), padding(Length::Points(3.0)))));
+    operations.extend((0..4).map(|_| insert(Some(2), block(Some(30.0)))));
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    let height = 43.343_75;
+    assert_eq!((rects[1].3, rects[2]), (height, (0.0, 0.0, 300.0, height)), "blocks");
+    let children = [(5.0, 5.0, 82.0, 30.0), (5.0, 0.0, 186.0, height), (109.0, 0.0, 186.0, height), (213.0, 8.3125, 82.0, 30.0)];
+    assert_eq!(rects[3..], children);
+    assert_eq!(fills_of(&page, ids[2]), [(0.0, 0.0, 92.0, height), (104.0, 0.0, 92.0, height), (208.0, 0.0, 92.0, 43.3125)]);
+    assert_eq!(borders_of(&page, ids[2]), [(2.0, 0.0), (0.0, 0.0), (0.0, 2.0)]);
+
+    // An empty block.
+    let (mut page, _) = document();
+    let empty = decorated(block(Some(90.0)), Edges::all(5.0), none);
+    let ids = apply(&mut page, &[insert(None, root()), insert(Some(0), container(2)), insert(Some(1), empty)], "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!((rects[1].3, rects[2]), (50.0, (0.0, 0.0, 300.0, 50.0)), "empty");
+    assert_eq!(fills_of(&page, ids[2]), [(0.0, 0.0, 144.0, 50.0), (156.0, 0.0, 144.0, 50.0)]);
+    assert_eq!(borders_of(&page, ids[2]), [(5.0, 0.0), (0.0, 5.0)]);
+
+    // Padding below.
+    let (mut page, _) = document();
+    let below = EdgeLengths { bottom: Length::Points(30.0), ..none };
+    let mut operations = vec![insert(None, root()), insert(Some(0), container(2))];
+    operations.push(insert(Some(1), decorated(block(None), Edges::default(), below)));
+    operations.extend((0..2).map(|_| insert(Some(2), block(Some(40.0)))));
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!((rects[1].3, rects[2], rects[3]), (55.0, (0.0, 0.0, 300.0, 55.0), (0.0, 0.0, 144.0, 40.0)), "padding");
+    assert_eq!(fills_of(&page, ids[2]), [(0.0, 0.0, 144.0, 55.0), (156.0, 0.0, 144.0, 55.0)]);
+    assert!(borders_of(&page, ids[2]).is_empty());
+
+    // Nested boxes.
+    let (mut page, _) = document();
+    let mut operations = vec![insert(None, root()), insert(Some(0), container(3))];
+    operations.push(insert(Some(1), decorated(block(None), Edges::all(4.0), none)));
+    operations.push(insert(Some(2), block(Some(20.0))));
+    operations.push(insert(Some(2), decorated(block(None), Edges::all(2.0), padding(Length::Points(3.0)))));
+    operations.extend((0..3).map(|_| insert(Some(4), block(Some(25.0)))));
+    operations.push(insert(Some(2), block(Some(20.0))));
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    let height = 44.343_75;
+    assert_eq!((rects[1].3, rects[8]), (height, (212.0, 20.3125, 84.0, 20.0)), "nested");
+    assert_eq!(fills_of(&page, ids[2]), [(0.0, 0.0, 92.0, height), (104.0, 0.0, 92.0, height), (208.0, 0.0, 92.0, 44.3125)]);
+    assert_eq!(fills_of(&page, ids[4]), [(4.0, 24.0, 84.0, 20.343_75), (108.0, 0.0, 84.0, height), (212.0, 0.0, 84.0, 20.3125)]);
+    assert_eq!(borders_of(&page, ids[4]), [(2.0, 0.0), (0.0, 0.0), (0.0, 2.0)]);
+
+    // A bottom border that does not fit after the last block, `column-fill: auto`.
+    let (mut page, _) = document();
+    let mut auto = container(2);
+    auto.layout.height = Length::Points(60.0);
+    auto.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    let mut operations = vec![insert(None, root()), insert(Some(0), auto)];
+    operations.push(insert(Some(1), decorated(block(None), only(0.0, 10.0), none)));
+    operations.extend((0..2).map(|_| insert(Some(2), block(Some(30.0)))));
+    operations.push(insert(Some(1), block(Some(10.0))));
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!((rects[4], rects[5]), ((156.0, 0.0, 144.0, 30.0), (156.0, 40.0, 144.0, 10.0)), "bottom border");
+    assert_eq!(fills_of(&page, ids[2]), [(0.0, 0.0, 144.0, 60.0), (156.0, 0.0, 144.0, 40.0)]);
+    assert_eq!(borders_of(&page, ids[2]), [(0.0, 0.0), (0.0, 10.0)]);
+
+    // A top border and padding, under a margin.
+    let (mut page, _) = document();
+    let mut boxed = decorated(block(None), only(6.0, 0.0), EdgeLengths { top: Length::Points(4.0), ..none });
+    boxed.layout.margin.top = Length::Points(10.0);
+    let mut first = block(Some(50.0));
+    first.layout.margin.top = Length::Points(8.0);
+    let operations = [
+        insert(None, root()),
+        insert(Some(0), container(2)),
+        insert(Some(1), boxed),
+        insert(Some(2), first),
+        insert(Some(2), block(Some(50.0))),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!((rects[1].3, rects[4]), (64.0, (156.0, 14.0, 144.0, 50.0)), "top border");
+    assert_eq!(fills_of(&page, ids[2]), [(0.0, 10.0, 144.0, 54.0), (156.0, 0.0, 144.0, 64.0)]);
+    assert_eq!(borders_of(&page, ids[2]), [(6.0, 0.0), (0.0, 0.0)]);
+}
+
+/// The fills the display list draws for `node`.
+fn fills_of_node(document: &UiDocument, node: NodeId) -> Vec<(f64, f64, f64, f64)> {
+    document
+        .display_list()
+        .commands
+        .iter()
+        .filter_map(|command| match *command {
+            PaintCommand::Fill { node: of, rect, .. } if of == node => Some((rect.x, rect.y, rect.width, rect.height)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An empty block `height` high (an automatic one with `None`), auto wide, in flow.
+fn column_block(height: Option<f64>) -> Style {
+    let mut block = static_block(0.0, height.unwrap_or(0.0));
+    block.layout.width = Length::Auto;
+    if height.is_none() {
+        block.layout.height = Length::Auto;
+    }
+    block
+}
+
+/// A container 300 wide of `count` columns 12 apart, its height automatic.
+fn columns_of_count(count: u32) -> Style {
+    let mut container = static_block(300.0, 0.0);
+    container.layout.height = Length::Auto;
+    container.layout.column_gap = Length::Points(12.0);
+    container.multicol = Some(crate::flex::Multicol { count, ..crate::flex::Multicol::default() });
+    container
+}
+
+/// Audit of multicol step 2c, C2: a box is painted with its own fragments only. An empty record's layout identity
+/// starts where the list of children ends, and so did the next one the columns gave a cut box: a red block 10 high
+/// after an empty block cut in two was filled with that block's two fragments, outside the container. In two columns:
+/// that case, a split box with a border before the red block, and the case again after an incremental layout of the
+/// same era (the cut block made 4 high, so that the red one is cut instead). Each fails without the entry
+/// `place_pieces` puts first.
+#[test]
+fn fragments_belong_to_their_own_box_only() {
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let painted = |mut style: Style, rgba: u32| {
+        style.rgba = rgba;
+        style
+    };
+    // A cut empty block, then the red one.
+    let (mut page, _) = document();
+    let operations = [
+        insert(None, root),
+        insert(Some(0), columns_of_count(2)),
+        insert(Some(1), painted(column_block(Some(100.0)), 0xcccc_ccff)),
+        insert(Some(1), painted(column_block(Some(10.0)), 0xff00_00ff)),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!(fills_of_node(&page, ids[3]), [rects[3]], "after a cut block");
+    assert_eq!(fills_of_node(&page, ids[2]).len(), 2);
+    // The same era, laid out again: the first block whole, the red one cut.
+    let era = page.engine.era();
+    let mut shorter = painted(column_block(Some(4.0)), 0xcccc_ccff);
+    shorter.layout.height = Length::Points(4.0);
+    apply(&mut page, &[patch(ids[2], fields::HEIGHT, shorter)], "");
+    assert_eq!(page.engine.era(), era);
+    let rects = rects_of(&page, &ids);
+    assert_eq!(fills_of_node(&page, ids[2]), [rects[2]], "after an incremental layout");
+    // A split box with a border, then the red block.
+    let (mut page, _) = document();
+    let mut boxed = painted(column_block(None), 0xcccc_ccff);
+    (boxed.layout.border, boxed.border_rgba) = (Edges::all(2.0), INK);
+    let operations = [
+        insert(None, root),
+        insert(Some(0), columns_of_count(2)),
+        insert(Some(1), boxed),
+        insert(Some(2), column_block(Some(40.0))),
+        insert(Some(2), column_block(Some(40.0))),
+        insert(Some(1), painted(column_block(Some(10.0)), 0xff00_00ff)),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!(fills_of_node(&page, ids[5]), [rects[5]], "after a split box");
+}
+
+/// Audit of multicol step 2c, C3: past the display list's budget of fragments (four for each node and 256), a box is
+/// drawn once over the union of its fragments, not left out. A container of ten columns 10 high, filled in turn,
+/// holds 300 grey blocks 100 high, each cut into ten (3 000 fragments, past the budget of the 303 nodes), then a red
+/// block 100 high with a border of 3, cut into ten too: past the budget, it is filled and bordered once, over its box. A box with more fragments than the whole budget is drawn once too.
+#[test]
+fn past_the_fragment_budget_a_box_is_drawn_once_over_its_union() {
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut sequential = columns_of_count(10);
+    sequential.layout.height = Length::Points(10.0);
+    let multicol = crate::flex::Multicol { count: 10, flags: crate::flex::multicol_flags::FILL_AUTO, ..crate::flex::Multicol::default() };
+    sequential.multicol = Some(multicol);
+    let mut red = column_block(Some(100.0));
+    (red.rgba, red.border_rgba, red.layout.border) = (0xff00_00ff, INK, Edges::all(3.0));
+    let (mut page, _) = document();
+    let mut operations = vec![insert(None, root), insert(Some(0), sequential)];
+    for _ in 0..300 {
+        let mut grey = column_block(Some(100.0));
+        grey.rgba = 0xcccc_ccff;
+        operations.push(insert(Some(1), grey));
+    }
+    operations.push(insert(Some(1), red));
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    let budget = 4 * operations.len() + 256;
+    let grey: usize = ids[2..302].iter().map(|&id| fills_of_node(&page, id).len()).sum();
+    assert!(grey > budget && grey <= budget + 300, "{grey} grey fills, budget {budget}");
+    let red = ids[ids.len() - 1];
+    assert_eq!(fills_of_node(&page, red), [rects[rects.len() - 1]]);
+    let borders = page
+        .display_list()
+        .commands
+        .iter()
+        .filter(|command| {
+            matches!(command, PaintCommand::Border { node, widths, .. } if *node == red && widths.top == 3.0 && widths.bottom == 3.0)
+        })
+        .count();
+    assert_eq!(borders, 1);
+    // One block with more fragments than the budget: once.
+    let mut root = sized(1024.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut hostile = columns_of_count(crate::flex::Multicol::MAX_COUNT);
+    hostile.layout.width = Length::Points(1024.0);
+    hostile.layout.column_gap = Length::Points(0.0);
+    let mut grey = column_block(Some(1e4));
+    grey.rgba = 0xcccc_ccff;
+    let (mut page, _) = document();
+    let ids = apply(&mut page, &[insert(None, root), insert(Some(0), hostile), insert(Some(1), grey)], "");
+    assert_eq!(fills_of_node(&page, ids[2]), [rects_of(&page, &ids)[2]]);
+}
+
 /// To do 0j (Edge 158, WPT css-tables `col-definite-size-001`): an automatic table drops the columns past its last cell
 /// that have neither a width nor a percentage, as Blink trims its mergeable columns: four columns `calc(100px + 1%)`
 /// (a column takes such a `calc()` as `auto`) over two cells space only two columns, and the dropped columns' boxes
@@ -13313,6 +13677,171 @@ fn saturated_lengths_lay_out_instead_of_refusing_the_batch() {
     assert_eq!(rects[4].2, crate::flex::LAYOUT_UNIT_MAX);
 }
 
+/// Z0 (the verifier of 2026-11-25, critical; on main since 86db62f): content taller than the core's coordinates in
+/// columns ends in bounded time, laid out or refused with `GeometryLimit`, in a debug build as in release. Three
+/// bordered blocks 3e17 px high in two columns (64ths past `u64`: the balancing search went on forever in release, and
+/// overflowed in debug), 2.88e17 in three, 1e300 and `f64::MAX` in two (past `f32`'s range, infinite to the columns'
+/// part sizes); a table of three rows 1e300 high and a flex row of items 1e300 wide spread apart (their 64ths summed
+/// past `i64`); and two lines in three columns, one raised by `vertical-align: 1e39px`.
+#[test]
+fn z0_content_past_the_core_s_coordinates_ends_in_bounded_time() {
+    use crate::flex::{Multicol, VerticalAlign};
+    use crate::retained::Strut;
+    let ended = |result: Result<crate::retained::BatchResult, RetainedError>, document: &UiDocument, label: &str| match result {
+        Ok(result) => {
+            let ids: Vec<NodeId> = result.inserted_ids.into_iter().flatten().collect();
+            let rects = rects_of(document, &ids);
+            assert!(rects.iter().all(|r| [r.0, r.1, r.2, r.3].iter().all(|value| value.is_finite())), "{label}");
+        }
+        Err(error) => assert_eq!(error, RetainedError::GeometryLimit, "{label}"),
+    };
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    for (height, count) in [(3e17, 2u32), (2.88e17, 3), (1e300, 2), (f64::MAX, 2), (1e39, 3)] {
+        let (mut document, _) = document();
+        let mut columns = static_block(300.0, 0.0);
+        columns.layout.height = Length::Auto;
+        columns.multicol = Some(Multicol { count, ..Multicol::default() });
+        let mut operations = vec![insert(None, root), insert(Some(0), columns)];
+        for _ in 0..3 {
+            let mut block = static_block(0.0, height);
+            block.layout.width = Length::Auto;
+            (block.layout.border, block.border_rgba) = (edges(1.0), INK);
+            operations.push(insert(Some(1), block));
+        }
+        let started = std::time::Instant::now();
+        let revision = document.document_revision();
+        let result = document.apply_batch_text(revision, &operations, "", Some(&mut Host));
+        assert!(started.elapsed().as_secs() < 5, "{height} in {count}: {:?}", started.elapsed());
+        ended(result, &document, &format!("{height} in {count}"));
+    }
+    // A table of three rows 1e300 high, and one 1e300 wide of three cells as wide; a flex row of three items 1e300
+    // wide spread apart, and one 1e300 wide spreading three items 10 px wide (its free space past `i64` in 64ths).
+    for case in ["table", "wide table", "flex", "wide flex"] {
+        let (mut document, _) = document();
+        let mut operations = vec![insert(None, root)];
+        let mut container = static_block(300.0, 0.0);
+        container.layout.height = Length::Auto;
+        let wide = case.starts_with("wide");
+        if wide {
+            container.layout.width = Length::Points(1e300);
+        }
+        if case.ends_with("table") {
+            container.layout.display = Display::Table;
+            operations.push(insert(Some(0), container));
+            for _ in 0..if wide { 1 } else { 3 } {
+                let mut row = sized(0.0, if wide { 10.0 } else { 1e300 });
+                (row.layout.display, row.layout.width) = (Display::TableRow, Length::Auto);
+                let at = operations.len();
+                operations.push(insert(Some(1), row));
+                for _ in 0..if wide { 3 } else { 1 } {
+                    let mut cell = sized(if wide { 1e300 } else { 10.0 }, 10.0);
+                    cell.layout.display = Display::TableCell;
+                    operations.push(insert(Some(at), cell));
+                }
+            }
+        } else {
+            container.layout.display = Display::Flex;
+            container.layout.justify_content = crate::flex::JustifyContent::SpaceBetween;
+            operations.push(insert(Some(0), container));
+            for _ in 0..3 {
+                operations.push(insert(Some(1), sized(if wide { 10.0 } else { 1e300 }, 10.0)));
+            }
+        }
+        let started = std::time::Instant::now();
+        let revision = document.document_revision();
+        let result = document.apply_batch_text(revision, &operations, "", Some(&mut Host));
+        assert!(started.elapsed().as_secs() < 5, "{case}: {:?}", started.elapsed());
+        ended(result, &document, case);
+    }
+    // Two lines in three columns, one raised 1e39 px (past `f32`'s range).
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut columns = static_block(300.0, 0.0);
+    columns.layout.height = Length::Auto;
+    columns.multicol = Some(Multicol { count: 3, ..Multicol::default() });
+    let (paragraph, mut leaf) = column_paragraph(font, &mut text, 2);
+    leaf.layout.vertical_align = VerticalAlign::Length(1e39);
+    let mut strutted = paragraph;
+    strutted.strut = Some(Strut { font, style: SET });
+    let operations = [insert(None, root), insert(Some(0), columns), insert(Some(1), strutted), insert(Some(2), leaf)];
+    let started = std::time::Instant::now();
+    let revision = document.document_revision();
+    let result = document.apply_batch_text(revision, &operations, &text, Some(&mut Host));
+    assert!(started.elapsed().as_secs() < 5, "vertical-align: {:?}", started.elapsed());
+    ended(result, &document, "vertical-align");
+}
+
+/// Z0, seeded: 300 documents of columns (two to 65 535), tables and flex rows whose boxes are drawn from 1 px to
+/// `f64::MAX` high and wide, borders and padding among them, all end in bounded time, laid out with finite boxes or
+/// refused with `GeometryLimit`.
+#[test]
+fn z0_seeded_huge_sizes_end_in_bounded_time() {
+    use crate::flex::Multicol;
+    let mut random = crate::flex::tests::Seeded(0x5a30);
+    let huge = |random: &mut crate::flex::tests::Seeded| -> f64 {
+        match random.next(0, 6) {
+            0 => random.next(1, 200) as f64,
+            1 => 10f64.powi(random.next(9, 40) as i32),
+            2 => 10f64.powi(random.next(40, 308) as i32),
+            3 => f64::MAX,
+            4 => 2.88e17,
+            _ => (1u64 << random.next(30, 63)) as f64,
+        }
+    };
+    let started = std::time::Instant::now();
+    for case in 0..300 {
+        let (mut document, _) = document();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = static_block(300.0, 0.0);
+        container.layout.height = Length::Auto;
+        let kind = random.next(0, 3);
+        match kind {
+            0 => {
+                let count = [2, 3, 7, Multicol::MAX_COUNT][random.next(0, 4) as usize];
+                container.multicol = Some(Multicol { count, ..Multicol::default() });
+            }
+            1 => container.layout.display = Display::Table,
+            _ => {
+                container.layout.display = Display::Flex;
+                container.layout.justify_content = crate::flex::JustifyContent::SpaceAround;
+            }
+        }
+        let mut operations = vec![insert(None, root), insert(Some(0), container)];
+        for _ in 0..random.next(1, 8) {
+            let mut child = static_block(0.0, huge(&mut random));
+            child.layout.width = if kind == 2 { Length::Points(huge(&mut random)) } else { Length::Auto };
+            if random.next(0, 2) == 0 {
+                (child.layout.border, child.border_rgba) = (edges(1.0), INK);
+                child.layout.padding = padding(Length::Points(2.0));
+            }
+            if kind == 1 {
+                child.layout.display = Display::TableRow;
+                let at = operations.len();
+                operations.push(insert(Some(1), child));
+                let mut cell = sized(10.0, huge(&mut random));
+                cell.layout.display = Display::TableCell;
+                operations.push(insert(Some(at), cell));
+            } else {
+                operations.push(insert(Some(1), child));
+            }
+        }
+        let revision = document.document_revision();
+        match document.apply_batch_text(revision, &operations, "", Some(&mut Host)) {
+            Ok(result) => {
+                let ids: Vec<NodeId> = result.inserted_ids.into_iter().flatten().collect();
+                let rects = rects_of(&document, &ids);
+                assert!(rects.iter().all(|r| [r.0, r.1, r.2, r.3].iter().all(|value| value.is_finite())), "case {case}");
+            }
+            Err(error) => assert!(
+                matches!(error, RetainedError::GeometryLimit | RetainedError::WorkLimit),
+                "case {case}: {error:?}"
+            ),
+        }
+        assert!(started.elapsed().as_secs() < 30, "case {case}: {:?}", started.elapsed());
+    }
+}
 /// The column rules the display list draws for `node`: (x, y, width, height).
 fn rules_of(document: &UiDocument, node: NodeId) -> Vec<(f64, f64, f64, f64)> {
     document
@@ -13660,5 +14189,130 @@ fn rows_left_open_by_a_failed_pass_are_dropped() {
         assert_eq!(rows.len(), 4, "round {round}: {rows:?}");
         assert!(rows[0].1 < rows[2].0, "round {round}: T's rules cut at its spanner: {rows:?}");
         assert_eq!(rules_of(&page, s), PROBED_RULES, "round {round}");
+    }
+}
+
+/// The verification of e7b8b37, R1: content past the core's coordinates in one column but not in its columns is laid
+/// out, as before Z0's guard (it searched no column for such content, and refused the batch). Two bordered blocks 6e8
+/// px high in two columns, three of 4e8 in three, 9 000 of 2e5 in 65 535, two of 5.1e8 in two, an empty block 1.5e9 high
+/// in two (cut: 7.5e8 a column) and one 1e10 high in 65 535: each laid out, its columns within the coordinates.
+#[test]
+fn content_past_the_coordinates_in_one_column_is_shared_out() {
+    use crate::flex::Multicol;
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    for (count, children, height, bordered) in [
+        (2u32, 2usize, 6e8, true),
+        (3, 3, 4e8, true),
+        (Multicol::MAX_COUNT, 9_000, 2e5, true),
+        (2, 2, 5.1e8, true),
+        (2, 1, 1.5e9, false),
+        (Multicol::MAX_COUNT, 1, 1e10, false),
+    ] {
+        let (mut document, _) = document();
+        let mut container = static_block(300.0, 0.0);
+        container.layout.height = Length::Auto;
+        container.layout.column_gap = Length::Points(0.0);
+        container.multicol = Some(Multicol { count, ..Multicol::default() });
+        let mut operations = vec![insert(None, root), insert(Some(0), container)];
+        for _ in 0..children {
+            let mut block = static_block(0.0, height);
+            block.layout.width = Length::Auto;
+            if bordered {
+                (block.layout.border, block.border_rgba) = (edges(1.0), INK);
+            }
+            operations.push(insert(Some(1), block));
+        }
+        let label = format!("{children} of {height} in {count}");
+        let revision = document.document_revision();
+        let result = document.apply_batch_text(revision, &operations, "", Some(&mut Host));
+        let ids: Vec<NodeId> = result.unwrap_or_else(|error| panic!("{label}: {error:?}")).inserted_ids.into_iter().flatten().collect();
+        let rects = rects_of(&document, &ids);
+        assert!(rects[1].3 <= crate::layout::MAX_COORDINATE, "{label}: {}", rects[1].3);
+        let expected = height * children as f64 / f64::from(count.min(children as u32).max(1));
+        if !bordered {
+            assert!((rects[1].3 - height / f64::from(count)).abs() < 1.0, "{label}: {}", rects[1].3);
+        } else {
+            // Since multicol 2c (core-fragments) a decorated block is sliced between columns as Edge does, so fewer blocks
+            // than columns share their height out: at least the whole content over the columns, never a block's whole.
+            let shared = height * children as f64 / f64::from(count.max(1));
+            assert!(rects[1].3 >= shared - 1.0 && rects[1].3 < expected + 64.0, "{label}: {}", rects[1].3);
+        }
+    }
+}
+
+/// The verification of e7b8b37, R2: a table's sums of 64ths saturate instead of overflowing (a panic in a debug build).
+/// A table 1e300 wide, and one 1e18 wide, of three cells 2e17 wide; one 1e300 high of two rows 2e17 high; one 5e17 wide
+/// of four cells of three inline-blocks 1e17 wide: each laid out with finite boxes or refused with `GeometryLimit`.
+#[test]
+fn a_table_s_sums_of_64ths_saturate() {
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let cell = |width: f64, height: f64| {
+        let mut cell = sized(width, height);
+        cell.layout.display = Display::TableCell;
+        cell
+    };
+    let row = |height: f64| {
+        let mut row = sized(0.0, height);
+        (row.layout.display, row.layout.width) = (Display::TableRow, Length::Auto);
+        if height == 0.0 {
+            row.layout.height = Length::Auto;
+        }
+        row
+    };
+    for case in ["1e300 wide", "1e18 wide", "1e300 high", "inline-blocks"] {
+        let (mut document, _) = document();
+        let mut table = static_block(0.0, 0.0);
+        table.layout.display = Display::Table;
+        (table.layout.width, table.layout.height) = (Length::Auto, Length::Auto);
+        let mut operations = vec![insert(None, root)];
+        match case {
+            "1e300 wide" | "1e18 wide" => {
+                table.layout.width = Length::Points(if case == "1e300 wide" { 1e300 } else { 1e18 });
+                operations.push(insert(Some(0), table));
+                operations.push(insert(Some(1), row(0.0)));
+                for _ in 0..3 {
+                    operations.push(insert(Some(2), cell(2e17, 10.0)));
+                }
+            }
+            "1e300 high" => {
+                table.layout.height = Length::Points(1e300);
+                operations.push(insert(Some(0), table));
+                for _ in 0..2 {
+                    let at = operations.len();
+                    operations.push(insert(Some(1), row(2e17)));
+                    operations.push(insert(Some(at), cell(10.0, 10.0)));
+                }
+            }
+            _ => {
+                table.layout.width = Length::Points(5e17);
+                operations.push(insert(Some(0), table));
+                operations.push(insert(Some(1), row(0.0)));
+                for _ in 0..4 {
+                    let at = operations.len();
+                    let mut auto = cell(0.0, 10.0);
+                    auto.layout.width = Length::Auto;
+                    operations.push(insert(Some(2), auto));
+                    for _ in 0..3 {
+                        let mut inline_block = sized(1e17, 10.0);
+                        (inline_block.layout.display, inline_block.layout.inline) = (Display::FlowRoot, true);
+                        operations.push(insert(Some(at), inline_block));
+                    }
+                }
+            }
+        }
+        let started = std::time::Instant::now();
+        let revision = document.document_revision();
+        let result = document.apply_batch_text(revision, &operations, "", Some(&mut Host));
+        assert!(started.elapsed().as_secs() < 5, "{case}: {:?}", started.elapsed());
+        match result {
+            Ok(result) => {
+                let ids: Vec<NodeId> = result.inserted_ids.into_iter().flatten().collect();
+                let rects = rects_of(&document, &ids);
+                assert!(rects.iter().all(|r| [r.0, r.1, r.2, r.3].iter().all(|value| value.is_finite())), "{case}");
+            }
+            Err(error) => assert_eq!(error, RetainedError::GeometryLimit, "{case}"),
+        }
     }
 }

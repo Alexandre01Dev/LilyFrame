@@ -90,6 +90,13 @@ void lfjs_free(lfjs *js);
  * in the environment (same text) may only narrow the host's declaration (it never adds; the host's "off" stands).
  * net: fetch, XMLHttpRequest and WebSocket to http(s)/ws(s) origins other than the page's own, over the system's HTTP
  * stack (WinHTTP; NSURLSession behind the net-apple feature, macOS refusing the network meanwhile), its TLS; the allow list stands in for CORS; no cookies.
+ * storage: IndexedDB (src/idb). {"storage": {"app": "<the application's name or folder>", "quota": <bytes>}} keeps
+ * it in the application's data folder (<LILYFRAME_DATA or %LOCALAPPDATA%\LilyFrame>/<app>-<hash>/IndexedDB);
+ * {"dir": "<absolute folder>"} in that folder; {"memory": true, "app": ...} in the process only, shared by that
+ * application's worlds; {"memory": true} or "capability storage" alone in the process only, the world's own.
+ * Each origin a folder under it (marked with its owner: a folder of another is refused); the quota is per origin
+ * (512 MB by default), the origin being the address the host loaded, never chosen by the page. Not granted, or
+ * malformed: the page's indexedDB.open throws SecurityError, as a browser's with storage blocked.
  */
 int lfjs_set_capabilities(lfjs *js, const char *text, size_t length);
 /*
@@ -150,6 +157,13 @@ int lfjs_load_bytecode(lfjs *js, const uint8_t *data, size_t length);
 int lfjs_load_bytecode_file(lfjs *js, const char *path);
 /* Runs an envelope's script now. */
 int lfjs_run_bytecode(lfjs *js, const uint8_t *data, size_t length);
+/* A host's build of a site's script (no capability: nothing of the content is read): the bridge compiles the source
+   itself and keeps its bytecode in the host's sealed code cache, bound to that source, this QuickJS and this build.
+   LFJS_OK, LFJS_EXCEPTION (no compile, or no cache), -1 (V8: none). */
+int lfjs_cache_script(lfjs *js, const char *code, size_t length, const char *filename, int module);
+/* Gives the world what lfjs_cache_script kept for this very source (the host's own path: the bytecode bound to the
+   source by its keyed digest). 1 given, 0 none (the source is compiled), LFJS_BAD_BYTECODE refused, -1 (V8: none). */
+int lfjs_give_cached_script(lfjs *js, const char *code, size_t length, int module);
 /* How many of the world's evaluations ran bytecode instead of their source. */
 uint32_t lfjs_bytecode_hits(lfjs *js);
 
