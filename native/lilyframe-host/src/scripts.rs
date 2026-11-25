@@ -310,13 +310,11 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         }
         "script.load" => {
             let src = arg.trim_matches('"');
-            let known = data
-                .sources
-                .get(src)
-                .or_else(|| data.sources.iter().find(|(k, _)| src.ends_with(k.as_str())).map(|(_, v)| v))
-                .cloned();
-            if known.is_some() {
-                return known;
+            // A `<script src>` of the page by its `src` as written: read when the page was compiled, the site's own
+            // files only (`live::read_site_file`), or the bundle's text. Nothing for another name that only ends like it
+            // (the audit of 2026-11-25, H2): any other file is found as the site's, by the same rule.
+            if let Some(known) = data.sources.get(src) {
+                return Some(known.clone());
             }
             let root = data.site_root.clone()?;
             let file = crate::files::within_site_granted(&root, src, &granted_fs)?;
