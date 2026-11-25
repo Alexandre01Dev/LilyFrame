@@ -41,6 +41,26 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyMathFont.cs` (OpenType MATH) | `math_font.rs` | ported |
 | `LilyMathOperators.cs`, `.Data.cs` | `math_operators.rs`, `math_operators_data.rs` (generated from the same measurements, `gen-operators.js`) | ported |
 
+## Checked (document ABIs 41 and 43 sent, with the C# host's `lf-lily-hosts-abi43` 007a6bb4)
+
+- Written here first, then the C# (H4: compiler-rs is the implementation, the C# its copy): `values::box_length` /
+  `BoxLength` (calc() of px and % as `UiLength::Calc`, floats; sizes, limits, flex basis, gaps, padding, margins,
+  insets; never text-indent, vertical-align, contain-intrinsic-size; a part a float cannot hold refused),
+  `values::length_parts` / `LengthParts` (shorthands split outside parentheses), `build::text_wrap_of` / `TextWrapOf`
+  (text flags bits 0 to 3; `word-wrap` renamed `overflow-wrap` in `apply`, as one property), `paint::unicode_bidi` /
+  `UnicodeBidiOf` and `finish::inline_box_only` / `InlineBoxOnly` (bits 4 to 6 on an inline box only), Blink 158's bidi
+  rules in `ua.rs` (both sheets the same text), `CssTransform::to_ui` / `ToUi` keeping the identity,
+  `motion::interpolate_transform` / `LilyTransitionRunner.Interpolate` none only between two nones, the outline's
+  `UiPaintFlags::Outline` beside `node.outline`, `states::changes` / `Changes` (paint flags under RGBA, text flags under
+  CONTENT).
+- Against LilyFrameDesktop of 007a6bb4 (`compile_site --like-csharp`): a page of every case (calc() in each property
+  and shorthand, the text flags, every unicode-bidi source, identity transforms, outlines, :hover, :focus, a media
+  query, an animation of scale(1)), bs5-album, bulma-landing, h5up-editorial: NODE, STAT and MDIA identical. agency and
+  bootstrap-cheatsheet: NODE identical, STAT and MDIA differ by FLAGS bit 32 as before (the same report on LilyFrame main
+  against FrogEngine master). `restyle_props`: the case page, bulma, h5up-e and mdl as on main (prop 7, a hidden field's
+  value, on bulma-forum and the two h5up-editorial pages only, as on main).
+- Tests: `tests/abi41_43.rs` (the C# `Abi41And43Tests`, the same cases), `compiler::states::tests`.
+
 ## Checked (at 7cbbc082: MathML Core, document ABI 42)
 
 - MathML Core (lf-lily-mathml 784065a2 to 7cbbc082): `math` and its MathML descendants are MathML boxes
