@@ -337,17 +337,29 @@ fn hostile_math_tables_do_not_break_the_compiler() {
             let at = math + xorshift(&mut state) as usize % length;
             data[at] = xorshift(&mut state) as u8;
         }
-        // One round in four, the file cut inside its MATH table.
+        // One round in four, the MATH table cut: moved to the file's end (its record pointing there) and cut there, so
+        // that the tables after it in the file (cmap, head, hhea) still read and the font still loads.
         if round % 4 == 3 {
-            data.truncate(math + xorshift(&mut state) as usize % length);
+            let cut = data[math..math + xorshift(&mut state) as usize % length].to_vec();
+            let end = data.len() as u32;
+            data.extend_from_slice(&cut);
+            data[record + 8..record + 12].copy_from_slice(&end.to_be_bytes());
+            assert!(MathFont::from_data(data.clone(), 1).is_some(), "round {round}: the font still loads");
         }
         let compiled = compile(&page, with_font_data(data));
-        for node in &compiled.tree.nodes {
-            assert!(node.children.len() <= 1024, "round {round}: a node of {} children", node.children.len());
-            if let Some(math) = node.math.as_deref() {
-                assert!(math.parameters().iter().all(|p| !p.is_nan()), "round {round}: {math:?}");
-            }
+        assert_finite_and_bounded(&compiled, &format!("round {round}"));
+    }
+}
+
+/// No node of more than an assembly's glyphs, nothing infinite or NaN in a layout or a margin.
+fn assert_finite_and_bounded(page: &CompiledPage, what: &str) {
+    for node in &page.tree.nodes {
+        assert!(node.children.len() <= 1024, "{what}: a node of {} children", node.children.len());
+        if let Some(math) = node.math.as_deref() {
+            assert!(math.parameters().iter().all(|p| p.is_finite()), "{what}: {math:?}");
         }
+        let margin = node.style.margin;
+        assert!([margin.left, margin.right].iter().all(|m| m.value.is_finite()), "{what}: margins {margin:?}");
     }
 }
 
@@ -378,7 +390,7 @@ fn giant_targets_stay_within_the_page_budget() {
         return;
     }
     let mut math = String::new();
-    for _ in 0..30 {
+    for _ in 0..100 {
         math += "<msqrt><mspace height=\"10000000px\" width=\"1px\"></mspace></msqrt>";
         math += "<mrow><mo>(</mo><mspace height=\"10000000px\" width=\"1px\"></mspace><mo>)</mo></mrow>";
         math += "<mover><mspace width=\"10000000px\" height=\"1px\"></mspace><mo>→</mo></mover>";
@@ -409,6 +421,42 @@ fn forged_assemblies_stay_within_the_glyph_cap() {
         let page = compile(&fenced_column("(", ")", 2), with_font_data(data));
         assert!(page.tree[id(&page, "open")].children.len() <= 1024);
     }
+    // More non-extenders than an assembly may have glyphs (1,099 and one extender): refused, the largest variant.
+    if let Some(mut data) = cambria_patched(&PAREN_BOTTOM, -2, &1100u16.to_be_bytes()) {
+        let first = data.windows(10).position(|w| w == PAREN_BOTTOM).unwrap();
+        for i in 0..1100 {
+            let record = if i == 1099 { [0x06, 0xC8, 0x09, 0xC4, 0x09, 0xC4, 0x09, 0xC5, 0x00, 0x01] } else { PAREN_BOTTOM };
+            data[first + 10 * i..first + 10 * i + 10].copy_from_slice(&record);
+        }
+        let page = compile(&fenced_column("(", ")", 8), with_font_data(data));
+        assert_eq!(page.tree[id(&page, "open")].children.len(), 1);
+        assert_finite_and_bounded(&page, "non-extenders");
+    }
+    // The parenthesis's assembly offset (its MathGlyphConstruction: offset, 8 variants, the first 4666 of 1898): past the
+    // table (0xFFFF), and aliased onto its own variant records (4).
+    let construction = [0x00, 0x08, 0x12, 0x3A, 0x07, 0x6A];
+    for offset in [0xFFFFu16, 4] {
+        if let Some(data) = cambria_patched(&construction, -2, &offset.to_be_bytes()) {
+            let page = compile(&fenced_column("(", ")", 8), with_font_data(data));
+            assert_finite_and_bounded(&page, &format!("assembly offset {offset}"));
+        }
+    }
+}
+
+#[test]
+fn a_row_of_fences_under_one_tall_space_stays_within_the_page_budget() {
+    // The counter-audit's realistic worst case with Cambria Math: 150 fences stretched to one ten-million-pixel space.
+    if !has_math_font() {
+        return;
+    }
+    let math = format!("<mrow><mspace height=\"10000000px\" width=\"1px\"></mspace>{}</mrow>", "<mo>(</mo>".repeat(150));
+    let start = std::time::Instant::now();
+    let page = compile(&formula(&math), with_math_font_and_widths());
+    let parts = page.tree.nodes.iter().filter(|n| n.name.as_deref() == Some("#part")).count();
+    assert!(parts > 1000 && parts <= 16384, "{parts} glyph boxes");
+    assert!(page.tree.nodes.len() < 35_000, "{} nodes", page.tree.nodes.len());
+    assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+    assert_finite_and_bounded(&page, "150 fences");
 }
 
 #[test]
