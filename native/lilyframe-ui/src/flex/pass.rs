@@ -657,6 +657,10 @@ pub(crate) struct Workspace {
     /// children, in their order) and where each line went: what the painter moves their lines with.
     column_lines: Vec<multicol::ColumnLines>,
     column_shifts: Vec<multicol::LineShift>,
+    /// The rows of columns of containers with spanners (`multicol::ColumnRows`, era-scoped, by their record's
+    /// children, in their order): where the painter draws their rules.
+    column_rows: Vec<multicol::ColumnRows>,
+    row_boxes: Vec<[f64; 3]>,
     /// Containers whose children the last pass walked for a content size (test instrumentation).
     #[cfg(test)]
     content_walks: usize,
@@ -707,6 +711,8 @@ impl Workspace {
         self.line_boxes.clear();
         self.column_lines.clear();
         self.column_shifts.clear();
+        self.column_rows.clear();
+        self.row_boxes.clear();
         let kept = self.compact_measures();
         for slots in &mut self.sources {
             let (measures, measure_count) = if kept {
@@ -784,6 +790,14 @@ impl Workspace {
         let lines = self.column_lines.get(at).filter(|lines| lines.children == children)?;
         let shifts = self.column_shifts.get(lines.start as usize..(lines.start + lines.count) as usize)?;
         Some((lines.frame, shifts))
+    }
+
+    /// The rows of columns of a multi-column container with spanners, by its record's children (its layout identity):
+    /// each row's top from the content box's top, its height and how many columns it fills.
+    pub(crate) fn column_rows(&self, children: u32) -> Option<&[[f64; 3]]> {
+        let at = self.column_rows.partition_point(|rows| rows.children < children);
+        let rows = self.column_rows.get(at).filter(|rows| rows.children == children)?;
+        self.row_boxes.get(rows.start as usize..(rows.start + rows.count) as usize)
     }
 
     /// A record's last baseline (see [`BoxRecord::last`]).
@@ -4982,6 +4996,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let floats_at_entry = self.ws.exclusions.len();
         let lines_at_entry = self.ws.float_lines.len();
         let sets_at_entry = self.ws.line_sets.len();
+        let rows_at_entry = self.ws.column_rows.len();
         self.floats = space;
         let content_left = style.border.left + padding.left;
         // Margin collapsing (CSS 2.1 §8.3.1). A block box in its parent's formatting context shares its top margin
@@ -5183,6 +5198,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 }
                 continue;
             }
+            // A spanner (`column-span: all`) is laid out across the content box, not in a column.
+            let inner_width = if columns.is_some() && self.spanner(child) { available_width } else { inner_width };
             let child_style = self.style(child);
             let child_style = &*child_style;
             let mut child_margin = child_style.margin.resolve(Some(inner_width));
@@ -5679,6 +5696,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         for set in &mut self.ws.line_sets[sets_at_entry..] {
             if set.children == NONE {
                 set.children = children;
+            }
+        }
+        for rows in &mut self.ws.column_rows[rows_at_entry..] {
+            if rows.children == NONE {
+                rows.children = children;
             }
         }
         self.columns_depth -= u32::from(columns.is_some());

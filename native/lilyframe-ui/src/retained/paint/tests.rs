@@ -12932,3 +12932,167 @@ fn moved_lines_are_read_from_the_committed_layouts_era_only() {
     // older era than the workspace, which the filter guards should that change.
     assert_eq!(refused_eras, 0);
 }
+
+/// `column-span: all` (CSS Multi-column 1 §6) as Edge 158 lays it out (probed on 2026-11-25 with `getClientRects`): the
+/// content before and after a spanner makes rows of columns, each balanced on its own; a spanner goes below the row
+/// before it across the content box, its margins its own; `column-fill: auto` fills only the last row, in the height
+/// left. Five cases of three columns 92 wide 12 apart in 300: blocks 20 high (empty, so cut at the columns' ends).
+#[test]
+fn spanners_split_the_columns_into_rows_as_edge_does() {
+    use crate::flex::{Multicol, multicol_flags};
+    let h = |content: f64| (content / 3.0 * 64.0).ceil() / 64.0;
+    // A child: (height, a spanner's top and bottom margins when it is one).
+    #[allow(clippy::type_complexity)]
+    let cases: [(Vec<(f64, Option<(f64, f64)>)>, Option<f64>, f64, Vec<(f64, f64, f64, f64)>); 5] = [
+        // Six blocks, a spanner 30 high with margins of 10, three blocks: rows 40 and 20 high.
+        (
+            [vec![(20.0, None); 6], vec![(30.0, Some((10.0, 10.0)))], vec![(20.0, None); 3]].concat(),
+            None,
+            110.0,
+            vec![
+                (0.0, 0.0, 92.0, 20.0),
+                (0.0, 20.0, 92.0, 20.0),
+                (104.0, 0.0, 92.0, 20.0),
+                (104.0, 20.0, 92.0, 20.0),
+                (208.0, 0.0, 92.0, 20.0),
+                (208.0, 20.0, 92.0, 20.0),
+                (0.0, 50.0, 300.0, 30.0),
+                (0.0, 90.0, 92.0, 20.0),
+                (104.0, 90.0, 92.0, 20.0),
+                (208.0, 90.0, 92.0, 20.0),
+            ],
+        ),
+        // Four blocks, then a spanner last: one row, 80 in three columns.
+        (
+            [vec![(20.0, None); 4], vec![(30.0, Some((0.0, 0.0)))]].concat(),
+            None,
+            h(80.0) + 30.0,
+            vec![
+                (0.0, 0.0, 92.0, 20.0),
+                (0.0, 0.0, 196.0, h(80.0)),
+                (104.0, 0.0, 196.0, h(80.0)),
+                (208.0, 60.0 - 2.0 * h(80.0), 92.0, 20.0),
+                (0.0, h(80.0), 300.0, 30.0),
+            ],
+        ),
+        // A spanner first, then five blocks: one row of 100 below it.
+        (
+            [vec![(30.0, Some((0.0, 0.0)))], vec![(20.0, None); 5]].concat(),
+            None,
+            30.0 + h(100.0),
+            vec![
+                (0.0, 0.0, 300.0, 30.0),
+                (0.0, 30.0, 92.0, 20.0),
+                (0.0, 30.0, 196.0, h(100.0)),
+                (104.0, 30.0 + 40.0 - h(100.0), 92.0, 20.0),
+                (104.0, 30.0, 196.0, h(100.0)),
+                (208.0, 30.0 + 80.0 - 2.0 * h(100.0), 92.0, 20.0),
+            ],
+        ),
+        // `column-fill: auto` 200 high: the row before the spanner balanced, the last one filled in turn.
+        (
+            [vec![(20.0, None); 4], vec![(30.0, Some((0.0, 0.0)))], vec![(20.0, None); 4]].concat(),
+            Some(200.0),
+            200.0,
+            vec![
+                (0.0, 0.0, 92.0, 20.0),
+                (0.0, 0.0, 196.0, h(80.0)),
+                (104.0, 0.0, 196.0, h(80.0)),
+                (208.0, 60.0 - 2.0 * h(80.0), 92.0, 20.0),
+                (0.0, h(80.0), 300.0, 30.0),
+                (0.0, h(80.0) + 30.0, 92.0, 20.0),
+                (0.0, h(80.0) + 50.0, 92.0, 20.0),
+                (0.0, h(80.0) + 70.0, 92.0, 20.0),
+                (0.0, h(80.0) + 90.0, 92.0, 20.0),
+            ],
+        ),
+        // Two spanners in a row, margins 15 and 5 above them.
+        (
+            [vec![(20.0, None); 3], vec![(30.0, Some((15.0, 0.0))), (10.0, Some((5.0, 0.0)))], vec![(20.0, None); 3]]
+                .concat(),
+            None,
+            100.0,
+            vec![
+                (0.0, 0.0, 92.0, 20.0),
+                (104.0, 0.0, 92.0, 20.0),
+                (208.0, 0.0, 92.0, 20.0),
+                (0.0, 35.0, 300.0, 30.0),
+                (0.0, 70.0, 300.0, 10.0),
+                (0.0, 80.0, 92.0, 20.0),
+                (104.0, 80.0, 92.0, 20.0),
+                (208.0, 80.0, 92.0, 20.0),
+            ],
+        ),
+    ];
+    for (children, fill_height, height, expected) in cases {
+        let (mut document, _) = document();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = static_block(300.0, 0.0);
+        container.layout.height = fill_height.map_or(Length::Auto, Length::Points);
+        container.layout.column_gap = Length::Points(12.0);
+        container.multicol = Some(Multicol {
+            count: 3,
+            flags: if fill_height.is_some() { multicol_flags::FILL_AUTO } else { 0 },
+            ..Multicol::default()
+        });
+        let mut operations = vec![insert(None, root), insert(Some(0), container)];
+        for &(own, span) in &children {
+            let mut child = static_block(0.0, own);
+            child.layout.width = Length::Auto;
+            if let Some((top, bottom)) = span {
+                child.layout.margin.top = Length::Points(top);
+                child.layout.margin.bottom = Length::Points(bottom);
+                child.multicol = Some(Multicol { flags: multicol_flags::SPAN_ALL, ..Multicol::default() });
+            }
+            operations.push(insert(Some(1), child));
+        }
+        let ids = apply(&mut document, &operations, "");
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[1].3, height, "{children:?}");
+        assert_eq!(rects[2..], expected[..], "{children:?}");
+    }
+}
+
+/// With spanners, each row of columns draws its own rules, as tall as the row (Edge 158 paints no rule beside a
+/// spanner): the first case above with a rule 2 wide gives two rules 40 high at the top and two 20 high at 90.
+#[test]
+fn spanners_cut_the_column_rules_into_rows() {
+    use crate::flex::{Multicol, column_rule, multicol_flags};
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(300.0, 0.0);
+    container.layout.height = Length::Auto;
+    container.layout.column_gap = Length::Points(12.0);
+    container.multicol = Some(Multicol {
+        count: 3,
+        rule_width: 2.0,
+        rule_rgba: 0xff00_00ff,
+        rule_style: column_rule::SOLID,
+        ..Multicol::default()
+    });
+    let mut operations = vec![insert(None, root), insert(Some(0), container)];
+    for index in 0..10 {
+        let mut child = static_block(0.0, if index == 6 { 30.0 } else { 20.0 });
+        child.layout.width = Length::Auto;
+        if index == 6 {
+            child.layout.margin = EdgeLengths::all(Length::Points(10.0));
+            child.layout.margin.left = Length::Points(0.0);
+            child.layout.margin.right = Length::Points(0.0);
+            child.multicol = Some(Multicol { flags: multicol_flags::SPAN_ALL, ..Multicol::default() });
+        }
+        operations.push(insert(Some(1), child));
+    }
+    let ids = apply(&mut document, &operations, "");
+    let rules: Vec<(f64, f64, f64, f64)> = document
+        .display_list()
+        .commands
+        .iter()
+        .filter_map(|command| match *command {
+            PaintCommand::ColumnRule { node, rect, .. } if node == ids[1] => Some((rect.x, rect.y, rect.width, rect.height)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rules, [(97.0, 0.0, 2.0, 40.0), (201.0, 0.0, 2.0, 40.0), (97.0, 90.0, 2.0, 20.0), (201.0, 90.0, 2.0, 20.0)]);
+}

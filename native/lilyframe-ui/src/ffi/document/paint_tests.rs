@@ -1605,7 +1605,9 @@ fn abi44_seeded_split_trees_never_panic_across_the_abi() {
                         multicol_flags::BREAK_AFTER,
                         multicol_flags::AVOID_BREAK_INSIDE,
                         multicol_flags::BREAK_BEFORE | multicol_flags::BREAK_AFTER,
-                    ][random.below(4) as usize],
+                        multicol_flags::SPAN_ALL,
+                        multicol_flags::SPAN_ALL | multicol_flags::BREAK_BEFORE,
+                    ][random.below(6) as usize],
                     ..columns_record()
                 };
             }
@@ -1853,7 +1855,8 @@ fn abi44_seeded_split_paragraphs_never_panic_across_the_abi() {
                                 multicol_flags::BREAK_BEFORE,
                                 multicol_flags::BREAK_AFTER,
                                 multicol_flags::AVOID_BREAK_INSIDE,
-                            ][random.below(3) as usize],
+                                multicol_flags::SPAN_ALL,
+                            ][random.below(4) as usize],
                             ..columns_record()
                         };
                     }
@@ -1951,4 +1954,55 @@ fn abi44_column_rules_stay_within_the_documents_size() {
             .count();
         assert!(rules > 60_000 && rules <= operations.len() + usize::from(u16::MAX), "{rules}");
     }
+}
+
+/// ABI 44 security (rule 6b), `column-span: all`: 5 000 children through the C ABI, every other one a spanner, in
+/// 65 535 columns of 1/64 px, each block between two of them an empty block 1e4 high cut into columns: 2 500 rows,
+/// each balanced and placed on its own, laid out in bounded time with finite boxes, the rules within the document's
+/// budget; spanners deep in the tree and spanners floated or positioned are not spanners.
+#[test]
+fn abi44_spanner_rows_stay_within_bounds() {
+    use crate::flex::{Multicol, multicol_flags};
+    let mut doc = Doc::new();
+    doc.inserted.resize(10_000, RawNodeId::default());
+    doc.commands.resize(16_384, RawSceneCommand::default());
+    doc.paint.resize(80_000, RawPaintCommand::default());
+    let mut container = sized(1024.0, 0.0);
+    container.layout.display = flex::Display::Block;
+    container.layout.height = Length::Auto;
+    container.layout.column_gap = Length::Points(0.0);
+    let mut operations = vec![insert(None, &container)];
+    operations[0].extras = extras::MULTICOL;
+    operations[0].multicol = RawMulticol { column_count: Multicol::MAX_COUNT, column_width: 0.0, ..columns_record() };
+    for index in 0..5_000u32 {
+        let mut child = sized(0.0, if index % 2 == 0 { 1e4 } else { 3.0 });
+        child.layout.display = flex::Display::Block;
+        child.layout.width = Length::Auto;
+        child.layout.position = crate::flex::Position::Static;
+        if index % 97 == 5 {
+            child.layout.position = crate::flex::Position::Absolute;
+        }
+        let mut operation = insert(Some(0), &child);
+        if index % 2 == 1 {
+            operation.extras = extras::MULTICOL;
+            operation.multicol =
+                RawMulticol { flags: multicol_flags::SPAN_ALL, column_count: 0, column_width: 0.0, ..columns_record() };
+        }
+        operations.push(operation);
+    }
+    let started = std::time::Instant::now();
+    let (status, _) = doc.apply(&operations, b"");
+    assert_eq!(status, OK);
+    let (read, info) = doc.read_paint(doc.paint.len() as u32, 0);
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+    assert_eq!(read, OK, "{} commands", info.command_count);
+    let rules = doc.paint[..info.command_count as usize].iter().filter(|command| command.kind == PAINT_COLUMN_RULE).count();
+    // Within the document's budget (its nodes and at most 65 535 more; 256 once each frame's allowance is merged).
+    assert!(rules <= operations.len() + 65_535, "{rules}");
+    let snapshot = doc.document().snapshot();
+    assert!(snapshot.rects.iter().all(|rect| [rect.x, rect.y, rect.width, rect.height].iter().all(|value| value.is_finite())));
+    // Every spanner across the content box, each below the last.
+    let spanners: Vec<_> = snapshot.rects.iter().filter(|rect| rect.width == 1024.0 && rect.height == 3.0).collect();
+    assert!(spanners.len() > 2_000, "{}", spanners.len());
+    assert!(spanners.windows(2).all(|pair| pair[0].y < pair[1].y));
 }

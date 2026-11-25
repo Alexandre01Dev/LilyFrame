@@ -790,24 +790,33 @@ impl UiDocument {
         }
         let rtl = style.layout.text_direction == crate::flex::Direction::Rtl;
         let used = self.slots[slot as usize].node.map_or(0, |node| node.columns);
-        // Within the list's budget (`Counting::rules`): past it, a container draws its first rules only.
-        let rules = usize::from(used.saturating_sub(1)).min(out.rules);
-        out.rules -= rules;
         let node = self.id_of(slot);
-        for gap_index in 1..=rules as u16 {
-            let middle = f64::from(gap_index) * pitch - columns.gap / 2.0;
-            let x = if rtl { content.x + width - middle } else { content.x + middle };
-            out.command(PaintCommand::ColumnRule {
-                node,
-                rect: PaintRect {
-                    x: x - multicol.rule_width / 2.0,
-                    y: content.y,
-                    width: multicol.rule_width,
-                    height: content.height,
-                },
-                rgba: multicol.rule_rgba,
-                style: multicol.rule_style,
-            });
+        // With spanners, each row of columns its own rules, as tall as the row (`Workspace::column_rows`).
+        let rows = self.slots[slot as usize]
+            .node
+            .and_then(|node| node.layout)
+            .filter(|identity| identity.era == self.engine.era())
+            .and_then(|identity| self.engine.column_rows(identity.children));
+        let whole = [[0.0, content.height, f64::from(used)]];
+        for &[top, height, filled] in rows.unwrap_or(&whole) {
+            // Within the list's budget (`Counting::rules`): past it, a container draws its first rules only.
+            let rules = ((filled as usize).saturating_sub(1)).min(out.rules);
+            out.rules -= rules;
+            for gap_index in 1..=rules {
+                let middle = gap_index as f64 * pitch - columns.gap / 2.0;
+                let x = if rtl { content.x + width - middle } else { content.x + middle };
+                out.command(PaintCommand::ColumnRule {
+                    node,
+                    rect: PaintRect {
+                        x: x - multicol.rule_width / 2.0,
+                        y: content.y + top,
+                        width: multicol.rule_width,
+                        height,
+                    },
+                    rgba: multicol.rule_rgba,
+                    style: multicol.rule_style,
+                });
+            }
         }
     }
 
