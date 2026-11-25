@@ -96,9 +96,32 @@ pub fn os_random(out: &mut [u8]) -> Result<()> {
         .map_err(|_| ("OperationError", "The system's random generator failed.".into()))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Makes the system's generator fail on this thread (the tests of the failure path).
+    pub static FAIL_RANDOM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The system's CSPRNG (a test may make it fail).
+fn system_random(out: &mut [u8]) -> Result<()> {
+    #[cfg(test)]
+    if FAIL_RANDOM.with(|f| f.get()) {
+        return Err(("OperationError", "The system's random generator failed.".into()));
+    }
+    os_random(out)
+}
+
+/// getRandomValues: the view's own bytes (the glue gives its memory, read from its internal slots), within the quota.
+pub fn fill(out: &mut [u8]) -> Result<()> {
+    if out.len() > RANDOM_QUOTA {
+        return Err(("QuotaExceededError", "getRandomValues takes at most 65536 bytes at a time.".into()));
+    }
+    system_random(out)
+}
+
 fn random_uuid() -> Result<String> {
     let mut b = Secret::zeroed(16);
-    os_random(&mut b)?;
+    system_random(&mut b)?;
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
@@ -115,7 +138,7 @@ pub fn call(_owner: usize, list: &[&[u8]]) -> Result<Vec<Secret>> {
                 return Err(("QuotaExceededError", "getRandomValues takes at most 65536 bytes at a time.".into()));
             }
             let mut out = Secret::zeroed(n);
-            os_random(&mut out)?;
+            system_random(&mut out)?;
             Ok(vec![out])
         }
         "uuid" => Ok(vec![Secret(random_uuid()?.into_bytes())]),
@@ -162,6 +185,27 @@ pub unsafe extern "C" fn lfcrypto_call(owner: *mut std::ffi::c_void, args: *cons
         unsafe { *outputs = n };
     }
     status
+}
+
+/// Fills `length` bytes at `bytes` (a typed array's memory) from the system's CSPRNG: 0, or 1 with "Name:message" as
+/// the only output (the quota, a failing generator). A panic is caught here.
+///
+/// # Safety
+/// `bytes` has `length` writable bytes (or is null with 0).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfcrypto_fill(bytes: *mut u8, length: usize) -> u32 {
+    if bytes.is_null() && length != 0 {
+        OUTPUTS.with(|o| *o.borrow_mut() = vec![Secret(b"OperationError:The array has no memory.".to_vec())]);
+        return 1;
+    }
+    let out: &mut [u8] = if length == 0 { &mut [] } else { unsafe { std::slice::from_raw_parts_mut(bytes, length) } };
+    let message = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fill(out))) {
+        Ok(Ok(())) => return 0,
+        Ok(Err((name, message))) => format!("{name}:{message}"),
+        Err(_) => "OperationError:The operation failed.".to_string(),
+    };
+    OUTPUTS.with(|o| *o.borrow_mut() = vec![Secret(message.into_bytes())]);
+    1
 }
 
 /// # Safety
