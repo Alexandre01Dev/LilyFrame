@@ -475,6 +475,50 @@ fn crypto_subtle_is_there_only_in_a_secure_context() {
     assert!(uuid.len() == 36 && uuid.as_bytes()[14] == b'4' && b"89ab".contains(&uuid.as_bytes()[19]), "{uuid}");
 }
 
+/// A million nested blob: prefixes, as the host's address of a page or a URL a page makes: a blob: URL is the URL it
+/// wraps, unwrapped once, a blob: inside a blob: refused, nothing unwound (trustworthyURL and URL's origin unwound them
+/// by recursion: "Maximum call stack size exceeded", the host's __lily_load failed). Run in a child process of its
+/// own: a recursion come back ends that process, failing this test only.
+#[test]
+fn nested_blob_addresses_are_refused_without_recursion() {
+    let exe = std::env::current_exe().unwrap();
+    let out = std::process::Command::new(exe)
+        .args(["--exact", "crypto::tests::nested_blob_addresses_in_a_child", "--ignored", "--nocapture", "--test-threads=1"])
+        .env("LFJS_NESTED_BLOB_CHILD", "1")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && text.contains("1 passed"),
+        "the child process: {:?}\n{text}\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// `nested_blob_addresses_are_refused_without_recursion`'s body, in the child process it starts (alone, it does nothing).
+#[test]
+#[ignore]
+fn nested_blob_addresses_in_a_child() {
+    if std::env::var_os("LFJS_NESTED_BLOB_CHILD").is_none() {
+        return;
+    }
+    let state = "[typeof crypto.subtle, isSecureContext].join()";
+    // the host's address: __lily_load succeeds (World::at checks it), the page is no secure context
+    let nested = format!("{}https://example.com/", "blob:".repeat(1_000_000));
+    assert_eq!(World::at(&nested, "").eval(state), "undefined,false");
+    assert_eq!(World::at("blob:blob:https://example.com/0b5c", "").eval(state), "undefined,false");
+    // one blob: is the origin it wraps
+    assert_eq!(World::at("blob:https://example.com/0b5c", "").eval(state), "object,true");
+    assert_eq!(World::at("blob:http://example.com/0b5c", "").eval(state), "undefined,false");
+    assert_eq!(World::at("blob:null/0b5c", "").eval(state), "undefined,false");
+    // a URL the page makes: its origin
+    let w = World::at("https://example.com/", "");
+    assert_eq!(w.eval("new URL('blob:'.repeat(1000000) + 'https://example.com/').origin"), "null");
+    assert_eq!(w.eval("new URL('blob:blob:https://example.com/x').origin"), "null");
+    assert_eq!(w.eval("new URL('blob:https://example.com/x').origin"), "https://example.com");
+}
+
 // ---- Node 22, the same work ----
 
 pub(super) fn to_json(v: &json::Value) -> String {
