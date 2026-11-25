@@ -290,6 +290,7 @@ impl Compilation {
             node.tab_index = if inside { None } else { tab_index_of(&self.dom, element) };
             node.cursor = c.cursor.clone().unwrap_or_default();
             node.no_pointer = c.pointer_none || !c.visible;
+            node.app_region = c.app_region;
             node.outline = if inside { None } else { outline_of(&c, &style).map(Box::new) };
             node.natural = if inside { None } else { self.natural.map(Box::new) };
         }
@@ -1124,7 +1125,7 @@ impl Compilation {
                 continue;
             }
             let mut value = cascaded.declaration.value.trim().to_string();
-            if value.to_ascii_lowercase().contains("var(") {
+            if super::apply::has_substitution(&value) {
                 value = self.substitute(&value, &c.custom, 0).unwrap_or_default();
             }
             if let Some(read) = self.try_color(&value.lower_invariant()) {

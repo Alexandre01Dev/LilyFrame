@@ -1,0 +1,251 @@
+//! A site shown as an installed app (`open_app`): its manifest's Window Controls Overlay gives the page the title bar
+//! area beside the window's buttons (`env(titlebar-area-*)`), the buttons drawn over the page, and the window's title
+//! bar regions (the page's `app-region` boxes, then the buttons) for the engine to hit-test.
+use lilyframe_host::draw::{DrawList, Rect};
+
+use lilyframe_host::scrollbar::Textures;
+use lilyframe_host::view::{Glyph, Host, ImageTexture, View, ViewOptions};
+
+struct FakeHost;
+
+impl Textures for FakeHost {
+    fn texture(&mut self, _: &str, _: u32, _: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
+        make();
+        1
+    }
+}
+
+impl Host for FakeHost {
+    fn glyph(&mut self, _: &str, _: f32, codepoint: u32) -> Option<Glyph> {
+        (codepoint != ' ' as u32).then_some(Glyph { texture: 7, width: 8.0, height: 11.0, bearing_x: 0.0, bearing_y: 11.0, uv: Rect::new(0.0, 0.0, 1.0, 1.0) })
+    }
+    fn image(&mut self, _: &str, _: Option<(f32, f32, f32)>, _: (f32, f32)) -> Option<ImageTexture> {
+        None
+    }
+    fn image_size(&self, _: &str) -> Option<(u32, u32)> {
+        None
+    }
+    fn has_image(&self, _: &str) -> bool {
+        false
+    }
+    fn is_svg(&self, _: &str) -> bool {
+        false
+    }
+    fn clipboard_set(&mut self, _: &str) {}
+    fn clipboard_get(&mut self) -> Option<String> {
+        None
+    }
+}
+
+fn draw(view: &mut View) -> DrawList {
+    let mut list = DrawList::new();
+    view.frame(&mut FakeHost, &mut list, Rect::new(0.0, 0.0, 800.0, 600.0), 1.0).expect("a frame");
+    list
+}
+
+const PAGE: &str = r##"<!doctype html><html><head><link rel="manifest" href="app.webmanifest">
+<meta name="theme-color" content="#1f1f1f"></head><body style="margin: 0">
+<div id="bar" style="position: fixed; top: 0; left: env(titlebar-area-x, 0); width: env(titlebar-area-width, 100%); height: env(titlebar-area-height, 35px); app-region: drag">
+<div id="menu" style="width: 100px; height: 20px; app-region: no-drag"></div></div>
+</body></html>"##;
+
+fn site(manifest: &str) -> (std::path::PathBuf, String) {
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-app-window-{}-{}", std::process::id(), manifest.len()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), PAGE).unwrap();
+    std::fs::write(dir.join("app.webmanifest"), manifest).unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    (dir, folder)
+}
+
+#[test]
+fn an_app_with_a_window_controls_overlay_draws_its_title_bar_beside_the_buttons() {
+    let (dir, folder) = site(r##"{"name":"App","display":"standalone","display_override":["window-controls-overlay"],"theme_color":"#ffffff"}"##);
+    let mut opened = lilyframe_host::open_app(&folder, "index.html", 800.0, 600.0, Some(ViewOptions::default()), true).unwrap();
+    let view = &mut opened.view;
+    let app = view.app_window.clone().expect("an app window");
+    let controls = app.controls.expect("the overlay");
+    assert_eq!(app.display_mode(), "window-controls-overlay");
+    // The page's theme colour, over the manifest's.
+    assert_eq!(app.theme_color, Some(0x1F1F_1FFF));
+    let list = draw(view);
+    // The bar fills the title bar area: env(titlebar-area-*) answered.
+    let regions = view.app_regions();
+    assert_eq!(regions.len(), 2, "{regions:?}");
+    let (bar, menu) = (regions[0], regions[1]);
+    assert_eq!((bar.kind, bar.rect.x, bar.rect.y, bar.rect.w, bar.rect.h), (1, 0.0, 0.0, 800.0 - controls.right, controls.height));
+    assert_eq!((menu.kind, menu.rect.w, menu.rect.h), (0, 100.0, 20.0));
+    // The window's title bar: the page's regions, then the three buttons on the right.
+    let title = app.title_regions(view);
+    assert_eq!(title.iter().map(|r| r.kind).collect::<Vec<_>>(), [1, 0, 2, 3, 4]);
+    assert_eq!(title[4].rect.right(), 800.0);
+    // The buttons drawn last, over the page: the overlay's ground in the theme colour.
+    assert!(list.items.iter().any(|i| i.rgba == 0x1F1F_1FFF && i.rect.x == 800.0 - controls.right && i.rect.w == controls.right), "no overlay ground");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn an_app_without_the_overlay_keeps_its_fallbacks_and_has_no_title_bar_regions() {
+    let (dir, folder) = site(r#"{"name":"App","display":"standalone"}"#);
+    let mut opened = lilyframe_host::open_app(&folder, "index.html", 800.0, 600.0, Some(ViewOptions::default()), true).unwrap();
+    let view = &mut opened.view;
+    let app = view.app_window.clone().expect("an app window");
+    assert_eq!((app.display_mode(), app.controls), ("standalone", None));
+    draw(view);
+    // env(titlebar-area-height, 35px): the fallback; the regions still there for a host that wants them.
+    assert_eq!(view.app_regions()[0].rect.h, 35.0);
+    assert!(app.title_regions(view).is_empty());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_systems_theme_changing_restyles_the_page_for_its_colour_scheme_queries() {
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-theme-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("index.html"),
+        "<!doctype html><html><head><style>#x { height: 10px } @media (prefers-color-scheme: dark) { #x { height: 30px } }</style></head>\
+         <body style=\"margin: 0\"><div id=\"x\"></div></body></html>",
+    )
+    .unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    let options = ViewOptions { states: true, ..ViewOptions::default() };
+    let mut opened = lilyframe_host::open_site(&folder, "index.html", 800.0, 600.0, Some(options)).unwrap();
+    let view = &mut opened.view;
+    draw(view);
+    let x = view.page.nodes.iter().position(|n| n.name.as_deref() == Some("x")).unwrap();
+    let height = |view: &View| view.doc.box_of(x).unwrap().height;
+    let dark = lilyframe_compiler_dark();
+    assert_eq!(height(view), if dark { 30.0 } else { 10.0 });
+    view.set_color_scheme(!dark);
+    draw(view);
+    assert_eq!(height(view), if dark { 10.0 } else { 30.0 });
+    view.set_color_scheme(dark);
+    draw(view);
+    assert_eq!(height(view), if dark { 30.0 } else { 10.0 });
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The scheme the page was compiled for (the machine's).
+fn lilyframe_compiler_dark() -> bool {
+    lilyframe_host::app_window::ThemeWatch::default().dark()
+}
+
+/// A page cannot hide the window's buttons nor take their place: a box drawn above everything (z-index at its highest)
+/// over the overlay, marked as a drag or a no-drag region, still has the three buttons drawn after it and hit-tested
+/// before it (the engine takes the buttons first, then the resize edges, then the page's regions).
+#[test]
+fn a_page_cannot_cover_the_windows_buttons() {
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-cover-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("app.webmanifest"), r#"{"display_override":["window-controls-overlay"]}"#).unwrap();
+    std::fs::write(
+        dir.join("index.html"),
+        r##"<!doctype html><html><head><link rel="manifest" href="app.webmanifest"></head><body style="margin: 0">
+<div id="drag" style="position: fixed; top: 0; right: 0; width: 400px; height: 60px; z-index: 2147483647; background: #ff0000; app-region: drag"></div>
+<div id="keep" style="position: fixed; top: 0; right: 0; width: 200px; height: 60px; z-index: 2147483647; background: #00ff00; app-region: no-drag"></div>
+</body></html>"##,
+    )
+    .unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    let mut opened = lilyframe_host::open_app(&folder, "index.html", 800.0, 600.0, Some(ViewOptions::default()), true).unwrap();
+    let view = &mut opened.view;
+    let app = view.app_window.clone().expect("an app window");
+    let list = draw(view);
+    // Drawn: the overlay's ground after the page's highest boxes.
+    let last_page = list.items.iter().rposition(|i| i.rgba == 0x00FF_00FF || i.rgba == 0xFF00_00FF).expect("the page's boxes");
+    let ground = list.items.iter().rposition(|i| i.rgba == app.frame_rgba() && i.rect.w == app.controls.unwrap().right).expect("the overlay");
+    assert!(ground > last_page, "the overlay drawn at {ground}, the page's box at {last_page}");
+    // Hit-tested: the buttons are the last regions, over the page's two.
+    let kinds: Vec<u8> = app.title_regions(view).iter().map(|r| r.kind).collect();
+    assert_eq!(kinds, [1, 0, 2, 3, 4]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A page with far more app-region boxes than the window takes: the first ones given, the three buttons always there.
+#[test]
+fn a_page_with_too_many_regions_keeps_the_windows_buttons() {
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-regions-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("app.webmanifest"), r#"{"display_override":["window-controls-overlay"]}"#).unwrap();
+    let boxes: String = (0..1000).map(|i| format!("<div style=\"position: absolute; left: {}px; top: 0; width: 1px; height: 10px; app-region: {}\"></div>", i % 600, if i % 2 == 0 { "drag" } else { "no-drag" })).collect();
+    std::fs::write(dir.join("index.html"), format!("<!doctype html><html><head><link rel=\"manifest\" href=\"app.webmanifest\"></head><body style=\"margin: 0\">{boxes}</body></html>")).unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    let mut opened = lilyframe_host::open_app(&folder, "index.html", 800.0, 600.0, Some(ViewOptions::default()), true).unwrap();
+    let view = &mut opened.view;
+    draw(view);
+    assert_eq!(view.app_regions().len(), 1000);
+    let app = view.app_window.clone().unwrap();
+    let regions = app.title_regions(view);
+    assert_eq!(regions.len(), lilyframe_host::app_window::MAX_TITLE_REGIONS + 3);
+    assert_eq!(regions[regions.len() - 3..].iter().map(|r| r.kind).collect::<Vec<_>>(), [2, 3, 4]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A host that cannot have the system hit-test the page's title bar (no such engine, not on Windows) shows an app asking
+/// for the overlay as a standalone one: no title bar area for the page, no buttons drawn, the window keeping its own.
+#[test]
+fn without_a_hit_tested_title_bar_an_app_is_a_standalone_one() {
+    let (dir, folder) = site(r##"{"name":"App","display":"standalone","display_override":["window-controls-overlay"]}"##);
+    let mut opened = lilyframe_host::open_app(&folder, "index.html", 800.0, 600.0, Some(ViewOptions::default()), false).unwrap();
+    let view = &mut opened.view;
+    let app = view.app_window.clone().expect("an app window");
+    assert_eq!((app.display_mode(), app.controls), ("standalone", None));
+    draw(view);
+    assert_eq!(view.app_regions()[0].rect.h, 35.0);
+    assert!(app.title_regions(view).is_empty() && app.buttons(800.0).is_empty());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A world that only answers the bridge's calls (no JS): enough for the host's own side of the user's keys.
+#[derive(Default)]
+struct QuietWorld;
+
+impl lilyframe_host::scripts::JsWorld for QuietWorld {
+    fn call(&mut self, name: &str, _: &str) -> Result<String, String> {
+        Ok(if name == "__lily_mutations" { "[]".into() } else { String::new() })
+    }
+    fn run_jobs(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn load_bytecode(&mut self, _: &[u8]) -> bool {
+        true
+    }
+}
+
+/// The paste keys, as the host gives them to the page, let it read the clipboard once: Ctrl+V (Cmd+V on macOS) by its
+/// letter or by its place (KeyV: a Cyrillic layout types "м" there), Shift+Insert; another key does not.
+#[test]
+fn the_paste_keys_let_the_page_read_the_clipboard_once_whatever_the_layout() {
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-paste-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), "<!doctype html><html><body><p>x</p></body></html>").unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    let mut opened = lilyframe_host::open_site(&folder, "index.html", 800.0, 600.0, Some(ViewOptions::default())).unwrap();
+    let view = &mut opened.view;
+    draw(view);
+    let dom = lilyframe_host::scripts::Dom {
+        href: "file:///index.html".into(),
+        document: r##"{"i":0,"t":"#document","a":{},"c":[]}"##.into(),
+        map: vec![],
+        sources: Default::default(),
+    };
+    let mut world = QuietWorld;
+    let mut scripts = lilyframe_host::scripts::Scripts::start(&mut world, view, &dom, &[], (800.0, 600.0));
+    let command = if cfg!(target_os = "macos") { 8 } else { 2 };
+    fn key<'a>(key: &'a str, code: &'a str, mods: i32) -> lilyframe_host::scripts::KeyInput<'a> {
+        lilyframe_host::scripts::KeyInput { kind: "keydown", key, code, key_code: 86, repeat: false, mods }
+    }
+    let _ = lilyframe_host::scripts::take_paste_gesture();
+    scripts.key_event(&mut world, view, &key("v", "KeyV", command));
+    assert!(lilyframe_host::scripts::take_paste_gesture());
+    assert!(!lilyframe_host::scripts::take_paste_gesture());
+    scripts.key_event(&mut world, view, &key("\u{43C}", "KeyV", command));
+    assert!(lilyframe_host::scripts::take_paste_gesture(), "Ctrl+V on a Cyrillic layout");
+    scripts.key_event(&mut world, view, &key("Insert", "Insert", 1));
+    assert!(lilyframe_host::scripts::take_paste_gesture(), "Shift+Insert");
+    scripts.key_event(&mut world, view, &key("v", "KeyV", 0));
+    scripts.key_event(&mut world, view, &key("c", "KeyC", command));
+    assert!(!lilyframe_host::scripts::take_paste_gesture(), "V alone, Ctrl+C");
+    std::fs::remove_dir_all(&dir).ok();
+}

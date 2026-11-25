@@ -11,6 +11,7 @@
 //!             [--edit name=text] [--type text] [--stats] [--project <folder>]
 //!   froglight --diff a.bmp b.png [--diff-out d.bmp] [--rows y0,y1]
 
+mod app;
 // (The attribute below is cpuprof's: a module added above it must not take it, or FrogLight stops building elsewhere.)
 mod batch;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -246,6 +247,9 @@ struct Args {
     capture: Option<String>,
     /// `--site <folder>`: the page compiled in the process by the Rust compiler (no bundle, no .NET).
     site: Option<String>,
+    /// `--app`: the site shown as an installed app (`lilyframe_host::open_app`): its manifest's display mode, and with a
+    /// Window Controls Overlay its own title bar beside the window's buttons (`app::AppChrome`).
+    app: bool,
     /// `--project <folder>`: where the project's `froglet.fletproj` is looked for (at or above), for the optional
     /// modules it turns on (`frog add lilyframe_jsbridge`); by default the site's folder, or the bundle's.
     project: Option<String>,
@@ -357,6 +361,7 @@ fn parse() -> Result<Args, String> {
         scroll: None,
         capture: None,
         site: None,
+        app: false,
         project: None,
         page: "index.html".into(),
         eval: None,
@@ -423,6 +428,9 @@ fn parse() -> Result<Args, String> {
             "--capture" => a.capture = Some(value(&mut i)?),
             "--batch" => a.batch = Some(value(&mut i)?),
             "--site" => a.site = Some(value(&mut i)?),
+            "--app" => a.app = true,
+            // The page may read the clipboard without a gesture (an app the user trusts).
+            "--allow-clipboard-read" => js::CLIPBOARD_READ_GRANTED.store(true, std::sync::atomic::Ordering::Relaxed),
             "--project" => a.project = Some(value(&mut i)?),
             "--page" => a.page = value(&mut i)?,
             "--eval" => a.eval = Some(value(&mut i)?),
@@ -810,8 +818,12 @@ fn scripted_move(world: &mut World, scripts: &mut PageScripts, view: &mut lilyfr
 /// same again) opens in its place, FrogLight started again on it with the same arguments; a web address opens in the
 /// system's browser. (In the same process later: the page and its scripts replaced in the window.)
 fn navigate(url: &str, site_root: Option<&str>) {
-    if url.starts_with("http://") || url.starts_with("https://") {
-        let _ = std::process::Command::new("explorer").arg(url).spawn();
+    // Another site or a mail: the system's browser or mail client, a web or mail address only (external::open).
+    let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase();
+    if matches!(scheme.as_str(), "http" | "https" | "mailto") {
+        if let Err(e) = lilyframe_host::external::open(url) {
+            eprintln!("navigate: {e}");
+        }
         return;
     }
     let Some(root) = site_root else {
@@ -1018,7 +1030,14 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         Some(site) => {
             let (w, h) = args.size.unwrap_or((1000, 1000));
             let clock = Instant::now();
-            let opened = lilyframe_host::open_site(site, &args.page, w as f64, h as f64, Some(options))?;
+            let opened = if args.app {
+                // The overlay only where the engine has the system hit-test the title bar the page draws (Windows):
+                // elsewhere the window keeps its system title bar, and the page is a standalone app's.
+                let overlay = cfg!(windows) && e.optional.window_set_title_regions.is_some() && e.optional.window_set_decorated.is_some();
+                lilyframe_host::open_app(site, &args.page, w as f64, h as f64, Some(options), overlay)?
+            } else {
+                lilyframe_host::open_site(site, &args.page, w as f64, h as f64, Some(options))?
+            };
             println!("{site}: compiled in the process in {:.1} ms ({} nodes)", clock.elapsed().as_secs_f64() * 1000.0, opened.view.page.nodes.len());
             opened
         }
@@ -1272,6 +1291,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let (mut drawn, mut skipped) = (0u64, 0u64);
     let mut stats_at = Instant::now();
     let mut first_error: Option<String> = None;
+    let mut app_chrome = app::AppChrome::default();
+    view.clipboard_read_granted = js::CLIPBOARD_READ_GRANTED.load(std::sync::atomic::Ordering::Relaxed);
+    let mut theme = lilyframe_host::app_window::ThemeWatch::default();
     let mut test = SelfTest::default();
     // FROGLIGHT_TRACE_TIMES=1: where each frame's time went, since the previous frame (see FrameTimes).
     let trace_times = std::env::var_os("FROGLIGHT_TRACE_TIMES").is_some();
@@ -1803,8 +1825,22 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             let root = scripts.as_ref().and_then(|s| s.site_root());
             navigate(&url, root.as_deref());
         }
+        // Another window the page opened on a gesture (window.open, a link with a target): a web or mail address, to the
+        // system's browser or mail client (lilyframe-host's external::open checks it again).
+        for url in scripts.as_mut().map(|s| s.take_opened()).unwrap_or_default() {
+            if let Err(e) = lilyframe_host::external::open(&url) {
+                eprintln!("open: {e}");
+            }
+        }
         list.clear();
         let frame_started = Instant::now();
+        // The system's theme changed: the page restyled for its prefers-color-scheme queries, its scripts told.
+        if let Some(dark) = theme.changed() {
+            view.set_color_scheme(dark);
+            if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
+                s.color_scheme(w, &mut view, dark);
+            }
+        }
         // The CSS animations' and transitions' events of the last frame, to the page's scripts (kept until they start;
         // dropped without any).
         if world.is_none() {
@@ -1862,6 +1898,12 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         host.scale = scale * view.pinch_raster_scale();
         // The snapshot and the page both drawn: neither gives back the other's faces.
         host.keep_fonts = splash.is_some();
+        // An app's title bar and the window's: regions, buttons' states, title.
+        if app_chrome.sync(e, window, &mut view, scale)
+            && let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut())
+        {
+            s.window_changed(w, &mut view);
+        }
         let view_started = Instant::now();
         times.scripts += ms_since(frame_started, view_started);
         if let Err(err) = view.frame(&mut host, &mut list, bounds, scale) {
