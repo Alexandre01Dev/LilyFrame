@@ -82,21 +82,26 @@ static uint32_t u(JSContext *ctx, int argc, JSValueConst *argv, int i)
     return x;
 }
 
-/* A string argument as UTF-8 (an empty one when absent, null or undefined). */
-typedef struct { const char *p; size_t n; } str;
+/* JS strings as UTF-8, a lone surrogate as U+FFFD (lilyjs.c: QuickJS keeps it as WTF-8, which Rust may not take). */
+const char *lilyjs_to_utf8(JSContext *ctx, size_t *length, JSValueConst value, char **own);
+void lilyjs_free_utf8(JSContext *ctx, const char *text, char *own);
+
+/* A string argument as UTF-8 (an empty one when absent, null or undefined); `own` when it had to be made UTF-8. */
+typedef struct { const char *p; size_t n; char *own; } str;
 static int sarg(JSContext *ctx, int argc, JSValueConst *argv, int i, str *s)
 {
     s->p = NULL;
     s->n = 0;
+    s->own = NULL;
     if (i >= argc || JS_IsUndefined(argv[i]) || JS_IsNull(argv[i]))
         return 0;
-    s->p = JS_ToCStringLen(ctx, &s->n, argv[i]);
+    s->p = lilyjs_to_utf8(ctx, &s->n, argv[i], &s->own);
     return s->p == NULL ? -1 : 0;
 }
 static void sfree(JSContext *ctx, str *s)
 {
     if (s->p)
-        JS_FreeCString(ctx, s->p);
+        lilyjs_free_utf8(ctx, s->p, s->own);
 }
 
 #define LINKFN(name) FN(name) { (void)this_val; return JS_NewUint32(ctx, lfdom_##name(W, u(ctx, argc, argv, 0))); }
