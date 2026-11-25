@@ -31,6 +31,8 @@ struct HostState {
     laid_out: std::collections::HashMap<&'static str, Laid>,
     /// Where the window (`null`) and each box are scrolled, as the host has them.
     scrolled: std::collections::HashMap<String, (f64, f64)>,
+    /// `layout` answers given as they are, by host id, before the model's.
+    raw_layout: std::collections::HashMap<&'static str, String>,
     /// What the host was given to show in canvases ('canvas': host id, width, height, RGBA in base64).
     canvases: Vec<String>,
 }
@@ -109,6 +111,8 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         }
         // Its overflow as its style computes it (the core's number): auto for a box that scrolls, visible for the others.
         "overflow" if state.laid_out.contains_key(arg) => Some(if state.laid_out[arg].scrolls.is_some() { "3" } else { "0" }.to_string()),
+        // A host's answer as it is, whatever it holds (the security tests' malformed ones).
+        "layout" if state.raw_layout.contains_key(arg) => Some(state.raw_layout[arg].clone()),
         "layout" if state.laid_out.contains_key(arg) => {
             let ([x, y, w, h], [dx, dy, dw, dh], laid) = state.shown(arg).unwrap();
             let (sx, sy) = state.scrolled.get(arg).copied().unwrap_or_default();
@@ -1199,6 +1203,70 @@ fn transformed_boxes_are_observed_where_they_are_drawn_and_sized_as_laid_out() {
     w.scroll(&[("null", 0.0, 200.0)]);
     w.call("__lily_pump", "40");
     assert_eq!(w.eval("seen.splice(0).join('|')"), "s1 true 1 50 200|s2 true 1 50 100");
+}
+
+/// The scrolls a script asked of the host (`scroll` operations), in order.
+fn scrolls_asked(w: &World) -> Vec<String> {
+    w.host.asked.iter().filter(|(op, _)| op == "scroll").map(|(_, arg)| arg.clone()).collect()
+}
+
+/// scrollIntoView in a box drawn at half its size, as Edge 158 does it: the distance on the screen turned into the box's
+/// own units (twice as far), then the window for what is left.
+#[test]
+fn scroll_into_view_scrolls_a_scaled_box_in_its_own_units() {
+    let mut w = World::new();
+    w.host.laid_out.insert("7", Laid { rect: [0.0, 700.0, 200.0, 100.0], around: None, scrolls: Some(200.0), drawn: Some([0.0, 700.0, 100.0, 50.0]) });
+    w.host.laid_out.insert("8", Laid { rect: [0.0, 850.0, 100.0, 50.0], around: Some("7"), scrolls: None, drawn: Some([0.0, 775.0, 50.0, 25.0]) });
+    w.call("__lily_load", SECTIONS);
+    w.call("__lily_run", "");
+    // #in is drawn 775 to 800, #box's scrollport 700 to 750: 50 px on the screen, 100 in #box's units; then the window
+    // brings #in (now 725 to 750) to its bottom (300): 450.
+    w.eval("document.getElementById('in').scrollIntoView({ block: 'nearest' })");
+    assert_eq!(scrolls_asked(&w), ["[7,0,100]", "[null,0,450]"]);
+}
+
+/// The drawn box a host gives (document ABI 46) is taken only when it is four finite numbers with a size of zero or more;
+/// a box drawn flat or vanishingly small is not scrolled into view; nothing throws, nothing that is not a number reaches
+/// the host or the observers (the hosts' answers are the core's, bounded; these are malformed on purpose).
+#[test]
+fn malformed_drawn_boxes_fall_back_to_the_laid_out_box_and_never_reach_the_host() {
+    let laid = "0,700,200,100,1,0,0,0,0,0,0,0,0,0,0,0,0,200,100,200,300,0,0,-1,0,700";
+    for (case, drawn, box_scrolled) in [
+        ("not numbers", r#","x",null,{},[]"#, true),
+        ("negative size", ",0,700,-100,50", true),
+        ("too short", ",0,700,100", true),
+        ("flat", ",0,700,0,0", false),
+        ("vanishing", ",0,700,1e-320,1e-320", false),
+        ("huge", ",1e18,-1e18,1e18,1e18", true),
+    ] {
+        let mut w = World::new();
+        w.host.laid_out.insert("7", Laid { rect: [0.0, 700.0, 200.0, 100.0], around: None, scrolls: Some(200.0), drawn: None });
+        w.host.laid_out.insert("8", Laid { rect: [0.0, 850.0, 100.0, 50.0], around: Some("7"), scrolls: None, drawn: None });
+        w.host.raw_layout.insert("7", format!("[{laid}{drawn}]"));
+        w.call("__lily_load", SECTIONS);
+        w.call("__lily_run", "");
+        let out = w.eval(
+            "var seen = [];
+             new IntersectionObserver((es) => { for (const e of es) seen.push(e.intersectionRatio); }, { root: document.getElementById('box'), threshold: [0, 0.5, 1] }).observe(document.getElementById('in'));
+             new ResizeObserver((es) => seen.push(es[0].contentRect.width)).observe(document.getElementById('box'));
+             const r = document.getElementById('box').getBoundingClientRect();
+             document.getElementById('in').scrollIntoView({ block: 'nearest' });
+             [r.width, document.getElementById('box').offsetWidth].join()",
+        );
+        assert_eq!(out, "200,200", "{case}");
+        w.call("__lily_pump", "20");
+        let seen = w.eval("seen.join()");
+        for value in seen.split(',') {
+            let v: f64 = value.parse().unwrap_or_else(|_| panic!("{case}: {seen}"));
+            assert!(v.is_finite() && v >= 0.0, "{case}: {seen}");
+        }
+        let asked = scrolls_asked(&w);
+        assert_eq!(asked.iter().any(|a| a.starts_with("[7,")), box_scrolled, "{case}: {asked:?}");
+        for a in &asked {
+            let numbers: Vec<&str> = a.trim_matches(['[', ']']).split(',').skip(1).collect();
+            assert!(numbers.iter().all(|n| n.parse::<f64>().is_ok_and(f64::is_finite)), "{case}: {asked:?}");
+        }
+    }
 }
 
 #[test]

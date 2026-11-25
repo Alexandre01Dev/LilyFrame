@@ -525,7 +525,9 @@
       const { port: [left, top, right, bottom], scale: [sx, sy] } = drawnPort(l);
       const dx = delta(x, e.width, left, right - left, inline);
       const dy = delta(y, e.height, top, bottom - top, block);
-      if (dx || dy) scrollTo(p, s.left + (sx ? dx / sx : 0), s.top + (sy ? dy / sy : 0));
+      // A box drawn flat, or so small that the distance in its units is not a number, is left where it is.
+      const toLeft = s.left + (dx ? dx / sx : 0), toTop = s.top + (dy ? dy / sy : 0);
+      if ((dx || dy) && Number.isFinite(toLeft) && Number.isFinite(toTop)) scrollTo(p, toLeft, toTop);
       const now = scrollState.get(p) || s;
       x -= (now.left - s.left) * sx;
       y -= (now.top - s.top) * sy;
@@ -620,9 +622,11 @@
     };
   }
   // Where a `layout` answer's box is drawn ([x, y, width, height]): through the transformations (its last four values,
-  // the core's document ABI 46), else as laid out (a host without them).
+  // the core's document ABI 46), else as laid out (a host without them, or four values that are not finite numbers with
+  // a size of zero or more).
   function drawnOf(r) {
-    return r.length >= 30 ? r.slice(26, 30) : r.slice(0, 4);
+    const d = r.length >= 30 ? r.slice(26, 30) : null;
+    return d && d.every((v) => typeof v === 'number' && Number.isFinite(v)) && d[2] >= 0 && d[3] >= 0 ? d : r.slice(0, 4);
   }
   // A box's scrollport (its padding box less its scrollbars) where it is drawn, as [left, top, right, bottom], and the
   // scale it is drawn at ([x, y]): its drawn box inset by its borders, both scaled as it is (a translated box exactly, a
