@@ -573,9 +573,15 @@
     throw fail('SyntaxError', `'${where}' is not a valid position.`);
   }
 
-  // The scripting flag of a parse into doc: on only for a document with a browsing context (the page's, a frame's).
+  // Documents shown without scripts: an iframe's page of another origin, kept in this realm without one of its own
+  // (086-frames.js). Nothing of theirs runs here: no inline handler (05-events.js), no javascript: link (07-window.js),
+  // and they parse with scripting off. Shared by the realms of the world (audit R2 of lily/indexeddb).
+  const scriptlessDocuments = shared.scriptlessDocuments || (shared.scriptlessDocuments = new Set());
+  const scriptless = (doc) => doc !== 0 && doc !== undefined && scriptlessDocuments.has(doc);
+  // The scripting flag of a parse into doc: on only for a document with a browsing context (the page's, a frame's),
+  // that may run scripts.
   let isFrameDocument = () => false;
-  const noScripting = (doc) => (doc === N.main() || isFrameDocument(doc) ? 0 : 1);
+  const noScripting = (doc) => (!scriptless(doc) && (doc === N.main() || isFrameDocument(doc)) ? 0 : 1);
   // The HTML fragment parsing algorithm (native), its scripts marked already started so they do not run.
   function parseHtmlFragment(context, html) {
     const owner = N.owner(context) || currentDocumentId();

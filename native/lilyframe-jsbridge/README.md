@@ -43,7 +43,10 @@ capability net https://marketplace.visualstudio.com https://*.vsassets.io idleTi
   and MessagePorts cross natively: `src/ports.rs`) nor an iframe's realm (frameScripts, same-origin pages only).
 - The host's entry points (`__lily_load`, `__lily_event`...) are registered natively by the DOM, never globals: a page
   cannot call them nor replace them.
-- Next: storage, crypto, the GPU, audio, each a name, its JSON value documented in `caps.rs`, its check where its API
+- `storage`: IndexedDB (below). `{"storage": {"app": "<application>", "quota": 104857600}}` (the application's data
+  folder, made by the bridge), `{"dir": "<absolute folder>"}`, `{"memory": true}` or `capability storage` alone
+  (memory only); the page's realm alone (no worker's, no iframe's).
+- Next: crypto, the GPU, audio, each a name, its JSON value documented in `caps.rs`, its check where its API
   starts (`hasCapability` / `requireCapability` in `src/dom/js/01-core.js`, `Capabilities::get` / `allows_origin`
   natively, per-world state in `World::slot`).
 
@@ -67,6 +70,33 @@ forbidden request headers and methods, CR/LF in a request, credentials in a URL,
 bytes counted; a WebSocket message counted in the world's budget as it is assembled, 1009 beyond), a removed iframe's
 requests cancelled, timeouts (`connectTimeoutMs`, `idleTimeoutMs`, a watchdog exact to 50 ms). Tests: `src/net/tests.rs`,
 against HTTP and WebSocket servers of the test's own on the loopback (no internet), seeded fuzzing of the parsers.
+
+## IndexedDB
+
+IndexedDB 3 with the `storage` capability: the engine is Rust (`src/idb`, no crate: storage, keys' order, indexes, the
+transactions' scheduling and undo, one registry per process), the Web IDL surface is `src/dom/js/0866-indexeddb.js`,
+which reaches it through one native function (`__dom.idb(op, ArrayBuffer)`). Values are the window's structured clone
+written as bytes (`src/idb/value.rs`), keys bytes whose order is IndexedDB's (`key.rs`). Requests run in tasks of the
+page's event loop; a transaction commits when its task's microtasks are done and its requests answered.
+
+On disk (`journal.rs`): `<folder>/<origin>-<hash>/<hash of the name>.lfidb` (SHA-256 cut to 128 bits; the folder
+holds `.lilyframe-origin`, its owner, an application's folder `.lilyframe-app`: a folder of another, or one with files
+and no marker, is refused), a journal of frames (a length, a CRC-32 of the length, a CRC-32 of the frame), one per
+committed transaction (synced when it asked for `durability: 'strict'`), compacted into a new file renamed over it; an
+interrupted last write is dropped when the database next opens (the cut bytes kept aside in `<hash>.lfidb.damaged`),
+any other damage, a lying length in the middle included, refuses it (`UnknownError`, `deleteDatabase` removes it,
+with the cut tails); `<hash>.lock` is held while a process has the database loaded (another process gets
+`UnknownError`); on Unix the folders are 0700, the files 0600. The origin is the one of the address the host first
+loaded (its `__lily_load`), never what the page says, and a world the host loads another origin in has no storage
+from then on. An iframe gets a realm of its own (its scripts run) only when it is of the page's origin; another
+origin's page is shown with nothing of it running (no script, no inline handler, no `javascript:` link), so a world
+has one origin and one quota. The quota counts the records, the index entries, the names and a fixed cost per
+database, file and record; a transaction's pending changes (its undo and redo, a range's bounds among them) are
+bounded apart, by twice the quota, checked by every operation that adds to them; a key is 1 MB at most. Writes past the quota fail with `QuotaExceededError`; `navigator.storage.estimate()` gives the usage and
+the quota. The threat model is at the head of `src/idb/mod.rs`. Tests: `src/tests_idb.rs` (cases after WPT's
+IndexedDB files, persistence, a cut write, the quota, origins, names aimed at the disk, damaged files fuzzed, two
+processes, hostile values, the audit's probes: the native heap a request makes, the multiEntry rewrite's time, forged
+requests) and the modules' own.
 
 ## Bytecode compiled ahead of time
 

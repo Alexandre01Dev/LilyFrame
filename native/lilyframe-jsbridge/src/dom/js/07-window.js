@@ -27,7 +27,11 @@
     if (!runMicrotasks) return;
     for (let guard = 0; guard < 1000; guard++) {
       const r = runMicrotasks();
-      if (r === undefined) return;
+      if (r === undefined) {
+        // HTML's "cleanup Indexed Database transactions" (0866-indexeddb.js)
+        idbCleanup();
+        return;
+      }
       reportException(r.error);
     }
   }
@@ -277,6 +281,8 @@
       case '[object Map]': out = new Map(); memory.set(value, out); for (const [k, v] of value) out.set(structuredCloneValue(k, memory), structuredCloneValue(v, memory)); return out;
       case '[object Set]': out = new Set(); memory.set(value, out); for (const v of value) out.add(structuredCloneValue(v, memory)); return out;
       case '[object Error]': {
+        // (the emulated DOMException, where the engine has none, says Error: it stays a DOMException)
+        if (value instanceof DOMException) { out = new DOMException(value.message, value.name); break; }
         const C = { EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError }[value.name] || Error;
         out = new C(value.message);
         if (value.stack) out.stack = value.stack;
@@ -1814,6 +1820,8 @@
       return;
     }
     if (/^javascript:/i.test(href.trim())) {
+      // (a link of a document shown without scripts runs nothing)
+      if (scriptless(N.owner(id))) return;
       try { evalScript(decodeURIComponent(href.trim().slice(11)), 'javascript: URL'); } catch (e) { reportException(e); }
       return;
     }
@@ -2505,7 +2513,7 @@
       write: clipboardWrite, read: clipboardRead,
     }),
     permissions: Object.freeze({ query: (d) => Promise.resolve({ name: d && d.name, state: 'prompt', onchange: null, addEventListener() {}, removeEventListener() {} }) }),
-    storage: Object.freeze({ estimate: () => Promise.resolve({ usage: 0, quota: 0 }), persist: () => Promise.resolve(false), persisted: () => Promise.resolve(false) }),
+    storage: Object.freeze({ estimate: () => idbEstimate(), persist: () => Promise.resolve(false), persisted: () => Promise.resolve(false) }),
     sendBeacon: () => false,
     javaEnabled: () => false,
     vibrate: () => false,

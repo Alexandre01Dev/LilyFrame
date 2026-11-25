@@ -7,13 +7,14 @@ pub mod caps;
 pub mod code_cache;
 pub mod private_dir;
 pub mod dom;
-/// Web Crypto's native side (`__dom.crypto`): the system's primitives, the worlds' keys.
-pub mod crypto;
+pub mod idb;
 mod json;
 mod net;
+mod world;
+/// Web Crypto's native side (`__dom.crypto`): the system's primitives, the worlds' keys.
+pub mod crypto;
 mod ports;
 mod trust;
-mod world;
 
 use std::ffi::{c_char, c_int, c_void};
 
@@ -55,6 +56,7 @@ pub static DOM_SOURCE: &str = concat!(
     include_str!("dom/js/085-insertion.js"),
     include_str!("dom/js/086-frames.js"),
     include_str!("dom/js/0865-workers.js"),
+    include_str!("dom/js/0866-indexeddb.js"),
     include_str!("dom/js/087-observable.js"),
     include_str!("dom/js/088-xpath.js"),
     include_str!("dom/js/089-opaque-range.js"),
@@ -91,6 +93,7 @@ unsafe extern "C" {
     fn lilyjs_user(js: *mut Lfjs) -> *mut c_void;
     fn lilyjs_set_dom_bytecode(js: *mut Lfjs, data: *const u8, length: usize);
     fn lilyjs_install_dom(js: *mut Lfjs, dom: *mut c_void);
+    fn lilyjs_dom(js: *mut Lfjs) -> *mut c_void;
     fn lilyjs_calling_realm(js: *mut Lfjs, kind: *mut c_int) -> c_int;
 }
 
@@ -151,7 +154,10 @@ pub unsafe extern "C" fn lfjs_new(host: LfjsHost, user: *mut c_void, memory_limi
         if flags & LFJS_DOM == 0 {
             return js;
         }
-        lilyjs_install_dom(js, dom::ffi::lfdom_new() as *mut c_void);
+        let dom_world = dom::ffi::lfdom_new();
+        // (IndexedDB reads the world's storage capability through it: world.rs)
+        (*dom_world).idb.js = js as usize;
+        lilyjs_install_dom(js, dom_world as *mut c_void);
         if let Some(options) = pump_options() {
             lilyjs_eval(js, options.as_ptr(), options.to_bytes().len(), c"lily-pump-options.js".as_ptr(), 0);
         }
@@ -266,6 +272,16 @@ pub unsafe extern "C" fn lfjs_eval(js: *mut Lfjs, code: *const c_char, length: u
 pub unsafe extern "C" fn lfjs_call(js: *mut Lfjs, name: *const c_char, arg: *const c_char, length: usize) -> c_int {
     if let Some(w) = world::World::of(js) {
         w.seal();
+    }
+    // The page's address as the host gives it (not as the page's own script may later claim it): the origin whose
+    // storage the world gets (src/idb).
+    if !name.is_null() && unsafe { std::ffi::CStr::from_ptr(name) }.to_bytes() == b"__lily_load" {
+        let dom = unsafe { lilyjs_dom(js) } as *mut dom::ffi::DomWorld;
+        if !dom.is_null() {
+            let text = if arg.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(arg as *const u8, length) } };
+            let href = std::str::from_utf8(text).ok().and_then(idb::load_href);
+            unsafe { (*dom).idb.host_loaded(href.as_deref()) };
+        }
     }
     // The user's input the host gives the page (`__lily_event`): its gesture, known here from the host's call alone
     // (trust.rs; a page's script cannot make this call), and its own paste or copy held for the call.
@@ -458,3 +474,5 @@ pub unsafe extern "C" fn lfjs_bytecode_hits(js: *mut Lfjs) -> u32 {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_idb;

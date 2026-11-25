@@ -64,6 +64,8 @@ void lfdom_set_state(DomWorld *w, uint32_t id, uint32_t bits, uint32_t on);
 void lfdom_set_html_document(DomWorld *w, uint32_t doc, uint32_t html);
 void lfdom_set_shadow(DomWorld *w, uint32_t host, uint32_t root);
 const uint32_t *lfdom_elements(DomWorld *w, uint32_t root, uint32_t how, const char *arg, size_t n, size_t *length);
+const uint8_t *lfdom_idb(DomWorld *w, int realm, uint32_t op, const uint8_t *data, size_t n, size_t *length);
+int lilyjs_realm_kind_of(JSContext *ctx);
 /* Web Crypto (src/crypto/mod.rs): a call for its world, its outputs, their wiping once copied. */
 uint32_t lfcrypto_call(void *owner, const uint8_t *const *args, const size_t *lengths, size_t count, size_t *outputs);
 const uint8_t *lfcrypto_output(size_t index, size_t *length);
@@ -470,6 +472,23 @@ FN(set_state) { (void)this_val; lfdom_set_state(W, u(ctx, argc, argv, 0), u(ctx,
 FN(set_html_document) { (void)this_val; lfdom_set_html_document(W, u(ctx, argc, argv, 0), argc > 1 && JS_ToBool(ctx, argv[1])); return JS_UNDEFINED; }
 FN(set_shadow) { (void)this_val; lfdom_set_shadow(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1)); return JS_UNDEFINED; }
 
+/* IndexedDB (src/idb): idb(op, ArrayBuffer) -> ArrayBuffer, the request's and the response's bytes. */
+FN(idb)
+{
+    (void)this_val;
+    size_t n = 0;
+    uint8_t *data = NULL;
+    if (argc > 1) {
+        data = JS_GetArrayBuffer(ctx, &n, argv[1]);
+        if (data == NULL)
+            return JS_EXCEPTION;
+    }
+    size_t length = 0;
+    /* (the realm the call comes from: an iframe's or a worker's gets no storage, src/idb) */
+    const uint8_t *out = lfdom_idb(W, lilyjs_realm_kind_of(ctx), u(ctx, argc, argv, 0), data, n, &length);
+    return JS_NewArrayBufferCopy(ctx, out, length);
+}
+
 /*
  * __dom.crypto(op, ...args): Web Crypto's native side for the world (its keys are the world's). An argument is a
  * string (its UTF-8) or a typed array (its bytes, read in place from its internal slots); the result is an array of
@@ -708,6 +727,7 @@ static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("takeRecords", 0, js_take_records),
     JS_CFUNC_DEF("version", 0, js_version),
     JS_CFUNC_DEF("elements", 3, js_elements),
+    JS_CFUNC_DEF("idb", 2, js_idb),
     JS_CFUNC_DEF("crypto", 1, js_crypto),
 };
 

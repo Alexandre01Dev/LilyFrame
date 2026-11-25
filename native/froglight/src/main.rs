@@ -1189,7 +1189,13 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     if !grants.is_empty() {
         eprintln!("froglight: the page is granted {}", grants.names().join(", "));
     }
-    js::set_capabilities(capabilities(&grants, args.net.as_deref()));
+    let mut granted = capabilities(&grants, args.net.as_deref());
+    // The scripts' storage (IndexedDB), the host's alone and so its line last (a later line for a capability replaces an
+    // earlier one): the application data folder of the project the user named and approved (--project), memory only
+    // for a capture; without such a project, the world's own memory. Never the site's folder nor its manifest's word.
+    let app = if approved { modules.project.as_ref().map(|p| p.to_string_lossy().into_owned()) } else { None };
+    granted.push_str(&js::storage_line(app.as_deref(), capture.is_some()));
+    js::set_capabilities(granted);
     // A JS world only for a page that can run a script (QuickJS and the DOM in it cost megabytes). Made before the
     // window: the bridge loaded and its world started while the engine still makes the graphics device
     // (engine_prepare_context).

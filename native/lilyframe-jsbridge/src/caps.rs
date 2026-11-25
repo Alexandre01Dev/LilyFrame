@@ -40,10 +40,14 @@
 //! {"net": "*"}         every origin but the local network; {"net": ["*"]} too
 //! {"net": true}        granted with no origin: reaches nothing (as {"net": {}})
 //! {"net": false}       not granted (as absent, or null)
+//! {"storage": {"app": "VsCompiled", "quota": 1073741824}}   IndexedDB in the application's data folder (src/idb:
+//!                      `storage_from`); {"dir": "<absolute folder>"}; {"memory": true, "app": ...} (the process,
+//!                      shared by the application's worlds); {"memory": true} (the world's own); a quota per origin
 //!
 //! capability net https://marketplace.visualstudio.com https://*.vsassets.io idleTimeoutMs=60000
 //! capability net *
-//! capability storage
+//! capability storage   (memory only)
+//! capability storage app=VsCompiled quota=1073741824
 //! ```
 //!
 //! A manifest line is `capability <name> [<allow>...] [<key>=<value>...]`: its plain words are the `allow` list, its
@@ -165,7 +169,8 @@ impl Capabilities {
     /// These narrowed by `by` (an override that may only take away: audit M1). A capability `by` turns off goes; one
     /// `by` leaves out stays as it is; one both have keeps only what both grant: the allow patterns of `by` that these
     /// cover (`*`, or the same pattern), the smaller of two numbers (limits, timeouts), true only where both say true.
-    /// Nothing `by` has alone is added.
+    /// Nothing `by` has alone is added, but what narrows storage: its "memory": true (true wins there), and its quota
+    /// when the host left the default one (the smaller of the two).
     pub fn restrict(&mut self, by: &Capabilities) {
         self.granted.retain(|(n, _)| !by.removed.contains(n));
         for (name, value) in self.granted.iter_mut() {
@@ -200,10 +205,27 @@ impl Capabilities {
                     // A zero, negative or infinite number would read as a default or no limit: it narrows nothing.
                     (_, Json::Num(_), Some(Json::Num(b))) if !(b.is_finite() && *b > 0.0) => v,
                     (_, Json::Num(a), Some(Json::Num(b))) => Json::Num(a.min(*b)),
+                    // storage's "memory" is the narrower when true (nothing on the disk), so either side's true stands
+                    ("memory", Json::Bool(a), Some(Json::Bool(b))) if name == "storage" => Json::Bool(*a || *b),
                     (_, Json::Bool(a), Some(Json::Bool(b))) => Json::Bool(*a && *b),
                     _ => v,
                 };
                 out.push((k, kept));
+            }
+            // An override's storage "memory": true keeps the databases in the process even when the host gave a place on
+            // the disk (with "dir", the two together read as malformed: no storage at all, narrower still).
+            if name == "storage" && !out.iter().any(|(k, _)| k == "memory") && theirs.iter().any(|(k, v)| k == "memory" && *v == Json::Bool(true)) {
+                out.push(("memory".to_string(), Json::Bool(true)));
+            }
+            // A host that leaves its storage's quota out grants the default one (idb::DEFAULT_QUOTA): an override may
+            // lower that too, never raise it (the smaller of the two; a quota that does not read stays the override's,
+            // which makes the storage malformed: none at all).
+            if name == "storage" && !out.iter().any(|(k, _)| k == "quota") {
+                match theirs.iter().find(|(k, _)| k == "quota").map(|(_, v)| v) {
+                    Some(Json::Num(q)) => out.push(("quota".to_string(), Json::Num(q.min(crate::idb::DEFAULT_QUOTA as f64)))),
+                    Some(other) => out.push(("quota".to_string(), other.clone())),
+                    None => {}
+                }
             }
             *value = Json::Obj(out);
         }
