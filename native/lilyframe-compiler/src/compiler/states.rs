@@ -154,8 +154,7 @@ impl Compilation {
                 let rules = self.cascade.state_rules_for(&self.dom, element);
                 self.state_rules.insert(element, rules);
             }
-            let rules = self.state_rules[&element].clone();
-            for rule in rules {
+            for &rule in &self.state_rules[&element] {
                 set_states(before);
                 let was = self.cascade.state_rule_matches(rule, &self.dom, element);
                 set_states(next);
