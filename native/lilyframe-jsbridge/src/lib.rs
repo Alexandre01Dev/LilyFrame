@@ -3,6 +3,8 @@
 //! the `lfjs_` names and installs the DOM, so any host (FrogEngine's C# host, FrogLight without .NET, a C program) loads
 //! one library. See `include/lilyframe_jsbridge.h` for the protocol.
 
+pub mod code_cache;
+pub mod private_dir;
 pub mod dom;
 /// Web Crypto's native side (`__dom.crypto`): the system's primitives, the worlds' keys.
 pub mod crypto;

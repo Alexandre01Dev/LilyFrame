@@ -144,12 +144,26 @@ pub struct Invalidation {
     pub tags: HashSet<selector::Name>,
     pub ids: HashSet<selector::Name>,
     pub classes: HashSet<selector::Name>,
+    /// The elements whose style attribute sets an animation too (@keyframes changed: `Cascade::changed_since`).
+    pub inline_animation: bool,
+    /// The elements of these types, ids or classes whose whole subtree may be restyled: a rule whose subject names
+    /// none, under a compound that does (`.menu .bar :focus`: what is under `.bar`; `Cascade::changed_since`).
+    pub under_tags: HashSet<selector::Name>,
+    pub under_ids: HashSet<selector::Name>,
+    pub under_classes: HashSet<selector::Name>,
 }
 
 impl Invalidation {
     /// Nothing under the element.
     pub fn is_empty(&self) -> bool {
-        !self.all && self.tags.is_empty() && self.ids.is_empty() && self.classes.is_empty()
+        !self.all
+            && self.tags.is_empty()
+            && self.ids.is_empty()
+            && self.classes.is_empty()
+            && !self.inline_animation
+            && self.under_tags.is_empty()
+            && self.under_ids.is_empty()
+            && self.under_classes.is_empty()
     }
 
     fn add(&mut self, other: &Invalidation) {
@@ -159,11 +173,23 @@ impl Invalidation {
         if other.all {
             self.all = true;
             (self.tags, self.ids, self.classes) = Default::default();
+            (self.under_tags, self.under_ids, self.under_classes) = Default::default();
             return;
         }
         self.tags.extend(other.tags.iter().cloned());
         self.ids.extend(other.ids.iter().cloned());
         self.classes.extend(other.classes.iter().cloned());
+        self.inline_animation |= other.inline_animation;
+        self.under_tags.extend(other.under_tags.iter().cloned());
+        self.under_ids.extend(other.under_ids.iter().cloned());
+        self.under_classes.extend(other.under_classes.iter().cloned());
+    }
+
+    /// Whether everything under this element may be restyled (`under_*`).
+    pub fn restyles_under(&self, element: &crate::html::Element) -> bool {
+        self.under_tags.contains(element.local_name())
+            || element.id().is_some_and(|i| self.under_ids.contains(i))
+            || element.attr("class").is_some_and(|c| crate::html::class_words(c).any(|w| self.under_classes.contains(w)))
     }
 
     /// Whether an element under the changed one may be restyled (a type in capitals, an SVG one, is not compared).
@@ -173,13 +199,59 @@ impl Invalidation {
             || element.tag.bytes().any(|b| b.is_ascii_uppercase())
             || element.id().is_some_and(|i| self.ids.contains(i))
             || element.attr("class").is_some_and(|c| crate::html::class_words(c).any(|w| self.classes.contains(w)))
+            || (self.inline_animation && element.attr("style").is_some_and(|s| s.to_ascii_lowercase().contains("animation")))
     }
+}
+
+/// Whether a rule's declarations name one of these @keyframes in an animation (`animation`, `animation-name`, their
+/// -webkit- forms); None when one of them goes through var() (its name not known here).
+fn names_animation(entry: &Entry, names: &[&str]) -> Option<bool> {
+    let mut found = false;
+    for d in entry.declarations.iter() {
+        let property = d.property.strip_prefix("-webkit-").unwrap_or(&d.property);
+        if property != "animation" && property != "animation-name" {
+            continue;
+        }
+        if d.value.contains("var(") {
+            return None;
+        }
+        found |= d.value.split(|c: char| c.is_whitespace() || c == ',').map(|t| t.trim_matches(['"', '\''])).any(|t| names.contains(&t));
+    }
+    Some(found)
 }
 
 /// The elements a selector's subject may be: by its type, id or class; any element when it names none.
 fn subject_of(selector: &Complex) -> Invalidation {
+    keys_of(&selector.compounds[selector.compounds.len() - 1])
+}
+
+/// What a rule added, removed or changed can restyle (`Cascade::changed_since`): the elements its subject may be; when
+/// its subject names no type, id or class (`.context-view .monaco-action-bar.vertical :focus`, in VS Code's menu sheet:
+/// the whole page restyled at each menu), what is under the elements of the nearest compound that names one, reached
+/// through descendant or child combinators only (as a descendant invalidation set of Blink's, which targets the
+/// subtree of the elements an ancestor compound matches: core/css/invalidation/invalidation_set.h); every element
+/// otherwise.
+fn reach_of_rule(selector: &Complex) -> Invalidation {
+    let subject = subject_of(selector);
+    if !subject.all {
+        return subject;
+    }
+    for c in (0..selector.compounds.len() - 1).rev() {
+        if !matches!(selector.combinators[c], b' ' | b'>') {
+            break;
+        }
+        let keys = keys_of(&selector.compounds[c]);
+        if !keys.all {
+            return Invalidation { under_tags: keys.tags, under_ids: keys.ids, under_classes: keys.classes, ..Default::default() };
+        }
+    }
+    subject
+}
+
+/// A compound's types, ids and classes; every element when it names none.
+fn keys_of(compound: &selector::Compound) -> Invalidation {
     let mut subject = Invalidation::default();
-    for part in selector.compounds[selector.compounds.len() - 1].parts.iter() {
+    for part in compound.parts.iter() {
         match part {
             Simple::Type(n) if &**n != "*" => {
                 subject.tags.insert(n.clone());
@@ -1153,9 +1225,34 @@ impl Cascade {
     /// rules are about, not the page.
     pub fn changed_since(&self, before: &Cascade) -> Invalidation {
         let mut out = Invalidation::default();
-        if self.keyframes != before.keyframes || self.font_faces != before.font_faces {
+        if self.font_faces != before.font_faces {
             out.all = true;
             return out;
+        }
+        // @keyframes added, changed or removed: the elements whose animations name them, not the page (VS Code adds two
+        // with each menu's style sheet: 511 of 513 elements restyled, 91 ms). As Blink invalidates the keyframe effects of
+        // the animations that name them (core/css/resolver/scoped_style_resolver.cc, KeyframesRulesAdded): the subjects
+        // of the rules, of either cascade, whose animation names one, and the elements whose style attribute sets an
+        // animation; every element when such a name goes through var().
+        let changed: Vec<&str> = self
+            .keyframes
+            .keys()
+            .chain(before.keyframes.keys())
+            .filter(|n| self.keyframes.get(*n) != before.keyframes.get(*n))
+            .map(String::as_str)
+            .collect();
+        if !changed.is_empty() {
+            out.inline_animation = true;
+            for e in self.entries.iter().chain(&before.entries) {
+                match names_animation(e, &changed) {
+                    Some(true) => out.add(&reach_of_rule(&e.selector)),
+                    Some(false) => {}
+                    None => out.all = true,
+                }
+                if out.all {
+                    return out;
+                }
+            }
         }
         let (new, old) = (&self.entries, &before.entries);
         let same = |a: &Rc<Entry>, b: &Rc<Entry>| Rc::ptr_eq(a, b) || content_hash(a) == content_hash(b);
@@ -1168,7 +1265,7 @@ impl Cascade {
             last += 1;
         }
         for e in new[first..new.len() - last].iter().chain(&old[first..old.len() - last]) {
-            out.add(&subject_of(&e.selector));
+            out.add(&reach_of_rule(&e.selector));
             if out.all {
                 return out;
             }

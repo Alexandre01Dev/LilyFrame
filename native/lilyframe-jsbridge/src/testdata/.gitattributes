@@ -1,0 +1,2 @@
+# The FNV-1a collision of tests.rs: byte for byte (a line end changed is another hash).
+*.js -text

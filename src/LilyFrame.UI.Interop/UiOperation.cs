@@ -137,10 +137,12 @@ public readonly struct UiOperation
     public readonly UiExtras Extras;
     /// <summary>A MathML box's layout, with <see cref="UiExtras.Math"/> (document ABI 42); zero otherwise.</summary>
     public readonly UiMath Math;
+    /// <summary>A box's columns, with <see cref="UiExtras.Multicol"/> (document ABI 44); zero otherwise.</summary>
+    public readonly UiMulticol Multicol;
 
     private UiOperation(UiOperationKind kind, UiStyleFields fields, UiNodeRef target, UiNodeRef parent,
         UiNodeRef before, in UiStyle style, UiSemanticFields semantics = UiSemanticFields.None,
-        UiExtras extras = UiExtras.None, in UiMath math = default)
+        UiExtras extras = UiExtras.None, in UiMath math = default, in UiMulticol multicol = default)
     {
         Kind = kind;
         Fields = fields;
@@ -151,6 +153,7 @@ public readonly struct UiOperation
         Semantics = semantics;
         Extras = extras;
         Math = (extras & UiExtras.Math) != 0 ? math : default;
+        Multicol = (extras & UiExtras.Multicol) != 0 ? multicol : default;
     }
 
     /// <summary>
@@ -167,6 +170,23 @@ public readonly struct UiOperation
     public static UiOperation Insert(UiNodeRef parent, in UiStyle style, in UiMath math, UiNodeRef before = default) =>
         new(UiOperationKind.Insert, UiStyleFields.All, default, parent, before, style, UiSemanticFields.All,
             math.Kind == UiMathKind.None ? UiExtras.None : UiExtras.Math, math);
+
+    /// <summary>
+    /// Inserts a box with its columns or its place among its parent's (document ABI 44): a multi-column container when
+    /// <paramref name="multicol"/> has a count or a width.
+    /// </summary>
+    public static UiOperation Insert(UiNodeRef parent, in UiStyle style, in UiMulticol multicol, UiNodeRef before = default) =>
+        new(UiOperationKind.Insert, UiStyleFields.All, default, parent, before, style, UiSemanticFields.All,
+            multicol == default ? UiExtras.None : UiExtras.Multicol, default, multicol);
+
+    /// <summary>
+    /// Replaces <paramref name="target"/>'s columns (none with the default), with the style members named by
+    /// <paramref name="fields"/> (document ABI 44).
+    /// </summary>
+    public static UiOperation PatchMulticol(UiNodeRef target, in UiMulticol multicol,
+        UiStyleFields fields = UiStyleFields.None, in UiStyle style = default) =>
+        new(UiOperationKind.Patch, fields, target, default, default, style.Masked(fields, UiSemanticFields.None),
+            UiSemanticFields.None, UiExtras.Multicol, default, multicol);
 
     /// <summary>
     /// Replaces <paramref name="target"/>'s MathML layout (none with <see cref="UiMathKind.None"/>), with the style

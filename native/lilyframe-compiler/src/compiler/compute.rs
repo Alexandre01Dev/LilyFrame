@@ -435,6 +435,64 @@ impl Compilation {
         Some(image)
     }
 
+    /// What a broken image Blink does not treat as replaced shows instead (core/html/html_image_fallback_helper.cc
+    /// @158.0.8127.100, Edge 158 measured): None for an image shown as a replaced box (its file, or broken but sized);
+    /// Some(None) for one that represents nothing (an empty inline box); Some(Some(text)) for the broken image icon and
+    /// that text (alt, else title; empty: the icon alone). An inline one loses its width and height (AdjustHostStyle).
+    ///
+    /// Broken: no address chosen (no src, an empty one), or one this host does not reach (outside the site, or the
+    /// network when it reads none). Never a lazy one: Edge leaves a `loading="lazy"` image below the first screen waiting,
+    /// sized by its attributes (big-wikipedia-ja-earth's `src=""` images). Treated as replaced (TreatImageAsReplaced):
+    /// a width and a height, or a ratio (aspect-ratio, or both attributes) and one of them, with no alt (or an empty one),
+    /// or any size in quirks mode, where one stands for both (AdjustHostStyle).
+    pub(crate) fn fallback_image(&mut self, element: ElementId, style: &mut UiStyle) -> Option<Option<String>> {
+        if self.dom[element].attr("loading").is_some_and(|l| l.trim().eq_ignore_ascii_case("lazy")) {
+            return None;
+        }
+        let reached = match self.image_source(element).filter(|s| !s.trim().is_empty()) {
+            None => false,
+            Some(source) => self.options.resolve_image.as_ref().is_none_or(|resolve| resolve(&source).is_some()),
+        };
+        if reached {
+            return None;
+        }
+        let e = &self.dom[element];
+        let (width, height) = (style.width.unit != UiLengthUnit::Auto, style.height.unit != UiLengthUnit::Auto);
+        // A ratio attribute: a number, not a percentage (HTML's dimension rules), zero included.
+        let ratio_of = |name: &str| {
+            let v = e.attr(name)?.trim();
+            let end = v.bytes().take_while(|&b| b.is_ascii_digit() || b == b'.').count();
+            if end == 0 || v.as_bytes().get(end) == Some(&b'%') {
+                return None;
+            }
+            parse_double(&v[..end])
+        };
+        let ratio = style.aspect_ratio > 0.0 || ratio_of("width").is_some() && ratio_of("height").is_some();
+        let standards = self.options.standards_mode.unwrap_or(self.options.xhtml || !crate::html::is_quirks_mode(&self.dom));
+        let replaced = if standards {
+            (width && height || ratio && (width || height)) && e.attr("alt").is_none_or(str::is_empty)
+        } else {
+            width || height
+        };
+        if replaced {
+            return None;
+        }
+        // ImageRepresentsNothing: alt (else title) empty, or none without a src.
+        let alt = e.attr("alt").or_else(|| e.attr("title"));
+        let src_set = e.attr("src").is_some_and(|s| !s.is_empty());
+        let alt_empty = alt.is_some_and(str::is_empty);
+        let nothing = src_set && alt_empty || !src_set && (alt.is_none() || alt_empty);
+        let shown = (!nothing).then(|| alt.unwrap_or("").to_string());
+        if style.display == UiDisplay::Inline {
+            (style.width, style.height, style.aspect_ratio) = (UiLength::Auto, UiLength::Auto, 0.0);
+            // One that represents nothing still makes its line (Edge: 18 px in Arial 16 px): an empty atomic box.
+            if shown.is_none() {
+                style.display = UiDisplay::InlineBlock;
+            }
+        }
+        Some(shown)
+    }
+
     /// An image's natural size: its file's (its address, `image_source`), else its width and height attributes'.
     pub(crate) fn natural_size(&mut self, element: ElementId) -> Option<(f64, f64)> {
         // A srcset candidate's file at its density: a 1900w file shown for 1000 CSS px is 1000 wide (HTML §4.8.4.3.6).

@@ -19,6 +19,10 @@ v8 = ["dep:v8"]
 [dependencies]
 v8 = { version = "152.2.0", optional = true }
 
+# The code cache's folder checked on Unix (private_dir.rs: openat, O_NOFOLLOW, geteuid).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [build-dependencies]
 # Compiles quickjs-ng's amalgamation and lilyjs.c with the platform's C compiler (MSVC, clang, gcc). Build time only.
 cc = "1"
