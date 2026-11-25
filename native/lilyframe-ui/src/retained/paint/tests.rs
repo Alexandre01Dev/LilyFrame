@@ -12265,7 +12265,9 @@ fn column_fill_auto_fills_columns_in_turn_and_overflows() {
         );
     }
 
-    // Its first child's top margin stays inside it, under its border and padding.
+    // Its first child's top margin stays inside it, under its border and padding; an empty block is cut at the
+    // columns' ends (Edge 158, probed 2026-11-25: a 40 high block under a 15 margin in three columns 18.34 high is
+    // 3.34 high at 21 in the first, then 18.34 in the next two): its box is the union of its fragments.
     let (mut document, _) = self::document();
     let mut root = sized(1000.0, 600.0);
     root.layout.display = Display::Block;
@@ -12279,21 +12281,25 @@ fn column_fill_auto_fills_columns_in_turn_and_overflows() {
     child.layout.margin.top = Length::Points(15.0);
     let ids = apply(&mut document, &[insert(None, root), insert(Some(0), container), insert(Some(1), child)], "");
     let rects = rects_of(&document, &ids);
-    assert_eq!(rects[2], (6.0, 21.0, 100.0, 40.0));
+    let height = (55.0f64 / 3.0 * 64.0).ceil() / 64.0;
+    assert_eq!(rects[1].3, 12.0 + height);
+    assert_eq!(rects[2], (6.0, 6.0, 300.0, height));
 }
 
 /// Column rules (document ABI 44) come after the container's background, one in the middle of each gap between two
 /// columns that hold content, as tall as its content box: three 92 wide columns 12 apart with content in all three
-/// give two rules 2 wide centred at 98 and 202 (mirrored in `rtl`); content in two columns gives one; a `none` rule
-/// none.
+/// give two rules 2 wide centred at 98 and 202 (mirrored in `rtl`); two empty blocks 30 high with 10 below each run
+/// into the third column, cut at the columns' ends (Edge 158, probed: 26.67 high columns), two rules too; two blocks
+/// of a background (kept whole), 90 and 40 high, in two columns give one; a `none` rule none.
 #[test]
 fn column_rules_are_painted_between_columns_with_content() {
     use crate::flex::{Direction, Multicol, column_rule};
     for (children, rtl, style, expected) in [
         (6, false, column_rule::DASHED, vec![98.0, 202.0]),
         (6, true, column_rule::SOLID, vec![202.0, 98.0]),
-        (2, false, column_rule::SOLID, vec![98.0]),
+        (2, false, column_rule::SOLID, vec![98.0, 202.0]),
         (3, false, column_rule::SOLID, vec![98.0, 202.0]),
+        (4, false, column_rule::SOLID, vec![98.0]),
         (6, false, column_rule::NONE, vec![]),
     ] {
         let (mut document, _) = document();
@@ -12314,10 +12320,16 @@ fn column_rules_are_painted_between_columns_with_content() {
             ..Multicol::default()
         });
         let mut operations = vec![insert(None, root), insert(Some(0), container)];
-        for _ in 0..children {
-            let mut child = static_block(0.0, if children == 2 { 30.0 } else { 20.0 });
+        // "Four": two whole blocks of a background, 90 and 40 high, in two of the three columns (90 high).
+        let (count, height) = if children == 4 { (2, 40.0) } else { (children, if children == 2 { 30.0 } else { 20.0 }) };
+        for index in 0..count {
+            let mut child = static_block(0.0, height);
             child.layout.width = Length::Auto;
             child.layout.margin.bottom = Length::Points(10.0);
+            if children == 4 {
+                child.rgba = 0x8080_80ff;
+                child.layout.height = Length::Points(if index == 0 { 90.0 } else { 40.0 });
+            }
             operations.push(insert(Some(1), child));
         }
         let ids = apply(&mut document, &operations, "");
@@ -12386,6 +12398,8 @@ fn column_rules_follow_the_columns_layout_filled() {
         for &(margin, left, height) in &children {
             let mut child = static_block(0.0, height);
             child.layout.width = Length::Auto;
+            // Painted, so kept whole: the columns would cut an empty block (step 2a).
+            child.rgba = 0x8080_80ff;
             child.layout.margin.left = Length::Points(margin);
             if left != 0.0 {
                 child.layout.position = Position::Relative;
@@ -12460,4 +12474,126 @@ fn invalid_multicol_records_are_refused_by_the_rust_api() {
         ..good
     };
     assert!(edge.is_valid());
+}
+
+/// Multicol step 2a (CSS Fragmentation 3): blocks are split between columns as Edge 158 splits them (probed on
+/// 2026-11-25 with `getClientRects`; a box over several columns is the union of its fragments, Edge's
+/// `getBoundingClientRect`). An empty block is cut anywhere; a block is split between its children.
+#[test]
+fn blocks_are_split_between_columns_as_edge_splits_them() {
+    use crate::flex::Multicol;
+    let h = |content: f64, columns: f64| (content / columns * 64.0).ceil() / 64.0;
+    // (count, gap, children as (height, margin below, children's heights), expected container height, rects)
+    #[allow(clippy::type_complexity)]
+    let cases: [(u32, f64, Vec<(f64, f64, Vec<f64>)>, f64, Vec<(f64, f64, f64, f64)>); 5] = [
+        // An empty block 100 high in two columns: 50 and 50.
+        (2, 12.0, vec![(100.0, 0.0, vec![])], 50.0, vec![(0.0, 0.0, 300.0, 50.0)]),
+        // A block of three 30 high blocks, then one 30 high, in three columns 40 high: the first whole, the second
+        // cut 10 + 20, the third 20 + 10, the last at 10 in the third column.
+        (
+            3,
+            12.0,
+            vec![(90.0, 0.0, vec![30.0, 30.0, 30.0]), (30.0, 0.0, vec![])],
+            40.0,
+            vec![
+                (0.0, 0.0, 300.0, 40.0),
+                (0.0, 0.0, 92.0, 30.0),
+                (0.0, 0.0, 196.0, 40.0),
+                (104.0, 0.0, 196.0, 40.0),
+                (208.0, 10.0, 92.0, 30.0),
+            ],
+        ),
+        // Two empty blocks 30 high with 10 below each: 80 in three columns, both cut.
+        (
+            3,
+            12.0,
+            vec![(30.0, 10.0, vec![]), (30.0, 10.0, vec![])],
+            h(80.0, 3.0),
+            vec![(0.0, 0.0, 196.0, h(80.0, 3.0)), (104.0, 0.0, 196.0, h(80.0, 3.0))],
+        ),
+        // One 100 high, then two 10 high: 120 in three columns of 40.
+        (
+            3,
+            12.0,
+            vec![(100.0, 0.0, vec![]), (10.0, 0.0, vec![]), (10.0, 0.0, vec![])],
+            40.0,
+            vec![(0.0, 0.0, 300.0, 40.0), (208.0, 20.0, 92.0, 10.0), (208.0, 30.0, 92.0, 10.0)],
+        ),
+        // Three 40 high in two columns 10 apart: 60 high, the second cut 20 + 20.
+        (
+            2,
+            10.0,
+            vec![(40.0, 0.0, vec![]), (40.0, 0.0, vec![]), (40.0, 0.0, vec![])],
+            60.0,
+            vec![(0.0, 0.0, 145.0, 40.0), (0.0, 0.0, 300.0, 60.0), (155.0, 20.0, 145.0, 40.0)],
+        ),
+    ];
+    for (count, gap, children, height, expected) in cases {
+        let (mut document, _) = document();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = static_block(300.0, 0.0);
+        container.layout.height = Length::Auto;
+        container.layout.column_gap = Length::Points(gap);
+        container.multicol = Some(Multicol { count, ..Multicol::default() });
+        let mut operations = vec![insert(None, root), insert(Some(0), container)];
+        for (own, below, inner) in &children {
+            let mut child = static_block(0.0, *own);
+            child.layout.width = Length::Auto;
+            child.layout.margin.bottom = Length::Points(*below);
+            if !inner.is_empty() {
+                child.layout.height = Length::Auto;
+            }
+            let at = operations.len();
+            operations.push(insert(Some(1), child));
+            for &grand in inner {
+                let mut grandchild = static_block(0.0, grand);
+                grandchild.layout.width = Length::Auto;
+                operations.push(insert(Some(at), grandchild));
+            }
+        }
+        let ids = apply(&mut document, &operations, "");
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[1], (0.0, 0.0, 300.0, height), "{children:?}");
+        assert_eq!(rects[2..], expected[..], "{children:?}");
+    }
+}
+
+/// Step 2a keeps whole a box that paints something of its own (its fragments would each need their background, step
+/// 2c), and lays the columns out again when it starts or stops: a block of three 30 high blocks, then one 30 high, in
+/// three columns is split while transparent (40 high), whole with a background (90 high), split again without.
+#[test]
+fn a_painted_block_stays_whole_and_its_paint_lays_columns_out_again() {
+    use crate::flex::Multicol;
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(300.0, 0.0);
+    container.layout.height = Length::Auto;
+    container.layout.column_gap = Length::Points(12.0);
+    container.multicol = Some(Multicol { count: 3, ..Multicol::default() });
+    let mut outer = static_block(0.0, 0.0);
+    (outer.layout.width, outer.layout.height) = (Length::Auto, Length::Auto);
+    let mut operations = vec![insert(None, root), insert(Some(0), container), insert(Some(1), outer)];
+    for _ in 0..3 {
+        let mut inner = static_block(0.0, 30.0);
+        inner.layout.width = Length::Auto;
+        operations.push(insert(Some(2), inner));
+    }
+    let mut last = static_block(0.0, 30.0);
+    last.layout.width = Length::Auto;
+    operations.push(insert(Some(1), last));
+    let ids = apply(&mut document, &operations, "");
+    assert_eq!(rects_of(&document, &ids)[1].3, 40.0);
+    let style = |rgba: u32| Style { rgba, ..Style::default() };
+    for (rgba, height, outer_rect) in [
+        (0x3366_99ff, 90.0, (0.0, 0.0, 92.0, 90.0)),
+        (0x0000_0000, 40.0, (0.0, 0.0, 300.0, 40.0)),
+        (0x0000_0001, 90.0, (0.0, 0.0, 92.0, 90.0)),
+    ] {
+        apply(&mut document, &[patch(ids[2], fields::RGBA, style(rgba))], "");
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[1].3, height, "{rgba:#x}");
+        assert_eq!(rects[2], outer_rect, "{rgba:#x}");
+    }
 }

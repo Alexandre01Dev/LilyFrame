@@ -94,6 +94,12 @@ pub(crate) trait LayoutSource {
     fn multicol(&self, _node: u32) -> Option<&crate::flex::Multicol> {
         None
     }
+    /// Whether a box paints something of its own (a background, an outline, a transformation) that the columns
+    /// would have to paint in each of its fragments, which the display list cannot yet: they keep it whole (document
+    /// ABI 44, step 2a; `FlexTree::set_unbreakable`).
+    fn unbreakable(&self, _node: u32) -> bool {
+        false
+    }
     /// Whether any node's writing mode is not `horizontal-tb` or its direction `ltr`: without, the pass reads every
     /// style as it is.
     fn writing_modes(&self) -> bool {

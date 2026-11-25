@@ -1277,11 +1277,30 @@ wide, 12 apart) at 0, 104 and 208, two in each, the container 60 high; floats wi
 80 wide content and the 16 px `normal` gap), `column-width: 100px` alone (100), `3` and `60px` with 8 apart (286);
 `column-fill: auto` overflowing to a third column at 320. All as the core lays them out (core tests).
 
-**Not yet (step 2).** Edge splits every breakable child between columns (a paragraph between its lines, an empty
-block with a height anywhere); this step keeps every child whole, so it matches Edge only where no child straddles a
-column's end at the balanced height (short items, `break-inside: avoid` cards, replaced content). Not yet either:
-`column-span: all`, floats and absolute boxes inside the columns (left where the strip puts them), a container whose
-content is inline-level (one column), vertical writing modes.
+**Step 2a: blocks split between columns** (CSS Fragmentation 3, no change to the ABI;
+`flex/pass/multicol.rs`, `collect_pieces`, `fragmentation`, `place_pieces`). As Edge 158 splits them (probed on
+2026-11-25 with `getClientRects`):
+- an empty block with a height is cut anywhere: one 100 high in two columns is 50 and 50;
+- a block whose in-flow children are all block-level is split between them, and they are split in turn: three blocks
+  30 high in one, then one 30 high, in three columns 40 high, give the second cut 10 + 20, the third 20 + 10, the last
+  at 10 in the third column;
+- a box over several columns is one rectangle, the union of its fragments (Edge's `getBoundingClientRect`): from its
+  first column to its last, as high as the columns. Its children are placed again from it.
+
+The pieces are balanced as before. The columns are at least as tall as the tallest piece kept whole; a piece that may
+be cut runs on into the next columns, at most 131 070 of them, and the rest overflows the last. A forced break before
+or after a box goes before its first piece or after its last.
+
+Kept whole for now, though Edge splits them:
+- a box whose content is in lines (step 2b: the painter breaks lines again, and needs a table of where each one moved);
+- a box with a border or padding, or one that paints a background, an outline or a transformation (step 2c: each
+  fragment would need its own). Columns lay out again when such a box starts or stops painting, while the document has
+  multi-column containers;
+- `break-inside: avoid` (Blink breaks inside when nothing better fits), scroll containers, flex, grid, table and MathML
+  boxes, replaced or measured content, nested multi-column containers.
+
+Not yet either: `orphans` and `widows`, `column-span: all`, floats and absolute boxes inside the columns (left where
+the strip puts them), a container whose content is inline-level (one column), vertical writing modes.
 
 The display list gives `LF_UI_PAINT_COLUMN_RULE` (10, C# `UiPaintKind.ColumnRule`) after the container's background
 and border (where Blink paints gap decorations, `paint/box_fragment_painter.cc`), with what scrolls inside it: one in
