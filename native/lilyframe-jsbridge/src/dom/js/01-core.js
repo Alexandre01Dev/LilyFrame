@@ -7,18 +7,27 @@
   // window: the native DOM is the world's, shared; the interfaces and wrappers are the realm's own.
   const realmMain = globalThis.__lily_realm_main;
   const realmParent = globalThis.__lily_realm_parent;
+  // The world's DOM state an iframe's realm shares with its parent's, given by the engine (never a global a page reads).
+  const realmShared = globalThis.__lily_realm_shared;
   const newRealm = globalThis.__lily_new_realm;
-  // A bare realm (its own globals and intrinsics, no DOM): a Worker's.
+  // A worker's scope, isolated (its own realm, native DOM and copy of this script: 0865-workers.js): this realm is one
+  // when the engine gave it its options (JSON: href, name, type, port).
   const newWorkerRealm = globalThis.__lily_new_worker_realm;
+  const workerOptions = typeof globalThis.__lily_worker === 'string' ? JSON.parse(globalThis.__lily_worker) : null;
   const N = realmMain ? Object.create(globalThis.__dom, { main: { value: () => realmMain } }) : globalThis.__dom;
   const host = globalThis.__lily_host;
   const evalScript = globalThis.__lily_eval;
+  // The host's entry points (`__lily_load`, `__lily_pump`...) are given to the engine, which calls them from there
+  // (09-host.js): no global of theirs, which a page could call or replace (the audit of 2026-11-25).
+  const registerEntries = globalThis.__lily_entries;
   // Bytes to and from binary strings (one character per byte, as the bridge's own operations carry bytes), native: a
   // loop in script costs QuickJS some 200 ns a byte. Absent from an older engine's glue (the loops below stand in).
   const nativeBytes = globalThis.__lily_bytes;
   const nativeBinary = globalThis.__lily_binary;
-  for (const k of ['__dom', '__lily_host', '__lily_eval', '__lily_realm_main', '__lily_realm_parent', '__lily_new_realm', '__lily_new_worker_realm',
-    '__lily_bytes', '__lily_binary']) delete globalThis[k];
+  for (const k of ['__dom', '__lily_host', '__lily_eval', '__lily_realm_main', '__lily_realm_parent', '__lily_realm_shared', '__lily_new_realm',
+    '__lily_new_worker_realm', '__lily_worker', '__lily_entries', '__lily_bytes', '__lily_binary']) delete globalThis[k];
+  // A worker's scope keeps the engine's own globals and a worker's (0865-workers.js): those the engine had, noted now.
+  const engineGlobals = workerOptions ? new Set(Object.getOwnPropertyNames(globalThis)) : null;
   const G = globalThis;
   // queueMicrotask, the web's: quickjs-ng has it; Bellard's QuickJS and V8 leave it to their embedder. An exception in
   // the callback is reported as the window's error (reportError), as a browser does.
@@ -32,10 +41,18 @@
       writable: true, configurable: true, enumerable: true,
     });
   }
-  const hostCall = (op, arg) => host(op, arg === undefined ? undefined : typeof arg === 'string' ? arg : JSON.stringify(arg));
+  // JSON's functions as the DOM starts, before any script of the page (which may replace them): `hostString` quotes a
+  // primitive string (no toJSON is asked of one), the answers are parsed with `hostParse`. A request the page's powers,
+  // the clipboard or the opener make is written from primitives with them (09-host.js: the counter-check 2 of
+  // 2026-11-25, R5-bis); an object given to hostCall is stringified with the function taken now.
+  const hostStringify = JSON.stringify, hostParse = JSON.parse, hostStringOf = String;
+  // A value the web's APIs take as a string (WebIDL's DOMString), converted with String as the DOM started.
+  const hostText = (v) => hostStringOf(v);
+  const hostString = (s) => hostStringify(typeof s === 'string' ? s : '' + (s === undefined || s === null ? '' : typeof s === 'object' || typeof s === 'function' ? '' : s));
+  const hostCall = (op, arg) => host(op, arg === undefined ? undefined : typeof arg === 'string' ? arg : hostStringify(arg));
   const hostJson = (op, arg) => {
     const r = hostCall(op, arg);
-    return r === undefined || r === '' ? undefined : JSON.parse(r);
+    return r === undefined || r === '' ? undefined : hostParse(r);
   };
   // Capabilities (src/caps.rs): what the host granted this world beyond the DOM (the network; storage, crypto, the GPU,
   // audio next), declared once as it creates the world and enforced natively. Read on first use, then sealed. An API
@@ -143,9 +160,9 @@
   // The node's id under a key every realm shares (Symbol.for), and one table of wrappers for the world: a node keeps
   // the wrapper (and so the realm) it was first given, whichever realm reaches it later (an iframe's or its parent's).
   const ID = Symbol.for('lily.node');
-  const SHARED_KEY = Symbol.for('lily.shared');
-  const shared = (realmParent && realmParent[SHARED_KEY]) || { wrappers: new Map() };
-  Object.defineProperty(globalThis, SHARED_KEY, { value: shared, configurable: false, enumerable: false });
+  // (Given to an iframe's realm by the engine, __lily_new_realm's third argument: no global holds it, a page's script
+  // cannot reach the world's wrappers, its trusted events or its realms' hooks.)
+  const shared = (realmParent && realmShared) || { wrappers: new Map() };
   const wrappers = shared.wrappers;
   let allowConstruct = 0;
   const idOf = (node) => (node !== null && typeof node === 'object' ? node[ID] : undefined);

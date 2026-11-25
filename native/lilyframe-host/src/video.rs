@@ -104,8 +104,14 @@ pub fn playable(address: &str, root: &str) -> Result<PathBuf, &'static str> {
     if is_share(&base) {
         return Err("a share");
     }
-    // Component by component: a sibling folder whose name starts as the root's is outside it.
-    if file == base || !file.starts_with(&base) {
+    // A drive's root is no site (N1-bis of the short check: "D:\\" played any file of the drive).
+    if !base.components().any(|c| matches!(c, std::path::Component::Normal(_))) {
+        return Err("a drive's root");
+    }
+    // Inside the root by component and as the system resolves it: the rule the site's files are read by (trust's
+    // within_root), not one of the video's own; the root itself is no file.
+    let (inside, folder) = (plain(file.clone()), plain(base.clone()));
+    if file == base || !lilyframe_compiler::site::within_root(&folder.to_string_lossy(), &inside.to_string_lossy()) {
         return Err("outside the site");
     }
     container(&file)?;
@@ -818,6 +824,29 @@ mod gate_tests {
             eprintln!("no symbolic link on this machine: the walk's link part skipped");
         }
         std::fs::remove_dir_all(&site).ok();
+    }
+
+    /// N1-bis: a drive's root, in any form, is no folder to play from; a sibling whose name starts as the root's is
+    /// outside it (trust's within_root).
+    #[test]
+    fn a_drives_root_is_no_site() {
+        let site = folder("drive-root");
+        let clip = site.join("clip.mp4");
+        std::fs::write(&clip, b"\0\0\0\x18ftypmp42\0\0\0\0mp42isom").unwrap();
+        let drive = &shown(&site)[..2];
+        // (A bare "D:\" is no local folder already: refused by its form.)
+        for root in ["\\\\", "/\\", "//", "\\/", "\\\\\\"] {
+            let root = format!("{drive}{root}");
+            assert_eq!(playable(&shown(&clip), &root), Err("a drive's root"), "{root}");
+        }
+        let sibling = format!("{}x", shown(&site));
+        std::fs::create_dir_all(&sibling).unwrap();
+        let elsewhere = std::path::Path::new(&sibling).join("clip.mp4");
+        std::fs::write(&elsewhere, b"\0\0\0\x18ftypmp42\0\0\0\0mp42isom").unwrap();
+        assert_eq!(playable(&shown(&elsewhere), &shown(&site)), Err("outside the site"));
+        assert!(playable(&shown(&clip), &shown(&site)).is_ok(), "its own folder's");
+        std::fs::remove_dir_all(&site).ok();
+        std::fs::remove_dir_all(&sibling).ok();
     }
 
     /// N4-bis: a chain of links, local ones first, to a share at the end (directories and files), refused before the
