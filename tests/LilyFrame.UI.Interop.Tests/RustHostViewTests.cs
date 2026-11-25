@@ -35,6 +35,7 @@ public sealed class RustHostViewTests
         Assert.Equal(32, Unsafe.SizeOf<LfhEvent>());
         Assert.Equal(36, Unsafe.SizeOf<LfhGlyph>());
         Assert.Equal(40, Unsafe.SizeOf<LfhGlyphVariant>());
+        Assert.Equal(8 + 7 * IntPtr.Size, Unsafe.SizeOf<RustHostView.EngineTable>());
         Assert.Equal(8 + 8 * IntPtr.Size, (int)Marshal.OffsetOf<RustHostView.HostTable>(nameof(RustHostView.HostTable.GlyphVariant)));
     }
 
