@@ -93,14 +93,31 @@
     // A frame more, to see whether what the host moves has come to rest.
     if (hostScrolling.size) queueRenderingStep();
   }
-  // Iframes' realms: their event loops run on this one's clock, after its own tasks.
-  const childRealms = new Set();
+  // Iframes' realms and workers' scopes (their host entries): their event loops run on this one's clock, after its own
+  // tasks. (A worker's are called with strings and their answers read as strings: nothing of this realm passes to it.)
+  // Their entries are kept where no page code reaches them, through functions taken now: a page may replace a
+  // collection's methods or its iterators, and would be handed what they are called with.
+  const childRealms = (() => {
+    const apply = Reflect.apply, mapSet = Map.prototype.set, mapDelete = Map.prototype.delete, mapForEach = Map.prototype.forEach;
+    const all = new Map(); // a realm's key (an iframe's global, a worker's state) -> { entries, worker }
+    return Object.freeze({
+      add: (key, entries, worker) => { apply(mapSet, all, [key, { __proto__: null, entries, worker: !!worker }]); },
+      delete: (key) => { apply(mapDelete, all, [key]); },
+      // Each realm's entries (one made during the walk included); `workers`: the workers' only.
+      each: (fn, workers) => { apply(mapForEach, all, [(r) => { if (!workers || r.worker) fn(r.entries); }]); },
+    });
+  })();
+  // The messages of the native ports between realms that share no object (0865-workers.js): taken at each pump.
+  let portPoll = () => {};
+  let portsPending = () => false;
+  let sendNative = null, closeNative = null;
   function nextDue() {
-    let due = tasks.length ? clock : Infinity;
-    for (const r of childRealms) {
-      const d = parseFloat(r.__lily_next());
+    let due = tasks.length || portsPending() ? clock : Infinity;
+    childRealms.each((r) => {
+      let d = Infinity;
+      try { d = parseFloat(String(r.__lily_next())); } catch { /* a worker gone wrong */ }
       if (d < due) due = d;
-    }
+    });
     for (const t of timers.values()) if (t.due < due) due = t.due;
     if (frameDue !== null && frameDue < due) due = frameDue;
     // The network under way (076-net.js): the host comes back soon to bring its events in.
@@ -124,6 +141,7 @@
   function pump(now) {
     if (now > clock) clock = now;
     netPoll();
+    portPoll();
     const last = nextTimer;
     const started = Date.now();
     const stats = tracePump ? { tasks: 0, messages: 0, timers: 0, idle: 0, frames: 0, longest: 0, what: '' } : null;
@@ -152,7 +170,11 @@
         continue;
       }
       if (!id) {
-        for (const r of childRealms) r.__lily_pump(String(clock));
+        childRealms.each((r) => {
+          try { r.__lily_pump(String(clock)); } catch (e) { hostCall('console', ['error', 'A realm\'s pump failed: ' + String(e && e.message || e)]); }
+        });
+        // What they sent this realm meanwhile.
+        portPoll();
         if (tasks.length) continue;
         break;
       }
@@ -294,21 +316,29 @@
   // ---- MessageChannel, MessagePort, BroadcastChannel, window.postMessage. ----
 
   const portState = new WeakMap();
-  // A message cloned for the realm that receives it (the workers' module sets it; within one realm, a clone).
-  let messageInto = (message, transfer) => ({ data: structuredCloneValue(message), ports: [] });
-  // The realm a port is used in (a worker's when it was transferred to it, or made there): what it receives is that realm's.
-  const portRealm = (port, realm) => { const s = portState.get(port); if (s) s.realm = realm; };
+  // A message for a port of this realm: a clone, the ports its transfer list names passed as themselves.
+  const messageInto = (message, transfer) => {
+    const list = transfer && typeof transfer === 'object' && !Array.isArray(transfer) && 'transfer' in transfer ? transfer.transfer : transfer;
+    const memory = new Map();
+    const ports = [];
+    for (const t of list || []) if (t instanceof MessagePort) { memory.set(t, t); ports.push(t); }
+    return { data: structuredCloneValue(message, memory), ports };
+  };
+  // A port is entangled with another of this realm (`other`), or is a native port (`native`: its id, ports.rs) whose
+  // peer is in another realm (a worker's): what it posts is serialized and carried natively (0865-workers.js).
   class MessagePort extends EventTarget {
     constructor() {
       if (!allowConstruct) throw new TypeError('Illegal constructor');
       super();
-      portState.set(this, { other: null, started: false, queue: [], closed: false, realm: G });
+      portState.set(this, { other: null, native: null, started: false, queue: [], closed: false, detached: false });
     }
     postMessage(message, transfer) {
       const s = portState.get(this);
-      if (s.closed || !s.other) return;
+      if (s.closed) return;
+      if (s.native) { sendNative(s.native, message, transfer); return; }
+      if (!s.other) return;
       const target = s.other;
-      const { data, ports } = messageInto(message, transfer, portState.get(target).realm || G);
+      const { data, ports } = messageInto(message, transfer);
       queueTask(() => deliverPort(target, data, ports));
     }
     start() {
@@ -317,7 +347,13 @@
       s.started = true;
       for (const [data, ports] of s.queue.splice(0)) queueTask(() => deliverPort(this, data, ports));
     }
-    close() { const s = portState.get(this); s.closed = true; if (s.other) portState.get(s.other).other = null; s.other = null; }
+    close() {
+      const s = portState.get(this);
+      s.closed = true;
+      if (s.native) { closeNative(s.native); s.native = null; }
+      if (s.other) portState.get(s.other).other = null;
+      s.other = null;
+    }
     get onmessage() { return handlerOf(this, 'message'); }
     set onmessage(v) { setHandler(this, 'message', v); this.start(); }
     get onmessageerror() { return handlerOf(this, 'messageerror'); }
@@ -686,7 +722,14 @@
     }
     get origin() {
       const u = urlRecords.get(this);
-      if (u.scheme === 'blob:') { try { return new URL(typeof u.path === 'string' ? u.path : u.path.join('/')).origin; } catch { return 'null'; } }
+      // A blob: URL's is the origin of the URL it wraps, parsed once: a blob: inside a blob: has none (nothing unwound,
+      // as trustworthyURL in 076-crypto.js: a million nested blob: once exhausted the stack through this getter).
+      if (u.scheme === 'blob:') {
+        try {
+          const inner = new URL(typeof u.path === 'string' ? u.path : u.path.join('/'));
+          return urlRecords.get(inner).scheme === 'blob:' ? 'null' : inner.origin;
+        } catch { return 'null'; }
+      }
       if (['http:', 'https:', 'ws:', 'wss:', 'ftp:'].includes(u.scheme)) return u.scheme + '//' + u.host + (u.port !== null ? ':' + u.port : '');
       return 'null';
     }
@@ -1037,20 +1080,26 @@
   Object.defineProperty(ClipboardItem.prototype, Symbol.toStringTag, { value: 'ClipboardItem', configurable: true });
   // write: the first item's text/plain to the host's clipboard (the host keeps text); read: that text as one item.
   const clipboardWrite = async (items) => {
+    // (Asked now, while the user's gesture or their own copy is in progress, not once the data has come.)
+    if (!clipboardWriteAllowed()) throw clipboardDenied('clipboard-write', 'Writing the clipboard');
     for (const item of items || []) {
       if (item instanceof ClipboardItem && item.types.includes('text/plain')) {
         // A data promise rejected (VS Code cancels the one it makes on each key press): NotAllowedError, as browsers say.
         let text;
         try { text = await (await item.getType('text/plain')).text(); } catch { throw new DOMException('Write permission denied.', 'NotAllowedError'); }
-        hostCall('clipboard.write', text);
+        hostCall('clipboard.write', typeof text === 'string' ? text : hostText(text));
         return;
       }
     }
   };
-  // Reading the clipboard: only on a gesture, or with the host's grant (Edge asks the user; a page cannot read it silently).
-  const clipboardDenied = () => new DOMException('Read permission denied.', 'NotAllowedError');
+  // Reading the clipboard (E2, audit 2026-11-25): the user's own paste, or with the `clipboard-read` capability during
+  // the user's gesture; never on its own (the bridge checks natively too, trust.rs). Writing it: the user's own copy, or
+  // `clipboard-write` during a gesture.
+  const clipboardDenied = (name, what) => hasCapability(name)
+    ? new DOMException(`${what}: only during the user's gesture.`, 'NotAllowedError')
+    : capabilityError(name, what);
   const clipboardRead = async () => {
-    if (!clipboardReadAllowed()) throw clipboardDenied();
+    if (!clipboardReadAllowed()) throw clipboardDenied('clipboard-read', 'Reading the clipboard');
     return [new ClipboardItem({ 'text/plain': new Blob([hostCall('clipboard.read') ?? ''], { type: 'text/plain' }) })];
   };
 
@@ -1744,7 +1793,14 @@
       if (oldURL !== target.href) queueTask(() => fireEvent(G, new HashChangeEvent('hashchange', { oldURL, newURL: target.href })));
       return;
     }
-    hostCall('navigate', JSON.stringify({ url: target.href, replace: !!replace }));
+    // A web or mail address leaves the app (the system's browser or mail client): on the user's gesture or with the
+    // host's `open-external` only (F1, audit 2026-11-25: a page sent what it read to a site of its choice, unasked). Not
+    // an error for the page: the navigation does not happen, as a blocked popup.
+    if (/^(https?|mailto):/i.test(target.href) && !transientActivation() && !hasCapability('open-external')) {
+      hostCall('console', ['warn', `Navigation to ${target.href.split(/[?#]/)[0]} blocked: it needs the user's gesture (or the host's 'open-external' capability).`]);
+      return;
+    }
+    try { hostCall('navigate', '{"url":' + hostString(target.href) + ',"replace":' + !!replace + '}'); } catch (e) { hostCall('console', ['warn', String(e && e.message || e)]); }
   }
   followHyperlink = (id) => {
     const href = N.getAttr(id, 'href');
@@ -1752,7 +1808,9 @@
     if (href === null) return;
     // Another window (the system's browser): on a gesture only (a script's click() without one is blocked, as popups are).
     if (target && target !== '_self') {
-      if (consumeActivation()) hostCall('open', JSON.stringify({ url: new URL(href, documentBaseURL(N.owner(id))).href, target }));
+      if (hasCapability('open-external') || consumeActivation()) {
+        try { hostCall('open', '{"url":' + hostString(new URL(href, documentBaseURL(N.owner(id))).href) + ',"target":' + hostString(target) + '}'); } catch (e) { hostCall('console', ['warn', String(e && e.message || e)]); }
+      }
       return;
     }
     if (/^javascript:/i.test(href.trim())) {
@@ -1803,7 +1861,7 @@
     get ancestorOrigins() { return { length: 0, item: () => null, contains: () => false }; }
     assign(url) { navigate(url, false); }
     replace(url) { navigate(url, true); }
-    reload() { hostCall('navigate', JSON.stringify({ url: currentURL(), reload: true })); }
+    reload() { hostCall('navigate', '{"url":' + hostString(currentURL()) + ',"reload":true}'); }
     toString() { return currentURL(); }
     valueOf() { return this; }
   }
@@ -1989,8 +2047,8 @@
     if ((w.colorScheme === 'dark' || w.colorScheme === 'light') && w.colorScheme !== colorScheme) { colorScheme = w.colorScheme; media = true; }
     if (typeof w.forcedColors === 'boolean' && w.forcedColors !== forcedColors) { forcedColors = w.forcedColors; media = true; }
     if (Array.isArray(w.screen) && w.screen.length >= 6) screenInfo = w.screen.slice(0, 6).map((v) => Number(v) || 0);
-    // The host's grant to read the clipboard without a gesture (an app it trusts); never taken back by a page.
-    if (w.permissions && typeof w.permissions.clipboardRead === 'boolean') clipboardReadGranted = w.permissions.clipboardRead;
+    // (Reading the clipboard is the `clipboard-read` capability, declared by the host with the world: no field of the
+    // window's grants it.)
     if (w.wco !== undefined) {
       const visible = !!(w.wco && w.wco.visible);
       const rect = visible && Array.isArray(w.wco.rect) ? [0, 1, 2, 3].map((i) => Number(w.wco.rect[i]) || 0) : [0, 0, 0, 0];
@@ -2007,11 +2065,14 @@
   }
   // ---- User activation (HTML §6.4.3): a keydown other than Escape, a mousedown or a pointerdown the user made gives the
   // window transient activation for 5 s (Chromium's span) on the host's clock. What only a gesture may do waits for it:
-  // reading the clipboard (unless the host granted it), opening a window or the system's browser. ----
+  // reading and writing the clipboard (with their capabilities), opening a window or the system's browser (unless the
+  // host granted open-external). Only the host's own input gives it (__lily_event, an entry a page cannot call). ----
   const ACTIVATION_SPAN_MS = 5000;
   let activationAt = -Infinity;
   let hasBeenActive = false;
-  let clipboardReadGranted = false;
+  // 'paste' or 'copy' while the host gives the user's own Ctrl+V or Ctrl+C (and their other keys: 09-host.js): what the
+  // user does with their clipboard needs no capability.
+  let userClipboardKey = null;
   function noteActivation() {
     activationAt = clock;
     hasBeenActive = true;
@@ -2026,7 +2087,10 @@
     return had;
   }
   function clipboardReadAllowed() {
-    return clipboardReadGranted || transientActivation();
+    return userClipboardKey === 'paste' || (hasCapability('clipboard-read') && transientActivation());
+  }
+  function clipboardWriteAllowed() {
+    return userClipboardKey === 'copy' || (hasCapability('clipboard-write') && transientActivation());
   }
   const userActivation = Object.freeze(Object.create(Object.create(Object.prototype, { [Symbol.toStringTag]: { value: 'UserActivation', configurable: true } }), {
     isActive: { get: () => transientActivation(), enumerable: true },
@@ -2036,6 +2100,9 @@
   // sets document.title.
   let reportedTitle = null;
   function reportTitle() {
+    // The window's title is the top realm's document's: an iframe's realm (a frame's scripts in a realm of their own)
+    // says nothing, whatever its document's title (the audit's N4).
+    if (realmMain) return;
     const t = documentObject.title;
     if (t === reportedTitle) return;
     reportedTitle = t;
@@ -2049,14 +2116,11 @@
     let space = false;
     let count = 0;
     for (const c of String(text)) {
-      const cp = c.codePointAt(0);
-      if (cp === 0x200E || cp === 0x200F || cp === 0x061C || (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2066 && cp <= 0x2069)) continue;
-      // Invisible characters (zero width space, word joiner, invisible operators, BOM, soft hyphen...); the joiners
-      // U+200C and U+200D stay (Persian words, emoji sequences).
-      if (cp === 0x200B || (cp >= 0x2060 && cp <= 0x2064) || cp === 0xFEFF || cp === 0x180E || cp === 0x00AD) continue;
-      // Hangul fillers (blank letters), variation selectors, tag characters.
-      if (cp === 0x115F || cp === 0x1160 || cp === 0x3164 || cp === 0xFFA0) continue;
-      if ((cp >= 0xFE00 && cp <= 0xFE0F) || (cp >= 0xE0100 && cp <= 0xE01EF) || (cp >= 0xE0000 && cp <= 0xE007F)) continue;
+      let cp = c.codePointAt(0);
+      if (titleIgnorable(cp)) continue;
+      // A lone surrogate (half of a pair a script cut) is no character: the replacement character stands for it.
+      const lone = cp >= 0xD800 && cp <= 0xDFFF;
+      if (lone) cp = 0xFFFD;
       if (cp < 0x20 || (cp >= 0x7F && cp <= 0x9F) || c.trim() === '') {
         space = count > 0;
         continue;
@@ -2066,10 +2130,28 @@
         count++;
         space = false;
       }
-      out += c;
+      out += lone ? String.fromCharCode(0xFFFD) : c;
       if (++count >= 4096) break;
     }
     return out;
+  }
+  // What a title loses, as lilyframe-host's app_window::title_ignorable: all of Default_Ignorable_Code_Point (the
+  // bidirectional controls among them), the other format characters (Cf) and the blank Braille pattern U+2800; the
+  // joiners U+200C and U+200D stay (Persian words, emoji sequences).
+  function titleIgnorable(cp) {
+    if (cp === 0x200C || cp === 0x200D) return false;
+    const ranges = [
+      // Default_Ignorable_Code_Point (Unicode 15.1, DerivedCoreProperties.txt).
+      [0x00AD, 0x00AD], [0x034F, 0x034F], [0x061C, 0x061C], [0x115F, 0x1160], [0x17B4, 0x17B5], [0x180B, 0x180F],
+      [0x200B, 0x200F], [0x202A, 0x202E], [0x2060, 0x206F], [0x3164, 0x3164], [0xFE00, 0xFE0F], [0xFEFF, 0xFEFF],
+      [0xFFA0, 0xFFA0], [0xFFF0, 0xFFF8], [0x1BCA0, 0x1BCA3], [0x1D173, 0x1D17A], [0xE0000, 0xE0FFF],
+      // Format characters (Cf) not in it.
+      [0x0600, 0x0605], [0x06DD, 0x06DD], [0x070F, 0x070F], [0x0890, 0x0891], [0x08E2, 0x08E2], [0x110BD, 0x110BD],
+      [0x110CD, 0x110CD], [0x13430, 0x1343F], [0xFFF9, 0xFFFB],
+      // The blank Braille pattern.
+      [0x2800, 0x2800],
+    ];
+    return ranges.some(([a, b]) => cp >= a && cp <= b);
   }
   function evaluateMedia(text) {
     if (text === '' || text === 'all') return true;
@@ -2411,8 +2493,15 @@
     cookieEnabled: true, hardwareConcurrency: 4, maxTouchPoints: 0, doNotTrack: null, webdriver: false, pdfViewerEnabled: false,
     deviceMemory: 8,
     clipboard: Object.freeze({
-      writeText: (t) => { hostCall('clipboard.write', String(t)); return Promise.resolve(); },
-      readText: () => clipboardReadAllowed() ? Promise.resolve(hostCall('clipboard.read') ?? '') : Promise.reject(clipboardDenied()),
+      writeText: (t) => {
+        if (!clipboardWriteAllowed()) return Promise.reject(clipboardDenied('clipboard-write', 'Writing the clipboard'));
+        try { hostCall('clipboard.write', typeof t === 'string' ? t : hostText(t)); } catch (e) { return Promise.reject(e); }
+        return Promise.resolve();
+      },
+      readText: () => {
+        if (!clipboardReadAllowed()) return Promise.reject(clipboardDenied('clipboard-read', 'Reading the clipboard'));
+        try { return Promise.resolve(hostCall('clipboard.read') ?? ''); } catch (e) { return Promise.reject(e); }
+      },
       write: clipboardWrite, read: clipboardRead,
     }),
     permissions: Object.freeze({ query: (d) => Promise.resolve({ name: d && d.name, state: 'prompt', onchange: null, addEventListener() {}, removeEventListener() {} }) }),

@@ -120,9 +120,16 @@ fn offset(img: &Image, r: &Region, dx: f32, dy: f32) -> Image {
     out
 }
 
-/// A separable Gaussian of σ pixels along x and y.
+/// The largest σ a blur takes, in pixels: Skia's (SkBlurImageFilter.cpp `kMaxSigma`, m158), a kernel of at most 1,000
+/// pixels as WebKit's and Firefox's; a σ that is not finite blurs nothing along its axis. stdDeviation="1e12" asked
+/// for a kernel of 3e12 taps (and 24 TB), 2e5 blocked 13 s on 64 by 64 pixels.
+const MAX_SIGMA: f32 = 532.0;
+
+/// A separable Gaussian of σ pixels along x and y (σ at most `MAX_SIGMA`); only the taps inside the region are summed,
+/// in the kernel's order (those outside add nothing).
 fn blur(img: &Image, r: &Region, sx: f32, sy: f32) -> Image {
     let kernel = |sigma: f32| -> Vec<f32> {
+        let sigma = if sigma.is_finite() { sigma.min(MAX_SIGMA) } else { 0.0 };
         if sigma < 0.05 {
             return vec![1.0];
         }
@@ -139,7 +146,12 @@ fn blur(img: &Image, r: &Region, sx: f32, sy: f32) -> Image {
         for y in 0..h {
             for x in 0..w {
                 let mut acc = [0.0f32; 4];
-                for (j, &kv) in k.iter().enumerate() {
+                // The taps that land in the region: o from -radius to radius, at x + o (or y + o) in [0, w) (or [0, h)).
+                let at = if horizontal { x as i64 } else { y as i64 };
+                let size = if horizontal { w as i64 } else { h as i64 };
+                let first = (radius - at).max(0) as usize;
+                let last = ((radius + size - at).min(k.len() as i64)).max(0) as usize;
+                for (j, &kv) in k.iter().enumerate().take(last).skip(first) {
                     let o = j as i64 - radius;
                     let (xx, yy) = if horizontal { (x as i64 + o, y as i64) } else { (x as i64, y as i64 + o) };
                     if xx < 0 || yy < 0 || xx >= w as i64 || yy >= h as i64 {

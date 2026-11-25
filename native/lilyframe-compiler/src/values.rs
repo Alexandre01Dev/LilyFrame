@@ -593,7 +593,7 @@ pub fn resolve_math(value: &str) -> String {
             return value.to_string();
         }
         let expression = &value[at..end + 1];
-        let evaluated = MathParser { text: expression, i: 0 }.parse();
+        let evaluated = MathParser { text: expression, i: 0, depth: 0 }.parse();
         match evaluated.and_then(|e| e.to_css()) {
             Some(css) => result.push_str(&css),
             None => result.push_str(expression),
@@ -603,12 +603,25 @@ pub fn resolve_math(value: &str) -> String {
     result
 }
 
+/// How deep CSS math nests, as Blink's `kMaxExpressionDepth` (css_math_expression_node.h, BSD): the outer function is 1,
+/// each parenthesis, `calc()`, `min()`, `max()` or `clamp()` inside it one more; and how long a chain of operations kept
+/// as operations grows from where it starts (`MathParser::chained`). Past it the value is not one (Edge 158 drops the
+/// declaration: `calc(` and 99 parentheses are read, 100 are not), and a page nesting a million deep is read on a small
+/// stack (audit of 2026-11-25, C1).
+pub const MAX_MATH_DEPTH: usize = 100;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct MathValue {
     px: f64,
     percent: f64,
     number: f64,
     has_number: bool,
+    /// What Blink keeps as an operation instead of simplifying it to one literal: a sum of pixels and percentages, a
+    /// min(), max() or clamp() of percentages, anything made from one of these. Each step of a chain that gives one adds
+    /// a level to Blink's expression tree.
+    operation: bool,
+    /// A percentage literal (what is not an operation is a number when `has_number`, pixels or this).
+    percentage: bool,
 }
 
 impl MathValue {
@@ -629,10 +642,13 @@ impl MathValue {
     }
 }
 
-/// A recursive-descent reader of CSS math: `+ - * /`, parentheses, nested `calc()`, `min()`, `max()`, `clamp()`.
+/// A recursive-descent reader of CSS math: `+ - * /`, parentheses, nested `calc()`, `min()`, `max()`, `clamp()`; no
+/// deeper than `MAX_MATH_DEPTH`.
 struct MathParser<'a> {
     text: &'a str,
     i: usize,
+    /// The functions and parentheses open where it reads.
+    depth: usize,
 }
 
 impl MathParser<'_> {
@@ -646,8 +662,17 @@ impl MathParser<'_> {
         self.text.as_bytes().get(self.i).copied()
     }
 
+    /// A chain's next operation, `value`, at `chain` levels: one more when it is kept as an operation, back to where the
+    /// chain starts when it is simplified; None past `MAX_MATH_DEPTH` (Blink's ParseAdditiveValueExpression and
+    /// ParseValueMultiplicativeExpression).
+    fn chained(&self, value: MathValue, chain: &mut usize) -> Option<MathValue> {
+        *chain = if value.operation { *chain + 1 } else { self.depth + 1 };
+        (*chain <= MAX_MATH_DEPTH).then_some(value)
+    }
+
     fn term(&mut self) -> Option<MathValue> {
         let mut left = self.factor();
+        let mut chain = self.depth + 1;
         while let Some(l) = left {
             self.skip();
             let Some(op) = self.byte().filter(|&c| c == b'+' || c == b'-') else { break };
@@ -657,28 +682,34 @@ impl MathParser<'_> {
                 return None;
             }
             let sign = if op == b'+' { 1.0 } else { -1.0 };
-            left = Some(MathValue {
+            let operation = l.operation || r.operation || l.percentage != r.percentage;
+            let sum = MathValue {
                 px: l.px + sign * r.px,
                 percent: l.percent + sign * r.percent,
                 number: l.number + sign * r.number,
                 has_number: l.is_number(),
-            });
+                operation,
+                percentage: !operation && l.percentage,
+            };
+            left = Some(self.chained(sum, &mut chain)?);
         }
         left
     }
 
     fn factor(&mut self) -> Option<MathValue> {
         let mut left = self.atom();
+        let mut chain = self.depth + 1;
         while let Some(l) = left {
             self.skip();
             let Some(op) = self.byte().filter(|&c| c == b'*' || c == b'/') else { break };
             self.i += 1;
             let r = self.atom()?;
-            if op == b'*' {
+            let operation = l.operation || r.operation;
+            let product = if op == b'*' {
                 if l.is_number() {
-                    left = Some(MathValue { px: r.px * l.number, percent: r.percent * l.number, number: r.number * l.number, has_number: r.is_number() });
+                    MathValue { px: r.px * l.number, percent: r.percent * l.number, number: r.number * l.number, has_number: r.is_number(), operation, percentage: r.percentage }
                 } else if r.is_number() {
-                    left = Some(MathValue { px: l.px * r.number, percent: l.percent * r.number, number: 0.0, has_number: false });
+                    MathValue { px: l.px * r.number, percent: l.percent * r.number, number: 0.0, has_number: false, operation, percentage: l.percentage }
                 } else {
                     return None;
                 }
@@ -686,8 +717,9 @@ impl MathParser<'_> {
                 if !r.is_number() || r.number == 0.0 {
                     return None;
                 }
-                left = Some(MathValue { px: l.px / r.number, percent: l.percent / r.number, number: l.number / r.number, has_number: l.is_number() });
-            }
+                MathValue { px: l.px / r.number, percent: l.percent / r.number, number: l.number / r.number, has_number: l.is_number(), operation, percentage: l.percentage }
+            };
+            left = Some(self.chained(product, &mut chain)?);
         }
         left
     }
@@ -702,6 +734,11 @@ impl MathParser<'_> {
                 continue;
             }
             self.i += name.len();
+            // A value that does not parse ends the whole expression (no caller goes on): depth is only undone on success.
+            self.depth += 1;
+            if self.depth > MAX_MATH_DEPTH {
+                return None;
+            }
             let mut arguments = Vec::new();
             loop {
                 let argument = self.term()?;
@@ -718,7 +755,8 @@ impl MathParser<'_> {
                 return None;
             }
             self.i += 1;
-            return match name {
+            self.depth -= 1;
+            let value = match name {
                 "min(" => extreme(&arguments, true),
                 "max(" => extreme(&arguments, false),
                 "clamp(" if arguments.len() == 3 => {
@@ -726,8 +764,13 @@ impl MathParser<'_> {
                     extreme(&[inner, arguments[0]], false)
                 }
                 "clamp(" => None,
-                _ => (arguments.len() == 1).then(|| arguments[0]),
+                _ => return (arguments.len() == 1).then(|| arguments[0]),
             };
+            // Blink simplifies a comparison of pixels or of numbers to its result, not one of percentages.
+            return value.map(|v| {
+                let operation = arguments.iter().any(|a| a.operation || a.percentage);
+                MathValue { operation, percentage: !operation && v.percentage, ..v }
+            });
         }
         // \G(?<n>number)(?<u>px|%)?(?![\w])
         let b = self.text.as_bytes();
@@ -746,7 +789,7 @@ impl MathParser<'_> {
         self.i = after;
         match unit {
             "px" => Some(MathValue { px: n, ..Default::default() }),
-            "%" => Some(MathValue { percent: n, ..Default::default() }),
+            "%" => Some(MathValue { percent: n, percentage: true, ..Default::default() }),
             _ => Some(MathValue { number: n, has_number: true, ..Default::default() }),
         }
     }

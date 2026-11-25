@@ -9,6 +9,7 @@ pub mod selectors;
 pub mod serialize;
 pub mod tokenizer;
 pub mod treebuilder;
+pub mod wtf8;
 
 use std::collections::HashMap;
 

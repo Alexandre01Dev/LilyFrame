@@ -14,7 +14,7 @@ use std::collections::HashMap;
 pub struct TrueType {
     pub units_per_em: u16,
     advances: Vec<u16>,
-    glyphs: HashMap<u32, u32>,
+    glyphs: CharacterMap,
     vertical: Vertical,
     kerning: Kerning,
 }
@@ -96,11 +96,11 @@ impl TrueType {
     }
 
     pub fn has(&self, c: u32) -> bool {
-        self.glyphs.get(&c).is_some_and(|&g| g != 0)
+        self.glyphs.get(c).is_some_and(|g| g != 0)
     }
 
     pub fn glyph(&self, c: u32) -> Option<u32> {
-        self.glyphs.get(&c).copied().filter(|&g| g != 0)
+        self.glyphs.get(c).filter(|&g| g != 0)
     }
 
     /// The advance of `c` at `size` pixels, `None` when the font has no glyph for it.
@@ -185,7 +185,7 @@ impl TrueType {
     }
 }
 
-fn character_map(cmap: &[u8]) -> Option<HashMap<u32, u32>> {
+fn character_map(cmap: &[u8]) -> Option<CharacterMap> {
     let count = u16_at(cmap, 2)? as usize;
     let (mut format4, mut format12) = (None, None);
     for i in 0..count {
@@ -203,20 +203,17 @@ fn character_map(cmap: &[u8]) -> Option<HashMap<u32, u32>> {
             format4 = Some(offset);
         }
     }
-    let mut glyphs = HashMap::new();
     if let Some(at) = format12 {
         let groups = u32_at(cmap, at + 12)? as usize;
+        let mut list = Vec::with_capacity(groups.min(cmap.len() / 12));
         for g in 0..groups {
             let group = at + 16 + 12 * g;
-            let (start, end, glyph) = (u32_at(cmap, group)?, u32_at(cmap, group + 4)?, u32_at(cmap, group + 8)?);
-            let mut c = start;
-            while c <= end && c <= 0x10FFFF {
-                glyphs.insert(c, glyph + c - start);
-                c += 1;
-            }
+            list.push((u32_at(cmap, group)?, u32_at(cmap, group + 4)?, u32_at(cmap, group + 8)?));
         }
-        return Some(glyphs);
+        let sorted = list.iter().all(|g| g.0 <= g.1) && list.windows(2).all(|w| w[0].1 < w[1].0);
+        return Some(CharacterMap::Groups(list, sorted));
     }
+    let mut glyphs = HashMap::new();
     let at = format4?;
     let segments = u16_at(cmap, at + 6)? as usize / 2;
     let ends = at + 14;
@@ -249,8 +246,36 @@ fn character_map(cmap: &[u8]) -> Option<HashMap<u32, u32>> {
             c += 1;
         }
     }
-    Some(glyphs)
+    Some(CharacterMap::Points(glyphs))
 }
+
+/// A font's Unicode `cmap`: format 12's groups as they are, looked up by halving (a group can span a million code points:
+/// expanding them one by one, a font of 1.4 KB took 17 s, audit of 2026-11-25 M11), or format 4's code points.
+pub(crate) enum CharacterMap {
+    /// (first, last, glyph of the first) in the table's order, and whether they rise without overlapping (else the last
+    /// group holding a code point wins, as when they were expanded in order).
+    Groups(Vec<(u32, u32, u32)>, bool),
+    Points(HashMap<u32, u32>),
+}
+
+impl CharacterMap {
+    /// The glyph of `c` (0 for .notdef), None when the table has none.
+    pub(crate) fn get(&self, c: u32) -> Option<u32> {
+        match self {
+            CharacterMap::Points(points) => points.get(&c).copied(),
+            CharacterMap::Groups(groups, sorted) => {
+                let hit = |&(first, last, glyph): &(u32, u32, u32)| (first <= c && c <= last && c <= 0x10FFFF).then(|| glyph.wrapping_add(c - first));
+                if *sorted {
+                    let at = groups.partition_point(|&(first, _, _)| first <= c);
+                    at.checked_sub(1).and_then(|i| hit(&groups[i]))
+                } else {
+                    groups.iter().rev().find_map(hit)
+                }
+            }
+        }
+    }
+}
+
 
 struct Kerning {
     gpos: Vec<u8>,
