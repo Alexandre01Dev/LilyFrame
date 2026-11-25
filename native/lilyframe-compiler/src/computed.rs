@@ -2,7 +2,7 @@
 //! it (display, position, borders…), the inherited text properties, the paint.
 
 use crate::node::{Cursor, GridLine, Shadow, SharedStyle};
-use crate::ui::{UiCorners, UiGridFlow, UiStyle};
+use crate::ui::{UiCorners, UiGridFlow, UiStyle, UiTextFlags};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -249,6 +249,8 @@ pub struct Computed {
     pub mix_blend: u8,
     /// text-overflow: ellipsis (not inherited).
     pub text_overflow_ellipsis: bool,
+    /// unicode-bidi (not inherited): its `text_flags` bits 4 to 6, sent on an inline box (document ABI 41).
+    pub unicode_bidi: UiTextFlags,
     /// Another clip-path shape than one that leaves nothing (not inherited): drawn as a layer through its coverage.
     pub clip_path: Option<std::rc::Rc<crate::clip_path::ClipPath>>,
     pub border_style_top: String,
@@ -453,6 +455,7 @@ impl Computed {
             backdrop_filter: None,
             mix_blend: 0,
             text_overflow_ellipsis: false,
+            unicode_bidi: UiTextFlags::None,
             list_style_image: None,
             mask_image: None,
             mask_size: None,

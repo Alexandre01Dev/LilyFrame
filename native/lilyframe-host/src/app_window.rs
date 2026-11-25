@@ -95,15 +95,29 @@ fn read_small_file(path: &str, max: u64) -> Option<String> {
     Some(text)
 }
 
-/// The page's theme colour (`<meta name="theme-color" content>`, the first that is a colour), which Edge gives an
-/// installed app's title bar over the manifest's.
-pub fn theme_color_of(dom: &Dom) -> Option<u32> {
-    dom.nodes.iter().find_map(|e| {
+/// The page's theme colour, which Edge gives an installed app's title bar (its window controls overlay included) over
+/// the manifest's, as Chromium's Document::UpdateThemeColorCache takes it: the first `<meta name="theme-color">` in
+/// document order (the ones in the document: a removed one is not) whose `media` the window answers (none, or a list
+/// that matches the viewport `media`: `prefers-color-scheme` with the system's scheme) and whose content is a colour.
+/// Read again after each batch of the page's scripts (VS Code sets it from its theme, and dims it under a modal).
+pub fn theme_color_of(dom: &Dom, media: lilyframe_compiler::cascade::Media) -> Option<u32> {
+    let queries = lilyframe_compiler::cascade::Cascade::new(media, None);
+    dom.descendants_and_self(0).into_iter().find_map(|id| {
+        let e = &dom[id];
         if e.tag != "meta" || !e.attr("name")?.trim().eq_ignore_ascii_case("theme-color") {
+            return None;
+        }
+        if e.attr("media").is_some_and(|m| queries.evaluate(m) != Some(true)) {
             return None;
         }
         lilyframe_compiler::compiler::parse_color(&e.attr("content")?.trim().to_ascii_lowercase())
     })
+}
+
+/// What a page's `media` attributes are answered for in a viewport `width` by `height` CSS pixels: the colour scheme
+/// `dark` (`site::platform_dark`, or the one the system just changed to), scripting on.
+pub fn viewport_media(width: f64, height: f64, dark: bool) -> lilyframe_compiler::cascade::Media {
+    lilyframe_compiler::cascade::Media { width, height, dark, scripting: true }
 }
 
 /// The longest window title a page may give (Chromium's kMaxTitleChars).
@@ -544,5 +558,38 @@ mod tests {
         let plain = AppWindow::new(AppManifest { display: Some("standalone".into()), ..Default::default() });
         assert!(plain.titlebar_area().is_none() && plain.buttons(800.0).is_empty());
         assert_eq!(plain.window_json(800.0), "{\"displayMode\":\"standalone\",\"wco\":{\"visible\":false}}");
+    }
+
+    /// The theme colour as Chromium takes it: the first `<meta name="theme-color">` in document order whose media the
+    /// window answers and whose content is a colour; one taken out of the document is not.
+    #[test]
+    fn the_theme_colour_is_the_first_meta_in_document_order_whose_media_matches() {
+        let (light, dark) = (viewport_media(800.0, 600.0, false), viewport_media(800.0, 600.0, true));
+        let page = r##"<!doctype html><html><head>
+            <meta name="theme-color" content="not a colour">
+            <meta name="Theme-Color" media="(prefers-color-scheme: dark)" content="#111111">
+            <meta name="theme-color" media="(min-width: 1000px)" content="#222222">
+            <meta name="theme-color" media="(prefers-color-scheme: light)" content="#eeeeee">
+            <meta name="theme-color" content="#333333">
+            </head><body></body></html>"##;
+        let dom = lilyframe_compiler::html::parse(page, false);
+        assert_eq!(theme_color_of(&dom, light), Some(0xEEEE_EEFF));
+        assert_eq!(theme_color_of(&dom, dark), Some(0x1111_11FF));
+        assert_eq!(theme_color_of(&dom, viewport_media(1200.0, 600.0, false)), Some(0x2222_22FF), "a wider window");
+        // The dark one taken out of the document: the next that matches.
+        let mut dom = dom;
+        let dark_meta = (0..dom.nodes.len()).find(|&i| dom[i].attr("content") == Some("#111111")).unwrap();
+        dom.detach(dark_meta);
+        assert_eq!(theme_color_of(&dom, dark), Some(0x3333_33FF));
+        // One added before the others (as a script prepends it): document order, not the order they were made in.
+        let head = (0..dom.nodes.len()).find(|&i| dom[i].tag == "head").unwrap();
+        let first = dom.nodes[head].children[0];
+        let mut added = lilyframe_compiler::html::Element::new("meta");
+        added.set_attr("name", "theme-color".into());
+        added.set_attr("content", "rgb(1, 2, 3)".into());
+        dom.nodes.push(added);
+        let id = dom.nodes.len() - 1;
+        dom.insert_before(head, id, Some(first));
+        assert_eq!(theme_color_of(&dom, light), Some(0x0102_03FF));
     }
 }
