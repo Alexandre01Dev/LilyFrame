@@ -867,10 +867,12 @@ impl Cascade {
     // own rules come after its sublayers; rules outside any layer come last.
 
     /// A layer's path, each layer it is in (each prefix of `a.b.c`) registered before it, from the outermost; None for a
-    /// name of more than `MAX_LAYER_SEGMENTS` segments, or with an empty one (`a..b`: no layer name, as Edge drops its
-    /// rule), whose rule is then dropped. Each layer is found by its parent's id and its segment (`layer_ids`).
+    /// name of more than `MAX_LAYER_SEGMENTS` segments, with an empty one (`a..b`: no layer name, as Edge drops its rule)
+    /// or with white space in it (`a. b`, `a .b`: Blink's ConsumeCascadeLayerName wants an identifier right after each dot;
+    /// the audit's counter-check of 2026-11-25), whose rule is then dropped. Each layer is found by its parent's id and its
+    /// segment (`layer_ids`).
     fn register(&mut self, name: &str) -> Option<Rc<[i32]>> {
-        if name.split('.').count() > MAX_LAYER_SEGMENTS || name.split('.').any(str::is_empty) {
+        if name.split('.').count() > MAX_LAYER_SEGMENTS || name.split('.').any(str::is_empty) || name.chars().any(char::is_whitespace) {
             return None;
         }
         let mut id = 0u32;

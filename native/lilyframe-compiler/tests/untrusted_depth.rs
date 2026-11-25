@@ -494,6 +494,9 @@ fn layers_are_kept_by_segment_and_an_empty_segment_drops_the_rule() {
         let ten = UiLength::Points(10.0);
         assert_ne!(width("@layer a..b { #a { width: 10px } }".into()), ten);
         assert_ne!(width("@layer .c { #a { width: 10px } }".into()), ten);
+        // White space around a dot: no layer name either (Blink's ConsumeCascadeLayerName).
+        assert_ne!(width("@layer a. b { #a { width: 10px } }".into()), ten);
+        assert_ne!(width("@layer a .b { #a { width: 10px } }".into()), ten);
         assert_eq!(width("@layer d.e { #a { width: 10px } }".into()), ten);
         let long = vec!["a".repeat(64 << 10); 64].join(".");
         let t = Instant::now();
