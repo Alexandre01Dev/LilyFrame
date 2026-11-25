@@ -531,15 +531,16 @@
     return null;
   }
 
+  // In document order, from a stack (a subtree nested thousands deep overflowed the stack: audit of 2026-11-25, N4).
   function descendantIds(id) {
     const out = [];
-    const walk = (n) => {
-      for (let c = N.first(n); c; c = N.next(c)) {
-        out.push(c);
-        walk(c);
-      }
-    };
-    walk(id);
+    const stack = [];
+    for (let c = N.last(id); c; c = N.prev(c)) stack.push(c);
+    while (stack.length) {
+      const n = stack.pop();
+      out.push(n);
+      for (let c = N.last(n); c; c = N.prev(c)) stack.push(c);
+    }
     return out;
   }
   const inclusiveDescendants = (id) => [id, ...descendantIds(id)];
@@ -655,15 +656,20 @@
       }
     }
   }
+  // From a stack, in the recursion's order (a node, its shadow root's children, then its own): every insertion walks
+  // what it inserts, and a subtree nested thousands deep overflowed the stack (audit of 2026-11-25, N4).
   function inclusiveDescendantsShadowIncluding(id) {
     const out = [];
-    const walk = (n) => {
+    const stack = [id];
+    while (stack.length) {
+      const n = stack.pop();
       out.push(n);
+      const kids = [];
       const sr = shadowOf.get(n);
-      if (sr) for (let c = N.first(sr); c; c = N.next(c)) walk(c);
-      for (let c = N.first(n); c; c = N.next(c)) walk(c);
-    };
-    walk(id);
+      if (sr) for (let c = N.first(sr); c; c = N.next(c)) kids.push(c);
+      for (let c = N.first(n); c; c = N.next(c)) kids.push(c);
+      for (let k = kids.length - 1; k >= 0; k--) stack.push(kids[k]);
+    }
     return out;
   }
   const shadowOf = new Map(); // host id -> shadow root id

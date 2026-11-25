@@ -30,7 +30,36 @@ impl Dom {
         out
     }
 
+    /// `id` (under `parent`) and what it holds, from a stack in the recursion's order: `innerHTML` of a subtree a script
+    /// nests thousands deep overflowed the stack (audit of 2026-11-25, N4).
     fn serialize_node(&self, id: Id, parent: Id, out: &mut String) {
+        /// A node to write under its parent, or an element's end tag.
+        enum Step {
+            Node(Id, Id),
+            End(String),
+        }
+        let mut steps = vec![Step::Node(id, parent)];
+        while let Some(step) = steps.pop() {
+            match step {
+                Step::End(tag) => {
+                    out.push_str("</");
+                    out.push_str(&tag);
+                    out.push('>');
+                }
+                Step::Node(id, parent) => {
+                    let (end, children) = self.serialize_one(id, parent, out);
+                    if let Some(tag) = end {
+                        steps.push(Step::End(tag));
+                    }
+                    steps.extend(children.into_iter().rev().map(|(child, of)| Step::Node(child, of)));
+                }
+            }
+        }
+    }
+
+    /// One node of `serialize_node`: what it writes itself; what is left to come, its end tag and its children (each with
+    /// its parent), in order.
+    fn serialize_one(&self, id: Id, parent: Id, out: &mut String) -> (Option<String>, Vec<(Id, Id)>) {
         let n = self.node(id);
         match n.kind {
             ELEMENT => {
@@ -46,15 +75,10 @@ impl Dom {
                 }
                 out.push('>');
                 if n.ns == NS_HTML && VOID.contains(&self.local_name(id)) {
-                    return;
+                    return (None, Vec::new());
                 }
                 let from = self.templates.get(&id).copied().unwrap_or(id);
-                for child in self.children(from) {
-                    self.serialize_node(child, id, out);
-                }
-                out.push_str("</");
-                out.push_str(&tag);
-                out.push('>');
+                return (Some(tag), self.children(from).map(|c| (c, id)).collect());
             }
             TEXT | CDATA => {
                 let raw = parent != NONE
@@ -81,13 +105,10 @@ impl Dom {
                 out.push_str(self.local_name(id));
                 out.push('>');
             }
-            DOCUMENT | FRAGMENT => {
-                for child in self.children(id) {
-                    self.serialize_node(child, id, out);
-                }
-            }
+            DOCUMENT | FRAGMENT => return (None, self.children(id).map(|c| (c, id)).collect()),
             _ => {}
         }
+        (None, Vec::new())
     }
 
     fn tag_name_for_serialization(&self, id: Id) -> String {

@@ -228,6 +228,70 @@ pub(crate) fn parent_for(dom: &Dom, top: ElementId) -> ElementId {
     }
 }
 
+/// How deep `e` is as the parser counts it (`parent_for`): html at 1, an <html> and a <body> left implied counted.
+fn depth_of(dom: &Dom, e: ElementId) -> usize {
+    let (mut depth, mut html, mut body) = (0usize, false, false);
+    let mut at = Some(e);
+    while let Some(x) = at {
+        if x == DOCUMENT {
+            break;
+        }
+        depth += 1;
+        html |= dom[x].tag == "html";
+        body |= dom[x].tag == "body";
+        at = dom[x].parent;
+    }
+    depth + usize::from(!html) + usize::from(!body)
+}
+
+/// Where a script inserts `child` under `parent` before `before`, the parser's depth kept (`MAX_DEPTH`): there, or past
+/// it beside `parent` (after it, under its parent), as the parser adds an element (audit of 2026-11-25, N4: the DOM's
+/// methods are not bounded by the parser, a script nested thousands deep). Then `cap_depth` on what it holds.
+pub fn insert_capped(dom: &mut Dom, parent: ElementId, child: ElementId, before: Option<ElementId>) {
+    match dom[parent].parent {
+        Some(grand) if depth_of(dom, parent) >= MAX_DEPTH + 2 => {
+            let next = dom[grand].children.iter().position(|&c| c == parent).and_then(|i| dom[grand].children.get(i + 1).copied());
+            dom.insert_before(grand, child, next);
+        }
+        _ => dom.insert_before(parent, child, before),
+    }
+    cap_depth(dom, child);
+}
+
+/// What `top` holds past the parser's depth (`MAX_DEPTH`: an element at `MAX_DEPTH` + 2 holds nothing) moved beside
+/// the deepest, as the parser puts it: the nodes under one at that depth go after it, under its parent, in document
+/// order. The C# HtmlReader.CapDepth.
+pub fn cap_depth(dom: &mut Dom, top: ElementId) {
+    let deepest = MAX_DEPTH + 2;
+    let mut at_limit = Vec::new();
+    let mut stack = vec![(top, depth_of(dom, top))];
+    while let Some((e, depth)) = stack.pop() {
+        if depth >= deepest {
+            if !dom[e].children.is_empty() {
+                at_limit.push(e);
+            }
+            continue;
+        }
+        stack.extend(dom[e].children.iter().rev().map(|&c| (c, depth + 1)));
+    }
+    for p in at_limit {
+        let Some(parent) = dom[p].parent else { continue };
+        let mut moved = Vec::new();
+        let mut stack: Vec<ElementId> = dom[p].children.iter().rev().copied().collect();
+        while let Some(e) = stack.pop() {
+            moved.push(e);
+            stack.extend(dom[e].children.iter().rev());
+        }
+        for &e in moved.iter().rev() {
+            dom.detach(e);
+        }
+        let next = dom[parent].children.iter().position(|&c| c == p).and_then(|i| dom[parent].children.get(i + 1).copied());
+        for e in moved {
+            dom.insert_before(parent, e, next);
+        }
+    }
+}
+
 /// Reads a page. `xml`: an XHTML page served as XML, read as XML (`crate::xhtml`).
 pub fn parse(html: &str, xml: bool) -> Dom {
     parse_with(html, xml, false)

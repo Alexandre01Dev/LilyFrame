@@ -1274,3 +1274,26 @@ fn a_form_boundary_throws_too_when_the_system_generator_fails() {
     assert_eq!(r, "OperationError");
     assert_eq!(w.eval("const f = new FormData(); f.append('a', 'b'); typeof new Response(f)"), "object");
 }
+
+#[test]
+fn deep_subtrees_and_endless_recursion_never_overflow_a_small_stack() {
+    // The audit of 2026-11-25, N4: on a thread of 1 MiB, a subtree a script nests thousands deep overflowed the stack in
+    // the DOM's walks (inserting it, its record, its innerHTML), and a script recursing without end ended the host: the
+    // stack QuickJS may take now leaves the host its margin (lilyjs.c, enter), and those walks go from a stack.
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(|| {
+            let w = World::new();
+            w.call("__lily_load", PAGE);
+            w.call("__lily_run", "");
+            w.call("__lily_mutations", "");
+            w.eval("{ const top = document.createElement('div'); let at = top; for (let i = 1; i < 3000; i++) { const d = document.createElement('div'); at.appendChild(d); at = d; } at.textContent = 'deep'; document.body.appendChild(top); }");
+            let records = w.call("__lily_mutations", "");
+            assert!(records.contains("\"x\":\"deep\""), "{}", &records[..200.min(records.len())]);
+            assert_eq!(w.eval("String(document.body.innerHTML.length > 3000 * 11)"), "true");
+            assert_eq!(w.eval("function f(n) { return f(n + 1) + 1 } let r; try { f(0) } catch (e) { r = e.constructor.name } r"), "RangeError");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

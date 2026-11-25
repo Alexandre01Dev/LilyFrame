@@ -43,6 +43,41 @@ static uint64_t now_ms(void)
 }
 #endif
 
+#if !defined(_WIN32)
+#  include <pthread.h>
+#endif
+
+/* How much of the calling thread's stack is left below here (0: not known). */
+static size_t stack_left(void)
+{
+    char here;
+#if defined(_WIN32)
+    ULONG_PTR low = 0, high = 0;
+    GetCurrentThreadStackLimits(&low, &high);
+    return low != 0 && (ULONG_PTR)&here > low ? (size_t)((ULONG_PTR)&here - low) : 0;
+#elif defined(__APPLE__)
+    pthread_t self = pthread_self();
+    char *top = (char *)pthread_get_stackaddr_np(self);
+    size_t size = pthread_get_stacksize_np(self);
+    return top != NULL && &here > top - size ? (size_t)(&here - (top - size)) : 0;
+#elif defined(__linux__)
+    pthread_attr_t attr;
+    void *low = NULL;
+    size_t size = 0;
+    if (pthread_getattr_np(pthread_self(), &attr) != 0)
+        return 0;
+    pthread_attr_getstack(&attr, &low, &size);
+    pthread_attr_destroy(&attr);
+    return low != NULL && &here > (char *)low ? (size_t)(&here - (char *)low) : 0;
+#else
+    return 0;
+#endif
+}
+
+/* What scripts may not take of the stack left when they are entered: the host's own frames under theirs (a host call
+   from a script lays a page out, compiles one). */
+#define STACK_MARGIN (256u * 1024u)
+
 struct lilyjs {
     JSRuntime *rt;
     JSContext *ctx;
@@ -54,6 +89,7 @@ struct lilyjs {
     uint64_t deadline;   /* when the current entry point runs out, 0 for never */
     int interrupted;
     int depth;           /* entry points in progress (a host call may call back in) */
+    size_t stack_size;   /* the stack scripts may use, as the host asked (0: QuickJS's own) */
     char *text;
     size_t text_length;
     char *error;
@@ -456,6 +492,17 @@ static void enter(lilyjs *js)
 {
     if (js->depth++ == 0) {
         JS_UpdateStackTop(js->rt);
+        /* No more than the thread has left, less what the host needs under the scripts: QuickJS counts from here, so
+           with the host's 1 MiB on a thread of 1 MiB a script recursing without end overflowed the thread and ended
+           the host, where it should have been a RangeError (audit of 2026-11-25, N4). */
+        size_t left = stack_left(), limit = js->stack_size;
+        if (left > 0) {
+            size_t room = left > 2 * STACK_MARGIN ? left - STACK_MARGIN : left / 2;
+            if (limit == 0 || room < limit)
+                limit = room;
+        }
+        if (limit != 0)
+            JS_SetMaxStackSize(js->rt, limit);
         js->interrupted = 0;
         js->deadline = js->budget ? now_ms() + js->budget : 0;
     }
@@ -925,6 +972,7 @@ LILYJS_API lilyjs *lilyjs_new(lilyjs_host host, void *user, size_t memory_limit,
     }
     if (memory_limit)
         JS_SetMemoryLimit(js->rt, memory_limit);
+    js->stack_size = stack_size;
     if (stack_size)
         JS_SetMaxStackSize(js->rt, stack_size);
     JS_SetInterruptHandler(js->rt, interrupt_handler, js);

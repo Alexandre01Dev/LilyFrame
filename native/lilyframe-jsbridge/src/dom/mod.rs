@@ -806,48 +806,64 @@ impl Dom {
         h
     }
 
-    /// The host's view of a node: an element, a script or style with its raw text, a text node; None for what the host
-    /// does not show (comments, processing instructions, doctypes).
+    /// The host's view of a node: an element, a script or style with its raw text, a text node; false for what the host
+    /// does not show (comments, processing instructions, doctypes). From a stack, in the recursion's order (each node's
+    /// host id given in pre-order): a subtree a script nests thousands deep overflowed the stack (audit of 2026-11-25, N4).
     fn host_node(&mut self, id: Id, out: &mut String) -> bool {
         use std::fmt::Write;
-        let n = self.nodes[id as usize];
-        match n.kind {
-            TEXT | CDATA => {
-                let h = self.host_id(id);
-                let _ = write!(out, "{{\"i\":{h},\"x\":{}}}", json(self.data(id)));
-                true
-            }
-            ELEMENT => {
-                let h = self.host_id(id);
-                let tag = self.local_name(id).to_string();
-                let _ = write!(out, "{{\"i\":{h},\"t\":{},\"a\":{{", json(&tag));
-                let attrs: Vec<(String, String)> = self.attrs(id).iter().map(|a| (self.qualified(a).into_owned(), a.value.clone())).collect();
-                for (k, (name, value)) in attrs.iter().enumerate() {
-                    let _ = write!(out, "{}{}:{}", if k > 0 { "," } else { "" }, json(name), json(value));
-                }
-                out.push('}');
-                if n.ns == NS_HTML && (tag == "script" || tag == "style") {
-                    let _ = write!(out, ",\"r\":{}}}", json(&self.text_content(id)));
-                } else {
-                    out.push_str(",\"c\":[");
-                    let kids: Vec<Id> = self.shown_children(id);
-                    let mut first = true;
-                    for k in kids {
-                        let mut child = String::new();
-                        if self.host_node(k, &mut child) {
-                            if !first {
-                                out.push(',');
-                            }
-                            out.push_str(&child);
-                            first = false;
-                        }
-                    }
-                    out.push_str("]}");
-                }
-                true
-            }
-            _ => false,
+        /// A node to write, or the end of an element's children.
+        enum Step {
+            Node(Id),
+            Close,
         }
+        let shown = |kind| matches!(kind, TEXT | CDATA | ELEMENT);
+        if !shown(self.nodes[id as usize].kind) {
+            return false;
+        }
+        let mut steps = vec![Step::Node(id)];
+        // Whether the next child of each open element is its first (no comma before it).
+        let mut firsts: Vec<bool> = Vec::new();
+        while let Some(step) = steps.pop() {
+            let id = match step {
+                Step::Close => {
+                    out.push_str("]}");
+                    firsts.pop();
+                    continue;
+                }
+                Step::Node(id) => id,
+            };
+            let n = self.nodes[id as usize];
+            if !shown(n.kind) {
+                continue;
+            }
+            if let Some(first) = firsts.last_mut() {
+                if !*first {
+                    out.push(',');
+                }
+                *first = false;
+            }
+            let h = self.host_id(id);
+            if n.kind != ELEMENT {
+                let _ = write!(out, "{{\"i\":{h},\"x\":{}}}", json(self.data(id)));
+                continue;
+            }
+            let tag = self.local_name(id).to_string();
+            let _ = write!(out, "{{\"i\":{h},\"t\":{},\"a\":{{", json(&tag));
+            let attrs: Vec<(String, String)> = self.attrs(id).iter().map(|a| (self.qualified(a).into_owned(), a.value.clone())).collect();
+            for (k, (name, value)) in attrs.iter().enumerate() {
+                let _ = write!(out, "{}{}:{}", if k > 0 { "," } else { "" }, json(name), json(value));
+            }
+            out.push('}');
+            if n.ns == NS_HTML && (tag == "script" || tag == "style") {
+                let _ = write!(out, ",\"r\":{}}}", json(&self.text_content(id)));
+                continue;
+            }
+            out.push_str(",\"c\":[");
+            firsts.push(true);
+            steps.push(Step::Close);
+            steps.extend(self.shown_children(id).into_iter().rev().map(Step::Node));
+        }
+        true
     }
 
     fn raw_parent(&self, id: Id) -> Option<Id> {

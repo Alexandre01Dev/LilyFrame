@@ -56,15 +56,22 @@ impl Json {
 }
 
 pub fn parse(text: &str) -> Option<Json> {
-    let mut p = Parser { s: text.as_bytes(), at: 0 };
+    let mut p = Parser { s: text.as_bytes(), at: 0, depth: 0 };
     let v = p.value()?;
     p.ws();
     (p.at == p.s.len()).then_some(v)
 }
 
+/// How deep arrays and objects nest in what is read, as the C# host's JsonDocument (MaxDepth 2048): past it the text is
+/// not read (None). A script's inserted subtree is two levels an element: 1,023 elements deep, past the HTML parser's
+/// 512. The reader recurses a level a nesting: 3,000 fit a thread of 1 MiB, 6,000 overflowed it (audit of 2026-11-25, N4).
+pub const MAX_DEPTH: usize = 2048;
+
 struct Parser<'a> {
     s: &'a [u8],
     at: usize,
+    /// The arrays and objects open where it reads.
+    depth: usize,
 }
 
 impl Parser<'_> {
@@ -76,6 +83,20 @@ impl Parser<'_> {
 
     fn value(&mut self) -> Option<Json> {
         self.ws();
+        if matches!(self.s.get(self.at), Some(b'{' | b'[')) {
+            if self.depth >= MAX_DEPTH {
+                return None;
+            }
+            self.depth += 1;
+            let container = self.container();
+            self.depth -= 1;
+            return container;
+        }
+        self.scalar()
+    }
+
+    /// An object or an array, at `self.at`.
+    fn container(&mut self) -> Option<Json> {
         match *self.s.get(self.at)? {
             b'{' => {
                 self.at += 1;
@@ -125,6 +146,13 @@ impl Parser<'_> {
                     }
                 }
             }
+            _ => None,
+        }
+    }
+
+    /// A string, true, false, null or a number, at `self.at`.
+    fn scalar(&mut self) -> Option<Json> {
+        match *self.s.get(self.at)? {
             b'"' => self.string(),
             b't' if self.s[self.at..].starts_with(b"true") => {
                 self.at += 4;

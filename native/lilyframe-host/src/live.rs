@@ -612,8 +612,12 @@ impl LiveSite {
                 if let Some(from) = self.dom[node].parent {
                     self.changes.parents.insert(from);
                 }
-                self.dom.insert_before(parent, node, before);
+                // No deeper than the parser nests: past it, beside the deepest (audit of 2026-11-25, N4).
+                lilyframe_compiler::html::insert_capped(&mut self.dom, parent, node, before);
                 self.changes.parents.insert(parent);
+                if let Some(placed) = self.dom[node].parent {
+                    self.changes.parents.insert(placed);
+                }
                 self.changes.sheets |= self.holds_sheet(node);
                 true
             }
