@@ -253,6 +253,7 @@
         }
         if (value instanceof Blob) { out = value.slice(0, value.size, value.type); if (value instanceof File) out = new File([out], value.name, { type: value.type, lastModified: value.lastModified }); break; }
         if (value instanceof DOMException) { out = new DOMException(value.message, value.name); break; }
+        if (isCryptoKey(value)) { out = cloneCryptoKey(value); break; }
         if (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null && !(tag === '[object Object]')) throw fail('DataCloneError', `${tag} could not be cloned.`);
         if (tag !== '[object Object]') throw fail('DataCloneError', `${tag} could not be cloned.`);
         out = {};
@@ -2233,39 +2234,7 @@
     memory: { get: () => ({ usedJSHeapSize: 0, totalJSHeapSize: 0, jsHeapSizeLimit: 0 }) },
   });
 
-  // crypto.getRandomValues and crypto.randomUUID: the system's CSPRNG only (src/crypto: BCryptGenRandom on Windows,
-  // CCRandomGenerateBytes on macOS, /dev/urandom elsewhere), through __dom.crypto. No other source, no fallback.
-  const RANDOM_TYPES = ['Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array',
-    'BigInt64Array', 'BigUint64Array'];
-  const typedArrayTag = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag).get;
-  const dataViewLength = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength').get;
-  const systemCrypto = N.crypto;
-  function systemRandom(op, arg) {
-    const r = systemCrypto(op, arg);
-    if (typeof r === 'string') {
-      const i = r.indexOf(':');
-      throw r.slice(0, i) === 'TypeError' ? new TypeError(r.slice(i + 1)) : fail(r.slice(0, i), r.slice(i + 1));
-    }
-    return new Uint8Array(r[0]);
-  }
-  const cryptoObject = {
-    getRandomValues(array) {
-      if (arguments.length < 1) throw new TypeError("Failed to execute 'getRandomValues' on 'Crypto': 1 argument required, but only 0 present.");
-      const tag = array !== null && typeof array === 'object' ? typedArrayTag.call(array) : undefined;
-      if (tag === undefined) {
-        let view = false;
-        try { dataViewLength.call(array); view = true; } catch { /* not a DataView */ }
-        if (!view) throw new TypeError("Failed to execute 'getRandomValues' on 'Crypto': parameter 1 is not of type 'ArrayBufferView'.");
-      }
-      if (!RANDOM_TYPES.includes(tag)) throw fail('TypeMismatchError', "The provided ArrayBufferView is of type '" + (tag || 'DataView') + "', which is not an integer array type.");
-      if (array.byteLength > 65536) throw fail('QuotaExceededError', `The ArrayBufferView's byte length (${array.byteLength}) exceeds the number of bytes of entropy available via this API (65536).`);
-      new Uint8Array(array.buffer, array.byteOffset, array.byteLength).set(systemRandom('random', String(array.byteLength)));
-      return array;
-    },
-    randomUUID() {
-      return String.fromCharCode(...systemRandom('uuid'));
-    },
-  };
+  // crypto (cryptoObject): 076-crypto.js.
 
   const navigatorObject = Object.freeze(Object.create(Object.create(Object.prototype, { [Symbol.toStringTag]: { value: 'Navigator', configurable: true } }), Object.getOwnPropertyDescriptors({
     // As Chromium says it on the machine (macOS keeps "Intel Mac OS X 10_15_7" on every Mac, Apple silicon included).

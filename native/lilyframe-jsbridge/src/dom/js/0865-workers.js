@@ -60,6 +60,7 @@
           break;
         }
         if (value instanceof Blob || value instanceof DOMException) { out = structuredCloneValue(value); break; }
+        if (isCryptoKey(value)) { out = cloneCryptoKey(value); break; }
         if (tag !== '[object Object]') throw fail('DataCloneError', `${tag} could not be cloned.`);
         out = new R.Object();
         memory.set(value, out);
@@ -86,6 +87,7 @@
   const WORKER_SHARED = ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', 'queueMicrotask', 'fetch',
     'Request', 'Response', 'Headers', 'URL', 'URLSearchParams', 'Blob', 'File', 'FileReader', 'TextEncoder', 'TextDecoder',
     'crypto', 'performance', 'structuredClone', 'atob', 'btoa', 'MessageChannel', 'MessagePort', 'MessageEvent', 'Event',
+    'Crypto', 'SubtleCrypto', 'CryptoKey',
     'EventTarget', 'ErrorEvent', 'CustomEvent', 'AbortController', 'AbortSignal', 'DOMException', 'XMLHttpRequest',
     'ReadableStream', 'WritableStream', 'TransformStream', 'BroadcastChannel', 'navigator', 'indexedDB', 'caches',
     'TextEncoderStream', 'TextDecoderStream', 'CompressionStream', 'DecompressionStream', 'FormData', 'ImageData',

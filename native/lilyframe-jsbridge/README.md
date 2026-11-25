@@ -90,3 +90,38 @@ Not yet: an iframe's realm shares the wrappers of the parent's nodes, but brand 
 the other realm's classes) differ from a browser's; WritableStream and the streaming HTML methods; processing
 instructions in the HTML parser (WICG's declarative partial updates); layout reads beyond the box (the core's next
 ABI); a detached node's memory is not given back yet.
+
+## Web Crypto
+
+`crypto.getRandomValues`, `crypto.randomUUID` and `crypto.subtle` (W3C Web Cryptography API), the same for both hosts
+with no code of theirs: the primitives are the system's, called from Rust through declarations written by hand
+(`src/crypto`: CNG's `bcrypt.dll` on Windows, CommonCrypto and Security.framework on macOS; no crate, no cryptography
+written here), the JS surface is `src/dom/js/076-crypto.js`. Its threat model is at the head of `src/crypto/mod.rs`:
+the page's JavaScript is not trusted, so keys never live in the JS heap (a `CryptoKey` holds a handle into its world's
+native store), and their algorithm, type, usages and `extractable` are enforced natively.
+
+| | algorithms | formats |
+|---|---|---|
+| digest | SHA-1, SHA-256, SHA-384, SHA-512 | |
+| sign, verify | HMAC, ECDSA (P-256, P-384, P-521), RSASSA-PKCS1-v1_5, RSA-PSS | |
+| encrypt, decrypt | AES-GCM, AES-CBC, AES-CTR, RSA-OAEP | |
+| deriveBits, deriveKey | PBKDF2, HKDF, ECDH | |
+| generateKey | AES-*, HMAC, ECDSA, ECDH, RSA-* (exponent 65537) | |
+| importKey, exportKey | all of the above | raw, jwk, spki, pkcs8 (as each algorithm allows) |
+| wrapKey, unwrapKey | over AES-GCM, AES-CBC, AES-CTR, RSA-OAEP | raw, jwk, spki, pkcs8 |
+
+Not implemented (a NotSupportedError says so): AES-KW, Ed25519, X25519 and the drafts' algorithms; AES-GCM with an iv
+of other than 96 bits (CNG's GCM takes 96); on macOS also RSA-PSS with a salt other than the hash's length and
+RSA-OAEP with a label (Security.framework's limits). The promises settle in a task of the bridge's event loop.
+
+Secure context: `crypto.subtle`, `crypto.randomUUID`, `SubtleCrypto` and `CryptoKey` exist only in one, decided as a
+browser does: https:, wss:, file: (the hosts' local sites), localhost, *.localhost, 127.0.0.0/8, [::1], about:blank,
+about:srcdoc, data:, blob: by its creator; an iframe also needs its parent's. A host may decide it itself:
+`"secureContext": true|false` in `__lily_load`'s message. `getRandomValues` exists everywhere.
+
+Tested by `cargo test` (`src/crypto/tests.rs`, `src/crypto/security_tests.rs`): FIPS 180, RFC 4231, RFC 6070, RFC 5869,
+SP 800-38A, the GCM specification's, RFC 5903 and RFC 6979 vectors; the page's `crypto.subtle` against Node 22 on seeded
+inputs (`tests/webcrypto/compare.js`, run in both: deterministic outputs byte for byte, ECDSA/RSA signatures, RSA-OAEP
+ciphertexts and every key format checked across; `LFCRYPTO_SEED`, `LFCRYPTO_ROUNDS`); the threat model's properties,
+with seeded fuzzing of every import format (`LFCRYPTO_FUZZ`, `LFCRYPTO_FUZZ_SEED`). The macOS backend is type-checked
+elsewhere with `RUSTFLAGS="--cfg lfcrypto_apple_check" cargo check`.

@@ -1,17 +1,94 @@
-//! The system's CSPRNG for `crypto.getRandomValues` and `crypto.randomUUID` (src/dom/js/07-window.js), reached through
-//! `__dom.crypto(op, ...)`: Windows' `BCryptGenRandom` (CNG, the system-preferred RNG), macOS's
-//! `CCRandomGenerateBytes` (CommonCrypto), elsewhere the kernel's `/dev/urandom`; declarations written by hand, no
-//! crate. No other source and no fallback: `Math.random` is never used, and a generator that fails throws.
-//! Both hosts (the C# host, FrogLight) have it from this library with no code of theirs.
+//! Web Crypto for the bridge: what `crypto.getRandomValues`, `crypto.randomUUID` and `crypto.subtle` (the JS surface in
+//! `src/dom/js/076-crypto.js`) ask of the native side through `__dom.crypto(op, params, ...bytes)`. Both hosts (the C#
+//! host, FrogLight) get it from this library with no code of their own.
+//!
+//! # Threat model
+//!
+//! - **The page's JavaScript is not trusted.** It runs in the same realm as the JS surface and can replace any built-in
+//!   (`JSON.parse`, `Uint8Array.prototype.slice`, `Promise.prototype.then`, getters on the objects it passes in). So no
+//!   key material ever lives in the JS heap: keys are kept here, in a store per world, and a `CryptoKey` holds only a
+//!   handle (a number) that is useless outside its world. What a key can be used for is decided here again, whatever
+//!   the surface sent: its algorithm, its usages (`usages`), its type, and `extractable`, which only `export` and
+//!   `wrap` read; a non-extractable key's bytes leave this module only sealed (`seal`: AES-256-GCM under a key made at
+//!   start-up that never leaves the process), for a structured clone or IndexedDB.
+//! - **What is protected:** the keys, non-extractable ones above all; the plaintexts and the derived secrets on their way
+//!   (each buffer holding one is wiped when dropped: `Secret`); the system's key handles (destroyed when dropped).
+//! - **Inputs are hostile:** every format (raw, spki, pkcs8, jwk) and every parameter is checked here; malformed input
+//!   gives a `DataError` or `OperationError`, never a panic (a panic is caught at the C boundary all the same) and no
+//!   unsafe access (the DER and JSON readers are safe Rust over slices).
+//! - **The primitives are the system's:** CNG (`bcrypt.dll`) on Windows, CommonCrypto and Security.framework on macOS,
+//!   called through declarations written by hand. No cryptography is written here. Built here from the system's
+//!   primitives: AES-CTR's counter as Web Crypto counts it (over AES-ECB), AES-GCM's 32- and 64-bit tags (the system's
+//!   full tag, truncated; on decryption the plaintext from the counter and the tag computed again), HKDF on macOS (over
+//!   CCHmac: RFC 5869's extract and expand). Randomness comes only from the system's CSPRNG (`BCryptGenRandom` with
+//!   the system-preferred RNG, `CCRandomGenerateBytes`); signatures are verified by the system; an HMAC is compared in
+//!   constant time (`timingsafe_bcmp` on macOS; on Windows, which has none, a loop without early exit).
+//! - **No secret in a message:** errors say what is wrong with an input (its length, its kind), never its bytes; nothing
+//!   here logs.
+//! - **Not covered:** side channels of the system's primitives themselves; the memory the JS engine keeps of a result a
+//!   page asked for (a decryption's plaintext, an exported key) — the page owns those; a process that can read this
+//!   process's memory.
 
+mod der;
+mod json;
+
+#[cfg(windows)]
+mod cng;
+#[cfg(windows)]
+use cng as os;
+#[cfg(any(target_os = "macos", lfcrypto_apple_check))]
+#[cfg_attr(lfcrypto_apple_check, allow(dead_code))]
+mod apple;
+#[cfg(target_os = "macos")]
+use apple as os;
+#[cfg(not(any(windows, target_os = "macos")))]
+mod none;
+#[cfg(not(any(windows, target_os = "macos")))]
+use none as os;
+
+pub use der::Rsa;
+use json::Value;
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
-/// A DOMException: its name, and a message (never the bytes).
+/// A DOMException: its name, and a message that never holds key material or data.
 pub type Error = (&'static str, String);
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Bytes wiped when dropped.
+pub fn data_error(message: impl Into<String>) -> Error {
+    ("DataError", message.into())
+}
+pub fn operation_error(message: impl Into<String>) -> Error {
+    ("OperationError", message.into())
+}
+pub fn not_supported(message: impl Into<String>) -> Error {
+    ("NotSupportedError", message.into())
+}
+fn access_error(message: impl Into<String>) -> Error {
+    ("InvalidAccessError", message.into())
+}
+fn syntax_error(message: impl Into<String>) -> Error {
+    ("SyntaxError", message.into())
+}
+fn type_error(message: impl Into<String>) -> Error {
+    ("TypeError", message.into())
+}
+
+thread_local! {
+    /// The system's key handles alive now on this thread (the backends count them; an operation makes and destroys its
+    /// own on its thread): the tests check they go back to zero.
+    pub static LIVE_SYSTEM_KEYS: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+    /// The bytes wiped so far on this thread (the tests check a key's are).
+    pub static WIPED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) fn count_system_key(delta: isize) {
+    LIVE_SYSTEM_KEYS.with(|c| c.set(c.get() + delta));
+}
+
+/// Bytes that are wiped when dropped: keys, plaintexts, derived secrets.
 #[derive(Default)]
 pub struct Secret(pub Vec<u8>);
 
@@ -21,6 +98,12 @@ impl Secret {
     }
     pub fn zeroed(n: usize) -> Secret {
         Secret(vec![0; n])
+    }
+}
+
+impl Clone for Secret {
+    fn clone(&self) -> Secret {
+        Secret(self.0.clone())
     }
 }
 
@@ -50,99 +133,1461 @@ pub fn wipe(bytes: &mut [u8]) {
         unsafe { std::ptr::write_volatile(b, 0) };
     }
     std::sync::atomic::compiler_fence(Ordering::SeqCst);
+    WIPED_BYTES.with(|c| c.set(c.get() + bytes.len()));
 }
 
-/// The most getRandomValues gives at a time (Web Crypto's quota).
-pub const RANDOM_QUOTA: usize = 65536;
-
-#[cfg(windows)]
-#[link(name = "bcrypt", kind = "raw-dylib")]
-unsafe extern "system" {
-    fn BCryptGenRandom(algorithm: *mut std::ffi::c_void, buffer: *mut u8, length: u32, flags: u32) -> i32;
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Hash {
+    Sha1,
+    Sha256,
+    Sha384,
+    Sha512,
 }
 
-/// The system's CSPRNG, nothing else.
-#[cfg(windows)]
-pub fn os_random(out: &mut [u8]) -> Result<()> {
-    const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x2;
-    for chunk in out.chunks_mut(1 << 20) {
-        if unsafe { BCryptGenRandom(std::ptr::null_mut(), chunk.as_mut_ptr(), chunk.len() as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG) } < 0 {
-            return Err(("OperationError", "The system's random generator failed.".into()));
+impl Hash {
+    fn parse(name: &str) -> Result<Hash> {
+        match name {
+            "SHA-1" => Ok(Hash::Sha1),
+            "SHA-256" => Ok(Hash::Sha256),
+            "SHA-384" => Ok(Hash::Sha384),
+            "SHA-512" => Ok(Hash::Sha512),
+            _ => Err(not_supported("The hash is not one Web Crypto knows (SHA-1, SHA-256, SHA-384, SHA-512).")),
         }
     }
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-unsafe extern "C" {
-    fn CCRandomGenerateBytes(bytes: *mut std::ffi::c_void, count: usize) -> i32;
-}
-
-/// The system's CSPRNG, nothing else (written for macOS, not yet run on a Mac).
-#[cfg(target_os = "macos")]
-pub fn os_random(out: &mut [u8]) -> Result<()> {
-    if !out.is_empty() && unsafe { CCRandomGenerateBytes(out.as_mut_ptr().cast(), out.len()) } != 0 {
-        return Err(("OperationError", "The system's random generator failed.".into()));
+    pub fn name(self) -> &'static str {
+        match self {
+            Hash::Sha1 => "SHA-1",
+            Hash::Sha256 => "SHA-256",
+            Hash::Sha384 => "SHA-384",
+            Hash::Sha512 => "SHA-512",
+        }
     }
-    Ok(())
+    pub fn len(self) -> usize {
+        match self {
+            Hash::Sha1 => 20,
+            Hash::Sha256 => 32,
+            Hash::Sha384 => 48,
+            Hash::Sha512 => 64,
+        }
+    }
+    fn block_bits(self) -> u32 {
+        match self {
+            Hash::Sha1 | Hash::Sha256 => 512,
+            Hash::Sha384 | Hash::Sha512 => 1024,
+        }
+    }
+    fn suffix(self) -> &'static str {
+        match self {
+            Hash::Sha1 => "1",
+            Hash::Sha256 => "256",
+            Hash::Sha384 => "384",
+            Hash::Sha512 => "512",
+        }
+    }
+    fn code(self) -> u8 {
+        self as u8
+    }
+    fn from_code(c: u8) -> Option<Hash> {
+        [Hash::Sha1, Hash::Sha256, Hash::Sha384, Hash::Sha512].get(c as usize).copied()
+    }
 }
 
-/// The kernel's CSPRNG, nothing else.
-#[cfg(not(any(windows, target_os = "macos")))]
-pub fn os_random(out: &mut [u8]) -> Result<()> {
-    use std::io::Read;
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(out))
-        .map_err(|_| ("OperationError", "The system's random generator failed.".into()))
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Curve {
+    P256,
+    P384,
+    P521,
+}
+
+impl Curve {
+    fn parse(name: &str) -> Result<Curve> {
+        match name {
+            "P-256" => Ok(Curve::P256),
+            "P-384" => Ok(Curve::P384),
+            "P-521" => Ok(Curve::P521),
+            _ => Err(not_supported("The named curve is not one Web Crypto knows (P-256, P-384, P-521).")),
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Curve::P256 => "P-256",
+            Curve::P384 => "P-384",
+            Curve::P521 => "P-521",
+        }
+    }
+    /// A coordinate's or the private scalar's length in bytes.
+    pub fn size(self) -> usize {
+        match self {
+            Curve::P256 => 32,
+            Curve::P384 => 48,
+            Curve::P521 => 66,
+        }
+    }
+    pub fn bits(self) -> usize {
+        match self {
+            Curve::P256 => 256,
+            Curve::P384 => 384,
+            Curve::P521 => 521,
+        }
+    }
+    fn code(self) -> u8 {
+        self as u8
+    }
+    fn from_code(c: u8) -> Option<Curve> {
+        [Curve::P256, Curve::P384, Curve::P521].get(c as usize).copied()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Alg {
+    AesCtr,
+    AesCbc,
+    AesGcm,
+    Hmac,
+    Pbkdf2,
+    Hkdf,
+    Ecdsa,
+    Ecdh,
+    RsassaPkcs1,
+    RsaPss,
+    RsaOaep,
+}
+
+const ALGS: [(Alg, &str); 11] = [
+    (Alg::AesCtr, "AES-CTR"),
+    (Alg::AesCbc, "AES-CBC"),
+    (Alg::AesGcm, "AES-GCM"),
+    (Alg::Hmac, "HMAC"),
+    (Alg::Pbkdf2, "PBKDF2"),
+    (Alg::Hkdf, "HKDF"),
+    (Alg::Ecdsa, "ECDSA"),
+    (Alg::Ecdh, "ECDH"),
+    (Alg::RsassaPkcs1, "RSASSA-PKCS1-v1_5"),
+    (Alg::RsaPss, "RSA-PSS"),
+    (Alg::RsaOaep, "RSA-OAEP"),
+];
+
+impl Alg {
+    fn parse(name: &str) -> Result<Alg> {
+        ALGS.iter()
+            .find(|(_, n)| *n == name)
+            .map(|(a, _)| *a)
+            .ok_or_else(|| not_supported("The algorithm is not supported for this operation."))
+    }
+    fn name(self) -> &'static str {
+        ALGS.iter().find(|(a, _)| *a == self).unwrap().1
+    }
+    fn is_aes(self) -> bool {
+        matches!(self, Alg::AesCtr | Alg::AesCbc | Alg::AesGcm)
+    }
+    fn is_rsa(self) -> bool {
+        matches!(self, Alg::RsassaPkcs1 | Alg::RsaPss | Alg::RsaOaep)
+    }
+    fn is_ec(self) -> bool {
+        matches!(self, Alg::Ecdsa | Alg::Ecdh)
+    }
+    fn code(self) -> u8 {
+        self as u8
+    }
+    fn from_code(c: u8) -> Option<Alg> {
+        ALGS.get(c as usize).map(|(a, _)| *a)
+    }
+}
+
+// Key usages, in the order Web Crypto lists them (a key's `usages` come out in it).
+const ENCRYPT: u8 = 1;
+const DECRYPT: u8 = 2;
+const SIGN: u8 = 4;
+const VERIFY: u8 = 8;
+const DERIVE_KEY: u8 = 16;
+const DERIVE_BITS: u8 = 32;
+const WRAP_KEY: u8 = 64;
+const UNWRAP_KEY: u8 = 128;
+const USAGES: [(u8, &str); 8] = [
+    (ENCRYPT, "encrypt"),
+    (DECRYPT, "decrypt"),
+    (SIGN, "sign"),
+    (VERIFY, "verify"),
+    (DERIVE_KEY, "deriveKey"),
+    (DERIVE_BITS, "deriveBits"),
+    (WRAP_KEY, "wrapKey"),
+    (UNWRAP_KEY, "unwrapKey"),
+];
+
+fn usages_of(v: Option<&Value>) -> Result<u8> {
+    let mut mask = 0;
+    if let Some(Value::Array(items)) = v {
+        for item in items {
+            let name = item.as_str().ok_or_else(|| type_error("A usage is not a string."))?;
+            let bit = USAGES.iter().find(|(_, n)| *n == name).ok_or_else(|| type_error("A usage is not a KeyUsage."))?.0;
+            mask |= bit;
+        }
+    }
+    Ok(mask)
+}
+
+fn usages_json(mask: u8) -> String {
+    let names: Vec<String> = USAGES.iter().filter(|(b, _)| mask & b != 0).map(|(_, n)| format!("\"{n}\"")).collect();
+    format!("[{}]", names.join(","))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    Secret,
+    Public,
+    Private,
+}
+
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Secret => "secret",
+            Kind::Public => "public",
+            Kind::Private => "private",
+        }
+    }
+}
+
+/// A key as the store keeps it. Its material: the raw bytes of a secret key, an EC key's X9.63 form (04 || X || Y,
+/// then D for a private key), an RSA key's PKCS #1 DER.
+#[derive(Clone)]
+struct Key {
+    kind: Kind,
+    alg: Alg,
+    hash: Option<Hash>,
+    curve: Option<Curve>,
+    /// AES and HMAC: the key's length in bits.
+    bits: u32,
+    extractable: bool,
+    usages: u8,
+    material: Secret,
+}
+
+impl Key {
+    fn rsa(&self) -> Result<Rsa> {
+        Rsa::from_pkcs1(&self.material, self.kind == Kind::Private)
+    }
+
+    fn curve(&self) -> Curve {
+        self.curve.unwrap_or(Curve::P256)
+    }
+
+    fn hash(&self) -> Hash {
+        self.hash.unwrap_or(Hash::Sha256)
+    }
+
+    fn algorithm_json(&self) -> String {
+        let name = self.alg.name();
+        match self.alg {
+            Alg::AesCtr | Alg::AesCbc | Alg::AesGcm => format!("{{\"name\":\"{name}\",\"length\":{}}}", self.bits),
+            Alg::Hmac => format!("{{\"name\":\"{name}\",\"hash\":{{\"name\":\"{}\"}},\"length\":{}}}", self.hash().name(), self.bits),
+            Alg::Ecdsa | Alg::Ecdh => format!("{{\"name\":\"{name}\",\"namedCurve\":\"{}\"}}", self.curve().name()),
+            Alg::RsassaPkcs1 | Alg::RsaPss | Alg::RsaOaep => {
+                let rsa = self.rsa().unwrap_or_default();
+                let e: Vec<String> = rsa.e.iter().map(|b| b.to_string()).collect();
+                format!(
+                    "{{\"name\":\"{name}\",\"modulusLength\":{},\"publicExponent\":[{}],\"hash\":{{\"name\":\"{}\"}}}}",
+                    rsa.modulus_bits(),
+                    e.join(","),
+                    self.hash().name()
+                )
+            }
+            Alg::Pbkdf2 | Alg::Hkdf => format!("{{\"name\":\"{name}\"}}"),
+        }
+    }
+
+    fn describe(&self, handle: u32) -> String {
+        format!(
+            "{{\"h\":{handle},\"type\":\"{}\",\"extractable\":{},\"algorithm\":{},\"usages\":{}}}",
+            self.kind.name(),
+            self.extractable,
+            self.algorithm_json(),
+            usages_json(self.usages)
+        )
+    }
+
+    /// The key as a sealed record keeps it.
+    fn serialize(&self) -> Secret {
+        let mut out = Secret(Vec::with_capacity(self.material.len() + 12));
+        out.0.extend_from_slice(&[
+            1,
+            self.kind as u8,
+            self.alg.code(),
+            self.hash.map_or(255, Hash::code),
+            self.curve.map_or(255, Curve::code),
+            self.extractable as u8,
+            self.usages,
+        ]);
+        out.0.extend_from_slice(&self.bits.to_le_bytes());
+        out.0.extend_from_slice(&self.material);
+        out
+    }
+
+    fn deserialize(b: &[u8]) -> Option<Key> {
+        if b.len() < 11 || b[0] != 1 {
+            return None;
+        }
+        let kind = match b[1] {
+            0 => Kind::Secret,
+            1 => Kind::Public,
+            2 => Kind::Private,
+            _ => return None,
+        };
+        Some(Key {
+            kind,
+            alg: Alg::from_code(b[2])?,
+            hash: if b[3] == 255 { None } else { Some(Hash::from_code(b[3])?) },
+            curve: if b[4] == 255 { None } else { Some(Curve::from_code(b[4])?) },
+            extractable: b[5] != 0,
+            usages: b[6],
+            bits: u32::from_le_bytes([b[7], b[8], b[9], b[10]]),
+            material: Secret(b[11..].to_vec()),
+        })
+    }
+}
+
+// ---- The store: a world's keys, by handle. ----
+
+#[derive(Default)]
+struct Store {
+    next: u32,
+    keys: HashMap<u32, Key>,
+}
+
+fn store_put(owner: usize, key: Key) -> u32 {
+    with_stores(|s| {
+        let store = s.entry(owner).or_default();
+        store.next = store.next.wrapping_add(1).max(1);
+        while store.keys.contains_key(&store.next) {
+            store.next = store.next.wrapping_add(1).max(1);
+        }
+        let h = store.next;
+        store.keys.insert(h, key);
+        h
+    })
+}
+
+fn store_get(owner: usize, handle: u32) -> Result<Key> {
+    with_stores(|s| s.get(&owner).and_then(|st| st.keys.get(&handle)).cloned())
+        .ok_or_else(|| type_error("The key is not a CryptoKey of this world."))
+}
+
+fn with_stores<R>(f: impl FnOnce(&mut HashMap<usize, Store>) -> R) -> R {
+    static STORES: Mutex<Option<HashMap<usize, Store>>> = Mutex::new(None);
+    // A poisoned lock still holds consistent maps (nothing panics while holding it): go on.
+    let mut guard = STORES.lock().unwrap_or_else(|e| e.into_inner());
+    f(guard.get_or_insert_with(HashMap::new))
+}
+
+/// Forgets (and wipes) every key of a world: called when the world is freed.
+pub fn release_world(owner: usize) {
+    let store = with_stores(|s| s.remove(&owner));
+    drop(store);
+}
+
+/// How many keys a world's store holds (the tests check a released key is gone).
+pub fn stored_keys(owner: usize) -> usize {
+    with_stores(|s| s.get(&owner).map_or(0, |st| st.keys.len()))
+}
+
+// ---- The calls. ----
+
+struct Args<'a> {
+    list: &'a [&'a [u8]],
+}
+
+impl<'a> Args<'a> {
+    fn bytes(&self, i: usize) -> &'a [u8] {
+        self.list.get(i).copied().unwrap_or(&[])
+    }
+    fn json(&self, i: usize) -> Result<Value> {
+        json::parse(self.bytes(i)).map_err(|_| type_error("The parameters are not valid."))
+    }
+    fn text(&self, i: usize) -> &'a str {
+        std::str::from_utf8(self.bytes(i)).unwrap_or("")
+    }
+}
+
+fn member_str<'v>(p: &'v Value, name: &str) -> Result<&'v str> {
+    p.get(name).and_then(Value::as_str).ok_or_else(|| type_error(format!("The parameter {name} is missing.")))
+}
+
+fn member_u32(p: &Value, name: &str) -> Result<Option<u32>> {
+    match p.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) if *n >= 0.0 && *n <= u32::MAX as f64 && n.fract() == 0.0 => Ok(Some(*n as u32)),
+        _ => Err(type_error(format!("The parameter {name} is not an unsigned long."))),
+    }
+}
+
+fn member_bool(p: &Value, name: &str) -> bool {
+    matches!(p.get(name), Some(Value::Bool(true)))
+}
+
+fn hash_of(p: &Value) -> Result<Hash> {
+    Hash::parse(member_str(p, "hash")?)
+}
+
+/// The entry point: `args[0]` names the operation; the outputs, or the DOMException.
+pub fn call(owner: usize, list: &[&[u8]]) -> Result<Vec<Secret>> {
+    let a = Args { list };
+    let op = std::str::from_utf8(a.bytes(0)).unwrap_or("");
+    match op {
+        "random" => {
+            let n: usize = a.text(1).parse().map_err(|_| type_error("The length is not a number."))?;
+            if n > 65536 {
+                return Err(("QuotaExceededError", "getRandomValues takes at most 65536 bytes at a time.".into()));
+            }
+            let mut out = Secret::zeroed(n);
+            os::random(&mut out)?;
+            Ok(vec![out])
+        }
+        "uuid" => Ok(vec![Secret(random_uuid()?.into_bytes())]),
+        "digest" => {
+            let p = a.json(1)?;
+            Ok(vec![Secret(os::digest(hash_of(&p)?, a.bytes(2))?)])
+        }
+        "generate" => {
+            let p = a.json(1)?;
+            generate(owner, &p, a.bytes(2)).map(|d| vec![Secret(d.into_bytes())])
+        }
+        "import" => {
+            let p = a.json(1)?;
+            let key = import(&p, member_str(&p, "format")?, a.bytes(2))?;
+            let desc = store_described(owner, key)?;
+            Ok(vec![Secret(desc.into_bytes())])
+        }
+        "export" => {
+            let p = a.json(1)?;
+            let key = handle(owner, &p, "key")?;
+            Ok(vec![export(&key, member_str(&p, "format")?)?])
+        }
+        "encrypt" | "decrypt" => {
+            let p = a.json(1)?;
+            let encrypt = op == "encrypt";
+            let alg = p.get("alg").ok_or_else(|| type_error("The algorithm is missing."))?;
+            let key = handle_for(owner, &p, "key", alg, if encrypt { ENCRYPT } else { DECRYPT })?;
+            Ok(vec![cipher(encrypt, alg, &key, a.bytes(2), a.bytes(3), a.bytes(4))?])
+        }
+        "sign" => {
+            let p = a.json(1)?;
+            let alg = p.get("alg").ok_or_else(|| type_error("The algorithm is missing."))?;
+            let key = handle_for(owner, &p, "key", alg, SIGN)?;
+            Ok(vec![sign(alg, &key, a.bytes(2))?])
+        }
+        "verify" => {
+            let p = a.json(1)?;
+            let alg = p.get("alg").ok_or_else(|| type_error("The algorithm is missing."))?;
+            let key = handle_for(owner, &p, "key", alg, VERIFY)?;
+            Ok(vec![Secret(vec![verify(alg, &key, a.bytes(2), a.bytes(3))? as u8])])
+        }
+        "deriveBits" => {
+            let p = a.json(1)?;
+            let alg = p.get("alg").ok_or_else(|| type_error("The algorithm is missing."))?;
+            let key = handle_for(owner, &p, "key", alg, DERIVE_BITS)?;
+            Ok(vec![derive_bits(owner, alg, &key, member_u32(&p, "length")?, a.bytes(2), a.bytes(3))?])
+        }
+        "deriveKey" => {
+            let p = a.json(1)?;
+            let alg = p.get("alg").ok_or_else(|| type_error("The algorithm is missing."))?;
+            let derived = p.get("derived").ok_or_else(|| type_error("The derived key's algorithm is missing."))?;
+            let key = handle_for(owner, &p, "key", alg, DERIVE_KEY)?;
+            let length = key_length(derived)?;
+            let secret = derive_bits(owner, alg, &key, length, a.bytes(2), a.bytes(3))?;
+            let mut params = derived.clone();
+            set_member(&mut params, "extractable", p.get("extractable").cloned().unwrap_or(Value::Bool(false)));
+            set_member(&mut params, "usages", p.get("usages").cloned().unwrap_or(Value::Array(Vec::new())));
+            let key = import(&params, "raw", &secret)?;
+            Ok(vec![Secret(store_described(owner, key)?.into_bytes())])
+        }
+        "wrap" => {
+            let p = a.json(1)?;
+            let alg = p.get("alg").ok_or_else(|| type_error("The algorithm is missing."))?;
+            let wrapping = handle_for(owner, &p, "wrappingKey", alg, WRAP_KEY)?;
+            let key = handle(owner, &p, "key")?;
+            let bytes = export(&key, member_str(&p, "format")?)?;
+            Ok(vec![cipher(true, alg, &wrapping, &bytes, a.bytes(2), a.bytes(3))?])
+        }
+        "unwrap" => {
+            let p = a.json(1)?;
+            let alg = p.get("alg").ok_or_else(|| type_error("The algorithm is missing."))?;
+            let unwrapping = handle_for(owner, &p, "unwrappingKey", alg, UNWRAP_KEY)?;
+            let bytes = cipher(false, alg, &unwrapping, a.bytes(2), a.bytes(3), a.bytes(4))?;
+            let params = p.get("unwrapped").ok_or_else(|| type_error("The unwrapped key's algorithm is missing."))?;
+            let key = import(params, member_str(&p, "format")?, &bytes)?;
+            Ok(vec![Secret(store_described(owner, key)?.into_bytes())])
+        }
+        "release" => {
+            let h: u32 = a.text(1).parse().unwrap_or(0);
+            let key = with_stores(|s| s.get_mut(&owner).and_then(|st| st.keys.remove(&h)));
+            drop(key);
+            Ok(Vec::new())
+        }
+        "clone" => {
+            let h: u32 = a.text(1).parse().unwrap_or(0);
+            let key = store_get(owner, h)?;
+            let h = store_put(owner, key.clone());
+            Ok(vec![Secret(key.describe(h).into_bytes())])
+        }
+        "seal" => {
+            let h: u32 = a.text(1).parse().unwrap_or(0);
+            let key = store_get(owner, h)?;
+            Ok(vec![seal(&key.serialize())?])
+        }
+        "unseal" => {
+            let plain = unseal(a.bytes(1))?;
+            let key = Key::deserialize(&plain).ok_or_else(|| data_error("The serialized key is not valid."))?;
+            let h = store_put(owner, key.clone());
+            Ok(vec![Secret(key.describe(h).into_bytes())])
+        }
+        _ => Err(not_supported("This Web Crypto operation is not implemented.")),
+    }
+}
+
+fn set_member(v: &mut Value, name: &str, value: Value) {
+    if let Value::Object(members) = v {
+        members.retain(|(k, _)| k != name);
+        members.push((name.to_string(), value));
+    }
+}
+
+/// Stores a new key and describes it, refusing a secret or private key without usages (SubtleCrypto's own check).
+fn store_described(owner: usize, key: Key) -> Result<String> {
+    if key.kind != Kind::Public && key.usages == 0 {
+        return Err(syntax_error("A secret or private key needs at least one usage."));
+    }
+    let h = store_put(owner, key.clone());
+    Ok(key.describe(h))
+}
+
+fn handle(owner: usize, p: &Value, member: &str) -> Result<Key> {
+    let h = member_u32(p, member)?.ok_or_else(|| type_error("The key is missing."))?;
+    store_get(owner, h)
+}
+
+/// A key for an operation: of the algorithm asked for and with the usage, or an InvalidAccessError.
+fn handle_for(owner: usize, p: &Value, member: &str, alg: &Value, usage: u8) -> Result<Key> {
+    let key = handle(owner, p, member)?;
+    if key.alg.name() != member_str(alg, "name")? {
+        return Err(access_error("The key's algorithm is not the operation's."));
+    }
+    if key.usages & usage == 0 {
+        return Err(access_error("The key's usages do not allow this operation."));
+    }
+    Ok(key)
+}
+
+fn random_bytes(n: usize) -> Result<Secret> {
+    let mut out = Secret::zeroed(n);
+    os::random(&mut out)?;
+    Ok(out)
 }
 
 fn random_uuid() -> Result<String> {
-    let mut b = Secret::zeroed(16);
-    os_random(&mut b)?;
+    let mut b = random_bytes(16)?;
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
     Ok(format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32]))
 }
 
-/// The entry point: `args[0]` names the operation ("random" with a byte count, "uuid"); its outputs, or the error.
-pub fn call(_owner: usize, list: &[&[u8]]) -> Result<Vec<Secret>> {
-    let arg = |i: usize| list.get(i).copied().unwrap_or(&[]);
-    match std::str::from_utf8(arg(0)).unwrap_or("") {
-        "random" => {
-            let n: usize = std::str::from_utf8(arg(1)).ok().and_then(|s| s.parse().ok()).ok_or(("TypeError", "The length is not a number.".to_string()))?;
-            if n > RANDOM_QUOTA {
-                return Err(("QuotaExceededError", "getRandomValues takes at most 65536 bytes at a time.".into()));
+fn check_usages(usages: u8, allowed: u8) -> Result<()> {
+    if usages & !allowed != 0 { Err(syntax_error("A usage is not valid for this key.")) } else { Ok(()) }
+}
+
+// ---- generateKey ----
+
+fn generate(owner: usize, p: &Value, public_exponent: &[u8]) -> Result<String> {
+    let alg_params = p.get("alg").ok_or_else(|| type_error("The algorithm is missing."))?;
+    let alg = Alg::parse(member_str(alg_params, "name")?)?;
+    let extractable = member_bool(p, "extractable");
+    let usages = usages_of(p.get("usages"))?;
+    let secret = |alg: Alg, bits: u32, hash: Option<Hash>, material: Secret| Key {
+        kind: Kind::Secret,
+        alg,
+        hash,
+        curve: None,
+        bits,
+        extractable,
+        usages,
+        material,
+    };
+    let key = match alg {
+        Alg::AesCtr | Alg::AesCbc | Alg::AesGcm => {
+            check_usages(usages, ENCRYPT | DECRYPT | WRAP_KEY | UNWRAP_KEY)?;
+            let bits = member_u32(alg_params, "length")?.unwrap_or(0);
+            if !matches!(bits, 128 | 192 | 256) {
+                return Err(operation_error("An AES key's length is 128, 192 or 256 bits."));
             }
-            let mut out = Secret::zeroed(n);
-            os_random(&mut out)?;
-            Ok(vec![out])
+            secret(alg, bits, None, random_bytes(bits as usize / 8)?)
         }
-        "uuid" => Ok(vec![Secret(random_uuid()?.into_bytes())]),
-        _ => Err(("NotSupportedError", "This Web Crypto operation is not implemented.".into())),
+        Alg::Hmac => {
+            check_usages(usages, SIGN | VERIFY)?;
+            let hash = hash_of(alg_params)?;
+            let bits = match member_u32(alg_params, "length")? {
+                None => hash.block_bits(),
+                Some(0) => return Err(operation_error("An HMAC key's length cannot be zero.")),
+                Some(n) => n,
+            };
+            let mut material = random_bytes(bits.div_ceil(8) as usize)?;
+            mask_bits(&mut material, bits as usize);
+            secret(alg, bits, Some(hash), material)
+        }
+        Alg::Ecdsa | Alg::Ecdh => {
+            let (public_usages, private_usages) = if alg == Alg::Ecdsa {
+                check_usages(usages, SIGN | VERIFY)?;
+                (usages & VERIFY, usages & SIGN)
+            } else {
+                check_usages(usages, DERIVE_KEY | DERIVE_BITS)?;
+                (0, usages)
+            };
+            let curve = Curve::parse(member_str(alg_params, "namedCurve")?)?;
+            let private = os::ec_generate(curve)?;
+            let public = Secret(private[..1 + 2 * curve.size()].to_vec());
+            return pair(owner, alg, Some(curve), None, extractable, public, public_usages, private, private_usages);
+        }
+        Alg::RsassaPkcs1 | Alg::RsaPss | Alg::RsaOaep => {
+            let (public_usages, private_usages) = if alg == Alg::RsaOaep {
+                check_usages(usages, ENCRYPT | DECRYPT | WRAP_KEY | UNWRAP_KEY)?;
+                (usages & (ENCRYPT | WRAP_KEY), usages & (DECRYPT | UNWRAP_KEY))
+            } else {
+                check_usages(usages, SIGN | VERIFY)?;
+                (usages & VERIFY, usages & SIGN)
+            };
+            let hash = hash_of(alg_params)?;
+            let bits = member_u32(alg_params, "modulusLength")?.unwrap_or(0);
+            let e = der::trim(public_exponent);
+            if e.is_empty() {
+                return Err(operation_error("The public exponent cannot be zero."));
+            }
+            let rsa = os::rsa_generate(bits, &e)?;
+            let public = Rsa { n: rsa.n.clone(), e: rsa.e.clone(), ..Rsa::default() };
+            return pair(owner, alg, None, Some(hash), extractable, Secret(public.pkcs1()), public_usages, Secret(rsa.pkcs1()), private_usages);
+        }
+        Alg::Pbkdf2 | Alg::Hkdf => return Err(not_supported("This algorithm does not generate keys.")),
+    };
+    store_described(owner, key)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pair(
+    owner: usize,
+    alg: Alg,
+    curve: Option<Curve>,
+    hash: Option<Hash>,
+    extractable: bool,
+    public: Secret,
+    public_usages: u8,
+    private: Secret,
+    private_usages: u8,
+) -> Result<String> {
+    if private_usages == 0 {
+        return Err(syntax_error("A private key needs at least one usage."));
+    }
+    let make = |kind, usages, material, extractable| Key { kind, alg, hash, curve, bits: 0, extractable, usages, material };
+    let public = make(Kind::Public, public_usages, public, true);
+    let private = make(Kind::Private, private_usages, private, extractable);
+    let hp = store_put(owner, public.clone());
+    let hs = store_put(owner, private.clone());
+    Ok(format!("{{\"publicKey\":{},\"privateKey\":{}}}", public.describe(hp), private.describe(hs)))
+}
+
+fn mask_bits(bytes: &mut [u8], bits: usize) {
+    if bits % 8 != 0 {
+        if let Some(last) = bytes.last_mut() {
+            *last &= 0xffu8 << (8 - bits % 8);
+        }
     }
 }
 
-/// Forgets a world's keys when it is freed (none are kept yet).
-pub fn release_world(_owner: usize) {}
+// ---- importKey ----
 
-// ---- The C boundary (dombind.c; v8world.rs calls `run` directly). ----
+fn base64url_decode(s: &str) -> Result<Secret> {
+    let mut out = Secret(Vec::with_capacity(s.len() * 3 / 4));
+    let mut acc: u32 = 0;
+    let mut n = 0;
+    for c in s.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'-' => 62,
+            b'_' => 63,
+            _ => return Err(data_error("A JWK member is not base64url.")),
+        };
+        acc = (acc << 6) | v as u32;
+        n += 6;
+        if n >= 8 {
+            n -= 8;
+            out.0.push((acc >> n) as u8);
+        }
+    }
+    // Leftover bits must be zero and fewer than a byte; one leftover character is not base64.
+    if n >= 6 || acc & ((1 << n) - 1) != 0 {
+        return Err(data_error("A JWK member is not base64url."));
+    }
+    Ok(out)
+}
+
+pub fn base64url_encode(b: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity(b.len().div_ceil(3) * 4);
+    for chunk in b.chunks(3) {
+        let v = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+        let chars = chunk.len() + 1;
+        for i in 0..chars {
+            out.push(T[(v >> (18 - 6 * i) & 63) as usize] as char);
+        }
+    }
+    out
+}
+
+/// A JWK as importKey reads it: an object, and the checks every algorithm makes (use, key_ops, ext).
+struct Jwk {
+    v: Value,
+}
+
+impl Jwk {
+    fn parse(data: &[u8]) -> Result<Jwk> {
+        let v = json::parse(data).map_err(|_| data_error("The JWK is not valid JSON."))?;
+        if !matches!(v, Value::Object(_)) {
+            return Err(data_error("The JWK is not an object."));
+        }
+        Ok(Jwk { v })
+    }
+
+    fn str(&self, name: &str) -> Result<Option<&str>> {
+        match self.v.get(name) {
+            None => Ok(None),
+            Some(Value::String(s)) => Ok(Some(s)),
+            Some(_) => Err(data_error(format!("The JWK's {name} is not a string."))),
+        }
+    }
+
+    fn bytes(&self, name: &str) -> Result<Option<Secret>> {
+        self.str(name)?.map(base64url_decode).transpose()
+    }
+
+    fn required(&self, name: &str) -> Result<Secret> {
+        self.bytes(name)?.ok_or_else(|| data_error(format!("The JWK has no {name}.")))
+    }
+
+    fn kty(&self, expected: &str) -> Result<()> {
+        if self.str("kty")? != Some(expected) {
+            return Err(data_error(format!("The JWK's kty is not \"{expected}\".")));
+        }
+        Ok(())
+    }
+
+    fn alg(&self, expected: &str) -> Result<()> {
+        match self.str("alg")? {
+            Some(a) if a != expected => Err(data_error("The JWK's alg is not the algorithm's.")),
+            _ => Ok(()),
+        }
+    }
+
+    /// `use`, `key_ops` and `ext` against what the key is imported for.
+    fn common(&self, usages: u8, use_: &str, extractable: bool) -> Result<()> {
+        if usages != 0 {
+            if let Some(u) = self.str("use")? {
+                if u != use_ {
+                    return Err(data_error("The JWK's use does not allow these usages."));
+                }
+            }
+        }
+        if let Some(ops) = self.v.get("key_ops") {
+            let Value::Array(items) = ops else { return Err(data_error("The JWK's key_ops is not a list.")) };
+            let mut seen: Vec<&str> = Vec::new();
+            for item in items {
+                let s = item.as_str().ok_or_else(|| data_error("The JWK's key_ops holds a non-string."))?;
+                if seen.contains(&s) {
+                    return Err(data_error("The JWK's key_ops repeats a value."));
+                }
+                seen.push(s);
+            }
+            for (bit, name) in USAGES {
+                if usages & bit != 0 && !seen.contains(&name) {
+                    return Err(data_error("The JWK's key_ops does not allow these usages."));
+                }
+            }
+        }
+        match self.v.get("ext") {
+            Some(Value::Bool(false)) if extractable => Err(data_error("The JWK is not extractable.")),
+            Some(Value::Bool(_)) | None => Ok(()),
+            Some(_) => Err(data_error("The JWK's ext is not a boolean.")),
+        }
+    }
+}
+
+fn import(p: &Value, format: &str, data: &[u8]) -> Result<Key> {
+    let alg_params = p.get("alg").ok_or_else(|| type_error("The algorithm is missing."))?;
+    let alg = Alg::parse(member_str(alg_params, "name")?)?;
+    let extractable = member_bool(p, "extractable");
+    let usages = usages_of(p.get("usages"))?;
+    let mut key = Key { kind: Kind::Secret, alg, hash: None, curve: None, bits: 0, extractable, usages, material: Secret::default() };
+    match alg {
+        Alg::AesCtr | Alg::AesCbc | Alg::AesGcm => {
+            check_usages(usages, ENCRYPT | DECRYPT | WRAP_KEY | UNWRAP_KEY)?;
+            let material = match format {
+                "raw" => Secret(data.to_vec()),
+                "jwk" => {
+                    let jwk = Jwk::parse(data)?;
+                    jwk.kty("oct")?;
+                    let k = jwk.required("k")?;
+                    if !matches!(k.len(), 16 | 24 | 32) {
+                        return Err(data_error("An AES key's length is 128, 192 or 256 bits."));
+                    }
+                    jwk.alg(&format!("A{}{}", k.len() * 8, &alg.name()[4..]))?;
+                    jwk.common(usages, "enc", extractable)?;
+                    k
+                }
+                _ => return Err(not_supported("AES keys are imported from raw or jwk.")),
+            };
+            if !matches!(material.len(), 16 | 24 | 32) {
+                return Err(data_error("An AES key's length is 128, 192 or 256 bits."));
+            }
+            key.bits = material.len() as u32 * 8;
+            key.material = material;
+        }
+        Alg::Hmac => {
+            check_usages(usages, SIGN | VERIFY)?;
+            let hash = hash_of(alg_params)?;
+            let mut material = match format {
+                "raw" => Secret(data.to_vec()),
+                "jwk" => {
+                    let jwk = Jwk::parse(data)?;
+                    jwk.kty("oct")?;
+                    let k = jwk.required("k")?;
+                    jwk.alg(&format!("HS{}", hash.suffix()))?;
+                    jwk.common(usages, "sig", extractable)?;
+                    k
+                }
+                _ => return Err(not_supported("HMAC keys are imported from raw or jwk.")),
+            };
+            let mut bits = material.len() as u32 * 8;
+            if bits == 0 {
+                return Err(data_error("An HMAC key cannot be empty."));
+            }
+            if let Some(length) = member_u32(alg_params, "length")? {
+                if length > bits || length + 8 <= bits {
+                    return Err(data_error("The HMAC key's length is not the data's."));
+                }
+                bits = length;
+            }
+            mask_bits(&mut material, bits as usize);
+            key.hash = Some(hash);
+            key.bits = bits;
+            key.material = material;
+        }
+        Alg::Pbkdf2 | Alg::Hkdf => {
+            if format != "raw" {
+                return Err(not_supported("PBKDF2 and HKDF keys are imported from raw only."));
+            }
+            check_usages(usages, DERIVE_KEY | DERIVE_BITS)?;
+            if extractable {
+                return Err(syntax_error("PBKDF2 and HKDF keys cannot be extractable."));
+            }
+            key.material = Secret(data.to_vec());
+        }
+        Alg::Ecdsa | Alg::Ecdh => import_ec(&mut key, alg_params, format, data)?,
+        Alg::RsassaPkcs1 | Alg::RsaPss | Alg::RsaOaep => import_rsa(&mut key, alg_params, format, data)?,
+    }
+    Ok(key)
+}
+
+fn import_ec(key: &mut Key, p: &Value, format: &str, data: &[u8]) -> Result<()> {
+    let ecdsa = key.alg == Alg::Ecdsa;
+    let (public_ok, private_ok) = if ecdsa { (VERIFY, SIGN) } else { (0, DERIVE_KEY | DERIVE_BITS) };
+    let curve = Curve::parse(member_str(p, "namedCurve")?)?;
+    let size = curve.size();
+    key.curve = Some(curve);
+    let point_check = |point: &[u8]| -> Result<Secret> {
+        if point.len() == 1 + size && matches!(point.first(), Some(2 | 3)) {
+            return Err(not_supported("Compressed elliptic curve points are not supported."));
+        }
+        if point.len() != 1 + 2 * size || point[0] != 4 {
+            return Err(data_error("The public key is not an uncompressed point of the curve."));
+        }
+        os::ec_check_public(curve, point)?;
+        Ok(Secret(point.to_vec()))
+    };
+    match format {
+        "spki" | "raw" => {
+            check_usages(key.usages, public_ok)?;
+            let point = if format == "spki" { der::ec_spki_read(data, curve, !ecdsa)? } else { data.to_vec() };
+            key.kind = Kind::Public;
+            key.material = point_check(&point)?;
+        }
+        "pkcs8" => {
+            check_usages(key.usages, private_ok)?;
+            let (d, public) = der::ec_pkcs8_read(data, curve, !ecdsa)?;
+            let d = Secret(d);
+            key.kind = Kind::Private;
+            key.material = ec_private(curve, &d, public.as_deref())?;
+        }
+        "jwk" => {
+            let jwk = Jwk::parse(data)?;
+            let private = jwk.v.get("d").is_some();
+            check_usages(key.usages, if private { private_ok } else { public_ok })?;
+            jwk.kty("EC")?;
+            if jwk.str("crv")? != Some(curve.name()) {
+                return Err(data_error("The JWK's crv is not the named curve asked for."));
+            }
+            if ecdsa {
+                let alg_curve = match jwk.str("alg")? {
+                    None => None,
+                    Some("ES256") => Some(Curve::P256),
+                    Some("ES384") => Some(Curve::P384),
+                    Some("ES512") => Some(Curve::P521),
+                    Some(_) => return Err(data_error("The JWK's alg is not an ECDSA algorithm.")),
+                };
+                if alg_curve.is_some_and(|c| c != curve) {
+                    return Err(data_error("The JWK's alg is not the named curve's."));
+                }
+            }
+            jwk.common(key.usages, if ecdsa { "sig" } else { "enc" }, key.extractable)?;
+            let x = jwk.required("x")?;
+            let y = jwk.required("y")?;
+            if x.len() != size || y.len() != size {
+                return Err(data_error("The JWK's x or y is not the curve's length."));
+            }
+            let mut point = Secret(Vec::with_capacity(1 + 2 * size));
+            point.0.push(4);
+            point.0.extend_from_slice(&x);
+            point.0.extend_from_slice(&y);
+            if private {
+                let d = jwk.required("d")?;
+                if d.len() != size {
+                    return Err(data_error("The JWK's d is not the curve's length."));
+                }
+                key.kind = Kind::Private;
+                key.material = ec_private(curve, &d, Some(&point))?;
+            } else {
+                key.kind = Kind::Public;
+                key.material = point_check(&point)?;
+            }
+        }
+        _ => return Err(not_supported("Elliptic curve keys are imported from spki, pkcs8, jwk or raw.")),
+    }
+    Ok(())
+}
+
+/// A private key's X9.63 form from its scalar, its public point checked against the scalar (computed when absent).
+fn ec_private(curve: Curve, d: &[u8], public: Option<&[u8]>) -> Result<Secret> {
+    let size = curve.size();
+    if d.len() != size || d.iter().all(|&b| b == 0) {
+        return Err(data_error("The private key is not a scalar of the curve."));
+    }
+    let computed = match os::ec_public_of(curve, d) {
+        Ok(point) => point,
+        // A system that cannot compute it (macOS): the point given, if it is the scalar's (the system signs with the
+        // scalar and verifies with the point).
+        Err(("NotSupportedError", _)) => {
+            let given = public
+                .filter(|p| p.len() == 1 + 2 * size && p[0] == 4)
+                .ok_or_else(|| not_supported("A private key without its uncompressed public key is not supported on this system."))?;
+            let mut pair = Secret(Vec::with_capacity(1 + 3 * size));
+            pair.0.extend_from_slice(given);
+            pair.0.extend_from_slice(d);
+            os::ec_check_public(curve, given)?;
+            let digest = [0x5au8; 32];
+            let signature = os::ecdsa_sign(curve, &digest, &pair).map_err(|_| data_error("The private key is not valid for its curve."))?;
+            if !os::ecdsa_verify(curve, &digest, given, &signature)? {
+                return Err(data_error("The public key is not the private key's."));
+            }
+            return Ok(pair);
+        }
+        Err(e) => return Err(e),
+    };
+    if let Some(given) = public {
+        if given.len() == 1 + size && matches!(given.first(), Some(2 | 3)) {
+            // The computed point is checked instead: a compressed copy only says the same.
+            let mut x = computed[1..1 + size].to_vec();
+            x.insert(0, 2 + (computed[2 * size] & 1));
+            if x != given {
+                return Err(data_error("The public key is not the private key's."));
+            }
+        } else if given != &computed[..] {
+            return Err(data_error("The public key is not the private key's."));
+        }
+    }
+    let mut out = Secret(Vec::with_capacity(1 + 3 * size));
+    out.0.extend_from_slice(&computed);
+    out.0.extend_from_slice(d);
+    Ok(out)
+}
+
+fn rsa_usages(alg: Alg) -> (u8, u8) {
+    if alg == Alg::RsaOaep { (ENCRYPT | WRAP_KEY, DECRYPT | UNWRAP_KEY) } else { (VERIFY, SIGN) }
+}
+
+fn import_rsa(key: &mut Key, p: &Value, format: &str, data: &[u8]) -> Result<()> {
+    let (public_ok, private_ok) = rsa_usages(key.alg);
+    let hash = hash_of(p)?;
+    key.hash = Some(hash);
+    let rsa = match format {
+        "spki" => {
+            check_usages(key.usages, public_ok)?;
+            Rsa::from_spki(data)?
+        }
+        "pkcs8" => {
+            check_usages(key.usages, private_ok)?;
+            Rsa::from_pkcs8(data)?
+        }
+        "jwk" => {
+            let jwk = Jwk::parse(data)?;
+            let private = jwk.v.get("d").is_some();
+            check_usages(key.usages, if private { private_ok } else { public_ok })?;
+            jwk.kty("RSA")?;
+            let expected = match key.alg {
+                Alg::RsassaPkcs1 => format!("RS{}", hash.suffix()),
+                Alg::RsaPss => format!("PS{}", hash.suffix()),
+                _ if hash == Hash::Sha1 => "RSA-OAEP".to_string(),
+                _ => format!("RSA-OAEP-{}", hash.suffix()),
+            };
+            jwk.alg(&expected)?;
+            jwk.common(key.usages, if key.alg == Alg::RsaOaep { "enc" } else { "sig" }, key.extractable)?;
+            let mut rsa = Rsa { n: der::trim(&jwk.required("n")?), e: der::trim(&jwk.required("e")?), ..Rsa::default() };
+            if private {
+                if jwk.v.get("oth").is_some() {
+                    return Err(not_supported("RSA keys of more than two primes are not supported."));
+                }
+                rsa.d = der::trim(&jwk.required("d")?);
+                for (field, name) in [(&mut rsa.p, "p"), (&mut rsa.q, "q"), (&mut rsa.dp, "dp"), (&mut rsa.dq, "dq"), (&mut rsa.qi, "qi")] {
+                    *field = der::trim(&jwk.bytes(name)?.ok_or_else(|| {
+                        not_supported("An RSA private JWK without its CRT members (p, q, dp, dq, qi) is not supported.")
+                    })?);
+                }
+                if [&rsa.d, &rsa.p, &rsa.q, &rsa.dp, &rsa.dq, &rsa.qi].iter().any(|v| v.is_empty()) {
+                    return Err(data_error("The RSA private key has a zero number."));
+                }
+            }
+            if rsa.n.is_empty() || rsa.e.is_empty() {
+                return Err(data_error("The RSA key has a zero modulus or exponent."));
+            }
+            rsa
+        }
+        _ => return Err(not_supported("RSA keys are imported from spki, pkcs8 or jwk.")),
+    };
+    os::rsa_check(&rsa)?;
+    key.kind = if rsa.is_private() { Kind::Private } else { Kind::Public };
+    key.material = Secret(rsa.pkcs1());
+    let rsa = Secret(rsa.d); // the private exponent's copy, wiped
+    drop(rsa);
+    Ok(())
+}
+
+// ---- exportKey ----
+
+fn export(key: &Key, format: &str) -> Result<Secret> {
+    if matches!(key.alg, Alg::Pbkdf2 | Alg::Hkdf) {
+        return Err(not_supported("PBKDF2 and HKDF keys cannot be exported."));
+    }
+    if !key.extractable {
+        return Err(access_error("The key is not extractable."));
+    }
+    let not_for = || Err(not_supported("The key cannot be exported in this format."));
+    let wrong_type = || Err(access_error("The key's type cannot be exported in this format."));
+    let jwk = |members: Vec<(&str, String)>| -> Secret {
+        // Members in lexicographic order, as a WebIDL dictionary comes out.
+        let mut all: Vec<(&str, String)> = members;
+        all.push(("ext", key.extractable.to_string()));
+        let ops: Vec<String> = USAGES.iter().filter(|(b, _)| key.usages & b != 0).map(|(_, n)| json::quote(n)).collect();
+        all.push(("key_ops", format!("[{}]", ops.join(","))));
+        all.sort_by(|a, b| a.0.cmp(b.0));
+        let body: Vec<String> = all.iter().map(|(k, v)| format!("{}:{}", json::quote(k), v)).collect();
+        Secret(format!("{{{}}}", body.join(",")).into_bytes())
+    };
+    let b64 = |b: &[u8]| json::quote(&base64url_encode(b));
+    match key.alg {
+        Alg::AesCtr | Alg::AesCbc | Alg::AesGcm | Alg::Hmac => match format {
+            "raw" => Ok(key.material.clone()),
+            "jwk" => {
+                let alg = if key.alg == Alg::Hmac {
+                    format!("HS{}", key.hash().suffix())
+                } else {
+                    format!("A{}{}", key.bits, &key.alg.name()[4..])
+                };
+                Ok(jwk(vec![("alg", json::quote(&alg)), ("k", b64(&key.material)), ("kty", json::quote("oct"))]))
+            }
+            _ => not_for(),
+        },
+        Alg::Ecdsa | Alg::Ecdh => {
+            let curve = key.curve();
+            let size = curve.size();
+            let point = &key.material[..1 + 2 * size];
+            match (format, key.kind) {
+                ("raw", Kind::Public) => Ok(Secret(point.to_vec())),
+                ("spki", Kind::Public) => Ok(Secret(der::ec_spki_write(curve, point))),
+                ("pkcs8", Kind::Private) => Ok(Secret(der::ec_pkcs8_write(curve, &key.material[1 + 2 * size..], point))),
+                ("raw" | "spki" | "pkcs8", _) => wrong_type(),
+                ("jwk", kind) => {
+                    let mut m = vec![
+                        ("crv", json::quote(curve.name())),
+                        ("kty", json::quote("EC")),
+                        ("x", b64(&point[1..1 + size])),
+                        ("y", b64(&point[1 + size..])),
+                    ];
+                    if kind == Kind::Private {
+                        m.push(("d", b64(&key.material[1 + 2 * size..])));
+                    }
+                    Ok(jwk(m))
+                }
+                _ => not_for(),
+            }
+        }
+        Alg::RsassaPkcs1 | Alg::RsaPss | Alg::RsaOaep => {
+            let rsa = key.rsa()?;
+            match (format, key.kind) {
+                ("spki", Kind::Public) => Ok(Secret(rsa.spki())),
+                ("pkcs8", Kind::Private) => Ok(Secret(rsa.pkcs8())),
+                ("spki" | "pkcs8", _) => wrong_type(),
+                ("jwk", kind) => {
+                    let hash = key.hash();
+                    let alg = match key.alg {
+                        Alg::RsassaPkcs1 => format!("RS{}", hash.suffix()),
+                        Alg::RsaPss => format!("PS{}", hash.suffix()),
+                        _ if hash == Hash::Sha1 => "RSA-OAEP".to_string(),
+                        _ => format!("RSA-OAEP-{}", hash.suffix()),
+                    };
+                    let mut m = vec![("alg", json::quote(&alg)), ("e", b64(&rsa.e)), ("kty", json::quote("RSA")), ("n", b64(&rsa.n))];
+                    if kind == Kind::Private {
+                        for (name, v) in [("d", &rsa.d), ("p", &rsa.p), ("q", &rsa.q), ("dp", &rsa.dp), ("dq", &rsa.dq), ("qi", &rsa.qi)] {
+                            m.push((name, b64(v)));
+                        }
+                    }
+                    let out = jwk(m);
+                    drop(Secret(rsa.d));
+                    Ok(out)
+                }
+                _ => not_for(),
+            }
+        }
+        Alg::Pbkdf2 | Alg::Hkdf => not_for(),
+    }
+}
+
+// ---- encrypt, decrypt ----
+
+fn cipher(encrypt: bool, p: &Value, key: &Key, data: &[u8], b1: &[u8], b2: &[u8]) -> Result<Secret> {
+    match key.alg {
+        Alg::AesCbc => {
+            if b1.len() != 16 {
+                return Err(operation_error("AES-CBC's iv is 16 bytes."));
+            }
+            if !encrypt && (data.is_empty() || data.len() % 16 != 0) {
+                return Err(operation_error("The data is not a whole number of AES blocks."));
+            }
+            os::aes_cbc(encrypt, &key.material, b1, data)
+        }
+        Alg::AesCtr => {
+            let length = member_u32(p, "length")?.unwrap_or(0);
+            if b1.len() != 16 {
+                return Err(operation_error("AES-CTR's counter is 16 bytes."));
+            }
+            if length == 0 || length > 128 {
+                return Err(operation_error("AES-CTR's length is between 1 and 128."));
+            }
+            aes_ctr(&key.material, b1, length, data)
+        }
+        Alg::AesGcm => {
+            let tag_bits = member_u32(p, "tagLength")?.unwrap_or(128);
+            if !matches!(tag_bits, 32 | 64 | 96 | 104 | 112 | 120 | 128) {
+                return Err(operation_error("AES-GCM's tagLength is 32, 64, 96, 104, 112, 120 or 128."));
+            }
+            let tag = tag_bits as usize / 8;
+            if b1.is_empty() {
+                return Err(operation_error("AES-GCM's iv cannot be empty."));
+            }
+            if b1.len() != 12 {
+                return Err(not_supported("AES-GCM with an iv of other than 96 bits is not supported (the system's AES-GCM takes 96)."));
+            }
+            if encrypt {
+                if data.len() as u64 > (1u64 << 36) - 32 {
+                    return Err(operation_error("The plaintext is too long for AES-GCM."));
+                }
+                let mut out = os::aes_gcm_encrypt(&key.material, b1, b2, data, tag.max(12))?;
+                // A 32- or 64-bit tag is the full tag's start (NIST SP 800-38D).
+                let keep = data.len() + tag;
+                out.0.truncate(keep);
+                Ok(out)
+            } else {
+                if data.len() < tag {
+                    return Err(operation_error("The data is shorter than its tag."));
+                }
+                let (ciphertext, given) = data.split_at(data.len() - tag);
+                if tag >= 12 {
+                    return os::aes_gcm_decrypt(&key.material, b1, b2, ciphertext, given);
+                }
+                // A short tag: the plaintext from GCM's counter (J0 + 1, inc32), then its full tag computed again and
+                // its start compared in constant time.
+                let mut counter = [0u8; 16];
+                counter[..12].copy_from_slice(b1);
+                counter[15] = 2;
+                let plain = aes_ctr(&key.material, &counter, 32, ciphertext)?;
+                let again = os::aes_gcm_encrypt(&key.material, b1, b2, &plain, 16)?;
+                if !os::constant_time_eq(&again[plain.len()..plain.len() + tag], given) {
+                    return Err(operation_error("The data is not authentic (AES-GCM tag)."));
+                }
+                Ok(plain)
+            }
+        }
+        Alg::RsaOaep => {
+            let hash = key.hash();
+            let rsa = key.rsa()?;
+            if encrypt {
+                if key.kind != Kind::Public {
+                    return Err(access_error("RSA-OAEP encrypts with a public key."));
+                }
+            } else if key.kind != Kind::Private {
+                return Err(access_error("RSA-OAEP decrypts with a private key."));
+            }
+            let out = os::rsa_oaep(encrypt, hash, b1, &rsa, data);
+            drop(Secret(rsa.d));
+            out
+        }
+        _ => Err(not_supported("The algorithm does not encrypt.")),
+    }
+}
+
+/// AES-CTR as Web Crypto counts: the counter block's rightmost `length` bits count, modulo 2^length, the others stay.
+fn aes_ctr(key: &[u8], counter: &[u8], length: u32, data: &[u8]) -> Result<Secret> {
+    let blocks = data.len().div_ceil(16) as u128;
+    if length < 128 && blocks > (1u128 << length) {
+        return Err(operation_error("The data is longer than AES-CTR's counter can count."));
+    }
+    let start = u128::from_be_bytes(counter.try_into().map_err(|_| operation_error("AES-CTR's counter is 16 bytes."))?);
+    let mask = if length == 128 { u128::MAX } else { (1u128 << length) - 1 };
+    let mut stream = Secret(Vec::with_capacity(blocks as usize * 16));
+    for i in 0..blocks {
+        let c = (start & !mask) | (start.wrapping_add(i) & mask);
+        stream.0.extend_from_slice(&c.to_be_bytes());
+    }
+    let mut out = os::aes_ecb_encrypt(key, &stream)?;
+    out.0.truncate(data.len());
+    for (o, d) in out.iter_mut().zip(data) {
+        *o ^= d;
+    }
+    Ok(out)
+}
+
+// ---- sign, verify ----
+
+/// The digest ECDSA signs: the hash, cut to the curve's order length (FIPS 186-4: its leftmost bits).
+fn ecdsa_digest(curve: Curve, hash: Hash, data: &[u8]) -> Result<Vec<u8>> {
+    let mut digest = os::digest(hash, data)?;
+    if curve == Curve::P521 {
+        return Ok(digest); // 521 bits: every hash is shorter
+    }
+    digest.truncate(curve.size());
+    Ok(digest)
+}
+
+fn pss_salt(p: &Value) -> Result<u32> {
+    member_u32(p, "saltLength")?.ok_or_else(|| type_error("RSA-PSS needs a saltLength."))
+}
+
+fn sign(p: &Value, key: &Key, data: &[u8]) -> Result<Secret> {
+    match key.alg {
+        Alg::Hmac => Ok(Secret(os::hmac(key.hash(), &key.material, data)?)),
+        Alg::Ecdsa => {
+            if key.kind != Kind::Private {
+                return Err(access_error("ECDSA signs with a private key."));
+            }
+            let curve = key.curve();
+            let digest = ecdsa_digest(curve, Hash::parse(member_str(p, "hash")?)?, data)?;
+            Ok(Secret(os::ecdsa_sign(curve, &digest, &key.material)?))
+        }
+        Alg::RsassaPkcs1 | Alg::RsaPss => {
+            if key.kind != Kind::Private {
+                return Err(access_error("RSA signs with a private key."));
+            }
+            let hash = key.hash();
+            let salt = if key.alg == Alg::RsaPss { Some(pss_salt(p)?) } else { None };
+            let digest = os::digest(hash, data)?;
+            let rsa = key.rsa()?;
+            let out = os::rsa_sign(hash, salt, &digest, &rsa);
+            drop(Secret(rsa.d));
+            Ok(Secret(out?))
+        }
+        _ => Err(not_supported("The algorithm does not sign.")),
+    }
+}
+
+fn verify(p: &Value, key: &Key, data: &[u8], signature: &[u8]) -> Result<bool> {
+    match key.alg {
+        Alg::Hmac => {
+            let mac = Secret(os::hmac(key.hash(), &key.material, data)?);
+            Ok(os::constant_time_eq(&mac, signature))
+        }
+        Alg::Ecdsa => {
+            if key.kind != Kind::Public {
+                return Err(access_error("ECDSA verifies with a public key."));
+            }
+            let curve = key.curve();
+            let digest = ecdsa_digest(curve, Hash::parse(member_str(p, "hash")?)?, data)?;
+            if signature.len() != 2 * curve.size() {
+                return Ok(false);
+            }
+            os::ecdsa_verify(curve, &digest, &key.material, signature)
+        }
+        Alg::RsassaPkcs1 | Alg::RsaPss => {
+            if key.kind != Kind::Public {
+                return Err(access_error("RSA verifies with a public key."));
+            }
+            let hash = key.hash();
+            let salt = if key.alg == Alg::RsaPss { Some(pss_salt(p)?) } else { None };
+            let digest = os::digest(hash, data)?;
+            os::rsa_verify(hash, salt, &digest, &key.rsa()?, signature)
+        }
+        _ => Err(not_supported("The algorithm does not verify.")),
+    }
+}
+
+// ---- deriveBits, deriveKey ----
+
+fn derive_bits(owner: usize, p: &Value, key: &Key, length: Option<u32>, b1: &[u8], b2: &[u8]) -> Result<Secret> {
+    match key.alg {
+        Alg::Ecdh => {
+            let public = handle(owner, p, "public")?;
+            if public.kind != Kind::Public {
+                return Err(access_error("ECDH's public member is not a public key."));
+            }
+            if public.alg != Alg::Ecdh {
+                return Err(access_error("ECDH's public key is not an ECDH key."));
+            }
+            if public.curve != key.curve {
+                return Err(access_error("ECDH's public key is not on the private key's curve."));
+            }
+            if key.kind != Kind::Private {
+                return Err(access_error("ECDH derives from a private key."));
+            }
+            let mut secret = os::ecdh(key.curve(), &key.material, &public.material)?;
+            if let Some(bits) = length {
+                if bits as usize > secret.len() * 8 {
+                    return Err(operation_error("The length is longer than the shared secret."));
+                }
+                secret.0.truncate((bits as usize).div_ceil(8));
+                mask_bits(&mut secret, bits as usize);
+            }
+            Ok(secret)
+        }
+        Alg::Hkdf => {
+            let bits = length.ok_or_else(|| operation_error("HKDF needs a length."))?;
+            if bits % 8 != 0 {
+                return Err(operation_error("HKDF's length is a multiple of 8."));
+            }
+            let hash = hash_of(p)?;
+            if bits as usize / 8 > 255 * hash.len() {
+                return Err(operation_error("HKDF's length is at most 255 times the hash's."));
+            }
+            if bits == 0 {
+                return Ok(Secret::default());
+            }
+            os::hkdf(hash, &key.material, b1, b2, bits as usize / 8)
+        }
+        Alg::Pbkdf2 => {
+            let bits = length.ok_or_else(|| operation_error("PBKDF2 needs a length."))?;
+            if bits % 8 != 0 {
+                return Err(operation_error("PBKDF2's length is a multiple of 8."));
+            }
+            let iterations = member_u32(p, "iterations")?.unwrap_or(0);
+            if iterations == 0 {
+                return Err(operation_error("PBKDF2's iterations cannot be zero."));
+            }
+            if bits == 0 {
+                return Ok(Secret::default());
+            }
+            os::pbkdf2(hash_of(p)?, &key.material, b1, iterations, bits as usize / 8)
+        }
+        _ => Err(not_supported("The algorithm does not derive bits.")),
+    }
+}
+
+/// HKDF as RFC 5869 builds it over HMAC (extract, then expand), the HMAC the system's: macOS has no HKDF to call, and
+/// Windows before 10 2004 neither.
+#[allow(dead_code)]
+pub(crate) fn hkdf_over_hmac(hash: Hash, ikm: &[u8], salt: &[u8], info: &[u8], length: usize) -> Result<Secret> {
+    let prk = Secret(os::hmac(hash, salt, ikm)?);
+    let mut out = Secret(Vec::with_capacity(length + hash.len()));
+    let mut t = Secret::default();
+    let mut counter = 1u8;
+    while out.len() < length {
+        let mut input = Secret(Vec::with_capacity(t.len() + info.len() + 1));
+        input.0.extend_from_slice(&t);
+        input.0.extend_from_slice(info);
+        input.0.push(counter);
+        t = Secret(os::hmac(hash, &prk, &input)?);
+        out.0.extend_from_slice(&t);
+        counter = counter.wrapping_add(1);
+    }
+    out.0.truncate(length);
+    Ok(out)
+}
+
+/// Web Crypto's "get key length" of the key deriveKey makes.
+fn key_length(derived: &Value) -> Result<Option<u32>> {
+    let alg_params = derived.get("alg").ok_or_else(|| type_error("The derived key's algorithm is missing."))?;
+    match Alg::parse(member_str(alg_params, "name")?)? {
+        a if a.is_aes() => {
+            let bits = member_u32(alg_params, "length")?.unwrap_or(0);
+            if !matches!(bits, 128 | 192 | 256) {
+                return Err(operation_error("An AES key's length is 128, 192 or 256 bits."));
+            }
+            Ok(Some(bits))
+        }
+        Alg::Hmac => match member_u32(alg_params, "length")? {
+            None => Ok(Some(hash_of(alg_params)?.block_bits())),
+            Some(0) => Err(type_error("An HMAC key's length cannot be zero.")),
+            Some(n) => Ok(Some(n)),
+        },
+        Alg::Pbkdf2 | Alg::Hkdf => Ok(None),
+        a if a.is_rsa() || a.is_ec() => Err(not_supported("Only secret keys can be derived.")),
+        _ => Err(not_supported("Only secret keys can be derived.")),
+    }
+}
+
+// ---- Sealing: a key for a structured clone or IndexedDB, its bytes never in the page's realm. ----
+
+/// The process's sealing key: random, made once, never leaves this module.
+fn seal_key() -> Result<&'static [u8; 32]> {
+    static KEY: std::sync::OnceLock<Option<[u8; 32]>> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| {
+        let mut k = [0u8; 32];
+        os::random(&mut k).ok().map(|_| k)
+    })
+    .as_ref()
+    .ok_or_else(|| operation_error("The system's random generator failed."))
+}
+
+const SEAL_AAD: &[u8] = b"LilyFrame CryptoKey v1";
+
+fn seal(plain: &[u8]) -> Result<Secret> {
+    let iv = random_bytes(12)?;
+    let sealed = os::aes_gcm_encrypt(seal_key()?, &iv, SEAL_AAD, plain, 16)?;
+    let mut out = Secret(Vec::with_capacity(12 + sealed.len()));
+    out.0.extend_from_slice(&iv);
+    out.0.extend_from_slice(&sealed);
+    Ok(out)
+}
+
+fn unseal(sealed: &[u8]) -> Result<Secret> {
+    if sealed.len() < 12 + 16 + 11 {
+        return Err(data_error("The serialized key is not valid."));
+    }
+    let (iv, rest) = sealed.split_at(12);
+    let (ciphertext, tag) = rest.split_at(rest.len() - 16);
+    os::aes_gcm_decrypt(seal_key()?, iv, SEAL_AAD, ciphertext, tag).map_err(|_| data_error("The serialized key is not valid."))
+}
+
+// ---- The C boundary (dombind.c; v8world.rs calls `call` directly). ----
 
 thread_local! {
     static OUTPUTS: RefCell<Vec<Secret>> = const { RefCell::new(Vec::new()) };
 }
 
-/// A call's outputs, panics caught: (0, outputs) or (1, ["Name:message"]).
-pub fn run(owner: usize, list: &[&[u8]]) -> (u32, Vec<Secret>) {
-    match std::panic::catch_unwind(|| call(owner, list)) {
-        Ok(Ok(out)) => (0, out),
-        Ok(Err((name, message))) => (1, vec![Secret(format!("{name}:{message}").into_bytes())]),
-        Err(_) => (1, vec![Secret(b"OperationError:The operation failed.".to_vec())]),
-    }
-}
-
 /// Runs a call: 0 with its outputs ready (`lfcrypto_output`), 1 with "Name:message" as the only output. A panic is
-/// caught here, so none crosses into C.
+/// caught here (an OperationError), so none crosses into C.
 ///
 /// # Safety
 /// `args` and `lengths` have `count` entries; each `args[i]` has `lengths[i]` bytes (or is null with 0).
@@ -164,6 +1609,15 @@ pub unsafe extern "C" fn lfcrypto_call(owner: *mut std::ffi::c_void, args: *cons
     status
 }
 
+/// A call's outputs, panics caught: (0, outputs) or (1, ["Name:message"]).
+pub fn run(owner: usize, list: &[&[u8]]) -> (u32, Vec<Secret>) {
+    match std::panic::catch_unwind(|| call(owner, list)) {
+        Ok(Ok(out)) => (0, out),
+        Ok(Err((name, message))) => (1, vec![Secret(format!("{name}:{message}").into_bytes())]),
+        Err(_) => (1, vec![Secret(b"OperationError:The operation failed.".to_vec())]),
+    }
+}
+
 /// # Safety
 /// `length` is writable; the pointer is valid until the next `lfcrypto_call` or `lfcrypto_done` on this thread.
 #[unsafe(no_mangle)]
@@ -183,29 +1637,21 @@ pub extern "C" fn lfcrypto_done() {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod tests;
+#[cfg(test)]
+mod security_tests;
 
-    #[test]
-    fn random_bytes_come_from_the_system_within_the_quota() {
-        let a = call(0, &[b"random", b"65536"]).unwrap().remove(0);
-        let b = call(0, &[b"random", b"65536"]).unwrap().remove(0);
-        assert_eq!(a.len(), 65536);
-        assert_ne!(&a[..], &b[..]);
-        // Each byte value about equally often (256 expected each; a bias would show far beyond 4 sigma).
-        let mut counts = [0usize; 256];
-        for x in a.iter() {
-            counts[*x as usize] += 1;
-        }
-        // Chi-square over the 256 values (255 degrees of freedom: about 255 +- 23 from a uniform source; 400 is beyond 6
-        // sigma, so a sound source fails it next to never and a biased one at once).
-        let chi2: f64 = counts.iter().map(|&c| (c as f64 - 256.0).powi(2) / 256.0).sum();
-        assert!(chi2 < 400.0 && counts.iter().all(|&c| c > 0), "chi-square {chi2}: {counts:?}");
-        assert_eq!(call(0, &[b"random", b"65537"]).err().unwrap().0, "QuotaExceededError");
-        assert_eq!(call(0, &[b"random", b"x"]).err().unwrap().0, "TypeError");
-        assert_eq!(call(0, &[b"random", b"0"]).unwrap()[0].len(), 0);
-        let u = String::from_utf8(call(0, &[b"uuid"]).unwrap().remove(0).0.clone()).unwrap();
-        assert!(u.len() == 36 && u.as_bytes()[14] == b'4' && b"89ab".contains(&u.as_bytes()[19]), "{u}");
-        assert_eq!(run(0, &[b"subtle"]).0, 1);
+/// With `--cfg lfcrypto_apple_check` on another system: the macOS backend's functions have the very types of the one
+/// in use (two different functions in one array must coerce to one fn pointer type), so `cargo check` there proves apple.rs fits what this module calls.
+#[cfg(all(lfcrypto_apple_check, not(target_os = "macos")))]
+#[allow(unused_assignments, unused_variables)]
+fn _apple_backend_fits() {
+    macro_rules! same {
+        ($($f:ident),*) => { $( let _ = [os::$f, apple::$f]; )* };
     }
+    same!(
+        random, digest, hmac, constant_time_eq, pbkdf2, hkdf, aes_ecb_encrypt, aes_cbc, aes_gcm_encrypt, aes_gcm_decrypt,
+        ec_generate, ec_check_public, ec_public_of, ecdsa_sign, ecdsa_verify, ecdh, rsa_check, rsa_generate, rsa_sign,
+        rsa_verify, rsa_oaep
+    );
 }

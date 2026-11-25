@@ -22,3 +22,7 @@ v8 = { version = "152.2.0", optional = true }
 [build-dependencies]
 # Compiles quickjs-ng's amalgamation and lilyjs.c with the platform's C compiler (MSVC, clang, gcc). Build time only.
 cc = "1"
+
+# lfcrypto_apple_check: type-checks the macOS Web Crypto backend (src/crypto/apple.rs) on another system.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(lfcrypto_apple_check)"] }
