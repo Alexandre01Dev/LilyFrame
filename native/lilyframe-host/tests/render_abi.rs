@@ -372,3 +372,45 @@ fn a_pages_textures_are_made_once() {
     destroy(view);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// H4.4: a view's virtual clock (lfh_view_set_virtual_clock): its animations where a 60th of a second a frame puts them,
+/// whatever time passes between frames (a capture's under load); the real clock, where the time does.
+#[test]
+fn a_virtual_clock_counts_frames_not_time() {
+    if !fonts() {
+        return;
+    }
+    let page = "<!doctype html><html><head><style>@keyframes slide { from { left: 0 } to { left: 600px } } .b { position: absolute; top: 0; width: 20px; height: 20px; background: #c00; animation: slide 10s linear infinite }</style></head><body style='margin:0'><div class=b></div></body></html>";
+    let dir = site("clock", &[("index.html", page)]);
+    let host = LfhHost::new();
+    let x_after = |virtual_clock: bool, pause_ms: u64| -> f32 {
+        let view = open(&dir, "index.html", None, "");
+        // SAFETY: a live view.
+        assert_eq!(unsafe { lfh_view_set_virtual_clock(view, u32::from(virtual_clock)) }, LFH_OK);
+        let mut x = f32::NAN;
+        for _ in 0..30 {
+            let out = render(view, &host, 800.0, 200.0);
+            // SAFETY: the frame's items, valid until its next one.
+            let items = unsafe { std::slice::from_raw_parts(out.items, out.item_count as usize) };
+            x = items.iter().filter(|i| i.rgba == 0xCC00_00FF).map(|i| i.rect.x).next().unwrap_or(f32::NAN);
+            std::thread::sleep(std::time::Duration::from_millis(pause_ms));
+        }
+        destroy(view);
+        x
+    };
+    // Thirty frames of a 60th: half a second of a 10 s slide of 600 px, 30 px; the same with 20 ms between frames.
+    let (quick, slow) = (x_after(true, 0), x_after(true, 20));
+    assert!((quick - 30.0).abs() <= 2.0, "{quick}");
+    assert_eq!(quick, slow, "the virtual clock counts frames, not time");
+    // The real clock: 30 frames 20 ms apart, about 0.6 s at least: further.
+    let real = x_after(false, 20);
+    assert!(real > quick + 4.0, "real {real}, virtual {quick}");
+    // SAFETY: a null view and a value out of range are refused.
+    unsafe {
+        assert_ne!(lfh_view_set_virtual_clock(std::ptr::null_mut(), 1), LFH_OK);
+        let view = open(&dir, "index.html", None, "");
+        assert_eq!(lfh_view_set_virtual_clock(view, 2), LFH_INVALID_ARGUMENT);
+        destroy(view);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

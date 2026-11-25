@@ -45,6 +45,10 @@ pub const LFH_FRAME_LAYERS: u32 = 1;
 pub const LFH_FRAME_BACKDROPS: u32 = 2;
 /// A layer blends with what is under it (CSS mix-blend-mode): the same.
 pub const LFH_FRAME_BLENDS: u32 = 4;
+/// H4.4, `lfh_frame.flags` only: the view is settling (a scroll easing, a drag, a raster being made on a worker, a
+/// frame's page loading), what a capture waits for before it takes its picture (as FrogLight's --capture does), its
+/// transitions and animations aside (a virtual clock has them where they are).
+pub const LFH_FRAME_SETTLING: u32 = 8;
 
 /// What a frame's list holds besides its items and clips (`lfh_frame_info`, 16 bytes).
 #[repr(C)]
@@ -640,7 +644,7 @@ impl Inner {
         LfhFrame {
             size: size_of::<LfhFrame>() as u32,
             status,
-            flags: info.flags,
+            flags: info.flags | if self.view.settling() { LFH_FRAME_SETTLING } else { 0 },
             cursor: match self.view.cursor {
                 CursorShape::Default => 0,
                 CursorShape::Keyword(k) => k as u32 + 1,
@@ -1514,6 +1518,28 @@ pub unsafe extern "C" fn lfh_view_forget_glyphs(view: *mut LfhView) -> u32 {
     };
     call.run(std::ptr::null(), LFH_PANIC, |v| {
         v.glyphs = GlyphCache::default();
+        LFH_OK
+    })
+}
+
+/// H4.4: the view's clock for its transitions and animations: `on` 1, a frame a 60th of a second whatever the
+/// machine's speed (a capture's or a test's, as FrogLight's --capture and the C# host's captures count it); 0, the real
+/// time (the default). Another value is refused.
+///
+/// # Safety
+/// `view` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfh_view_set_virtual_clock(view: *mut LfhView, on: u32) -> u32 {
+    if on > 1 {
+        return LFH_INVALID_ARGUMENT;
+    }
+    // SAFETY: as documented.
+    let call = match unsafe { Call::enter(view) } {
+        Ok(c) => c,
+        Err(status) => return status,
+    };
+    call.run(std::ptr::null(), LFH_PANIC, |v| {
+        v.view.motion_virtual_clock = on == 1;
         LFH_OK
     })
 }

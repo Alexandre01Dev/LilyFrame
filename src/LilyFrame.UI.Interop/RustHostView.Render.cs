@@ -16,6 +16,7 @@ public sealed unsafe partial class RustHostView
     private delegate* unmanaged[Cdecl]<IntPtr, LfhStatus> _forgetGlyphs;
     private delegate* unmanaged[Cdecl]<IntPtr, float> _scrollY;
     private delegate* unmanaged[Cdecl]<IntPtr, float, void> _setScrollY;
+    private delegate* unmanaged[Cdecl]<IntPtr, uint, LfhStatus> _setVirtualClock;
     private ILfhHost? _hostCalls;
     private GCHandle _self;
 
@@ -26,6 +27,7 @@ public sealed unsafe partial class RustHostView
         _forgetGlyphs = (delegate* unmanaged[Cdecl]<IntPtr, LfhStatus>)Export("lfh_view_forget_glyphs");
         _scrollY = (delegate* unmanaged[Cdecl]<IntPtr, float>)Export("lfh_view_scroll_y");
         _setScrollY = (delegate* unmanaged[Cdecl]<IntPtr, float, void>)Export("lfh_view_set_scroll_y");
+        _setVirtualClock = (delegate* unmanaged[Cdecl]<IntPtr, uint, LfhStatus>)Export("lfh_view_set_virtual_clock");
     }
 
     /// <summary>The engine calls the library asks for (glyphs, textures, the clipboard, colour pages), from now on.</summary>
@@ -100,6 +102,12 @@ public sealed unsafe partial class RustHostView
         get => _scrollY(Live);
         set => _setScrollY(Live, float.IsFinite(value) ? Math.Max(0, value) : 0);
     }
+
+    /// <summary>
+    /// Counts the page's transitions and animations a 60th of a second a frame, whatever the machine's speed (a
+    /// capture's, a test's), instead of the real time.
+    /// </summary>
+    public LfhStatus SetVirtualClock(bool on) => _setVirtualClock(Live, on ? 1u : 0u);
 
     /// <summary>The glyphs the library keeps of the host's forgotten (the host's atlas changed); asked again as drawn.</summary>
     public LfhStatus ForgetGlyphs() => _forgetGlyphs(Live);

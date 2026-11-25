@@ -97,6 +97,7 @@ typedef struct lfh_draw_item {
 #define LFH_FRAME_LAYERS 1u       /* the list holds a layer */
 #define LFH_FRAME_BACKDROPS 2u    /* a backdrop: the host draws the page into a target of its own to read it back */
 #define LFH_FRAME_BLENDS 4u       /* a layer blends with what is under it: the same */
+#define LFH_FRAME_SETTLING 8u     /* H4.4, lfh_frame only: settling (a scroll easing, a raster made on a worker): a capture waits */
 
 /* What a frame's list holds besides its items and clips. */
 typedef struct lfh_frame_info {
@@ -360,6 +361,9 @@ uint32_t lfh_view_events(lfh_view *view, const lfh_host *host, const lfh_event *
 /* H4.4: the view keeps the host's glyphs (asked once a face file, whole size and code point); forgets them when the
  * host's atlas changed (a font given back, a scale changed): they are asked again as drawn. */
 uint32_t lfh_view_forget_glyphs(lfh_view *view);
+/* H4.4: the view's clock for its transitions and animations: on = 1, a frame a 60th of a second whatever the machine's
+ * speed (a capture's, a test's); 0, the real time (the default). Another value: LFH_INVALID_ARGUMENT. */
+uint32_t lfh_view_set_virtual_clock(lfh_view *view, uint32_t on);
 
 /* ABI 3: what the page's scripts asked of the host, taken once: *length 0 when nothing; LFH_BUFFER_TOO_SMALL with the
  * length needed (the request kept). A page of its own site to go to (location), its path in the site's folder with

@@ -14,6 +14,11 @@ public enum LfhFrameFlags : uint
     Backdrops = 2,
     /// <summary>A layer blends with what is under it: the same.</summary>
     Blends = 4,
+    /// <summary>
+    /// H4.4, <see cref="LfhFrame"/> only: the view is settling (a scroll easing, a raster made on a worker), what a
+    /// capture waits for; its transitions and animations aside.
+    /// </summary>
+    Settling = 8,
 }
 
 /// <summary>What a frame's list holds besides its items and clips (<c>lfh_frame_info</c>, 16 bytes).</summary>
