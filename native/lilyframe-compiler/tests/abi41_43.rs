@@ -311,3 +311,27 @@ fn the_style_record_is_laid_out_as_the_c_header_says() {
         assert!(header.contains(&format!("#define {define} {}u", value.0)), "{define}");
     }
 }
+
+/// The same layout from C: `tests/c/style_layout.c` (static asserts over `lilyframe_ui.h`: the record's size, the
+/// members of ABIs 41 and 43 at their offsets, the units and flags the compilers send) compiled by the system's C
+/// compiler, warnings as errors, and run. Skipped without one (`CC`, else `cc`); checked with MSVC /W4 /WX on Windows.
+#[test]
+fn the_style_record_is_laid_out_so_for_a_c_compiler_too() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let out = std::env::temp_dir().join(format!("lfc-style-layout-{}", std::process::id()));
+    let compiler = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+    let Ok(status) = std::process::Command::new(&compiler)
+        .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-I"])
+        .arg(root.join("../lilyframe-ui/include"))
+        .arg(root.join("tests/c/style_layout.c"))
+        .arg("-o")
+        .arg(&out)
+        .status()
+    else {
+        eprintln!("no C compiler ({compiler}): skipped");
+        return;
+    };
+    assert!(status.success(), "lilyframe_ui.h did not compile, or an offset differs from what the compilers write");
+    assert!(std::process::Command::new(&out).status().expect("it runs").success());
+    std::fs::remove_file(out).ok();
+}
