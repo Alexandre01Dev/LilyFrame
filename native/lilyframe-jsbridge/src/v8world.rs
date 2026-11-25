@@ -42,6 +42,8 @@ pub struct World {
     depth: u32,
     budget: u32,
     watchdog: Arc<Watchdog>,
+    /// LFJS_JS_PROFILE (jsprof.rs): the world's JavaScript sampled, printed when it ends.
+    profile: Option<Arc<crate::jsprof::Profile>>,
     text: Vec<u8>,
     error: Vec<u8>,
     dom: *mut DomWorld,
@@ -106,6 +108,9 @@ fn current_realm(scope: &v8::PinScope) -> (i32, i32, *mut DomWorld) {
 struct Watchdog {
     state: Mutex<WatchState>,
     wake: Condvar,
+    /// Told to stop from another thread (`lilyjs_interrupt`: a worker terminated): its scripts stay terminated.
+    stop: std::sync::atomic::AtomicBool,
+    handle: v8::IsolateHandle,
 }
 
 struct WatchState {
@@ -116,7 +121,12 @@ struct WatchState {
 
 impl Watchdog {
     fn start(handle: v8::IsolateHandle) -> Arc<Watchdog> {
-        let dog = Arc::new(Watchdog { state: Mutex::new(WatchState { deadline: None, fired: false, quit: false }), wake: Condvar::new() });
+        let dog = Arc::new(Watchdog {
+            state: Mutex::new(WatchState { deadline: None, fired: false, quit: false }),
+            wake: Condvar::new(),
+            stop: std::sync::atomic::AtomicBool::new(false),
+            handle: handle.clone(),
+        });
         let d = dog.clone();
         std::thread::spawn(move || {
             let mut s = d.state.lock().unwrap();
@@ -159,10 +169,23 @@ impl Watchdog {
     fn fired(&self) -> bool {
         self.state.lock().unwrap().fired
     }
+
+    /// From any thread: the script running ends, and every one after.
+    fn interrupt(&self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.handle.terminate_execution();
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 impl Drop for World {
     fn drop(&mut self) {
+        if let Some(p) = self.profile.take() {
+            crate::jsprof::report(&p, &format!("world at {:p}", self as *const World));
+        }
         {
             let mut s = self.watchdog.state.lock().unwrap();
             s.quit = true;
@@ -211,6 +234,9 @@ fn isolate_of(w: &mut World) -> &'static mut v8::Isolate {
 fn enter(w: &mut World) {
     if w.depth == 0 {
         w.watchdog.arm(w.budget);
+        if let Some(p) = &w.profile {
+            p.running(true);
+        }
     }
     w.depth += 1;
 }
@@ -221,9 +247,13 @@ fn leave(w: &mut World) -> bool {
     if w.depth > 0 {
         return w.watchdog.fired();
     }
+    if let Some(p) = &w.profile {
+        p.running(false);
+    }
     let fired = w.watchdog.disarm();
     if let Some(locker) = w.locker.as_mut() {
-        if fired {
+        // (Stopped from another thread: it stays terminated.)
+        if fired && !w.watchdog.stopped() {
             locker.cancel_terminate_execution();
         }
     }
@@ -1263,7 +1293,7 @@ fn crypto_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mu
     }
     let list: Vec<&[u8]> = owned.iter().map(|b| &b[..]).collect();
     let owner = world(scope) as *mut World as usize;
-    let (status, out) = crate::crypto::run(crate::crypto::world_id(owner), &list);
+    let (status, out) = crate::crypto::run_in(crate::crypto::world_id(owner), crate::crypto::transit_id(owner), &list);
     if status != 0 {
         rv.set(utf8(scope, &out[0].0).into());
         return;
@@ -1379,6 +1409,7 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
     isolate.set_host_import_module_dynamically_callback(dynamic_import);
     let Ok(shared) = isolate.try_into_shared() else { return std::ptr::null_mut() };
     let watchdog = Watchdog::start(shared.thread_safe_handle());
+    let profile = crate::jsprof::enabled().then(|| crate::jsprof::start(shared.thread_safe_handle()));
     let w = Box::into_raw(Box::new(World {
         host,
         user,
@@ -1396,6 +1427,7 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
         depth: 0,
         budget: 0,
         watchdog,
+        profile,
         text: vec![0],
         error: vec![0],
         dom: std::ptr::null_mut(),
@@ -1589,6 +1621,12 @@ pub unsafe fn lilyjs_run_bytecode(_js: *mut Lfjs, _data: *const u8, _length: usi
 /// The scripts and modules compiled from their code cache (V8's counterpart of QuickJS's bytecode run).
 pub unsafe fn lilyjs_bytecode_hits(js: *mut Lfjs) -> u32 {
     unsafe { (*(js as *mut World)).cache_hits }
+}
+
+/// From any thread, the world alive: its scripts stopped now and from now on (a worker terminated, workers.rs).
+pub unsafe fn lilyjs_interrupt(js: *mut Lfjs) {
+    // SAFETY: a live world; its watchdog is set when it is made and never changes.
+    unsafe { (*(js as *const World)).watchdog.interrupt() };
 }
 
 /// The user pointer given to lilyjs_new (the bridge's World), as lilyjs.c's.

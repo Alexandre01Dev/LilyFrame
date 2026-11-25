@@ -1407,10 +1407,15 @@ fn the_host_is_told_which_realm_asks() {
       <script>new Worker(URL.createObjectURL(new Blob(["console.log('from the worker')"])));</script>"#;
     w.call("__lily_load", &format!(r#"{{"href":"file:///site/page.html","viewport":[400,300,1],"frameScripts":true,"html":{}}}"#, crate::json::quote(html)));
     w.call("__lily_run", "");
-    for t in 1..40 {
-        w.call("__lily_pump", &(t * 10).to_string());
-    }
     let asked = |kind: i32| w.host.realms.iter().filter(|(op, k)| op == "console" && *k == kind).count();
+    // (The worker on a thread of its own: pumped until its console line has come through the page.)
+    for t in 1..1500 {
+        w.call("__lily_pump", &(t * 10).to_string());
+        if t >= 40 && asked(2) >= 1 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
     assert!(asked(0) >= 1 && asked(1) >= 1 && asked(2) >= 1, "{:?}", w.host.realms);
     assert!(w.host.realms.iter().all(|(_, k)| (0..=2).contains(k)), "{:?}", w.host.realms);
     assert_eq!(unsafe { lfjs_calling_realm(w.js) }, 0, "outside a call: the host's own");
@@ -1503,17 +1508,111 @@ fn the_contents_bytecode_is_refused_unless_the_host_trusts_it() {
     assert_eq!(unsafe { lfjs_load_bytecode(w.js, envelope.as_ptr(), envelope.len()) }, LFJS_OK);
 }
 
-/// Pumps a world until `cond` (a script's expression) is true, or panics.
+/// Pumps a world until `cond` (a script's expression) is true, or panics. Real time passes between pumps: a worker runs
+/// on a thread of its own (workers.rs).
 fn pump_until(w: &World, cond: &str) {
     let mut now = 1000.0;
-    for _ in 0..400 {
+    for _ in 0..1500 {
         if w.eval(cond) == "true" {
             return;
         }
         now += 10.0;
         w.call("__lily_pump", &format!("{now}"));
+        std::thread::sleep(std::time::Duration::from_millis(2));
     }
     panic!("never: {cond}; console {:?}", w.host.console);
+}
+
+/// The workers alive under a test world's page (workers.rs).
+fn live_workers(w: &World) -> usize {
+    crate::world::World::of(w.js).map_or(0, |x| x.slot::<crate::ports::Ports>().hub.live_workers.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+/// Waits (real time) until `cond` holds, or panics after `seconds`.
+fn wait_for(seconds: u64, what: &str, mut cond: impl FnMut() -> bool) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    while !cond() {
+        assert!(std::time::Instant::now() < until, "never: {what}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Workers on threads of their own (workers.rs): a worker that runs without end never holds the page's thread (the
+/// page's pumps return at once), and `terminate()` stops it all the same (its engine interrupted from the page's
+/// thread), its thread and its world ended.
+#[test]
+fn a_worker_runs_on_a_thread_of_its_own_and_terminate_stops_it_even_in_an_endless_loop() {
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(
+        r#"globalThis.got = [];
+        globalThis.wk = new Worker(URL.createObjectURL(new Blob([`onmessage = (e) => {
+          if (e.data === 'spin') { postMessage('spinning'); for (;;) {} }
+          postMessage('pong ' + e.data);
+        };`])));
+        wk.onmessage = (e) => got.push(e.data);
+        wk.postMessage('a');"#,
+    );
+    pump_until(&w, "got.length === 1");
+    assert_eq!(w.eval("got[0]"), "pong a");
+    assert_eq!(live_workers(&w), 1);
+    w.eval("wk.postMessage('spin')");
+    pump_until(&w, "got.length === 2");
+    // The worker spins on its own thread: the page goes on.
+    let started = std::time::Instant::now();
+    for i in 0..50 {
+        w.call("__lily_pump", &format!("{}", 20_000 + i * 10));
+    }
+    assert!(started.elapsed() < std::time::Duration::from_millis(1000), "the page waited for its worker: {:?}", started.elapsed());
+    assert_eq!(w.eval("1 + 1"), "2");
+    w.eval("wk.terminate()");
+    wait_for(5, "the spinning worker stopped", || live_workers(&w) == 0);
+}
+
+/// A page freed (`lfjs_free`) stops its workers and their own nested workers, even those that never yield, before it
+/// returns (within the wait it allows them).
+#[test]
+fn a_page_freed_stops_its_workers_and_theirs() {
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(
+        r#"globalThis.up = 0;
+        const inner = `for (;;) {}`;
+        const outer = `new Worker(URL.createObjectURL(new Blob([${JSON.stringify(inner)}]))); postMessage('up');`;
+        const k = new Worker(URL.createObjectURL(new Blob([outer])));
+        k.onmessage = () => up++;"#,
+    );
+    pump_until(&w, "up === 1");
+    wait_for(5, "both workers alive", || live_workers(&w) == 2);
+    let hub = crate::world::World::of(w.js).unwrap().slot::<crate::ports::Ports>().hub.clone();
+    let started = std::time::Instant::now();
+    drop(w);
+    assert!(started.elapsed() < std::time::Duration::from_secs(4), "freeing the page waited {:?}", started.elapsed());
+    wait_for(5, "every worker ended", || hub.live_workers.load(std::sync::atomic::Ordering::SeqCst) == 0);
+}
+
+/// At most MAX_WORKERS workers run under one page (each is a thread and an engine): one more is refused, with an error
+/// event on its Worker, and the page goes on.
+#[test]
+fn a_page_runs_at_most_so_many_workers_and_the_next_one_is_refused() {
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let n = crate::workers::MAX_WORKERS + 2;
+    w.eval(&format!(
+        r#"globalThis.errs = 0; globalThis.keep = [];
+        for (let i = 0; i < {n}; i++) {{
+          const k = new Worker(URL.createObjectURL(new Blob(['onmessage = () => postMessage(1)'])));
+          k.onerror = () => errs++;
+          keep.push(k);
+        }}"#
+    ));
+    pump_until(&w, "errs === 2");
+    assert_eq!(live_workers(&w), crate::workers::MAX_WORKERS);
+    w.eval("for (const k of keep) k.terminate()");
+    wait_for(5, "the workers ended", || live_workers(&w) == 0);
 }
 
 /// C2 (security audit of 2026-11-25): a worker made from a blob, as VS Code's extension host is, holds nothing of the
@@ -1705,6 +1804,10 @@ fn settle(w: &World, body: &str) -> String {
             return done[1..].to_string();
         }
         w.call("__lily_pump", &t.to_string());
+        // (A worker runs on a thread of its own: real time passes now and then.)
+        if t % 16 == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
     panic!("the script never settled");
 }

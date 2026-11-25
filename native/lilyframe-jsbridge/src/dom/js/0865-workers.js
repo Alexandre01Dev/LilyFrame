@@ -243,13 +243,25 @@
   // A page lowered (a later load at an untrustworthy address): its workers follow it down, and theirs.
   function lowerWorkerRealms() {
     childRealms.each((entries) => { try { entries.__lily_insecure(); } catch { /* a worker gone wrong */ } }, true);
+    for (const s of threadedWorkers) { try { hostCall('lily.worker.lower', s.handle); } catch { /* ended */ } }
   }
+  // Workers on threads of their own (the bridge's workers.rs): each a world of its own, its messages through the native
+  // ports, its requests to the host served by this realm's world. Asked once, at the first worker (not at start-up: the
+  // bridge's first operation seals the host's declaration). LFJS_WORKER_THREADS=0: in realms of this world, as before.
+  let threadedAnswer = null;
+  const workerThreaded = () => {
+    if (threadedAnswer === null) {
+      try { threadedAnswer = hostCall('lily.worker.threads') === '1'; } catch { threadedAnswer = false; }
+    }
+    return threadedAnswer;
+  };
+  const threadedWorkers = new Set(); // the states of this realm's workers on threads, for lowerWorkerRealms
   const workerState = new WeakMap(); // Worker -> { port, closed, href }
   class Worker extends EventTarget {
     constructor(url, options = {}) {
       super();
       if (arguments.length === 0) throw new TypeError("Failed to construct 'Worker': 1 argument required, but only 0 present.");
-      if (!newWorkerRealm) throw fail('NotSupportedError', 'Workers are not available here.');
+      if (!newWorkerRealm && !workerThreaded()) throw fail('NotSupportedError', 'Workers are not available here.');
       const href = new URL(String(url), documentBaseURL(N.main())).href;
       const type = options && options.type === 'module' ? 'module' : 'classic';
       const name = options && options.name !== undefined ? String(options.name) : '';
@@ -279,9 +291,17 @@
         try {
           // Its secure context the page's, as Web Crypto decided it (076-crypto.js). The options written here, of
           // primitives: no toJSON of the page's is asked of anything.
-          const entries = newWorkerRealm('{"href":' + workerJson('' + href) + ',"name":' + workerJson('' + name) + ',"type":' + workerJson('' + type) +
+          const options = '{"href":' + workerJson('' + href) + ',"name":' + workerJson('' + name) + ',"type":' + workerJson('' + type) +
             ',"port":' + workerJson('' + theirs) + ',"source":' + workerJson('' + source) + ',"viewport":[' + workerJson(+viewport[0]) + ',' +
-            workerJson(+viewport[1]) + ',' + workerJson(+viewport[2]) + '],"secure":' + workerJson(pageSecureContext() === true) + '}');
+            workerJson(+viewport[1]) + ',' + workerJson(+viewport[2]) + '],"secure":' + workerJson(pageSecureContext() === true) +
+            ',"clock":' + workerJson(+clock) + '}';
+          if (workerThreaded()) {
+            // Its own world on its own thread: started there, with this clock.
+            state.handle = hostCall('lily.worker.new', options);
+            threadedWorkers.add(state);
+            return;
+          }
+          const entries = newWorkerRealm(options);
           // Kept where no page code reaches them (07-window.js).
           childRealms.add(state, entries, true);
           entries.__lily_worker_start(String(clock));
@@ -300,7 +320,10 @@
       const s = workerState.get(this);
       if (s.closed) return;
       s.closed = true;
-      childRealms.delete(s);
+      if (s.handle) {
+        threadedWorkers.delete(s);
+        try { hostCall('lily.worker.terminate', s.handle); } catch { /* ended */ }
+      } else childRealms.delete(s);
       closeNative(s.port);
     }
     get onmessage() { return handlerOf(this, 'message'); }
@@ -357,7 +380,8 @@
         own('name', o.name || '');
         own('location', location);
         own('postMessage', (message, transfer) => { if (!closed) postNative(o.port, message, transfer); });
-        own('close', () => { closed = true; });
+        // (On a thread of its own, the thread ends after this turn.)
+        own('close', () => { closed = true; try { hostCall('lily.worker.close'); } catch { /* in the page's world */ } });
         own('importScripts', (...urls) => {
           for (const x of urls) {
             const href = new URL(String(x), o.href).href;

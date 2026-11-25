@@ -127,6 +127,8 @@ LILYJS_API uint32_t lilyjs_bytecode_hits(lilyjs *js);
    window, 2 a worker's scope. 0 outside a host call. */
 LILYJS_API int lilyjs_calling_realm(lilyjs *js, int *kind);
 /* The user pointer given to lilyjs_new (the bridge's World: what a world is known by, not its address). */
+/* From any thread: stops the world's scripts at their next interrupt check, and every one after. */
+LILYJS_API void lilyjs_interrupt(lilyjs *js);
 LILYJS_API void *lilyjs_user(lilyjs *js);
 
 #ifdef __cplusplus

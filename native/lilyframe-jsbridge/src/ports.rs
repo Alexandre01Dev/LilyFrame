@@ -1,32 +1,42 @@
-//! Message ports between the realms of a world that hold no object of each other's: a page and its workers' scopes, a
-//! worker and its nested workers (C2, audit 2026-11-25). A worker's realm runs its own copy of the DOM's script on a
-//! native DOM of its own; what passes between the realms is a string (a message serialized by 0865-workers.js) through
-//! these operations, the realm that asks known by the engine (lilyjs_calling_realm), never by the message.
+//! Message ports between realms that hold no object of each other's: a page and its workers' scopes, a worker and its
+//! nested workers (C2, audit 2026-11-25). A worker runs in a world of its own on a thread of its own (workers.rs): its
+//! copy of the DOM's script on a native DOM of its own; what passes between the realms is a string (a message serialized
+//! by 0865-workers.js) through these operations, the realm that asks known by the engine (lilyjs_calling_realm) and its
+//! world by the bridge, never by the message.
 //!
-//! A port is an id (random, 64 bits, as text), owned by one realm, entangled with one other port. The operations:
+//! The ports of a page's world and of the workers it makes (and theirs) are one table, a `Hub`, shared by those worlds
+//! only and locked: each world's thread posts and takes there. A port is an id (random, 53 bits, as text), owned by one
+//! realm of one world, entangled with one other port. A message posted to a port of another world wakes that world's
+//! thread (its `Waker`: a worker's thread waiting for its next task, or the host's loop for a page). The operations:
 //! - `lily.port.pair` -> `[a, b]`, two entangled ports owned by the caller.
 //! - `lily.port.post` `{"from": a, "transfer": [ids]}`, a newline, the message: queued for `from`'s peer; the caller must
 //!   own `from` and every port it transfers (they leave it: owned by none until the message is taken).
 //! - `lily.port.take` -> `[[to, [ids transferred], length], …]`, a newline, the messages one after the other (`length`
 //!   UTF-16 units each, as JavaScript counts them): what waits for the ports the caller owns, in order; the ports transferred are the caller's now.
 //! - `lily.port.give` `a`: the caller hands a port it owns to a realm it makes (a worker's own end), owned by none until
-//!   that realm takes it with `lily.port.adopt` `a` (an id only the two know).
+//!   that realm takes it with `lily.port.adopt` `a` (an id only the two know; only the worlds of the hub can adopt).
 //! - `lily.port.close` `a`: the port and what waits for it dropped; its peer receives nothing more.
 //! - `lily.port.pending` -> how many messages wait for the caller.
 //!
-//! Bounded: at most 64 MiB and 100 000 messages wait in a world at once; a post beyond that is refused
+//! Bounded: at most 64 MiB and 100 000 messages wait in a hub at once; a post beyond that is refused
 //! (`DataCloneError`), never queued.
 
-use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasher, Hasher};
+use std::sync::{Arc, Mutex};
 
 const MAX_BYTES: usize = 64 << 20;
 const MAX_MESSAGES: usize = 100_000;
 
+/// A realm of a world: the world's id (World::id, never reused) and the realm's id in it (lilyjs_calling_realm's).
+pub type Owner = (u64, i32);
+
+/// Wakes a world's thread (thread-safe): a message, or a request of one of its workers, waits for it.
+pub type Waker = Arc<dyn Fn() + Send + Sync>;
+
 struct Port {
-    /// The realm that owns it (lilyjs_calling_realm's id), None while it is being transferred or handed over.
-    owner: Option<i32>,
+    /// The realm that owns it, None while it is being transferred or handed over.
+    owner: Option<Owner>,
     peer: u64,
     handed: bool,
 }
@@ -37,9 +47,81 @@ struct Message {
     data: String,
 }
 
+/// The ports of a page's world and of its workers' worlds.
+pub struct Hub {
+    /// What the hub is known by (never reused, and apart from the worlds' ids): Web Crypto keys in transit from one of
+    /// its worlds to another are stored under it (crypto/mod.rs, `transit`).
+    pub id: u64,
+    inner: Mutex<Inner>,
+    wakers: Mutex<HashMap<u64, Waker>>,
+    /// The workers alive under the page (workers.rs: at most MAX_WORKERS).
+    pub live_workers: std::sync::atomic::AtomicUsize,
+}
+
+static NEXT_HUB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+impl Default for Hub {
+    fn default() -> Hub {
+        Hub {
+            // (High bits set: never a world's id, which counts from 1.)
+            id: (1 << 62) | NEXT_HUB.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            inner: Mutex::default(),
+            wakers: Mutex::default(),
+            live_workers: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+}
+
+/// A world's view of its hub (its slot): a page's world makes one; a worker's world shares the one of the world that
+/// made it (workers.rs).
 #[derive(Default)]
 pub struct Ports {
-    inner: RefCell<Inner>,
+    pub hub: Arc<Hub>,
+}
+
+impl Ports {
+    pub fn shared(hub: Arc<Hub>) -> Ports {
+        Ports { hub }
+    }
+}
+
+impl Hub {
+    /// How world `world` is woken when a message arrives for one of its realms (none: it looks when it pumps).
+    pub fn set_waker(&self, world: u64, waker: Option<Waker>) {
+        let mut wakers = self.wakers.lock().unwrap_or_else(|e| e.into_inner());
+        match waker {
+            Some(w) => {
+                wakers.insert(world, w);
+            }
+            None => {
+                wakers.remove(&world);
+            }
+        }
+    }
+
+    fn wake(&self, world: u64) {
+        let waker = self.wakers.lock().unwrap_or_else(|e| e.into_inner()).get(&world).cloned();
+        if let Some(w) = waker {
+            w();
+        }
+    }
+
+    /// How many messages wait for any realm of world `world` (the host's loop: whether the page has news).
+    pub fn pending_for(&self, world: u64) -> usize {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.queue.iter().filter(|m| inner.ports.get(&m.to).and_then(|p| p.owner).is_some_and(|o| o.0 == world)).count()
+    }
+
+    /// Every port a world's realms own closed, and what waits for them dropped (the world is gone).
+    pub fn forget_world(&self, world: u64) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let gone: Vec<u64> = inner.ports.iter().filter(|(_, p)| p.owner.is_some_and(|o| o.0 == world)).map(|(&id, _)| id).collect();
+        for id in gone {
+            close_port(&mut inner, id);
+        }
+        drop(inner);
+        self.set_waker(world, None);
+    }
 }
 
 #[derive(Default)]
@@ -66,9 +148,23 @@ fn parse_id(text: &str) -> Option<u64> {
     text.trim().trim_matches('"').parse().ok()
 }
 
-/// A `lily.port.*` operation from realm `realm`.
-pub fn op(ports: &Ports, realm: i32, op: &str, arg: &str) -> Result<String, String> {
-    let mut inner = ports.inner.borrow_mut();
+fn close_port(inner: &mut Inner, id: u64) {
+    inner.ports.remove(&id);
+    let mut freed = 0;
+    inner.queue.retain(|m| {
+        let keep = m.to != id;
+        if !keep {
+            freed += m.data.len();
+        }
+        keep
+    });
+    inner.bytes -= freed;
+}
+
+/// A `lily.port.*` operation from realm `realm` (its world and its id).
+pub fn op(ports: &Ports, realm: Owner, op: &str, arg: &str) -> Result<String, String> {
+    let hub = &ports.hub;
+    let mut inner = hub.inner.lock().unwrap_or_else(|e| e.into_inner());
     let owned = |inner: &Inner, id: u64| inner.ports.get(&id).is_some_and(|p| p.owner == Some(realm));
     match op {
         "lily.port.pair" => {
@@ -94,10 +190,10 @@ pub fn op(ports: &Ports, realm: i32, op: &str, arg: &str) -> Result<String, Stri
                 return Err("DataCloneError: too many messages wait for the other realms".into());
             }
             let to = inner.ports[&from].peer;
-            if !inner.ports.contains_key(&to) {
+            let Some(receiver) = inner.ports.get(&to).map(|p| p.owner) else {
                 // (Its peer was closed: nothing is delivered, as a browser drops it.)
                 return Ok(String::new());
-            }
+            };
             for t in &transfer {
                 if let Some(p) = inner.ports.get_mut(t) {
                     p.owner = None;
@@ -105,6 +201,11 @@ pub fn op(ports: &Ports, realm: i32, op: &str, arg: &str) -> Result<String, Stri
             }
             inner.bytes += data.len();
             inner.queue.push_back(Message { to, transfer, data: data.to_string() });
+            drop(inner);
+            // The receiving world's thread woken (not this one's: it takes its own at its next pump).
+            if let Some((world, _)) = receiver.filter(|o| o.0 != realm.0) {
+                hub.wake(world);
+            }
             Ok(String::new())
         }
         "lily.port.take" => {
@@ -150,6 +251,12 @@ pub fn op(ports: &Ports, realm: i32, op: &str, arg: &str) -> Result<String, Stri
                 Some(p) if p.handed && p.owner.is_none() => {
                     p.owner = Some(realm);
                     p.handed = false;
+                    // What was posted to it before (the page's first messages to its worker) wakes its new owner.
+                    let waiting = inner.queue.iter().any(|m| m.to == id);
+                    drop(inner);
+                    if waiting {
+                        hub.wake(realm.0);
+                    }
                     Ok(String::new())
                 }
                 _ => Err("InvalidStateError: the port was not handed to this realm".into()),
@@ -158,16 +265,7 @@ pub fn op(ports: &Ports, realm: i32, op: &str, arg: &str) -> Result<String, Stri
         "lily.port.close" => {
             let id = parse_id(arg).ok_or("InvalidStateError: no port")?;
             if owned(&inner, id) {
-                inner.ports.remove(&id);
-                let mut freed = 0;
-                inner.queue.retain(|m| {
-                    let keep = m.to != id;
-                    if !keep {
-                        freed += m.data.len();
-                    }
-                    keep
-                });
-                inner.bytes -= freed;
+                close_port(&mut inner, id);
             }
             Ok(String::new())
         }
@@ -191,18 +289,23 @@ mod tests {
     #[test]
     fn messages_go_to_the_realm_owning_the_peer_and_a_realm_cannot_post_from_or_take_anothers_ports() {
         let ports = Ports::default();
-        let (page, worker) = (0, 3);
+        // The page's realm, a worker's (another world), and realms of neither.
+        let (page, worker) = ((1, 0), (2, 0));
         let (a, b) = ids(&op(&ports, page, "lily.port.pair", "").unwrap());
         op(&ports, page, "lily.port.give", &b).unwrap();
-        assert!(op(&ports, 5, "lily.port.post", &format!("{{\"from\":\"{b}\"}}\nhi")).is_err(), "not adopted yet");
+        assert!(op(&ports, (3, 0), "lily.port.post", &format!("{{\"from\":\"{b}\"}}\nhi")).is_err(), "not adopted yet");
         op(&ports, worker, "lily.port.adopt", &b).unwrap();
-        assert!(op(&ports, 5, "lily.port.adopt", &b).is_err(), "adopted once");
+        assert!(op(&ports, (3, 0), "lily.port.adopt", &b).is_err(), "adopted once");
         op(&ports, page, "lily.port.post", &format!("{{\"from\":\"{a}\"}}\nhello é")).unwrap();
         assert_eq!(op(&ports, page, "lily.port.take", "").unwrap(), "", "the page owns not b");
         assert_eq!(op(&ports, worker, "lily.port.pending", "").unwrap(), "1");
+        assert_eq!(ports.hub.pending_for(2), 1);
+        assert_eq!(op(&ports, (2, 5), "lily.port.take", "").unwrap(), "", "another realm of the worker's world");
         assert_eq!(op(&ports, worker, "lily.port.take", "").unwrap(), format!("[[\"{b}\",[],7]]\nhello é"));
-        // Another realm cannot post from a port it does not own, nor transfer one.
-        assert!(op(&ports, 7, "lily.port.post", &format!("{{\"from\":\"{a}\"}}\nforged")).is_err());
+        // Another realm cannot post from a port it does not own, nor transfer one; nor can a realm of the same id in
+        // another world.
+        assert!(op(&ports, (1, 7), "lily.port.post", &format!("{{\"from\":\"{a}\"}}\nforged")).is_err());
+        assert!(op(&ports, (9, 0), "lily.port.post", &format!("{{\"from\":\"{a}\"}}\nforged")).is_err());
         let (c, d) = ids(&op(&ports, worker, "lily.port.pair", "").unwrap());
         assert!(op(&ports, worker, "lily.port.post", &format!("{{\"from\":\"{b}\",\"transfer\":[\"{a}\"]}}\nx")).is_err(), "a is the page's");
         // A port transferred with a message becomes the taker's.
@@ -215,5 +318,62 @@ mod tests {
         op(&ports, worker, "lily.port.close", &b).unwrap();
         op(&ports, page, "lily.port.post", &format!("{{\"from\":\"{a}\"}}\nlost")).unwrap();
         assert_eq!(op(&ports, worker, "lily.port.take", "").unwrap(), "");
+    }
+
+    #[test]
+    fn a_message_to_another_worlds_port_wakes_that_world_and_a_world_gone_leaves_no_port() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let ports = Ports::default();
+        let woken = Arc::new(AtomicUsize::new(0));
+        let w = woken.clone();
+        ports.hub.set_waker(
+            2,
+            Some(Arc::new(move || {
+                w.fetch_add(1, Ordering::SeqCst);
+            })),
+        );
+        let (page, worker) = ((1, 0), (2, 0));
+        let (a, b) = ids(&op(&ports, page, "lily.port.pair", "").unwrap());
+        op(&ports, page, "lily.port.give", &b).unwrap();
+        // Posted before the worker adopted its end: its adoption wakes it.
+        op(&ports, page, "lily.port.post", &format!("{{\"from\":\"{a}\"}}\nearly")).unwrap();
+        assert_eq!(woken.load(Ordering::SeqCst), 0);
+        op(&ports, worker, "lily.port.adopt", &b).unwrap();
+        assert_eq!(woken.load(Ordering::SeqCst), 1);
+        op(&ports, page, "lily.port.post", &format!("{{\"from\":\"{a}\"}}\nlater")).unwrap();
+        assert_eq!(woken.load(Ordering::SeqCst), 2);
+        // The worker posting to the page wakes no one here (the page has no waker); its own posts never wake itself.
+        op(&ports, worker, "lily.port.post", &format!("{{\"from\":\"{b}\"}}\nto the page")).unwrap();
+        assert_eq!(woken.load(Ordering::SeqCst), 2);
+        assert_eq!(ports.hub.pending_for(1), 1);
+        // The worker's world gone: its port closed, what waited for it dropped, its waker forgotten.
+        ports.hub.forget_world(2);
+        assert_eq!(ports.hub.pending_for(2), 0);
+        op(&ports, page, "lily.port.post", &format!("{{\"from\":\"{a}\"}}\nlost")).unwrap();
+        assert_eq!(woken.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn ports_are_shared_by_threads_without_losing_a_message() {
+        let ports = Arc::new(Ports::default());
+        let (page, worker) = ((1, 0), (2, 0));
+        let (a, b) = ids(&op(&ports, page, "lily.port.pair", "").unwrap());
+        op(&ports, page, "lily.port.give", &b).unwrap();
+        op(&ports, worker, "lily.port.adopt", &b).unwrap();
+        let p = ports.clone();
+        let poster = std::thread::spawn(move || {
+            for i in 0..2000 {
+                op(&p, worker, "lily.port.post", &format!("{{\"from\":\"{b}\"}}\n{i}")).unwrap();
+            }
+        });
+        let mut got = 0;
+        while got < 2000 {
+            let taken = op(&ports, page, "lily.port.take", "").unwrap();
+            if let Some((head, _)) = taken.split_once('\n') {
+                got += head.matches(&format!("[\"{a}\"")).count();
+            }
+        }
+        poster.join().unwrap();
+        assert_eq!(got, 2000);
     }
 }

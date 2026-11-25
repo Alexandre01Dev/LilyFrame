@@ -1055,6 +1055,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let path = engine::find()
         .ok_or_else(|| format!("{} not found: set FROG_ENGINE or put it beside froglight", engine::LIBRARY))?;
     let e: &'static Engine = Box::leak(Box::new(Engine::load(&path)?));
+    // A worker on its own thread wakes the loop with its news (outside Windows, through the engine's event wait).
+    crate::js::set_post_empty_event(e.optional.window_post_empty_event);
 
     let mut options =
         ViewOptions { states: args.states, zoom_enabled: args.page_zoom, pinch_zoom: args.pinch_zoom, ..ViewOptions::default() };
@@ -1698,7 +1700,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             let until = wake.map(|t| t.saturating_duration_since(now)).unwrap_or(Duration::from_millis(500));
             let until = until.min(Duration::from_millis(500).saturating_sub(now.duration_since(last_frame)));
             let waiting = Instant::now();
-            sys::wait_for_input(until.as_millis().clamp(1, 500) as u32);
+            wait_for_input(e, until.as_millis().clamp(1, 500) as u32);
             times.waited += ms_since(waiting, Instant::now());
             continue;
         }
@@ -1713,7 +1715,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             (e.window_get_size)(window, &mut win_w, &mut win_h);
         }
         if fb_w <= 0 || fb_h <= 0 {
-            sys::wait_for_input(50);
+            wait_for_input(e, 50);
             continue;
         }
         // Zoomed: the page laid out for the window's size over its zoom and drawn at the device's scale times it (text
@@ -2280,6 +2282,17 @@ impl FrameTimes {
             self.view
         );
         *self = FrameTimes::default();
+    }
+}
+
+/// Sleeps until input, a wake from another thread or `ms` pass. Windows: a wait on the thread's messages (and the
+/// resident FrogLight's events), which another thread wakes with a message. Elsewhere: the engine's event pump with a
+/// timeout (glfwWaitEventsTimeout), which glfwPostEmptyEvent wakes from any thread and input wakes at once; without it,
+/// a sleep (input and another thread's news then wait for its end, up to half a second).
+fn wait_for_input(e: &Engine, ms: u32) {
+    match e.optional.window_wait_events_timeout {
+        Some(wait) if !cfg!(windows) => unsafe { wait(ms as f64 / 1000.0) },
+        _ => sys::wait_for_input(ms),
     }
 }
 

@@ -53,6 +53,8 @@ struct lilyjs {
     uint32_t budget;     /* milliseconds per entry point, 0 for none */
     uint64_t deadline;   /* when the current entry point runs out, 0 for never */
     int interrupted;
+    /* Told to stop from another thread (lilyjs_interrupt: a worker terminated): every script it runs ends. */
+    volatile int stop_requested;
     int depth;           /* entry points in progress (a host call may call back in) */
     char *text;
     size_t text_length;
@@ -134,6 +136,13 @@ LILYJS_API int lilyjs_calling_realm(lilyjs *js, int *kind)
     if (kind)
         *kind = js->in_host ? js->calling_kind : 0;
     return js->in_host ? js->calling_realm : 0;
+}
+
+/* From any thread: the world's scripts are stopped at their next interrupt check, and every one after (a worker
+   terminated, workers.rs). */
+LILYJS_API void lilyjs_interrupt(lilyjs *js)
+{
+    js->stop_requested = 1;
 }
 
 LILYJS_API void *lilyjs_user(lilyjs *js)
@@ -586,6 +595,10 @@ static int interrupt_handler(JSContext *ctx, void *opaque)
 {
     lilyjs *js = (lilyjs *)opaque;
     (void)ctx;
+    if (js->stop_requested) {
+        js->interrupted = 1;
+        return 1;
+    }
     if (js->deadline != 0 && now_ms() > js->deadline) {
         js->interrupted = 1;
         return 1;

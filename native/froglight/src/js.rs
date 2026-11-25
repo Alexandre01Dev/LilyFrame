@@ -26,9 +26,57 @@ struct Api {
     /// `lfjs_calling_realm`, in bridges since the realms of their own (optional: an older bridge runs its workers in the
     /// page's realm).
     calling_realm: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
+    /// `lfjs_set_wake`, in bridges since workers on threads of their own (optional: an older bridge pumps its workers
+    /// with the page, which needs no wake).
+    set_wake: Option<WakeSetter>,
 }
 
+type WakeFn = unsafe extern "C" fn(*mut c_void);
+type WakeSetter = unsafe extern "C" fn(*mut c_void, Option<WakeFn>, *mut c_void);
+
 static API: OnceLock<Option<Api>> = OnceLock::new();
+
+/// The engine's wake of its event wait from any thread (`window_post_empty_event`), for the loop outside Windows.
+static POST_EMPTY_EVENT: OnceLock<unsafe extern "C" fn()> = OnceLock::new();
+
+/// Given by main once the engine is loaded.
+pub fn set_post_empty_event(f: Option<unsafe extern "C" fn()>) {
+    if let Some(f) = f {
+        let _ = POST_EMPTY_EVENT.set(f);
+    }
+}
+
+/// The loop's thread (Windows: a message posted to it ends its wait, as a shell's output does: pty.rs).
+#[cfg(windows)]
+static LOOP_THREAD: OnceLock<u32> = OnceLock::new();
+
+#[cfg(windows)]
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn PostThreadMessageW(thread: u32, message: u32, w: usize, l: isize) -> i32;
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetCurrentThreadId() -> u32;
+}
+
+/// Called by the bridge on a worker's thread: news for the page (a message, a request of the host). The page pumps at
+/// the loop's next turn, which this wakes; nothing here touches the world.
+unsafe extern "C" fn wake_loop(_: *mut c_void) {
+    lilyframe_host::scripts::note_worker_news();
+    #[cfg(windows)]
+    if let Some(&thread) = LOOP_THREAD.get() {
+        // SAFETY: an empty message to a thread id; harmless when the thread is gone.
+        unsafe { PostThreadMessageW(thread, 0, 0, 0) };
+        return;
+    }
+    if let Some(f) = POST_EMPTY_EVENT.get() {
+        // SAFETY: the engine's wake, callable from any thread.
+        unsafe { f() };
+    }
+}
 
 /// What the page's world is granted beyond the DOM (the bridge's capabilities: JSON or manifest lines), set once by
 /// main. An iframe's world is declared nothing (`JsBridge::with_capabilities("")`).
@@ -191,6 +239,7 @@ fn load() -> Option<Api> {
             set_capabilities: sym(b"lfjs_set_capabilities\0")
                 .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> i32>(p)),
             calling_realm: sym(b"lfjs_calling_realm\0").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(p)),
+            set_wake: sym(b"lfjs_set_wake\0").map(|p| std::mem::transmute::<*mut c_void, WakeSetter>(p)),
         };
         eprintln!("scripts: the JS bridge from {}", path.display());
         if api.calling_realm.is_none() {
@@ -231,6 +280,7 @@ fn load() -> Option<Api> {
             set_capabilities: sym(b"lfjs_set_capabilities\0")
                 .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> i32>(p)),
             calling_realm: sym(b"lfjs_calling_realm\0").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(p)),
+            set_wake: sym(b"lfjs_set_wake\0").map(|p| std::mem::transmute::<*mut c_void, WakeSetter>(p)),
         };
         eprintln!("scripts: the JS bridge from {}", path.display());
         if api.calling_realm.is_none() {
@@ -312,6 +362,14 @@ impl JsBridge {
             eprintln!("scripts: the JS bridge refused the capabilities (the project's capability lines, --net)");
         }
         unsafe { (api.set_budget)(js, 5000) };
+        // Its workers, on threads of their own, wake the loop with their news (this is the loop's thread).
+        if let Some(set_wake) = api.set_wake {
+            #[cfg(windows)]
+            // SAFETY: a plain call.
+            let _ = LOOP_THREAD.set(unsafe { GetCurrentThreadId() });
+            // SAFETY: a live world; the wake is a function of this program, callable from any thread.
+            unsafe { set_wake(js, Some(wake_loop), std::ptr::null_mut()) };
+        }
         Some(JsBridge { js })
     }
 

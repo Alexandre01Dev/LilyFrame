@@ -39,6 +39,18 @@ pub struct World {
     pub activation_at: Cell<Option<std::time::Instant>>,
     pub paste: Cell<bool>,
     pub copy: Cell<bool>,
+    /// A worker's world (workers.rs): what links it to the world that made it, on another thread; None for a page's.
+    /// Its realm is a worker's (`crate::calling_realm`): trust.rs checks it as one, and it is granted nothing.
+    pub link: RefCell<Option<std::sync::Arc<crate::workers::Link>>>,
+    /// While this world's thread serves a request of one of its workers (workers.rs): the realm that asks, as the host
+    /// reads it (`lfjs_calling_realm`: a worker's), and the host's answer (`lfjs_result`), kept for the worker.
+    pub serving: Cell<Option<(i32, i32)>>,
+    pub served: RefCell<Option<String>>,
+    /// The engine's memory limit and stack size the world was made with: its workers get the same.
+    pub limits: Cell<(usize, usize)>,
+    /// How deep the host's entries into the world are (`lfjs_call`, `lfjs_run_jobs`): a worker's requests are served at
+    /// the outermost only, never inside a host call.
+    pub entries: Cell<u32>,
 }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -57,7 +69,26 @@ impl World {
             activation_at: Cell::new(None),
             paste: Cell::new(false),
             copy: Cell::new(false),
+            link: RefCell::new(None),
+            serving: Cell::new(None),
+            served: RefCell::new(None),
+            limits: Cell::new((0, 0)),
+            entries: Cell::new(0),
         }))
+    }
+
+    /// Whether this is a worker's world (workers.rs).
+    pub fn is_worker(&self) -> bool {
+        self.link.borrow().is_some()
+    }
+
+    /// Calls the host's callback for `op` as the engine would (workers.rs serves a worker's request this way).
+    pub fn call_host(&self, js: *mut Lfjs, op: &str, arg: &[u8]) -> c_int {
+        match self.host {
+            // SAFETY: the host's callback with its own pointer, as it gave them to lfjs_new; (pointer, length) pairs.
+            Some(host) => unsafe { host(self.user, js, op.as_ptr().cast(), op.len(), arg.as_ptr().cast(), arg.len()) },
+            None => 0,
+        }
     }
 
     /// Keeps its engine's pointer (the engine keeps the world as its user pointer: `of`).
@@ -143,6 +174,23 @@ impl World {
         unsafe { &*p }
     }
 
+    /// A module's state given before its first use (a worker's world shares the ports of the world that made it):
+    /// ignored when the slot is made already.
+    pub fn put_slot<T: 'static>(&self, value: T) {
+        let mut slots = self.slots.borrow_mut();
+        if !slots.iter().any(|s| s.is::<T>()) {
+            slots.push(Box::new(value));
+        }
+    }
+
+    /// A module's state if it was made (none made here).
+    pub fn slot_if_made<T: 'static>(&self) -> Option<&T> {
+        let slots = self.slots.borrow();
+        let p = slots.iter().find_map(|s| s.downcast_ref::<T>())? as *const T;
+        // SAFETY: as in `slot`.
+        Some(unsafe { &*p })
+    }
+
     /// The bridge's own operations, asked by realm `realm` of kind `kind`: None when `op` is the host's.
     fn native_op(&self, realm: i32, kind: i32, op: &str, arg: &str) -> Option<Result<String, String>> {
         let (prefix, _) = op.split_once('.')?;
@@ -157,7 +205,9 @@ impl World {
                     self.sealed.set(true);
                     Ok(self.caps.borrow().to_json())
                 }
-                op if op.starts_with("lily.port.") => crate::ports::op(self.slot::<crate::ports::Ports>(), realm, op, arg),
+                op if op.starts_with("lily.port.") => crate::ports::op(self.slot::<crate::ports::Ports>(), (self.id, realm), op, arg),
+                // Workers on threads of their own (workers.rs).
+                op if op.starts_with("lily.worker.") => crate::workers::op(self, op, arg),
                 _ => Err(format!("NotSupportedError: no bridge operation {op}")),
             }),
             // The network is the page's capability: a worker's or an iframe's realm is refused it, naming it.
