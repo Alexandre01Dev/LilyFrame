@@ -226,7 +226,7 @@ impl FlexTree {
         Ok(())
     }
 
-    /// Keep a node whole in columns ([`pass::LayoutSource::unbreakable`]: it paints something of its own).
+    /// Keep a node whole in columns ([`pass::LayoutSource::unbreakable`]: it paints an outline or a transformation).
     pub fn set_unbreakable(&mut self, node: NodeId) -> Result<(), FlexError> {
         let node = self
             .nodes

@@ -192,6 +192,70 @@ pub mod math_flags {
     pub const CENTER: u32 = 1 << 10;
 }
 
+/// `UiMulticol::flags` bits (`LF_UI_MULTICOL_*`, document ABI 44; the C# `UiMulticolFlags`).
+pub mod multicol_flags {
+    /// A container's `column-fill: auto` (else balanced).
+    pub const FILL_AUTO: u32 = 1 << 0;
+    /// A child's `column-span: all`.
+    pub const SPAN_ALL: u32 = 1 << 1;
+    /// A child's `break-inside: avoid` or `avoid-column`.
+    pub const AVOID_BREAK_INSIDE: u32 = 1 << 2;
+    /// A child's `break-before: column`, `page` or `always`.
+    pub const BREAK_BEFORE: u32 = 1 << 3;
+    /// A child's `break-after: column`, `page` or `always`.
+    pub const BREAK_AFTER: u32 = 1 << 4;
+    /// The bits a child carries (any box), the others a container's.
+    pub const CHILD: u32 = SPAN_ALL | AVOID_BREAK_INSIDE | BREAK_BEFORE | BREAK_AFTER;
+}
+
+/// `lf_ui_multicol` (document ABI 44; the C# interop's `UiMulticol`, 32 bytes): a multi-column container's
+/// `column-count` (0 auto, at most `MAX_COUNT`), flags, `column-width` in points (0 auto) and rule (its width in points,
+/// colour and `LF_UI_RULE_*` style); a child's flags. Sent with `LF_UI_EXTRA_MULTICOL`, written as bundle prop MULTICOL.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct UiMulticol {
+    pub column_count: u32,
+    pub flags: u32,
+    pub column_width: f64,
+    pub rule_width: f64,
+    pub rule_rgba: u32,
+    pub rule_style: u32,
+}
+const _: () = assert!(core::mem::size_of::<UiMulticol>() == 32);
+
+impl UiMulticol {
+    /// The most columns a container may ask for (`LF_UI_MULTICOL_MAX_COUNT`; Blink keeps the count in 16 bits).
+    pub const MAX_COUNT: u32 = 65535;
+    /// The largest column or rule width the core takes, in points.
+    pub const MAX_WIDTH: f64 = 1e9;
+    /// A container: a count or a width.
+    pub fn is_container(&self) -> bool {
+        self.column_count > 0 || self.column_width > 0.0
+    }
+}
+
+/// `UiMulticol::rule_style` (`LF_UI_RULE_*`, CSS's order; the C# `UiColumnRule`).
+pub mod column_rule {
+    pub const NONE: u32 = 0;
+    pub const HIDDEN: u32 = 1;
+    /// A border style keyword's rule style, None for no keyword of it.
+    pub fn of(value: &str) -> Option<u32> {
+        Some(match value {
+            "none" => 0,
+            "hidden" => 1,
+            "dotted" => 2,
+            "dashed" => 3,
+            "solid" => 4,
+            "double" => 5,
+            "groove" => 6,
+            "ridge" => 7,
+            "inset" => 8,
+            "outset" => 9,
+            _ => return None,
+        })
+    }
+}
+
 /// A MathML box's layout (`lf_ui_math`, document ABI 42; the C# interop's `UiMath`): its kind, flags and fourteen
 /// parameters in points (see the C# for each kind's). A parameter of zero is kept a positive zero, as the C# keeps it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

@@ -1178,8 +1178,9 @@ fn abi44_extreme_columns_lay_out_and_paint_within_bounds() {
             child.layout.display = flex::Display::Block;
             child.layout.width = Length::Auto;
             child.layout.position = crate::flex::Position::Static;
-            // Painted, so kept whole (the columns cut an empty block, step 2a; `abi44_sliced_*` cuts them).
-            child.rgba = 0x8080_80ff;
+            // Outlined, so kept whole (the columns cut an empty block, step 2a, with a background too, 2c;
+            // `abi44_sliced_*` cuts them).
+            child.outline = true;
             operations.push(insert(Some(0), &child));
         }
         let (status, _) = doc.apply(&operations, b"");
@@ -1330,8 +1331,8 @@ fn abi44_offset_children_draw_fewer_rules_than_children() {
                     child.layout.display = flex::Display::Block;
                     child.layout.width = Length::Auto;
                     child.layout.position = Position::Static;
-                    // Painted, so kept whole (the columns cut an empty block, step 2a).
-                    child.rgba = 0x8080_80ff;
+                    // Outlined, so kept whole (the columns cut an empty block, step 2a, with a background too, 2c).
+                    child.outline = true;
                     if index % 2 == 0 {
                         if relative {
                             child.layout.position = Position::Relative;
@@ -1606,7 +1607,9 @@ fn abi44_seeded_split_trees_never_panic_across_the_abi() {
                         multicol_flags::BREAK_AFTER,
                         multicol_flags::AVOID_BREAK_INSIDE,
                         multicol_flags::BREAK_BEFORE | multicol_flags::BREAK_AFTER,
-                    ][random.below(4) as usize],
+                        multicol_flags::SPAN_ALL,
+                        multicol_flags::SPAN_ALL | multicol_flags::BREAK_BEFORE,
+                    ][random.below(6) as usize],
                     ..columns_record()
                 };
             }
@@ -1968,7 +1971,8 @@ fn abi44_seeded_split_paragraphs_never_panic_across_the_abi() {
                                 multicol_flags::BREAK_BEFORE,
                                 multicol_flags::BREAK_AFTER,
                                 multicol_flags::AVOID_BREAK_INSIDE,
-                            ][random.below(3) as usize],
+                                multicol_flags::SPAN_ALL,
+                            ][random.below(4) as usize],
                             ..columns_record()
                         };
                     }
@@ -2069,6 +2073,87 @@ fn abi44_column_rules_stay_within_the_documents_size() {
     }
 }
 
+/// ABI 44 security (rule 6b), `column-span: all`: 5 000 children through the C ABI, every other one a spanner, in
+/// 65 535 columns of 1/64 px, each block between two of them an empty block 1e4 high cut into columns: 2 500 rows,
+/// each balanced and placed on its own, laid out in bounded time with finite boxes, the rules within the document's
+/// budget (its nodes and 256). Flagged boxes that are not the container's in-flow block children do not span (the
+/// verification of 939d3e4, C4): one in 97 absolute and one in 89 floated, each laid out in its column, 3 high and
+/// narrower than the content box, and a grandchild in one block of 83, cut into columns as any empty block: the
+/// spanners across the content box are exactly the others.
+#[test]
+fn abi44_spanner_rows_stay_within_bounds() {
+    use crate::flex::{Multicol, multicol_flags};
+    let mut doc = Doc::new();
+    doc.inserted.resize(10_000, RawNodeId::default());
+    doc.commands.resize(16_384, RawSceneCommand::default());
+    doc.paint.resize(80_000, RawPaintCommand::default());
+    let mut container = sized(1024.0, 0.0);
+    container.layout.display = flex::Display::Block;
+    container.layout.height = Length::Auto;
+    container.layout.column_gap = Length::Points(0.0);
+    let mut operations = vec![insert(None, &container)];
+    operations[0].extras = extras::MULTICOL;
+    operations[0].multicol = RawMulticol { column_count: Multicol::MAX_COUNT, column_width: 0.0, ..columns_record() };
+    let spanning = |operation: &mut RawOperation| {
+        operation.extras = extras::MULTICOL;
+        operation.multicol =
+            RawMulticol { flags: multicol_flags::SPAN_ALL, column_count: 0, column_width: 0.0, ..columns_record() };
+    };
+    let (mut spanners_in_flow, mut others) = (0usize, 0usize);
+    for index in 0..4_960u32 {
+        let mut child = sized(0.0, if index % 2 == 0 { 1e4 } else { 3.0 });
+        child.layout.display = flex::Display::Block;
+        child.layout.width = Length::Auto;
+        child.layout.position = crate::flex::Position::Static;
+        if index % 2 == 0 && index % 83 == 0 {
+            // A block whose child is flagged: a grandchild of the container.
+            child.layout.height = Length::Auto;
+            let at = operations.len() as u32;
+            operations.push(insert(Some(0), &child));
+            let mut deep = sized(0.0, 3.0);
+            deep.layout.display = flex::Display::Block;
+            deep.layout.width = Length::Auto;
+            deep.layout.position = crate::flex::Position::Static;
+            let mut operation = insert(Some(at), &deep);
+            spanning(&mut operation);
+            operations.push(operation);
+            continue;
+        }
+        if index % 2 == 1 && index % 97 == 5 {
+            child.layout.position = crate::flex::Position::Absolute;
+        } else if index % 2 == 1 && index % 89 == 7 {
+            child.layout.float = crate::flex::Float::Left;
+        }
+        let mut operation = insert(Some(0), &child);
+        if index % 2 == 1 {
+            spanning(&mut operation);
+            if index % 97 == 5 || index % 89 == 7 {
+                others += 1;
+            } else {
+                spanners_in_flow += 1;
+            }
+        }
+        operations.push(operation);
+    }
+    let started = std::time::Instant::now();
+    let (status, _) = doc.apply(&operations, b"");
+    assert_eq!(status, OK);
+    let (read, info) = doc.read_paint(doc.paint.len() as u32, 0);
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+    assert_eq!(read, OK, "{} commands", info.command_count);
+    let rules = doc.paint[..info.command_count as usize].iter().filter(|command| command.kind == PAINT_COLUMN_RULE).count();
+    // Within the document's budget (its nodes and 256).
+    assert!(rules <= operations.len() + 256, "{rules}");
+    let snapshot = doc.document().snapshot();
+    assert!(snapshot.rects.iter().all(|rect| [rect.x, rect.y, rect.width, rect.height].iter().all(|value| value.is_finite())));
+    // Every spanner across the content box, each below the last; the other flagged boxes in their columns.
+    let spanners: Vec<_> = snapshot.rects.iter().filter(|rect| rect.width == 1024.0 && rect.height == 3.0).collect();
+    assert_eq!(spanners.len(), spanners_in_flow);
+    assert!(spanners.windows(2).all(|pair| pair[0].y < pair[1].y));
+    let narrow = snapshot.rects.iter().filter(|rect| rect.height == 3.0 && rect.width < 1024.0).count();
+    assert_eq!(narrow, others);
+}
+
 /// ABI 44 security (counter-check of the audit, frames): a page's frames are documents of their own, and each draws at
 /// most its live nodes plus 256 column rules. 300 documents, each one container of 65 535 columns filled by one empty
 /// block cut into all of them, draw 258 rules each (6.5e7 for 1 000 frames when the allowance was 65 535).
@@ -2100,4 +2185,131 @@ fn abi44_small_documents_draw_few_column_rules_each() {
         total += rules;
     }
     assert_eq!(total, 300 * 258);
+}
+
+/// ABI 44 security (rule 6b), multicol step 2c: through the C ABI, 5 000 boxes with a background, a border and padding,
+/// each an empty block 1e4 high, in 65 535 columns of 1/64 px: each cut into as many columns as the columns can be
+/// (131 070), laid out in bounded time with finite boxes, its fragments drawn within the display list's budget (four
+/// for each node and 256, then each box once over its union: without it, 6.6e8 fills and as many borders); then 2 500 such boxes, ten deep, each around
+/// an empty block 1e3 high, a forced break before one in seven: each split over many columns, every fill within its
+/// box.
+#[test]
+fn abi44_decorated_fragments_stay_within_bounds() {
+    use crate::flex::{Multicol, multicol_flags};
+    for nested in [false, true] {
+        let mut doc = Doc::new();
+        doc.inserted.resize(12_000, RawNodeId::default());
+        doc.commands.resize(16_384, RawSceneCommand::default());
+        // The fragments and the rules (each within its own budget).
+        doc.paint.resize(200_000, RawPaintCommand::default());
+        let mut container = sized(1024.0, 0.0);
+        container.layout.display = flex::Display::Block;
+        container.layout.height = Length::Auto;
+        container.layout.column_gap = Length::Points(0.0);
+        let mut operations = vec![insert(None, &container)];
+        operations[0].extras = extras::MULTICOL;
+        operations[0].multicol = RawMulticol { column_count: Multicol::MAX_COUNT, column_width: 0.0, ..columns_record() };
+        let decorated = |height: f64| {
+            let mut child = sized(0.0, height);
+            child.layout.display = flex::Display::Block;
+            child.layout.width = Length::Auto;
+            child.layout.position = crate::flex::Position::Static;
+            child.layout.border = crate::flex::Edges { left: 1.0, top: 2.0, right: 1.0, bottom: 3.0 };
+            child.layout.padding = crate::flex::EdgeLengths {
+                left: Length::Points(1.0),
+                top: Length::Points(4.0),
+                right: Length::Points(1.0),
+                bottom: Length::Points(5.0),
+            };
+            (child.rgba, child.border_rgba) = (0x8080_80ff, 0x0000_00ff);
+            child
+        };
+        // As many operations as a batch takes (each nested box two of them).
+        for index in 0..if nested { 2_500u32 } else { 5_000 } {
+            if !nested {
+                operations.push(insert(Some(0), &decorated(1e4)));
+                continue;
+            }
+            // Boxes in boxes, ten deep, each around an empty block 1e3 high; a forced break now and then.
+            let parent = if index % 10 == 0 { 0 } else { operations.len() as u32 - 2 };
+            let mut outer = decorated(0.0);
+            outer.layout.height = Length::Auto;
+            let mut operation = insert(Some(parent), &outer);
+            if index % 7 == 3 {
+                operation.extras = extras::MULTICOL;
+                operation.multicol =
+                    RawMulticol { flags: multicol_flags::BREAK_BEFORE, column_count: 0, column_width: 0.0, ..columns_record() };
+            }
+            let at = operations.len() as u32;
+            operations.push(operation);
+            operations.push(insert(Some(at), &decorated(1e3)));
+        }
+        let started = std::time::Instant::now();
+        let (status, _) = doc.apply(&operations, b"");
+        assert_eq!(status, OK, "nested {nested}");
+        let (read, info) = doc.read_paint(doc.paint.len() as u32, 0);
+        assert!(started.elapsed().as_secs() < 20, "nested {nested}: {:?}", started.elapsed());
+        assert_eq!(read, OK, "nested {nested}: {} commands", info.command_count);
+        let commands = doc.paint[..info.command_count as usize].to_vec();
+        // The budget, then each box once.
+        let budget = 5 * operations.len() + 256;
+        for kind in [PAINT_FILL, PAINT_BORDER] {
+            let count = commands.iter().filter(|command| command.kind == kind).count();
+            assert!(count <= budget, "nested {nested}: {count} of kind {kind}");
+            assert!(count > operations.len(), "nested {nested}: {count} of kind {kind}");
+        }
+        let snapshot = doc.document().snapshot();
+        assert!(snapshot.rects.iter().all(|rect| [rect.x, rect.y, rect.width, rect.height].iter().all(|value| value.is_finite())));
+        // Every fill within its box (the union of its fragments).
+        let rects: std::collections::HashMap<(u32, u32), &crate::retained::RetainedRect> = snapshot
+            .rects
+            .iter()
+            .map(|rect| {
+                let id = raw_id(Some(rect.id));
+                ((id.slot, id.generation), rect)
+            })
+            .collect();
+        let within = |value: f32, low: f64, high: f64| {
+            let value = f64::from(value);
+            let slack = 0.01 + 1e-6 * value.abs();
+            value >= low - slack && value <= high + slack
+        };
+        for command in commands.iter().filter(|command| command.kind == PAINT_FILL) {
+            let Some(rect) = rects.get(&(command.node.slot, command.node.generation)) else { continue };
+            let fill = command.rect;
+            assert!(within(fill.x, rect.x, rect.x + rect.width) && within(fill.x + fill.width, rect.x, rect.x + rect.width));
+            assert!(within(fill.y, rect.y, rect.y + rect.height) && within(fill.y + fill.height, rect.y, rect.y + rect.height));
+        }
+    }
+}
+
+/// ABI 44 security (rule 6b), the counter-check of the audit of step 2c (C1-bis): balancing columns whose height is
+/// searched for past 2^47 px ends. Through the C ABI, two columns, 100 whole blocks 1e13 px high, one 1e15 high and 100
+/// more: the search counted 64ths of a pixel in floats and went on forever; it is refused with the geometry limit (past
+/// the core's coordinates) in bounded time.
+#[test]
+fn abi44_columns_searched_past_2_47_px_end() {
+    let mut doc = Doc::new();
+    doc.inserted.resize(512, RawNodeId::default());
+    doc.commands.resize(4_096, RawSceneCommand::default());
+    doc.paint.resize(4_096, RawPaintCommand::default());
+    let mut container = sized(300.0, 0.0);
+    container.layout.display = flex::Display::Block;
+    container.layout.height = Length::Auto;
+    let mut operations = vec![insert(None, &container)];
+    operations[0].extras = extras::MULTICOL;
+    operations[0].multicol = RawMulticol { column_count: 2, column_width: 0.0, ..columns_record() };
+    for index in 0..201u32 {
+        let mut child = sized(0.0, if index == 100 { 1e15 } else { 1e13 });
+        child.layout.display = flex::Display::Block;
+        child.layout.width = Length::Auto;
+        child.layout.position = crate::flex::Position::Static;
+        // Outlined, so kept whole.
+        child.outline = true;
+        operations.push(insert(Some(0), &child));
+    }
+    let started = std::time::Instant::now();
+    let (status, _) = doc.apply(&operations, b"");
+    assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+    assert!([OK, GEOMETRY_LIMIT].contains(&status), "{status}");
 }

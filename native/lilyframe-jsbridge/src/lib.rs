@@ -8,6 +8,10 @@ pub mod code_cache;
 pub mod private_dir;
 pub mod dom;
 pub mod idb;
+/// A canvas's pixels as PNG or JPEG (`__dom.image`): toDataURL, toBlob, convertToBlob.
+pub mod image;
+/// What the V8 bridge checks and changes in a WebAssembly module before compiling it (its size, its memories' maximum).
+pub mod wasm;
 mod json;
 mod net;
 mod world;
@@ -55,6 +59,7 @@ pub static DOM_SOURCE: &str = concat!(
     include_str!("dom/js/08-range.js"),
     include_str!("dom/js/085-insertion.js"),
     include_str!("dom/js/086-frames.js"),
+    include_str!("dom/js/0864-canvas.js"),
     include_str!("dom/js/0865-workers.js"),
     include_str!("dom/js/0866-indexeddb.js"),
     include_str!("dom/js/087-observable.js"),
@@ -251,7 +256,7 @@ pub unsafe extern "C" fn lfjs_set_budget(js: *mut Lfjs, milliseconds: u32) {
 /// A developer's override of what the host asked for, read from the environment so both hosts have it:
 /// `LFJS_MEMORY_MB` (a world's memory limit, 0 for none) and `LFJS_BUDGET_MS` (an entry's time budget, 0 for none).
 /// A heavy site (VS Code's workbench: 160 MB and 5 s to start) runs with them until a site can say what it needs.
-fn env_number(name: &str) -> Option<usize> {
+pub(crate) fn env_number(name: &str) -> Option<usize> {
     std::env::var(name).ok()?.trim().parse().ok()
 }
 

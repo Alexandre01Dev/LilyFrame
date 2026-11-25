@@ -198,3 +198,28 @@ fn a_frame_of_many_outlines_draws_a_bounded_number_of_dashes() {
         assert!(took.as_millis() < 2_000, "{label}: {took:?}");
     }
 }
+
+#[test]
+fn a_frame_spends_half_of_its_pages_dashes_at_most() {
+    // The short check of N2: an iframe of 1,000 far outlines under a rotation spent the whole frame's budget, and its
+    // page's dashed border, drawn after it, came out in four solid bands. It may spend half of what is left.
+    let far: String = (0..1000).map(|_| r#"<div style='width: 10px; height: 10px; outline: 1px dotted rgb(0, 0, 255); outline-offset: 1000000000px'></div>"#).collect();
+    let page = format!(
+        r#"<!doctype html><html><body style="margin: 0"><iframe style="width: 300px; height: 200px; border: 0" srcdoc="<div style='transform: rotate(1deg)'>{far}</div>"></iframe>
+<div style="position: relative; width: 300px; height: 100px; border: 1px dashed rgb(255, 0, 0)"></div></body></html>"#
+    );
+    let Some(mut view) = open(&page, "frame-budget") else { return };
+    // Its frames' pages are found where FrogLight finds them (a srcdoc needs none, but a site).
+    let dir = std::env::temp_dir().to_string_lossy().into_owned();
+    view.frame_site = Some(lilyframe_host::frames::FrameSite { root: dir.clone(), directory: dir });
+    let mut most_blue = 0;
+    let mut red = 0;
+    for _ in 0..6 {
+        let list = draw(&mut view);
+        most_blue = most_blue.max(indices(&list, BLUE).len());
+        red = indices(&list, RED).len();
+    }
+    // The frame's outlines drawn (as much as its half allows), the page's border still dashed.
+    assert!(most_blue > 10_000, "the frame drew {most_blue}");
+    assert!(red > 50, "the page's border: {red} pieces");
+}

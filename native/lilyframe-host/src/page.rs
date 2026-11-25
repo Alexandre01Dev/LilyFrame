@@ -277,7 +277,8 @@ pub struct Node {
     pub z_index: Option<i32>,
     pub selection_rgba: u32,
     pub selection_text_rgba: u32,
-    pub media: Option<Box<(String, u8)>>,
+    /// A `<video>` (bundle prop MEDIA): what it plays and how (the C# `LilyMedia`).
+    pub media: Option<Box<MediaSpec>>,
     /// A replaced element's natural size (bundle format 5): the core measures its leaf by it.
     pub natural: Option<Box<(f64, f64)>>,
     /// A slider's, progress bar's or meter's value and range, a colour well's colour (bundle format 6).
@@ -320,6 +321,9 @@ pub struct Node {
     /// A MathML box's layout (MATH, document ABI 42): its kind, flags and parameters in points, which the core lays it
     /// out by; None for any other node.
     pub math: Option<crate::core::Math>,
+    /// Its columns (MULTICOL, document ABI 44): a multi-column container's count, width, fill and rule, or a child's
+    /// breaks, sent with `LF_UI_EXTRA_MULTICOL`; None for a box without (or a record out of the core's domain).
+    pub multicol: Option<crate::core::Multicol>,
     /// A text leaf whose line height is a length: it keeps its pixels while its size moves (bundle format 12).
     pub line_height_fixed: bool,
     /// A date or time input's fields as Chromium edits them (bundle prop DATE_INPUT 44), their boxes found when the page
@@ -328,6 +332,27 @@ pub struct Node {
     /// Its box-shadow (BOX_SHADOW), the first on top, colours resolved: outer ones drawn under its background, inset ones
     /// over it inside its padding box (the C# `LilyNode.Shadows`, `LilyShadowPainter`).
     pub shadows: Option<Box<Vec<lilyframe_compiler::node::Shadow>>>,
+}
+
+/// A `<video>`'s media (MEDIA: its address, then a byte of flags, then since `lily/host-paint` a second one): what
+/// the host's player plays, and how its box and controls are drawn (the C# `LilyMedia`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MediaSpec {
+    /// What it plays (a file path or a web address); empty when it names nothing the host can play.
+    pub address: String,
+    pub controls: bool,
+    pub autoplay: bool,
+    pub looping: bool,
+    pub muted: bool,
+    /// Its width is the video's own (no CSS width, no width attribute): 300 px until its metadata is in.
+    pub auto_width: bool,
+    /// Its height is the video's own: 150 px (or half its width) until its metadata is in.
+    pub auto_height: bool,
+    /// controlslist="nofullscreen": no full screen button.
+    pub no_fullscreen: bool,
+    /// controlslist="noplaybackrate": no speed in the menu (and no menu button when that leaves it empty).
+    pub no_playback_rate: bool,
+    pub no_picture_in_picture: bool,
 }
 
 /// What ties a form control to others: a radio button's group (its name: checking it unchecks the others of the group),
@@ -399,11 +424,14 @@ pub mod prop {
     /// Format 13 too: a block whose lines end in an ellipsis (text-overflow: ellipsis), no payload.
     pub const TEXT_OVERFLOW: u16 = 47;
     pub const DATE_INPUT: u16 = 48;
+    /// Format 13 too (50: 49 is MATH): an element's box-shadow.
+    pub const BOX_SHADOW: u16 = 50;
     /// A MathML box's layout (document ABI 42): a byte, its kind (LF_UI_MATH_*), a ushort, its flags, then its fourteen
     /// float parameters in points (lf_ui_math).
     pub const MATH: u16 = 49;
-    /// Format 13 too (50: 49 is MATH): an element's box-shadow.
-    pub const BOX_SHADOW: u16 = 50;
+    /// A box's columns (document ABI 44): lf_ui_multicol, a u32 count, a u32 of flags, the column and rule widths
+    /// (doubles), the rule's colour and style (u32). 50 is BOX_SHADOW.
+    pub const MULTICOL: u16 = 51;
     pub const COUNT: usize = 28;
 }
 
@@ -668,7 +696,23 @@ impl Node {
                 self.selection_rgba = r.u32()?;
                 self.selection_text_rgba = r.u32()?;
             }
-            prop::MEDIA => self.media = Some(Box::new((r.str()?, r.u8()?))),
+            prop::MEDIA => {
+                let (address, flags) = (r.str()?, r.u8()?);
+                // The second byte, when the writer gave one.
+                let more = r.u8().unwrap_or(0);
+                self.media = Some(Box::new(MediaSpec {
+                    address,
+                    controls: flags & 1 != 0,
+                    autoplay: flags & 2 != 0,
+                    looping: flags & 4 != 0,
+                    muted: flags & 8 != 0,
+                    auto_width: more & 1 != 0,
+                    auto_height: more & 2 != 0,
+                    no_fullscreen: more & 4 != 0,
+                    no_playback_rate: more & 8 != 0,
+                    no_picture_in_picture: more & 16 != 0,
+                }));
+            }
             prop::NATURAL => self.natural = Some(Box::new((r.f64()?, r.f64()?))),
             prop::GAUGE => {
                 let (value, min, max, low, high, optimum) = (r.f64()?, r.f64()?, r.f64()?, r.f64()?, r.f64()?, r.f64()?);
@@ -762,6 +806,18 @@ impl Node {
                     *value = r.f32()?;
                 }
                 self.math = Some(crate::core::Math { kind, flags, params });
+            }
+            prop::MULTICOL => {
+                let m = crate::core::Multicol {
+                    column_count: r.u32()?,
+                    flags: r.u32()?,
+                    column_width: r.f64()?,
+                    rule_width: r.f64()?,
+                    rule_rgba: r.u32()?,
+                    rule_style: r.u32()?,
+                };
+                // A record the core would refuse (the whole batch with it) is left out: the box laid out without columns.
+                self.multicol = m.valid().then_some(m);
             }
             // After TEXT_STYLE: its lines' colour, part of the text style (compared and copied with it).
             prop::DECORATION_RGBA => self.text_style.decoration_rgba = r.u32()?,
@@ -965,8 +1021,9 @@ impl Node {
             prop::GROUP_OPACITY => self.group_opacity = from.group_opacity,
             prop::FILTER | prop::FILTER_STEPS => self.filter = from.filter.clone(),
             prop::BACKGROUND_CLIP => self.background_clip = from.background_clip,
-            prop::MATH => self.math = from.math,
             prop::BOX_SHADOW => self.shadows = from.shadows.clone(),
+            prop::MATH => self.math = from.math,
+            prop::MULTICOL => self.multicol = from.multicol,
             _ => {}
         }
     }
@@ -1031,8 +1088,9 @@ impl Node {
         check(prop::BACKDROP, self.backdrop == other.backdrop);
         check(prop::BLEND, self.blend == other.blend);
         check(prop::TEXT_OVERFLOW, self.text_overflow == other.text_overflow);
-        check(prop::MATH, self.math == other.math);
         check(prop::BOX_SHADOW, self.shadows == other.shadows);
+        check(prop::MATH, self.math == other.math);
+        check(prop::MULTICOL, self.multicol == other.multicol);
         out
     }
 
@@ -1556,7 +1614,8 @@ impl Page {
             let text = text && !colour_only;
             let host = differing.iter().any(|&t| t != prop::STYLE && t != prop::TEXT && t != prop::TEXT_STYLE);
             let strut = differing.contains(&prop::STRUT);
-            let grid = differing.contains(&prop::GRID) || differing.contains(&prop::GRID_PLACEMENT);
+            // Its grid, or its columns (sent with the display patch, document ABI 44).
+            let grid = differing.contains(&prop::GRID) || differing.contains(&prop::GRID_PLACEMENT) || differing.contains(&prop::MULTICOL);
             let mut fields = fields;
             if strut {
                 fields |= field::CONTENT;
