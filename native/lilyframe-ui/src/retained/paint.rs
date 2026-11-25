@@ -701,12 +701,12 @@ impl UiDocument {
             .and_then(|node| node.layout)
             .filter(|identity| identity.era == self.engine.era())
             .and_then(|identity| self.engine.box_fragments(identity.children))
-            .filter(|fragments| fragments.count as usize <= out.fragments);
+            .filter(|runs| runs.iter().fold(0usize, |all, run| all.saturating_add(run.count as usize)) <= out.fragments);
         if let Some(fragments) = fragments {
             let fills = visible(style.rgba);
             let borders = bordered && visible(style.border_rgba);
             if fills || borders {
-                self.paint_fragments(slot, &fragments, border_box, radii, (fills, borders), out);
+                self.paint_fragments(slot, fragments, border_box, radii, (fills, borders), out);
             }
         } else if visible(style.rgba) && !border_box.is_empty() {
             out.command(PaintCommand::Fill {
@@ -800,14 +800,14 @@ impl UiDocument {
     }
 
     /// The background and border of a box the columns placed over several columns (multicol step 2c), drawn in each
-    /// of its `fragments` from its border box `border_box` (the union of them), as Blink paints a fragmented box
-    /// with `box-decoration-break: slice` (`paint/box_fragment_painter.cc`, `NGPhysicalBoxFragment::SidesToInclude`
+    /// of its `fragments` (a run for each row of columns) from its border box `border_box` (the union of them), as
+    /// Blink paints a fragmented box with `box-decoration-break: slice` (`paint/box_fragment_painter.cc`, `NGPhysicalBoxFragment::SidesToInclude`
     /// @158.0.8127.100, BSD): its block-start border and corners in its first fragment only, its block-end ones in its
     /// last. Within the list's budget (`Counting::fragments`): past it, `paint_node` draws the box once, over the union.
     fn paint_fragments<S: PaintSink>(
         &self,
         slot: u32,
-        fragments: &crate::flex::pass::multicol::BoxFragments,
+        fragments: &[crate::flex::pass::multicol::FragmentRun],
         border_box: PaintRect,
         radii: Corners,
         (fills, borders): (bool, bool),
@@ -815,12 +815,35 @@ impl UiDocument {
     ) {
         let style = &self.styles[slot as usize];
         let node = self.id_of(slot);
-        out.fragments = out.fragments.saturating_sub(fragments.count as usize);
-        for index in 0..fragments.count {
-            let ([x, y, width, height], first, last) = fragments.fragment(index);
+        let last_run = fragments.len().saturating_sub(1);
+        for (at, run) in fragments.iter().enumerate() {
+            out.fragments = out.fragments.saturating_sub(run.count as usize);
+            for index in 0..run.count {
+                let [x, y, width, height] = run.fragment(index);
+                let first = at == 0 && index == 0;
+                let last = at == last_run && index + 1 == run.count;
+                self.paint_fragment(node, style, [x, y, width, height], (first, last), border_box, radii, (fills, borders), out);
+            }
+        }
+    }
+
+    /// One fragment of `paint_fragments`: its border box from the box's, whether it is the box's first and last.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_fragment<S: PaintSink>(
+        &self,
+        node: NodeId,
+        style: &Style,
+        [x, y, width, height]: [f64; 4],
+        (first, last): (bool, bool),
+        border_box: PaintRect,
+        radii: Corners,
+        (fills, borders): (bool, bool),
+        out: &mut Counting<'_, S>,
+    ) {
+        {
             let rect = PaintRect { x: border_box.x + x, y: border_box.y + y, width, height };
             if rect.is_empty() {
-                continue;
+                return;
             }
             let radii = Corners {
                 top_left: if first { radii.top_left } else { 0.0 },

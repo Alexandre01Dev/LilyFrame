@@ -661,9 +661,11 @@ pub(crate) struct Workspace {
     /// children, in their order): where the painter draws their rules.
     column_rows: Vec<multicol::ColumnRows>,
     row_boxes: Vec<[f64; 3]>,
-    /// The boxes the columns placed over several columns (`multicol::BoxFragments`, era-scoped, by their placed
-    /// record's children, in their order): where the painter draws each fragment's background and border (step 2c).
+    /// The boxes the columns placed in several fragments (`multicol::BoxFragments`, era-scoped, by their placed
+    /// record's children, in their order) and their fragments, a run for each row of columns (`fragment_runs`): where
+    /// the painter draws each fragment's background and border (step 2c).
     box_fragments: Vec<multicol::BoxFragments>,
+    fragment_runs: Vec<multicol::FragmentRun>,
     /// Containers whose children the last pass walked for a content size (test instrumentation).
     #[cfg(test)]
     content_walks: usize,
@@ -717,6 +719,7 @@ impl Workspace {
         self.column_rows.clear();
         self.row_boxes.clear();
         self.box_fragments.clear();
+        self.fragment_runs.clear();
         let kept = self.compact_measures();
         for slots in &mut self.sources {
             let (measures, measure_count) = if kept {
@@ -796,11 +799,13 @@ impl Workspace {
         Some((lines.frame, shifts))
     }
 
-    /// The fragments of a box the columns placed over several columns (multicol step 2c), by its placed record's
-    /// children (its layout identity).
-    pub(crate) fn box_fragments(&self, children: u32) -> Option<multicol::BoxFragments> {
+    /// The fragments of a box the columns placed in several (multicol step 2c), a run for each row of columns it is
+    /// in, by its placed record's children (its layout identity).
+    pub(crate) fn box_fragments(&self, children: u32) -> Option<&[multicol::FragmentRun]> {
         let at = self.box_fragments.partition_point(|fragments| fragments.children < children);
-        self.box_fragments.get(at).filter(|fragments| fragments.children == children).copied()
+        let fragments = self.box_fragments.get(at).filter(|fragments| fragments.children == children)?;
+        self.fragment_runs
+            .get(fragments.start as usize..(fragments.start as usize).saturating_add(fragments.count as usize))
     }
 
     /// The rows of columns of a multi-column container with spanners, by its record's children (its layout identity):
@@ -884,6 +889,7 @@ impl Workspace {
             flexed: NONE,
             cells: 0,
             columns_depth: 0,
+            span_width: None,
         }
         .run(root, available);
         // Scratch is empty after a successful pass; an error leaves whatever the failed call had pushed.
@@ -1120,6 +1126,10 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     /// How many multi-column containers are laying their children out around the box being laid out: inside one,
     /// a block whose content is one run keeps its line boxes, which the columns break between (multicol step 2b).
     columns_depth: u32,
+    /// The width a spanner (`column-span: all`) among the children of the box being laid out takes: its multi-column
+    /// container's content box's, while every box from there down lets spanners through
+    /// (`multicol::carries_spanners`); `None` elsewhere.
+    span_width: Option<f64>,
 }
 
 impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
@@ -2426,6 +2436,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             gutter_height,
             ..
         } = sizes;
+        // Spanners inside columns go through the blocks the columns may split, no further (`span_width`).
+        let outer_span = self.span_width;
+        if outer_span.is_some() && !self.carries_spanners(node, style) {
+            self.span_width = None;
+        }
         let record = if self.is_measured(node) {
             self.lay_out_leaf(node, style, sizes, (limit_width, limit_height))?
         } else if style.display == Display::Table {
@@ -2482,6 +2497,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.clamp = outer;
             record?
         };
+        // (An error ends the pass: nothing reads it after.)
+        self.span_width = outer_span;
         let record_mut = &mut self.ws.records[record as usize];
         if gutter_width > 0.0 {
             record_mut.flags |= VERTICAL_BAR;
@@ -4983,6 +5000,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         self.columns_depth += u32::from(columns.is_some());
         let available_width = inner_width;
         let inner_width = columns.map_or(inner_width, |columns| columns.width);
+        // Its spanners, and those deeper in the blocks that let them through, take its content box's width.
+        if columns.is_some() {
+            self.span_width = Some(available_width);
+        }
         let result_base = self.ws.results.len();
         for _ in 0..child_count {
             push(&mut self.ws.results, NONE)?;
@@ -5209,8 +5230,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 }
                 continue;
             }
-            // A spanner (`column-span: all`) is laid out across the content box, not in a column.
-            let inner_width = if columns.is_some() && self.spanner(child) { available_width } else { inner_width };
+            // A spanner (`column-span: all`) is laid out across its multi-column container's content box, not in a
+            // column, also deeper than the container's children (`span_width`).
+            let inner_width = match self.span_width {
+                Some(width) if self.spanner(child) => width,
+                _ => inner_width,
+            };
             let child_style = self.style(child);
             let child_style = &*child_style;
             let mut child_margin = child_style.margin.resolve(Some(inner_width));
@@ -5365,8 +5390,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         bottom = MarginSet::ZERO;
                     }
                 }
-                // Margins that collapse with this box's own top margin are outside it.
-                let mut offset = if collapsing_first && own_top {
+                // Margins that collapse with this box's own top margin are outside it. A spanner deeper than its
+                // multi-column container's children keeps its own margins, apart from all others (Edge 158: one first
+                // in a block 5 below the container's top, its own top margin 4, is 9 below it).
+                let nested_spanner = columns.is_none() && self.span_width.is_some() && self.spanner(child);
+                let mut offset = if nested_spanner {
+                    (if collapsing_first && own_top { 0.0 } else { active.resolve() }) + child_margin.top
+                } else if collapsing_first && own_top {
                     0.0
                 } else {
                     active.join(top).resolve()
@@ -5451,7 +5481,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     last_baseline = Some(child_top + last);
                 }
                 if collapsing_first {
-                    if cleared {
+                    if cleared || nested_spanner {
                         collapsing_first = false;
                     } else {
                         first = first.join(top);
@@ -5462,7 +5492,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         }
                     }
                 }
-                if through && !cleared {
+                if through && !cleared && !nested_spanner {
                     // Its top and bottom margins adjoin: they join the pending ones and nothing is committed.
                     active = active.join(top).join(bottom);
                     static_y = committed + laid_out.height + offset;
@@ -5517,7 +5547,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 multicol,
                 columns,
                 (child_base, child_count, result_base),
-                (content_top, available_width),
+                (content_top, content_left, available_width),
                 inner_height,
                 maximum,
             )?;

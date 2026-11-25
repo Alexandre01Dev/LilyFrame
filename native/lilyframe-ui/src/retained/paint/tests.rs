@@ -13423,3 +13423,161 @@ fn past_the_fragment_budget_a_box_is_drawn_once_over_its_union() {
     let ids = apply(&mut page, &[insert(None, root), insert(Some(0), hostile), insert(Some(1), grey)], "");
     assert_eq!(fills_of_node(&page, ids[2]), [rects_of(&page, &ids)[2]]);
 }
+
+/// Spanners deeper than the container's children (`column-span: all` in the blocks the columns split), as Edge 158
+/// lays them out (probed on 2026-11-25 with `getClientRects`, three columns 92 wide 12 apart in 300, empty blocks 20
+/// high cut at the columns' ends, spanners 30 high). The spanner goes across the content box, whatever the padding of
+/// the blocks it is in; each of them is split around it, in the row before and the row after, its block-end border
+/// and padding in the last; its fragment before the spanner ends with its content there, not at the row's end. A box
+/// with `overflow: hidden` or a `flow-root` lets no spanner through.
+#[test]
+fn nested_spanners_split_the_blocks_around_them_as_edge_does() {
+    use crate::flex::{Multicol, multicol_flags};
+    let root = || {
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        root
+    };
+    let spanner = |top: f64, bottom: f64| {
+        let mut spanner = column_block(Some(30.0));
+        (spanner.layout.margin.top, spanner.layout.margin.bottom) = (Length::Points(top), Length::Points(bottom));
+        spanner.multicol = Some(Multicol { flags: multicol_flags::SPAN_ALL, ..Multicol::default() });
+        spanner
+    };
+    let b = || column_block(Some(20.0));
+    let decorated = |mut style: Style, border: Edges, padding: EdgeLengths| {
+        (style.layout.border, style.layout.padding, style.layout.box_sizing) = (border, padding, BoxSizing::ContentBox);
+        (style.rgba, style.border_rgba) = (0xcccc_ccff, INK);
+        style
+    };
+    let borders_of = |page: &UiDocument, node: NodeId| -> Vec<(f64, f64)> {
+        page.display_list()
+            .commands
+            .iter()
+            .filter_map(|command| match *command {
+                PaintCommand::Border { node: of, widths, .. } if of == node => Some((widths.top, widths.bottom)),
+                _ => None,
+            })
+            .collect()
+    };
+    let (h20, h65, h40, h44) = (20.0, 21.671_875, 13.343_75, 14.671_875);
+
+    // n1: a block of three blocks, a spanner, three blocks; a block after it. Rows 20 and 26.67 high.
+    let (mut page, _) = document();
+    let mut operations = vec![insert(None, root()), insert(Some(0), columns_of_count(3)), insert(Some(1), column_block(None))];
+    operations.extend([insert(Some(2), b()), insert(Some(2), b()), insert(Some(2), b()), insert(Some(2), spanner(0.0, 0.0))]);
+    operations.extend([insert(Some(2), b()), insert(Some(2), b()), insert(Some(2), b()), insert(Some(1), b())]);
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    let height = h20 + 30.0 + 26.671_875;
+    assert_eq!((rects[1].3, rects[2]), (height, (0.0, 0.0, 300.0, height)), "n1");
+    assert_eq!((rects[4], rects[6]), ((104.0, 0.0, 92.0, 20.0), (0.0, 20.0, 300.0, 30.0)), "n1");
+    assert_eq!((rects[7], rects[10]), ((0.0, 50.0, 92.0, 20.0), (208.0, 56.656_25, 92.0, 20.0)), "n1");
+
+    // n2: the same block with a border of 2 and padding of 3: its six fragments, sliced at the spanner.
+    let (mut page, _) = document();
+    let boxed = decorated(column_block(None), Edges::all(2.0), padding(Length::Points(3.0)));
+    let mut operations = vec![insert(None, root()), insert(Some(0), columns_of_count(3)), insert(Some(1), boxed)];
+    operations.extend([insert(Some(2), b()), insert(Some(2), b()), insert(Some(2), b()), insert(Some(2), spanner(0.0, 0.0))]);
+    operations.extend([insert(Some(2), b()), insert(Some(2), b()), insert(Some(2), b())]);
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    let below = h65 + 30.0;
+    assert_eq!((rects[1].3, rects[2]), (below + h65, (0.0, 0.0, 300.0, below + h65)), "n2");
+    assert_eq!((rects[6], rects[7]), ((0.0, h65, 300.0, 30.0), (5.0, below, 82.0, 20.0)), "n2");
+    let fills = [
+        (0.0, 0.0, 92.0, h65),
+        (104.0, 0.0, 92.0, h65),
+        (208.0, 0.0, 92.0, 21.656_25),
+        (0.0, below, 92.0, h65),
+        (104.0, below, 92.0, h65),
+        (208.0, below, 92.0, 21.656_25),
+    ];
+    assert_eq!(fills_of_node(&page, ids[2]), fills, "n2");
+    assert_eq!(borders_of(&page, ids[2]), [(2.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 2.0)], "n2");
+
+    // n3: two levels deep, the spanner's margins of 10 its own.
+    let (mut page, _) = document();
+    let mut operations = vec![insert(None, root()), insert(Some(0), columns_of_count(3)), insert(Some(1), column_block(None))];
+    operations.extend([insert(Some(2), b()), insert(Some(2), column_block(None))]);
+    operations.extend([insert(Some(4), b()), insert(Some(4), spanner(10.0, 10.0)), insert(Some(4), b()), insert(Some(2), b())]);
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    let second = h40 + 10.0 + 30.0 + 10.0;
+    assert_eq!((rects[1].3, rects[6]), (second + h40, (0.0, h40 + 10.0, 300.0, 30.0)), "n3");
+    assert_eq!((rects[4], rects[8]), ((0.0, 0.0, 300.0, second + h40), (104.0, second, 196.0, h40)), "n3");
+
+    // n4 and n5: in a block with `overflow: hidden`, whole in a column, or in a `flow-root`, no spanner.
+    for (case, display, overflow) in [("n4", Display::Block, Overflow::Hidden), ("n5", Display::FlowRoot, Overflow::Visible)] {
+        let (mut page, _) = document();
+        let mut inner = column_block(None);
+        (inner.layout.display, inner.layout.overflow) = (display, overflow);
+        let operations = [
+            insert(None, root()),
+            insert(Some(0), columns_of_count(3)),
+            insert(Some(1), inner),
+            insert(Some(2), b()),
+            insert(Some(2), spanner(0.0, 0.0)),
+            insert(Some(2), b()),
+        ];
+        let ids = apply(&mut page, &operations, "");
+        let rects = rects_of(&page, &ids);
+        assert_eq!((rects[2], rects[4]), ((0.0, 0.0, 92.0, 70.0), (0.0, 20.0, 92.0, 30.0)), "{case}");
+    }
+
+    // n6: a spanner first in a block 5 down (its margin of 4 below that): at 9; the block's bottom margin of 7 is cut
+    // where the columns break, the block after it at the third column's top.
+    let (mut page, _) = document();
+    let mut inner = column_block(None);
+    (inner.layout.margin.top, inner.layout.margin.bottom) = (Length::Points(5.0), Length::Points(7.0));
+    let operations = [
+        insert(None, root()),
+        insert(Some(0), columns_of_count(3)),
+        insert(Some(1), inner),
+        insert(Some(2), spanner(4.0, 0.0)),
+        insert(Some(2), b()),
+        insert(Some(2), b()),
+        insert(Some(1), b()),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!((rects[1].3, rects[3]), (39.0 + 22.343_75, (0.0, 9.0, 300.0, 30.0)), "n6");
+    assert_eq!((rects[4], rects[6]), ((0.0, 39.0, 92.0, 20.0), (208.0, 39.0, 92.0, 20.0)), "n6");
+
+    // n7: a spanner last in a block, a block after: rows 6.67 and 6.67 high.
+    let (mut page, _) = document();
+    let operations = [
+        insert(None, root()),
+        insert(Some(0), columns_of_count(3)),
+        insert(Some(1), column_block(None)),
+        insert(Some(2), b()),
+        insert(Some(2), spanner(0.0, 0.0)),
+        insert(Some(1), b()),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    let row = 6.671_875;
+    assert_eq!((rects[1].3, rects[4], rects[5]), (2.0 * row + 30.0, (0.0, row, 300.0, 30.0), (0.0, row + 30.0, 300.0, row)), "n7");
+
+    // n8: a block with a top border of 4 and a bottom padding of 6, a spanner last in it: the padding alone in its
+    // fragment of the second row, before the block after it.
+    let (mut page, _) = document();
+    let below = EdgeLengths { bottom: Length::Points(6.0), ..padding(Length::Points(0.0)) };
+    let boxed = decorated(column_block(None), Edges { top: 4.0, ..Edges::default() }, below);
+    let operations = [
+        insert(None, root()),
+        insert(Some(0), columns_of_count(3)),
+        insert(Some(1), boxed),
+        insert(Some(2), b()),
+        insert(Some(2), b()),
+        insert(Some(2), spanner(0.0, 0.0)),
+        insert(Some(1), b()),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    let after = h44 + 30.0;
+    assert_eq!((rects[1].3, rects[5]), (after + 8.671_875, (0.0, h44, 300.0, 30.0)), "n8");
+    let fills = [(0.0, 0.0, 92.0, h44), (104.0, 0.0, 92.0, h44), (208.0, 0.0, 92.0, 14.656_25), (0.0, after, 92.0, 6.0)];
+    assert_eq!(fills_of_node(&page, ids[2]), fills, "n8");
+    assert_eq!(borders_of(&page, ids[2]), [(4.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)], "n8");
+}
