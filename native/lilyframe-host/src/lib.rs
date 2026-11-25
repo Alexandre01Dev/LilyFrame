@@ -77,6 +77,8 @@ pub fn open_site(folder: &str, page: &str, width: f64, height: f64, options: Opt
     let budget = lilyframe_compiler::compiler::MathBudget::new();
     let key = budget.key();
     live.share_math_budget(budget.clone(), key);
+    // The page leaves its window's bar the room the bar's style takes (none for an overlay bar).
+    live.set_gutters(&options.as_ref().map_or_else(scrollbar::ScrollbarStyle::platform, |o| o.scrollbar.clone()));
     let bundle = live.compile()?;
     let mut opened = open_bundle(bundle, options)?;
     (opened.view.math_budget, opened.view.math_budget_key) = (budget, key);
