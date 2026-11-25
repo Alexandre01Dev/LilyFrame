@@ -1007,6 +1007,7 @@
     return 'handled';
   }
 
+  let hostLoaded = false;
   const hostFunctions = {
     __lily_load(text) {
       const m = JSON.parse(text);
@@ -1027,7 +1028,9 @@
       // The host's records are the main realm's (an iframe's realm leaves them).
       if (!realmMain) N.takeRecords();
       hostRecords.length = 0;
-      frameScripts = !!m.frameScripts;
+      // The host's on the first load only: a later __lily_load, which a page can make itself, keeps it.
+      if (!hostLoaded) frameScripts = !!m.frameScripts;
+      hostLoaded = true;
       readyState = 'loading';
       clock = 0;
       delete documents.get(mainDocument).encoding;

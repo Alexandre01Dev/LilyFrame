@@ -626,20 +626,38 @@ fn no_error_message_holds_a_key_or_a_plaintext() {
     }
 }
 
+/// Every operation with garbage parameters: an error of the spec's, never a panic. The key members (key, public,
+/// wrappingKey, unwrappingKey) are mostly the world's real keys, as the surface gives them (quoted handles), so that
+/// the calls get past the key and into each algorithm's own checks; no store member is drawn (a page cannot give one).
 #[test]
 fn every_operation_refuses_garbage_parameters_without_a_panic() {
     let o = owner();
-    let aes_key = aes(o, "AES-GCM", &[1; 16], r#"["encrypt","decrypt","wrapKey","unwrapKey"]"#);
-    let hmac_key = import(o, "raw", r#"{"name":"HMAC","hash":"SHA-1"}"#, true, r#"["sign","verify"]"#, &[2; 20]);
-    let (ec_public, ec_private) =
-        pair_handles(&ok(o, &[b"generate", br#"{"alg":{"name":"ECDH","namedCurve":"P-256"},"extractable":true,"usages":["deriveBits","deriveKey"]}"#])[0]);
-    let handles = [aes_key.as_str(), hmac_key.as_str(), ec_public.as_str(), ec_private.as_str(), "0", "4294967295", "-1", "1.5", "\"7\"", "null"];
+    let make_keys = || -> Vec<String> {
+        let pair = |alg: &str, usages: &str| pair_handles(&ok(o, &[b"generate", format!(r#"{{"alg":{alg},"extractable":true,"usages":{usages}}}"#).as_bytes()])[0]);
+        let (ecdh_public, ecdh_private) = pair(r#"{"name":"ECDH","namedCurve":"P-256"}"#, r#"["deriveBits","deriveKey"]"#);
+        let (ecdsa_public, ecdsa_private) = pair(r#"{"name":"ECDSA","namedCurve":"P-256"}"#, r#"["sign","verify"]"#);
+        vec![
+            aes(o, "AES-GCM", &[1; 16], r#"["encrypt","decrypt","wrapKey","unwrapKey"]"#),
+            aes(o, "AES-CBC", &[3; 32], r#"["encrypt","decrypt","wrapKey","unwrapKey"]"#),
+            aes(o, "AES-CTR", &[4; 16], r#"["encrypt","decrypt"]"#),
+            import(o, "raw", r#"{"name":"HMAC","hash":"SHA-1"}"#, true, r#"["sign","verify"]"#, &[2; 20]),
+            import(o, "raw", r#"{"name":"PBKDF2"}"#, false, r#"["deriveBits","deriveKey"]"#, b"pw"),
+            import(o, "raw", r#"{"name":"HKDF"}"#, false, r#"["deriveBits","deriveKey"]"#, &[5; 32]),
+            ecdh_public,
+            ecdh_private,
+            ecdsa_public,
+            ecdsa_private,
+        ]
+    };
+    let mut keys = make_keys();
+    let junk = ["0", "4294967295", "-1", "1.5", "\"7\"", "\"ffffffffffffffff\"", "null", "{}"];
     let ops = ["random", "uuid", "digest", "generate", "import", "export", "encrypt", "decrypt", "sign", "verify", "deriveBits", "deriveKey", "wrap",
-        "unwrap", "release", "clone", "seal", "unseal", "", "nonsense"];
+        "unwrap", "release", "clone", "", "nonsense"];
     let names = ["AES-GCM", "AES-CBC", "AES-CTR", "HMAC", "PBKDF2", "HKDF", "ECDSA", "ECDH", "RSASSA-PKCS1-v1_5", "RSA-PSS", "RSA-OAEP", "aes-gcm", "X"];
+    let formats = ["raw", "jwk", "spki", "pkcs8", "der", ""];
     let mut rng = Rng::new(2);
-    let mut value = |rng: &mut Rng| -> String {
-        match rng.below(9) {
+    let value = |rng: &mut Rng| -> String {
+        match rng.below(8) {
             0 => (rng.next() % 300).to_string(),
             1 => ["0", "7", "8", "64", "96", "128", "129", "256", "512", "1024", "4096", "-3", "1e400", "0.5"][rng.below(14)].to_string(),
             2 => format!("\"{}\"", ["SHA-1", "SHA-256", "SHA-512", "MD5", "P-256", "P-521", "P-192", "raw", "jwk", "spki", "pkcs8", ""][rng.below(12)]),
@@ -647,55 +665,92 @@ fn every_operation_refuses_garbage_parameters_without_a_panic() {
             4 => "null".into(),
             5 => format!("[{}]", ["\"encrypt\"", "\"sign\"", "\"deriveBits\"", "\"wrapKey\"", "\"fly\"", "3"][..rng.below(7).min(6)].join(",")),
             6 => format!("\"{}\"", names[rng.below(names.len())]),
-            7 => handles[rng.below(handles.len())].to_string(),
             _ => "{}".into(),
         }
     };
-    let members = ["name", "hash", "length", "tagLength", "saltLength", "iterations", "namedCurve", "modulusLength", "public", "key", "wrappingKey",
-        "unwrappingKey", "format", "extractable", "usages"];
-    let mut object = |rng: &mut Rng, depth: usize| -> String {
-        let mut parts = Vec::new();
-        for _ in 0..rng.below(8) {
-            let k = members[rng.below(members.len())];
-            parts.push(format!("\"{k}\":{}", value(rng)));
+    let key = |rng: &mut Rng, keys: &[String]| -> String {
+        if rng.below(8) != 0 { keys[rng.below(keys.len())].clone() } else { junk[rng.below(junk.len())].to_string() }
+    };
+    let members = ["name", "hash", "length", "tagLength", "saltLength", "iterations", "namedCurve", "modulusLength", "extractable", "usages"];
+    // The parameters of an operation: each member it reads there most of the time (left out now and then), garbage or
+    // not; the others at random.
+    let object = |rng: &mut Rng, keys: &[String], op: &str| -> String {
+        match op {
+            "random" => return ["0", "1", "16", "65536", "65537", "-1", "1e9", "x", ""][rng.below(9)].to_string(),
+            "digest" if rng.below(5) != 0 => return format!("{{\"hash\":{}}}", if rng.below(3) != 0 { format!("\"{}\"", ["SHA-1", "SHA-256", "SHA-384", "SHA-512", "sha-256"][rng.below(5)]) } else { value(rng) }),
+            _ => {}
         }
-        if depth > 0 {
-            for k in ["alg", "derived", "unwrapped"] {
-                if rng.below(3) != 0 {
-                    let mut inner = Vec::new();
-                    inner.push(format!("\"name\":\"{}\"", names[rng.below(names.len())]));
-                    for _ in 0..rng.below(5) {
-                        inner.push(format!("\"{}\":{}", members[rng.below(8)], value(rng)));
-                    }
-                    let nested = if k == "alg" { inner.join(",") } else { format!("\"alg\":{{{}}}", inner.join(",")) };
-                    parts.push(format!("\"{k}\":{{{nested}}}"));
+        let mut parts = Vec::new();
+        for _ in 0..rng.below(6) {
+            parts.push(format!("\"{}\":{}", members[rng.below(members.len())], value(rng)));
+        }
+        for (k, odds) in [("key", 10), ("public", 3), ("wrappingKey", 3), ("unwrappingKey", 3)] {
+            if rng.below(odds) != 0 {
+                parts.push(format!("\"{k}\":{}", key(rng, keys)));
+            }
+        }
+        if rng.below(10) != 0 {
+            let f = if rng.below(6) != 0 { format!("\"{}\"", formats[rng.below(formats.len())]) } else { value(rng) };
+            parts.push(format!("\"format\":{f}"));
+        }
+        if rng.below(if op == "clone" { 10 } else { 2 }) != 0 {
+            parts.push(format!("\"into\":\"{}\"", ["", "s", "w1"][rng.below(3)]));
+        }
+        for k in ["alg", "derived", "unwrapped"] {
+            if rng.below(10) != 0 {
+                let mut inner = vec![format!("\"name\":\"{}\"", names[rng.below(names.len())])];
+                for _ in 0..rng.below(5) {
+                    inner.push(format!("\"{}\":{}", members[rng.below(8)], value(rng)));
                 }
+                let nested = if k == "alg" { inner.join(",") } else { format!("\"alg\":{{{}}}", inner.join(",")) };
+                parts.push(format!("\"{k}\":{{{nested}}}"));
             }
         }
         format!("{{{}}}", parts.join(","))
     };
     let iterations: usize = std::env::var("LFCRYPTO_FUZZ").ok().and_then(|s| s.parse().ok()).unwrap_or(20_000);
     let mut outcomes = std::collections::BTreeMap::<&str, usize>::new();
-    for _ in 0..iterations {
+    let mut why = std::collections::BTreeMap::<String, usize>::new();
+    for i in 0..iterations {
         let op = ops[rng.below(ops.len())];
         let garbage = rng.below(30);
-        let params = if rng.below(10) == 0 { String::from_utf8_lossy(&rng.bytes(garbage)).into_owned() } else { object(&mut rng, 1) };
+        let params = if rng.below(20) == 0 { String::from_utf8_lossy(&rng.bytes(garbage)).into_owned() } else { object(&mut rng, &keys, op) };
         let args: Vec<Vec<u8>> = (0..rng.below(4)).map(|_| { let n = [0, 1, 12, 16, 32, 65, 200][rng.below(7)]; rng.bytes(n) }).collect();
         let mut list: Vec<&[u8]> = vec![op.as_bytes(), params.as_bytes()];
         list.extend(args.iter().map(|a| a.as_slice()));
         match std::panic::catch_unwind(|| call(o, &list)) {
             Err(_) => panic!("a panic: {op} {params}"),
             Ok(Ok(_)) => *outcomes.entry("ok").or_default() += 1,
-            Ok(Err((name, _))) => {
+            Ok(Err((name, message))) => {
                 assert!(
                     matches!(name, "DataError" | "OperationError" | "NotSupportedError" | "InvalidAccessError" | "SyntaxError" | "TypeError" | "QuotaExceededError"),
                     "{name}: {op} {params}"
                 );
                 *outcomes.entry(name).or_default() += 1;
+                if name == "TypeError" { *why.entry(format!("{op}: {message}")).or_default() += 1; }
             }
+        }
+        // A key released: the world's keys made again (the next calls are about the operations, not a missing key); and
+        // every 2,000 calls, the world emptied (what the calls made would fill its store in a long run).
+        if (i + 1) % 2000 == 0 {
+            release_world(o);
+            keys = make_keys();
+        } else if op == "release" {
+            keys = make_keys();
         }
     }
     eprintln!("{iterations} calls with garbage parameters: {outcomes:?}");
+    // (the TypeErrors' most frequent causes: a member left out or garbage on purpose; the messages are fixed texts)
+    let mut causes: Vec<_> = why.into_iter().collect();
+    causes.sort_by(|a, b| b.1.cmp(&a.1));
+    for (cause, n) in causes.iter().take(10) {
+        eprintln!("  TypeError {n}: {cause}");
+    }
+    // Most calls get past their key into the algorithms' checks (before: 14,146 of 20,000 ended in a TypeError, the
+    // handles in a format the store no longer took).
+    let type_errors = outcomes.get("TypeError").copied().unwrap_or(0);
+    assert!(type_errors * 2 < iterations, "{type_errors} of {iterations} calls ended in a TypeError");
+    assert!(outcomes.get("ok").copied().unwrap_or(0) * 10 > iterations, "too few calls succeeded: {outcomes:?}");
     release_world(o);
 }
 

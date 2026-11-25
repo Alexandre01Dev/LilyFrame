@@ -124,17 +124,21 @@ promises settle in a task of the bridge's event loop.
 
 Secure context: `crypto.subtle`, `crypto.randomUUID`, `SubtleCrypto` and `CryptoKey` exist only in one, decided as a
 browser does: https:, wss:, file: (the hosts' local sites), localhost, *.localhost, 127.0.0.0/8, [::1], about:blank,
-about:srcdoc, data:, blob: by its creator (not blob:null at the top); an iframe's is decided by its parent. A host may
-decide it itself: `"secureContext": true|false` in the first `__lily_load`; a later one can only lower it (a page can
-call `__lily_load` itself until the host's entry points are its own). `isSecureContext` reads it. `getRandomValues`
-exists everywhere.
+about:srcdoc, data:, blob: by its creator (not blob:null at the top). An iframe's is decided by its parent as it makes
+the realm (`__lily_new_realm`'s third argument), and a realm is never secure before. A host may decide it itself:
+`"secureContext": true|false` in the first `__lily_load`; a later one can only lower it, the page's workers with it
+(a page can call `__lily_load` itself until the host's entry points are its own; `frameScripts` and `secureContext` are
+the first load's only). Every `crypto.subtle` method and `randomUUID` checks the context at each call: one taken
+before a lowering throws a SecurityError. `isSecureContext` reads it. `getRandomValues` exists everywhere.
 
 Tested by `cargo test` (`src/crypto/tests.rs`, `src/crypto/security_tests.rs`): FIPS 180, RFC 4231, RFC 6070, RFC 5869,
 SP 800-38A, the GCM specification's, RFC 5903 and RFC 6979 vectors; the page's `crypto.subtle` against Node 22 on seeded
 inputs (`tests/webcrypto/compare.js`, run in both: deterministic outputs byte for byte, ECDSA/RSA signatures, RSA-OAEP
 ciphertexts and every key format checked across; `LFCRYPTO_SEED`, `LFCRYPTO_ROUNDS`); the threat model's properties,
 with seeded fuzzing of every import format and every operation's parameters (`LFCRYPTO_FUZZ`, `LFCRYPTO_FUZZ_SEED`); the
-audit's probes (`src/crypto/audit_tests.rs`: invalid points and scalars, degenerate RSA keys, prototype pollution, a
-secure context a page grants itself, the limits and jobs, wiping). Under CI (or `LFCRYPTO_REQUIRE_NODE`), a missing
+audit's probes and its counter-check's (`src/crypto/audit_tests.rs`: invalid points and scalars, degenerate RSA keys and
+mixed CRT keys, degenerate ECDSA signatures, hostile DER, AES-CTR's counter against Node, prototype pollution, a secure
+context a page grants itself or reaches in an iframe's realm before its load, a page that lowers itself, the limits and
+jobs, the process's cap on jobs, wiping). Under CI (or `LFCRYPTO_REQUIRE_NODE`), a missing
 Node fails the comparison. The macOS backend is type-checked
 elsewhere with `RUSTFLAGS="--cfg lfcrypto_apple_check" cargo check`.

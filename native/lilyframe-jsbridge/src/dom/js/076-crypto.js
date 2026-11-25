@@ -25,6 +25,10 @@
   // (Its own scope: only these names are the DOM's.)
   const { cryptoObject, Crypto, SubtleCrypto, CryptoKey, isCryptoKey, cloneCryptoKey, applySecureContext, frameSecureContext,
     workerCrypto, systemUUID } = (() => {
+    // This realm's secure context as its parent decided it when it made the realm (__lily_new_realm's third argument;
+    // none at the top, where the host's first __lily_load decides).
+    const realmSecure = globalThis.__lily_realm_secure === true;
+    delete globalThis.__lily_realm_secure;
     // ---- Taken at start-up: what is called at call time. ----
     const cryptoNative = N.crypto;
     const R = Reflect.apply;
@@ -87,6 +91,33 @@
       return out;
     }
     const startsWith = (s, prefix) => R(stringSlice, s, [0, prefix.length]) === prefix;
+    // A string's UTF-8, in a Uint8Array (read in place by the native side, then wiped), and the wiping.
+    function utf8Bytes(s) {
+      let n = 0;
+      for (let i = 0; i < s.length; i++) {
+        const c = R(charCodeAt, s, [i]);
+        if (c < 0x80) n += 1;
+        else if (c < 0x800) n += 2;
+        else if (c >= 0xd800 && c < 0xdc00 && i + 1 < s.length) { const d = R(charCodeAt, s, [i + 1]); if (d >= 0xdc00 && d < 0xe000) { n += 4; i++; } else n += 3; }
+        else n += 3;
+      }
+      const out = new U8(n);
+      let j = 0;
+      for (let i = 0; i < s.length; i++) {
+        let c = R(charCodeAt, s, [i]);
+        if (c >= 0xd800 && c < 0xdc00 && i + 1 < s.length) {
+          const d = R(charCodeAt, s, [i + 1]);
+          if (d >= 0xdc00 && d < 0xe000) { c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00); i++; }
+        }
+        if (c >= 0xd800 && c < 0xe000) c = 0xfffd;
+        if (c < 0x80) out[j++] = c;
+        else if (c < 0x800) { out[j++] = 0xc0 | (c >> 6); out[j++] = 0x80 | (c & 63); }
+        else if (c < 0x10000) { out[j++] = 0xe0 | (c >> 12); out[j++] = 0x80 | ((c >> 6) & 63); out[j++] = 0x80 | (c & 63); }
+        else { out[j++] = 0xf0 | (c >> 18); out[j++] = 0x80 | ((c >> 12) & 63); out[j++] = 0x80 | ((c >> 6) & 63); out[j++] = 0x80 | (c & 63); }
+      }
+      return out;
+    }
+    const wipeBytes = (b) => { const n = R(taLength, b, []); for (let i = 0; i < n; i++) b[i] = 0; };
     // An enum value of a table (whose keys are lower-cased), matched exactly.
     const exact = (t, s) => { const f = own(t, lowerAscii(s)); return !!f && f[0] === s; };
 
@@ -403,7 +434,12 @@
       const second = (n) => n.additionalData || n.info;
 
       let subtleObject = null;
-      const subtleThis = (o) => { if (o !== subtleObject) throw new ErrorTypes.TypeError('Illegal invocation'); };
+      // A method taken in a secure context goes on working only while the context is secure (a page lowered by a later
+      // __lily_load, a worker of it, a reference taken before): a SecurityError otherwise.
+      const subtleThis = (o) => {
+        if (o !== subtleObject) throw new ErrorTypes.TypeError('Illegal invocation');
+        if (!surface.secure) throw fail('SecurityError', 'crypto.subtle is only available in a secure context.');
+      };
       function cipher(self, op, given, algorithm, key, data) {
         try {
           subtleThis(self);
@@ -518,7 +554,7 @@
             let data;
             if (f === 'jwk') {
               if (isBufferSource(keyData)) throw new ErrorTypes.TypeError("Failed to execute 'importKey' on 'SubtleCrypto': A JWK is not a BufferSource.");
-              data = jsonWebKey(keyData, 'importKey');
+              data = utf8Bytes(jsonWebKey(keyData, 'importKey'));
             } else {
               data = viewOf(keyData, 'importKey', true);
             }
@@ -527,7 +563,9 @@
             p.format = f;
             p.extractable = !!extractable;
             p.usages = usages;
-            return settled(() => keysOf(native('import', toJson(p), data)[0]));
+            return settled(() => {
+              try { return keysOf(native('import', toJson(p), data)[0]); } finally { if (f === 'jwk') wipeBytes(data); }
+            });
           } catch (e) { return rejected(e); }
         }
 
@@ -618,6 +656,7 @@
         }
         randomUUID() {
           if (this !== cryptoObject) throw new ErrorTypes.TypeError('Illegal invocation');
+          if (!surface.secure) throw fail('SecurityError', 'crypto.randomUUID is only available in a secure context.');
           return systemUUID();
         }
       }
@@ -652,8 +691,8 @@
       return surface;
     }
 
-    // This realm's window's surface.
-    const main = makeSurface(true);
+    // This realm's window's surface: never secure until decided (an iframe's by its parent, at its making).
+    const main = makeSurface(realmParent ? realmSecure : false);
 
     // ---- The secure context ----
 
@@ -715,15 +754,19 @@
       if (startsWith(url, 'blob:') && R(mapHas, blobURLs, [url])) return true;
       return trustworthyURL(url);
     }
-    let decided = false;
+    let decided = !!realmParent;
     let accessor = false;
     // Called by __lily_load (09-host.js) once the page's address is known; `declared` is the host's word (or, for an
     // iframe's realm, its parent's), honoured on the first load only: a later one can only lower it.
     function applySecureContext(declared) {
       const computed = trustworthyURL(currentURL());
-      const secure = !decided ? (typeof declared === 'boolean' ? declared : computed) : main.secure && computed && declared !== false;
+      // The host's word on the top's first load; after it (and always in an iframe's realm, decided at its making), only
+      // lower.
+      const secure = !decided ? (typeof declared === 'boolean' ? declared : computed) : main.secure && computed;
       decided = true;
       main.setSecure(secure);
+      // Its workers follow it down.
+      if (!secure) for (let i = 0; i < surfaces.length; i++) surfaces[i].setSecure(false);
       // isSecureContext reads it (no setter: assigning it changes nothing).
       if (!accessor) {
         defineProperty(G, 'isSecureContext', { __proto__: null, get: () => main.secure, enumerable: true, configurable: true });

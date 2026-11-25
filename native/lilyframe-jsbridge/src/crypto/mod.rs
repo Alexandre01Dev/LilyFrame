@@ -6,9 +6,9 @@
 //!
 //! - **The page's JavaScript is not trusted.** It runs in the same realm as the JS surface and can replace any built-in
 //!   (`JSON.parse`, `Uint8Array.prototype.slice`, `Promise.prototype.then`, getters on the objects it passes in). So no
-//!   key material ever lives in the JS heap: keys are kept here, in a store per world, and a `CryptoKey` holds only a
-//!   handle (a number) that is useless outside its world. What a key can be used for is decided here again, whatever
-//!   the surface sent: its algorithm, its usages (`usages`), its type, and `extractable`, which only `export` and
+//!   key material ever lives in the JS heap: keys are kept here, in a store per realm and worker, and a `CryptoKey`
+//!   stands for a handle (64 random bits, in a WeakMap the page cannot reach) useless outside its store. What a key can
+//!   be used for is decided here again, whatever the surface sent: its algorithm, its usages (`usages`), its type, and `extractable`, which only `export` and
 //!   `wrap` read; a structured clone copies a key from store to store natively (its bytes never in the JS heap), and
 //!   IndexedDB does not keep CryptoKeys yet (no sealed records until they can be bound to an origin and a key the
 //!   system keeps: DPAPI, the Keychain).
@@ -24,6 +24,12 @@
 //!   CCHmac: RFC 5869's extract and expand). Randomness comes only from the system's CSPRNG (`BCryptGenRandom` with
 //!   the system-preferred RNG, `CCRandomGenerateBytes`); signatures are verified by the system; an HMAC is compared in
 //!   constant time (`timingsafe_bcmp` on macOS; on Windows, which has none, a loop without early exit).
+//! - **The secure context is not the page's to decide:** the host's first `__lily_load` decides the top's (a page's own
+//!   `__lily_load` can only lower it, its workers with it), a parent decides its iframe's as it makes the realm, and a
+//!   realm is never secure before; every `crypto.subtle` method and `randomUUID` checks it at each call.
+//! - **A page cannot stall the bridge or the process:** RSA generation and PBKDF2 run as jobs on threads of their own
+//!   (MAX_WORLD_JOBS a world, MAX_PROCESS_JOBS the process, counted until their threads end); the sizes a page gives are
+//!   capped (a key, an import, PBKDF2's work and output, a world's store), and an allocation it sizes fails as an error.
 //! - **No secret in a message:** errors say what is wrong with an input (its length, its kind), never its bytes; nothing
 //!   here logs.
 //! - **Not covered:** side channels of the system's primitives themselves; the memory the JS engine keeps of a result a
@@ -781,8 +787,19 @@ fn random_uuid() -> Result<String> {
 // budget; the surface polls it from the event loop and the promise settles in a task. What the job's result goes
 // into (a store) is done when it is polled, on the JS thread. ----
 
-/// The most jobs a world runs at once.
+/// The most jobs a world runs at once, and the process (a job's thread runs to its end even when its world goes: it
+/// cannot be stopped, so they are counted until they end, and a host that makes worlds again and again cannot pile them up).
 pub const MAX_WORLD_JOBS: usize = 4;
+pub const MAX_PROCESS_JOBS: usize = 8;
+static RUNNING_JOBS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A running job's thread, counted until it ends.
+struct RunningJob;
+impl Drop for RunningJob {
+    fn drop(&mut self) {
+        RUNNING_JOBS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 /// PBKDF2's most work: iterations times blocks of the hash's length (SHA-256: about 40 s; SHA-1 less, SHA-512 more).
 pub const MAX_PBKDF2_WORK: u64 = 100_000_000;
 
@@ -803,6 +820,12 @@ fn with_jobs<R>(f: impl FnOnce(&mut HashMap<u64, Job>) -> R) -> R {
     static JOBS: Mutex<Option<HashMap<u64, Job>>> = Mutex::new(None);
     let mut guard = JOBS.lock().unwrap_or_else(|e| e.into_inner());
     f(guard.get_or_insert_with(HashMap::new))
+}
+
+/// How many jobs a world has (the tests check that the long operations are jobs, and that they go with their world).
+#[cfg(test)]
+fn world_jobs(world: usize) -> usize {
+    with_jobs(|j| j.values().filter(|job| job.world == world).count())
 }
 
 /// Starts `op` (generate an RSA key pair; deriveBits or deriveKey with PBKDF2) on a thread: its job's id (a text).
@@ -850,9 +873,17 @@ fn start_job(world: usize, op: &str, p: &Value, b1: &[u8], _b2: &[u8], _b3: &[u8
     if running >= MAX_WORLD_JOBS {
         return Err(operation_error("Too many Web Crypto operations are running at once."));
     }
+    if RUNNING_JOBS.fetch_add(1, Ordering::SeqCst) >= MAX_PROCESS_JOBS {
+        RUNNING_JOBS.fetch_sub(1, Ordering::SeqCst);
+        return Err(operation_error("Too many Web Crypto operations are running at once."));
+    }
+    let running = RunningJob;
     let thread = std::thread::Builder::new()
         .name("lilyframe-webcrypto".into())
-        .spawn(move || std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| Err(operation_error("The operation failed."))))
+        .spawn(move || {
+            let _running = running;
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| Err(operation_error("The operation failed.")))
+        })
         .map_err(|_| operation_error("The operation could not start."))?;
     let id = random_handle()?;
     with_jobs(|j| j.insert(id, Job { world, thread: Some(thread), finish: Some(finish) }));
@@ -892,6 +923,9 @@ fn pbkdf2_plan(p: &Value, length: Option<u32>) -> Result<(Hash, u32, usize)> {
     }
     let hash = hash_of(p)?;
     let bytes = bits as usize / 8;
+    if bytes > MAX_KEY_BYTES {
+        return Err(operation_error("PBKDF2's output is at most 64 KiB here."));
+    }
     if iterations as u64 * (bytes.div_ceil(hash.len()) as u64) > MAX_PBKDF2_WORK {
         return Err(operation_error("PBKDF2's iterations times its output blocks exceed 100,000,000."));
     }

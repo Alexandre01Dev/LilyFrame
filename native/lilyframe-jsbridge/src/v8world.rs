@@ -299,6 +299,7 @@ fn new_realm_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments,
     }
     let main = args.get(0);
     let parent = args.get(1);
+    let secure = args.length() > 2 && args.get(2).boolean_value(scope);
     let token = scope.get_current_context().get_security_token(scope);
     let realm = v8::Context::new(scope, Default::default());
     realm.set_security_token(token);
@@ -314,6 +315,10 @@ fn new_realm_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments,
         g.set(scope, k.into(), main);
         let k = utf8(scope, b"__lily_realm_parent");
         g.set(scope, k.into(), parent);
+        // Its secure context as the parent decided it (Web Crypto reads it as it starts: 076-crypto.js).
+        let k = utf8(scope, b"__lily_realm_secure");
+        let secure = v8::Boolean::new(scope, secure);
+        g.set(scope, k.into(), secure.into());
         let source = utf8(scope, &crate::DOM_SOURCE.as_bytes()[..crate::DOM_SOURCE.len() - 1]);
         if evaluate(scope, source, "lily-dom.js", false).is_none() {
             return; // its exception goes on to the caller
