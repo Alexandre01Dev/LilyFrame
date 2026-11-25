@@ -33,6 +33,11 @@ struct HostState {
     scrolled: std::collections::HashMap<String, (f64, f64)>,
     /// What the host was given to show in canvases ('canvas': host id, width, height, RGBA in base64).
     canvases: Vec<String>,
+    /// An envelope (and its script's source) the host tries to give the world inside each of its calls, as a host
+    /// answering script.load with a marker does; and what each try gave: (the realm that asked, lfjs_load_bytecode's
+    /// status, lfjs_give_cached_script's).
+    gives: Option<(Vec<u8>, String)>,
+    given: Vec<(i32, c_int, c_int)>,
 }
 
 /// An element of the page laid out: its border box in the document, the box around it that scrolls it, how far it
@@ -67,6 +72,12 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             state.ops.push(op.to_string());
             state.realms.push((op.to_string(), unsafe { lfjs_calling_realm(js) }));
             state.asked.push((op.to_string(), arg.to_string()));
+            if let Some((envelope, source)) = &state.gives {
+                let realm = unsafe { lfjs_calling_realm(js) };
+                let loaded = unsafe { lfjs_load_bytecode(js, envelope.as_ptr(), envelope.len()) };
+                let cached = unsafe { lfjs_give_cached_script(js, source.as_ptr().cast(), source.len(), 0) };
+                state.given.push((realm, loaded, cached));
+            }
             false
         } => None,
         "navigate" => {
@@ -1716,6 +1727,142 @@ fn a_worker_runs_on_a_thread_of_its_own_and_terminate_stops_it_even_in_an_endles
     assert_eq!(w.eval("1 + 1"), "2");
     w.eval("wk.terminate()");
     wait_for(5, "the spinning worker stopped", || live_workers(&w) == 0);
+}
+
+/// C2-ter's probe (the audit of 2026-11-25: under quickjs-ng a worker run while the page called it reached the page's
+/// global through Error.prepareStackTrace and CallSite.getFunction(), then spoke to the host as the page): a worker
+/// looks at its own stack as its script starts, in its message handler, in a timer, and in a loop the page ends with
+/// terminate(). On a thread and in a world of its own, every function there is its own: none whose constructor makes
+/// another global, none of the page's. (And the probe sees functions: it is not blind.)
+#[test]
+fn no_function_of_the_page_is_ever_on_a_workers_stack() {
+    let w = World::granted("capability fs\ncapability pty");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(
+        r#"globalThis.fromWorker = [];
+        const code = `
+          function probe(where) {
+            const kept = Error.prepareStackTrace;
+            let sites = [];
+            Error.prepareStackTrace = (e, s) => s;
+            try { sites = new Error('probe').stack; } finally { Error.prepareStackTrace = kept; }
+            let own = 0, foreign = 0, page = 0;
+            for (const s of Array.isArray(sites) ? sites : []) {
+              let f; try { f = s.getFunction(); } catch { f = undefined; }
+              if (typeof f !== 'function') continue;
+              let g = null; try { g = f.constructor('return globalThis')(); } catch { g = null; }
+              if (g === globalThis) own++; else foreign++;
+              if (g && g !== globalThis && (('document' in g) || ('lilyframe' in g))) page++;
+            }
+            console.log('probe ' + where + ': own ' + own + ' foreign ' + foreign + ' page ' + page);
+          }
+          probe('start');
+          let ticks = 0;
+          const timer = setInterval(function tick() { if (ticks++ < 3) probe('timer'); else clearInterval(timer); }, 1);
+          onmessage = function handler(e) {
+            probe('message');
+            if (e.data === 'spin') { postMessage('spinning'); for (let i = 0; ; i++) if (i % 2000000 === 0 && i < 20000000) probe('spin'); }
+          };`;
+        globalThis.wk = new Worker(URL.createObjectURL(new Blob([code])));
+        wk.onmessage = (e) => fromWorker.push(e.data);
+        wk.postMessage('first');"#,
+    );
+    let probes = |w: &World| -> Vec<String> { w.host.asked.iter().filter(|(op, arg)| op == "console" && arg.contains("probe ")).map(|(_, arg)| arg.clone()).collect() };
+    let has = |w: &World, what: &str| probes(w).iter().any(|p| p.contains(&format!("probe {what}:")));
+    for t in 1..3000 {
+        w.call("__lily_pump", &(10_000 + t * 10).to_string());
+        if has(&w, "start") && has(&w, "message") && has(&w, "timer") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    // The loop, ended by the page: probed while the page terminates it.
+    w.eval("wk.postMessage('spin')");
+    pump_until(&w, "fromWorker.length === 1");
+    for t in 1..40 {
+        w.call("__lily_pump", &(60_000 + t * 10).to_string());
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    w.eval("wk.terminate()");
+    wait_for(5, "the worker ended", || live_workers(&w) == 0);
+    for t in 1..20 {
+        w.call("__lily_pump", &(70_000 + t * 10).to_string());
+    }
+    let all = probes(&w);
+    for where_ in ["start", "message", "timer", "spin"] {
+        assert!(has(&w, where_), "no probe at {where_}: {all:?}");
+    }
+    assert!(all.iter().all(|p| p.contains("foreign 0 page 0")), "a function of another global on a worker's stack: {all:?}");
+    assert!(all.iter().any(|p| !p.contains("own 0 ")), "the probe saw no function at all: {all:?}");
+}
+
+/// The relay of a worker's requests (workers.rs) checks each as a worker's again, whatever the worker's own bridge did (a
+/// worker's world is another engine on another thread: its own check is not this world's): a request put straight in
+/// the queue for the host's files, programs, clipboard or opener never reaches the host, though the page was granted
+/// them all; one for anything a worker has no use for is answered with nothing; its console goes through, the host
+/// told a worker asks.
+#[test]
+fn a_request_forged_at_the_workers_relay_is_checked_again_as_a_workers() {
+    let w = World::granted("capability fs\ncapability pty\ncapability clipboard-read\ncapability clipboard-write\ncapability open-external");
+    w.call("__lily_load", PAGE);
+    let bridge = crate::world::World::of(w.js).unwrap();
+    let before = w.host.ops.len();
+    for (op, arg, refused) in [
+        ("fs.read", r#"{"path":"C:/Windows/win.ini"}"#, true),
+        ("fs.write", r#"{"path":"C:/x","data":""}"#, true),
+        ("pty.spawn", r#"{"file":"cmd.exe"}"#, true),
+        ("clipboard.read", "", true),
+        ("clipboard.write", "x", true),
+        ("open", r#"{"url":"https://example.test/"}"#, true),
+        ("navigate", r#"{"url":"https://example.test/"}"#, true),
+        ("layout", "1", false),
+        ("reflow", "[]", false),
+        ("title", "\"forged\"", false),
+        ("canvas", "1 1 1 AAAA", false),
+    ] {
+        let (status, text) = crate::workers::serve_forged(bridge, w.js, op, arg);
+        assert_eq!(status != 0, refused, "{op}: {status} {text}");
+        assert!(!refused || text.contains("NotAllowedError") || text.contains("capability"), "{op}: {text}");
+        assert!(w.host.ops[before..].iter().all(|o| o != op), "{op} reached the host: {:?}", &w.host.ops[before..]);
+    }
+    assert_eq!(w.host.ops.len(), before, "{:?}", &w.host.ops[before..]);
+    // Its console goes through, as a worker's.
+    crate::workers::serve_forged(bridge, w.js, "console", r#"["log","from the relay"]"#);
+    assert_eq!(w.host.realms.last(), Some(&("console".to_string(), 2)));
+    assert_eq!(unsafe { lfjs_calling_realm(w.js) }, 0, "after the relay: the host's own");
+}
+
+/// While the world serves a worker's request, the host can give it no bytecode (workers.rs): an envelope given then
+/// would be the page's world's, and a marker answered to the worker a script it cannot run; the same host gives the
+/// page its bytecode as before. (QuickJS's envelopes: V8 has none.)
+#[cfg(not(feature = "v8"))]
+#[test]
+fn no_bytecode_is_given_to_the_pages_world_while_it_serves_a_worker() {
+    let source = "var given = 6 * 7; String(given)";
+    let envelope = compile(source, 0);
+    let mut w = World::trusted();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    // (The host's own bytecode for that source too, in its sealed cache: lfjs_cache_script.)
+    assert_eq!(unsafe { lfjs_cache_script(w.js, source.as_ptr().cast(), source.len(), c"/lib.js".as_ptr(), 0) }, LFJS_OK, "{}", w.error());
+    w.host.gives = Some((envelope, source.to_string()));
+    // The page asks its host: the envelope is taken (0), and the host's own bytecode given (1).
+    w.eval("console.log('from the page')");
+    assert_eq!(w.host.given.last(), Some(&(0, LFJS_OK, 1)), "{:?}", w.host.given);
+    // A worker asks (its console, served by the page's world): neither is given.
+    w.host.given.clear();
+    w.eval("new Worker(URL.createObjectURL(new Blob([\"console.log('from the worker')\"])));");
+    for t in 1..2000 {
+        w.call("__lily_pump", &(10_000 + t * 10).to_string());
+        if w.host.given.iter().any(|g| g.0 == 2) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let from_worker: Vec<_> = w.host.given.iter().filter(|g| g.0 == 2).collect();
+    assert!(!from_worker.is_empty(), "the worker's console never came: {:?}", w.host.given);
+    assert!(from_worker.iter().all(|g| g.1 == -1 && g.2 == 0), "bytecode given while serving a worker: {from_worker:?}");
 }
 
 /// A page freed (`lfjs_free`) stops its workers and their own nested workers, even those that never yield, before it

@@ -106,8 +106,7 @@ int lfjs_set_capabilities(lfjs *js, const char *text, size_t length);
  */
 int lfjs_calling_realm(lfjs *js);
 /*
- * Workers run on threads of their own, each in a world of its own (LFJS_WORKER_THREADS=0: in the page's world, on its
- * thread, as before). A worker's request of the host (script.load, fetch, console...) waits for the thread of the world
+ * Workers run on threads of their own, each in a world of its own (never a realm of the page's world). A worker's request of the host (script.load, fetch, console...) waits for the thread of the world
  * that made it, which serves it at its next entry (lfjs_call, lfjs_run_jobs): the host callback is only ever called on
  * the world's own thread, lfjs_calling_realm saying a worker asks. lfjs_set_wake: `wake(user)` is called on a worker's
  * thread when the world has news from its workers (a message, a request): it must only bring the host's loop back to

@@ -1209,56 +1209,8 @@ static JSValue new_realm_call(JSContext *ctx, JSValueConst this_val, int argc, J
     return pair;
 }
 
-/*
- * __lily_new_worker_realm(options): a Worker's global scope, isolated from the realm that makes it (C2, audit
- * 2026-11-25): a new context with a native DOM of its own, its own copy of the DOM's script run in worker mode
- * (`__lily_worker`: the options, a JSON string), so that every object it reaches is its own; it reaches the host through
- * its own __lily_host, which the bridge knows as a worker's (lilyjs_calling_realm), and the realm that made it through
- * strings only (the bridge's message ports, world.rs). Its host entries are returned (functions of its own, which the
- * realm that made it calls with strings), never its global object.
- */
-static JSValue new_worker_realm_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
-{
-    (void)this_val;
-    lilyjs *js = (lilyjs *)JS_GetContextOpaque(ctx);
-    const uint8_t *payload;
-    size_t payload_length;
-    uint32_t flags;
-    uint64_t hash;
-    if (argc < 1 || !JS_IsString(argv[0]))
-        return JS_ThrowTypeError(ctx, "__lily_new_worker_realm(options): the options as a string");
-    if (js->dom_bytecode == NULL || !open_envelope(js->dom_bytecode, js->dom_bytecode_length, &payload, &payload_length, &flags, &hash))
-        return JS_ThrowTypeError(ctx, "this world has no DOM for a worker");
-    struct lilyjs_realm *r = add_realm(js, LILYJS_REALM_WORKER);
-    if (r == NULL)
-        return JS_ThrowOutOfMemory(ctx);
-    JSContext *realm = r->ctx;
-    r->dom = lfdom_new();
-    size_t length = 0;
-    const char *options = JS_ToCStringLen(ctx, &length, argv[0]);
-    if (options == NULL)
-        return JS_EXCEPTION;
-    JSValue global = JS_GetGlobalObject(realm);
-    JS_SetPropertyStr(realm, global, "__lily_worker", JS_NewStringLen(realm, options, length));
-    JS_FreeCString(ctx, options);
-    JS_FreeValue(realm, global);
-    dombind_install(realm);
-    JSValue done = run_payload(realm, payload, payload_length, flags, NULL);
-    if (JS_IsException(done)) {
-        /* Its error's message only, as a string of this realm: no object of the worker's passes. */
-        JSValue e = JS_GetException(realm);
-        const char *m = JS_ToCString(realm, e);
-        JSValue thrown = JS_ThrowTypeError(ctx, "the worker's scope could not be made: %s", m ? m : "?");
-        if (m)
-            JS_FreeCString(realm, m);
-        JS_FreeValue(realm, e);
-        return thrown;
-    }
-    JS_FreeValue(realm, done);
-    if (JS_IsUndefined(r->entries))
-        return JS_ThrowTypeError(ctx, "the worker's scope registered no entries");
-    return JS_DupValue(realm, r->entries);
-}
+/* (A worker is a world of its own on a thread of its own, made by the bridge: workers.rs. No realm of this world is
+   ever a worker's scope.) */
 
 /* The globals a realm's DOM takes (and deletes): the host, eval, the microtask checkpoint, its host entries, new realms
    (a worker's: nested workers only). */
@@ -1272,7 +1224,6 @@ static void install_globals(lilyjs *js, JSContext *ctx, int kind)
     JS_SetPropertyStr(ctx, global, "__lily_entries", JS_NewCFunction(ctx, entries_call, "__lily_entries", 1));
     if (kind != LILYJS_REALM_WORKER)
         JS_SetPropertyStr(ctx, global, "__lily_new_realm", JS_NewCFunction(ctx, new_realm_call, "__lily_new_realm", 3));
-    JS_SetPropertyStr(ctx, global, "__lily_new_worker_realm", JS_NewCFunction(ctx, new_worker_realm_call, "__lily_new_worker_realm", 1));
     JS_SetPropertyStr(ctx, global, "__lily_bytes", JS_NewCFunction(ctx, bytes_call, "__lily_bytes", 1));
     JS_SetPropertyStr(ctx, global, "__lily_binary", JS_NewCFunction(ctx, binary_call, "__lily_binary", 1));
     JS_FreeValue(ctx, global);

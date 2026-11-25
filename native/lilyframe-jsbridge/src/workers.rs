@@ -23,7 +23,8 @@
 //!   (`lilyjs_interrupt`), and it frees its world and its ports.
 //! - **Bounded**: at most `MAX_WORKERS` workers alive under one page (each a thread and an engine).
 //!
-//! `LFJS_WORKER_THREADS=0` keeps workers in the page's world, on its thread, as before (`lily.worker.threads`).
+//! There is no other way to run a worker: the worker as a realm of the page's world, called by the page on its stack,
+//! is gone from both engines (C2-ter's second barrier: its stack held the page's frames).
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -55,11 +56,6 @@ fn tracing() -> bool {
     *ON.get_or_init(|| std::env::var_os("LFJS_TRACE_WORKERS").is_some())
 }
 
-/// Whether workers get threads of their own (`LFJS_WORKER_THREADS=0`: not, as before).
-pub fn threaded() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LFJS_WORKER_THREADS").map_or(true, |v| v.trim() != "0"))
-}
 
 /// A worker's request to the host, waiting for the thread of the world that made it.
 struct Request {
@@ -99,6 +95,10 @@ impl Requests {
 
     pub fn pending(&self) -> usize {
         self.count.load(Ordering::SeqCst)
+    }
+
+    pub fn has_waker(&self) -> bool {
+        self.waker.lock().unwrap_or_else(|e| e.into_inner()).is_some()
     }
 }
 
@@ -190,8 +190,10 @@ impl Link {
 /// A `lily.worker.*` operation from realm `realm` of `world`.
 pub fn op(world: &World, op: &str, arg: &str) -> Result<String, String> {
     match op {
-        "lily.worker.threads" => Ok(if threaded() { "1" } else { "0" }.into()),
-        "lily.worker.new" if threaded() => spawn(world, arg),
+        "lily.worker.new" => spawn(world, arg),
+        // Whether something wakes this world's thread when a worker has news for it (a host's lfjs_set_wake, a worker's
+        // own thread): else the host is told to come back soon while workers live (0865-workers.js).
+        "lily.worker.woken" => Ok(if world.slot::<Workers>().requests.has_waker() { "1" } else { "0" }.into()),
         "lily.worker.terminate" => {
             if let Some(child) = find(world, arg) {
                 child.stop();
@@ -451,9 +453,51 @@ pub fn release(world: &World) {
     workers.requests.set_waker(None);
 }
 
+/// A request put in the world's queue as one of its workers' threads would (whatever that worker's own bridge checked),
+/// served, and its answer: what the relay does of a request it is given, for the tests.
+#[cfg(test)]
+pub(crate) fn serve_forged(world: &World, js: *mut Lfjs, op: &str, arg: &str) -> (c_int, String) {
+    let reply = Arc::new(Reply::default());
+    world.slot::<Workers>().requests.push(Request { op: op.to_string(), arg: arg.as_bytes().to_vec(), reply: Some(reply.clone()) });
+    serve(world, js);
+    reply.answer.lock().unwrap().take().expect("the request served")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::js_string;
+    use super::*;
+
+    unsafe extern "C" fn counting_host(user: *mut c_void, _: *mut Lfjs, _: *const c_char, _: usize, _: *const c_char, _: usize) -> c_int {
+        // SAFETY: the counter the test gave as the world's user.
+        unsafe { *(user as *mut u32) += 1 };
+        0
+    }
+
+    /// A worker's world's own bridge checks what its scope asks as a worker's (the first of the two checks; the relay's
+    /// is the second, tests.rs): what a worker has no use for never leaves its world, nor the host's files or programs;
+    /// its console does.
+    #[test]
+    fn a_workers_own_bridge_checks_what_it_asks_as_a_workers() {
+        let mut asked: u32 = 0;
+        let link = Arc::new(Link::new(Arc::new(Requests::default())));
+        let setup = |w: &World| *w.link.borrow_mut() = Some(link.clone());
+        // SAFETY: the host and its counter live through the world's life.
+        let js = unsafe { crate::new_world(Some(counting_host), (&mut asked) as *mut u32 as *mut c_void, 16 << 20, 1 << 20, 0, &setup, None) };
+        assert!(!js.is_null());
+        assert_eq!(crate::calling_realm(js).1, crate::trust::REALM_WORKER);
+        let world = unsafe { crate::lilyjs_user(js) };
+        let ask = |op: &str, arg: &str| unsafe { crate::world::shim(world, js, op.as_ptr().cast(), op.len(), arg.as_ptr().cast(), arg.len()) };
+        for op in ["title", "layout", "reflow", "canvas", "box", "focus"] {
+            assert_eq!(ask(op, "1"), 0, "{op}");
+        }
+        for op in ["fs.read", "pty.spawn", "clipboard.read", "open"] {
+            assert_eq!(ask(op, "{}"), 1, "{op}");
+        }
+        assert_eq!(asked, 0, "an operation a worker has no use for left its world");
+        assert_eq!(ask("console", "[\"log\",\"x\"]"), 0);
+        assert_eq!(asked, 1, "its console did not");
+        unsafe { crate::lfjs_free(js) };
+    }
 
     #[test]
     fn a_workers_options_become_a_string_literal_whatever_they_hold() {

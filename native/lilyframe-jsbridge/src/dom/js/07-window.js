@@ -114,6 +114,8 @@
   // The messages of the native ports between realms that share no object (0865-workers.js): taken at each pump.
   let portPoll = () => {};
   let portsPending = () => false;
+  // When the host should come back for its workers' messages, when nothing wakes it (0865-workers.js).
+  let workersDue = () => Infinity;
   let sendNative = null, closeNative = null;
   function nextDue() {
     let due = tasks.length || portsPending() ? clock : Infinity;
@@ -124,6 +126,8 @@
     });
     for (const t of timers.values()) if (t.due < due) due = t.due;
     if (frameDue !== null && frameDue < due) due = frameDue;
+    const workers = workersDue(clock);
+    if (workers < due) due = workers;
     // The network under way (076-net.js): the host comes back soon to bring its events in.
     if (netActive() && clock + NET_POLL_MS < due) due = clock + NET_POLL_MS;
     return due === Infinity ? '' : String(due);

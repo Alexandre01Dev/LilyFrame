@@ -357,26 +357,29 @@
   const workerJson = JSON.stringify; // on primitives only (taken at start-up)
   // A page lowered (a later load at an untrustworthy address): its workers follow it down, and theirs.
   function lowerWorkerRealms() {
-    childRealms.each((entries) => { try { entries.__lily_insecure(); } catch { /* a worker gone wrong */ } }, true);
-    for (const s of threadedWorkers) { try { hostCall('lily.worker.lower', s.handle); } catch { /* ended */ } }
+    for (const s of liveWorkers) { try { hostCall('lily.worker.lower', s.handle); } catch { /* ended */ } }
   }
-  // Workers on threads of their own (the bridge's workers.rs): each a world of its own, its messages through the native
-  // ports, its requests to the host served by this realm's world. Asked once, at the first worker (not at start-up: the
-  // bridge's first operation seals the host's declaration). LFJS_WORKER_THREADS=0: in realms of this world, as before.
-  let threadedAnswer = null;
-  const workerThreaded = () => {
-    if (threadedAnswer === null) {
-      try { threadedAnswer = hostCall('lily.worker.threads') === '1'; } catch { threadedAnswer = false; }
+  // A worker is a world of its own on a thread of its own (the bridge's workers.rs), never a realm of this world: no
+  // function of it ever runs on this realm's stack, nor one of this realm's on its own (C2-ter: a worker called by the
+  // page reached the page's global through its stack's frames). Its messages pass through the native ports; its requests
+  // to the host are served by this realm's world.
+  const liveWorkers = new Set(); // the states of this realm's workers, for lowerWorkerRealms and the host's turn
+  // A host that gave the bridge no wake (lfjs_set_wake) learns of a worker's message only when it comes back to this
+  // world: while workers live, it is told to come back soon (asked once, at the first worker).
+  const WORKER_POLL_MS = 30;
+  let hostWoken = null;
+  workersDue = (now) => {
+    if (liveWorkers.size === 0) return Infinity;
+    if (hostWoken === null) {
+      try { hostWoken = hostCall('lily.worker.woken') === '1'; } catch { hostWoken = true; }
     }
-    return threadedAnswer;
+    return hostWoken ? Infinity : now + WORKER_POLL_MS;
   };
-  const threadedWorkers = new Set(); // the states of this realm's workers on threads, for lowerWorkerRealms
   const workerState = new WeakMap(); // Worker -> { port, closed, href }
   class Worker extends EventTarget {
     constructor(url, options = {}) {
       super();
       if (arguments.length === 0) throw new TypeError("Failed to construct 'Worker': 1 argument required, but only 0 present.");
-      if (!newWorkerRealm && !workerThreaded()) throw fail('NotSupportedError', 'Workers are not available here.');
       const href = new URL(String(url), documentBaseURL(N.main())).href;
       const type = options && options.type === 'module' ? 'module' : 'classic';
       const name = options && options.name !== undefined ? String(options.name) : '';
@@ -410,16 +413,9 @@
             ',"port":' + workerJson('' + theirs) + ',"source":' + workerJson('' + source) + ',"viewport":[' + workerJson(+viewport[0]) + ',' +
             workerJson(+viewport[1]) + ',' + workerJson(+viewport[2]) + '],"secure":' + workerJson(pageSecureContext() === true) +
             ',"clock":' + workerJson(+clock) + '}';
-          if (workerThreaded()) {
-            // Its own world on its own thread: started there, with this clock.
-            state.handle = hostCall('lily.worker.new', options);
-            threadedWorkers.add(state);
-            return;
-          }
-          const entries = newWorkerRealm(options);
-          // Kept where no page code reaches them (07-window.js).
-          childRealms.add(state, entries, true);
-          entries.__lily_worker_start(String(clock));
+          // Its own world on its own thread: started there (`__lily_worker_start`), with this clock.
+          state.handle = hostCall('lily.worker.new', options);
+          liveWorkers.add(state);
         } catch (e) {
           // (A string only: nothing of the worker's realm is kept from it.)
           failed(new Error(String(e && e.message || e)));
@@ -435,10 +431,11 @@
       const s = workerState.get(this);
       if (s.closed) return;
       s.closed = true;
+      // (Natively: its thread told to stop, its engine interrupted; nothing of it is called from here.)
       if (s.handle) {
-        threadedWorkers.delete(s);
+        liveWorkers.delete(s);
         try { hostCall('lily.worker.terminate', s.handle); } catch { /* ended */ }
-      } else childRealms.delete(s);
+      }
       closeNative(s.port);
     }
     get onmessage() { return handlerOf(this, 'message'); }
@@ -498,8 +495,8 @@
         // (What its OffscreenCanvases drew before the message goes first: on a thread of its own, the page could take the
         // message before the frames the worker sends at the end of its turn.)
         own('postMessage', (message, transfer) => { if (!closed) { takeCanvases(); postNative(o.port, message, transfer); } });
-        // (On a thread of its own, the thread ends after this turn.)
-        own('close', () => { closed = true; try { hostCall('lily.worker.close'); } catch { /* in the page's world */ } });
+        // (Its thread ends after this turn.)
+        own('close', () => { closed = true; try { hostCall('lily.worker.close'); } catch { /* ending */ } });
         own('importScripts', (...urls) => {
           for (const x of urls) {
             const href = new URL(String(x), o.href).href;

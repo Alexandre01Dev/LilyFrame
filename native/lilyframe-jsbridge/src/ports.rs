@@ -311,6 +311,9 @@ mod tests {
         // A port transferred with a message becomes the taker's.
         op(&ports, worker, "lily.port.post", &format!("{{\"from\":\"{b}\",\"transfer\":[\"{d}\"]}}\nport")).unwrap();
         assert!(op(&ports, worker, "lily.port.post", &format!("{{\"from\":\"{d}\"}}\nx")).is_err(), "d left the worker");
+        // (In transit, it is no one's to adopt: only a port handed over by `give` is.)
+        assert!(op(&ports, (3, 0), "lily.port.adopt", &d).is_err(), "a port in transit adopted");
+        assert!(op(&ports, worker, "lily.port.adopt", &d).is_err(), "a port in transit adopted by its sender");
         assert_eq!(op(&ports, page, "lily.port.take", "").unwrap(), format!("[[\"{a}\",[\"{d}\"],4]]\nport"));
         op(&ports, page, "lily.port.post", &format!("{{\"from\":\"{d}\"}}\nback")).unwrap();
         assert_eq!(op(&ports, worker, "lily.port.take", "").unwrap(), format!("[[\"{c}\",[],4]]\nback"));

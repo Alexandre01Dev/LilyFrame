@@ -724,58 +724,12 @@ fn new_realm_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments,
     rv.set(pair.into());
 }
 
-/// `__lily_new_worker_realm(options)`: a Worker's global scope, isolated from the realm that makes it (lilyjs.c's: C2,
-/// audit 2026-11-25): a context with a native DOM of its own and its own copy of the DOM's script in worker mode
-/// (`__lily_worker`: the options), reaching the realm that made it through strings only. Its host entries are returned,
-/// never its global object.
-fn new_worker_realm_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
-    if !args.get(0).is_string() {
-        throw_error(scope, "__lily_new_worker_realm(options): the options as a string");
-        return;
-    }
-    let options = args.get(0).to_rust_string_lossy(scope);
-    // (The page's security token: the realm that makes the worker calls its entries, which V8's access checks would
-    // refuse under a token of its own. The isolation holds by what passes, strings only.)
-    let token = scope.get_current_context().get_security_token(scope);
-    let realm = v8::Context::new(scope, Default::default());
-    realm.set_security_token(token);
-    let dom_world = dom::lfdom_new();
-    world(scope).realm_doms.push(dom_world);
-    let id = tag_realm(scope, realm, crate::trust::REALM_WORKER, dom_world);
-    let failed: Option<String> = {
-        let scope = &mut v8::ContextScope::new(scope, realm);
-        v8::tc_scope!(let tc, scope);
-        install_globals(tc, true);
-        install_dom(tc);
-        let g = realm.global(tc);
-        let k = utf8(tc, b"__lily_worker");
-        let v = utf8(tc, options.as_bytes());
-        g.set(tc, k.into(), v.into());
-        let source = utf8(tc, &crate::DOM_SOURCE.as_bytes()[..crate::DOM_SOURCE.len() - 1]);
-        if evaluate(tc, source, "lily-dom.js", false).is_none() {
-            // Its error's message only, a string: no object of the worker's passes.
-            Some(tc.exception().map(|e| e.to_rust_string_lossy(tc)).unwrap_or_default())
-        } else {
-            None
-        }
-    };
-    if let Some(m) = failed {
-        throw_error(scope, &format!("the worker's scope could not be made: {m}"));
-        return;
-    }
-    let entries = entries_of(scope, id);
-    if entries.is_undefined() {
-        throw_error(scope, "the worker's scope registered no entries");
-        return;
-    }
-    rv.set(entries);
-}
-
-/// The globals a realm's DOM takes (and deletes); a worker's realm makes nested workers only.
+/// The globals a realm's DOM takes (and deletes). (A worker is a world of its own on a thread of its own, made by the
+/// bridge: workers.rs; no realm of this world is ever a worker's scope.)
 fn install_globals(scope: &mut v8::PinScope, worker: bool) {
     let global = scope.get_current_context().global(scope);
     put_functions!(scope, global, "__lily_host" => host_call, "__lily_eval" => eval_call, "__lily_microtasks" => microtasks_call,
-        "__lily_entries" => entries_call, "__lily_new_worker_realm" => new_worker_realm_call,
+        "__lily_entries" => entries_call,
         "__lily_bytes" => bytes_call, "__lily_binary" => binary_call);
     if !worker {
         put_functions!(scope, global, "__lily_new_realm" => new_realm_call);
