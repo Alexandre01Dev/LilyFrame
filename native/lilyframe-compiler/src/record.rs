@@ -71,10 +71,13 @@ pub mod prop {
     /// Format 13 too: a date or time input's fields as Chromium edits them (its type, read-only, value, then each field's
     /// kind, range, step, value, placeholder and symbols), skipped by older readers (not editable then).
     pub const DATE_INPUT: u16 = 48;
-    /// Format 13 too: a MathML box's layout (see the node's `math`), skipped by older readers (laid out as a flex box).
-    pub const MATH: u16 = 49;
     /// Format 13 too (50: 49 is MATH): an element's box-shadow, skipped by older readers (no shadow drawn).
     pub const BOX_SHADOW: u16 = 50;
+    /// Format 13 too: a MathML box's layout (see the node's `math`), skipped by older readers (laid out as a flex box).
+    pub const MATH: u16 = 49;
+    /// A box's columns (document ABI 44): the core's `lf_ui_multicol`, 32 bytes (see the node's `multicol`), skipped by
+    /// older readers. 50 is BOX_SHADOW (H4.2).
+    pub const MULTICOL: u16 = 51;
 }
 
 /// .NET's `BinaryWriter`, little-endian.
@@ -313,6 +316,17 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
         add(prop::MEDIA, &|b| {
             b.str(video.address.as_deref());
             b.u8((video.controls as u8) | (video.autoplay as u8) << 1 | (video.looping as u8) << 2 | (video.muted as u8) << 3);
+            // A second byte (format 13 too, read only when there): 1 its width the video's own, 2 its height, 4
+            // controlslist nofullscreen, 8 noplaybackrate, 16 disablepictureinpicture (what FrogLight sizes and draws the
+            // controls by, as the C# view does).
+            let token = |t: &str| video.controls_list.iter().any(|c| c == t);
+            b.u8(
+                (video.auto_width as u8)
+                    | (video.auto_height as u8) << 1
+                    | (token("nofullscreen") as u8) << 2
+                    | (token("noplaybackrate") as u8) << 3
+                    | (video.no_picture_in_picture as u8) << 4,
+            );
         });
     }
     // A replaced element's natural size: the host measures its leaf by it.
@@ -467,6 +481,19 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
             for &p in math.parameters() {
                 b.f32(p);
             }
+        });
+    }
+    // MULTICOL (51), a box's columns (document ABI 44): a u32 column count, a u32 of LF_UI_MULTICOL_* flags, the column
+    // width and the rule's width (doubles), the rule's colour (u32) and LF_UI_RULE_* style (u32), as the core's
+    // lf_ui_multicol. After MATH, before ANIMATIONS, as the C# writes it.
+    if let Some(m) = n.multicol.as_deref() {
+        add(prop::MULTICOL, &|b| {
+            b.u32(m.column_count);
+            b.u32(m.flags);
+            b.f64(m.column_width);
+            b.f64(m.rule_width);
+            b.u32(m.rule_rgba);
+            b.u32(m.rule_style);
         });
     }
     if let Some(motion) = n.motion.as_deref()

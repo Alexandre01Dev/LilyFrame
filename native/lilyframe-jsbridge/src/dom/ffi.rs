@@ -3,7 +3,7 @@
 
 use super::treebuilder::{parse_document, parse_fragment, stream_no_shadow_hosts, stream_open, stream_write, StreamParser};
 use super::*;
-use std::ffi::c_char;
+use std::ffi::{c_char, c_int};
 
 /// A world's DOM and its scratch buffers.
 pub struct DomWorld {
@@ -13,11 +13,33 @@ pub struct DomWorld {
     /// The streaming parses going on (the streaming HTML methods), by handle.
     streams: std::collections::HashMap<u32, StreamParser>,
     next_stream: u32,
+    /// The world's IndexedDB side (src/idb): its storage capability, its origin; its connections close with it.
+    pub idb: crate::idb::IdbWorld,
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn lfdom_new() -> *mut DomWorld {
-    Box::into_raw(Box::new(DomWorld { dom: Dom::new(), text: String::new(), ids: Vec::new(), streams: Default::default(), next_stream: 1 }))
+    Box::into_raw(Box::new(DomWorld {
+        dom: Dom::new(),
+        text: String::new(),
+        ids: Vec::new(),
+        streams: Default::default(),
+        next_stream: 1,
+        idb: Default::default(),
+    }))
+}
+
+/// IndexedDB's one entry (`__dom.idb(op, ArrayBuffer)`): the response's bytes, valid until the next call.
+///
+/// # Safety
+/// `w` is a live world; `data` has `n` bytes (or is null when `n` is 0); `length` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfdom_idb(w: *mut DomWorld, realm: c_int, op: u32, data: *const u8, n: usize, length: *mut usize) -> *const u8 {
+    let w = unsafe { &mut *w };
+    let request = if data.is_null() || n == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(data, n) } };
+    let out = w.idb.call_out(realm, op, request);
+    unsafe { *length = out.len() };
+    out.as_ptr()
 }
 
 /// # Safety

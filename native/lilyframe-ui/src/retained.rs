@@ -1347,10 +1347,11 @@ impl StagedTree<'_> {
 
 /// Whether a box has a transformation that makes it the containing block of its absolute and fixed descendants (CSS
 /// Transforms 1 §2); an inline box is not transformable (§3), its transformation does nothing.
-/// A box that paints something of its own: columns keep it whole (`LayoutSource::unbreakable`, document ABI 44 step
-/// 2a), since the display list draws it once, not in each fragment.
+/// A box that paints something the display list draws once, not in each fragment (an outline, a transformation):
+/// columns keep it whole (`LayoutSource::unbreakable`, document ABI 44 steps 2a and 2c). Its background and border
+/// are drawn in each fragment (`Workspace::box_fragments`).
 fn paints_itself(style: &Style) -> bool {
-    style.rgba & 0xff != 0 || style.outline || style.transform.is_some()
+    style.outline || style.transform.is_some()
 }
 
 /// A multi-column container (document ABI 44).
@@ -1468,7 +1469,7 @@ pub struct UiDocument {
     /// outline walks.
     pub(crate) outlined: usize,
     /// Committed styles of multi-column containers (document ABI 44; removed nodes' included): none, and a box that
-    /// starts or stops painting a background, an outline or a transformation needs no layout (`paints_itself`).
+    /// starts or stops painting an outline or a transformation needs no layout (`paints_itself`).
     pub(crate) multicols: usize,
     /// The arena: one copy, which a batch edits in place (`slot_journal` keeps what it changed).
     slots: Vec<Slot>,
@@ -2189,8 +2190,8 @@ impl UiDocument {
                         || old.grid != style.grid
                         || old.math != style.math
                         || old.multicol != style.multicol
-                        // Columns split a box or keep it whole by what it paints (step 2a), while the document has
-                        // columns at all.
+                        // Columns split a box or keep it whole by what it paints (steps 2a and 2c), while the
+                        // document has columns at all.
                         || (self.multicols > 0 && paints_itself(&old) != paints_itself(&style))
                     {
                         self.invalidate_ancestry(slot)?;

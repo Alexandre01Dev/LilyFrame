@@ -642,6 +642,11 @@ impl Compilation {
                 self.tree[old].strut = self.tree[fresh].strut.clone();
                 fields |= FIELD_CONTENT;
             }
+            // Its columns (document ABI 44): patched with the display, which a host sends them with (LF_UI_EXTRA_MULTICOL).
+            if self.tree[old].multicol != self.tree[fresh].multicol {
+                self.tree[old].multicol = self.tree[fresh].multicol.clone();
+                fields |= FIELD_DISPLAY;
+            }
             // A replaced element's natural size (a srcset candidate chosen again at another width, at its density; the C#
             // host's 84973f1a).
             if self.tree[old].natural != self.tree[fresh].natural {
@@ -924,7 +929,8 @@ pub fn changes(a: &UiStyle, b: &UiStyle) -> u32 {
     bit(8, a.overflow != b.overflow || a.scrollbar_width != b.scrollbar_width);
     bit(9, a.box_sizing != b.box_sizing);
     bit(10, a.order != b.order);
-    bit(11, a.rgba != b.rgba);
+    // The background and the paint flags (document ABI 43: the outline), under one mask.
+    bit(11, a.rgba != b.rgba || a.paint_flags != b.paint_flags);
     bit(12, a.grow != b.grow);
     bit(13, a.shrink != b.shrink);
     bit(14, a.aspect_ratio != b.aspect_ratio);
@@ -956,7 +962,8 @@ pub fn changes(a: &UiStyle, b: &UiStyle) -> u32 {
             || a.line_height_unit != b.line_height_unit
             || a.text_indent != b.text_indent
             || a.word_spacing != b.word_spacing
-            || a.font_kerning != b.font_kerning,
+            || a.font_kerning != b.font_kerning
+            || a.text_flags != b.text_flags,
     );
     bit(29, a.border_rgba != b.border_rgba);
     bit(30, a.radii != b.radii);
@@ -1061,5 +1068,24 @@ impl CompiledPage {
     /// How many changes added or took out boxes since the page was compiled.
     pub fn restructured(&self) -> u32 {
         self.compilation.as_ref().map_or(0, |c| c.restructured)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::{UiLength, UiPaintFlags, UiTextFlags};
+
+    /// A patch carries the paint flags with the background (document ABI 43) and the text flags with the content (41).
+    #[test]
+    fn paint_and_text_flags_are_patched_under_their_masks() {
+        let a = UiStyle::initial();
+        let b = UiStyle { paint_flags: UiPaintFlags::Outline, ..a };
+        assert_eq!(changes(&a, &b), 1 << 11);
+        let c = UiStyle { text_flags: UiTextFlags::WordBreakBreakAll, ..a };
+        assert_eq!(changes(&a, &c), FIELD_CONTENT);
+        let d = UiStyle { width: UiLength::Calc(-20.0, 100.0), ..a };
+        let e = UiStyle { width: UiLength::Calc(-20.0, 50.0), ..a };
+        assert_eq!(changes(&d, &e), 1 << 16);
     }
 }

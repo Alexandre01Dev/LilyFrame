@@ -50,13 +50,13 @@ impl CssTransform {
         self.b == 0.0 && self.c == 0.0
     }
 
-    /// The core's transformation (document ABI 36): the identity is none (the default).
+    /// The core's transformation (document ABI 36), the identity included: a set `transform`, `translate`, `rotate` or
+    /// `scale` other than none is a transformation even when it moves nothing (document ABI 43; CSS Transforms 1 §2:
+    /// `scale(1)` makes a stacking context and the containing block of absolute and fixed boxes). As Blink:
+    /// third_party/blink/renderer/core/style/computed_style.h @158.0.8127.100, `HasTransform` (any transform function,
+    /// translate, rotate or scale, or a running transform animation). Only none is the default, all zero (see `finish`).
     pub fn to_ui(&self) -> UiTransform {
-        if self.is_identity() {
-            UiTransform::default()
-        } else {
-            UiTransform::new(self.a, self.b, self.c, self.d, self.e, self.f, self.ew, self.fw, self.eh, self.fh)
-        }
+        UiTransform::new(self.a, self.b, self.c, self.d, self.e, self.f, self.ew, self.fw, self.eh, self.fh)
     }
 
     /// self ∘ next: `next` applied first, then self (CSS's left-to-right list order).

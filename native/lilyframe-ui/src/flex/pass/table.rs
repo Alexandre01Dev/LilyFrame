@@ -1324,13 +1324,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             for column in columns.iter() {
                 if let Some((from, to)) = grows(column) {
                     count += 1;
-                    weights += units(to) - units(from);
+                    weights = weights.saturating_add(units(to).saturating_sub(units(from)));
                 }
             }
             let mut dealer = Dealer::new(room - low, weights, count);
             for column in columns.iter_mut() {
                 if let Some((from, to)) = grows(column) {
-                    column.width = from + dealer.share(units(to) - units(from));
+                    column.width = from + dealer.share(units(to).saturating_sub(units(from)));
                 }
             }
         };
@@ -1384,7 +1384,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     .iter()
                     .filter(|column| kind(column))
                     .map(|column| units(column.width))
-                    .sum();
+                    .fold(0i64, i64::saturating_add);
                 let mut dealer = Dealer::new(excess, weights, count);
                 for column in columns.iter_mut().filter(|column| kind(column)) {
                     column.width += dealer.share(units(column.width));
@@ -2052,7 +2052,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let weights: i64 = self.ws.table_rows[rows.clone()]
             .iter()
             .map(|row| units(row.height))
-            .sum();
+            .fold(0i64, i64::saturating_add);
         let mut dealer = Dealer::new(extra, weights, rows.len());
         for row in &mut self.ws.table_rows[rows] {
             row.height += dealer.share(units(row.height));
@@ -2444,7 +2444,9 @@ fn specified_height(style: &Style) -> Option<f64> {
     }
 }
 
-/// A length in 64ths of a pixel, Chromium's layout unit.
+/// A length in 64ths of a pixel, Chromium's layout unit, saturated at `i64`'s ends; the sums of them saturate too
+/// (the verification of e7b8b37, R2: a table 1e18 px wide of cells 2e17 wide overflowed them, a panic in a debug
+/// build).
 fn units(value: f64) -> i64 {
     (value * 64.0).round() as i64
 }
@@ -2475,13 +2477,13 @@ impl Dealer {
     fn share(&mut self, weight: i64) -> f64 {
         self.given += 1;
         let share = if self.given >= self.count {
-            self.room - self.dealt
+            self.room.saturating_sub(self.dealt)
         } else if self.weights > 0 {
             (i128::from(self.room) * i128::from(weight) / i128::from(self.weights)) as i64
         } else {
             self.room / self.count as i64
         };
-        self.dealt += share;
+        self.dealt = self.dealt.saturating_add(share);
         share as f64 / 64.0
     }
 }

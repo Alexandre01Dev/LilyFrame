@@ -1,5 +1,5 @@
   // ---- The page's globals, and the host's protocol (__lily_load, __lily_run, __lily_event, __lily_pump, __lily_next,
-  // __lily_mutations, __lily_viewport, __lily_scrolled). ----
+  // __lily_mutations, __lily_viewport, __lily_scrolled, __lily_relaid). ----
 
   const mainDocument = N.main();
   shared.realms.set(mainDocument, makeWrapper);
@@ -23,14 +23,13 @@
   let canvasesShown = !realmParent;
   function flushCanvases() {
     if (!canvasesShown) { takeCanvases(); return; }
-    for (const ctx of takeCanvases()) {
-      const id = idOf(ctx.canvas);
+    for (const { element, px, w, h: height } of takeCanvases()) {
+      const id = idOf(element);
       const h = id ? N.hostId(id) : NaN;
-      const px = ctx._pixels;
-      if (h !== h || !px || !ctx._w || !ctx._h || inDocument(id) !== mainDocument) continue;
+      if (h !== h || !px || !w || !height || inDocument(id) !== mainDocument) continue;
       let s = '';
       for (let i = 0; i < px.length; i += 0x8000) s += String.fromCharCode.apply(null, px.subarray(i, i + 0x8000));
-      if (hostCall('canvas', `${h} ${ctx._w} ${ctx._h} ${btoaImpl(s)}`) === undefined) { canvasesShown = false; return; }
+      if (hostCall('canvas', `${h} ${w} ${height} ${btoaImpl(s)}`) === undefined) { canvasesShown = false; return; }
     }
   }
   // A question about the layout after the page changed: the changes given to the host now, which lays the page out
@@ -106,6 +105,7 @@
     MutationObserver, MutationRecord, ResizeObserver, ResizeObserverEntry, IntersectionObserver, IntersectionObserverEntry, PerformanceObserver,
     AbortController, AbortSignal, MessageChannel, MessagePort, BroadcastChannel, CustomElementRegistry, Location, History, Storage,
     Sanitizer, Observable, Subscriber, URL, URLSearchParams, TextEncoder: TextEncoderImpl, TextDecoder: TextDecoderImpl, Blob, File, FileReader, FormData, ClipboardItem, ImageData, CanvasRenderingContext2D, CanvasGradient, CanvasPattern, Path2D, TextMetrics, Headers, Request,
+    OffscreenCanvas, OffscreenCanvasRenderingContext2D, ImageBitmap, createImageBitmap,
     Response, XMLHttpRequest, XMLHttpRequestEventTarget, Image, Audio, Option, Window,
     WebSocket,
     ReadableStream, ReadableStreamDefaultReader, ReadableStreamBYOBReader, ReadableStreamDefaultController, ReadableByteStreamController,
@@ -393,14 +393,16 @@
     // scrolls to it).
     forceLayout();
     const r = hostJson('scroll', JSON.stringify([null, to[0], to[1]]));
-    windowScrolledTo(...(Array.isArray(r) ? r : to));
+    const [sx, sy] = Array.isArray(r) ? r : to;
+    windowScrolledTo(sx, sy, true);
   }
-  // The window is at (x, y): scrollX and scrollY, and a scroll event on the document at the next frame when it moved.
-  function windowScrolledTo(x, y) {
+  // The window is at (x, y): scrollX and scrollY, and a scroll event on the document at the next frame when it moved
+  // (then scrollend: at once for a script's scroll, once the host's has come to rest).
+  function windowScrolledTo(x, y, byScript = false) {
     if (x === windowScroll.x && y === windowScroll.y) return;
     windowScroll.x = x;
     windowScroll.y = y;
-    scrolled(documentObject);
+    scrolled(documentObject, byScript);
   }
   for (const [name, axis] of [['scrollX', 'x'], ['scrollY', 'y'], ['pageXOffset', 'x'], ['pageYOffset', 'y']])
     Object.defineProperty(G, name, { get: () => windowScroll[axis], configurable: true });
@@ -1367,6 +1369,11 @@
         const id = N.byHostId(+h);
         if (id) boxScrolledTo(id, finite(x), finite(y));
       }
+    },
+    // The host laid the page out again (an image's size arrived, a transition or an animation moved a box): the
+    // intersection and resize observers look again at the next frame, as a browser's do at each rendering.
+    __lily_relaid() {
+      layoutChanged();
     },
     __lily_viewport(text) {
       viewport = JSON.parse(text);
