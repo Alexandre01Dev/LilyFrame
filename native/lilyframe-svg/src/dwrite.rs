@@ -207,6 +207,9 @@ pub(crate) struct GlyphMask {
     pub width: usize,
     pub height: usize,
     pub coverage: Vec<u8>,
+    /// DirectWrite's ClearType texture as it came (red, green, blue coverage a pixel), when it drew one: Edge composites
+    /// an image's text subpixel by subpixel where it lands on an opaque backdrop.
+    pub subpixel: Vec<u8>,
     /// The rendering mode and em size it was drawn with (for traces).
     pub mode: u32,
     pub em: f32,
@@ -265,6 +268,10 @@ fn rasterize(path: &str, size: f32, glyph: u16, quarter: u8, gasp_v1: bool, hint
         };
         // LF_SVG_DWRITE_MODE=n: a rendering mode forced, for measuring which one Edge draws an image's text with.
         let mode = std::env::var("LF_SVG_DWRITE_MODE").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(mode);
+        // LF_SVG_DWRITE_GRID=0 (measuring): outlines not fitted to the grid, as Skia asks DirectWrite for text it does
+        // not hint (DWRITE_GRID_FIT_MODE_DISABLED, the rendering mode then natural symmetric).
+        let unfitted = std::env::var("LF_SVG_DWRITE_GRID").is_ok_and(|v| v == "0");
+        let (mode, grid) = if unfitted { (RENDERING_MODE_NATURAL_SYMMETRIC, 1) } else { (mode, GRID_FIT_MODE_ENABLED) };
         let advance = 0.0f32;
         let offset = GlyphOffset { advance_offset: quarter as f32 * 0.25, ascender_offset: 0.0 };
         let run = GlyphRun {
@@ -285,7 +292,7 @@ fn rasterize(path: &str, size: f32, glyph: u16, quarter: u8, gasp_v1: bool, hint
         let gray = GRAYSCALE_MODE.load(std::sync::atomic::Ordering::Relaxed);
         let (antialias, texture_type, bytes) =
             if gray { (ANTIALIAS_MODE_GRAYSCALE, TEXTURE_ALIASED_1X1, 1) } else { (ANTIALIAS_MODE_CLEARTYPE, TEXTURE_CLEARTYPE_3X1, 3) };
-        if analyze(dw.factory.0, &run, std::ptr::null(), mode, MEASURING_MODE_NATURAL, GRID_FIT_MODE_ENABLED, antialias, 0.0, 0.0, &mut analysis) < 0
+        if analyze(dw.factory.0, &run, std::ptr::null(), mode, MEASURING_MODE_NATURAL, grid, antialias, 0.0, 0.0, &mut analysis) < 0
             || analysis.is_null()
         {
             return None;
@@ -296,7 +303,8 @@ fn rasterize(path: &str, size: f32, glyph: u16, quarter: u8, gasp_v1: bool, hint
         let bounds: unsafe extern "system" fn(*mut c_void, u32, *mut Rect) -> Hresult = analysis.method(3);
         bounds(analysis.0, texture_type, &mut r);
         let (w, h) = ((r.right - r.left).max(0) as usize, (r.bottom - r.top).max(0) as usize);
-        let mut mask = GlyphMask { left: r.left, top: r.top, width: 0, height: 0, coverage: Vec::new(), mode, em };
+        let mut mask =
+            GlyphMask { left: r.left, top: r.top, width: 0, height: 0, coverage: Vec::new(), subpixel: Vec::new(), mode, em };
         if w > 0 && h > 0 {
             let mut texture = vec![0u8; w * h * bytes];
             let create: unsafe extern "system" fn(*mut c_void, u32, *const Rect, *mut u8, u32) -> Hresult = analysis.method(4);
@@ -306,11 +314,13 @@ fn rasterize(path: &str, size: f32, glyph: u16, quarter: u8, gasp_v1: bool, hint
             }
             mask.width = w;
             mask.height = h;
-            mask.coverage = if bytes == 1 {
-                texture
+            if bytes == 1 {
+                mask.coverage = texture;
             } else {
-                texture.as_chunks::<3>().0.iter().map(|c| ((c[0] as u32 + c[1] as u32 + c[2] as u32) / 3) as u8).collect()
-            };
+                mask.coverage =
+                    texture.as_chunks::<3>().0.iter().map(|c| ((c[0] as u32 + c[1] as u32 + c[2] as u32) / 3) as u8).collect();
+                mask.subpixel = texture;
+            }
         }
         analysis.release();
         Some(mask)
@@ -358,12 +368,21 @@ fn correcting_table(source: u32, contrast: f32, gamma: f32) -> [u8; 256] {
     table
 }
 
+fn tables() -> &'static [[u8; 256]; 8] {
+    static TABLES: OnceLock<[[u8; 256]; 8]> = OnceLock::new();
+    TABLES.get_or_init(|| std::array::from_fn(|row| correcting_table(((row << 5) | (row << 2) | (row >> 1)) as u32, 1.0, 0.0)))
+}
+
 /// The table for a text colour (straight RGB): chosen by its luminance (SkComputeLuminance), one of eight.
 pub(crate) fn coverage_table(r: u8, g: u8, b: u8) -> &'static [u8; 256] {
-    static TABLES: OnceLock<[[u8; 256]; 8]> = OnceLock::new();
-    let tables = TABLES.get_or_init(|| std::array::from_fn(|row| correcting_table(((row << 5) | (row << 2) | (row >> 1)) as u32, 1.0, 0.0)));
     let lum = (r as u32 * 54 + g as u32 * 183 + b as u32 * 19) >> 8;
-    &tables[(lum >> 5) as usize]
+    &tables()[(lum >> 5) as usize]
+}
+
+/// The table for one channel of a text colour, for subpixel coverage: chosen by that channel's value, one of eight (as
+/// Skia's SkMaskGamma preblend for LCD masks, and the engine's ui_lcd.frag).
+pub(crate) fn channel_table(value: u8) -> &'static [u8; 256] {
+    &tables()[(value >> 5) as usize]
 }
 
 #[cfg(test)]

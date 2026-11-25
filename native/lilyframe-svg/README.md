@@ -39,9 +39,16 @@ text on a path, a site's own fonts (`register_face` exists, no host calls it yet
   the first rasterizer. `LF_SVG_MSAA=0` turns it off.
 - Switches for measuring: `LF_SVG_DWRITE_GRAY=1` (DirectWrite's own grayscale antialiasing instead of ClearType's
   averaged), `LF_SVG_NO_DWRITE=1` (glyphs from their outlines, as on other platforms), `LF_SVG_DWRITE_TRACE=1` (each glyph
-  DirectWrite draws: its mode, size, box and a sum of its bytes), `LF_SVG_DWRITE_MODE=n` (a rendering mode forced). Open:
-  Edge's glyphs in an SVG image show seven grey levels (k/6 of a pixel); none of DirectWrite's modes, ClearType
-  averaged or grayscale, gives them (92.7 % of the text test pixels within 8 at best). Trap: while another process rasterizes the same fonts
+  DirectWrite draws: its mode, size, box and a sum of its bytes), `LF_SVG_DWRITE_MODE=n` (a rendering mode forced),
+  `LF_SVG_DWRITE_GRID=0` (outlines not fitted to the grid, as Skia asks for unhinted text: worse, 91.4 %),
+  `LF_SVG_LCD=1` (subpixel text over white where the picture is clear, see below).
+- What Edge does with an image's text (measured 2026-11-25): the "seven grey levels" are not grey. Drawn straight
+  into the page's opaque layer, an SVG image's text is ClearType, subpixel by subpixel, blended with whatever is
+  behind the image (seven values a channel: DirectWrite's 3x1 texture through Skia's tables, as HTML text); in a layer
+  (`opacity`, `will-change`) it is the ClearType averaged grey drawn here (exact). `LF_SVG_LCD=1` composites each
+  channel through its table, RGB565, over white: the text test files go from 92.7 % to 99.0 % within 8, seven of ten
+  exact. Not done: the picture is rasterized alone on a clear canvas, so the host must draw such text itself over the
+  real backdrop (side-session-notes `svg-texte-images-edge.md`). Trap: while another process rasterizes the same fonts
   (a bench's Edge or LilyFrameDesktop), DirectWrite can hand back a glyph a few levels off (seen on Segoe UI 21 px and
   Arial Bold Italic 18 px); on an idle machine five runs are identical.
 
