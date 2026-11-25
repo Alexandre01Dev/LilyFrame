@@ -69,6 +69,10 @@ uint32_t lfcrypto_call(void *owner, const uint8_t *const *args, const size_t *le
 const uint8_t *lfcrypto_output(size_t index, size_t *length);
 void lfcrypto_done(void);
 uint32_t lfcrypto_fill(uint8_t *bytes, size_t length);
+/* A canvas's pixels as PNG or JPEG (src/image/mod.rs): 0 and the file in lfimage_output, else 1 and "Name:message". */
+uint32_t lfimage_encode(uint32_t kind, const uint8_t *rgba, size_t length, uint32_t width, uint32_t height, double quality, uint32_t base64);
+const uint8_t *lfimage_output(size_t *length);
+void lfimage_done(void);
 
 #define W lilyjs_dom_of(ctx)
 #define FN(name) static JSValue js_##name(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
@@ -623,6 +627,56 @@ fail:
     return JS_EXCEPTION;
 }
 
+/*
+ * __dom.image(kind, pixels, width, height, quality, base64): a canvas's bitmap as an image file (src/image): kind 0 PNG,
+ * 1 JPEG; the pixels a typed array, read in place from its internal slots (nothing of the page runs meanwhile). The
+ * result is [the file as an ArrayBuffer] or, with base64, [its base64]; or the string "Name:message" of the
+ * DOMException to throw. The native side checks that the pixels are width * height * 4 bytes.
+ */
+FN(image)
+{
+    (void)this_val;
+    if (argc < 6)
+        return JS_ThrowTypeError(ctx, "image: kind, pixels, width, height, quality, base64");
+    uint32_t kind = u(ctx, argc, argv, 0), width = u(ctx, argc, argv, 2), height = u(ctx, argc, argv, 3);
+    double quality = 0;
+    if (JS_ToFloat64(ctx, &quality, argv[4]))
+        return JS_EXCEPTION;
+    int in_base64 = JS_ToBool(ctx, argv[5]);
+    size_t offset = 0, length = 0, per = 0, size = 0;
+    JSValue buffer = JS_GetTypedArrayBuffer(ctx, argv[1], &offset, &length, &per);
+    if (JS_IsException(buffer))
+        return JS_EXCEPTION;
+    uint8_t *p = JS_GetArrayBuffer(ctx, &size, buffer);
+    JS_FreeValue(ctx, buffer);
+    if (p == NULL && JS_HasException(ctx))
+        return JS_EXCEPTION; /* detached: its TypeError */
+    if ((p == NULL && length != 0) || offset > size || length > size - offset)
+        return JS_NewString(ctx, "InvalidStateError:The pixels' length is not their buffer's.");
+    uint32_t status = lfimage_encode(kind, p == NULL ? NULL : p + offset, length, width, height, quality, (uint32_t)in_base64);
+    size_t n = 0;
+    const uint8_t *out = lfimage_output(&n);
+    JSValue result;
+    if (status != 0) {
+        result = JS_NewStringLen(ctx, (const char *)out, n);
+    } else {
+        JSValue file = in_base64 ? JS_NewStringLen(ctx, (const char *)out, n) : JS_NewArrayBufferCopy(ctx, out, n);
+        if (JS_IsException(file)) {
+            lfimage_done();
+            return JS_EXCEPTION;
+        }
+        result = JS_NewArray(ctx);
+        if (JS_IsException(result)) {
+            JS_FreeValue(ctx, file);
+        } else if (JS_DefinePropertyValueUint32(ctx, result, 0, file, JS_PROP_C_W_E) < 0) {
+            JS_FreeValue(ctx, result);
+            result = JS_EXCEPTION;
+        }
+    }
+    lfimage_done();
+    return result;
+}
+
 static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("query", 3, js_query),
     JS_CFUNC_DEF("matches", 2, js_matches),
@@ -683,6 +737,7 @@ static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("version", 0, js_version),
     JS_CFUNC_DEF("elements", 3, js_elements),
     JS_CFUNC_DEF("crypto", 1, js_crypto),
+    JS_CFUNC_DEF("image", 6, js_image),
 };
 
 /* Puts __dom on the global object (the DOM's script takes it and deletes it). */

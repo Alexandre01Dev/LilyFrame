@@ -90,3 +90,66 @@ Not yet: an iframe's realm shares the wrappers of the parent's nodes, but brand 
 the other realm's classes) differ from a browser's; WritableStream and the streaming HTML methods; processing
 instructions in the HTML parser (WICG's declarative partial updates); layout reads beyond the box (the core's next
 ABI); a detached node's memory is not given back yet.
+
+## Canvas
+
+A 2D context's bitmap is the bridge's own pixel buffer (`src/dom/js/0864-canvas.js`), straight RGBA as `getImageData`
+gives it; the host is given a bitmap drawn into at the end of a call (`canvas`: host id, width, height, RGBA in base64)
+and shows it in the canvas's box. No second graphics engine: rectangles, image data, other canvases and ImageBitmaps are
+drawn through the current transform (nearest pixel, no antialiasing); paths, text and gradients keep their state and
+draw no pixels. What a script can read back is what it drew.
+
+- `toDataURL(type, quality)`, `toBlob(callback, type, quality)` and `OffscreenCanvas.convertToBlob()` encode natively
+  (`src/image`, no crate): PNG (deflate of its own: LZ77 over hash chains with lazy matching, dynamic, fixed or stored
+  blocks, the smallest; per-row filters chosen as libpng does), and baseline JPEG for `image/jpeg` (4:2:0, Annex K
+  tables scaled by the quality, 0.92 by default, alpha onto black); any other type gives a PNG, as HTML allows. A
+  canvas of no pixels gives `data:,` (`toBlob`: null).
+- `getImageData`, `putImageData` (dirty rectangles, negative sizes, clipping as HTML's algorithm has them),
+  `createImageData` and `ImageData` with read-only attributes; `OffscreenCanvas` and its context, in a page or a worker;
+  `transferControlToOffscreen` (the placeholder canvas shows what the OffscreenCanvas draws, in a worker too, once
+  transferred with `postMessage(o, [o])`); `ImageBitmap`, `createImageBitmap` (canvases, ImageBitmaps, ImageData;
+  crop, resize, flipY) and `transferToImageBitmap`.
+- Taint: an image, SVG image or video of another origin drawn into a bitmap (or a pattern of one, or a canvas or
+  ImageBitmap it tainted) makes `toDataURL`, `toBlob`, `convertToBlob` and `getImageData` throw a `SecurityError`, as in
+  a browser. data: URLs and the page's own origin are clean (a site's files: file: to file:). The host does not say
+  whether an image's CORS check passed, so a `crossorigin` image of another origin taints all the same; resizing a
+  tainted canvas does not clean it. The pixels and the flag live behind WeakMaps, out of the page's reach.
+- Bounds: a bitmap of more than 32767 pixels a side or 2^28 pixels has none (drawing does nothing, `toDataURL` gives
+  `data:,`); an ImageData past that, or that the world's memory refuses, is a `RangeError`; a data: URL is at most
+  500,000,000 characters.
+
+## WebAssembly
+
+Only the V8 bridge has WebAssembly (QuickJS has none, and an interpreter would be a dependency). In the QuickJS
+bridges `WebAssembly` stays absent (`typeof WebAssembly` is `"undefined"`, so feature tests take their fallback), and
+using it throws a `ReferenceError` that says so: "WebAssembly is not defined: this JavaScript engine (QuickJS) has no
+WebAssembly: run the application with the bridge built on V8 ...".
+
+How a host chooses V8 for an application that needs it: the bridge is chosen by the library the host loads, built
+with `cargo build --release --lib --features v8` (`RUSTY_V8_ARCHIVE` may point at a local `rusty_v8.lib` so nothing is
+downloaded; on Windows with `RUSTFLAGS=-C target-feature=+crt-static`). FrogLight takes it from `FROG_JSBRIDGE`
+(`FROG_JSBRIDGE=C:\...\lilyframe_jsbridge_v8.dll`), or from the project's `lilyframe_jsbridge` package when the
+project lists one (a package for an application that needs WebAssembly carries the V8 library); VsCompiled's launcher
+(`vscompiled.ps1 -Js v8`) does that. The C# host loads the library its build copies (`-p:LilyJsBridgeBuilt=<the V8
+build's folder>`).
+
+Under V8 (`src/wasm.js` over V8's own, run in every context: a page's, an iframe's realm, a worker's; `src/wasm.rs`
+reads and changes the module's bytes first):
+
+- `compile`, `instantiate`, `validate`, `Module`, `Instance`, `Memory`, `Table`, `Global`; `compileStreaming` and
+  `instantiateStreaming` over the bridge's `Response` (fetch's or one made by script): type exactly `application/wasm`,
+  status ok, body unused, as the JS API asks; a `Module` passes to a worker or `structuredClone` (the same compiled
+  code, a Module of the receiving realm). `compile` and `instantiate` compile in the call (V8 compiles lazily: about
+  1.3 ms for vscode-oniguruma's 456 KB), so the entry's time budget covers it and nothing waits on V8's threads.
+- The world's limits (`LFJS_MEMORY_MB`; 0 lifts them, as VsCompiled's launcher does): a module of more than
+  `LFJS_WASM_MODULE_MB` (64 MB by default) or a quarter of the world's memory is a `CompileError`; every memory a
+  module defines gets a maximum within the world's limit (a module whose memory limits this reader does not know is
+  refused, never passed on unclamped); every memory counts in the world's memory (V8 counts none of them): one a script
+  makes or a module exports at its size, one a module keeps to itself at its maximum. Making a memory or an instance,
+  or growing a memory from script, without room is a `RangeError`; what modules grow themselves is checked every 20 ms
+  while a script runs: over the limit, the script is stopped (`LFJS_INTERRUPTED`, "out of memory"), and a world over
+  its limit runs nothing more until the host frees it. The same holds for the JS heap (V8's heap limit stops the script
+  instead of ending the process) and ArrayBuffers (an allocator of the world's refuses one past the limit).
+- An endless loop in WebAssembly is stopped by the entry's time budget like any script; a module reaches nothing but
+  its imports; the bridge's natives are reachable from `src/wasm.js` alone.
+- `LFJS_TRACE_WASM=1` prints each compilation and instantiation with its time and its exported memories.

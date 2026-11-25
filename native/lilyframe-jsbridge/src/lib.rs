@@ -6,6 +6,10 @@
 pub mod dom;
 /// Web Crypto's native side (`__dom.crypto`): the system's primitives, the worlds' keys.
 pub mod crypto;
+/// A canvas's pixels as PNG or JPEG (`__dom.image`): toDataURL, toBlob, convertToBlob.
+pub mod image;
+/// What the V8 bridge checks and changes in a WebAssembly module before compiling it (its size, its memories' maximum).
+pub mod wasm;
 
 use std::ffi::{c_char, c_int, c_void};
 
@@ -44,6 +48,7 @@ pub static DOM_SOURCE: &str = concat!(
     include_str!("dom/js/08-range.js"),
     include_str!("dom/js/085-insertion.js"),
     include_str!("dom/js/086-frames.js"),
+    include_str!("dom/js/0864-canvas.js"),
     include_str!("dom/js/0865-workers.js"),
     include_str!("dom/js/087-observable.js"),
     include_str!("dom/js/088-xpath.js"),
@@ -181,7 +186,7 @@ pub unsafe extern "C" fn lfjs_set_budget(js: *mut Lfjs, milliseconds: u32) {
 /// A developer's override of what the host asked for, read from the environment so both hosts have it:
 /// `LFJS_MEMORY_MB` (a world's memory limit, 0 for none) and `LFJS_BUDGET_MS` (an entry's time budget, 0 for none).
 /// A heavy site (VS Code's workbench: 160 MB and 5 s to start) runs with them until a site can say what it needs.
-fn env_number(name: &str) -> Option<usize> {
+pub(crate) fn env_number(name: &str) -> Option<usize> {
     std::env::var(name).ok()?.trim().parse().ok()
 }
 

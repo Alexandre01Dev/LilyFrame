@@ -59,7 +59,14 @@
             : new (R[name] || R.Uint8Array)(buffer, value.byteOffset, value.length);
           break;
         }
-        if (value instanceof Blob || value instanceof DOMException) { out = structuredCloneValue(value); break; }
+        if (value instanceof Blob || value instanceof DOMException || imageDataSlots.has(value) || bitmapSlots.has(value)) { out = structuredCloneValue(value); break; }
+        if (offscreenSlots.has(value)) throw fail('DataCloneError', 'An OffscreenCanvas could not be cloned because it was not transferred.');
+        if (tag === '[object WebAssembly.Module]') {
+          // (one compiled module, a Module object of the receiving realm's: V8 bridge only)
+          if (typeof R.__lily_wasm_adopt !== 'function') throw fail('DataCloneError', 'A WebAssembly.Module could not be cloned.');
+          out = R.__lily_wasm_adopt(value);
+          break;
+        }
         if (tag !== '[object Object]') throw fail('DataCloneError', `${tag} could not be cloned.`);
         out = new R.Object();
         memory.set(value, out);
@@ -77,6 +84,9 @@
     // (A port passes as itself; an ArrayBuffer is copied into the receiving realm all the same: realms cannot share one.)
     for (const t of list || []) {
       if (t instanceof MessagePort) { memory.set(t, t); ports.push(t); portRealm(t, realm); }
+      // An OffscreenCanvas (the placeholder canvas it shows in goes on showing it) and an ImageBitmap move.
+      else if (offscreenSlots.has(t)) memory.set(t, transferOffscreen(t));
+      else if (bitmapSlots.has(t)) memory.set(t, cloneBitmap(t, true));
     }
     return { data: cloneInto(message, realm, memory), ports };
   };
@@ -89,7 +99,8 @@
     'EventTarget', 'ErrorEvent', 'CustomEvent', 'AbortController', 'AbortSignal', 'DOMException', 'XMLHttpRequest',
     'ReadableStream', 'WritableStream', 'TransformStream', 'BroadcastChannel', 'navigator', 'indexedDB', 'caches',
     'TextEncoderStream', 'TextDecoderStream', 'CompressionStream', 'DecompressionStream', 'FormData', 'ImageData',
-    'OffscreenCanvas', 'WebSocket', 'requestAnimationFrame', 'cancelAnimationFrame'];
+    'OffscreenCanvas', 'OffscreenCanvasRenderingContext2D', 'ImageBitmap', 'createImageBitmap', 'CanvasGradient', 'CanvasPattern',
+    'Path2D', 'TextMetrics', 'WebSocket', 'requestAnimationFrame', 'cancelAnimationFrame'];
 
   // A script's text by its address: a blob: URL's own bytes, a file of the site through the host.
   function workerScriptText(href) {

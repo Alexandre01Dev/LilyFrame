@@ -17,6 +17,8 @@ struct HostState {
     laid_out: std::collections::HashMap<&'static str, Laid>,
     /// Where the window (`null`) and each box are scrolled, as the host has them.
     scrolled: std::collections::HashMap<String, (f64, f64)>,
+    /// What the host was given to show in canvases ('canvas': host id, width, height, RGBA in base64).
+    canvases: Vec<String>,
 }
 
 /// An element of the page laid out: its border box in the document, the box around it that scrolls it, how far it
@@ -50,6 +52,10 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         "console" => {
             state.console.push(arg.to_string());
             None
+        }
+        "canvas" => {
+            state.canvases.push(arg.to_string());
+            Some("1".to_string())
         }
         "box" if state.laid_out.contains_key(arg) => {
             let ([x, y, w, h], _) = state.shown(arg).unwrap();
@@ -95,9 +101,14 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
 
 impl World {
     fn new() -> World {
+        World::with_memory(64 << 20)
+    }
+
+    /// A world of this memory limit (bytes).
+    fn with_memory(limit: usize) -> World {
         let mut state = Box::new(HostState::default());
         let user = (&mut *state) as *mut HostState as *mut c_void;
-        let js = unsafe { lfjs_new(Some(host), user, 64 << 20, 1 << 20, LFJS_DOM) };
+        let js = unsafe { lfjs_new(Some(host), user, limit, 1 << 20, LFJS_DOM) };
         assert!(!js.is_null(), "the DOM did not start");
         unsafe { lfjs_set_budget(js, 2000) };
         World { js, host: state }
@@ -1074,3 +1085,7 @@ fn a_worker_and_an_iframe_get_the_systems_randomness() {
         assert_eq!(r, format!("[{},true,true]", !frame_scripts), "frameScripts {frame_scripts}");
     }
 }
+
+// Canvas (toDataURL, toBlob, ImageData, OffscreenCanvas, ImageBitmap, taint, bounds) and WebAssembly.
+#[path = "tests_media.rs"]
+mod media;

@@ -13,7 +13,10 @@
   const N = realmMain ? Object.create(globalThis.__dom, { main: { value: () => realmMain } }) : globalThis.__dom;
   const host = globalThis.__lily_host;
   const evalScript = globalThis.__lily_eval;
-  for (const k of ['__dom', '__lily_host', '__lily_eval', '__lily_realm_main', '__lily_realm_parent', '__lily_new_realm', '__lily_new_worker_realm']) delete globalThis[k];
+  // A WebAssembly.Module of this realm sharing another's compiled code (structuredClone, postMessage): V8's bridge only.
+  const wasmAdopt = globalThis.__lily_wasm_adopt;
+  for (const k of ['__dom', '__lily_host', '__lily_eval', '__lily_realm_main', '__lily_realm_parent', '__lily_new_realm', '__lily_new_worker_realm',
+    '__lily_wasm_adopt']) delete globalThis[k];
   const G = globalThis;
   // queueMicrotask, the web's: quickjs-ng has it; Bellard's QuickJS and V8 leave it to their embedder. An exception in
   // the callback is reported as the window's error (reportError), as a browser does.

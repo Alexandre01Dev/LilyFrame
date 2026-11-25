@@ -253,6 +253,14 @@
         }
         if (value instanceof Blob) { out = value.slice(0, value.size, value.type); if (value instanceof File) out = new File([out], value.name, { type: value.type, lastModified: value.lastModified }); break; }
         if (value instanceof DOMException) { out = new DOMException(value.message, value.name); break; }
+        if (imageDataSlots.has(value)) { const d = imageDataSlots.get(value); out = newImageData(d.width, d.height, 'structuredClone', d.data.slice()); break; }
+        if (bitmapSlots.has(value)) { out = cloneBitmap(value, false); break; }
+        if (offscreenSlots.has(value)) throw fail('DataCloneError', 'An OffscreenCanvas could not be cloned because it was not transferred.');
+        if (tag === '[object WebAssembly.Module]') {
+          if (!wasmAdopt) throw fail('DataCloneError', 'A WebAssembly.Module could not be cloned.');
+          out = wasmAdopt(value);
+          break;
+        }
         if (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null && !(tag === '[object Object]')) throw fail('DataCloneError', `${tag} could not be cloned.`);
         if (tag !== '[object Object]') throw fail('DataCloneError', `${tag} could not be cloned.`);
         out = {};
