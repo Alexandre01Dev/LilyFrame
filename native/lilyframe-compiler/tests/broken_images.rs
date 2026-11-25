@@ -1,0 +1,105 @@
+//! An image with no file Edge shows (no src, an empty one, one this host does not reach) as Blink renders a broken image
+//! (core/html/html_image_fallback_helper.cc, Edge 158 measured): with a width and a height (or a ratio and one of them)
+//! and no alt, a replaced box of that size; otherwise an inline box, empty when it represents nothing, else the broken
+//! image icon and its alt. A lazy one stays a waiting image. The C# host's BrokenImageTests.
+use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
+use lilyframe_compiler::node::NodeId;
+use lilyframe_compiler::ui::{UiDisplay, UiLength, UiLengthUnit};
+use std::rc::Rc;
+
+fn page(body: &str, doctype: bool) -> CompiledPage {
+    let html = format!("{}<html><head><style>body {{ font: 16px Arial }}</style></head><body>{body}</body></html>", if doctype { "<!DOCTYPE html>" } else { "" });
+    compile(
+        &html,
+        CompileOptions {
+            viewport_width: 1000.0,
+            viewport_height: 800.0,
+            best_effort: true,
+            // A site's files: anything but the network.
+            resolve_image: Some(Rc::new(|src: &str| (!src.starts_with("http")).then(|| format!("C:/site/{src}")))),
+            ..CompileOptions::default()
+        },
+    )
+}
+
+fn named(p: &CompiledPage, id: &str) -> NodeId {
+    p.tree.descendants_and_self(p.root.unwrap()).into_iter().find(|&n| p.tree[n].name.as_deref() == Some(id)).unwrap_or_else(|| panic!("no #{id}"))
+}
+
+/// An image as compiled: its display, whether it is a replaced box (its natural size), its width and height, its children
+/// (texts in quotes, else names).
+fn image(p: &CompiledPage, id: &str) -> (UiDisplay, Option<(f64, f64)>, UiLength, UiLength, String) {
+    let n = &p.tree[named(p, id)];
+    let kids = n
+        .children
+        .iter()
+        .map(|&c| p.tree[c].text.as_ref().map(|t| format!("{t:?}")).unwrap_or_else(|| p.tree[c].name.clone().unwrap_or_default()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    (n.style.display, n.natural.as_deref().copied(), n.style.width, n.style.height, kids)
+}
+
+#[test]
+fn a_broken_image_with_both_sizes_and_no_alt_is_a_replaced_box_of_that_size() {
+    for body in [r#"<img id="i" src="" width="250" height="115">"#, r#"<img id="i" width="250" height="115">"#, r#"<img id="i" src="" alt="" width="250" height="115">"#]
+    {
+        let p = page(body, true);
+        let (display, natural, width, height, kids) = image(&p, "i");
+        assert_eq!((display, natural, kids.as_str()), (UiDisplay::InlineBlock, Some((250.0, 115.0)), ""), "{body}");
+        assert_eq!((width, height), (UiLength::Points(250.0), UiLength::Points(115.0)));
+    }
+    // height: auto and both attributes: their ratio and the width (Edge 250 by 115).
+    let p = page(r#"<img id="i" src="" width="250" height="115" style="height: auto">"#, true);
+    assert_eq!(image(&p, "i").1, Some((250.0, 115.0)));
+}
+
+#[test]
+fn a_broken_image_with_one_size_represents_nothing_and_loses_it() {
+    // Edge: 0 by 0, on a line of its own height (an empty atomic box).
+    for body in [r#"<img id="i" src="" width="250">"#, r#"<img id="i" src="" height="115">"#, r#"<img id="i" src="">"#] {
+        let p = page(body, true);
+        let (display, natural, width, height, kids) = image(&p, "i");
+        assert_eq!((display, natural, kids.as_str()), (UiDisplay::InlineBlock, None, ""), "{body}");
+        assert_eq!((width.unit, height.unit), (UiLengthUnit::Auto, UiLengthUnit::Auto), "{body}");
+    }
+    // In quirks mode one size stands for both: a replaced box.
+    let p = page(r#"<img id="i" src="" width="250">"#, false);
+    assert!(image(&p, "i").4.is_empty());
+    assert_eq!(image(&p, "i").1, None);
+    assert_eq!(image(&p, "i").2, UiLength::Points(250.0));
+}
+
+#[test]
+fn a_broken_image_with_an_alt_shows_the_icon_and_the_text_inline() {
+    // Edge: 79.1 by 18, the icon's 16 px and "Some alt", whatever its width and height.
+    for body in [
+        r#"<img id="i" src="" alt="Some alt" width="250" height="115">"#,
+        r#"<img id="i" src="" alt="Some alt">"#,
+        r#"<img id="i" src="https://example.com/x.png" alt="Some   alt">"#,
+        r#"<img id="i" title="Some alt">"#,
+    ] {
+        let p = page(body, true);
+        let (display, natural, width, height, kids) = image(&p, "i");
+        assert_eq!((display, natural, kids.as_str()), (UiDisplay::Inline, None, r##"#broken-image-icon "Some alt""##), "{body}");
+        assert_eq!((width.unit, height.unit), (UiLengthUnit::Auto, UiLengthUnit::Auto), "{body}");
+    }
+    // A src and no alt: the icon alone.
+    let p = page(r#"<img id="i" src="https://example.com/x.png">"#, true);
+    assert_eq!(image(&p, "i").4, "#broken-image-icon");
+    // Not inline: its own size kept (Wikipedia's wordmark, display: block, 120 by 20 in Edge).
+    let p = page(r#"<img id="i" src="" alt="Wikipedia" style="display: block; width: 7.5em; height: 1.25em">"#, true);
+    let (display, natural, width, height, kids) = image(&p, "i");
+    assert_eq!((display, natural, kids.as_str()), (UiDisplay::Block, None, r##"#broken-image-icon "Wikipedia""##));
+    assert_eq!((width, height), (UiLength::Points(120.0), UiLength::Points(20.0)));
+}
+
+#[test]
+fn an_image_with_a_file_or_a_lazy_one_stays_an_image() {
+    let p = page(r#"<img id="i" src="x.png" alt="Some alt" width="250" height="115">"#, true);
+    assert_eq!(image(&p, "i").1, Some((250.0, 115.0)));
+    assert!(image(&p, "i").4.is_empty());
+    // A lazy one below the first screen is never broken in Edge: its attributes' size (big-wikipedia-ja-earth).
+    let p = page(r#"<img id="i" src="" loading="lazy" alt="海" width="120" height="80">"#, true);
+    assert_eq!(image(&p, "i").1, Some((120.0, 80.0)));
+    assert!(image(&p, "i").4.is_empty());
+}
