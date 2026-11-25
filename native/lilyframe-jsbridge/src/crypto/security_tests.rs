@@ -342,7 +342,9 @@ fn mutate_jwk(rng: &mut Rng, valid: &[u8]) -> Vec<u8> {
             }
             5 => {
                 if let json::Value::String(s) = &mut members[i].1 {
-                    let at = rng.below(s.len() + 1);
+                    // (at a character's boundary: an earlier insertion may be two bytes long)
+                    let boundaries: Vec<usize> = s.char_indices().map(|(i, _)| i).chain([s.len()]).collect();
+                    let at = boundaries[rng.below(boundaries.len())];
                     s.insert(at, ['=', '+', '/', ' ', '!', '\u{e9}'][rng.below(6)]);
                 }
             }
@@ -390,6 +392,7 @@ fn malformed_imports_of_every_format_are_refused_without_a_panic() {
     let mut rng = Rng::new(1);
     let iterations: usize = std::env::var("LFCRYPTO_FUZZ").ok().and_then(|s| s.parse().ok()).unwrap_or(20_000);
     let (mut accepted, mut refused) = (0usize, std::collections::BTreeMap::<&str, usize>::new());
+    let mut accepted_by = std::collections::BTreeMap::<String, usize>::new();
     let fuzz_owner = owner();
     for i in 0..iterations {
         let (format, p, valid) = &seeds[i % seeds.len()];
@@ -397,7 +400,23 @@ fn malformed_imports_of_every_format_are_refused_without_a_panic() {
         let result = std::panic::catch_unwind(|| call(fuzz_owner, &[b"import", p.as_bytes(), &input]));
         match result {
             Err(_) => panic!("a panic importing {format} ({p}): {}", to_hex(&input)),
-            Ok(Ok(_)) => accepted += 1,
+            Ok(Ok(out)) => {
+                accepted += 1;
+                let kind = format!("{format} {}", p.split(r#""name":""#).nth(1).and_then(|r| r.split('"').next()).unwrap_or("?"));
+                // An RSA private key still taken: only its d may differ (the system signs by the CRT and checks the rest).
+                if format == "pkcs8" && kind.contains("RSA") {
+                    let h = handle_of(&out[0]);
+                    let again = Rsa::from_pkcs8(&ok(fuzz_owner, &[b"export", format!(r#"{{"format":"pkcs8","key":{h}}}"#).as_bytes()])[0]).unwrap();
+                    let original = Rsa::from_pkcs8(valid).unwrap();
+                    for (a, b) in [(&again.n, &original.n), (&again.e, &original.e), (&again.p, &original.p), (&again.q, &original.q), (&again.dp, &original.dp), (&again.dq, &original.dq), (&again.qi, &original.qi)] {
+                        assert_eq!(a, b, "an RSA private key whose numbers disagree was taken");
+                    }
+                    if again.d != original.d {
+                        *accepted_by.entry("pkcs8 RSA, d changed".into()).or_default() += 1;
+                    }
+                }
+                *accepted_by.entry(kind).or_default() += 1;
+            }
             Ok(Err((name, _))) => {
                 assert!(matches!(name, "DataError" | "NotSupportedError" | "SyntaxError"), "{name} importing {format}");
                 *refused.entry(name).or_default() += 1;
@@ -408,7 +427,7 @@ fn malformed_imports_of_every_format_are_refused_without_a_panic() {
         }
     }
     release_world(fuzz_owner);
-    eprintln!("{iterations} malformed imports: {accepted} still valid keys (a change that kept them valid), refused {refused:?}");
+    eprintln!("{iterations} malformed imports: {accepted} still valid keys (a change that kept them valid: {accepted_by:?}), refused {refused:?}");
     // The readers themselves, on bytes alone.
     for _ in 0..50_000 {
         let n = rng.below(120);
@@ -603,4 +622,89 @@ fn no_error_message_holds_a_key_or_a_plaintext() {
     for s in ["SECRET-KEY-BYTES", "SECRET-PLAINTEXT", "U0VDUkVULUtFWS1CWVRFUw"] {
         assert!(!r.contains(s), "{r}");
     }
+}
+
+#[test]
+fn every_operation_refuses_garbage_parameters_without_a_panic() {
+    let o = owner();
+    let aes_key = aes(o, "AES-GCM", &[1; 16], r#"["encrypt","decrypt","wrapKey","unwrapKey"]"#);
+    let hmac_key = import(o, "raw", r#"{"name":"HMAC","hash":"SHA-1"}"#, true, r#"["sign","verify"]"#, &[2; 20]);
+    let (ec_public, ec_private) =
+        pair_handles(&ok(o, &[b"generate", br#"{"alg":{"name":"ECDH","namedCurve":"P-256"},"extractable":true,"usages":["deriveBits","deriveKey"]}"#])[0]);
+    let handles = [aes_key.as_str(), hmac_key.as_str(), ec_public.as_str(), ec_private.as_str(), "0", "4294967295", "-1", "1.5", "\"7\"", "null"];
+    let ops = ["random", "uuid", "digest", "generate", "import", "export", "encrypt", "decrypt", "sign", "verify", "deriveBits", "deriveKey", "wrap",
+        "unwrap", "release", "clone", "seal", "unseal", "", "nonsense"];
+    let names = ["AES-GCM", "AES-CBC", "AES-CTR", "HMAC", "PBKDF2", "HKDF", "ECDSA", "ECDH", "RSASSA-PKCS1-v1_5", "RSA-PSS", "RSA-OAEP", "aes-gcm", "X"];
+    let mut rng = Rng::new(2);
+    let mut value = |rng: &mut Rng| -> String {
+        match rng.below(9) {
+            0 => (rng.next() % 300).to_string(),
+            1 => ["0", "7", "8", "64", "96", "128", "129", "256", "512", "1024", "4096", "-3", "1e400", "0.5"][rng.below(14)].to_string(),
+            2 => format!("\"{}\"", ["SHA-1", "SHA-256", "SHA-512", "MD5", "P-256", "P-521", "P-192", "raw", "jwk", "spki", "pkcs8", ""][rng.below(12)]),
+            3 => "true".into(),
+            4 => "null".into(),
+            5 => format!("[{}]", ["\"encrypt\"", "\"sign\"", "\"deriveBits\"", "\"wrapKey\"", "\"fly\"", "3"][..rng.below(7).min(6)].join(",")),
+            6 => format!("\"{}\"", names[rng.below(names.len())]),
+            7 => handles[rng.below(handles.len())].to_string(),
+            _ => "{}".into(),
+        }
+    };
+    let members = ["name", "hash", "length", "tagLength", "saltLength", "iterations", "namedCurve", "modulusLength", "public", "key", "wrappingKey",
+        "unwrappingKey", "format", "extractable", "usages"];
+    let mut object = |rng: &mut Rng, depth: usize| -> String {
+        let mut parts = Vec::new();
+        for _ in 0..rng.below(8) {
+            let k = members[rng.below(members.len())];
+            parts.push(format!("\"{k}\":{}", value(rng)));
+        }
+        if depth > 0 {
+            for k in ["alg", "derived", "unwrapped"] {
+                if rng.below(3) != 0 {
+                    let mut inner = Vec::new();
+                    inner.push(format!("\"name\":\"{}\"", names[rng.below(names.len())]));
+                    for _ in 0..rng.below(5) {
+                        inner.push(format!("\"{}\":{}", members[rng.below(8)], value(rng)));
+                    }
+                    let nested = if k == "alg" { inner.join(",") } else { format!("\"alg\":{{{}}}", inner.join(",")) };
+                    parts.push(format!("\"{k}\":{{{nested}}}"));
+                }
+            }
+        }
+        format!("{{{}}}", parts.join(","))
+    };
+    let iterations: usize = std::env::var("LFCRYPTO_FUZZ").ok().and_then(|s| s.parse().ok()).unwrap_or(20_000);
+    let mut outcomes = std::collections::BTreeMap::<&str, usize>::new();
+    for _ in 0..iterations {
+        let op = ops[rng.below(ops.len())];
+        let garbage = rng.below(30);
+        let params = if rng.below(10) == 0 { String::from_utf8_lossy(&rng.bytes(garbage)).into_owned() } else { object(&mut rng, 1) };
+        let args: Vec<Vec<u8>> = (0..rng.below(4)).map(|_| { let n = [0, 1, 12, 16, 32, 65, 200][rng.below(7)]; rng.bytes(n) }).collect();
+        let mut list: Vec<&[u8]> = vec![op.as_bytes(), params.as_bytes()];
+        list.extend(args.iter().map(|a| a.as_slice()));
+        match std::panic::catch_unwind(|| call(o, &list)) {
+            Err(_) => panic!("a panic: {op} {params}"),
+            Ok(Ok(_)) => *outcomes.entry("ok").or_default() += 1,
+            Ok(Err((name, _))) => {
+                assert!(
+                    matches!(name, "DataError" | "OperationError" | "NotSupportedError" | "InvalidAccessError" | "SyntaxError" | "TypeError" | "QuotaExceededError"),
+                    "{name}: {op} {params}"
+                );
+                *outcomes.entry(name).or_default() += 1;
+            }
+        }
+    }
+    eprintln!("{iterations} calls with garbage parameters: {outcomes:?}");
+    release_world(o);
+}
+
+#[test]
+fn an_rsa_key_and_a_parsed_jwk_are_wiped_when_dropped() {
+    let rsa = Rsa::from_pkcs1(&Rsa { n: vec![9; 128], e: vec![1, 0, 1], d: vec![3; 128], p: vec![5; 64], q: vec![6; 64], dp: vec![7; 64], dq: vec![8; 64], qi: vec![4; 64] }.pkcs1(), true).unwrap();
+    let before = WIPED_BYTES.with(|c| c.get());
+    drop(rsa);
+    assert!(WIPED_BYTES.with(|c| c.get()) - before >= 128 + 3 + 128 + 5 * 64);
+    let jwk = Jwk::parse(br#"{"kty":"oct","k":"U0VDUkVUU0VDUkVUU0VDUkVU"}"#).unwrap();
+    let before = WIPED_BYTES.with(|c| c.get());
+    drop(jwk);
+    assert!(WIPED_BYTES.with(|c| c.get()) - before >= 24 + 3 + 3 + 1);
 }

@@ -761,7 +761,7 @@ fn generate(owner: usize, p: &Value, public_exponent: &[u8]) -> Result<String> {
                 return Err(operation_error("The public exponent cannot be zero."));
             }
             let rsa = os::rsa_generate(bits, &e)?;
-            let public = Rsa { n: rsa.n.clone(), e: rsa.e.clone(), ..Rsa::default() };
+            let public = Rsa::public(rsa.n.clone(), rsa.e.clone());
             return pair(owner, alg, None, Some(hash), extractable, Secret(public.pkcs1()), public_usages, Secret(rsa.pkcs1()), private_usages);
         }
         Alg::Pbkdf2 | Alg::Hkdf => return Err(not_supported("This algorithm does not generate keys.")),
@@ -829,6 +829,29 @@ fn base64url_decode(s: &str) -> Result<Secret> {
     Ok(out)
 }
 
+/// A JWK member's value as export writes it.
+enum JwkValue {
+    Text(String),
+    B64(Secret),
+}
+
+impl From<Vec<u8>> for Secret {
+    fn from(v: Vec<u8>) -> Secret {
+        Secret(v)
+    }
+}
+
+/// Base64url without padding, appended (the buffer reserved by the caller: no copy left behind by a reallocation).
+fn base64url_into(out: &mut Vec<u8>, b: &[u8]) {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    for chunk in b.chunks(3) {
+        let v = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+        for i in 0..chunk.len() + 1 {
+            out.push(T[(v >> (18 - 6 * i) & 63) as usize]);
+        }
+    }
+}
+
 pub fn base64url_encode(b: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::with_capacity(b.len().div_ceil(3) * 4);
@@ -842,9 +865,16 @@ pub fn base64url_encode(b: &[u8]) -> String {
     out
 }
 
-/// A JWK as importKey reads it: an object, and the checks every algorithm makes (use, key_ops, ext).
+/// A JWK as importKey reads it: an object, and the checks every algorithm makes (use, key_ops, ext). Its strings (k,
+/// d, p...) are wiped when it is dropped.
 struct Jwk {
     v: Value,
+}
+
+impl Drop for Jwk {
+    fn drop(&mut self) {
+        json::wipe_value(&mut self.v);
+    }
 }
 
 impl Jwk {
@@ -1147,7 +1177,7 @@ fn import_rsa(key: &mut Key, p: &Value, format: &str, data: &[u8]) -> Result<()>
             };
             jwk.alg(&expected)?;
             jwk.common(key.usages, if key.alg == Alg::RsaOaep { "enc" } else { "sig" }, key.extractable)?;
-            let mut rsa = Rsa { n: der::trim(&jwk.required("n")?), e: der::trim(&jwk.required("e")?), ..Rsa::default() };
+            let mut rsa = Rsa::public(der::trim(&jwk.required("n")?), der::trim(&jwk.required("e")?));
             if private {
                 if jwk.v.get("oth").is_some() {
                     return Err(not_supported("RSA keys of more than two primes are not supported."));
@@ -1170,10 +1200,21 @@ fn import_rsa(key: &mut Key, p: &Value, format: &str, data: &[u8]) -> Result<()>
         _ => return Err(not_supported("RSA keys are imported from spki, pkcs8 or jwk.")),
     };
     os::rsa_check(&rsa)?;
+    if rsa.is_private() {
+        // Besides the backend's own check (CNG: its CRT numbers computed again from e, n, p, q and compared): a signature
+        // made with the key and verified with its public half (the system signs and verifies). d is not checked (the
+        // systems sign by the CRT, and two valid d exist); it is exported as given.
+        let digest = [0x5au8; 32];
+        let public = Rsa::public(rsa.n.clone(), rsa.e.clone());
+        let agrees = os::rsa_sign(Hash::Sha256, None, &digest, &rsa)
+            .and_then(|signature| os::rsa_verify(Hash::Sha256, None, &digest, &public, &signature))
+            .unwrap_or(false);
+        if !agrees {
+            return Err(data_error("The RSA private key's numbers do not agree."));
+        }
+    }
     key.kind = if rsa.is_private() { Kind::Private } else { Kind::Public };
     key.material = Secret(rsa.pkcs1());
-    let rsa = Secret(rsa.d); // the private exponent's copy, wiped
-    drop(rsa);
     Ok(())
 }
 
@@ -1188,17 +1229,37 @@ fn export(key: &Key, format: &str) -> Result<Secret> {
     }
     let not_for = || Err(not_supported("The key cannot be exported in this format."));
     let wrong_type = || Err(access_error("The key's type cannot be exported in this format."));
-    let jwk = |members: Vec<(&str, String)>| -> Secret {
-        // Members in lexicographic order, as a WebIDL dictionary comes out.
-        let mut all: Vec<(&str, String)> = members;
-        all.push(("ext", key.extractable.to_string()));
+    // Members in lexicographic order, as a WebIDL dictionary comes out; written straight into a buffer wiped when
+    // dropped (a member's value: a JSON text, or B64 and the bytes it encodes).
+    let jwk = |members: Vec<(&str, JwkValue)>| -> Secret {
+        let mut all = members;
+        all.push(("ext", JwkValue::Text(key.extractable.to_string())));
         let ops: Vec<String> = USAGES.iter().filter(|(b, _)| key.usages & b != 0).map(|(_, n)| json::quote(n)).collect();
-        all.push(("key_ops", format!("[{}]", ops.join(","))));
+        all.push(("key_ops", JwkValue::Text(format!("[{}]", ops.join(",")))));
         all.sort_by(|a, b| a.0.cmp(b.0));
-        let body: Vec<String> = all.iter().map(|(k, v)| format!("{}:{}", json::quote(k), v)).collect();
-        Secret(format!("{{{}}}", body.join(",")).into_bytes())
+        let size: usize = all.iter().map(|(k, v)| k.len() + 4 + match v { JwkValue::Text(t) => t.len(), JwkValue::B64(b) => b.len() * 4 / 3 + 6 }).sum();
+        let mut out = Secret(Vec::with_capacity(size + 2));
+        out.0.push(b'{');
+        for (i, (k, v)) in all.iter().enumerate() {
+            if i > 0 {
+                out.0.push(b',');
+            }
+            out.0.extend_from_slice(json::quote(k).as_bytes());
+            out.0.push(b':');
+            match v {
+                JwkValue::Text(t) => out.0.extend_from_slice(t.as_bytes()),
+                JwkValue::B64(b) => {
+                    out.0.push(b'"');
+                    base64url_into(&mut out.0, b);
+                    out.0.push(b'"');
+                }
+            }
+        }
+        out.0.push(b'}');
+        out
     };
-    let b64 = |b: &[u8]| json::quote(&base64url_encode(b));
+    let b64 = |b: &[u8]| JwkValue::B64(b.to_vec().into());
+    let text = |s: &str| JwkValue::Text(json::quote(s));
     match key.alg {
         Alg::AesCtr | Alg::AesCbc | Alg::AesGcm | Alg::Hmac => match format {
             "raw" => Ok(key.material.clone()),
@@ -1208,7 +1269,7 @@ fn export(key: &Key, format: &str) -> Result<Secret> {
                 } else {
                     format!("A{}{}", key.bits, &key.alg.name()[4..])
                 };
-                Ok(jwk(vec![("alg", json::quote(&alg)), ("k", b64(&key.material)), ("kty", json::quote("oct"))]))
+                Ok(jwk(vec![("alg", text(&alg)), ("k", b64(&key.material)), ("kty", text("oct"))]))
             }
             _ => not_for(),
         },
@@ -1223,8 +1284,8 @@ fn export(key: &Key, format: &str) -> Result<Secret> {
                 ("raw" | "spki" | "pkcs8", _) => wrong_type(),
                 ("jwk", kind) => {
                     let mut m = vec![
-                        ("crv", json::quote(curve.name())),
-                        ("kty", json::quote("EC")),
+                        ("crv", text(curve.name())),
+                        ("kty", text("EC")),
                         ("x", b64(&point[1..1 + size])),
                         ("y", b64(&point[1 + size..])),
                     ];
@@ -1250,15 +1311,13 @@ fn export(key: &Key, format: &str) -> Result<Secret> {
                         _ if hash == Hash::Sha1 => "RSA-OAEP".to_string(),
                         _ => format!("RSA-OAEP-{}", hash.suffix()),
                     };
-                    let mut m = vec![("alg", json::quote(&alg)), ("e", b64(&rsa.e)), ("kty", json::quote("RSA")), ("n", b64(&rsa.n))];
+                    let mut m = vec![("alg", text(&alg)), ("e", b64(&rsa.e)), ("kty", text("RSA")), ("n", b64(&rsa.n))];
                     if kind == Kind::Private {
                         for (name, v) in [("d", &rsa.d), ("p", &rsa.p), ("q", &rsa.q), ("dp", &rsa.dp), ("dq", &rsa.dq), ("qi", &rsa.qi)] {
                             m.push((name, b64(v)));
                         }
                     }
-                    let out = jwk(m);
-                    drop(Secret(rsa.d));
-                    Ok(out)
+                    Ok(jwk(m))
                 }
                 _ => not_for(),
             }
@@ -1342,9 +1401,7 @@ fn cipher(encrypt: bool, p: &Value, key: &Key, data: &[u8], b1: &[u8], b2: &[u8]
             } else if key.kind != Kind::Private {
                 return Err(access_error("RSA-OAEP decrypts with a private key."));
             }
-            let out = os::rsa_oaep(encrypt, hash, b1, &rsa, data);
-            drop(Secret(rsa.d));
-            out
+            os::rsa_oaep(encrypt, hash, b1, &rsa, data)
         }
         _ => Err(not_supported("The algorithm does not encrypt.")),
     }
@@ -1406,9 +1463,7 @@ fn sign(p: &Value, key: &Key, data: &[u8]) -> Result<Secret> {
             let salt = if key.alg == Alg::RsaPss { Some(pss_salt(p)?) } else { None };
             let digest = os::digest(hash, data)?;
             let rsa = key.rsa()?;
-            let out = os::rsa_sign(hash, salt, &digest, &rsa);
-            drop(Secret(rsa.d));
-            Ok(Secret(out?))
+            Ok(Secret(os::rsa_sign(hash, salt, &digest, &rsa)?))
         }
         _ => Err(not_supported("The algorithm does not sign.")),
     }

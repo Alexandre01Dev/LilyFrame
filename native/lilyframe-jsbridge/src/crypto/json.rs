@@ -184,7 +184,13 @@ impl Parser<'_> {
 
     fn string(&mut self) -> Result<String> {
         self.i += 1; // the opening quote
-        let mut out: Vec<u8> = Vec::new();
+        // As long as the literal at most (escapes only shorten it): no reallocation leaves a copy of a secret member
+        // behind.
+        let mut end = self.i;
+        while end < self.s.len() && self.s[end] != b'"' {
+            end += if self.s[end] == b'\\' { 2 } else { 1 };
+        }
+        let mut out: Vec<u8> = Vec::with_capacity(end.min(self.s.len()) - self.i + 4);
         loop {
             let b = *self.s.get(self.i).ok_or_else(bad)?;
             self.i += 1;
@@ -228,6 +234,26 @@ impl Parser<'_> {
         }
         String::from_utf8(out).map_err(|_| bad())
     }
+}
+
+/// Zeros over every string of a value (a JWK's secret members), keys included.
+pub fn wipe_value(v: &mut Value) {
+    match v {
+        Value::String(s) => wipe_string(s),
+        Value::Array(items) => items.iter_mut().for_each(wipe_value),
+        Value::Object(members) => {
+            for (k, v) in members.iter_mut() {
+                wipe_string(k);
+                wipe_value(v);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn wipe_string(s: &mut String) {
+    // SAFETY: zeros are valid UTF-8.
+    super::wipe(unsafe { s.as_bytes_mut() });
 }
 
 /// A JSON string literal.

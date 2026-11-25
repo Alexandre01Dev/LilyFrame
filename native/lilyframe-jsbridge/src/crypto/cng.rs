@@ -535,18 +535,19 @@ pub fn ecdh(curve: Curve, private: &[u8], public: &[u8]) -> Result<Secret> {
 // ---- RSA: PKCS #1 numbers in and out, BCRYPT_RSAKEY_BLOB inside. ----
 
 const RSA_PUBLIC_MAGIC: u32 = 0x3141_5352; // RSA1
+const RSA_PRIVATE_MAGIC: u32 = 0x3241_5352; // RSA2
 const RSA_FULL_PRIVATE_MAGIC: u32 = 0x3341_5352; // RSA3
 
-fn padded(v: &[u8], n: usize) -> Vec<u8> {
-    let mut out = vec![0u8; n.saturating_sub(v.len())];
+/// `v` left-padded with zeros to `n` bytes, appended (no temporary copy).
+fn put_padded(out: &mut Vec<u8>, v: &[u8], n: usize) {
+    out.resize(out.len() + n.saturating_sub(v.len()), 0);
     out.extend_from_slice(&v[v.len().saturating_sub(n)..]);
-    out
 }
 
 fn rsa_import(rsa: &Rsa) -> Result<Key> {
     let private = rsa.is_private();
     let (cn, cp, cq) = (rsa.n.len(), rsa.p.len(), rsa.q.len());
-    let mut blob = Secret(Vec::new());
+    let mut blob = Secret(Vec::with_capacity(24 + rsa.e.len() + 2 * cn + 3 * cp + 2 * cq));
     for v in [
         if private { RSA_FULL_PRIVATE_MAGIC } else { RSA_PUBLIC_MAGIC },
         rsa.modulus_bits() as u32,
@@ -564,7 +565,7 @@ fn rsa_import(rsa: &Rsa) -> Result<Key> {
             return Err(data_error("The RSA private key's numbers do not fit its primes."));
         }
         for (v, n) in [(&rsa.p, cp), (&rsa.q, cq), (&rsa.dp, cp), (&rsa.dq, cq), (&rsa.qi, cp), (&rsa.d, cn)] {
-            blob.0.extend_from_slice(&padded(v, n));
+            put_padded(&mut blob.0, v, n);
         }
     }
     let kind = wide(if private { "RSAFULLPRIVATEBLOB" } else { "RSAPUBLICBLOB" });
@@ -576,8 +577,52 @@ fn rsa_import(rsa: &Rsa) -> Result<Key> {
     Ok(Key::new(h))
 }
 
+/// An RSA key the system takes. A private key's other numbers are computed by CNG from e, n, p and q (an
+/// RSAPRIVATEBLOB, exported again whole) and must be the ones given: CNG would take a full blob whose numbers disagree
+/// and sign right all the same (it checks its CRT result and computes again without it).
 pub fn rsa_check(rsa: &Rsa) -> Result<()> {
-    rsa_import(rsa).map(drop)
+    if !rsa.is_private() {
+        return rsa_import(rsa).map(drop);
+    }
+    let (cn, cp, cq) = (rsa.n.len(), rsa.p.len(), rsa.q.len());
+    let mut blob = Secret(Vec::with_capacity(24 + rsa.e.len() + cn + cp + cq));
+    for v in [RSA_PRIVATE_MAGIC, rsa.modulus_bits() as u32, rsa.e.len() as u32, cn as u32, cp as u32, cq as u32] {
+        blob.0.extend_from_slice(&v.to_le_bytes());
+    }
+    for v in [&rsa.e, &rsa.n, &rsa.p, &rsa.q] {
+        blob.0.extend_from_slice(v);
+    }
+    let kind = wide("RSAPRIVATEBLOB");
+    let mut h: Handle = null_mut();
+    let status = unsafe { BCryptImportKeyPair(RSA.get()?, null_mut(), kind.as_ptr(), &mut h, blob.as_ptr(), len32(blob.len())?, 0) };
+    if status < 0 {
+        return Err(data_error("The RSA key is not valid."));
+    }
+    let key = Key::new(h);
+    let computed = rsa_of_full_blob(&export_blob(&key, "RSAFULLPRIVATEBLOB")?)?;
+    let same = |a: &[u8], b: &[u8]| constant_time_eq(&super::der::trim(a), &super::der::trim(b));
+    // d is not compared: CNG and OpenSSL choose different valid ones (modulo phi(n) or lambda(n)); dp, dq and qi are
+    // the same whichever d.
+    if !(same(&computed.n, &rsa.n) && same(&computed.dp, &rsa.dp) && same(&computed.dq, &rsa.dq) && same(&computed.qi, &rsa.qi)) {
+        return Err(data_error("The RSA private key's numbers do not agree."));
+    }
+    Ok(())
+}
+
+/// The numbers of an RSAFULLPRIVATEBLOB.
+fn rsa_of_full_blob(blob: &[u8]) -> Result<Rsa> {
+    if blob.len() < 24 {
+        return Err(operation_error("The system's RSA blob is too short."));
+    }
+    let field = |i: usize| u32::from_le_bytes([blob[i], blob[i + 1], blob[i + 2], blob[i + 3]]) as usize;
+    let (ce, cn, cp, cq) = (field(8), field(12), field(16), field(20));
+    let mut at = 24;
+    let mut take = |n: usize| -> Result<Vec<u8>> {
+        let v = blob.get(at..at + n).ok_or_else(|| operation_error("The system's RSA blob is too short."))?;
+        at += n;
+        Ok(super::der::trim(v))
+    };
+    Ok(Rsa { e: take(ce)?, n: take(cn)?, p: take(cp)?, q: take(cq)?, dp: take(cp)?, dq: take(cq)?, qi: take(cp)?, d: take(cn)? })
 }
 
 pub fn rsa_generate(bits: u32, e: &[u8]) -> Result<Rsa> {
@@ -591,19 +636,7 @@ pub fn rsa_generate(bits: u32, e: &[u8]) -> Result<Rsa> {
     check(unsafe { BCryptGenerateKeyPair(RSA.get()?, &mut h, bits, 0) }, "BCryptGenerateKeyPair (RSA)")?;
     let key = Key::new(h);
     check(unsafe { BCryptFinalizeKeyPair(key.0, 0) }, "BCryptFinalizeKeyPair (RSA)")?;
-    let blob = export_blob(&key, "RSAFULLPRIVATEBLOB")?;
-    let field = |i: usize| u32::from_le_bytes([blob[i], blob[i + 1], blob[i + 2], blob[i + 3]]) as usize;
-    if blob.len() < 24 {
-        return Err(operation_error("The system's RSA blob is too short."));
-    }
-    let (ce, cn, cp, cq) = (field(8), field(12), field(16), field(20));
-    let mut at = 24;
-    let mut take = |n: usize| -> Result<Vec<u8>> {
-        let v = blob.get(at..at + n).ok_or_else(|| operation_error("The system's RSA blob is too short."))?;
-        at += n;
-        Ok(super::der::trim(v))
-    };
-    Ok(Rsa { e: take(ce)?, n: take(cn)?, p: take(cp)?, q: take(cq)?, dp: take(cp)?, dq: take(cq)?, qi: take(cp)?, d: take(cn)? })
+    rsa_of_full_blob(&export_blob(&key, "RSAFULLPRIVATEBLOB")?)
 }
 
 pub fn rsa_sign(hash: Hash, pss_salt: Option<u32>, digest: &[u8], rsa: &Rsa) -> Result<Vec<u8>> {

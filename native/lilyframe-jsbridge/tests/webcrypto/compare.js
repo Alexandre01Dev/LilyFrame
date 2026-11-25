@@ -194,7 +194,33 @@
         keys.push(e);
       }
     }
-    return { det, keys };
+    // Keys wrapped here (each format, by each wrapping algorithm), for the other runtime to unwrap: the wrapping key's
+    // bytes go along (a test's), and what the unwrapped key must export.
+    const wrapped = [];
+    const ecdsaPair = await subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+    const hmacKey = await subtle.importKey('raw', bytes(32), { name: 'HMAC', hash: 'SHA-384' }, true, ['sign']);
+    const oaep = await subtle.generateKey({ name: 'RSA-OAEP', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['wrapKey', 'unwrapKey']);
+    const oaepPkcs8 = hex(await subtle.exportKey('pkcs8', oaep.privateKey));
+    for (const [format, key, alg, usages] of [['raw', hmacKey, { name: 'HMAC', hash: 'SHA-384' }, ['sign']], ['jwk', hmacKey, { name: 'HMAC', hash: 'SHA-384' }, ['sign']],
+      ['pkcs8', ecdsaPair.privateKey, { name: 'ECDSA', namedCurve: 'P-256' }, ['sign']], ['jwk', ecdsaPair.privateKey, { name: 'ECDSA', namedCurve: 'P-256' }, ['sign']],
+      ['spki', ecdsaPair.publicKey, { name: 'ECDSA', namedCurve: 'P-256' }, ['verify']]]) {
+      const expected = hex(await subtle.exportKey(format === 'jwk' ? (key.type === 'secret' ? 'raw' : 'pkcs8') : format, key));
+      for (const name of ['AES-GCM', 'AES-CBC', 'AES-CTR']) {
+        const raw = bytes(32);
+        const w = await subtle.importKey('raw', raw, name, false, ['wrapKey']);
+        const params = name === 'AES-CBC' ? { name, iv: bytes(16) } : name === 'AES-CTR' ? { name, counter: bytes(16), length: 64 } : { name, iv: bytes(12), additionalData: bytes(5) };
+        const out = await subtle.wrapKey(format, key, w, params);
+        const json = { name };
+        for (const k of ['iv', 'counter', 'additionalData']) if (params[k]) json[k] = hex(params[k]);
+        if (params.length) json.length = params.length;
+        wrapped.push({ format, alg, usages, by: hex(raw), params: json, wrapped: hex(out), expected });
+      }
+      if (format === 'raw') {
+        const out = await subtle.wrapKey(format, key, oaep.publicKey, { name: 'RSA-OAEP' });
+        wrapped.push({ format, alg, usages, by: oaepPkcs8, params: { name: 'RSA-OAEP' }, wrapped: hex(out), expected });
+      }
+    }
+    return { det, keys, wrapped };
   };
 
   // What the other runtime made, checked here: [label, true] for each check that holds.
@@ -247,6 +273,20 @@
             check(`${label} decrypted (jwk key)`, hex(await subtle.decrypt(params, privJ, unhex(out))) === msg);
           }
         }
+      });
+      if (typeof r === 'string') check(`${label}: ${r}`, false);
+    }
+    for (const w of other.wrapped || []) {
+      const label = `unwrap ${w.format} ${w.alg.name} by ${w.params.name}`;
+      const r = await attempt(async () => {
+        const params = { ...w.params };
+        for (const k of ['iv', 'counter', 'additionalData']) if (params[k]) params[k] = unhex(params[k]);
+        const by = params.name === 'RSA-OAEP'
+          ? await subtle.importKey('pkcs8', unhex(w.by), { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['unwrapKey'])
+          : await subtle.importKey('raw', unhex(w.by), params.name, false, ['unwrapKey']);
+        const key = await subtle.unwrapKey(w.format, unhex(w.wrapped), by, params, w.alg, true, w.usages);
+        const format = w.format === 'jwk' ? (key.type === 'secret' ? 'raw' : 'pkcs8') : w.format;
+        check(label, hex(await subtle.exportKey(format, key)) === w.expected);
       });
       if (typeof r === 'string') check(`${label}: ${r}`, false);
     }

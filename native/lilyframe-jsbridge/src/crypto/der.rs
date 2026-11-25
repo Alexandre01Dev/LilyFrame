@@ -266,7 +266,7 @@ pub fn ec_pkcs8_write(curve: Curve, d: &[u8], point: &[u8]) -> Vec<u8> {
     sequence(&[&integer(&[0]), &ec_algorithm(curve), &tlv(TAG_OCTET_STRING, &ec)])
 }
 
-/// An RSA key's numbers (big-endian, no leading zeros); the private ones empty for a public key.
+/// An RSA key's numbers (big-endian, no leading zeros); the private ones empty for a public key. Wiped when dropped.
 #[derive(Clone, Default)]
 pub struct Rsa {
     pub n: Vec<u8>,
@@ -279,12 +279,28 @@ pub struct Rsa {
     pub qi: Vec<u8>,
 }
 
+impl Drop for Rsa {
+    fn drop(&mut self) {
+        for v in [&mut self.n, &mut self.e, &mut self.d, &mut self.p, &mut self.q, &mut self.dp, &mut self.dq, &mut self.qi] {
+            super::wipe(v);
+        }
+    }
+}
+
 pub fn trim(v: &[u8]) -> Vec<u8> {
     let skip = v.iter().take_while(|&&b| b == 0).count();
     v[skip..].to_vec()
 }
 
 impl Rsa {
+    /// A public key of these numbers.
+    pub fn public(n: Vec<u8>, e: Vec<u8>) -> Rsa {
+        let mut k = Rsa::default();
+        k.n = n;
+        k.e = e;
+        k
+    }
+
     pub fn is_private(&self) -> bool {
         !self.d.is_empty()
     }
@@ -374,7 +390,7 @@ impl Rsa {
     }
 
     pub fn spki(&self) -> Vec<u8> {
-        let public = Rsa { n: self.n.clone(), e: self.e.clone(), ..Rsa::default() };
+        let public = Rsa::public(self.n.clone(), self.e.clone());
         sequence(&[&Rsa::algorithm(), &bit_string(&public.pkcs1())])
     }
 
