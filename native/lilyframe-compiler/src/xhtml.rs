@@ -155,7 +155,7 @@ pub fn parse(page: &str) -> Dom {
             element.text = Some(String::new());
         }
         let id = dom.create(element);
-        dom.add(parent, id);
+        dom.add(crate::html::parent_for(&dom, parent), id);
         // An HTML void element left open (<br>, not <br/>) closes itself, as the HTML reader closes it.
         if !self_closing && !(space == XHTML_NAMESPACE && VOID.contains(&local.as_str())) {
             open.push(Open { element: id, name: qualified.to_string(), prefixes: scope });
