@@ -11450,6 +11450,43 @@ fn a_line_is_reordered_by_the_bidi_algorithm() {
     }
 }
 
+/// Text set straight in a block (no inline boxes) is painted where the bidi algorithm puts it, and a right-to-left word
+/// is painted right to left, its last letter leftmost, a mark kept after its letter (HarfBuzz gives a right-to-left
+/// run's glyphs in visual order; Edge 158 draws `<p dir=rtl>abc def</p>` right-aligned, `صحيفة` right to left).
+#[test]
+fn text_in_a_right_to_left_line_is_painted_in_visual_order() {
+    use crate::flex::Direction;
+    use crate::retained::Strut;
+    // The test font with three Hebrew letters 10, 11 and 12 wide and a mark (dagesh) of no advance.
+    let mut glyphs: Vec<(u32, f64)> = vec![(' ' as u32, 4.0)];
+    glyphs.extend(('a'..='z').map(|letter| (letter as u32, 8.0)));
+    glyphs.extend([(0x5BC, 0.0), (0x5D0, 10.0), (0x5D1, 11.0), (0x5D2, 12.0)]);
+    glyphs.sort_unstable_by_key(|&(codepoint, _)| codepoint);
+    let metrics = FontMetrics { pixel_size: 16.0, ascent: 12.0, descent: -4.0, line_gap: 2.0, missing_advance: 0.0 };
+    let hebrew = Arc::new(Font::new(metrics, &glyphs).unwrap());
+    for (rtl, string, expected) in [
+        // "abc def" (52) right-aligned in 300: from 248, Latin left to right.
+        (true, "abc def", vec![('a', 248.0), ('b', 256.0), ('c', 264.0), ('d', 276.0), ('e', 284.0), ('f', 292.0)]),
+        // A Hebrew word after "xy" (and a space of 4) in a left-to-right line: gimel, bet, then alef with its dagesh.
+        (false, "xy אּבג", vec![('x', 0.0), ('y', 8.0), ('ג', 20.0), ('ב', 32.0), ('א', 43.0), ('\u{5BC}', 53.0)]),
+    ] {
+        let (mut document, _) = document();
+        let font = document.add_font(Arc::clone(&hebrew)).unwrap();
+        let mut text = String::new();
+        let mut block = sized(300.0, 100.0);
+        block.layout.display = Display::Block;
+        block.layout.text_direction = if rtl { Direction::Rtl } else { Direction::Ltr };
+        block.strut = Some(Strut { font, style: SET });
+        let leaf = inline_level(text_leaf(Style::default(), font, &mut text, string));
+        apply(&mut document, &[insert(None, block), insert(Some(0), leaf)], &text);
+        // Where each glyph is, left to right (a mirrored line gives its words right to left).
+        let mut glyphs: Vec<(char, f64)> =
+            document.display_list().glyphs.iter().map(|glyph| (glyph.character, glyph.x)).collect();
+        glyphs.sort_by(|a, b| a.1.total_cmp(&b.1));
+        assert_eq!(glyphs, expected, "rtl {rtl}");
+    }
+}
+
 /// An inline box's `unicode-bidi` opens for the bidi algorithm what the explicit characters would (document ABI 41):
 /// in an `rtl` block, `<bdo dir=rtl>abc</bdo> 123` (`isolate-override`, right to left) puts 123 left of the box, as
 /// Edge 158 does in WPT css-overflow `text-overflow-028`; without it, Latin and digits read left to right, "abc" first.
