@@ -758,16 +758,21 @@
       N.setHtmlDocument(copy, d.kind !== 'xml');
       N.setQuirks(copy, N.quirks(id));
     }
-    // Cloning steps (an input's value and checkedness, a script's "already started").
+    // Cloning steps (an input's value and checkedness, a script's "already started"), each node with its copy, in the
+    // recursion's order (a node, its children, then its template's content), from a stack: a subtree nested 3,000 deep
+    // overflowed (audit of 2026-11-25, N4).
     if (cloningHooked()) {
-      const walk = (a, b) => {
+      const stack = [[id, copy]];
+      while (stack.length) {
+        const [a, b] = stack.pop();
         if (N.kind(a) === 1) cloningSteps(a, b);
-        if (!deep) return;
-        for (let x = N.first(a), y = N.first(b); x && y; x = N.next(x), y = N.next(y)) walk(x, y);
+        if (!deep) continue;
+        const next = [];
+        for (let x = N.first(a), y = N.first(b); x && y; x = N.next(x), y = N.next(y)) next.push([x, y]);
         const ta = N.kind(a) === 1 && N.templateContent(a);
-        if (ta) for (let x = N.first(ta), y = N.first(N.templateContent(b)); x && y; x = N.next(x), y = N.next(y)) walk(x, y);
-      };
-      walk(id, copy);
+        if (ta) for (let x = N.first(ta), y = N.first(N.templateContent(b)); x && y; x = N.next(x), y = N.next(y)) next.push([x, y]);
+        for (let k = next.length - 1; k >= 0; k--) stack.push(next[k]);
+      }
     }
     return copy;
   }

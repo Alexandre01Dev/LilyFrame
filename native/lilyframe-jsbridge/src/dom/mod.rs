@@ -662,8 +662,42 @@ impl Dom {
         }
     }
 
-    /// A copy of `id` (and its subtree when `deep`), owned by `owner` (`cloneNode`, `importNode`).
+    /// A copy of `id` (and its subtree when `deep`), owned by `owner` (`cloneNode`, `importNode`). From a stack, each
+    /// node made in the recursion's order (a template's content, then the children): `cloneNode(true)` of a subtree a
+    /// script nested 3,000 deep overflowed a thread of 1 MiB (audit of 2026-11-25, N4).
     pub fn clone_node(&mut self, id: Id, deep: bool, owner: Id) -> Id {
+        let copy = self.clone_one(id, owner);
+        if !deep {
+            return copy;
+        }
+        // What is left to copy: a node, the copy it goes in, the owner of its copy.
+        let mut work: Vec<(Id, Id, Id)> = Vec::new();
+        self.push_clone_children(id, copy, owner, &mut work);
+        while let Some((source, parent, doc)) = work.pop() {
+            let c = self.clone_one(source, doc);
+            self.insert(parent, c, NONE);
+            self.push_clone_children(source, c, doc, &mut work);
+        }
+        copy
+    }
+
+    /// What a deep copy of `source` (made as `copy`) still copies, last first (a stack): its template's content into the
+    /// copy's, then its children into the copy (a document's owned by its copy).
+    fn push_clone_children(&self, source: Id, copy: Id, owner: Id, work: &mut Vec<(Id, Id, Id)>) {
+        let kind = self.nodes[source as usize].kind;
+        let mut items: Vec<(Id, Id, Id)> = Vec::new();
+        if kind == ELEMENT {
+            if let (Some(&from), Some(&to)) = (self.templates.get(&source), self.templates.get(&copy)) {
+                items.extend(self.children(from).map(|k| (k, to, owner)));
+            }
+        }
+        let doc = if kind == DOCUMENT { copy } else { owner };
+        items.extend(self.children(source).map(|k| (k, copy, doc)));
+        work.extend(items.into_iter().rev());
+    }
+
+    /// A copy of `id` alone, owned by `owner`.
+    fn clone_one(&mut self, id: Id, owner: Id) -> Id {
         let n = self.nodes[id as usize];
         let copy = match n.kind {
             ELEMENT => {
@@ -675,15 +709,6 @@ impl Dom {
                 }
                 let attrs = self.attrs(id).to_vec();
                 *self.attrs_mut(c) = attrs;
-                if let (Some(&from), Some(&to)) = (self.templates.get(&id), self.templates.get(&c)) {
-                    if deep {
-                        let kids: Vec<Id> = self.children(from).collect();
-                        for k in kids {
-                            let kc = self.clone_node(k, true, owner);
-                            self.insert(to, kc, NONE);
-                        }
-                    }
-                }
                 c
             }
             TEXT | CDATA | COMMENT => {
@@ -702,14 +727,6 @@ impl Dom {
             FRAGMENT => self.create_fragment(owner),
             _ => self.create_document(),
         };
-        if deep {
-            let kids: Vec<Id> = self.children(id).collect();
-            for k in kids {
-                let doc = if n.kind == DOCUMENT { copy } else { owner };
-                let kc = self.clone_node(k, true, doc);
-                self.insert(copy, kc, NONE);
-            }
-        }
         copy
     }
 

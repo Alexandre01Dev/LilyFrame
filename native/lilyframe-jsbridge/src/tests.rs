@@ -1291,6 +1291,8 @@ fn deep_subtrees_and_endless_recursion_never_overflow_a_small_stack() {
             let records = w.call("__lily_mutations", "");
             assert!(records.contains("\"x\":\"deep\""), "{}", &records[..200.min(records.len())]);
             assert_eq!(w.eval("String(document.body.innerHTML.length > 3000 * 11)"), "true");
+            assert_eq!(w.eval("let copy; try { copy = document.body.lastElementChild.cloneNode(true); 'cloned' } catch (e) { 'clone: ' + e }"), "cloned");
+            assert_eq!(w.eval("try { String(copy.querySelectorAll('div').length) } catch (e) { 'qsa: ' + e }"), "2999");
             assert_eq!(w.eval("function f(n) { return f(n + 1) + 1 } let r; try { f(0) } catch (e) { r = e.constructor.name } r"), "RangeError");
         })
         .unwrap()
