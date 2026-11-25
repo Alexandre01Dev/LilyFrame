@@ -421,9 +421,10 @@ pub(crate) fn balanced_height(
     } else {
         constrain(distribute_implicit_breaks(&runs, count, tallest_item)?)
     };
-    // Each pass either fits or makes the columns taller by at least the smallest item that did not fit: at most one
-    // pass per item.
-    for _ in 0..=items.len() {
+    // Each pass either fits or makes the columns taller by at least the smallest item that did not fit, as Blink's;
+    // past `STRETCH_PASSES`, the least height that fits is searched for on the 1/64 px lattice (a pass is a fill of
+    // every piece, and stretching may take one for every two of them: audit of step 2c, C1).
+    for pass in 0..=items.len() {
         let (used, shortage) = fill(items, height, placement, None)?;
         if used <= count || count <= forced_breaks + 1 {
             break;
@@ -433,10 +434,49 @@ pub(crate) fn balanced_height(
         if taller <= height {
             break;
         }
+        if pass + 1 >= STRETCH_PASSES {
+            height = least_fitting(items, count, taller, constrain(tallest_run.max(taller)), placement)?;
+            break;
+        }
         height = taller;
     }
     fill(items, height, placement, Some(tops))?;
     Ok(height)
+}
+
+/// The balancing passes that stretch the columns by the smallest shortage (Blink's) before `balanced_height` searches
+/// for the height: each is a fill of every piece, and a row may need one for every two pieces (audit of step 2c, C1: in
+/// two columns, m whole blocks 1 high, one m high and m more 1 high stretch the columns by 1 px a pass, m / 2 passes;
+/// 20 000 children took 1.4 s a layout in release).
+const STRETCH_PASSES: usize = 16;
+
+/// The least height from `low` to `high` (on the 1/64 px lattice, or `high` itself) in which `items` fill at most
+/// `count` columns, `high` when none does; `low` is known not to. As many fills as halvings of the range: 36 for a
+/// column 1e9 high.
+fn least_fitting(
+    items: &[ColumnItem],
+    count: u32,
+    low: f64,
+    high: f64,
+    placement: &mut [(u32, u32)],
+) -> Result<f64, FlexError> {
+    let mut fits = |height: f64| -> Result<bool, FlexError> { Ok(fill(items, height, placement, None)?.0 <= count) };
+    if !fits(high)? {
+        return Ok(high);
+    }
+    // `lower` does not fit (it is at most `low`); `best` does, and every lattice point up to `upper` is to be tried.
+    let mut best = high;
+    let (mut lower, mut upper) = ((low * 64.0).floor(), (high * 64.0).floor());
+    while upper > lower {
+        let middle = lower + ((upper - lower) / 2.0).ceil();
+        if fits(middle / 64.0)? {
+            best = middle / 64.0;
+            upper = middle - 1.0;
+        } else {
+            lower = middle;
+        }
+    }
+    Ok(best)
 }
 
 /// A multi-column container's min-content or max-content width from its content's as one column (Blink's
@@ -888,6 +928,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         placed: &Placed,
     ) -> Result<(), PassError> {
         let Placed { columns, rtl, available, content_top, height, row_top, delta } = *placed;
+        // The layout identities given below (a split box's children's list, a cut empty block's entry) start where
+        // the list of children ends; so does an empty record's made before, with nothing in it: one entry first, that
+        // no record counts, so that none of them is the same (audit of step 2c, C2: a block 10 high after an empty
+        // block cut in two was painted with that block's fragments).
+        if self.ws.record_children.len() >= NONE as usize {
+            return Err(allocation_failed());
+        }
+        push(&mut self.ws.record_children, NONE)?;
         let pitch = columns.width + columns.gap;
         let shift = |column: u32| {
             if rtl {
@@ -982,7 +1030,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             // ends where it ends (Edge 158's `getClientRects`).
             if first != last {
                 let laid_box = boxes[index];
-                let within = |value: f64| (value - rect.y).clamp(0.0, rect.height);
+                let within = |value: f64| (value - rect.y).max(0.0).min(rect.height.max(0.0));
                 let fragments = BoxFragments {
                     children: self.ws.records[current as usize].children,
                     count: last - first + 1,
@@ -1315,6 +1363,31 @@ mod tests {
                 assert_eq!(placement.last().map(|place| place.1 + 1), Some(used));
                 assert!(used as usize <= items.len());
             }
+        }
+    }
+
+    /// Audit of step 2c, C1: balancing stretches the columns by the smallest shortage for `STRETCH_PASSES`, then
+    /// searches the lattice. In two columns, m whole blocks 1 high, one m high and m more 1 high need columns 2 m high
+    /// (the tall block shares a column with m small ones): from 1.5 m, stretching takes m / 2 passes of 3 m pieces each
+    /// (1.4 s for 20 000 children in release). The search finds 2 m for m of 20 (stretched only), 100 and 20 000, in
+    /// bounded time.
+    #[test]
+    fn balancing_searches_once_stretching_takes_too_many_passes() {
+        for m in [20u32, 100, 20_000] {
+            let mut items: Vec<ColumnItem> = Vec::new();
+            let mut at = 0.0;
+            for index in 0..2 * m + 1 {
+                let height = if index == m { f64::from(m) } else { 1.0 };
+                items.push(item(at, height));
+                at += height;
+            }
+            let mut placement = vec![(0, 0); items.len()];
+            let mut tops = Vec::new();
+            let started = std::time::Instant::now();
+            let height = balanced_height(&items, 2, None, &mut placement, &mut tops).unwrap();
+            assert!(started.elapsed().as_secs() < 5, "{m}: {:?}", started.elapsed());
+            assert_eq!(height, f64::from(2 * m), "{m}");
+            assert_eq!(placement.last().map(|place| place.1), Some(1), "{m}");
         }
     }
 

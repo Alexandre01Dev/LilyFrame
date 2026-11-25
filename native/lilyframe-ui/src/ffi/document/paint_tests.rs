@@ -2011,7 +2011,7 @@ fn abi44_spanner_rows_stay_within_bounds() {
 /// ABI 44 security (rule 6b), multicol step 2c: through the C ABI, 5 000 boxes with a background, a border and padding,
 /// each an empty block 1e4 high, in 65 535 columns of 1/64 px: each cut into as many columns as the columns can be
 /// (131 070), laid out in bounded time with finite boxes, its fragments drawn within the display list's budget (four
-/// for each node and 256: without it, 6.6e8 fills and as many borders); then 2 500 such boxes, ten deep, each around
+/// for each node and 256, then each box once over its union: without it, 6.6e8 fills and as many borders); then 2 500 such boxes, ten deep, each around
 /// an empty block 1e3 high, a forced break before one in seven: each split over many columns, every fill within its
 /// box.
 #[test]
@@ -2072,7 +2072,8 @@ fn abi44_decorated_fragments_stay_within_bounds() {
         assert!(started.elapsed().as_secs() < 20, "nested {nested}: {:?}", started.elapsed());
         assert_eq!(read, OK, "nested {nested}: {} commands", info.command_count);
         let commands = doc.paint[..info.command_count as usize].to_vec();
-        let budget = 4 * operations.len() + 256;
+        // The budget, then each box once.
+        let budget = 5 * operations.len() + 256;
         for kind in [PAINT_FILL, PAINT_BORDER] {
             let count = commands.iter().filter(|command| command.kind == kind).count();
             assert!(count <= budget, "nested {nested}: {count} of kind {kind}");

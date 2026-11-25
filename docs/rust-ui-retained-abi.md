@@ -1291,7 +1291,8 @@ The pieces are balanced as before. The columns are at least as tall as the talle
 be cut runs on into the next columns, at most 131 070 of them, and the rest overflows the last. A forced break before
 or after a box goes before its first piece or after its last. The work is the document's, not the columns': cuts are counted, a
 cut piece's columns are one segment of tops, the balancing estimate searches the 1/64 px lattice (about 36 × 17 steps
-per run whatever the count), and the whole display list draws at most the live nodes plus 65 535 column rules (the
+per run whatever the count; past 16 passes stretching the columns by the smallest shortage, the least height that
+fits is searched for on that lattice, since stretching may take one pass for every two pieces), and the whole display list draws at most the live nodes plus 65 535 column rules (the
 first containers'): 2 000 containers each filling 65 535 columns with one cut block would otherwise ask 1.3e8.
 
 **Spanners (`column-span: all`, CSS Multi-column 1 §6).** A container's own in-flow block children with
@@ -1333,9 +1334,9 @@ The box is still one rectangle, the union of its fragments. The display list dra
 (`LF_UI_PAINT_FILL`) and its border (`LF_UI_PAINT_BORDER`) once in each fragment, several commands with the same
 `node`: a fragment's border has no top width but in the first fragment and no bottom width but in the last, and its
 corners are rounded only there (`Workspace::box_fragments`, `paint_fragments`). Within a budget for the whole list:
-four fragments for each live node and 256 (`FRAGMENTS_PER_NODE`, `FRAGMENTS_PAST_NODES`); past it a box draws its
-first fragments only (5 000 empty blocks cut into 131 070 columns would otherwise draw 6.6e8 fills and as many
-borders). Nothing changes for a host but more commands per node.
+four fragments for each live node and 256 (`FRAGMENTS_PER_NODE`, `FRAGMENTS_PAST_NODES`); past it a box is drawn
+once, over the union of its fragments (5 000 empty blocks cut into 131 070 columns would otherwise draw 6.6e8 fills and
+as many borders). Nothing changes for a host but more commands per node.
 
 Kept whole for now, though Edge splits them:
 - a run with an atomic inline (an inline-block, an image), painted from its own box, or a float;

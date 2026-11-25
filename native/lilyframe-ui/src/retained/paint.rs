@@ -293,7 +293,7 @@ struct Counting<'a, S: PaintSink> {
     /// The fragments whose background and border the display list may still draw (multicol step 2c): four for each
     /// of the document's live nodes and `FRAGMENTS_PAST_NODES`, for the whole list. A real box spans a few columns,
     /// as many as hold its content; an empty block cut into 131 070 columns would otherwise draw as many fills and
-    /// borders, and 5 000 of them 1.3e9 (rule 6b).
+    /// borders, and 5 000 of them 1.3e9 (rule 6b). Past it, a box is drawn once, over the union of its fragments.
     fragments: usize,
 }
 
@@ -694,11 +694,14 @@ impl UiDocument {
             border.left > 0.0 || border.top > 0.0 || border.right > 0.0 || border.bottom > 0.0;
         // A box the columns placed over several columns (multicol step 2c): its background and border in each
         // fragment, sliced (`box-decoration-break: slice`).
+        // Past the list's budget (`Counting::fragments`), the union of them once, as a box in one piece (audit of step
+        // 2c, C3: a later box drew nothing).
         let fragments = self.slots[slot as usize]
             .node
             .and_then(|node| node.layout)
             .filter(|identity| identity.era == self.engine.era())
-            .and_then(|identity| self.engine.box_fragments(identity.children));
+            .and_then(|identity| self.engine.box_fragments(identity.children))
+            .filter(|fragments| fragments.count as usize <= out.fragments);
         if let Some(fragments) = fragments {
             let fills = visible(style.rgba);
             let borders = bordered && visible(style.border_rgba);
@@ -800,7 +803,7 @@ impl UiDocument {
     /// of its `fragments` from its border box `border_box` (the union of them), as Blink paints a fragmented box
     /// with `box-decoration-break: slice` (`paint/box_fragment_painter.cc`, `NGPhysicalBoxFragment::SidesToInclude`
     /// @158.0.8127.100, BSD): its block-start border and corners in its first fragment only, its block-end ones in its
-    /// last. Within the list's budget (`Counting::fragments`): past it, a box draws its first fragments only.
+    /// last. Within the list's budget (`Counting::fragments`): past it, `paint_node` draws the box once, over the union.
     fn paint_fragments<S: PaintSink>(
         &self,
         slot: u32,
@@ -812,9 +815,8 @@ impl UiDocument {
     ) {
         let style = &self.styles[slot as usize];
         let node = self.id_of(slot);
-        let count = (fragments.count as usize).min(out.fragments);
-        out.fragments -= count;
-        for index in 0..count as u32 {
+        out.fragments = out.fragments.saturating_sub(fragments.count as usize);
+        for index in 0..fragments.count {
             let ([x, y, width, height], first, last) = fragments.fragment(index);
             let rect = PaintRect { x: border_box.x + x, y: border_box.y + y, width, height };
             if rect.is_empty() {

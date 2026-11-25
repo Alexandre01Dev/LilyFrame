@@ -13289,3 +13289,137 @@ fn decorated_boxes_are_split_between_columns_as_edge_splits_them() {
     assert_eq!(fills_of(&page, ids[2]), [(0.0, 10.0, 144.0, 54.0), (156.0, 0.0, 144.0, 64.0)]);
     assert_eq!(borders_of(&page, ids[2]), [(6.0, 0.0), (0.0, 0.0)]);
 }
+
+/// The fills the display list draws for `node`.
+fn fills_of_node(document: &UiDocument, node: NodeId) -> Vec<(f64, f64, f64, f64)> {
+    document
+        .display_list()
+        .commands
+        .iter()
+        .filter_map(|command| match *command {
+            PaintCommand::Fill { node: of, rect, .. } if of == node => Some((rect.x, rect.y, rect.width, rect.height)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An empty block `height` high (an automatic one with `None`), auto wide, in flow.
+fn column_block(height: Option<f64>) -> Style {
+    let mut block = static_block(0.0, height.unwrap_or(0.0));
+    block.layout.width = Length::Auto;
+    if height.is_none() {
+        block.layout.height = Length::Auto;
+    }
+    block
+}
+
+/// A container 300 wide of `count` columns 12 apart, its height automatic.
+fn columns_of_count(count: u32) -> Style {
+    let mut container = static_block(300.0, 0.0);
+    container.layout.height = Length::Auto;
+    container.layout.column_gap = Length::Points(12.0);
+    container.multicol = Some(crate::flex::Multicol { count, ..crate::flex::Multicol::default() });
+    container
+}
+
+/// Audit of multicol step 2c, C2: a box is painted with its own fragments only. An empty record's layout identity
+/// starts where the list of children ends, and so did the next one the columns gave a cut box: a red block 10 high
+/// after an empty block cut in two was filled with that block's two fragments, outside the container. In two columns:
+/// that case, a split box with a border before the red block, and the case again after an incremental layout of the
+/// same era (the cut block made 4 high, so that the red one is cut instead). Each fails without the entry
+/// `place_pieces` puts first.
+#[test]
+fn fragments_belong_to_their_own_box_only() {
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let painted = |mut style: Style, rgba: u32| {
+        style.rgba = rgba;
+        style
+    };
+    // A cut empty block, then the red one.
+    let (mut page, _) = document();
+    let operations = [
+        insert(None, root),
+        insert(Some(0), columns_of_count(2)),
+        insert(Some(1), painted(column_block(Some(100.0)), 0xcccc_ccff)),
+        insert(Some(1), painted(column_block(Some(10.0)), 0xff00_00ff)),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!(fills_of_node(&page, ids[3]), [rects[3]], "after a cut block");
+    assert_eq!(fills_of_node(&page, ids[2]).len(), 2);
+    // The same era, laid out again: the first block whole, the red one cut.
+    let era = page.engine.era();
+    let mut shorter = painted(column_block(Some(4.0)), 0xcccc_ccff);
+    shorter.layout.height = Length::Points(4.0);
+    apply(&mut page, &[patch(ids[2], fields::HEIGHT, shorter)], "");
+    assert_eq!(page.engine.era(), era);
+    let rects = rects_of(&page, &ids);
+    assert_eq!(fills_of_node(&page, ids[2]), [rects[2]], "after an incremental layout");
+    // A split box with a border, then the red block.
+    let (mut page, _) = document();
+    let mut boxed = painted(column_block(None), 0xcccc_ccff);
+    (boxed.layout.border, boxed.border_rgba) = (Edges::all(2.0), INK);
+    let operations = [
+        insert(None, root),
+        insert(Some(0), columns_of_count(2)),
+        insert(Some(1), boxed),
+        insert(Some(2), column_block(Some(40.0))),
+        insert(Some(2), column_block(Some(40.0))),
+        insert(Some(1), painted(column_block(Some(10.0)), 0xff00_00ff)),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!(fills_of_node(&page, ids[5]), [rects[5]], "after a split box");
+}
+
+/// Audit of multicol step 2c, C3: past the display list's budget of fragments (four for each node and 256), a box is
+/// drawn once over the union of its fragments, not left out. A container of ten columns 10 high, filled in turn,
+/// holds 300 grey blocks 100 high, each cut into ten (3 000 fragments, past the budget of the 303 nodes), then a red
+/// block 100 high with a border of 3, cut into ten too: past the budget, it is filled and bordered once, over its box. A box with more fragments than the whole budget is drawn once too.
+#[test]
+fn past_the_fragment_budget_a_box_is_drawn_once_over_its_union() {
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut sequential = columns_of_count(10);
+    sequential.layout.height = Length::Points(10.0);
+    let multicol = crate::flex::Multicol { count: 10, flags: crate::flex::multicol_flags::FILL_AUTO, ..crate::flex::Multicol::default() };
+    sequential.multicol = Some(multicol);
+    let mut red = column_block(Some(100.0));
+    (red.rgba, red.border_rgba, red.layout.border) = (0xff00_00ff, INK, Edges::all(3.0));
+    let (mut page, _) = document();
+    let mut operations = vec![insert(None, root), insert(Some(0), sequential)];
+    for _ in 0..300 {
+        let mut grey = column_block(Some(100.0));
+        grey.rgba = 0xcccc_ccff;
+        operations.push(insert(Some(1), grey));
+    }
+    operations.push(insert(Some(1), red));
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    let budget = 4 * operations.len() + 256;
+    let grey: usize = ids[2..302].iter().map(|&id| fills_of_node(&page, id).len()).sum();
+    assert!(grey > budget && grey <= budget + 300, "{grey} grey fills, budget {budget}");
+    let red = ids[ids.len() - 1];
+    assert_eq!(fills_of_node(&page, red), [rects[rects.len() - 1]]);
+    let borders = page
+        .display_list()
+        .commands
+        .iter()
+        .filter(|command| {
+            matches!(command, PaintCommand::Border { node, widths, .. } if *node == red && widths.top == 3.0 && widths.bottom == 3.0)
+        })
+        .count();
+    assert_eq!(borders, 1);
+    // One block with more fragments than the budget: once.
+    let mut root = sized(1024.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut hostile = columns_of_count(crate::flex::Multicol::MAX_COUNT);
+    hostile.layout.width = Length::Points(1024.0);
+    hostile.layout.column_gap = Length::Points(0.0);
+    let mut grey = column_block(Some(1e4));
+    grey.rgba = 0xcccc_ccff;
+    let (mut page, _) = document();
+    let ids = apply(&mut page, &[insert(None, root), insert(Some(0), hostile), insert(Some(1), grey)], "");
+    assert_eq!(fills_of_node(&page, ids[2]), [rects_of(&page, &ids)[2]]);
+}
