@@ -706,7 +706,14 @@
     }
     get origin() {
       const u = urlRecords.get(this);
-      if (u.scheme === 'blob:') { try { return new URL(typeof u.path === 'string' ? u.path : u.path.join('/')).origin; } catch { return 'null'; } }
+      // A blob: URL's is the origin of the URL it wraps, parsed once: a blob: inside a blob: has none (nothing unwound,
+      // as trustworthyURL in 076-crypto.js: a million nested blob: once exhausted the stack through this getter).
+      if (u.scheme === 'blob:') {
+        try {
+          const inner = new URL(typeof u.path === 'string' ? u.path : u.path.join('/'));
+          return urlRecords.get(inner).scheme === 'blob:' ? 'null' : inner.origin;
+        } catch { return 'null'; }
+      }
       if (['http:', 'https:', 'ws:', 'wss:', 'ftp:'].includes(u.scheme)) return u.scheme + '//' + u.host + (u.port !== null ? ':' + u.port : '');
       return 'null';
     }
