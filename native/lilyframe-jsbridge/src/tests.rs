@@ -869,3 +869,60 @@ fn intersection_observers_take_their_root_margin_thresholds_and_scrolling_root_a
     w.call("__lily_pump", "140");
     assert_eq!(w.eval("seen.splice(0).join('\\n') + '|' + inView.takeRecords().length"), "view in false 0 0 0 0 300|0");
 }
+
+#[test]
+fn get_random_values_and_random_uuid_come_from_the_systems_csprng() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    assert_eq!(w.eval("const a = new Uint8Array(32); crypto.getRandomValues(a) === a && a.some((x) => x !== 0)"), "true");
+    for t in ["Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "BigInt64Array", "BigUint64Array"] {
+        assert_eq!(w.eval(&format!("crypto.getRandomValues(new {t}(8)).length")), "8", "{t}");
+    }
+    let threw = |code: &str| w.eval(&format!("try {{ {code}; 'none' }} catch (e) {{ e.name + (e.code === undefined ? '' : ' ' + e.code) }}"));
+    // The quota: 65536 bytes at most.
+    assert_eq!(threw("crypto.getRandomValues(new Uint8Array(65536))"), "none");
+    assert_eq!(threw("crypto.getRandomValues(new Uint8Array(65537))"), "QuotaExceededError 22");
+    assert_eq!(threw("crypto.getRandomValues(new Uint32Array(16385))"), "QuotaExceededError 22");
+    // Integer typed arrays only.
+    for t in ["new Float32Array(4)", "new Float64Array(4)", "new DataView(new ArrayBuffer(4))"] {
+        assert_eq!(threw(&format!("crypto.getRandomValues({t})")), "TypeMismatchError 17", "{t}");
+    }
+    for t in ["new ArrayBuffer(4)", "4", "null", "[1, 2]", ""] {
+        assert_eq!(threw(&format!("crypto.getRandomValues({t})")), "TypeError", "{t}");
+    }
+    // A view over part of a buffer: its bytes only.
+    assert_eq!(
+        w.eval("const b = new Uint8Array(16); crypto.getRandomValues(new Uint8Array(b.buffer, 4, 8)); b.slice(0, 4).every((x) => x === 0) && b.slice(12).every((x) => x === 0) && b.slice(4, 12).some((x) => x !== 0)"),
+        "true"
+    );
+    // Every byte value about as often: chi-square over the 256 values (255 degrees of freedom: about 255 +- 23 from a
+    // uniform source; 400 is beyond 6 sigma).
+    assert_eq!(
+        w.eval("const c = new Array(256).fill(0); for (const x of crypto.getRandomValues(new Uint8Array(65536))) c[x]++; c.reduce((s, n) => s + (n - 256) ** 2 / 256, 0) < 400 && c.every((n) => n > 0)"),
+        "true"
+    );
+    // UUIDs: version 4, variant 10, all different.
+    assert_eq!(
+        w.eval("const u = new Set(); for (let i = 0; i < 1000; i++) u.add(crypto.randomUUID()); [...u].every((s) => /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(s)) && u.size"),
+        "1000"
+    );
+}
+
+#[test]
+fn math_random_is_never_used_for_randomness() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    // Math.random replaced by a spy that throws: crypto still gives its bytes and UUIDs, as do blob: URLs and form
+    // boundaries, and the spy is never called. (This test's host, as every host, answers no 'random'.)
+    let calls = w.eval(
+        "let calls = 0; Math.random = () => { calls++; throw new Error('Math.random'); };
+         for (let i = 0; i < 50; i++) { crypto.getRandomValues(new Uint8Array(64)); crypto.getRandomValues(new BigUint64Array(4)); crypto.randomUUID(); }
+         URL.createObjectURL(new Blob(['x']));
+         new Response(Object.assign(new FormData(), {}));
+         calls",
+    );
+    assert_eq!(calls, "0");
+    // Nowhere in the DOM's script, and not the host's 'random' either.
+    assert!(!DOM_SOURCE.contains("Math.random"), "Math.random is used in the DOM's script");
+    assert!(!DOM_SOURCE.contains("hostCall('random'"));
+}

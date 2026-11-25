@@ -1131,7 +1131,7 @@
     if (body instanceof ArrayBuffer) return { bytes: new Uint8Array(body.slice(0)), type: null };
     if (ArrayBuffer.isView(body)) return { bytes: new Uint8Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength)), type: null };
     if (body instanceof FormData) {
-      const boundary = '----LilyFrameFormBoundary' + Math.random().toString(36).slice(2);
+      const boundary = '----LilyFrameFormBoundary' + Array.from(cryptoObject.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
       let text = '';
       for (const [k, v] of body) {
         text += `--${boundary}\r\nContent-Disposition: form-data; name="${k}"`;
@@ -2233,23 +2233,37 @@
     memory: { get: () => ({ usedJSHeapSize: 0, totalJSHeapSize: 0, jsHeapSizeLimit: 0 }) },
   });
 
+  // crypto.getRandomValues and crypto.randomUUID: the system's CSPRNG only (src/crypto: BCryptGenRandom on Windows,
+  // CCRandomGenerateBytes on macOS, /dev/urandom elsewhere), through __dom.crypto. No other source, no fallback.
+  const RANDOM_TYPES = ['Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array',
+    'BigInt64Array', 'BigUint64Array'];
+  const typedArrayTag = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag).get;
+  const dataViewLength = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength').get;
+  const systemCrypto = N.crypto;
+  function systemRandom(op, arg) {
+    const r = systemCrypto(op, arg);
+    if (typeof r === 'string') {
+      const i = r.indexOf(':');
+      throw r.slice(0, i) === 'TypeError' ? new TypeError(r.slice(i + 1)) : fail(r.slice(0, i), r.slice(i + 1));
+    }
+    return new Uint8Array(r[0]);
+  }
   const cryptoObject = {
     getRandomValues(array) {
-      if (!ArrayBuffer.isView(array) || array instanceof Float32Array || array instanceof Float64Array || array instanceof DataView)
-        throw fail('TypeMismatchError', 'The array is not an integer typed array.');
-      if (array.byteLength > 65536) throw fail('QuotaExceededError', 'At most 65536 bytes at a time.');
-      const bytes = new Uint8Array(array.buffer, array.byteOffset, array.byteLength);
-      const host = hostCall('random', String(bytes.length));
-      if (typeof host === 'string' && host.length === bytes.length * 2) for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(host.substr(i * 2, 2), 16);
-      else for (let i = 0; i < bytes.length; i++) bytes[i] = (Math.random() * 256) | 0;
+      if (arguments.length < 1) throw new TypeError("Failed to execute 'getRandomValues' on 'Crypto': 1 argument required, but only 0 present.");
+      const tag = array !== null && typeof array === 'object' ? typedArrayTag.call(array) : undefined;
+      if (tag === undefined) {
+        let view = false;
+        try { dataViewLength.call(array); view = true; } catch { /* not a DataView */ }
+        if (!view) throw new TypeError("Failed to execute 'getRandomValues' on 'Crypto': parameter 1 is not of type 'ArrayBufferView'.");
+      }
+      if (!RANDOM_TYPES.includes(tag)) throw fail('TypeMismatchError', "The provided ArrayBufferView is of type '" + (tag || 'DataView') + "', which is not an integer array type.");
+      if (array.byteLength > 65536) throw fail('QuotaExceededError', `The ArrayBufferView's byte length (${array.byteLength}) exceeds the number of bytes of entropy available via this API (65536).`);
+      new Uint8Array(array.buffer, array.byteOffset, array.byteLength).set(systemRandom('random', String(array.byteLength)));
       return array;
     },
     randomUUID() {
-      const b = cryptoObject.getRandomValues(new Uint8Array(16));
-      b[6] = (b[6] & 0x0f) | 0x40;
-      b[8] = (b[8] & 0x3f) | 0x80;
-      const h = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
-      return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+      return String.fromCharCode(...systemRandom('uuid'));
     },
   };
 
