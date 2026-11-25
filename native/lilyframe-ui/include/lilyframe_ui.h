@@ -412,8 +412,14 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * middle of each gap between two columns that hold content: node the container, rect the rule, rgba its
  * colour, content its LF_UI_RULE_* style (the host draws it as one side of a border). Document ABIs 1 to
  * 43 are refused.
- * Document ABI 45: lf_ui_style grows to 944 bytes (lf_ui_op 1128: semantics 1016 -> 1024, extras 1020
- * -> 1028, math 1024 -> 1032, multicol 1088 -> 1096), under LF_UI_FIELD_DISPLAY: orphans and widows
+ * Document ABI 45: lf_ui_style grows to 976 bytes (lf_ui_op 1160: semantics 1016 -> 1056, extras 1020
+ * -> 1060, math 1024 -> 1064, multicol 1088 -> 1128; lf_ui_paint_command 120). Elliptical corners:
+ * radii_y (944, under LF_UI_FIELD_RADII), the vertical radii, radii the horizontal ones (CSS
+ * border-radius: 10px / 20px); a corner's 0 in radii_y takes its horizontal radius, a circular corner as
+ * before (a square corner is 0 in radii). The display list gives both: radii_y at 104 of FILL, BORDER and
+ * PUSH_CLIP, a corner square when either of its radii is 0; a clip's are each horizontal radius less its
+ * side's border, each vertical one less its top's or bottom's (CSS Backgrounds 3 §5.2; before, each
+ * less the wider of the two), and hit-testing follows the ellipses. Under LF_UI_FIELD_DISPLAY: orphans and widows
  * (936, 938; CSS Fragmentation 3 §3.3, 0 for their initial 2, larger values clamped to 65535 by the
  * host), the fewest lines of a block container a column ends with before a break between its lines and
  * starts with after one, when the columns can keep them (as Blink's block fragmentation: otherwise the
@@ -814,7 +820,8 @@ typedef struct lf_ui_edges {
     double bottom;          /* offset 24 */
 } lf_ui_edges;              /* size 32 */
 
-/* Corner radii of the border box, in points: circular, finite, 0..LF_UI_MAX_COORDINATE. */
+/* Four corner radii of the border box along one axis, in points: finite, 0..LF_UI_MAX_COORDINATE (the
+ * style's radii: the horizontal ones, a circular corner's; radii_y the vertical ones, document ABI 45). */
 typedef struct lf_ui_corners {
     double top_left;        /* offset 0 */
     double top_right;       /* offset 8 */
@@ -978,7 +985,9 @@ typedef struct lf_ui_style {
     uint16_t orphans;           /* offset 936: a block container's orphans, 0 for the initial 2 */
     uint16_t widows;            /* offset 938: its widows, 0 for the initial 2 */
     uint32_t baseline_flags;    /* offset 940: an inline-level box's LF_UI_BASELINE_* */
-} lf_ui_style;                  /* size 944 */
+    /* ABI 45, FIELD_RADII */
+    lf_ui_corners radii_y;      /* offset 944: elliptical corners' vertical radii; 0 takes radii's */
+} lf_ui_style;                  /* size 976 */
 
 /* lf_ui_style.baseline_flags (document ABI 45): IGNORES_OVERFLOW, or-ed with one edge (bits 1 and 2;
  * both set is malformed). */
@@ -1098,11 +1107,11 @@ typedef struct lf_ui_op {
     lf_ui_node_ref parent;  /* offset 32 */
     lf_ui_node_ref before;  /* offset 56 */
     lf_ui_style style;      /* offset 80 */
-    uint32_t semantics;     /* offset 1024 (1016 before document ABI 45): LF_UI_SEMANTIC_* mask */
-    uint32_t extras;        /* offset 1028: LF_UI_EXTRA_* (document ABI 42), zero for MOVE and REMOVE */
-    lf_ui_math math;        /* offset 1032: with LF_UI_EXTRA_MATH, else zero */
-    lf_ui_multicol multicol; /* offset 1096: with LF_UI_EXTRA_MULTICOL, else zero (document ABI 44) */
-} lf_ui_op;                 /* size 1128 */
+    uint32_t semantics;     /* offset 1056 (1016 before document ABI 45): LF_UI_SEMANTIC_* mask */
+    uint32_t extras;        /* offset 1060: LF_UI_EXTRA_* (document ABI 42), zero for MOVE and REMOVE */
+    lf_ui_math math;        /* offset 1064: with LF_UI_EXTRA_MATH, else zero */
+    lf_ui_multicol multicol; /* offset 1128: with LF_UI_EXTRA_MULTICOL, else zero (document ABI 44) */
+} lf_ui_op;                 /* size 1160 */
 
 /* One axis of a measure request: LF_UI_MEASURE_*; size is set for EXACTLY and AT_MOST, else 0. */
 typedef struct lf_ui_measure_axis {
@@ -1622,10 +1631,12 @@ uint32_t lf_ui_text_measure(const lf_ui_text_font *font, const uint8_t *text, ui
  * For each box:
  *   FILL its border box with rgba when rgba's alpha is nonzero and the box is not empty;
  *   BORDER when a border width is positive and border_rgba visible: the band between the border box
- *     and the box moved in by border (left, top, right, bottom), outer corners rounded by radii, the
- *     inner curves following from them as in CSS (a cell of a table whose borders collapse: its box
- *     grown by half its border on each side, the border centred on its edges);
- *   PUSH_CLIP its padding box (radii: each corner less the wider adjacent border) when its overflow
+ *     and the box moved in by border (left, top, right, bottom), outer corners rounded by radii and
+ *     radii_y (elliptical, document ABI 45), the inner curves following from them as in CSS (a cell of a
+ *     table whose borders collapse: its box grown by half its border on each side, the border centred on
+ *     its edges);
+ *   PUSH_CLIP its padding box (radii: each horizontal radius less its side's border, radii_y each
+ *     vertical one less its top's or bottom's) when its overflow
  *     is not VISIBLE and it has children or content; everything up to the matching POP_CLIP is clipped
  *     to it, within the clips already pushed. An empty padding box hides everything inside, which is
  *     then not written (nor the clip);
@@ -1692,7 +1703,8 @@ typedef struct lf_ui_paint_command {
     float font_size;            /* offset 92: TEXT */
     float baseline;             /* offset 96: TEXT: absolute y */
     uint32_t reserved;          /* offset 100: zero */
-} lf_ui_paint_command;          /* size 104 */
+    lf_ui_paint_corners radii_y; /* offset 104: FILL, BORDER, PUSH_CLIP: the vertical radii (ABI 45) */
+} lf_ui_paint_command;          /* size 120 */
 
 typedef struct lf_ui_paint_glyph {
     uint32_t codepoint;     /* offset 0: a Unicode scalar value */

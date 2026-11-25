@@ -1831,6 +1831,66 @@ fn abi45_extreme_orphans_and_widows_stay_within_bounds() {
     }
 }
 
+/// ABI 45 security (rule 6b): elliptical corners' `radii_y` that are not finite, negative or past the core's coordinates
+/// make the style invalid (`INVALID_STYLE`), in an insert as in a patch, and so does the horizontal radius beside them as
+/// before; set without the radii's mask, the operation is malformed. Each batch is refused, nothing commits, the display
+/// list reads as before. Valid elliptical radii, however large (scaled down to the box), reach the paint commands'
+/// `radii_y` (at 104) finite, through the C ABI's read.
+#[test]
+fn abi45_hostile_elliptical_radii_are_refused_and_commit_nothing() {
+    let mut doc = Doc::new();
+    let mut root = sized(100.0, 60.0);
+    root.rgba = 0x0000_ffff;
+    assert_eq!(doc.apply(&[insert(None, &root)], b"").0, OK);
+    let root_id = doc.inserted[0];
+    let (status, before) = doc.read_paint(256, 0);
+    assert_eq!(status, OK);
+    let listed: Vec<RawPaintCommand> = doc.paint[..before.command_count as usize].to_vec();
+    let revision = doc.document().document_revision();
+    let corners = |value: f64| RawCorners { top_left: value, top_right: 0.0, bottom_right: value, bottom_left: 0.0 };
+    let mut child = raw_style(&sized(10.0, 10.0));
+    child.rgba = 0xff00_00ff;
+    let valid = raw_patch(root_id, fields::RGBA, RawStyle { rgba: 0x00ff_00ff, ..RawStyle::default() });
+    let mut cases = Vec::new();
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0, -0.5, 1e300, crate::layout::MAX_COORDINATE * 2.0] {
+        cases.push((INVALID_STYLE, insert_under(root_id, RawStyle { radii_y: corners(value), ..child })));
+        cases.push((INVALID_STYLE, raw_patch(root_id, fields::RADII, RawStyle { radii_y: corners(value), ..RawStyle::default() })));
+    }
+    // Without the radii's mask: a patch of the background carrying them.
+    cases.push((
+        MALFORMED_OPERATION,
+        raw_patch(root_id, fields::RGBA, RawStyle { rgba: 1, radii_y: corners(4.0), ..RawStyle::default() }),
+    ));
+    for (expected, case) in cases {
+        let (status, result) = doc.apply(&[valid, case], b"");
+        assert_eq!(status, expected, "{case:?}");
+        // A malformed operation is named; an invalid style is the batch's (as a horizontal radius's was).
+        if expected == MALFORMED_OPERATION {
+            assert_eq!(result.error_operation, 1, "{case:?}");
+        }
+        assert_eq!(doc.document().document_revision(), revision);
+        let (status, after) = doc.read_paint(256, 0);
+        assert_eq!(status, OK);
+        assert_eq!(doc.paint[..after.command_count as usize], listed[..]);
+    }
+    // Valid and far too large: scaled to the box on both axes (each side holds one of the two corners: 100 / 1e9 on the
+    // width, 60 / 1e9 on the height, the tighter), read back finite.
+    let large = RawStyle { radii: corners(1e9), radii_y: corners(1e9), ..RawStyle::default() };
+    assert_eq!(doc.apply(&[raw_patch(root_id, fields::RADII, large)], b"").0, OK);
+    let (status, after) = doc.read_paint(256, 0);
+    assert_eq!(status, OK);
+    let fill = doc.paint[..after.command_count as usize].iter().find(|command| command.kind == PAINT_FILL).copied();
+    let fill = fill.expect("the root's fill");
+    assert_eq!((fill.radii.top_left, fill.radii_y.top_left, fill.radii.top_right, fill.radii_y.top_right), (60.0, 60.0, 0.0, 0.0));
+    let elliptical = RawStyle { radii: corners(50.0), radii_y: corners(30.0), ..RawStyle::default() };
+    assert_eq!(doc.apply(&[raw_patch(root_id, fields::RADII, elliptical)], b"").0, OK);
+    let (status, after) = doc.read_paint(256, 0);
+    assert_eq!(status, OK);
+    let fill = doc.paint[..after.command_count as usize].iter().find(|command| command.kind == PAINT_FILL).copied();
+    let fill = fill.expect("the root's fill");
+    assert_eq!((fill.radii.top_left, fill.radii_y.top_left, fill.radii.bottom_right, fill.radii_y.bottom_right), (50.0, 30.0, 50.0, 30.0));
+}
+
 /// ABI 45 security (rule 6b): `baseline_flags` with an unknown bit or both edges, or `orphans`, `widows` or
 /// `baseline_flags` set without the display's mask, make their operation malformed, in an insert as in a patch: the
 /// batch is refused at that operation (after a valid one), nothing commits, and the display list reads as before. A

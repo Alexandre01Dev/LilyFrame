@@ -1,9 +1,9 @@
-//! The core's style record (`lf_ui_style`, document ABI 45, 944 bytes) as raw bytes, the members each patch field
+//! The core's style record (`lf_ui_style`, document ABI 45, 976 bytes) as raw bytes, the members each patch field
 //! (`LF_UI_FIELD_*`) and semantic field (`LF_UI_SEMANTIC_*`) covers, and typed reads of what the host needs.
 
-pub const STYLE_SIZE: usize = 944;
-/// The style before document ABI 45 (`orphans`, `widows`, `baseline_flags`), as bundles hold it: read zero-extended
-/// (their initial values).
+pub const STYLE_SIZE: usize = 976;
+/// The style before document ABI 45 (`orphans`, `widows`, `baseline_flags`, `radii_y`), as bundles hold it: read
+/// zero-extended (their initial values, circular corners).
 pub const STYLE_SIZE_ABI44: usize = 936;
 /// The style before document ABI 38 (text-indent, word-spacing, font-kerning), as bundles of format 12 hold it.
 pub const STYLE_SIZE_ABI37: usize = 904;
@@ -97,13 +97,14 @@ const FIELD_RANGES: [&[(usize, usize)]; 32] = [
     // Then text-indent and word-spacing (ABI 38), font-kerning (ABI 39) and the text flags (ABI 41).
     &[(440, 444), (448, 456), (496, 508), (512, 536), (568, 580), (904, 936)],
     &[(456, 460)],
-    &[(464, 496)],
+    // RADII: the horizontal radii, then the vertical ones (ABI 45).
+    &[(464, 496), (944, 976)],
     &[(460, 464)],
 ];
 
 const SEMANTIC_RANGES: [&[(usize, usize)]; 4] = [&[(536, 544)], &[(544, 552)], &[(552, 560)], &[(752, 768)]];
 
-/// The core's style as its 944 bytes, read and written by offset.
+/// The core's style as its 976 bytes, read and written by offset.
 #[derive(Clone, PartialEq, Eq, Hash)]
 #[repr(C, align(8))]
 pub struct Style(pub [u8; STYLE_SIZE]);

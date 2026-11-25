@@ -202,31 +202,31 @@ fn backgrounds_borders_and_clips_come_in_tree_order() {
             PaintCommand::Fill {
                 node: ids[0],
                 rect: rect(0.0, 0.0, 100.0, 80.0),
-                radii: corners(10.0),
+                radii: Radii::circular(corners(10.0)),
                 rgba: 0x1020_30ff,
             },
             PaintCommand::Border {
                 node: ids[0],
                 rect: rect(0.0, 0.0, 100.0, 80.0),
-                radii: corners(10.0),
+                radii: Radii::circular(corners(10.0)),
                 widths: edges(2.0),
                 rgba: 0x0000_00ff,
             },
             PaintCommand::PushClip {
                 node: ids[0],
                 rect: rect(2.0, 2.0, 96.0, 76.0),
-                radii: corners(8.0),
+                radii: Radii::circular(corners(8.0)),
             },
             PaintCommand::Fill {
                 node: ids[1],
                 rect: rect(5.0, 5.0, 40.0, 20.0),
-                radii: Corners::default(),
+                radii: Radii::default(),
                 rgba: 0xff00_00ff,
             },
             PaintCommand::Border {
                 node: ids[2],
                 rect: rect(45.0, 5.0, 40.0, 20.0),
-                radii: Corners::default(),
+                radii: Radii::default(),
                 widths: edges(1.0),
                 rgba: 0x00ff_00ff,
             },
@@ -245,11 +245,15 @@ fn backgrounds_borders_and_clips_come_in_tree_order() {
     );
 }
 
+/// CSS Backgrounds 3 §5.5 and §5.2 on elliptical corners (document ABI 45): the horizontal radii along the top and the
+/// bottom, the vertical ones along the left and the right, all scaled by the tightest side; a padding box's radii lose
+/// their own side's border on each axis (a corner left with 0 on one is square).
 #[test]
 fn overlapping_radii_scale_down_together() {
     let area = rect(0.0, 0.0, 60.0, 40.0);
+    let round = |radius: f64| Radii::circular(corners(radius));
     // Every side holds 100 of radius: the tightest side (40 / 100) scales all four.
-    assert_eq!(clamped(corners(50.0), area), corners(20.0));
+    assert_eq!(clamped(round(50.0), area), round(20.0));
     let uneven = Corners {
         top_left: 30.0,
         top_right: 10.0,
@@ -257,21 +261,24 @@ fn overlapping_radii_scale_down_together() {
         bottom_left: 0.0,
     };
     assert_eq!(
-        clamped(uneven, rect(0.0, 0.0, 20.0, 100.0)),
-        Corners {
+        clamped(Radii::circular(uneven), rect(0.0, 0.0, 20.0, 100.0)),
+        Radii::circular(Corners {
             top_left: 15.0,
             top_right: 5.0,
             bottom_right: 0.0,
             bottom_left: 0.0,
-        }
+        })
     );
     // Radii that fit are kept; an empty box takes none.
-    assert_eq!(clamped(corners(5.0), area), corners(5.0));
-    assert_eq!(
-        clamped(corners(5.0), rect(0.0, 0.0, 0.0, 10.0)),
-        corners(0.0)
-    );
-    // Inner radii lose the wider adjacent border.
+    assert_eq!(clamped(round(5.0), area), round(5.0));
+    assert_eq!(clamped(round(5.0), rect(0.0, 0.0, 0.0, 10.0)), round(0.0));
+    // Elliptical top corners 40 wide and 10 high: the top's 80 in 60 scales both axes by 0.75.
+    let top = |x: f64, y: f64| Radii {
+        x: Corners { top_left: x, top_right: x, ..Corners::default() },
+        y: Corners { top_left: y, top_right: y, ..Corners::default() },
+    };
+    assert_eq!(clamped(top(40.0, 10.0), area), top(30.0, 7.5));
+    // Inner radii: each axis less its own side's border.
     let border = Edges {
         left: 1.0,
         top: 4.0,
@@ -279,14 +286,88 @@ fn overlapping_radii_scale_down_together() {
         bottom: 9.0,
     };
     assert_eq!(
-        inner(corners(6.0), border),
-        Corners {
-            top_left: 2.0,
-            top_right: 2.0,
-            bottom_right: 0.0,
-            bottom_left: 0.0,
+        inner(round(6.0), border),
+        Radii {
+            x: Corners { top_left: 5.0, top_right: 6.0, bottom_right: 6.0, bottom_left: 5.0 },
+            y: Corners { top_left: 2.0, top_right: 2.0, bottom_right: 0.0, bottom_left: 0.0 },
         }
     );
+    // A side border wider than the top one takes nothing from the vertical radii (it did when each radius lost the
+    // wider of its two borders).
+    let wide_sides = Edges { left: 5.0, top: 1.0, right: 5.0, bottom: 1.0 };
+    assert_eq!(inner(round(6.0), wide_sides), Radii { x: corners(1.0), y: corners(5.0) });
+}
+
+/// Document ABI 45: a style's `radii_y` makes its corners elliptical in the display list (its fill, its border, and
+/// its clip less the border on each axis), a 0 there taking the horizontal radius; overlapping radii are scaled on both
+/// axes by the tightest side (a box 100 by 60: radii 80 by 20 scale by 100 / 160); a patch of the radii lays out
+/// nothing and reaches the list. Hit-testing follows the ellipse: a 100 by 60 box with corners 50 by 30 (an ellipse)
+/// is missed at (10, 10), which a circle of 30 would hold, and hit at (20, 15).
+#[test]
+fn elliptical_corners_reach_the_display_list_and_hit_testing() {
+    use crate::flex::Position;
+    let (mut document, _) = document();
+    let mut root = sized(400.0, 400.0);
+    root.layout.display = Display::Block;
+    root.rgba = 0x1111_11ff;
+    let mut boxed = sized(100.0, 60.0);
+    boxed.layout.position = Position::Static;
+    boxed.layout.border = edges(2.0);
+    boxed.layout.overflow = Overflow::Hidden;
+    boxed.rgba = 0x2222_22ff;
+    boxed.border_rgba = 0x3333_33ff;
+    (boxed.radii, boxed.radii_y) = (corners(40.0), corners(10.0));
+    // Static: painted inside the clip once (a positioned one would have it pushed again around it).
+    let mut child = sized(10.0, 10.0);
+    child.layout.position = Position::Static;
+    child.rgba = 0x4444_44ff;
+    let ids = apply(&mut document, &[insert(None, root), insert(Some(0), boxed), insert(Some(1), child)], "");
+    let radii_of = |document: &UiDocument| -> Vec<(&str, Radii)> {
+        document
+            .display_list()
+            .commands
+            .iter()
+            .filter_map(|command| match *command {
+                PaintCommand::Fill { node, radii, .. } if node == ids[1] => Some(("fill", radii)),
+                PaintCommand::Border { node, radii, .. } if node == ids[1] => Some(("border", radii)),
+                PaintCommand::PushClip { node, radii, .. } if node == ids[1] => Some(("clip", radii)),
+                _ => None,
+            })
+            .collect()
+    };
+    let ellipse = |x: f64, y: f64| Radii { x: corners(x), y: corners(y) };
+    assert_eq!(radii_of(&document), [("fill", ellipse(40.0, 10.0)), ("border", ellipse(40.0, 10.0)), ("clip", ellipse(38.0, 8.0))]);
+    for ((x, y), drawn, clip) in [
+        // 0: circular, scaled by the height's 60 / 160.
+        ((80.0, 0.0), ellipse(30.0, 30.0), ellipse(28.0, 28.0)),
+        // The width's 100 / 160.
+        ((80.0, 20.0), ellipse(50.0, 12.5), ellipse(48.0, 10.5)),
+    ] {
+        boxed.radii = corners(x);
+        boxed.radii_y = corners(y);
+        apply(&mut document, &[patch(ids[1], fields::RADII, boxed)], "");
+        assert_eq!(radii_of(&document), [("fill", drawn), ("border", drawn), ("clip", clip)], "{x} / {y}");
+    }
+    assert_eq!(drawn(&document.display_list()), reference(&document));
+}
+
+/// Document ABI 45: hit-testing an elliptical corner (`elliptical_corners_reach_the_display_list_and_hit_testing`).
+#[test]
+fn hit_testing_follows_elliptical_corners() {
+    use crate::flex::Position;
+    for (radii_y, outer_hit) in [(30.0, false), (0.0, true)] {
+        let (mut document, _) = document();
+        let mut root = sized(400.0, 400.0);
+        root.layout.display = Display::Block;
+        let mut oval = sized(100.0, 60.0);
+        oval.layout.position = Position::Static;
+        oval.rgba = 0x2222_22ff;
+        (oval.radii, oval.radii_y) = if radii_y > 0.0 { (corners(50.0), corners(radii_y)) } else { (corners(30.0), corners(0.0)) };
+        let ids = apply(&mut document, &[insert(None, root), insert(Some(0), oval)], "");
+        let expected = if outer_hit { ids[1] } else { ids[0] };
+        assert_eq!(document.hit_test(10.0, 10.0), Some(expected), "{radii_y}");
+        assert_eq!(document.hit_test(20.0, 15.0), Some(ids[1]), "{radii_y}");
+    }
 }
 
 #[test]
@@ -1071,7 +1152,7 @@ fn reference(document: &UiDocument) -> Vec<Drawn> {
                 (area.width - border.horizontal()).max(0.0),
                 (area.height - border.vertical()).max(0.0),
             ),
-            radii: inner(clamped(style.radii, area), border),
+            radii: inner(clamped(style.border_radii(), area), border),
         })
     }
     fn visit(document: &UiDocument, boxes: &Boxes, slot: u32, list: &mut DisplayList) {
@@ -1081,7 +1162,7 @@ fn reference(document: &UiDocument) -> Vec<Drawn> {
         }
         let (layout, area) = boxes[&slot];
         let id = document.id_of(slot);
-        let radii = clamped(style.radii, area);
+        let radii = clamped(style.border_radii(), area);
         let empty = !(area.width > 0.0 && area.height > 0.0);
         if style.rgba & 0xff != 0 && !empty {
             list.commands.push(PaintCommand::Fill {
@@ -10086,19 +10167,19 @@ fn a_translated_box_and_what_is_inside_it_are_drawn_and_hit_where_it_moved() {
             PaintCommand::Fill {
                 node: ids[3],
                 rect: rect(50.0, 0.0, 30.0, 30.0),
-                radii: Corners::default(),
+                radii: Radii::default(),
                 rgba: 0x0000_ffff,
             },
             PaintCommand::Fill {
                 node: ids[1],
                 rect: rect(50.0, 10.0, 50.0, 40.0),
-                radii: Corners::default(),
+                radii: Radii::default(),
                 rgba: 0xff00_00ff,
             },
             PaintCommand::Fill {
                 node: ids[2],
                 rect: rect(50.0, 10.0, 20.0, 10.0),
-                radii: Corners::default(),
+                radii: Radii::default(),
                 rgba: 0x00ff_00ff,
             },
         ]
@@ -10145,13 +10226,13 @@ fn a_scaled_box_is_drawn_about_its_centre_with_its_text_at_the_drawn_size() {
             PaintCommand::Fill {
                 node: ids[1],
                 rect: rect(-20.0, -10.0, 80.0, 40.0),
-                radii: corners(8.0),
+                radii: Radii::circular(corners(8.0)),
                 rgba: 0xff00_00ff,
             },
             PaintCommand::Border {
                 node: ids[1],
                 rect: rect(-20.0, -10.0, 80.0, 40.0),
-                radii: corners(8.0),
+                radii: Radii::circular(corners(8.0)),
                 widths: edges(4.0),
                 rgba: 0x0000_00ff,
             },
@@ -10201,7 +10282,7 @@ fn a_rotated_box_is_pushed_as_a_matrix_drawn_as_laid_out_inside_and_hit_through_
             PaintCommand::Fill {
                 node: ids[2],
                 rect: rect(50.0, 0.0, 30.0, 30.0),
-                radii: Corners::default(),
+                radii: Radii::default(),
                 rgba: 0x0000_ffff,
             },
             PaintCommand::PushTransform {
@@ -10211,7 +10292,7 @@ fn a_rotated_box_is_pushed_as_a_matrix_drawn_as_laid_out_inside_and_hit_through_
             PaintCommand::Fill {
                 node: ids[1],
                 rect: rect(0.0, 0.0, 50.0, 40.0),
-                radii: Corners::default(),
+                radii: Radii::default(),
                 rgba: 0xff00_00ff,
             },
             PaintCommand::PopTransform { node: ids[1] },

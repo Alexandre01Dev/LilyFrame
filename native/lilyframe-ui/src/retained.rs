@@ -81,8 +81,12 @@ pub struct Style {
     pub border_rgba: u32,
     /// Text color of a text leaf. Paint only.
     pub text_rgba: u32,
-    /// Corner radii of the border box, in points. Paint only.
+    /// Corner radii of the border box, in points: the horizontal ones (and the vertical ones of a circular corner).
+    /// Paint only.
     pub radii: Corners,
+    /// The vertical radii of elliptical corners (document ABI 45, `border-radius: 10px / 20px`): a corner's 0 takes its
+    /// horizontal radius, a circular corner, as in every style before (a square one is 0 in `radii`). Paint only.
+    pub radii_y: Corners,
     /// CSS `z-index`: `None` is `auto`. An integer makes a positioned box, or a flex item, a stacking context
     /// painted in that layer of its parent context (CSS 2 Appendix E). Paint and hit-testing only.
     pub z_index: Option<i32>,
@@ -392,7 +396,7 @@ pub mod access {
     pub const ALL: u32 = (1 << 9) - 1;
 }
 
-/// Corner radii, in points: circular corners, scaled down together when adjacent ones overlap (CSS).
+/// Four corners' radii along one axis, in points (a style's `radii` and `radii_y`, the two halves of [`Radii`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Corners {
     pub top_left: f64,
@@ -431,6 +435,41 @@ impl Corners {
     }
 }
 
+/// A box's corners as the display list rounds them (document ABI 45: elliptical, CSS `border-radius: 10px / 20px`):
+/// each corner's horizontal radius in `x`, its vertical one in `y`, in points; a corner is square when either is 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Radii {
+    pub x: Corners,
+    pub y: Corners,
+}
+
+impl Radii {
+    /// Circular corners: each radius on both axes.
+    pub const fn circular(radii: Corners) -> Radii {
+        Radii { x: radii, y: radii }
+    }
+
+    /// No corner is rounded: each has a radius of 0 on one axis at least.
+    pub fn is_square(&self) -> bool {
+        let (x, y) = (self.x, self.y);
+        (x.top_left == 0.0 || y.top_left == 0.0)
+            && (x.top_right == 0.0 || y.top_right == 0.0)
+            && (x.bottom_right == 0.0 || y.bottom_right == 0.0)
+            && (x.bottom_left == 0.0 || y.bottom_left == 0.0)
+    }
+
+    /// The same corners with those not kept square (a fragment's: the corners a break cuts off are square).
+    pub(crate) fn keep(self, top_left: bool, top_right: bool, bottom_right: bool, bottom_left: bool) -> Radii {
+        let pick = |corners: Corners| Corners {
+            top_left: if top_left { corners.top_left } else { 0.0 },
+            top_right: if top_right { corners.top_right } else { 0.0 },
+            bottom_right: if bottom_right { corners.bottom_right } else { 0.0 },
+            bottom_left: if bottom_left { corners.bottom_left } else { 0.0 },
+        };
+        Radii { x: pick(self.x), y: pick(self.y) }
+    }
+}
+
 /// A text leaf: its font, how it is set, and where its string is.
 ///
 /// In a mutation, `start` and `length` give the string's UTF-8 bytes in the batch's text (on character boundaries).
@@ -461,6 +500,7 @@ impl Style {
         Self {
             layout: self.layout.canonical(),
             radii: self.radii.canonical(),
+            radii_y: self.radii_y.canonical(),
             text: self.text.map(|text| Text {
                 style: canonical(text.style),
                 ..text
@@ -831,6 +871,7 @@ impl StylePatch {
         }
         if has(fields::RADII) {
             style.radii = self.style.radii;
+            style.radii_y = self.style.radii_y;
         }
         if has(fields::TEXT_RGBA) {
             style.text_rgba = self.style.text_rgba;
@@ -927,6 +968,21 @@ pub enum RetainedError {
 }
 
 impl Style {
+    /// Its border box's corner radii on both axes: `radii` and `radii_y`, a vertical 0 taking the horizontal radius.
+    pub fn border_radii(&self) -> Radii {
+        let (x, y) = (self.radii, self.radii_y);
+        let or = |vertical: f64, horizontal: f64| if vertical == 0.0 { horizontal } else { vertical };
+        Radii {
+            x,
+            y: Corners {
+                top_left: or(y.top_left, x.top_left),
+                top_right: or(y.top_right, x.top_right),
+                bottom_right: or(y.bottom_right, x.bottom_right),
+                bottom_left: or(y.bottom_left, x.bottom_left),
+            },
+        }
+    }
+
     /// Whether the node itself may take focus (focusable and not disabled); a hidden ancestor is not considered.
     pub fn takes_focus(&self) -> bool {
         self.focus.is_some() && self.access & access::DISABLED == 0
@@ -1196,6 +1252,8 @@ fn same_paint(left: &Style, right: &Style) -> bool {
         && left.border_rgba == right.border_rgba
         && left.text_rgba == right.text_rgba
         && left.radii == right.radii
+        && left.radii_y == right.radii_y
+        && left.stacking_context == right.stacking_context
         && left.content == right.content
         && left.text == right.text
 }
@@ -2513,6 +2571,7 @@ impl UiDocument {
                 || !flex::valid_style(&style.layout)
                 || style.multicol.is_some_and(|multicol| !multicol.is_valid())
                 || !style.radii.is_valid()
+                || !style.radii_y.is_valid()
                 || style.access & !access::ALL != 0
                 || !text_valid
             {

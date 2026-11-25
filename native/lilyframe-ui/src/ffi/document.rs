@@ -144,9 +144,12 @@ pub use pointer::{
 /// initial 2: the fewest of its lines the columns leave before a break between them and carry after it) and
 /// `baseline_flags` (940, `LF_UI_BASELINE_*`: an inline-level box's baseline whatever its overflow, and the edge one is
 /// synthesized from without one, as the user agent's style of Blink's buttons sets them), under
-/// `LF_UI_FIELD_DISPLAY` (`lf_ui_style` 944 bytes, `lf_ui_op` 1128: `semantics` 1024, `extras` 1028, `math`
-/// 1032, `multicol` 1096). `paint_flags` gains `LF_UI_PAINT_FLAG_STACKING_CONTEXT` (2, under `LF_UI_FIELD_RGBA`): the
-/// node is a stacking context the core does not see (`isolation`, opacity, a filter...); and a sticky box is one.
+/// `LF_UI_FIELD_DISPLAY`; `radii_y` (944, the vertical radii of elliptical corners, under `LF_UI_FIELD_RADII`: a
+/// corner's 0 takes its horizontal radius), `lf_ui_style` 976 bytes, `lf_ui_op` 1160 (`semantics` 1056, `extras`
+/// 1060, `math` 1064, `multicol` 1128); the paint command's `radii_y` (104, `lf_ui_paint_command` 120 bytes), a
+/// clip's radii each less its own side's border. `paint_flags` gains `LF_UI_PAINT_FLAG_STACKING_CONTEXT` (2, under
+/// `LF_UI_FIELD_RGBA`): the node is a stacking context the core does not see (`isolation`, opacity, a filter...); and
+/// a sticky box is one.
 pub(crate) const DOCUMENT_ABI_VERSION: u32 = 45;
 
 /// `LF_UI_MATH_*`: a MathML box's layout (0 is none: only with `LF_UI_EXTRA_MATH` unset).
@@ -647,6 +650,9 @@ pub struct RawStyle {
     pub orphans: u16,
     pub widows: u16,
     pub baseline_flags: u32,
+    /// The vertical radii of elliptical corners, under `LF_UI_FIELD_RADII` (document ABI 45): a corner's 0 takes its
+    /// horizontal radius (`radii`).
+    pub radii_y: RawCorners,
 }
 
 /// `lf_ui_grid_line`: one end of a grid item's placement: `LF_UI_GRID_LINE_*`, an integer and a name in the batch's
@@ -707,6 +713,8 @@ pub struct RawPaintCommand {
     pub font_size: f32,
     pub baseline: f32,
     pub reserved: u32,
+    /// FILL, BORDER, PUSH_CLIP: the corners' vertical radii (document ABI 45; `radii` the horizontal ones).
+    pub radii_y: RawPaintCorners,
 }
 
 /// `lf_ui_paint_glyph`: a character drawn with its origin at (x, its line's baseline).
@@ -892,7 +900,6 @@ const _: () = {
     assert!(std::mem::offset_of!(RawStyle, radii) == 464);
     assert!(std::mem::offset_of!(RawStyle, font) == 496);
     assert!(std::mem::offset_of!(RawStyle, font_size) == 512);
-    assert!(size_of::<RawPaintCommand>() == 104);
     assert!(std::mem::offset_of!(RawPaintCommand, rect) == 24);
     assert!(std::mem::offset_of!(RawPaintCommand, content) == 72);
     assert!(std::mem::offset_of!(RawPaintCommand, baseline) == 96);
@@ -908,16 +915,19 @@ const _: () = {
     assert!(size_of::<RawMeasureRequest>() == 56);
     assert!(std::mem::offset_of!(RawMeasureRequest, width) == 24);
     assert!(size_of::<RawSize>() == 16);
-    assert!(size_of::<RawOperation>() == 1128);
-    assert!(std::mem::offset_of!(RawOperation, multicol) == 1096);
+    assert!(size_of::<RawOperation>() == 1160);
+    assert!(std::mem::offset_of!(RawOperation, multicol) == 1128);
     assert!(size_of::<RawMulticol>() == 32);
     assert!(std::mem::offset_of!(RawMulticol, column_width) == 8);
     assert!(std::mem::offset_of!(RawMulticol, rule_style) == 28);
-    assert!(std::mem::offset_of!(RawOperation, semantics) == 1024);
-    assert!(std::mem::offset_of!(RawOperation, extras) == 1028);
-    assert!(std::mem::offset_of!(RawOperation, math) == 1032);
+    assert!(std::mem::offset_of!(RawOperation, semantics) == 1056);
+    assert!(std::mem::offset_of!(RawOperation, extras) == 1060);
+    assert!(std::mem::offset_of!(RawOperation, math) == 1064);
     assert!(size_of::<RawMath>() == 64);
-    assert!(size_of::<RawStyle>() == 944);
+    assert!(size_of::<RawStyle>() == 976);
+    assert!(std::mem::offset_of!(RawStyle, radii_y) == 944);
+    assert!(size_of::<RawPaintCommand>() == 120);
+    assert!(std::mem::offset_of!(RawPaintCommand, radii_y) == 104);
     assert!(std::mem::offset_of!(RawStyle, orphans) == 936);
     assert!(std::mem::offset_of!(RawStyle, widows) == 938);
     assert!(std::mem::offset_of!(RawStyle, baseline_flags) == 940);
@@ -1472,7 +1482,8 @@ fn raw_paint(command: PaintCommand) -> RawPaintCommand {
             rgba,
             node: raw_id(Some(node)),
             rect: rect(area),
-            radii: paint_corners(radii),
+            radii: paint_corners(radii.x),
+            radii_y: paint_corners(radii.y),
             ..RawPaintCommand::default()
         },
         PaintCommand::Border {
@@ -1486,7 +1497,8 @@ fn raw_paint(command: PaintCommand) -> RawPaintCommand {
             rgba,
             node: raw_id(Some(node)),
             rect: rect(area),
-            radii: paint_corners(radii),
+            radii: paint_corners(radii.x),
+            radii_y: paint_corners(radii.y),
             border: RawPaintEdges {
                 left: paint_float(widths.left),
                 top: paint_float(widths.top),
@@ -1535,7 +1547,8 @@ fn raw_paint(command: PaintCommand) -> RawPaintCommand {
             kind: PAINT_PUSH_CLIP,
             node: raw_id(Some(node)),
             rect: rect(area),
-            radii: paint_corners(radii),
+            radii: paint_corners(radii.x),
+            radii_y: paint_corners(radii.y),
             ..RawPaintCommand::default()
         },
         PaintCommand::PopClip { node } => RawPaintCommand {
@@ -2177,22 +2190,19 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
         style.border_rgba = raw.border_rgba,
         raw.border_rgba == 0
     );
+    let corners = |raw: &RawCorners| Corners {
+        top_left: raw.top_left,
+        top_right: raw.top_right,
+        bottom_right: raw.bottom_right,
+        bottom_left: raw.bottom_left,
+    };
+    let zero = |raw: &RawCorners| {
+        [raw.top_left, raw.top_right, raw.bottom_right, raw.bottom_left].iter().all(|value| value.to_bits() == 0)
+    };
     field!(
         fields::RADII,
-        style.radii = Corners {
-            top_left: raw.radii.top_left,
-            top_right: raw.radii.top_right,
-            bottom_right: raw.radii.bottom_right,
-            bottom_left: raw.radii.bottom_left,
-        },
-        [
-            raw.radii.top_left,
-            raw.radii.top_right,
-            raw.radii.bottom_right,
-            raw.radii.bottom_left
-        ]
-        .iter()
-        .all(|value| value.to_bits() == 0)
+        (style.radii, style.radii_y) = (corners(&raw.radii), corners(&raw.radii_y)),
+        zero(&raw.radii) && zero(&raw.radii_y)
     );
     field!(
         fields::TEXT_RGBA,
@@ -2984,6 +2994,12 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
             top_right: style.radii.top_right,
             bottom_right: style.radii.bottom_right,
             bottom_left: style.radii.bottom_left,
+        },
+        radii_y: RawCorners {
+            top_left: style.radii_y.top_left,
+            top_right: style.radii_y.top_right,
+            bottom_right: style.radii_y.bottom_right,
+            bottom_left: style.radii_y.bottom_left,
         },
         font: text.map_or(0, |(font, _)| font),
         text_offset: style.text.map_or(0, |text| text.start),

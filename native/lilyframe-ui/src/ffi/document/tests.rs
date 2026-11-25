@@ -1673,6 +1673,34 @@ fn text_flags_round_trip_through_the_abi() {
     }
 }
 
+/// Elliptical corners' vertical radii (document ABI 45, `radii_y` at 944) decode under the radii's mask beside the
+/// horizontal ones and encode back; set without that mask, the style is malformed.
+#[test]
+fn elliptical_radii_round_trip_through_the_abi() {
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    let raw_corners = |values: [f64; 4]| RawCorners {
+        top_left: values[0],
+        top_right: values[1],
+        bottom_right: values[2],
+        bottom_left: values[3],
+    };
+    let raw = RawStyle { radii: raw_corners([10.0, 20.0, 30.0, 0.0]), radii_y: raw_corners([5.0, 0.0, 15.0, 0.0]), ..base };
+    let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
+    assert_eq!(
+        style.border_radii(),
+        crate::retained::Radii {
+            x: Corners { top_left: 10.0, top_right: 20.0, bottom_right: 30.0, bottom_left: 0.0 },
+            // A vertical 0 takes the horizontal radius.
+            y: Corners { top_left: 5.0, top_right: 20.0, bottom_right: 15.0, bottom_left: 0.0 },
+        }
+    );
+    let back = raw_style(&style);
+    assert_eq!((back.radii, back.radii_y), (raw.radii, raw.radii_y));
+    let alone = RawStyle { radii_y: raw_corners([0.0, 0.0, 1.0, 0.0]), ..RawStyle::default() };
+    assert!(decode_style(&alone, fields::RADII, 0).is_some());
+    assert!(decode_style(&alone, FIELD_ALL & !fields::RADII, semantic_fields::ALL).is_none());
+}
+
 /// The stacking context's marker is a paint flag (document ABI 45, bit 1 of `paint_flags`) under the background's mask,
 /// beside the outline: each decodes and encodes back alone and with the other; set without that mask, malformed.
 #[test]

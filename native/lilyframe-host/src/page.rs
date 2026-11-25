@@ -572,7 +572,8 @@ impl Node {
         match tag {
             prop::STYLE => {
                 self.style = Style::from_bytes(bytes)?.into();
-                // A style of document ABI 45 or later: its compiler marks the stacking contexts the core does not see.
+                // A style of document ABI 45 or later (976 bytes): its compiler marks the stacking contexts the core
+                // does not see.
                 self.contexts_marked = bytes.len() >= crate::style::STYLE_SIZE;
             }
             prop::TEXT => self.text = Some(text()?),

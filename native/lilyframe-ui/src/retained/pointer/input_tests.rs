@@ -1,6 +1,6 @@
 //! Input (document ABI 5): hit-testing as the display list draws, press, click and release, bubbling paths.
 
-use super::super::{Mutation, NodeRef, Style, StylePatch, fields};
+use super::super::{Corners, Mutation, NodeRef, Style, StylePatch, fields};
 use super::*;
 use crate::flex::tests::Seeded;
 use crate::flex::{self, Align, BoxSizing, Edges, FlexDirection, Length};
