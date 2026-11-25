@@ -12,7 +12,7 @@
   // (`secureContext` in __lily_load). ----
 
   // (Its own scope: only these names are the DOM's.)
-  const { cryptoObject, Crypto, SubtleCrypto, CryptoKey, isCryptoKey, cloneCryptoKey, cryptoKeySeal, cryptoKeyUnseal, applySecureContext } = (() => {
+  const { cryptoObject, Crypto, SubtleCrypto, CryptoKey, isCryptoKey, cloneCryptoKey, cryptoKeySeal, cryptoKeyUnseal, applySecureContext, systemUUID } = (() => {
     const cryptoNative = N.crypto;
     const R = Reflect.apply;
     const U8 = Uint8Array;
@@ -20,6 +20,8 @@
     const jsonStringify = JSON.stringify;
     const jsonParse = JSON.parse;
     const fromCharCode = String.fromCharCode;
+    const stringIndexOf = String.prototype.indexOf;
+    const stringSlice = String.prototype.slice;
     const wmGet = WeakMap.prototype.get;
     const wmSet = WeakMap.prototype.set;
     const u8Set = U8.prototype.set;
@@ -428,6 +430,22 @@
     // The typed arrays getRandomValues fills (not Float16/32/64Array, not DataView).
     const RANDOM_TYPES = ['Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array',
       'BigInt64Array', 'BigUint64Array'];
+    const RANDOM_TYPE_SET = Object.freeze(Object.assign(Object.create(null), Object.fromEntries(RANDOM_TYPES.map((t) => [t, true]))));
+    const sharedBufferLength = typeof SharedArrayBuffer === 'function' ? getterOf(SharedArrayBuffer.prototype, 'byteLength') : null;
+    // The native side's "Name:message", as the exception it names (with the String methods taken at start-up).
+    function systemFailure(r) {
+      const i = R(stringIndexOf, r, [':']);
+      const name = R(stringSlice, r, [0, i]), message = R(stringSlice, r, [i + 1]);
+      return name === 'TypeError' ? new TypeError(message) : fail(name, message);
+    }
+    // A version 4 UUID from the system's CSPRNG, made natively (blob: URLs and form boundaries take it here).
+    function systemUUID() {
+      const r = R(cryptoNative, N, ['uuid']);
+      if (typeof r === 'string') throw systemFailure(r);
+      const uuid = r[0];
+      if (typeof uuid !== 'string' || uuid.length !== 36) throw fail('OperationError', 'The system gave no UUID.');
+      return uuid;
+    }
     class Crypto {
       constructor() { throw new TypeError('Illegal constructor'); }
       get subtle() {
@@ -443,17 +461,22 @@
           try { R(dvLength, array, []); view = true; } catch { /* not a DataView */ }
           if (!view) throw new TypeError("Failed to execute 'getRandomValues' on 'Crypto': parameter 1 is not of type 'ArrayBufferView'.");
         }
-        if (!RANDOM_TYPES.includes(tag)) throw fail('TypeMismatchError', "The provided ArrayBufferView is of type '" + (tag || 'DataView') + "', which is not an integer array type.");
-        const length = R(taLength, array, []);
-        if (length > 65536) throw fail('QuotaExceededError', `The ArrayBufferView's byte length (${length}) exceeds the number of bytes of entropy available via this API (65536).`);
-        // Only the system's CSPRNG: no other source, no fallback.
-        const random = cryptoCall('random', String(length))[0];
-        R(u8Set, new U8(R(taBuffer, array, []), R(taOffset, array, []), length), [new U8(random)]);
+        if (!(tag in RANDOM_TYPE_SET)) throw fail('TypeMismatchError', "The provided ArrayBufferView is of type '" + (tag || 'DataView') + "', which is not an integer array type.");
+        if (sharedBufferLength) {
+          let shared = false;
+          try { R(sharedBufferLength, R(taBuffer, array, []), []); shared = true; } catch { /* not shared */ }
+          // As WebIDL's ArrayBufferView without [AllowShared].
+          if (shared) throw new TypeError("Failed to execute 'getRandomValues' on 'Crypto': The provided ArrayBufferView value must not be shared.");
+        }
+        // Only the system's CSPRNG, into the array's own memory: its type (the intrinsic tag, checked natively against
+        // its element size), quota and memory are read natively from its internal slots.
+        const r = R(cryptoNative, N, ['fill', array, tag]);
+        if (r !== undefined) throw systemFailure(r);
         return array;
       }
       randomUUID() {
         if (this !== cryptoObject) throw new TypeError('Illegal invocation');
-        return asciiOf(cryptoCall('uuid')[0]);
+        return systemUUID();
       }
     }
     const cryptoObject = Object.create(Crypto.prototype);
@@ -499,5 +522,5 @@
         else delete G[k];
       }
     }
-    return { cryptoObject, Crypto, SubtleCrypto, CryptoKey, isCryptoKey, cloneCryptoKey, cryptoKeySeal, cryptoKeyUnseal, applySecureContext };
+    return { cryptoObject, Crypto, SubtleCrypto, CryptoKey, isCryptoKey, cloneCryptoKey, cryptoKeySeal, cryptoKeyUnseal, applySecureContext, systemUUID };
   })();

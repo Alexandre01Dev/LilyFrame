@@ -650,7 +650,7 @@
     static canParse(url, base) { try { new URL(url, base); return true; } catch { return false; } }
     static parse(url, base) { try { return new URL(url, base); } catch { return null; } }
     static createObjectURL(blob) {
-      const id = 'blob:' + G.location.origin + '/' + G.crypto.randomUUID();
+      const id = 'blob:' + G.location.origin + '/' + systemUUID();
       blobURLs.set(id, blob);
       return id;
     }
@@ -1132,7 +1132,7 @@
     if (body instanceof ArrayBuffer) return { bytes: new Uint8Array(body.slice(0)), type: null };
     if (ArrayBuffer.isView(body)) return { bytes: new Uint8Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength)), type: null };
     if (body instanceof FormData) {
-      const boundary = '----LilyFrameFormBoundary' + Array.from(cryptoObject.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
+      const boundary = '----LilyFrameFormBoundary' + systemUUID();
       let text = '';
       for (const [k, v] of body) {
         text += `--${boundary}\r\nContent-Disposition: form-data; name="${k}"`;
