@@ -291,6 +291,13 @@ impl ImageStore {
         textures
     }
 
+    /// Every texture uploaded, let go of (a host done with the page: FrogLight's `--batch` between pages).
+    pub fn take_textures(&mut self) -> Vec<u32> {
+        self.textures = 0;
+        self.texture_bytes = 0;
+        self.uploaded.drain().map(|(_, t)| t.texture).filter(|&t| t != 0).collect()
+    }
+
     /// The natural size of an image (its raster; an SVG's at its natural size).
     pub fn size(&self, key: &str) -> Option<(u32, u32)> {
         match self.images.get(key) {
