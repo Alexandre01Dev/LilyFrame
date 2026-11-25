@@ -3,11 +3,15 @@
 //! the `lfjs_` names and installs the DOM, so any host (FrogEngine's C# host, FrogLight without .NET, a C program) loads
 //! one library. See `include/lilyframe_jsbridge.h` for the protocol.
 
+pub mod caps;
 pub mod code_cache;
 pub mod private_dir;
 pub mod dom;
 /// Web Crypto's native side (`__dom.crypto`): the system's primitives, the worlds' keys.
 pub mod crypto;
+mod json;
+mod net;
+mod world;
 
 use std::ffi::{c_char, c_int, c_void};
 
@@ -44,6 +48,7 @@ pub static DOM_SOURCE: &str = concat!(
     include_str!("dom/js/07-window.js"),
     include_str!("dom/js/075-streams.js"),
     include_str!("dom/js/076-crypto.js"),
+    include_str!("dom/js/076-net.js"),
     include_str!("dom/js/08-range.js"),
     include_str!("dom/js/085-insertion.js"),
     include_str!("dom/js/086-frames.js"),
@@ -110,8 +115,16 @@ pub extern "C" fn lfjs_engine_version() -> *const c_char {
 pub unsafe extern "C" fn lfjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize, stack_size: usize, flags: u32) -> *mut Lfjs {
     let memory_limit = env_number("LFJS_MEMORY_MB").map_or(memory_limit, |mb| mb << 20);
     unsafe {
-        let js = lilyjs_new(host, user, memory_limit, stack_size);
-        if js.is_null() || flags & LFJS_DOM == 0 {
+        // The engine calls the bridge's shim, which answers the bridge's own operations (capabilities, the network) and
+        // passes the rest to the host's callback (world.rs).
+        let world = world::World::new(host, user);
+        let js = lilyjs_new(Some(world::shim), world.cast(), memory_limit, stack_size);
+        if js.is_null() {
+            world::World::discard(world);
+            return js;
+        }
+        world::World::register(world, js);
+        if flags & LFJS_DOM == 0 {
             return js;
         }
         lilyjs_install_dom(js, dom::ffi::lfdom_new() as *mut c_void);
@@ -141,6 +154,7 @@ pub unsafe extern "C" fn lfjs_new(host: LfjsHost, user: *mut c_void, memory_limi
         }
         if status != LFJS_OK {
             lilyjs_free(js);
+            world::World::free(js);
             return std::ptr::null_mut();
         }
         js
@@ -170,7 +184,25 @@ fn pump_options() -> Option<&'static std::ffi::CStr> {
 pub unsafe extern "C" fn lfjs_free(js: *mut Lfjs) {
     // Its Web Crypto keys wiped first: a world made on another thread meanwhile could get this address.
     crypto::release_world(js as usize);
-    unsafe { lilyjs_free(js) }
+    unsafe { lilyjs_free(js) };
+    world::World::free(js);
+}
+
+/// What the host grants the world's scripts beyond the DOM (caps.rs: the network now; storage, crypto, the GPU, audio
+/// next): JSON or a project manifest's `capability` lines, declared right after `lfjs_new`, before the page loads.
+/// 0: taken; -1: malformed (nothing taken); -2: too late (the host already ran something in it, or a script used the bridge). Nothing declared:
+/// nothing granted.
+///
+/// # Safety
+/// `js` is a live world; `text` has `length` bytes of UTF-8 (or is null).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_set_capabilities(js: *mut Lfjs, text: *const c_char, length: usize) -> c_int {
+    let Some(world) = world::World::of(js) else { return -1 };
+    let bytes = if text.is_null() || length == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(text as *const u8, length) } };
+    match std::str::from_utf8(bytes) {
+        Ok(t) => world.declare(t),
+        Err(_) => -1,
+    }
 }
 
 /// # Safety
@@ -192,6 +224,10 @@ fn env_number(name: &str) -> Option<usize> {
 /// `js` is a live world; `code` has `length` bytes; `filename` is null or NUL-terminated.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfjs_eval(js: *mut Lfjs, code: *const c_char, length: usize, filename: *const c_char, module: c_int) -> c_int {
+    // The host runs something: its declaration is over (audit F8).
+    if let Some(w) = world::World::of(js) {
+        w.seal();
+    }
     unsafe { lilyjs_eval(js, code, length, filename, module) }
 }
 
@@ -199,6 +235,9 @@ pub unsafe extern "C" fn lfjs_eval(js: *mut Lfjs, code: *const c_char, length: u
 /// `js` is a live world; `name` is NUL-terminated; `arg` has `length` bytes (or is null).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfjs_call(js: *mut Lfjs, name: *const c_char, arg: *const c_char, length: usize) -> c_int {
+    if let Some(w) = world::World::of(js) {
+        w.seal();
+    }
     unsafe { lilyjs_call(js, name, arg, length) }
 }
 
