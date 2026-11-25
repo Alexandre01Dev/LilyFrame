@@ -98,12 +98,14 @@ pub struct Controls {
 }
 
 impl Controls {
-    /// This platform's.
+    /// This platform's. Windows: Edge 158's app window measured at 100 % (an Edge --app window, whose caption buttons are
+    /// Chromium's as on an overlay): buttons 46 wide in a caption 31 tall, its top row under the system's 1 px border,
+    /// their symbols 10 by 10 in rows 11 to 20, 18 from each button's left. macOS (not measured): the system's buttons.
     pub fn platform() -> Controls {
         if cfg!(target_os = "macos") {
             Controls { button_width: 0.0, height: 28.0, left: 72.0, right: 0.0, drawn: false }
         } else {
-            Controls { button_width: 46.0, height: 33.0, left: 0.0, right: 3.0 * 46.0, drawn: true }
+            Controls { button_width: 46.0, height: 31.0, left: 0.0, right: 3.0 * 46.0, drawn: true }
         }
     }
 
@@ -242,12 +244,12 @@ fn with_alpha(rgba: u32, alpha: u32) -> u32 {
     (rgba & 0xFFFF_FF00) | alpha
 }
 
-/// A button's symbol, 10 by 10 CSS pixels in its middle, in 1-pixel strokes: a bar, a square, two squares (restore),
-/// a cross.
+/// A button's symbol, 10 by 10 CSS pixels in its middle (under the system's 1 px border at the window's top, as Edge
+/// centres it), in 1-pixel strokes: a bar (on the half pixel, as Edge's), a square, two squares (restore), a cross.
 fn draw_symbol(list: &mut DrawList, kind: u8, maximized: bool, r: Rect, ink: u32) {
-    let (x, y) = ((r.x + (r.w - 10.0) / 2.0).round(), (r.y + (r.h - 10.0) / 2.0).round());
+    let (x, y) = ((r.x + (r.w - 10.0) / 2.0).round(), (r.y + 1.0 + (r.h - 11.0) / 2.0).round());
     match kind {
-        MINIMIZE => list.rect(Rect::new(x, y + 5.0, 10.0, 1.0), ink, 0.0, None),
+        MINIMIZE => list.rect(Rect::new(x, y + 4.5, 10.0, 1.0), ink, 0.0, None),
         MAXIMIZE if maximized => {
             // The window behind: its top and right edges, then the window in front.
             list.rect(Rect::new(x + 2.0, y, 7.0, 1.0), ink, 0.0, None);
