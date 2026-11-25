@@ -303,6 +303,19 @@
         if (value instanceof Blob) { out = value.slice(0, value.size, value.type); if (value instanceof File) out = new File([out], value.name, { type: value.type, lastModified: value.lastModified }); break; }
         if (value instanceof DOMException) { out = new DOMException(value.message, value.name); break; }
         if (isCryptoKey(value)) { out = cloneCryptoKey(value); break; }
+        if (imageDataSlots.has(value)) { const d = imageDataSlots.get(value); out = newImageData(d.width, d.height, 'structuredClone', d.data.slice()); break; }
+        if (bitmapSlots.has(value)) { out = cloneBitmap(value, false); break; }
+        if (offscreenSlots.has(value)) throw fail('DataCloneError', 'An OffscreenCanvas could not be cloned because it was not transferred.');
+        // A WebAssembly.Module (V8's bridge): the same compiled code as a new Module, recognised by its internal slots.
+        if (tag === '[object WebAssembly.Module]' && wasmClone) {
+          const token = wasmClone.park(value);
+          if (token === null) throw fail('DataCloneError', 'A WebAssembly.Module could not be cloned: too many wait to be received, or the world has no room left for it.');
+          if (token !== undefined) {
+            out = wasmClone.claim(token);
+            if (out === undefined) throw fail('DataCloneError', 'A WebAssembly.Module could not be cloned.');
+            break;
+          }
+        }
         if (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null && !(tag === '[object Object]')) throw fail('DataCloneError', `${tag} could not be cloned.`);
         if (tag !== '[object Object]') throw fail('DataCloneError', `${tag} could not be cloned.`);
         out = {};
@@ -327,7 +340,13 @@
     const list = transfer && typeof transfer === 'object' && !Array.isArray(transfer) && 'transfer' in transfer ? transfer.transfer : transfer;
     const memory = new Map();
     const ports = [];
-    for (const t of list || []) if (t instanceof MessagePort) { memory.set(t, t); ports.push(t); }
+    for (const t of list || []) {
+      if (t instanceof MessagePort) { memory.set(t, t); ports.push(t); }
+      // An ImageBitmap or an OffscreenCanvas moves (0864-canvas.js: the canvas element an OffscreenCanvas shows in goes
+      // on showing it).
+      else if (bitmapSlots.has(t)) memory.set(t, cloneBitmap(t, true));
+      else if (offscreenSlots.has(t)) memory.set(t, transferOffscreen(t));
+    }
     return { data: structuredCloneValue(message, memory), ports };
   };
   // A port is entangled with another of this realm (`other`), or is a native port (`native`: its id, ports.rs) whose

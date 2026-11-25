@@ -31,6 +31,8 @@ struct HostState {
     laid_out: std::collections::HashMap<&'static str, Laid>,
     /// Where the window (`null`) and each box are scrolled, as the host has them.
     scrolled: std::collections::HashMap<String, (f64, f64)>,
+    /// What the host was given to show in canvases ('canvas': host id, width, height, RGBA in base64).
+    canvases: Vec<String>,
 }
 
 /// An element of the page laid out: its border box in the document, the box around it that scrolls it, how far it
@@ -76,6 +78,10 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         "console" => {
             state.console.push(arg.to_string());
             None
+        }
+        "canvas" => {
+            state.canvases.push(arg.to_string());
+            Some("1".to_string())
         }
         "title" => {
             state.titles.push(arg.to_string());
@@ -145,10 +151,15 @@ pub(crate) fn test_code_cache() -> std::path::PathBuf {
 
 impl World {
     fn new() -> World {
+        World::with_memory(64 << 20)
+    }
+
+    /// A world of this memory limit (bytes).
+    fn with_memory(limit: usize) -> World {
         test_code_cache();
         let mut state = Box::new(HostState::default());
         let user = (&mut *state) as *mut HostState as *mut c_void;
-        let js = unsafe { lfjs_new(Some(host), user, 64 << 20, 1 << 20, LFJS_DOM) };
+        let js = unsafe { lfjs_new(Some(host), user, limit, 1 << 20, LFJS_DOM) };
         assert!(!js.is_null(), "the DOM did not start");
         unsafe { lfjs_set_budget(js, 2000) };
         World { js, host: state }
@@ -1977,7 +1988,8 @@ fn a_worker_and_an_iframe_get_the_systems_randomness() {
 /// is now (QuickJS's internal length is not kept up to date on a resize), its quota on that length.
 #[test]
 fn a_view_of_a_resizable_buffer_is_filled_over_its_length_as_it_is_now() {
-    let w = World::new();
+    // (V8 makes no resizable buffer in a world with a memory limit: it would reserve it outside the world's allocator)
+    let w = if cfg!(feature = "v8") { World::with_memory(0) } else { World::new() };
     w.call("__lily_load", PAGE);
     let r = w.eval(
         "const out = [];
@@ -2032,3 +2044,7 @@ fn an_iframes_realm_says_nothing_of_the_windows_title() {
     assert_eq!(r, "\"Bank login\"");
     assert_eq!(w.host.titles.len(), before, "{:?}", w.host.titles);
 }
+
+// Canvas (toDataURL, toBlob, ImageData, OffscreenCanvas, ImageBitmap, taint, bounds) and WebAssembly.
+#[path = "tests_media.rs"]
+mod media;
