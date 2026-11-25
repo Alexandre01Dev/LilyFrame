@@ -340,3 +340,35 @@ fn a_hosts_glyph_variants_are_placed_as_its_faces_say() {
     destroy(view);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The host's texture callback, counting its uploads (the context is the counter); each a new texture.
+unsafe extern "C" fn counted_texture(context: *mut std::ffi::c_void, _key: *const std::ffi::c_char, _w: u32, _h: u32, _rgba: *const u8) -> u32 {
+    // SAFETY: the context is the test's counter, alive for the view's frames.
+    let calls = unsafe { &*(context as *const std::sync::atomic::AtomicU32) };
+    100 + calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// H4.4: the textures a page's shadows and gradients need are made once a key (the view keeps them, as FrogLight's host
+/// does): a C ABI host uploaded them at every frame.
+#[test]
+fn a_pages_textures_are_made_once() {
+    if !fonts() {
+        return;
+    }
+    let page = "<!doctype html><html><body><div style='width:120px;height:60px;box-shadow:0 4px 12px rgba(0,0,0,.5);border-radius:8px;background:linear-gradient(red,blue)'></div><div style='width:90px;height:90px;border-radius:50%;background:radial-gradient(#fff,#09c)'></div></body></html>";
+    let dir = site("textures", &[("index.html", page)]);
+    let calls = std::sync::atomic::AtomicU32::new(0);
+    let mut host = LfhHost::new();
+    host.context = &calls as *const _ as *mut std::ffi::c_void;
+    host.texture = Some(counted_texture);
+    let view = open(&dir, "index.html", None, "");
+    render(view, &host, 400.0, 300.0);
+    let made = calls.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(made > 0, "the shadow and the gradients need textures");
+    for _ in 0..5 {
+        render(view, &host, 400.0, 300.0);
+    }
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), made, "none made again at rest");
+    destroy(view);
+    let _ = std::fs::remove_dir_all(&dir);
+}

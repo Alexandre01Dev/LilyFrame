@@ -493,6 +493,8 @@ struct Inner {
     glyphs: GlyphCache,
     /// The device pixels a logical pixel of the last frame.
     scale: f32,
+    /// The textures the host made for the view, by key.
+    textures: std::collections::HashMap<String, u32>,
     /// A site's page: its scripts' session and its folder.
     live: Option<LiveScripts>,
     root: Option<String>,
@@ -527,6 +529,7 @@ impl Inner {
             viewport,
             glyphs: GlyphCache::default(),
             scale: 1.0,
+            textures: std::collections::HashMap::new(),
             live: None,
             root: None,
             capabilities_refused: false,
@@ -568,7 +571,7 @@ impl Inner {
     /// One input event, given as `lfh_view_pointer`, `lfh_view_key` and `lfh_view_text` give theirs; true for a key the
     /// page's scripts took.
     fn input(&mut self, host: &LfhHost, input: Input) -> bool {
-        let mut bridge = Bridge { host, images: &mut self.images, glyphs: &mut self.glyphs, scale: self.scale };
+        let mut bridge = Bridge { host, images: &mut self.images, glyphs: &mut self.glyphs, scale: self.scale, textures: &mut self.textures };
         let took = match input {
             Input::Pointer(p, mods) => {
                 match self.live.as_mut() {
@@ -608,7 +611,7 @@ impl Inner {
         }
         self.collect();
         self.list.clear();
-        let mut bridge = Bridge { host, images: &mut self.images, glyphs: &mut self.glyphs, scale: self.scale };
+        let mut bridge = Bridge { host, images: &mut self.images, glyphs: &mut self.glyphs, scale: self.scale, textures: &mut self.textures };
         let status = match self.view.frame(&mut bridge, &mut self.list, bounds, scale) {
             Ok(()) => LFH_OK,
             Err(e) => {
@@ -858,6 +861,8 @@ struct Bridge<'a> {
     glyphs: &'a mut GlyphCache,
     /// The device pixels a logical pixel of the last frame (where glyphs are snapped).
     scale: f32,
+    /// The textures the host made, by key (`Textures::texture`).
+    textures: &'a mut std::collections::HashMap<String, u32>,
 }
 
 impl Bridge<'_> {
@@ -898,13 +903,40 @@ impl Bridge<'_> {
     }
 }
 
-impl Textures for Bridge<'_> {
-    fn texture(&mut self, key: &str, width: u32, height: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
+impl Bridge<'_> {
+    fn upload(&mut self, key: &str, width: u32, height: u32, rgba: &[u8]) -> u32 {
         let Some(upload) = self.host.texture else { return 0 };
-        let rgba = make();
-        let key = CString::new(key.replace('\0', "")).unwrap_or_default();
+        if rgba.len() < width as usize * height as usize * 4 {
+            return 0;
+        }
+        let name = CString::new(key.replace('\0', "")).unwrap_or_default();
         // SAFETY: the host promised a valid callback; the buffers live through the call.
-        unsafe { upload(self.host.context, key.as_ptr(), width, height, rgba.as_ptr()) }
+        let texture = unsafe { upload(self.host.context, name.as_ptr(), width, height, rgba.as_ptr()) };
+        if texture != 0 {
+            self.textures.insert(key.to_owned(), texture);
+        }
+        texture
+    }
+}
+
+impl Textures for Bridge<'_> {
+    /// Made once a key (a key names its pixels: a shadow's, a gradient's at a size), as FrogLight's host keeps them; the
+    /// host's texture callback then keeps its texture under that key, a later upload under it replacing it.
+    fn texture(&mut self, key: &str, width: u32, height: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
+        if let Some(&known) = self.textures.get(key) {
+            return known;
+        }
+        let rgba = make();
+        self.upload(key, width, height, &rgba)
+    }
+
+    fn replace_texture(&mut self, key: &str, width: u32, height: u32, rgba: &[u8]) -> u32 {
+        self.textures.remove(key);
+        self.upload(key, width, height, rgba)
+    }
+
+    fn forget_texture(&mut self, key: &str) {
+        self.textures.remove(key);
     }
 }
 
