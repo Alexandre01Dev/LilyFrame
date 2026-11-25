@@ -152,7 +152,7 @@ fn an_inline_boxs_unicode_bidi_goes_on_its_box_from_the_html_sheet_and_css() {
          #i { unicode-bidi: inherit } #bad { unicode-bidi: sideways }",
         "<p id=para><bdo dir=rtl id=bdo>ABC <span id=child>D</span></bdo> <bdi id=bdi>x</bdi> <span dir=rtl id=dir>y</span>
          <span dir=foo id=nodir>z</span> <span id=o>o</span> <span id=e>e<span id=i>i</span></span> <span id=p>p</span>
-         <div class=in id=div>inline div</div> <img dir=rtl id=img> <span id=bad>bad</span> <output id=out>9</output></p>",
+         <div class=in id=div>inline div</div> <canvas dir=rtl id=img></canvas> <span id=bad>bad</span> <output id=out>9</output></p>",
     );
     let bidi = |id: &str| node(&p, id).style.text_flags;
     assert_eq!(bidi("bdo"), UiTextFlags::UnicodeBidiIsolateOverride);
