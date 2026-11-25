@@ -50,6 +50,33 @@ capability net https://marketplace.visualstudio.com https://*.vsassets.io idleTi
   starts (`hasCapability` / `requireCapability` in `src/dom/js/01-core.js`, `Capabilities::get` / `allows_origin`
   natively, per-world state in `World::slot`).
 
+## Realms and the stack
+
+A world's realms (the page's, an iframe's under `frameScripts`, each worker's scope) are contexts of one engine, and one
+runs while another's frames are under it: a worker's event loop runs inside its page's pump, and the page's bridge
+calls its entries. A worker shares no object with its page, so the stack must hand it none: from one function of the
+page it would reach the page's global (`fn.constructor('return this')()`), then everything the page holds, its powers
+among them (the audit's C2-ter, 2026-11-25: under quickjs-ng a worker made the host spawn a terminal and fetch a file
+in the page's name). `src/tests_frames.rs` holds the audit's probe and its variants as tests, run under each engine.
+
+- **quickjs-ng** has V8's stack API (`Error.prepareStackTrace`, `Error.captureStackTrace`, `CallSite`), and upstream
+  its `CallSite.getFunction()` gives the function of every frame. The vendored engine is changed
+  (`vendor/quickjs-ng/LILYFRAME.md`): `getFunction()` gives `undefined` for a function of another realm, for a strict
+  or a native one, and for every frame under such a frame; a realm's `prepareStackTrace` is called only with what its
+  own realm threw. Its CallSite has no `getThis`; `f.caller` and `f.arguments` are `undefined`.
+- **V8** gives `undefined` from `getFunction()` and `getThis()`, and `null` from `f.caller`, for a strict function and
+  for every frame under one; it has no rule about realms that applies here (a world's realms have one security token,
+  `src/v8world.rs`, since the page's bridge calls its workers' entries). So under V8 the isolation rests on this: **the
+  bridge's script is strict** (`src/dom/js`, one function opened by `'use strict'` in `01-core.js`; `src/wasm.js`
+  likewise), and a realm's code is only ever called by its own realm's bridge or natively, so a strict frame of the
+  bridge always lies between one realm's code and another realm's frames. A sloppy function added to the bridge on
+  that path would be handed to the realm above it. The same rule keeps the bridge's closures and its entries
+  (`__lily_pump`...) from a page the bridge calls.
+- **Bellard's QuickJS** has no `prepareStackTrace` and no CallSite: a stack is text.
+
+What a realm still reads, under quickjs-ng and V8 alike: the names, files and positions of the frames under it, the
+other realm's among them (text and numbers, no object).
+
 ## The network
 
 With the `net` capability, `fetch`, `XMLHttpRequest` and `WebSocket` reach other origins than the page's site over the

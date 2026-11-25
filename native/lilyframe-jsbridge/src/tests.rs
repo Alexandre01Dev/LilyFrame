@@ -2048,3 +2048,7 @@ fn an_iframes_realm_says_nothing_of_the_windows_title() {
 // Canvas (toDataURL, toBlob, ImageData, OffscreenCanvas, ImageBitmap, taint, bounds) and WebAssembly.
 #[path = "tests_media.rs"]
 mod media;
+
+// What a realm reads of the stack while another realm calls it (C2-ter).
+#[path = "tests_frames.rs"]
+mod frames;
