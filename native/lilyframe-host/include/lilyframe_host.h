@@ -230,14 +230,14 @@ typedef struct lfh_site_options {
     void *reserved[4];            /* offset 56: NULL */
 } lfh_site_options;               /* size 88 on 64-bit */
 
-/* lfh_view_info.flags */
+/* lfh_info.flags */
 #define LFH_VIEW_SITE 1u          /* a site's page compiled here (not a bundle) */
 #define LFH_VIEW_SCRIPTS 2u       /* a world of the JS bridge runs its scripts */
 #define LFH_VIEW_STARTED 4u       /* they started (after the view's first frame) */
 #define LFH_VIEW_APP 8u           /* shown as an installed app */
 #define LFH_VIEW_CAPABILITIES_REFUSED 16u /* the bridge refused the capabilities: the world has none */
 
-/* lfh_view_info.granted */
+/* lfh_info.granted */
 #define LFH_GRANT_FS 1u
 #define LFH_GRANT_PTY 2u
 #define LFH_GRANT_CLIPBOARD_READ 4u
@@ -246,13 +246,13 @@ typedef struct lfh_site_options {
 #define LFH_GRANT_OPEN_EXTERNAL 32u
 
 /* ABI 3: what a view is. */
-typedef struct lfh_view_info {
+typedef struct lfh_info {
     uint32_t flags;               /* LFH_VIEW_* */
     uint32_t granted;             /* LFH_GRANT_*: what its page's world was granted */
     uint32_t node_count;
     uint32_t frames;              /* frames drawn */
     float viewport_width, viewport_height; /* the size it was made for, CSS pixels */
-} lfh_view_info;                  /* size 24 */
+} lfh_info;                       /* size 24 (lfh_view_info is the function) */
 
 uint32_t lfh_abi_version(void);
 /* ABI 3: installs the engine's text functions before the first view opens; the first call counts (LFH_ALREADY_SET). */
@@ -267,7 +267,7 @@ uint32_t lfh_view_open(uint32_t abi, const char *bundle_path, lfh_view **out);
 uint32_t lfh_view_open_site(uint32_t abi, const lfh_site_options *options, lfh_view **out);
 /* LFH_OK freed; LFH_BUSY from inside a call on it: freed when that call ends; LFH_WRONG_THREAD: not freed. */
 uint32_t lfh_view_destroy(lfh_view *view);
-uint32_t lfh_view_info(const lfh_view *view, lfh_view_info *out);
+uint32_t lfh_view_info(const lfh_view *view, lfh_info *out);
 
 /* Lays the page out in (x, y, w, h) at `scale` physical pixels per logical one and draws a frame: then
  * lfh_view_items and lfh_view_clips hold item_count items and clip_count clips until the next frame. A site's page has

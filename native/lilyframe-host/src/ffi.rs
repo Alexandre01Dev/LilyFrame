@@ -238,7 +238,7 @@ pub struct LfhSiteOptions {
     pub reserved: [*mut c_void; 4],
 }
 
-/// `lfh_view_info.flags`: a site's page compiled in the process (not a bundle).
+/// `lfh_info.flags`: a site's page compiled in the process (not a bundle).
 pub const LFH_VIEW_SITE: u32 = 1;
 /// A world of the JS bridge runs the page's scripts.
 pub const LFH_VIEW_SCRIPTS: u32 = 2;
@@ -249,7 +249,7 @@ pub const LFH_VIEW_APP: u32 = 8;
 /// The bridge refused the capabilities it was declared: the world has none.
 pub const LFH_VIEW_CAPABILITIES_REFUSED: u32 = 16;
 
-/// `lfh_view_info.granted`: what the page's world was granted (`grants.rs`).
+/// `lfh_info.granted`: what the page's world was granted (`grants.rs`).
 pub const LFH_GRANT_FS: u32 = 1;
 pub const LFH_GRANT_PTY: u32 = 2;
 pub const LFH_GRANT_CLIPBOARD_READ: u32 = 4;
@@ -257,7 +257,7 @@ pub const LFH_GRANT_CLIPBOARD_WRITE: u32 = 8;
 pub const LFH_GRANT_TRUSTED_BYTECODE: u32 = 16;
 pub const LFH_GRANT_OPEN_EXTERNAL: u32 = 32;
 
-/// ABI 3: what a view is (`lfh_view_info`, 24 bytes).
+/// ABI 3: what a view is (`lfh_info`, 24 bytes; `lfh_view_info` is the function that writes it).
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct LfhViewInfo {
@@ -956,7 +956,7 @@ pub unsafe extern "C" fn lfh_view_destroy(view: *mut LfhView) -> u32 {
     LFH_OK
 }
 
-/// ABI 3: what the view is (`lfh_view_info`).
+/// ABI 3: what the view is (`lfh_info`).
 ///
 /// # Safety
 /// `view` must be valid and `out` writable.
