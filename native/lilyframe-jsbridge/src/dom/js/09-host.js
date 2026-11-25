@@ -88,6 +88,7 @@
     AbortController, AbortSignal, MessageChannel, MessagePort, BroadcastChannel, CustomElementRegistry, Location, History, Storage,
     Sanitizer, Observable, Subscriber, URL, URLSearchParams, TextEncoder: TextEncoderImpl, TextDecoder: TextDecoderImpl, Blob, File, FileReader, FormData, ClipboardItem, ImageData, CanvasRenderingContext2D, CanvasGradient, CanvasPattern, Path2D, TextMetrics, Headers, Request,
     Response, XMLHttpRequest, XMLHttpRequestEventTarget, Image, Audio, Option, Window,
+    WebSocket,
     ReadableStream, ReadableStreamDefaultReader, ReadableStreamBYOBReader, ReadableStreamDefaultController, ReadableByteStreamController,
     ReadableStreamBYOBRequest, WritableStream, WritableStreamDefaultWriter, WritableStreamDefaultController, TransformStream,
     TransformStreamDefaultController, CountQueuingStrategy, ByteLengthQueuingStrategy, TextEncoderStream, TextDecoderStream,

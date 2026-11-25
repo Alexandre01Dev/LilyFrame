@@ -17,6 +17,45 @@ cargo run --release --example page -- <site root> <page.html> [--wpt] [--ms n]  
 cargo run --release --example bench -- <library.js>[=dom]...                    # source vs bytecode: time, memory
 ```
 
+## Capabilities
+
+What a host grants a world's scripts beyond the DOM is data it declares once, right after `lfjs_new`:
+`lfjs_set_capabilities(js, text, length)`, JSON or a project manifest's `capability` lines (`src/caps.rs` has the
+format). Nothing declared, nothing granted. The bridge enforces the grants natively and answers its own operations
+(`lily.*`, `net.*`: `src/world.rs`) before the host's callback is asked, so both hosts get the same rules without code
+of their own; an API whose capability is missing throws, or rejects with, a `NotAllowedError` that names it.
+`LFJS_CAPABILITIES` in the environment is merged over the host's declaration (a developer's override).
+
+```text
+{"net": {"allow": ["https://marketplace.visualstudio.com", "https://*.vsassets.io"], "idleTimeoutMs": 60000}}
+capability net https://marketplace.visualstudio.com https://*.vsassets.io idleTimeoutMs=60000
+```
+
+- `net`: `fetch`, `XMLHttpRequest` and `WebSocket` to origins other than the page's site (below).
+- Next: storage, crypto, the GPU, audio, each a name, its JSON value documented in `caps.rs`, its check where its API
+  starts (`hasCapability` / `requireCapability` in `src/dom/js/01-core.js`, `Capabilities::get` / `allows_origin`
+  natively, per-world state in `World::slot`).
+
+## The network
+
+With the `net` capability, `fetch`, `XMLHttpRequest` and `WebSocket` reach other origins than the page's site over the
+system's HTTP stack (`src/net`: WinHTTP on Windows, by hand, `winhttp.dll`; NSURLSession on macOS next; refused
+elsewhere), with the system's TLS, certificate validation and proxy. A same-origin request, and any request when `net`
+is not granted, stays the host's (its `fetch` operation, the site's files), as before. Requests run on threads of their
+own; their events wait in the world's inbox and enter the page as tasks at the next `__lily_pump` (while something is
+under way `__lily_next` asks the host to come back within 8 ms): the page's thread never waits. Covered: `fetch`
+(methods, headers, bodies of every kind, redirections followed natively hop by hop, `manual` and `error`,
+`AbortSignal`, status and headers, the body as a stream), `XMLHttpRequest` (asynchronous only, every `responseType`,
+`upload` and progress events, `timeout`, `abort`), `WebSocket` (text and binary, `close` with code and reason,
+`bufferedAmount`, subprotocols, `binaryType`). No cookies: none sent, none kept, `Set-Cookie` never shown.
+
+Instead of CORS, the host's allow list: a page reads what it may reach. The threat model and every check are at the head
+of `src/net/mod.rs`: the origins, the local network (loopback, private and link-local addresses, local names, names
+that resolve to them) refused unless named, WHATWG's IPv4 spellings read as addresses, Fetch's bad ports, mixed content,
+forbidden request headers and methods, CR/LF in a request, credentials in a URL, response and message sizes (decompressed
+bytes counted), timeouts (`connectTimeoutMs`, `idleTimeoutMs`, a watchdog exact to 50 ms). Tests: `src/net/tests.rs`,
+against HTTP and WebSocket servers of the test's own on the loopback (no internet), seeded fuzzing of the parsers.
+
 ## Bytecode compiled ahead of time
 
 A page's scripts (and npm libraries) can be compiled to QuickJS bytecode at build time (`lfjs_compile_to_bytecode`:

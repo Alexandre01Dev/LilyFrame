@@ -74,11 +74,14 @@
     }
     for (const t of timers.values()) if (t.due < due) due = t.due;
     if (frameDue !== null && frameDue < due) due = frameDue;
+    // The network under way (076-net.js): the host comes back soon to bring its events in.
+    if (netActive() && clock + NET_POLL_MS < due) due = clock + NET_POLL_MS;
     return due === Infinity ? '' : String(due);
   }
   // Runs what is due by the host's clock: tasks in order, timers by due time, a frame when one is due.
   function pump(now) {
     if (now > clock) clock = now;
+    netPoll();
     const last = nextTimer;
     let ran = 0;
     for (;;) {
@@ -1259,11 +1262,20 @@
       abortAlgorithms(s.signal).push(() => { if (!done) { done = true; reject(s.signal.reason); } });
       const requestBody = bodies.get(request);
       const bytesReady = requestBody.stream !== undefined ? readAllBytes(requestBody.stream) : Promise.resolve(requestBody.bytes);
-      bytesReady.then((bytes) => queueTask(() => {
+      bytesReady.then((bytes) => {
+        // Another origin over the network, when the host granted it (076-net.js).
+        if (!done && netRoute(s.url)) {
+          done = true;
+          netFetch(s, bytes).then(resolve, reject);
+          return;
+        }
+        queueTask(() => fetchFromHost(bytes));
+      }, (e) => { if (!done) { done = true; reject(e); } });
+      const fetchFromHost = (bytes) => {
         if (done) return;
         done = true;
         const r = hostFetch(s.url, s.method, s.headers, bytes);
-        if (!r) { reject(new TypeError('Failed to fetch')); return; }
+        if (!r) { reject(new TypeError(netRefusal(s.url) || 'Failed to fetch')); return; }
         const response = new Response(null, { status: r.status < 200 || r.status > 599 ? 200 : r.status, statusText: r.statusText, headers: r.headers });
         const rs = responseState.get(response);
         rs.status = r.status;
@@ -1271,7 +1283,7 @@
         rs.type = 'basic';
         bodies.get(response).bytes = r.bytes;
         resolve(response);
-      }), (e) => { if (!done) { done = true; reject(e); } });
+      };
     });
   }
   class XMLHttpRequestEventTarget extends EventTarget {}
@@ -1305,6 +1317,9 @@
       return new TextDecoderImpl().decode(bytes);
     }
     open(method, url, async = true) {
+      // A request under way over the network ends (076-net.js).
+      if (this._state.netId) { netAbort(this._state.netId); this._state.netId = 0; }
+      if (this._state.netTimer) { timers.delete(this._state.netTimer); this._state.netTimer = 0; }
       Object.assign(this._state, { method: String(method).toUpperCase(), url: new URL(String(url), documentBaseURL(N.main())).href, async: !!async, readyState: 1, headers: new Headers(), response: null, status: 0, sent: false, aborted: false });
       fireEvent(this, new Event('readystatechange'));
     }
@@ -1329,6 +1344,11 @@
       s.sent = true;
       const b = s.method === 'GET' || s.method === 'HEAD' ? { bytes: null } : extractBody(body);
       if (b.type && !s.headers.has('content-type')) s.headers.set('content-type', b.type);
+      // Another origin over the network, when the host granted it (076-net.js).
+      if (netRoute(s.url)) {
+        netXhrSend(this, s, b.bytes);
+        return;
+      }
       const run = () => {
         if (s.aborted) return;
         const r = hostFetch(s.url, s.method, s.headers, b.bytes);
@@ -1356,6 +1376,8 @@
     abort() {
       const s = this._state;
       s.aborted = true;
+      if (s.netId) { netAbort(s.netId); s.netId = 0; }
+      if (s.netTimer) { timers.delete(s.netTimer); s.netTimer = 0; }
       if (s.readyState === 1 && s.sent || s.readyState === 2 || s.readyState === 3) {
         s.readyState = 4;
         fireEvent(this, new Event('readystatechange'));

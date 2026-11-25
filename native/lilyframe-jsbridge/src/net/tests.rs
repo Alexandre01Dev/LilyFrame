@@ -1,0 +1,1020 @@
+//! The network from a page's scripts, against servers of the test's own on the loopback (std::net: HTTP/1.1 and
+//! WebSocket in the clear; no internet). Functional cases, error cases, the security checks of the module's threat model
+//! (each a test), and seeded fuzzing of the parsers.
+
+
+use std::ffi::{c_char, c_int, c_void, CString};
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::sync::Mutex;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::*;
+
+// ---- A world with the DOM, its capabilities, and a host that serves the site's files. ----
+
+#[derive(Default)]
+struct HostLog {
+    console: Vec<String>,
+    /// URLs the host was asked to fetch (its own operation: the site's files).
+    fetched: Vec<String>,
+    /// Operations of the bridge's own that reached the host (there must be none).
+    leaked: Vec<String>,
+}
+
+unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, op_length: usize, arg: *const c_char, arg_length: usize) -> c_int {
+    let log = unsafe { &*(user as *const Mutex<HostLog>) };
+    let op = unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(op as *const u8, op_length)).into_owned() };
+    let arg = if arg.is_null() { String::new() } else { unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(arg as *const u8, arg_length)).into_owned() } };
+    let mut log = log.lock().unwrap();
+    if op.starts_with("net.") || op.starts_with("lily.") {
+        log.leaked.push(op.clone());
+    }
+    let answer = match op.as_str() {
+        "console" => {
+            log.console.push(arg);
+            None
+        }
+        "fetch" => {
+            let url = crate::json::Json::parse(&arg).ok().and_then(|j| j.get("url").and_then(|u| u.str().map(str::to_owned))).unwrap_or_default();
+            log.fetched.push(url.clone());
+            (url == "file:///site/data.json").then(|| r#"{"status":200,"statusText":"OK","headers":{"content-type":"application/json"},"body":"{\"local\":true}"}"#.to_string())
+        }
+        _ => None,
+    };
+    if let Some(text) = answer {
+        unsafe { lfjs_result(js, text.as_ptr().cast(), text.len()) };
+    }
+    0
+}
+
+struct Page {
+    js: *mut Lfjs,
+    log: Box<Mutex<HostLog>>,
+    started: Instant,
+}
+
+const EMPTY_DOCUMENT: &str = r##"{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"head","a":{},"c":[]},{"i":3,"t":"body","a":{},"c":[]}]}]}"##;
+
+impl Page {
+    /// A page at `href` whose host declared `caps` (None: nothing declared).
+    fn new(caps: Option<&str>, href: &str) -> Page {
+        let log = Box::new(Mutex::new(HostLog::default()));
+        let js = unsafe { lfjs_new(Some(host), (&*log) as *const Mutex<HostLog> as *mut c_void, 128 << 20, 1 << 20, LFJS_DOM) };
+        assert!(!js.is_null());
+        unsafe { lfjs_set_budget(js, 5000) };
+        if let Some(c) = caps {
+            assert_eq!(unsafe { lfjs_set_capabilities(js, c.as_ptr().cast(), c.len()) }, 0, "{c}");
+        }
+        let p = Page { js, log, started: Instant::now() };
+        p.call("__lily_load", &format!("{{\"href\":{},\"document\":{EMPTY_DOCUMENT}}}", crate::json::quote(href)));
+        p.call("__lily_run", "");
+        p
+    }
+
+    fn call(&self, name: &str, arg: &str) -> String {
+        let name = CString::new(name).unwrap();
+        let arg = format!("{arg}\0");
+        let status = unsafe { lfjs_call(self.js, name.as_ptr(), arg.as_ptr().cast(), arg.len() - 1) };
+        unsafe { lfjs_run_jobs(self.js) };
+        assert_eq!(status, LFJS_OK, "{}", self.error());
+        self.text()
+    }
+
+    fn eval(&self, code: &str) -> String {
+        let code = format!("{code}\0");
+        let status = unsafe { lfjs_eval(self.js, code.as_ptr().cast(), code.len() - 1, c"net-test.js".as_ptr(), 0) };
+        unsafe { lfjs_run_jobs(self.js) };
+        assert_eq!(status, LFJS_OK, "{}", self.error());
+        self.text()
+    }
+
+    fn text(&self) -> String {
+        let mut n = 0usize;
+        let p = unsafe { lfjs_text(self.js, &mut n) };
+        unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(p as *const u8, n)).into_owned() }
+    }
+
+    fn error(&self) -> String {
+        let mut n = 0usize;
+        let p = unsafe { lfjs_error(self.js, &mut n) };
+        unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(p as *const u8, n)).into_owned() }
+    }
+
+    /// Runs an async function body on the page and pumps its event loop on the real clock (as a host does) until it
+    /// settles: what it returned (JSON), or `threw <name>: <message>`.
+    fn run(&self, body: &str) -> String {
+        self.eval(&format!(
+            "globalThis.__done = false; (async () => {{ {body} }})().then((v) => {{ globalThis.__result = JSON.stringify(v); globalThis.__done = true; }}, (e) => {{ globalThis.__result = 'threw ' + (e && e.name) + ': ' + (e && e.message); globalThis.__done = true; }}); undefined"
+        ));
+        self.wait("globalThis.__done", 15);
+        self.eval("globalThis.__result")
+    }
+
+    /// Pumps until `cond` is true (or panics after `secs`).
+    fn wait(&self, cond: &str, secs: u64) {
+        let start = Instant::now();
+        loop {
+            let now = self.started.elapsed().as_secs_f64() * 1000.0;
+            self.call("__lily_pump", &format!("{now:.3}"));
+            if self.eval(cond) == "true" {
+                return;
+            }
+            assert!(start.elapsed() < Duration::from_secs(secs), "timed out waiting for {cond}; console: {:?}", self.log.lock().unwrap().console);
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn assert_no_leak(&self) {
+        let log = self.log.lock().unwrap();
+        assert!(log.leaked.is_empty(), "the bridge's operations reached the host: {:?}", log.leaked);
+    }
+}
+
+impl Drop for Page {
+    fn drop(&mut self) {
+        unsafe { lfjs_free(self.js) };
+    }
+}
+
+// ---- The loopback server: HTTP/1.1 routes and a WebSocket echo. ----
+
+struct Server {
+    port: u16,
+}
+
+fn server() -> Server {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            thread::spawn(move || {
+                let _ = handle(stream, port);
+            });
+        }
+    });
+    Server { port }
+}
+
+struct HttpRequest {
+    method: String,
+    path: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl HttpRequest {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
+    fn query(&self, name: &str) -> Option<String> {
+        let q = self.path.split_once('?')?.1;
+        q.split('&').find_map(|kv| kv.split_once('=').filter(|(k, _)| *k == name).map(|(_, v)| percent_decode(v)))
+    }
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn read_request(s: &mut TcpStream) -> Option<HttpRequest> {
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if s.read(&mut byte).ok()? == 0 || head.len() > 65536 || (head.is_empty() && !byte[0].is_ascii_alphabetic()) {
+            return None;
+        }
+        head.push(byte[0]);
+    }
+    let text = String::from_utf8_lossy(&head).into_owned();
+    let mut lines = text.split("\r\n");
+    let mut first = lines.next()?.split(' ');
+    let (method, path) = (first.next()?.to_string(), first.next()?.to_string());
+    let headers: Vec<(String, String)> =
+        lines.filter_map(|l| l.split_once(':').map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))).collect();
+    let length: usize = headers.iter().find(|(k, _)| k == "content-length").and_then(|(_, v)| v.parse().ok()).unwrap_or(0);
+    let mut body = vec![0u8; length];
+    s.read_exact(&mut body).ok()?;
+    Some(HttpRequest { method, path, headers, body })
+}
+
+fn respond(s: &mut TcpStream, status: &str, headers: &[(&str, String)], body: &[u8]) {
+    let mut out = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n", body.len());
+    for (k, v) in headers {
+        out.push_str(&format!("{k}: {v}\r\n"));
+    }
+    out.push_str("\r\n");
+    let _ = s.write_all(out.as_bytes());
+    let _ = s.write_all(body);
+    let _ = s.flush();
+}
+
+fn handle(mut s: TcpStream, port: u16) -> std::io::Result<()> {
+    let Some(req) = read_request(&mut s) else { return Ok(()) };
+    let route = req.path.split('?').next().unwrap_or("").to_string();
+    match route.as_str() {
+        "/text" => respond(&mut s, "200 OK", &[("Content-Type", "text/plain".into()), ("Set-Cookie", "secret=1".into()), ("X-Multi", "a".into()), ("X-Multi", "b".into())], b"hello"),
+        "/echo" => {
+            let mut j = format!("{{\"method\":{},\"path\":{},\"headers\":{{", crate::json::quote(&req.method), crate::json::quote(&req.path));
+            for (i, (k, v)) in req.headers.iter().enumerate() {
+                j.push_str(&format!("{}{}:{}", if i > 0 { "," } else { "" }, crate::json::quote(k), crate::json::quote(v)));
+            }
+            let sum: u64 = req.body.iter().map(|&b| b as u64).sum();
+            j.push_str(&format!("}},\"length\":{},\"sum\":{sum},\"text\":{}}}", req.body.len(), crate::json::quote(&String::from_utf8_lossy(&req.body))));
+            respond(&mut s, "200 OK", &[("Content-Type", "application/json".into())], j.as_bytes());
+        }
+        "/redirect" => {
+            let to = req.query("to").unwrap_or_else(|| "/text".into());
+            let code = req.query("code").unwrap_or_else(|| "302".into());
+            respond(&mut s, &format!("{code} Moved"), &[("Location", to)], b"");
+        }
+        "/status" => {
+            let code = req.query("code").unwrap_or_else(|| "404".into());
+            respond(&mut s, &format!("{code} Whatever"), &[], b"nope");
+        }
+        "/big" => {
+            let n: usize = req.query("n").and_then(|v| v.parse().ok()).unwrap_or(1000);
+            respond(&mut s, "200 OK", &[], &vec![b'x'; n]);
+        }
+        "/gzip" => {
+            let n: usize = req.query("n").and_then(|v| v.parse().ok()).unwrap_or(1000);
+            respond(&mut s, "200 OK", &[("Content-Encoding", "gzip".into())], &gzip_zeros(n));
+        }
+        "/stream" => {
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n");
+            for part in ["one,", "two,", "three"] {
+                let _ = s.write_all(format!("{:x}\r\n{part}\r\n", part.len()).as_bytes());
+                let _ = s.flush();
+                thread::sleep(Duration::from_millis(60));
+            }
+            let _ = s.write_all(b"0\r\n\r\n");
+        }
+        "/slow-head" => {
+            thread::sleep(Duration::from_millis(3000));
+            respond(&mut s, "200 OK", &[], b"late");
+        }
+        "/slow-body" => {
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n12345");
+            let _ = s.flush();
+            thread::sleep(Duration::from_millis(3000));
+            let _ = s.write_all(b"67890");
+        }
+        "/cut" => {
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n0123456789");
+            let _ = s.flush();
+            thread::sleep(Duration::from_millis(50));
+            let _ = s.shutdown(Shutdown::Both);
+        }
+        "/ws" => websocket(s, &req)?,
+        _ => respond(&mut s, "404 Not Found", &[], format!("no route {route} on {port}").as_bytes()),
+    }
+    Ok(())
+}
+
+fn websocket(mut s: TcpStream, req: &HttpRequest) -> std::io::Result<()> {
+    let key = req.header("sec-websocket-key").unwrap_or("");
+    let accept = base64(&sha1(format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes()));
+    let offered: Vec<&str> = req.header("sec-websocket-protocol").map(|p| p.split(',').map(str::trim).collect()).unwrap_or_default();
+    let mut head = format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n");
+    if offered.contains(&"chat") {
+        head.push_str("Sec-WebSocket-Protocol: chat\r\n");
+    }
+    if req.query("rogue").is_some() {
+        head.push_str("Sec-WebSocket-Protocol: rogue\r\n");
+    }
+    head.push_str("\r\n");
+    s.write_all(head.as_bytes())?;
+    loop {
+        let (opcode, payload) = read_frame(&mut s)?;
+        match opcode {
+            1 if payload == b"close-me" => {
+                let mut p = 4001u16.to_be_bytes().to_vec();
+                p.extend_from_slice(b"bye");
+                write_frame(&mut s, 8, &p)?;
+                let _ = read_frame(&mut s);
+                return Ok(());
+            }
+            1 if payload == b"drop" => {
+                s.shutdown(Shutdown::Both)?;
+                return Ok(());
+            }
+            1 if payload == b"big" => write_frame(&mut s, 2, &vec![7u8; 2000])?,
+            1 if payload.starts_with(b"later:") => {
+                let ms: u64 = String::from_utf8_lossy(&payload[6..]).parse().unwrap_or(0);
+                thread::sleep(Duration::from_millis(ms));
+                write_frame(&mut s, 1, b"late")?;
+            }
+            1 | 2 => write_frame(&mut s, opcode, &payload)?,
+            8 => {
+                write_frame(&mut s, 8, &payload)?;
+                return Ok(());
+            }
+            9 => write_frame(&mut s, 10, &payload)?,
+            _ => {}
+        }
+    }
+}
+
+fn read_frame(s: &mut TcpStream) -> std::io::Result<(u8, Vec<u8>)> {
+    let mut h = [0u8; 2];
+    s.read_exact(&mut h)?;
+    let opcode = h[0] & 0x0f;
+    let mut len = (h[1] & 0x7f) as u64;
+    if len == 126 {
+        let mut b = [0u8; 2];
+        s.read_exact(&mut b)?;
+        len = u16::from_be_bytes(b) as u64;
+    } else if len == 127 {
+        let mut b = [0u8; 8];
+        s.read_exact(&mut b)?;
+        len = u64::from_be_bytes(b);
+    }
+    let mut mask = [0u8; 4];
+    if h[1] & 0x80 != 0 {
+        s.read_exact(&mut mask)?;
+    }
+    let mut payload = vec![0u8; len as usize];
+    s.read_exact(&mut payload)?;
+    for (i, b) in payload.iter_mut().enumerate() {
+        *b ^= mask[i % 4];
+    }
+    Ok((opcode, payload))
+}
+
+fn write_frame(s: &mut TcpStream, opcode: u8, payload: &[u8]) -> std::io::Result<()> {
+    let mut f = vec![0x80 | opcode];
+    match payload.len() {
+        n if n < 126 => f.push(n as u8),
+        n if n < 65536 => {
+            f.push(126);
+            f.extend_from_slice(&(n as u16).to_be_bytes());
+        }
+        n => {
+            f.push(127);
+            f.extend_from_slice(&(n as u64).to_be_bytes());
+        }
+    }
+    f.extend_from_slice(payload);
+    s.write_all(&f)?;
+    s.flush()
+}
+
+fn sha1(data: &[u8]) -> [u8; 20] {
+    let mut h: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&((data.len() as u64) * 8).to_be_bytes());
+    for chunk in msg.chunks(64) {
+        let mut w = [0u32; 80];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([chunk[4 * i], chunk[4 * i + 1], chunk[4 * i + 2], chunk[4 * i + 3]]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e] = h;
+        for (i, wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | (!b & d), 0x5A827999),
+                20..=39 => (b ^ c ^ d, 0x6ED9EBA1),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDC),
+                _ => (b ^ c ^ d, 0xCA62C1D6),
+            };
+            let t = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(*wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = t;
+        }
+        for (x, y) in h.iter_mut().zip([a, b, c, d, e]) {
+            *x = x.wrapping_add(y);
+        }
+    }
+    let mut out = [0u8; 20];
+    for (i, v) in h.iter().enumerate() {
+        out[4 * i..4 * i + 4].copy_from_slice(&v.to_be_bytes());
+    }
+    out
+}
+
+fn base64(data: &[u8]) -> String {
+    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            out.push(if i <= c.len() { A[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
+/// `n` zero bytes, gzipped with deflate's fixed codes (a literal, then matches of 258 at distance 1): about 160 to 1,
+/// a decompression bomb in a few lines.
+fn gzip_zeros(n: usize) -> Vec<u8> {
+    struct Bits {
+        out: Vec<u8>,
+        acc: u32,
+        count: u32,
+    }
+    impl Bits {
+        fn put(&mut self, value: u32, n: u32) {
+            for i in 0..n {
+                self.acc |= ((value >> i) & 1) << self.count;
+                self.count += 1;
+                if self.count == 8 {
+                    self.out.push(self.acc as u8);
+                    self.acc = 0;
+                    self.count = 0;
+                }
+            }
+        }
+        /// A Huffman code, most significant bit first.
+        fn code(&mut self, code: u32, n: u32) {
+            for i in (0..n).rev() {
+                self.put((code >> i) & 1, 1);
+            }
+        }
+    }
+    let mut b = Bits { out: vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255], acc: 0, count: 0 };
+    b.put(1, 1);
+    b.put(1, 2);
+    let mut left = n;
+    let literal_zero = |b: &mut Bits| b.code(0x30, 8);
+    if left > 0 {
+        literal_zero(&mut b);
+        left -= 1;
+    }
+    while left >= 258 {
+        b.code(0xC5, 8); // length 258 (code 285)
+        b.code(0, 5); // distance 1
+        left -= 258;
+    }
+    for _ in 0..left {
+        literal_zero(&mut b);
+    }
+    b.code(0, 7); // end of block
+    if b.count > 0 {
+        b.out.push(b.acc as u8);
+    }
+    let mut crc = 0xFFFF_FFFFu32;
+    for _ in 0..n {
+        crc ^= 0;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+        }
+    }
+    b.out.extend_from_slice(&(!crc).to_le_bytes());
+    b.out.extend_from_slice(&(n as u32).to_le_bytes());
+    b.out
+}
+
+fn allow(server: &Server) -> String {
+    format!(r#"{{"net":{{"allow":["http://127.0.0.1:{}"]}}}}"#, server.port)
+}
+
+// ---- What works. ----
+
+#[test]
+fn fetch_reaches_an_allowed_origin_with_its_method_headers_and_bodies_and_streams_the_response() {
+    let s = server();
+    let p = Page::new(Some(&allow(&s)), "file:///site/index.html");
+    let base = format!("http://127.0.0.1:{}", s.port);
+    let r = p.run(&format!(
+        "const r = await fetch('{base}/text');
+         return [r.status, r.ok, r.statusText, r.url, r.type, r.headers.get('content-type'), r.headers.get('set-cookie'), r.headers.get('x-multi'), await r.text()];"
+    ));
+    assert_eq!(r, format!(r#"[200,true,"OK","{base}/text","cors","text/plain",null,"a, b","hello"]"#));
+
+    // A POST with headers, the forbidden ones dropped, each kind of body.
+    let r = p.run(&format!(
+        "const send = async (body) => (await (await fetch('{base}/echo', {{ method: 'post', body, headers: {{ 'X-Token': 'abc', 'Cookie': 'sid=1', 'Host': 'evil.test', 'Content-Length': '1', 'Connection': 'upgrade', 'Sec-Fetch-Site': 'none' }} }})).json());
+         const fd = new FormData(); fd.append('a', '1');
+         const text = await send('héllo');
+         const out = [text.method, text.headers['x-token'], text.headers.cookie, text.headers.host, text.headers['content-length'], text.headers.connection !== 'upgrade', text.headers['sec-fetch-site'], text.text, text.headers['user-agent'].includes('LilyFrame')];
+         out.push((await send(new Uint8Array([1, 2, 250]).buffer)).sum);
+         out.push((await send(new Blob(['ab', new Uint8Array([200])]))).sum);
+         out.push((await send(fd)).text.includes('name=\"a\"'));
+         out.push((await send(new ReadableStream({{ start(c) {{ c.enqueue(new Uint8Array([5, 6])); c.enqueue(new Uint8Array([7])); c.close(); }} }}))).sum);
+         return out;"
+    ));
+    assert_eq!(r, format!(r#"["POST","abc",null,"127.0.0.1:{}","6",true,null,"héllo",true,253,395,true,18]"#, s.port));
+
+    // The body as a stream, chunk by chunk as the server sends them.
+    let r = p.run(&format!(
+        "const r = await fetch('{base}/stream'); const reader = r.body.getReader(); const parts = [];
+         for (;;) {{ const {{ value, done }} = await reader.read(); if (done) break; parts.push(new TextDecoder().decode(value)); }}
+         return parts.join('');"
+    ));
+    assert_eq!(r, r#""one,two,three""#);
+
+    // Redirections: followed (each hop checked), 303 turns a POST into a GET, manual, error.
+    let r = p.run(&format!(
+        "const a = await fetch('{base}/redirect?to=/text');
+         const b = await (await fetch('{base}/redirect?to=/echo&code=303', {{ method: 'POST', body: 'x' }})).json();
+         const c = await fetch('{base}/redirect?to=/text', {{ redirect: 'manual' }});
+         let d; try {{ await fetch('{base}/redirect?to=/text', {{ redirect: 'error' }}); d = 'resolved'; }} catch (e) {{ d = e.name; }}
+         const e = await fetch('{base}/status?code=404');
+         return [a.redirected, a.url, await a.text(), b.method, b.length, c.type, c.status, d, e.status, e.ok, await e.text()];"
+    ));
+    assert_eq!(r, format!(r#"[true,"{base}/text","hello","GET",0,"opaqueredirect",0,"TypeError",404,false,"nope"]"#));
+
+    // The site's own files stay the host's.
+    assert_eq!(p.run("return (await (await fetch('/site/data.json')).json()).local;"), "true");
+    assert!(p.log.lock().unwrap().fetched.iter().all(|u| u.starts_with("file:")), "{:?}", p.log.lock().unwrap().fetched);
+    p.assert_no_leak();
+}
+
+#[test]
+fn xml_http_request_over_the_network_with_response_types_upload_progress_timeout_and_abort() {
+    let s = server();
+    let p = Page::new(Some(&allow(&s)), "file:///site/index.html");
+    let base = format!("http://127.0.0.1:{}", s.port);
+    let xhr = |method: &str, path: &str, setup: &str, body: &str| {
+        format!(
+            "await new Promise((resolve) => {{ const x = new XMLHttpRequest(); const ev = []; x.open('{method}', '{base}{path}');
+               {setup}
+               for (const t of ['loadstart', 'progress', 'load', 'error', 'timeout', 'abort', 'loadend']) x.addEventListener(t, () => ev.push(t));
+               for (const t of ['loadstart', 'progress', 'load', 'loadend']) x.upload.addEventListener(t, (e) => ev.push('up-' + t + (t === 'load' ? e.loaded : '')));
+               x.onreadystatechange = () => ev.push('rs' + x.readyState);
+               x.onloadend = () => resolve([x.status, x.getResponseHeader('content-type'), x.responseType === 'arraybuffer' ? x.response.byteLength : x.responseType === 'json' ? x.response.method : x.responseText.length, ev.filter((e, i) => e !== ev[i - 1]).join()]);
+               x.send({body}); }})"
+        )
+    };
+    let r = p.run(&format!("return {};", xhr("GET", "/text", "", "null")));
+    assert_eq!(r, r#"[200,"text/plain",5,"loadstart,rs2,rs3,progress,rs4,load,loadend"]"#);
+    let r = p.run(&format!("return {};", xhr("GET", "/big?n=70000", "x.responseType = 'arraybuffer';", "null")));
+    assert!(r.starts_with(r#"[200,null,70000,"loadstart,rs2,rs3,progress"#), "{r}");
+    let r = p.run(&format!("return {};", xhr("POST", "/echo", "x.responseType = 'json';", "new Uint8Array(300000)")));
+    assert!(r.starts_with(r#"[200,"application/json","POST","loadstart,up-loadstart,up-progress"#) && r.contains("up-load300000,up-loadend,rs2"), "{r}");
+    // A timeout, an abort.
+    let r = p.run(&format!("return {};", xhr("GET", "/slow-head", "x.timeout = 200;", "null")));
+    assert_eq!(r, r#"[0,null,0,"loadstart,rs4,timeout,loadend"]"#);
+    let r = p.run(&format!("return {};", xhr("GET", "/slow-head", "setTimeout(() => x.abort(), 50);", "null")));
+    assert_eq!(r, r#"[0,null,0,"loadstart,rs4,abort,loadend"]"#);
+    // Synchronous to the network: refused, the thread never blocks.
+    let r = p.run(&format!("const x = new XMLHttpRequest(); x.open('GET', '{base}/text', false); try {{ x.send(); return 'sent'; }} catch (e) {{ return e.name; }}"));
+    assert_eq!(r, r#""InvalidAccessError""#);
+    p.assert_no_leak();
+}
+
+#[test]
+fn a_websocket_sends_text_and_binary_closes_with_its_code_and_reason_and_counts_what_it_buffers() {
+    let s = server();
+    let p = Page::new(Some(&allow(&s)), "file:///site/index.html");
+    let base = format!("ws://127.0.0.1:{}/ws", s.port);
+    let r = p.run(&format!(
+        "const ws = new WebSocket('{base}', ['superchat', 'chat']); ws.binaryType = 'arraybuffer';
+         const got = [];
+         await new Promise((resolve) => {{ ws.onopen = resolve; }});
+         got.push(ws.readyState, ws.protocol, ws.extensions);
+         const next = () => new Promise((resolve) => {{ ws.onmessage = (e) => resolve(e.data); }});
+         ws.send('héllo'); got.push(ws.bufferedAmount);
+         got.push(await next());
+         ws.send(new Uint8Array([1, 2, 3])); const b = await next(); got.push(b instanceof ArrayBuffer, Array.from(new Uint8Array(b)).join('.'));
+         ws.binaryType = 'blob'; ws.send(new Blob(['xy'])); const blob = await next(); got.push(blob instanceof Blob, await blob.text());
+         got.push(ws.bufferedAmount);
+         const closed = new Promise((resolve) => {{ ws.onclose = (e) => resolve([e.code, e.reason, e.wasClean]); }});
+         ws.close(4000, 'done'); got.push(ws.readyState);
+         got.push(...await closed, ws.readyState);
+         try {{ ws.close(1001); }} catch (e) {{ got.push(e.name); }}
+         return got;"
+    ));
+    assert_eq!(r, r#"[1,"chat","",6,"héllo",true,"1.2.3",true,"xy",0,2,4000,"done",true,3,"InvalidAccessError"]"#);
+
+    // The server closes first; then one that drops the connection; a message larger than allowed; a long wait.
+    let r = p.run(&format!(
+        "const open = (u) => new Promise((resolve) => {{ const ws = new WebSocket(u); const ev = []; ws.onopen = () => ws.send(u.split('#')[0].endsWith('ws') ? 'close-me' : ''); ws.onerror = () => ev.push('error'); ws.onclose = (e) => resolve([...ev, e.code, e.reason, e.wasClean]); }});
+         const a = await open('{base}');
+         const b = await new Promise((resolve) => {{ const ws = new WebSocket('{base}'); const ev = []; ws.onopen = () => ws.send('drop'); ws.onerror = () => ev.push('error'); ws.onclose = (e) => resolve([...ev, e.code, e.wasClean]); }});
+         return [a, b];"
+    ));
+    assert_eq!(r, r#"[[4001,"bye",true],["error",1006,false]]"#);
+    p.assert_no_leak();
+}
+
+// ---- What fails, and how. ----
+
+#[test]
+fn errors_name_the_missing_capability_and_timeouts_aborts_and_closed_connections_fail_cleanly() {
+    let s = server();
+    let base = format!("http://127.0.0.1:{}", s.port);
+    // Nothing declared: the host is asked as before, and the error names the capability.
+    let p = Page::new(None, "file:///site/index.html");
+    let r = p.run(&format!("try {{ await fetch('{base}/text'); return 'fetched'; }} catch (e) {{ return e.name + ': ' + e.message; }}"));
+    assert!(r.contains("TypeError") && r.contains("'net' capability"), "{r}");
+    let r = p.run(&format!("try {{ new WebSocket('ws://127.0.0.1:{}/ws'); return 'opened'; }} catch (e) {{ return e.name + ': ' + e.message; }}", s.port));
+    assert!(r.contains("NotAllowedError") && r.contains("'net' capability"), "{r}");
+    drop(p);
+
+    // Granted for another origin only.
+    let p = Page::new(Some(r#"{"net":{"allow":["https://marketplace.visualstudio.com"]}}"#), "file:///site/index.html");
+    let r = p.run(&format!("try {{ await fetch('{base}/text'); return 'fetched'; }} catch (e) {{ return e.name + ': ' + e.message; }}"));
+    assert!(r.contains("TypeError") && r.contains(&format!("{base}: the host did not grant the 'net' capability")), "{r}");
+    drop(p);
+
+    // An idle timeout from the capability, an abort, a connection cut mid-body, nothing listening.
+    let p = Page::new(Some(&format!(r#"{{"net":{{"allow":["http://127.0.0.1:*"],"idleTimeoutMs":400,"connectTimeoutMs":1500}}}}"#)), "file:///site/index.html");
+    let started = Instant::now();
+    let r = p.run(&format!("try {{ await fetch('{base}/slow-head'); return 'fetched'; }} catch (e) {{ return e.name + ': ' + e.message; }}"));
+    assert!(r.contains("TypeError") && r.contains("timed out"), "{r}");
+    assert!(started.elapsed() < Duration::from_millis(2950), "{:?}", started.elapsed());
+    let r = p.run(&format!(
+        "const c = new AbortController(); setTimeout(() => c.abort(), 50);
+         try {{ await fetch('{base}/slow-head', {{ signal: c.signal }}); return 'fetched'; }} catch (e) {{ return e.name; }}"
+    ));
+    assert_eq!(r, r#""AbortError""#);
+    let r = p.run(&format!(
+        "const r = await fetch('{base}/slow-body'); const c = new AbortController();
+         const reader = r.body.getReader(); const first = await reader.read();
+         try {{ await reader.read(); return 'read'; }} catch (e) {{ return [first.value.length, e.name, e.message.includes('timed out')]; }}"
+    ));
+    assert_eq!(r, r#"[5,"TypeError",true]"#);
+    let r = p.run(&format!("const r = await fetch('{base}/cut'); try {{ await r.text(); return 'read'; }} catch (e) {{ return e.name; }}"));
+    assert_eq!(r, r#""TypeError""#);
+    let dead = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let r = p.run(&format!("try {{ await fetch('http://127.0.0.1:{dead}/'); return 'fetched'; }} catch (e) {{ return e.name + ': ' + e.message; }}"));
+    // (Windows takes about 2 s to give up on a closed port of the loopback: the connection timeout may come first.)
+    assert!(r.contains("TypeError") && (r.contains("could not connect") || r.contains("timed out")), "{r}");
+    let r = p.run(&format!(
+        "return await new Promise((resolve) => {{ const ws = new WebSocket('ws://127.0.0.1:{dead}/'); const ev = []; ws.onerror = () => ev.push('error'); ws.onclose = (e) => resolve([...ev, e.code, e.wasClean]); }});"
+    ));
+    assert_eq!(r, r#"["error",1006,false]"#);
+    p.assert_no_leak();
+}
+
+// ---- Security: each check of the threat model (net/mod.rs). ----
+
+#[test]
+fn security_each_redirection_hop_is_checked_against_the_allow_list() {
+    let a = server();
+    let b = server();
+    let p = Page::new(Some(&allow(&a)), "file:///site/index.html");
+    let base = format!("http://127.0.0.1:{}", a.port);
+    for (to, expect) in [
+        (format!("http://127.0.0.1:{}/text", b.port), format!("http://127.0.0.1:{}: the host did not grant the 'net' capability", b.port)),
+        (format!("http://localhost:{}/text", a.port), format!("http://localhost:{}: the host did not grant the 'net' capability", a.port)),
+        ("file:///C:/Windows/win.ini".to_string(), "not a network one".to_string()),
+        (format!("http://127.0.0.1:{}@evil.test/", a.port), "credentials".to_string()),
+    ] {
+        let r = p.run(&format!("try {{ await fetch('{base}/redirect?to=' + encodeURIComponent('{to}')); return 'fetched'; }} catch (e) {{ return e.name + ': ' + e.message; }}"));
+        assert!(r.contains("TypeError") && r.contains(&expect), "{to}: {r}");
+    }
+    // Twenty-one hops: refused.
+    let r = p.run(&format!(
+        "let u = '/text'; for (let i = 0; i < 21; i++) u = '/redirect?to=' + encodeURIComponent(u);
+         try {{ await fetch('{base}' + u); return 'fetched'; }} catch (e) {{ return e.message; }}"
+    ));
+    assert!(r.contains("more than 20 redirections"), "{r}");
+    p.assert_no_leak();
+    // Every origin allowed but the local network: a redirection there is refused all the same.
+    let p = Page::new(Some(&format!(r#"{{"net":{{"allow":["http://127.0.0.1:{}","*"]}}}}"#, a.port)), "file:///site/index.html");
+    for to in [format!("http://localhost:{}/text", a.port), format!("http://127.0.0.1:{}/text", b.port), format!("http://2130706433:{}/text", b.port), "http://169.254.169.254/latest/meta-data/".to_string()] {
+        let r = p.run(&format!("try {{ await fetch('{base}/redirect?to=' + encodeURIComponent('{to}')); return 'fetched'; }} catch (e) {{ return e.message; }}"));
+        assert!(r.contains("local network"), "{to}: {r}");
+    }
+}
+
+#[test]
+fn security_the_allow_list_sees_through_spellings_and_keeps_the_local_network_out_unless_named() {
+    let s = server();
+    let port = s.port;
+    let refused = |p: &Page, url: &str, what: &str| {
+        let r = p.run(&format!("try {{ await fetch('{url}'); return 'fetched'; }} catch (e) {{ return e.name + ': ' + e.message; }}"));
+        assert!(r.contains(what), "{url}: {r}");
+    };
+    // Everything granted but the local network.
+    let p = Page::new(Some(r#"{"net":"*"}"#), "file:///site/index.html");
+    for url in [
+        format!("http://127.0.0.1:{port}/text"),
+        format!("http://2130706433:{port}/text"),
+        format!("http://0177.0.0.1:{port}/text"),
+        format!("http://0x7f.1:{port}/text"),
+        format!("http://[::1]:{port}/text"),
+        format!("http://[::ffff:127.0.0.1]:{port}/text"),
+        format!("http://0.0.0.0:{port}/text"),
+        format!("http://localhost:{port}/text"),
+        format!("http://LOCALHOST.:{port}/text"),
+        format!("http://a.localhost:{port}/text"),
+        format!("http://10.0.0.1:{port}/text"),
+        format!("http://192.168.1.1:{port}/text"),
+        format!("http://172.16.0.1:{port}/text"),
+        "http://169.254.169.254/latest/meta-data/".to_string(),
+        "http://printer/".to_string(),
+    ] {
+        refused(&p, &url, "local network");
+    }
+    // A public-looking name that resolves to this machine (its own name, through the system's resolver).
+    if let Ok(name) = std::env::var("COMPUTERNAME") {
+        let name = name.to_ascii_lowercase();
+        refused(&p, &format!("http://{name}:{port}/text"), "local network");
+    }
+    // The same address named explicitly: every spelling of it reaches it, and no other.
+    let p = Page::new(Some(&format!(r#"{{"net":{{"allow":["http://127.0.0.1:{port}"]}}}}"#)), "file:///site/index.html");
+    for url in [format!("http://2130706433:{port}/text"), format!("http://0x7F.0.0.1:{port}/text"), format!("HTTP://127.0.0.1.:{port}/text")] {
+        assert_eq!(p.run(&format!("return await (await fetch('{url}')).text();")), r#""hello""#, "{url}");
+    }
+    refused(&p, &format!("http://127.0.0.2:{port}/text"), "'net' capability");
+    refused(&p, &format!("http://localhost:{port}/text"), "'net' capability");
+    // localNetwork grants it whole.
+    let p = Page::new(Some(r#"{"net":{"allow":["*"],"localNetwork":true}}"#), "file:///site/index.html");
+    assert_eq!(p.run(&format!("return await (await fetch('http://localhost:{port}/text')).text();")), r#""hello""#);
+    // International names, credentials, bad ports.
+    let p = Page::new(Some(r#"{"net":{"allow":["http://example.com"]}}"#), "file:///site/index.html");
+    refused(&p, "http://exаmple.com/", "TypeError");
+    refused(&p, "http://example.com@127.0.0.1/", "TypeError");
+    refused(&p, "http://example.com:25/", "bad ports");
+}
+
+#[test]
+fn security_file_data_and_blob_never_reach_the_network_and_the_bridge_refuses_them_itself() {
+    let p = Page::new(Some(r#"{"net":"*"}"#), "file:///site/index.html");
+    // data: and blob: are the page's own bytes; file: is the host's to serve or refuse (here: refused).
+    let r = p.run(
+        "const a = await (await fetch('data:text/plain,abc')).text();
+         const b = await (await fetch(URL.createObjectURL(new Blob(['xyz'])))).text();
+         let c; try { await fetch('file:///C:/Windows/win.ini'); c = 'fetched'; } catch (e) { c = e.name; }
+         const d = await new Promise((resolve) => { const x = new XMLHttpRequest(); x.open('GET', 'file:///C:/Windows/win.ini'); x.onloadend = () => resolve(x.status); x.send(); });
+         const e = await new Promise((resolve) => { const x = new XMLHttpRequest(); x.open('GET', 'data:text/plain,q'); x.onloadend = () => resolve(x.responseText); x.send(); });
+         return [a, b, c, d, e];",
+    );
+    assert_eq!(r, r#"["abc","xyz","TypeError",0,"q"]"#);
+    assert_eq!(p.log.lock().unwrap().fetched, vec!["file:///C:/Windows/win.ini".to_string(), "file:///C:/Windows/win.ini".to_string()]);
+    p.assert_no_leak();
+}
+
+/// The bridge's operations asked directly, as a page that replaced the DOM's built-ins could forge them (a world
+/// without the DOM keeps `__lily_host`).
+struct Raw(*mut Lfjs);
+
+impl Raw {
+    fn new(caps: &str) -> Raw {
+        let js = unsafe { lfjs_new(None, std::ptr::null_mut(), 16 << 20, 0, 0) };
+        assert_eq!(unsafe { lfjs_set_capabilities(js, caps.as_ptr().cast(), caps.len()) }, 0);
+        Raw(js)
+    }
+    /// `__lily_host(op, arg)`: Ok(its value) or Err(the error).
+    fn op(&self, op: &str, arg: &str) -> Result<String, String> {
+        let code = format!("__lily_host({}, {})\0", crate::json::quote(op), crate::json::quote(arg));
+        let status = unsafe { lfjs_eval(self.0, code.as_ptr().cast(), code.len() - 1, c"raw.js".as_ptr(), 0) };
+        let mut n = 0usize;
+        let p = if status == LFJS_OK { unsafe { lfjs_text(self.0, &mut n) } } else { unsafe { lfjs_error(self.0, &mut n) } };
+        let text = unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(p as *const u8, n)).into_owned() };
+        if status == LFJS_OK { Ok(text) } else { Err(text) }
+    }
+    /// The events of realm 0 until `until` shows up (or 10 s).
+    fn events(&self, until: &str) -> String {
+        let start = Instant::now();
+        let mut all = String::new();
+        while !all.contains(until) && start.elapsed() < Duration::from_secs(10) {
+            all.push_str(&self.op("net.poll", "0").unwrap());
+            thread::sleep(Duration::from_millis(5));
+        }
+        all
+    }
+}
+
+impl Drop for Raw {
+    fn drop(&mut self) {
+        unsafe { lfjs_free(self.0) };
+    }
+}
+
+#[test]
+fn security_forged_requests_crlf_forbidden_methods_and_headers_and_no_tls_switch() {
+    let s = server();
+    let raw = Raw::new(&format!(r#"{{"net":{{"allow":["http://127.0.0.1:{0}","https://127.0.0.1:{0}"]}}}}"#, s.port));
+    let base = format!("http://127.0.0.1:{}", s.port);
+    let fetch = |head: String| raw.op("net.fetch", &format!("{head}\n"));
+    for (head, what) in [
+        (format!(r#"{{"url":"{base}/echo","method":"GET","headers":[["X-A","1\r\nHost: evil"]]}}"#), "CR, LF, NUL"),
+        (format!(r#"{{"url":"{base}/echo","method":"GET","headers":[["X-A\r\nHost","1"]]}}"#), "not a valid header name"),
+        (format!(r#"{{"url":"{base}/echo","method":"GET /x HTTP/1.1\r\nHost: evil\r\n","headers":[]}}"#), "not a valid HTTP method"),
+        (format!(r#"{{"url":"{base}/echo","method":"TRACE","headers":[]}}"#), "forbidden"),
+        (format!(r#"{{"url":"{base}/echo\r\nHost: evil","method":"GET","headers":[]}}"#), "path"),
+        (format!(r#"{{"url":"{base}/e cho","method":"GET","headers":[]}}"#), "path"),
+        (r#"{"url":"file:///C:/Windows/win.ini","method":"GET","headers":[]}"#.to_string(), "not a network one"),
+        (r#"{"url":"data:text/plain,x","method":"GET","headers":[]}"#.to_string(), "not an absolute"),
+        (format!(r#"{{"url":"http://u:p@127.0.0.1:{}/","method":"GET","headers":[]}}"#, s.port), "credentials"),
+        (format!(r#"{{"url":"{base}/echo","method":"GET","headers":[]}}"#), ""),
+    ] {
+        match fetch(head.clone()) {
+            Err(e) => assert!(!what.is_empty() && e.contains(what), "{head}: {e}"),
+            Ok(id) => assert!(what.is_empty() && id.parse::<u64>().is_ok(), "{head}: {id}"),
+        }
+    }
+    assert!(raw.events("\"e\":\"end\"").contains("\"status\":200"));
+    // A body that is not a binary string: refused.
+    assert!(raw.op("net.fetch", &format!("{{\"url\":\"{base}/echo\",\"method\":\"POST\"}}\n\u{263a}")).unwrap_err().contains("binary string"));
+    // Fields a page might hope for to turn TLS validation off do nothing: TLS to a server that speaks none fails.
+    raw.op("net.fetch", &(format!(r#"{{"url":"https://127.0.0.1:{}/text","method":"GET","insecure":true,"rejectUnauthorized":false,"ignoreCertificateErrors":true,"securityFlags":13056}}"#, s.port) + "\n")).unwrap();
+    let events = raw.events("\"e\":\"error\"");
+    assert!(events.contains("\"e\":\"error\"") && !events.contains("\"e\":\"head\""), "{events}");
+    // The forbidden headers a forged request names are dropped all the same (the server's view).
+    raw.op("net.fetch", &(format!(r#"{{"url":"{base}/echo","method":"POST","headers":[["Host","evil.test"],["Cookie","a=b"],["Content-Length","99"],["Transfer-Encoding","chunked"],["Proxy-Authorization","x"],["X-Ok","1"]]}}"#) + "\nab")).unwrap();
+    let events = raw.events("\"e\":\"end\"");
+    assert!(events.contains(&format!(r#""host":"127.0.0.1:{}""#, s.port)) && events.contains(r#""content-length":"2""#) && events.contains(r#""x-ok":"1""#), "{events:?}");
+    assert!(!events.contains("cookie") && !events.contains("evil") && !events.contains("chunked") && !events.contains("proxy-authorization"), "{events}");
+}
+
+#[test]
+fn security_response_and_message_sizes_are_limited_decompressed_bytes_included() {
+    let s = server();
+    let caps = format!(r#"{{"net":{{"allow":["http://127.0.0.1:{}"],"maxResponseBytes":100000,"maxMessageBytes":1000}}}}"#, s.port);
+    let p = Page::new(Some(&caps), "file:///site/index.html");
+    let base = format!("http://127.0.0.1:{}", s.port);
+    let r = p.run(&format!(
+        "const ok = (await (await fetch('{base}/big?n=99000')).arrayBuffer()).byteLength;
+         const small = (await (await fetch('{base}/gzip?n=5000')).arrayBuffer()).byteLength;
+         const tooBig = async (u) => {{ try {{ await (await fetch(u)).arrayBuffer(); return 'read'; }} catch (e) {{ return e.message.includes('larger than') ? 'limited' : e.message; }} }};
+         return [ok, small, await tooBig('{base}/big?n=100001'), await tooBig('{base}/gzip?n=10000000')];"
+    ));
+    assert_eq!(r, r#"[99000,5000,"limited","limited"]"#);
+    // A WebSocket message over the limit: an error, then a close (1009).
+    let r = p.run(&format!(
+        "return await new Promise((resolve) => {{ const ws = new WebSocket('ws://127.0.0.1:{}/ws'); const ev = []; ws.onopen = () => ws.send('big'); ws.onmessage = () => ev.push('message'); ws.onerror = () => ev.push('error'); ws.onclose = (e) => resolve([...ev, e.code, e.wasClean]); }});",
+        s.port
+    ));
+    assert_eq!(r, r#"["error",1009,false]"#);
+}
+
+#[test]
+fn security_mixed_content_websocket_policy_and_protocols_the_page_did_not_offer() {
+    let s = server();
+    let p = Page::new(Some(r#"{"net":{"allow":["*"],"localNetwork":true}}"#), "https://app.test/index.html");
+    let r = p.run(&format!("try {{ await fetch('http://127.0.0.1:{}/text'); return 'fetched'; }} catch (e) {{ return e.message; }}", s.port));
+    assert!(r.contains("mixed content"), "{r}");
+    let r = p.run(&format!("try {{ new WebSocket('ws://127.0.0.1:{}/ws'); return 'opened'; }} catch (e) {{ return e.name + ': ' + e.message; }}", s.port));
+    assert!(r.contains("SecurityError") && r.contains("mixed content"), "{r}");
+    drop(p);
+    let p = Page::new(Some(&allow(&s)), "file:///site/index.html");
+    let r = p.run(&format!(
+        "const refused = (u) => {{ try {{ new WebSocket(u); return 'opened'; }} catch (e) {{ return e.name; }} }};
+         const rogue = await new Promise((resolve) => {{ const ws = new WebSocket('ws://127.0.0.1:{0}/ws?rogue=1', ['chat']); const ev = []; ws.onopen = () => ev.push('open'); ws.onerror = () => ev.push('error'); ws.onclose = (e) => resolve([...ev, e.code]); }});
+         return [refused('ws://localhost:{0}/ws'), refused('ws://127.0.0.1:{0}/ws#x'), refused('ftp://127.0.0.1/'), rogue];",
+        s.port
+    ));
+    // A server that picks a protocol the page did not offer is cut off.
+    assert_eq!(r, r#"["NotAllowedError","SyntaxError","SyntaxError",["error",1006]]"#);
+}
+
+#[test]
+fn security_workers_inherit_the_policy_without_widening_it() {
+    let s = server();
+    let p = Page::new(Some(&allow(&s)), "file:///site/index.html");
+    let other = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let r = p.run(&format!(
+        "const code = `onmessage = async (e) => {{ const out = []; for (const u of e.data) {{ try {{ out.push(await (await fetch(u)).text()); }} catch (x) {{ out.push(x.message.includes(\"'net' capability\") ? 'refused' : x.message); }} }} postMessage(out); }};`;
+         const w = new Worker(URL.createObjectURL(new Blob([code], {{ type: 'text/javascript' }})));
+         return await new Promise((resolve) => {{ w.onmessage = (e) => resolve(e.data); w.postMessage(['http://127.0.0.1:{}/text', 'http://127.0.0.1:{other}/text']); }});",
+        s.port
+    ));
+    assert_eq!(r, r#"["hello","refused"]"#);
+}
+
+#[test]
+fn a_world_freed_with_requests_and_sockets_under_way_stops_them() {
+    let s = server();
+    let p = Page::new(Some(&allow(&s)), "file:///site/index.html");
+    p.eval(&format!(
+        "fetch('http://127.0.0.1:{0}/slow-head'); globalThis.ws = new WebSocket('ws://127.0.0.1:{0}/ws'); ws.onopen = () => ws.send('later:5000');",
+        s.port
+    ));
+    p.wait("ws.readyState === 1", 10);
+    let started = Instant::now();
+    drop(p);
+    assert!(started.elapsed() < Duration::from_millis(500), "{:?}", started.elapsed());
+}
+
+// ---- Seeded fuzzing of the parsers: never a panic, a clean error. ----
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+}
+
+fn mutate(rng: &mut Rng, seed: &str, alphabet: &[char]) -> String {
+    let mut chars: Vec<char> = seed.chars().collect();
+    for _ in 0..1 + rng.below(6) {
+        let at = if chars.is_empty() { 0 } else { rng.below(chars.len() + 1) };
+        match rng.below(4) {
+            0 if at < chars.len() => {
+                chars.remove(at);
+            }
+            1 => chars.insert(at, alphabet[rng.below(alphabet.len())]),
+            2 if at < chars.len() => chars[at] = alphabet[rng.below(alphabet.len())],
+            _ => {
+                let piece: Vec<char> = seed.chars().skip(rng.below(seed.len().max(1))).take(rng.below(8)).collect();
+                for (i, c) in piece.into_iter().enumerate() {
+                    chars.insert((at + i).min(chars.len()), c);
+                }
+            }
+        }
+    }
+    chars.into_iter().collect()
+}
+
+#[test]
+fn fuzz_urls_redirections_headers_and_responses_never_panic() {
+    use super::policy::{parse_response_headers, request_headers};
+    use super::url::{parse_ipv4, Url};
+    let mut rng = Rng(0x5eed_1234_abcd_0042);
+    let alphabet: Vec<char> = "abcxyz019.:/?#@[]%\\ \t\r\n\0-_~!$&'()*+,;=EFXé日\u{7f}\u{fffd}0x".chars().collect();
+    let seeds = [
+        "http://example.com/a/b?c=d#e",
+        "https://user:pw@[::1]:8080/x",
+        "ws://127.0.0.1:9/",
+        "http://0x7f.0.0.1./..//./a",
+        "wss://a.b.c.d.e/%2e%2e/",
+        "http://[::ffff:10.0.0.1]:65535",
+        "//evil.test/p",
+        "../../x?y",
+    ];
+    let base = Url::parse("https://a.test/dir/page?q").unwrap();
+    for i in 0..30_000 {
+        let text = mutate(&mut rng, seeds[i % seeds.len()], &alphabet);
+        if let Ok(u) = Url::parse(&text) {
+            // What parses is ASCII, free of controls and spaces, and reads back to itself.
+            let href = u.href();
+            assert!(href.is_ascii() && !href.bytes().any(|b| b <= b' ' || b == 0x7f), "{text:?} -> {href:?}");
+            assert_eq!(Url::parse(&href).as_ref(), Ok(&u), "{text:?}");
+        }
+        if let Ok(u) = base.join(&text) {
+            assert!(!u.href().bytes().any(|b| b <= b' '), "{text:?}");
+        }
+        let _ = parse_ipv4(&text);
+    }
+    let header_seeds = ["HTTP/1.1 200 OK\r\nA: b\r\nSet-Cookie: x\r\n c\r\n\r\n", "HTTP/1.1 302\r\nLocation: /x\r\n\r\n", ""];
+    for i in 0..20_000 {
+        let raw = mutate(&mut rng, header_seeds[i % header_seeds.len()], &alphabet);
+        for (k, v) in parse_response_headers(&raw) {
+            assert!(!k.is_empty() && k != "set-cookie" && !v.contains(['\r', '\n', '\0']), "{raw:?}");
+        }
+        let name = mutate(&mut rng, "X-Name", &alphabet);
+        let value = mutate(&mut rng, "value 1", &alphabet);
+        if let Ok(h) = request_headers(&[(name.clone(), value.clone())]) {
+            for (k, v) in h {
+                assert!(!k.contains(['\r', '\n', ':', ' ']) && !v.contains(['\r', '\n', '\0']), "{name:?}: {value:?}");
+            }
+        }
+    }
+    let cap_seeds = [r#"{"net":{"allow":["https://*.a.b:*"],"idleTimeoutMs":5}}"#, "capability net * x=1\ncapability storage", "{\"a\":[1,{\"b\":\"\\u00e9\"}]}"];
+    for i in 0..10_000 {
+        let text = mutate(&mut rng, cap_seeds[i % cap_seeds.len()], &alphabet);
+        if let Ok(c) = crate::caps::Capabilities::parse(&text) {
+            let _ = c.allows_origin("net", "https", "x.a.b", 443);
+            let _ = super::Policy::of(&c);
+        }
+        let _ = crate::json::Json::parse(&text);
+    }
+    // The operations themselves, fed garbage: an error or an id, never a crash.
+    let raw = Raw::new(r#"{"net":{"allow":["http://192.0.2.1:9"]}}"#);
+    for i in 0..400 {
+        let head = mutate(&mut rng, r#"{"url":"http://192.0.2.1:9/x","method":"GET","headers":[["a","b"]],"realm":1}"#, &alphabet);
+        let op = ["net.fetch", "net.ws.open", "net.abort", "net.ws.send", "net.ws.close", "net.poll", "net.nope"][i % 7];
+        let _ = raw.op(op, &head);
+    }
+}
+
+
+#[test]
+fn an_abort_never_waits_for_the_system_call_it_interrupts() {
+    let s = server();
+    let raw = Raw::new(&allow(&s));
+    let id = raw.op("net.fetch", &format!("{{\"url\":\"http://127.0.0.1:{}/slow-head\",\"method\":\"GET\"}}\n", s.port)).unwrap();
+    thread::sleep(Duration::from_millis(200));
+    let started = Instant::now();
+    raw.op("net.abort", &id).unwrap();
+    assert!(started.elapsed() < Duration::from_millis(100), "{:?}", started.elapsed());
+    // Nothing is reported after the abort.
+    thread::sleep(Duration::from_millis(3300));
+    assert_eq!(raw.op("net.poll", "0").unwrap(), "");
+}

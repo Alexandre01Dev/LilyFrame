@@ -69,7 +69,8 @@ pub const DEFAULT_QUOTA: u64 = 512 << 20;
 /// A world's side (kept on its DomWorld, dropped with it: its transactions abort, its connections close).
 pub struct IdbWorld {
     pub id: u64,
-    pub storage: Option<Storage>,
+    /// The engine's world (`Lfjs`), whose capabilities (`world.rs`, `caps.rs`) say what storage it has.
+    pub js: usize,
     /// The origin of the address the host loaded (None: opaque, or never loaded).
     pub top_origin: Option<String>,
     out: Vec<u8>,
@@ -79,8 +80,75 @@ static NEXT_WORLD: AtomicU64 = AtomicU64::new(1);
 
 impl Default for IdbWorld {
     fn default() -> IdbWorld {
-        IdbWorld { id: NEXT_WORLD.fetch_add(1, Ordering::Relaxed), storage: None, top_origin: None, out: Vec::new() }
+        IdbWorld { id: NEXT_WORLD.fetch_add(1, Ordering::Relaxed), js: 0, top_origin: None, out: Vec::new() }
     }
+}
+
+impl IdbWorld {
+    /// The storage the host granted (the `storage` capability), None when it granted none or a malformed one.
+    pub fn storage(&self) -> Option<Storage> {
+        let world = crate::world::World::of(self.js as *mut crate::Lfjs)?;
+        let caps = world.caps();
+        storage_from(caps.get("storage")?).ok()
+    }
+}
+
+/// Where an application's data goes when its host names it (`{"app": ...}`): LILYFRAME_DATA, else the system's
+/// per-user application data (Windows `%LOCALAPPDATA%\LilyFrame`, macOS `~/Library/Application Support/LilyFrame`,
+/// elsewhere `$XDG_DATA_HOME/lilyframe` or `~/.local/share/lilyframe`).
+pub fn data_root() -> Option<PathBuf> {
+    let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if let Some(p) = var("LILYFRAME_DATA") {
+        return Some(p);
+    }
+    if cfg!(windows) {
+        return var("LOCALAPPDATA").map(|p| p.join("LilyFrame"));
+    }
+    if cfg!(target_os = "macos") {
+        return var("HOME").map(|p| p.join("Library").join("Application Support").join("LilyFrame"));
+    }
+    var("XDG_DATA_HOME").map(|p| p.join("lilyframe")).or_else(|| var("HOME").map(|p| p.join(".local").join("share").join("lilyframe")))
+}
+
+/// The `storage` capability's value (an object, `caps.rs`):
+/// - `{"app": "<the application's name or folder>", "quota": n}`: `<data root>/<app>-<hash>/IndexedDB`, the
+///   application's own data folder, made here so that hosts need no code of their own;
+/// - `{"dir": "<absolute folder>", "quota": n}`: that folder;
+/// - `{"memory": true, "quota": n}`, or `{}` (`capability storage` alone): kept in the process only.
+///
+/// Under the folder, each origin a folder of its own. The quota (bytes, per origin) is 512 MB when not given.
+pub fn storage_from(value: &crate::json::Json) -> Result<Storage, ()> {
+    let quota = match value.get("quota") {
+        None => DEFAULT_QUOTA,
+        Some(q) => {
+            let q = q.num().ok_or(())?;
+            if !(q >= 0.0) {
+                return Err(());
+            }
+            q.min(u64::MAX as f64) as u64
+        }
+    };
+    let dir = value.get("dir").map(|d| d.str().ok_or(())).transpose()?;
+    let app = value.get("app").map(|d| d.str().ok_or(())).transpose()?;
+    let memory = value.get("memory").map(|m| m.bool().ok_or(())).transpose()?.unwrap_or(false);
+    let count = dir.is_some() as u8 + app.is_some() as u8 + memory as u8;
+    if count > 1 {
+        return Err(());
+    }
+    if let Some(d) = dir {
+        if d.is_empty() || !Path::new(d).is_absolute() {
+            return Err(());
+        }
+        return Ok(Storage { dir: Some(PathBuf::from(d)), quota });
+    }
+    if let Some(a) = app {
+        if a.is_empty() {
+            return Err(());
+        }
+        let root = data_root().ok_or(())?;
+        return Ok(Storage { dir: Some(root.join(folder_name(a)).join("IndexedDB")), quota });
+    }
+    Ok(Storage { dir: None, quota })
 }
 
 impl Drop for IdbWorld {
@@ -131,7 +199,7 @@ pub fn origin_of(url: &str) -> Option<String> {
 pub fn folder_name(origin: &str) -> String {
     let mut prefix: String = origin
         .chars()
-        .map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-' { c } else { '_' })
+        .map(|c| c.to_ascii_lowercase()).map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-' { c } else { '_' })
         .take(48)
         .collect();
     while prefix.ends_with('.') {
@@ -259,80 +327,6 @@ fn skip_json(b: &[u8], p: &mut usize) -> Option<()> {
     }
 }
 
-/// Reads the storage capability's value: `{"dir": "...", "quota": n}`, `{"memory": true, "quota": n}`, or `null` /
-/// empty for none. Err: malformed.
-pub fn parse_storage(json: &str) -> Result<Option<Storage>, ()> {
-    let t = json.trim();
-    if t.is_empty() || t == "null" || t == "{}" {
-        return Ok(None);
-    }
-    let b = t.as_bytes();
-    if b[0] != b'{' {
-        return Err(());
-    }
-    let mut p = 1;
-    let mut dir = None;
-    let mut memory = false;
-    let mut quota = DEFAULT_QUOTA;
-    loop {
-        while p < b.len() && (b[p] as char).is_ascii_whitespace() {
-            p += 1;
-        }
-        if b.get(p) == Some(&b'}') {
-            break;
-        }
-        let k = json_string(b, &mut p).ok_or(())?;
-        while p < b.len() && (b[p] as char).is_ascii_whitespace() {
-            p += 1;
-        }
-        if b.get(p) != Some(&b':') {
-            return Err(());
-        }
-        p += 1;
-        while p < b.len() && (b[p] as char).is_ascii_whitespace() {
-            p += 1;
-        }
-        match k.as_str() {
-            "dir" => dir = Some(json_string(b, &mut p).ok_or(())?),
-            "memory" => {
-                if t[p..].starts_with("true") {
-                    memory = true;
-                    p += 4;
-                } else if t[p..].starts_with("false") {
-                    p += 5;
-                } else {
-                    return Err(());
-                }
-            }
-            "quota" => {
-                let start = p;
-                while p < b.len() && (b[p].is_ascii_digit() || b[p] == b'.' || b[p] == b'e' || b[p] == b'E' || b[p] == b'+') {
-                    p += 1;
-                }
-                let q: f64 = t[start..p].parse().map_err(|_| ())?;
-                if !(q >= 0.0) {
-                    return Err(());
-                }
-                quota = q.min(u64::MAX as f64) as u64;
-            }
-            _ => skip_json(b, &mut p).ok_or(())?,
-        }
-        while p < b.len() && (b[p] as char).is_ascii_whitespace() {
-            p += 1;
-        }
-        match b.get(p) {
-            Some(b',') => p += 1,
-            Some(b'}') => break,
-            _ => return Err(()),
-        }
-    }
-    match (dir, memory) {
-        (Some(d), false) if !d.is_empty() && Path::new(&d).is_absolute() => Ok(Some(Storage { dir: Some(PathBuf::from(d)), quota })),
-        (None, true) => Ok(Some(Storage { dir: None, quota })),
-        _ => Err(()),
-    }
-}
-
 // ---- The process's databases. ----
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -434,7 +428,7 @@ impl State {
     }
 
     fn place(world: &IdbWorld, frame: &[u16]) -> Result<(Place, u64), IdbError> {
-        let storage = world.storage.as_ref().ok_or_else(|| err("SecurityError", "this page has no storage"))?;
+        let storage = world.storage().ok_or_else(|| err("SecurityError", "this page has no storage"))?;
         let top = world.top_origin.as_ref().ok_or_else(|| err("SecurityError", "this page's origin is opaque"))?;
         let frame = if frame.is_empty() {
             None
@@ -1323,13 +1317,22 @@ mod tests {
     }
 
     #[test]
-    fn the_storage_capability_parses_strictly() {
+    fn the_storage_capability_reads_strictly() {
+        use crate::json::Json;
+        let parse = |t: &str| storage_from(&Json::parse(t).unwrap());
         let dir = if cfg!(windows) { r#"{"dir":"C:\\data\\idb","quota":1048576}"# } else { r#"{"dir":"/data/idb","quota":1048576}"# };
-        assert_eq!(parse_storage(dir).unwrap().unwrap().quota, 1048576);
-        assert_eq!(parse_storage(r#"{"memory":true}"#).unwrap(), Some(Storage { dir: None, quota: DEFAULT_QUOTA }));
-        assert_eq!(parse_storage("null").unwrap(), None);
-        assert!(parse_storage(r#"{"dir":"relative\\path"}"#).is_err(), "a relative folder is refused");
-        assert!(parse_storage(r#"{"quota":5}"#).is_err());
-        assert!(parse_storage(r#"{"dir":"C:\\x","memory":true}"#).is_err());
+        assert_eq!(parse(dir).unwrap().quota, 1048576);
+        assert_eq!(parse(r#"{"memory":true}"#).unwrap(), Storage { dir: None, quota: DEFAULT_QUOTA });
+        assert_eq!(parse("{}").unwrap(), Storage { dir: None, quota: DEFAULT_QUOTA });
+        assert!(parse(r#"{"dir":"relative/path"}"#).is_err(), "a relative folder is refused");
+        assert!(parse(r#"{"dir":"/x","memory":true}"#).is_err());
+        assert!(parse(r#"{"quota":-5}"#).is_err());
+        assert!(parse(r#"{"memory":"yes"}"#).is_err());
+        if data_root().is_some() {
+            let a = parse(r#"{"app":"C:/Sites/My App"}"#).unwrap().dir.unwrap();
+            let b = parse(r#"{"app":"C:/Sites/my app"}"#).unwrap().dir.unwrap();
+            assert_ne!(a, b, "two applications never share a folder");
+            assert!(a.ends_with("IndexedDB") && a.starts_with(data_root().unwrap()));
+        }
     }
 }

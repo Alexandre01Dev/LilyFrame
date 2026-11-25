@@ -72,8 +72,9 @@ impl Page {
         assert!(!js.is_null());
         unsafe { lfjs_set_budget(js, 20_000) };
         if let Some(s) = storage {
-            let name = CString::new("storage").unwrap();
-            assert_eq!(unsafe { lfjs_set_capability(js, name.as_ptr(), s.as_ptr().cast(), s.len()) }, 0, "{s}");
+            // as a host declares it (caps.rs): the storage capability among the others
+            let caps = format!(r#"{{"storage":{s}}}"#);
+            assert_eq!(unsafe { lfjs_set_capabilities(js, caps.as_ptr().cast(), caps.len()) }, 0, "{caps}");
         }
         let mut page = Page { js, host, clock: 0.0 };
         let load = format!(r#"{{"href":{},"html":{},"frameScripts":true}}"#, json_str(href), json_str(html));
@@ -843,13 +844,16 @@ fn no_capability_means_security_error() {
     // an opaque origin, storage or not: SecurityError
     let mut q = Page::new(Some(&memory(1 << 20)), "about:blank");
     q.check("throwsName(() => indexedDB.open('x'), 'SecurityError', 'opaque origin');");
-    // a malformed capability is refused by the ABI
-    let name = CString::new("storage").unwrap();
-    for bad in [r#"{"dir":"relative"}"#, r#"{"quota":1}"#, "[", r#"{"memory":"yes"}"#] {
-        assert_eq!(unsafe { lfjs_set_capability(q.js, name.as_ptr(), bad.as_ptr().cast(), bad.len()) }, 2, "{bad}");
+    // a storage capability that does not read (a relative folder, two places at once...) grants nothing
+    for bad in [r#"{"dir":"relative"}"#, r#"{"dir":"/x","memory":true}"#, r#"{"memory":"yes"}"#, r#"{"quota":"lots"}"#] {
+        let mut r = Page::new(Some(bad), "https://bad-storage.example/");
+        r.check("throwsName(() => indexedDB.open('x'), 'SecurityError', 'malformed storage');");
     }
-    let unknown = CString::new("teleport").unwrap();
-    assert_eq!(unsafe { lfjs_set_capability(q.js, unknown.as_ptr(), c"{}".as_ptr(), 2) }, 1);
+    // `capability storage` alone (a project manifest's line): memory only
+    let mut m = Page::new(None, "https://manifest.example/");
+    let line = "capability storage\n";
+    assert_eq!(unsafe { lfjs_set_capabilities(m.js, line.as_ptr().cast(), line.len()) }, 0);
+    m.check("const db = await openDb('x', 1, (db) => db.createObjectStore('s')); db.close(); eq((await navigator.storage.estimate()).quota, 536870912, 'default quota');");
 }
 
 // ---- Persistence, interrupted writes, quota. ----
