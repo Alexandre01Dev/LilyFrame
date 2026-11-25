@@ -64,11 +64,57 @@ impl Compilation {
         CompiledViewport { overflow, scrollbar_width: self.tree[html].style.scrollbar_width, canvas_rgba: canvas, scrollbar }
     }
 
+    /// An element's boxes (see the C# `Build`). The element's own work is done by `build_open` and `build_close`, whose
+    /// values live on the heap: this frame, the only one kept while its children are built, stays small, so that a page
+    /// nested to the parser's 512 (`html::MAX_DEPTH`) is compiled on a thread of 1 MiB (it took 14 KiB a level: 70
+    /// nested `<div>`s overflowed FrogLight's main thread).
     pub(super) fn build(&mut self, element: ElementId, parent: &Computed, is_root: bool, hidden: bool, elements: &mut Vec<CompiledElement>) -> NodeId {
+        let mut open = match self.build_open(element, parent, is_root, hidden, elements) {
+            Ok(open) => open,
+            Err(Opened::Done(node)) => return node,
+            Err(Opened::Math(c, node, mut own)) => return self.build_math(element, &c, node, elements, &mut own),
+        };
+        for k in 0..open.children_ids.len() {
+            let child = open.children_ids[k];
+            if !self.dom[child].is_text() {
+                if self.build_depth >= MAX_BUILD_DEPTH {
+                    self.unsupported.insert(TOO_DEEP.to_string());
+                    continue;
+                }
+                self.build_depth += 1;
+                let built = self.build(child, &open.c, false, open.inside, elements);
+                self.build_depth -= 1;
+                open.children.push(built);
+            } else if open.runs {
+                self.text_child(&mut open, k, child);
+            }
+        }
+        self.build_close(open, elements)
+    }
+
+    /// A text child of the element being built (`build`): a run in its lines, or nothing.
+    #[inline(never)]
+    fn text_child(&mut self, open: &mut Open, k: usize, child: ElementId) {
+        let text_of_child = |dom: &crate::html::Dom, ch: ElementId| dom[ch].text.clone().unwrap_or_default();
+        let (flows, in_table, preserves) = (open.flows, open.in_table, open.preserves);
+        // In lines, a space between elements is a space; in a flex container, white space alone makes no item.
+        let t = text_of_child(&self.dom, child);
+        let keep = if flows || in_table || preserves { !t.is_empty() } else { !is_collapsible(&t) };
+        if keep {
+            let raw = if k == 0 { pre_text(&open.tag, &t, self.options.xhtml).to_string() } else { t };
+            let shown = text_of(&raw, &open.c.white_space, flows || in_table);
+            let leaf = self.text_leaf(&shown, &open.c);
+            open.children.push(leaf);
+        }
+    }
+
+    /// The element's own work before its children (see `build`): its values and node; Err when it has no children to build.
+    #[inline(never)]
+    fn build_open(&mut self, element: ElementId, parent: &Computed, is_root: bool, hidden: bool, elements: &mut Vec<CompiledElement>) -> Result<Box<Open>, Opened> {
         // Restyling (a state changed): an element nothing changes for keeps its node, and what is under it.
         if self.pass.is_some() {
             if let Some(kept) = self.kept(element) {
-                return kept;
+                return Err(Opened::Done(kept));
             }
             // Built again, it gives back the assembly glyphs its last layout stretched, whatever it is built as now (a
             // formula hidden is built as plain boxes).
@@ -430,27 +476,27 @@ impl Compilation {
         if has_field {
             let leaf = self.field_text(node, &c);
             self.tree.add(node, &[leaf]);
-            return node;
+            return Err(Opened::Done(node));
         }
         // What an iframe holds in the HTML is never rendered (its page replaces it), nor an object's fallback when it shows
         // its data.
         if tag == "iframe" || (tag == "object" && self.dom[element].has_attr("data")) {
-            return node;
+            return Err(Opened::Done(node));
         }
         // Nor a canvas's, a video's or an audio's fallback content, nor a meter's or a progress bar's text: the element shows
         // its own picture and stays a replaced leaf of its natural size (Chromium, scripts on: <canvas>canvas</canvas> is a
         // blank 300 by 150).
         if matches!(tag.as_str(), "canvas" | "video" | "audio" | "meter" | "progress") {
-            return node;
+            return Err(Opened::Done(node));
         }
         // An svg's content is its picture, not boxes of the page's layout.
         if tag == "svg" {
-            return node;
+            return Err(Opened::Done(node));
         }
         // A MathML box (MathML Core): its children laid out by its MathML layout, a token's text its own.
         let display = self.tree[node].style.display;
         if !inside && (display == UiDisplay::Math || display == UiDisplay::InlineMath || super::mathml::is_math_table(&tag, display)) {
-            return self.build_math(element, &c, node, elements, &mut own);
+            return Err(Opened::Math(Box::new(c), node, own));
         }
         // A template's content is a fragment of its own, not its children in the DOM (nor rendered); a declarative shadow
         // root is its parent's shadow tree, which the compiler does not build yet.
@@ -458,7 +504,7 @@ impl Compilation {
             if self.dom[element].has_attr("shadowrootmode") || self.dom[element].has_attr("shadowroot") {
                 self.unsupported.insert("declarative shadow DOM (template shadowrootmode)".into());
             }
-            return node;
+            return Err(Opened::Done(node));
         }
         // A list box: its options in rows (a group's label in bold, its options 20 px in).
         if !inside && tag == "select" && is_list_box(&self.dom, element) && !own.contains("<select>") {
@@ -467,7 +513,7 @@ impl Compilation {
             text.white_space = "pre".into();
             text.selectable = false;
             self.list_rows(element, node, row, &text, elements);
-            return node;
+            return Err(Opened::Done(node));
         }
         // A drop-down list: its chosen option's text on one line; its options are elements without a box.
         if node_control == Control::Select {
@@ -489,7 +535,7 @@ impl Compilation {
                 self.tree.add(node, &[id]);
                 elements.push(CompiledElement { tag: self.dom[option].tag.clone(), node: id, unsupported: Vec::new(), not_drawn: Vec::new() });
             }
-            return node;
+            return Err(Opened::Done(node));
         }
         // A file input as Chromium builds it: the platform's button ("Choose File"), 4 px before its text ("No file chosen"),
         // both in the language of the platform's interface (Edge 158 on a French Windows: "Choisir un fichier", "Aucun
@@ -528,7 +574,7 @@ impl Compilation {
             self.tree.add(face, &[pick]);
             let nothing = self.text_leaf(nothing, &shown);
             self.tree.add(node, &[face, nothing]);
-            return node;
+            return Err(Opened::Done(node));
         }
         // A date or time input as Chromium builds it (the C# host's): its fields in the platform's short date and time
         // formats and the interface's language (Edge 158 on this French Windows: "jj-mm-aaaa" or "15-03-2021", "--:--" or
@@ -653,7 +699,7 @@ impl Compilation {
             };
             date.value = date.value_of_fields();
             self.tree[node].date_input = Some(Box::new(date));
-            return node;
+            return Err(Opened::Done(node));
         }
         if !inside && tag == "input" && is_button(&self.dom, element) {
             let e = &self.dom[element];
@@ -675,7 +721,7 @@ impl Compilation {
                 let leaf = self.text_leaf(&label, &text);
                 self.tree.add(node, &[leaf]);
             }
-            return node;
+            return Err(Opened::Done(node));
         }
         let mut children: Vec<NodeId> = Vec::new();
         if let Some(b) = before {
@@ -718,21 +764,13 @@ impl Compilation {
                 children.push(self.text_leaf(&t, &c));
             }
         }
-        for (k, &child) in children_ids.iter().enumerate() {
-            if !self.dom[child].is_text() {
-                let built = self.build(child, &c, false, inside, elements);
-                children.push(built);
-            } else if runs {
-                // In lines, a space between elements is a space; in a flex container, white space alone makes no item.
-                let t = text_of_child(&self.dom, child);
-                let keep = if flows || in_table || preserves { !t.is_empty() } else { !is_collapsible(&t) };
-                if keep {
-                    let raw = if k == 0 { pre_text(&tag, &t, self.options.xhtml).to_string() } else { t };
-                    let shown = text_of(&raw, &c.white_space, flows || in_table);
-                    children.push(self.text_leaf(&shown, &c));
-                }
-            }
-        }
+        Ok(Box::new(Open { element, c, children_ids, children, inside, hidden, runs, flows, in_table, preserves, tag, after, after_counters, element_at, list_item, node, ordinal, own, throwaway_own }))
+    }
+
+    /// The element's own work once its children are built (see `build`).
+    #[inline(never)]
+    fn build_close(&mut self, open: Box<Open>, elements: &mut Vec<CompiledElement>) -> NodeId {
+        let Open { element, c, children_ids: _, mut children, inside, hidden, runs: _, flows: _, in_table, preserves, tag, after, after_counters, element_at, list_item, node, ordinal, mut own, mut throwaway_own } = *open;
         if let Some(a) = after {
             // ::after's counters, and its content when it shows them, after the element's children.
             if let Some((late_node, late_style, late_content)) = after_counters {
@@ -1446,6 +1484,44 @@ impl Compilation {
             }
         }
     }
+}
+
+/// How deep `build` goes below the page's root: twice the parser's depth (`html::MAX_DEPTH`), which only a tree scripts
+/// made can pass. The elements deeper are not compiled (`TOO_DEEP`): no stack would hold them (the C# Build's).
+pub(crate) const MAX_BUILD_DEPTH: usize = 2 * crate::html::MAX_DEPTH;
+
+/// Why the elements past `MAX_BUILD_DEPTH` are not compiled.
+pub(crate) const TOO_DEEP: &str = "elements nested deeper than 1024 (not compiled)";
+
+/// An element being built (`Compilation::build`), between its own work before its children and after them: on the heap,
+/// so that the recursion keeps no more than a pointer a level.
+pub(super) struct Open {
+    pub element: ElementId,
+    pub c: Computed,
+    pub children_ids: Vec<ElementId>,
+    pub children: Vec<NodeId>,
+    pub inside: bool,
+    pub hidden: bool,
+    pub runs: bool,
+    pub flows: bool,
+    pub in_table: bool,
+    pub preserves: bool,
+    pub tag: String,
+    pub after: Option<NodeId>,
+    pub after_counters: Option<(NodeId, Computed, Option<String>)>,
+    pub element_at: usize,
+    pub list_item: bool,
+    pub node: NodeId,
+    pub ordinal: Option<i32>,
+    pub own: HashSet<String>,
+    pub throwaway_own: HashSet<String>,
+}
+
+/// An element built before its children (`Compilation::build_open`): its node, or a MathML box whose children its MathML
+/// layout builds (`build_math`, from the small frame).
+pub(super) enum Opened {
+    Done(NodeId),
+    Math(Box<Computed>, NodeId, HashSet<String>),
 }
 
 /// A child that is a block in the flow (not inline-level, not out of flow, not floating).

@@ -357,14 +357,16 @@ fn a_polluting_page_neither_reads_nor_forges_handles() {
     }
 }
 
-/// M1 (P7): a page cannot make its context secure: not by calling __lily_load with secureContext, not by assigning
-/// isSecureContext (and an iframe then made is not secure either), and blob:null at the top is not secure.
+/// M1 (P7): a page cannot make its context secure: it cannot call __lily_load at all (the host's entry points are no
+/// page's: lily/trust-capabilities), a later load of the host's own with secureContext does not raise it, nor does
+/// assigning isSecureContext (and an iframe then made is not secure either), and blob:null at the top is not secure.
 #[test]
 fn a_page_cannot_grant_itself_a_secure_context() {
     let probe = "[typeof crypto.subtle, isSecureContext].join()";
     let w = World::at("http://example.com/", "");
     assert_eq!(w.eval(probe), "undefined,false");
-    w.eval("__lily_load(JSON.stringify({ href: 'https://example.com/', secureContext: true }));");
+    assert_eq!(w.eval("[typeof __lily_load, typeof globalThis.__lily_load].join()"), "undefined,undefined");
+    w.call("__lily_load", r#"{"href":"https://example.com/","secureContext":true}"#);
     assert_eq!(w.eval(probe), "undefined,false");
     let w = World::at("http://example.com/", r#","frameScripts":true"#);
     let r = w.run(
@@ -432,11 +434,13 @@ fn a_page_gets_no_subtle_from_an_iframe_realm_before_its_first_load() {
         ));
         assert_eq!(r, r#""none,false,undefined,undefined""#, "{label}");
     }
-    // frameScripts asked by the page's own __lily_load: ignored (the host's first load said no), so no realm at all.
+    // frameScripts asked by a later __lily_load (the host's own: a page can make none): ignored (the host's first load
+    // said no), so no realm at all.
     let w = World::at("http://example.com/", "");
+    w.call("__lily_load", r#"{"href":"http://example.com/","frameScripts":true,"html":"<body></body>"}"#);
+    w.call("__lily_run", "");
     let r = w.run(&format!(
-        "__lily_load(JSON.stringify({{ href: location.href, frameScripts: true, html: '<body></body>' }})); __lily_run();
-         let S = null; {map_set}
+        "let S = null; {map_set}
          const f = document.createElement('iframe'); f.srcdoc = '<p>x'; document.body.appendChild(f);
          await new Promise((r) => setTimeout(r, 10));
          {try_subtle}
@@ -452,29 +456,35 @@ fn a_page_gets_no_subtle_from_an_iframe_realm_before_its_first_load() {
     assert_eq!(r, r#""true,227""#);
 }
 
-/// R14: a secure page that lowers itself (a later __lily_load to http:) keeps no working subtle: neither the one it
-/// took before, nor a randomUUID taken before, nor its worker's (taken before too); and it cannot raise itself again.
+/// R14: a secure page lowered (a later __lily_load to http:, the host's: a page can make none) keeps no working subtle:
+/// neither the one it took before, nor a randomUUID taken before, nor its worker's (taken before too, in a realm of its
+/// own); and a later load cannot raise it again.
 #[test]
 fn a_page_that_lowers_itself_keeps_no_working_subtle() {
     let w = World::at("https://example.com/", "");
-    let r = w.run(
+    let first = w.run(
         r#"const S = crypto.subtle; const u = crypto.randomUUID.bind(crypto);
          const code = `const S = crypto.subtle;
            onmessage = async () => { let r; try { await S.digest('SHA-256', new Uint8Array(0)); r = 'digested'; } catch (e) { r = e.name; }
              postMessage([r, isSecureContext, typeof crypto.subtle].join('+')); };`;
          const worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
          const ask = () => new Promise((resolve) => { worker.onmessage = (e) => resolve(e.data); worker.postMessage(1); });
-         const out = [await ask()];
-         __lily_load(JSON.stringify({ href: 'http://example.com/' }));
+         globalThis.taken = { S, u, ask };
+         return await ask();"#,
+    );
+    assert_eq!(first, r#""digested+true+object""#);
+    w.call("__lily_load", r#"{"href":"http://example.com/"}"#);
+    let r = w.run(
+        r#"const { S, u, ask } = globalThis.taken; const out = [];
          try { await S.generateKey({ name: 'AES-GCM', length: 128 }, false, ['encrypt']); out.push('generated'); } catch (e) { out.push(e.name); }
          try { u(); out.push('uuid'); } catch (e) { out.push(e.name); }
          out.push(await ask());
          out.push(typeof crypto.subtle, isSecureContext, crypto.getRandomValues(new Uint8Array(4)).length);
-         __lily_load(JSON.stringify({ href: 'https://example.com/', secureContext: true }));
-         out.push(typeof crypto.subtle, isSecureContext);
          return out.join();"#,
     );
-    assert_eq!(r, r#""digested+true+object,SecurityError,SecurityError,SecurityError+false+undefined,undefined,false,4,undefined,false""#);
+    assert_eq!(r, r#""SecurityError,SecurityError,SecurityError+false+undefined,undefined,false,4""#);
+    w.call("__lily_load", r#"{"href":"https://example.com/","secureContext":true}"#);
+    assert_eq!(w.eval("[typeof crypto.subtle, isSecureContext].join()"), "undefined,false");
 }
 
 /// R3, P4: an RSA private key mixed from two (n and d of one, primes and CRT of the other; n of one, the rest of the

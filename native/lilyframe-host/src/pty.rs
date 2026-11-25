@@ -1,6 +1,7 @@
 //! Shells on pseudo-terminals for a page's scripts (the DOM's `lilyframe.pty`): an application such as VsCompiled runs
-//! its integrated terminal on them, xterm.js drawing what the shell writes. Like `files`, only a site compiled from a
-//! folder on this computer is given them (`HostData::site_root`).
+//! its integrated terminal on them, xterm.js drawing what the shell writes. Only a world the host granted the `pty`
+//! capability (`grants.rs`: `--grant pty`, an approved application) is given them, never because of where its page came
+//! from: whoever has them runs any program as the user.
 //!
 //! Windows: a ConPTY (Windows 10 1809 and later). A thread per shell reads what it writes, another writes what it is
 //! sent (a paste larger than the pipe would otherwise stop the window), a third waits for it to end; what they read
@@ -19,7 +20,7 @@ use crate::files::{base64_decode, base64_encode};
 use crate::json;
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 /// What a shell's threads leave for the host.
 #[derive(Default)]
@@ -40,6 +41,25 @@ struct Session {
 
 static SESSIONS: Mutex<Option<HashMap<u32, Session>>> = Mutex::new(None);
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+
+/// Once set (`record_spawns`), for the rest of the process `pty.spawn` starts nothing: it notes what it was asked.
+static RECORD_ONLY: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    static RECORDED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// For tests (a host never calls it): from now on in this process, `pty.spawn` starts no program, whatever asks and
+/// whatever a change to the checks lets through; it notes the request (`spawns_recorded`, on the thread that asked)
+/// and answers `{"id":0,"pid":0}`. The trust model's tests ask for programs and must never start one (the counter-check
+/// of 2026-11-25: under a mutation of the checks, a test had ConPTY run `cmd.exe /c echo pwned`).
+pub fn record_spawns() {
+    RECORD_ONLY.store(true, Ordering::SeqCst);
+}
+
+/// The `pty.spawn` requests this thread made since `record_spawns` (their JSON), taken.
+pub fn spawns_recorded() -> Vec<String> {
+    RECORDED.with(|r| std::mem::take(&mut *r.borrow_mut()))
+}
 
 fn with_sessions<T>(f: impl FnOnce(&mut HashMap<u32, Session>) -> T) -> T {
     let mut guard = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
@@ -87,6 +107,10 @@ pub fn operate(op: &str, arg: &str) -> Option<String> {
 }
 
 fn spawn(arg: &str) -> Result<String, String> {
+    if RECORD_ONLY.load(Ordering::SeqCst) {
+        RECORDED.with(|r| r.borrow_mut().push(arg.to_string()));
+        return Ok("{\"id\":0,\"pid\":0}".into());
+    }
     let a = json::parse(arg).ok_or("bad arguments")?;
     let file = a.get("file").and_then(|v| v.str()).ok_or("no file")?.to_owned();
     let args: Vec<String> = a.get("args").map(|v| v.array().iter().filter_map(|x| x.str().map(str::to_owned)).collect()).unwrap_or_default();
@@ -345,7 +369,25 @@ mod os {
         // ConPTY came with Windows 10 1809 (build 17763).
         let available = v.major > 10 || (v.major == 10 && v.build >= 17763);
         let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
-        format!("{{\"available\":{available},\"build\":{},\"systemRoot\":{}}}", v.build, crate::json::quote(&root))
+        // The shells found here, for a page granted `pty` but not the whole disk (it cannot look for them itself: its
+        // `fs` stays in its folders).
+        let windows_powershell = format!("{root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+        let pwsh = ["C:\\Program Files\\PowerShell\\7\\pwsh.exe", "C:\\Program Files\\PowerShell\\7-preview\\pwsh.exe"]
+            .into_iter()
+            .find(|p| std::path::Path::new(p).is_file());
+        let mut shells: Vec<String> = Vec::new();
+        let shell = |name: &str, path: &str, args: &str| format!("{{\"name\":{},\"path\":{},\"args\":[{args}]}}", crate::json::quote(name), crate::json::quote(path));
+        if let Some(p) = pwsh {
+            shells.push(shell("PowerShell", p, ""));
+            shells.push(shell("Windows PowerShell", &windows_powershell, ""));
+        } else {
+            shells.push(shell("PowerShell", &windows_powershell, ""));
+        }
+        shells.push(shell("Command Prompt", &format!("{root}\\System32\\cmd.exe"), ""));
+        if let Some(b) = ["C:\\Program Files\\Git\\bin\\bash.exe", "C:\\Program Files (x86)\\Git\\bin\\bash.exe"].into_iter().find(|p| std::path::Path::new(p).is_file()) {
+            shells.push(shell("Git Bash", b, "\"--login\",\"-i\""));
+        }
+        format!("{{\"available\":{available},\"build\":{},\"systemRoot\":{},\"shells\":[{}]}}", v.build, crate::json::quote(&root), shells.join(","))
     }
 
     impl Pty {

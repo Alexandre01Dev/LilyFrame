@@ -870,3 +870,26 @@ fn frames_share_their_page_s_mathml_assembly_glyphs() {
     assert!(taken[0] > 1000, "{taken:?}");
     assert_eq!(taken[2], 16384, "{taken:?}");
 }
+
+#[test]
+fn a_page_nested_deeper_than_the_core_lays_out_is_flattened_and_drawn() {
+    // The audit of 2026-11-25, D2: the compiler nests as deep as Chromium's parser (512), the core lays out no deeper
+    // than LF_UI_MAX_DEPTH; the compiler reads that from the core's header, and flattens the tree it hands the core.
+    assert_eq!(lilyframe_compiler::record::CORE_MAX_DEPTH, lilyframe_ui::MAX_DEPTH as usize);
+    if !std::path::Path::new(ARIAL).exists() {
+        return;
+    }
+    for n in [126, 127, 200, 600] {
+        let folder = std::env::temp_dir().join(format!("lilyframe-host-deep-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("index.html"), format!("<!DOCTYPE html><body>{}deep{}<p>after</p>", "<div>".repeat(n), "</div>".repeat(n))).unwrap();
+        let mut opened = lilyframe_host::open_site(folder.to_str().unwrap(), "index.html", 400.0, 300.0, Some(options()))
+            .unwrap_or_else(|e| panic!("{n} divs: {e}"));
+        let mut host = FakeHost::default();
+        let mut list = DrawList::new();
+        opened.view.frame(&mut host, &mut list, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap_or_else(|e| panic!("{n} divs: {e:?}"));
+        // "deep" and "after": nine glyphs.
+        assert_eq!(list.items.iter().filter(|i| i.kind == ItemKind::Glyph).count(), 9, "{n} divs");
+        std::fs::remove_dir_all(&folder).ok();
+    }
+}
