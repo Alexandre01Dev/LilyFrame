@@ -63,7 +63,7 @@ impl ImageStore {
     }
 
     /// The folder of the site the page is compiled from (`open_site`'s): its raster images are read from it, from
-    /// nowhere else (`files::inside_site`).
+    /// nowhere else (trust's `within_root`).
     pub fn set_site(&mut self, folder: Option<String>) {
         self.site = folder;
         self.rasters.borrow_mut().clear();
@@ -77,7 +77,14 @@ impl ImageStore {
         if address.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:")) {
             return Some(address.to_owned());
         }
-        crate::files::inside_site(self.site.as_deref()?, address)
+        // The rule the site's files are read by (trust's within_root: by component, as the system resolves it, links
+        // and short names included; no share, no stream, no name the system trims).
+        let site = self.site.as_deref()?;
+        if address.starts_with("\\\\") || address.starts_with("//") {
+            return None;
+        }
+        let full = lilyframe_compiler::site::full_path(address);
+        lilyframe_compiler::site::within_root(site, &full).then_some(full)
     }
 
     /// A raster image's pixels (width, height, straight RGBA), read and decoded; its natural size kept.

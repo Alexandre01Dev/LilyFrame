@@ -163,6 +163,20 @@ fn a_sites_raster_images_are_drawn_from_its_folder_only() {
     assert!(!bundle_like.has(&inside), "a bundle's store reads no file");
     bundle_like.set_site(Some(site.to_string_lossy().into_owned()));
     assert!(bundle_like.has(&inside));
+    // A sibling folder whose name starts as the site's is outside it; so is a link inside the site that leads out of it
+    // (trust's within_root, as the system resolves the path), when this machine lets a test make one.
+    let sibling = base.join("sitex");
+    std::fs::create_dir_all(&sibling).unwrap();
+    std::fs::write(sibling.join("s.png"), png([9, 9, 9, 255])).unwrap();
+    assert!(!host.images.has(&sibling.join("s.png").to_string_lossy()), "a sibling whose name starts as the site's");
+    let link = site.join("img").join("link.png");
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(base.join("outside.png"), &link).is_ok();
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(base.join("outside.png"), &link).is_ok();
+    if made {
+        assert!(!host.images.has(&link.to_string_lossy()), "a link of the site to a file outside it");
+    }
     std::fs::remove_dir_all(&base).ok();
 }
 
