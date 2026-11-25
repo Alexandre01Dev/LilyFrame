@@ -762,12 +762,18 @@
     // Secure Contexts' "is a URL potentially trustworthy", for a page at the top (blob:null/… is not: an opaque origin).
     function trustworthyURL(href) {
       href = StringOf(href);
-      const u = schemeAndHost(href);
+      let u = schemeAndHost(href);
       if (!u) return false;
+      // A blob: URL is as trustworthy as the URL it wraps, unwrapped once, never unwound: a blob: inside a blob: is no
+      // URL a browser makes, refused (an address of a million of them, the host's, once exhausted the stack here).
+      if (u.scheme === 'blob') {
+        if (startsWith(u.rest, 'null/')) return false;
+        u = schemeAndHost(u.rest);
+        if (!u || u.scheme === 'blob') return false;
+      }
       if (u.scheme === 'about') return u.rest === 'blank' || u.rest === 'srcdoc' || startsWith(u.rest, 'blank?') || startsWith(u.rest, 'blank#') ||
         startsWith(u.rest, 'srcdoc?') || startsWith(u.rest, 'srcdoc#');
       if (u.scheme === 'data') return true;
-      if (u.scheme === 'blob') return !startsWith(u.rest, 'null/') && trustworthyURL(u.rest);
       if (u.scheme === 'https' || u.scheme === 'wss' || u.scheme === 'file') return true;
       return loopback(u.host);
     }
