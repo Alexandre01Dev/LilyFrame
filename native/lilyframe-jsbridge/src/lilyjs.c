@@ -74,9 +74,15 @@ static size_t stack_left(void)
 #endif
 }
 
-/* What scripts may not take of the stack left when they are entered: the host's own frames under theirs (a host call
-   from a script lays a page out, compiles one). */
-#define STACK_MARGIN (256u * 1024u)
+/* The stack scripts may use when the host gives no size: QuickJS's own (JS_DEFAULT_STACK_SIZE), as before N4. */
+#define DEFAULT_STACK (1024u * 1024u)
+
+/* What the host keeps of the stack left when scripts are entered, under their frames: the deepest work a script can set
+   off runs there (a host call from a script lays a page out, compiles one, serialises one). Half of what is left, and
+   4 MiB once that is more than 8. FrogLight's reflow of a page 500 levels deep takes 1 to 2 MiB: with 256 KiB kept and
+   its size 0 taken as all but that, a 6 KB page whose script recursed to its limit and asked for a box ended it (the
+   audit's counter-check of 2026-11-25, C-1). */
+#define HOST_RESERVE (4u * 1024u * 1024u)
 
 struct lilyjs {
     JSRuntime *rt;
@@ -634,17 +640,17 @@ static void enter(lilyjs *js)
 {
     if (js->depth++ == 0) {
         JS_UpdateStackTop(js->rt);
-        /* No more than the thread has left, less what the host needs under the scripts: QuickJS counts from here, so
-           with the host's 1 MiB on a thread of 1 MiB a script recursing without end overflowed the thread and ended
-           the host, where it should have been a RangeError (audit of 2026-11-25, N4). */
-        size_t left = stack_left(), limit = js->stack_size;
+        /* What the host asked (QuickJS's own for 0), but no more than the thread has left less what the host keeps
+           (HOST_RESERVE): QuickJS counts from here, so with the host's 1 MiB on a thread of 1 MiB a script recursing
+           without end overflowed the thread and ended the host, where it should have been a RangeError (audit of
+           2026-11-25, N4). */
+        size_t left = stack_left(), limit = js->stack_size ? js->stack_size : DEFAULT_STACK;
         if (left > 0) {
-            size_t room = left > 2 * STACK_MARGIN ? left - STACK_MARGIN : left / 2;
-            if (limit == 0 || room < limit)
-                limit = room;
+            size_t reserve = left / 2 < HOST_RESERVE ? left / 2 : HOST_RESERVE;
+            if (left - reserve < limit)
+                limit = left - reserve;
         }
-        if (limit != 0)
-            JS_SetMaxStackSize(js->rt, limit);
+        JS_SetMaxStackSize(js->rt, limit);
         js->interrupted = 0;
         js->deadline = js->budget ? now_ms() + js->budget : 0;
     }
