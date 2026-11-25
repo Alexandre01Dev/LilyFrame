@@ -732,6 +732,9 @@ impl Compilation {
                 "text-indent" => super::build::text_indent_of(c).is_some(),
                 "word-spacing" => super::build::word_spacing_of(c).is_some(),
                 "font-kerning" => value == "none",
+                // How words break (document ABI 41, text_flags; keep-all is normal in the core, as it breaks no CJK).
+                "overflow-wrap" => value == "break-word" || value == "anywhere",
+                "word-break" => value == "break-all" || value == "keep-all" || value == "break-word",
                 _ => false,
             };
             if !compiled {

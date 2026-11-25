@@ -478,9 +478,38 @@ impl UiLengthUnit {
     pub const MaxContent: Self = Self(4);
     pub const FitContent: Self = Self(5);
     pub const Stretch: Self = Self(6);
+    pub const Calc: Self = Self(7);
 }
 
-/// `lf_ui_style`, as the C# `UiStyle` lays it out (document ABI 40: 936 bytes).
+/// `lf_ui_style.text_flags` (`LF_UI_TEXT_FLAGS_*`, document ABI 41): a text's `overflow-wrap` (bits 0 and 1) and
+/// `word-break` (bits 2 and 3), an inline box's `unicode-bidi` (bits 4 to 6), or-ed.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiTextFlags(pub u32);
+impl UiTextFlags {
+    pub const None: Self = Self(0);
+    pub const OverflowWrapBreakWord: Self = Self(1);
+    pub const OverflowWrapAnywhere: Self = Self(2);
+    pub const WordBreakBreakAll: Self = Self(1 << 2);
+    pub const WordBreakKeepAll: Self = Self(2 << 2);
+    pub const WordBreakBreakWord: Self = Self(3 << 2);
+    pub const UnicodeBidiEmbed: Self = Self(1 << 4);
+    pub const UnicodeBidiIsolate: Self = Self(2 << 4);
+    pub const UnicodeBidiBidiOverride: Self = Self(3 << 4);
+    pub const UnicodeBidiIsolateOverride: Self = Self(4 << 4);
+    pub const UnicodeBidiPlaintext: Self = Self(5 << 4);
+}
+
+/// `lf_ui_style.paint_flags` (`LF_UI_PAINT_FLAG_*`, document ABI 43, under the RGBA field).
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiPaintFlags(pub u32);
+impl UiPaintFlags {
+    pub const None: Self = Self(0);
+    pub const Outline: Self = Self(1);
+}
+
+/// `lf_ui_style`, as the C# `UiStyle` lays it out (document ABI 43: 936 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct UiStyle {
@@ -558,7 +587,7 @@ pub struct UiStyle {
     pub grid_auto_rows_offset: u32,
     pub grid_auto_rows_length: u32,
     pub grid_auto_flow: UiGridFlow,
-    pub grid_reserved: u32,
+    pub paint_flags: UiPaintFlags,
     pub grid_row_start: UiGridLine,
     pub grid_row_end: UiGridLine,
     pub grid_column_start: UiGridLine,
@@ -579,9 +608,12 @@ pub struct UiStyle {
     pub text_indent: UiLength,
     pub word_spacing: f64,
     pub font_kerning: UiFontKerning,
-    pub text_reserved: u32,
+    pub text_flags: UiTextFlags,
 }
 const _: () = assert!(core::mem::size_of::<UiStyle>() == 936);
+const _: () = assert!(core::mem::offset_of!(UiStyle, paint_flags) == 684);
+const _: () = assert!(core::mem::offset_of!(UiStyle, text_flags) == 932);
+const _: () = assert!(core::mem::offset_of!(UiStyle, transform) == 824);
 
 impl UiStyle {
     /// Its negative zeros made positive: .NET compares doubles so (-0.0 equals 0.0), and the C# compiler shares equal
@@ -695,7 +727,7 @@ pub const STYLE_FIELDS: &[(&str, usize)] = &[
     ("grid_auto_rows_offset", core::mem::offset_of!(UiStyle, grid_auto_rows_offset)),
     ("grid_auto_rows_length", core::mem::offset_of!(UiStyle, grid_auto_rows_length)),
     ("grid_auto_flow", core::mem::offset_of!(UiStyle, grid_auto_flow)),
-    ("grid_reserved", core::mem::offset_of!(UiStyle, grid_reserved)),
+    ("paint_flags", core::mem::offset_of!(UiStyle, paint_flags)),
     ("grid_row_start", core::mem::offset_of!(UiStyle, grid_row_start)),
     ("grid_row_end", core::mem::offset_of!(UiStyle, grid_row_end)),
     ("grid_column_start", core::mem::offset_of!(UiStyle, grid_column_start)),
@@ -716,5 +748,5 @@ pub const STYLE_FIELDS: &[(&str, usize)] = &[
     ("text_indent", core::mem::offset_of!(UiStyle, text_indent)),
     ("word_spacing", core::mem::offset_of!(UiStyle, word_spacing)),
     ("font_kerning", core::mem::offset_of!(UiStyle, font_kerning)),
-    ("text_reserved", core::mem::offset_of!(UiStyle, text_reserved)),
+    ("text_flags", core::mem::offset_of!(UiStyle, text_flags)),
 ];

@@ -36,6 +36,12 @@ dialog:not([open]) { display: none; }
 html { line-height: normal; }
 [dir]:dir(ltr), bdi:dir(ltr) { direction: ltr; }
 [dir]:dir(rtl), bdi:dir(rtl) { direction: rtl; }
+address, blockquote, center, div, figure, figcaption, footer, form, header, hr, legend, listing, main, p, plaintext,
+pre, summary, xmp, article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section, search, table, caption, colgroup, col,
+thead, tbody, tfoot, tr, td, th, dir, dd, dl, dt, menu, ol, ul, li, bdi, output, [dir="ltr" i], [dir="rtl" i],
+[dir="auto" i] { unicode-bidi: isolate; }
+bdo, bdo[dir] { unicode-bidi: isolate-override; }
+textarea[dir="auto" i], pre[dir="auto" i] { unicode-bidi: plaintext; }
 body { margin: 8px; }
 p, blockquote, figure, listing, plaintext, pre, xmp, dl { margin-block-start: 1em; margin-block-end: 1em; }
 blockquote, figure { margin-inline-start: 40px; margin-inline-end: 40px; }

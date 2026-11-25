@@ -139,6 +139,7 @@ impl Compilation {
         // A replaced element on a line is one atomic box.
         if is_replaced(&self.dom, element) && style.display == UiDisplay::Inline {
             style.display = UiDisplay::InlineBlock;
+            super::finish::inline_box_only(&mut style);
         }
         let inside = hidden || none;
         // An element that is not rendered has nothing else to compile.
@@ -229,6 +230,10 @@ impl Compilation {
         }
         // Its strut's line height as a number, zero included: line-height: 0 is not normal.
         style.line_height_unit = line_height_unit(c.line_height_kind);
+        // Its outline (outline-style other than none with a width, or auto): the core's display list gives it an outline
+        // command where Chromium paints it, at which the host draws the ring (document ABI 43, LF_UI_PAINT_FLAG_OUTLINE).
+        let outline = if inside { None } else { outline_of(&c, &style) };
+        style.paint_flags = if outline.is_some() { UiPaintFlags::Outline } else { UiPaintFlags::None };
         let mut node = Node::new(style);
         {
             let e = &self.dom[element];
@@ -284,7 +289,7 @@ impl Compilation {
             node.tab_index = if inside { None } else { tab_index_of(&self.dom, element) };
             node.cursor = c.cursor.clone().unwrap_or_default();
             node.no_pointer = c.pointer_none || !c.visible;
-            node.outline = if inside { None } else { outline_of(&c, &style).map(Box::new) };
+            node.outline = outline.map(Box::new);
             node.natural = if inside { None } else { self.natural.map(Box::new) };
         }
         node.border_sides = if inside { None } else { self.sides_of(&c, &style, &mut paint).map(Box::new) };
@@ -656,6 +661,7 @@ impl Compilation {
             let s = &mut self.tree[node].style;
             let on_line = matches!(s.display, UiDisplay::Inline | UiDisplay::InlineBlock | UiDisplay::InlineFlex);
             s.display = if on_line { UiDisplay::InlineFlex } else { UiDisplay::Flex };
+            super::finish::inline_box_only(s);
             s.justify_content = UiJustifyContent::Center;
             s.align_items = UiAlign::Center;
             if !label.is_empty() {
@@ -713,6 +719,7 @@ impl Compilation {
                 }
             }
             self.tree[node].style.display = UiDisplay::Block;
+            super::finish::inline_box_only(&mut self.tree[node].style);
             if hidden {
                 self.unsupported.extend(throwaway_own.iter().cloned());
             } else {
@@ -877,6 +884,8 @@ impl Compilation {
             } else {
                 UiFontKerning::Auto
             },
+            // How its words break (document ABI 41): overflow-wrap (and its alias word-wrap) and word-break, inherited.
+            text_flags: text_wrap_of(c),
             ..UiStyle::initial()
         };
         // A size of 0 is sent as it is (document ABI 40): no advance but the letter and word spacing, lines of no
@@ -1010,6 +1019,7 @@ impl Compilation {
             s.height = UiLength::Points(number("rows", 2) as f64 * line + if s.box_sizing == UiBoxSizing::BorderBox { down(s) } else { 0.0 });
         }
         s.display = if matches!(s.display, UiDisplay::Inline | UiDisplay::InlineBlock | UiDisplay::InlineFlex) { UiDisplay::InlineFlex } else { UiDisplay::Flex };
+        super::finish::inline_box_only(s);
         s.direction = if area { UiFlexDirection::Column } else { UiFlexDirection::Row };
         s.align_items = if area { UiAlign::Stretch } else { UiAlign::Center };
         s.overflow = if area { UiOverflow::Hidden } else { UiOverflow::Visible };
@@ -1803,6 +1813,24 @@ fn toggle_kind(ty: &str) -> Option<Control> {
         "radio" => Some(Control::Radio),
         _ => None,
     }
+}
+
+/// A text's `overflow-wrap` (`word-wrap` is its alias, see `apply`) and `word-break` as the core's `text_flags` bits 0 to 3
+/// (document ABI 41, `LF_UI_TEXT_FLAGS_*`): break-word 1 and anywhere 2; break-all 4, keep-all 8 and break-word 12; any
+/// other value normal (0, reported by `check_text`). The C# `TextWrapOf`.
+pub(crate) fn text_wrap_of(c: &Computed) -> UiTextFlags {
+    let overflow = match c.text_other.get("overflow-wrap").map(String::as_str) {
+        Some("break-word") => UiTextFlags::OverflowWrapBreakWord.0,
+        Some("anywhere") => UiTextFlags::OverflowWrapAnywhere.0,
+        _ => 0,
+    };
+    let word_break = match c.text_other.get("word-break").map(String::as_str) {
+        Some("break-all") => UiTextFlags::WordBreakBreakAll.0,
+        Some("keep-all") => UiTextFlags::WordBreakKeepAll.0,
+        Some("break-word") => UiTextFlags::WordBreakBreakWord.0,
+        _ => 0,
+    };
+    UiTextFlags(overflow | word_break)
 }
 
 /// The element's `word-spacing` in pixels (any sign; `normal` is 0, when no entry is recorded), or None for a value the
