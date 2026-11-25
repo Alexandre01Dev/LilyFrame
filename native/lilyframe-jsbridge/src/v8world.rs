@@ -71,9 +71,9 @@ pub struct World {
     wasm_reserved: usize,
     wasm_next: u64,
     /// Modules in transit between two realms (a structured clone: postMessage to a worker, structuredClone): their
-    /// compiled code by the random token the message carries, and what each is counted for in `wasm_reserved` until a
-    /// realm claims it (src/wasm.js's park and claim).
-    wasm_parked: HashMap<String, (v8::CompiledWasmModule, usize)>,
+    /// compiled code by the random token the message carries, what each is counted for in `wasm_reserved` until a realm
+    /// claims it (src/wasm.js's park and claim), and when it was parked (forget_parked).
+    wasm_parked: HashMap<String, (v8::CompiledWasmModule, usize, Instant)>,
     /// What src/wasm.js gives each realm's DOM to clone modules with (`__dom.wasm()`), by realm id (0 the main one).
     wasm_clone: Vec<Option<v8::Global<v8::Object>>>,
     watchdog_handle: v8::IsolateHandle,
@@ -807,7 +807,7 @@ fn install_wasm(scope: &mut v8::PinScope) {
     }
     put_functions!(tc, native, "now" => wasm_now, "prepare" => wasm_prepare, "room" => wasm_room, "clampPages" => wasm_clamp_pages,
         "reserveOf" => wasm_reserve_of, "fit" => wasm_fit, "count" => wasm_count, "uncount" => wasm_uncount, "park" => wasm_park,
-        "claim" => wasm_claim, "handOver" => wasm_hand_over);
+        "claim" => wasm_claim, "release" => wasm_release, "handOver" => wasm_hand_over);
     let undefined = v8::undefined(tc);
     setup.call(tc, undefined.into(), &[native.into()]);
 }
@@ -972,9 +972,68 @@ fn wasm_uncount(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _
 // token, which is all the message between two realms carries, and claimed once by the realm that receives it. The two
 // realms share no object: the receiving one makes a Module of its own of the same code (V8 shares the compiled code). ----
 
-/// How many modules may wait in a world to be claimed at once (a message posted to a port that is gone never claims
-/// its own).
+/// How many modules may wait in a world to be claimed at once.
 const MAX_PARKED: usize = 4096;
+
+/// How long a parked module waits for the realm its message goes to (the check of lily/wasm-canvas, N3). A message is
+/// taken at the receiving realm's next turn, milliseconds later; one that waits longer goes to a realm that no longer
+/// runs (a worker gone wrong), and its modules are forgotten (it is a `messageerror` if it is taken after all).
+const PARK_LIFETIME: Duration = Duration::from_secs(120);
+
+#[cfg(test)]
+thread_local! {
+    /// A test's own lifetime of parked modules (the world runs on the test's thread).
+    pub(crate) static PARK_LIFETIME_FOR_TESTS: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+fn park_lifetime() -> Duration {
+    #[cfg(test)]
+    if let Some(d) = PARK_LIFETIME_FOR_TESTS.with(|c| c.get()) {
+        return d;
+    }
+    PARK_LIFETIME
+}
+
+/// A parked module forgotten, and what it was counted for given back.
+fn unpark(w: &mut World, token: &str) -> Option<(v8::CompiledWasmModule, usize)> {
+    let (compiled, cost, _) = w.wasm_parked.remove(token)?;
+    w.wasm_reserved = w.wasm_reserved.saturating_sub(cost);
+    Some((compiled, cost))
+}
+
+/// The parked modules no realm will claim forgotten (N3): those of the messages ports.rs dropped (posted to a port whose
+/// peer was closed, or waiting for a port that was closed: a worker terminated closes its own), and those that waited
+/// past their lifetime. At each entry of the host's, and before a module is parked.
+fn forget_parked(w: &mut World) {
+    let js = w as *mut World as *mut Lfjs;
+    if let Some(bridge) = crate::world::World::of(js) {
+        for token in crate::ports::take_released(bridge.slot::<crate::ports::Ports>()) {
+            unpark(w, &token);
+        }
+    }
+    if w.wasm_parked.is_empty() {
+        return;
+    }
+    let (now, lifetime) = (Instant::now(), park_lifetime());
+    let expired: Vec<String> = w.wasm_parked.iter().filter(|(_, (_, _, at))| now.duration_since(*at) >= lifetime).map(|(t, _)| t.clone()).collect();
+    for token in expired {
+        unpark(w, &token);
+    }
+}
+
+/// How many modules wait to be claimed in a world, and what they are counted for (tests).
+#[cfg(test)]
+pub(crate) fn parked_modules(js: *mut Lfjs) -> (usize, usize) {
+    let w = unsafe { &*(js as *mut World) };
+    (w.wasm_parked.len(), w.wasm_parked.values().map(|(_, cost, _)| *cost).sum())
+}
+
+/// The tokens of the modules waiting to be claimed (tests).
+#[cfg(test)]
+pub(crate) fn parked_tokens(js: *mut Lfjs) -> Vec<String> {
+    let w = unsafe { &*(js as *mut World) };
+    w.wasm_parked.keys().cloned().collect()
+}
 
 /// A token no realm can guess: 128 bits of the system's randomness, in hex (the process's random hasher keys and the
 /// clock, as ports.rs's ids, should the system refuse).
@@ -999,6 +1058,7 @@ fn wasm_park(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut 
     let Ok(module) = v8::Local::<v8::WasmModuleObject>::try_from(args.get(0)) else { return };
     let compiled = module.get_compiled_module();
     let w = world(scope);
+    forget_parked(w);
     let cost = if w.memory_limit > 0 { compiled.get_wire_bytes_ref().len().saturating_mul(MODULE_WEIGHT) } else { 0 };
     if w.wasm_parked.len() >= MAX_PARKED || room_of(scope, w).is_some_and(|room| cost > room) {
         rv.set_null();
@@ -1011,7 +1071,7 @@ fn wasm_park(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut 
         }
     };
     w.wasm_reserved = w.wasm_reserved.saturating_add(cost);
-    w.wasm_parked.insert(token.clone(), (compiled, cost));
+    w.wasm_parked.insert(token.clone(), (compiled, cost, Instant::now()));
     rv.set(utf8(scope, token.as_bytes()).into());
 }
 
@@ -1025,11 +1085,20 @@ fn wasm_claim(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut
     }
     let token = token.to_rust_string_lossy(scope);
     let w = world(scope);
-    let Some((compiled, cost)) = w.wasm_parked.remove(&token) else { return };
-    w.wasm_reserved = w.wasm_reserved.saturating_sub(cost);
+    let Some((compiled, cost)) = unpark(w, &token) else { return };
     let Some(copy) = v8::WasmModuleObject::from_compiled_module(scope, &compiled) else { return };
     let c = v8::Number::new(scope, cost as f64);
     rv.set(v8::Array::new_with_elements(scope, &[copy.into(), c.into()]).into());
+}
+
+/// release(token): the module parked under the token forgotten (a message that was not sent, or that its realm dropped
+/// without reading it).
+fn wasm_release(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
+    let token = args.get(0);
+    if token.is_string() {
+        let token = token.to_rust_string_lossy(scope);
+        unpark(world(scope), &token);
+    }
 }
 
 /// handOver(cloner): what src/wasm.js gives the current realm's DOM to clone modules with (its park and claim), kept the
@@ -2067,6 +2136,9 @@ fn entry(js: *mut Lfjs, f: impl FnOnce(&mut World, &mut v8::PinnedRef<'_, v8::Tr
             let text = out_of_memory_text(w.memory_limit);
             set_text(&mut w.error, text.as_bytes());
             break 'run LFJS_INTERRUPTED;
+        }
+        if w.depth == 1 {
+            forget_parked(w);
         }
         let isolate = isolate_of(w);
         if w.depth == 1 && over_limit(isolate, w) {

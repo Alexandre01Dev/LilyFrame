@@ -468,6 +468,8 @@ fn a_hosts_build_gives_a_world_the_bytecode_it_compiled_bound_to_its_source_and_
     std::fs::write(&file, &envelope).unwrap();
     let w = World::new();
     let path = std::ffi::CString::new(file.to_string_lossy().as_bytes()).unwrap();
+    // (lfjs_load_bytecode_file is quickjs-ng's: Bellard's bridge reads no envelope from a file.)
+    #[cfg(not(feature = "bellard"))]
     assert_eq!(unsafe { lfjs_load_bytecode_file(w.js, path.as_ptr()) }, -1, "the site's envelope taken without trusted-bytecode");
     assert_eq!(w.eval(source), "42");
     drop(w);
