@@ -1347,11 +1347,26 @@ impl StagedTree<'_> {
 
 /// Whether a box has a transformation that makes it the containing block of its absolute and fixed descendants (CSS
 /// Transforms 1 §2); an inline box is not transformable (§3), its transformation does nothing.
+/// A box that paints something of its own: columns keep it whole (`LayoutSource::unbreakable`, document ABI 44 step
+/// 2a), since the display list draws it once, not in each fragment.
+fn paints_itself(style: &Style) -> bool {
+    style.rgba & 0xff != 0 || style.outline || style.transform.is_some()
+}
+
+/// A multi-column container (document ABI 44).
+fn multicol_container(style: &Style) -> bool {
+    style.multicol.is_some_and(|multicol| multicol.is_container())
+}
+
 fn transformed(style: &Style) -> bool {
     style.transform.is_some() && !(style.layout.inline && style.layout.display == flex::Display::Block)
 }
 
 impl LayoutSource for StagedTree<'_> {
+    fn unbreakable(&self, node: u32) -> bool {
+        self.slots[node as usize].node.is_some() && paints_itself(&self.styles[node as usize])
+    }
+
     fn capacity(&self) -> usize {
         self.slots.len()
     }
@@ -1452,6 +1467,9 @@ pub struct UiDocument {
     /// Committed styles with an outline (document ABI 43; removed nodes' included): none, and the painter skips its
     /// outline walks.
     pub(crate) outlined: usize,
+    /// Committed styles of multi-column containers (document ABI 44; removed nodes' included): none, and a box that
+    /// starts or stops painting a background, an outline or a transformation needs no layout (`paints_itself`).
+    pub(crate) multicols: usize,
     /// The arena: one copy, which a batch edits in place (`slot_journal` keeps what it changed).
     slots: Vec<Slot>,
     /// Each slot's style, beside the arena so that moving or re-placing a node copies a small node, not
@@ -1570,6 +1588,7 @@ impl UiDocument {
             live_count: 0,
             z_indexed: 0,
             outlined: 0,
+            multicols: 0,
             slots: Vec::new(),
             styles: StyleTable::default(),
             free: Vec::new(),
@@ -2170,6 +2189,9 @@ impl UiDocument {
                         || old.grid != style.grid
                         || old.math != style.math
                         || old.multicol != style.multicol
+                        // Columns split a box or keep it whole by what it paints (step 2a), while the document has
+                        // columns at all.
+                        || (self.multicols > 0 && paints_itself(&old) != paints_itself(&style))
                     {
                         self.invalidate_ancestry(slot)?;
                     }
@@ -2958,6 +2980,7 @@ impl UiDocument {
                     .filter(|style| style.z_index.is_some())
                     .count();
                 self.outlined += self.styles.iter_from(committed_len).filter(|style| style.outline).count();
+                self.multicols += self.styles.iter_from(committed_len).filter(|style| multicol_container(style)).count();
                 for &slot in &self.restyled {
                     if (slot as usize) < committed_len {
                         let (old, new) = (
@@ -2968,6 +2991,11 @@ impl UiDocument {
                         self.z_indexed = (self.z_indexed + usize::from(new)).saturating_sub(usize::from(old));
                         let (old, new) = (self.committed_style(slot).outline, self.styles[slot as usize].outline);
                         self.outlined = (self.outlined + usize::from(new)).saturating_sub(usize::from(old));
+                        let (old, new) = (
+                            multicol_container(self.committed_style(slot)),
+                            multicol_container(&self.styles[slot as usize]),
+                        );
+                        self.multicols = (self.multicols + usize::from(new)).saturating_sub(usize::from(old));
                     }
                 }
                 // Room was reserved while staging: these copies allocate nothing.
@@ -3476,6 +3504,7 @@ impl UiDocument {
         self.styles.verify();
         assert_eq!(self.z_indexed, self.styles.iter().filter(|style| style.z_index.is_some()).count());
         assert_eq!(self.outlined, self.styles.iter().filter(|style| style.outline).count());
+        assert_eq!(self.multicols, self.styles.iter().filter(|style| multicol_container(style)).count());
         assert!(self.slot_journal.is_empty() && self.style_journal.is_empty());
         self.texts.verify(self.slots.len());
         self.labels.verify(self.slots.len());
@@ -3573,6 +3602,11 @@ impl UiDocument {
             }
             if let (Some(multicol), Some(tree)) = (style.multicol, tree.as_mut()) {
                 tree.set_multicol(id, multicol).unwrap();
+            }
+            if paints_itself(&style)
+                && let Some(tree) = tree.as_mut()
+            {
+                tree.set_unbreakable(id).unwrap();
             }
             assert_eq!(id.0 as usize, contents.len());
             contents.push(match (style.content, style.text) {
