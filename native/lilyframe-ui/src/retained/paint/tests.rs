@@ -14056,3 +14056,81 @@ fn column_rows_are_read_from_the_committed_layouts_era_only() {
     }
     assert!(page.engine.era() > first_era);
 }
+
+/// The pre-audit of the nested spanners, S1: a spanner's width is in its block's layout, which the layout cache keeps by
+/// its key; the width spanners take (`span_width`) is in that key. A container of columns 92 wide (`column-width: 92px`,
+/// 12 apart) 300 wide, then 404 (four columns, still 92 wide): a spanner in a block across it, 300 then 404 wide; the
+/// block's `overflow` made `hidden` (no spanner through it), then `visible` again: 92, then 404.
+#[test]
+fn a_spanner_s_width_follows_its_container_through_the_layout_cache() {
+    use crate::flex::Multicol;
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let container_at = |width: f64| {
+        let mut container = static_block(width, 0.0);
+        container.layout.height = Length::Auto;
+        container.layout.column_gap = Length::Points(12.0);
+        container.multicol = Some(Multicol { width: 92.0, ..Multicol::default() });
+        container
+    };
+    let (mut page, _) = document();
+    let operations = [
+        insert(None, root),
+        insert(Some(0), container_at(300.0)),
+        insert(Some(1), column_block(None)),
+        insert(Some(2), flow_block(20.0, false)),
+        insert(Some(2), flow_block(30.0, true)),
+        insert(Some(2), flow_block(20.0, false)),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    assert_eq!(rects_of(&page, &ids)[4].2, 300.0);
+    apply(&mut page, &[patch(ids[1], fields::WIDTH, container_at(404.0))], "");
+    assert_eq!(rects_of(&page, &ids)[4].2, 404.0, "widened");
+    let mut hidden = column_block(None);
+    hidden.layout.overflow = Overflow::Hidden;
+    apply(&mut page, &[patch(ids[2], fields::OVERFLOW, hidden)], "");
+    assert_eq!(rects_of(&page, &ids)[4].2, 92.0, "hidden");
+    apply(&mut page, &[patch(ids[2], fields::OVERFLOW, column_block(None))], "");
+    assert_eq!(rects_of(&page, &ids)[4].2, 404.0, "visible again");
+}
+
+/// The pre-audit of the nested spanners, S2: a box keeps a run of fragments for each row of columns it is in, at most
+/// `MAX_FRAGMENT_RUNS` (64); one in more rows is drawn over the union of its fragments. 20 nested blocks with a
+/// background, the deepest holding 300 spanners between empty blocks 20 high, in three columns (301 rows each block is
+/// in): no run kept for them (one for each small block, cut across the columns), each filled once, over its box; with
+/// 3 spanners, each block's four runs kept and its fragments filled one by one.
+#[test]
+fn a_box_in_many_rows_keeps_few_runs_of_fragments() {
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    for spanners in [300usize, 3] {
+        let (mut page, _) = document();
+        let mut operations = vec![insert(None, root), insert(Some(0), columns_of_count(3))];
+        let mut parent = 1;
+        for _ in 0..20 {
+            let mut block = column_block(None);
+            block.rgba = 0xcccc_ccff;
+            operations.push(insert(Some(parent), block));
+            parent = operations.len() - 1;
+        }
+        for _ in 0..spanners {
+            operations.push(insert(Some(parent), flow_block(20.0, false)));
+            operations.push(insert(Some(parent), flow_block(30.0, true)));
+        }
+        operations.push(insert(Some(parent), flow_block(20.0, false)));
+        let ids = apply(&mut page, &operations, "");
+        let rects = rects_of(&page, &ids);
+        let runs = page.engine.fragment_run_count();
+        for depth in 0..20 {
+            let fills = fills_of_node(&page, ids[2 + depth]);
+            if spanners == 300 {
+                assert_eq!(fills, [rects[2 + depth]], "depth {depth}");
+            } else {
+                assert!(fills.len() > 4, "depth {depth}: {fills:?}");
+            }
+        }
+        // A run for each small block, cut across the columns; the nested blocks' none past 64 rows, one a row else.
+        let nested = if spanners == 300 { 0 } else { 20 * (spanners + 1) };
+        assert_eq!(runs, spanners + 1 + nested);
+    }
+}

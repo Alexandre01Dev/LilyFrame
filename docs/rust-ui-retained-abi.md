@@ -1317,7 +1317,9 @@ lets no spanner through, as Edge 158 (probed on 2026-11-25, three columns 92 wid
 
 The layout keeps every piece of a container in one list, cut into rows at its spanners (`share_columns`): each row is
 balanced on its own, then every box is placed once (`place_pieces`), as the union of its fragments over all the rows it
-is in. A box's fragments are a run for each row (`Workspace::fragment_runs`).
+is in. A box's fragments are a run for each row (`Workspace::fragment_runs`), at most 64: a box in more rows is
+drawn once over the union of its fragments (120 nested blocks across 19 600 spanners would otherwise keep 2.35 million
+runs). The width spanners take is part of the layout cache's key.
 
 **Step 2b: lines split between columns.** A block whose content is one run of text and inline boxes is split between
 its lines, `orphans` and `widows` at their initial 2, as Edge 158 (probed with 20 px line boxes):

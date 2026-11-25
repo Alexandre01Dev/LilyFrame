@@ -194,6 +194,10 @@ impl ColumnItem {
     }
 }
 
+/// The most runs of fragments a box keeps for the painter, one for each row of columns it is in
+/// (`Workspace::fragment_runs`): a box in more rows is drawn over the union of its fragments.
+const MAX_FRAGMENT_RUNS: usize = 64;
+
 /// The most columns sliced items run on into: past them, the rest of an item overflows its last column (a column
 /// 1/64 px high would otherwise cut a box 1e9 high 6.4e10 times).
 const MAX_SLICED_COLUMNS: u32 = 2 * Multicol::MAX_COUNT;
@@ -1098,21 +1102,35 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 continue;
             }
             let (first, last) = (laid_box.first, laid_box.last);
-            let mut fragments = 0u64;
-            for index in row_at(first)..=row_at(last - 1) {
+            let (row_first, row_last) = (row_at(first), row_at(last - 1));
+            // Its pieces in row `index`: (row, first column, last column, last piece), none when it has none there.
+            let span_of = |index: usize| {
                 let row = &rows[index];
                 let (low, high) = (first.max(row.first), last.min(row.end));
-                if low < high {
-                    let (start, end) = (placement[low as usize].0, placement[high as usize - 1].1);
-                    spans.try_reserve(1).map_err(|_| allocation_failed())?;
-                    spans.push((index as u32, start, end, high - 1));
-                    fragments += u64::from(end - start) + 1;
+                (low < high).then(|| (index as u32, placement[low as usize].0, placement[high as usize - 1].1, high - 1))
+            };
+            let (mut count, mut fragments) = (0usize, 0u64);
+            let (mut first_span, mut last_span) = (None, None);
+            for index in row_first..=row_last {
+                if let Some(span) = span_of(index) {
+                    count += 1;
+                    fragments += u64::from(span.2 - span.1) + 1;
+                    first_span.get_or_insert(span.0);
+                    last_span = Some(span.0);
                 }
             }
-            let own = &spans[from as usize..];
+            // Its runs of fragments, for the painter, when they are few: a box in more rows is drawn over the union of
+            // them (the pre-audit of the nested spanners, S2: 120 nested blocks across 19 600 spanners kept 2.35
+            // million runs, 321 MB).
+            if count <= MAX_FRAGMENT_RUNS {
+                spans.try_reserve(count).map_err(|_| allocation_failed())?;
+                spans.extend((row_first..=row_last).filter_map(span_of));
+            }
             runs.push((from, spans.len() as u32));
             if fragments <= 1 {
-                let (index, column, _, _) = own[0];
+                let Some((index, column, _, _)) = first_span.and_then(|index| span_of(index as usize)) else {
+                    return Err(allocation_failed());
+                };
                 let row = &rows[index as usize];
                 rects.push(Rect {
                     x: layout_unit(laid_box.x + shift(column)),
@@ -1124,13 +1142,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             }
             // The union of its fragments.
             let (mut left, mut right, mut top, mut bottom) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
-            for (at, &(index, start, end, piece)) in own.iter().enumerate() {
+            for (index, start, end, piece) in (row_first..=row_last).filter_map(span_of) {
                 let row = &rows[index as usize];
                 let (row_top, row_bottom) = row_box(row);
                 let (a, b) = (shift(start), shift(end));
                 (left, right) = (left.min(a.min(b)), right.max(a.max(b)));
-                let first_top = if at == 0 { y_in(row, start, laid_box.y) } else { row_top };
-                let last_bottom = if at + 1 == own.len() {
+                let first_top = if Some(index) == first_span { y_in(row, start, laid_box.y) } else { row_top };
+                let last_bottom = if Some(index) == last_span {
                     y_in(row, end, laid_box.y + laid_box.height)
                 } else {
                     piece_end(row, end, piece)

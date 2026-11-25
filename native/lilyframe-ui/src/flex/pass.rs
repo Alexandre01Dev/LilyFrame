@@ -504,7 +504,7 @@ fn variant_style(original: &Style, row: bool, ignore_preferred: bool) -> Style {
 
 #[derive(Clone, Copy, Debug)]
 struct LayoutEntry {
-    key: [u64; 6],
+    key: [u64; 7],
     present: u16,
     record: u32,
     next: u32,
@@ -854,6 +854,12 @@ impl Workspace {
         let at = box_fragments.partition_point(|fragments| fragments.children < children);
         let fragments = box_fragments.get(at).filter(|fragments| fragments.children == children)?;
         fragment_runs.get(fragments.start as usize..(fragments.start as usize).saturating_add(fragments.count as usize))
+    }
+
+    /// How many runs of fragments the era keeps (test instrumentation).
+    #[cfg(test)]
+    pub(crate) fn fragment_run_count(&self) -> usize {
+        self.fragment_runs.len()
     }
 
     /// The rows of columns of a multi-column container with spanners, by its record's children and their count (its
@@ -1720,7 +1726,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         Ok(())
     }
 
-    fn lookup_layout(&self, node: u32, key: [u64; 6], present: u16) -> Option<u32> {
+    fn lookup_layout(&self, node: u32, key: [u64; 7], present: u16) -> Option<u32> {
         let mut entry = self.heads(node).layout;
         while entry != NONE {
             let candidate = &self.ws.layout_entries[entry as usize];
@@ -2003,8 +2009,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         (cb_width, cb_height): (Option<f64>, Option<f64>),
         (forced_width, forced_height): (Option<f64>, Option<f64>),
         (limit_width, limit_height): (Option<f64>, Option<f64>),
-    ) -> ([u64; 6], u8, bool) {
+    ) -> ([u64; 7], u8, bool) {
         let style = self.style(node);
+        // The width spanners below take (`span_width`), when the box lets them through: its layout holds them (the
+        // pre-audit of the nested spanners, S1: a container widened from 300 to 404 with columns still 92 wide left a
+        // spanner 300 wide, its block's layout taken from the cache).
+        let span_width = self.span_width.filter(|_| self.carries_spanners(node, &style));
         let (bits, present) = key([
             cb_width.filter(|_| percent_of_width(&style) || reads_room(&style, true)),
             cb_height.filter(|_| percent_of_height(&style) || reads_room(&style, false)),
@@ -2012,6 +2022,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             forced_height,
             limit_width,
             limit_height,
+            span_width,
         ]);
         let based = self.basis.is_some_and(|(root, _)| root == node)
             && (style
@@ -7106,6 +7117,30 @@ impl Workspace {
             ("collapses", self.collapses.heap_bytes()),
             ("last_baselines", self.last_baselines.heap_bytes()),
             ("measures", vec(&self.measures) + vec(&self.spare_measures)),
+            // The painter's tables of columns and floats, this era's and the one before's (the pre-audit of the nested
+            // spanners, S3).
+            (
+                "painter tables",
+                vec(&self.float_lines)
+                    + vec(&self.float_rooms)
+                    + vec(&self.column_lines)
+                    + vec(&self.column_shifts)
+                    + vec(&self.column_rows)
+                    + vec(&self.row_boxes)
+                    + vec(&self.box_fragments)
+                    + vec(&self.fragment_runs),
+            ),
+            (
+                "painter tables, era before",
+                vec(&self.previous.float_lines)
+                    + vec(&self.previous.float_rooms)
+                    + vec(&self.previous.column_lines)
+                    + vec(&self.previous.column_shifts)
+                    + vec(&self.previous.column_rows)
+                    + vec(&self.previous.row_boxes)
+                    + vec(&self.previous.box_fragments)
+                    + vec(&self.previous.fragment_runs),
+            ),
             (
                 "scratch",
                 vec(&self.items)
