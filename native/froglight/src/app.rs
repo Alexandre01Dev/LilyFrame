@@ -16,6 +16,8 @@ pub struct AppChrome {
     kinds: Vec<i32>,
     /// Whether the system hit-tests them (else the engine has no such export, or not on this platform).
     pub system_hit_test: bool,
+    /// How many times the engine said it does not, while the window's frame may still be on its way out.
+    refusals: u8,
 }
 
 impl AppChrome {
@@ -67,6 +69,14 @@ impl AppChrome {
         {
             self.system_hit_test = unsafe { set(window, rects.as_ptr(), kinds.as_ptr(), kinds.len() as i32) } != 0;
             (self.rects, self.kinds) = (rects, kinds);
+            // Not yet: an engine that answers only once the frame is out (window_set_decorated is applied at the next event
+            // pump; the engine of lf-window-controls 40331df on answers for the queued change) is asked again over the
+            // next frames before anything is decided.
+            if !self.system_hit_test && self.refusals < 3 {
+                self.refusals += 1;
+                (self.rects, self.kinds) = (Vec::new(), Vec::new());
+                return screen_changed;
+            }
             // The engine does not hit-test them after all: a window without its frame could then be neither moved nor
             // resized by the title bar. It takes its system title bar back, the overlay goes.
             if !self.system_hit_test {

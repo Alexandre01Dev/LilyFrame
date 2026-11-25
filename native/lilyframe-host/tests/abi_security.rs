@@ -263,10 +263,12 @@ fn nothing_is_inferred_from_the_sites_folder_or_its_manifest() {
     let own = plain(&dir.join("own.txt")).replace('\\', "/");
     let probe = format!(
         r#"<!doctype html><html><body><p>p</p><script>
-        const r = [typeof __lily_host, typeof __dom, typeof lilyframe];
-        try {{ lilyframe.fs.readFile({secret:?}); r.push('read'); }} catch (e) {{ r.push('no fs'); }}
-        try {{ lilyframe.pty.spawn({{ file: 'C:/Windows/System32/cmd.exe', args: ['/c', 'echo x > {marker}'] }}); r.push('spawned'); }} catch (e) {{ r.push('no pty'); }}
-        try {{ r.push(lilyframe.fs.readFile({own:?}).length); }} catch (e) {{ r.push('no own'); }}
+        // (lilyframe is handed over once a document: the first read takes it, as trust's final head has it.)
+        const lf = globalThis.lilyframe;
+        const r = [typeof __lily_host, typeof __dom, typeof lf];
+        try {{ lf.fs.readFile({secret:?}); r.push('read'); }} catch (e) {{ r.push('no fs'); }}
+        try {{ lf.pty.spawn({{ file: 'C:/Windows/System32/cmd.exe', args: ['/c', 'echo x > {marker}'] }}); r.push('spawned'); }} catch (e) {{ r.push('no pty'); }}
+        try {{ r.push(lf.fs.readFile({own:?}).length); }} catch (e) {{ r.push('no own'); }}
         fetch('file:///' + {secret:?}).then((x) => x.text()).then((t) => {{ document.title = r.join(',') + ',fetched ' + t; }}, () => {{ document.title = r.join(',') + ',no fetch'; }});
         </script></body></html>"#
     );

@@ -86,6 +86,12 @@
   function netAbort(id) {
     if (id && netHandlers.delete(id)) hostCall('net.abort', String(id));
   }
+  // This realm goes (its iframe removed or navigated): its requests and sockets end, and the bridge drops what they left
+  // waiting, so that nobody's unread events hold the world's budget (audit M2, R5).
+  function netCloseRealm() {
+    netHandlers.clear();
+    if (netRealmId) hostCall('net.realm.close', String(netRealmId));
+  }
 
   // fetch's network half: a Response as soon as the head is here, its body a stream fed as the bytes come.
   function netFetch(s, bytes) {

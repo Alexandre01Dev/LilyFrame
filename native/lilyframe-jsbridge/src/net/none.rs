@@ -15,10 +15,10 @@ fn refused(url: &Url) -> NetError {
     NetError::new(Kind::Network, format!("NotSupportedError: {}: {why}", url.origin()))
 }
 
-pub fn send(req: &Request, _: &Arc<Cancel>, _: &mut dyn FnMut(u64, u64)) -> Result<(Head, Box<dyn BodyReader>), NetError> {
+pub fn send(req: &Request, _: &Arc<Cancel>, _: &mut dyn FnMut(u64, u64), _: &dyn Fn(Option<IpAddr>) -> Result<(), NetError>) -> Result<(Head, Box<dyn BodyReader>), NetError> {
     Err(refused(&req.url))
 }
 
-pub fn connect_socket(url: &Url, _: &[String], _: &Policy, _: &Arc<Cancel>) -> Result<(Arc<dyn Socket>, String, Option<IpAddr>), NetError> {
+pub fn connect_socket(url: &Url, _: &[String], _: &Policy, _: &Arc<Cancel>, _: &dyn Fn(Option<IpAddr>) -> Result<(), NetError>) -> Result<(Arc<dyn Socket>, String, Option<IpAddr>), NetError> {
     Err(refused(url))
 }

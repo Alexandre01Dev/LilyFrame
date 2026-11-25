@@ -49,6 +49,7 @@ pub static DOM_SOURCE: &str = concat!(
     ";\n",
     include_str!("dom/js/07-window.js"),
     include_str!("dom/js/075-streams.js"),
+    include_str!("dom/js/076-crypto.js"),
     include_str!("dom/js/076-net.js"),
     include_str!("dom/js/08-range.js"),
     include_str!("dom/js/085-insertion.js"),
@@ -99,6 +100,17 @@ pub(crate) fn calling_realm(js: *mut Lfjs) -> (i32, i32) {
     // SAFETY: a live world (the shim is called by its engine, inside a host call).
     let id = unsafe { lilyjs_calling_realm(js, &mut kind) };
     (id, kind)
+}
+
+/// For the host, during its callback: the kind of the realm whose script asks (0 the page's, 1 an iframe's realm, 2 a
+/// worker's; 0 outside a call). A host serves another realm nothing the page was granted (the counter-check of
+/// 2026-11-25, R1: a worker read the page's granted folders through `fetch('file:…')`).
+///
+/// # Safety
+/// `js` is a live world.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_calling_realm(js: *mut Lfjs) -> c_int {
+    calling_realm(js).1
 }
 
 pub const LFJS_BAD_BYTECODE: c_int = 4;
@@ -193,12 +205,14 @@ fn pump_options() -> Option<&'static std::ffi::CStr> {
 /// `js` comes from `lfjs_new` and is not used again.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfjs_free(js: *mut Lfjs) {
+    // Its Web Crypto keys wiped and its world's state out of the registry first: a world made on another thread meanwhile
+    // could get this address. The state itself is dropped after the engine's world, whose last calls may still use it.
+    crypto::release_world(js as usize);
+    let world = world::World::take(js);
     unsafe { lilyjs_free(js) };
-    // Its Web Crypto keys, wiped.
-    crypto::release_world(js as usize);
-    world::World::free(js);
-    // Its Web Crypto keys, wiped.
-    crypto::release_world(js as usize);
+    if let Some(w) = world {
+        world::World::drop_taken(w);
+    }
 }
 
 /// What the host grants the world's scripts beyond the DOM (caps.rs: the network now; storage, crypto, the GPU, audio

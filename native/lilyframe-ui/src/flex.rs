@@ -175,6 +175,8 @@ struct TreeNode {
     grid: Option<String>,
     /// Its columns, or its place among its parent's (`FlexTree::set_multicol`, document ABI 44).
     multicol: Option<Multicol>,
+    /// Kept whole in columns (`FlexTree::set_unbreakable`).
+    unbreakable: bool,
 }
 
 /// The input tree: styles, children in document order, and which leaves have measured content.
@@ -196,6 +198,7 @@ impl FlexTree {
                 contains_positioned: false,
                 grid: None,
                 multicol: None,
+                unbreakable: false,
             }],
         }
     }
@@ -218,6 +221,16 @@ impl FlexTree {
             .get_mut(node.index())
             .ok_or(FlexError::InvalidTree)?;
         node.replaced = true;
+        Ok(())
+    }
+
+    /// Keep a node whole in columns ([`pass::LayoutSource::unbreakable`]: it paints something of its own).
+    pub fn set_unbreakable(&mut self, node: NodeId) -> Result<(), FlexError> {
+        let node = self
+            .nodes
+            .get_mut(node.index())
+            .ok_or(FlexError::InvalidTree)?;
+        node.unbreakable = true;
         Ok(())
     }
 
@@ -326,6 +339,7 @@ impl FlexTree {
             contains_positioned: false,
             grid: None,
             multicol: None,
+            unbreakable: false,
         });
         if let Some(&last) = self.nodes[parent_index].children.last() {
             self.nodes[last].next_sibling = Some(id);
@@ -413,6 +427,10 @@ impl pass::LayoutSource for FlexTree {
 
     fn is_replaced(&self, node: u32) -> bool {
         self.nodes[node as usize].replaced
+    }
+
+    fn unbreakable(&self, node: u32) -> bool {
+        self.nodes[node as usize].unbreakable
     }
 
     fn contains_positioned(&self, node: u32) -> bool {

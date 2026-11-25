@@ -118,10 +118,20 @@ pub fn components_within(root: &std::path::Path, path: &std::path::Path) -> bool
 }
 
 /// `lexically_within`, and once the system resolves it (links, junctions, short names): a link inside the site that
-/// leads out of it is out. A path that is not there yet is judged by its deepest folder that is.
+/// leads out of it is out. A path that is not there yet is judged by its deepest folder that is. On Windows its names
+/// below the root are plain ones: no alternate data stream (a colon), no name the system would trim (a final dot or
+/// space), as `confine` has them (the counter-checks of 2026-11-25). A hard link is the file itself under another name:
+/// one in the site is the site's (making one needs the site's folder writable, and the file, since Windows' hard-link
+/// mitigation).
 pub fn within_root(root: &str, full: &str) -> bool {
     if !lexically_within(root, full) {
         return false;
+    }
+    if cfg!(windows) {
+        let below = full.trim_end_matches('\\').get(full_path(root).trim_end_matches('\\').len()..).unwrap_or("");
+        if below.split(['\\', '/']).any(|p| p.contains(':') || (p.ends_with('.') && !p.trim_matches('.').is_empty()) || p.ends_with(' ')) {
+            return false;
+        }
     }
     let Ok(r) = std::fs::canonicalize(&*os_path(&full_path(root))) else { return true };
     let mut at = std::path::PathBuf::from(&*os_path(full));
@@ -1194,6 +1204,11 @@ mod tests {
         assert!(!lexically_within("C:\\site", "C:\\site-secret\\key.txt"));
         assert!(!lexically_within("C:\\site", "C:\\site.\\key.txt"));
         assert!(lexically_within("C:\\site", "C:\\site\\key.txt") && lexically_within("C:\\Site\\", "c:\\SITE\\Key.txt"));
+        // A stream of a file of the site, a name Windows trims: not plain names, refused as `confine` refuses them.
+        #[cfg(windows)]
+        for odd in ["a.png:hidden", "a.png::$DATA", "a.png.", "a.png%20", "%2e%2e%5c%2e%2e%5csite-secret%5ckey.txt"] {
+            assert_eq!(resolve(&root, &dir, odd), None, "{odd}");
+        }
         assert_eq!(font_source(&root, &dir, &format!("file:///{}/site-secret/key.txt", base.to_string_lossy().replace('\\', "/"))), None);
         // Through a junction (no privilege needed) or a link (when the system lets this process make one).
         #[cfg(windows)]
