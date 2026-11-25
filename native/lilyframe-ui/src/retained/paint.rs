@@ -280,15 +280,21 @@ const NO_FRAME: Frame = Frame {
 };
 
 /// Counts what goes to the sink, moved by `shift` (the scroll offsets and transformations of the boxes it is inside).
+/// The column rules a display list draws past one per live node: a page's frames are documents of their own, each with
+/// this much, so a small one (the counter-check of ABI 44's audit: 1 000 `srcdoc` frames, each one container of
+/// 65 535 columns filled by one cut block, asked 6.5e7 rules when it was 65 535) adds 256 at most. Columns a page means
+/// to rule are far fewer than its nodes: a real multi-column container has tens of columns at most.
+const RULES_PAST_NODES: usize = 256;
+
 struct Counting<'a, S: PaintSink> {
     sink: &'a mut S,
     counts: PaintCounts,
     clips: usize,
     shift: Map,
-    /// The column rules the display list may still draw: the document's live nodes and one container's most columns
-    /// (`Multicol::MAX_COUNT`), for the whole list. A container's columns are as many as its content fills, and since
-    /// step 2a an empty block cut into 65 535 columns fills them alone: without this, 5 000 containers of one such block
-    /// would draw 3e8 rules. Within it the display list stays as large as the document (audit of ABI 44, A1).
+    /// The column rules the display list may still draw: the document's live nodes and [`RULES_PAST_NODES`], for the
+    /// whole list. A container's columns are as many as its content fills, and since step 2a an empty block cut into
+    /// 65 535 columns fills them alone: without this, 5 000 containers of one such block would draw 3e8 rules. Within it
+    /// the display list stays as large as the document (audit of ABI 44, A1).
     rules: usize,
 }
 
@@ -497,7 +503,7 @@ impl UiDocument {
                 counts: PaintCounts::default(),
                 clips: 0,
                 shift: Map::IDENTITY,
-                rules: self.live_count.saturating_add(crate::flex::Multicol::MAX_COUNT as usize),
+                rules: self.live_count.saturating_add(RULES_PAST_NODES),
             },
             frames: [NO_FRAME; DEPTH],
             pending: [(0, false, Map::IDENTITY); DEPTH],

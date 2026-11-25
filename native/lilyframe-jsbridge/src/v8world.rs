@@ -296,6 +296,36 @@ fn host_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut 
     }
 }
 
+/// `__lily_bytes(s)`: an ArrayBuffer of a binary string's characters (one per byte); `__lily_binary(view)`: the binary
+/// string of a typed array's bytes (lilyjs.c's, the same).
+fn bytes_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let Some(s) = args.get(0).to_string(scope) else { return };
+    if !s.contains_only_onebyte() {
+        let m = utf8(scope, b"__lily_bytes: not a binary string (a character above 255)");
+        let e = v8::Exception::type_error(scope, m);
+        scope.throw_exception(e);
+        return;
+    }
+    let mut bytes = vec![0u8; s.length()];
+    s.write_one_byte_v2(scope, 0, &mut bytes, v8::WriteFlags::empty());
+    let store = v8::ArrayBuffer::new_backing_store_from_vec(bytes).make_shared();
+    rv.set(v8::ArrayBuffer::with_backing_store(scope, &store).into());
+}
+
+fn binary_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(args.get(0)) else {
+        let m = utf8(scope, b"__lily_binary: not a typed array");
+        let e = v8::Exception::type_error(scope, m);
+        scope.throw_exception(e);
+        return;
+    };
+    let mut bytes = vec![0u8; view.byte_length()];
+    view.copy_contents(&mut bytes);
+    if let Some(s) = v8::String::new_from_one_byte(scope, &bytes, v8::NewStringType::Normal) {
+        rv.set(s.into());
+    }
+}
+
 fn eval_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
     if args.length() < 1 {
         throw_error(scope, "__lily_eval(code, filename, module): no code");
@@ -368,7 +398,8 @@ fn new_worker_realm_call(scope: &mut v8::PinScope, _: v8::FunctionCallbackArgume
 fn install_globals(scope: &mut v8::PinScope) {
     let global = scope.get_current_context().global(scope);
     put_functions!(scope, global, "__lily_host" => host_call, "__lily_eval" => eval_call, "__lily_microtasks" => microtasks_call,
-        "__lily_new_realm" => new_realm_call, "__lily_new_worker_realm" => new_worker_realm_call);
+        "__lily_new_realm" => new_realm_call, "__lily_new_worker_realm" => new_worker_realm_call,
+        "__lily_bytes" => bytes_call, "__lily_binary" => binary_call);
 }
 
 /// Each function on the object under its name (V8 takes a callback by its type: each one its own call).

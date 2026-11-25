@@ -58,10 +58,19 @@ body { margin: 0; background: white; font: 16px Arial }
 #clear { position: absolute; left: 250px; top: 30px; width: 100px; height: 60px; box-shadow: 0 0 6px rgb(0, 0, 128) }
 </style></head><body><div id=b></div><div id=flat></div><div id=clear></div></body></html>";
 
-fn frame(host: &mut FakeHost) -> Vec<lilyframe_host::draw::Item> {
-    let dir = std::env::temp_dir().join(format!("lilyframe-host-box-shadow-{}", std::process::id()));
+/// A folder of its own for each page written: the tests run in parallel, and one folder a process was emptied by a test
+/// while another still read its page (an intermittent failure).
+fn site_folder(name: &str) -> std::path::PathBuf {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-{name}-{}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("index.html"), PAGE).unwrap();
+    dir
+}
+
+fn frame(host: &mut FakeHost) -> Vec<lilyframe_host::draw::Item> {
+    let dir = site_folder("box-shadow");
     let mut opened = lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, Some(ViewOptions::default())).unwrap();
     let mut list = DrawList::new();
     opened.view.frame(host, &mut list, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).expect("a frame");
@@ -149,9 +158,7 @@ fn a_second_frame_asks_the_host_for_no_shadow_texture() {
     if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
         return;
     }
-    let dir = std::env::temp_dir().join(format!("lilyframe-host-box-shadow-again-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("index.html"), PAGE).unwrap();
+    let dir = site_folder("box-shadow-again");
     let mut opened = lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, Some(ViewOptions::default())).unwrap();
     let mut host = FakeHost::default();
     let mut list = DrawList::new();
