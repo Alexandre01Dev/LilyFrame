@@ -22,6 +22,9 @@ pub const ARRAY: u8 = 0x50;
 
 /// Deepest nesting of arrays in a key the store accepts (deeper is refused as invalid).
 pub const MAX_DEPTH: usize = 256;
+/// The biggest key the store keeps, encoded (a primary key or an index key): bigger is refused (DataError), so that a
+/// small value cannot make an index of any size (views sharing one buffer, a binary key's bytes doubled).
+pub const MAX_KEY_BYTES: usize = 1 << 20;
 
 fn order_bits(x: f64) -> [u8; 8] {
     let x = if x == 0.0 { 0.0 } else { x };
@@ -89,7 +92,9 @@ pub fn key_len(b: &[u8]) -> Option<usize> {
                 if b.len() < p + 8 {
                     return None;
                 }
-                if from_order_bits(&b[p..p + 8]).is_nan() {
+                let x = from_order_bits(&b[p..p + 8]);
+                // (-0 is written as +0: its own bytes would make a second key equal to 0)
+                if x.is_nan() || (x == 0.0 && x.is_sign_negative()) {
                     return None;
                 }
                 p += 8;
@@ -146,9 +151,9 @@ pub fn key_len(b: &[u8]) -> Option<usize> {
     }
 }
 
-/// Whether `b` is exactly one well-formed key.
+/// Whether `b` is exactly one well-formed key, within the size the store keeps.
 pub fn is_key(b: &[u8]) -> bool {
-    key_len(b) == Some(b.len())
+    b.len() <= MAX_KEY_BYTES && key_len(b) == Some(b.len())
 }
 
 /// A number key's value (None for any other key).
@@ -223,7 +228,8 @@ mod tests {
 
     #[test]
     fn malformed_keys_are_refused() {
-        for bad in [&[][..], &[0x10, 1, 2], &[0x30, 0xC0, 0xFF, 0xFF, 0], &[0x40, 2, 0], &[0x50], &[0x99], &[0x50, 0x50, 0]] {
+        let minus_zero = [0x10, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+        for bad in [&[][..], &[0x10, 1, 2], &[0x30, 0xC0, 0xFF, 0xFF, 0], &[0x40, 2, 0], &[0x50], &[0x99], &[0x50, 0x50, 0], &minus_zero] {
             assert!(!is_key(bad), "{bad:?}");
         }
         let deep: Vec<u8> = std::iter::repeat_n(ARRAY, MAX_DEPTH + 1).chain(std::iter::repeat_n(0, MAX_DEPTH + 1)).collect();

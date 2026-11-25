@@ -15,6 +15,8 @@
 //! A str is a u32 header (code units << 1 | 1 when two bytes each) and the units (Latin-1 bytes, or UTF-16LE). Objects
 //! (tags 7 to 23) are numbered in the order they start; a reference names one already started (shared or cyclic).
 
+use std::collections::BTreeSet;
+
 use super::key;
 
 pub const UNDEFINED: u8 = 0;
@@ -411,78 +413,92 @@ impl<'a> Scan<'a> {
         Some(got)
     }
 
-    /// The key `got` converts to (IndexedDB 3, "convert a value to a key"), appended to `out`; false when invalid.
-    pub fn to_key(&self, got: &Got<'a>, out: &mut Vec<u8>) -> bool {
+    /// The key `got` converts to (IndexedDB 3, "convert a value to a key"), appended to `out`: Ok(false) when invalid,
+    /// Err when it would be bigger than the store keeps (`key::MAX_KEY_BYTES`), found before it is made.
+    pub fn to_key(&self, got: &Got<'a>, out: &mut Vec<u8>) -> Result<bool, KeyError> {
         let mut seen = Vec::new();
         self.to_key_in(got, out, &mut seen)
     }
 
-    fn to_key_in(&self, got: &Got<'a>, out: &mut Vec<u8>, seen: &mut Vec<usize>) -> bool {
+    fn room(out: &[u8], more: usize) -> Result<(), KeyError> {
+        if out.len().saturating_add(more) > key::MAX_KEY_BYTES { Err(KeyError::TooLarge) } else { Ok(()) }
+    }
+
+    fn to_key_in(&self, got: &Got<'a>, out: &mut Vec<u8>, seen: &mut Vec<usize>) -> Result<bool, KeyError> {
         let p = match got {
             Got::Num(x) => {
                 if x.is_nan() {
-                    return false;
+                    return Ok(false);
                 }
+                Self::room(out, 9)?;
                 key::push_number(out, key::NUMBER, *x);
-                return true;
+                return Ok(true);
             }
             Got::Str(s) => {
+                Self::room(out, s.len().saturating_mul(3).saturating_add(2))?;
                 key::push_string(out, s.units());
-                return true;
+                return Ok(true);
             }
             Got::Units(u) => {
+                Self::room(out, u.len().saturating_mul(3).saturating_add(2))?;
                 key::push_string(out, u.iter().copied());
-                return true;
+                return Ok(true);
             }
             Got::At(p) => self.deref(*p),
         };
         let b = self.b;
         match b[p] {
             NUMBER | DATE => {
-                let Some(x) = f64_at(b, p + 1) else { return false };
+                let Some(x) = f64_at(b, p + 1) else { return Ok(false) };
                 if x.is_nan() {
-                    return false;
+                    return Ok(false);
                 }
+                Self::room(out, 9)?;
                 key::push_number(out, if b[p] == NUMBER { key::NUMBER } else { key::DATE }, x);
-                true
+                Ok(true)
             }
             STRING => match read_str(b, p + 1) {
                 Some((s, _)) => {
+                    Self::room(out, s.len().saturating_mul(3).saturating_add(2))?;
                     key::push_string(out, s.units());
-                    true
+                    Ok(true)
                 }
-                None => false,
+                None => Ok(false),
             },
             ARRAY_BUFFER => {
-                let Some(n) = u32_at(b, p + 1) else { return false };
-                let Some(data) = b.get(p + 5..p + 5 + n) else { return false };
+                let Some(n) = u32_at(b, p + 1) else { return Ok(false) };
+                let Some(data) = b.get(p + 5..p + 5 + n) else { return Ok(false) };
+                Self::room(out, data.len().saturating_mul(2).saturating_add(2))?;
                 key::push_binary(out, data);
-                true
+                Ok(true)
             }
             VIEW => match self.view_bytes(p) {
                 Some(data) => {
+                    Self::room(out, data.len().saturating_mul(2).saturating_add(2))?;
                     key::push_binary(out, data);
-                    true
+                    Ok(true)
                 }
-                None => false,
+                None => Ok(false),
             },
             ARRAY | DENSE_ARRAY => {
                 if seen.contains(&p) || seen.len() >= key::MAX_DEPTH {
-                    return false;
+                    return Ok(false);
                 }
-                let Some(items) = self.array_items(p) else { return false };
+                let Some(items) = self.array_items(p) else { return Ok(false) };
                 // (the spec's `seen` is never emptied: an array met twice, even not in a cycle, makes no key)
                 seen.push(p);
+                Self::room(out, 2)?;
                 out.push(key::ARRAY);
                 for item in items {
-                    if !self.to_key_in(&Got::At(item), out, seen) {
-                        return false;
+                    if !self.to_key_in(&Got::At(item), out, seen)? {
+                        return Ok(false);
                     }
                 }
+                Self::room(out, 1)?;
                 out.push(0);
-                true
+                Ok(true)
             }
-            _ => false,
+            _ => Ok(false),
         }
     }
 
@@ -507,8 +523,9 @@ impl<'a> Scan<'a> {
         (!items.contains(&usize::MAX)).then_some(items)
     }
 
-    /// The keys of a multiEntry index from `got` (each valid element of an array, once), or its one key.
-    pub fn multi_keys(&self, got: &Got<'a>) -> Vec<Vec<u8>> {
+    /// The keys of a multiEntry index from `got` (each valid element of an array, once, in order), or its one key.
+    /// Each new key costs its length and `extra` against `budget`, charged as it is made.
+    pub fn multi_keys(&self, got: &Got<'a>, extra: usize, budget: &mut u64) -> Result<Vec<Vec<u8>>, KeyError> {
         if let Got::At(p) = got {
             let p = self.deref(*p);
             if matches!(self.b[p], ARRAY | DENSE_ARRAY) {
@@ -517,22 +534,49 @@ impl<'a> Scan<'a> {
                 } else {
                     self.pairs(p).into_iter().filter(|(k, _)| array_index(k).is_some()).map(|(_, v)| v).collect()
                 };
-                let mut keys: Vec<Vec<u8>> = Vec::new();
+                let mut keys: BTreeSet<Vec<u8>> = BTreeSet::new();
                 let mut seen = vec![p];
                 for item in items {
                     let mut k = Vec::new();
-                    if self.to_key_in(&Got::At(item), &mut k, &mut seen) {
-                        keys.push(k);
+                    if self.to_key_in(&Got::At(item), &mut k, &mut seen)? && !keys.contains(&k) {
+                        if keys.len() >= MAX_MULTI_KEYS {
+                            return Err(KeyError::TooLarge);
+                        }
+                        charge(k.len() + extra, budget)?;
+                        keys.insert(k);
                     }
                 }
-                keys.sort();
-                keys.dedup();
-                return keys;
+                return Ok(keys.into_iter().collect());
             }
         }
         let mut k = Vec::new();
-        if self.to_key(got, &mut k) { vec![k] } else { Vec::new() }
+        if self.to_key(got, &mut k)? {
+            charge(k.len() + extra, budget)?;
+            Ok(vec![k])
+        } else {
+            Ok(Vec::new())
+        }
     }
+}
+
+/// Why an index's keys could not be made: one is bigger than the store keeps (or too many for one record), or they
+/// cost more than what is left of the quota.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum KeyError {
+    TooLarge,
+    OverBudget,
+}
+
+/// The keys one record may give one multiEntry index.
+pub const MAX_MULTI_KEYS: usize = 1_000_000;
+
+fn charge(cost: usize, budget: &mut u64) -> Result<(), KeyError> {
+    let cost = cost as u64;
+    if *budget < cost {
+        return Err(KeyError::OverBudget);
+    }
+    *budget -= cost;
+    Ok(())
 }
 
 /// A canonical array index ("0", "17": no sign, no leading zero).
@@ -559,32 +603,49 @@ pub enum KeyPath {
     List(Vec<Vec<u16>>),
 }
 
-/// The keys an index takes from a value: none when the path fails or the result is not a valid key.
-pub fn index_keys(scan: &Scan, path: &KeyPath, multi_entry: bool) -> Vec<Vec<u8>> {
+/// The keys an index takes from a value, sorted, each once: none when the path fails or the result is not a valid
+/// key. Each costs its length and `extra` (the primary key, an entry's overhead) against `budget`, charged as the keys
+/// are made: Err before more is allocated than the quota has left.
+pub fn index_keys(scan: &Scan, path: &KeyPath, multi_entry: bool, extra: usize, budget: &mut u64) -> Result<Vec<Vec<u8>>, KeyError> {
     match path {
-        KeyPath::None => Vec::new(),
+        KeyPath::None => Ok(Vec::new()),
         KeyPath::One(p) => {
-            let Some(got) = scan.evaluate(p) else { return Vec::new() };
+            let Some(got) = scan.evaluate(p) else { return Ok(Vec::new()) };
             if multi_entry {
-                scan.multi_keys(&got)
+                scan.multi_keys(&got, extra, budget)
             } else {
                 let mut k = Vec::new();
-                if scan.to_key(&got, &mut k) { vec![k] } else { Vec::new() }
+                if scan.to_key(&got, &mut k)? {
+                    charge(k.len() + extra, budget)?;
+                    Ok(vec![k])
+                } else {
+                    Ok(Vec::new())
+                }
             }
         }
         KeyPath::List(paths) => {
             // an array of the values each path reaches, converted as one array key
             let mut out = vec![key::ARRAY];
             for p in paths {
-                let Some(got) = scan.evaluate(p) else { return Vec::new() };
-                if !scan.to_key(&got, &mut out) {
-                    return Vec::new();
+                let Some(got) = scan.evaluate(p) else { return Ok(Vec::new()) };
+                if !scan.to_key(&got, &mut out)? {
+                    return Ok(Vec::new());
                 }
             }
             out.push(0);
-            vec![out]
+            if out.len() > key::MAX_KEY_BYTES {
+                return Err(KeyError::TooLarge);
+            }
+            charge(out.len() + extra, budget)?;
+            Ok(vec![out])
         }
     }
+}
+
+/// The same with no budget (keys the store already accepted once: an old value, an undo).
+pub fn index_keys_free(scan: &Scan, path: &KeyPath, multi_entry: bool) -> Vec<Vec<u8>> {
+    let mut unbounded = u64::MAX;
+    index_keys(scan, path, multi_entry, 0, &mut unbounded).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -628,6 +689,41 @@ pub mod tests {
         s.encode_utf16().collect()
     }
 
+    fn ik(s: &Scan, path: &KeyPath, multi: bool) -> Vec<Vec<u8>> {
+        let mut unbounded = u64::MAX;
+        index_keys(s, path, multi, 0, &mut unbounded).unwrap_or_default()
+    }
+
+    /// Views sharing one buffer make a key bigger than the store keeps: refused before it is made, whatever the budget;
+    /// a budget smaller than the keys stops them as they are made.
+    #[test]
+    fn keys_are_bounded_as_they_are_made() {
+        // { a: [400 views of one 64 KB buffer] }: 400 binary keys of ~128 KB each in an array key
+        let mut w = W::new();
+        w.tag(OBJECT).u32(1).str("a").tag(DENSE_ARRAY).u32(400);
+        w.tag(VIEW).tag(1).u32(0).u32(65000).tag(ARRAY_BUFFER).u32(65536);
+        // (bytes that differ, so that each window is another key)
+        w.0.extend((0..65536u32).map(|i| (i % 251) as u8));
+        for i in 1..400u32 {
+            // (objects: 0 the object, 1 the array, 2 the first view, 3 the buffer)
+            w.tag(VIEW).tag(1).u32(i).u32(65000).tag(REFERENCE).u32(3);
+        }
+        let s = scan(&w.0).expect("well formed");
+        let mut unbounded = u64::MAX;
+        assert_eq!(index_keys(&s, &KeyPath::One(u("a")), false, 0, &mut unbounded), Err(KeyError::TooLarge));
+        // multiEntry: each view one key of ~130 KB; a budget of 1 MB stops them at the 8th
+        let mut budget = 1u64 << 20;
+        assert_eq!(index_keys(&s, &KeyPath::One(u("a")), true, 10, &mut budget), Err(KeyError::OverBudget));
+        // a numbers' array: its keys sorted, each once
+        let mut w = W::new();
+        w.tag(DENSE_ARRAY).u32(4).tag(NUMBER).f64(3.0).tag(NUMBER).f64(1.0).tag(NUMBER).f64(3.0).tag(NUMBER).f64(2.0);
+        let s = scan(&w.0).unwrap();
+        let mut budget = 1000;
+        let keys = index_keys(&s, &KeyPath::One(vec![]), true, 5, &mut budget).unwrap();
+        assert_eq!(keys, vec![key::number(1.0), key::number(2.0), key::number(3.0)]);
+        assert_eq!(budget, 1000 - 3 * (9 + 5));
+    }
+
     #[test]
     fn key_paths_reach_into_objects_arrays_and_files() {
         // { id: 7, name: "é", tags: ["a", "b", "a", {}], blob: File }
@@ -639,17 +735,17 @@ pub mod tests {
         w.str("f").tag(FILE).str("text/plain").str("x.txt").f64(1234.0).u32(3);
         w.0.extend_from_slice(b"abc");
         let s = scan(&w.0).expect("well formed");
-        let k = index_keys(&s, &KeyPath::One(u("id")), false);
+        let k = ik(&s, &KeyPath::One(u("id")), false);
         assert_eq!(k, vec![key::number(7.0)]);
-        let k = index_keys(&s, &KeyPath::One(u("tags")), true);
+        let k = ik(&s, &KeyPath::One(u("tags")), true);
         assert_eq!(k.len(), 2, "a, b once each; the object is not a key");
-        assert!(index_keys(&s, &KeyPath::One(u("tags")), false).is_empty(), "an array with an object is no key");
-        assert_eq!(index_keys(&s, &KeyPath::One(u("tags.length")), false), vec![key::number(4.0)]);
-        assert_eq!(index_keys(&s, &KeyPath::One(u("name.length")), false), vec![key::number(1.0)]);
-        assert_eq!(index_keys(&s, &KeyPath::One(u("f.size")), false), vec![key::number(3.0)]);
-        assert_eq!(index_keys(&s, &KeyPath::One(u("f.lastModified")), false), vec![key::number(1234.0)]);
-        assert!(index_keys(&s, &KeyPath::One(u("missing")), false).is_empty());
-        let both = index_keys(&s, &KeyPath::List(vec![u("id"), u("name")]), false);
+        assert!(ik(&s, &KeyPath::One(u("tags")), false).is_empty(), "an array with an object is no key");
+        assert_eq!(ik(&s, &KeyPath::One(u("tags.length")), false), vec![key::number(4.0)]);
+        assert_eq!(ik(&s, &KeyPath::One(u("name.length")), false), vec![key::number(1.0)]);
+        assert_eq!(ik(&s, &KeyPath::One(u("f.size")), false), vec![key::number(3.0)]);
+        assert_eq!(ik(&s, &KeyPath::One(u("f.lastModified")), false), vec![key::number(1234.0)]);
+        assert!(ik(&s, &KeyPath::One(u("missing")), false).is_empty());
+        let both = ik(&s, &KeyPath::List(vec![u("id"), u("name")]), false);
         assert_eq!(both.len(), 1);
         assert!(key::is_key(&both[0]));
     }
@@ -660,7 +756,7 @@ pub mod tests {
         let mut w = W::new();
         w.tag(DENSE_ARRAY).u32(1).tag(REFERENCE).u32(0);
         let s = scan(&w.0).unwrap();
-        assert!(index_keys(&s, &KeyPath::One(vec![]), false).is_empty());
+        assert!(ik(&s, &KeyPath::One(vec![]), false).is_empty());
         // a reference to an object not yet started is refused
         let mut w = W::new();
         w.tag(REFERENCE).u32(0);
@@ -709,8 +805,8 @@ pub mod tests {
             }
             if let Some(s) = scan(&b) {
                 for path in ["k", "k.length", "m", "t", "t.length", ""] {
-                    let _ = index_keys(&s, &KeyPath::One(u(path)), true);
-                    let _ = index_keys(&s, &KeyPath::One(u(path)), false);
+                    let _ = ik(&s, &KeyPath::One(u(path)), true);
+                    let _ = ik(&s, &KeyPath::One(u(path)), false);
                 }
             }
         }

@@ -7,7 +7,6 @@
 
   // (var: read by the hooks in 05-events, 07-window and 09-host, which may run before this file has.)
   var idbImpl = null;
-  var idbFrame = realmMain ? null : '';
   // The surface is made the first time the page reaches for it (an IndexedDB global, navigator.storage.estimate): a page
   // that never does pays nothing for it (about 170 KB of QuickJS objects a world, measured).
   function idbSetup() {
@@ -24,19 +23,6 @@
   // (07-window's checkpoint, after the microtasks: "cleanup Indexed Database transactions".)
   function idbCleanup() { if (idbImpl !== null) idbImpl.cleanup(); }
   function idbEstimate() { return idbSetup().estimate(); }
-  // Where this realm's databases are: the top's own (''), an iframe realm's origin pinned when it first loaded, or none.
-  function storageOrigin(url) {
-    try {
-      const u = new URL(url);
-      if (u.protocol === 'file:') return 'file://';
-      if (u.origin && u.origin !== 'null') return u.origin;
-    } catch {}
-    return false;
-  }
-  // (09-host's __lily_load calls it: an iframe realm's first load is its parent's doing, before any of its scripts.)
-  function idbLoaded(url) {
-    if (idbFrame === null) idbFrame = storageOrigin(url);
-  }
   // The globals, until the page first reads one: what they will be, made then (WebIDL's data properties from then on).
   const idbLazy = new Map();
   for (const name of ['indexedDB', 'IDBFactory', 'IDBDatabase', 'IDBTransaction', 'IDBRequest', 'IDBOpenDBRequest', 'IDBObjectStore',
@@ -527,12 +513,8 @@
       if (r.upper !== null) w.bytes(r.upper);
     }
 
-    function idbFrameOrThrow() {
-      if (typeof idbFrame !== 'string') throw fail('SecurityError', 'Access to IndexedDB is denied in this context (an opaque origin).');
-      return idbFrame;
-    }
     function storageInfo() {
-      const r = idbCall(IDB.INFO, new IdbWriter().str(idbFrameOrThrow()));
+      const r = idbCall(IDB.INFO);
       return { available: r.u8() === 1, usage: r.f64(), quota: r.f64() };
     }
     function checkStorage() {
@@ -822,7 +804,7 @@
       if (item.phase === 'start') {
         let r;
         try {
-          r = idbCall(IDB.OPEN, new IdbWriter().str(item.frame).str(name).f64(item.version === undefined ? -1 : item.version));
+          r = idbCall(IDB.OPEN, new IdbWriter().str(name).f64(item.version === undefined ? -1 : item.version));
         } catch (e) {
           finishRequest(request, undefined, e);
           nextInQueue(name);
@@ -894,7 +876,7 @@
     function stepDelete(name, item) {
       const request = item.request;
       const info = () => {
-        const r = idbCall(IDB.DELETE_INFO, new IdbWriter().str(item.frame).str(name));
+        const r = idbCall(IDB.DELETE_INFO, new IdbWriter().str(name));
         const exists = r.u8() === 1, version = r.f64();
         const mine = [];
         for (let n = r.u32(); n > 0; n--) mine.push(r.f64());
@@ -920,7 +902,7 @@
     function deleteNow(name, item) {
       let old;
       try {
-        old = idbCall(IDB.DELETE, new IdbWriter().str(item.frame).str(name)).f64();
+        old = idbCall(IDB.DELETE, new IdbWriter().str(name)).f64();
       } catch (e) {
         finishRequest(item.request, undefined, e);
         nextInQueue(name);
@@ -959,29 +941,26 @@
         rec(this, 'factory');
         name = nameArg(name, 'open');
         if (version !== undefined) version = versionArg(version);
-        const frame = idbFrameOrThrow();
         checkStorage();
         const request = make(IDBOpenDBRequest, { kind: 'request', source: null, tx: null, done: false, result: undefined, error: null });
-        enqueue(name, { kind: 'open', request, version, frame, phase: 'start' });
+        enqueue(name, { kind: 'open', request, version, phase: 'start' });
         return request;
       }
       deleteDatabase(name) {
         rec(this, 'factory');
         name = nameArg(name, 'deleteDatabase');
-        const frame = idbFrameOrThrow();
         checkStorage();
         const request = make(IDBOpenDBRequest, { kind: 'request', source: null, tx: null, done: false, result: undefined, error: null });
-        enqueue(name, { kind: 'delete', request, frame, phase: 'start' });
+        enqueue(name, { kind: 'delete', request, phase: 'start' });
         return request;
       }
       databases() {
         rec(this, 'factory');
         return new Promise((resolve, reject) => {
-          let frame;
-          try { frame = idbFrameOrThrow(); checkStorage(); } catch (e) { reject(e); return; }
+          try { checkStorage(); } catch (e) { reject(e); return; }
           queueTask(() => {
             try {
-              const r = idbCall(IDB.DATABASES, new IdbWriter().str(frame));
+              const r = idbCall(IDB.DATABASES, undefined);
               const out = [];
               for (let n = r.u32(); n > 0; n--) out.push({ name: r.str(), version: r.f64() });
               resolve(out);
@@ -1294,10 +1273,12 @@
         const w = new IdbWriter().f64(t.id).u32(r.meta.id).str(name);
         writeKeyPath(w, keyPath);
         const resp = idbCall(IDB.CREATE_INDEX, w.u8(unique ? 1 : 0).u8(multiEntry ? 1 : 0));
-        const id = resp.u32(), failed = resp.u8() === 1;
+        // 0 done; 1 a unique index met one key twice, 2 its entries pass the quota, 3 a record gives a key too large
+        const id = resp.u32(), outcome = resp.u8();
         const i = { id, name, keyPath, unique, multiEntry, deleted: false, store: r.meta };
         r.meta.indexes.push(i);
-        if (failed) queueTask(() => abortTx(t, fail('ConstraintError', 'A unique index met the same key twice.')));
+        if (outcome) queueTask(() => abortTx(t, outcome === 1 ? fail('ConstraintError', 'A unique index met the same key twice.')
+          : outcome === 2 ? fail('QuotaExceededError', 'The index would pass the storage quota.') : fail('DataError', 'A record gives a key larger than the store keeps.')));
         return indexHandle(this, i);
       }
       deleteIndex(name) {

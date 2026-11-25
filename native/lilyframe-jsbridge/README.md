@@ -67,15 +67,22 @@ which reaches it through one native function (`__dom.idb(op, ArrayBuffer)`). Val
 written as bytes (`src/idb/value.rs`), keys bytes whose order is IndexedDB's (`key.rs`). Requests run in tasks of the
 page's event loop; a transaction commits when its task's microtasks are done and its requests answered.
 
-On disk (`journal.rs`): `<folder>/<origin>-<hash>/<hash of the name>.lfidb`, a journal of CRC-32 frames, one per
+On disk (`journal.rs`): `<folder>/<origin>-<hash>/<hash of the name>.lfidb` (SHA-256 cut to 128 bits; the folder
+holds `.lilyframe-origin`, its owner, an application's folder `.lilyframe-app`: a folder of another, or one with files
+and no marker, is refused), a journal of frames (a length, a CRC-32 of the length, a CRC-32 of the frame), one per
 committed transaction (synced when it asked for `durability: 'strict'`), compacted into a new file renamed over it; an
-interrupted last write is dropped whole when the database next opens, any other damage refuses it (`UnknownError`,
-`deleteDatabase` removes it); `<hash>.lock` is held while a process has the database loaded (another process gets
-`UnknownError`). The origin is the one of the address the host loaded (its `__lily_load`), never what the page says;
-an iframe realm of another origin gets a partition under it, an opaque one none. Writes past the quota fail with
-`QuotaExceededError`; `navigator.storage.estimate()` gives the usage and the quota. The threat model is at the head of
-`src/idb/mod.rs`. Tests: `src/tests_idb.rs` (cases after WPT's IndexedDB files, persistence, a cut write, the quota,
-origins, names aimed at the disk, damaged files fuzzed, two processes, hostile values) and the modules' own.
+interrupted last write is dropped when the database next opens (the cut bytes kept aside in `<hash>.lfidb.damaged`),
+any other damage, a lying length in the middle included, refuses it (`UnknownError`, `deleteDatabase` removes it);
+`<hash>.lock` is held while a process has the database loaded (another process gets `UnknownError`); on Unix the
+folders are 0700, the files 0600. The origin is the one of the address the host loaded (its `__lily_load`), never what
+the page says: an iframe gets a realm of its own (its scripts run) only when it is of the page's origin, so a world has
+one origin and one quota. The quota counts the records, the index entries, the names and a fixed cost per database,
+file and record; a transaction's pending changes (its undo and redo) are bounded apart, by twice the quota; a key is
+1 MB at most. Writes past the quota fail with `QuotaExceededError`; `navigator.storage.estimate()` gives the usage and
+the quota. The threat model is at the head of `src/idb/mod.rs`. Tests: `src/tests_idb.rs` (cases after WPT's
+IndexedDB files, persistence, a cut write, the quota, origins, names aimed at the disk, damaged files fuzzed, two
+processes, hostile values, the audit's probes: the native heap a request makes, the multiEntry rewrite's time, forged
+requests) and the modules' own.
 
 ## Bytecode compiled ahead of time
 

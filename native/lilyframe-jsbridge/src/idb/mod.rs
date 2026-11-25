@@ -1,47 +1,59 @@
 //! IndexedDB's engine for the bridge: the databases of a process, their connections, their transactions and their
 //! storage, in Rust; the Web IDL surface (IDBFactory, requests, events, cursors) is JavaScript, `src/dom/js/
 //! 0866-indexeddb.js`, which reaches this through one native function (`__dom.idb(op, ArrayBuffer)`, `lfdom_idb`).
-//! Hosts write nothing for it: they declare the storage capability (`lfjs_set_capability(js, "storage", ...)`).
+//! Hosts write nothing for it: they declare the storage capability (`lfjs_set_capabilities`, its `storage` member).
 //!
 //! ## Threat model
 //!
 //! Not trusted:
-//! - the page's JavaScript (it may be hostile): it reaches storage only through the IDB objects, never `__dom` (taken
-//!   and deleted by the DOM's script before any page script runs); it can call the host protocol's globals
-//!   (`__lily_load`...) and change what the DOM believes the page's address is;
+//! - the page's JavaScript (it may be hostile). It cannot call `__dom` itself (the DOM's script takes it and deletes it
+//!   before any page script runs), but it can replace the intrinsics the DOM's script uses (`ArrayBuffer.prototype.
+//!   slice`, `DataView.prototype.*`...) and so forge every byte of every request that script sends here. Nothing in a
+//!   request chooses where data goes: the place is the world's, fixed here; a request names a database (hashed), a
+//!   connection or a transaction (checked against the world that made it), keys and values (bounded, scanned without
+//!   trusting them). The page can call the host protocol's globals (`__lily_load`...) and change what the DOM believes
+//!   its address is, not the origin storage takes (below);
 //! - the files already on the disk: a database's file may be damaged, cut short or written to hurt (lengths that lie,
-//!   cycles, deep nesting, operations on stores that do not exist).
+//!   cycles, deep nesting, operations on stores that do not exist, small values whose indexes would be huge).
 //!
 //! Protected:
-//! - the data of other origins: the storage folder of a world is chosen here from the address the host gave
-//!   (`lfjs_call("__lily_load")`, not the page's own call), as `<dir>/<origin folder>`; an iframe's realm whose origin
-//!   differs gets a partition under it (`partitions/<origin folder>`), never another top-level origin's folder; a
-//!   realm with an opaque origin (about:, data:) gets none. Connection and transaction ids are checked against the
-//!   world that made them;
-//! - the rest of the user's disk: no name from script ever becomes a path. Origin folders are a sanitized prefix and
-//!   a hash; database files are the hash of the name (`journal.rs`); store and index names live inside the file;
-//! - the process: every read of a message, a file or a value checks its bounds; nesting is bounded; nothing panics
-//!   across the C boundary (a panic is caught and becomes an UnknownError).
+//! - the data of other origins and other applications. A world's storage is one place: `<dir>/<origin folder>`, the
+//!   origin taken from the address the host loaded (`lfjs_call("__lily_load")`, not the page's own call). Every realm
+//!   of a world shares it: the DOM gives an iframe's document a realm of its own only when it is of the same origin as
+//!   its parent (`086-frames.js`; another origin's document is shown without its scripts, as a host must run such a
+//!   page in a world of its own), so that no realm of another origin ever shares a world. Each folder made here holds
+//!   a marker of whom it belongs to (`.lilyframe-app`, `.lilyframe-origin`), checked before use; names are SHA-256's,
+//!   not a hash a page could aim at another's. Memory-only storage is the application's (or the world's);
+//! - the user's machine. The quota (per origin, the host's) counts what the databases keep, in memory and on the
+//!   disk: records, index entries, names and key paths, a fixed cost per database and per file. What running
+//!   transactions keep to undo and redo (data that was live, each record's original once, keys, operations) is bounded
+//!   apart, by two quotas, so that a transaction may clear a full store and write it again. Keys are bounded
+//!   (`key::MAX_KEY_BYTES`), multiEntry keys too, each charged as it is made, so a small value cannot make a big
+//!   index; a file is refused before it is read when it is far bigger than its quota, and its indexes are rebuilt
+//!   within the quota. No name from script ever becomes a path. On Unix the store's folders are 0700 and its files
+//!   0600;
+//! - the process: every read of a message, a file or a value checks its bounds; nesting is bounded, and nothing on a
+//!   page's word recurses; nothing panics across the C boundary (a panic is caught and becomes an UnknownError).
 //!
 //! Logs: nothing here prints a database's names, keys or values (errors carry a kind, never content).
 //!
-//! Known limits (the audit's list, in the report): two worlds of one process share a database's data and its locks,
-//! but a `versionchange` event is delivered only to the connections of the world that asks; an iframe realm's page can
-//! reach its parent's or child's `indexedDB` objects through `contentWindow` (the emulated DOM has no cross-origin
-//! window wrappers), so a parent reads its iframes' partitions.
+//! Known limits: two worlds of one process share a database's data and its locks, but a `versionchange` event is
+//! delivered only to the connections of the world that asks; reads and writes of the disk run on the page's thread
+//! under the process's lock (a compaction too); a database is kept whole in memory once opened (within its quota).
 
 pub mod db;
 pub mod journal;
 pub mod key;
+pub mod sha256;
 pub mod value;
 pub mod wire;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use db::{CursorStep, Data, Direction, KeyRange, Undo, op};
+use db::{CursorStep, Data, Direction, KeyRange, Populated, Undo, op};
 use journal::Journal;
 use wire::{Reader, Writer};
 
@@ -57,22 +69,38 @@ impl IdbError {
     }
 }
 
-/// The storage a host gives a world: a folder (each origin a folder under it) or memory only, and a quota per origin.
+/// The storage a host gives a world: a folder (each origin a folder under it) or memory only, the application it is
+/// (its marker on the disk, its memory's name), and a quota per origin.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Storage {
     pub dir: Option<PathBuf>,
+    pub app: Option<String>,
     pub quota: u64,
 }
 
 pub const DEFAULT_QUOTA: u64 = 512 << 20;
+/// What a database costs against the quota besides its contents (its file, its lock, their entries on the disk).
+pub const DATABASE_OVERHEAD: u64 = 4096;
+/// What any other file of an origin's folder costs besides its bytes.
+pub const FILE_OVERHEAD: u64 = 1024;
+/// The databases an origin may have.
+pub const MAX_DATABASES: usize = 10_000;
+/// The longest origin (scheme, host, port) the store takes.
+const MAX_ORIGIN: usize = 2048;
+const APP_MARKER: &str = ".lilyframe-app";
+const ORIGIN_MARKER: &str = ".lilyframe-origin";
 
-/// A world's side (kept on its DomWorld, dropped with it: its transactions abort, its connections close).
+/// A world's side (kept on its DomWorld, dropped with it: its transactions abort, its connections close, its own
+/// memory-only databases go).
 pub struct IdbWorld {
     pub id: u64,
     /// The engine's world (`Lfjs`), whose capabilities (`world.rs`, `caps.rs`) say what storage it has.
     pub js: usize,
     /// The origin of the address the host loaded (None: opaque, or never loaded).
     pub top_origin: Option<String>,
+    /// The storage capability as last read and what it gave (made once per declaration: the environment and the
+    /// application's folder are read then, not at each operation).
+    cache: Option<(crate::json::Json, Option<Storage>)>,
     out: Vec<u8>,
 }
 
@@ -80,26 +108,40 @@ static NEXT_WORLD: AtomicU64 = AtomicU64::new(1);
 
 impl Default for IdbWorld {
     fn default() -> IdbWorld {
-        IdbWorld { id: NEXT_WORLD.fetch_add(1, Ordering::Relaxed), js: 0, top_origin: None, out: Vec::new() }
+        IdbWorld { id: NEXT_WORLD.fetch_add(1, Ordering::Relaxed), js: 0, top_origin: None, cache: None, out: Vec::new() }
     }
 }
 
 impl IdbWorld {
     /// The storage the host granted (the `storage` capability), None when it granted none or a malformed one.
-    pub fn storage(&self) -> Option<Storage> {
+    pub fn storage(&mut self) -> Option<Storage> {
         let world = crate::world::World::of(self.js as *mut crate::Lfjs)?;
-        let caps = world.caps();
-        storage_from(caps.get("storage")?).ok()
+        let value = world.caps().get("storage")?.clone();
+        if let Some((seen, storage)) = &self.cache
+            && *seen == value
+        {
+            return storage.clone();
+        }
+        let storage = storage_from(&value).ok();
+        self.cache = Some((value, storage.clone()));
+        storage
     }
 }
 
-/// Where an application's data goes when its host names it (`{"app": ...}`): LILYFRAME_DATA, else the system's
-/// per-user application data (Windows `%LOCALAPPDATA%\LilyFrame`, macOS `~/Library/Application Support/LilyFrame`,
-/// elsewhere `$XDG_DATA_HOME/lilyframe` or `~/.local/share/lilyframe`).
+impl Drop for IdbWorld {
+    fn drop(&mut self) {
+        let id = self.id;
+        let _ = std::panic::catch_unwind(|| state().world_gone(id));
+    }
+}
+
+/// Where an application's data goes when its host names it (`{"app": ...}`): LILYFRAME_DATA (absolute), else the
+/// system's per-user application data (Windows `%LOCALAPPDATA%\LilyFrame`, macOS `~/Library/Application Support/
+/// LilyFrame`, elsewhere `$XDG_DATA_HOME/lilyframe` or `~/.local/share/lilyframe`).
 pub fn data_root() -> Option<PathBuf> {
-    let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    if let Some(p) = var("LILYFRAME_DATA") {
-        return Some(p);
+    let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from).filter(|p| p.is_absolute());
+    if std::env::var_os("LILYFRAME_DATA").is_some_and(|v| !v.is_empty()) {
+        return var("LILYFRAME_DATA");
     }
     if cfg!(windows) {
         return var("LOCALAPPDATA").map(|p| p.join("LilyFrame"));
@@ -110,10 +152,39 @@ pub fn data_root() -> Option<PathBuf> {
     var("XDG_DATA_HOME").map(|p| p.join("lilyframe")).or_else(|| var("HOME").map(|p| p.join(".local").join("share").join("lilyframe")))
 }
 
+/// A `file:` URL's path, percent-decoded (a manifest's words have no spaces: hosts give a folder this way there).
+fn file_url_path(u: &str) -> Option<String> {
+    if !u.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("file://")) {
+        return None;
+    }
+    let rest = &u[7..];
+    let mut bytes = Vec::with_capacity(rest.len());
+    let b = rest.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            let h = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok())?;
+            bytes.push(h);
+            i += 3;
+        } else {
+            bytes.push(b[i]);
+            i += 1;
+        }
+    }
+    let mut s = String::from_utf8(bytes).ok()?;
+    // file:///C:/x -> C:/x
+    if cfg!(windows) && s.len() > 3 && s.as_bytes()[0] == b'/' && s.as_bytes()[2] == b':' {
+        s.remove(0);
+    }
+    Some(s)
+}
+
 /// An application's name as its folder is made from it: a folder of the disk the same whatever host names it (the
-/// C# host's and FrogLight's spellings of one site differ: drive case, short names, separators), any other name as is.
+/// C# host's and FrogLight's spellings of one site differ: drive case, short names, separators, a file URL), any
+/// other name as is.
 fn app_key(app: &str) -> String {
-    let Ok(full) = std::fs::canonicalize(app) else { return app.to_string() };
+    let app = file_url_path(app).unwrap_or_else(|| app.to_string());
+    let Ok(full) = std::fs::canonicalize(&app) else { return app };
     let mut s = full.to_string_lossy().into_owned();
     if let Some(rest) = s.strip_prefix(r"\\?\") {
         s = rest.to_string();
@@ -125,10 +196,11 @@ fn app_key(app: &str) -> String {
 }
 
 /// The `storage` capability's value (an object, `caps.rs`):
-/// - `{"app": "<the application's name or folder>", "quota": n}`: `<data root>/<app>-<hash>/IndexedDB`, the
-///   application's own data folder, made here so that hosts need no code of their own;
+/// - `{"app": "<the application's name, folder or folder's file URL>", "quota": n}`: `<data root>/<its last name>-
+///   <hash>/IndexedDB`, the application's own data folder, made here so that hosts need no code of their own;
 /// - `{"dir": "<absolute folder>", "quota": n}`: that folder;
-/// - `{"memory": true, "quota": n}`, or `{}` (`capability storage` alone): kept in the process only.
+/// - `{"memory": true, "app": ...}`: kept in the process only, the application's (two applications of one process
+///   never share it); `{"memory": true}` or `{}` (`capability storage` alone): the world's own, gone with it.
 ///
 /// Under the folder, each origin a folder of its own. The quota (bytes, per origin) is 512 MB when not given.
 pub fn storage_from(value: &crate::json::Json) -> Result<Storage, ()> {
@@ -145,58 +217,80 @@ pub fn storage_from(value: &crate::json::Json) -> Result<Storage, ()> {
     let dir = value.get("dir").map(|d| d.str().ok_or(())).transpose()?;
     let app = value.get("app").map(|d| d.str().ok_or(())).transpose()?;
     let memory = value.get("memory").map(|m| m.bool().ok_or(())).transpose()?.unwrap_or(false);
-    let count = dir.is_some() as u8 + app.is_some() as u8 + memory as u8;
-    if count > 1 {
+    if dir.is_some() && (app.is_some() || memory) {
         return Err(());
     }
     if let Some(d) = dir {
         if d.is_empty() || !Path::new(d).is_absolute() {
             return Err(());
         }
-        return Ok(Storage { dir: Some(PathBuf::from(d)), quota });
+        return Ok(Storage { dir: Some(PathBuf::from(d)), app: None, quota });
     }
-    if let Some(a) = app {
-        if a.is_empty() {
-            return Err(());
-        }
-        let root = data_root().ok_or(())?;
-        // `<its last name>-<hash of the whole>`: readable, and two applications of one name apart
-        let key = app_key(a);
-        let label = folder_name(key.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or(&key));
-        let folder = format!("{}-{:016x}", label.rsplit_once('-').map_or(label.as_str(), |x| x.0), journal::fnv1a(key.as_bytes()));
-        return Ok(Storage { dir: Some(root.join(folder).join("IndexedDB")), quota });
+    let Some(a) = app else { return Ok(Storage { dir: None, app: None, quota }) };
+    if a.is_empty() {
+        return Err(());
     }
-    Ok(Storage { dir: None, quota })
+    let key = app_key(a);
+    if memory {
+        return Ok(Storage { dir: None, app: Some(key), quota });
+    }
+    let root = data_root().ok_or(())?;
+    // `<its last name>-<hash of the whole>`: readable, and two applications of one name apart
+    let last = key.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or(&key);
+    let folder = format!("{}-{}", label(last), sha256::name_hash(key.as_bytes()));
+    Ok(Storage { dir: Some(root.join(folder).join("IndexedDB")), app: Some(key), quota })
 }
 
-impl Drop for IdbWorld {
-    fn drop(&mut self) {
-        let id = self.id;
-        let _ = std::panic::catch_unwind(|| state().world_gone(id));
+/// What of a name is plainly safe in a folder's name (lower-case letters, digits, `.`, `-`, the rest `_`), 48 at most.
+fn label(name: &str) -> String {
+    let mut s: String = name
+        .chars()
+        .map(|c| c.to_ascii_lowercase())
+        .map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-' { c } else { '_' })
+        .take(48)
+        .collect();
+    while s.ends_with('.') {
+        s.pop();
     }
+    s
 }
 
-/// The origin of a URL as storage keys it ("scheme://host[:port]", "file://" for every file), None when opaque.
-pub fn origin_of(url: &str) -> Option<String> {
-    let url = url.trim();
+/// An origin's folder name: what of it is plainly safe, then its hash (two origins never share a folder).
+pub fn folder_name(origin: &str) -> String {
+    format!("{}-{}", label(origin), sha256::name_hash(origin.as_bytes()))
+}
+
+fn scheme_of(url: &str) -> Option<(String, &str)> {
     let colon = url.find(':')?;
     let scheme = url[..colon].to_ascii_lowercase();
     if scheme.is_empty() || !scheme.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'-' || b == b'.') {
         return None;
     }
-    let rest = &url[colon + 1..];
+    Some((scheme, &url[colon + 1..]))
+}
+
+/// The origin of a URL as storage keys it ("scheme://host[:port]", "file://" for every file), None when opaque. No
+/// recursion: a blob URL's origin is its inner URL's, which cannot itself be a blob's.
+pub fn origin_of(url: &str) -> Option<String> {
+    let (mut scheme, mut rest) = scheme_of(url.trim())?;
     if scheme == "blob" {
-        return origin_of(rest);
+        (scheme, rest) = scheme_of(rest)?;
+        if scheme == "blob" {
+            return None;
+        }
     }
     if scheme == "file" {
         return Some("file://".into());
     }
-    if matches!(scheme.as_str(), "about" | "data" | "javascript" | "blob" | "mailto") {
+    if matches!(scheme.as_str(), "about" | "data" | "javascript" | "mailto") {
         return None;
     }
     let rest = rest.strip_prefix("//")?;
     let end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
     let authority = &rest[..end];
+    if authority.len() > MAX_ORIGIN {
+        return None;
+    }
     let host_port = authority.rsplit('@').next()?;
     if host_port.is_empty() {
         return None;
@@ -213,20 +307,8 @@ pub fn origin_of(url: &str) -> Option<String> {
     Some(if port.is_empty() || default { format!("{scheme}://{}", host.to_lowercase()) } else { format!("{scheme}://{}:{port}", host.to_lowercase()) })
 }
 
-/// An origin's folder name: what of it is plainly safe, then its hash (two origins never share a folder).
-pub fn folder_name(origin: &str) -> String {
-    let mut prefix: String = origin
-        .chars()
-        .map(|c| c.to_ascii_lowercase()).map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-' { c } else { '_' })
-        .take(48)
-        .collect();
-    while prefix.ends_with('.') {
-        prefix.pop();
-    }
-    format!("{prefix}-{:016x}", journal::fnv1a(origin.as_bytes()))
-}
-
-/// The top-level `href` of a `__lily_load` message (its first level only).
+/// The top-level `href` of a `__lily_load` message (its first level only; none when it is given twice: one reader
+/// must not see another address than the other).
 pub fn load_href(json: &str) -> Option<String> {
     let b = json.as_bytes();
     let mut p = 0;
@@ -240,10 +322,11 @@ pub fn load_href(json: &str) -> Option<String> {
         return None;
     }
     p += 1;
+    let mut href = None;
     loop {
         ws(&mut p);
         if b.get(p) == Some(&b'}') {
-            return None;
+            return href;
         }
         let k = json_string(b, &mut p)?;
         ws(&mut p);
@@ -253,12 +336,17 @@ pub fn load_href(json: &str) -> Option<String> {
         p += 1;
         ws(&mut p);
         if k == "href" {
-            return json_string(b, &mut p);
+            if href.is_some() {
+                return None;
+            }
+            href = Some(json_string(b, &mut p)?);
+        } else {
+            skip_json(b, &mut p)?;
         }
-        skip_json(b, &mut p)?;
         ws(&mut p);
         match b.get(p) {
             Some(b',') => p += 1,
+            Some(b'}') => return href,
             _ => return None,
         }
     }
@@ -354,11 +442,19 @@ enum Mode {
     VersionChange,
 }
 
-/// Where a database lives: a folder of the disk, or a key of memory.
+/// Where a database lives: an origin's folder on the disk, or a key of memory (`app:<key>` or `world:<id>`, then the
+/// origin).
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 enum Place {
     Dir(PathBuf),
     Memory(String),
+}
+
+/// A world's place, its quota, and the markers its folders must hold (folder, marker file, owner).
+struct Location {
+    place: Place,
+    quota: u64,
+    markers: Vec<(PathBuf, &'static str, String)>,
 }
 
 struct Database {
@@ -383,6 +479,13 @@ struct Conn {
     close_pending: bool,
 }
 
+/// What a commit writes, in order: operations as they are, or a record put (its value read at the commit, written
+/// once, at the last put of its key: no value is kept twice while the transaction runs).
+enum Redo {
+    Raw(Vec<u8>),
+    Put(u32, Vec<u8>),
+}
+
 struct Txn {
     db: u64,
     conn: u64,
@@ -391,8 +494,46 @@ struct Txn {
     scope: Vec<u32>,
     running: bool,
     strict: bool,
+    /// what undoes it; a record's old value is kept once, at the first change of its key
     undo: Vec<Undo>,
-    redo: Writer,
+    touched: HashSet<(u32, Vec<u8>)>,
+    /// stores cleared by it: a later clear keeps no snapshot (all it removes was written by this transaction)
+    cleared: HashSet<u32>,
+    redo: Vec<Redo>,
+    /// bytes its undo and redo keep while it runs: data it removed (once at most: originals), keys, operations;
+    /// bounded by `PENDING_QUOTAS` quotas
+    pending: u64,
+}
+
+/// What the transactions of a place may keep in their undo and redo, in quotas (besides the live data, under one): all
+/// it holds is data that was live (each record's original once, a store's first snapshot), keys and operations.
+const PENDING_QUOTAS: u64 = 2;
+
+impl Txn {
+    fn raw(&mut self, f: impl FnOnce(&mut Writer)) {
+        let mut w = Writer::default();
+        f(&mut w);
+        self.pending += w.b.len() as u64 + 16;
+        self.redo.push(Redo::Raw(w.b));
+    }
+    fn put(&mut self, store: u32, k: &[u8]) {
+        self.pending += k.len() as u64 + 16;
+        self.redo.push(Redo::Put(store, k.to_vec()));
+    }
+    /// The undo of a record's change: kept at its key's first change only (later ones are undone by restoring it).
+    fn record(&mut self, store: u32, k: &[u8], old: Option<Vec<u8>>) {
+        if self.touched.insert((store, k.to_vec())) {
+            self.pending += 2 * k.len() as u64 + old.as_ref().map_or(0, |o| o.len() as u64) + 48;
+            self.undo.push(Undo::Record { store, key: k.to_vec(), old });
+        }
+    }
+    fn first_touch_cost(&self, store: u32, k: &[u8], old: Option<usize>) -> u64 {
+        if self.touched.contains(&(store, k.to_vec())) { 0 } else { 2 * k.len() as u64 + old.unwrap_or(0) as u64 + 48 }
+    }
+    fn other(&mut self, u: Undo, cost: u64) {
+        self.pending += cost + 32;
+        self.undo.push(u);
+    }
 }
 
 #[derive(Default)]
@@ -402,8 +543,10 @@ struct State {
     by_name: HashMap<(Place, Vec<u16>), u64>,
     conns: HashMap<u64, Conn>,
     txns: HashMap<u64, Txn>,
-    /// bytes of a folder's database files not loaded (cached until one loads, unloads or goes)
-    unloaded: HashMap<PathBuf, u64>,
+    /// bytes of an origin folder's files not loaded (cached until one loads, unloads, is written or goes)
+    unloaded: HashMap<PathBuf, (u64, usize)>,
+    /// folders whose markers were checked
+    verified: HashSet<PathBuf>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -433,10 +576,24 @@ fn err(name: &'static str, message: &str) -> IdbError {
     IdbError::new(name, message)
 }
 
+fn quota_exceeded() -> IdbError {
+    err("QuotaExceededError", "the origin's storage quota is exceeded")
+}
+
 fn is_db_file(name: &str) -> bool {
     let Some(stem) = name.strip_suffix(".lfidb") else { return false };
     let (hash, n) = stem.split_once('-').unwrap_or((stem, ""));
-    hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) && n.bytes().all(|b| b.is_ascii_digit())
+    hash.len() == 32 && hash.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) && n.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// A marker's text (None: no marker; a marker too big to be one reads as another owner's).
+fn read_marker(path: &Path) -> std::io::Result<Option<String>> {
+    match std::fs::metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+        Ok(m) if m.len() > 1 << 16 => Ok(Some(String::new())),
+        Ok(_) => std::fs::read(path).map(|b| Some(String::from_utf8_lossy(&b).into_owned())),
+    }
 }
 
 impl State {
@@ -445,46 +602,114 @@ impl State {
         self.next
     }
 
-    fn place(world: &IdbWorld, frame: &[u16]) -> Result<(Place, u64), IdbError> {
-        let storage = world.storage().ok_or_else(|| err("SecurityError", "this page has no storage"))?;
+    fn locate(world: &IdbWorld, storage: &Option<Storage>) -> Result<Location, IdbError> {
+        let storage = storage.as_ref().ok_or_else(|| err("SecurityError", "this page has no storage"))?;
         let top = world.top_origin.as_ref().ok_or_else(|| err("SecurityError", "this page's origin is opaque"))?;
-        let frame = if frame.is_empty() {
-            None
-        } else {
-            let f = String::from_utf16(frame).map_err(|_| err("SecurityError", "an opaque origin"))?;
-            let o = origin_of(&f).filter(|o| *o == f).ok_or_else(|| err("SecurityError", "an opaque origin"))?;
-            (o != *top).then_some(o)
-        };
         Ok(match &storage.dir {
             Some(dir) => {
-                let mut d = dir.join(folder_name(top));
-                if let Some(f) = &frame {
-                    d = d.join("partitions").join(folder_name(f));
+                let folder = dir.join(folder_name(top));
+                let mut markers = Vec::new();
+                if let (Some(app), Some(app_folder)) = (&storage.app, dir.parent()) {
+                    markers.push((app_folder.to_path_buf(), APP_MARKER, app.clone()));
                 }
-                (Place::Dir(d), storage.quota)
+                markers.push((folder.clone(), ORIGIN_MARKER, top.clone()));
+                Location { place: Place::Dir(folder), quota: storage.quota, markers }
             }
-            None => (Place::Memory(format!("{top}\u{0}{}", frame.as_deref().unwrap_or(""))), storage.quota),
+            None => {
+                let ns = match &storage.app {
+                    Some(app) => format!("app:{app}"),
+                    None => format!("world:{}", world.id),
+                };
+                Location { place: Place::Memory(format!("{ns}\u{0}{top}")), quota: storage.quota, markers: Vec::new() }
+            }
         })
     }
 
-    /// Bytes the place holds against its quota.
-    fn usage(&mut self, place: &Place) -> u64 {
-        let loaded: u64 = self.dbs.values().filter(|d| d.place == *place).map(|d| d.data.live).sum();
-        let Place::Dir(dir) = place else { return loaded };
-        if !self.unloaded.contains_key(dir) {
-            let loaded_paths: Vec<PathBuf> = self.dbs.values().filter(|d| d.place == *place).filter_map(|d| d.path.clone()).collect();
-            let mut total = 0u64;
-            if let Ok(entries) = std::fs::read_dir(dir) {
-                for e in entries.flatten() {
-                    let name = e.file_name();
-                    if is_db_file(&name.to_string_lossy()) && !loaded_paths.contains(&e.path()) {
-                        total += e.metadata().map(|m| m.len()).unwrap_or(0);
+    /// Checks (with `create`: makes) the markers of a location's folders: Ok(false) when nothing is there yet.
+    fn ready(&mut self, loc: &Location, create: bool) -> Result<bool, IdbError> {
+        for (folder, name, owner) in &loc.markers {
+            if self.verified.contains(folder) {
+                continue;
+            }
+            let marker = folder.join(name);
+            match read_marker(&marker).map_err(journal::io)? {
+                Some(text) if text == *owner => {}
+                Some(_) => return Err(err("SecurityError", "this storage folder belongs to another application or origin")),
+                None => {
+                    let used = std::fs::read_dir(folder).map(|mut d| d.next().is_some()).unwrap_or(false);
+                    if used {
+                        return Err(err("SecurityError", "this storage folder has no owner's marker"));
+                    }
+                    if !create {
+                        return Ok(false);
+                    }
+                    journal::make_dir(folder).map_err(journal::io)?;
+                    match journal::options().write(true).create_new(true).open(&marker) {
+                        Ok(mut f) => {
+                            use std::io::Write;
+                            f.write_all(owner.as_bytes()).and_then(|_| f.sync_all()).map_err(journal::io)?;
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                            if read_marker(&marker).map_err(journal::io)?.as_deref() != Some(owner.as_str()) {
+                                return Err(err("SecurityError", "this storage folder belongs to another application or origin"));
+                            }
+                        }
+                        Err(e) => return Err(journal::io(e)),
                     }
                 }
             }
-            self.unloaded.insert(dir.clone(), total);
+            self.verified.insert(folder.clone());
         }
-        loaded + self.unloaded[dir]
+        Ok(true)
+    }
+
+    /// Bytes a place holds against its quota: its loaded databases' live data, its other files on the disk.
+    fn usage(&mut self, place: &Place) -> u64 {
+        let loaded: u64 = self.dbs.values().filter(|d| d.place == *place).map(|d| d.data.live + DATABASE_OVERHEAD).sum();
+        loaded + self.unloaded(place).0
+    }
+
+    /// What the running transactions of a transaction's place may still keep in their undo and redo.
+    fn pending_room(&self, txn: u64) -> u64 {
+        let dbid = self.txns[&txn].db;
+        let d = &self.dbs[&dbid];
+        let ids: Vec<u64> = self.dbs.iter().filter(|(_, x)| x.place == d.place).map(|(&id, _)| id).collect();
+        let pending: u64 = self.txns.values().filter(|t| ids.contains(&t.db)).map(|t| t.pending).sum();
+        d.quota.saturating_mul(PENDING_QUOTAS).saturating_sub(pending)
+    }
+
+    /// The bytes and the number of an origin folder's database files not loaded, and of its other files.
+    fn unloaded(&mut self, place: &Place) -> (u64, usize) {
+        let Place::Dir(dir) = place else { return (0, 0) };
+        if let Some(&u) = self.unloaded.get(dir) {
+            return u;
+        }
+        let mut skip: Vec<PathBuf> = Vec::new();
+        for d in self.dbs.values().filter(|d| d.place == *place) {
+            if let Some(p) = &d.path {
+                skip.push(p.clone());
+                skip.push(journal::lock_path(p));
+            }
+        }
+        let (mut bytes, mut files) = (0u64, 0usize);
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for e in entries.flatten() {
+                let path = e.path();
+                let name = e.file_name().to_string_lossy().into_owned();
+                if skip.contains(&path) || name == ORIGIN_MARKER {
+                    continue;
+                }
+                let len = e.metadata().map(|m| m.len()).unwrap_or(0);
+                if is_db_file(&name) {
+                    bytes += len + DATABASE_OVERHEAD;
+                    files += 1;
+                } else {
+                    bytes += len + FILE_OVERHEAD;
+                }
+            }
+        }
+        self.unloaded.insert(dir.clone(), (bytes, files));
+        (bytes, files)
     }
 
     fn forget_usage(&mut self, place: &Place) {
@@ -493,8 +718,20 @@ impl State {
         }
     }
 
-    /// The database `name` of a place: loaded (from its file) or, with `create`, made new (version 0, no file yet).
-    fn load(&mut self, place: &Place, quota: u64, name: &[u16], create: bool) -> Result<Option<u64>, IdbError> {
+    /// Room for a new database at a place (its count and its fixed cost).
+    fn room_for_one(&mut self, loc: &Location) -> Result<(), IdbError> {
+        let loaded = self.dbs.values().filter(|d| d.place == loc.place).count();
+        let on_disk = self.unloaded(&loc.place).1;
+        if loaded + on_disk >= MAX_DATABASES || self.usage(&loc.place) + DATABASE_OVERHEAD > loc.quota {
+            return Err(quota_exceeded());
+        }
+        Ok(())
+    }
+
+    /// The database `name` of a place: loaded (from its file, within what the quota leaves it) or, with `create`, made
+    /// new (version 0, no file yet).
+    fn load(&mut self, loc: &Location, name: &[u16], create: bool) -> Result<Option<u64>, IdbError> {
+        let place = &loc.place;
         if let Some(&id) = self.by_name.get(&(place.clone(), name.to_vec())) {
             return Ok(Some(id));
         }
@@ -503,9 +740,13 @@ impl State {
                 if !create {
                     return Ok(None);
                 }
-                Database { place: place.clone(), quota, data: Data::default(), journal: None, path: None, lock: None, exists: false, conns: vec![], queue: vec![] }
+                self.room_for_one(loc)?;
+                Database { place: place.clone(), quota: loc.quota, data: Data::default(), journal: None, path: None, lock: None, exists: false, conns: vec![], queue: vec![] }
             }
             Place::Dir(dir) => {
+                if !self.ready(loc, create)? {
+                    return Ok(None);
+                }
                 let mut chosen = None;
                 for n in 0..journal::MAX_CANDIDATES {
                     let path = journal::candidate(dir, name, n);
@@ -518,7 +759,10 @@ impl State {
                     }
                     match journal::peek(&path) {
                         Some((n, _)) if n == name => {
-                            chosen = Some((path.clone(), Some(Journal::open(&path)?)));
+                            // what the quota leaves this database: all of it but the place's other contents
+                            let own = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) + DATABASE_OVERHEAD + FILE_OVERHEAD;
+                            let budget = loc.quota.saturating_sub(self.usage(place).saturating_sub(own));
+                            chosen = Some((path.clone(), Some(Journal::open(&path, budget)?)));
                             break;
                         }
                         Some(_) => continue,
@@ -529,7 +773,7 @@ impl State {
                 match opened {
                     Some((j, data)) => Database {
                         place: place.clone(),
-                        quota,
+                        quota: loc.quota,
                         data,
                         journal: Some(j),
                         path: Some(path),
@@ -539,9 +783,10 @@ impl State {
                         queue: vec![],
                     },
                     None => {
-                        std::fs::create_dir_all(dir).map_err(|e| err("UnknownError", &format!("the storage folder could not be made ({:?})", e.kind())))?;
+                        self.room_for_one(loc)?;
+                        journal::make_dir(dir).map_err(journal::io)?;
                         let lock = journal::lock(&path)?;
-                        Database { place: place.clone(), quota, data: Data::default(), journal: None, path: Some(path), lock: Some(lock), exists: false, conns: vec![], queue: vec![] }
+                        Database { place: place.clone(), quota: loc.quota, data: Data::default(), journal: None, path: Some(path), lock: Some(lock), exists: false, conns: vec![], queue: vec![] }
                     }
                 }
             }
@@ -556,7 +801,8 @@ impl State {
         Ok(Some(id))
     }
 
-    /// Unloads a database nothing uses (its file closed, its lock given back); one never committed goes entirely.
+    /// Unloads a database nothing uses (its file closed, its lock given back; the lock file stays); one never
+    /// committed goes entirely. A memory-only database stays while its application or world does.
     fn maybe_unload(&mut self, id: u64) {
         let Some(db) = self.dbs.get(&id) else { return };
         if !db.conns.is_empty() || !db.queue.is_empty() {
@@ -568,13 +814,6 @@ impl State {
         let db = self.dbs.remove(&id).unwrap();
         self.by_name.remove(&(db.place.clone(), db.data.name.clone()));
         self.forget_usage(&db.place);
-        if !db.exists
-            && let Some(path) = &db.path
-        {
-            let lock_path = journal::lock_path(path);
-            drop(db);
-            let _ = std::fs::remove_file(lock_path);
-        }
     }
 
     fn conn(&self, world: u64, id: u64) -> Result<&Conn, IdbError> {
@@ -636,12 +875,39 @@ impl State {
         self.finish(txn);
     }
 
+    /// The commit's payload: the raw operations in order, each record put once (at its key's last put) with its value
+    /// as it is now, none for a key whose record is gone.
+    fn encode(data: &Data, redo: &[Redo]) -> Vec<u8> {
+        let mut last: HashMap<(u32, &[u8]), usize> = HashMap::new();
+        for (i, r) in redo.iter().enumerate() {
+            if let Redo::Put(s, k) = r {
+                last.insert((*s, k.as_slice()), i);
+            }
+        }
+        let mut w = Writer::default();
+        for (i, r) in redo.iter().enumerate() {
+            match r {
+                Redo::Raw(b) => w.b.extend_from_slice(b),
+                Redo::Put(s, k) => {
+                    if last.get(&(*s, k.as_slice())) == Some(&i)
+                        && let Some(v) = data.value(*s, k)
+                    {
+                        w.u8(op::PUT).u32(*s).bytes(k).bytes(v);
+                    }
+                }
+            }
+        }
+        w.b
+    }
+
     fn commit(&mut self, txn: u64) -> Result<(), IdbError> {
         let t = self.txns.get_mut(&txn).unwrap();
-        let payload = std::mem::take(&mut t.redo.b);
+        let redo = std::mem::take(&mut t.redo);
         let strict = t.strict;
         let dbid = t.db;
         let d = self.dbs.get_mut(&dbid).unwrap();
+        let payload = Self::encode(&d.data, &redo);
+        drop(redo);
         let mut result = Ok(());
         if !payload.is_empty() && d.data.version > 0 {
             if let Some(path) = d.path.clone() {
@@ -657,6 +923,7 @@ impl State {
                 };
             }
         }
+        drop(payload);
         if let Err(e) = result {
             self.abort(txn);
             return Err(e);
@@ -684,6 +951,14 @@ impl State {
         let conns: Vec<u64> = self.conns.iter().filter(|(_, c)| c.world == world).map(|(&id, _)| id).collect();
         for c in conns {
             self.close(c);
+        }
+        // its own memory: gone with it
+        let mine = format!("world:{world}\u{0}");
+        let gone: Vec<u64> = self.dbs.iter().filter(|(_, d)| matches!(&d.place, Place::Memory(k) if k.starts_with(&mine)) && d.conns.is_empty()).map(|(&id, _)| id).collect();
+        for id in gone {
+            if let Some(d) = self.dbs.remove(&id) {
+                self.by_name.remove(&(d.place, d.data.name));
+            }
         }
     }
 
@@ -735,29 +1010,33 @@ impl State {
         (&mut d.data, t, d.quota)
     }
 
-    fn dispatch(&mut self, world: &IdbWorld, code: u32, r: &mut Reader, w: &mut Writer) -> Result<(), IdbError> {
+    /// What the quota leaves a transaction's database's place.
+    fn room(&mut self, txn: u64) -> u64 {
+        let dbid = self.txns[&txn].db;
+        let place = self.dbs[&dbid].place.clone();
+        let quota = self.dbs[&dbid].quota;
+        quota.saturating_sub(self.usage(&place))
+    }
+
+    fn dispatch(&mut self, world: &IdbWorld, storage: &Option<Storage>, code: u32, r: &mut Reader, w: &mut Writer) -> Result<(), IdbError> {
         let me = world.id;
         match code {
-            // STORAGE_INFO(frame) -> available, usage, quota
-            1 => {
-                let frame = r.units()?;
-                match Self::place(world, &frame) {
-                    Ok((place, quota)) => {
-                        let usage = self.usage(&place);
-                        w.u8(1).f64(usage as f64).f64(quota as f64);
-                    }
-                    Err(_) => {
-                        w.u8(0).f64(0.0).f64(0.0);
-                    }
+            // STORAGE_INFO -> available, usage, quota
+            1 => match Self::locate(world, storage).and_then(|loc| self.ready(&loc, false).map(|_| loc)) {
+                Ok(loc) => {
+                    let usage = self.usage(&loc.place);
+                    w.u8(1).f64(usage as f64).f64(loc.quota as f64);
                 }
-            }
-            // OPEN(frame, name, version or -1) -> conn, database version, version to reach, schema
+                Err(_) => {
+                    w.u8(0).f64(0.0).f64(0.0);
+                }
+            },
+            // OPEN(name, version or -1) -> conn, database version, version to reach, schema
             2 => {
-                let frame = r.units()?;
                 let name = r.units()?;
                 let asked = r.f64()?;
-                let (place, quota) = Self::place(world, &frame)?;
-                let id = self.load(&place, quota, &name, true)?.unwrap();
+                let loc = Self::locate(world, storage)?;
+                let id = self.load(&loc, &name, true)?.unwrap();
                 let version = self.dbs[&id].data.version;
                 if asked >= 0.0 && (asked as u64) < version {
                     self.maybe_unload(id);
@@ -785,17 +1064,14 @@ impl State {
                 if d.conns.len() != 1 || !d.queue.is_empty() {
                     return Err(err("InvalidStateError", "other connections are still open"));
                 }
-                if !(1.0..9007199254740992.0).contains(&version) || version.fract() != 0.0 {
-                    return Err(err("TypeError", "the version is not valid"));
+                if !(1.0..9007199254740992.0).contains(&version) || version.fract() != 0.0 || version as u64 <= d.data.version {
+                    return Err(err("InvalidStateError", "the version is not above the database's"));
                 }
                 let txn = self.id();
                 let d = self.dbs.get_mut(&dbid).unwrap();
                 let old = d.data.version;
                 d.data.version = version as u64;
-                let mut redo = Writer::default();
-                redo.u8(op::VERSION).f64(version);
-                d.queue.push(txn);
-                self.txns.insert(txn, Txn {
+                let mut t = Txn {
                     db: dbid,
                     conn,
                     world: me,
@@ -804,8 +1080,16 @@ impl State {
                     running: true,
                     strict: false,
                     undo: vec![Undo::Version { old }],
-                    redo,
+                    touched: HashSet::new(),
+                    cleared: HashSet::new(),
+                    redo: Vec::new(),
+                    pending: 0,
+                };
+                t.raw(|w| {
+                    w.u8(op::VERSION).f64(version);
                 });
+                d.queue.push(txn);
+                self.txns.insert(txn, t);
                 w.id(txn);
             }
             // CLOSE_PENDING(conn)
@@ -820,35 +1104,33 @@ impl State {
                 self.conn(me, conn)?;
                 self.close(conn);
             }
-            // DELETE_INFO(frame, name) -> exists, version, others
+            // DELETE_INFO(name) -> exists, version, others
             7 => {
-                let frame = r.units()?;
                 let name = r.units()?;
-                let (place, quota) = Self::place(world, &frame)?;
-                match self.by_name.get(&(place.clone(), name.clone())).copied() {
+                let loc = Self::locate(world, storage)?;
+                match self.by_name.get(&(loc.place.clone(), name.clone())).copied() {
                     Some(id) => {
                         let d = &self.dbs[&id];
                         w.u8(d.exists as u8).f64(d.data.version as f64);
                         self.others(d, 0, me, w);
                     }
                     None => {
-                        let version = match &place {
-                            Place::Dir(dir) => (0..journal::MAX_CANDIDATES)
+                        let version = match &loc.place {
+                            Place::Dir(dir) if self.ready(&loc, false)? => (0..journal::MAX_CANDIDATES)
                                 .map(|n| journal::candidate(dir, &name, n))
                                 .take_while(|p| p.exists())
                                 .find_map(|p| journal::peek(&p).filter(|(n, _)| *n == name).map(|x| x.1)),
-                            Place::Memory(_) => None,
+                            _ => None,
                         };
-                        let _ = quota;
                         w.u8(version.is_some() as u8).f64(version.unwrap_or(0) as f64).u32(0).u32(0).u32(0);
                     }
                 }
             }
-            // DELETE(frame, name) -> old version
+            // DELETE(name) -> old version
             8 => {
-                let frame = r.units()?;
                 let name = r.units()?;
-                let (place, _) = Self::place(world, &frame)?;
+                let loc = Self::locate(world, storage)?;
+                let place = loc.place.clone();
                 let mut old = 0u64;
                 if let Some(id) = self.by_name.get(&(place.clone(), name.clone())).copied() {
                     if !self.dbs[&id].conns.is_empty() {
@@ -859,12 +1141,10 @@ impl State {
                     old = if d.exists { d.data.version } else { 0 };
                     if let Some(j) = d.journal {
                         j.remove()?;
-                    } else if let Some(path) = &d.path {
-                        let lock_path = journal::lock_path(path);
-                        drop(d.lock);
-                        let _ = std::fs::remove_file(lock_path);
                     }
-                } else if let Place::Dir(dir) = &place {
+                } else if let Place::Dir(dir) = &place
+                    && self.ready(&loc, false)?
+                {
                     for n in 0..journal::MAX_CANDIDATES {
                         let path = journal::candidate(dir, &name, n);
                         if !path.exists() {
@@ -874,27 +1154,27 @@ impl State {
                         if peeked.as_ref().is_some_and(|(n, _)| *n != name) {
                             continue;
                         }
-                        // ours, or damaged at our place: removed under its lock
+                        // ours, or damaged at our place: removed under its lock (the lock file stays)
                         let lock = journal::lock(&path)?;
                         old = peeked.map_or(0, |x| x.1);
-                        std::fs::remove_file(&path).map_err(|e| err("UnknownError", &format!("the database's file could not be removed ({:?})", e.kind())))?;
+                        std::fs::remove_file(&path).map_err(journal::io)?;
                         drop(lock);
-                        let _ = std::fs::remove_file(journal::lock_path(&path));
                         break;
                     }
                 }
                 self.forget_usage(&place);
                 w.f64(old as f64);
             }
-            // DATABASES(frame) -> n, (name, version)*
+            // DATABASES -> n, (name, version)*
             9 => {
-                let frame = r.units()?;
-                let (place, _) = Self::place(world, &frame)?;
+                let loc = Self::locate(world, storage)?;
+                let place = loc.place.clone();
                 let mut list: Vec<(Vec<u16>, u64)> = Vec::new();
                 for d in self.dbs.values().filter(|d| d.place == place && d.exists && d.data.version > 0) {
                     list.push((d.data.name.clone(), d.data.version));
                 }
                 if let Place::Dir(dir) = &place
+                    && self.ready(&loc, false)?
                     && let Ok(entries) = std::fs::read_dir(dir)
                 {
                     let loaded: Vec<PathBuf> = self.dbs.values().filter(|d| d.place == place).filter_map(|d| d.path.clone()).collect();
@@ -930,14 +1210,30 @@ impl State {
                     return Err(err("InvalidStateError", "the connection is closing"));
                 }
                 let dbid = c.db;
-                let mut scope = Vec::with_capacity(n.min(256));
+                if n > db::MAX_STORES {
+                    return Err(err("NotFoundError", "no such object store"));
+                }
+                let mut scope = Vec::with_capacity(n);
                 for _ in 0..n {
                     let s = r.u32()?;
                     self.dbs[&dbid].data.store(s)?;
                     scope.push(s);
                 }
                 let txn = self.id();
-                self.txns.insert(txn, Txn { db: dbid, conn, world: me, mode, scope, running: false, strict, undo: vec![], redo: Writer::default() });
+                self.txns.insert(txn, Txn {
+                    db: dbid,
+                    conn,
+                    world: me,
+                    mode,
+                    scope,
+                    running: false,
+                    strict,
+                    undo: vec![],
+                    touched: HashSet::new(),
+                    cleared: HashSet::new(),
+                    redo: Vec::new(),
+                    pending: 0,
+                });
                 self.dbs.get_mut(&dbid).unwrap().queue.push(txn);
                 w.id(txn);
             }
@@ -985,16 +1281,22 @@ impl State {
                 let path = db::read_key_path(r)?;
                 let auto = r.u8()? != 0;
                 self.upgrading(me, txn)?;
+                let room = self.room(txn);
                 let (data, t, _) = self.data_mut(txn);
                 if data.stores.iter().any(|s| s.name == name) {
                     return Err(err("ConstraintError", "an object store of that name exists"));
                 }
+                if data.stores.len() >= db::MAX_STORES || 2 * name.len() as u64 + 4096 > room {
+                    return Err(quota_exceeded());
+                }
                 let id = data.next_store;
                 data.create_store(id, name.clone(), path.clone(), auto);
-                t.undo.push(Undo::CreateStore { store: id });
-                t.redo.u8(op::CREATE_STORE).u32(id).units(&name);
-                db::write_key_path(&mut t.redo, &path);
-                t.redo.u8(auto as u8);
+                t.other(Undo::CreateStore { store: id }, 0);
+                t.raw(|w| {
+                    w.u8(op::CREATE_STORE).u32(id).units(&name);
+                    db::write_key_path(w, &path);
+                    w.u8(auto as u8);
+                });
                 w.u32(id);
             }
             // DELETE_STORE(txn, store)
@@ -1005,9 +1307,13 @@ impl State {
                 let (data, t, _) = self.data_mut(txn);
                 let at = data.store_at(store).ok_or_else(|| err("NotFoundError", "no such object store"))?;
                 let s = data.stores.remove(at);
-                data.live = data.live.saturating_sub(s.records.iter().map(|(k, v)| k.len() as u64 + v.len() as u64 + db::RECORD_OVERHEAD).sum());
-                t.undo.push(Undo::DeleteStore { store: s, at });
-                t.redo.u8(op::DELETE_STORE).u32(store);
+                // (its contents move to the undo: still counted, by the transaction, until it ends)
+                let cost = db::store_cost(&s);
+                data.live = data.live.saturating_sub(cost);
+                t.other(Undo::DeleteStore { store: s, at }, cost);
+                t.raw(|w| {
+                    w.u8(op::DELETE_STORE).u32(store);
+                });
             }
             // RENAME_STORE(txn, store, name)
             22 => {
@@ -1015,16 +1321,24 @@ impl State {
                 let store = r.u32()?;
                 let name = r.units()?;
                 self.upgrading(me, txn)?;
+                let room = self.room(txn);
                 let (data, t, _) = self.data_mut(txn);
                 if data.stores.iter().any(|s| s.name == name && s.id != store) {
                     return Err(err("ConstraintError", "an object store of that name exists"));
                 }
                 let at = data.store_at(store).ok_or_else(|| err("InvalidStateError", "no such object store"))?;
+                if 4 * name.len() as u64 + 64 > room {
+                    return Err(quota_exceeded());
+                }
                 let old = std::mem::replace(&mut data.stores[at].name, name.clone());
-                t.undo.push(Undo::RenameStore { store, old });
-                t.redo.u8(op::RENAME_STORE).u32(store).units(&name);
+                data.live = data.live.saturating_sub(2 * old.len() as u64) + 2 * name.len() as u64;
+                t.other(Undo::RenameStore { store, old: old.clone() }, 2 * old.len() as u64);
+                t.raw(|w| {
+                    w.u8(op::RENAME_STORE).u32(store).units(&name);
+                });
             }
-            // CREATE_INDEX(txn, store, name, key path, unique, multi) -> id, constraint failed
+            // CREATE_INDEX(txn, store, name, key path, unique, multi) -> id, outcome (0 done, 1 unique, 2 quota, 3 a key
+            // too large)
             23 => {
                 let txn = r.id()?;
                 let store = r.u32()?;
@@ -1033,17 +1347,31 @@ impl State {
                 let unique = r.u8()? != 0;
                 let multi = r.u8()? != 0;
                 self.upgrading(me, txn)?;
+                let room = self.room(txn);
                 let (data, t, _) = self.data_mut(txn);
-                if data.store(store)?.indexes.iter().any(|i| i.name == name) {
+                let s = data.store(store)?;
+                if s.indexes.iter().any(|i| i.name == name) {
                     return Err(err("ConstraintError", "an index of that name exists"));
                 }
+                if s.indexes.len() >= db::MAX_INDEXES {
+                    return Err(quota_exceeded());
+                }
                 let id = data.next_index;
-                let ok = data.create_index(store, id, name.clone(), path.clone(), unique, multi)?;
-                t.undo.push(Undo::CreateIndex { store, index: id });
-                t.redo.u8(op::CREATE_INDEX).u32(store).u32(id).units(&name);
-                db::write_key_path(&mut t.redo, &path);
-                t.redo.u8(unique as u8).u8(multi as u8);
-                w.u32(id).u8(!ok as u8);
+                let mut budget = room.saturating_sub(2 * name.len() as u64 + 256);
+                let outcome = data.create_index(store, id, name.clone(), path.clone(), unique, multi, &mut budget)?;
+                t.other(Undo::CreateIndex { store, index: id }, 0);
+                t.raw(|w| {
+                    w.u8(op::CREATE_INDEX).u32(store).u32(id).units(&name);
+                    db::write_key_path(w, &path);
+                    w.u8(unique as u8).u8(multi as u8);
+                });
+                let code = match outcome {
+                    Populated::Done => 0,
+                    Populated::Unique => 1,
+                    Populated::OverQuota => 2,
+                    Populated::TooLarge => 3,
+                };
+                w.u32(id).u8(code);
             }
             // DELETE_INDEX(txn, store, index)
             24 => {
@@ -1052,11 +1380,16 @@ impl State {
                 let index = r.u32()?;
                 self.upgrading(me, txn)?;
                 let (data, t, _) = self.data_mut(txn);
-                let s = data.stores.iter_mut().find(|s| s.id == store).ok_or_else(|| err("InvalidStateError", "no such object store"))?;
+                let s_at = data.store_at(store).ok_or_else(|| err("InvalidStateError", "no such object store"))?;
+                let s = &mut data.stores[s_at];
                 let at = s.indexes.iter().position(|i| i.id == index).ok_or_else(|| err("NotFoundError", "no such index"))?;
                 let ix = s.indexes.remove(at);
-                t.undo.push(Undo::DeleteIndex { store, index: ix, at });
-                t.redo.u8(op::DELETE_INDEX).u32(store).u32(index);
+                let cost = db::index_cost(&ix);
+                data.live = data.live.saturating_sub(cost);
+                t.other(Undo::DeleteIndex { store, index: ix, at }, cost);
+                t.raw(|w| {
+                    w.u8(op::DELETE_INDEX).u32(store).u32(index);
+                });
             }
             // RENAME_INDEX(txn, store, index, name)
             25 => {
@@ -1065,15 +1398,23 @@ impl State {
                 let index = r.u32()?;
                 let name = r.units()?;
                 self.upgrading(me, txn)?;
+                let room = self.room(txn);
                 let (data, t, _) = self.data_mut(txn);
-                let s = data.stores.iter_mut().find(|s| s.id == store).ok_or_else(|| err("InvalidStateError", "no such object store"))?;
+                let s_at = data.store_at(store).ok_or_else(|| err("InvalidStateError", "no such object store"))?;
+                let s = &mut data.stores[s_at];
                 if s.indexes.iter().any(|i| i.name == name && i.id != index) {
                     return Err(err("ConstraintError", "an index of that name exists"));
                 }
+                if 4 * name.len() as u64 + 64 > room {
+                    return Err(quota_exceeded());
+                }
                 let ix = s.indexes.iter_mut().find(|i| i.id == index).ok_or_else(|| err("InvalidStateError", "no such index"))?;
                 let old = std::mem::replace(&mut ix.name, name.clone());
-                t.undo.push(Undo::RenameIndex { store, index, old });
-                t.redo.u8(op::RENAME_INDEX).u32(store).u32(index).units(&name);
+                data.live = data.live.saturating_sub(2 * old.len() as u64) + 2 * name.len() as u64;
+                t.other(Undo::RenameIndex { store, index, old: old.clone() }, 2 * old.len() as u64);
+                t.raw(|w| {
+                    w.u8(op::RENAME_INDEX).u32(store).u32(index).units(&name);
+                });
             }
             // GENERATE_KEY(txn, store) -> key (a number)
             30 => {
@@ -1084,8 +1425,10 @@ impl State {
                 match data.generate(store)? {
                     None => return Err(err("ConstraintError", "the key generator has reached its maximum")),
                     Some((k, old)) => {
-                        t.undo.push(Undo::Generator { store, old });
-                        t.redo.u8(op::GENERATOR).u32(store).f64(k + 1.0);
+                        t.other(Undo::Generator { store, old }, 0);
+                        t.raw(|w| {
+                            w.u8(op::GENERATOR).u32(store).f64(k + 1.0);
+                        });
                         w.f64(k);
                     }
                 }
@@ -1098,30 +1441,35 @@ impl State {
                 let v = r.bytes()?;
                 let no_overwrite = r.u8()? != 0;
                 self.in_scope(me, txn, store, true)?;
-                if value::scan(v).is_none() {
-                    return Err(err("DataError", "malformed value"));
-                }
-                let place = self.dbs[&self.txns[&txn].db].place.clone();
-                let usage = self.usage(&place);
-                let (data, t, quota) = self.data_mut(txn);
-                let existing = data.store(store)?.records.get(&k).map(|old| old.len() as u64 + k.len() as u64 + db::RECORD_OVERHEAD);
-                if no_overwrite && existing.is_some() {
+                let room = self.room(txn);
+                let pending_room = self.pending_room(txn);
+                let (data, t, _) = self.data_mut(txn);
+                let old_len = data.store(store)?.records.get(&k).map(|o| o.len());
+                if no_overwrite && old_len.is_some() {
                     return Err(err("ConstraintError", "a record with that key exists"));
                 }
-                if data.unique_conflict(store, &k, v)? {
+                // What the transaction keeps for it (the old value at the key's first change, the key for the redo)...
+                if t.first_touch_cost(store, &k, old_len) + k.len() as u64 + 16 > pending_room {
+                    return Err(quota_exceeded());
+                }
+                // ...what the put frees of the live data (the old record and its entries) and what it takes: the record,
+                // then each index entry as it is made, within what the quota leaves.
+                let (old_keys, old_entries) = data.old_keys(store, &k);
+                let freed = old_len.map_or(0, |n| k.len() as u64 + n as u64 + db::RECORD_OVERHEAD) + old_entries;
+                let Some(mut budget) = (room + freed).checked_sub(db::record_cost(&k, v)) else { return Err(quota_exceeded()) };
+                let keys = data.keys_under(store, &k, v, &mut budget)?;
+                if data.unique_conflict(store, &k, &keys)? {
                     return Err(err("ConstraintError", "a unique index already has that key"));
                 }
-                let cost = k.len() as u64 + v.len() as u64 + db::RECORD_OVERHEAD;
-                if usage.saturating_sub(existing.unwrap_or(0)) + cost > quota {
-                    return Err(err("QuotaExceededError", "the origin's storage quota is exceeded"));
-                }
-                let old = data.set_record(store, &k, Some(v.to_vec()));
-                t.undo.push(Undo::Record { store, key: k.clone(), old });
-                t.redo.u8(op::PUT).u32(store).bytes(&k).bytes(v);
+                let old = data.set_record_with(store, &k, Some(v.to_vec()), Some(keys), Some(old_keys));
+                t.record(store, &k, old);
+                t.put(store, &k);
                 if let Some(old) = data.bump_generator(store, &k) {
-                    t.undo.push(Undo::Generator { store, old });
                     let g = data.store(store)?.generator;
-                    t.redo.u8(op::GENERATOR).u32(store).f64(g);
+                    t.other(Undo::Generator { store, old }, 0);
+                    t.raw(|w| {
+                        w.u8(op::GENERATOR).u32(store).f64(g);
+                    });
                 }
             }
             // GET(txn, store, index, range, what: 0 value, 1 primary key) -> found, bytes
@@ -1190,14 +1538,22 @@ impl State {
                 let store = r.u32()?;
                 let range = KeyRange::read(r)?;
                 self.in_scope(me, txn, store, true)?;
+                let room = self.room(txn);
                 let (data, t, _) = self.data_mut(txn);
+                // (the range's keys go to the redo)
+                let bounds = range.lower.as_ref().map_or(0, |k| k.len()) + range.upper.as_ref().map_or(0, |k| k.len()) + 32;
+                if bounds as u64 > room {
+                    return Err(quota_exceeded());
+                }
                 let removed = data.delete_range(store, &range)?;
                 if !removed.is_empty() {
                     for (k, v) in removed {
-                        t.undo.push(Undo::Record { store, key: k, old: Some(v) });
+                        t.record(store, &k, Some(v));
                     }
-                    t.redo.u8(op::DELETE_RANGE).u32(store);
-                    range.write(&mut t.redo);
+                    t.raw(|w| {
+                        w.u8(op::DELETE_RANGE).u32(store);
+                        range.write(w);
+                    });
                 }
             }
             // CLEAR(txn, store)
@@ -1206,9 +1562,22 @@ impl State {
                 let store = r.u32()?;
                 self.in_scope(me, txn, store, true)?;
                 let (data, t, _) = self.data_mut(txn);
+                let before = data.live;
                 let (records, indexes) = data.clear(store)?;
-                t.undo.push(Undo::Clear { store, records, indexes });
-                t.redo.u8(op::CLEAR).u32(store);
+                if t.cleared.insert(store) {
+                    // (its records and entries move to the undo, counted with it until the transaction ends)
+                    let moved = before - data.live;
+                    t.other(Undo::Clear { store, records, indexes }, moved);
+                } else {
+                    // cleared before by this transaction: all that is there now it wrote (each key's undo restores it,
+                    // and the first clear's the rest): nothing to keep
+                    let empty = indexes.iter().map(|_| std::collections::BTreeSet::new()).collect();
+                    drop((records, indexes));
+                    t.other(Undo::Clear { store, records: Default::default(), indexes: empty }, 0);
+                }
+                t.raw(|w| {
+                    w.u8(op::CLEAR).u32(store);
+                });
             }
             // CURSOR(txn, store, index, direction, range, position, osp, key, primary key, count, with value)
             37 => {
@@ -1272,19 +1641,29 @@ fn index_arg(i: u32) -> Option<u32> {
 
 /// Runs one operation for a world: the response (status 0 and the answer, or 1 and an error's name and message).
 pub fn call(world: &mut IdbWorld, code: u32, request: &[u8]) -> Vec<u8> {
+    let storage = world.storage();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut w = Writer::default();
         w.u8(0);
         let mut r = Reader::new(request);
         let mut s = state();
-        match s.dispatch(world, code, &mut r, &mut w) {
+        let out = match s.dispatch(world, &storage, code, &mut r, &mut w) {
             Ok(()) => w.b,
             Err(e) => {
                 let mut w = Writer::default();
                 w.u8(1).text(e.name).text(&e.message);
                 w.b
             }
+        };
+        // (every count the quota reads is kept by each change: the tests check it against a recount after each)
+        #[cfg(test)]
+        for d in s.dbs.values() {
+            if d.data.live != d.data.recount() {
+                eprintln!("idb: live {} but recount {} after operation {code}", d.data.live, d.data.recount());
+                panic!("the live size drifted");
+            }
         }
+        out
     }));
     result.unwrap_or_else(|_| {
         let mut w = Writer::default();
@@ -1317,11 +1696,16 @@ mod tests {
         assert_eq!(origin_of("http://user:pw@example.com:8080/x").as_deref(), Some("http://example.com:8080"));
         assert_eq!(origin_of("file:///C:/site/page.html").as_deref(), Some("file://"));
         assert_eq!(origin_of("blob:https://a.example/123").as_deref(), Some("https://a.example"));
-        for opaque in ["about:blank", "about:srcdoc", "data:text/html,x", "javascript:1", "", "nonsense"] {
+        for opaque in ["about:blank", "about:srcdoc", "data:text/html,x", "javascript:1", "", "nonsense", "blob:blob:https://a.example/1"] {
             assert_eq!(origin_of(opaque), None, "{opaque}");
         }
+        // (E3) a million nested blob: prefixes, a host of a megabyte: refused at once, no recursion
+        let nested = format!("{}https://top.example/", "blob:".repeat(1_000_000));
+        assert_eq!(origin_of(&nested), None);
+        let long_host = format!("https://{}.example/", "a".repeat(1 << 20));
+        assert_eq!(origin_of(&long_host), None);
         let a = folder_name("https://example.com");
-        assert!(a.starts_with("https___example.com-"));
+        assert!(a.starts_with("https___example.com-") && a.len() == "https___example.com-".len() + 32, "{a}");
         assert_ne!(folder_name("https://a.b"), folder_name("https://a_b"));
         assert!(folder_name("http://con").chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)));
     }
@@ -1332,6 +1716,30 @@ mod tests {
         assert_eq!(load_href(m).as_deref(), Some("https://good.example/p"));
         assert_eq!(load_href(r#"{"href":"file:\/\/\/C:\/s\/p.html"}"#).as_deref(), Some("file:///C:/s/p.html"));
         assert_eq!(load_href(r#"{"name":"x"}"#), None);
+        // (F3) given twice: neither (JSON.parse would take the last)
+        assert_eq!(load_href(r#"{"href":"https://a.example/","href":"https://b.example/"}"#), None);
+    }
+
+    /// M2: an application's folder holds its owner's key; another application whose name would give the same folder
+    /// (a collision, a folder copied or renamed) is refused.
+    #[test]
+    fn an_application_folder_is_its_owners_only() {
+        let root = std::env::temp_dir().join(format!("lfidb-{}-app-marker", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let app_folder = root.join("my-app-0123");
+        let origin = app_folder.join("IndexedDB").join(folder_name("file://"));
+        let loc = |app: &str| Location {
+            place: Place::Dir(origin.clone()),
+            quota: 1 << 20,
+            markers: vec![(app_folder.clone(), APP_MARKER, app.to_string()), (origin.clone(), ORIGIN_MARKER, "file://".to_string())],
+        };
+        let mut s = State { next: 1, ..Default::default() };
+        assert!(!s.ready(&loc("c:/sites/my app"), false).unwrap(), "nothing there yet");
+        assert!(s.ready(&loc("c:/sites/my app"), true).unwrap());
+        assert_eq!(std::fs::read_to_string(app_folder.join(APP_MARKER)).unwrap(), "c:/sites/my app");
+        let mut other = State { next: 1, ..Default::default() };
+        assert_eq!(other.ready(&loc("d:/elsewhere/my app"), true).unwrap_err().name, "SecurityError");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1340,17 +1748,27 @@ mod tests {
         let parse = |t: &str| storage_from(&Json::parse(t).unwrap());
         let dir = if cfg!(windows) { r#"{"dir":"C:\\data\\idb","quota":1048576}"# } else { r#"{"dir":"/data/idb","quota":1048576}"# };
         assert_eq!(parse(dir).unwrap().quota, 1048576);
-        assert_eq!(parse(r#"{"memory":true}"#).unwrap(), Storage { dir: None, quota: DEFAULT_QUOTA });
-        assert_eq!(parse("{}").unwrap(), Storage { dir: None, quota: DEFAULT_QUOTA });
+        assert_eq!(parse(r#"{"memory":true}"#).unwrap(), Storage { dir: None, app: None, quota: DEFAULT_QUOTA });
+        assert_eq!(parse("{}").unwrap(), Storage { dir: None, app: None, quota: DEFAULT_QUOTA });
+        assert_eq!(parse(r#"{"memory":true,"app":"A"}"#).unwrap(), Storage { dir: None, app: Some("A".into()), quota: DEFAULT_QUOTA });
         assert!(parse(r#"{"dir":"relative/path"}"#).is_err(), "a relative folder is refused");
         assert!(parse(r#"{"dir":"/x","memory":true}"#).is_err());
+        assert!(parse(r#"{"dir":"/x","app":"y"}"#).is_err());
         assert!(parse(r#"{"quota":-5}"#).is_err());
         assert!(parse(r#"{"memory":"yes"}"#).is_err());
         if data_root().is_some() {
-            let a = parse(r#"{"app":"C:/Sites/My App"}"#).unwrap().dir.unwrap();
-            let b = parse(r#"{"app":"C:/Sites/my app"}"#).unwrap().dir.unwrap();
-            assert_ne!(a, b, "two applications never share a folder");
+            let a = parse(r#"{"app":"C:/Sites/My App"}"#).unwrap();
+            let b = parse(r#"{"app":"C:/Sites/my app"}"#).unwrap();
+            assert_ne!(a.dir, b.dir, "two applications never share a folder");
+            let a = a.dir.unwrap();
             assert!(a.ends_with("IndexedDB") && a.starts_with(data_root().unwrap()));
         }
+        // a folder given as a file URL (a manifest line's way) is the same application as the folder itself
+        let here = std::env::current_dir().unwrap();
+        let mut url = String::from("file:///");
+        for b in here.to_string_lossy().replace('\\', "/").trim_start_matches('/').bytes() {
+            if b.is_ascii_alphanumeric() || b"/:-._~".contains(&b) { url.push(b as char) } else { url.push_str(&format!("%{b:02X}")) }
+        }
+        assert_eq!(app_key(&url), app_key(&here.to_string_lossy()));
     }
 }

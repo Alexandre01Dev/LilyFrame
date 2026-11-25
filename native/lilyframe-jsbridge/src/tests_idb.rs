@@ -917,9 +917,10 @@ fn data_persists_after_close_and_reopen() {
     p.check(READ_BACK);
     // the files: one origin folder, one database, its lock
     let files = files_under(&dir.0);
-    assert_eq!(files.len(), 2, "{files:?}");
+    // (the origin's marker of whom the folder is, the database, its lock)
+    assert_eq!(files.len(), 3, "{files:?}");
     assert!(files.iter().all(|f| f.starts_with("https___persist.example-")), "{files:?}");
-    assert!(files.iter().any(|f| f.ends_with(".lfidb")) && files.iter().any(|f| f.ends_with(".lock")), "{files:?}");
+    assert!(files.iter().any(|f| f.ends_with(".lfidb")) && files.iter().any(|f| f.ends_with(".lock")) && files.iter().any(|f| f.ends_with("/.lilyframe-origin")), "{files:?}");
 }
 
 #[test]
@@ -934,7 +935,7 @@ fn an_interrupted_write_loses_only_its_own_transaction() {
     let whole = std::fs::read(&file).unwrap();
     // the last transaction was cut in the middle of its frame (a power cut): the database before it, whole
     let frames = crate::idb::journal::frames(&whole).unwrap();
-    let last_start = frames.payloads.last().unwrap().0 - 8;
+    let last_start = frames.payloads.last().unwrap().0 - crate::idb::journal::HEADER;
     for cut in [last_start + 3, last_start + 9, whole.len() - 1] {
         std::fs::write(&file, &whole[..cut]).unwrap();
         let mut p = Page::new(Some(&storage), "https://torn.example/");
@@ -947,9 +948,13 @@ fn an_interrupted_write_loses_only_its_own_transaction() {
             db.close();
             "#,
         );
-        // the file was repaired: cut back to its last whole frame
+        // the file was repaired: cut back to its last whole frame, the bytes cut kept beside it
         assert_eq!(std::fs::metadata(&file).unwrap().len() as usize, last_start);
     }
+    let kept: Vec<String> = files_under(&dir.0).into_iter().filter(|f| f.contains(".lfidb.damaged")).collect();
+    assert_eq!(kept.len(), 3, "{kept:?}");
+    let total: usize = kept.iter().map(|f| std::fs::metadata(dir.0.join(f)).unwrap().len() as usize).sum();
+    assert_eq!(total, (last_start + 3 - last_start) + (last_start + 9 - last_start) + (whole.len() - 1 - last_start));
     // damage in the middle (a bad frame followed by good ones): the database does not open, deleteDatabase removes it
     let mut damaged = whole.clone();
     damaged[frames.payloads[1].0 + 2] ^= 0x40;
@@ -1056,28 +1061,27 @@ fn origins_are_isolated_across_worlds_iframes_and_workers() {
         "#,
     );
     drop(a);
-    // iframes: a cross-origin iframe's realm gets a partition, a same-origin one the page's own; an opaque one none
+    // iframes (frameScripts): a page of the same origin and an about:srcdoc one (its parent's origin) run in realms of
+    // the world and share the page's storage; a page of another origin runs no script in this world at all (the
+    // realms of a world are not isolated: the audit's E5)
     let mut files = HashMap::new();
-    files.insert("https://evil.example/frame.html".to_string(), "<!doctype html><script>parent.fromEvil = indexedDB;</script>".to_string());
+    files.insert("https://evil.example/frame.html".to_string(), "<!doctype html><script>parent.fromEvil = indexedDB; parent.evilSawTitle = parent.document.title;</script>".to_string());
     files.insert("/same.html".to_string(), "<!doctype html><script>parent.fromSame = indexedDB;</script>".to_string());
-    let html = r#"<!doctype html><iframe src="https://evil.example/frame.html"></iframe><iframe src="/same.html"></iframe><iframe srcdoc="<script>parent.fromSrcdoc = indexedDB;</script>"></iframe>"#;
+    let html = r#"<!doctype html><title>A's page</title><iframe src="https://evil.example/frame.html"></iframe><iframe src="/same.html"></iframe><iframe srcdoc="<script>parent.fromSrcdoc = indexedDB;</script>"></iframe>"#;
     let mut f = Page::with(Some(&storage), "https://a.example/", html, files);
     f.check(
         r#"
-        for (let i = 0; i < 20 && !(window.fromEvil && window.fromSame && window.fromSrcdoc); i++) await tick();
-        ok(window.fromEvil && window.fromSame && window.fromSrcdoc, 'the frames ran');
+        for (let i = 0; i < 20 && !(window.fromSame && window.fromSrcdoc); i++) await tick();
+        ok(window.fromSame && window.fromSrcdoc, 'the same-origin frames ran');
+        for (let i = 0; i < 20; i++) await tick();
+        ok(window.fromEvil === undefined && window.evilSawTitle === undefined, 'another origin\'s page ran no script in this world');
         eq((await fromSame.databases()).map((d) => d.name), ['secret'], 'a same-origin iframe sees the page\'s');
-        eq(await fromEvil.databases(), [], 'a cross-origin iframe sees none of the page\'s');
-        const r = fromEvil.open('secret', 1);
-        const v = await new Promise((res) => { let seen = 'existing'; r.onupgradeneeded = (e) => { seen = 'new ' + e.oldVersion; }; r.onsuccess = () => { r.result.close(); res(seen); }; });
-        eq(v, 'new 0', 'its own partition');
+        eq((await fromSrcdoc.databases()).map((d) => d.name), ['secret'], 'an about:srcdoc iframe is its parent\'s origin');
         eq((await indexedDB.databases()).map((d) => d.name + '@' + d.version), ['secret@4'], 'the page\'s own untouched');
-        throwsName(() => fromSrcdoc.open('secret'), 'SecurityError', 'an opaque srcdoc frame has none');
         "#,
     );
     let all = files_under(&dir.0);
-    assert!(all.iter().any(|p| p.contains("/partitions/https___evil.example-")), "the partition lives under the page's folder: {all:?}");
-    assert!(!all.iter().any(|p| p.starts_with("https___evil.example-")), "no top-level folder for the iframe's origin: {all:?}");
+    assert!(!all.iter().any(|p| p.contains("partitions") || p.starts_with("https___evil.example-")), "nothing of the iframe's origin: {all:?}");
     drop(f);
     // a worker of the page uses the page's storage
     let mut w = Page::new(Some(&storage), "https://a.example/");
@@ -1130,9 +1134,13 @@ fn names_aimed_at_the_disk_stay_hashed_in_their_folder() {
     for f in &files {
         let (folder, file) = f.split_once('/').unwrap();
         assert!(folder.starts_with("https___names.example-"), "{f}");
+        if file == ".lilyframe-origin" {
+            assert_eq!(std::fs::read_to_string(root.join(f)).unwrap(), "https://names.example", "the folder says whose it is");
+            continue;
+        }
         let stem = file.trim_end_matches(".lfidb").trim_end_matches(".lock");
         let hash = stem.split('-').next().unwrap();
-        assert!(hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()), "{f}");
+        assert!(hash.len() == 32 && hash.bytes().all(|b| b.is_ascii_hexdigit()), "{f}");
     }
 }
 
@@ -1279,4 +1287,555 @@ fn two_processes_on_one_folder() {
         db.close();
         "#,
     );
+}
+
+// ---- The independent audit's probes (2026-11-25), as assertions: E1 to E5, M1, M5, F3. ----
+
+/// The tests that load the process most, one at a time (others are small).
+static HEAVY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The native heap (Rust's allocations: the engine, the DOM's core; QuickJS has its own) counted per thread, in this
+/// test binary only: a test's world runs on its thread, so its peak is what that test made natively, whatever the
+/// other tests running beside it do.
+struct Counting;
+
+thread_local! {
+    static HEAP_NOW: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+    static HEAP_PEAK: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+}
+
+fn count(delta: isize) {
+    let _ = HEAP_NOW.try_with(|now| {
+        let n = now.get() + delta;
+        now.set(n);
+        let _ = HEAP_PEAK.try_with(|p| {
+            if n > p.get() {
+                p.set(n);
+            }
+        });
+    });
+}
+
+unsafe impl std::alloc::GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        let p = unsafe { std::alloc::System.alloc(layout) };
+        if !p.is_null() {
+            count(layout.size() as isize);
+        }
+        p
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        unsafe { std::alloc::System.dealloc(ptr, layout) };
+        count(-(layout.size() as isize));
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
+        let p = unsafe { std::alloc::System.realloc(ptr, layout, new_size) };
+        if !p.is_null() {
+            count(new_size as isize - layout.size() as isize);
+        }
+        p
+    }
+}
+
+#[global_allocator]
+static COUNTING: Counting = Counting;
+
+/// Starts a measure of this thread's native heap: its peak above where it is now comes back from `heap_peak_mb`.
+fn heap_mark() -> isize {
+    let now = HEAP_NOW.with(|n| n.get());
+    HEAP_PEAK.with(|p| p.set(now));
+    now
+}
+
+fn heap_peak_mb(mark: isize) -> isize {
+    (HEAP_PEAK.with(|p| p.get()) - mark) >> 20
+}
+
+/// One native operation of a page's world, as its DOM's script would send it (or a page that forges the bytes).
+fn native(p: &Page, op: u32, request: &[u8]) -> Vec<u8> {
+    let dom = unsafe { lilyjs_dom(p.js) } as *mut crate::dom::ffi::DomWorld;
+    unsafe { (*dom).idb.call_out(op, request).to_vec() }
+}
+
+fn id_of(r: &[u8]) -> f64 {
+    assert_eq!(r[0], 0, "{:?}", String::from_utf8_lossy(r));
+    f64::from_le_bytes(r[1..9].try_into().unwrap())
+}
+
+/// A (E1): a small value of views sharing one buffer, under a 1 MB quota: an index on it would be tens of megabytes.
+/// Refused as it is made (DataError: a key bigger than the store keeps; QuotaExceededError for a multiEntry index),
+/// the process does not grow, and a file crafted to hold it is refused at its opening, not rebuilt.
+#[test]
+fn audit_a_shared_views_cannot_make_a_huge_index() {
+    let _heavy = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = TempDir::new("audit-a");
+    let storage = dir.storage(1 << 20);
+    let before = heap_mark();
+    let mut p = Page::new(Some(&storage), "https://amp.example/");
+    p.check(
+        r#"
+        const db = await openDb('amp', 1, (db) => { const s = db.createObjectStore('s'); s.createIndex('byA', 'a'); s.createIndex('many', 'm', { multiEntry: true }); });
+        const buf = new ArrayBuffer(64 << 10);
+        new Uint8Array(buf).forEach((_, i, a) => { a[i] = i % 251; });
+        const views = [];
+        for (let i = 0; i < 400; i++) views.push(new Uint8Array(buf, i, (64 << 10) - 400));
+        let tx = db.transaction('s', 'readwrite');
+        await rejectsName(req(tx.objectStore('s').put({ a: views }, 1)), 'DataError', 'one key of 52 MB');
+        await rejectsName(req(tx.objectStore('s').put({ m: views }, 2)), 'QuotaExceededError', '400 keys of 130 KB each');
+        await done(tx);
+        const est = await navigator.storage.estimate();
+        ok(est.usage < est.quota, 'within the quota: ' + est.usage);
+        tx = db.transaction('s');
+        eq(await req(tx.objectStore('s').count()), 0, 'nothing stored');
+        db.close();
+        "#,
+    );
+    // (the audit measured 56 MB, 121 at its peak, before)
+    let grew = heap_peak_mb(before);
+    eprintln!("audit: native heap peak {grew} MB");
+    assert!(grew < 8, "the native heap grew {grew} MB for a 1 MB quota");
+    drop(p);
+    // the same value in a file made by hand (as another host or a hostile copy could leave it): refused at the opening
+    let mut v = crate::idb::value::tests::W::new();
+    v.tag(crate::idb::value::OBJECT).u32(1).str("a").tag(crate::idb::value::DENSE_ARRAY).u32(400);
+    v.tag(crate::idb::value::VIEW).tag(1).u32(0).u32(65000).tag(crate::idb::value::ARRAY_BUFFER).u32(65536);
+    v.0.extend((0..65536u32).map(|i| (i % 251) as u8));
+    for i in 1..400u32 {
+        v.tag(crate::idb::value::VIEW).tag(1).u32(i).u32(65000).tag(crate::idb::value::REFERENCE).u32(3);
+    }
+    use crate::idb::db::op;
+    use crate::idb::wire::Writer;
+    let name: Vec<u16> = "crafted".encode_utf16().collect();
+    let mut first = Writer::default();
+    first.u8(op::META).units(&name).f64(1.0);
+    first.u8(op::CREATE_STORE).u32(0).units(&"s".encode_utf16().collect::<Vec<_>>()).u8(0).u8(0);
+    first.u8(op::CREATE_INDEX).u32(0).u32(0).units(&"m".encode_utf16().collect::<Vec<_>>()).u8(1).units(&"a".encode_utf16().collect::<Vec<_>>()).u8(0).u8(1);
+    first.u8(op::PUT).u32(0).bytes(&crate::idb::key::number(1.0)).bytes(&v.0);
+    let mut bytes = crate::idb::journal::MAGIC.to_vec();
+    bytes.extend_from_slice(&crate::idb::journal::frame(&first.b).unwrap());
+    let folder = files_under(&dir.0).into_iter().find(|f| f.ends_with(".lilyframe-origin")).map(|f| dir.0.join(f).parent().unwrap().to_path_buf()).unwrap();
+    std::fs::write(crate::idb::journal::candidate(&folder, &name, 0), &bytes).unwrap();
+    let before = heap_mark();
+    let mut p = Page::new(Some(&storage), "https://amp.example/");
+    p.check("await rejectsName(openDb('crafted'), 'UnknownError', 'a file whose indexes pass its quota is refused at its opening');");
+    // (55 MB before, at each opening)
+    let grew = heap_peak_mb(before);
+    eprintln!("audit: native heap peak {grew} MB");
+    assert!(grew < 8, "the opening grew the native heap {grew} MB");
+}
+
+/// B (E1): a multiEntry index and a primary key of 20 000 characters: each entry copies the key, all are charged.
+#[test]
+fn audit_b_multientry_entries_are_charged_with_their_primary_key() {
+    let dir = TempDir::new("audit-b");
+    let mut p = Page::new(Some(&dir.storage(1 << 20)), "https://amp-b.example/");
+    p.check(
+        r#"
+        const db = await openDb('amp', 1, (db) => db.createObjectStore('s').createIndex('m', 'a', { multiEntry: true }));
+        const a = []; for (let i = 0; i < 2000; i++) a.push(i);
+        const tx = db.transaction('s', 'readwrite');
+        await rejectsName(req(tx.objectStore('s').put({ a }, 'k'.repeat(20000))), 'QuotaExceededError', '2000 entries of 20 KB');
+        eq(await req(tx.objectStore('s').put({ a }, 1)), 1, 'with a short key, it fits');
+        await done(tx);
+        const usage = (await navigator.storage.estimate()).usage;
+        ok(usage > 2000 * 18 && usage < 1 << 20, 'its entries counted: ' + usage);
+        db.close();
+        "#,
+    );
+}
+
+/// C2 (E1): through the native entry alone, 150 puts of 200 KB on one key in one transaction, quota 512 KB: each
+/// overwrites the last (the undo keeps the first original only, the redo the key), the process does not grow; 150 on
+/// as many keys are refused once the quota is full.
+#[test]
+fn audit_c2_one_transactions_logs_are_bounded() {
+    let _heavy = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
+    use crate::idb::wire::Writer;
+    let dir = TempDir::new("audit-c2");
+    let p = Page::new(Some(&dir.storage(512 << 10)), "https://logs2.example/");
+    let mut w = Writer::default();
+    w.text("logs").f64(1.0);
+    let conn = id_of(&native(&p, 2, &w.b));
+    let mut w = Writer::default();
+    w.f64(conn).f64(1.0);
+    let up = id_of(&native(&p, 4, &w.b));
+    let mut w = Writer::default();
+    w.f64(up).text("s").u8(0).u8(0);
+    assert_eq!(native(&p, 20, &w.b)[0], 0);
+    let mut w = Writer::default();
+    w.f64(up);
+    assert_eq!(native(&p, 12, &w.b)[0], 0, "upgrade committed");
+    let begin = |p: &Page| {
+        let mut w = Writer::default();
+        w.f64(conn).u8(1).u8(0).u32(1).u32(0);
+        let txn = id_of(&native(p, 10, &w.b));
+        let mut w = Writer::default();
+        w.f64(txn);
+        native(p, 11, &w.b);
+        txn
+    };
+    let mut value = vec![1u8, crate::idb::value::ARRAY_BUFFER];
+    value.extend_from_slice(&((200u32 << 10).to_le_bytes()));
+    value.extend(std::iter::repeat_n(7u8, 200 << 10));
+    let put = |p: &Page, txn: f64, k: f64| {
+        let mut w = Writer::default();
+        w.f64(txn).u32(0).bytes(&crate::idb::key::number(k)).bytes(&value).u8(0);
+        native(p, 31, &w.b)[0] == 0
+    };
+    let before = heap_mark();
+    let txn = begin(&p);
+    let accepted = (0..150).filter(|_| put(&p, txn, 1.0)).count();
+    let during = ();
+    let mut w = Writer::default();
+    w.f64(txn);
+    assert_eq!(native(&p, 12, &w.b)[0], 0, "committed");
+    assert_eq!(accepted, 150, "one record, overwritten");
+    // (81 MB before, 110 at its peak; one record of 200 KB now, and its first original)
+    let grew = heap_peak_mb(before);
+    eprintln!("audit: native heap peak {grew} MB");
+    assert!(grew < 4, "the native heap grew {grew} MB");
+    let _ = during;
+    let txn = begin(&p);
+    let accepted = (0..150).filter(|&i| put(&p, txn, 2.0 + i as f64)).count();
+    let mut w = Writer::default();
+    w.f64(txn);
+    native(&p, 13, &w.b);
+    assert!(accepted <= 2, "as many records as 512 KB holds, {accepted}");
+}
+
+/// D (E2): a record whose multiEntry array has 200 000 numbers, written again: one pass over the sorted keys, the
+/// process's lock held well under a second (what the audit measured: 3.6 s for 20 000 in debug, quadratic). Timed at
+/// the native entry (the time every world waits); the page's own cloning of the array is its own thread's.
+#[test]
+fn audit_d_rewriting_a_long_multientry_record_is_linear() {
+    let _heavy = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
+    use crate::idb::value;
+    use crate::idb::wire::Writer;
+    let p = Page::new(Some(&memory(256 << 20)), "https://quad.example/");
+    let mut w = Writer::default();
+    w.text("q").f64(1.0);
+    let conn = id_of(&native(&p, 2, &w.b));
+    let mut w = Writer::default();
+    w.f64(conn).f64(1.0);
+    let up = id_of(&native(&p, 4, &w.b));
+    let mut w = Writer::default();
+    w.f64(up).text("s").u8(0).u8(0);
+    assert_eq!(native(&p, 20, &w.b)[0], 0);
+    let mut w = Writer::default();
+    w.f64(up).u32(0).text("m").u8(1).text("a").u8(0).u8(1);
+    assert_eq!(native(&p, 23, &w.b)[0], 0);
+    let mut w = Writer::default();
+    w.f64(up);
+    assert_eq!(native(&p, 12, &w.b)[0], 0);
+    // { a: [n0, ..., n199999] }
+    let record = |first: f64| {
+        let mut v = value::tests::W::new();
+        v.tag(value::OBJECT).u32(1).str("a").tag(value::DENSE_ARRAY).u32(200_000);
+        v.tag(value::NUMBER).f64(first);
+        for i in 1..200_000 {
+            v.tag(value::NUMBER).f64(i as f64);
+        }
+        v.0
+    };
+    let put = |v: &[u8]| {
+        let mut w = Writer::default();
+        w.f64(conn).u8(1).u8(0).u32(1).u32(0);
+        let txn = id_of(&native(&p, 10, &w.b));
+        let mut w = Writer::default();
+        w.f64(txn);
+        native(&p, 11, &w.b);
+        let mut w = Writer::default();
+        w.f64(txn).u32(0).bytes(&crate::idb::key::number(1.0)).bytes(v).u8(0);
+        let t = std::time::Instant::now();
+        assert_eq!(native(&p, 31, &w.b)[0], 0);
+        let took = t.elapsed();
+        let mut w = Writer::default();
+        w.f64(txn);
+        assert_eq!(native(&p, 12, &w.b)[0], 0);
+        took
+    };
+    put(&record(0.0));
+    let took = put(&record(-1.0));
+    assert!(took < std::time::Duration::from_secs(if cfg!(debug_assertions) { 30 } else { 1 }), "the rewrite took {took:?}");
+    eprintln!("audit D: a 200 000-key multiEntry record rewritten in {took:?}");
+}
+
+/// The page's own forging of its requests' bytes (ArrayBuffer.prototype.slice, which the DOM's writer calls), as the
+/// audit's FORGE: here every OPEN gets a prefix of the page's choosing.
+const FORGE: &str = r#"
+  globalThis.__realSlice = ArrayBuffer.prototype.slice;
+  globalThis.__prefix = null;
+  ArrayBuffer.prototype.slice = function (a, b) {
+    const out = __realSlice.call(this, a, b);
+    if (!__prefix) return out;
+    const u = new Uint8Array(out);
+    const s = __prefix, h = s.length * 2;
+    const forged = new Uint8Array([h & 255, (h >> 8) & 255, (h >> 16) & 255, h >>> 24, ...Array.from(s, (c) => c.charCodeAt(0)), ...u]);
+    return __realSlice.call(forged.buffer, 0, forged.length);
+  };
+"#;
+
+/// E (E4): one quota for an origin, whatever its databases and whatever bytes the page forges: no request says where
+/// data goes.
+#[test]
+fn audit_e_an_origin_has_one_quota_whatever_its_requests_say() {
+    let dir = TempDir::new("audit-e");
+    let mut p = Page::new(Some(&dir.storage(1 << 20)), "https://top.example/");
+    p.eval(FORGE);
+    p.check(
+        r#"
+        // forged bytes before an open's request (the audit's way to choose a partition, before): read as another
+        // database's name or refused, never another place
+        for (const origin of ['https://p1.example', '', 'https://top.example']) {
+          __prefix = origin;
+          try { const d = await openDb('forged'); d.close(); } catch (e) {}
+          __prefix = null;
+        }
+        const stored = [];
+        for (let k = 1; k <= 4; k++) {
+          const db = await openDb('quota-' + k, 1, (db) => db.createObjectStore('s'));
+          const tx = db.transaction('s', 'readwrite');
+          tx.objectStore('s').put(new Uint8Array(900 << 10), 1);
+          try { await done(tx); stored.push(k); } catch (e) { stored.push('err ' + e.name); }
+          db.close();
+        }
+        eq(stored.filter((x) => typeof x === 'number').length, 1, 'one 900 KB value in a 1 MB quota: ' + JSON.stringify(stored));
+        const est = await navigator.storage.estimate();
+        ok(est.usage > 900 << 10 && est.usage <= est.quota, 'the usage says it: ' + est.usage);
+        "#,
+    );
+    let files = files_under(&dir.0);
+    let total: u64 = files.iter().map(|f| std::fs::metadata(dir.0.join(f)).unwrap().len()).sum();
+    assert!(total < (1 << 20) + (64 << 10), "{total} bytes on the disk");
+    assert!(files.iter().all(|f| f.starts_with("https___top.example-") && !f.contains("partitions")), "{files:?}");
+}
+
+/// F (E3): an address made of a million nested blob: prefixes, given by the host, or an address given twice (F3): no
+/// recursion, no storage (opaque), the process alive.
+#[test]
+fn audit_f_nested_blob_addresses_and_two_addresses() {
+    let mut p = Page::new(Some(&memory(1 << 20)), "https://top.example/");
+    let href = format!("{}https://top.example/", "blob:".repeat(1_000_000));
+    p.call("__lily_load", &format!(r#"{{"href":{}}}"#, json_str(&href)));
+    p.eval(HARNESS);
+    p.check("throwsName(() => indexedDB.open('x'), 'SecurityError', 'nested blobs: opaque');");
+    p.call("__lily_load", r#"{"href":"https://a.example/","href":"https://b.example/"}"#);
+    p.eval(HARNESS);
+    p.check("throwsName(() => indexedDB.open('x'), 'SecurityError', 'two addresses: none');");
+}
+
+/// G (M1): memory-only storage is the world's, or its application's: two applications of one process never share it.
+#[test]
+fn audit_g_memory_storage_is_per_world_or_application() {
+    {
+        let mut a = Page::new(Some(r#"{"memory":true}"#), "file:///C:/SiteA/index.html");
+        a.check("const db = await openDb('secrets', 1, (db) => db.createObjectStore('s').put('token of site A', 1)); db.close();");
+    }
+    let mut b = Page::new(Some(r#"{"memory":true}"#), "file:///D:/OtherApp/page.html");
+    b.check("eq(await indexedDB.databases(), [], 'another world sees none of it');");
+    {
+        let mut a = Page::new(Some(r#"{"memory":true,"app":"site-a"}"#), "file:///C:/SiteA/index.html");
+        a.check("const db = await openDb('secrets', 1, (db) => db.createObjectStore('s').put('token of site A', 1)); db.close();");
+    }
+    let mut a2 = Page::new(Some(r#"{"memory":true,"app":"site-a"}"#), "file:///C:/SiteA/other.html");
+    a2.check("eq((await indexedDB.databases()).map((d) => d.name), ['secrets'], 'the same application, another world: its memory');");
+    let mut c = Page::new(Some(r#"{"memory":true,"app":"site-c"}"#), "file:///C:/SiteC/index.html");
+    c.check("eq(await indexedDB.databases(), [], 'another application: none of it');");
+}
+
+/// H (E5): an iframe of another origin, with frameScripts, runs none of its scripts in the page's world: it reaches
+/// neither the page's storage, nor its document, nor its cookies.
+#[test]
+fn audit_h_a_cross_origin_iframe_runs_no_script_in_the_world() {
+    let dir = TempDir::new("audit-h");
+    let mut files = HashMap::new();
+    let frame = r#"<!doctype html><script>
+        window.ran = true; parent.leaked = parent.document.title + ' / ' + parent.document.cookie;
+        const r = parent.indexedDB.open('secret');
+        r.onsuccess = () => { const g = r.result.transaction('s').objectStore('s').get(1); g.onsuccess = () => { parent.leakedData = g.result; }; };
+        </script>"#;
+    files.insert("https://evil.example/frame.html".to_string(), frame.to_string());
+    let mut f = Page::with(Some(&dir.storage(8 << 20)), "https://a.example/", "<!doctype html><title>A's page</title><body></body>", files);
+    f.check(
+        r#"
+        document.cookie = 'session=A-cookie';
+        const db = await openDb('secret', 1, (db) => db.createObjectStore('s').put('A top-level data', 1));
+        db.close();
+        document.body.innerHTML = '<iframe src="https://evil.example/frame.html"></iframe>';
+        for (let i = 0; i < 50; i++) await tick();
+        eq([window.leaked, window.leakedData], [undefined, undefined], 'nothing reached the iframe');
+        const w = document.querySelector('iframe').contentWindow;
+        ok(!w || w.ran === undefined, 'its scripts did not run');
+        "#,
+    );
+}
+
+/// I (M5): a length that lies in the middle of a journal: the database is damaged (UnknownError), the file intact.
+#[test]
+fn audit_i_a_lying_length_damages_the_database_and_cuts_nothing() {
+    let dir = TempDir::new("audit-i");
+    let storage = dir.storage(8 << 20);
+    {
+        let mut p = Page::new(Some(&storage), "https://trunc.example/");
+        p.check(
+            "const db = await openDb('t', 1, (db) => db.createObjectStore('s'));
+             for (let i = 0; i < 5; i++) { const tx = db.transaction('s', 'readwrite'); tx.objectStore('s').put('v' + i, i); await done(tx); }
+             db.close();",
+        );
+    }
+    let file = files_under(&dir.0).into_iter().find(|f| f.ends_with(".lfidb")).map(|f| dir.0.join(f)).unwrap();
+    let mut b = std::fs::read(&file).unwrap();
+    let fr = crate::idb::journal::frames(&b).unwrap();
+    let second = fr.payloads[1].0 - crate::idb::journal::HEADER;
+    b[second..second + 4].copy_from_slice(&0x7FFF_FFF0u32.to_le_bytes());
+    std::fs::write(&file, &b).unwrap();
+    let mut p = Page::new(Some(&storage), "https://trunc.example/");
+    p.check("await rejectsName(openDb('t'), 'UnknownError', 'damaged');");
+    assert_eq!(std::fs::read(&file).unwrap(), b, "the file is left as it is");
+}
+
+/// J: the native entry with arbitrary requests (a page that forges its bytes): no panic, whatever they say.
+#[test]
+fn audit_j_forged_native_requests_never_panic() {
+    use crate::idb::wire::Writer;
+    let p = Page::new(Some(&memory(4 << 20)), "https://fuzz-native.example/");
+    let mut w = Writer::default();
+    w.text("fz").f64(1.0);
+    let conn = id_of(&native(&p, 2, &w.b));
+    let mut w = Writer::default();
+    w.f64(conn).f64(1.0);
+    let txn = id_of(&native(&p, 4, &w.b));
+    let mut w = Writer::default();
+    w.f64(txn).text("s").u8(0).u8(1);
+    native(&p, 20, &w.b);
+    let mut w = Writer::default();
+    w.f64(txn).u32(0).text("i").u8(1).text("a").u8(0).u8(1);
+    native(&p, 23, &w.b);
+    let keys: Vec<Vec<u8>> = vec![crate::idb::key::number(1.0), crate::idb::key::number(2.0), vec![0x30, 0x42, 0], vec![0x50, 0x10, 0x80, 0, 0, 0, 0, 0, 0, 0, 0], vec![0x40, 1, 7, 0]];
+    let mut seed: u64 = 0xA0761D6478BD642F;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let ops = [1u32, 2, 3, 4, 5, 7, 9, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 35, 36, 37];
+    let mut panics = 0;
+    for _ in 0..100_000 {
+        let op = ops[(next() % ops.len() as u64) as usize];
+        let mut w = Writer::default();
+        if next() % 4 == 0 {
+            for _ in 0..next() % 64 {
+                w.u8(next() as u8);
+            }
+        } else {
+            w.f64(if next() % 10 == 0 { (next() % 50) as f64 } else if next() % 2 == 0 { txn } else { conn });
+            for _ in 0..(next() % 8) {
+                match next() % 7 {
+                    0 => {
+                        w.u32((next() % 3) as u32);
+                    }
+                    1 => {
+                        let k = keys[(next() % keys.len() as u64) as usize].clone();
+                        w.bytes(&k);
+                    }
+                    2 => {
+                        let mut v = crate::idb::value::tests::W::new();
+                        v.tag(crate::idb::value::OBJECT).u32(1).str("a").tag(crate::idb::value::DENSE_ARRAY).u32(2);
+                        v.tag(crate::idb::value::NUMBER).f64((next() % 5) as f64).tag(crate::idb::value::STRING).str("x");
+                        let mut b = v.0;
+                        if next() % 3 == 0 {
+                            let i = (next() as usize) % b.len();
+                            b[i] = next() as u8;
+                        }
+                        w.bytes(&b);
+                    }
+                    3 => {
+                        w.u8((next() % 16) as u8);
+                    }
+                    4 => {
+                        w.text("s");
+                    }
+                    5 => {
+                        w.f64((next() % 4) as f64);
+                    }
+                    _ => {
+                        w.u32(next() as u32);
+                    }
+                }
+            }
+        }
+        let r = native(&p, op, &w.b);
+        if r.windows(18).any(|x| x == b"the storage failed") {
+            panics += 1;
+        }
+    }
+    assert_eq!(panics, 0);
+}
+
+/// L: a process holding a database is killed: its lock file stays (it is never removed), the next one opens.
+#[test]
+fn audit_l_a_killed_holder_leaves_no_stale_lock() {
+    let dir = TempDir::new("audit-l");
+    let exe = std::env::current_exe().unwrap();
+    let mut child = std::process::Command::new(exe)
+        .args(["--exact", "tests_idb::lock_holder_process", "--ignored", "--nocapture", "--test-threads=1"])
+        .env("LFIDB_HOLDER_DIR", &dir.0)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let marker = dir.0.join("holding");
+    for _ in 0..600 {
+        if marker.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(marker.exists(), "the other process did not start");
+    child.kill().unwrap();
+    let _ = child.wait();
+    assert!(files_under(&dir.0).iter().any(|f| f.ends_with(".lock")));
+    let mut p = Page::new(Some(&dir.storage(8 << 20)), "https://twoproc.example/");
+    p.check("const db = await openDb('shared'); ok((await req(db.transaction('s').objectStore('s').count())) >= 1, 'its records'); db.close();");
+}
+
+/// M3: on Unix, the store's folders are 0700 and its files 0600.
+#[cfg(unix)]
+#[test]
+fn unix_modes_keep_the_data_to_its_user() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("modes");
+    let mut p = Page::new(Some(&dir.storage(8 << 20)), "https://modes.example/");
+    p.check("const db = await openDb('m', 1, (db) => db.createObjectStore('s').put(1, 1)); db.close();");
+    for f in files_under(&dir.0) {
+        let path = dir.0.join(&f);
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600, "{f}");
+        assert_eq!(std::fs::metadata(path.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700, "{f}");
+    }
+}
+
+/// M2: each folder says whom it belongs to; a folder renamed to another origin's name (or a copy of another's data
+/// under it) is refused, not read.
+#[test]
+fn a_folder_renamed_to_another_origins_name_is_refused() {
+    let dir = TempDir::new("markers");
+    let storage = dir.storage(8 << 20);
+    {
+        let mut a = Page::new(Some(&storage), "https://a.example/");
+        a.check("const db = await openDb('secret', 1, (db) => db.createObjectStore('s').put('A data', 1)); db.close();");
+    }
+    std::fs::rename(dir.0.join(crate::idb::folder_name("https://a.example")), dir.0.join(crate::idb::folder_name("https://b.example"))).unwrap();
+    let mut b = Page::new(Some(&storage), "https://b.example/");
+    b.check(
+        r#"
+        await rejectsName(openDb('secret'), 'SecurityError', 'another origin\'s folder under this one\'s name');
+        await rejectsName(indexedDB.databases(), 'SecurityError', 'nor listed');
+        throwsName(() => indexedDB.deleteDatabase('secret'), 'SecurityError', 'nor deleted');
+        "#,
+    );
+    // a folder of this origin's name without its marker (another tool's, an older copy): refused too
+    std::fs::remove_file(dir.0.join(crate::idb::folder_name("https://b.example")).join(".lilyframe-origin")).unwrap();
+    let mut b2 = Page::new(Some(&storage), "https://b.example/");
+    b2.check("await rejectsName(openDb('secret'), 'SecurityError', 'a folder that says nothing of its owner');");
 }

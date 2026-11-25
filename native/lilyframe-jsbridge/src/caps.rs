@@ -18,7 +18,8 @@
 //! {"net": true}        granted whole (every origin); {"net": "*"} and {"net": ["*"]} too
 //! {"net": false}       not granted (as absent, or null)
 //! {"storage": {"app": "VsCompiled", "quota": 1073741824}}   IndexedDB in the application's data folder (src/idb:
-//!                      `storage_from`); {"dir": "<absolute folder>"}; {"memory": true}; a quota per origin
+//!                      `storage_from`); {"dir": "<absolute folder>"}; {"memory": true, "app": ...} (the process,
+//!                      shared by the application's worlds); {"memory": true} (the world's own); a quota per origin
 //!
 //! capability net https://marketplace.visualstudio.com https://*.vsassets.io idleTimeoutMs=60000
 //! capability net *

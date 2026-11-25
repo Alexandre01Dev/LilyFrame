@@ -12,6 +12,13 @@ use super::wire::{Reader, Writer};
 
 /// What a record costs against the quota besides its key and value.
 pub const RECORD_OVERHEAD: u64 = 32;
+/// What an index entry costs besides its bytes (index key and primary key).
+pub const ENTRY_OVERHEAD: u64 = 16;
+/// What an object store or an index costs besides its name and key path.
+pub const SCHEMA_OVERHEAD: u64 = 64;
+/// The object stores a database may have, and the indexes a store may have.
+pub const MAX_STORES: usize = 10_000;
+pub const MAX_INDEXES: usize = 1_000;
 /// 2^53: the key generator's limit.
 const GENERATOR_MAX: f64 = 9007199254740992.0;
 
@@ -42,7 +49,8 @@ pub struct Data {
     pub stores: Vec<Store>,
     pub next_store: u32,
     pub next_index: u32,
-    /// bytes counted against the quota (records' keys and values, and their overhead)
+    /// bytes counted against the quota: every store's and index's name and key path, every record's key and value,
+    /// every index entry, each with its overhead (`recount` makes it from scratch; tests check they agree)
     pub live: u64,
 }
 
@@ -151,6 +159,9 @@ impl KeyRange {
 
 pub fn read_key(r: &mut Reader) -> Result<Vec<u8>, IdbError> {
     let k = r.bytes()?;
+    if k.len() > key::MAX_KEY_BYTES {
+        return Err(IdbError::new("DataError", "the key is larger than the store keeps"));
+    }
     if !key::is_key(k) {
         return Err(IdbError::new("DataError", "malformed key"));
     }
@@ -281,8 +292,52 @@ pub fn read_key_path(r: &mut Reader) -> Result<KeyPath, IdbError> {
     })
 }
 
-fn record_cost(k: &[u8], v: &[u8]) -> u64 {
+pub fn record_cost(k: &[u8], v: &[u8]) -> u64 {
     k.len() as u64 + v.len() as u64 + RECORD_OVERHEAD
+}
+
+pub fn entry_cost(e: &[u8]) -> u64 {
+    e.len() as u64 + ENTRY_OVERHEAD
+}
+
+fn units_cost(u: &[u16]) -> u64 {
+    2 * u.len() as u64
+}
+
+fn key_path_cost(p: &KeyPath) -> u64 {
+    match p {
+        KeyPath::None => 0,
+        KeyPath::One(s) => units_cost(s),
+        KeyPath::List(l) => l.iter().map(|s| units_cost(s) + 8).sum(),
+    }
+}
+
+pub fn index_schema_cost(i: &Index) -> u64 {
+    SCHEMA_OVERHEAD + units_cost(&i.name) + key_path_cost(&i.key_path)
+}
+
+pub fn store_schema_cost(s: &Store) -> u64 {
+    SCHEMA_OVERHEAD + units_cost(&s.name) + key_path_cost(&s.key_path)
+}
+
+pub fn index_cost(i: &Index) -> u64 {
+    index_schema_cost(i) + i.entries.iter().map(|e| entry_cost(e)).sum::<u64>()
+}
+
+pub fn store_cost(s: &Store) -> u64 {
+    store_schema_cost(s) + s.records.iter().map(|(k, v)| record_cost(k, v)).sum::<u64>() + s.indexes.iter().map(index_cost).sum::<u64>()
+}
+
+/// How creating an index went.
+#[derive(Debug, PartialEq)]
+pub enum Populated {
+    Done,
+    /// a unique index met one key twice
+    Unique,
+    /// its entries would pass the quota
+    OverQuota,
+    /// a record gives a key bigger than the store keeps
+    TooLarge,
 }
 
 /// The cursor's directions.
@@ -327,54 +382,123 @@ impl Data {
             .ok_or_else(|| IdbError::new("InvalidStateError", "the object store has been deleted"))
     }
 
-    /// The index keys `value` gives `index` (none for a value that does not scan).
+    /// The index keys `value` gives `index`, sorted, each once (none for a value that does not scan): for values the
+    /// store already accepted (an old value, an undo), with no budget.
     fn keys_for(index: &Index, value: &[u8]) -> Vec<Vec<u8>> {
         match value::scan(value) {
-            Some(s) => value::index_keys(&s, &index.key_path, index.multi_entry),
+            Some(s) => value::index_keys_free(&s, &index.key_path, index.multi_entry),
             None => Vec::new(),
         }
     }
 
-    /// Sets (or removes) one record, keeping its store's indexes and the live size; the old value is returned. No
-    /// constraint is checked here.
-    pub fn set_record(&mut self, store: u32, k: &[u8], v: Option<Vec<u8>>) -> Option<Vec<u8>> {
-        let Some(at) = self.store_at(store) else { return None };
+    /// The bytes everything counted takes, from scratch (what `live` must equal).
+    pub fn recount(&self) -> u64 {
+        self.stores.iter().map(store_cost).sum()
+    }
+
+    /// Sets (or removes) one record, keeping its store's indexes and the live size; the old value is returned.
+    /// `keys`: the new value's keys for each index (sorted, each once), when the caller made them under its budget;
+    /// otherwise they are made here (a value the store accepted before). The entries change by one pass over the old
+    /// and the new keys, both sorted. No constraint is checked here.
+    pub fn set_record(&mut self, store: u32, k: &[u8], v: Option<Vec<u8>>, keys: Option<Vec<Vec<Vec<u8>>>>) -> Option<Vec<u8>> {
+        self.set_record_with(store, k, v, keys, None)
+    }
+
+    /// The same, the old record's keys given when the caller already made them (`old_keys`).
+    pub fn set_record_with(&mut self, store: u32, k: &[u8], v: Option<Vec<u8>>, keys: Option<Vec<Vec<Vec<u8>>>>, old_keys: Option<Vec<Vec<Vec<u8>>>>) -> Option<Vec<u8>> {
+        let at = self.store_at(store)?;
         let s = &mut self.stores[at];
+        let new_keys: Vec<Vec<Vec<u8>>> = match (&v, keys) {
+            (Some(_), Some(keys)) => keys,
+            (Some(v), None) => s.indexes.iter().map(|i| Self::keys_for(i, v)).collect(),
+            (None, _) => s.indexes.iter().map(|_| Vec::new()).collect(),
+        };
+        let mut live = self.live;
+        if let Some(v) = &v {
+            live += record_cost(k, v);
+        }
         let old = match v {
-            Some(v) => {
-                for index in &mut s.indexes {
-                    for ik in Self::keys_for(index, &v) {
-                        index.entries.insert(concat(&ik, k));
-                    }
-                }
-                self.live += record_cost(k, &v);
-                s.records.insert(k.to_vec(), v)
-            }
+            Some(v) => s.records.insert(k.to_vec(), v),
             None => s.records.remove(k),
         };
-        if let Some(old) = &old {
-            self.live = self.live.saturating_sub(record_cost(k, old));
-            let new = s.records.get(k);
-            for index in &mut s.indexes {
-                let keep: Vec<Vec<u8>> = new.map(|v| Self::keys_for(index, v)).unwrap_or_default();
-                for ik in Self::keys_for(index, old) {
-                    if !keep.contains(&ik) {
-                        index.entries.remove(&concat(&ik, k));
+        if let Some(o) = &old {
+            live = live.saturating_sub(record_cost(k, o));
+        }
+        let mut given_old = old_keys.map(|o| o.into_iter());
+        for (index, new) in s.indexes.iter_mut().zip(new_keys) {
+            let old_keys = match given_old.as_mut().and_then(|g| g.next()) {
+                Some(keys) if old.is_some() => keys,
+                _ => old.as_ref().map(|o| Self::keys_for(index, o)).unwrap_or_default(),
+            };
+            let (mut i, mut j) = (0, 0);
+            loop {
+                let order = match (old_keys.get(i), new.get(j)) {
+                    (Some(a), Some(b)) => a.cmp(b),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => break,
+                };
+                match order {
+                    std::cmp::Ordering::Less => {
+                        let e = concat(&old_keys[i], k);
+                        if index.entries.remove(&e) {
+                            live = live.saturating_sub(entry_cost(&e));
+                        }
+                        i += 1;
+                    }
+                    std::cmp::Ordering::Greater => {
+                        let e = concat(&new[j], k);
+                        let cost = entry_cost(&e);
+                        if index.entries.insert(e) {
+                            live += cost;
+                        }
+                        j += 1;
+                    }
+                    std::cmp::Ordering::Equal => {
+                        i += 1;
+                        j += 1;
                     }
                 }
             }
         }
+        self.live = live;
         old
     }
 
-    /// Whether putting `value` at `k` would break a unique index (another record has the same index key).
-    pub fn unique_conflict(&self, store: u32, k: &[u8], value: &[u8]) -> Result<bool, IdbError> {
+    /// The keys a new value would give each of a store's indexes, made under `budget` (bytes: what is left of the
+    /// quota), each key costing its bytes, the primary key's and an entry's overhead.
+    pub fn keys_under(&self, store: u32, k: &[u8], value: &[u8], budget: &mut u64) -> Result<Vec<Vec<Vec<u8>>>, IdbError> {
         let s = self.store(store)?;
-        let Some(scan) = value::scan(value) else { return Err(IdbError::new("DataError", "malformed value")) };
-        for index in s.indexes.iter().filter(|i| i.unique) {
-            for ik in value::index_keys(&scan, &index.key_path, index.multi_entry) {
+        let scan = value::scan(value).ok_or_else(|| IdbError::new("DataError", "malformed value"))?;
+        let extra = k.len() + ENTRY_OVERHEAD as usize;
+        s.indexes
+            .iter()
+            .map(|i| {
+                value::index_keys(&scan, &i.key_path, i.multi_entry, extra, budget).map_err(|e| match e {
+                    value::KeyError::TooLarge => IdbError::new("DataError", "an index key is larger than the store keeps"),
+                    value::KeyError::OverBudget => IdbError::new("QuotaExceededError", "the origin's storage quota is exceeded"),
+                })
+            })
+            .collect()
+    }
+
+    /// A record's index keys now, for each index (empty when there is no record), and what their entries cost (to be
+    /// freed when it is overwritten or removed).
+    pub fn old_keys(&self, store: u32, k: &[u8]) -> (Vec<Vec<Vec<u8>>>, u64) {
+        let Ok(s) = self.store(store) else { return (Vec::new(), 0) };
+        let Some(v) = s.records.get(k) else { return (s.indexes.iter().map(|_| Vec::new()).collect(), 0) };
+        let keys: Vec<Vec<Vec<u8>>> = s.indexes.iter().map(|i| Self::keys_for(i, v)).collect();
+        let cost = keys.iter().flatten().map(|ik| ik.len() as u64 + k.len() as u64 + ENTRY_OVERHEAD).sum();
+        (keys, cost)
+    }
+
+    /// Whether putting a value with these index keys at `k` would break a unique index (another record has the key).
+    pub fn unique_conflict(&self, store: u32, k: &[u8], keys: &[Vec<Vec<u8>>]) -> Result<bool, IdbError> {
+        let s = self.store(store)?;
+        for (index, keys) in s.indexes.iter().zip(keys).filter(|(i, _)| i.unique) {
+            for ik in keys {
                 let lo = Bound::Included(ik.clone());
-                let hi = Bound::Excluded(after_all(&ik));
+                let hi = Bound::Excluded(after_all(ik));
                 if let Some(e) = first_entry(&index.entries, lo.clone(), hi.clone()) {
                     let (_, pk) = split(e);
                     if pk != k || last_entry(&index.entries, lo, hi).map(|e| split(e).1) != Some(k) {
@@ -386,38 +510,50 @@ impl Data {
         Ok(false)
     }
 
-    /// Fills a new index from its store's records: false when a unique index meets the same key twice.
-    fn populate(s: &mut Store, at: usize) -> bool {
-        let mut ok = true;
+    /// Fills an index from its store's records, its entries charged against `budget`.
+    fn populate(s: &mut Store, at: usize, budget: &mut u64) -> Populated {
+        let mut outcome = Populated::Done;
         let (records, indexes) = (&s.records, &mut s.indexes);
         let index = &mut indexes[at];
         for (k, v) in records {
-            for ik in Self::keys_for(index, v) {
+            let Some(scan) = value::scan(v) else { continue };
+            let keys = match value::index_keys(&scan, &index.key_path, index.multi_entry, k.len() + ENTRY_OVERHEAD as usize, budget) {
+                Ok(keys) => keys,
+                Err(value::KeyError::OverBudget) => return Populated::OverQuota,
+                Err(value::KeyError::TooLarge) => return Populated::TooLarge,
+            };
+            for ik in keys {
                 if index.unique {
                     let lo = Bound::Included(ik.clone());
                     let hi = Bound::Excluded(after_all(&ik));
                     if first_entry(&index.entries, lo, hi).is_some() {
-                        ok = false;
+                        outcome = Populated::Unique;
                     }
                 }
                 index.entries.insert(concat(&ik, k));
             }
         }
-        ok
+        outcome
     }
 
     pub fn create_store(&mut self, id: u32, name: Vec<u16>, key_path: KeyPath, auto_increment: bool) {
         self.next_store = self.next_store.max(id + 1);
-        self.stores.push(Store { id, name, key_path, auto_increment, generator: 1.0, records: BTreeMap::new(), indexes: Vec::new() });
+        let s = Store { id, name, key_path, auto_increment, generator: 1.0, records: BTreeMap::new(), indexes: Vec::new() };
+        self.live += store_schema_cost(&s);
+        self.stores.push(s);
     }
 
-    /// A new index, filled: (its id, whether a unique constraint failed).
-    pub fn create_index(&mut self, store: u32, id: u32, name: Vec<u16>, key_path: KeyPath, unique: bool, multi_entry: bool) -> Result<bool, IdbError> {
+    /// A new index, filled from its store's records under `budget`; it is created whatever the outcome (an abort of
+    /// the upgrade removes it).
+    pub fn create_index(&mut self, store: u32, id: u32, name: Vec<u16>, key_path: KeyPath, unique: bool, multi_entry: bool, budget: &mut u64) -> Result<Populated, IdbError> {
         self.next_index = self.next_index.max(id + 1);
         let s = self.store_mut(store)?;
         s.indexes.push(Index { id, name, key_path, unique, multi_entry, entries: BTreeSet::new() });
         let at = s.indexes.len() - 1;
-        Ok(Self::populate(s, at))
+        let outcome = Self::populate(s, at, budget);
+        let cost = index_cost(&s.indexes[at]);
+        self.live += cost;
+        Ok(outcome)
     }
 
     pub fn index(&self, store: u32, id: u32) -> Result<&Index, IdbError> {
@@ -431,7 +567,7 @@ impl Data {
         let keys: Vec<Vec<u8>> = if sane(&lo, &hi) { s.records.range::<[u8], _>((as_ref(&lo), as_ref(&hi))).map(|(k, _)| k.clone()).collect() } else { Vec::new() };
         let mut removed = Vec::with_capacity(keys.len());
         for k in keys {
-            if let Some(v) = self.set_record(store, &k, None) {
+            if let Some(v) = self.set_record(store, &k, None, None) {
                 removed.push((k, v));
             }
         }
@@ -442,12 +578,12 @@ impl Data {
     pub fn clear(&mut self, store: u32) -> Result<(BTreeMap<Vec<u8>, Vec<u8>>, Vec<BTreeSet<Vec<u8>>>), IdbError> {
         let s = self.store_mut(store)?;
         let records = std::mem::take(&mut s.records);
-        let indexes = s.indexes.iter_mut().map(|i| std::mem::take(&mut i.entries)).collect();
-        let freed: u64 = records.iter().map(|(k, v)| record_cost(k, v)).sum();
+        let indexes: Vec<BTreeSet<Vec<u8>>> = s.indexes.iter_mut().map(|i| std::mem::take(&mut i.entries)).collect();
+        let freed: u64 = records.iter().map(|(k, v)| record_cost(k, v)).sum::<u64>()
+            + indexes.iter().flat_map(|e| e.iter()).map(|e| entry_cost(e)).sum::<u64>();
         self.live = self.live.saturating_sub(freed);
         Ok((records, indexes))
     }
-
     /// Possibly updates a store's key generator after a record was put with a number key: its previous value when it
     /// changed.
     pub fn bump_generator(&mut self, store: u32, k: &[u8]) -> Option<f64> {
@@ -479,17 +615,21 @@ impl Data {
     pub fn undo(&mut self, u: Undo) {
         match u {
             Undo::Record { store, key, old } => {
-                self.set_record(store, &key, old);
+                self.set_record(store, &key, old, None);
             }
             Undo::Clear { store, records, indexes } => {
-                if let Ok(s) = self.store_mut(store) {
-                    let cost: u64 = records.iter().map(|(k, v)| record_cost(k, v)).sum();
-                    let now: u64 = s.records.iter().map(|(k, v)| record_cost(k, v)).sum();
+                if let Some(at) = self.store_at(store) {
+                    let s = &mut self.stores[at];
+                    let costs = |r: &BTreeMap<Vec<u8>, Vec<u8>>, e: &mut dyn Iterator<Item = &BTreeSet<Vec<u8>>>| {
+                        r.iter().map(|(k, v)| record_cost(k, v)).sum::<u64>() + e.flat_map(|x| x.iter()).map(|x| entry_cost(x)).sum::<u64>()
+                    };
+                    let now = costs(&s.records, &mut s.indexes.iter().map(|i| &i.entries));
+                    let back = costs(&records, &mut indexes.iter());
                     s.records = records;
                     for (i, e) in s.indexes.iter_mut().zip(indexes) {
                         i.entries = e;
                     }
-                    self.live = self.live.saturating_sub(now) + cost;
+                    self.live = self.live.saturating_sub(now) + back;
                 }
             }
             Undo::Generator { store, old } => {
@@ -500,36 +640,44 @@ impl Data {
             Undo::CreateStore { store } => {
                 if let Some(at) = self.store_at(store) {
                     let s = self.stores.remove(at);
-                    let cost: u64 = s.records.iter().map(|(k, v)| record_cost(k, v)).sum();
-                    self.live = self.live.saturating_sub(cost);
+                    self.live = self.live.saturating_sub(store_cost(&s));
                 }
             }
             Undo::DeleteStore { store, at } => {
-                let cost: u64 = store.records.iter().map(|(k, v)| record_cost(k, v)).sum();
-                self.live += cost;
+                self.live += store_cost(&store);
                 self.stores.insert(at.min(self.stores.len()), store);
             }
             Undo::RenameStore { store, old } => {
-                if let Ok(s) = self.store_mut(store) {
+                if let Some(at) = self.store_at(store) {
+                    let s = &mut self.stores[at];
+                    self.live = self.live.saturating_sub(units_cost(&s.name)) + units_cost(&old);
                     s.name = old;
                 }
             }
             Undo::CreateIndex { store, index } => {
-                if let Ok(s) = self.store_mut(store) {
-                    s.indexes.retain(|i| i.id != index);
+                if let Some(at) = self.store_at(store) {
+                    let s = &mut self.stores[at];
+                    if let Some(i) = s.indexes.iter().position(|i| i.id == index) {
+                        let ix = s.indexes.remove(i);
+                        self.live = self.live.saturating_sub(index_cost(&ix));
+                    }
                 }
             }
             Undo::DeleteIndex { store, index, at } => {
-                if let Ok(s) = self.store_mut(store) {
+                if let Some(s_at) = self.store_at(store) {
+                    self.live += index_cost(&index);
+                    let s = &mut self.stores[s_at];
                     let at = at.min(s.indexes.len());
                     s.indexes.insert(at, index);
                 }
             }
             Undo::RenameIndex { store, index, old } => {
-                if let Ok(s) = self.store_mut(store)
-                    && let Some(i) = s.indexes.iter_mut().find(|i| i.id == index)
+                if let Some(at) = self.store_at(store)
+                    && let Some(i) = self.stores[at].indexes.iter_mut().find(|i| i.id == index)
                 {
+                    let (was, now) = (units_cost(&i.name), units_cost(&old));
                     i.name = old;
+                    self.live = self.live.saturating_sub(was) + now;
                 }
             }
             Undo::Version { old } => self.version = old,
@@ -760,7 +908,7 @@ impl Data {
                         let name = r.units()?;
                         let path = read_key_path(&mut r)?;
                         let auto = r.u8()? != 0;
-                        if id == u32::MAX || self.store_at(id).is_some() || self.stores.iter().any(|s| s.name == name) {
+                        if id == u32::MAX || self.stores.len() >= MAX_STORES || self.store_at(id).is_some() || self.stores.iter().any(|s| s.name == name) {
                             return Err(bad());
                         }
                         self.create_store(id, name, path, auto);
@@ -788,6 +936,9 @@ impl Data {
                         }
                         self.next_index = self.next_index.max(id + 1);
                         let s = self.store_mut(store).map_err(|_| bad())?;
+                        if s.indexes.len() >= MAX_INDEXES {
+                            return Err(bad());
+                        }
                         if s.indexes.iter().any(|i| i.id == id || i.name == name) {
                             return Err(bad());
                         }
@@ -866,15 +1017,31 @@ impl Data {
         Ok(())
     }
 
-    /// Fills every index from its store's records (after a replay). False: a unique index has a key twice (damaged).
-    pub fn rebuild_indexes(&mut self) -> bool {
-        let mut ok = true;
+    /// Fills every index from its store's records (after a replay), the whole database within `budget` (bytes: the
+    /// quota left to it): the schema and records first, then each entry as it is made, so that a small file cannot
+    /// make indexes of any size. Err: a unique index has a key twice, a key is too large (damaged), or the budget is
+    /// passed. `live` is exact after it.
+    pub fn rebuild_indexes(&mut self, budget: u64) -> Result<(), &'static str> {
         for s in &mut self.stores {
-            for at in 0..s.indexes.len() {
-                s.indexes[at].entries.clear();
-                ok &= Self::populate(s, at);
+            for i in &mut s.indexes {
+                i.entries.clear();
             }
         }
-        ok
+        let base = self.recount();
+        if base > budget {
+            return Err("the database is larger than its quota");
+        }
+        let mut left = budget - base;
+        for s in &mut self.stores {
+            for at in 0..s.indexes.len() {
+                match Self::populate(s, at, &mut left) {
+                    Populated::Done => {}
+                    Populated::Unique | Populated::TooLarge => return Err("the database's file is damaged"),
+                    Populated::OverQuota => return Err("the database is larger than its quota"),
+                }
+            }
+        }
+        self.live = self.recount();
+        Ok(())
     }
 }

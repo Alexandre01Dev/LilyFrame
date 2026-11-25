@@ -78,6 +78,15 @@
   // of an iframe just put in (no srcdoc; no src, an empty one or about:blank) fires its load event at once, before the
   // inserting script goes on (the HTML spec's iframe load event steps, as Edge does); any other page's load comes
   // later, after the timers already due (a navigation is never quicker than setTimeout 0 in a browser).
+  // Whether a page at `url` is of the origin of the document `owner` (every file: page one origin, as storage has it;
+  // an opaque one, data: among them, never).
+  function sameOriginRealm(url, owner) {
+    const origin = (u) => {
+      try { const x = new URL(u); return x.protocol === 'file:' ? 'file://' : x.origin; } catch { return 'null'; }
+    };
+    const mine = origin((documents.get(owner) || mainState()).url);
+    return mine !== 'null' && mine === origin(url);
+  }
   function loadFrame(iframe, initial = false) {
     const srcdoc = N.getAttr(iframe, 'srcdoc');
     const src = N.getAttr(iframe, 'src');
@@ -98,8 +107,11 @@
       const path = /\.(xml|svg|xhtml|xht)(\?|#|$)/i.exec(url);
       const source = url.startsWith('data:') ? (hostFetch(url, 'GET', new Headers(), null) || {}).bytes : undefined;
       const text = source ? new TextDecoderImpl().decode(source) : hostCall('script.load', sitePath(url));
-      // A page that is not there is still a document of its own (a browser's error page), in a realm of its own.
-      if (!path && frameScripts && newRealm) return loadRealm(iframe, url, typeof text === 'string' ? text : '');
+      // A page that is not there is still a document of its own (a browser's error page), in a realm of its own. Only a
+      // page of the parent's origin gets one: the realms of a world are not isolated from one another (parent, top,
+      // the native DOM, the world's storage and grants are shared), so another origin's page is shown without its
+      // scripts (a host runs such a page in a world of its own).
+      if (!path && frameScripts && newRealm && sameOriginRealm(url, owner)) return loadRealm(iframe, url, typeof text === 'string' ? text : '');
       if (typeof text !== 'string') doc = blankDocument(url);
       else if (path) {
         const type = { svg: 'image/svg+xml', xhtml: 'application/xhtml+xml', xht: 'application/xhtml+xml' }[path[1].toLowerCase()] || 'application/xml';
