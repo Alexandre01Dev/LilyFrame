@@ -155,6 +155,99 @@ fn image_data_is_read_and_written_within_bounds() {
     assert!(r[7] == "InvalidStateError" || r[7] == "skipped", "{}", r[7]);
 }
 
+/// WebIDL's `long` conversion (ToInt32): NaN and infinities 0, else truncated modulo 2^32.
+fn to_int32(v: f64) -> i64 {
+    if !v.is_finite() {
+        return 0;
+    }
+    let t = v.trunc().rem_euclid(4294967296.0);
+    (if t >= 2147483648.0 { t - 4294967296.0 } else { t }) as i64
+}
+
+/// HTML's putImageData on a 7x5 bitmap from a 4x3 image, written from the specification, as the reference.
+fn put_reference(dst: &mut [u8], img: &[u8], dx: f64, dy: f64, dirty: Option<[f64; 4]>) {
+    let (iw, ih, bw, bh) = (4i64, 3i64, 7i64, 5i64);
+    let (dx, dy) = (to_int32(dx), to_int32(dy));
+    let [mut x, mut y, mut w, mut h] = dirty.map_or([0, 0, iw, ih], |d| d.map(to_int32));
+    if w < 0 {
+        x += w;
+        w = -w;
+    }
+    if h < 0 {
+        y += h;
+        h = -h;
+    }
+    if x < 0 {
+        w += x;
+        x = 0;
+    }
+    if y < 0 {
+        h += y;
+        y = 0;
+    }
+    if x + w > iw {
+        w = iw - x;
+    }
+    if y + h > ih {
+        h = ih - y;
+    }
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    for sy in y..y + h {
+        for sx in x..x + w {
+            let (tx, ty) = (dx + sx, dy + sy);
+            if tx >= 0 && tx < bw && ty >= 0 && ty < bh {
+                let (d, s) = (((ty * bw + tx) * 4) as usize, ((sy * iw + sx) * 4) as usize);
+                dst[d..d + 4].copy_from_slice(&img[s..s + 4]);
+            }
+        }
+    }
+}
+
+#[test]
+fn put_image_data_matches_the_specifications_algorithm_seeded() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    let mut seed = 0x0050_7713_A6E5_u64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    // Values where the algorithm turns: edges, signs, overflow, what ToInt32 folds.
+    const PICKS: [f64; 22] = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, -1.0, -2.0, -3.0, -4.0, 7.0, 8.0, 1.5, -0.5, 2147483647.0, -2147483648.0,
+        4294967297.0, -4294967299.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e300];
+    let js = |v: f64| if v.is_nan() { "NaN".to_string() } else if v.is_infinite() { if v > 0.0 { "Infinity".into() } else { "-Infinity".into() } } else { format!("{v:?}") };
+    let img: Vec<u8> = (0..48).map(|i| (i * 5 + 3) as u8).collect();
+    let mut cases = Vec::new();
+    let mut expected = Vec::new();
+    for _ in 0..400 {
+        let pick = |n: u64| PICKS[(n % PICKS.len() as u64) as usize];
+        let (dx, dy) = (pick(next()), pick(next()));
+        let dirty = (next() % 3 != 0).then(|| [pick(next()), pick(next()), pick(next()), pick(next())]);
+        let mut dst = vec![0u8; 7 * 5 * 4];
+        put_reference(&mut dst, &img, dx, dy, dirty);
+        expected.push(dst.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(","));
+        cases.push(match dirty {
+            Some(d) => format!("[{},{},{},{},{},{}]", js(dx), js(dy), js(d[0]), js(d[1]), js(d[2]), js(d[3])),
+            None => format!("[{},{}]", js(dx), js(dy)),
+        });
+    }
+    let out = w.eval(&format!(
+        "var img = new ImageData(new Uint8ClampedArray([{}]), 4, 3); var c = document.createElement('canvas'); c.width = 7; c.height = 5;
+         var x = c.getContext('2d');
+         [{}].map((a) => {{ x.clearRect(0, 0, 7, 5); x.putImageData(img, ...a); return Array.from(x.getImageData(0, 0, 7, 5).data).join(','); }}).join('|')",
+        img.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(","),
+        cases.join(",")
+    ));
+    for (i, (got, want)) in out.split('|').zip(&expected).enumerate() {
+        assert_eq!(got, want, "case {i}: putImageData(img, {})", &cases[i][1..cases[i].len() - 1]);
+    }
+    assert_eq!(out.split('|').count(), expected.len());
+}
+
 #[test]
 fn an_image_of_another_origin_taints_the_canvas_it_is_drawn_into() {
     let w = World::new();
