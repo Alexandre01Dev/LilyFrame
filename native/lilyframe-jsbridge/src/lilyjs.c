@@ -65,6 +65,11 @@ struct lilyjs {
         struct payload_block *block; /* counted: functions still to read keep it too */
         const uint8_t *payload;
         size_t length;
+        /* Given from the host's sealed cache (lilyjs_give_cached): bound to its source, its length and keyed digest
+           (an evaluated source with the same hash but another digest is not given it). */
+        int bound;
+        size_t source_length;
+        uint8_t digest[16];
     } *bytecode;
     size_t bytecode_count, bytecode_capacity;
     uint32_t bytecode_hits;
@@ -349,19 +354,36 @@ static uint64_t bytecode_marker(const char *code, size_t length)
     return hash;
 }
 
+int lilyjs_source_digest(const char *code, size_t length, uint8_t *out);
+
 /* The bytecode the host gave for this source (or this marker), if any. (The code cache's files are not in this table:
-   each is run as the block its seal was checked on, never found by a hash another source may share.) */
+   each is run as the block its seal was checked on, never found by a hash another source may share.) An entry given
+   from the host's sealed cache is bound to its source: a source (not a marker: the host's) is given it only when its
+   length and keyed digest are that source's. */
 static const struct bytecode *find_bytecode(lilyjs *js, const char *code, size_t length, int module)
 {
     if (js->bytecode_count == 0)
         return NULL;
-    uint64_t hash = bytecode_marker(code, length);
-    if (hash == 0)
-        hash = fnv1a((const uint8_t *)code, length);
+    uint64_t marked = bytecode_marker(code, length);
+    uint64_t hash = marked ? marked : fnv1a((const uint8_t *)code, length);
+    uint8_t digest[16];
+    int digested = 0;
     for (size_t i = 0; i < js->bytecode_count; i++) {
         const struct bytecode *b = &js->bytecode[i];
-        if (b->hash == hash && ((b->flags & LILYJS_BYTECODE_MODULE) != 0) == (module != 0))
-            return b;
+        if (b->hash != hash || ((b->flags & LILYJS_BYTECODE_MODULE) != 0) != (module != 0))
+            continue;
+        if (b->bound && !marked) {
+            if (b->source_length != length)
+                continue;
+            if (!digested) {
+                if (!lilyjs_source_digest(code, length, digest))
+                    continue;
+                digested = 1;
+            }
+            if (memcmp(b->digest, digest, 16) != 0)
+                continue;
+        }
+        return b;
     }
     return NULL;
 }
@@ -1367,9 +1389,10 @@ LILYJS_API int lilyjs_compile(lilyjs *js, const char *code, size_t length, const
     return LILYJS_OK;
 }
 
-/* Keeps an envelope's payload (in block, one count given to the world) under its source's hash. */
-static int keep_bytecode(lilyjs *js, payload_block *block, const uint8_t *payload, size_t payload_length, uint32_t flags,
-                         uint64_t hash)
+/* Keeps an envelope's payload (in block, one count given to the world) under its source's hash; `bound` (with the
+   source's length and keyed digest) for one given from the host's sealed cache. */
+static int keep_entry(lilyjs *js, payload_block *block, const uint8_t *payload, size_t payload_length, uint32_t flags,
+                      uint64_t hash, int bound, size_t source_length, const uint8_t *digest)
 {
     for (size_t i = 0; i < js->bytecode_count; i++) {
         if (js->bytecode[i].hash == hash && js->bytecode[i].flags == flags) {
@@ -1377,6 +1400,10 @@ static int keep_bytecode(lilyjs *js, payload_block *block, const uint8_t *payloa
             js->bytecode[i].block = block;
             js->bytecode[i].payload = payload;
             js->bytecode[i].length = payload_length;
+            js->bytecode[i].bound = bound;
+            js->bytecode[i].source_length = source_length;
+            if (bound)
+                memcpy(js->bytecode[i].digest, digest, 16);
             return LILYJS_OK;
         }
     }
@@ -1390,8 +1417,17 @@ static int keep_bytecode(lilyjs *js, payload_block *block, const uint8_t *payloa
         js->bytecode = grown;
         js->bytecode_capacity = capacity;
     }
-    js->bytecode[js->bytecode_count++] = (struct bytecode){hash, flags, block, payload, payload_length};
+    struct bytecode entry = {hash, flags, block, payload, payload_length, bound, source_length, {0}};
+    if (bound)
+        memcpy(entry.digest, digest, 16);
+    js->bytecode[js->bytecode_count++] = entry;
     return LILYJS_OK;
+}
+
+static int keep_bytecode(lilyjs *js, payload_block *block, const uint8_t *payload, size_t payload_length, uint32_t flags,
+                         uint64_t hash)
+{
+    return keep_entry(js, block, payload, payload_length, flags, hash, 0, 0, NULL);
 }
 
 LILYJS_API int lilyjs_add_bytecode(lilyjs *js, const uint8_t *data, size_t length)
@@ -1501,6 +1537,74 @@ LILYJS_API int lilyjs_add_bytecode_file(lilyjs *js, const char *path)
     if (block == NULL)
         return LILYJS_BAD_BYTECODE;
     return keep_mapped(js, block, block->view_length);
+}
+
+/* ---- A host's build of its site's scripts, kept in the host's own sealed cache (code_cache.rs). ---- */
+
+int lilyjs_host_cache_file(const char *code, size_t length, int module, char *path, size_t capacity);
+
+/* Compiles a site's script from its source (as the host read it from the site) and keeps its envelope in the host's
+   sealed code cache, bound to that very source, this QuickJS and this build: the host's ahead-of-time build (C#
+   CompileSite), its bytecode the bridge's own compile, never the content's. */
+LILYJS_API int lilyjs_cache_script(lilyjs *js, const char *code, size_t length, const char *filename, int module)
+{
+    char path[1024];
+    if (lilyjs_host_cache_file(code, length, module, path, sizeof path) == 0) {
+        set_buffer(&js->error, &js->error_length, "no code cache", 13);
+        return LILYJS_EXCEPTION;
+    }
+    enter(js);
+    char *source = (char *)malloc(length + 1);
+    if (source == NULL) {
+        leave(js);
+        set_buffer(&js->error, &js->error_length, "out of memory", 13);
+        return LILYJS_EXCEPTION;
+    }
+    memcpy(source, code, length);
+    source[length] = 0;
+    int type = module ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL;
+    js->compiling = 1;
+    JSValue function = JS_Eval(js->ctx, source, length, filename ? filename : "<script>", type | JS_EVAL_FLAG_COMPILE_ONLY);
+    js->compiling = 0;
+    free(source);
+    if (JS_IsException(function)) {
+        take_exception(js);
+        leave(js);
+        return js->interrupted ? LILYJS_INTERRUPTED : LILYJS_EXCEPTION;
+    }
+    to_cache(js->ctx, code, length, function, module, path);
+    JS_FreeValue(js->ctx, function);
+    leave(js);
+    return LILYJS_OK;
+}
+
+/* Gives the world the envelope the host's build left in its sealed cache for this very source: mapped and kept open,
+   its seal checked on the pages the world reads (this QuickJS, this build, this kind, this source by its keyed digest),
+   then kept bound to the source. 1 given; 0 none (the source will be compiled); LILYJS_BAD_BYTECODE refused (the file
+   forgotten). */
+LILYJS_API int lilyjs_give_cached(lilyjs *js, const char *code, size_t length, int module)
+{
+    char path[1024];
+    if (lilyjs_host_cache_file(code, length, module, path, sizeof path) != 1)
+        return 0;
+    payload_block *block = map_block(path, 1);
+    if (block == NULL)
+        return 0;
+    size_t sealed = lilyjs_cache_check(path, code, length, module, (const uint8_t *)block->view, block->view_length);
+    const uint8_t *payload = NULL;
+    size_t payload_length = 0;
+    uint32_t flags = 0;
+    uint64_t hash = 0;
+    uint8_t digest[16];
+    if (sealed == 0 || !open_envelope((const uint8_t *)block->view, sealed, &payload, &payload_length, &flags, &hash)
+        || ((flags & LILYJS_BYTECODE_MODULE) != 0) != (module != 0) || hash != fnv1a((const uint8_t *)code, length)
+        || !lilyjs_source_digest(code, length, digest)) {
+        payload_release(block);
+        lilyjs_cache_forget(path);
+        return LILYJS_BAD_BYTECODE;
+    }
+    int r = keep_entry(js, block, payload, payload_length, flags, hash, 1, length, digest);
+    return r == LILYJS_OK ? 1 : r;
 }
 
 LILYJS_API int lilyjs_run_bytecode(lilyjs *js, const uint8_t *data, size_t length)

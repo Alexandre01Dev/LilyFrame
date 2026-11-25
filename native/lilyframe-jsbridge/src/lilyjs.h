@@ -111,6 +111,12 @@ LILYJS_API int lilyjs_add_bytecode(lilyjs *js, const uint8_t *data, size_t lengt
    functions not yet called read their bodies from it. */
 LILYJS_API int lilyjs_add_bytecode_file(lilyjs *js, const char *path);
 
+/* A host's build of a site's script: compiled from its source by the bridge, kept in the host's sealed code cache. */
+LILYJS_API int lilyjs_cache_script(lilyjs *js, const char *code, size_t length, const char *filename, int module);
+
+/* Gives the world what lilyjs_cache_script kept for this very source: 1 given, 0 none, LILYJS_BAD_BYTECODE refused. */
+LILYJS_API int lilyjs_give_cached(lilyjs *js, const char *code, size_t length, int module);
+
 /* Runs an envelope's script now (no source needed); lilyjs_text has its value as a string. */
 LILYJS_API int lilyjs_run_bytecode(lilyjs *js, const uint8_t *data, size_t length);
 

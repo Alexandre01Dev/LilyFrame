@@ -384,6 +384,55 @@ pub unsafe extern "C" fn lfjs_load_bytecode_file(js: *mut Lfjs, path: *const c_c
     unsafe { lilyjs_add_bytecode_file(js, path) }
 }
 
+#[cfg(not(feature = "v8"))]
+unsafe extern "C" {
+    fn lilyjs_cache_script(js: *mut Lfjs, code: *const c_char, length: usize, filename: *const c_char, module: c_int) -> c_int;
+    fn lilyjs_give_cached(js: *mut Lfjs, code: *const c_char, length: usize, module: c_int) -> c_int;
+}
+
+/// A host's ahead-of-time build of its site's script (C#'s `LilyScriptBytecode.CompileSite`): the bridge compiles `code`
+/// (the source as the host read it from the site) itself, and keeps its bytecode in the host's own sealed code cache
+/// (code_cache.rs: LilyFrame's protected folder, the file bound to that very source, this QuickJS and this build).
+/// Nothing the content gave is read: there is no bytecode to give here. `LFJS_OK`; `LFJS_EXCEPTION` (the source does
+/// not compile, its error in lfjs_error; or no cache); -1 where the engine has no such cache (V8).
+///
+/// # Safety
+/// `js` is a live world; `code` has `length` bytes; `filename` is null or NUL-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_cache_script(js: *mut Lfjs, code: *const c_char, length: usize, filename: *const c_char, module: c_int) -> c_int {
+    #[cfg(not(feature = "v8"))]
+    {
+        unsafe { lilyjs_cache_script(js, code, length, filename, module) }
+    }
+    #[cfg(feature = "v8")]
+    {
+        let _ = (js, code, length, filename, module);
+        -1
+    }
+}
+
+/// Gives the world the bytecode `lfjs_cache_script` kept for this very source, from the host's sealed cache: when a
+/// script of that source (or its marker) is evaluated, it runs instead. A host's own path, needing no capability: what
+/// it reads is the host's file, sealed with its key for this source, and the bytecode is bound to the source (another
+/// source with the same hash is not given it). A site's `.lily/bytecode` envelope stays the content's
+/// (`lfjs_load_bytecode_file`, `trusted-bytecode`). 1 given; 0 none (the source will be compiled); `LFJS_BAD_BYTECODE`
+/// refused (the file forgotten); -1 where the engine has no such cache (V8).
+///
+/// # Safety
+/// `js` is a live world; `code` has `length` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_give_cached_script(js: *mut Lfjs, code: *const c_char, length: usize, module: c_int) -> c_int {
+    #[cfg(not(feature = "v8"))]
+    {
+        unsafe { lilyjs_give_cached(js, code, length, module) }
+    }
+    #[cfg(feature = "v8")]
+    {
+        let _ = (js, code, length, module);
+        -1
+    }
+}
+
 /// Runs an envelope's script now, when the host trusts the content's bytecode (`trusted-bytecode`); -1 otherwise.
 ///
 /// # Safety
