@@ -24,6 +24,14 @@ pub(crate) fn past_budget() -> bool {
     NATIVE_DEADLINE.with(|d| d.get().is_some_and(|at| std::time::Instant::now() > at))
 }
 
+/// Every 4,096 steps of a long native walk (a serialisation, a deep copy, a parse, a tree's text or its elements),
+/// whether the scripts' budget has run out: the walk then stops, and dombind.c throws instead of answering (the audit's
+/// counter-check of 2026-11-25: only the selector queries looked at the budget).
+pub(crate) fn out_of_budget(steps: &mut u32) -> bool {
+    *steps = steps.wrapping_add(1);
+    *steps % 4096 == 0 && past_budget()
+}
+
 /// The scripts' budget from now, in milliseconds (0: none), as the engine set it at its entry point.
 pub fn set_native_budget(ms: u64) {
     NATIVE_DEADLINE.with(|d| d.set((ms > 0).then(|| std::time::Instant::now() + std::time::Duration::from_millis(ms))));
@@ -406,7 +414,11 @@ impl Dom {
             TEXT | CDATA | COMMENT | PROCESSING_INSTRUCTION => self.data(id).to_string(),
             ELEMENT | FRAGMENT => {
                 let mut text = String::new();
+                let mut steps = 0;
                 for d in self.descendants(id) {
+                    if out_of_budget(&mut steps) {
+                        break;
+                    }
                     if matches!(self.kind(d), TEXT | CDATA) {
                         text.push_str(self.data(d));
                     }
@@ -696,7 +708,11 @@ impl Dom {
         // What is left to copy: a node, the copy it goes in, the owner of its copy.
         let mut work: Vec<(Id, Id, Id)> = Vec::new();
         self.push_clone_children(id, copy, owner, &mut work);
+        let mut steps = 0;
         while let Some((source, parent, doc)) = work.pop() {
+            if out_of_budget(&mut steps) {
+                break;
+            }
             let c = self.clone_one(source, doc);
             self.insert(parent, c, NONE);
             self.push_clone_children(source, c, doc, &mut work);

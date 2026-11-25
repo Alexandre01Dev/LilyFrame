@@ -317,7 +317,11 @@ impl<'a> Builder<'a> {
     }
 
     fn run(&mut self) {
+        let mut steps = 0;
         while !self.done {
+            if super::out_of_budget(&mut steps) {
+                break;
+            }
             self.tok.allow_cdata = self.adjusted_current().is_some_and(|n| self.dom.node(n).ns != NS_HTML);
             let mut token = self.tok.next_token();
             if token == Token::Pause {

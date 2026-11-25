@@ -2331,3 +2331,34 @@ fn match_media_reads_math_as_the_compiler_does() {
     assert_eq!(w.eval(&format!("matchMedia('(min-width: {})').matches", nested(100))), "false");
     assert_eq!(w.eval("const n = 100000; matchMedia('(min-width: ' + 'calc('.repeat(n) + '1px' + ')'.repeat(n) + ')').matches"), "false");
 }
+
+#[test]
+fn a_long_native_walk_stops_at_the_scripts_budget() {
+    // The audit's counter-check of 2026-11-25: of the native operations only the selector queries looked at the scripts'
+    // budget. A tree's text, its serialisations, a deep copy, its elements and a parse walk all of it: on a tree of a
+    // quarter of a million nodes each stops past the budget (1 ms here) and the script is stopped, instead of running on.
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    // A quarter of a million nodes, built by copies (each one native; 30 s for them).
+    unsafe { lfjs_set_budget(w.js, 30_000) };
+    w.eval("globalThis.big = document.createElement('div'); big.innerHTML = '<p>x</p>'; for (let i = 0; i < 17; i++) big.appendChild(big.cloneNode(true)); document.body.appendChild(big); big.getElementsByTagName('p').length");
+    let html = w.eval("big.innerHTML.length > 1000 ? 'ok' : 'small'");
+    assert_eq!(html, "ok");
+    unsafe { lfjs_set_budget(w.js, 1) };
+    for code in [
+        "big.textContent.length",
+        "big.innerHTML.length",
+        "big.outerHTML.length",
+        "big.cloneNode(true) ? 1 : 0",
+        "big.getElementsByTagName('p').length",
+        "document.createElement('div').innerHTML = '<b>x</b>'.repeat(2000000)",
+    ] {
+        let t = std::time::Instant::now();
+        let status = unsafe { lfjs_eval(w.js, code.as_ptr().cast(), code.len(), c"walk.js".as_ptr(), 0) };
+        assert_ne!(status, LFJS_OK, "{code}: ran to its end ({})", w.text());
+        assert!(t.elapsed() < std::time::Duration::from_secs(3), "{code}: {:?}", t.elapsed());
+    }
+    unsafe { lfjs_set_budget(w.js, 2000) };
+    assert_eq!(w.eval("1 + 1"), "2");
+}

@@ -131,7 +131,11 @@ FN(string)
 {
     (void)this_val;
     size_t n = 0;
-    const char *p = lfdom_string(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1), &n);
+    uint32_t which = u(ctx, argc, argv, 1);
+    const char *p = lfdom_string(W, u(ctx, argc, argv, 0), which, &n);
+    /* A tree's text and serialisations walk it: stopped at the budget (dom/mod.rs, out_of_budget). */
+    if (which >= 4 && which <= 6)
+        STOPPED_AT_BUDGET();
     return JS_NewStringLen(ctx, p, n);
 }
 
@@ -325,7 +329,13 @@ FN(create_doctype)
 
 FN(insert) { (void)this_val; lfdom_insert(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1), u(ctx, argc, argv, 2)); return JS_UNDEFINED; }
 FN(remove) { (void)this_val; lfdom_remove(W, u(ctx, argc, argv, 0)); return JS_UNDEFINED; }
-FN(clone) { (void)this_val; return JS_NewUint32(ctx, lfdom_clone(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1), u(ctx, argc, argv, 2))); }
+FN(clone)
+{
+    (void)this_val;
+    uint32_t copy = lfdom_clone(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1), u(ctx, argc, argv, 2));
+    STOPPED_AT_BUDGET();
+    return JS_NewUint32(ctx, copy);
+}
 FN(adopt) { (void)this_val; lfdom_adopt(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1)); return JS_UNDEFINED; }
 
 FN(parse_fragment)
@@ -336,6 +346,7 @@ FN(parse_fragment)
         return JS_EXCEPTION;
     uint32_t id = lfdom_parse_fragment(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1), html.p, html.n, u(ctx, argc, argv, 3));
     sfree(ctx, &html);
+    STOPPED_AT_BUDGET();
     return JS_NewUint32(ctx, id);
 }
 
@@ -383,6 +394,7 @@ FN(parse_document)
         return JS_EXCEPTION;
     uint32_t q = lfdom_parse_document(W, u(ctx, argc, argv, 0), html.p, html.n, u(ctx, argc, argv, 2));
     sfree(ctx, &html);
+    STOPPED_AT_BUDGET();
     return JS_NewUint32(ctx, q);
 }
 
@@ -432,6 +444,7 @@ FN(elements)
     size_t n = 0;
     const uint32_t *ids = lfdom_elements(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1), arg.p, arg.n, &n);
     sfree(ctx, &arg);
+    STOPPED_AT_BUDGET();
     JSValue array = JS_NewArray(ctx);
     for (size_t i = 0; i < n; i++)
         JS_SetPropertyUint32(ctx, array, (uint32_t)i, JS_NewUint32(ctx, ids[i]));

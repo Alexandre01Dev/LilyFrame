@@ -592,7 +592,11 @@ pub unsafe extern "C" fn lfdom_elements(w: *mut DomWorld, root: u32, how: u32, a
     let classes: Vec<&str> = arg.split_ascii_whitespace().collect();
     let mut ids = Vec::new();
     if valid(w, root) {
+        let mut steps = 0;
         for id in dom.descendants(root) {
+            if super::out_of_budget(&mut steps) {
+                break;
+            }
             if dom.kind(id) != ELEMENT {
                 continue;
             }

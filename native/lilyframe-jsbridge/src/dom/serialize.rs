@@ -39,7 +39,11 @@ impl Dom {
             End(String),
         }
         let mut steps = vec![Step::Node(id, parent)];
+        let mut walked = 0;
         while let Some(step) = steps.pop() {
+            if super::out_of_budget(&mut walked) {
+                break;
+            }
             match step {
                 Step::End(tag) => {
                     out.push_str("</");
