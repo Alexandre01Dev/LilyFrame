@@ -240,6 +240,12 @@ impl MathFont {
         cache.lock().unwrap().entry(key).or_insert(font).clone()
     }
 
+    /// A font's MATH table from its bytes (a collection's face `face`), not cached; None without one or for data it
+    /// cannot read (the C# `LilyMathFont.FromData`).
+    pub fn from_data(data: Vec<u8>, face: usize) -> Option<Arc<MathFont>> {
+        MathFont::parse(data, face).map(Arc::new)
+    }
+
     /// A MATH constant, in font units (the two percentages and the degree's raise as percents).
     pub fn get(&self, constant: MathConstant) -> i16 {
         self.constants[constant as usize]

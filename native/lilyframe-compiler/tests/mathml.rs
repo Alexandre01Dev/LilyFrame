@@ -267,3 +267,86 @@ fn a_radical_over_a_tall_base_is_assembled() {
     assert_eq!(page.tree[top.children[0]].text.as_deref(), Some("\u{101208}"));
     assert_eq!(page.tree[sign].math.as_ref().map(|m| m.kind), Some(UiMathKind::Surd));
 }
+
+// Security (rule 6b of LILYFRAME_STATUS.md): a font's MATH table is untrusted data (a page can give math its own font).
+
+/// Cambria Math's bytes, its parenthesis extender's record (glyph 1736, connectors 2500, full advance 2501, extender)
+/// given another full advance.
+fn cambria_with_paren_extender(full: u16) -> Option<Vec<u8>> {
+    let mut data = std::fs::read(CAMBRIA).ok()?;
+    let record = [0x06, 0xC8, 0x09, 0xC4, 0x09, 0xC4, 0x09, 0xC5, 0x00, 0x01];
+    let at = data.windows(record.len()).position(|w| w == record)?;
+    data[at + 6..at + 8].copy_from_slice(&full.to_be_bytes());
+    Some(data)
+}
+
+fn with_font_data(data: Vec<u8>) -> CompileOptions {
+    let font = MathFont::from_data(data, 1);
+    CompileOptions {
+        best_effort: true,
+        math_font: Some(Rc::new(move |face: &str| if face == "cambria math" { font.clone() } else { None })),
+        text_width: Some(Rc::new(|_: &str, size: f64, text: &str| Some(text.chars().count() as f64 * size / 2.0))),
+        ..CompileOptions::default()
+    }
+}
+
+#[test]
+fn an_extender_barely_longer_than_the_overlap_stops_at_the_glyph_cap() {
+    // A unit past minConnectorOverlap: Blink would repeat it tens of thousands of times; here it stops at 1024 glyphs.
+    let Some(data) = cambria_with_paren_extender(201) else { return };
+    let page = compile(&fenced_column("(", ")", 8), with_font_data(data));
+    let open = id(&page, "open");
+    let glyphs = page.tree[open].children.len();
+    assert!(glyphs > 100 && glyphs <= 1024, "{glyphs} glyphs");
+}
+
+#[test]
+fn an_extender_no_longer_than_the_overlap_is_refused() {
+    // Nothing left of it once overlapped: Blink refuses the assembly, the largest variant is taken.
+    let Some(data) = cambria_with_paren_extender(200) else { return };
+    let page = compile(&fenced_column("(", ")", 8), with_font_data(data));
+    assert_eq!(page.tree[id(&page, "open")].children.len(), 1);
+}
+
+/// The same pseudo-random numbers as the C# test (xorshift32).
+fn xorshift(state: &mut u32) -> u32 {
+    *state ^= *state << 13;
+    *state ^= *state >> 17;
+    *state ^= *state << 5;
+    *state
+}
+
+#[test]
+fn hostile_math_tables_do_not_break_the_compiler() {
+    let Ok(cambria) = std::fs::read(CAMBRIA) else { return };
+    // Face 1's MATH table: where its bytes are.
+    let be32 = |at: usize| u32::from_be_bytes(cambria[at..at + 4].try_into().unwrap()) as usize;
+    let face = be32(12 + 4);
+    let tables = u16::from_be_bytes([cambria[face + 4], cambria[face + 5]]) as usize;
+    let record = (0..tables).map(|i| face + 12 + 16 * i).find(|&r| &cambria[r..r + 4] == b"MATH").expect("a MATH table");
+    let (math, length) = (be32(record + 8), be32(record + 12));
+    let cells: String = (1..=8).map(|n| format!("<mtr><mtd><mn>{n}</mn></mtd></mtr>")).collect();
+    let page = formula(&format!(
+        "<mrow><mo>(</mo><mtable>{cells}</mtable><mo>)</mo></mrow><msqrt><mtable>{cells}</mtable></msqrt><mover>{ROW}<mo>→</mo></mover>\
+         <munder>{ROW}<mo>⏟</mo></munder><mstyle displaystyle=\"true\"><munderover><mo>∑</mo><mi>i</mi><mi>n</mi></munderover></mstyle>"
+    ));
+    let mut state = 0x6C69_6C79u32;
+    for round in 0..48 {
+        let mut data = cambria.clone();
+        for _ in 0..24 {
+            let at = math + xorshift(&mut state) as usize % length;
+            data[at] = xorshift(&mut state) as u8;
+        }
+        // One round in four, the file cut inside its MATH table.
+        if round % 4 == 3 {
+            data.truncate(math + xorshift(&mut state) as usize % length);
+        }
+        let compiled = compile(&page, with_font_data(data));
+        for node in &compiled.tree.nodes {
+            assert!(node.children.len() <= 1024, "round {round}: a node of {} children", node.children.len());
+            if let Some(math) = node.math.as_deref() {
+                assert!(math.parameters().iter().all(|p| !p.is_nan()), "round {round}: {math:?}");
+            }
+        }
+    }
+}

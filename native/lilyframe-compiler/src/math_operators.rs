@@ -62,7 +62,7 @@ pub fn stretchy_fence(text: &str, form: OperatorForm) -> bool {
 }
 
 /// The code points Blink stretches along the inline axis (character.cc `kStretchyOperatorWithInlineAxis`, a subset of
-/// MathML Core's list; U+1EEF0 and U+1EEF1 too), sorted.
+/// MathML Core's list; U+1EEF0 and U+1EEF1 too), sorted: third_party/blink/renderer/platform/text/character.cc @158.0.8127.100.
 const INLINE_AXIS: &[u32] = &[
     0x003D, 0x005E, 0x005F, 0x007E, 0x00AF, 0x02C6, 0x02C7, 0x02C9, 0x02CD, 0x02DC, 0x02F7, 0x0302, 0x0332, 0x203E, 0x20D0,
     0x20D1, 0x20D6, 0x20D7, 0x20E1, 0x2190, 0x2192, 0x2194, 0x2198, 0x2199, 0x219C, 0x219D, 0x219E, 0x21A0, 0x21A2, 0x21A3,
@@ -74,7 +74,8 @@ const INLINE_AXIS: &[u32] = &[
     0xFE36, 0xFE37, 0xFE38,
 ];
 
-/// The inline-axis operators of Blink's dictionary category A (infix, stretchy: arrows), sorted.
+/// The inline-axis operators of Blink's dictionary category A (infix, stretchy: arrows), sorted, read off its compact
+/// table (third_party/blink/renderer/platform/text/mathml_operator_dictionary.cc @158.0.8127.100).
 const INFIX_STRETCHY: &[u32] = &[
     0x2190, 0x2192, 0x2194, 0x219C, 0x219D, 0x219E, 0x21A0, 0x21A2, 0x21A3, 0x21A4, 0x21A6, 0x21A9, 0x21AA, 0x21AB, 0x21AC,
     0x21AD, 0x21B4, 0x21B9, 0x21BC, 0x21BD, 0x21C0, 0x21C1, 0x21C4, 0x21C6, 0x21C7, 0x21C9, 0x21CB, 0x21CC, 0x21D0, 0x21D2,
@@ -96,7 +97,8 @@ pub fn inline_axis(c: u32) -> bool {
 
 /// Whether an operator of the inline axis has the stretchy property in a form by Blink's dictionary (categories A and
 /// I; ^ and _ infix are categories C and K), its form's entry or, a form not given, the first of infix, postfix and
-/// prefix that has one (`ComputeDictionaryCategory`).
+/// prefix that has one (`ComputeDictionaryCategory`, core/mathml/mathml_operator_element.cc, read on Chromium's main: not
+/// in the reference clone).
 pub fn inline_stretchy(c: u32, form: OperatorForm, explicit: bool) -> bool {
     let entry = |form: OperatorForm| match form {
         OperatorForm::Infix if INFIX_STRETCHY.binary_search(&c).is_ok() => Some(true),

@@ -318,8 +318,12 @@ fn char_of(c: u32) -> String {
     char::from_u32(c).map(String::from).unwrap_or_default()
 }
 
-/// Blink's cap on an assembly's glyphs (HarfBuzzRunGlyphData::kMaxGlyphs): repetitions beyond it are dropped.
-const MAX_ASSEMBLY_GLYPHS: u32 = 1 << 15;
+/// The most glyphs an assembly has: repetitions beyond it are dropped, as Blink drops them past
+/// `HarfBuzzRunGlyphData::kMaxGlyphs` (1 << 15, platform/fonts/shaping/glyph_data.h @158.0.8127.100). Lower here,
+/// each glyph being a node of the page: a font's MATH table is untrusted data, and an extender a unit tall would
+/// otherwise make a page of tens of thousands of nodes per operator; real fonts' extenders, half an em or more, reach
+/// hundreds of ems first.
+const MAX_ASSEMBLY_GLYPHS: u32 = 1024;
 
 /// A glyph stretched to a size (MathML Core §5.3, as Blink's StretchyOperatorShaper): its first glyph's text and its
 /// token (ink box, italic correction, top accent attachment, raise), whether it is not the character's own glyph, and
@@ -347,7 +351,7 @@ pub(crate) struct StretchedPart {
 /// StretchyOperatorShaper::Shape): the first of the character's own glyph and its variants whose ink reaches the size;
 /// else its assembly when it has a valid one (§5.3.1); else its largest variant. Its text is the character, or the
 /// glyph's code point (U+100000 + glyph: the engine draws the glyph, the hosts measure it); its box its ink, centred on
-/// the math axis when it is symmetric (the glyph raised by the token's sixth parameter).
+/// the math axis when it is symmetric (the glyph raised by the token's sixth parameter). As Blink: third_party/blink/renderer/platform/fonts/shaping/stretchy_operator_shaper.cc @158.0.8127.100.
 #[allow(clippy::too_many_arguments)]
 fn stretch(font: &MathFont, k: f64, codepoint: u32, target: f64, center: bool, axis: f64, kind: UiMathKind, inline: bool) -> Stretched {
     let own = font.glyph(codepoint);
@@ -393,7 +397,8 @@ fn stretch(font: &MathFont, k: f64, codepoint: u32, target: f64, center: bool, a
 /// fewest repetitions of its extenders that reach the size, then the overlap between parts that makes it that size, at
 /// least minConnectorOverlap and at most what its connectors allow; its parts placed one after the other, bottom to top
 /// or left to right. Its box is its glyphs' ink, centred on the math axis when `center`; its italic correction the
-/// assembly's. None for an assembly Blink refuses (no extender, connectors shorter than the least overlap).
+/// assembly's. None for an assembly Blink refuses (no extender, connectors shorter than the least overlap). As Blink:
+/// third_party/blink/renderer/platform/fonts/shaping/stretchy_operator_shaper.cc @158.0.8127.100, GetAssemblyParameters.
 #[allow(clippy::too_many_arguments)]
 fn assemble(font: &MathFont, k: f64, assembly: &GlyphAssembly, target: f64, center: bool, axis: f64, kind: UiMathKind, inline: bool) -> Option<Stretched> {
     let px = |units: i32| (units as f64 * k) as f32;
@@ -698,7 +703,7 @@ impl Compilation {
                 } else {
                     let largeop = core.as_deref().is_some_and(ops::large_op);
                     // A base stretched along the inline axis keeps its scripts as a stretch stack (MathML Core §3.4.2.1,
-                    // Blink's GetUnderOverVerticalParameters): limits, of the StretchStack constants.
+                    // Blink's GetUnderOverVerticalParameters): limits, of the StretchStack constants (third_party/blink/renderer/core/layout/mathml/math_under_over_layout_algorithm.cc @158.0.8127.100).
                     let stretched = !largeop && self.inline_stretchy(&kids, in_flow[0]).is_some();
                     let limits = largeop || stretched;
                     let accent = tag != "munder" && attribute_is(&self.dom, element, "accent", "true");
@@ -942,7 +947,7 @@ impl Compilation {
 
     /// MathML Core §3.4.2, as Blink lays out under and over scripts: the children that are operators stretchy along the
     /// inline axis stretch to the widest of the others' boxes (their margins left out), or to nothing when all of them
-    /// stretch; all are left as they are when a width is not known here.
+    /// stretch; all are left as they are when a width is not known here. As Blink: third_party/blink/renderer/core/layout/mathml/math_under_over_layout_algorithm.cc @158.0.8127.100.
     fn stretch_inline(&mut self, kids: &[ElementId], built: &[NodeId], in_flow: &[usize]) {
         let stretchy: Vec<(usize, u32, String)> =
             in_flow.iter().filter_map(|&i| self.inline_stretchy(kids, i).map(|(codepoint, text)| (i, codepoint, text))).collect();
