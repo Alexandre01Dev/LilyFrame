@@ -94,9 +94,9 @@ pub(crate) trait LayoutSource {
     fn multicol(&self, _node: u32) -> Option<&crate::flex::Multicol> {
         None
     }
-    /// Whether a box paints something of its own (a background, an outline, a transformation) that the columns
-    /// would have to paint in each of its fragments, which the display list cannot yet: they keep it whole (document
-    /// ABI 44, step 2a; `FlexTree::set_unbreakable`).
+    /// Whether a box paints something the columns would have to paint in each of its fragments, which the display
+    /// list cannot yet (an outline, a transformation): they keep it whole (document ABI 44, steps 2a and 2c;
+    /// `FlexTree::set_unbreakable`). A background and a border are drawn in each fragment (`Workspace::box_fragments`).
     fn unbreakable(&self, _node: u32) -> bool {
         false
     }
@@ -661,6 +661,9 @@ pub(crate) struct Workspace {
     /// children, in their order): where the painter draws their rules.
     column_rows: Vec<multicol::ColumnRows>,
     row_boxes: Vec<[f64; 3]>,
+    /// The boxes the columns placed over several columns (`multicol::BoxFragments`, era-scoped, by their placed
+    /// record's children, in their order): where the painter draws each fragment's background and border (step 2c).
+    box_fragments: Vec<multicol::BoxFragments>,
     /// Containers whose children the last pass walked for a content size (test instrumentation).
     #[cfg(test)]
     content_walks: usize,
@@ -713,6 +716,7 @@ impl Workspace {
         self.column_shifts.clear();
         self.column_rows.clear();
         self.row_boxes.clear();
+        self.box_fragments.clear();
         let kept = self.compact_measures();
         for slots in &mut self.sources {
             let (measures, measure_count) = if kept {
@@ -790,6 +794,13 @@ impl Workspace {
         let lines = self.column_lines.get(at).filter(|lines| lines.children == children)?;
         let shifts = self.column_shifts.get(lines.start as usize..(lines.start + lines.count) as usize)?;
         Some((lines.frame, shifts))
+    }
+
+    /// The fragments of a box the columns placed over several columns (multicol step 2c), by its placed record's
+    /// children (its layout identity).
+    pub(crate) fn box_fragments(&self, children: u32) -> Option<multicol::BoxFragments> {
+        let at = self.box_fragments.partition_point(|fragments| fragments.children < children);
+        self.box_fragments.get(at).filter(|fragments| fragments.children == children).copied()
     }
 
     /// The rows of columns of a multi-column container with spanners, by its record's children (its layout identity):

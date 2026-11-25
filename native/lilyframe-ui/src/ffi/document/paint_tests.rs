@@ -1178,8 +1178,9 @@ fn abi44_extreme_columns_lay_out_and_paint_within_bounds() {
             child.layout.display = flex::Display::Block;
             child.layout.width = Length::Auto;
             child.layout.position = crate::flex::Position::Static;
-            // Painted, so kept whole (the columns cut an empty block, step 2a; `abi44_sliced_*` cuts them).
-            child.rgba = 0x8080_80ff;
+            // Outlined, so kept whole (the columns cut an empty block, step 2a, with a background too, 2c;
+            // `abi44_sliced_*` cuts them).
+            child.outline = true;
             operations.push(insert(Some(0), &child));
         }
         let (status, _) = doc.apply(&operations, b"");
@@ -1330,8 +1331,8 @@ fn abi44_offset_children_draw_fewer_rules_than_children() {
                     child.layout.display = flex::Display::Block;
                     child.layout.width = Length::Auto;
                     child.layout.position = Position::Static;
-                    // Painted, so kept whole (the columns cut an empty block, step 2a).
-                    child.rgba = 0x8080_80ff;
+                    // Outlined, so kept whole (the columns cut an empty block, step 2a, with a background too, 2c).
+                    child.outline = true;
                     if index % 2 == 0 {
                         if relative {
                             child.layout.position = Position::Relative;
@@ -2005,4 +2006,99 @@ fn abi44_spanner_rows_stay_within_bounds() {
     let spanners: Vec<_> = snapshot.rects.iter().filter(|rect| rect.width == 1024.0 && rect.height == 3.0).collect();
     assert!(spanners.len() > 2_000, "{}", spanners.len());
     assert!(spanners.windows(2).all(|pair| pair[0].y < pair[1].y));
+}
+
+/// ABI 44 security (rule 6b), multicol step 2c: through the C ABI, 5 000 boxes with a background, a border and padding,
+/// each an empty block 1e4 high, in 65 535 columns of 1/64 px: each cut into as many columns as the columns can be
+/// (131 070), laid out in bounded time with finite boxes, its fragments drawn within the display list's budget (four
+/// for each node and 256: without it, 6.6e8 fills and as many borders); then 2 500 such boxes, ten deep, each around
+/// an empty block 1e3 high, a forced break before one in seven: each split over many columns, every fill within its
+/// box.
+#[test]
+fn abi44_decorated_fragments_stay_within_bounds() {
+    use crate::flex::{Multicol, multicol_flags};
+    for nested in [false, true] {
+        let mut doc = Doc::new();
+        doc.inserted.resize(12_000, RawNodeId::default());
+        doc.commands.resize(16_384, RawSceneCommand::default());
+        // The fragments and the rules (each within its own budget).
+        doc.paint.resize(200_000, RawPaintCommand::default());
+        let mut container = sized(1024.0, 0.0);
+        container.layout.display = flex::Display::Block;
+        container.layout.height = Length::Auto;
+        container.layout.column_gap = Length::Points(0.0);
+        let mut operations = vec![insert(None, &container)];
+        operations[0].extras = extras::MULTICOL;
+        operations[0].multicol = RawMulticol { column_count: Multicol::MAX_COUNT, column_width: 0.0, ..columns_record() };
+        let decorated = |height: f64| {
+            let mut child = sized(0.0, height);
+            child.layout.display = flex::Display::Block;
+            child.layout.width = Length::Auto;
+            child.layout.position = crate::flex::Position::Static;
+            child.layout.border = crate::flex::Edges { left: 1.0, top: 2.0, right: 1.0, bottom: 3.0 };
+            child.layout.padding = crate::flex::EdgeLengths {
+                left: Length::Points(1.0),
+                top: Length::Points(4.0),
+                right: Length::Points(1.0),
+                bottom: Length::Points(5.0),
+            };
+            (child.rgba, child.border_rgba) = (0x8080_80ff, 0x0000_00ff);
+            child
+        };
+        // As many operations as a batch takes (each nested box two of them).
+        for index in 0..if nested { 2_500u32 } else { 5_000 } {
+            if !nested {
+                operations.push(insert(Some(0), &decorated(1e4)));
+                continue;
+            }
+            // Boxes in boxes, ten deep, each around an empty block 1e3 high; a forced break now and then.
+            let parent = if index % 10 == 0 { 0 } else { operations.len() as u32 - 2 };
+            let mut outer = decorated(0.0);
+            outer.layout.height = Length::Auto;
+            let mut operation = insert(Some(parent), &outer);
+            if index % 7 == 3 {
+                operation.extras = extras::MULTICOL;
+                operation.multicol =
+                    RawMulticol { flags: multicol_flags::BREAK_BEFORE, column_count: 0, column_width: 0.0, ..columns_record() };
+            }
+            let at = operations.len() as u32;
+            operations.push(operation);
+            operations.push(insert(Some(at), &decorated(1e3)));
+        }
+        let started = std::time::Instant::now();
+        let (status, _) = doc.apply(&operations, b"");
+        assert_eq!(status, OK, "nested {nested}");
+        let (read, info) = doc.read_paint(doc.paint.len() as u32, 0);
+        assert!(started.elapsed().as_secs() < 20, "nested {nested}: {:?}", started.elapsed());
+        assert_eq!(read, OK, "nested {nested}: {} commands", info.command_count);
+        let commands = doc.paint[..info.command_count as usize].to_vec();
+        let budget = 4 * operations.len() + 256;
+        for kind in [PAINT_FILL, PAINT_BORDER] {
+            let count = commands.iter().filter(|command| command.kind == kind).count();
+            assert!(count <= budget, "nested {nested}: {count} of kind {kind}");
+            assert!(count > operations.len(), "nested {nested}: {count} of kind {kind}");
+        }
+        let snapshot = doc.document().snapshot();
+        assert!(snapshot.rects.iter().all(|rect| [rect.x, rect.y, rect.width, rect.height].iter().all(|value| value.is_finite())));
+        // Every fill within its box (the union of its fragments).
+        let rects: std::collections::HashMap<(u32, u32), &crate::retained::RetainedRect> = snapshot
+            .rects
+            .iter()
+            .map(|rect| {
+                let id = raw_id(Some(rect.id));
+                ((id.slot, id.generation), rect)
+            })
+            .collect();
+        let within = |value: f32, low: f64, high: f64| {
+            let value = f64::from(value);
+            let slack = 0.01 + 1e-6 * value.abs();
+            value >= low - slack && value <= high + slack
+        };
+        for command in commands.iter().filter(|command| command.kind == PAINT_FILL) {
+            let Some(rect) = rects.get(&(command.node.slot, command.node.generation)) else { continue };
+            let fill = command.rect;
+            assert!(within(fill.x, rect.x, rect.x + rect.width) && within(fill.x + fill.width, rect.x, rect.x + rect.width));
+            assert!(within(fill.y, rect.y, rect.y + rect.height) && within(fill.y + fill.height, rect.y, rect.y + rect.height));
+        }
+    }
 }
