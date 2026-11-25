@@ -848,6 +848,10 @@ pub unsafe extern "C" fn lfh_view_open_site(abi: u32, options: *const LfhSiteOpt
     if !folder_path.is_absolute() || page.is_empty() || page.contains('\0') {
         return LFH_INVALID_ARGUMENT;
     }
+    // A page of the folder's only: relative, no `..`, no colon, inside it once its links are resolved (`page_of_site`).
+    if !crate::files::page_of_site(folder, page) {
+        return LFH_INVALID_ARGUMENT;
+    }
     if !(o.width.is_finite() && o.height.is_finite() && o.width >= 1.0 && o.height >= 1.0 && o.width <= 16384.0 && o.height <= 16384.0) {
         return LFH_INVALID_ARGUMENT;
     }

@@ -71,6 +71,19 @@ pub fn inside_site_granted(root: &str, path: &str, granted: &[PathBuf]) -> Optio
     resolved_inside.then_some(full)
 }
 
+/// Whether `page`, as a host names a site's page to open (`index.html`, `docs/a.html?x#y`), is a file of the site in
+/// `folder`: relative, without `..`, without a colon in a name (a drive, an alternate data stream), and inside the
+/// folder once links and junctions are resolved (`inside_site`). What `lfh_view_open_site` opens (the host-live audit's
+/// M1: `../x.html`, an absolute page, a stream or a junction of the site leading out of it opened what they named).
+pub fn page_of_site(folder: &str, page: &str) -> bool {
+    let path = page.split(['?', '#']).next().unwrap_or("");
+    if path.is_empty() || path.starts_with(['/', '\\']) || path.split(['/', '\\']).any(|p| p == ".." || p.contains(':')) {
+        return false;
+    }
+    let full = format!("{}/{}", folder.trim_end_matches(['/', '\\']), path);
+    inside_site(folder, &full).is_some()
+}
+
 /// The site's file a page's address names (`file:///C:/site/x.json`, or a path), as `inside_site`: None for any
 /// address outside the site `root`.
 pub fn within_site(root: &str, address: &str) -> Option<String> {
@@ -641,5 +654,74 @@ mod protected_tests {
         assert_eq!(refused.unwrap(), "{\"e\":\"EACCES\"}", "the user's decisions, LILYFRAME_CACHE elsewhere");
         assert_eq!(fs::read(decisions.join("approvals.txt")).unwrap(), b"");
         let _ = fs::remove_dir_all(&home);
+    }
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::*;
+
+    /// The host-live audit's M1: the page a host opens (`lfh_view_open_site`) or a page's navigation names
+    /// (`page_in_site`) is a file of the site's folder, whatever its name says: never by its parents, an absolute path, a
+    /// drive, a stream, or a junction of the site leading out of it.
+    #[test]
+    fn a_sites_page_is_in_its_folder() {
+        let base = std::env::temp_dir().join(format!("lf-page-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let site = base.join("site");
+        fs::create_dir_all(site.join("docs")).unwrap();
+        fs::create_dir_all(base.join("outside")).unwrap();
+        fs::write(site.join("index.html"), b"<p>in").unwrap();
+        fs::write(site.join("docs").join("a.html"), b"<p>in").unwrap();
+        fs::write(base.join("outside").join("secret.html"), b"<title>OUTSIDE-PAGE-RAN</title>").unwrap();
+        let s = |p: &Path| p.to_string_lossy().into_owned();
+        let root = s(&site);
+        for page in ["index.html", "docs/a.html", "docs\\a.html", "docs/a.html?x=../../y#z", "missing.html"] {
+            assert!(page_of_site(&root, page), "{page}");
+        }
+        let absolute = s(&base.join("outside").join("secret.html"));
+        for page in [
+            // A parent named at all, even one that stays inside: refused as written, before any path is made of it.
+            "docs/../index.html",
+            "../outside/secret.html",
+            "docs/../../outside/secret.html",
+            "docs\\..\\..\\outside\\secret.html",
+            absolute.as_str(),
+            "/outside/secret.html",
+            "\\outside\\secret.html",
+            "C:secret.html",
+            "index.html:stream",
+            "index.html::$DATA",
+            "",
+            "?x",
+            "#y",
+        ] {
+            assert!(!page_of_site(&root, page), "{page}");
+        }
+        // A navigation inside: its page, its query kept; outside by its parents: none.
+        let url = |p: &Path| format!("file:///{}", s(p).replace('\\', "/"));
+        let inside = format!("{}?q=1", url(&site.join("docs").join("a.html")));
+        assert_eq!(crate::session::page_in_site(&inside, &root).as_deref(), Some("docs/a.html?q=1"));
+        assert_eq!(crate::session::page_in_site(&url(&base.join("outside").join("secret.html")), &root), None);
+        // A junction of the site leading out of it (made without privileges): neither opened nor navigated to.
+        #[cfg(windows)]
+        {
+            let junction = site.join("link");
+            let made = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J", &s(&junction), &s(&base.join("outside"))])
+                .output()
+                .is_ok_and(|o| o.status.success());
+            if made {
+                assert!(fs::read(junction.join("secret.html")).is_ok(), "the junction leads out");
+                assert!(!page_of_site(&root, "link/secret.html"));
+                assert_eq!(crate::session::page_in_site(&url(&junction.join("secret.html")), &root), None);
+                // The junction itself removed, not what it names.
+                fs::remove_dir(&junction).unwrap();
+                assert!(base.join("outside").join("secret.html").exists());
+            } else {
+                eprintln!("(no junction made: that case not run)");
+            }
+        }
+        let _ = fs::remove_dir_all(&base);
     }
 }

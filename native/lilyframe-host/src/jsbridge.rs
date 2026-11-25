@@ -191,6 +191,17 @@ struct Context {
     clipboard: Option<ClipboardOp>,
 }
 
+/// The realm of the world `js` whose script asks, as its bridge says (`lfjs_calling_realm`); a bridge that cannot say
+/// is `REALM_UNKNOWN`, served none of what the page was granted (its workers may run in the page's realm: the host-live
+/// audit's MA).
+///
+/// # Safety
+/// `js` is a live world of the bridge that gave `calling_realm`, inside its host call.
+unsafe fn realm_asking(calling_realm: Option<unsafe extern "C" fn(*mut c_void) -> i32>, js: *mut c_void) -> i32 {
+    // SAFETY: as documented.
+    calling_realm.map_or(crate::scripts::REALM_UNKNOWN, |f| unsafe { f(js) })
+}
+
 /// The bridge's call for an operation of its host's (`lfjs_host`).
 unsafe extern "C" fn host(ctx: *mut c_void, js: *mut c_void, op: *const c_char, op_len: usize, arg: *const c_char, arg_len: usize) -> i32 {
     // Nothing unwinds into the bridge's C.
@@ -207,7 +218,7 @@ unsafe extern "C" fn host(ctx: *mut c_void, js: *mut c_void, op: *const c_char, 
         // (trust's counter-check 2 of 2026-11-25); a bridge that cannot say is served no grant (its workers may run in
         // the page's realm).
         // SAFETY: a live world, inside its host call.
-        let realm = ctx.api.calling_realm.map_or(crate::scripts::REALM_UNKNOWN, |f| unsafe { f(js) });
+        let realm = unsafe { realm_asking(ctx.api.calling_realm, js) };
         let answer = crate::scripts::with_calling_realm(realm, || {
             if op == "clipboard.read" || op == "clipboard.write" {
                 if !crate::scripts::clipboard_permitted(&op) {
@@ -326,5 +337,24 @@ impl JsWorld for World {
 
     fn set_budget(&mut self, ms: u32) {
         World::set_budget(self, ms);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    unsafe extern "C" fn a_worker(_: *mut c_void) -> i32 {
+        crate::scripts::REALM_WORKER
+    }
+
+    #[test]
+    fn a_bridge_that_cannot_say_which_realm_asks_is_not_taken_for_the_page() {
+        // SAFETY: neither reads the world.
+        unsafe {
+            assert_eq!(realm_asking(None, std::ptr::null_mut()), crate::scripts::REALM_UNKNOWN);
+            assert_eq!(realm_asking(Some(a_worker), std::ptr::null_mut()), crate::scripts::REALM_WORKER);
+        }
+        assert_ne!(crate::scripts::REALM_UNKNOWN, crate::scripts::REALM_PAGE);
     }
 }
