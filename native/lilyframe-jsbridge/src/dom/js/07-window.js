@@ -2242,6 +2242,8 @@
   const intrinsicGetter = (o, k) => Object.getOwnPropertyDescriptor(o, k).get;
   const typedArrayTag = intrinsicGetter(Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag);
   const typedArrayBuffer = intrinsicGetter(Object.getPrototypeOf(Uint8Array.prototype), 'buffer');
+  const typedArrayOffset = intrinsicGetter(Object.getPrototypeOf(Uint8Array.prototype), 'byteOffset');
+  const typedArrayLength = intrinsicGetter(Object.getPrototypeOf(Uint8Array.prototype), 'byteLength');
   const dataViewLength = intrinsicGetter(DataView.prototype, 'byteLength');
   const sharedBufferLength = typeof SharedArrayBuffer === 'function' ? intrinsicGetter(SharedArrayBuffer.prototype, 'byteLength') : null;
   const stringIndexOf = String.prototype.indexOf;
@@ -2282,8 +2284,9 @@
         // As WebIDL's ArrayBufferView without [AllowShared].
         if (shared) throw new TypeError("Failed to execute 'getRandomValues' on 'Crypto': The provided ArrayBufferView value must not be shared.");
       }
-      // Its type (the intrinsic tag, checked natively against its element size), quota and memory: natively.
-      const r = cryptoApply(systemCrypto, N, ['fill', array, tag]);
+      // Its type, offset and length by the intrinsic getters (they follow a resizable buffer; QuickJS's internal length
+      // does not), checked natively against its internal slots and its buffer as it is now; the quota natively.
+      const r = cryptoApply(systemCrypto, N, ['fill', array, tag, cryptoApply(typedArrayOffset, array, []), cryptoApply(typedArrayLength, array, [])]);
       if (r !== undefined) throw systemFailure(r);
       return array;
     },

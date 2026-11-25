@@ -118,6 +118,14 @@ pub enum PaintCommand {
     /// `node`'s outline (document ABI 43): `rect` is its border box, around which the host draws the ring (its width,
     /// style, colour and offset are the host's), where Chromium paints it in the stacking order.
     Outline { node: NodeId, rect: PaintRect },
+    /// A rule between two columns of the multi-column container `node` (document ABI 44): `rect` is the rule, `rgba`
+    /// its colour, `style` its `column-rule-style` (`flex::column_rule`), which the host draws as one side of a border.
+    ColumnRule {
+        node: NodeId,
+        rect: PaintRect,
+        rgba: u32,
+        style: u32,
+    },
 }
 
 /// A glyph of a `Text` command: a character drawn with its origin at (`x`, the line's baseline).
@@ -358,6 +366,17 @@ impl<S: PaintSink> Counting<'_, S> {
                 PaintCommand::Outline { node, rect } => PaintCommand::Outline {
                     node,
                     rect: shift.rect(rect),
+                },
+                PaintCommand::ColumnRule {
+                    node,
+                    rect,
+                    rgba,
+                    style,
+                } => PaintCommand::ColumnRule {
+                    node,
+                    rect: shift.rect(rect),
+                    rgba,
+                    style,
                 },
             }
         };
@@ -697,6 +716,11 @@ impl UiDocument {
             frame.clipped = true;
         }
         out.shift = frame.inner;
+        // Column rules (document ABI 44) after the box's background and border, as Blink paints gap decorations
+        // (`paint/box_fragment_painter.cc` @158.0.8127.100), with what scrolls inside it.
+        if let Some(multicol) = style.multicol.filter(|multicol| multicol.is_container() && multicol.has_rule()) {
+            self.column_rules(slot, &multicol, content_box, out);
+        }
         if let Some(leaf) = style.text
             && visible(style.text_rgba)
             && let Some(font) = self.font(leaf.font)
@@ -737,6 +761,45 @@ impl UiDocument {
         }
         out.shift = caller;
         (frame, true)
+    }
+
+    /// A multi-column container's rules: one in the middle of each gap between two columns that hold content, as
+    /// tall as its content box, `rule_width` wide. How many columns hold content is what its layout filled
+    /// (`Node::columns`), not what the children's boxes suggest: a child moved by a margin or an inset stays in its
+    /// column, and the rules are never more than the columns (audit of 2026-11-25, A1: one child 1e7 px to the right
+    /// made 640 million rules).
+    fn column_rules<S: PaintSink>(
+        &self,
+        slot: u32,
+        multicol: &crate::flex::Multicol,
+        content: PaintRect,
+        out: &mut Counting<'_, S>,
+    ) {
+        let style = &self.styles[slot as usize];
+        let width = content.width;
+        let columns = crate::flex::pass::multicol::columns_for(multicol, &style.layout, width);
+        let pitch = columns.width + columns.gap;
+        if !(pitch > 0.0 && pitch.is_finite()) {
+            return;
+        }
+        let rtl = style.layout.text_direction == crate::flex::Direction::Rtl;
+        let used = self.slots[slot as usize].node.map_or(0, |node| node.columns);
+        let node = self.id_of(slot);
+        for gap_index in 1..used {
+            let middle = f64::from(gap_index) * pitch - columns.gap / 2.0;
+            let x = if rtl { content.x + width - middle } else { content.x + middle };
+            out.command(PaintCommand::ColumnRule {
+                node,
+                rect: PaintRect {
+                    x: x - multicol.rule_width / 2.0,
+                    y: content.y,
+                    width: multicol.rule_width,
+                    height: content.height,
+                },
+                rgba: multicol.rule_rgba,
+                style: multicol.rule_style,
+            });
+        }
     }
 
     /// `map` with a box's transformation applied first, when it has one the display list can carry (axis-aligned),

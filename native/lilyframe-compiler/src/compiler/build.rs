@@ -136,8 +136,10 @@ impl Compilation {
         } else if tag == "col" || tag == "colgroup" {
             style.column_span = span(&self.dom[element], "span", 1).clamp(1, 1000) as u32;
         }
+        // A broken image Blink does not show as a replaced box: its alternative text in its place (fallback_image).
+        let fallback = if tag == "img" && !none { self.fallback_image(element, &mut style) } else { None };
         // A replaced element on a line is one atomic box.
-        if is_replaced(&self.dom, element) && style.display == UiDisplay::Inline {
+        if fallback.is_none() && is_replaced(&self.dom, element) && style.display == UiDisplay::Inline {
             style.display = UiDisplay::InlineBlock;
             super::finish::inline_box_only(&mut style);
         }
@@ -172,6 +174,7 @@ impl Compilation {
             "img", "input", "select", "textarea", "video", "audio", "canvas", "iframe", "svg", "object", "embed", "progress", "meter",
         ];
         if !inside
+            && fallback.is_none()
             && field.is_none()
             && media.is_none()
             && !iframe
@@ -238,7 +241,7 @@ impl Compilation {
         {
             let e = &self.dom[element];
             node.line_break = !inside && tag == "br";
-            node.strut = if inside || is_replaced(&self.dom, element) { None } else { Some(Box::new(self.strut_of(&c))) };
+            node.strut = if inside || fallback.is_none() && is_replaced(&self.dom, element) { None } else { Some(Box::new(self.strut_of(&c))) };
             node.name = Some(e.id().unwrap_or(&tag).to_string());
             node.tag = Some(tag.clone());
             node.image = picture.or_else(|| media.as_ref().and_then(|m| m.poster.clone())).map(Box::new);
@@ -674,10 +677,42 @@ impl Compilation {
         if let Some(b) = before {
             children.push(b);
         }
+        if let Some(Some(alt)) = &fallback {
+            // Blink's alternative text tree (HTMLImageFallbackHelper::CreateAltTextShadowTree): the broken image icon, 16 by
+            // 16, then the text. Blink floats the icon to the line's start, yet Edge's box for the image holds it (79.1 wide
+            // for "Some alt" in Arial 16 px) and the line stays the text's: here an inline-block on the text's bottom.
+            let mut icon = Node::new(UiStyle {
+                display: UiDisplay::InlineBlock,
+                width: UiLength::Points(16.0),
+                height: UiLength::Points(16.0),
+                vertical_align: UiVerticalAlign::TextBottom,
+                ..UiStyle::initial()
+            });
+            icon.name = Some("#broken-image-icon".into());
+            children.push(self.tree.add_node(icon));
+            if !inside {
+                paint.insert("broken image icons (left empty)".into());
+            }
+            if !alt.is_empty() {
+                let shown = text_of(alt, &c.white_space, true);
+                let leaf = self.text_leaf(&shown, &c);
+                children.push(leaf);
+            }
+        }
         if has_text && !has_elements {
-            let joined: String = children_ids.iter().map(|&ch| text_of_child(&self.dom, ch)).collect();
-            let t = text_of(pre_text(&tag, &joined, self.options.xhtml), &c.white_space, flows || in_table);
-            children.push(self.text_leaf(&t, &c));
+            // In a table, a row or a row group, the texts of white space alone before the first other one make no box
+            // (table_white_space).
+            let first = if in_table {
+                children_ids.iter().position(|&ch| !is_collapsible(&text_of_child(&self.dom, ch))).unwrap_or(children_ids.len())
+            } else {
+                0
+            };
+            if first < children_ids.len() {
+                let joined: String = children_ids[first..].iter().map(|&ch| text_of_child(&self.dom, ch)).collect();
+                let raw = if first == 0 { pre_text(&tag, &joined, self.options.xhtml) } else { &joined };
+                let t = text_of(raw, &c.white_space, flows || in_table);
+                children.push(self.text_leaf(&t, &c));
+            }
         }
         for (k, &child) in children_ids.iter().enumerate() {
             if !self.dom[child].is_text() {
@@ -725,6 +760,9 @@ impl Compilation {
             } else {
                 self.unsupported.extend(own.iter().cloned());
             }
+        }
+        if in_table {
+            table_white_space(&self.tree, &mut children, preserves_breaks(&c.white_space));
         }
         // White space alone between blocks (or at a block's ends) makes no line.
         let in_line = |tree: &Tree, n: NodeId| match &tree[n].text {
@@ -1422,19 +1460,140 @@ fn span(e: &crate::html::Element, name: &str, fallback: i32) -> i32 {
     e.attr(name).and_then(|v| parse_int(v.trim())).filter(|&n| n >= 0).unwrap_or(fallback)
 }
 
-/// CSS 2.1 §17.2.1: cells outside a row in an anonymous row, rows outside a table in an anonymous table.
+/// Whether white-space keeps line breaks (a `<br>` before a text of white space alone in a table then keeps it).
+fn preserves_breaks(white_space: &str) -> bool {
+    matches!(white_space, "pre" | "pre-wrap" | "pre-line" | "break-spaces")
+}
+
+/// A text of white space alone directly in a table, a row group or a row makes no box unless the box before it is a text
+/// (or a line break, where line breaks are kept), floats, absolutes and hidden boxes passed over: after a cell, a row, an
+/// element or at the start it goes, white-space: pre included. As Edge 158 does (CSS 2.1 §17.2.1 removes it beside table
+/// parts; Blink's Text::TextLayoutObjectIsNeeded, measured: `display: table-row; white-space: pre` with
+/// `<cell>a</cell> <!-- -->bc<!-- --> <cell>d</cell>` keeps the second space only, CSS2 table-anonymous-objects-201, -202).
+fn table_white_space(tree: &Tree, children: &mut Vec<NodeId>, breaks_kept: bool) {
+    // What the box `n` leaves before what follows it: Some(true) a text, Some(false) another box, None no box in the flow.
+    fn last_box(tree: &Tree, n: NodeId, breaks_kept: bool) -> Option<bool> {
+        let node = &tree[n];
+        if node.text.is_some() {
+            return Some(true);
+        }
+        if node.line_break {
+            return Some(breaks_kept);
+        }
+        let s = &node.style;
+        if s.display == UiDisplay::None || matches!(s.position, UiPosition::Absolute | UiPosition::Fixed) || s.float != UiFloat::None {
+            return None;
+        }
+        if s.display == UiDisplay::Contents {
+            return node.children.iter().rev().find_map(|&ch| last_box(tree, ch, breaks_kept));
+        }
+        Some(false)
+    }
+    let mut after_text = false;
+    children.retain(|&n| {
+        if tree[n].text.as_deref().is_some_and(is_collapsible) && !after_text {
+            return false;
+        }
+        if let Some(text) = last_box(tree, n, breaks_kept) {
+            after_text = text;
+        }
+        true
+    });
+}
+
+/// CSS 2.1 §17.2.1: cells outside a row in an anonymous row, rows outside a table in an anonymous table; in a table or a
+/// row group, what is no part of a table in an anonymous row too (anonymous_rows).
 fn anonymous_table_boxes(tree: &mut Tree, parent: UiDisplay, children: &mut Vec<NodeId>) {
     let cell = |t: &Tree, n: NodeId| t[n].text.is_none() && t[n].style.display == UiDisplay::TableCell;
     let row_like = |t: &Tree, n: NodeId| {
         t[n].text.is_none()
             && matches!(t[n].style.display, UiDisplay::TableRow | UiDisplay::TableRowGroup | UiDisplay::TableHeaderGroup | UiDisplay::TableFooterGroup)
     };
-    if parent != UiDisplay::TableRow {
-        wrap(tree, children, &cell, UiDisplay::TableRow, "#anonymous-row");
+    match parent {
+        // A table that holds no part of a table keeps its content: the core gives it one anonymous cell.
+        UiDisplay::Table | UiDisplay::InlineTable if children.iter().any(|&n| is_table_part(tree, n)) => anonymous_rows(tree, children),
+        UiDisplay::Table | UiDisplay::InlineTable => {}
+        UiDisplay::TableRowGroup | UiDisplay::TableHeaderGroup | UiDisplay::TableFooterGroup => anonymous_rows(tree, children),
+        UiDisplay::TableRow => wrap(tree, children, &row_like, UiDisplay::Table, "#anonymous-table"),
+        _ => {
+            wrap(tree, children, &cell, UiDisplay::TableRow, "#anonymous-row");
+            wrap(tree, children, &row_like, UiDisplay::Table, "#anonymous-table");
+        }
     }
-    if !matches!(parent, UiDisplay::Table | UiDisplay::InlineTable | UiDisplay::TableRowGroup | UiDisplay::TableHeaderGroup | UiDisplay::TableFooterGroup) {
-        wrap(tree, children, &row_like, UiDisplay::Table, "#anonymous-table");
+}
+
+/// A box shown as a part of a table: a row, a row group, a cell, a caption, a column or a column group.
+fn is_table_part(tree: &Tree, n: NodeId) -> bool {
+    tree[n].text.is_none()
+        && matches!(
+            tree[n].style.display,
+            UiDisplay::TableRow
+                | UiDisplay::TableRowGroup
+                | UiDisplay::TableHeaderGroup
+                | UiDisplay::TableFooterGroup
+                | UiDisplay::TableCell
+                | UiDisplay::TableCaption
+                | UiDisplay::TableColumn
+                | UiDisplay::TableColumnGroup
+        )
+}
+
+/// A table's or a row group's children as Blink lays them out (LayoutTable and LayoutTableSection add a child to the last
+/// anonymous row when it is their last box, else to a new one; Edge 158 measured): a cell, or anything that is no part of
+/// a table (a text, a block, a float, an image), goes into the anonymous row open before it, else opens one; a row, a row
+/// group, a caption or a column ends it. The core gives a row's content outside cells its anonymous cells. Hidden
+/// and absolute boxes open no row: between two that go into a row they go into it too, after the last one they stay
+/// outside it (an absolute box in an anonymous cell would take the cell's place as its own). A figure's image beside its
+/// `display: table-caption` (Wikipedia's thumbnails): an anonymous row, not a box the table leaves out.
+fn anonymous_rows(tree: &mut Tree, children: &mut Vec<NodeId>) {
+    let mut out: Vec<NodeId> = Vec::with_capacity(children.len());
+    let mut row: Vec<NodeId> = Vec::new();
+    // Hidden and absolute boxes met while a row is open.
+    let mut hidden: Vec<NodeId> = Vec::new();
+    let close = |tree: &mut Tree, out: &mut Vec<NodeId>, row: &mut Vec<NodeId>, hidden: &mut Vec<NodeId>| {
+        if !row.is_empty() {
+            let mut b = Node::new(UiStyle { display: UiDisplay::TableRow, ..UiStyle::initial() });
+            b.name = Some("#anonymous-row".to_string());
+            let b = tree.add_node(b);
+            tree.add(b, row);
+            out.push(b);
+            row.clear();
+        }
+        out.append(hidden);
+    };
+    for &n in children.iter() {
+        let node = &tree[n];
+        if node.text.is_none()
+            && (node.style.display == UiDisplay::None || matches!(node.style.position, UiPosition::Absolute | UiPosition::Fixed))
+        {
+            if row.is_empty() {
+                out.push(n);
+            } else {
+                hidden.push(n);
+            }
+            continue;
+        }
+        let ends = node.text.is_none()
+            && matches!(
+                node.style.display,
+                UiDisplay::TableRow
+                    | UiDisplay::TableRowGroup
+                    | UiDisplay::TableHeaderGroup
+                    | UiDisplay::TableFooterGroup
+                    | UiDisplay::TableCaption
+                    | UiDisplay::TableColumn
+                    | UiDisplay::TableColumnGroup
+            );
+        if ends {
+            close(tree, &mut out, &mut row, &mut hidden);
+            out.push(n);
+        } else {
+            row.append(&mut hidden);
+            row.push(n);
+        }
     }
+    close(tree, &mut out, &mut row, &mut hidden);
+    *children = out;
 }
 
 /// Each run of children that pass the test in one anonymous box, with the white space and the hidden elements between

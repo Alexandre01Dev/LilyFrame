@@ -318,6 +318,9 @@ pub struct Node {
     /// A date or time input's fields as Chromium edits them (bundle prop DATE_INPUT 44), their boxes found when the page
     /// is put together (the edit area's fields, in order).
     pub date_input: Option<Box<lilyframe_compiler::dates::DateInput>>,
+    /// Its box-shadow (BOX_SHADOW), the first on top, colours resolved: outer ones drawn under its background, inset ones
+    /// over it inside its padding box (the C# `LilyNode.Shadows`, `LilyShadowPainter`).
+    pub shadows: Option<Box<Vec<lilyframe_compiler::node::Shadow>>>,
 }
 
 /// What ties a form control to others: a radio button's group (its name: checking it unchecks the others of the group),
@@ -392,6 +395,8 @@ pub mod prop {
     /// A MathML box's layout (document ABI 42): a byte, its kind (LF_UI_MATH_*), a ushort, its flags, then its fourteen
     /// float parameters in points (lf_ui_math).
     pub const MATH: u16 = 49;
+    /// Format 13 too (50: 49 is MATH): an element's box-shadow.
+    pub const BOX_SHADOW: u16 = 50;
     pub const COUNT: usize = 28;
 }
 
@@ -797,6 +802,16 @@ impl Node {
                 }
                 self.date_input = Some(Box::new(DateInput { ty, read_only, value, fields }));
             }
+            prop::BOX_SHADOW => {
+                let count = r.u8()?;
+                let mut shadows = Vec::with_capacity(count as usize);
+                for _ in 0..count {
+                    let (x, y, blur, spread) = (r.f64()?, r.f64()?, r.f64()?, r.f64()?);
+                    let (rgba, inset) = (r.u32()?, r.u8()? != 0);
+                    shadows.push(lilyframe_compiler::node::Shadow { x, y, blur, spread, rgba: Some(rgba), inset });
+                }
+                self.shadows = (!shadows.is_empty()).then(|| Box::new(shadows));
+            }
             _ => {}
         }
         Some(())
@@ -943,6 +958,7 @@ impl Node {
             prop::FILTER | prop::FILTER_STEPS => self.filter = from.filter.clone(),
             prop::BACKGROUND_CLIP => self.background_clip = from.background_clip,
             prop::MATH => self.math = from.math,
+            prop::BOX_SHADOW => self.shadows = from.shadows.clone(),
             _ => {}
         }
     }
@@ -1008,6 +1024,7 @@ impl Node {
         check(prop::BLEND, self.blend == other.blend);
         check(prop::TEXT_OVERFLOW, self.text_overflow == other.text_overflow);
         check(prop::MATH, self.math == other.math);
+        check(prop::BOX_SHADOW, self.shadows == other.shadows);
         out
     }
 

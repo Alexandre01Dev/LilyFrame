@@ -1245,3 +1245,54 @@ outline is its whole border box (the union of its fragments) for now, not one ri
 the context's own outline, a positioned box; patched without layout) and in C# (`OutlinesComeWhereChromiumPaintsThem`).
 Not yet compared with Edge's pixels: the hosts do not send the flag yet. No structure changes. Document ABIs 1 to 42
 are refused.
+
+## Document ABI 44: multi-column layout, first step
+
+`lf_ui_op` ends with an `lf_ui_multicol` (32 bytes at 1088; `lf_ui_op` 1120), set by an INSERT or a PATCH with
+`LF_UI_EXTRA_MULTICOL` (2) and all zero otherwise (C# `UiMulticol`, `UiOperation.Insert(parent, style, multicol)`,
+`PatchMulticol`): a container's `column_count` (0 auto, at most 65 535), `column_width` (points, 0 auto),
+`LF_UI_MULTICOL_FILL_AUTO` and its rule (`rule_width`, `rule_rgba`, `rule_style` an `LF_UI_RULE_*` value in CSS's
+order); a child's `_SPAN_ALL`, `_AVOID_BREAK_INSIDE`, `_BREAK_BEFORE`, `_BREAK_AFTER`. Strict: a count past the limit,
+a width that is not finite, negative or past the core's coordinate limit (1e9), an unknown flag or rule style, a record without its extra, an unknown extra, a
+record in a MOVE or a REMOVE make the operation malformed. `column-gap` is the style's `column_gap` (the host resolves
+`normal` to 1em; a percentage is of the content width).
+
+Layout (`flex/pass/multicol.rs`, after Blink's `column_layout_algorithm.cc` and `length_utils.cc` @158.0.8127.100):
+
+- a block container with a count or a width is the root of a formatting context; its used count and width are
+  Blink's (`ResolveUsedColumnCount`, `ResolveUsedColumnInlineSize`: as many columns of at least `column-width` as
+  fit, at most `column-count`, all `(room + gap) / count - gap` wide in 1/64 px);
+- its in-flow children are laid out at a column's width, in one strip, then shared out between the columns. The
+  strip runs from the content box's top to the last child's bottom margin, split at forced breaks (`break-before`,
+  `break-after`); a run's columns start at its tallest run's share (`ceil(content / count)` to 1/64 px, never below
+  the tallest child), then grow by the smallest shortage until every child fits in `count` columns. With
+  `column-fill: auto` in a definite height the columns fill one after the other and more of them overflow in the
+  inline direction; a definite or maximum height caps balanced columns. A child that starts a column after a break
+  loses its top margin there;
+- intrinsic widths are Blink's `ComputeMinMaxSizes`: the content's as one column times the count (auto 1) plus the
+  gaps; `column-width` caps the min-content width and, with an automatic count, is the max-content width.
+
+Probed in Edge 158 (headless, `getBoundingClientRect`): three columns of six 20 high blocks with 10 below each (300
+wide, 12 apart) at 0, 104 and 208, two in each, the container 60 high; floats with `column-count: 2` (176 wide for
+80 wide content and the 16 px `normal` gap), `column-width: 100px` alone (100), `3` and `60px` with 8 apart (286);
+`column-fill: auto` overflowing to a third column at 320. All as the core lays them out (core tests).
+
+**Not yet (step 2).** Edge splits every breakable child between columns (a paragraph between its lines, an empty
+block with a height anywhere); this step keeps every child whole, so it matches Edge only where no child straddles a
+column's end at the balanced height (short items, `break-inside: avoid` cards, replaced content). Not yet either:
+`column-span: all`, floats and absolute boxes inside the columns (left where the strip puts them), a container whose
+content is inline-level (one column), vertical writing modes.
+
+The display list gives `LF_UI_PAINT_COLUMN_RULE` (10, C# `UiPaintKind.ColumnRule`) after the container's background
+and border (where Blink paints gap decorations, `paint/box_fragment_painter.cc`), with what scrolls inside it: one in
+the middle of each gap between two columns that hold content (the columns its layout filled, never more: a child
+moved by a margin or an inset stays in its column), `rule_width` wide and as tall as the content box;
+`node` the container, `rgba` its colour, `content` its `LF_UI_RULE_*` style, which the host draws as one side of a
+border. Security tests (`abi44_*` in `ffi/document/paint_tests.rs`): hostile records refused whole, the extreme counts
+and widths a record may give laid out in bounded time with finite boxes (columns past the coordinate limit refuse the
+batch with `LF_UI_GEOMETRY_LIMIT`), and a seeded fuzz of random containers through the C ABI without a panic.
+After the audit of 2026-11-25 (`audit-abi44-multicol`): children moved by margins and insets of 1e6 to 1e9 give fewer
+rules than children (A1), 19 999 children with a forced break on every other one in 65 535 columns lay out within a
+second (A2: the balancing estimate's implicit breaks through a heap), and the Rust API (`Style::multicol`,
+`FlexTree::set_multicol`) refuses what the C ABI refuses (A3, A4: `Multicol::is_valid`).
+Document ABIs 1 to 43 are refused.

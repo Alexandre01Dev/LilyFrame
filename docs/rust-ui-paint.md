@@ -110,6 +110,7 @@ typedef struct lf_ui_paint_info {
 | `PUSH_TRANSFORM` | 7 | `radii` (a b c d), `rect.x`, `rect.y` (e f) | draw what follows through that matrix (ABI 37) |
 | `POP_TRANSFORM` | 8 | (`node`) | end the innermost transformation |
 | `OUTLINE` | 9 | `rect` (border box) | the node's outline ring around it, as the host styles it (ABI 43) |
+| `COLUMN_RULE` | 10 | `rect` (the rule), `rgba`, `content` (its `LF_UI_RULE_*` style) | a rule between two columns of the multi-column container `node`, drawn as one side of a border (ABI 44) |
 
 Boxes come in stacking order (document ABI 12, CSS 2 Appendix E), which hit-testing follows backwards. A stacking
 context is the root, or a positioned box (not static) or a flex item with an integer `z-index`; it paints its own box,
