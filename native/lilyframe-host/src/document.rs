@@ -43,6 +43,15 @@ impl FontFiles {
         }
     }
 
+    /// The font file of a face the texts name, `None` for the page's font or a face without a file of its own (the C#
+    /// host's faceFiles): what the engine shapes emoji sequences in (clusters).
+    pub fn face_file(&self, face: &str) -> Option<&str> {
+        if face.is_empty() {
+            return None;
+        }
+        self.faces.get(face).map(String::as_str).filter(|f| !f.is_empty())
+    }
+
     /// The face read as a browser reads it. A face whose own file cannot be read (a damaged font, a file that is not
     /// one) is measured and drawn in the page's font from then on, rather than failing the page (the C# host's
     /// `LilyFrameView.LoadedFace`).
@@ -177,6 +186,8 @@ pub struct Document {
     /// A scroll container moved since the display list was read (the core's offsets leave the document's revision as it
     /// is): read again at the next paint.
     scrolled_since_read: bool,
+    /// The scroll containers moved since the page's scripts last heard (`take_scrolled`): their scroll events.
+    pub(crate) scrolled: Vec<usize>,
     /// Those colours' patches, not sent to the core yet: they go with the next batch that does more (the core applying
     /// even a colour patch walked its whole document, all of it back in memory).
     deferred: Vec<(usize, Pending)>,
@@ -272,6 +283,7 @@ impl Document {
             recoloured: HashMap::new(),
             recolour_current: false,
             scrolled_since_read: false,
+            scrolled: Vec::new(),
             deferred: Vec::new(),
             filled: None,
             scene: Vec::new(),
@@ -339,10 +351,12 @@ impl Document {
         let (ascent, descent, gap) = line_source.line_metrics(measured);
         let metrics =
             core::FontMetrics { pixel_size: size, ascent, descent: -descent, line_gap: gap, missing_advance: 0.0 };
+        // A stand-in of an emoji sequence takes its cluster's advance, a continuation none (clusters).
+        let cluster_file = self.fonts.face_file(glyph_face).map(str::to_owned).unwrap_or_default();
         let glyphs: Vec<core::GlyphAdvance> = characters
             .iter()
             .filter_map(|&c| {
-                let advance = source.advance(c, measured)?;
+                let advance = crate::clusters::advance(&cluster_file, c, measured).or_else(|| source.advance(c, measured))?;
                 (advance.is_finite() && advance >= 0.0).then_some(core::GlyphAdvance { codepoint: c, reserved: 0, advance })
             })
             .collect();
@@ -404,6 +418,19 @@ impl Document {
             return (format!("{face}\u{1}{element}"), size);
         }
         (face, size)
+    }
+
+    // A text leaf's text as the core is given it: its emoji sequences as its face shapes them, each a stand-in the engine
+    // draws as the shaped cluster (clusters; the C# LilyDocument.CoreText). As many characters, and as long in UTF-16, as
+    // the leaf's own text.
+    fn core_text(&self, page: &Page, n: usize) -> Option<String> {
+        let text = page.nodes[n].text.as_deref()?;
+        let (face, _) = Self::text_key(page, n);
+        let glyph_face = face.split_once('\u{1}').map_or(face.as_str(), |(glyph, _)| glyph);
+        Some(match self.fonts.face_file(glyph_face) {
+            Some(file) => crate::clusters::shaped(file, text),
+            None => text.to_owned(),
+        })
     }
 
     // The face of the element a text is in: its nearest box with a font of its own (a strut).
@@ -550,7 +577,7 @@ impl Document {
         let label = node.label.clone().filter(|l| !l.is_empty());
         let grid = node.grid.clone();
         let placement = node.grid_placement.clone();
-        let text = node.text.clone();
+        let text = self.core_text(page, n);
         let text_style = node.text_style.clone();
         let unit = node.style.line_height_unit();
         let (lo, ll) = match label {
@@ -626,8 +653,10 @@ impl Document {
         keys.sort();
         for key in keys {
             let nodes = groups.remove(&key).unwrap();
-            let used: Vec<u32> =
-                nodes.iter().flat_map(|&n| page.nodes[n].text.as_deref().unwrap_or("").chars().map(|c| c as u32)).collect();
+            let used: Vec<u32> = nodes
+                .iter()
+                .flat_map(|&n| self.core_text(page, n).unwrap_or_default().chars().map(|c| c as u32).collect::<Vec<_>>())
+                .collect();
             self.create_font(&key.0, f64::from_bits(key.1), used.into_iter())?;
             self.by_size.get_mut(&key).unwrap().nodes.extend(nodes);
         }
@@ -889,9 +918,8 @@ impl Document {
 
     /// A text leaf's text or look changed: sent again (with a new font when it has a character the old one lacks).
     pub fn text_changed(&mut self, page: &Page, n: usize) {
-        let node = &page.nodes[n];
         let key = Self::text_key(page, n);
-        let text = node.text.clone().unwrap_or_default();
+        let text = self.core_text(page, n).unwrap_or_default();
         let missing = match self.by_size.get(&key) {
             Some(entry) => text.chars().any(|c| !entry.characters.contains(&(c as u32))),
             None => true,
@@ -1275,7 +1303,15 @@ impl Document {
         }
         // The commands' places changed, not their order: the list is read again (the plan holds while its shape does).
         self.scrolled_since_read = true;
+        if !self.scrolled.contains(&n) {
+            self.scrolled.push(n);
+        }
         Some(state)
+    }
+
+    /// The scroll containers moved since the last call (each once), for the page's scripts.
+    pub fn take_scrolled(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.scrolled)
     }
 
     /// A scroll container's state: where it is scrolled and how far it scrolls (zeros for a box that does not); None for a

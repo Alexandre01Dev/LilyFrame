@@ -14,7 +14,9 @@ use crate::bundle::Bundle;
 use crate::json::{self, Json};
 
 /// A compiled page's states (`:hover`, `:active`, `:focus`, media queries, viewport units): its compilation, which
-/// restyles its nodes in place (the C# `LilyPageStates`), and each node's place in the page.
+/// restyles its nodes (the C# `LilyPageStates`), and each node's place in the page. A restyle that gives an element
+/// other boxes adds the new ones and takes the old ones out (`CompiledPage::set_restructures`, the C# host's restyle
+/// exact): the page in that state or at that width is the one compiled there.
 pub struct LiveStates {
     page: CompiledPage,
     /// Each node of the page by its place, and back.
@@ -28,7 +30,31 @@ impl std::fmt::Debug for LiveStates {
     }
 }
 
+/// What a restyle did to a page compiled in the process: the records of the nodes it patched in place, by their place;
+/// or, when it added or took out boxes, the page's new tree (`View::rebase` shows it, as for its scripts' changes).
+#[derive(Debug)]
+pub enum Restyled {
+    Records(Vec<(usize, Vec<u8>)>),
+    Tree(TreeChange),
+}
+
 impl LiveStates {
+    /// The states of a page compiled in the process, its nodes by their place (`order`, pre-order from the viewport's
+    /// node): restyles restructure its tree.
+    pub fn new(mut page: CompiledPage, order: Vec<NodeId>, index: HashMap<NodeId, i32>) -> LiveStates {
+        page.set_restructures(true);
+        LiveStates { page, nodes: order, index }
+    }
+
+    /// What a restyle did (`restructured`: the compilation's count of restructurings before it): the records of the
+    /// nodes it patched, or the tree it made when it added or took out boxes.
+    fn restyled(&mut self, restructured: u32, patched: HashSet<NodeId>) -> Restyled {
+        if self.page.restructured() == restructured {
+            return Restyled::Records(self.records(patched));
+        }
+        Restyled::Tree(self.retree(None, &patched).unwrap_or_else(|_| TreeChange::default()))
+    }
+
     /// The records of the nodes a change patched, by their place.
     fn records(&self, patched: HashSet<NodeId>) -> Vec<(usize, Vec<u8>)> {
         let mut out: Vec<(usize, Vec<u8>)> =
@@ -39,11 +65,12 @@ impl LiveStates {
 
     /// The page restyled for these states (nodes by their place: the one under the pointer, the pressed one, the
     /// focused one and whether the keyboard focused it); the records of the nodes that changed.
-    pub fn apply(&mut self, hover: Option<usize>, active: Option<usize>, focus: Option<(usize, bool)>) -> Vec<(usize, Vec<u8>)> {
+    pub fn apply(&mut self, hover: Option<usize>, active: Option<usize>, focus: Option<(usize, bool)>) -> Restyled {
         let node = |i: Option<usize>| i.and_then(|i| self.nodes.get(i).copied());
         let (hovered, pressed, focused) = (node(hover), node(active), node(focus.map(|f| f.0)));
+        let before = self.page.restructured();
         let (_, patched) = self.page.apply_states(hovered, pressed, focused, focus.is_some_and(|f| f.1));
-        self.records(patched)
+        self.restyled(before, patched)
     }
 
     /// The boxes states and resizes should have added or removed, which are not (they restyle boxes in place).
@@ -52,9 +79,10 @@ impl LiveStates {
     }
 
     /// The page for a window of this size; the records of the nodes that changed.
-    pub fn resize(&mut self, width: f64, height: f64) -> Vec<(usize, Vec<u8>)> {
+    pub fn resize(&mut self, width: f64, height: f64) -> Restyled {
+        let before = self.page.restructured();
         let (_, patched) = self.page.resize(width, height);
-        self.records(patched)
+        self.restyled(before, patched)
     }
 
     /// The page after its scripts changed its DOM (`dom`, the site's as it is now; `changes`, what changed): the
@@ -63,7 +91,13 @@ impl LiveStates {
     pub fn restructure(&mut self, dom: &Dom, changes: &DomChanges) -> Result<TreeChange, &'static str> {
         self.page.dom = dom.clone();
         let r = self.page.restructure(changes)?;
-        let (old_index, top) = match &r.remap {
+        self.retree(r.remap.as_deref(), &r.patched)
+    }
+
+    /// The page's places after its tree changed (`remap`: the nodes' new ids when the tree was compacted; `patched`:
+    /// the kept nodes whose content changed): each place's old one and parent, the records it needs, the elements' places.
+    fn retree(&mut self, remap: Option<&[Option<NodeId>]>, patched: &HashSet<NodeId>) -> Result<TreeChange, &'static str> {
+        let (old_index, top) = match remap {
             None => (std::mem::take(&mut self.index), self.nodes[0]),
             Some(map) => (
                 self.index.drain().filter_map(|(n, p)| map.get(n).copied().flatten().map(|m| (m, p))).collect(),
@@ -80,7 +114,7 @@ impl LiveStates {
         let mut records = HashMap::new();
         for (i, &n) in order.iter().enumerate() {
             let node = &self.page.tree[n];
-            if was[i].is_none() || r.patched.contains(&n) || node.field.is_some() || node.counter.is_some() {
+            if was[i].is_none() || patched.contains(&n) || node.field.is_some() || node.counter.is_some() {
                 records.insert(i, record(&self.page.tree, n, &index));
             }
         }
@@ -94,8 +128,9 @@ impl LiveStates {
     }
 }
 
-/// What compiling scripts' changes into a page's tree did, in the page's places (pre-order from the viewport's node).
-#[derive(Debug)]
+/// What compiling scripts' changes into a page's tree, or a restyle that restructured it, did in the page's places
+/// (pre-order from the viewport's node).
+#[derive(Debug, Default)]
 pub struct TreeChange {
     /// Each place now: the place its node had before; None for a new node.
     pub was: Vec<Option<usize>>,
@@ -422,7 +457,7 @@ impl LiveSite {
             (page.elements, page.unsupported, page.warnings, page.not_drawn) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
             page.built = HashMap::new();
             page.dom = dom.clone();
-            bundle.live = Some(LiveStates { page, nodes: order, index });
+            bundle.live = Some(LiveStates::new(page, order, index));
         }
         Ok(bundle)
     }
