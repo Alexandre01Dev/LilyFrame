@@ -123,6 +123,9 @@ LILYJS_API void lilyjs_set_dom_bytecode(lilyjs *js, const uint8_t *data, size_t 
 /* How many evaluations ran bytecode instead of their source. */
 LILYJS_API uint32_t lilyjs_bytecode_hits(lilyjs *js);
 
+/* The user pointer given to lilyjs_new (the bridge's World: what a world is known by, not its address). */
+LILYJS_API void *lilyjs_user(lilyjs *js);
+
 #ifdef __cplusplus
 }
 #endif

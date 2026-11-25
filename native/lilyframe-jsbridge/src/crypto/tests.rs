@@ -418,8 +418,9 @@ impl World {
         panic!("the script never settled");
     }
 
+    /// What Web Crypto knows the world by (its id, not its address: `crypto::world_id`).
     pub fn owner(&self) -> usize {
-        self.js as usize
+        super::world_id(self.js as usize)
     }
 }
 

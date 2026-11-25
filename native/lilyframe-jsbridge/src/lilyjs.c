@@ -88,6 +88,11 @@ void *lilyjs_dom_of(JSContext *ctx)
     return ((lilyjs *)JS_GetContextOpaque(ctx))->dom;
 }
 
+LILYJS_API void *lilyjs_user(lilyjs *js)
+{
+    return js ? js->user : NULL;
+}
+
 LILYJS_API void lilyjs_install_dom(lilyjs *js, void *dom)
 {
     js->dom = dom;

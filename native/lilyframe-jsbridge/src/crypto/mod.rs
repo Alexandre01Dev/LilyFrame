@@ -1915,7 +1915,7 @@ pub unsafe extern "C" fn lfcrypto_call(owner: *mut std::ffi::c_void, args: *cons
             if p.is_null() || n == 0 { &[][..] } else { std::slice::from_raw_parts(p, n) }
         })
         .collect();
-    let (status, out) = run(owner as usize, &list);
+    let (status, out) = run(world_id(owner as usize), &list);
     let n = out.len();
     OUTPUTS.with(|o| *o.borrow_mut() = out);
     if !outputs.is_null() {
@@ -1924,8 +1924,18 @@ pub unsafe extern "C" fn lfcrypto_call(owner: *mut std::ffi::c_void, args: *cons
     status
 }
 
-/// A call's outputs, panics caught: (0, outputs with their kinds) or (1, ["Name:message"]).
+/// The world whose engine pointer is `owner` (the glue's, either engine's), by its id (`world::World::id`): what
+/// every store and job here is keyed by, never the address, which a world made later may get (the integration's
+/// F3-e). 0 for none (refused by `run`).
+pub fn world_id(owner: usize) -> usize {
+    crate::world::World::of(owner as *mut crate::Lfjs).map_or(0, |w| w.id as usize)
+}
+
+/// A call's outputs, panics caught: (0, outputs with their kinds) or (1, ["Name:message"]). `world`: its id.
 pub fn run(world: usize, list: &[&[u8]]) -> (u32, Vec<(Secret, bool)>) {
+    if world == 0 {
+        return (1, vec![(Secret(b"OperationError:The world is gone.".to_vec()), true)]);
+    }
     match std::panic::catch_unwind(|| dispatch(world, list)) {
         Ok(Ok(Reply::Bytes(v))) => (0, v.into_iter().map(|b| (b, false)).collect()),
         Ok(Ok(Reply::Text(t))) => (0, vec![(t, true)]),
