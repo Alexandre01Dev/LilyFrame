@@ -374,6 +374,12 @@ fn large_images_drawn_small_are_decoded_off_the_frame_and_uploaded_small() {
     let files: Vec<(&str, Vec<u8>)> = files.iter().map(|(n, b)| (n.as_str(), b.clone())).collect();
     let body: String = (0..12).map(|k| format!("<img src=b{k}.png width=10 height=10>")).collect();
     let (base, mut view, mut host) = site_of("large", &files, &body);
+    // Its first frame draws none of them (workers have them) and asks for another: the view is not at rest, and a
+    // capture waits (the short check's mutant: a view that asked for no frame showed them only at the next input).
+    let mut list = DrawList::new();
+    view.frame(&mut host, &mut list, Rect::new(0.0, 0.0, 800.0, 600.0), 1.0).expect("a frame");
+    assert!(host.uploads.is_empty() && host.images.pending_count() > 0, "decoded by workers, not by the frame");
+    assert!(view.animating() && view.settling() && view.media_loading(), "the view asks for another frame");
     let started = std::time::Instant::now();
     let (longest, count) = frames(&mut view, &mut host);
     eprintln!("12 images of 4,096 px drawn at 10 px: {count} frames in {:?}, the longest {longest:?}", started.elapsed());
@@ -382,6 +388,7 @@ fn large_images_drawn_small_are_decoded_off_the_frame_and_uploaded_small() {
     assert_eq!(host.images.raster_texture_pixels, 12 * 100);
     assert_eq!(host.images.raster_decoded_pixels, 12 * 4096 * 4096, "each decoded once");
     assert!(count > 3, "decoded over frames, not in one");
+    assert!(!view.media_loading(), "at rest once they are all drawn");
     if !cfg!(debug_assertions) {
         assert!(longest.as_millis() < 100, "a frame waited for a decode: {longest:?}");
     }
