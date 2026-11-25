@@ -541,3 +541,88 @@ fn a_resize_restyling_many_deep_elements_orders_them_in_one_walk() {
     let resize = t.elapsed();
     assert!(resize * 2 < compile * 3, "resized in {resize:?}, compiled in {compile:?}");
 }
+
+/// A tree as compared, from its root: each node's name, text, style, text style and children (tests/changing_boxes.rs).
+fn shape(p: &CompiledPage) -> String {
+    let mut out = String::new();
+    let mut stack = vec![(p.root.unwrap(), 0usize)];
+    while let Some((n, depth)) = stack.pop() {
+        let node = &p.tree[n];
+        let text_style = if node.text.is_some() { format!("{:?}", node.text_style) } else { String::new() };
+        out += &format!("{}{:?}|{:?}|{:?}|{}\n", " ".repeat(depth), node.name, node.text, *node.style, text_style);
+        for &c in node.children.iter().rev() {
+            stack.push((c, depth + 1));
+        }
+    }
+    out
+}
+
+#[test]
+fn nested_math_rows_compile_in_a_time_linear_in_them() {
+    // The audit's counter-check of 2026-11-25, N5: 2,000 nested mrow compiled in 9.7 s. Each row asked whether each of
+    // its children was space-like and what its embellished operator was, each question walking again all that was below:
+    // cubic in the 510 rows the parser nests, times the rows it puts beside the deepest. Each element's answer is kept
+    // now: 2,000 rows compile about as fast as 2,000 divs (1.3 times; 100 times before). The C# test of the same name.
+    let rows = format!("<!DOCTYPE html><body><math>{}<mi>x</mi>{}</math>", "<mrow>".repeat(2000), "</mrow>".repeat(2000));
+    let divs = format!("<!DOCTYPE html><body>{}x{}", "<div>".repeat(2000), "</div>".repeat(2000));
+    let (math, div) = on_small_stack(move || {
+        let t = Instant::now();
+        compiled(rows);
+        let math = t.elapsed();
+        let t = Instant::now();
+        compiled(divs);
+        (math, t.elapsed())
+    });
+    assert!(math < div * 10 + Duration::from_millis(200), "rows in {math:?}, divs in {div:?}");
+}
+
+#[test]
+fn nested_lists_compile_in_a_time_linear_in_them() {
+    // N5: 10,000 nested lists compiled in 9.5 s and held 508 MB. Each element walked up to each list's counter to know
+    // which were still in scope (256 counters, 512 levels), and each place noted its own copy of the 256. The elements
+    // around one are found once now, and a place shares with the one noted before it what did not change: 10,000 lists
+    // compile in under three times the time of 10,000 pairs of divs (1.8 times; 5.6 before), 170 MB. The C# test of the
+    // same name.
+    let lists = format!("<!DOCTYPE html><body>{}x{}", "<ul><li>".repeat(10_000), "</li></ul>".repeat(10_000));
+    let divs = format!("<!DOCTYPE html><body>{}x{}", "<div><div>".repeat(10_000), "</div></div>".repeat(10_000));
+    let (list, div) = on_small_stack(move || {
+        let t = Instant::now();
+        compiled(lists);
+        let list = t.elapsed();
+        let t = Instant::now();
+        compiled(divs);
+        (list, t.elapsed())
+    });
+    assert!(list < div * 3, "lists in {list:?}, divs in {div:?}");
+}
+
+#[test]
+fn what_a_resize_builds_again_starts_from_the_counters_and_rows_of_its_place() {
+    // N5's notes, read back: what a resize builds again starts from the counters noted at its place (each sharing with
+    // the one before it what did not change, read through at most 16 notes), and the rows' kept answers (what their
+    // embellished operator is, whether they are space-like) are what a page compiled at that width finds. Restyled at
+    // 400 px, the tree is the one compiled at 400 px: 40 items of lists in lists, each showing all its counters, some
+    // setting or resetting one of their own; and rows built again (the math restyled), a child of one gone. A resize that
+    // builds that child alone again leaves its row's spaces as they were, with or without what is kept: a gap of its own.
+    // The C# test of the same name.
+    let mut html = String::from(
+        "<!DOCTYPE html><style>li::before { content: counters(list-item, '.') ' ' counter(x) ' ' } .s { counter-set: x 7 } \
+         .r { counter-reset: x 3 } @media (max-width: 500px) { li { padding-left: 1px } math { color: #c00 } .h { display: none } }</style><body><ol>",
+    );
+    for i in 0..40 {
+        let class = if i % 3 == 0 { "s" } else { "" };
+        html += &format!("<li class={class}>a<ol start={i}><li>b</li><li class=r>c<ol><li>d</li></ol></li></ol></li>");
+    }
+    html += "</ol><math><mrow><mrow><mo>+</mo><mi class=h>z</mi></mrow><mi>w</mi></mrow></math>";
+    let at = |width: f64| {
+        compile(&html, CompileOptions { viewport_width: width, viewport_height: 600.0, best_effort: true, states: true, ..CompileOptions::default() })
+    };
+    let mut p = at(800.0);
+    p.set_restructures(true);
+    for width in [400.0, 800.0, 400.0] {
+        p.resize(width, 600.0);
+        let (got, want) = (shape(&p), shape(&at(width)));
+        let differs = got.lines().zip(want.lines()).position(|(a, b)| a != b);
+        assert!(differs.is_none() && got.lines().count() == want.lines().count(), "at {width}, line {differs:?}: {:?} for {:?}", differs.map(|i| got.lines().nth(i).unwrap().chars().take(300).collect::<String>()), differs.map(|i| want.lines().nth(i).unwrap().chars().take(300).collect::<String>()));
+    }
+}
