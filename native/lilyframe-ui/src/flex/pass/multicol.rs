@@ -170,7 +170,16 @@ fn fill(
     // A column shorter than 1/64 px cuts nothing: every cut moves the content on by at least that.
     let cuts = height >= 1.0 / 64.0;
     let mut index = 0;
+    // Each break starts a column further on and takes at most one line back with it (`line_break`): a pass is at most
+    // two steps per item. Test builds hold every pass to it, so that no test needs a clock to see a loop that is not.
+    #[cfg(test)]
+    let mut steps = 0usize;
     while index < items.len() {
+        #[cfg(test)]
+        {
+            steps += 1;
+            assert!(steps <= 2 * items.len() + 2, "fill: {steps} steps for {} items", items.len());
+        }
         let item = &items[index];
         let sliced = item.sliceable && cuts;
         if index > start {
@@ -1011,6 +1020,61 @@ mod tests {
             let tallest = scan(&runs, count).max(floor);
             assert_eq!(distribute_implicit_breaks(&runs, count, floor).unwrap().max(floor), tallest, "{runs:?} {count} {floor}");
         }
+    }
+
+    /// `fill` checks its own steps in test builds (at most two per item: a break takes at most one line back); here
+    /// on the shapes that take lines back the most: one paragraph of 10 000 lines in columns one line high and one and
+    /// a half high (every break violates `orphans` or `widows`), 3 000 paragraphs of three lines (two lines never fit
+    /// on both sides) and of two. Every line is placed, in order, each column after the one before.
+    #[test]
+    fn line_breaks_take_one_line_back_at_most() {
+        let paragraph = |count: u32, group: u32, at: f64| -> Vec<ColumnItem> {
+            (0..count)
+                .map(|line| ColumnItem {
+                    group,
+                    line,
+                    lines: count,
+                    ..item(at + f64::from(line) * 20.0, 20.0)
+                })
+                .collect()
+        };
+        let mut shapes: Vec<Vec<ColumnItem>> = vec![paragraph(10_000, 0, 0.0)];
+        for lines in [3u32, 2] {
+            let mut items = Vec::new();
+            for group in 0..3_000u32 {
+                items.extend(paragraph(lines, group, f64::from(group * lines) * 20.0));
+            }
+            shapes.push(items);
+        }
+        for items in &shapes {
+            for height in [20.0, 30.0, 45.0, 60.0, 1.0] {
+                let mut placement = vec![(0, 0); items.len()];
+                let mut tops = Vec::new();
+                let (used, _) = fill(items, height, &mut placement, Some(&mut tops)).unwrap();
+                assert!(placement.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+                assert_eq!(placement.last().map(|place| place.1 + 1), Some(used));
+                assert!(used as usize <= items.len());
+            }
+        }
+    }
+
+    /// An item that may be cut runs on into at most `MAX_SLICED_COLUMNS` more columns, counted at once: one block
+    /// 1e9 high in columns 1/64 px high fills 131 071 columns in one step, with two segments of tops; its rest
+    /// overflows the last.
+    #[test]
+    fn a_cut_item_runs_into_max_sliced_columns_at_most() {
+        let block = ColumnItem { sliceable: true, ..item(0.0, 1e9) };
+        let mut placement = vec![(0, 0)];
+        let mut tops = Vec::new();
+        let (used, shortage) = fill(&[block], 1.0 / 64.0, &mut placement, Some(&mut tops)).unwrap();
+        assert_eq!(used, MAX_SLICED_COLUMNS + 1);
+        assert_eq!(placement[0], (0, MAX_SLICED_COLUMNS));
+        assert_eq!(tops.len(), 2);
+        assert_eq!(top_of(&tops, MAX_SLICED_COLUMNS), f64::from(MAX_SLICED_COLUMNS) / 64.0);
+        assert!(shortage.is_none());
+        // A column 0 high cuts nothing.
+        let (used, _) = fill(&[block], 0.0, &mut placement, None).unwrap();
+        assert_eq!(used, 1);
     }
 
     #[test]

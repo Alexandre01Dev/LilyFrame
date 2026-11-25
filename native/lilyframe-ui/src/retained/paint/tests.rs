@@ -12853,3 +12853,82 @@ fn split_lines_laid_out_again_are_as_laid_out_afresh() {
         assert_eq!(picture(&document, &ids), picture(&fresh, &fresh_ids), "{count} columns, {width} wide");
     }
 }
+
+/// Step 2b and the layout's era: the painter reads a block's moved lines only from the era its layout identity is of
+/// (`column_lines`, as `float_rooms`). A batch refused after staging, then a paint; then 200 batches that lay the
+/// columns out again and end eras (the workspace's pools outgrow their base), each followed by one refused at placement
+/// after its layout ran: every paint draws the lines where the last committed layout put them (audit of 2a and 2b).
+#[test]
+fn moved_lines_are_read_from_the_committed_layouts_era_only() {
+    use crate::flex::Multicol;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(300.0, 0.0);
+    container.layout.height = Length::Auto;
+    container.layout.column_gap = Length::Points(12.0);
+    container.multicol = Some(Multicol { count: 3, ..Multicol::default() });
+    let (block, leaf) = column_paragraph(font, &mut text, 7);
+    let ids = apply(
+        &mut document,
+        &[insert(None, root), insert(Some(0), container), insert(Some(1), block), insert(Some(2), leaf)],
+        &text,
+    );
+    let expected = vec![(0.0, 0.0), (0.0, 20.0), (0.0, 40.0), (104.0, 0.0), (104.0, 20.0), (208.0, 0.0), (208.0, 20.0)];
+    assert_eq!(drawn_lines(&document, ids[3]), expected);
+    // Refused after staging a change that lays the columns out again: nothing commits, the paint is as before.
+    let revision = document.document_revision();
+    let mut narrower = static_block(240.0, 0.0);
+    narrower.layout.height = Length::Auto;
+    narrower.multicol = Some(Multicol { count: 3, ..Multicol::default() });
+    let mut invalid = static_block(10.0, 10.0);
+    invalid.multicol = Some(Multicol { count: Multicol::MAX_COUNT + 1, ..Multicol::default() });
+    let refused = document.apply_batch_text(
+        revision,
+        &[patch(ids[1], fields::WIDTH, narrower), Mutation::Insert { parent: Some(NodeRef::Existing(ids[0])), before: None, style: invalid }],
+        "",
+        Some(&mut Host),
+    );
+    assert!(refused.is_err());
+    assert_eq!(document.document_revision(), revision);
+    assert_eq!(drawn_lines(&document, ids[3]), expected);
+    // Batches that lay the columns out again until eras end (the workspace's pools outgrow their base), each followed
+    // by one refused at placement after its layout ran (a box past the coordinate limit): every paint draws the
+    // committed layout's lines, also after a refused batch whose layout ended an era.
+    let style_at = |width: f64| {
+        let mut style = static_block(width, 0.0);
+        style.layout.height = Length::Auto;
+        style.multicol = Some(Multicol { count: 3, ..Multicol::default() });
+        style
+    };
+    apply(&mut document, &[patch(ids[1], fields::WIDTH, style_at(240.0))], "");
+    let narrow = drawn_lines(&document, ids[3]);
+    assert_ne!(narrow, expected);
+    let first_era = document.engine.era();
+    let mut refused_eras = 0;
+    for round in 0..200 {
+        let (width, lines) = if round % 2 == 0 { (300.0, &expected) } else { (240.0, &narrow) };
+        apply(&mut document, &[patch(ids[1], fields::WIDTH, style_at(width))], "");
+        assert_eq!(&drawn_lines(&document, ids[3]), lines, "round {round}");
+        let mut far = static_block(0.0, 0.0);
+        far.layout.position = crate::flex::Position::Relative;
+        far.layout.inset.left = Length::Points(2e9);
+        let revision = document.document_revision();
+        let other = if round % 2 == 0 { 240.0 } else { 300.0 };
+        let era = document.engine.era();
+        let refused = document.apply_batch_text(
+            revision,
+            &[patch(ids[1], fields::WIDTH, style_at(other)), patch(ids[2], fields::POSITION | fields::INSET, far)],
+            "",
+            Some(&mut Host),
+        );
+        assert_eq!(refused.err(), Some(RetainedError::GeometryLimit), "round {round}");
+        refused_eras += usize::from(document.engine.era() != era);
+        assert_eq!(&drawn_lines(&document, ids[3]), lines, "round {round}, after a refused batch");
+    }
+    assert_ne!(document.engine.era(), first_era, "no era ended");
+    // A refused batch leaves the era as it was (its layout is undone with it): committed identities are never of an
+    // older era than the workspace, which the filter guards should that change.
+    assert_eq!(refused_eras, 0);
+}
