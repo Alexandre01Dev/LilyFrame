@@ -1734,6 +1734,8 @@
     if (href === null) return;
     if (target && target !== '_self') { hostCall('open', JSON.stringify({ url: new URL(href, documentBaseURL(N.owner(id))).href, target })); return; }
     if (/^javascript:/i.test(href.trim())) {
+      // (a link of a document shown without scripts runs nothing)
+      if (scriptless(N.owner(id))) return;
       try { evalScript(decodeURIComponent(href.trim().slice(11)), 'javascript: URL'); } catch (e) { reportException(e); }
       return;
     }

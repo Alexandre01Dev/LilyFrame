@@ -242,28 +242,36 @@ pub fn lock(path: &Path) -> Result<File, IdbError> {
     }
 }
 
-/// A frame of `payload` (Err: bigger than a frame may be).
-pub fn frame(payload: &[u8]) -> Result<Vec<u8>, IdbError> {
+/// The header of a frame of `payload`, written before it (Err: bigger than a frame may be).
+pub fn frame_header(payload: &[u8]) -> Result<[u8; HEADER], IdbError> {
     if payload.len() > MAX_FRAME {
         return Err(IdbError::new("UnknownError", "the transaction is too large to be written"));
     }
     let n = (payload.len() as u32).to_le_bytes();
-    let mut v = Vec::with_capacity(payload.len() + HEADER);
-    v.extend_from_slice(&n);
-    v.extend_from_slice(&crc32(&n).to_le_bytes());
-    v.extend_from_slice(&crc32(payload).to_le_bytes());
+    let mut h = [0u8; HEADER];
+    h[..4].copy_from_slice(&n);
+    h[4..8].copy_from_slice(&crc32(&n).to_le_bytes());
+    h[8..].copy_from_slice(&crc32(payload).to_le_bytes());
+    Ok(h)
+}
+
+/// A frame of `payload`, whole (the tests' files; the journal writes the header, then the payload, never a copy of both).
+#[cfg(test)]
+pub fn frame(payload: &[u8]) -> Result<Vec<u8>, IdbError> {
+    let mut v = frame_header(payload)?.to_vec();
     v.extend_from_slice(payload);
     Ok(v)
 }
 
-/// Writes `bytes` as the whole new content of `path`: a new temporary file beside it, synced, renamed over it.
-fn replace(path: &Path, bytes: &[u8]) -> Result<(), IdbError> {
+/// Writes `parts`, one after the other, as the whole new content of `path`: a new temporary file beside it, synced,
+/// renamed over it.
+fn replace(path: &Path, parts: &[&[u8]]) -> Result<(), IdbError> {
     let tmp = path.with_extension("lfidb.tmp");
     // A stale temporary file (a compaction interrupted) is removed; create_new never writes through an existing path
     // (a link planted there is not followed).
     let _ = std::fs::remove_file(&tmp);
     let mut f = options().write(true).create_new(true).open(&tmp).map_err(io)?;
-    let written = f.write_all(bytes).and_then(|_| f.sync_all());
+    let written = parts.iter().try_for_each(|p| f.write_all(p)).and_then(|_| f.sync_all());
     drop(f);
     if let Err(e) = written {
         let _ = std::fs::remove_file(&tmp);
@@ -282,10 +290,25 @@ fn replace(path: &Path, bytes: &[u8]) -> Result<(), IdbError> {
     Ok(())
 }
 
+/// How many cut tails a file keeps beside it.
+const MAX_DAMAGED: usize = 64;
+
+/// The `n`th file a recovery keeps beside `path` (`<file>.damaged`, then `-2`...).
+fn damaged_path(path: &Path, n: usize) -> PathBuf {
+    if n == 0 { path.with_extension("lfidb.damaged") } else { path.with_extension(format!("lfidb.damaged-{}", n + 1)) }
+}
+
+/// Removes what recoveries cut off `path` (deleteDatabase: nothing of a deleted database stays on the disk, audit F-a).
+pub fn remove_damaged(path: &Path) {
+    for n in 0..MAX_DAMAGED {
+        let _ = std::fs::remove_file(damaged_path(path, n));
+    }
+}
+
 /// Keeps what a recovery cuts off a file (`<file>.damaged`, or `-2`...): nothing is lost for good.
 fn keep_cut(path: &Path, tail: &[u8]) -> Result<(), IdbError> {
-    for n in 0..64 {
-        let p = if n == 0 { path.with_extension("lfidb.damaged") } else { path.with_extension(format!("lfidb.damaged-{}", n + 1)) };
+    for n in 0..MAX_DAMAGED {
+        let p = damaged_path(path, n);
         match options().write(true).create_new(true).open(&p) {
             Ok(mut f) => return f.write_all(tail).and_then(|_| f.sync_all()).map_err(io),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -324,26 +347,26 @@ impl Journal {
         if let Some(dir) = path.parent() {
             make_dir(dir).map_err(io)?;
         }
-        let mut bytes = MAGIC.to_vec();
-        bytes.extend_from_slice(&frame(payload)?);
-        replace(path, &bytes)?;
+        let h = frame_header(payload)?;
+        replace(path, &[MAGIC, &h, payload])?;
         let mut file = options().read(true).write(true).open(path).map_err(io)?;
         file.seek(SeekFrom::End(0)).map_err(io)?;
-        Ok(Journal { path: path.to_path_buf(), file: Some(file), len: bytes.len() as u64, _lock: lock })
+        Ok(Journal { path: path.to_path_buf(), file: Some(file), len: (MAGIC.len() + HEADER + payload.len()) as u64, _lock: lock })
     }
 
     /// Appends one transaction's frame; synced to the disk when `strict`.
     pub fn append(&mut self, payload: &[u8], strict: bool) -> Result<(), IdbError> {
-        let bytes = frame(payload)?;
+        let h = frame_header(payload)?;
         let file = self.file.as_mut().ok_or_else(|| IdbError::new("UnknownError", "the database's file is closed"))?;
-        let written = file.write_all(&bytes).and_then(|_| if strict { file.sync_data() } else { file.flush() });
+        // (the header, then the payload: a write cut between them is a torn last frame, dropped at the next opening)
+        let written = file.write_all(&h).and_then(|_| file.write_all(payload)).and_then(|_| if strict { file.sync_data() } else { file.flush() });
         if let Err(e) = written {
             // nothing half-written stays: the file goes back to its last whole frame
             let _ = file.set_len(self.len);
             let _ = file.seek(SeekFrom::End(0));
             return Err(io(e));
         }
-        self.len += bytes.len() as u64;
+        self.len += (HEADER + payload.len()) as u64;
         Ok(())
     }
 
@@ -351,12 +374,11 @@ impl Journal {
     pub fn compact(&mut self, data: &Data) -> Result<(), IdbError> {
         let mut w = super::wire::Writer::default();
         data.snapshot(&mut w);
-        let mut bytes = MAGIC.to_vec();
-        bytes.extend_from_slice(&frame(&w.b)?);
-        drop(w);
+        let h = frame_header(&w.b)?;
         // Windows renames over a file only once it is closed.
         self.file = None;
-        let result = replace(&self.path, &bytes);
+        let result = replace(&self.path, &[MAGIC, &h, &w.b]);
+        drop(w);
         let file = options().read(true).write(true).open(&self.path).map_err(io)?;
         let mut file = file;
         let len = file.seek(SeekFrom::End(0)).map_err(io)?;
@@ -365,10 +387,11 @@ impl Journal {
         result
     }
 
-    /// Closes the file and removes it (deleteDatabase); its lock file stays.
+    /// Closes the file and removes it (deleteDatabase), with the tails its recoveries kept; its lock file stays.
     pub fn remove(mut self) -> Result<(), IdbError> {
         self.file = None;
         std::fs::remove_file(&self.path).map_err(io)?;
+        remove_damaged(&self.path);
         Ok(())
     }
 }

@@ -975,6 +975,22 @@ fn an_interrupted_write_loses_only_its_own_transaction() {
         "#,
     );
     assert!(!p.host.console.iter().any(|l| l.contains("note ") || l.contains("persist")), "nothing of the data in the logs: {:?}", p.host.console);
+    // (audit F-a) the tails the recoveries kept went with the database deleted
+    let left: Vec<String> = files_under(&dir.0).into_iter().filter(|f| f.contains(".damaged")).collect();
+    assert!(left.is_empty(), "{left:?}");
+    // and when the database deleted is the one just recovered, in the same world
+    drop(p);
+    let mut p = Page::new(Some(&storage), "https://torn.example/");
+    p.check("const db = await openDb('persist'); const tx = db.transaction('fresh', 'readwrite'); tx.objectStore('fresh').put('x', 1); await done(tx); db.close();");
+    drop(p);
+    let whole = std::fs::read(&file).unwrap();
+    std::fs::write(&file, &whole[..whole.len() - 2]).unwrap();
+    let mut p = Page::new(Some(&storage), "https://torn.example/");
+    p.check("globalThis.kept = await openDb('persist'); eq([...kept.objectStoreNames], ['fresh'], 'recovered');");
+    assert_eq!(files_under(&dir.0).into_iter().filter(|f| f.contains(".damaged")).count(), 1, "the cut tail kept");
+    p.check("kept.close(); await deleteDb('persist');");
+    let left: Vec<String> = files_under(&dir.0).into_iter().filter(|f| f.contains(".damaged") || f.ends_with(".lfidb")).collect();
+    assert!(left.is_empty(), "{left:?}");
 }
 
 #[test]
@@ -1508,6 +1524,127 @@ fn audit_c2_one_transactions_logs_are_bounded() {
     assert!(accepted <= 2, "as many records as 512 KB holds, {accepted}");
 }
 
+/// R1 (the counter-verification's C4, at the native entry): 200 records, then one transaction deleting each by a range
+/// whose upper bound is 500 KB, under a 1 MB quota. The bounds go to the redo, which the transaction's pending work
+/// caps at two quotas: a few deletions taken, the next refused before it deletes anything (QuotaExceededError), the
+/// native heap a few megabytes at most, its commit too (the counter-verification: 96 MB, then 217 MB at the commit).
+#[test]
+fn audit_r1_range_deletions_are_capped_as_pending_work() {
+    let _heavy = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
+    use crate::idb::wire::Writer;
+    let dir = TempDir::new("audit-r1");
+    let mut p = Page::new(Some(&dir.storage(1 << 20)), "https://ranges.example/");
+    let mut w = Writer::default();
+    w.text("ranges").f64(1.0);
+    let conn = id_of(&native(&p, 2, &w.b));
+    let mut w = Writer::default();
+    w.f64(conn).f64(1.0);
+    let up = id_of(&native(&p, 4, &w.b));
+    let mut w = Writer::default();
+    w.f64(up).text("s").u8(0).u8(0);
+    assert_eq!(native(&p, 20, &w.b)[0], 0);
+    let commit = |p: &Page, txn: f64| {
+        let mut w = Writer::default();
+        w.f64(txn);
+        native(p, 12, &w.b)
+    };
+    assert_eq!(commit(&p, up)[0], 0, "upgrade committed");
+    let begin = |p: &Page| {
+        let mut w = Writer::default();
+        w.f64(conn).u8(1).u8(0).u32(1).u32(0);
+        let txn = id_of(&native(p, 10, &w.b));
+        let mut w = Writer::default();
+        w.f64(txn);
+        native(p, 11, &w.b);
+        txn
+    };
+    let skey = |s: &str| {
+        let mut k = Vec::new();
+        crate::idb::key::push_string(&mut k, s.encode_utf16());
+        k
+    };
+    let small = [1u8, crate::idb::value::UNDEFINED];
+    let txn = begin(&p);
+    for i in 0..200 {
+        let mut w = Writer::default();
+        w.f64(txn).u32(0).bytes(&skey(&format!("k{i:03}"))).bytes(&small).u8(0);
+        assert_eq!(native(&p, 31, &w.b)[0], 0, "record {i}");
+    }
+    assert_eq!(commit(&p, txn)[0], 0, "200 records");
+    let tail = "x".repeat(500 << 10);
+    let before = heap_mark();
+    let txn = begin(&p);
+    let mut accepted = 0;
+    let mut refusal = String::new();
+    for i in 0..200 {
+        let lower = format!("k{i:03}");
+        let mut w = Writer::default();
+        w.f64(txn).u32(0).u8(3).bytes(&skey(&lower)).bytes(&skey(&format!("{lower}{tail}")));
+        let r = native(&p, 35, &w.b);
+        if r[0] != 0 {
+            refusal = String::from_utf8_lossy(&r).into_owned();
+            break;
+        }
+        accepted += 1;
+    }
+    assert!(refusal.contains("QuotaExceededError"), "refused: {refusal:?}, {accepted} taken");
+    assert!((1..=4).contains(&accepted), "two quotas hold about four bounds of 500 KB: {accepted}");
+    // (refused before deleting: the transaction goes on and commits what it took)
+    assert_eq!(commit(&p, txn)[0], 0, "committed");
+    let grew = heap_peak_mb(before);
+    eprintln!("audit R1: native heap peak {grew} MB, {accepted} range deletions taken");
+    assert!(grew < 8, "the native heap grew {grew} MB");
+    p.check(&format!(
+        "const db = await openDb('ranges'); eq(await req(db.transaction('s').objectStore('s').count()), {}, 'what the deletions taken removed'); db.close();",
+        200 - accepted
+    ));
+}
+
+/// R1 (C5, by the page's API only), and the same cap for puts, which no test reached before (the counter-verification's
+/// mutant: without PUT's check every test passed). Under a 1 MB quota: 60 range deletions with bounds of 100 KB in one
+/// transaction, then 60 puts of one record with a key of 100 KB (each put keeps its key in the redo, the live data a
+/// tenth of the quota). Both refused past about 2 MB, the transaction aborted with QuotaExceededError, nothing changed.
+#[test]
+fn audit_r1_a_transactions_pending_work_is_capped() {
+    let _heavy = HEAVY.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = TempDir::new("audit-r1-js");
+    let before = heap_mark();
+    let mut p = Page::new(Some(&dir.storage(1 << 20)), "https://pending.example/");
+    p.check(
+        r#"
+        const db = await openDb('pending', 1, (db) => db.createObjectStore('s'));
+        let tx = db.transaction('s', 'readwrite');
+        for (let i = 0; i < 100; i++) tx.objectStore('s').put(i, 'k' + String(i).padStart(3, '0'));
+        await done(tx);
+        tx = db.transaction('s', 'readwrite');
+        const tail = 'x'.repeat(100 << 10);
+        let first = -1;
+        for (let i = 0; i < 60; i++) {
+          const k = 'k' + String(i).padStart(3, '0');
+          const r = tx.objectStore('s').delete(IDBKeyRange.bound(k, k + tail));
+          r.onerror = () => { if (first < 0) first = i; };
+        }
+        await rejectsName(done(tx), 'QuotaExceededError', 'range deletions past the cap');
+        ok(first >= 5 && first <= 25, 'refused after about 2 MB of bounds, at ' + first);
+        eq(await req(db.transaction('s').objectStore('s').count()), 100, 'nothing deleted');
+        tx = db.transaction('s', 'readwrite');
+        const big = 'y'.repeat(100 << 10);
+        let refused = -1;
+        for (let i = 0; i < 60; i++) {
+          const r = tx.objectStore('s').put(i, big);
+          r.onerror = () => { if (refused < 0) refused = i; };
+        }
+        await rejectsName(done(tx), 'QuotaExceededError', 'puts past the cap');
+        ok(refused >= 5 && refused <= 25, 'refused after about 2 MB of keys, at ' + refused);
+        eq(await req(db.transaction('s').objectStore('s').count()), 100, 'nothing written');
+        db.close();
+        "#,
+    );
+    let grew = heap_peak_mb(before);
+    eprintln!("audit R1 (API): native heap peak {grew} MB");
+    assert!(grew < 8, "the native heap grew {grew} MB");
+}
+
 /// D (E2): a record whose multiEntry array has 200 000 numbers, written again: one pass over the sorted keys, the
 /// process's lock held well under a second (what the audit measured: 3.6 s for 20 000 in debug, quadratic). Timed at
 /// the native entry (the time every world waits); the page's own cloning of the array is its own thread's.
@@ -1616,9 +1753,32 @@ fn audit_e_an_origin_has_one_quota_whatever_its_requests_say() {
 }
 
 /// F (E3): an address made of a million nested blob: prefixes, given by the host, or an address given twice (F3): no
-/// recursion, no storage (opaque), the process alive.
+/// recursion, no storage (opaque), the process alive. Run in a child process of its own (the counter-verification's
+/// F-b): a recursion come back would overflow the stack and end the process, which fails this test, not every other.
 #[test]
 fn audit_f_nested_blob_addresses_and_two_addresses() {
+    let exe = std::env::current_exe().unwrap();
+    let out = std::process::Command::new(exe)
+        .args(["--exact", "tests_idb::nested_blob_addresses_in_a_child", "--ignored", "--nocapture", "--test-threads=1"])
+        .env("LFIDB_NESTED_BLOB_CHILD", "1")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && text.contains("1 passed"),
+        "the child process: {:?}\n{text}\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// `audit_f_nested_blob_addresses_and_two_addresses`'s body, in the child process it starts (alone, it does nothing).
+#[test]
+#[ignore]
+fn nested_blob_addresses_in_a_child() {
+    if std::env::var_os("LFIDB_NESTED_BLOB_CHILD").is_none() {
+        return;
+    }
     let mut p = Page::new(Some(&memory(1 << 20)), "https://top.example/");
     let href = format!("{}https://top.example/", "blob:".repeat(1_000_000));
     p.call("__lily_load", &format!(r#"{{"href":{}}}"#, json_str(&href)));
@@ -1627,6 +1787,25 @@ fn audit_f_nested_blob_addresses_and_two_addresses() {
     p.call("__lily_load", r#"{"href":"https://a.example/","href":"https://b.example/"}"#);
     p.eval(HARNESS);
     p.check("throwsName(() => indexedDB.open('x'), 'SecurityError', 'two addresses: none');");
+}
+
+/// The world's origin is the first the host loaded (the counter-verification's hardening of E4): a later load of the
+/// same origin keeps its storage, one of another origin leaves the world none from then on (its connections and its
+/// scripts' state are both pages'), and a load the page makes itself changes nothing.
+#[test]
+fn the_worlds_origin_is_pinned_to_the_hosts_first_load() {
+    let mut p = Page::new(Some(&memory(1 << 20)), "https://first.example/");
+    p.check("globalThis.kept = await openDb('mine', 1, (db) => db.createObjectStore('s').put('first', 1));");
+    p.call("__lily_load", r#"{"href":"https://first.example/other.html"}"#);
+    p.eval(HARNESS);
+    p.check("eq((await indexedDB.databases()).map((d) => d.name), ['mine'], 'the same origin again: its storage');");
+    p.check("__lily_load(JSON.stringify({ href: 'https://victim.example/' })); eq((await indexedDB.databases()).map((d) => d.name), ['mine'], 'the page\\'s own load: nothing changes');");
+    p.call("__lily_load", r#"{"href":"https://second.example/"}"#);
+    p.eval(HARNESS);
+    p.check("throwsName(() => indexedDB.open('x'), 'SecurityError', 'another origin: no storage');");
+    p.call("__lily_load", r#"{"href":"https://first.example/"}"#);
+    p.eval(HARNESS);
+    p.check("throwsName(() => indexedDB.open('x'), 'SecurityError', 'back to the first: still none');");
 }
 
 /// G (M1): memory-only storage is the world's, or its application's: two applications of one process never share it.
@@ -1671,6 +1850,50 @@ fn audit_h_a_cross_origin_iframe_runs_no_script_in_the_world() {
         eq([window.leaked, window.leakedData], [undefined, undefined], 'nothing reached the iframe');
         const w = document.querySelector('iframe').contentWindow;
         ok(!w || w.ran === undefined, 'its scripts did not run');
+        "#,
+    );
+}
+
+/// R2 (the counter-verification's cv_h2): another origin's page, shown in this world without its scripts, has none of
+/// its inline handlers run either, nor its javascript: links, a click included (they ran in the page's realm: the
+/// counter-verification read `top.document.title` from them). A page of the same origin, in a realm of its own, still
+/// runs its handlers (the witness that the clicks arrive).
+#[test]
+fn audit_r2_a_cross_origin_documents_inline_handlers_never_run() {
+    let mut files = HashMap::new();
+    let handlers = |who: &str| {
+        format!(
+            r#"<!doctype html><body onload="parent.__pwn = '{who} body onload'">
+            <img src="missing.png" onerror="parent.__pwn = '{who} img onerror'">
+            <svg onload="parent.__pwn = '{who} svg onload'"></svg>
+            <details open ontoggle="parent.__pwn = '{who} ontoggle'"><summary>s</summary></details>
+            <input autofocus onfocus="parent.__pwn = '{who} onfocus'">
+            <button id="b" onclick="parent.__pwn = '{who} onclick ' + top.document.title">b</button>
+            <a id="l" href="javascript:parent.__pwn = '{who} javascript: link ' + top.document.title">l</a>
+            </body>"#
+        )
+    };
+    files.insert("https://evil.example/handlers.html".to_string(), handlers("evil"));
+    files.insert("/same.html".to_string(), handlers("same").replace("parent.__pwn", "parent.__same"));
+    let mut f = Page::with(None, "https://a.example/", "<!doctype html><title>A's page</title><body></body>", files);
+    f.check(
+        r#"
+        document.body.innerHTML = '<iframe id="evil" src="https://evil.example/handlers.html"></iframe><iframe id="same" src="https://a.example/same.html"></iframe>';
+        for (let i = 0; i < 50; i++) await tick();
+        const evil = document.getElementById('evil').contentDocument;
+        ok(evil && evil.getElementById('b'), 'the other origin\'s page is shown');
+        const b = evil.getElementById('b');
+        eq(b.onclick, null, 'its handler attribute reads null');
+        b.click();
+        evil.getElementById('l').click();
+        b.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        for (let i = 0; i < 10; i++) await tick();
+        eq(window.__pwn, undefined, 'none of its handlers nor its links ran');
+        // the witness: the same handlers in a page of the same origin, in its own realm, run on a click
+        const same = document.getElementById('same').contentWindow;
+        same.document.getElementById('b').click();
+        for (let i = 0; i < 10; i++) await tick();
+        ok(String(window.__same).includes('same onclick'), 'a same-origin frame\'s click runs: ' + window.__same);
         "#,
     );
 }

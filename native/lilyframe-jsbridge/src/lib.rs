@@ -250,7 +250,7 @@ pub unsafe extern "C" fn lfjs_call(js: *mut Lfjs, name: *const c_char, arg: *con
         if !dom.is_null() {
             let text = if arg.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(arg as *const u8, length) } };
             let href = std::str::from_utf8(text).ok().and_then(idb::load_href);
-            unsafe { (*dom).idb.top_origin = href.as_deref().and_then(idb::origin_of) };
+            unsafe { (*dom).idb.host_loaded(href.as_deref()) };
         }
     }
     unsafe { lilyjs_call(js, name, arg, length) }

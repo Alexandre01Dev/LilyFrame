@@ -123,6 +123,9 @@
         const encoding = prescanEncoding(text);
         if (encoding) documents.get(doc).encoding = encoding;
       }
+      // Another origin's page (an opaque one among them) is shown here without scripts: neither its <script>s nor its
+      // inline handlers nor its javascript: links run in this realm (audit R2), whatever frameScripts says.
+      if (!sameOriginRealm(url, owner)) scriptlessDocuments.add(doc);
     }
     for (const s of N.elements(doc, 1, 'script')) alreadyStarted.add(s);
     retire(frames.get(iframe));

@@ -18,20 +18,23 @@
 //!
 //! Protected:
 //! - the data of other origins and other applications. A world's storage is one place: `<dir>/<origin folder>`, the
-//!   origin taken from the address the host loaded (`lfjs_call("__lily_load")`, not the page's own call). Every realm
-//!   of a world shares it: the DOM gives an iframe's document a realm of its own only when it is of the same origin as
-//!   its parent (`086-frames.js`; another origin's document is shown without its scripts, as a host must run such a
-//!   page in a world of its own), so that no realm of another origin ever shares a world. Each folder made here holds
-//!   a marker of whom it belongs to (`.lilyframe-app`, `.lilyframe-origin`), checked before use; names are SHA-256's,
-//!   not a hash a page could aim at another's. Memory-only storage is the application's (or the world's);
+//!   origin taken from the address the host loaded (`lfjs_call("__lily_load")`, not the page's own call), the first
+//!   one: once the host loads another origin in the world, it has no storage any more (`IdbWorld::host_loaded`). Every
+//!   realm of a world shares it: the DOM gives an iframe's document a realm of its own only when it is of the same
+//!   origin as its parent (`086-frames.js`); another origin's document is shown without anything of it running, its
+//!   `<script>`s, its inline handlers and its javascript: links alike (`scriptlessDocuments`, 02-element.js), as a host
+//!   must run such a page in a world of its own; so no code of another origin ever runs in a world. Each folder made
+//!   here holds a marker of whom it belongs to (`.lilyframe-app`, `.lilyframe-origin`), checked before use; names are
+//!   SHA-256's, not a hash a page could aim at another's. Memory-only storage is the application's (or the world's);
 //! - the user's machine. The quota (per origin, the host's) counts what the databases keep, in memory and on the
 //!   disk: records, index entries, names and key paths, a fixed cost per database and per file. What running
 //!   transactions keep to undo and redo (data that was live, each record's original once, keys, operations) is bounded
-//!   apart, by two quotas, so that a transaction may clear a full store and write it again. Keys are bounded
-//!   (`key::MAX_KEY_BYTES`), multiEntry keys too, each charged as it is made, so a small value cannot make a big
-//!   index; a file is refused before it is read when it is far bigger than its quota, and its indexes are rebuilt
-//!   within the quota. No name from script ever becomes a path. On Unix the store's folders are 0700 and its files
-//!   0600;
+//!   apart, by two quotas, so that a transaction may clear a full store and write it again: every method of `Txn` that
+//!   lengthens them checks it (a range's bounds, a generator, a rename alike), and a commit writes its frame without
+//!   copying it. Keys are bounded (`key::MAX_KEY_BYTES`), multiEntry keys too, each charged as it is made, so a small
+//!   value cannot make a big index; a file is refused before it is read when it is far bigger than its quota, and its
+//!   indexes are rebuilt within the quota. No name from script ever becomes a path. On Unix the store's folders are
+//!   0700 and its files 0600;
 //! - the process: every read of a message, a file or a value checks its bounds; nesting is bounded, and nothing on a
 //!   page's word recurses; nothing panics across the C boundary (a panic is caught and becomes an UnknownError).
 //!
@@ -96,8 +99,12 @@ pub struct IdbWorld {
     pub id: u64,
     /// The engine's world (`Lfjs`), whose capabilities (`world.rs`, `caps.rs`) say what storage it has.
     pub js: usize,
-    /// The origin of the address the host loaded (None: opaque, or never loaded).
+    /// The origin of the address the host loaded (None: opaque, never loaded, or another than the first: `host_loaded`).
     pub top_origin: Option<String>,
+    /// The first origin the host loaded in the world, which no later load changes; and whether it loaded another since
+    /// (from then on the world has no storage: that page's scripts may have left code behind).
+    pinned: Option<String>,
+    strayed: bool,
     /// The storage capability as last read and what it gave (made once per declaration: the environment and the
     /// application's folder are read then, not at each operation).
     cache: Option<(crate::json::Json, Option<Storage>)>,
@@ -108,11 +115,24 @@ static NEXT_WORLD: AtomicU64 = AtomicU64::new(1);
 
 impl Default for IdbWorld {
     fn default() -> IdbWorld {
-        IdbWorld { id: NEXT_WORLD.fetch_add(1, Ordering::Relaxed), js: 0, top_origin: None, cache: None, out: Vec::new() }
+        IdbWorld { id: NEXT_WORLD.fetch_add(1, Ordering::Relaxed), js: 0, top_origin: None, pinned: None, strayed: false, cache: None, out: Vec::new() }
     }
 }
 
 impl IdbWorld {
+    /// The host loaded `href` in the world (its `__lily_load`): the world's storage is its origin's. The first origin
+    /// is pinned: once the host loads another, the world has no storage any more, whatever it loads next, since its
+    /// connections, transactions and JS state mix both pages' (the counter-verification's hardening; no host loads two
+    /// pages of different origins in one world: FrogLight starts a process, the C# host a world, for each).
+    pub fn host_loaded(&mut self, href: Option<&str>) {
+        let origin = href.and_then(origin_of);
+        match &self.pinned {
+            Some(first) => self.strayed |= origin.as_ref() != Some(first),
+            None => self.pinned = origin.clone(),
+        }
+        self.top_origin = if self.strayed { None } else { origin };
+    }
+
     /// The storage the host granted (the `storage` capability), None when it granted none or a malformed one.
     pub fn storage(&mut self) -> Option<Storage> {
         let world = crate::world::World::of(self.js as *mut crate::Lfjs)?;
@@ -503,36 +523,83 @@ struct Txn {
     /// bytes its undo and redo keep while it runs: data it removed (once at most: originals), keys, operations;
     /// bounded by `PENDING_QUOTAS` quotas
     pending: u64,
+    /// what `pending` may reach during the operation at hand (`data_mut` sets it from `State::pending_room`)
+    limit: u64,
+    /// an operation went past `limit` once it had changed the data: its redo is not whole, so the transaction can only
+    /// abort (every later request and its commit refused with QuotaExceededError)
+    doomed: bool,
 }
 
 /// What the transactions of a place may keep in their undo and redo, in quotas (besides the live data, under one): all
 /// it holds is data that was live (each record's original once, a store's first snapshot), keys and operations.
 const PENDING_QUOTAS: u64 = 2;
 
+/// Every method that lengthens the undo or the redo checks `limit` itself (audit R1: DELETE_RANGE's bounds went to the
+/// redo unchecked). The operations check what they can before they change anything; past that, the redo's methods
+/// refuse to grow and the undo's still record (the abort needs them whole), and either dooms the transaction.
 impl Txn {
-    fn raw(&mut self, f: impl FnOnce(&mut Writer)) {
+    fn new(db: u64, conn: u64, world: u64, mode: Mode, scope: Vec<u32>, strict: bool, undo: Vec<Undo>) -> Txn {
+        Txn {
+            db,
+            conn,
+            world,
+            mode,
+            scope,
+            running: false,
+            strict,
+            undo,
+            touched: HashSet::new(),
+            cleared: HashSet::new(),
+            redo: Vec::new(),
+            pending: 0,
+            limit: 0,
+            doomed: false,
+        }
+    }
+    /// Whether `cost` more fits; dooms the transaction when it does not.
+    fn fits(&mut self, cost: u64) -> Result<(), IdbError> {
+        if self.pending.saturating_add(cost) > self.limit {
+            self.doomed = true;
+            return Err(quota_exceeded());
+        }
+        Ok(())
+    }
+    fn raw(&mut self, f: impl FnOnce(&mut Writer)) -> Result<(), IdbError> {
         let mut w = Writer::default();
         f(&mut w);
-        self.pending += w.b.len() as u64 + 16;
+        let cost = w.b.len() as u64 + 16;
+        self.fits(cost)?;
+        self.pending += cost;
         self.redo.push(Redo::Raw(w.b));
+        Ok(())
     }
-    fn put(&mut self, store: u32, k: &[u8]) {
-        self.pending += k.len() as u64 + 16;
+    fn put(&mut self, store: u32, k: &[u8]) -> Result<(), IdbError> {
+        let cost = k.len() as u64 + 16;
+        self.fits(cost)?;
+        self.pending += cost;
         self.redo.push(Redo::Put(store, k.to_vec()));
+        Ok(())
     }
     /// The undo of a record's change: kept at its key's first change only (later ones are undone by restoring it).
-    fn record(&mut self, store: u32, k: &[u8], old: Option<Vec<u8>>) {
-        if self.touched.insert((store, k.to_vec())) {
-            self.pending += 2 * k.len() as u64 + old.as_ref().map_or(0, |o| o.len() as u64) + 48;
+    fn record(&mut self, store: u32, k: &[u8], old: Option<Vec<u8>>) -> Result<(), IdbError> {
+        if !self.touched.contains(&(store, k.to_vec())) {
+            let cost = 2 * k.len() as u64 + old.as_ref().map_or(0, |o| o.len() as u64) + 48;
+            let fits = self.fits(cost);
+            self.touched.insert((store, k.to_vec()));
+            self.pending += cost;
             self.undo.push(Undo::Record { store, key: k.to_vec(), old });
+            return fits;
         }
+        Ok(())
     }
     fn first_touch_cost(&self, store: u32, k: &[u8], old: Option<usize>) -> u64 {
         if self.touched.contains(&(store, k.to_vec())) { 0 } else { 2 * k.len() as u64 + old.unwrap_or(0) as u64 + 48 }
     }
-    fn other(&mut self, u: Undo, cost: u64) {
+    fn other(&mut self, u: Undo, cost: u64) -> Result<(), IdbError> {
+        let fits = self.fits(cost + 32);
         self.pending += cost + 32;
         self.undo.push(u);
+        fits
     }
 }
 
@@ -877,48 +944,57 @@ impl State {
 
     /// The commit's payload: the raw operations in order, each record put once (at its key's last put) with its value
     /// as it is now, none for a key whose record is gone.
-    fn encode(data: &Data, redo: &[Redo]) -> Vec<u8> {
-        let mut last: HashMap<(u32, &[u8]), usize> = HashMap::new();
-        for (i, r) in redo.iter().enumerate() {
-            if let Redo::Put(s, k) = r {
-                last.insert((*s, k.as_slice()), i);
+    /// The redo's operations written after `w`'s bytes (a put: its key's last, with the value it has now), each raw
+    /// operation's bytes freed as they are copied: the frame is built once, never copied whole (audit R1).
+    fn encode_into(w: &mut Writer, data: &Data, redo: Vec<Redo>) {
+        let keep: Vec<bool> = {
+            let mut last: HashMap<(u32, &[u8]), usize> = HashMap::new();
+            for (i, r) in redo.iter().enumerate() {
+                if let Redo::Put(s, k) = r {
+                    last.insert((*s, k.as_slice()), i);
+                }
             }
-        }
-        let mut w = Writer::default();
-        for (i, r) in redo.iter().enumerate() {
+            redo.iter().enumerate().map(|(i, r)| !matches!(r, Redo::Put(s, k) if last.get(&(*s, k.as_slice())) != Some(&i))).collect()
+        };
+        for (r, keep) in redo.into_iter().zip(keep) {
             match r {
-                Redo::Raw(b) => w.b.extend_from_slice(b),
+                Redo::Raw(b) => w.b.extend_from_slice(&b),
                 Redo::Put(s, k) => {
-                    if last.get(&(*s, k.as_slice())) == Some(&i)
-                        && let Some(v) = data.value(*s, k)
-                    {
-                        w.u8(op::PUT).u32(*s).bytes(k).bytes(v);
+                    if keep && let Some(v) = data.value(s, &k) {
+                        w.u8(op::PUT).u32(s).bytes(&k).bytes(v);
                     }
                 }
             }
         }
-        w.b
     }
 
     fn commit(&mut self, txn: u64) -> Result<(), IdbError> {
+        if self.txns[&txn].doomed {
+            // (an operation was refused once it had changed the data: undone, never written)
+            self.abort(txn);
+            return Err(quota_exceeded());
+        }
         let t = self.txns.get_mut(&txn).unwrap();
         let redo = std::mem::take(&mut t.redo);
         let strict = t.strict;
         let dbid = t.db;
         let d = self.dbs.get_mut(&dbid).unwrap();
-        let payload = Self::encode(&d.data, &redo);
-        drop(redo);
+        // A new file's first frame starts with the database's name and version.
+        let mut payload = Writer::default();
+        let first = d.journal.is_none();
+        if first {
+            payload.u8(op::META).units(&d.data.name).f64(d.data.version as f64);
+        }
+        let start = payload.b.len();
+        Self::encode_into(&mut payload, &d.data, redo);
         let mut result = Ok(());
-        if !payload.is_empty() && d.data.version > 0 {
+        if payload.b.len() > start && d.data.version > 0 {
             if let Some(path) = d.path.clone() {
                 result = match d.journal.as_mut() {
-                    Some(j) => j.append(&payload, strict),
+                    Some(j) => j.append(&payload.b, strict),
                     None => {
-                        let mut first = Writer::default();
-                        first.u8(op::META).units(&d.data.name).f64(d.data.version as f64);
-                        first.b.extend_from_slice(&payload);
                         let lock = d.lock.take().ok_or_else(|| err("UnknownError", "the database's lock is gone"));
-                        lock.and_then(|lock| Journal::create(&path, lock, &first.b)).map(|j| d.journal = Some(j))
+                        lock.and_then(|lock| Journal::create(&path, lock, &payload.b)).map(|j| d.journal = Some(j))
                     }
                 };
             }
@@ -1003,11 +1079,18 @@ impl State {
         }
     }
 
-    fn data_mut(&mut self, txn: u64) -> (&mut Data, &mut Txn, u64) {
+    /// The transaction's database to change, its pending work bounded for the operation at hand (`Txn::limit`); a
+    /// doomed transaction changes nothing more.
+    fn data_mut(&mut self, txn: u64) -> Result<(&mut Data, &mut Txn, u64), IdbError> {
+        let room = self.pending_room(txn);
         let t = self.txns.get_mut(&txn).unwrap();
+        if t.doomed {
+            return Err(quota_exceeded());
+        }
+        t.limit = t.pending.saturating_add(room);
         let dbid = t.db;
         let d = self.dbs.get_mut(&dbid).unwrap();
-        (&mut d.data, t, d.quota)
+        Ok((&mut d.data, t, d.quota))
     }
 
     /// What the quota leaves a transaction's database's place.
@@ -1071,21 +1154,11 @@ impl State {
                 let d = self.dbs.get_mut(&dbid).unwrap();
                 let old = d.data.version;
                 d.data.version = version as u64;
-                let mut t = Txn {
-                    db: dbid,
-                    conn,
-                    world: me,
-                    mode: Mode::VersionChange,
-                    scope: vec![],
-                    running: true,
-                    strict: false,
-                    undo: vec![Undo::Version { old }],
-                    touched: HashSet::new(),
-                    cleared: HashSet::new(),
-                    redo: Vec::new(),
-                    pending: 0,
-                };
-                t.raw(|w| {
+                let mut t = Txn::new(dbid, conn, me, Mode::VersionChange, vec![], false, vec![Undo::Version { old }]);
+                t.running = true;
+                // (its first operation, a few bytes: not bounded, it cannot fail)
+                t.limit = u64::MAX;
+                let _ = t.raw(|w| {
                     w.u8(op::VERSION).f64(version);
                 });
                 d.queue.push(txn);
@@ -1158,6 +1231,7 @@ impl State {
                         let lock = journal::lock(&path)?;
                         old = peeked.map_or(0, |x| x.1);
                         std::fs::remove_file(&path).map_err(journal::io)?;
+                        journal::remove_damaged(&path);
                         drop(lock);
                         break;
                     }
@@ -1220,20 +1294,7 @@ impl State {
                     scope.push(s);
                 }
                 let txn = self.id();
-                self.txns.insert(txn, Txn {
-                    db: dbid,
-                    conn,
-                    world: me,
-                    mode,
-                    scope,
-                    running: false,
-                    strict,
-                    undo: vec![],
-                    touched: HashSet::new(),
-                    cleared: HashSet::new(),
-                    redo: Vec::new(),
-                    pending: 0,
-                });
+                self.txns.insert(txn, Txn::new(dbid, conn, me, mode, scope, strict, vec![]));
                 self.dbs.get_mut(&dbid).unwrap().queue.push(txn);
                 w.id(txn);
             }
@@ -1282,7 +1343,7 @@ impl State {
                 let auto = r.u8()? != 0;
                 self.upgrading(me, txn)?;
                 let room = self.room(txn);
-                let (data, t, _) = self.data_mut(txn);
+                let (data, t, _) = self.data_mut(txn)?;
                 if data.stores.iter().any(|s| s.name == name) {
                     return Err(err("ConstraintError", "an object store of that name exists"));
                 }
@@ -1291,12 +1352,12 @@ impl State {
                 }
                 let id = data.next_store;
                 data.create_store(id, name.clone(), path.clone(), auto);
-                t.other(Undo::CreateStore { store: id }, 0);
+                t.other(Undo::CreateStore { store: id }, 0)?;
                 t.raw(|w| {
                     w.u8(op::CREATE_STORE).u32(id).units(&name);
                     db::write_key_path(w, &path);
                     w.u8(auto as u8);
-                });
+                })?;
                 w.u32(id);
             }
             // DELETE_STORE(txn, store)
@@ -1304,16 +1365,16 @@ impl State {
                 let txn = r.id()?;
                 let store = r.u32()?;
                 self.upgrading(me, txn)?;
-                let (data, t, _) = self.data_mut(txn);
+                let (data, t, _) = self.data_mut(txn)?;
                 let at = data.store_at(store).ok_or_else(|| err("NotFoundError", "no such object store"))?;
                 let s = data.stores.remove(at);
                 // (its contents move to the undo: still counted, by the transaction, until it ends)
                 let cost = db::store_cost(&s);
                 data.live = data.live.saturating_sub(cost);
-                t.other(Undo::DeleteStore { store: s, at }, cost);
+                t.other(Undo::DeleteStore { store: s, at }, cost)?;
                 t.raw(|w| {
                     w.u8(op::DELETE_STORE).u32(store);
-                });
+                })?;
             }
             // RENAME_STORE(txn, store, name)
             22 => {
@@ -1322,7 +1383,7 @@ impl State {
                 let name = r.units()?;
                 self.upgrading(me, txn)?;
                 let room = self.room(txn);
-                let (data, t, _) = self.data_mut(txn);
+                let (data, t, _) = self.data_mut(txn)?;
                 if data.stores.iter().any(|s| s.name == name && s.id != store) {
                     return Err(err("ConstraintError", "an object store of that name exists"));
                 }
@@ -1332,10 +1393,10 @@ impl State {
                 }
                 let old = std::mem::replace(&mut data.stores[at].name, name.clone());
                 data.live = data.live.saturating_sub(2 * old.len() as u64) + 2 * name.len() as u64;
-                t.other(Undo::RenameStore { store, old: old.clone() }, 2 * old.len() as u64);
+                t.other(Undo::RenameStore { store, old: old.clone() }, 2 * old.len() as u64)?;
                 t.raw(|w| {
                     w.u8(op::RENAME_STORE).u32(store).units(&name);
-                });
+                })?;
             }
             // CREATE_INDEX(txn, store, name, key path, unique, multi) -> id, outcome (0 done, 1 unique, 2 quota, 3 a key
             // too large)
@@ -1348,7 +1409,7 @@ impl State {
                 let multi = r.u8()? != 0;
                 self.upgrading(me, txn)?;
                 let room = self.room(txn);
-                let (data, t, _) = self.data_mut(txn);
+                let (data, t, _) = self.data_mut(txn)?;
                 let s = data.store(store)?;
                 if s.indexes.iter().any(|i| i.name == name) {
                     return Err(err("ConstraintError", "an index of that name exists"));
@@ -1359,12 +1420,12 @@ impl State {
                 let id = data.next_index;
                 let mut budget = room.saturating_sub(2 * name.len() as u64 + 256);
                 let outcome = data.create_index(store, id, name.clone(), path.clone(), unique, multi, &mut budget)?;
-                t.other(Undo::CreateIndex { store, index: id }, 0);
+                t.other(Undo::CreateIndex { store, index: id }, 0)?;
                 t.raw(|w| {
                     w.u8(op::CREATE_INDEX).u32(store).u32(id).units(&name);
                     db::write_key_path(w, &path);
                     w.u8(unique as u8).u8(multi as u8);
-                });
+                })?;
                 let code = match outcome {
                     Populated::Done => 0,
                     Populated::Unique => 1,
@@ -1379,17 +1440,17 @@ impl State {
                 let store = r.u32()?;
                 let index = r.u32()?;
                 self.upgrading(me, txn)?;
-                let (data, t, _) = self.data_mut(txn);
+                let (data, t, _) = self.data_mut(txn)?;
                 let s_at = data.store_at(store).ok_or_else(|| err("InvalidStateError", "no such object store"))?;
                 let s = &mut data.stores[s_at];
                 let at = s.indexes.iter().position(|i| i.id == index).ok_or_else(|| err("NotFoundError", "no such index"))?;
                 let ix = s.indexes.remove(at);
                 let cost = db::index_cost(&ix);
                 data.live = data.live.saturating_sub(cost);
-                t.other(Undo::DeleteIndex { store, index: ix, at }, cost);
+                t.other(Undo::DeleteIndex { store, index: ix, at }, cost)?;
                 t.raw(|w| {
                     w.u8(op::DELETE_INDEX).u32(store).u32(index);
-                });
+                })?;
             }
             // RENAME_INDEX(txn, store, index, name)
             25 => {
@@ -1399,7 +1460,7 @@ impl State {
                 let name = r.units()?;
                 self.upgrading(me, txn)?;
                 let room = self.room(txn);
-                let (data, t, _) = self.data_mut(txn);
+                let (data, t, _) = self.data_mut(txn)?;
                 let s_at = data.store_at(store).ok_or_else(|| err("InvalidStateError", "no such object store"))?;
                 let s = &mut data.stores[s_at];
                 if s.indexes.iter().any(|i| i.name == name && i.id != index) {
@@ -1411,24 +1472,24 @@ impl State {
                 let ix = s.indexes.iter_mut().find(|i| i.id == index).ok_or_else(|| err("InvalidStateError", "no such index"))?;
                 let old = std::mem::replace(&mut ix.name, name.clone());
                 data.live = data.live.saturating_sub(2 * old.len() as u64) + 2 * name.len() as u64;
-                t.other(Undo::RenameIndex { store, index, old: old.clone() }, 2 * old.len() as u64);
+                t.other(Undo::RenameIndex { store, index, old: old.clone() }, 2 * old.len() as u64)?;
                 t.raw(|w| {
                     w.u8(op::RENAME_INDEX).u32(store).u32(index).units(&name);
-                });
+                })?;
             }
             // GENERATE_KEY(txn, store) -> key (a number)
             30 => {
                 let txn = r.id()?;
                 let store = r.u32()?;
                 self.in_scope(me, txn, store, true)?;
-                let (data, t, _) = self.data_mut(txn);
+                let (data, t, _) = self.data_mut(txn)?;
                 match data.generate(store)? {
                     None => return Err(err("ConstraintError", "the key generator has reached its maximum")),
                     Some((k, old)) => {
-                        t.other(Undo::Generator { store, old }, 0);
+                        t.other(Undo::Generator { store, old }, 0)?;
                         t.raw(|w| {
                             w.u8(op::GENERATOR).u32(store).f64(k + 1.0);
-                        });
+                        })?;
                         w.f64(k);
                     }
                 }
@@ -1443,7 +1504,7 @@ impl State {
                 self.in_scope(me, txn, store, true)?;
                 let room = self.room(txn);
                 let pending_room = self.pending_room(txn);
-                let (data, t, _) = self.data_mut(txn);
+                let (data, t, _) = self.data_mut(txn)?;
                 let old_len = data.store(store)?.records.get(&k).map(|o| o.len());
                 if no_overwrite && old_len.is_some() {
                     return Err(err("ConstraintError", "a record with that key exists"));
@@ -1462,14 +1523,14 @@ impl State {
                     return Err(err("ConstraintError", "a unique index already has that key"));
                 }
                 let old = data.set_record_with(store, &k, Some(v.to_vec()), Some(keys), Some(old_keys));
-                t.record(store, &k, old);
-                t.put(store, &k);
+                t.record(store, &k, old)?;
+                t.put(store, &k)?;
                 if let Some(old) = data.bump_generator(store, &k) {
                     let g = data.store(store)?.generator;
-                    t.other(Undo::Generator { store, old }, 0);
+                    t.other(Undo::Generator { store, old }, 0)?;
                     t.raw(|w| {
                         w.u8(op::GENERATOR).u32(store).f64(g);
-                    });
+                    })?;
                 }
             }
             // GET(txn, store, index, range, what: 0 value, 1 primary key) -> found, bytes
@@ -1538,22 +1599,29 @@ impl State {
                 let store = r.u32()?;
                 let range = KeyRange::read(r)?;
                 self.in_scope(me, txn, store, true)?;
-                let room = self.room(txn);
-                let (data, t, _) = self.data_mut(txn);
-                // (the range's keys go to the redo)
+                let (data, t, _) = self.data_mut(txn)?;
+                // The range's keys go to the redo, which the transaction's pending work bounds (audit R1: they were
+                // checked against the live data's room, and each deletion kept up to two keys of 1 MB): checked before
+                // anything is deleted.
                 let bounds = range.lower.as_ref().map_or(0, |k| k.len()) + range.upper.as_ref().map_or(0, |k| k.len()) + 32;
-                if bounds as u64 > room {
+                if t.pending.saturating_add(bounds as u64 + 16) > t.limit {
                     return Err(quota_exceeded());
                 }
                 let removed = data.delete_range(store, &range)?;
                 if !removed.is_empty() {
+                    // every removed record's undo kept (an abort restores them all), the first refusal reported after
+                    let mut fits = Ok(());
                     for (k, v) in removed {
-                        t.record(store, &k, Some(v));
+                        let kept = t.record(store, &k, Some(v));
+                        if fits.is_ok() {
+                            fits = kept;
+                        }
                     }
+                    fits?;
                     t.raw(|w| {
                         w.u8(op::DELETE_RANGE).u32(store);
                         range.write(w);
-                    });
+                    })?;
                 }
             }
             // CLEAR(txn, store)
@@ -1561,23 +1629,23 @@ impl State {
                 let txn = r.id()?;
                 let store = r.u32()?;
                 self.in_scope(me, txn, store, true)?;
-                let (data, t, _) = self.data_mut(txn);
+                let (data, t, _) = self.data_mut(txn)?;
                 let before = data.live;
                 let (records, indexes) = data.clear(store)?;
                 if t.cleared.insert(store) {
                     // (its records and entries move to the undo, counted with it until the transaction ends)
                     let moved = before - data.live;
-                    t.other(Undo::Clear { store, records, indexes }, moved);
+                    t.other(Undo::Clear { store, records, indexes }, moved)?;
                 } else {
                     // cleared before by this transaction: all that is there now it wrote (each key's undo restores it,
                     // and the first clear's the rest): nothing to keep
                     let empty = indexes.iter().map(|_| std::collections::BTreeSet::new()).collect();
                     drop((records, indexes));
-                    t.other(Undo::Clear { store, records: Default::default(), indexes: empty }, 0);
+                    t.other(Undo::Clear { store, records: Default::default(), indexes: empty }, 0)?;
                 }
                 t.raw(|w| {
                     w.u8(op::CLEAR).u32(store);
-                });
+                })?;
             }
             // CURSOR(txn, store, index, direction, range, position, osp, key, primary key, count, with value)
             37 => {
