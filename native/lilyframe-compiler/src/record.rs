@@ -626,15 +626,62 @@ fn image(b: &mut Writer, image: &Image) {
     }
 }
 
+/// The deepest tree the core lays out, its root included (`LF_UI_MAX_DEPTH`), read from the core's ABI header when the
+/// compiler is built: the two never differ. The compiled tree goes deeper (the HTML parser nests 512 deep, as Chromium);
+/// `core_parents` flattens what the core is handed to it (audit of 2026-11-25, D2).
+pub const CORE_MAX_DEPTH: usize = header_define(include_str!("../../lilyframe-ui/include/lilyframe_ui.h"), b"#define LF_UI_MAX_DEPTH ");
+
+/// The number a C header defines after `name` (its `u` suffix left); the build fails when it has none.
+const fn header_define(header: &str, name: &[u8]) -> usize {
+    let h = header.as_bytes();
+    let mut i = 0;
+    while i + name.len() <= h.len() {
+        let mut j = 0;
+        while j < name.len() && h[i + j] == name[j] {
+            j += 1;
+        }
+        if j == name.len() {
+            let (mut k, mut value) = (i + j, 0usize);
+            while k < h.len() && h[k].is_ascii_digit() {
+                value = value * 10 + (h[k] - b'0') as usize;
+                k += 1;
+            }
+            assert!(k > i + j, "the define has no number");
+            return value;
+        }
+        i += 1;
+    }
+    panic!("the core's header does not define it");
+}
+
+/// Each node's parent's place in the tree the core is handed (-1 for the root, at depth 1): its own parent's, except
+/// under a node at `CORE_MAX_DEPTH`, which has none there: its nodes go beside it, under its parent, as the HTML parser
+/// puts an element past 512 beside the deepest one. The pre-order is still one, so a node keeps its place (the states'
+/// patches name nodes by it). The C# LilyCoreTree.Parents.
+pub fn core_parents(tree: &Tree, nodes: &[NodeId], index: &HashMap<NodeId, i32>) -> Vec<i32> {
+    let mut parents: Vec<i32> = Vec::with_capacity(nodes.len());
+    let mut depths: Vec<usize> = Vec::with_capacity(nodes.len());
+    for &n in nodes {
+        let mut parent = tree[n].parent.and_then(|p| index.get(&p).copied()).unwrap_or(-1);
+        if parent >= 0 && depths[parent as usize] >= CORE_MAX_DEPTH {
+            parent = parents[parent as usize];
+        }
+        depths.push(if parent < 0 { 1 } else { depths[parent as usize] + 1 });
+        parents.push(parent);
+    }
+    parents
+}
+
 /// The bundle's `NODE` section body: the count, then each node in pre-order with its parent's place (-1 for the
-/// root) and its record.
+/// root) and its record; no deeper than the core lays out (`core_parents`).
 pub fn node_section(tree: &Tree, root: NodeId) -> Vec<u8> {
     let nodes = tree.descendants_and_self(root);
     let index: HashMap<NodeId, i32> = nodes.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
+    let parents = core_parents(tree, &nodes, &index);
     let mut w = Writer::default();
     w.i32(nodes.len() as i32);
-    for &n in &nodes {
-        w.i32(tree[n].parent.and_then(|p| index.get(&p).copied()).unwrap_or(-1));
+    for (&n, &parent) in nodes.iter().zip(&parents) {
+        w.i32(parent);
         w.raw(&record(tree, n, &index));
     }
     w.bytes

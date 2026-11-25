@@ -12932,3 +12932,219 @@ fn moved_lines_are_read_from_the_committed_layouts_era_only() {
     // older era than the workspace, which the filter guards should that change.
     assert_eq!(refused_eras, 0);
 }
+
+/// To do 0j (Edge 158, WPT css-tables `col-definite-size-001`): an automatic table drops the columns past its last cell
+/// that have neither a width nor a percentage, as Blink trims its mergeable columns: four columns `calc(100px + 1%)`
+/// (a column takes such a `calc()` as `auto`) over two cells space only two columns, and the dropped columns' boxes
+/// are empty at the first column's left. Columns of 100 px are kept, and so are a fixed table's.
+#[test]
+fn an_automatic_table_drops_its_undefined_columns_past_its_cells() {
+    let (_, font) = document();
+    let calc = Length::Calc { px: 100.0, percent: 1.0, nonnegative: true };
+    // (column width, fixed layout, the table's width, whether the last two columns are dropped)
+    for (width, fixed, table_width, dropped) in [
+        (calc, false, 3.0 * 10.0 + 7.0 + 7.0, true),
+        (Length::Points(100.0), false, 5.0 * 10.0 + 400.0, false),
+        (calc, true, 300.0, false),
+    ] {
+        let mut tables = Tables::new(font, 900.0);
+        let table = tables.table(0, 10.0);
+        if fixed && let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+            style.layout.table.fixed = true;
+            style.layout.width = Length::Points(300.0);
+        }
+        let group = tables.part(table, Display::TableColumnGroup);
+        let mut columns = Vec::new();
+        for _ in 0..4 {
+            let column = tables.part(group, Display::TableColumn);
+            if let Mutation::Insert { style, .. } = &mut tables.operations[column] {
+                style.layout.width = width;
+            }
+            columns.push(column);
+        }
+        let row = tables.part(table, Display::TableRow);
+        tables.cell(row, "1", 0, 0);
+        tables.cell(row, "2", 0, 0);
+        let (document, ids) = table_rects(&tables);
+        let at = |index| rect_in(&document, &ids, index);
+        assert_eq!(at(table).2, table_width, "{width:?} fixed {fixed}");
+        for &column in &columns[2..] {
+            let (x, _, width, height) = at(column);
+            if dropped {
+                assert_eq!((x, width, height), (10.0, 0.0, 0.0), "{width:?}");
+            } else {
+                assert!(width > 0.0 && height > 0.0, "{width:?} fixed {fixed}: {:?}", at(column));
+            }
+        }
+    }
+}
+
+/// To do 0j: a cell's `calc(N% + 0px)` is its percentage (Blink's `%+0px` case, WPT css-tables
+/// `calc-percent-plus-0px-auto`), and an automatic table is as wide as its columns' percentages ask (Blink's
+/// `ComputeGridInlineMinMax`): a cell of 50% beside one of 100 px makes a table of 200 in a block. A flex item keeps its
+/// max-content width (Blink measures it without them: `AllowColumnPercentages`), and a `calc()` with a length is no
+/// percentage.
+#[test]
+fn an_automatic_table_is_as_wide_as_its_percentages_ask() {
+    let (_, font) = document();
+    let half = Length::Percent(50.0);
+    let calc = |px: f32| Length::Calc { px, percent: 50.0, nonnegative: true };
+    for (width, in_flex, table_width) in [
+        (half, false, 200.0),
+        (calc(0.0), false, 200.0),
+        (calc(1.0), false, 108.0),
+        (half, true, 108.0),
+        (Length::Auto, false, 108.0),
+    ] {
+        let mut tables = Tables::new(font, 984.0);
+        let parent = if in_flex { tables.part(0, Display::Flex) } else { 0 };
+        let table = tables.table(parent, 0.0);
+        let row = tables.part(table, Display::TableRow);
+        let a = tables.cell(row, "x", 0, 0);
+        let b = tables.cell(row, "y", 0, 0);
+        for (cell, length) in [(a, width), (b, Length::Points(100.0))] {
+            if let Mutation::Insert { style, .. } = &mut tables.operations[cell] {
+                style.layout.width = length;
+            }
+        }
+        let (document, ids) = table_rects(&tables);
+        assert_eq!(rect_in(&document, &ids, table).2, table_width, "{width:?} in flex {in_flex}");
+    }
+}
+
+/// To do 0j (Edge 158, WPT css-sizing `calc-margins-block`): without a width to resolve against, a margin's percentage
+/// is 0 and its `calc()` keeps its length, as Chromium resolves it against 0: a min-content container around a block
+/// whose `margin-left` is `calc(10% + 100px)` is 100 wide, and lays the block out 10% of that plus 100 = 110 from its
+/// left. An inset keeps its own rule (a `calc()` with a percentage of nothing is none).
+#[test]
+fn a_calc_margin_keeps_its_length_in_a_min_content_width() {
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(0.0, 100.0);
+    container.layout.width = Length::MinContent;
+    let mut child = static_block(0.0, 0.0);
+    child.layout.width = Length::Auto;
+    child.layout.margin.left = Length::Calc { px: 100.0, percent: 10.0, nonnegative: false };
+    let ids = apply(&mut document, &[insert(None, root), insert(Some(0), container), insert(Some(1), child)], "");
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[1], (0.0, 0.0, 100.0, 100.0));
+    assert_eq!((rects[2].0, rects[2].2), (110.0, 0.0));
+}
+
+
+/// To do 0j (Edge 158, WPT css-grid `grid-gutters-009`): a gap's `calc()` keeps its length when its percentage has
+/// nothing to resolve against: an inline grid of auto size, two tracks of 90 each way, `gap: calc(20px + 5%)`, is
+/// 200 x 200 (gaps of 20); its percentage alone is 0 there, as Chromium resolves gaps against an indefinite size.
+#[test]
+fn a_calc_gap_keeps_its_length_without_a_size() {
+    use crate::retained::grid_part;
+    for (gap, size) in [
+        (Length::Calc { px: 20.0, percent: 5.0, nonnegative: true }, 200.0),
+        (Length::Percent(5.0), 180.0),
+        (Length::Points(20.0), 200.0),
+    ] {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut grid = grid_container(
+            &mut text,
+            0.0,
+            (0.0, 0.0),
+            &[(grid_part::TEMPLATE_COLUMNS, "90px 90px"), (grid_part::TEMPLATE_ROWS, "90px 90px")],
+        );
+        grid.layout.width = Length::Auto;
+        grid.layout.inline = true;
+        (grid.layout.column_gap, grid.layout.row_gap) = (gap, gap);
+        let ids = apply(&mut document, &[insert(None, root), insert(Some(0), grid)], &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[1].2, rects[1].3), (size, size), "{gap:?}");
+    }
+}
+
+
+/// To do 0j (the hosts' agent: an `rtl` line laid out at 541 was painted at 0): the painter sets a right-to-left
+/// container's lines as the layout does, in its own frame then mirrored (`MirrorSink`). Two leaves `abc ` and `de` in a
+/// block 600 wide are one left-to-right run at the line's right end, `abc` at 556 and `de` at 584 (where the layout
+/// puts their boxes, and the order Unicode's bidi gives: neutrals between two left-to-right runs go with them); left to
+/// right, at 0 and 28.
+#[test]
+fn right_to_left_lines_are_painted_where_they_are_laid_out() {
+    use crate::retained::Strut;
+    for (rtl, abc, de) in [(false, 0.0, 28.0), (true, 556.0, 584.0)] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(600.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style: SET });
+        if rtl {
+            block.layout.text_direction = crate::flex::Direction::Rtl;
+        }
+        let inline = |text: &mut String, words: &str| {
+            let mut leaf = text_leaf(Style::default(), font, text, words);
+            leaf.layout.display = Display::Block;
+            leaf.layout.inline = true;
+            leaf.layout.shrink = 1.0;
+            leaf
+        };
+        let first = inline(&mut text, "abc ");
+        let second = inline(&mut text, "de");
+        let ids = apply(&mut document, &[insert(None, block), insert(Some(0), first), insert(Some(0), second)], &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[1].0, rects[2].0), (abc, de), "rtl {rtl}: the layout");
+        assert_eq!(drawn_lines(&document, ids[1]), [(abc, 0.0)], "rtl {rtl}");
+        assert_eq!(drawn_lines(&document, ids[2]), [(de, 0.0)], "rtl {rtl}");
+        let list = document.display_list();
+        let glyphs: Vec<f64> = list.glyphs.iter().map(|glyph| glyph.x).collect();
+        assert_eq!(glyphs, [abc, abc + 8.0, abc + 16.0, de, de + 8.0], "rtl {rtl}");
+    }
+}
+
+/// Lengths Chromium's layout unit saturates stay within it in the core too (`LAYOUT_UNIT_MAX`), instead of passing the
+/// core's coordinate limit and refusing the batch (WPT css-tables `multicol-table-crash`, CSS2 floats
+/// `line-pushed-by-floats-crash`, which Edge 158 lays out): an inline 1.6e17 px above its baseline in two columns, and
+/// a float of 65 535 columns 65 536 px apart (4.3e9 of gaps), as wide as that unit's largest value.
+#[test]
+fn saturated_lengths_lay_out_instead_of_refusing_the_batch() {
+    use crate::flex::{Float, Multicol, VerticalAlign};
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut columns = static_block(300.0, 0.0);
+    columns.layout.height = Length::Auto;
+    columns.multicol = Some(Multicol { count: 2, ..Multicol::default() });
+    let mut paragraph = static_block(0.0, 0.0);
+    (paragraph.layout.width, paragraph.layout.height) = (Length::Auto, Length::Auto);
+    paragraph.strut = Some(Strut { font, style: SET });
+    let mut raised = text_leaf(Style::default(), font, &mut text, "foo");
+    raised.layout.display = Display::Block;
+    raised.layout.inline = true;
+    raised.layout.shrink = 1.0;
+    raised.layout.vertical_align = VerticalAlign::Length(1.6e17);
+    let mut float = static_block(0.0, 10.0);
+    float.layout.width = Length::Auto;
+    float.layout.float = Float::Left;
+    float.layout.column_gap = Length::Points(65_536.0);
+    float.multicol = Some(Multicol { count: Multicol::MAX_COUNT, ..Multicol::default() });
+    let revision = document.document_revision();
+    let result = document.apply_batch_text(
+        revision,
+        &[
+            insert(None, root),
+            insert(Some(0), columns),
+            insert(Some(1), paragraph),
+            insert(Some(2), raised),
+            insert(Some(0), float),
+        ],
+        &text,
+        Some(&mut Host),
+    );
+    let ids: Vec<NodeId> = result.expect("laid out, not refused").inserted_ids.into_iter().flatten().collect();
+    let rects = rects_of(&document, &ids);
+    assert!(rects.iter().all(|rect| [rect.0, rect.1, rect.2, rect.3].iter().all(|value| value.is_finite())));
+    assert_eq!(rects[4].2, crate::flex::LAYOUT_UNIT_MAX);
+}

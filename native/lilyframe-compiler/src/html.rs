@@ -200,6 +200,34 @@ impl Dom {
 pub(crate) const VOID: &[&str] = &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"];
 const HEAD_ELEMENTS: &[&str] = &["title", "meta", "link", "style", "script", "base", "noscript", "template"];
 
+/// How deep the parser builds the tree, as Chromium's (html_construction_site.h `kMaximumHTMLParserDOMTreeDepth`,
+/// 158.0.8127.100): an element parsed where the current node is deeper (html at 1) is added beside it, to its parent
+/// (HTMLConstructionSite::Attach); the elements after it go on nesting there. No page nests deeper, so that nothing
+/// that walks the tree by recursion (the compiler, the core, the hosts) can be overflowed by a page.
+pub const MAX_DEPTH: usize = 512;
+
+/// Where the parser adds an element whose current node is `top` (`MAX_DEPTH`): `top`, or its parent past the depth. The
+/// depth counts an <html> and a <body> the page leaves implied, as Chromium's tree always has them. The C# HtmlReader's
+/// ParentFor.
+pub(crate) fn parent_for(dom: &Dom, top: ElementId) -> ElementId {
+    let (mut depth, mut html, mut body) = (0usize, false, false);
+    let mut at = Some(top);
+    while let Some(e) = at {
+        if e == DOCUMENT || depth > MAX_DEPTH + 2 {
+            break;
+        }
+        depth += 1;
+        html |= dom[e].tag == "html";
+        body |= dom[e].tag == "body";
+        at = dom[e].parent;
+    }
+    let depth = depth + usize::from(!html) + usize::from(!body);
+    match dom[top].parent {
+        Some(parent) if depth > MAX_DEPTH + 1 => parent,
+        _ => top,
+    }
+}
+
 /// Reads a page. `xml`: an XHTML page served as XML, read as XML (`crate::xhtml`).
 pub fn parse(html: &str, xml: bool) -> Dom {
     parse_with(html, xml, false)
@@ -312,7 +340,7 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
             with_text.attributes = element.attributes;
             let id = dom.create(with_text);
             let top = *open.last().unwrap();
-            dom.add(top, id);
+            dom.add(parent_for(&dom, top), id);
             continue;
         }
         // A paragraph ends where a block starts, as HTML's parser closes it.
@@ -332,7 +360,7 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
         }
         let id = dom.create(element);
         let top = *open.last().unwrap();
-        dom.add(top, id);
+        dom.add(parent_for(&dom, top), id);
         if !self_closing && !VOID.contains(&name.as_str()) {
             open.push(id);
         }
@@ -344,7 +372,7 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
 
 /// A table's parts as HTML's parser places them (see the C# `TableParts`).
 fn table_parts(dom: &mut Dom, open: &mut Vec<ElementId>, name: &str) {
-    if !open.iter().any(|&e| dom[e].tag == "table") {
+    if !open.iter().rev().any(|&e| dom[e].tag == "table") {
         return;
     }
     let closes: &[&str] = match name {
@@ -373,7 +401,7 @@ fn table_parts(dom: &mut Dom, open: &mut Vec<ElementId>, name: &str) {
     let imply = |dom: &mut Dom, open: &mut Vec<ElementId>, tag: &str| {
         let implied = dom.create(Element::new(tag));
         let top = *open.last().unwrap();
-        dom.add(top, implied);
+        dom.add(parent_for(dom, top), implied);
         open.push(implied);
     };
     if matches!(name, "tr" | "td" | "th") && dom[*open.last().unwrap()].tag == "table" {

@@ -554,7 +554,9 @@ impl Cascade {
             } else {
                 layer.to_string()
             };
-            key = direct_rules(&self.register(&p));
+            // A layer named too deep: the sheet is not added (an @import whose layer() is invalid).
+            let Some(path) = self.register(&p) else { return };
+            key = direct_rules(&path);
             prefix = Some(p);
         }
         let source: Rc<str> = Rc::from(source);
@@ -590,8 +592,9 @@ impl Cascade {
                         None => n,
                         Some(l) => format!("{l}.{n}"),
                     };
-                    let path = direct_rules(&self.register(&full));
-                    self.flatten(rules, origin, source, &path, Some(&full), unknown);
+                    // A layer named too deep: the block is dropped, its rules with it.
+                    let Some(path) = self.register(&full) else { continue };
+                    self.flatten(rules, origin, source, &direct_rules(&path), Some(&full), unknown);
                 }
                 Rule::Block { name, rules, .. } if name == "container" || name == "scope" => {
                     let why = unknown.map(str::to_string).unwrap_or_else(|| format!("@{name}"));
@@ -857,20 +860,32 @@ impl Cascade {
     // Layers: each named layer gets a path of indices (its parent's, then its rank among its siblings); a layer's
     // own rules come after its sublayers; rules outside any layer come last.
 
-    fn register(&mut self, name: &str) -> Rc<[i32]> {
+    /// A layer's path, each layer it is in (each prefix of `a.b.c`) registered before it, from the outermost; None for a
+    /// name of more than `MAX_LAYER_SEGMENTS` segments, whose rule is then dropped.
+    fn register(&mut self, name: &str) -> Option<Rc<[i32]>> {
         if let Some(existing) = self.layers.get(name) {
-            return existing.clone();
+            return Some(existing.clone());
         }
-        let dot = name.rfind('.');
-        let parent = dot.map_or("", |d| &name[..d]).to_string();
-        let parent_path: Rc<[i32]> = if dot.is_none() { Rc::from(Vec::new()) } else { self.register(&parent) };
-        let index = *self.child_count.get(&parent).unwrap_or(&0);
-        self.child_count.insert(parent, index + 1);
-        let mut path = parent_path.to_vec();
-        path.push(index);
-        let path: Rc<[i32]> = Rc::from(path);
-        self.layers.insert(name.to_string(), path.clone());
-        path
+        if name.split('.').count() > MAX_LAYER_SEGMENTS {
+            return None;
+        }
+        let mut path: Vec<i32> = Vec::new();
+        let (mut parent, mut from) = ("", 0);
+        loop {
+            let dot = name[from..].find('.').map(|d| from + d);
+            let prefix = &name[..dot.unwrap_or(name.len())];
+            if let Some(existing) = self.layers.get(prefix) {
+                path = existing.to_vec();
+            } else {
+                let index = *self.child_count.get(parent).unwrap_or(&0);
+                self.child_count.insert(parent.to_string(), index + 1);
+                path.push(index);
+                self.layers.insert(prefix.to_string(), Rc::from(path.as_slice()));
+            }
+            let Some(dot) = dot else { break };
+            (parent, from) = (prefix, dot + 1);
+        }
+        Some(Rc::from(path))
     }
 
     // Media queries (Media Queries level 4, the parts a static screen answers): true, false, or None when unknown.
@@ -896,7 +911,7 @@ impl Cascade {
 
     fn query(&self, query: &str) -> Option<bool> {
         if query.starts_with('(') || query.starts_with("not (") || query.starts_with("not(") {
-            return self.condition(query);
+            return self.condition(query, 0).unwrap_or(Some(false));
         }
         if let Some((not, ty, end)) = media_type(query) {
             let type_matches = Some(matches!(ty, "all" | "screen"));
@@ -906,7 +921,8 @@ impl Cascade {
                 if !rest.starts_with("and") {
                     return Some(false);
                 }
-                condition = self.condition(rest[3..].trim());
+                let Ok(read) = self.condition(rest[3..].trim(), 0) else { return Some(false) };
+                condition = read;
             }
             let both = if type_matches == Some(false) || condition == Some(false) {
                 Some(false)
@@ -917,13 +933,17 @@ impl Cascade {
             };
             return if not { both.map(|b| !b) } else { both };
         }
-        self.condition(query)
+        self.condition(query, 0).unwrap_or(Some(false))
     }
 
-    fn condition(&self, text: &str) -> Option<bool> {
+    /// A media condition `nesting` conditions inside the query's; `TooDeep` past `MAX_CONDITION_DEPTH`.
+    fn condition(&self, text: &str, nesting: usize) -> Result<Option<bool>, TooDeep> {
+        if nesting >= MAX_CONDITION_DEPTH {
+            return Err(TooDeep);
+        }
         let text = text.trim();
         if text.starts_with("not ") || text.starts_with("not(") {
-            return self.condition(&text[3..]).map(|b| !b);
+            return Ok(self.condition(&text[3..], nesting + 1)?.map(|b| !b));
         }
         let b = text.as_bytes();
         let mut parts: Vec<&str> = Vec::new();
@@ -946,7 +966,7 @@ impl Cascade {
                     i += word.len();
                     continue;
                 }
-                return Some(false);
+                return Ok(Some(false));
             }
             let mut depth = 0;
             let start = i;
@@ -966,13 +986,13 @@ impl Cascade {
         }
         let distinct: HashSet<&str> = joins.iter().copied().collect();
         if parts.is_empty() || distinct.len() > 1 {
-            return Some(false);
+            return Ok(Some(false));
         }
         let is_or = joins.first() == Some(&"or");
         let mut result = Some(!is_or);
         for part in parts {
             let inner = part.trim();
-            let value = if inner.starts_with('(') || inner.starts_with("not") { self.condition(inner) } else { self.feature(inner) };
+            let value = if inner.starts_with('(') || inner.starts_with("not") { self.condition(inner, nesting + 1)? } else { self.feature(inner) };
             result = if is_or {
                 if result == Some(true) || value == Some(true) {
                     Some(true)
@@ -989,7 +1009,7 @@ impl Cascade {
                 Some(true)
             };
         }
-        result
+        Ok(result)
     }
 
     fn feature(&self, feature: &str) -> Option<bool> {
@@ -1153,6 +1173,36 @@ impl Cascade {
     /// Whether a rule is under a media condition.
     pub fn has_conditions(&mut self) -> bool {
         !self.conditional().rules.is_empty()
+    }
+
+    /// For each rule of `before`'s state index, its place in this cascade's (the same entry, shared through the seed,
+    /// or one alike: a sheet parsed again); None for a rule that is gone. An element's state rules found under
+    /// `before` stay true here for the rules that stayed: only a rule added can apply to it besides, and an element a
+    /// changed rule may match is restyled with the change, its state rules found again (`Compilation::restructure`).
+    pub fn state_places_from(&mut self, before: &mut Cascade) -> Vec<Option<usize>> {
+        let old: Vec<usize> = before.stateful().rules.clone();
+        self.stateful();
+        let new = &self.stateful.as_ref().unwrap().rules;
+        let mut by_pointer: HashMap<*const Entry, usize> = HashMap::with_capacity(new.len());
+        for (place, &i) in new.iter().enumerate() {
+            by_pointer.insert(Rc::as_ptr(&self.entries[i]), place);
+        }
+        let mut by_content: Option<HashMap<u64, usize>> = None;
+        old.iter()
+            .map(|&i| {
+                let entry = &before.entries[i];
+                by_pointer.get(&Rc::as_ptr(entry)).copied().or_else(|| {
+                    let contents = by_content.get_or_insert_with(|| {
+                        let mut m = HashMap::with_capacity(new.len());
+                        for (place, &j) in new.iter().enumerate() {
+                            m.entry(content_hash(&self.entries[j])).or_insert(place);
+                        }
+                        m
+                    });
+                    contents.get(&content_hash(entry)).copied()
+                })
+            })
+            .collect()
     }
 
     /// The state rules that may apply to `element` in some state, in order.
@@ -1733,12 +1783,36 @@ fn media_range(f: &str) -> Option<(&str, &str, &str, Option<(&str, &str)>)> {
     }
 }
 
-/// Feature queries.
+/// How deep the conditions of a media or feature query nest (parentheses and `not`): the bound of CSS syntax's nesting
+/// (`css_parser::MAX_NESTING`). Past it the whole query is false, as Blink takes a query it cannot read (`not all`);
+/// Blink has no bound of its own (its readers recurse), this one keeps a query nesting a million on a stack of 1 MiB and
+/// its time linear (each level reads its text again) (audit of 2026-11-25, C1).
+pub const MAX_CONDITION_DEPTH: usize = crate::css_parser::MAX_NESTING;
+
+/// A query nested past `MAX_CONDITION_DEPTH`: the whole query is false.
+struct TooDeep;
+
+/// How many segments a layer's name has at most (`a.b.c` has three, the layers it is nested in counted): past it the
+/// @layer rule is dropped, its rules with it (an @import's layer() too). Blink has no bound; each prefix of a name is a
+/// layer, registered once per segment: `@layer a.a.….a` of 6 KB overflowed the stack in a recursion, and 40 KB took 1.5 GB
+/// in the C# (audit of 2026-11-25, N1). The C# CssCascade.MaxLayerSegments.
+pub const MAX_LAYER_SEGMENTS: usize = 64;
+
+/// Feature queries; false past `MAX_CONDITION_DEPTH`.
 pub fn supports(condition: &str) -> bool {
+    supports_at(condition, 0).unwrap_or(false)
+}
+
+/// A feature query `nesting` conditions inside the outer one. Every part is read, as Blink reads the whole condition
+/// before it answers: one too deep anywhere makes the whole query false.
+fn supports_at(condition: &str, nesting: usize) -> Result<bool, TooDeep> {
+    if nesting >= MAX_CONDITION_DEPTH {
+        return Err(TooDeep);
+    }
     let text = condition.trim();
     let tb = text.as_bytes();
     if tb.len() > 3 && tb[..3].eq_ignore_ascii_case(b"not") && text[3..].chars().next().is_some_and(|c| c.is_whitespace() || c == '(') {
-        return !supports(&text[3..]);
+        return Ok(!supports_at(&text[3..], nesting + 1)?);
     }
     let mut parts: Vec<String> = Vec::new();
     let mut joins: Vec<String> = Vec::new();
@@ -1750,7 +1824,7 @@ pub fn supports(condition: &str) -> bool {
         if i >= tb.len() {
             break;
         }
-        let Some(open) = text[i..].find('(').map(|p| p + i) else { return false };
+        let Some(open) = text[i..].find('(').map(|p| p + i) else { return Ok(false) };
         let word = text[i..open].trim().lower_invariant();
         if word == "and" || word == "or" {
             joins.push(word);
@@ -1776,27 +1850,28 @@ pub fn supports(condition: &str) -> bool {
     }
     let distinct: HashSet<&String> = joins.iter().collect();
     if parts.is_empty() || distinct.len() > 1 {
-        return false;
+        return Ok(false);
     }
     let is_or = joins.first().map(String::as_str) == Some("or");
-    let test = |part: &String| -> bool {
+    let test = |part: &String| -> Result<bool, TooDeep> {
         let p = part.trim();
         let lower = p.to_ascii_lowercase();
         if lower.starts_with("selector(") {
-            return p.len() >= 10 && selector::parse(&p[9..p.len() - 1], false).is_ok();
+            return Ok(p.len() >= 10 && selector::parse(&p[9..p.len() - 1], false).is_ok());
         }
         if lower.starts_with("font-tech(") || lower.starts_with("font-format(") {
-            return false;
+            return Ok(false);
         }
         if p.starts_with('(') || lower.starts_with("not") {
-            return supports(p);
+            return supports_at(p, nesting + 1);
         }
-        let Some(colon) = p.find(':') else { return false };
+        let Some(colon) = p.find(':') else { return Ok(false) };
         let property = p[..colon].trim().lower_invariant();
         let value = p[colon + 1..].trim().lower_invariant();
-        property.starts_with("--") || validity::is_valid(&property, &value)
+        Ok(property.starts_with("--") || validity::is_valid(&property, &value))
     };
-    if is_or { parts.iter().any(test) } else { parts.iter().all(test) }
+    let tested = parts.iter().map(test).collect::<Result<Vec<bool>, TooDeep>>()?;
+    Ok(if is_or { tested.iter().any(|&t| t) } else { tested.iter().all(|&t| t) })
 }
 
 /// Rules found by the last compound of their selector: its id, else a class, else its tag, else anywhere.
@@ -1903,12 +1978,22 @@ impl RuleIndex {
         }
         let mut found: Vec<usize> = Vec::new();
         let state = MatchState { any_state: true, ..selector::state() };
+        // The ancestor filter, as `Cascade::cascade` has it: a rule whose ancestors' types, ids or classes the element's
+        // ancestors lack is not tried (those keys name no state: `.a:hover .b` needs an `.a` above in any state).
+        let mut ancestors = None;
         selector::with_state(state, || {
             let mut try_bucket = |bucket: Option<&Vec<usize>>| {
                 if let Some(bucket) = bucket {
                     for &i in bucket {
+                        let entry = &entries[self.rules[i]];
+                        if !entry.ancestor_keys.is_empty() {
+                            let set = ancestors.get_or_insert_with(|| selector::ancestors_of(dom, element));
+                            if entry.ancestor_keys.iter().any(|(kind, name)| !set.contains(&(*kind, &**name))) {
+                                continue;
+                            }
+                        }
                         let mut why = None;
-                        if selector::matches(dom, &entries[self.rules[i]].selector, element, &mut why) != Match::No {
+                        if selector::matches(dom, &entry.selector, element, &mut why) != Match::No {
                             found.push(i);
                         }
                     }

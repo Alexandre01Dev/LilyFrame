@@ -268,8 +268,6 @@ pub struct View {
     /// The screen the window is on, for the page's `screen`: width, height, then the work area's left, top, width and
     /// height, in CSS pixels; None: the viewport stands for it.
     pub screen: Option<[f32; 6]>,
-    /// The host lets the page read the clipboard without the user's gesture (an app the user trusts): said to the bridge.
-    pub clipboard_read_granted: bool,
     /// The node to focus once the page is laid out (the element that had the focus before the page was compiled
     /// again), and whether visibly.
     pub refocus: Option<(usize, bool)>,
@@ -670,7 +668,6 @@ impl View {
             app_window: None,
             document_title: None,
             screen: None,
-            clipboard_read_granted: false,
             refocus: None,
             page_serial: 0,
             selecting: false,
