@@ -2254,6 +2254,8 @@ impl View {
             list.pop_layer();
         }
         list.close_masks();
+        // A rounded border left square cornered for want of this frame's budget: drawn again at the next.
+        self.rasters_pending |= list.rasters_wanted;
         self.doc.paint = commands;
         self.plan = Some(Plan { revision, order, owners, kinds, steps });
         self.paint_caret(list, scale);
@@ -2462,9 +2464,39 @@ impl View {
         }
     }
 
+    /// A box's corners as ellipses, each corner's horizontal and vertical radius in its border box of `width` by
+    /// `height` (`Node::radii_xy`): when its radii have percentages (which the host resolves: `border-radius: 50%` of a
+    /// box that is not square is an ellipse, as Edge draws it), the renderer draws shapes (they alone take two radii a
+    /// corner), and they are not circles. None otherwise: `corners`, circular. A box with a shadow keeps its circles
+    /// too: its shadow's texture is made of circular corners, and would show beside an ellipse.
+    fn oval_corners(&self, list: &DrawList, owner: Option<usize>, width: f64, height: f64) -> Option<(Corners, Corners)> {
+        let node = &self.page.nodes[owner?];
+        if !list.round_shapes || node.radii_percent == [0.0; 4] || node.shadows.is_some() {
+            return None;
+        }
+        let (rx, ry) = node.radii_xy(width, height);
+        let (rx, ry) = (rx.map(|r| r as f32), ry.map(|r| r as f32));
+        let clean = rx.iter().chain(&ry).all(|v| v.is_finite() && *v >= 0.0);
+        (clean && (0..4).any(|c| (rx[c] - ry[c]).abs() > 0.01)).then_some((rx, ry))
+    }
+
     /// Pushes a clip command's clip (its padding box `rect`), its corners rounded when it has any (on whole device
     /// pixels where nothing turns it, so that its mask's parts meet without a seam); whether a mask layer was opened.
     fn push_clip_rounded(&self, list: &mut DrawList, c: &core::PaintCommand, owner: Option<usize>, rect: Rect, straight: bool, scale: f32) -> bool {
+        // Elliptical corners: the border box's, each radius less the border beside it (the horizontal one) or above or
+        // below it (the vertical one), as CSS shapes a padding box (Backgrounds 3 §5.2).
+        if let Some(n) = owner
+            && let Some(b) = self.doc.box_of(n)
+            && let Some((rx, ry)) = self.oval_corners(list, owner, b.width, b.height)
+        {
+            let [left, top, right, bottom] = self.page.nodes[n].style.border().map(|w| w as f32);
+            let (beside, above) = ([left, right, right, left], [top, top, bottom, bottom]);
+            let inner_x: Corners = std::array::from_fn(|i| (rx[i] - beside[i]).max(0.0));
+            let inner_y: Corners = std::array::from_fn(|i| (ry[i] - above[i]).max(0.0));
+            if (0..4).any(|i| inner_x[i] > 0.0 && inner_y[i] > 0.0) {
+                return list.push_rounded_clip_xy(if straight { snap(rect, scale) } else { rect }, inner_x, inner_y, scale);
+            }
+        }
         let radii = self.clip_corners(c, owner);
         if !radii.iter().any(|&r| r > 0.0) {
             list.push_clip(rect);
@@ -2498,6 +2530,7 @@ impl View {
         commands: &[core::PaintCommand],
     ) {
         let radii = self.corners(c, owner, rect);
+        let oval = self.oval_corners(list, owner, rect.w as f64, rect.h as f64);
         // Its outer shadows, under its background (box-shadow; the C# host's LilyShadowPainter.Paint), left out of the box
         // when its background colour is not opaque, as Blink decides it (by the colour alone: a white menu whose
         // background stops at its padding keeps the shadow under its translucent border, as Edge 158 shows it).
@@ -2536,12 +2569,18 @@ impl View {
             list.begin_masked_content();
         }
         let mut fill_radii = radii;
+        let mut fill_oval = oval;
         if let Some(n) = clipped {
             let (b, [left, top, right, bottom]) = self.clip_background(n, rect);
             fill = b;
             // Each corner less the wider of the two insets beside it.
             let less = |r: f32, a: f32, b: f32| (r - a.max(b)).max(0.0);
             fill_radii = [less(radii[0], left, top), less(radii[1], right, top), less(radii[2], right, bottom), less(radii[3], left, bottom)];
+            // (An ellipse's: its horizontal radius less the inset beside it, its vertical one less the one above or below.)
+            fill_oval = oval.map(|(rx, ry)| {
+                let (beside, above) = ([left, right, right, left], [top, top, bottom, bottom]);
+                (std::array::from_fn(|i| (rx[i] - beside[i]).max(0.0)), std::array::from_fn(|i| (ry[i] - above[i]).max(0.0)))
+            });
         }
         match owner {
             Some(n) if self.page.nodes[n].is_toggle() => self.paint_toggle(host, list, rect, n, scale),
@@ -2558,7 +2597,10 @@ impl View {
                 let rgba = self.doc.fill_rgba(c);
                 self.paint_control_face(list, rect, n, rgba)
             }
-            _ if c.rgba != FILL_MARKER => list.rect_corners(fill, self.doc.fill_rgba(c), fill_radii, scale),
+            _ if c.rgba != FILL_MARKER => match fill_oval {
+                Some((rx, ry)) => list.rect_corners_xy(fill, self.doc.fill_rgba(c), rx, ry, scale),
+                None => list.rect_corners(fill, self.doc.fill_rgba(c), fill_radii, scale),
+            },
             _ => {}
         }
         // Its images (a background's within its clip).
@@ -2569,12 +2611,18 @@ impl View {
             // at them (a mask layer, `push_rounded_clip`), and so is a picture whose corners differ (one rounds itself
             // alike). Not the canvas's background, painted over the whole window.
             let canvas = self.page.nodes[self.page.root()].children.first() == Some(&n);
-            let alike = fill_radii.iter().all(|&r| r == fill_radii[0]);
+            let alike = fill_oval.is_none() && fill_radii.iter().all(|&r| r == fill_radii[0]);
             let rounded = !canvas
                 && fill_radii.iter().any(|&r| r > 0.0)
                 && (self.page.nodes[n].background.is_some() || !alike);
             let layered = match (clipped.is_some(), rounded) {
-                (_, true) => list.push_rounded_clip(if list.has_matrix() { fill } else { snap(fill, scale) }, fill_radii, scale),
+                (_, true) => {
+                    let at = if list.has_matrix() { fill } else { snap(fill, scale) };
+                    match fill_oval {
+                        Some((rx, ry)) => list.push_rounded_clip_xy(at, rx, ry, scale),
+                        None => list.push_rounded_clip(at, fill_radii, scale),
+                    }
+                }
                 (true, false) => {
                     list.push_clip(fill);
                     false
@@ -2797,10 +2845,14 @@ impl View {
                 } else {
                     c.radii
                 };
+                let oval = self.oval_corners(list, owner, rect.w as f64, rect.h as f64);
                 if radii != [0.0; 4] {
-                    // Solid sides: shapes, one a colour, where the renderer draws them; other lines rasterized.
-                    if !border_shapes(list, rect, [top, right, bottom, left], radii, sides) {
-                        crate::rounded::rounded_border(list, rect, [top, right, bottom, left], radii, sides, scale);
+                    // Shapes where the renderer draws them (a colour and a band of the ring each); else rasterized,
+                    // within its bounds; else its corners square, as a box without radii (both bounded: the step 2
+                    // verification's E4).
+                    let widths = [top, right, bottom, left];
+                    if !border_shapes(list, rect, widths, radii, oval, sides, scale) && !crate::rounded::rounded_border(list, rect, widths, radii, sides, scale) {
+                        paint::border_sides(list, rect, widths, sides, view);
                     }
                 } else {
                     paint::border_sides(list, rect, [top, right, bottom, left], sides, view);
@@ -2809,8 +2861,12 @@ impl View {
             }
         }
         let radii = self.corners(c, owner, rect);
+        let oval = self.oval_corners(list, owner, rect.w as f64, rect.h as f64);
         if left == top && left == right && left == bottom {
-            list.ring_corners(rect, c.rgba, left, radii, scale);
+            match oval {
+                Some((rx, ry)) => list.ring_corners_xy(rect, c.rgba, left, rx, ry, scale),
+                None => list.ring_corners(rect, c.rgba, left, radii, scale),
+            }
             return;
         }
         // Sides of different widths around rounded corners: one shape where the renderer draws them, its corners cut
@@ -2818,7 +2874,7 @@ impl View {
         // corners, as before: the ring rasterized had no budget (a box of 4,000 px took 14 s, one of 1e6 px never ended).
         if radii.iter().any(|&r| r > 0.0) {
             let side = crate::page::BorderSide { line: crate::page::BorderLine::Solid, rgba: c.rgba, inner_rgba: c.rgba };
-            if border_shapes(list, rect, [top, right, bottom, left], radii, &[side; 4]) {
+            if border_shapes(list, rect, [top, right, bottom, left], radii, oval, &[side; 4], scale) {
                 return;
             }
         }
@@ -3624,7 +3680,12 @@ impl View {
         ring = snap(ring, scale);
         let width = width as f32;
         if radii.iter().any(|&r| r > 0.0) {
-            list.ring_corners(ring, outline.rgba, width, radii.map(|r| if r > 0.0 { (r + outside).max(0.0) } else { 0.0 }), scale);
+            // (An ellipse's corners grow the same way, each radius by how far the ring lies outside.)
+            let grown = |r: Corners| r.map(|r| if r > 0.0 { (r + outside).max(0.0) } else { 0.0 });
+            match self.oval_corners(list, Some(n), border_box.w as f64, border_box.h as f64).filter(|_| node.corner_radius == 0.0) {
+                Some((rx, ry)) => list.ring_corners_xy(ring, outline.rgba, width, grown(rx), grown(ry), scale),
+                None => list.ring_corners(ring, outline.rgba, width, grown(radii), scale),
+            }
         } else if outline.line != crate::page::BorderLine::Solid || outline.sides.is_some() {
             let side = crate::page::BorderSide { line: outline.line, rgba: outline.rgba, inner_rgba: outline.rgba };
             paint::border_sides(list, ring, [width; 4], &outline.sides.unwrap_or([side; 4]), view);
@@ -4160,32 +4221,90 @@ fn skipping_ink(into: &mut Vec<Rect>, x: f32, width: f32, y: f32, thickness: f32
 /// A border around rounded corners as shapes (`ItemKind::Shape`), where the renderer draws them and its sides are solid,
 /// dashed or dotted: one shape a colour, drawing the sides of that colour (all of them when they share one), each corner
 /// split between its two sides as Chromium splits it, a dashed or dotted side's pattern along the centre line (UI shader
-/// mode 11, as the rasterizer placed it). `widths` top, right, bottom, left, as `sides`. False when it cannot be
-/// (double, groove, ridge, inset or outset, or no shapes): the caller rasterizes it.
-fn border_shapes(list: &mut DrawList, rect: Rect, widths: [f32; 4], radii: Corners, sides: &crate::page::BorderSides) -> bool {
+/// mode 11, as the rasterizer placed it). A double side is two such rings, a third of the widths outside and a third
+/// inside; a two-tone one (groove, ridge) two halves, each its colour: bands of the ring, each a shape a colour, the
+/// inner ones on the box inset, its corners' radii less the insets (the rasterizer's bands, which cost a frame nothing
+/// to draw: a double border of 4,000 px took it 15 s). `widths` top, right, bottom, left, as `sides`; `scale` device
+/// pixels a pixel (the thirds and halves are whole device pixels). False without shapes: the caller rasterizes it.
+fn border_shapes(
+    list: &mut DrawList,
+    rect: Rect,
+    widths: [f32; 4],
+    radii: Corners,
+    oval: Option<(Corners, Corners)>,
+    sides: &crate::page::BorderSides,
+    scale: f32,
+) -> bool {
     use crate::page::BorderLine;
-    let line = |i: usize| match sides[i].line {
-        BorderLine::Solid => Some(0u32),
-        BorderLine::Dashed => Some(1),
-        BorderLine::Dotted => Some(2),
-        _ => None,
-    };
-    if !list.round_shapes || (0..4).any(|i| widths[i] > 0.0 && line(i).is_none()) {
+    if !list.round_shapes {
         return false;
     }
-    let lines = (0..4).fold(0u32, |m, i| m | if widths[i] > 0.0 { line(i).unwrap_or(0) << (2 * i) } else { 0 });
-    let r = crate::draw::fit_corners(radii, rect.w, rect.h);
-    let shape = crate::draw::Shape { rx: r, ry: r, widths, ..crate::draw::Shape::default() };
-    let present = (0..4).filter(|&i| widths[i] > 0.0).fold(0u32, |m, i| m | 1 << i);
-    let mut done = 0u32;
-    for i in 0..4 {
-        if widths[i] <= 0.0 || done & (1 << i) != 0 {
-            continue;
+    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    // Each corner's horizontal and vertical radius: an ellipse's as given (fitted to the box already), else `radii`'s.
+    let (r, r_y) = oval.unwrap_or_else(|| {
+        let r = crate::draw::fit_corners(radii, rect.w, rect.h);
+        (r, r)
+    });
+    // A part of each width on whole device pixels, as the rasterizer cuts a double border in thirds and a two-tone one
+    // in halves (rounded.rs's `sample`).
+    let part = |parts: f32| widths.map(|w| (w * scale / parts).round_ties_even() / scale);
+    let (third, half) = (part(3.0), part(2.0));
+    // A double side under 3 device pixels is solid.
+    let line = |i: usize| match sides[i].line {
+        BorderLine::Double if widths[i] * scale < 3.0 => BorderLine::Solid,
+        line => line,
+    };
+    // One band of the ring: the border box inset by `inset` (top, right, bottom, left), `band` wide, its corners the
+    // box's less the insets beside them (elliptical when they differ); a shape for each colour `pick` gives its sides
+    // (None: a side of another band), that colour's sides alone drawn.
+    let band = |list: &mut DrawList, inset: [f32; 4], band: [f32; 4], lines: u32, pick: &dyn Fn(usize) -> Option<u32>| {
+        let [t, rt, b, l] = inset;
+        let at = Rect::new(rect.x + l, rect.y + t, rect.w - l - rt, rect.h - t - b);
+        let (beside, above) = ([l, rt, rt, l], [t, t, b, b]);
+        let shape = crate::draw::Shape {
+            rx: std::array::from_fn(|c| (r[c] - beside[c]).max(0.0)),
+            ry: std::array::from_fn(|c| (r_y[c] - above[c]).max(0.0)),
+            widths: band,
+            ..crate::draw::Shape::default()
+        };
+        let colours: [Option<u32>; 4] = std::array::from_fn(|i| if band[i] > 0.0 && widths[i] > 0.0 { pick(i) } else { None });
+        let present = (0..4).filter(|&i| band[i] > 0.0).fold(0u32, |m, i| m | 1 << i);
+        let mut done = 0u32;
+        for i in 0..4 {
+            let Some(rgba) = colours[i] else { continue };
+            if done & (1 << i) != 0 {
+                continue;
+            }
+            let mask = (0..4).filter(|&j| colours[j] == Some(rgba)).fold(0u32, |m, j| m | 1 << j);
+            done |= mask;
+            list.shape(at, rgba, shape, (if mask == present { 0 } else { mask }) | lines << 4);
         }
-        let rgba = sides[i].rgba;
-        let mask = (0..4).filter(|&j| widths[j] > 0.0 && sides[j].rgba == rgba).fold(0u32, |m, j| m | 1 << j);
-        done |= mask;
-        list.shape(rect, rgba, shape, (if mask == present { 0 } else { mask }) | lines << 4);
+    };
+    let none = [0.0; 4];
+    // Solid, dashed and dotted sides: the whole ring, their lines in its bits.
+    let lines = (0..4).fold(0u32, |m, i| {
+        m | match line(i) {
+            BorderLine::Dashed if widths[i] > 0.0 => 1 << (2 * i),
+            BorderLine::Dotted if widths[i] > 0.0 => 2 << (2 * i),
+            _ => 0,
+        }
+    });
+    band(list, none, widths, lines, &|i| matches!(line(i), BorderLine::Solid | BorderLine::Dashed | BorderLine::Dotted).then_some(sides[i].rgba));
+    // Double sides: a third outside and a third inside.
+    if (0..4).any(|i| line(i) == BorderLine::Double) {
+        let double = |i: usize| (line(i) == BorderLine::Double).then_some(sides[i].rgba);
+        band(list, none, third, 0, &double);
+        band(list, std::array::from_fn(|i| widths[i] - third[i]), third, 0, &double);
+    }
+    // Two-tone sides (groove, ridge): two halves, the outer one's colour and the inner one's. The outer half reaches a
+    // device pixel under the inner one where that one is opaque: round a corner the two meet across pixels, and each
+    // antialiased against what is under it would let the background through between them (a paler line along the
+    // curve, seen against Edge); the inner half's edge then fades over the outer colour.
+    if (0..4).any(|i| line(i) == BorderLine::TwoTone) {
+        let opaque = (0..4).all(|i| line(i) != BorderLine::TwoTone || sides[i].inner_rgba & 0xFF == 0xFF);
+        let under: [f32; 4] = std::array::from_fn(|i| if opaque { (half[i] + 1.0 / scale).min(widths[i]) } else { half[i] });
+        band(list, none, under, 0, &|i| (line(i) == BorderLine::TwoTone).then_some(sides[i].rgba));
+        band(list, half, std::array::from_fn(|i| widths[i] - half[i]), 0, &|i| (line(i) == BorderLine::TwoTone).then_some(sides[i].inner_rgba));
     }
     true
 }
@@ -4234,9 +4353,9 @@ mod border_shape_tests {
         // scaled by 120 / 160 here (CSS Backgrounds 3 §5.5), never drawn past the box (the verification's S5).
         let side = BorderSide { line: BorderLine::Solid, rgba: 0x1234_56FF, inner_rgba: 0x1234_56FF };
         let mut list = DrawList::new();
-        assert!(!border_shapes(&mut list, Rect::new(0.0, 0.0, 200.0, 120.0), [4.0, 6.0, 4.0, 6.0], [150.0, 10.0, 10.0, 10.0], &[side; 4]));
+        assert!(!border_shapes(&mut list, Rect::new(0.0, 0.0, 200.0, 120.0), [4.0, 6.0, 4.0, 6.0], [150.0, 10.0, 10.0, 10.0], None, &[side; 4], 1.0));
         list.round_shapes = true;
-        assert!(border_shapes(&mut list, Rect::new(0.0, 0.0, 200.0, 120.0), [4.0, 6.0, 4.0, 6.0], [150.0, 10.0, 10.0, 10.0], &[side; 4]));
+        assert!(border_shapes(&mut list, Rect::new(0.0, 0.0, 200.0, 120.0), [4.0, 6.0, 4.0, 6.0], [150.0, 10.0, 10.0, 10.0], None, &[side; 4], 1.0));
         assert_eq!(list.shapes.len(), 1);
         assert_eq!((list.shapes[0].rx, list.shapes[0].ry), ([112.5, 7.5, 7.5, 7.5], [112.5, 7.5, 7.5, 7.5]));
     }

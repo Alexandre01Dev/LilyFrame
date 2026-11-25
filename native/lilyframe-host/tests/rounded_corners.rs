@@ -531,3 +531,245 @@ fn an_iframe_spends_half_of_its_pages_masks_at_most() {
     assert!(page_masked, "the page's own rounded box still masked after the frame");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A view of `page` at 680 by 230, its folder (to remove).
+fn open_page(name: &str, page: &str) -> (View, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-corners-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), page).unwrap();
+    let view: View = lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 680.0, 230.0, None).unwrap().view;
+    (view, dir)
+}
+
+fn shapes_of(list: &DrawList) -> Vec<(Item, Shape)> {
+    list.items.iter().filter(|i| i.kind == ItemKind::Shape).map(|i| (*i, list.shapes[i.texture as usize - 1])).collect()
+}
+
+/// A double, a groove and a ridge border of 6 px around corners of 12.
+const LINES: &str = "<!doctype html><style>body{margin:0}div{position:absolute;top:20px;width:200px;height:100px;box-sizing:border-box;border-radius:12px}\
+.d{left:20px;border:6px double #123456}.g{left:240px;border:6px groove #808080}.r{left:460px;border:6px ridge #808080}</style>\
+<div class=d></div><div class=g></div><div class=r></div>";
+
+#[test]
+fn double_groove_and_ridge_borders_round_as_bands_of_shapes() {
+    if !fonts() {
+        return;
+    }
+    let list = draw_with("lines-shapes", LINES, &mut ShapesHost);
+    let shapes = shapes_of(&list);
+    // The double: its outer third and its inner third, two rings of 2 px (never one ring of 6: the step 2
+    // verification's mutant T4), the inner one on the box inset by 4, its corners 12 less 4; all four sides, solid.
+    let double: Vec<&(Item, Shape)> = shapes.iter().filter(|(i, _)| i.rgba == 0x1234_56FF).collect();
+    assert_eq!(double.len(), 2, "{shapes:?}");
+    assert_eq!((double[0].0.rect, double[0].1.rx, double[0].1.ry, double[0].1.widths), (Rect::new(20.0, 20.0, 200.0, 100.0), [12.0; 4], [12.0; 4], [2.0; 4]));
+    assert_eq!((double[1].0.rect, double[1].1.rx, double[1].1.ry, double[1].1.widths), (Rect::new(24.0, 24.0, 192.0, 92.0), [8.0; 4], [8.0; 4], [2.0; 4]));
+    assert!(double.iter().all(|(i, _)| i.thickness == 0.0));
+    // The groove and the ridge: two halves of 3 px, the inner one on the box inset by 3, its corners 9; each half two
+    // colours, the top and left sides' and the right and bottom sides', the inner half's the outer one's turned round.
+    // The outer half reaches a pixel under the inner one (4 px wide, drawn first): no background between them round a
+    // corner.
+    let mut top_left = Vec::new();
+    for left in [240.0, 460.0] {
+        let line: Vec<&(Item, Shape)> = shapes.iter().filter(|(i, _)| i.rect.x >= left && i.rect.x < left + 10.0).collect();
+        let (outer, inner): (Vec<&(Item, Shape)>, Vec<&(Item, Shape)>) = line.iter().partition(|(i, _)| i.rect.x == left);
+        assert_eq!((outer.len(), inner.len()), (2, 2), "{line:?}");
+        for (i, s) in &outer {
+            assert_eq!((i.rect, s.rx, s.ry, s.widths), (Rect::new(left, 20.0, 200.0, 100.0), [12.0; 4], [12.0; 4], [4.0; 4]));
+        }
+        for (i, s) in &inner {
+            assert_eq!((i.rect, s.rx, s.ry, s.widths), (Rect::new(left + 3.0, 23.0, 194.0, 94.0), [9.0; 4], [9.0; 4], [3.0; 4]));
+        }
+        let place = |wanted: &(Item, Shape)| shapes.iter().position(|s| s == wanted).unwrap();
+        assert!(outer.iter().all(|o| inner.iter().all(|i| place(o) < place(i))), "the outer half under the inner one");
+        let colour = |band: &[&(Item, Shape)], sides: u32| band.iter().find(|(i, _)| i.thickness as u32 == sides).map(|(i, _)| i.rgba);
+        let (outer_first, outer_last) = (colour(&outer, 1 | 8), colour(&outer, 2 | 4));
+        assert!(outer_first.is_some() && outer_last.is_some() && outer_first != outer_last, "{outer:?}");
+        assert_eq!((colour(&inner, 1 | 8), colour(&inner, 2 | 4)), (outer_last, outer_first));
+        top_left.push(outer_first);
+    }
+    assert_ne!(top_left[0], top_left[1], "a ridge is a groove turned inside out");
+    // Nothing rasterized: the page is its shapes.
+    assert!(list.items.iter().all(|i| i.kind != ItemKind::Rect || i.rect.h > 1.0), "{:?}", list.items);
+    assert_eq!(shapes.len(), 2 + 4 + 4);
+}
+
+#[test]
+fn rounded_borders_without_shapes_are_rasterized_small_and_square_cornered_large() {
+    if !fonts() {
+        return;
+    }
+    let of_the_double = |list: &DrawList| list.items.iter().filter(|i| i.rgba >> 8 == 0x12_3456).map(|i| i.rect).collect::<Vec<Rect>>();
+    // A card's double border: rasterized, runs a pixel high.
+    let list = draw("lines-plain", LINES);
+    let runs = of_the_double(&list);
+    assert!(runs.len() > 100 && runs.iter().all(|r| r.h == 1.0), "{}", runs.len());
+    // A double circle of 4,000 px (15.6 s rasterized, the step 2 verification's E4): a box's bands, its corners square.
+    let large = "<!doctype html><style>body{margin:0}div{position:absolute;left:0;top:0;width:4000px;height:4000px;box-sizing:border-box;border:6px double #123456;border-radius:50%}</style><div></div>";
+    let start = std::time::Instant::now();
+    let list = draw("double-large", large);
+    let elapsed = start.elapsed();
+    let bands = of_the_double(&list);
+    assert!(!bands.is_empty() && bands.len() <= 16 && bands.iter().any(|r| r.h > 1.0), "{bands:?}");
+    // One of 1e6 px (no end), and 3,000 identical ones of 2,000 px (105 million rectangles a frame): as few.
+    let huge = large.replace("4000px", "1000000px").replace("50%", "8px");
+    assert!(of_the_double(&draw("double-huge", &huge)).len() <= 16);
+    let mut many = String::from("<!doctype html><style>body{margin:0}div{position:absolute;left:0;top:0;width:2000px;height:2000px;box-sizing:border-box;border:6px double #123456;border-radius:50%}</style>");
+    for _ in 0..3000 {
+        many.push_str("<div></div>");
+    }
+    let list = draw("double-many", &many);
+    assert!(list.items.len() <= 3000 * 16, "{}", list.items.len());
+    if !cfg!(debug_assertions) {
+        assert!(elapsed.as_millis() < 2000, "{elapsed:?}");
+    }
+}
+
+#[test]
+fn rounded_borders_past_a_frames_work_come_at_the_next_frames_and_the_page_settles() {
+    if !fonts() {
+        return;
+    }
+    // Forty double circles of sizes of their own, 100 to 139 px, where the renderer draws no shapes: more to rasterize
+    // than a frame's work.
+    let mut page = String::from("<!doctype html><style>body{margin:0}div{position:absolute;box-sizing:border-box;border:6px double #123456;border-radius:50%}</style>");
+    for k in 0..40 {
+        page.push_str(&format!("<div style=\"left:{}px;top:{}px;width:{}px;height:{}px\"></div>", (k % 4) * 150, (k / 4) * 20, 100 + k, 100 + k));
+    }
+    let (mut view, dir) = open_page("double-frames", &page);
+    let mut list = DrawList::new();
+    // A box drawn square cornered has bands more than a pixel high; one rasterized, runs of one pixel.
+    let square_bands = |list: &DrawList| list.items.iter().filter(|i| i.rgba >> 8 == 0x12_3456 && i.rect.h > 1.0).count();
+    view.frame(&mut FakeHost, &mut list, Rect::new(0.0, 0.0, 680.0, 230.0), 1.0).expect("a frame");
+    let first = square_bands(&list);
+    assert!(first > 0 && view.animating(), "the first frame leaves some square and asks for another: {first}");
+    let mut frames = 1;
+    while view.animating() && frames < 60 {
+        list.clear();
+        view.frame(&mut FakeHost, &mut list, Rect::new(0.0, 0.0, 680.0, 230.0), 1.0).expect("a frame");
+        frames += 1;
+        assert!(square_bands(&list) <= first);
+    }
+    assert!(!view.animating() && frames > 2 && frames < 30, "{frames} frames");
+    assert_eq!(square_bands(&list), 0, "every circle rasterized in the end");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // More borders of their own than are kept (1,024): the page settles all the same, the rest square cornered.
+    let mut page = String::from("<!doctype html><style>body{margin:0}div{position:absolute;left:0;top:0;box-sizing:border-box;border:6px double #123456;border-radius:6px}</style>");
+    for k in 0..1300 {
+        page.push_str(&format!("<div style=\"width:{}px;height:{}px\"></div>", 20 + k % 50, 20 + k / 50));
+    }
+    let (mut view, dir) = open_page("double-many-own", &page);
+    let mut frames = 0;
+    loop {
+        list.clear();
+        view.frame(&mut FakeHost, &mut list, Rect::new(0.0, 0.0, 680.0, 230.0), 1.0).expect("a frame");
+        frames += 1;
+        if !view.animating() || frames >= 200 {
+            break;
+        }
+    }
+    assert!(!view.animating(), "settled ({frames} frames)");
+    assert!(square_bands(&list) > 0, "some stay square cornered");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn five_thousand_dashed_circles_of_sizes_of_their_own_are_measured_over_frames_then_cost_nothing() {
+    if !fonts() {
+        return;
+    }
+    // The step 2 verification's E3: each circle's corners measured again at every frame (304 to 331 ms a frame, without
+    // end). A frame measures what its budget holds, the others take their closed form meanwhile; all are kept.
+    let mut page = String::from("<!doctype html><style>body{margin:0}div{position:absolute;left:0;top:0;box-sizing:border-box;border:3px dashed #555;border-radius:50%}</style>");
+    for k in 0..5000 {
+        page.push_str(&format!("<div style=\"width:{0}px;height:{0}px\"></div>", 1500 + k));
+    }
+    let (mut view, dir) = open_page("dashed-own", &page);
+    let mut list = DrawList::new();
+    let full = lilyframe_host::rounded::CORNER_WORK_PER_FRAME;
+    let mut times = Vec::new();
+    let mut measuring = 0;
+    for frame in 0..80 {
+        list.clear();
+        let start = std::time::Instant::now();
+        view.frame(&mut ShapesHost, &mut list, Rect::new(0.0, 0.0, 680.0, 230.0), 1.0).expect("a frame");
+        if frame > 0 {
+            times.push(start.elapsed().as_secs_f64() * 1000.0);
+        }
+        if list.corner_budget < full {
+            measuring = frame + 1;
+        }
+        let shapes = shapes_of(&list);
+        assert_eq!(shapes.len(), 5000);
+        assert!(shapes.iter().all(|(_, s)| s.arcs.iter().all(|a| *a > 1000.0 && a.is_finite())), "every corner has a length at every frame");
+    }
+    assert!(measuring > 5 && measuring < 60, "measured over {measuring} frames, then nothing more");
+    assert!(!view.animating());
+    times.sort_by(f64::total_cmp);
+    eprintln!("5,000 dashed circles of sizes of their own: frames after the first, median {:.2} ms, longest {:.2} ms; measured over {measuring} frames", times[times.len() / 2], times[times.len() - 1]);
+    if !cfg!(debug_assertions) {
+        assert!(times[times.len() / 2] < 10.0, "{times:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_percentage_radius_makes_an_ellipse_of_a_box_that_is_not_square() {
+    if !fonts() {
+        return;
+    }
+    // border-radius: 50% of a box of 130 by 80: each corner 65 across and 40 down (CSS Backgrounds 3 §5.3), an ellipse, as
+    // Edge draws it; the host drew circles of 40, a stadium. Its background, its border, the clip of what it holds and
+    // its outline all follow.
+    let page = "<!doctype html><style>body{margin:0}div{position:absolute;top:20px;width:130px;height:80px;box-sizing:border-box;border-radius:50%}\
+.a{left:20px;background:#2a7;border:5px solid #123456;overflow:hidden}.a p{margin:0;width:130px;height:80px;background:#a00}\
+.b{left:200px;border:6px ridge #808080;outline:2px solid #00f}\
+.c{left:380px;background:#2a7;box-shadow:0 2px 6px #000}\
+.d{left:540px;width:80px;background:#2a7}</style>\
+<div class=a><p></p></div><div class=b></div><div class=c></div><div class=d></div>";
+    let list = draw_with("oval", page, &mut ShapesHost);
+    let shapes = shapes_of(&list);
+    let at = |rect: Rect, rgba: u32| shapes.iter().find(|(i, _)| i.rect == rect && i.rgba == rgba).unwrap_or_else(|| panic!("{rect:?} {rgba:#x}: {shapes:?}")).1;
+    let boxed = Rect::new(20.0, 20.0, 130.0, 80.0);
+    // The background and the border ring: 65 by 40 at each corner.
+    let fill = at(boxed, 0x22AA_77FF);
+    assert_eq!((fill.rx, fill.ry, fill.widths), ([65.0; 4], [40.0; 4], [0.0; 4]));
+    let ring = at(boxed, 0x1234_56FF);
+    assert_eq!((ring.rx, ring.ry, ring.widths), ([65.0; 4], [40.0; 4], [5.0; 4]));
+    // The clip of what it holds: its padding box, each radius less the border beside it and the one above or below it.
+    let mask = at(Rect::new(25.0, 25.0, 120.0, 70.0), 0xFFFF_FFFF);
+    assert_eq!((mask.rx, mask.ry), ([60.0; 4], [35.0; 4]));
+    let begins = list.items.iter().filter(|i| i.kind == ItemKind::LayerBegin).count();
+    assert_eq!(begins, 2, "one mask for the child that reaches the corners");
+    // The ridge's two halves and the outline around it (2 px outside: each radius 2 more).
+    let ridge: Vec<&(Item, Shape)> = shapes.iter().filter(|(i, _)| i.rect.x >= 200.0 && i.rect.x < 210.0).collect();
+    assert_eq!(ridge.len(), 4);
+    assert!(ridge.iter().all(|(i, s)| if i.rect.x == 200.0 { (s.rx, s.ry) == ([65.0; 4], [40.0; 4]) } else { (s.rx, s.ry) == ([62.0; 4], [37.0; 4]) }), "{ridge:?}");
+    let outline = at(Rect::new(198.0, 18.0, 134.0, 84.0), 0x0000_FFFF);
+    assert_eq!((outline.rx, outline.ry, outline.widths), ([67.0; 4], [42.0; 4], [2.0; 4]));
+    // A box with a shadow keeps its circles (its shadow's texture is made of them): the item it always was.
+    assert!(list.items.iter().any(|i| i.kind == ItemKind::Rect && i.rect == Rect::new(380.0, 20.0, 130.0, 80.0) && i.rgba == 0x22AA_77FF && i.radius == 40.0), "{:?}", list.items);
+    // A square box's 50% is a circle: the item it always was too.
+    assert!(list.items.iter().any(|i| i.kind == ItemKind::Rect && i.rect == Rect::new(540.0, 20.0, 80.0, 80.0) && i.radius == 40.0));
+    // Without shapes, circles as before: nothing takes two radii a corner.
+    let list = draw("oval-plain", page);
+    assert!(list.shapes.is_empty());
+    assert!(list.items.iter().any(|i| i.kind == ItemKind::Rect && i.rect == boxed && i.rgba == 0x22AA_77FF && i.radius == 40.0));
+}
+
+#[test]
+fn radii_in_percentages_are_fitted_on_both_axes_together() {
+    if !fonts() {
+        return;
+    }
+    // 80% at every corner: 0.8 of the width twice on a side, scaled by 1 / 1.6 on both axes (§5.5): half the width and
+    // half the height. 100% 0 100% 0 of 180 by 120: a leaf whose big corners take the whole box.
+    let page = "<!doctype html><style>body{margin:0}div{position:absolute;top:20px;background:#2a7}\
+.a{left:20px;width:200px;height:100px;border-radius:80%}.b{left:260px;width:180px;height:120px;border-radius:100% 0 100% 0}</style>\
+<div class=a></div><div class=b></div>";
+    let list = draw_with("oval-fit", page, &mut ShapesHost);
+    let shapes = shapes_of(&list);
+    assert_eq!(shapes.len(), 2, "{shapes:?}");
+    assert_eq!((shapes[0].1.rx, shapes[0].1.ry), ([100.0; 4], [50.0; 4]));
+    assert_eq!((shapes[1].1.rx, shapes[1].1.ry), ([180.0, 0.0, 180.0, 0.0], [120.0, 0.0, 120.0, 0.0]));
+}

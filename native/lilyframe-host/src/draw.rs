@@ -163,6 +163,18 @@ pub struct DrawList {
     pub has_blends: bool,
     /// The dashes and dots the frame may still draw (`paint::DASHES_PER_FRAME` when cleared).
     pub dash_budget: u32,
+    /// The chords the frame may still measure for dashed and dotted shapes' corners (`rounded::CORNER_WORK_PER_FRAME`
+    /// when cleared; `rounded::centre_line_corners`).
+    pub corner_budget: u32,
+    /// The device pixels the frame may still sample for rounded borders not rasterized yet
+    /// (`rounded::RASTER_WORK_PER_FRAME` when cleared; `rounded::rounded_border`, where the renderer draws no shapes).
+    pub raster_budget: u32,
+    /// `rounded_border`'s own: when the rasters' cache was first asked this frame (0: not yet), and whether a border not
+    /// rasterized for want of budget asks for another frame (`rasters_wanted`, read by the view) or no longer does (the
+    /// cache holds no more beside this frame's).
+    pub raster_epoch: u64,
+    pub rasters_wanted: bool,
+    pub rasters_given_up: bool,
     /// The rounded clips in force (`push_rounded_clip`), outermost first.
     rounded: Vec<Rounded>,
     /// The layers open, innermost last: a rounded clip's mask (the clip's number; two layers) or another (None).
@@ -205,6 +217,8 @@ struct Rounded {
     id: u64,
     rect: Rect,
     radii: Corners,
+    /// Its corners' vertical radii when they are not the horizontal ones (`push_rounded_clip_xy`).
+    radii_y: Option<Corners>,
     scale: f32,
     squares: [Rect; 4],
     clip: i32,
@@ -230,6 +244,11 @@ impl DrawList {
             has_backdrops: false,
             has_blends: false,
             dash_budget: crate::paint::DASHES_PER_FRAME,
+            corner_budget: crate::rounded::CORNER_WORK_PER_FRAME,
+            raster_budget: crate::rounded::RASTER_WORK_PER_FRAME,
+            raster_epoch: 0,
+            rasters_wanted: false,
+            rasters_given_up: false,
             rounded: Vec::new(),
             open: Vec::new(),
             next_rounded: 0,
@@ -261,6 +280,11 @@ impl DrawList {
         self.has_backdrops = false;
         self.has_blends = false;
         self.dash_budget = crate::paint::DASHES_PER_FRAME;
+        self.corner_budget = crate::rounded::CORNER_WORK_PER_FRAME;
+        self.raster_budget = crate::rounded::RASTER_WORK_PER_FRAME;
+        self.raster_epoch = 0;
+        self.rasters_wanted = false;
+        self.rasters_given_up = false;
         self.rounded.clear();
         self.open.clear();
         self.masks_open = 0;
@@ -635,11 +659,12 @@ impl DrawList {
         let clean = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
         let (rx, ry, widths) = (shape.rx.map(clean), shape.ry.map(clean), shape.widths.map(clean));
         let lines = (sides >> 4) & 0xFF;
-        let arcs = if lines != 0 { crate::rounded::centre_line_corners(widths, rx, ry) } else { [0.0; 4] };
-        let shape = Shape { rx, ry, widths, arcs, ..Shape::default() };
-        if !self.round_shapes || !(rect.w.is_finite() && rect.h.is_finite() && rect.x.is_finite() && rect.y.is_finite()) {
+        if !self.round_shapes || rect.is_empty() || rgba & 0xFF == 0 || !(rect.w.is_finite() && rect.h.is_finite() && rect.x.is_finite() && rect.y.is_finite()) {
             return;
         }
+        // (Measured only for what is drawn, within the frame's budget.)
+        let arcs = if lines != 0 { crate::rounded::centre_line_corners(widths, rx, ry, &mut self.corner_budget) } else { [0.0; 4] };
+        let shape = Shape { rx, ry, widths, arcs, ..Shape::default() };
         let index = self.shapes.len() as u32 + 1;
         if let Some(item) = self.push(ItemKind::Shape, rect, rgba) {
             item.texture = index;
@@ -742,8 +767,55 @@ impl DrawList {
         let squares = corner_squares(rect, b).map(|(square, _)| self.on_screen(square));
         let (clip, matrix) = (self.current, self.current_matrix);
         self.next_rounded += 1;
-        self.rounded.push(Rounded { id: self.next_rounded, rect, radii, scale, squares, clip, matrix, open: false });
+        self.rounded.push(Rounded { id: self.next_rounded, rect, radii, radii_y: None, scale, squares, clip, matrix, open: false });
         true
+    }
+
+    /// `push_rounded_clip` with each corner's vertical radius too (`ry`; elliptical corners, both fitted to the box
+    /// already): its mask one shape where the renderer draws them, its corners' zones as wide and as high as their
+    /// radii. Elsewhere, or when they are the horizontal ones, `push_rounded_clip` by the horizontal radii.
+    pub fn push_rounded_clip_xy(&mut self, rect: Rect, rx: Corners, ry: Corners, scale: f32) -> bool {
+        let oval = self.round_shapes && rx != ry && rx.iter().chain(&ry).all(|v| v.is_finite() && *v >= 0.0);
+        if !oval || rect.is_empty() || !(0..4).any(|c| rx[c] > 0.0 && ry[c] > 0.0) {
+            return self.push_rounded_clip(rect, rx, scale);
+        }
+        self.push_clip(rect);
+        let s = if scale.is_finite() { scale.max(1.0) } else { 1.0 };
+        // Each corner's zone, a device pixel larger than its radii (its antialiased edge); a square corner has none.
+        let grow = |v: f32| (v * s).ceil() / s + 1.0 / s;
+        let zone = |c: usize| if rx[c] > 0.0 && ry[c] > 0.0 { (grow(rx[c]).min(rect.w), grow(ry[c]).min(rect.h)) } else { (0.0, 0.0) };
+        let (z0, z1, z2, z3) = (zone(0), zone(1), zone(2), zone(3));
+        let squares = [
+            Rect::new(rect.x, rect.y, z0.0, z0.1),
+            Rect::new(rect.right() - z1.0, rect.y, z1.0, z1.1),
+            Rect::new(rect.right() - z2.0, rect.bottom() - z2.1, z2.0, z2.1),
+            Rect::new(rect.x, rect.bottom() - z3.1, z3.0, z3.1),
+        ]
+        .map(|zone| self.on_screen(zone));
+        let (clip, matrix) = (self.current, self.current_matrix);
+        self.next_rounded += 1;
+        self.rounded.push(Rounded { id: self.next_rounded, rect, radii: rx, radii_y: Some(ry), scale, squares, clip, matrix, open: false });
+        true
+    }
+
+    /// `rect_corners` with each corner's vertical radius too (`ry`: CSS's elliptical corners, both fitted to the box
+    /// already): one shape where the renderer draws them; elsewhere, or when they are the horizontal ones,
+    /// `rect_corners` by the horizontal radii.
+    pub fn rect_corners_xy(&mut self, rect: Rect, rgba: u32, rx: Corners, ry: Corners, scale: f32) {
+        if self.round_shapes && rx != ry {
+            self.shape(rect, rgba, Shape { rx, ry, ..Shape::default() }, 0);
+        } else {
+            self.rect_corners(rect, rgba, rx, scale);
+        }
+    }
+
+    /// `ring_corners` with each corner's vertical radius too, as `rect_corners_xy`.
+    pub fn ring_corners_xy(&mut self, rect: Rect, rgba: u32, thickness: f32, rx: Corners, ry: Corners, scale: f32) {
+        if thickness > 0.0 && self.round_shapes && rx != ry {
+            self.shape(rect, rgba, Shape { rx, ry, widths: [thickness; 4], ..Shape::default() }, 0);
+        } else {
+            self.ring_corners(rect, rgba, thickness, rx, scale);
+        }
     }
 
     /// Closes what `push_rounded_clip` opened (`rounded`: it was a rounded clip): its mask when it is open and nothing is
@@ -804,7 +876,10 @@ impl DrawList {
         let l = self.rounded[level].clone();
         (self.current, self.current_matrix) = (l.clip, l.matrix);
         self.push_mask_layer();
-        self.rect_corners(l.rect, 0xFFFF_FFFF, l.radii, l.scale);
+        match l.radii_y {
+            Some(ry) => self.rect_corners_xy(l.rect, 0xFFFF_FFFF, l.radii, ry, l.scale),
+            None => self.rect_corners(l.rect, 0xFFFF_FFFF, l.radii, l.scale),
+        }
         self.begin_masked_content();
         self.push_isolated_layer(1.0, None);
         (self.current, self.current_matrix) = (clip, matrix);

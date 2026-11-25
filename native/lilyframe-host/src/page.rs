@@ -1138,6 +1138,24 @@ impl Node {
         }
         [r[0] * f, r[1] * f, r[2] * f, r[3] * f]
     }
+
+    /// Its corners' horizontal and vertical radii in a border box of this size, as CSS has them (Backgrounds 3 §5.3: a
+    /// percentage is of the box's width for a corner's horizontal radius and of its height for its vertical one, so that
+    /// `border-radius: 50%` makes an ellipse of a box that is not square), scaled down together so that no two meet on a
+    /// side (§5.5). `radii_in` is their circular stand-in, for what draws circles only.
+    pub fn radii_xy(&self, width: f64, height: f64) -> ([f64; 4], [f64; 4]) {
+        let px = self.style.radii();
+        let pct = self.radii_percent;
+        let rx: [f64; 4] = std::array::from_fn(|i| px[i] + pct[i] / 100.0 * width);
+        let ry: [f64; 4] = std::array::from_fn(|i| px[i] + pct[i] / 100.0 * height);
+        let mut f = 1.0f64;
+        for (length, sum) in [(width, rx[0] + rx[1]), (width, rx[3] + rx[2]), (height, ry[0] + ry[3]), (height, ry[1] + ry[2])] {
+            if sum > 0.0 {
+                f = f.min(length / sum);
+            }
+        }
+        (rx.map(|r| r * f), ry.map(|r| r * f))
+    }
 }
 
 /// What one entry of a state delta changes on one node.
