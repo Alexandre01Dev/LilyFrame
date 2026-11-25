@@ -236,6 +236,7 @@
   eventInterface('SecurityPolicyViolationEvent', Event, { documentURI: '', blockedURI: '', violatedDirective: '', effectiveDirective: '',
     originalPolicy: '', disposition: 'enforce', statusCode: 0 });
   eventInterface('MediaQueryListEvent', Event, { media: '', matches: false });
+  const WindowControlsOverlayGeometryChangeEvent = eventInterface('WindowControlsOverlayGeometryChangeEvent', Event, { titlebarAreaRect: null, visible: false });
   eventInterface('DeviceMotionEvent', Event, { acceleration: null, accelerationIncludingGravity: null, rotationRate: null, interval: 0 });
   eventInterface('DeviceOrientationEvent', Event, { alpha: null, beta: null, gamma: null, absolute: false });
   eventInterface('GamepadEvent', Event, { gamepad: null });

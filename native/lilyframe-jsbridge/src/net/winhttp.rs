@@ -105,6 +105,10 @@ impl Handle {
     }
 }
 
+/// How long a cancellation lets a call under way enter WinHTTP before it closes the call's handle (audit E2's remaining
+/// instant: a thread preempted longer than this between its check and its call could still reach a reused handle).
+const GRACE: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// A request's or socket's handle shared with its cancellation (see the module's documentation).
 pub(super) struct Guarded {
     state: Mutex<GuardState>,
@@ -131,6 +135,8 @@ impl Guarded {
             s.calls += 1;
             s.handle
         };
+        #[cfg(test)]
+        test_pause(h);
         let r = f(h as H);
         let mut s = self.state.lock().unwrap();
         s.calls -= 1;
@@ -141,7 +147,7 @@ impl Guarded {
         Some(r)
     }
 
-    /// From any thread: no call starts any more; the handle is closed now when no call is under way, else after 5 ms
+    /// From any thread: no call starts any more; the handle is closed now when no call is under way, else after `GRACE`
     /// (the call has entered WinHTTP, which the close interrupts) unless that call ended first and closed it.
     fn cancel(&self) {
         {
@@ -156,7 +162,7 @@ impl Guarded {
                 return;
             }
         }
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        std::thread::sleep(GRACE);
         let mut s = self.state.lock().unwrap();
         if s.handle != 0 {
             // SAFETY: interrupts the call under way (WinHTTP's documented cancellation); closed once.
@@ -196,12 +202,17 @@ fn session() -> Result<usize, NetError> {
             WinHttpSetOption(s, OPTION_ENABLE_HTTP_PROTOCOL, (&http2 as *const u32).cast(), 4);
             let decompress = DECOMPRESSION_FLAG_ALL;
             WinHttpSetOption(s, OPTION_DECOMPRESSION, (&decompress as *const u32).cast(), 4);
-            // TLS 1.2 at least (1.3 where the system has it).
-            let tls = SECURE_PROTOCOL_TLS1_2 | SECURE_PROTOCOL_TLS1_3;
+            // TLS 1.2 at least (1.3 where the system has it); a system that takes neither gets no network (audit F7).
+            let mut tls = SECURE_PROTOCOL_TLS1_2 | SECURE_PROTOCOL_TLS1_3;
             if WinHttpSetOption(s, OPTION_SECURE_PROTOCOLS, (&tls as *const u32).cast(), 4) == 0 {
-                let tls = SECURE_PROTOCOL_TLS1_2;
-                WinHttpSetOption(s, OPTION_SECURE_PROTOCOLS, (&tls as *const u32).cast(), 4);
+                tls = SECURE_PROTOCOL_TLS1_2;
+                if WinHttpSetOption(s, OPTION_SECURE_PROTOCOLS, (&tls as *const u32).cast(), 4) == 0 {
+                    WinHttpCloseHandle(s);
+                    s = std::ptr::null_mut();
+                }
             }
+            #[cfg(test)]
+            SESSION_TLS.store(tls, std::sync::atomic::Ordering::SeqCst);
         }
         s as usize
     });
@@ -373,7 +384,7 @@ impl Pending {
 }
 
 /// Sends the request, its body in pieces (`progress` after each), and reads the response's head and where it came from.
-fn exchange(p: &Pending, req: &Request, progress: &mut dyn FnMut(u64, u64)) -> Result<Head, NetError> {
+fn exchange(p: &Pending, req: &Request, progress: &mut dyn FnMut(u64, u64), connected: &dyn Fn(Option<IpAddr>) -> Result<(), NetError>) -> Result<Head, NetError> {
     let origin = req.url.origin();
     if !req.headers.is_empty() {
         let text: String = req.headers.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
@@ -387,6 +398,8 @@ fn exchange(p: &Pending, req: &Request, progress: &mut dyn FnMut(u64, u64)) -> R
     p.cancel.arm(req.connect_timeout_ms.saturating_add(req.idle_timeout_ms));
     // SAFETY: as above.
     p.step(|r| unsafe { WinHttpSendRequest(r, std::ptr::null(), 0, std::ptr::null(), 0, total, 0) })?;
+    // Connected: where to is checked before the body goes (audit E3; the request's line and headers are sent already).
+    connected(p.request.call(remote_address).flatten())?;
     let mut sent = 0u64;
     for chunk in req.body.chunks(64 << 10) {
         let mut written = 0u32;
@@ -431,15 +444,28 @@ impl BodyReader for Body {
     }
 }
 
-pub fn send(req: &Request, cancel: &Arc<Cancel>, progress: &mut dyn FnMut(u64, u64)) -> Result<(Head, Box<dyn BodyReader>), NetError> {
+pub fn send(
+    req: &Request,
+    cancel: &Arc<Cancel>,
+    progress: &mut dyn FnMut(u64, u64),
+    connected: &dyn Fn(Option<IpAddr>) -> Result<(), NetError>,
+) -> Result<(Head, Box<dyn BodyReader>), NetError> {
+    #[cfg(test)]
+    TEST_TARGET.with(|t| t.set(req.url.path.contains("lily-pause")));
     let origin = req.url.origin();
     let (connect, request) = open(&req.url, &req.method, req.connect_timeout_ms, req.idle_timeout_ms)?;
     let p = pending(connect, request, cancel, &origin)?;
-    let head = exchange(&p, req, progress)?;
+    let head = exchange(&p, req, progress, connected)?;
     Ok((head, Box::new(Body { p })))
 }
 
-pub fn connect_socket(url: &Url, protocols: &[String], policy: &Policy, cancel: &Arc<Cancel>) -> Result<(Arc<dyn Socket>, String, Option<IpAddr>), NetError> {
+pub fn connect_socket(
+    url: &Url,
+    protocols: &[String],
+    policy: &Policy,
+    cancel: &Arc<Cancel>,
+    connected: &dyn Fn(Option<IpAddr>) -> Result<(), NetError>,
+) -> Result<(Arc<dyn Socket>, String, Option<IpAddr>), NetError> {
     let origin = url.origin();
     let (connect, request) = open(url, "GET", policy.connect_timeout_ms, policy.idle_timeout_ms)?;
     // SAFETY: a live request, not sent, used by this thread alone so far.
@@ -452,7 +478,7 @@ pub fn connect_socket(url: &Url, protocols: &[String], policy: &Policy, cancel: 
     }
     let req = Request { url: url.clone(), method: "GET".into(), headers, body: Vec::new(), connect_timeout_ms: policy.connect_timeout_ms, idle_timeout_ms: policy.idle_timeout_ms };
     let p = pending(connect, request, cancel, &origin)?;
-    let head = exchange(&p, &req, &mut |_, _| {})?;
+    let head = exchange(&p, &req, &mut |_, _| {}, connected)?;
     if head.status != 101 {
         return Err(NetError::new(Kind::Network, format!("NetworkError: {origin}: the server did not take the WebSocket (status {})", head.status)));
     }
@@ -491,18 +517,30 @@ impl WinSocket {
     }
 }
 
+/// A buffer for WinHTTP's WebSocket calls: an empty one is null (with its length 0, a non-null pointer is
+/// ERROR_INVALID_PARAMETER: an empty message, a close without a reason, would fail the socket).
+fn buffer(b: &[u8]) -> *const c_void {
+    if b.is_empty() { std::ptr::null() } else { b.as_ptr().cast() }
+}
+
 impl Socket for WinSocket {
     fn send(&self, binary: bool, data: &[u8]) -> Result<(), NetError> {
         let kind = if binary { WS_BINARY_MESSAGE } else { WS_UTF8_MESSAGE };
         let length = u32::try_from(data.len()).map_err(|_| NetError::new(Kind::TooBig, format!("NetworkError: {}: a message over 4 GB", self.origin)))?;
         // SAFETY: a socket handle (the guard's); the data lives through the call.
-        self.check(self.ws.call(|h| unsafe { WinHttpWebSocketSend(h, kind, data.as_ptr().cast(), length) }))
+        self.check(self.ws.call(|h| unsafe { WinHttpWebSocketSend(h, kind, buffer(data), length) }))
     }
 
-    fn receive(&self, limit: u64) -> Result<Message, NetError> {
+    fn receive(&self, limit: u64, more: &mut dyn FnMut(usize) -> bool) -> Result<Message, NetError> {
         let mut message = Vec::new();
         let mut buf = vec![0u8; 64 << 10];
+        #[cfg(test)]
+        let mut held = TestAssembled(0);
         loop {
+            // A further fragment: only when the world's budget has room for what this message holds (audit M2, R4).
+            if !message.is_empty() && !more(message.len()) {
+                return Err(NetError::new(Kind::Aborted, format!("AbortError: {}: the socket was closed", self.origin)));
+            }
             let (mut read, mut kind) = (0u32, 0u32);
             // SAFETY: as above; the buffer lives through the call.
             self.check(self.ws.call(|h| unsafe { WinHttpWebSocketReceive(h, buf.as_mut_ptr().cast(), buf.len() as u32, &mut read, &mut kind) }))?;
@@ -518,6 +556,8 @@ impl Socket for WinSocket {
                 return Ok(Message::Close(if status == 0 { code } else { 1005 }, reason));
             }
             message.extend_from_slice(&buf[..read as usize]);
+            #[cfg(test)]
+            held.grow(read as usize);
             if message.len() as u64 > limit {
                 return Err(NetError::new(Kind::TooBig, format!("NetworkError: {}: a message larger than the 'net' capability allows ({limit} bytes)", self.origin)));
             }
@@ -537,7 +577,7 @@ impl Socket for WinSocket {
     fn shutdown(&self, code: u16, reason: &str) -> Result<(), NetError> {
         let reason = reason.as_bytes();
         // SAFETY: as above; the reason lives through the call (mod.rs gives at most 123 bytes, whole characters).
-        self.check(self.ws.call(|h| unsafe { WinHttpWebSocketShutdown(h, code, reason.as_ptr().cast(), reason.len().min(123) as u32) }))
+        self.check(self.ws.call(|h| unsafe { WinHttpWebSocketShutdown(h, code, buffer(reason), reason.len().min(123) as u32) }))
     }
 
     fn abort(&self) {
@@ -594,4 +634,72 @@ mod tests {
         assert!(g.call(|_| ()).is_none());
         assert_eq!(g.state.lock().unwrap().handle, 0);
     }
+}
+
+/// Tests' instrumentation (the audit's counter-verification, R1): on the thread of a request whose path says
+/// `lily-pause` (and only there, so the tests beside it are left alone), the next call after `TEST_SKIP` more calls
+/// pauses `TEST_PAUSE_MS` between its check and its entry into WinHTTP, as a preempted thread would; its handle is noted.
+#[cfg(test)]
+pub(crate) static TEST_PAUSE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(test)]
+pub(crate) static TEST_SKIP: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+#[cfg(test)]
+pub(crate) static TEST_PAUSED: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+thread_local! {
+    static TEST_TARGET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn test_pause(h: usize) {
+    use std::sync::atomic::Ordering::SeqCst;
+    if !TEST_TARGET.with(|t| t.get()) {
+        return;
+    }
+    if TEST_PAUSE_MS.load(SeqCst) > 0 && TEST_SKIP.fetch_sub(1, SeqCst) <= 0 {
+        let ms = TEST_PAUSE_MS.swap(0, SeqCst);
+        if ms > 0 {
+            TEST_PAUSED.lock().unwrap().push(h);
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+    }
+}
+
+/// The bytes of WebSocket messages being received, in every socket of the process, and their peak (audit M2, R4's
+/// test: a message's fragments are held only within the world's budget).
+#[cfg(test)]
+pub(crate) static TEST_ASSEMBLED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+pub(crate) static TEST_ASSEMBLED_PEAK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+struct TestAssembled(usize);
+
+#[cfg(test)]
+impl TestAssembled {
+    fn grow(&mut self, n: usize) {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.0 += n;
+        let now = TEST_ASSEMBLED.fetch_add(n, SeqCst) + n;
+        TEST_ASSEMBLED_PEAK.fetch_max(now, SeqCst);
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestAssembled {
+    fn drop(&mut self) {
+        TEST_ASSEMBLED.fetch_sub(self.0, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// The TLS versions the session took (WinHTTP does not give them back: audit F7's test reads this, and what the
+/// system sends on the wire).
+#[cfg(test)]
+static SESSION_TLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+#[cfg(test)]
+pub(crate) fn session_tls_protocols() -> Option<u32> {
+    session().ok()?;
+    Some(SESSION_TLS.load(std::sync::atomic::Ordering::SeqCst))
 }

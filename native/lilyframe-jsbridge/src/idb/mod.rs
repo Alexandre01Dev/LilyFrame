@@ -1745,9 +1745,17 @@ pub fn call(world: &mut IdbWorld, code: u32, request: &[u8]) -> Vec<u8> {
 }
 
 impl IdbWorld {
-    /// The C glue's entry: the response, kept in the world until the next call.
-    pub fn call_out(&mut self, code: u32, request: &[u8]) -> &[u8] {
-        self.out = call(self, code, request);
+    /// The C glue's entry: the response, kept in the world until the next call. `realm`: the kind of realm the call
+    /// comes from, known natively by its context (trust.rs: 0 the page's, 1 an iframe's, 2 a worker's): the storage is
+    /// the page's realm's alone, as every capability (no iframe's nor worker's realm gets what the page was granted).
+    pub fn call_out(&mut self, realm: i32, code: u32, request: &[u8]) -> &[u8] {
+        self.out = if realm == 0 {
+            call(self, code, request)
+        } else {
+            let mut w = Writer::default();
+            w.u8(1).text("SecurityError").text("IndexedDB is the page's own: an iframe's or a worker's realm has no storage.");
+            w.b
+        };
         &self.out
     }
 }

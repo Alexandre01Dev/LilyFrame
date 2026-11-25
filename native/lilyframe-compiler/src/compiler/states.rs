@@ -154,8 +154,7 @@ impl Compilation {
                 let rules = self.cascade.state_rules_for(&self.dom, element);
                 self.state_rules.insert(element, rules);
             }
-            let rules = self.state_rules[&element].clone();
-            for rule in rules {
+            for &rule in &self.state_rules[&element] {
                 set_states(before);
                 let was = self.cascade.state_rule_matches(rule, &self.dom, element);
                 set_states(next);
@@ -197,6 +196,34 @@ impl Compilation {
         if restyled.is_empty() { 0 } else { self.rebuild(restyled, patched) }
     }
 
+    /// The page for another colour scheme (`prefers-color-scheme`): the rules whose media condition now answers otherwise,
+    /// restyled; returns how many nodes changed.
+    fn set_dark(&mut self, dark: bool, patched: &mut HashSet<NodeId>) -> usize {
+        let before = self.cascade.media();
+        self.options.color_scheme_dark = Some(dark);
+        if before.dark == dark {
+            return 0;
+        }
+        let after = Media { dark, ..before };
+        let flipped = self.cascade.flipped(before, after);
+        self.cascade.set_media(after);
+        if flipped.is_empty() {
+            return 0;
+        }
+        let mut restyled: HashSet<ElementId> = HashSet::new();
+        let elements: Vec<ElementId> = self.node_of.keys().copied().collect();
+        for element in elements {
+            if !self.conditions_of.contains_key(&element) {
+                let lists = self.cascade.conditions_for(&self.dom, element);
+                self.conditions_of.insert(element, lists);
+            }
+            if self.conditions_of[&element].iter().any(|list| list.iter().any(|c| flipped.contains(c))) {
+                restyled.insert(element);
+            }
+        }
+        if restyled.is_empty() { 0 } else { self.rebuild(restyled, patched) }
+    }
+
     /// The window widths from `from` to `to` where a media condition answers otherwise than one pixel narrower.
     fn media_breaks(&mut self, height: f64, from: f64, to: f64) -> Vec<f64> {
         let mut breaks = Vec::new();
@@ -223,6 +250,23 @@ impl Compilation {
     /// under it (VS Code's) took a fifth of VS Code's start. (A map of the whole document, made at the first change,
     /// walked every element of a big page and brought it all back in memory: only the parents met are indexed.)
     pub(super) fn document_order(&self, elements: &HashSet<ElementId>) -> Vec<ElementId> {
+        // Many elements (a resize restyles a whole page): their order from one walk of the document, rather than from each
+        // one's path from the top, which costs its depth (100,000 nested divs, 512 deep: 6 s of a resize, audit of
+        // 2026-11-25 D4). A few (a hover): their paths, cheaper than the whole page. One the walk does not meet (not in the
+        // document) is ordered by the paths, as before.
+        if elements.len() > 64 {
+            let mut order = Vec::with_capacity(elements.len());
+            let mut stack = vec![crate::html::DOCUMENT];
+            while let Some(e) = stack.pop() {
+                if elements.contains(&e) {
+                    order.push(e);
+                }
+                stack.extend(self.dom[e].children.iter().rev());
+            }
+            if order.len() == elements.len() {
+                return order;
+            }
+        }
         let mut index_of: HashMap<ElementId, usize> = HashMap::new();
         let mut indexed: HashSet<ElementId> = HashSet::new();
         let mut keyed: Vec<(Vec<usize>, ElementId)> = Vec::with_capacity(elements.len());
@@ -250,7 +294,7 @@ impl Compilation {
         set_states(self.page_state);
         let ordered = self.document_order(&restyled);
         self.pass = Some(RestylePass { restyled, ..Default::default() });
-        self.start_math_pass();
+        self.start_math_pass(!self.restructures);
         // The nodes built for the pass go after the page's, and are dropped once it is patched.
         let arena = self.tree.nodes.len();
         let mut count = 0;
@@ -471,8 +515,24 @@ impl Compilation {
         self.computed.shrink_to_fit();
     }
 
-    /// Gives `old`, and what is under it, what `fresh` has that differs; returns how many nodes changed.
+    /// Gives `old`, and what is under it, what `fresh` has that differs; returns how many nodes changed. A tree at a
+    /// time from a work list, not by recursion: a node's own work (`patch_one`) needs none of its children's, which are
+    /// patched after it in their order, so that a page nested deep keeps one frame (520 nested `<div>`s restyled by a
+    /// width overflowed a thread of 1 MiB; the C# host recurses on its thread of 256 MiB, in the same order of results).
     fn patch(&mut self, old: NodeId, fresh: NodeId, patched: &mut HashSet<NodeId>) -> usize {
+        let mut work = vec![(old, fresh)];
+        let mut count = 0;
+        while let Some((old, fresh)) = work.pop() {
+            let at = work.len();
+            count += self.patch_one(old, fresh, patched, &mut work);
+            // Its children in their order: the first one taken next.
+            work[at..].reverse();
+        }
+        count
+    }
+
+    /// One node of `patch`: its own values, its children paired (each pair left on `work`), added, taken out or withdrawn.
+    fn patch_one(&mut self, old: NodeId, fresh: NodeId, patched: &mut HashSet<NodeId>, work: &mut Vec<(NodeId, NodeId)>) -> usize {
         if self.tree[fresh].name.as_deref() == Some(KEPT_NAME) {
             return 0;
         }
@@ -562,10 +622,10 @@ impl Compilation {
                 changed = true;
             }
             let (o, f) = (&self.tree[old], &self.tree[fresh]);
-            if o.outline != f.outline || o.border_sides != f.border_sides || o.fixed != f.fixed || o.z_index != f.z_index || o.no_pointer != f.no_pointer || o.page_look != f.page_look {
-                let (outline, sides, fixed, z, no_pointer, page_look) = (f.outline.clone(), f.border_sides.clone(), f.fixed, f.z_index, f.no_pointer, f.page_look);
+            if o.outline != f.outline || o.border_sides != f.border_sides || o.fixed != f.fixed || o.z_index != f.z_index || o.no_pointer != f.no_pointer || o.page_look != f.page_look || o.app_region != f.app_region {
+                let (outline, sides, fixed, z, no_pointer, page_look, app_region) = (f.outline.clone(), f.border_sides.clone(), f.fixed, f.z_index, f.no_pointer, f.page_look, f.app_region);
                 let o = &mut self.tree[old];
-                (o.outline, o.border_sides, o.fixed, o.z_index, o.no_pointer, o.page_look) = (outline, sides, fixed, z, no_pointer, page_look);
+                (o.outline, o.border_sides, o.fixed, o.z_index, o.no_pointer, o.page_look, o.app_region) = (outline, sides, fixed, z, no_pointer, page_look, app_region);
                 changed = true;
             }
             let (o, f) = (&self.tree[old], &self.tree[fresh]);
@@ -646,7 +706,7 @@ impl Compilation {
             let mut paired = vec![false; old_children.len()];
             for &(o, f) in &pairs {
                 paired[o] = true;
-                count += self.patch(old_children[o], fresh_children[f], patched);
+                work.push((old_children[o], fresh_children[f]));
             }
             if pairs.len() == old_children.len() && pairs.len() == fresh_children.len() {
             } else if self.restructures && self.rearrange(old, &old_children, &fresh_children, &pairs, &paired) {
@@ -800,6 +860,7 @@ fn inherits_same(a: &Computed, b: &Computed) -> bool {
         && a.color == b.color
         && a.visible == b.visible
         && a.pointer_none == b.pointer_none
+        && a.app_region == b.app_region
         && a.list_markers == b.list_markers
         && a.scrollbar_thumb == b.scrollbar_thumb
         && a.scrollbar_track == b.scrollbar_track
@@ -957,6 +1018,13 @@ impl CompiledPage {
     pub fn resize(&mut self, width: f64, height: f64) -> (usize, HashSet<NodeId>) {
         let mut patched = HashSet::new();
         let count = self.with_compilation(|c| c.resize(width, height, &mut patched)).unwrap_or(0);
+        (count, patched)
+    }
+
+    /// The page for another colour scheme (the system's theme changed): how many nodes changed, and which.
+    pub fn set_dark(&mut self, dark: bool) -> (usize, HashSet<NodeId>) {
+        let mut patched = HashSet::new();
+        let count = self.with_compilation(|c| c.set_dark(dark, &mut patched)).unwrap_or(0);
         (count, patched)
     }
 

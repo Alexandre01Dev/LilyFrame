@@ -12265,7 +12265,9 @@ fn column_fill_auto_fills_columns_in_turn_and_overflows() {
         );
     }
 
-    // Its first child's top margin stays inside it, under its border and padding.
+    // Its first child's top margin stays inside it, under its border and padding; an empty block is cut at the
+    // columns' ends (Edge 158, probed 2026-11-25: a 40 high block under a 15 margin in three columns 18.34 high is
+    // 3.34 high at 21 in the first, then 18.34 in the next two): its box is the union of its fragments.
     let (mut document, _) = self::document();
     let mut root = sized(1000.0, 600.0);
     root.layout.display = Display::Block;
@@ -12279,21 +12281,25 @@ fn column_fill_auto_fills_columns_in_turn_and_overflows() {
     child.layout.margin.top = Length::Points(15.0);
     let ids = apply(&mut document, &[insert(None, root), insert(Some(0), container), insert(Some(1), child)], "");
     let rects = rects_of(&document, &ids);
-    assert_eq!(rects[2], (6.0, 21.0, 100.0, 40.0));
+    let height = (55.0f64 / 3.0 * 64.0).ceil() / 64.0;
+    assert_eq!(rects[1].3, 12.0 + height);
+    assert_eq!(rects[2], (6.0, 6.0, 300.0, height));
 }
 
 /// Column rules (document ABI 44) come after the container's background, one in the middle of each gap between two
 /// columns that hold content, as tall as its content box: three 92 wide columns 12 apart with content in all three
-/// give two rules 2 wide centred at 98 and 202 (mirrored in `rtl`); content in two columns gives one; a `none` rule
-/// none.
+/// give two rules 2 wide centred at 98 and 202 (mirrored in `rtl`); two empty blocks 30 high with 10 below each run
+/// into the third column, cut at the columns' ends (Edge 158, probed: 26.67 high columns), two rules too; two blocks
+/// of a background (kept whole), 90 and 40 high, in two columns give one; a `none` rule none.
 #[test]
 fn column_rules_are_painted_between_columns_with_content() {
     use crate::flex::{Direction, Multicol, column_rule};
     for (children, rtl, style, expected) in [
         (6, false, column_rule::DASHED, vec![98.0, 202.0]),
         (6, true, column_rule::SOLID, vec![202.0, 98.0]),
-        (2, false, column_rule::SOLID, vec![98.0]),
+        (2, false, column_rule::SOLID, vec![98.0, 202.0]),
         (3, false, column_rule::SOLID, vec![98.0, 202.0]),
+        (4, false, column_rule::SOLID, vec![98.0]),
         (6, false, column_rule::NONE, vec![]),
     ] {
         let (mut document, _) = document();
@@ -12314,10 +12320,16 @@ fn column_rules_are_painted_between_columns_with_content() {
             ..Multicol::default()
         });
         let mut operations = vec![insert(None, root), insert(Some(0), container)];
-        for _ in 0..children {
-            let mut child = static_block(0.0, if children == 2 { 30.0 } else { 20.0 });
+        // "Four": two whole blocks of a background, 90 and 40 high, in two of the three columns (90 high).
+        let (count, height) = if children == 4 { (2, 40.0) } else { (children, if children == 2 { 30.0 } else { 20.0 }) };
+        for index in 0..count {
+            let mut child = static_block(0.0, height);
             child.layout.width = Length::Auto;
             child.layout.margin.bottom = Length::Points(10.0);
+            if children == 4 {
+                child.rgba = 0x8080_80ff;
+                child.layout.height = Length::Points(if index == 0 { 90.0 } else { 40.0 });
+            }
             operations.push(insert(Some(1), child));
         }
         let ids = apply(&mut document, &operations, "");
@@ -12386,6 +12398,8 @@ fn column_rules_follow_the_columns_layout_filled() {
         for &(margin, left, height) in &children {
             let mut child = static_block(0.0, height);
             child.layout.width = Length::Auto;
+            // Painted, so kept whole: the columns would cut an empty block (step 2a).
+            child.rgba = 0x8080_80ff;
             child.layout.margin.left = Length::Points(margin);
             if left != 0.0 {
                 child.layout.position = Position::Relative;
@@ -12460,4 +12474,677 @@ fn invalid_multicol_records_are_refused_by_the_rust_api() {
         ..good
     };
     assert!(edge.is_valid());
+}
+
+/// Multicol step 2a (CSS Fragmentation 3): blocks are split between columns as Edge 158 splits them (probed on
+/// 2026-11-25 with `getClientRects`; a box over several columns is the union of its fragments, Edge's
+/// `getBoundingClientRect`). An empty block is cut anywhere; a block is split between its children.
+#[test]
+fn blocks_are_split_between_columns_as_edge_splits_them() {
+    use crate::flex::Multicol;
+    let h = |content: f64, columns: f64| (content / columns * 64.0).ceil() / 64.0;
+    // (count, gap, children as (height, margin below, children's heights), expected container height, rects)
+    #[allow(clippy::type_complexity)]
+    let cases: [(u32, f64, Vec<(f64, f64, Vec<f64>)>, f64, Vec<(f64, f64, f64, f64)>); 5] = [
+        // An empty block 100 high in two columns: 50 and 50.
+        (2, 12.0, vec![(100.0, 0.0, vec![])], 50.0, vec![(0.0, 0.0, 300.0, 50.0)]),
+        // A block of three 30 high blocks, then one 30 high, in three columns 40 high: the first whole, the second
+        // cut 10 + 20, the third 20 + 10, the last at 10 in the third column.
+        (
+            3,
+            12.0,
+            vec![(90.0, 0.0, vec![30.0, 30.0, 30.0]), (30.0, 0.0, vec![])],
+            40.0,
+            vec![
+                (0.0, 0.0, 300.0, 40.0),
+                (0.0, 0.0, 92.0, 30.0),
+                (0.0, 0.0, 196.0, 40.0),
+                (104.0, 0.0, 196.0, 40.0),
+                (208.0, 10.0, 92.0, 30.0),
+            ],
+        ),
+        // Two empty blocks 30 high with 10 below each: 80 in three columns, both cut.
+        (
+            3,
+            12.0,
+            vec![(30.0, 10.0, vec![]), (30.0, 10.0, vec![])],
+            h(80.0, 3.0),
+            vec![(0.0, 0.0, 196.0, h(80.0, 3.0)), (104.0, 0.0, 196.0, h(80.0, 3.0))],
+        ),
+        // One 100 high, then two 10 high: 120 in three columns of 40.
+        (
+            3,
+            12.0,
+            vec![(100.0, 0.0, vec![]), (10.0, 0.0, vec![]), (10.0, 0.0, vec![])],
+            40.0,
+            vec![(0.0, 0.0, 300.0, 40.0), (208.0, 20.0, 92.0, 10.0), (208.0, 30.0, 92.0, 10.0)],
+        ),
+        // Three 40 high in two columns 10 apart: 60 high, the second cut 20 + 20.
+        (
+            2,
+            10.0,
+            vec![(40.0, 0.0, vec![]), (40.0, 0.0, vec![]), (40.0, 0.0, vec![])],
+            60.0,
+            vec![(0.0, 0.0, 145.0, 40.0), (0.0, 0.0, 300.0, 60.0), (155.0, 20.0, 145.0, 40.0)],
+        ),
+    ];
+    for (count, gap, children, height, expected) in cases {
+        let (mut document, _) = document();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = static_block(300.0, 0.0);
+        container.layout.height = Length::Auto;
+        container.layout.column_gap = Length::Points(gap);
+        container.multicol = Some(Multicol { count, ..Multicol::default() });
+        let mut operations = vec![insert(None, root), insert(Some(0), container)];
+        for (own, below, inner) in &children {
+            let mut child = static_block(0.0, *own);
+            child.layout.width = Length::Auto;
+            child.layout.margin.bottom = Length::Points(*below);
+            if !inner.is_empty() {
+                child.layout.height = Length::Auto;
+            }
+            let at = operations.len();
+            operations.push(insert(Some(1), child));
+            for &grand in inner {
+                let mut grandchild = static_block(0.0, grand);
+                grandchild.layout.width = Length::Auto;
+                operations.push(insert(Some(at), grandchild));
+            }
+        }
+        let ids = apply(&mut document, &operations, "");
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[1], (0.0, 0.0, 300.0, height), "{children:?}");
+        assert_eq!(rects[2..], expected[..], "{children:?}");
+    }
+}
+
+/// Step 2a keeps whole a box that paints something of its own (its fragments would each need their background, step
+/// 2c), and lays the columns out again when it starts or stops: a block of three 30 high blocks, then one 30 high, in
+/// three columns is split while transparent (40 high), whole with a background (90 high), split again without.
+#[test]
+fn a_painted_block_stays_whole_and_its_paint_lays_columns_out_again() {
+    use crate::flex::Multicol;
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(300.0, 0.0);
+    container.layout.height = Length::Auto;
+    container.layout.column_gap = Length::Points(12.0);
+    container.multicol = Some(Multicol { count: 3, ..Multicol::default() });
+    let mut outer = static_block(0.0, 0.0);
+    (outer.layout.width, outer.layout.height) = (Length::Auto, Length::Auto);
+    let mut operations = vec![insert(None, root), insert(Some(0), container), insert(Some(1), outer)];
+    for _ in 0..3 {
+        let mut inner = static_block(0.0, 30.0);
+        inner.layout.width = Length::Auto;
+        operations.push(insert(Some(2), inner));
+    }
+    let mut last = static_block(0.0, 30.0);
+    last.layout.width = Length::Auto;
+    operations.push(insert(Some(1), last));
+    let ids = apply(&mut document, &operations, "");
+    assert_eq!(rects_of(&document, &ids)[1].3, 40.0);
+    let style = |rgba: u32| Style { rgba, ..Style::default() };
+    for (rgba, height, outer_rect) in [
+        (0x3366_99ff, 90.0, (0.0, 0.0, 92.0, 90.0)),
+        (0x0000_0000, 40.0, (0.0, 0.0, 300.0, 40.0)),
+        (0x0000_0001, 90.0, (0.0, 0.0, 92.0, 90.0)),
+    ] {
+        apply(&mut document, &[patch(ids[2], fields::RGBA, style(rgba))], "");
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[1].3, height, "{rgba:#x}");
+        assert_eq!(rects[2], outer_rect, "{rgba:#x}");
+    }
+}
+
+/// Paragraphs of 20 px lines for the multicol line tests: each word `aaaaaaaaaa` (80 wide in the test font) alone on
+/// its line in a column 92 or 144 wide.
+fn column_paragraph(font: u32, text: &mut String, lines: usize) -> (Style, Style) {
+    use crate::retained::Strut;
+    let style = TextStyle { line_height: crate::text::LineHeight::Number(1.25), ..SET };
+    let mut block = static_block(0.0, 0.0);
+    (block.layout.width, block.layout.height) = (Length::Auto, Length::Auto);
+    block.strut = Some(Strut { font, style });
+    let words = vec!["aaaaaaaaaa"; lines].join(" ");
+    let mut leaf = text_leaf(Style::default(), font, text, &words);
+    if let Some(leaf_text) = leaf.text.as_mut() {
+        leaf_text.style = style;
+    }
+    leaf.layout.display = Display::Block;
+    leaf.layout.inline = true;
+    leaf.layout.shrink = 1.0;
+    (block, leaf)
+}
+
+/// The tops and lefts of the lines the display list draws for `node`, in order.
+fn drawn_lines(document: &UiDocument, node: NodeId) -> Vec<(f64, f64)> {
+    document
+        .display_list()
+        .commands
+        .iter()
+        .filter_map(|command| match *command {
+            PaintCommand::Text { node: of, line, .. } if of == node => Some((line.x, line.y)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Multicol step 2b: blocks whose content is a run of text are split between their lines as Edge 158 splits them
+/// (probed 2026-11-25 with 20 px line boxes, `orphans` and `widows` 2): seven lines in three columns are 3 + 2 + 2
+/// (not 3 + 3 + 1), 60 high; four blocks of three lines in three columns are 100 high, the second block's last line
+/// alone at the top of the second column (2 + 1: three lines cannot give two to each side, the break goes where they
+/// overflow); a 20 high block then four lines in two columns are 60 high, two lines in each (50 would leave one in the
+/// first). Each split block is the union of its fragments; its lines are drawn in their columns.
+#[test]
+fn lines_are_split_between_columns_as_edge_splits_them() {
+    use crate::flex::Multicol;
+    // (count, paragraphs' line counts (0: an empty block 20 high), container height, each paragraph's lines (x, y))
+    #[allow(clippy::type_complexity)]
+    let cases: [(u32, Vec<usize>, f64, Vec<Vec<(f64, f64)>>); 3] = [
+        (
+            3,
+            vec![7],
+            60.0,
+            vec![vec![(0.0, 0.0), (0.0, 20.0), (0.0, 40.0), (104.0, 0.0), (104.0, 20.0), (208.0, 0.0), (208.0, 20.0)]],
+        ),
+        (
+            3,
+            vec![3, 3, 3, 3],
+            100.0,
+            vec![
+                vec![(0.0, 0.0), (0.0, 20.0), (0.0, 40.0)],
+                vec![(0.0, 60.0), (0.0, 80.0), (104.0, 0.0)],
+                vec![(104.0, 20.0), (104.0, 40.0), (104.0, 60.0)],
+                vec![(208.0, 0.0), (208.0, 20.0), (208.0, 40.0)],
+            ],
+        ),
+        (2, vec![0, 4], 60.0, vec![vec![], vec![(0.0, 20.0), (0.0, 40.0), (156.0, 0.0), (156.0, 20.0)]]),
+    ];
+    for (count, paragraphs, height, expected) in cases {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = static_block(300.0, 0.0);
+        container.layout.height = Length::Auto;
+        container.layout.column_gap = Length::Points(12.0);
+        container.multicol = Some(Multicol { count, ..Multicol::default() });
+        let mut operations = vec![insert(None, root), insert(Some(0), container)];
+        let mut leaves = Vec::new();
+        for &lines in &paragraphs {
+            if lines == 0 {
+                let mut empty = static_block(0.0, 20.0);
+                empty.layout.width = Length::Auto;
+                operations.push(insert(Some(1), empty));
+                leaves.push(None);
+                continue;
+            }
+            let (block, leaf) = column_paragraph(font, &mut text, lines);
+            let at = operations.len();
+            operations.push(insert(Some(1), block));
+            leaves.push(Some(operations.len()));
+            operations.push(insert(Some(at), leaf));
+        }
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[1].3, height, "{paragraphs:?}");
+        // Each paragraph's box: Edge's `getBoundingClientRect`, the union of its fragments.
+        let boxes: Vec<(f64, f64, f64, f64)> =
+            leaves.iter().flatten().map(|&leaf| rects[leaf - 1]).collect();
+        let unions: &[(f64, f64, f64, f64)] = match paragraphs.len() {
+            1 => &[(0.0, 0.0, 300.0, 60.0)],
+            4 => &[(0.0, 0.0, 92.0, 60.0), (0.0, 0.0, 196.0, 100.0), (104.0, 20.0, 92.0, 60.0), (208.0, 0.0, 92.0, 60.0)],
+            _ => &[(0.0, 0.0, 300.0, 60.0)],
+        };
+        assert_eq!(boxes, unions, "{paragraphs:?}");
+        for (index, leaf) in leaves.iter().enumerate() {
+            if let Some(leaf) = *leaf {
+                assert_eq!(drawn_lines(&document, ids[leaf]), expected[index], "{paragraphs:?} paragraph {index}");
+            }
+        }
+    }
+}
+
+/// Step 2b: an inline box over a column break is drawn in each column its lines went to (its fragments move with their
+/// lines), and a paragraph holding an atomic inline (an inline-block: painted from its own box) stays whole.
+#[test]
+fn split_lines_carry_their_inline_boxes_and_atomics_keep_a_block_whole() {
+    use crate::flex::Multicol;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(300.0, 0.0);
+    container.layout.height = Length::Auto;
+    container.layout.column_gap = Length::Points(12.0);
+    container.multicol = Some(Multicol { count: 3, ..Multicol::default() });
+    // Seven words, one per line: two, then three in a span with a background, then two.
+    let (block, mut leaf) = column_paragraph(font, &mut text, 2);
+    let style = leaf.text.unwrap().style;
+    let mut span = Style { rgba: 0xff00_00ff, strut: Some(crate::retained::Strut { font, style }), ..Style::default() };
+    span.layout.display = Display::Block;
+    span.layout.inline = true;
+    span.layout.shrink = 1.0;
+    let inner = |text: &mut String, words: &str| {
+        let mut inner = text_leaf(Style::default(), font, text, words);
+        if let Some(inner_text) = inner.text.as_mut() {
+            inner_text.style = style;
+        }
+        inner.layout.display = Display::Block;
+        inner.layout.inline = true;
+        inner.layout.shrink = 1.0;
+        inner
+    };
+    if let Some(leaf_text) = leaf.text.as_mut() {
+        leaf_text.length += 1;
+        text.push(' ');
+    }
+    let middle = inner(&mut text, "aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa ");
+    let last = inner(&mut text, "aaaaaaaaaa aaaaaaaaaa");
+    let operations = [
+        insert(None, root),
+        insert(Some(0), container),
+        insert(Some(1), block),
+        insert(Some(2), leaf),
+        insert(Some(2), span),
+        insert(Some(4), middle),
+        insert(Some(2), last),
+    ];
+    let ids = apply(&mut document, &operations, &text);
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[1].3, 60.0);
+    assert_eq!(rects[2], (0.0, 0.0, 300.0, 60.0));
+    // The span's three fragments: the third line, at the bottom of the first column, then the first two lines of the
+    // second column.
+    let fills: Vec<(f64, f64)> = document
+        .display_list()
+        .commands
+        .iter()
+        .filter_map(|command| match *command {
+            PaintCommand::Fill { node, rect, .. } if node == ids[4] => Some((rect.x, rect.y)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fills.len(), 3, "{fills:?}");
+    assert_eq!(fills.iter().map(|fill| fill.0).collect::<Vec<_>>(), [0.0, 104.0, 104.0], "{fills:?}");
+    assert!((40.0..60.0).contains(&fills[0].1) && (0.0..20.0).contains(&fills[1].1) && (20.0..40.0).contains(&fills[2].1));
+    // The lines of all three leaves, in their columns.
+    let mut lines = drawn_lines(&document, ids[3]);
+    lines.extend(drawn_lines(&document, ids[5]));
+    lines.extend(drawn_lines(&document, ids[6]));
+    let columns: Vec<f64> = lines.iter().map(|line| line.0).collect();
+    assert_eq!(columns, [0.0, 0.0, 0.0, 104.0, 104.0, 208.0, 208.0], "{lines:?}");
+
+    // An inline-block among the words: the paragraph stays whole, in one column.
+    let (mut document, font) = self::document();
+    let mut text = String::new();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(300.0, 0.0);
+    container.layout.height = Length::Auto;
+    container.layout.column_gap = Length::Points(12.0);
+    container.multicol = Some(Multicol { count: 3, ..Multicol::default() });
+    let (block, leaf) = column_paragraph(font, &mut text, 6);
+    let mut atomic = sized(10.0, 10.0);
+    atomic.layout.display = Display::FlowRoot;
+    atomic.layout.inline = true;
+    let ids = apply(
+        &mut document,
+        &[insert(None, root), insert(Some(0), container), insert(Some(1), block), insert(Some(2), leaf), insert(Some(2), atomic)],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[2].2, 92.0, "{:?}", rects[2]);
+    assert!(drawn_lines(&document, ids[3]).iter().all(|line| line.0 == 0.0));
+}
+
+/// Step 2b with incremental layout: a paragraph split between its lines and laid out again (the column count patched
+/// from three to two and back, the container narrowed) gives what a document laid out from scratch gives, display
+/// list and boxes alike.
+#[test]
+fn split_lines_laid_out_again_are_as_laid_out_afresh() {
+    use crate::flex::Multicol;
+    let build = |count: u32, width: f64| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = static_block(width, 0.0);
+        container.layout.height = Length::Auto;
+        container.layout.column_gap = Length::Points(12.0);
+        container.multicol = Some(Multicol { count, ..Multicol::default() });
+        let (block, leaf) = column_paragraph(font, &mut text, 7);
+        let (second, second_leaf) = column_paragraph(font, &mut text, 4);
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, root),
+                insert(Some(0), container),
+                insert(Some(1), block),
+                insert(Some(2), leaf),
+                insert(Some(1), second),
+                insert(Some(4), second_leaf),
+            ],
+            &text,
+        );
+        (document, ids)
+    };
+    let picture = |document: &UiDocument, ids: &[NodeId]| {
+        let lines: Vec<(f64, f64)> = [ids[3], ids[5]].iter().flat_map(|&leaf| drawn_lines(document, leaf)).collect();
+        (rects_of(document, ids), lines)
+    };
+    let (mut document, ids) = build(3, 300.0);
+    for (count, width) in [(2, 300.0), (3, 300.0), (3, 240.0), (5, 600.0)] {
+        let mut style = static_block(width, 0.0);
+        style.layout.height = Length::Auto;
+        style.multicol = Some(Multicol { count, ..Multicol::default() });
+        let patch = Mutation::Patch {
+            target: NodeRef::Existing(ids[1]),
+            fields: StylePatch {
+                fields: fields::WIDTH,
+                semantics: 0,
+                extras: crate::retained::extras::MULTICOL,
+                style,
+            },
+        };
+        apply(&mut document, &[patch], "");
+        let (fresh, fresh_ids) = build(count, width);
+        assert_eq!(picture(&document, &ids), picture(&fresh, &fresh_ids), "{count} columns, {width} wide");
+    }
+}
+
+/// Step 2b and the layout's era: the painter reads a block's moved lines only from the era its layout identity is of
+/// (`column_lines`, as `float_rooms`). A batch refused after staging, then a paint; then 200 batches that lay the
+/// columns out again and end eras (the workspace's pools outgrow their base), each followed by one refused at placement
+/// after its layout ran: every paint draws the lines where the last committed layout put them (audit of 2a and 2b).
+#[test]
+fn moved_lines_are_read_from_the_committed_layouts_era_only() {
+    use crate::flex::Multicol;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(300.0, 0.0);
+    container.layout.height = Length::Auto;
+    container.layout.column_gap = Length::Points(12.0);
+    container.multicol = Some(Multicol { count: 3, ..Multicol::default() });
+    let (block, leaf) = column_paragraph(font, &mut text, 7);
+    let ids = apply(
+        &mut document,
+        &[insert(None, root), insert(Some(0), container), insert(Some(1), block), insert(Some(2), leaf)],
+        &text,
+    );
+    let expected = vec![(0.0, 0.0), (0.0, 20.0), (0.0, 40.0), (104.0, 0.0), (104.0, 20.0), (208.0, 0.0), (208.0, 20.0)];
+    assert_eq!(drawn_lines(&document, ids[3]), expected);
+    // Refused after staging a change that lays the columns out again: nothing commits, the paint is as before.
+    let revision = document.document_revision();
+    let mut narrower = static_block(240.0, 0.0);
+    narrower.layout.height = Length::Auto;
+    narrower.multicol = Some(Multicol { count: 3, ..Multicol::default() });
+    let mut invalid = static_block(10.0, 10.0);
+    invalid.multicol = Some(Multicol { count: Multicol::MAX_COUNT + 1, ..Multicol::default() });
+    let refused = document.apply_batch_text(
+        revision,
+        &[patch(ids[1], fields::WIDTH, narrower), Mutation::Insert { parent: Some(NodeRef::Existing(ids[0])), before: None, style: invalid }],
+        "",
+        Some(&mut Host),
+    );
+    assert!(refused.is_err());
+    assert_eq!(document.document_revision(), revision);
+    assert_eq!(drawn_lines(&document, ids[3]), expected);
+    // Batches that lay the columns out again until eras end (the workspace's pools outgrow their base), each followed
+    // by one refused at placement after its layout ran (a box past the coordinate limit): every paint draws the
+    // committed layout's lines, also after a refused batch whose layout ended an era.
+    let style_at = |width: f64| {
+        let mut style = static_block(width, 0.0);
+        style.layout.height = Length::Auto;
+        style.multicol = Some(Multicol { count: 3, ..Multicol::default() });
+        style
+    };
+    apply(&mut document, &[patch(ids[1], fields::WIDTH, style_at(240.0))], "");
+    let narrow = drawn_lines(&document, ids[3]);
+    assert_ne!(narrow, expected);
+    let first_era = document.engine.era();
+    let mut refused_eras = 0;
+    for round in 0..200 {
+        let (width, lines) = if round % 2 == 0 { (300.0, &expected) } else { (240.0, &narrow) };
+        apply(&mut document, &[patch(ids[1], fields::WIDTH, style_at(width))], "");
+        assert_eq!(&drawn_lines(&document, ids[3]), lines, "round {round}");
+        let mut far = static_block(0.0, 0.0);
+        far.layout.position = crate::flex::Position::Relative;
+        far.layout.inset.left = Length::Points(2e9);
+        let revision = document.document_revision();
+        let other = if round % 2 == 0 { 240.0 } else { 300.0 };
+        let era = document.engine.era();
+        let refused = document.apply_batch_text(
+            revision,
+            &[patch(ids[1], fields::WIDTH, style_at(other)), patch(ids[2], fields::POSITION | fields::INSET, far)],
+            "",
+            Some(&mut Host),
+        );
+        assert_eq!(refused.err(), Some(RetainedError::GeometryLimit), "round {round}");
+        refused_eras += usize::from(document.engine.era() != era);
+        assert_eq!(&drawn_lines(&document, ids[3]), lines, "round {round}, after a refused batch");
+    }
+    assert_ne!(document.engine.era(), first_era, "no era ended");
+    // A refused batch leaves the era as it was (its layout is undone with it): committed identities are never of an
+    // older era than the workspace, which the filter guards should that change.
+    assert_eq!(refused_eras, 0);
+}
+
+/// To do 0j (Edge 158, WPT css-tables `col-definite-size-001`): an automatic table drops the columns past its last cell
+/// that have neither a width nor a percentage, as Blink trims its mergeable columns: four columns `calc(100px + 1%)`
+/// (a column takes such a `calc()` as `auto`) over two cells space only two columns, and the dropped columns' boxes
+/// are empty at the first column's left. Columns of 100 px are kept, and so are a fixed table's.
+#[test]
+fn an_automatic_table_drops_its_undefined_columns_past_its_cells() {
+    let (_, font) = document();
+    let calc = Length::Calc { px: 100.0, percent: 1.0, nonnegative: true };
+    // (column width, fixed layout, the table's width, whether the last two columns are dropped)
+    for (width, fixed, table_width, dropped) in [
+        (calc, false, 3.0 * 10.0 + 7.0 + 7.0, true),
+        (Length::Points(100.0), false, 5.0 * 10.0 + 400.0, false),
+        (calc, true, 300.0, false),
+    ] {
+        let mut tables = Tables::new(font, 900.0);
+        let table = tables.table(0, 10.0);
+        if fixed && let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+            style.layout.table.fixed = true;
+            style.layout.width = Length::Points(300.0);
+        }
+        let group = tables.part(table, Display::TableColumnGroup);
+        let mut columns = Vec::new();
+        for _ in 0..4 {
+            let column = tables.part(group, Display::TableColumn);
+            if let Mutation::Insert { style, .. } = &mut tables.operations[column] {
+                style.layout.width = width;
+            }
+            columns.push(column);
+        }
+        let row = tables.part(table, Display::TableRow);
+        tables.cell(row, "1", 0, 0);
+        tables.cell(row, "2", 0, 0);
+        let (document, ids) = table_rects(&tables);
+        let at = |index| rect_in(&document, &ids, index);
+        assert_eq!(at(table).2, table_width, "{width:?} fixed {fixed}");
+        for &column in &columns[2..] {
+            let (x, _, width, height) = at(column);
+            if dropped {
+                assert_eq!((x, width, height), (10.0, 0.0, 0.0), "{width:?}");
+            } else {
+                assert!(width > 0.0 && height > 0.0, "{width:?} fixed {fixed}: {:?}", at(column));
+            }
+        }
+    }
+}
+
+/// To do 0j: a cell's `calc(N% + 0px)` is its percentage (Blink's `%+0px` case, WPT css-tables
+/// `calc-percent-plus-0px-auto`), and an automatic table is as wide as its columns' percentages ask (Blink's
+/// `ComputeGridInlineMinMax`): a cell of 50% beside one of 100 px makes a table of 200 in a block. A flex item keeps its
+/// max-content width (Blink measures it without them: `AllowColumnPercentages`), and a `calc()` with a length is no
+/// percentage.
+#[test]
+fn an_automatic_table_is_as_wide_as_its_percentages_ask() {
+    let (_, font) = document();
+    let half = Length::Percent(50.0);
+    let calc = |px: f32| Length::Calc { px, percent: 50.0, nonnegative: true };
+    for (width, in_flex, table_width) in [
+        (half, false, 200.0),
+        (calc(0.0), false, 200.0),
+        (calc(1.0), false, 108.0),
+        (half, true, 108.0),
+        (Length::Auto, false, 108.0),
+    ] {
+        let mut tables = Tables::new(font, 984.0);
+        let parent = if in_flex { tables.part(0, Display::Flex) } else { 0 };
+        let table = tables.table(parent, 0.0);
+        let row = tables.part(table, Display::TableRow);
+        let a = tables.cell(row, "x", 0, 0);
+        let b = tables.cell(row, "y", 0, 0);
+        for (cell, length) in [(a, width), (b, Length::Points(100.0))] {
+            if let Mutation::Insert { style, .. } = &mut tables.operations[cell] {
+                style.layout.width = length;
+            }
+        }
+        let (document, ids) = table_rects(&tables);
+        assert_eq!(rect_in(&document, &ids, table).2, table_width, "{width:?} in flex {in_flex}");
+    }
+}
+
+/// To do 0j (Edge 158, WPT css-sizing `calc-margins-block`): without a width to resolve against, a margin's percentage
+/// is 0 and its `calc()` keeps its length, as Chromium resolves it against 0: a min-content container around a block
+/// whose `margin-left` is `calc(10% + 100px)` is 100 wide, and lays the block out 10% of that plus 100 = 110 from its
+/// left. An inset keeps its own rule (a `calc()` with a percentage of nothing is none).
+#[test]
+fn a_calc_margin_keeps_its_length_in_a_min_content_width() {
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(0.0, 100.0);
+    container.layout.width = Length::MinContent;
+    let mut child = static_block(0.0, 0.0);
+    child.layout.width = Length::Auto;
+    child.layout.margin.left = Length::Calc { px: 100.0, percent: 10.0, nonnegative: false };
+    let ids = apply(&mut document, &[insert(None, root), insert(Some(0), container), insert(Some(1), child)], "");
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[1], (0.0, 0.0, 100.0, 100.0));
+    assert_eq!((rects[2].0, rects[2].2), (110.0, 0.0));
+}
+
+
+/// To do 0j (Edge 158, WPT css-grid `grid-gutters-009`): a gap's `calc()` keeps its length when its percentage has
+/// nothing to resolve against: an inline grid of auto size, two tracks of 90 each way, `gap: calc(20px + 5%)`, is
+/// 200 x 200 (gaps of 20); its percentage alone is 0 there, as Chromium resolves gaps against an indefinite size.
+#[test]
+fn a_calc_gap_keeps_its_length_without_a_size() {
+    use crate::retained::grid_part;
+    for (gap, size) in [
+        (Length::Calc { px: 20.0, percent: 5.0, nonnegative: true }, 200.0),
+        (Length::Percent(5.0), 180.0),
+        (Length::Points(20.0), 200.0),
+    ] {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut grid = grid_container(
+            &mut text,
+            0.0,
+            (0.0, 0.0),
+            &[(grid_part::TEMPLATE_COLUMNS, "90px 90px"), (grid_part::TEMPLATE_ROWS, "90px 90px")],
+        );
+        grid.layout.width = Length::Auto;
+        grid.layout.inline = true;
+        (grid.layout.column_gap, grid.layout.row_gap) = (gap, gap);
+        let ids = apply(&mut document, &[insert(None, root), insert(Some(0), grid)], &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[1].2, rects[1].3), (size, size), "{gap:?}");
+    }
+}
+
+
+/// To do 0j (the hosts' agent: an `rtl` line laid out at 541 was painted at 0): the painter sets a right-to-left
+/// container's lines as the layout does, in its own frame then mirrored (`MirrorSink`). Two leaves `abc ` and `de` in a
+/// block 600 wide are one left-to-right run at the line's right end, `abc` at 556 and `de` at 584 (where the layout
+/// puts their boxes, and the order Unicode's bidi gives: neutrals between two left-to-right runs go with them); left to
+/// right, at 0 and 28.
+#[test]
+fn right_to_left_lines_are_painted_where_they_are_laid_out() {
+    use crate::retained::Strut;
+    for (rtl, abc, de) in [(false, 0.0, 28.0), (true, 556.0, 584.0)] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(600.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style: SET });
+        if rtl {
+            block.layout.text_direction = crate::flex::Direction::Rtl;
+        }
+        let inline = |text: &mut String, words: &str| {
+            let mut leaf = text_leaf(Style::default(), font, text, words);
+            leaf.layout.display = Display::Block;
+            leaf.layout.inline = true;
+            leaf.layout.shrink = 1.0;
+            leaf
+        };
+        let first = inline(&mut text, "abc ");
+        let second = inline(&mut text, "de");
+        let ids = apply(&mut document, &[insert(None, block), insert(Some(0), first), insert(Some(0), second)], &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[1].0, rects[2].0), (abc, de), "rtl {rtl}: the layout");
+        assert_eq!(drawn_lines(&document, ids[1]), [(abc, 0.0)], "rtl {rtl}");
+        assert_eq!(drawn_lines(&document, ids[2]), [(de, 0.0)], "rtl {rtl}");
+        let list = document.display_list();
+        let glyphs: Vec<f64> = list.glyphs.iter().map(|glyph| glyph.x).collect();
+        assert_eq!(glyphs, [abc, abc + 8.0, abc + 16.0, de, de + 8.0], "rtl {rtl}");
+    }
+}
+
+/// Lengths Chromium's layout unit saturates stay within it in the core too (`LAYOUT_UNIT_MAX`), instead of passing the
+/// core's coordinate limit and refusing the batch (WPT css-tables `multicol-table-crash`, CSS2 floats
+/// `line-pushed-by-floats-crash`, which Edge 158 lays out): an inline 1.6e17 px above its baseline in two columns, and
+/// a float of 65 535 columns 65 536 px apart (4.3e9 of gaps), as wide as that unit's largest value.
+#[test]
+fn saturated_lengths_lay_out_instead_of_refusing_the_batch() {
+    use crate::flex::{Float, Multicol, VerticalAlign};
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut columns = static_block(300.0, 0.0);
+    columns.layout.height = Length::Auto;
+    columns.multicol = Some(Multicol { count: 2, ..Multicol::default() });
+    let mut paragraph = static_block(0.0, 0.0);
+    (paragraph.layout.width, paragraph.layout.height) = (Length::Auto, Length::Auto);
+    paragraph.strut = Some(Strut { font, style: SET });
+    let mut raised = text_leaf(Style::default(), font, &mut text, "foo");
+    raised.layout.display = Display::Block;
+    raised.layout.inline = true;
+    raised.layout.shrink = 1.0;
+    raised.layout.vertical_align = VerticalAlign::Length(1.6e17);
+    let mut float = static_block(0.0, 10.0);
+    float.layout.width = Length::Auto;
+    float.layout.float = Float::Left;
+    float.layout.column_gap = Length::Points(65_536.0);
+    float.multicol = Some(Multicol { count: Multicol::MAX_COUNT, ..Multicol::default() });
+    let revision = document.document_revision();
+    let result = document.apply_batch_text(
+        revision,
+        &[
+            insert(None, root),
+            insert(Some(0), columns),
+            insert(Some(1), paragraph),
+            insert(Some(2), raised),
+            insert(Some(0), float),
+        ],
+        &text,
+        Some(&mut Host),
+    );
+    let ids: Vec<NodeId> = result.expect("laid out, not refused").inserted_ids.into_iter().flatten().collect();
+    let rects = rects_of(&document, &ids);
+    assert!(rects.iter().all(|rect| [rect.0, rect.1, rect.2, rect.3].iter().all(|value| value.is_finite())));
+    assert_eq!(rects[4].2, crate::flex::LAYOUT_UNIT_MAX);
 }

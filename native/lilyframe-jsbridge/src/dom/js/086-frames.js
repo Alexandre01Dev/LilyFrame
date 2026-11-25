@@ -61,6 +61,8 @@
     if (!previous) return;
     frameWindowOf.delete(previous.doc);
     (shared.deadDocs || (shared.deadDocs = new Set())).add(previous.doc);
+    // Its realm's requests and sockets end, and what they left waiting goes (076-net.js): nobody reads it any more.
+    if (previous.realm && typeof previous.realm.__lily_net_close === 'function') previous.realm.__lily_net_close();
     if (previous.realm) {
       childRealms.delete(previous.realm);
       const hooks = shared.realmHooks.get(previous.realm.Object.prototype);
@@ -94,7 +96,21 @@
     const blank = srcdoc === null && (src === null || src === '' || /^about:blank/i.test(src));
     const atOnce = initial && blank;
     let doc;
-    if (frameScripts && newRealm && (srcdoc !== null || blank))
+    // A realm of its own (frameScripts) only for a page of the parent's origin that may run scripts: the realms of a world
+    // are not isolated from each other (their objects pass between them; no cross-origin WindowProxy yet), so another
+    // origin's page (a data: address, another site, a sandbox without allow-same-origin, which makes its origin opaque)
+    // is loaded without its scripts, as is a sandbox without allow-scripts (HTML §4.8.5). (E5 of the IndexedDB audit and
+    // M1 of the security audit, 2026-11-25.)
+    const sandbox = N.getAttr(iframe, 'sandbox');
+    const flags = sandbox === null ? null : new Set(sandbox.toLowerCase().split(/[\t\n\f\r ]+/).filter(Boolean));
+    const scriptsAllowed = flags === null || (flags.has('allow-scripts') && flags.has('allow-same-origin'));
+    const sameOrigin = (url) => {
+      try {
+        const o = new URL(url).origin;
+        return o !== 'null' && o === new URL(documentURL(owner)).origin;
+      } catch { return false; }
+    };
+    if (frameScripts && newRealm && scriptsAllowed && (srcdoc !== null || blank))
       return loadRealm(iframe, srcdoc !== null ? 'about:srcdoc' : 'about:blank', srcdoc ?? '', atOnce);
     if (srcdoc !== null) {
       doc = newDocument('html', 'text/html', 'about:srcdoc');
@@ -108,10 +124,10 @@
       const source = url.startsWith('data:') ? (hostFetch(url, 'GET', new Headers(), null) || {}).bytes : undefined;
       const text = source ? new TextDecoderImpl().decode(source) : hostCall('script.load', sitePath(url));
       // A page that is not there is still a document of its own (a browser's error page), in a realm of its own. Only a
-      // page of the parent's origin gets one: the realms of a world are not isolated from one another (parent, top,
-      // the native DOM, the world's storage and grants are shared), so another origin's page is shown without its
-      // scripts (a host runs such a page in a world of its own).
-      if (!path && frameScripts && newRealm && sameOriginRealm(url, owner)) return loadRealm(iframe, url, typeof text === 'string' ? text : '');
+      // page of the parent's origin gets one, by both rules (trust's sameOrigin, IndexedDB's sameOriginRealm): the
+      // realms of a world are not isolated from one another (parent, top, the native DOM are shared), so another
+      // origin's page is shown without its scripts (a host runs such a page in a world of its own).
+      if (!path && frameScripts && newRealm && scriptsAllowed && sameOrigin(url) && sameOriginRealm(url, owner)) return loadRealm(iframe, url, typeof text === 'string' ? text : '');
       if (typeof text !== 'string') doc = blankDocument(url);
       else if (path) {
         const type = { svg: 'image/svg+xml', xhtml: 'application/xhtml+xml', xht: 'application/xhtml+xml' }[path[1].toLowerCase()] || 'application/xml';
@@ -123,9 +139,10 @@
         const encoding = prescanEncoding(text);
         if (encoding) documents.get(doc).encoding = encoding;
       }
-      // Another origin's page (an opaque one among them) is shown here without scripts: neither its <script>s nor its
-      // inline handlers nor its javascript: links run in this realm (audit R2), whatever frameScripts says.
-      if (!sameOriginRealm(url, owner)) scriptlessDocuments.add(doc);
+      // Another origin's page (an opaque one among them, a file: one for trust) is shown here without scripts: neither
+      // its <script>s nor its inline handlers nor its javascript: links run in this realm (audit R2), whatever
+      // frameScripts says.
+      if (!(sameOrigin(url) && sameOriginRealm(url, owner))) scriptlessDocuments.add(doc);
     }
     for (const s of N.elements(doc, 1, 'script')) alreadyStarted.add(s);
     retire(frames.get(iframe));
@@ -143,20 +160,31 @@
       fireEvent(wrap(iframe), new Event('load'));
     }, 1);
   }
-  // An iframe's page in a realm of its own: its document is built and its scripts run there.
+  // An iframe's page in a realm of its own: its document is built and its scripts run there. Its secure context is
+  // decided here as the realm is made (__lily_new_realm's fourth argument), never later; from the making to its first
+  // __lily_load, nothing here calls what a page may have replaced (the collections' methods, a descriptor's prototype,
+  // JSON.stringify of anything but primitives), so no page code holds the realm or its entries before it is loaded.
+  const frameJson = JSON.stringify;
+  const frameApply = Reflect.apply, frameDefine = Object.defineProperty;
+  const frameMapSet = Map.prototype.set, frameMapGet = Map.prototype.get;
   function loadRealm(iframe, url, html, atOnce) {
     const doc = newDocument('html', 'text/html', url);
     retire(frames.get(iframe));
-    const realm = newRealm(doc, G);
+    // [its global, its host entries] (own elements of an array the engine made: no getter of the page's runs). The
+    // entries are no global of the realm (09-host.js) and are kept where no page code reaches them (childRealms).
+    const made = newRealm(doc, G, shared, frameSecureContext(url));
+    const realm = made[0], entries = made[1];
     const entry = { doc, window: realm, realm };
-    frames.set(iframe, entry);
-    frameWindowOf.set(doc, realm);
-    childRealms.add(realm);
-    Object.defineProperty(realm, 'frameElement', { value: wrap(iframe), configurable: true, writable: true });
-    Object.defineProperty(realm, 'name', { value: N.getAttr(iframe, 'name') ?? '', configurable: true, writable: true });
-    documents.get(doc).readyState = 'complete';
-    realm.__lily_load(JSON.stringify({ href: url, html, viewport, frameScripts }));
-    realm.__lily_run();
+    frameApply(frameMapSet, frames, [iframe, entry]);
+    frameApply(frameMapSet, frameWindowOf, [doc, realm]);
+    childRealms.add(realm, entries);
+    frameDefine(realm, 'frameElement', { __proto__: null, value: wrap(iframe), configurable: true, writable: true });
+    frameDefine(realm, 'name', { __proto__: null, value: N.getAttr(iframe, 'name') ?? '', configurable: true, writable: true });
+    frameApply(frameMapGet, documents, [doc]).readyState = 'complete';
+    // (the message written here, of primitives: no toJSON is asked of anything)
+    entries.__lily_load('{"href":' + frameJson('' + url) + ',"html":' + frameJson('' + (html ?? '')) + ',"viewport":[' + frameJson(+viewport[0]) + ',' +
+      frameJson(+viewport[1]) + ',' + frameJson(+viewport[2]) + '],"frameScripts":' + frameJson(!!frameScripts) + '}');
+    entries.__lily_run();
     if (atOnce) {
       fireEvent(wrap(iframe), new Event('load'));
       return;

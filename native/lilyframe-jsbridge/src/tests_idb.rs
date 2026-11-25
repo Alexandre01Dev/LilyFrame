@@ -1065,9 +1065,9 @@ fn origins_are_isolated_across_worlds_iframes_and_workers() {
         eq(await req(tx.objectStore('s').get(1)), undefined, 'B reads none of A');
         db.close();
         await deleteDb('secret');
-        // the page claims another address through the host protocol's global: its storage stays its own
-        __lily_load(JSON.stringify({ href: 'https://a.example/' }));
-        eq(await indexedDB.databases(), [], 'still B after a page-made __lily_load');
+        // the host protocol's entries are no globals a page may call (main's hardening): its storage stays its own
+        eq(typeof __lily_load, 'undefined', 'no __lily_load for the page');
+        eq(await indexedDB.databases(), [], 'still B');
         "#,
     );
     drop(b);
@@ -1083,8 +1083,8 @@ fn origins_are_isolated_across_worlds_iframes_and_workers() {
     );
     drop(a);
     // iframes (frameScripts): a page of the same origin and an about:srcdoc one (its parent's origin) run in realms of
-    // the world and share the page's storage; a page of another origin runs no script in this world at all (the
-    // realms of a world are not isolated: the audit's E5)
+    // the world, which get none of the page's storage (main's hardening: no capability reaches an iframe's realm); a
+    // page of another origin runs no script in this world at all (the realms of a world are not isolated: the audit's E5)
     let mut files = HashMap::new();
     files.insert("https://evil.example/frame.html".to_string(), "<!doctype html><script>parent.fromEvil = indexedDB; parent.evilSawTitle = parent.document.title;</script>".to_string());
     files.insert("/same.html".to_string(), "<!doctype html><script>parent.fromSame = indexedDB;</script>".to_string());
@@ -1096,22 +1096,22 @@ fn origins_are_isolated_across_worlds_iframes_and_workers() {
         ok(window.fromSame && window.fromSrcdoc, 'the same-origin frames ran');
         for (let i = 0; i < 20; i++) await tick();
         ok(window.fromEvil === undefined && window.evilSawTitle === undefined, 'another origin\'s page ran no script in this world');
-        eq((await fromSame.databases()).map((d) => d.name), ['secret'], 'a same-origin iframe sees the page\'s');
-        eq((await fromSrcdoc.databases()).map((d) => d.name), ['secret'], 'an about:srcdoc iframe is its parent\'s origin');
+        await rejectsName(fromSame.databases(), 'SecurityError', 'a same-origin iframe\'s realm has none of the page\'s storage');
+        await rejectsName(fromSrcdoc.databases(), 'SecurityError', 'nor an about:srcdoc one');
         eq((await indexedDB.databases()).map((d) => d.name + '@' + d.version), ['secret@4'], 'the page\'s own untouched');
         "#,
     );
     let all = files_under(&dir.0);
     assert!(!all.iter().any(|p| p.contains("partitions") || p.starts_with("https___evil.example-")), "nothing of the iframe's origin: {all:?}");
     drop(f);
-    // a worker of the page uses the page's storage
+    // a worker of the page has no storage (an isolated realm that inherits nothing)
     let mut w = Page::new(Some(&storage), "https://a.example/");
     w.check(
         r#"
-        const src = 'indexedDB.databases().then((l) => postMessage(l.map((d) => d.name)), (e) => postMessage("error " + e.name));';
+        const src = 'if (typeof indexedDB === "undefined") postMessage("none"); else indexedDB.databases().then((l) => postMessage(l.map((d) => d.name)), (e) => postMessage("error " + e.name));';
         const worker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
         const names = await new Promise((res) => { worker.onmessage = (e) => res(e.data); });
-        eq(names, ['secret'], 'the worker sees its page\'s databases, no other');
+        ok(names === 'none' || names === 'error SecurityError', 'a worker has no storage: ' + JSON.stringify(names));
         "#,
     );
 }
@@ -1375,7 +1375,7 @@ fn heap_peak_mb(mark: isize) -> isize {
 /// One native operation of a page's world, as its DOM's script would send it (or a page that forges the bytes).
 fn native(p: &Page, op: u32, request: &[u8]) -> Vec<u8> {
     let dom = unsafe { lilyjs_dom(p.js) } as *mut crate::dom::ffi::DomWorld;
-    unsafe { (*dom).idb.call_out(op, request).to_vec() }
+    unsafe { (*dom).idb.call_out(0, op, request).to_vec() }
 }
 
 fn id_of(r: &[u8]) -> f64 {
@@ -1801,7 +1801,7 @@ fn the_worlds_origin_is_pinned_to_the_hosts_first_load() {
     p.call("__lily_load", r#"{"href":"https://first.example/other.html"}"#);
     p.eval(HARNESS);
     p.check("eq((await indexedDB.databases()).map((d) => d.name), ['mine'], 'the same origin again: its storage');");
-    p.check("__lily_load(JSON.stringify({ href: 'https://victim.example/' })); eq((await indexedDB.databases()).map((d) => d.name), ['mine'], 'the page\\'s own load: nothing changes');");
+    p.check("eq(typeof __lily_load, 'undefined', 'the page has no load of its own'); eq((await indexedDB.databases()).map((d) => d.name), ['mine'], 'its storage');");
     p.call("__lily_load", r#"{"href":"https://second.example/"}"#);
     p.eval(HARNESS);
     p.check("throwsName(() => indexedDB.open('x'), 'SecurityError', 'another origin: no storage');");
@@ -1934,6 +1934,46 @@ fn audit_h_a_cross_origin_iframe_runs_no_script_in_the_world() {
         eq([window.leaked, window.leakedData], [undefined, undefined], 'nothing reached the iframe');
         const w = document.querySelector('iframe').contentWindow;
         ok(!w || w.ran === undefined, 'its scripts did not run');
+        "#,
+    );
+}
+
+/// The hardening's rule (merged from main: no capability reaches a worker's scope nor an iframe's realm), IndexedDB
+/// added to it: a worker, an isolated realm that inherits nothing, has no storage, and an iframe of the page's own
+/// origin, in a realm of its own, does not get the page's storage either: both refused natively, by the realm the call
+/// comes from (`IdbWorld::call_out`), while the page keeps its own.
+#[test]
+fn a_worker_and_a_same_origin_iframe_get_none_of_the_pages_storage() {
+    let mut files = HashMap::new();
+    files.insert(
+        "/worker.js".to_string(),
+        r#"let r; try { r = typeof indexedDB === 'undefined' ? 'undefined' : (indexedDB.open('w'), 'opened'); } catch (e) { r = e.name; }
+        postMessage(r);"#
+            .to_string(),
+    );
+    files.insert(
+        "/same.html".to_string(),
+        r#"<!doctype html><script>
+        let r; try { indexedDB.open('f'); r = 'opened'; } catch (e) { r = e.name; }
+        parent.__frame = r;
+        </script>"#
+            .to_string(),
+    );
+    let mut p = Page::with(Some(&memory(1 << 20)), "https://a.example/", "<!doctype html><title>A</title><body></body>", files);
+    p.check(
+        r#"
+        const db = await openDb('mine', 1, (db) => db.createObjectStore('s'));
+        db.close();
+        const w = new Worker('/worker.js');
+        let fromWorker;
+        w.onmessage = (e) => { fromWorker = e.data; };
+        w.onerror = (e) => { fromWorker = 'error ' + (e && e.message); };
+        for (let i = 0; i < 100 && fromWorker === undefined; i++) await tick();
+        ok(fromWorker === 'undefined' || fromWorker === 'SecurityError', 'a worker has no storage: ' + fromWorker);
+        document.body.innerHTML = '<iframe src="https://a.example/same.html"></iframe>';
+        for (let i = 0; i < 100 && window.__frame === undefined; i++) await tick();
+        eq(window.__frame, 'SecurityError', 'an iframe of the page\'s origin, its scripts run: no storage');
+        eq((await indexedDB.databases()).map((d) => d.name), ['mine'], 'the page keeps its own');
         "#,
     );
 }

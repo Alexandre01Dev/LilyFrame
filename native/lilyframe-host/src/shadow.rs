@@ -24,6 +24,15 @@ const MAX_SIGMA: f32 = 532.0;
 const MAX_TEXTURE_PIXELS: i64 = 4096 * 4096;
 /// Offsets, blurs and spreads beyond a million CSS pixels, or not finite, are no page's: such a shadow is not drawn.
 const MAX_LENGTH: f64 = 1.0e6;
+/// The largest a shadow's box may be in device pixels to be drawn from its texture's nine parts (a million CSS pixels at
+/// the largest scale): a larger one's size, its margins added, would not be an i32 (the fuzz's 2e29 px box). Its outer
+/// shadows are drawn as their plain shape, its inset ones not at all.
+const MAX_BOX: f32 = MAX_LENGTH as f32 * 16.0;
+
+/// Whether a box can carry a shadow drawn from a texture: finite, and within `MAX_BOX` device pixels.
+fn drawable(r: Rect, scale: f32) -> bool {
+    [r.x, r.y, r.w, r.h].iter().all(|v| v.is_finite()) && r.w * scale <= MAX_BOX && r.h * scale <= MAX_BOX
+}
 
 /// `LILYFRAME_NO_BOX_SHADOW=1`: no box-shadow drawn (a bench's proof of what the shadows alone change on a page).
 pub fn disabled() -> bool {
@@ -31,9 +40,10 @@ pub fn disabled() -> bool {
     *OFF.get_or_init(|| std::env::var("LILYFRAME_NO_BOX_SHADOW").is_ok_and(|v| v == "1"))
 }
 
-/// Whether a shadow's lengths can be drawn (finite, within a million pixels).
+/// Whether a shadow's lengths can be drawn (finite, within a million pixels; its blur not negative: CSS refuses one,
+/// and a bundle's would make the blur's margin and kernel negative).
 fn sane(s: &Shadow) -> bool {
-    [s.x, s.y, s.blur, s.spread].iter().all(|v| v.is_finite() && v.abs() <= MAX_LENGTH)
+    [s.x, s.y, s.blur, s.spread].iter().all(|v| v.is_finite() && v.abs() <= MAX_LENGTH) && s.blur >= 0.0
 }
 
 /// .NET's `Math.Round` of a single (promoted to a double): halves to even.
@@ -162,6 +172,9 @@ pub fn paint_outer(
     }
     let scale = if scale.is_finite() { scale.clamp(1.0, 16.0) } else { 1.0 };
     let radius = if radius.is_finite() { radius.max(0.0) } else { 0.0 };
+    if ![rect.x, rect.y, rect.w, rect.h].iter().all(|v| v.is_finite()) {
+        return;
+    }
     for shadow in shadows.iter().rev() {
         let rgba = shadow.rgba.unwrap_or(current);
         if shadow.inset || rgba & 0xFF == 0 || !sane(shadow) {
@@ -181,7 +194,7 @@ pub fn paint_outer(
         let (tw, th) = (round(shape.w * scale).max(1), round(shape.h * scale).max(1));
         let (w, h) = (i64::from(tw).min(core), i64::from(th).min(core));
         let too_large = (w + 2 * i64::from(margin)) * (h + 2 * i64::from(margin)) > MAX_TEXTURE_PIXELS;
-        if sigma * scale < 0.1 || too_large {
+        if sigma * scale < 0.1 || too_large || !drawable(shape, scale) {
             if clip_out {
                 // The rounded shape kept whole, drawn through each part around the box.
                 for k in around(rect, radius, shape).as_slice() {
@@ -231,7 +244,7 @@ pub fn paint_inset(cache: &mut Cache, host: &mut dyn Textures, list: &mut DrawLi
     let radius = if radius.is_finite() { radius.max(0.0) } else { 0.0 };
     for shadow in shadows.iter().rev() {
         let Some(rgba) = shadow.rgba else { continue };
-        if !shadow.inset || rgba & 0xFF == 0 || !(padding.w > 0.0 && padding.h > 0.0) || !sane(shadow) {
+        if !shadow.inset || rgba & 0xFF == 0 || !(padding.w > 0.0 && padding.h > 0.0) || !drawable(padding, scale) || !sane(shadow) {
             continue;
         }
         let sigma = (shadow.blur as f32 / 2.0 * scale).min(MAX_SIGMA);
@@ -340,6 +353,8 @@ struct Outer {
 
 /// A Gaussian of deviation `sigma` over -radius..=radius, normalized (the C# `Kernel`).
 fn kernel(sigma: f32, radius: i32) -> Vec<f32> {
+    // (No negative radius, whatever calls it: its length would be no usize.)
+    let radius = radius.max(0);
     let mut k = vec![0f32; (2 * radius + 1) as usize];
     let mut sum = 0f32;
     for i in -radius..=radius {

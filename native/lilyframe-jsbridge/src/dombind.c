@@ -64,12 +64,14 @@ void lfdom_set_state(DomWorld *w, uint32_t id, uint32_t bits, uint32_t on);
 void lfdom_set_html_document(DomWorld *w, uint32_t doc, uint32_t html);
 void lfdom_set_shadow(DomWorld *w, uint32_t host, uint32_t root);
 const uint32_t *lfdom_elements(DomWorld *w, uint32_t root, uint32_t how, const char *arg, size_t n, size_t *length);
-const uint8_t *lfdom_idb(DomWorld *w, uint32_t op, const uint8_t *data, size_t n, size_t *length);
+const uint8_t *lfdom_idb(DomWorld *w, int realm, uint32_t op, const uint8_t *data, size_t n, size_t *length);
+int lilyjs_realm_kind_of(JSContext *ctx);
 /* Web Crypto (src/crypto/mod.rs): a call for its world, its outputs, their wiping once copied. */
 uint32_t lfcrypto_call(void *owner, const uint8_t *const *args, const size_t *lengths, size_t count, size_t *outputs);
 const uint8_t *lfcrypto_output(size_t index, size_t *length);
 void lfcrypto_done(void);
 uint32_t lfcrypto_fill(uint8_t *bytes, size_t length);
+uint32_t lfcrypto_output_kind(size_t index);
 
 #define W lilyjs_dom_of(ctx)
 #define FN(name) static JSValue js_##name(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
@@ -82,21 +84,26 @@ static uint32_t u(JSContext *ctx, int argc, JSValueConst *argv, int i)
     return x;
 }
 
-/* A string argument as UTF-8 (an empty one when absent, null or undefined). */
-typedef struct { const char *p; size_t n; } str;
+/* JS strings as UTF-8, a lone surrogate as U+FFFD (lilyjs.c: QuickJS keeps it as WTF-8, which Rust may not take). */
+const char *lilyjs_to_utf8(JSContext *ctx, size_t *length, JSValueConst value, char **own);
+void lilyjs_free_utf8(JSContext *ctx, const char *text, char *own);
+
+/* A string argument as UTF-8 (an empty one when absent, null or undefined); `own` when it had to be made UTF-8. */
+typedef struct { const char *p; size_t n; char *own; } str;
 static int sarg(JSContext *ctx, int argc, JSValueConst *argv, int i, str *s)
 {
     s->p = NULL;
     s->n = 0;
+    s->own = NULL;
     if (i >= argc || JS_IsUndefined(argv[i]) || JS_IsNull(argv[i]))
         return 0;
-    s->p = JS_ToCStringLen(ctx, &s->n, argv[i]);
+    s->p = lilyjs_to_utf8(ctx, &s->n, argv[i], &s->own);
     return s->p == NULL ? -1 : 0;
 }
 static void sfree(JSContext *ctx, str *s)
 {
     if (s->p)
-        JS_FreeCString(ctx, s->p);
+        lilyjs_free_utf8(ctx, s->p, s->own);
 }
 
 #define LINKFN(name) FN(name) { (void)this_val; return JS_NewUint32(ctx, lfdom_##name(W, u(ctx, argc, argv, 0))); }
@@ -477,14 +484,16 @@ FN(idb)
             return JS_EXCEPTION;
     }
     size_t length = 0;
-    const uint8_t *out = lfdom_idb(W, u(ctx, argc, argv, 0), data, n, &length);
+    /* (the realm the call comes from: an iframe's or a worker's gets no storage, src/idb) */
+    const uint8_t *out = lfdom_idb(W, lilyjs_realm_kind_of(ctx), u(ctx, argc, argv, 0), data, n, &length);
     return JS_NewArrayBufferCopy(ctx, out, length);
 }
 
 /*
  * __dom.crypto(op, ...args): Web Crypto's native side for the world (its keys are the world's). An argument is a
  * string (its UTF-8) or a typed array (its bytes, read in place from its internal slots); the result is an array of
- * ArrayBuffers ("uuid": of one string), or the string "Name:message" of the DOMException to throw. The array is made
+ * the outputs (an ArrayBuffer each, or a string for a text: a key's description, a JWK, a UUID), or the string
+ * "Name:message" of the DOMException to throw. The array is made
  * with own properties (no setter of Array.prototype runs), and every output is copied before lfcrypto_done wipes
  * them, so nothing of the page runs in between (no call can come back in meanwhile).
  *
@@ -607,7 +616,6 @@ FN(crypto)
             goto fail;
         }
     }
-    int uuid = n >= 1 && lengths[0] == 4 && strings[0] && memcmp(strings[0], "uuid", 4) == 0;
     size_t outputs = 0;
     uint32_t status = lfcrypto_call(JS_GetContextOpaque(ctx), ptrs, lengths, (size_t)n, &outputs);
     for (i = 0; i < n; i++)
@@ -627,7 +635,7 @@ FN(crypto)
     for (size_t k = 0; ok && k < outputs; k++) {
         size_t length = 0;
         const uint8_t *p = lfcrypto_output(k, &length);
-        values[k] = uuid ? JS_NewStringLen(ctx, (const char *)p, length) : JS_NewArrayBufferCopy(ctx, p, length);
+        values[k] = lfcrypto_output_kind(k) ? JS_NewStringLen(ctx, (const char *)p, length) : JS_NewArrayBufferCopy(ctx, p, length);
         if (JS_IsException(values[k]))
             ok = 0;
         else

@@ -80,7 +80,8 @@ fn fingerprint(build: &cc::Build, bellard: bool, v8: bool) {
             h = h.wrapping_mul(0x0100_0000_01b3);
         }
     };
-    let mut files = vec!["src/lilyjs.c", "src/lilyjs.h", "src/dombind.c"];
+    // (build.rs itself: its defines and flags make the bytecode as much as the sources do.)
+    let mut files = vec!["build.rs", "src/lilyjs.c", "src/lilyjs.h", "src/dombind.c"];
     if bellard {
         files.extend(["vendor/quickjs-bellard/quickjs.c", "vendor/quickjs-bellard/quickjs.h", "vendor/quickjs-bellard/VERSION"]);
     } else if !v8 {
@@ -92,8 +93,20 @@ fn fingerprint(build: &cc::Build, bellard: bool, v8: bool) {
             feed(&std::fs::read(f).unwrap_or_default());
         }
     }
-    for v in ["TARGET", "PROFILE", "OPT_LEVEL", "CFLAGS", "CC", "CARGO_CFG_TARGET_FEATURE"] {
+    // What cc reads besides CFLAGS and CC: their forms for this target (CFLAGS_<target>, with dashes or underscores)
+    // and for target or host builds.
+    let target = std::env::var("TARGET").unwrap_or_default();
+    let mut variables: Vec<String> = ["TARGET", "PROFILE", "OPT_LEVEL", "CFLAGS", "CC", "TARGET_CFLAGS", "TARGET_CC", "CARGO_CFG_TARGET_FEATURE"]
+        .iter()
+        .map(|v| v.to_string())
+        .collect();
+    for base in ["CFLAGS", "CC"] {
+        variables.push(format!("{base}_{target}"));
+        variables.push(format!("{base}_{}", target.replace('-', "_")));
+    }
+    for v in &variables {
         println!("cargo:rerun-if-env-changed={v}");
+        feed(v.as_bytes());
         feed(std::env::var(v).unwrap_or_default().as_bytes());
     }
     let mut features: Vec<String> = std::env::vars().map(|(k, _)| k).filter(|k| k.starts_with("CARGO_FEATURE_")).collect();

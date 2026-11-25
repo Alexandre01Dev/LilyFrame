@@ -3,8 +3,12 @@
 //! host's own callback and pointer are kept in it and called for every other operation, so a host sees nothing new.
 //!
 //! The bridge's operations, by the prefix of their name (`native_op`; the host never receives them):
-//! - `lily.*`: `lily.capabilities` (the grants as JSON; reading them seals them).
+//! - `lily.*`: `lily.capabilities` (the grants as JSON; reading them seals them; a worker's or an iframe's realm reads
+//!   none), `lily.port.*` (the message ports between realms that share no object: `ports.rs`).
 //! - `net.*`: the network (`net/`): fetch, XMLHttpRequest and WebSocket over the system's HTTP stack.
+//!
+//! Every other operation is checked first (`trust.rs`: the capabilities of the realm asking, the user's gesture) and
+//! then given to the host.
 //!
 //! A module of the bridge that needs state of its own per world (the network's requests, a store) keeps it in
 //! `World::slot::<T>()`, made on first use and dropped with the world, rather than adding a field here.
@@ -26,6 +30,11 @@ pub struct World {
     slots: RefCell<Vec<Box<dyn Any>>>,
     /// The engine's world, for a module that calls back into it (none yet).
     pub js: Cell<*mut Lfjs>,
+    /// The user's last gesture, as the host gave it (`__lily_event`, trust.rs), and whether the call in progress is the
+    /// user's own paste or copy.
+    pub activation_at: Cell<Option<std::time::Instant>>,
+    pub paste: Cell<bool>,
+    pub copy: Cell<bool>,
 }
 
 /// Worlds by their engine's pointer (`lfjs_set_capabilities`, `lfjs_free`).
@@ -41,6 +50,9 @@ impl World {
             sealed: Cell::new(false),
             slots: RefCell::new(Vec::new()),
             js: Cell::new(std::ptr::null_mut()),
+            activation_at: Cell::new(None),
+            paste: Cell::new(false),
+            copy: Cell::new(false),
         }))
     }
 
@@ -61,11 +73,21 @@ impl World {
 
     /// Frees the world of an engine's pointer (after the engine's own world).
     pub fn free(js: *mut Lfjs) {
-        let w = {
-            let mut worlds = WORLDS.lock().unwrap();
-            let Some(i) = worlds.iter().position(|(j, _)| *j == js as usize) else { return };
-            worlds.swap_remove(i).1
-        };
+        if let Some(w) = Self::take(js) {
+            Self::drop_taken(w);
+        }
+    }
+
+    /// Takes the world of an engine's pointer out of the registry (before the engine's world is freed: a world made
+    /// meanwhile at the same address is never taken for it); `drop_taken` frees it once the engine's world is gone.
+    pub fn take(js: *mut Lfjs) -> Option<usize> {
+        let mut worlds = WORLDS.lock().unwrap();
+        let i = worlds.iter().position(|(j, _)| *j == js as usize)?;
+        Some(worlds.swap_remove(i).1)
+    }
+
+    /// Frees a world `take` gave.
+    pub fn drop_taken(w: usize) {
         // SAFETY: made by `new`, taken out of the registry: no one else holds it.
         drop(unsafe { Box::from_raw(w as *mut World) });
     }
@@ -122,27 +144,33 @@ impl World {
         unsafe { &*p }
     }
 
-    /// The bridge's own operations: None when `op` is the host's.
-    fn native_op(&self, op: &str, arg: &str) -> Option<Result<String, String>> {
+    /// The bridge's own operations, asked by realm `realm` of kind `kind`: None when `op` is the host's.
+    fn native_op(&self, realm: i32, kind: i32, op: &str, arg: &str) -> Option<Result<String, String>> {
         let (prefix, _) = op.split_once('.')?;
         if prefix == "lily" || prefix == "net" {
             self.seal();
         }
         match prefix {
             "lily" => Some(match op {
+                // A worker's or an iframe's realm is granted nothing (trust.rs): what it reads says so.
+                "lily.capabilities" if kind != crate::trust::REALM_MAIN => Ok("{}".into()),
                 "lily.capabilities" => {
                     self.sealed.set(true);
                     Ok(self.caps.borrow().to_json())
                 }
+                op if op.starts_with("lily.port.") => crate::ports::op(self.slot::<crate::ports::Ports>(), realm, op, arg),
                 _ => Err(format!("NotSupportedError: no bridge operation {op}")),
             }),
+            // The network is the page's capability: a worker's or an iframe's realm is refused it, naming it.
+            "net" if kind != crate::trust::REALM_MAIN => Some(Err(crate::caps::refusal("net", "A worker's or an iframe's request to another origin"))),
             "net" => Some(crate::net::op(self, op, arg)),
             _ => None,
         }
     }
 }
 
-/// The engine's host callback: the bridge's operations here, the rest to the host's own callback.
+/// The engine's host callback: the bridge's operations here, the rest checked (trust.rs) and given to the host's own
+/// callback.
 ///
 /// # Safety
 /// Called by the engine with the `World` given to it and valid (pointer, length) pairs.
@@ -150,20 +178,29 @@ pub unsafe extern "C" fn shim(user: *mut c_void, js: *mut Lfjs, op: *const c_cha
     // SAFETY: the engine passes back the world it was given; it lives as long as the engine's world.
     let world = unsafe { &*(user as *const World) };
     let op_bytes = unsafe { std::slice::from_raw_parts(op as *const u8, op_length) };
-    if (op_bytes.starts_with(b"lily.") || op_bytes.starts_with(b"net."))
-        && let Ok(op_text) = std::str::from_utf8(op_bytes)
-    {
-        let arg_bytes = if arg.is_null() || arg_length == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(arg as *const u8, arg_length) } };
+    let arg_bytes = if arg.is_null() || arg_length == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(arg as *const u8, arg_length) } };
+    let answer = |text: &str, status: c_int| {
+        // SAFETY: inside the engine's host call: the result is copied.
+        unsafe { crate::lfjs_result(js, text.as_ptr().cast(), text.len()) };
+        status
+    };
+    // Which realm asks, as the engine knows it (the context the call comes from).
+    let (realm, kind) = crate::calling_realm(js);
+    let Ok(op_text) = std::str::from_utf8(op_bytes) else { return answer("NotSupportedError: an operation's name", 1) };
+    if op_text.starts_with("lily.") || op_text.starts_with("net.") {
         let arg_text = String::from_utf8_lossy(arg_bytes);
-        if let Some(answer) = world.native_op(op_text, &arg_text) {
-            let (status, text) = match answer {
-                Ok(t) => (0, t),
-                Err(e) => (1, e),
+        if let Some(result) = world.native_op(realm, kind, op_text, &arg_text) {
+            return match result {
+                Ok(t) => answer(&t, 0),
+                Err(e) => answer(&e, 1),
             };
-            // SAFETY: inside the engine's host call: the result is copied.
-            unsafe { crate::lfjs_result(js, text.as_ptr().cast(), text.len()) };
-            return status;
         }
+    }
+    match crate::trust::check(world, kind, op_text, arg_bytes) {
+        Err(refused) => return answer(&refused, 1),
+        // (Answered with nothing: an operation a worker has no use for.)
+        Ok(false) => return 0,
+        Ok(true) => {}
     }
     match world.host {
         // SAFETY: the host's callback with its own pointer, as it gave them to lfjs_new.

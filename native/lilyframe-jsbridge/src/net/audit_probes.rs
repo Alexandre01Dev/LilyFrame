@@ -220,8 +220,9 @@ fn probe_p6_sender_threads_beyond_max_requests() {
     thread::sleep(Duration::from_millis(300));
     let threads = net.shared.threads.load(std::sync::atomic::Ordering::SeqCst);
     eprintln!("P6 opened {opened} sockets with maxRequests=2: counted threads now {threads}, sender channels {}", net.sockets.borrow().len());
-    // M2: each closed socket's sender ends with it, counted with it: all eight open in turn, none left running.
-    assert_eq!((opened, threads), (8, 0));
+    // M2: each closed socket's sender ends with it, counted with it: all eight open in turn, none left running, no
+    // sender thread left either (the counter of their ends, not only of the sockets).
+    assert_eq!((opened, threads, net.shared.senders.load(std::sync::atomic::Ordering::SeqCst)), (8, 0, 0));
 }
 
 /// P7: WinHTTP's handle values once closed: given again to the next handle?
@@ -321,6 +322,8 @@ fn probe_p9_environment_override() {
     let text = unsafe { String::from_utf8_lossy(std::slice::from_raw_parts(p as *const u8, n)).into_owned() };
     eprintln!("P9 LFJS_CAPABILITIES={:?}; host declared {declared:?} (status {status}); the world has {text}", std::env::var("LFJS_CAPABILITIES").ok());
     unsafe { lfjs_free(js) };
+    // M1: whatever the environment says, a host's off stands (run alone with LFJS_CAPABILITIES set to a wide grant).
+    assert_eq!(text, "{}");
 }
 
 /// P10: a close reason of 62 'é' (124 bytes) through the forged operation, and a reserved close code.
@@ -700,33 +703,61 @@ fn probe_p13_what_goes_on_the_wire() {
     }
 }
 
+/// A client's frame as a server reads it: (FIN, opcode, the client's mask bit, the payload unmasked).
+fn read_client_frame(s: &mut TcpStream) -> Option<(bool, u8, bool, Vec<u8>)> {
+    let mut h = [0u8; 2];
+    s.read_exact(&mut h).ok()?;
+    let (masked, mut n) = (h[1] & 0x80 != 0, (h[1] & 0x7f) as u64);
+    if n == 126 {
+        let mut b = [0u8; 2];
+        s.read_exact(&mut b).ok()?;
+        n = u16::from_be_bytes(b) as u64;
+    } else if n == 127 {
+        let mut b = [0u8; 8];
+        s.read_exact(&mut b).ok()?;
+        n = u64::from_be_bytes(b);
+    }
+    let mut mask = [0u8; 4];
+    if masked {
+        s.read_exact(&mut mask).ok()?;
+    }
+    let mut payload = vec![0u8; n.min(1 << 20) as usize];
+    s.read_exact(&mut payload).ok()?;
+    for (i, b) in payload.iter_mut().enumerate() {
+        *b ^= mask[i % 4];
+    }
+    Some((h[0] & 0x80 != 0, h[0] & 0x0f, masked, payload))
+}
+
 /// P14: WebSocket framing as WinHTTP does it: the client's mask, fragments, a server frame masked, RSV1, a long ping.
+/// Each step waits on the other side's frame, not on a timer: the same events whatever the machine's load. (Made so,
+/// it found that an empty message or a close without a reason failed the socket: WinHTTP's ERROR_INVALID_PARAMETER for
+/// a non-null empty buffer.)
 #[test]
 fn probe_p14_websocket_framing() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let masked = Arc::new(StdMutex::new(None::<bool>));
-    let m2 = masked.clone();
+    let got = Arc::new(StdMutex::new(Vec::<(String, u8, Vec<u8>)>::new()));
+    let (m2, g2) = (masked.clone(), got.clone());
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let masked = m2.clone();
+            let (masked, got) = (m2.clone(), g2.clone());
             thread::spawn(move || {
                 let mut s = stream;
-                let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+                let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
                 let Some(req) = read_request(&mut s) else { return };
                 let key = req.header("sec-websocket-key").unwrap_or("").to_string();
                 let accept = base64(&sha1(format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes()));
                 let _ = s.write_all(format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n").as_bytes());
                 let raw = |s: &mut TcpStream, bytes: &[u8]| { let _ = s.write_all(bytes); let _ = s.flush(); };
+                // The page's "x", sent once open (its mask bit noted).
+                let Some((_, _, m, _)) = read_client_frame(&mut s) else { return };
+                *masked.lock().unwrap() = Some(m);
                 match req.path.as_str() {
                     "/m1" => {
-                        let mut h = [0u8; 2];
-                        if s.read_exact(&mut h).is_ok() {
-                            *masked.lock().unwrap() = Some(h[1] & 0x80 != 0);
-                        }
                         raw(&mut s, &[0x01, 2, b'a', b'b']);
                         raw(&mut s, &[0x80, 2, b'c', b'd']);
-                        thread::sleep(Duration::from_millis(100));
                         raw(&mut s, &[0x88, 2, 0x03, 0xe8]);
                     }
                     "/m2" => raw(&mut s, &[0x81, 0x82, 1, 2, 3, 4, b'h' ^ 1, b'i' ^ 2]),
@@ -743,28 +774,53 @@ fn probe_p14_websocket_framing() {
                     }
                     _ => {}
                 }
-                thread::sleep(Duration::from_millis(1500));
+                // Then what the client sends (noted), until its close (answered, unless the server closed first) or
+                // the connection's end.
+                let closed_first = req.path == "/m1";
+                while let Some((_, op, _, payload)) = read_client_frame(&mut s) {
+                    got.lock().unwrap().push((req.path.clone(), op, payload.clone()));
+                    match op {
+                        0x8 if closed_first => break,
+                        0x8 => {
+                            let mut f = vec![0x88, payload.len() as u8];
+                            f.extend_from_slice(&payload);
+                            raw(&mut s, &f);
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                // Until the client is gone.
+                let mut sink = [0u8; 256];
+                while matches!(s.read(&mut sink), Ok(n) if n > 0) {}
             });
         }
     });
     let p = Page::new(Some(&format!(r#"{{"net":{{"allow":["http://127.0.0.1:{port}"]}}}}"#)), "file:///site/index.html");
     for path in ["/m1", "/m2", "/m3", "/m4", "/m5"] {
+        // The page closes /m5 once it has its message (after an empty one, its close without code nor reason); a timer
+        // only for a socket that would never end.
         let r = p.run(&format!(
             "return await new Promise((resolve) => {{ const ev = []; const ws = new WebSocket('ws://127.0.0.1:{port}{path}');
-               ws.onopen = () => {{ ev.push('open'); ws.send('x'); }}; ws.onmessage = (e) => ev.push('msg:' + e.data); ws.onerror = () => ev.push('error');
+               ws.onopen = () => {{ ev.push('open'); ws.send('x'); }}; ws.onerror = () => ev.push('error');
+               ws.onmessage = (e) => {{ ev.push('msg:' + e.data); if ('{path}' === '/m5') {{ ws.send(''); ws.close(); }} }};
                ws.onclose = (e) => {{ ev.push('close:' + e.code + ':' + e.wasClean); resolve(ev); }};
-               setTimeout(() => {{ ev.push('still open after 1 s'); ws.close(); }}, 1000); }});"
+               setTimeout(() => {{ ev.push('still open after 10 s'); ws.close(); }}, 10000); }});"
         ));
         eprintln!("P14 {path}: {r}");
-        // Fragments joined, a ping between them answered; a masked frame from the server, RSV1 without an extension, a
-        // ping over 125 bytes: the connection fails.
+        // Fragments joined, a ping between them answered (the connection stays up, closes cleanly when the page says);
+        // a masked frame from the server, RSV1 without an extension, a ping over 125 bytes: the connection fails.
         let expected = match path {
-            "/m1" => r#"["open","msg:abcd","close:1000:true"]"#,
-            "/m5" => r#"["open","msg:abcd","still open after 1 s","error","close:1006:false"]"#,
+            "/m1" | "/m5" => r#"["open","msg:abcd","close:1000:true"]"#,
             _ => r#"["open","error","close:1006:false"]"#,
         };
         assert_eq!(r, expected, "{path}");
     }
-    eprintln!("P14 the client's first frame masked: {:?}", masked.lock().unwrap());
+    let got = got.lock().unwrap().clone();
+    eprintln!("P14 the client's frames masked: {:?}; what it sent after its first: {got:?}", masked.lock().unwrap());
     assert_eq!(*masked.lock().unwrap(), Some(true));
+    let of = |path: &str| got.iter().filter(|g| g.0 == path).map(|g| (g.1, g.2.clone())).collect::<Vec<_>>();
+    // The server's close echoed (1000); in /m5 the ping answered, the empty message, the page's close (1000, no reason).
+    assert_eq!(of("/m1"), vec![(0x8, vec![0x03, 0xe8])]);
+    assert_eq!(of("/m5"), vec![(0xA, b"p".to_vec()), (0x1, vec![]), (0x8, vec![0x03, 0xe8])]);
 }
