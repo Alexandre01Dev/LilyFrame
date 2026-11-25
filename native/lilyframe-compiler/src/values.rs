@@ -229,7 +229,7 @@ pub fn flex(parts: &[&str], s: &mut UiStyle) -> bool {
                 (s.grow, s.shrink, s.basis) = (grow, 1.0, UiLength::Percent(0.0));
                 return grow >= 0.0;
             }
-            if let Some(basis) = length(one, true) {
+            if let Some(basis) = box_length(one, true) {
                 (s.grow, s.shrink, s.basis) = (1.0, 1.0, basis);
                 return true;
             }
@@ -241,14 +241,14 @@ pub fn flex(parts: &[&str], s: &mut UiStyle) -> bool {
                 (s.grow, s.shrink, s.basis) = (g, sh, UiLength::Percent(0.0));
                 return g >= 0.0 && sh >= 0.0;
             }
-            if let Some(bb) = length(b, true) {
+            if let Some(bb) = box_length(b, true) {
                 (s.grow, s.shrink, s.basis) = (g, 1.0, bb);
                 return g >= 0.0;
             }
             false
         }
         [a, b, c] => {
-            let (Some(g3), Some(s3), Some(b3)) = (number(a), number(b), length(c, true)) else { return false };
+            let (Some(g3), Some(s3), Some(b3)) = (number(a), number(b), box_length(c, true)) else { return false };
             (s.grow, s.shrink, s.basis) = (g3, s3, b3);
             g3 >= 0.0 && s3 >= 0.0
         }
@@ -256,14 +256,14 @@ pub fn flex(parts: &[&str], s: &mut UiStyle) -> bool {
     }
 }
 
-/// One to four lengths in CSS's top, right, bottom, left order.
+/// One to four lengths in CSS's top, right, bottom, left order (calc() of a length and a percentage too).
 pub fn edges(parts: &[&str], allow_auto: bool, out: &mut UiEdgeLengths) -> bool {
     if parts.is_empty() || parts.len() > 4 {
         return false;
     }
     let mut values = Vec::with_capacity(parts.len());
     for p in parts {
-        match length(p, allow_auto) {
+        match box_length(p, allow_auto) {
             Some(v) => values.push(v),
             None => return false,
         }
@@ -280,7 +280,7 @@ pub fn edges(parts: &[&str], allow_auto: bool, out: &mut UiEdgeLengths) -> bool 
 
 /// One side (0 left, 1 top, 2 right, 3 bottom).
 pub fn edge(value: &str, allow_auto: bool, edges: &mut UiEdgeLengths, side: i32) -> bool {
-    let Some(l) = length(value, allow_auto) else { return false };
+    let Some(l) = box_length(value, allow_auto) else { return false };
     match side {
         0 => edges.left = l,
         1 => edges.top = l,
@@ -356,7 +356,7 @@ pub fn gap(value: &str) -> Option<UiLength> {
     if value == "normal" {
         return Some(UiLength::Auto);
     }
-    length(value, false)
+    box_length(value, false)
 }
 
 pub fn length(value: &str, allow_auto: bool) -> Option<UiLength> {
@@ -369,6 +369,55 @@ pub fn length(value: &str, allow_auto: bool) -> Option<UiLength> {
         }
     }
     px(value).map(UiLength::Points)
+}
+
+/// A length of a box's size, its limits, the flex basis, a gap, padding, a margin or an inset: a length, a percentage,
+/// or (document ABI 41) a `calc()` of both (`calc_length`). The core takes no calc() for text-indent, the vertical-align
+/// value nor contain-intrinsic-size: those read `length`. The C# `BoxLength`.
+pub fn box_length(value: &str, allow_auto: bool) -> Option<UiLength> {
+    length(value, allow_auto).or_else(|| calc_length(value))
+}
+
+/// A math function left unresolved by `resolve_math` because it adds pixels and a percentage (`calc(100% - 20px)`,
+/// after em, rem and the viewport units are pixels): the core's `LF_UI_LENGTH_CALC` (document ABI 41), its two parts as
+/// floats, as Chromium keeps them (`PixelsAndPercent`; Blink: third_party/blink/renderer/core/css/
+/// css_math_expression_node.cc @158.0.8127.100). None for anything else (a number, a min() or max() of both kinds),
+/// and for a part a float cannot hold (an overflow to an infinity, or NaN): never sent, the declaration unsupported as
+/// before. The C# `CalcLength`.
+pub fn calc_length(value: &str) -> Option<UiLength> {
+    if !["calc(", "min(", "max(", "clamp("].iter().any(|f| value.starts_with(f)) {
+        return None;
+    }
+    let v = MathParser { text: value, i: 0, depth: 0 }.parse()?;
+    if v.has_number {
+        return None;
+    }
+    let (px, percent) = (v.px as f32, v.percent as f32);
+    (px.is_finite() && percent.is_finite()).then(|| UiLength::Calc(px, percent))
+}
+
+/// A shorthand's values split at its spaces, a function's parentheses kept whole (`0 calc(50% - 10px)` is two values).
+/// The C# `LengthParts`.
+pub fn length_parts(value: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let (mut depth, mut start) = (0i32, 0usize);
+    for (i, b) in value.bytes().enumerate() {
+        match b {
+            b'(' => depth += 1,
+            b')' => depth -= 1,
+            b' ' if depth <= 0 => {
+                if i > start {
+                    parts.push(&value[start..i]);
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if value.len() > start {
+        parts.push(&value[start..]);
+    }
+    parts
 }
 
 pub fn px(value: &str) -> Option<f64> {

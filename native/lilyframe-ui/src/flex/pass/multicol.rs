@@ -339,10 +339,21 @@ fn part_size(content: f64, parts: u32) -> f64 {
 /// lattice and each run's parts. That costs `runs` times about 36 times 17 steps whatever the count; walking the
 /// breaks one by one cost the count (audit of 2026-11-25, A2: 1e9 comparisons for 65 535 columns of 32 768 runs by
 /// scanning, and, through a heap, still 65 535 steps for every container of one run, 2.6e8 for 2 000 of them).
+///
+/// The search goes no higher than the core's coordinates (`MAX_COORDINATE`, 6.4e10 64ths, within `u64`): columns
+/// taller are refused after the pass (`GeometryLimit`) whatever their height, and the 64ths of more no longer fit the
+/// search's integers (Z0, the verifier of 2026-11-25: three blocks 3e17 px high in two columns saturated `u64`, and the
+/// search went on forever; a run past `f32`'s range, 3.4e38, is infinite to `part_size`). So a whole item past them
+/// ends the search at once, and content no column that high can hold gives its tallest run, finite. Content past them
+/// in one column but not in the columns is searched as any (the verification of e7b8b37, R1: two blocks 6e8 px high in
+/// two columns, or an empty block 1e10 high in 65 535, were refused).
 fn distribute_implicit_breaks(runs: &[f64], count: u32, floor: f64) -> Result<f64, FlexError> {
     let tallest = runs.iter().map(|&content| part_size(content, 1)).fold(0.0, f64::max);
+    if !(floor <= crate::layout::MAX_COORDINATE) {
+        return Ok(tallest.max(floor).min(f64::MAX));
+    }
     if runs.len() as u64 >= u64::from(count) || tallest <= floor {
-        return Ok(tallest);
+        return Ok(tallest.min(f64::MAX));
     }
     // The fewest parts of a run no taller than `size` (part sizes only shrink as the parts grow), `count + 1` for none.
     let parts = |content: f64, size: f64| -> u64 {
@@ -373,9 +384,22 @@ fn distribute_implicit_breaks(runs: &[f64], count: u32, floor: f64) -> Result<f6
     if fits(floor) {
         return Ok(floor);
     }
-    // In 64ths: `low` does not fit (it is at most `floor`), `high` does (one part per run).
-    let (mut low, mut high) = ((floor * 64.0).floor().max(0.0) as u64, (tallest * 64.0).ceil() as u64);
-    while low + 1 < high {
+    let ceiling = tallest.min(crate::layout::MAX_COORDINATE);
+    if !fits(ceiling) {
+        return Ok(tallest.min(f64::MAX));
+    }
+    // In 64ths (at most 6.4e10, within `u64`): `low` does not fit (it is at most `floor`), `high` does.
+    let (mut low, mut high) = ((floor * 64.0).floor().max(0.0) as u64, (ceiling * 64.0).ceil() as u64);
+    // Test builds hold the search to its halvings (36 for 6.4e10), so that a test fails instead of running on (the
+    // verification of e7b8b37, R3: the test of Z0 checked its time only once the layout returned).
+    #[cfg(test)]
+    let mut steps = 0u32;
+    while low.saturating_add(1) < high {
+        #[cfg(test)]
+        {
+            steps += 1;
+            assert!(steps <= 64, "distribute_implicit_breaks: {steps} halvings");
+        }
         let middle = low + (high - low) / 2;
         if fits(middle as f64 / 64.0) {
             high = middle;
@@ -1405,12 +1429,12 @@ pub(crate) struct ColumnRows {
 mod tests {
     use super::*;
 
-    /// The painter's tables of the era before (`PreviousEra`, the fragments of boxes among them): when an era ends,
-    /// what the painter reads by the identities of the era before stays readable by them, never by this era's, and
-    /// goes when the next era ends. A batch refused after its layout ended an era leaves the committed boxes with
-    /// identities of the era before.
+    /// The painter's tables of the committed era (`CommittedEra`, the fragments of boxes among them): when an era
+    /// whose layout is committed ends, what the painter reads by its identities stays readable by them, never by a
+    /// later era's; eras whose layouts are all refused end without dropping them (P1: two refused batches in a row lost
+    /// them, when only the era before was kept); they go when a later committed era ends.
     #[test]
-    fn the_era_before_s_painter_tables_are_read_by_its_identities() {
+    fn the_committed_era_s_painter_tables_are_read_by_its_identities() {
         let mut ws = Workspace::default();
         ws.column_rows.push(ColumnRows { children: 4, child_count: 2, start: 0, count: 1 });
         ws.row_boxes.push([0.0, 40.0, 3.0]);
@@ -1431,21 +1455,26 @@ mod tests {
         let fragments: &[FragmentRun] = &[run];
         let rows: &[[f64; 3]] = &[[0.0, 40.0, 3.0]];
         let era = ws.era();
-        for (when, at) in [("this era", era), ("the era before", era)] {
+        ws.note_committed();
+        for (when, at) in [("this era", era), ("one refused era later", era), ("three refused eras later", era)] {
             assert_eq!(ws.column_rows(at, 4, 2), Some(rows), "{when}");
             assert_eq!(ws.column_rows(at, 4, 0), None, "{when}: an empty record");
             assert_eq!(ws.column_lines(at, 7).map(|(_, shifts)| shifts.len()), Some(1), "{when}");
             assert_eq!(ws.box_fragments(at, 9), Some(fragments), "{when}");
-            if when == "this era" {
+            assert_eq!(ws.column_rows(ws.era(), 4, 2), if when == "this era" { Some(rows) } else { None }, "{when}");
+            // Eras whose layouts are refused: nothing committed in them.
+            let times = if when == "this era" { 1 } else { 2 };
+            for _ in 0..times {
                 ws.clear();
-                assert_ne!(ws.era(), era);
             }
+            assert_ne!(ws.era(), era);
         }
-        assert_eq!(ws.column_rows(ws.era(), 4, 2), None, "the new era's");
+        // A later era committed, then ended: the committed tables are its own (empty here).
+        ws.note_committed();
         ws.clear();
-        assert_eq!(ws.column_rows(era, 4, 2), None, "two eras before");
-        assert_eq!(ws.column_lines(era, 7), None, "two eras before");
-        assert_eq!(ws.box_fragments(era, 9), None, "two eras before");
+        assert_eq!(ws.column_rows(era, 4, 2), None, "a later committed era");
+        assert_eq!(ws.column_lines(era, 7), None, "a later committed era");
+        assert_eq!(ws.box_fragments(era, 9), None, "a later committed era");
     }
 
     fn item(top: f64, height: f64) -> ColumnItem {

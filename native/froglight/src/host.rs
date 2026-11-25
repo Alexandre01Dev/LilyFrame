@@ -157,13 +157,27 @@ impl<'a> EngineHost<'a> {
     }
 
     pub fn upload(&mut self, width: u32, height: u32, rgba: &[u8]) -> u32 {
-        if width == 0 || height == 0 || rgba.len() < (width * height * 4) as usize {
+        // (Its size in 64 bits: a product of two u32 overflows silently in release, F4.)
+        let Some(bytes) = (width as usize).checked_mul(height as usize).and_then(|p| p.checked_mul(4)) else { return 0 };
+        if width == 0 || height == 0 || width > i32::MAX as u32 || height > i32::MAX as u32 || rgba.len() < bytes {
             return 0;
         }
         self.texture_bytes += rgba.len();
         // SAFETY: the pixels live through the call.
         unsafe {
             (self.e.texture_create_from_pixels)(rgba.as_ptr(), width as i32, height as i32, 0, GL_RGBA, LINEAR, self.window)
+        }
+    }
+}
+
+/// The last step before the platform's player: `address` checked again (`video::local_file`: an absolute local MP4 or
+/// WebM file, not on a share), then given to `open` as the file it names; nothing else reaches `open`.
+pub fn open_checked<T>(address: &str, open: impl FnOnce(&str) -> Option<T>) -> Option<T> {
+    match lilyframe_host::video::local_file(address) {
+        Ok(file) => open(&file.to_string_lossy()),
+        Err(why) => {
+            eprintln!("video: {address} not opened: {why}");
+            None
         }
     }
 }
@@ -374,6 +388,12 @@ impl Host for EngineHost<'_> {
         (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned())
     }
 
+    fn open_video(&mut self, address: &str, muted: bool, looping: bool, autoplay: bool) -> Option<Box<dyn lilyframe_host::video::VideoPlayer>> {
+        // The view gives a file it checked against its page's folder (`video::playable`); its form, its share and its
+        // container checked again here, the last step before the platform's player (the video audit's E2, M3).
+        open_checked(address, |file| crate::media::open(file, muted, looping, autoplay))
+    }
+
     fn frame_texture(&mut self, node: usize, content: Rect, scale: f32) -> Option<ImageTexture> {
         let mut views = self.webviews.take()?;
         let (e, window) = (self.e, self.window);
@@ -387,5 +407,44 @@ impl Host for EngineHost<'_> {
 
     fn frame_pointer(&mut self, node: usize, pointer: &lilyframe_host::Pointer) -> bool {
         self.webviews.as_mut().is_some_and(|w| w.pointer(node, pointer))
+    }
+}
+
+#[cfg(test)]
+mod open_checked_tests {
+    /// E2's re-check before the player (its mutant survived the audit's counter-check): only a local MP4 or WebM file
+    /// reaches the opener, as the file it names; a URL, a share, a device path, another container never do.
+    #[test]
+    fn only_a_checked_file_reaches_the_player() {
+        let dir = std::env::temp_dir().join(format!("froglight-open-checked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clip = dir.join("clip.mp4");
+        std::fs::write(&clip, b"\0\0\0\x18ftypisom\0\0\x02\0isomiso2").unwrap();
+        std::fs::write(dir.join("riff.mp4"), b"RIFF\0\0\0\x18ftypisomWAVEfmt ").unwrap();
+        let clip = clip.to_string_lossy().into_owned();
+        let mut given = Vec::new();
+        assert!(super::open_checked(&clip, |f| {
+            given.push(f.to_string());
+            Some(())
+        })
+        .is_some());
+        for refused in [
+            "http://127.0.0.1/clip.mp4".to_string(),
+            format!("file:///{}", clip.replace('\\', "/")),
+            r"\\127.0.0.1\D$\clip.mp4".into(),
+            format!(r"\\?\{clip}"),
+            "data:/../clip.mp4".into(),
+            dir.join("riff.mp4").to_string_lossy().into_owned(),
+            dir.join("missing.mp4").to_string_lossy().into_owned(),
+        ] {
+            assert!(super::open_checked(&refused, |f| {
+                given.push(f.to_string());
+                Some(())
+            })
+            .is_none(), "{refused}");
+        }
+        assert_eq!(given.len(), 1, "{given:?}");
+        assert!(given[0].ends_with("clip.mp4"));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
