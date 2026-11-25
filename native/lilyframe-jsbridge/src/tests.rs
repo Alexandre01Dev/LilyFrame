@@ -51,8 +51,21 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
     0
 }
 
+/// The code cache of this test process (src/code_cache.rs): a folder of its own, never the user's.
+fn test_code_cache() -> std::path::PathBuf {
+    static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("lfjs-tests-code-cache-{}", std::process::id()));
+        // SAFETY: set once, before this process's first world (every test makes its worlds through World::new).
+        unsafe { std::env::set_var("LFJS_CODE_CACHE", &dir) };
+        dir
+    })
+    .clone()
+}
+
 impl World {
     fn new() -> World {
+        test_code_cache();
         let mut state = Box::new(HostState::default());
         let user = (&mut *state) as *mut HostState as *mut c_void;
         let js = unsafe { lfjs_new(Some(host), user, 64 << 20, 1 << 20, LFJS_DOM) };
@@ -204,6 +217,34 @@ fn timers_run_on_the_hosts_clock_and_tree_changes_are_recorded() {
     assert!(changes.contains(r#"{"o":"insert","p":3,"b":null,"n":{"i":-"#), "{changes}");
     assert!(changes.contains(r#""t":"li","a":{"class":"new"},"c":[{"i":-"#), "{changes}");
     assert!(changes.contains(r#"{"o":"attr","i":-"#) && changes.contains(r#""n":"data-x","v":"1"}"#), "{changes}");
+}
+
+#[test]
+fn a_big_script_compiled_once_runs_from_the_code_cache_in_the_next_world() {
+    // A script past the cache's threshold: a function per line, their sum.
+    let mut source = String::from("var total = 0;\n");
+    for i in 0..1200 {
+        source.push_str(&format!("function cached{i}(x) {{ return x + {i}; }} total += cached{i}(1);\n"));
+    }
+    source.push_str("String(total)");
+    assert!(source.len() >= crate::code_cache::MIN_SOURCE);
+    let first = World::new();
+    assert_eq!(first.eval(&source), "720600");
+    // (V8 writes its cache some seconds after the compile, or as the world ends; QuickJS as it compiles.)
+    drop(first);
+    let suffix = format!("-{:016x}-{}-s.bin", crate::code_cache::fnv1a(source.as_bytes()), source.len());
+    let written: Vec<_> = std::fs::read_dir(test_code_cache())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(&suffix))
+        .collect();
+    assert_eq!(written.len(), 1, "the script's cache file in {:?}", test_code_cache());
+    let second = World::new();
+    let before = unsafe { lfjs_bytecode_hits(second.js) };
+    assert_eq!(second.eval(&source), "720600");
+    assert_eq!(unsafe { lfjs_bytecode_hits(second.js) }, before + 1, "the second world compiled it again");
+    drop(second);
+    let _ = std::fs::remove_file(written[0].path());
 }
 
 #[test]

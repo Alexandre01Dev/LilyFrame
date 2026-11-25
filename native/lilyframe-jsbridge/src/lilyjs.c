@@ -158,6 +158,43 @@ static void engine_field(uint8_t field[16])
     memcpy(field, version, n < 15 ? n : 15);
 }
 
+/* The envelope of what JS_Eval compiled (a script's function or a module) from `code`, malloc'd and NUL-ended, its
+   length out; NULL when it cannot be written: `why` 1, JS_WriteObject failed (its exception pending); 2, out of memory. */
+static uint8_t *write_envelope(JSContext *ctx, const char *code, size_t length, JSValueConst function, uint32_t flags,
+                               size_t *envelope_length, int *why)
+{
+    int write = JS_WRITE_OBJ_BYTECODE;
+#ifndef LILYJS_BELLARD
+    /* Stripped: no source text; and no debug information but for a module, which needs its name (import.meta finds
+       its module by the name its functions carry). */
+    if (flags & LILYJS_BYTECODE_STRIP)
+        write |= (flags & LILYJS_BYTECODE_MODULE) ? JS_WRITE_OBJ_STRIP_SOURCE : JS_WRITE_OBJ_STRIP_SOURCE | JS_WRITE_OBJ_STRIP_DEBUG;
+#endif
+    size_t size = 0;
+    uint8_t *bytes = JS_WriteObject(ctx, &size, function, write);
+    if (bytes == NULL) {
+        *why = 1;
+        return NULL;
+    }
+    uint8_t *envelope = (uint8_t *)malloc(ENVELOPE_HEADER + size + 1);
+    if (envelope == NULL) {
+        js_free(ctx, bytes);
+        *why = 2;
+        return NULL;
+    }
+    memcpy(envelope, ENVELOPE_MAGIC, 8);
+    put32(envelope + 8, flags & (LILYJS_BYTECODE_MODULE | LILYJS_BYTECODE_STRIP));
+    engine_field(envelope + 12);
+    put64(envelope + 28, fnv1a((const uint8_t *)code, length));
+    put64(envelope + 36, fnv1a(bytes, size));
+    put32(envelope + 44, (uint32_t)size);
+    memcpy(envelope + ENVELOPE_HEADER, bytes, size);
+    envelope[ENVELOPE_HEADER + size] = 0;
+    js_free(ctx, bytes);
+    *envelope_length = ENVELOPE_HEADER + size;
+    return envelope;
+}
+
 /* A site's bytecode as the world keeps it, counted, as functions still to read keep it too (JS_ReadObjectLazy): a copy
    (data), or its file mapped (view: the file's pages, shared and given back by the system, not the world's own). */
 typedef struct payload_block {
@@ -259,6 +296,52 @@ static const struct bytecode *find_bytecode(lilyjs *js, const char *code, size_t
     return NULL;
 }
 
+/* ---- The automatic code cache (src/code_cache.rs, the Rust side: its folder, files and their writing). ---- */
+
+/* A source's cache file: 0 when there is none to use or write (the cache off, a small source), 1 when the file is
+   there, 2 when it is to be written; its UTF-8 path in `path`. */
+int lilyjs_cache_file(const char *code, size_t length, int module, char *path, size_t capacity);
+void lilyjs_cache_store(const char *path, const uint8_t *data, size_t length);
+void lilyjs_cache_forget(const char *path);
+void lilyjs_cache_trace(const char *what, const char *path, size_t bytes);
+
+/* What the cache has for a source the host gave no bytecode of: its file mapped and given to the world
+   (lilyjs_add_bytecode_file, functions read on their first call), its bytecode found. NULL otherwise, `cache` then
+   saying whether the compile is to be written there (2), at `path`. A file this QuickJS refuses is forgotten. */
+static const struct bytecode *from_cache(lilyjs *js, const char *code, size_t length, int module, int *cache, char *path,
+                                         size_t capacity)
+{
+    *cache = lilyjs_cache_file(code, length, module, path, capacity);
+    if (*cache != 1)
+        return NULL;
+    if (lilyjs_add_bytecode_file(js, path) == LILYJS_OK) {
+        const struct bytecode *b = find_bytecode(js, code, length, module);
+        if (b != NULL) {
+            lilyjs_cache_trace("hit", path, b->length);
+            return b;
+        }
+    }
+    lilyjs_cache_trace("refused", path, 0);
+    lilyjs_cache_forget(path);
+    *cache = 2;
+    return NULL;
+}
+
+/* What was just compiled from its source, its envelope written to the cache file (nothing when it cannot be). */
+static void to_cache(JSContext *ctx, const char *code, size_t length, JSValueConst function, int module, const char *path)
+{
+    size_t n = 0;
+    int why = 0;
+    uint8_t *envelope = write_envelope(ctx, code, length, function, module ? LILYJS_BYTECODE_MODULE : 0, &n, &why);
+    if (envelope == NULL) {
+        if (why == 1)
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        return;
+    }
+    lilyjs_cache_store(path, envelope, n);
+    free(envelope);
+}
+
 /* A script by its source, or by its bytecode when the host gave the bytecode of that very source. */
 static JSValue evaluate_in(lilyjs *js, JSContext *ctx, const char *code, size_t length, const char *filename, int module);
 
@@ -271,13 +354,30 @@ static JSValue evaluate(lilyjs *js, const char *code, size_t length, const char 
 static JSValue evaluate_in(lilyjs *js, JSContext *ctx, const char *code, size_t length, const char *filename, int module)
 {
     const struct bytecode *b = find_bytecode(js, code, length, module);
+    char cache_path[1024];
+    int cache = 0;
+    if (b == NULL && !bytecode_marker(code, length))
+        b = from_cache(js, code, length, module, &cache, cache_path, sizeof cache_path);
     if (b != NULL) {
         js->bytecode_hits++;
         return run_payload(ctx, b->payload, b->length, b->flags, b->block);
     }
     if (bytecode_marker(code, length))
         return JS_ThrowReferenceError(ctx, "the bytecode of '%s' was not given", filename ? filename : "<script>");
-    return JS_Eval(ctx, code, length, filename ? filename : "<script>", module ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL);
+    const char *name = filename ? filename : "<script>";
+    int type = module ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL;
+    if (cache != 2)
+        return JS_Eval(ctx, code, length, name, type);
+    /* Compiled, its bytecode written to the cache, then run as a host's bytecode runs (run_payload). */
+    JSValue function = JS_Eval(ctx, code, length, name, type | JS_EVAL_FLAG_COMPILE_ONLY);
+    if (JS_IsException(function))
+        return function;
+    to_cache(ctx, code, length, function, module, cache_path);
+    if (module && JS_ResolveModule(ctx, function) < 0) {
+        JS_FreeValue(ctx, function);
+        return JS_EXCEPTION;
+    }
+    return JS_EvalFunction(ctx, function);
 }
 
 static void set_buffer(char **buffer, size_t *length, const char *text, size_t text_length)
@@ -570,6 +670,10 @@ static JSModuleDef *module_loader(JSContext *ctx, const char *name, void *opaque
         return NULL;
     JSValue module = JS_UNDEFINED;
     const struct bytecode *b = find_bytecode(js, code, length, 1);
+    char cache_path[1024];
+    int cache = 0;
+    if (b == NULL && !bytecode_marker(code, length))
+        b = from_cache(js, code, length, 1, &cache, cache_path, sizeof cache_path);
     if (b != NULL) {
         /* A module is known by its name (QuickJS's cache): the build names a site's module by its path in the site
            (/lib/x.js), a desktop host loads it under its file's path (/C:/site/lib/x.js). The source is the same (its
@@ -590,13 +694,21 @@ static JSModuleDef *module_loader(JSContext *ctx, const char *name, void *opaque
         } else {
             JS_FreeValue(ctx, JS_GetException(ctx));
             module = JS_UNDEFINED;
+            /* (A cache file whose bytecode does not read: written again from the source.) */
+            if (cache == 1) {
+                lilyjs_cache_forget(cache_path);
+                cache = 2;
+            }
         }
     }
     if (JS_IsUndefined(module)) {
-        if (bytecode_marker(code, length))
+        if (bytecode_marker(code, length)) {
             module = JS_ThrowReferenceError(ctx, "the bytecode of the module '%s' was not given", name);
-        else
+        } else {
             module = JS_Eval(ctx, code, length, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+            if (cache == 2 && !JS_IsException(module))
+                to_cache(ctx, code, length, module, 1, cache_path);
+        }
     }
     JS_FreeCString(ctx, code);
     if (JS_IsException(module))
@@ -967,40 +1079,21 @@ LILYJS_API int lilyjs_compile(lilyjs *js, const char *code, size_t length, const
         leave(js);
         return js->interrupted ? LILYJS_INTERRUPTED : LILYJS_EXCEPTION;
     }
-    int write = JS_WRITE_OBJ_BYTECODE;
-#ifndef LILYJS_BELLARD
-    /* Stripped: no source text; and no debug information but for a module, which needs its name (import.meta finds
-       its module by the name its functions carry). */
-    if (flags & LILYJS_BYTECODE_STRIP)
-        write |= (flags & LILYJS_BYTECODE_MODULE) ? JS_WRITE_OBJ_STRIP_SOURCE : JS_WRITE_OBJ_STRIP_SOURCE | JS_WRITE_OBJ_STRIP_DEBUG;
-#endif
-    size_t size = 0;
-    uint8_t *bytes = JS_WriteObject(js->ctx, &size, function, write);
+    size_t envelope_length = 0;
+    int why = 0;
+    uint8_t *envelope = write_envelope(js->ctx, code, length, function, flags, &envelope_length, &why);
     JS_FreeValue(js->ctx, function);
-    if (bytes == NULL) {
-        take_exception(js);
-        leave(js);
-        return LILYJS_EXCEPTION;
-    }
-    uint8_t *envelope = (uint8_t *)malloc(ENVELOPE_HEADER + size + 1);
     if (envelope == NULL) {
-        js_free(js->ctx, bytes);
+        if (why == 1)
+            take_exception(js);
+        else
+            set_buffer(&js->error, &js->error_length, "out of memory", 13);
         leave(js);
-        set_buffer(&js->error, &js->error_length, "out of memory", 13);
         return LILYJS_EXCEPTION;
     }
-    memcpy(envelope, ENVELOPE_MAGIC, 8);
-    put32(envelope + 8, flags & (LILYJS_BYTECODE_MODULE | LILYJS_BYTECODE_STRIP));
-    engine_field(envelope + 12);
-    put64(envelope + 28, fnv1a((const uint8_t *)code, length));
-    put64(envelope + 36, fnv1a(bytes, size));
-    put32(envelope + 44, (uint32_t)size);
-    memcpy(envelope + ENVELOPE_HEADER, bytes, size);
-    envelope[ENVELOPE_HEADER + size] = 0;
-    js_free(js->ctx, bytes);
     free(js->text);
     js->text = (char *)envelope;
-    js->text_length = ENVELOPE_HEADER + size;
+    js->text_length = envelope_length;
     leave(js);
     return LILYJS_OK;
 }

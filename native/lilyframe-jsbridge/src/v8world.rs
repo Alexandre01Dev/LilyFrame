@@ -35,8 +35,28 @@ pub struct World {
     text: Vec<u8>,
     error: Vec<u8>,
     dom: *mut DomWorld,
+    /// What was compiled from its source with no code cache to use: its cache written once the page has run a while
+    /// (with the functions compiled meanwhile), or when the world ends.
+    uncached: Vec<Uncached>,
+    cache_hits: u32,
     isolate: v8::SharedIsolate,
 }
+
+/// A module or script compiled from its source without a code cache, its cache file to write.
+struct Uncached {
+    code: UncachedCode,
+    path: std::path::PathBuf,
+    compiled: Instant,
+}
+
+enum UncachedCode {
+    Module(v8::Global<v8::Module>),
+    Script(v8::Global<v8::UnboundScript>),
+}
+
+/// How long after a compile its code cache is taken: a page's start runs (and V8 compiles) most of what it will need
+/// in its first seconds; the cache then has those functions too, not only the outer ones.
+const CODE_CACHE_AFTER: Duration = Duration::from_secs(8);
 
 /// What callbacks find the world by.
 struct WorldSlot(*mut World);
@@ -366,23 +386,128 @@ fn origin<'s>(scope: &v8::PinScope<'s, '_>, name: &str, module: bool) -> v8::Scr
 /// context; None with an exception pending.
 fn evaluate<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String>, name: &str, module: bool) -> Option<v8::Local<'s, v8::Value>> {
     if !module {
-        let origin = origin(scope, name, false);
-        let script = v8::Script::compile(scope, code, Some(&origin))?;
+        let script = compile_script(scope, code, name)?;
         return script.run(scope);
     }
-    let m = compile_module(scope, code, name)?;
+    let m = compile_module(scope, code, name, None)?;
     m.instantiate_module(scope, resolve_module)?;
     m.evaluate(scope)
 }
 
-fn compile_module<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String>, name: &str) -> Option<v8::Local<'s, v8::Module>> {
+/// This V8's name in the code cache's files (src/code_cache.rs).
+fn engine_tag() -> &'static str {
+    static TAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TAG.get_or_init(|| format!("v8-{}", v8::V8::get_version()))
+}
+
+/// The code cache file of a source (its UTF-8 bytes when the caller has them), None when the cache is off or the source
+/// is too small for one.
+fn cache_file(scope: &v8::PinScope, code: v8::Local<v8::String>, bytes: Option<&[u8]>, module: bool) -> Option<std::path::PathBuf> {
+    // (A string of fewer UTF-16 units than a third of the threshold cannot have its bytes.)
+    if crate::code_cache::dir().is_none() || code.length() * 3 < crate::code_cache::MIN_SOURCE {
+        return None;
+    }
+    match bytes {
+        Some(b) => crate::code_cache::path(engine_tag(), b, module),
+        None => crate::code_cache::path(engine_tag(), code.to_rust_string_lossy(scope).as_bytes(), module),
+    }
+}
+
+/// After a compile through the cache: a refused cache file forgotten, and the code compiled from its source kept for its
+/// cache to be written (`write_code_caches`).
+fn after_compile(scope: &v8::PinScope, path: Option<std::path::PathBuf>, had: Option<usize>, used: bool, code: UncachedCode) {
+    let Some(path) = path else { return };
+    if used {
+        crate::code_cache::trace("hit", &path, had.unwrap_or(0));
+        world(scope).cache_hits += 1;
+        return;
+    }
+    if had.is_some() {
+        crate::code_cache::trace("refused", &path, had.unwrap_or(0));
+        crate::code_cache::forget(&path);
+    } else {
+        crate::code_cache::trace("miss", &path, 0);
+    }
+    world(scope).uncached.push(Uncached { code, path, compiled: Instant::now() });
+}
+
+/// A classic script compiled, from its code cache when it has one V8 takes.
+fn compile_script<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String>, name: &str) -> Option<v8::Local<'s, v8::Script>> {
+    use v8::script_compiler::{CachedData, CompileOptions, NoCacheReason, Source};
+    let origin = origin(scope, name, false);
+    let path = cache_file(scope, code, None, false);
+    let cached = path.as_deref().and_then(crate::code_cache::read);
+    let had = cached.as_ref().map(Vec::len);
+    let (script, used) = match &cached {
+        Some(data) => {
+            let mut source = Source::new_with_cached_data(code, Some(&origin), CachedData::new(data));
+            let s = v8::script_compiler::compile(scope, &mut source, CompileOptions::ConsumeCodeCache, NoCacheReason::NoReason)?;
+            (s, !source.get_cached_data().is_some_and(|c| c.rejected()))
+        }
+        None => {
+            let mut source = Source::new(code, Some(&origin));
+            (v8::script_compiler::compile(scope, &mut source, CompileOptions::NoCompileOptions, NoCacheReason::NoReason)?, false)
+        }
+    };
+    let unbound = v8::Global::new(scope, script.get_unbound_script(scope));
+    after_compile(scope, path, had, used, UncachedCode::Script(unbound));
+    Some(script)
+}
+
+/// A module compiled, from its code cache when it has one V8 takes (`bytes`: its source's, when the caller has them).
+fn compile_module<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String>, name: &str, bytes: Option<&[u8]>) -> Option<v8::Local<'s, v8::Module>> {
+    use v8::script_compiler::{CachedData, CompileOptions, NoCacheReason, Source};
     let origin = origin(scope, name, true);
-    let mut source = v8::script_compiler::Source::new(code, Some(&origin));
-    let m = v8::script_compiler::compile_module(scope, &mut source)?;
+    let path = cache_file(scope, code, bytes, true);
+    let cached = path.as_deref().and_then(crate::code_cache::read);
+    let had = cached.as_ref().map(Vec::len);
+    let (m, used) = match &cached {
+        Some(data) => {
+            let mut source = Source::new_with_cached_data(code, Some(&origin), CachedData::new(data));
+            let m = v8::script_compiler::compile_module2(scope, &mut source, CompileOptions::ConsumeCodeCache, NoCacheReason::NoReason)?;
+            (m, !source.get_cached_data().is_some_and(|c| c.rejected()))
+        }
+        None => {
+            let mut source = Source::new(code, Some(&origin));
+            (v8::script_compiler::compile_module(scope, &mut source)?, false)
+        }
+    };
+    after_compile(scope, path, had, used, UncachedCode::Module(v8::Global::new(scope, m)));
     let w = world(scope);
     w.module_names.insert(m.get_identity_hash().get(), name.to_string());
     w.modules.insert(name.to_string(), v8::Global::new(scope, m));
     Some(m)
+}
+
+/// Writes the code caches of what was compiled from its source `CODE_CACHE_AFTER` ago (all of them with `all`, and
+/// then before returning: the world ends), each on a thread of its own otherwise (the page goes on).
+fn write_code_caches(scope: &v8::PinScope, all: bool) {
+    let w = world(scope);
+    if w.uncached.is_empty() {
+        return;
+    }
+    let now = Instant::now();
+    let due: Vec<Uncached>;
+    (due, w.uncached) = std::mem::take(&mut w.uncached).into_iter().partition(|u| all || now.duration_since(u.compiled) >= CODE_CACHE_AFTER);
+    for u in due {
+        let data = match &u.code {
+            UncachedCode::Module(m) => v8::Local::new(scope, m).get_unbound_module_script(scope).create_code_cache(),
+            UncachedCode::Script(s) => v8::Local::new(scope, s).create_code_cache(),
+        };
+        let Some(data) = data else { continue };
+        let bytes = data.to_vec();
+        let path = u.path;
+        let write = move || {
+            if crate::code_cache::write(&path, &bytes) {
+                crate::code_cache::trace("written", &path, bytes.len());
+            }
+        };
+        if all {
+            write();
+        } else {
+            std::thread::spawn(write);
+        }
+    }
 }
 
 /// A specifier as a module's name: the DOM's __lily_resolve(specifier, base) (its import map, URLs); without it, a
@@ -446,7 +571,7 @@ fn load_module<'s>(scope: &mut v8::PinScope<'s, '_>, name: &str) -> Option<v8::L
         return None;
     };
     let code = utf8(scope, source.as_bytes());
-    compile_module(scope, code, name)
+    compile_module(scope, code, name, Some(source.as_bytes()))
 }
 
 fn throw_reference_error(scope: &v8::PinScope, message: &str) {
@@ -990,6 +1115,8 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
         text: vec![0],
         error: vec![0],
         dom: std::ptr::null_mut(),
+        uncached: Vec::new(),
+        cache_hits: 0,
         isolate: shared,
     }));
     let world = unsafe { &mut *w };
@@ -1012,6 +1139,13 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
 pub unsafe fn lilyjs_free(js: *mut Lfjs) {
     if js.is_null() {
         return;
+    }
+    // The code caches not written yet: now, before the world goes.
+    if !unsafe { &*(js as *mut World) }.uncached.is_empty() {
+        entry(js, |_, tc| {
+            write_code_caches(tc, true);
+            LFJS_OK
+        });
     }
     let w = unsafe { Box::from_raw(js as *mut World) };
     let dom = w.dom;
@@ -1036,7 +1170,12 @@ fn entry(js: *mut Lfjs, f: impl FnOnce(&mut World, &mut v8::PinnedRef<'_, v8::Tr
         let scope = &mut v8::ContextScope::new(hs, context);
         v8::tc_scope!(let tc, scope);
         let w = world(tc);
-        f(w, tc)
+        let status = f(w, tc);
+        // (The host's own entry, not one made from inside it: the code caches due written.)
+        if world(tc).depth == 1 {
+            write_code_caches(tc, false);
+        }
+        status
     };
     let w = unsafe { &mut *(js as *mut World) };
     if leave(w) && status != LFJS_OK {
@@ -1159,8 +1298,9 @@ pub unsafe fn lilyjs_run_bytecode(_js: *mut Lfjs, _data: *const u8, _length: usi
     LFJS_BAD_BYTECODE
 }
 
-pub unsafe fn lilyjs_bytecode_hits(_js: *mut Lfjs) -> u32 {
-    0
+/// The scripts and modules compiled from their code cache (V8's counterpart of QuickJS's bytecode run).
+pub unsafe fn lilyjs_bytecode_hits(js: *mut Lfjs) -> u32 {
+    unsafe { (*(js as *mut World)).cache_hits }
 }
 
 pub unsafe fn lilyjs_set_dom_bytecode(_js: *mut Lfjs, _data: *const u8, _length: usize) {}

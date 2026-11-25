@@ -3,6 +3,7 @@
 //! the `lfjs_` names and installs the DOM, so any host (FrogEngine's C# host, FrogLight without .NET, a C program) loads
 //! one library. See `include/lilyframe_jsbridge.h` for the protocol.
 
+pub mod code_cache;
 pub mod dom;
 
 use std::ffi::{c_char, c_int, c_void};
