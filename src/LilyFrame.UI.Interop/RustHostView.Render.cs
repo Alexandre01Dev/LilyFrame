@@ -14,6 +14,8 @@ public sealed unsafe partial class RustHostView
     private delegate* unmanaged[Cdecl]<IntPtr, HostTable*, float, float, float, float, float, LfhFrame*, LfhStatus> _render;
     private delegate* unmanaged[Cdecl]<IntPtr, HostTable*, LfhEvent*, uint, byte*, LfhStatus> _events;
     private delegate* unmanaged[Cdecl]<IntPtr, LfhStatus> _forgetGlyphs;
+    private delegate* unmanaged[Cdecl]<IntPtr, float> _scrollY;
+    private delegate* unmanaged[Cdecl]<IntPtr, float, void> _setScrollY;
     private ILfhHost? _hostCalls;
     private GCHandle _self;
 
@@ -22,6 +24,8 @@ public sealed unsafe partial class RustHostView
         _render = (delegate* unmanaged[Cdecl]<IntPtr, HostTable*, float, float, float, float, float, LfhFrame*, LfhStatus>)Export("lfh_view_render");
         _events = (delegate* unmanaged[Cdecl]<IntPtr, HostTable*, LfhEvent*, uint, byte*, LfhStatus>)Export("lfh_view_events");
         _forgetGlyphs = (delegate* unmanaged[Cdecl]<IntPtr, LfhStatus>)Export("lfh_view_forget_glyphs");
+        _scrollY = (delegate* unmanaged[Cdecl]<IntPtr, float>)Export("lfh_view_scroll_y");
+        _setScrollY = (delegate* unmanaged[Cdecl]<IntPtr, float, void>)Export("lfh_view_set_scroll_y");
     }
 
     /// <summary>The engine calls the library asks for (glyphs, textures, the clipboard, colour pages), from now on.</summary>
@@ -88,6 +92,13 @@ public sealed unsafe partial class RustHostView
         {
             return _events(view, host, e, (uint)events.Length, taken.IsEmpty ? null : t);
         }
+    }
+
+    /// <summary>How far the page is scrolled down (CSS pixels); set, within its height at the next frame.</summary>
+    public float ScrollY
+    {
+        get => _scrollY(Live);
+        set => _setScrollY(Live, float.IsFinite(value) ? Math.Max(0, value) : 0);
     }
 
     /// <summary>The glyphs the library keeps of the host's forgotten (the host's atlas changed); asked again as drawn.</summary>

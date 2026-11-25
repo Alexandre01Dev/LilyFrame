@@ -49,6 +49,9 @@ public unsafe struct LfhFilterOp
     public LfhFilterKind Kind;
     /// <summary>A <see cref="LfhFilterKind.Matrix"/>'s twelve values.</summary>
     public fixed float Matrix[12];
+
+    /// <summary>The matrix's value at <paramref name="index"/> (0 to 11, row by row), for callers without unsafe code.</summary>
+    public float MatrixAt(int index) => (uint)index < 12 ? Matrix[index] : 0;
     /// <summary>A blur's or a shadow's standard deviation, in CSS pixels.</summary>
     public float Sigma;
     /// <summary>A shadow's horizontal offset, in CSS pixels.</summary>
