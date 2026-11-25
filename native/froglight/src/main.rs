@@ -11,8 +11,8 @@
 //!             [--edit name=text] [--type text] [--stats] [--project <folder>]
 //!   froglight --diff a.bmp b.png [--diff-out d.bmp] [--rows y0,y1]
 
-#[cfg(all(windows, target_arch = "x86_64"))]
 mod batch;
+#[cfg(all(windows, target_arch = "x86_64"))]
 mod cpuprof;
 mod diff;
 mod engine;

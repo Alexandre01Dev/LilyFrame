@@ -321,6 +321,9 @@ pub struct View {
     /// The page's `<video>` nodes, and what the view keeps of each (its player, its picture).
     media_nodes: Vec<usize>,
     videos: HashMap<usize, crate::video::Video>,
+    /// Videos let go while the host was not at hand (their nodes went in `rebase`): their textures given back at the
+    /// next frame.
+    retired_videos: Vec<crate::video::Video>,
     /// The right end of each line of the blocks that ellipsize (text-overflow), by block and baseline: their text runs'
     /// furthest right edge in this frame's commands.
     ellipsis_lines: HashMap<(usize, u32), f32>,
@@ -695,6 +698,7 @@ impl View {
             shadow_textures: crate::shadow::Cache::default(),
             media_nodes,
             videos: HashMap::new(),
+            retired_videos: Vec::new(),
             ellipsis_lines: HashMap::new(),
             box_drag: None,
             keys_scroll_from: None,
@@ -1632,7 +1636,16 @@ impl View {
                 new_place.insert(*o, p);
             }
         }
-        self.videos = std::mem::take(&mut self.videos).into_iter().filter_map(|(o, v)| new_place.get(&o).map(|&p| (p, v))).collect();
+        let mut kept = HashMap::new();
+        for (o, v) in std::mem::take(&mut self.videos) {
+            match new_place.get(&o) {
+                Some(&p) => {
+                    kept.insert(p, v);
+                }
+                None => self.retired_videos.push(v),
+            }
+        }
+        self.videos = kept;
         // How the kept nodes sent again were drawn (their colours, transformation, lengths, font, group opacity): what
         // they move from over their transitions once restyled (as `adopted` does for a page compiled again).
         let drawn: HashMap<usize, (crate::motion::Values, Option<f64>)> = change
@@ -2526,6 +2539,26 @@ impl View {
     /// Opens what is to play, takes each video's new picture, sizes a video by its metadata; before the page is laid out
     /// (the C# `UpdateMedia`).
     fn update_videos(&mut self, host: &mut dyn Host) {
+        // Videos whose node went: their textures given back.
+        for v in std::mem::take(&mut self.retired_videos) {
+            v.forget(host);
+        }
+        // A video whose node is no longer a video, or whose address changed, is let go (F7: its player played on).
+        let gone: Vec<usize> = self
+            .videos
+            .iter()
+            .filter(|(n, v)| self.page.nodes.get(**n).and_then(|node| node.media.as_deref()).is_none_or(|m| m.address != v.address))
+            .map(|(n, _)| *n)
+            .collect();
+        for n in gone {
+            if let Some(v) = self.videos.remove(&n) {
+                v.forget(host);
+            }
+        }
+        // The folder a video may play from: the site's, or the bundle's (`frame_site`); none, none plays.
+        let root = self.frame_site.as_ref().map(|s| s.root.clone());
+        let mut players = self.videos.values().filter(|v| v.playing()).count();
+        let mut bytes: u64 = self.videos.values().filter(|v| v.playing()).map(crate::video::Video::picture_bytes).sum();
         for i in 0..self.media_nodes.len() {
             let n = self.media_nodes[i];
             let Some(media) = self.page.nodes.get(n).and_then(|node| node.media.as_deref()) else { continue };
@@ -2533,11 +2566,38 @@ impl View {
                 continue;
             }
             if !self.videos.contains_key(&n) {
-                let player = host.open_video(&media.address, media.muted, media.looping, media.autoplay);
-                self.videos.insert(n, crate::video::Video::new(player, n));
+                // A player for as many videos as the view may hold, near the view only (E3).
+                if players >= crate::video::MAX_PLAYERS || !self.near_view(n, crate::video::OPEN_DISTANCE) {
+                    continue;
+                }
+                let player = match root.as_deref().map(|r| crate::video::playable(&media.address, r)) {
+                    Some(Ok(file)) => host.open_video(&file.to_string_lossy(), media.muted, media.looping, media.autoplay),
+                    Some(Err(why)) => {
+                        eprintln!("video: {} not played: {why}", media.address);
+                        None
+                    }
+                    None => None,
+                };
+                players += player.is_some() as usize;
+                self.videos.insert(n, crate::video::Video::new(player, &media.address));
             }
             let Some(video) = self.videos.get_mut(&n) else { continue };
+            if video.stalled() {
+                eprintln!("video: {} gave nothing in the time waited: let go", media.address);
+                video.close();
+                players -= 1;
+                continue;
+            }
             if let Some(size) = video.metadata() {
+                // Its pictures within the view's budget, or it is let go.
+                let more = u64::from(size.0) * u64::from(size.1) * 4;
+                if bytes + more > crate::video::PICTURE_BUDGET {
+                    eprintln!("video: {} not played: its pictures would take the view past {} MB", media.address, crate::video::PICTURE_BUDGET >> 20);
+                    video.close();
+                    players -= 1;
+                    continue;
+                }
+                bytes += more;
                 let media = media.clone();
                 let fields = crate::video::size_by_metadata(&mut self.page.nodes[n].style, &media, size);
                 if fields != 0 {
@@ -2549,6 +2609,16 @@ impl View {
                 self.page.nodes[n].image = None;
             }
         }
+    }
+
+    /// Whether node `n`'s box is within `distance` of the view (above, below or beside it); a node not laid out yet is.
+    fn near_view(&self, n: usize, distance: f32) -> bool {
+        let Some(b) = self.doc.box_of(n) else { return true };
+        let v = self.bounds;
+        let (x, y) = (v.x + b.x as f32, v.y + b.y as f32 + self.shift(Some(n)));
+        let (w, h) = (b.width as f32, b.height as f32);
+        let away = (v.y - (y + h)).max(y - (v.y + v.h)).max((v.x - (x + w)).max(x - (v.x + v.w)));
+        away <= distance
     }
 
     /// A video's picture and controls in its content box (its border and padding in pixels left out, as the C#

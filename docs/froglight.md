@@ -63,6 +63,17 @@ Without them it draws on OpenGL. `--renderer opengl` and `--memory-profile off` 
 The options are LilyFrameDesktop's, so that one capture command runs on both hosts:
 
 - **Scripts**: the page's scripts run through the JS bridge (below); `--scripts off` shows the page as compiled.
+- **Video**: `<video>` plays through Media Foundation's Media Engine (`media.rs`, the GPU's decoder with a fallback
+  on the CPU), drawn by `lilyframe-host`'s `video` with Edge's controls at rest. What it plays is a file of its page's
+  folder only (`video::playable`, the video audit of 2026-11-25): an absolute local path, links resolved, inside the
+  site's or the bundle's folder up to a separator, an MP4 or a WebM file by its first bytes and its extension; never a
+  `data:` URL, a web address, a `file:` URL, a share or a device path, which the engine would open itself (any file of
+  the drive, the network outside the host's policy, SMB and the user's NTLM hash). The compilers resolve a video's
+  `src` and `<source>`s as files of the site only, and FrogLight checks the file again before the engine. A view plays
+  16 videos at most, 256 MB of pictures, near the window only (1250 px, as a lazy iframe); a video autoplays only
+  muted (Chromium's policy without the user's gesture); one whose address changes, whose node goes or that gives
+  nothing in the time waited is let go, its texture given back. COM's multithreaded apartment is a thread of its own:
+  the window's thread enters none.
 - **Images**: `--images displayed` uploads a raster no larger than it is drawn (box-filtered down): far less texture
   memory for photos shown smaller than they are, pixels that differ slightly from the GPU's own minification (off by
   default).
@@ -783,7 +794,10 @@ The difference left is the text's rasterization.
 
 ## Not yet (FrogLight debt)
 
-- **Video**: `<video>`, its controls and menu.
+- **Video**: the pointer and keys on its controls, their fading, the menu, full screen; one D3D11 device and a
+  Media Foundation thread of their own for all videos (each has its own device, made on the window's thread); the
+  streams' codecs checked before playing (H.264, VP9, AV1; AAC, Opus), and decoding out of the process; a video from the
+  network through the host's network layer (`SetSourceFromByteStream`).
 - **Smaller C# features**: middle-click autoscroll, macOS look-up, cursor `url()` images (the keyword shows instead).
 - **Work still done by the build tool**: decoding raster images (PNG and JPEG): a page compiled in the process shows
   its SVG images (`svg::render`) but none of its raster ones yet.

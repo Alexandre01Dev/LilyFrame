@@ -8,14 +8,15 @@ use lilyframe_host::scrollbar::Textures;
 use lilyframe_host::video::VideoPlayer;
 use lilyframe_host::view::{Glyph, Host, ImageTexture, ViewOptions};
 
-/// A player of a 640 by 360 video of 12.5 s, paused at its start, whose picture comes at the second frame.
+/// A player of a 640 by 360 video (or `size`) of 12.5 s, paused at its start, whose picture comes at the second frame.
 struct FakePlayer {
     asked: u32,
+    size: (u32, u32),
 }
 
 impl VideoPlayer for FakePlayer {
     fn video_size(&self) -> Option<(u32, u32)> {
-        Some((640, 360))
+        Some(self.size)
     }
     fn duration(&self) -> f64 {
         12.5
@@ -50,6 +51,9 @@ impl VideoPlayer for FakePlayer {
 struct FakeHost {
     textures: Vec<String>,
     opened: Vec<String>,
+    forgotten: Vec<String>,
+    /// The players' size (640 by 360 when none).
+    size: Option<(u32, u32)>,
 }
 
 impl Textures for FakeHost {
@@ -60,6 +64,9 @@ impl Textures for FakeHost {
         make();
         self.textures.push(key.to_string());
         100 + self.textures.len() as u32 - 1
+    }
+    fn forget_texture(&mut self, key: &str) {
+        self.forgotten.push(key.to_string());
     }
 }
 
@@ -85,7 +92,38 @@ impl Host for FakeHost {
     }
     fn open_video(&mut self, address: &str, _: bool, _: bool, _: bool) -> Option<Box<dyn VideoPlayer>> {
         self.opened.push(address.to_string());
-        Some(Box::new(FakePlayer { asked: 0 }))
+        Some(Box::new(FakePlayer { asked: 0, size: self.size.unwrap_or((640, 360)) }))
+    }
+}
+
+/// An MP4 file's first bytes (its `ftyp` box): what the gate's sniffing looks for.
+const MP4: &[u8] = b"\0\0\0\x18ftypisom\0\0\x02\0isomiso2";
+
+fn fonts() -> bool {
+    std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists()
+}
+
+fn site(name: &str, page: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-video-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), page).unwrap();
+    std::fs::write(dir.join("clip.mp4"), MP4).unwrap();
+    dir
+}
+
+/// The site's page, its folder the one its videos play from (as FrogLight's `frame_site`).
+fn open(dir: &std::path::Path, w: f64, h: f64) -> lilyframe_host::Opened {
+    let folder = dir.to_string_lossy().into_owned();
+    let mut opened = lilyframe_host::open_site(&folder, "index.html", w, h, Some(ViewOptions::default())).unwrap();
+    opened.view.frame_site = Some(lilyframe_host::frames::FrameSite { root: folder.clone(), directory: folder });
+    opened
+}
+
+fn frames(opened: &mut lilyframe_host::Opened, host: &mut FakeHost, n: usize) {
+    for _ in 0..n {
+        let mut list = DrawList::new();
+        opened.view.frame(host, &mut list, Rect::new(0.0, 0.0, 1000.0, 800.0), 1.0).expect("a frame");
     }
 }
 
@@ -105,7 +143,8 @@ fn a_video_is_sized_by_its_metadata_and_drawn_with_its_controls() {
         "<!doctype html><html><body style='margin:0'><video id=v src=clip.mp4 controls></video><p id=after>after</p></body></html>",
     )
     .unwrap();
-    let mut opened = lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 1000.0, 800.0, Some(ViewOptions::default())).unwrap();
+    std::fs::write(dir.join("clip.mp4"), MP4).unwrap();
+    let mut opened = open(&dir, 1000.0, 800.0);
     let mut host = FakeHost::default();
     let bounds = Rect::new(0.0, 0.0, 1000.0, 800.0);
     let mut list = DrawList::new();
@@ -133,5 +172,136 @@ fn a_video_is_sized_by_its_metadata_and_drawn_with_its_controls() {
     assert_eq!(icons, 4, "play, volume, full screen, menu: {:?}", host.textures);
     let glyphs = list.items.iter().filter(|i| i.kind == ItemKind::Glyph && i.rgba == 0xFFFF_FFFF).count();
     assert_eq!(glyphs, "0:00/0:12".len(), "the time, its spaces drawn as none");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The video audit's E1, E2, M1, M3 through a page: only a file of its own site, an MP4 or a WebM, reaches the host's
+/// player; data: URLs (any case, in `src` or a `<source>`), web addresses, shares, a sibling folder whose name starts
+/// as the site's, another container never do.
+#[test]
+fn a_page_plays_only_a_file_of_its_site() {
+    if !fonts() {
+        return;
+    }
+    let name = format!("lilyframe-host-video-gate-{}", std::process::id());
+    let page = format!(
+        "<!doctype html><html><body>\
+         <video src='data:/../../../../../Windows/x.mp4'></video>\
+         <video src='DATA:x/../clip.mp4'></video>\
+         <video><source src='data:/../clip.mp4'></video>\
+         <video src='../{name}-secret/clip.mp4'></video>\
+         <video src='http://127.0.0.1:9/clip.mp4'></video>\
+         <video src='//127.0.0.1/D$/clip.mp4'></video>\
+         <video src='file:///C:/Windows/clip.mp4'></video>\
+         <video src='avi.mp4'></video>\
+         <video src='page.mp4'></video>\
+         <video><source src='clip.mp4'></video>\
+         </body></html>"
+    );
+    let dir = site("gate", &page);
+    let sibling = dir.parent().unwrap().join(format!("{name}-secret"));
+    std::fs::create_dir_all(&sibling).unwrap();
+    std::fs::write(sibling.join("clip.mp4"), MP4).unwrap();
+    std::fs::write(dir.join("avi.mp4"), b"RIFF\x10\0\0\0AVI LIST").unwrap();
+    std::fs::write(dir.join("page.mp4"), b"<!doctype html>").unwrap();
+    let mut opened = open(&dir, 1000.0, 800.0);
+    let mut host = FakeHost::default();
+    frames(&mut opened, &mut host, 3);
+    assert_eq!(host.opened.len(), 1, "{:?}", host.opened);
+    assert!(host.opened[0].ends_with("clip.mp4") && !host.opened[0].contains("secret"), "{:?}", host.opened);
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::remove_dir_all(&sibling).ok();
+}
+
+/// E2 through a bundle's MEDIA (read as it is written): a share, the network, a file: URL, a file outside the bundle's
+/// folder never reach the host's player; one of its folder does.
+#[test]
+fn a_forged_bundles_media_never_reaches_the_player() {
+    if !fonts() {
+        return;
+    }
+    let dir = site("forged", "<!doctype html><html><body><video id=v src=clip.mp4></video></body></html>");
+    let mut opened = open(&dir, 1000.0, 800.0);
+    let n = opened.view.page.nodes.iter().position(|n| n.name.as_deref() == Some("v")).expect("the video's node");
+    let outside = std::env::temp_dir().join(format!("lilyframe-host-video-outside-{}.mp4", std::process::id()));
+    std::fs::write(&outside, MP4).unwrap();
+    let mut host = FakeHost::default();
+    for forged in [
+        "file://127.0.0.1/D$/clip.mp4".to_string(),
+        r"\\127.0.0.1\D$\clip.mp4".into(),
+        "http://127.0.0.1:9/clip.mp4".into(),
+        "https://example.com/clip.mp4".into(),
+        format!("file:///{}", dir.join("clip.mp4").to_string_lossy().replace('\\', "/")),
+        outside.to_string_lossy().into_owned(),
+    ] {
+        opened.view.page.nodes[n].media.as_mut().unwrap().address = forged.clone();
+        frames(&mut opened, &mut host, 2);
+        assert!(host.opened.is_empty(), "{forged}: {:?}", host.opened);
+    }
+    // The address changed back to a file of the folder: that one plays.
+    opened.view.page.nodes[n].media.as_mut().unwrap().address = dir.join("clip.mp4").to_string_lossy().into_owned();
+    frames(&mut opened, &mut host, 2);
+    assert_eq!(host.opened.len(), 1);
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::remove_file(&outside).ok();
+}
+
+/// E3: a page of a thousand videos opens no more players than the view may hold, near the view only.
+#[test]
+fn a_thousand_videos_open_at_most_sixteen_players() {
+    if !fonts() {
+        return;
+    }
+    let page = format!("<!doctype html><html><body style='margin:0'>{}</body></html>", "<video src=clip.mp4 width=40 height=30></video>".repeat(1000));
+    let dir = site("thousand", &page);
+    let mut opened = open(&dir, 1000.0, 800.0);
+    let mut host = FakeHost::default();
+    frames(&mut opened, &mut host, 4);
+    assert!(!host.opened.is_empty() && host.opened.len() <= lilyframe_host::video::MAX_PLAYERS, "{} players", host.opened.len());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// E3: the videos' pictures within the view's budget: a third 8K video is let go.
+#[test]
+fn the_videos_pictures_stay_within_the_views_budget() {
+    if !fonts() {
+        return;
+    }
+    let page = "<!doctype html><html><body style='margin:0'><video src=clip.mp4 width=40 height=30></video><video src=clip.mp4 width=40 height=30></video><video src=clip.mp4 width=40 height=30></video></body></html>";
+    let dir = site("budget", page);
+    let mut opened = open(&dir, 1000.0, 800.0);
+    let mut host = FakeHost { size: Some((8192, 4096)), ..FakeHost::default() };
+    frames(&mut opened, &mut host, 3);
+    assert_eq!(host.opened.len(), 3, "each opened");
+    let pictures = host.textures.iter().filter(|k| k.starts_with("video:")).count();
+    assert_eq!(pictures, 2, "two 128 MB pictures in 256 MB, the third let go: {:?}", host.textures);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// M2, F7: a video whose address changes, or whose node stops being a video, is let go and its texture given back;
+/// the new one has a key of its own.
+#[test]
+fn a_video_let_go_gives_its_texture_back() {
+    if !fonts() {
+        return;
+    }
+    let dir = site("forget", "<!doctype html><html><body><video id=v src=clip.mp4></video></body></html>");
+    std::fs::write(dir.join("other.mp4"), MP4).unwrap();
+    let mut opened = open(&dir, 1000.0, 800.0);
+    let n = opened.view.page.nodes.iter().position(|n| n.name.as_deref() == Some("v")).expect("the video's node");
+    let mut host = FakeHost::default();
+    frames(&mut opened, &mut host, 3);
+    let first: Vec<String> = host.textures.iter().filter(|k| k.starts_with("video:")).cloned().collect();
+    assert_eq!(first.len(), 1);
+    opened.view.page.nodes[n].media.as_mut().unwrap().address = dir.join("other.mp4").to_string_lossy().into_owned();
+    frames(&mut opened, &mut host, 3);
+    assert_eq!(host.forgotten, first, "the first video's texture given back");
+    assert_eq!(host.opened.len(), 2);
+    let keys: Vec<&String> = host.textures.iter().filter(|k| k.starts_with("video:")).collect();
+    assert_eq!(keys.len(), 2);
+    assert_ne!(keys[0], keys[1], "a key of its own");
+    opened.view.page.nodes[n].media = None;
+    frames(&mut opened, &mut host, 2);
+    assert_eq!(host.forgotten.len(), 2, "no longer a video: let go too");
     std::fs::remove_dir_all(&dir).ok();
 }

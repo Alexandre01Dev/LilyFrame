@@ -78,22 +78,25 @@ pub fn open(_: &str, _: bool, _: bool, _: bool) -> Option<Box<dyn VideoPlayer>> 
     None
 }
 
-/// The address as the Media Engine takes it: a web address as it is, a file as its `file:` URL (as .NET's
-/// `Uri.AbsoluteUri` writes it: forward slashes, spaces, `%`, `#` and what is not ASCII percent-encoded).
-pub fn url_of(address: &str) -> String {
-    if address.starts_with("http://") || address.starts_with("https://") || address.starts_with("file:") {
-        return address.to_string();
+/// The address as the Media Engine takes it: a local file's `file:` URL (as .NET's `Uri.AbsoluteUri` writes it:
+/// forward slashes, spaces, `%`, `#` and what is not ASCII percent-encoded); None for anything else (a web address,
+/// a URL, a share: the video audit's E2, the engine would open them itself, outside the host's policy).
+pub fn url_of(address: &str) -> Option<String> {
+    let b = address.as_bytes();
+    let drive = b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/') && !address[2..].contains(':');
+    if !drive {
+        return None;
     }
     let path = address.replace('\\', "/");
     let mut out = String::from("file:///");
-    for b in path.trim_start_matches('/').bytes() {
+    for b in path.bytes() {
         match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b':' | b'.' | b'-' | b'_' | b'~' | b'!' | b'$' | b'&' | b'\''
             | b'(' | b')' | b'*' | b'+' | b',' | b';' | b'=' | b'@' => out.push(b as char),
             _ => out.push_str(&format!("%{b:02X}")),
         }
     }
-    out
+    Some(out)
 }
 
 #[cfg(windows)]
@@ -190,6 +193,8 @@ mod windows {
         /// # Safety
         /// The pointer is a live COM object whose table has that method with the signature `F`.
         unsafe fn method<F: Copy>(&self, index: usize) -> F {
+            // A function pointer, as the table's entries are (F3).
+            const { assert!(size_of::<F>() == size_of::<Ptr>()) };
             // SAFETY: the caller's guarantee; a COM object starts with its table's address.
             unsafe {
                 let table = *(self.0 as *const *const Ptr);
@@ -385,12 +390,28 @@ mod windows {
             type FreeString = unsafe extern "system" fn(*mut u16);
             static STARTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
             let started = *STARTED.get_or_init(|| {
-                // SAFETY: COM on this thread (any apartment: a thread already in one keeps it), then Media Foundation.
-                unsafe {
-                    if let Some(init) = proc("ole32.dll", c"CoInitializeEx") {
-                        let init: CoInit = std::mem::transmute(init);
-                        init(std::ptr::null_mut(), 0); // COINIT_MULTITHREADED
+                // COM's multithreaded apartment held by a thread of its own, parked for the process (F1): the window's
+                // thread stays in no apartment (free to enter a single-threaded one later, for a file dialog or a drag)
+                // and is in the MTA implicitly for the engine's calls. Then Media Foundation.
+                let (tx, rx) = std::sync::mpsc::channel::<Hresult>();
+                let keeper = std::thread::Builder::new().name("froglight-com-mta".into()).spawn(move || {
+                    // SAFETY: COM on this thread, which never leaves it.
+                    let hr = unsafe {
+                        match proc("ole32.dll", c"CoInitializeEx") {
+                            Some(init) => std::mem::transmute::<Ptr, CoInit>(init)(std::ptr::null_mut(), 0), // COINIT_MULTITHREADED
+                            None => -1,
+                        }
+                    };
+                    let _ = tx.send(hr);
+                    loop {
+                        std::thread::park();
                     }
+                });
+                if keeper.is_err() || !rx.recv().is_ok_and(|hr| hr >= 0) {
+                    return false;
+                }
+                // SAFETY: Media Foundation started once for the process.
+                unsafe {
                     let Some(startup) = proc("mfplat.dll", c"MFStartup") else { return false };
                     let startup: Startup = std::mem::transmute(startup);
                     startup(0x0002_0070, 0) >= 0
@@ -411,8 +432,10 @@ mod windows {
                 let set_u32: unsafe extern "system" fn(Ptr, *const Guid, u32) -> Hresult = attributes.method(21);
                 // The GPU, when it can: the engine decodes with its video device.
                 let d3d = if hardware { D3d::create() } else { None };
-                if let Some(d3d) = &d3d {
-                    set_unknown(attributes.0, &MF_MEDIA_ENGINE_DXGI_MANAGER, d3d.manager.0);
+                if let Some(d3d) = &d3d
+                    && set_unknown(attributes.0, &MF_MEDIA_ENGINE_DXGI_MANAGER, d3d.manager.0) < 0
+                {
+                    return None;
                 }
                 let notify = Box::into_raw(Box::new(Notify {
                     table: &NOTIFY_TABLE,
@@ -420,9 +443,13 @@ mod windows {
                     version: AtomicU32::new(0),
                     error: AtomicU32::new(0),
                 }));
-                set_unknown(attributes.0, &MF_MEDIA_ENGINE_CALLBACK, notify.cast());
                 // Frame-server mode: pictures handed over on request, in 32-bit BGRA (DXGI_FORMAT_B8G8R8A8_UNORM).
-                set_u32(attributes.0, &MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, 87);
+                if set_unknown(attributes.0, &MF_MEDIA_ENGINE_CALLBACK, notify.cast()) < 0
+                    || set_u32(attributes.0, &MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, 87) < 0
+                {
+                    notify_release(notify);
+                    return None;
+                }
                 let co_create: Option<CoCreate> = proc("ole32.dll", c"CoCreateInstance").map(|f| std::mem::transmute(f));
                 let mut factory: Ptr = std::ptr::null_mut();
                 let made = co_create.is_some_and(|create| {
@@ -440,17 +467,24 @@ mod windows {
                     return None;
                 }
                 let video = MediaEngineVideo { engine: Com(engine), notify, d3d, target: None, wic: None, bitmap: None };
-                let set_bool = |index: usize, v: bool| {
+                let set_bool = |index: usize, v: bool| -> bool {
                     let f: unsafe extern "system" fn(Ptr, i32) -> Hresult = video.engine.method(index);
-                    f(video.engine.0, v as i32);
+                    f(video.engine.0, v as i32) >= 0
                 };
-                set_bool(Self::SET_MUTED, muted);
+                // F2: a page that asked for no sound gets none (no player when the engine cannot say so), and a video
+                // plays by itself only muted, as Chromium's autoplay policy lets a page without the user's gesture.
+                if !set_bool(Self::SET_MUTED, muted) && muted {
+                    return None;
+                }
                 set_bool(Self::SET_LOOP, looping);
-                set_bool(Self::SET_AUTO_PLAY, autoplay);
-                let url: Vec<u16> = super::url_of(address).encode_utf16().chain(Some(0)).collect();
+                set_bool(Self::SET_AUTO_PLAY, autoplay && muted);
+                let url: Vec<u16> = super::url_of(address)?.encode_utf16().chain(Some(0)).collect();
                 let alloc: AllocString = std::mem::transmute(proc("oleaut32.dll", c"SysAllocString")?);
                 let free: FreeString = std::mem::transmute(proc("oleaut32.dll", c"SysFreeString")?);
                 let bstr = alloc(url.as_ptr());
+                if bstr.is_null() {
+                    return None;
+                }
                 let set_source: unsafe extern "system" fn(Ptr, *mut u16) -> Hresult = video.engine.method(Self::SET_SOURCE);
                 let hr = set_source(video.engine.0, bstr);
                 free(bstr);
@@ -674,17 +708,125 @@ mod tests {
 
     #[test]
     fn a_file_becomes_its_url() {
-        assert_eq!(url_of("C:\\Users\\a b\\clip.mp4"), "file:///C:/Users/a%20b/clip.mp4");
-        assert_eq!(url_of("https://example.com/v.mp4"), "https://example.com/v.mp4");
-        assert_eq!(url_of("C:/x/é#.mp4"), "file:///C:/x/%C3%A9%23.mp4");
+        assert_eq!(url_of("C:\\Users\\a b\\clip.mp4").as_deref(), Some("file:///C:/Users/a%20b/clip.mp4"));
+        assert_eq!(url_of("C:/x/é#.mp4").as_deref(), Some("file:///C:/x/%C3%A9%23.mp4"));
+        // E2: nothing but a local file (the engine would fetch, open a share or another scheme itself).
+        for refused in [
+            "https://example.com/v.mp4",
+            "HTTP://127.0.0.1:8080/v.mp4",
+            "file:///C:/x.mp4",
+            "file://127.0.0.1/D$/x.mp4",
+            "data:/../../x.mp4",
+            "DATA:x/../x.mp4",
+            r"\\host\share\x.mp4",
+            r"\\?\C:\x.mp4",
+            "//host/x.mp4",
+            "C:..\\x.mp4",
+            "x.mp4",
+            "/x.mp4",
+            "C:/x.mp4:stream",
+        ] {
+            assert_eq!(url_of(refused), None, "{refused}");
+        }
     }
 
-    /// The corpus's clip decoded by Media Foundation, as the C# host decodes it: its metadata, then a picture.
+    /// E2: an address that is not a local file never reaches the engine, which would fetch it itself: a listener on the
+    /// address it names hears nothing.
+    #[cfg(windows)]
+    #[test]
+    fn the_engine_is_given_no_web_address() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        for address in [format!("http://127.0.0.1:{port}/clip.mp4"), format!("HTTPS://127.0.0.1:{port}/clip.mp4"), format!("file://127.0.0.1:{port}/clip.mp4")] {
+            assert!(super::open(&address, true, false, false).is_none(), "{address}");
+        }
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_millis(1500) {
+            assert!(listener.accept().is_err(), "the engine connected");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    /// Hostile files made here (none from the corpus): empty, a header and noise, a cut box, a lying box size, a WebM
+    /// header and noise. The engine reads each without a crash or a panic (an error, or no picture), and players opened
+    /// and closed again give their handles back.
+    #[cfg(windows)]
+    #[test]
+    fn hostile_files_neither_crash_nor_leak() {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> isize;
+            fn GetProcessHandleCount(process: isize, count: *mut u32) -> i32;
+        }
+        let handles = || {
+            let mut n = 0u32;
+            // SAFETY: the current process's pseudo-handle; a writable count.
+            unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut n) };
+            n
+        };
+        let dir = std::env::temp_dir().join(format!("froglight-media-hostile-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut noise = vec![0u8; 64 << 10];
+        let mut x = 0x2545_F491u32;
+        for b in noise.iter_mut() {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            *b = x as u8;
+        }
+        let mut header_noise = b"\0\0\0\x18ftypisom\0\0\x02\0isomiso2".to_vec();
+        header_noise.extend_from_slice(&noise);
+        let mut lying = b"\0\0\0\x18ftypisom\0\0\x02\0isomiso2\xff\xff\xff\xffmoov".to_vec();
+        lying.extend_from_slice(&noise[..4096]);
+        let mut webm = b"\x1a\x45\xdf\xa3".to_vec();
+        webm.extend_from_slice(&noise);
+        let files: [(&str, Vec<u8>); 5] = [
+            ("empty.mp4", Vec::new()),
+            ("noise.mp4", header_noise),
+            ("cut.mp4", b"\0\0\0\x18ftypis".to_vec()),
+            ("lying.mp4", lying),
+            ("noise.webm", webm),
+        ];
+        let mut first = None;
+        for round in 0..3 {
+            for (name, bytes) in &files {
+                let path = dir.join(name);
+                std::fs::write(&path, bytes).unwrap();
+                for hardware in [true, false] {
+                    let Some(mut video) = super::windows::MediaEngineVideo::open(&path.to_string_lossy(), true, false, false, hardware) else {
+                        continue;
+                    };
+                    use lilyframe_host::video::VideoPlayer;
+                    let mut rgba = Vec::new();
+                    let start = std::time::Instant::now();
+                    while start.elapsed() < std::time::Duration::from_millis(600) && !video.failed() {
+                        if let Some((w, h)) = video.read_frame(&mut rgba) {
+                            assert!(lilyframe_host::video::fits(w, h) && rgba.len() >= (w * h * 4) as usize, "{name}: a picture its size does not describe");
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                }
+            }
+            if round == 0 {
+                first = Some(handles());
+            }
+        }
+        let (before, after) = (first.unwrap(), handles());
+        assert!(after <= before + 200, "handles grew from {before} to {after} over two more rounds");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A real clip decoded by Media Foundation, as the C# host decodes it: its metadata, then a picture
+    /// (`LILYFRAME_TEST_CLIP`, else the corpus's when it is beside this repository; skipped without one).
     #[cfg(windows)]
     #[test]
     fn the_platform_player_gives_a_picture() {
-        let clip = "C:/Users/Alexandre/RiderProjects/lf-wt/conformance-data/sites/video/clip.mp4";
+        let clip = std::env::var("LILYFRAME_TEST_CLIP")
+            .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../../conformance-data/sites/video/clip.mp4").to_string());
+        let clip = clip.as_str();
         if !std::path::Path::new(clip).exists() {
+            eprintln!("no clip ({clip}): skipped");
             return;
         }
         for cpu in [false, true] {

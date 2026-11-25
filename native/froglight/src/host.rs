@@ -157,7 +157,9 @@ impl<'a> EngineHost<'a> {
     }
 
     pub fn upload(&mut self, width: u32, height: u32, rgba: &[u8]) -> u32 {
-        if width == 0 || height == 0 || rgba.len() < (width * height * 4) as usize {
+        // (Its size in 64 bits: a product of two u32 overflows silently in release, F4.)
+        let Some(bytes) = (width as usize).checked_mul(height as usize).and_then(|p| p.checked_mul(4)) else { return 0 };
+        if width == 0 || height == 0 || width > i32::MAX as u32 || height > i32::MAX as u32 || rgba.len() < bytes {
             return 0;
         }
         self.texture_bytes += rgba.len();
@@ -375,7 +377,15 @@ impl Host for EngineHost<'_> {
     }
 
     fn open_video(&mut self, address: &str, muted: bool, looping: bool, autoplay: bool) -> Option<Box<dyn lilyframe_host::video::VideoPlayer>> {
-        crate::media::open(address, muted, looping, autoplay)
+        // The view gives a file it checked against its page's folder (`video::playable`); its form, its share and its
+        // container checked again here, the last step before the platform's player (the video audit's E2, M3).
+        match lilyframe_host::video::local_file(address) {
+            Ok(file) => crate::media::open(&file.to_string_lossy(), muted, looping, autoplay),
+            Err(why) => {
+                eprintln!("video: {address} not opened: {why}");
+                None
+            }
+        }
     }
 
     fn frame_texture(&mut self, node: usize, content: Rect, scale: f32) -> Option<ImageTexture> {

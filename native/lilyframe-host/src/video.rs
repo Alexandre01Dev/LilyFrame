@@ -8,7 +8,133 @@
 use crate::draw::{DrawList, Rect};
 use crate::page::MediaSpec;
 use crate::view::Host;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+
+/// The most videos a view plays at once (the video audit's E3: each player costs some 70 MB, 700 handles and 20 threads
+/// of the platform's): beyond, a video shows its poster until one of them is let go.
+pub const MAX_PLAYERS: usize = 16;
+/// The most bytes of pictures a view's videos hold at once (four bytes a pixel): a video whose size would go beyond
+/// is let go (its poster shown).
+pub const PICTURE_BUDGET: u64 = 256 << 20;
+/// How near the view a video's box must be for its player to open (as a lazy iframe's): one far down the page opens
+/// as it is scrolled to.
+pub const OPEN_DISTANCE: f32 = crate::frames::LAZY_DISTANCE;
+
+/// The file a video may play (the video audit's E1, E2, M3): `address` as its page names it (MEDIA), `root` the folder
+/// its page may read (the site's, or the bundle's). It must be an absolute local path (a drive letter's on Windows,
+/// `/` elsewhere) with no scheme (`file:`, `http(s):`, `data:`, whatever their case), no share and no device path
+/// (`\\host\…`, `\\?\`, `\\.\`, `//…`), no stream of a file (`x.mp4:s`); the file it names, links and junctions
+/// resolved, inside `root` up to a separator, an MP4 or a WebM file by its first bytes and its extension. The platform's
+/// player is given nothing else: it would open a share (SMB, the user's NTLM hash), the network (outside the host's
+/// policy) or any file of the drive. Err says why not.
+pub fn playable(address: &str, root: &str) -> Result<PathBuf, &'static str> {
+    let a = address.trim();
+    if a.is_empty() || a.len() > 32_767 || a.contains('\0') {
+        return Err("no address");
+    }
+    let file = canonical_file(a)?;
+    let base = std::fs::canonicalize(root.trim()).map_err(|_| "no folder to play from")?;
+    if is_share(&base) {
+        return Err("a share");
+    }
+    // Component by component: a sibling folder whose name starts as the root's is outside it.
+    if file == base || !file.starts_with(&base) {
+        return Err("outside the site");
+    }
+    container(&file)?;
+    Ok(plain(file))
+}
+
+/// The host's own check before its player (FrogLight's `open_video`), what it can see without the page's folder: an
+/// absolute local path to an MP4 or WebM file, not on a share (`playable`'s checks but the folder's).
+pub fn local_file(address: &str) -> Result<PathBuf, &'static str> {
+    let a = address.trim();
+    if a.is_empty() || a.len() > 32_767 || a.contains('\0') {
+        return Err("no address");
+    }
+    let file = canonical_file(a)?;
+    container(&file)?;
+    Ok(plain(file))
+}
+
+/// An absolute local path's file, links resolved, not on a share.
+fn canonical_file(a: &str) -> Result<PathBuf, &'static str> {
+    let two: Vec<char> = a.chars().take(2).collect();
+    if two.len() == 2 && matches!(two[0], '\\' | '/') && matches!(two[1], '\\' | '/') {
+        return Err("a share or a device path");
+    }
+    local_form(a)?;
+    let file = std::fs::canonicalize(a).map_err(|_| "no such file")?;
+    if is_share(&file) {
+        return Err("a share");
+    }
+    if !file.is_file() {
+        return Err("not a file");
+    }
+    Ok(file)
+}
+
+/// An absolute local path, by its form only.
+fn local_form(a: &str) -> Result<(), &'static str> {
+    let b = a.as_bytes();
+    if cfg!(windows) {
+        // C:\… or C:/…, and no other colon (a scheme, a file's stream).
+        if !(b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')) {
+            return Err("not an absolute local path");
+        }
+        if a[2..].contains(':') {
+            return Err("a scheme or a file's stream");
+        }
+    } else if !a.starts_with('/') || a.split('/').next().is_some_and(|s| s.contains(':')) || a.contains("://") {
+        return Err("not an absolute local path");
+    }
+    Ok(())
+}
+
+/// A path the system resolved to a share (`\\?\UNC\…`, a mapped network drive's).
+fn is_share(p: &Path) -> bool {
+    let s = p.to_string_lossy();
+    s.starts_with(r"\\?\UNC\") || s.starts_with(r"\\") && !s.starts_with(r"\\?\")
+}
+
+/// Without Windows' `\\?\` before a drive letter (the Media Engine's file: URL is made from the plain path).
+fn plain(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy();
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => p,
+    }
+}
+
+/// The containers a video may be (the video audit's M3): MP4 (`ftyp` at its fifth byte; .mp4, .m4v) and WebM (EBML's
+/// 1A 45 DF A3; .webm), by its first bytes and its extension together: an AVI, an ASF, a file named .mp4 that is not
+/// one never reach the platform's decoders.
+pub fn container(path: &Path) -> Result<(), &'static str> {
+    use std::io::Read;
+    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    let mut head = [0u8; 12];
+    let mut n = 0;
+    let mut f = std::fs::File::open(path).map_err(|_| "unreadable")?;
+    while n < head.len() {
+        match f.read(&mut head[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(_) => return Err("unreadable"),
+        }
+    }
+    let mp4 = n >= 8 && &head[4..8] == b"ftyp";
+    let webm = n >= 4 && head[..4] == [0x1A, 0x45, 0xDF, 0xA3];
+    match ext.as_deref() {
+        Some("mp4" | "m4v") if mp4 => Ok(()),
+        Some("webm") if webm => Ok(()),
+        _ => Err("not an MP4 or WebM file"),
+    }
+}
+
+/// Each video's texture key its own (the video audit's M2: a key by node index was shared after the page's tree changed).
+static NEXT_KEY: AtomicU64 = AtomicU64::new(1);
 
 /// A video's player, opened by the host. Times in seconds.
 pub trait VideoPlayer {
@@ -36,6 +162,8 @@ pub fn fits(width: u32, height: u32) -> bool {
 
 /// What the view keeps of a video.
 pub(crate) struct Video {
+    /// The address it was opened for (MEDIA's): another one makes another video.
+    pub(crate) address: String,
     player: Option<Box<dyn VideoPlayer>>,
     opened_at: Instant,
     rgba: Vec<u8>,
@@ -98,13 +226,14 @@ fn loading_wait() -> Duration {
 }
 
 impl Video {
-    pub(crate) fn new(player: Option<Box<dyn VideoPlayer>>, n: usize) -> Video {
+    pub(crate) fn new(player: Option<Box<dyn VideoPlayer>>, address: &str) -> Video {
         Video {
+            address: address.to_string(),
             player,
             opened_at: Instant::now(),
             rgba: Vec::new(),
             texture: 0,
-            key: format!("video:{n}"),
+            key: format!("video:{}", NEXT_KEY.fetch_add(1, Ordering::Relaxed)),
             width: 0,
             height: 0,
             sized: false,
@@ -139,6 +268,37 @@ impl Video {
             return true;
         }
         false
+    }
+
+    /// Whether its player is open.
+    pub(crate) fn playing(&self) -> bool {
+        self.player.is_some()
+    }
+
+    /// The bytes of pictures it holds (its last picture's, or its size once known), for the view's budget.
+    pub(crate) fn picture_bytes(&self) -> u64 {
+        let (w, h) = if self.width > 0 { (self.width, self.height) } else { self.player.as_ref().and_then(|p| p.video_size()).unwrap_or((0, 0)) };
+        u64::from(w) * u64::from(h) * 4
+    }
+
+    /// Lets its player go (its poster shown from now on, its picture's texture kept until `forget`).
+    pub(crate) fn close(&mut self) {
+        self.player = None;
+        self.rgba = Vec::new();
+    }
+
+    /// Lets it go: its player closed, its picture's texture given back to the host.
+    pub(crate) fn forget(mut self, host: &mut dyn Host) {
+        self.close();
+        if self.texture != 0 {
+            host.forget_texture(&self.key);
+        }
+    }
+
+    /// Whether its player neither failed nor gave its size in the time the window waits (a source that never answers,
+    /// F5): it is let go then.
+    pub(crate) fn stalled(&self) -> bool {
+        self.player.as_ref().is_some_and(|p| !p.failed() && p.video_size().is_none() && self.opened_at.elapsed() >= loading_wait())
     }
 
     /// Whether the window waits for it: its first picture still coming (for at most five seconds).
@@ -354,5 +514,100 @@ mod tests {
         assert_eq!(faded(0xFFFF_FFAE, 1.0), 0xFFFF_FFAE);
         assert_eq!(faded(0xFFFF_FFFF, 0.5), 0xFFFF_FF80);
         assert_eq!(faded(0xFFFF_FFFF, 0.0), 0xFFFF_FF00);
+    }
+}
+
+#[cfg(test)]
+mod gate_tests {
+    use super::*;
+
+    const MP4: &[u8] = b"\0\0\0\x18ftypisom\0\0\x02\0isomiso2";
+    const WEBM: &[u8] = b"\x1a\x45\xdf\xa3\x9f\x42\x86\x81\x01";
+
+    fn folder(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("lf-video-gate-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::canonicalize(&d).unwrap()
+    }
+
+    fn shown(p: &Path) -> String {
+        plain(p.to_path_buf()).to_string_lossy().into_owned()
+    }
+
+    /// E1, E2, M1: what the gate refuses, and what it lets through.
+    #[test]
+    fn only_a_local_file_of_the_site_is_played() {
+        let site = folder("site");
+        let sibling = PathBuf::from(format!("{}-secret", site.display()));
+        std::fs::create_dir_all(&sibling).unwrap();
+        std::fs::write(site.join("clip.mp4"), MP4).unwrap();
+        std::fs::write(sibling.join("clip.mp4"), MP4).unwrap();
+        let root = shown(&site);
+        let good = shown(&site.join("clip.mp4"));
+        assert_eq!(playable(&good, &root).map(|p| shown(&p)), Ok(good.clone()));
+        assert!(playable(&good.replace('\\', "/"), &root).is_ok(), "forward slashes");
+        let refused = [
+            "http://127.0.0.1/clip.mp4".to_string(),
+            "https://example.com/clip.mp4".into(),
+            "HTTP://EXAMPLE.COM/clip.mp4".into(),
+            format!("file:///{}", good.replace('\\', "/")),
+            "file://127.0.0.1/D$/clip.mp4".into(),
+            "file:////127.0.0.1/D$/clip.mp4".into(),
+            r"\\127.0.0.1\D$\clip.mp4".into(),
+            format!(r"\\?\{good}"),
+            r"\\.\C:\clip.mp4".into(),
+            "//127.0.0.1/D$/clip.mp4".into(),
+            "data:/../../../../clip.mp4".into(),
+            "DATA:x/../clip.mp4".into(),
+            "C:..\\clip.mp4".into(),
+            "clip.mp4".into(),
+            "/clip.mp4".into(),
+            format!("{good}:stream"),
+            shown(&sibling.join("clip.mp4")),
+            format!("{root}\\..\\{}\\clip.mp4", sibling.file_name().unwrap().to_string_lossy()),
+            shown(&site.join("missing.mp4")),
+            root.clone(),
+            String::new(),
+            "a\0b".into(),
+        ];
+        for a in &refused {
+            assert!(playable(a, &root).is_err(), "{a} played");
+        }
+        assert!(playable(&good, &format!("{root}x")).is_err(), "no such folder");
+        std::fs::remove_dir_all(&site).ok();
+        std::fs::remove_dir_all(&sibling).ok();
+    }
+
+    /// M3: MP4 and WebM by their bytes and their extension together.
+    #[test]
+    fn only_mp4_and_webm_files_are_played() {
+        let site = folder("containers");
+        let files: [(&str, &[u8], bool); 9] = [
+            ("a.mp4", MP4, true),
+            ("a.m4v", MP4, true),
+            ("a.webm", WEBM, true),
+            ("webm.mp4", WEBM, false),
+            ("mp4.webm", MP4, false),
+            ("a.avi", b"RIFF\x10\0\0\0AVI LIST", false),
+            ("avi.mp4", b"RIFF\x10\0\0\0AVI LIST", false),
+            ("asf.mp4", b"\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\x00\xaa", false),
+            ("html.mp4", b"<!doctype html><p>x", false),
+        ];
+        for (name, bytes, ok) in files {
+            std::fs::write(site.join(name), bytes).unwrap();
+            assert_eq!(playable(&shown(&site.join(name)), &shown(&site)).is_ok(), ok, "{name}");
+            assert_eq!(local_file(&shown(&site.join(name))).is_ok(), ok, "{name}");
+        }
+        std::fs::write(site.join("empty.mp4"), b"").unwrap();
+        assert!(container(&site.join("empty.mp4")).is_err());
+        std::fs::remove_dir_all(&site).ok();
+    }
+
+    /// M2: each video its own texture key.
+    #[test]
+    fn every_video_has_a_key_of_its_own() {
+        let (a, b) = (Video::new(None, "a"), Video::new(None, "a"));
+        assert_ne!(a.key, b.key);
     }
 }
