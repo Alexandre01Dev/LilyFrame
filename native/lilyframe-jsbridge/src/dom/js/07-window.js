@@ -1025,7 +1025,12 @@
       }
     }
   };
-  const clipboardRead = async () => [new ClipboardItem({ 'text/plain': new Blob([hostCall('clipboard.read') ?? ''], { type: 'text/plain' }) })];
+  // Reading the clipboard: only on a gesture, or with the host's grant (Edge asks the user; a page cannot read it silently).
+  const clipboardDenied = () => new DOMException('Read permission denied.', 'NotAllowedError');
+  const clipboardRead = async () => {
+    if (!clipboardReadAllowed()) throw clipboardDenied();
+    return [new ClipboardItem({ 'text/plain': new Blob([hostCall('clipboard.read') ?? ''], { type: 'text/plain' }) })];
+  };
 
   const formEntries = new WeakMap();
   class FormData {
@@ -1702,7 +1707,11 @@
     const href = N.getAttr(id, 'href');
     const target = N.getAttr(id, 'target');
     if (href === null) return;
-    if (target && target !== '_self') { hostCall('open', JSON.stringify({ url: new URL(href, documentBaseURL(N.owner(id))).href, target })); return; }
+    // Another window (the system's browser): on a gesture only (a script's click() without one is blocked, as popups are).
+    if (target && target !== '_self') {
+      if (consumeActivation()) hostCall('open', JSON.stringify({ url: new URL(href, documentBaseURL(N.owner(id))).href, target }));
+      return;
+    }
     if (/^javascript:/i.test(href.trim())) {
       try { evalScript(decodeURIComponent(href.trim().slice(11)), 'javascript: URL'); } catch (e) { reportException(e); }
       return;
@@ -1937,6 +1946,8 @@
     if ((w.colorScheme === 'dark' || w.colorScheme === 'light') && w.colorScheme !== colorScheme) { colorScheme = w.colorScheme; media = true; }
     if (typeof w.forcedColors === 'boolean' && w.forcedColors !== forcedColors) { forcedColors = w.forcedColors; media = true; }
     if (Array.isArray(w.screen) && w.screen.length >= 6) screenInfo = w.screen.slice(0, 6).map((v) => Number(v) || 0);
+    // The host's grant to read the clipboard without a gesture (an app it trusts); never taken back by a page.
+    if (w.permissions && typeof w.permissions.clipboardRead === 'boolean') clipboardReadGranted = w.permissions.clipboardRead;
     if (w.wco !== undefined) {
       const visible = !!(w.wco && w.wco.visible);
       const rect = visible && Array.isArray(w.wco.rect) ? [0, 1, 2, 3].map((i) => Number(w.wco.rect[i]) || 0) : [0, 0, 0, 0];
@@ -1951,6 +1962,33 @@
     }
     if (media && !initial) mediaChanged();
   }
+  // ---- User activation (HTML §6.4.3): a keydown other than Escape, a mousedown or a pointerdown the user made gives the
+  // window transient activation for 5 s (Chromium's span) on the host's clock. What only a gesture may do waits for it:
+  // reading the clipboard (unless the host granted it), opening a window or the system's browser. ----
+  const ACTIVATION_SPAN_MS = 5000;
+  let activationAt = -Infinity;
+  let hasBeenActive = false;
+  let clipboardReadGranted = false;
+  function noteActivation() {
+    activationAt = clock;
+    hasBeenActive = true;
+  }
+  function transientActivation() {
+    return clock - activationAt <= ACTIVATION_SPAN_MS;
+  }
+  // A popup takes the activation it was opened with (Chromium's consumption): one gesture, one window.
+  function consumeActivation() {
+    const had = transientActivation();
+    activationAt = -Infinity;
+    return had;
+  }
+  function clipboardReadAllowed() {
+    return clipboardReadGranted || transientActivation();
+  }
+  const userActivation = Object.freeze(Object.create(Object.create(Object.prototype, { [Symbol.toStringTag]: { value: 'UserActivation', configurable: true } }), {
+    isActive: { get: () => transientActivation(), enumerable: true },
+    hasBeenActive: { get: () => hasBeenActive, enumerable: true },
+  }));
   // The main document's title, said to the host when it changes (the window's title): at the load, and when a script
   // sets document.title.
   let reportedTitle = null;
@@ -2319,7 +2357,7 @@
     deviceMemory: 8,
     clipboard: Object.freeze({
       writeText: (t) => { hostCall('clipboard.write', String(t)); return Promise.resolve(); },
-      readText: () => Promise.resolve(hostCall('clipboard.read') ?? ''),
+      readText: () => clipboardReadAllowed() ? Promise.resolve(hostCall('clipboard.read') ?? '') : Promise.reject(clipboardDenied()),
       write: clipboardWrite, read: clipboardRead,
     }),
     permissions: Object.freeze({ query: (d) => Promise.resolve({ name: d && d.name, state: 'prompt', onchange: null, addEventListener() {}, removeEventListener() {} }) }),
@@ -2329,6 +2367,7 @@
     vibrate: () => false,
     registerProtocolHandler() {},
     windowControlsOverlay,
+    userActivation,
   })));
   const screenObject = Object.freeze(Object.create(Object.create(Object.prototype, { [Symbol.toStringTag]: { value: 'Screen', configurable: true } }), {
     // The host's screen (pages tell a full screen window by innerHeight === screen.height: VS Code does); else the

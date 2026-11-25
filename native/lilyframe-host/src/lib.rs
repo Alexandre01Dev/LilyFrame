@@ -13,6 +13,7 @@ pub mod core;
 mod date_picker;
 mod dates;
 pub mod document;
+pub mod external;
 pub mod draw;
 pub mod ffi;
 pub mod field;

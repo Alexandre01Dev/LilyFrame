@@ -57,19 +57,24 @@ impl AppManifest {
     }
 }
 
-/// The manifest a page links (`<link rel="manifest" href>`, the first), read from the page's folder `directory`.
-pub fn manifest_of(dom: &Dom, directory: &str) -> Option<AppManifest> {
+/// The manifest a page links (`<link rel="manifest" href>`, the first), read from the page's folder `directory`: a file
+/// of the site `root` only (`files::inside_site`: no `..` above it, no other drive, share or web address).
+pub fn manifest_of(dom: &Dom, directory: &str, root: &str) -> Option<AppManifest> {
     let href = dom.nodes.iter().find_map(|e| {
         let rel = e.attr("rel")?;
         (e.tag == "link" && rel.split_ascii_whitespace().any(|r| r.eq_ignore_ascii_case("manifest"))).then(|| e.attr("href")).flatten()
     })?;
     let href = href.trim();
-    if href.contains("://") && !href.starts_with("file:") {
+    let file = if href.starts_with("file:") {
+        crate::files::within_site(root, href)?
+    } else if href.contains(':') || href.starts_with(['/', '\\']) {
+        // A web address, another drive, the drive's root: not the site's.
         return None;
-    }
-    let relative = href.trim_start_matches("file:///").split(['?', '#']).next().unwrap_or("");
-    let path = std::path::Path::new(directory).join(relative.replace('/', std::path::MAIN_SEPARATOR_STR));
-    AppManifest::parse(&std::fs::read_to_string(path).ok()?)
+    } else {
+        let relative = lilyframe_compiler::site::unescape(href.split(['?', '#']).next().unwrap_or(""));
+        crate::files::inside_site(root, &format!("{directory}\\{relative}"))?
+    };
+    AppManifest::parse(&std::fs::read_to_string(&*lilyframe_compiler::site::os_path(&file)).ok()?)
 }
 
 /// The page's theme colour (`<meta name="theme-color" content>`, the first that is a colour), which Edge gives an
@@ -336,6 +341,38 @@ mod tests {
         assert_eq!(AppManifest::parse(r#"{"display":"fullscreen"}"#).unwrap().display_mode(), "standalone");
         assert_eq!(AppManifest::parse("{}").unwrap().display_mode(), "standalone");
         assert!(AppManifest::parse("[1]").is_none());
+    }
+
+    /// A page's manifest is read from its site only: not above it (`..`), not from another drive or the drive's root,
+    /// not from the web.
+    #[test]
+    fn a_manifest_outside_the_site_is_not_read() {
+        let base = std::env::temp_dir().join(format!("lilyframe-host-manifest-{}", std::process::id()));
+        let site = base.join("site");
+        std::fs::create_dir_all(site.join("sub")).unwrap();
+        let manifest = r#"{"display_override":["window-controls-overlay"]}"#;
+        std::fs::write(base.join("outside.json"), manifest).unwrap();
+        std::fs::write(site.join("sub").join("inside.json"), manifest).unwrap();
+        let (root, directory) = (site.to_string_lossy().into_owned(), site.join("sub").to_string_lossy().into_owned());
+        let with = |href: &str| {
+            let mut dom = Dom::default();
+            let mut link = lilyframe_compiler::html::Element::new("link");
+            link.attributes = vec![("rel".into(), "manifest".into()), ("href".into(), href.into())];
+            dom.nodes.push(link);
+            manifest_of(&dom, &directory, &root)
+        };
+        assert!(with("inside.json").is_some());
+        let outside = base.join("outside.json").to_string_lossy().replace('\\', "/");
+        for href in ["../../outside.json", "..\\..\\outside.json", "%2e%2e/%2e%2e/outside.json", "/outside.json", &format!("file:///{outside}"), &outside, "https://example.com/m.json"] {
+            assert!(with(href).is_none(), "{href}");
+        }
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn the_user_activation_lasts_after_a_gesture() {
+        crate::scripts::note_user_activation();
+        assert!(crate::scripts::user_activation_fresh());
     }
 
     #[test]

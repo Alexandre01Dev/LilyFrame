@@ -374,7 +374,7 @@ impl LiveSite {
 
     /// The web app manifest the page links (`<link rel="manifest">`), if any.
     pub fn app_manifest(&self) -> Option<crate::app_window::AppManifest> {
-        crate::app_window::manifest_of(&self.dom, &self.directory)
+        crate::app_window::manifest_of(&self.dom, &self.directory, &self.root)
     }
 
     /// The title bar area of the window's Window Controls Overlay the page is compiled for from now on

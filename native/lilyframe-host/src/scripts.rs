@@ -14,6 +14,27 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use crate::bytecode::Bytecode;
+
+/// When the user last gave a page a gesture (a key other than Escape, a press), in milliseconds since the process
+/// started (0: never). What only a gesture may do (reading the clipboard, opening outside the app) is checked here too,
+/// whatever the page's scripts made of the bridge: HTML's transient activation, 5 s as Chromium's.
+static ACTIVATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn process_ms() -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+/// The user gave a gesture (the host's input to the page's scripts calls it).
+pub fn note_user_activation() {
+    ACTIVATION.store(process_ms(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the user gave a gesture in the last 5 s.
+pub fn user_activation_fresh() -> bool {
+    let at = ACTIVATION.load(std::sync::atomic::Ordering::Relaxed);
+    at != 0 && process_ms() - at <= 5000
+}
 use crate::json::{self, Json};
 use crate::view::View;
 
@@ -74,6 +95,9 @@ struct HostData {
     bytecode_files: Vec<String>,
     /// Where the page asked to go (`location`: another page, the same one again), for the host to open.
     navigation: Option<String>,
+    /// Addresses the page asked to open outside the app (window.open, a link with a target), on a gesture and allowed
+    /// (`external::allowed`), for the host to hand the system (`external::open`).
+    opened: Vec<String>,
     /// Where the bridge has the window scrolled (scrollX, scrollY): what was reported to it or a script made it.
     window_scroll: (f64, f64),
 }
@@ -255,9 +279,24 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             Some("1".into())
         }
         "fetch" => {
-            data.site_root.as_ref()?;
+            // The site's own files only (Edge fetches no file: address at all): another file of this machine is not
+            // found, whether it exists or not.
+            let root = data.site_root.clone()?;
             let request = json::parse(arg)?;
-            crate::files::fetch(request.get("url")?.str()?)
+            let url = request.get("url")?.str()?;
+            if url.starts_with("file:") && crate::files::within_site(&root, url).is_none() {
+                return Some("{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into());
+            }
+            crate::files::fetch(url)
+        }
+        "open" => {
+            // Another window: outside the app, a web or mail address only, on the user's gesture (the bridge asks for one
+            // too); the host hands it to the system.
+            let url = json::parse(arg)?.get("url")?.str()?.to_owned();
+            if user_activation_fresh() && crate::external::allowed(&url).is_some() {
+                data.opened.push(url);
+            }
+            None
         }
         "hit" => {
             // The element at a point of the viewport (`elementFromPoint`), as the core hit-tests: its id.
@@ -489,6 +528,7 @@ impl Scripts {
                 markers: world.loads_bytecode_files(),
                 bytecode_files: Vec::new(),
                 navigation: None,
+                opened: Vec::new(),
                 window_scroll: (0.0, 0.0),
             })),
             text_parent,
@@ -644,6 +684,12 @@ impl Scripts {
         self.data.borrow_mut().navigation.take()
     }
 
+    /// The addresses the page asked to open outside the app since the last call (each a web or mail address, asked on a
+    /// gesture): for the host to hand the system (`external::open`).
+    pub fn take_opened(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.data.borrow_mut().opened)
+    }
+
     /// The site's folder, for a page compiled from one.
     pub fn site_root(&self) -> Option<String> {
         self.data.borrow().site_root.clone()
@@ -677,6 +723,9 @@ impl Scripts {
             node.and_then(|n| element_of(&view.page, &data.node_element, n))
         };
         let Some(target) = target else { return false };
+        if kind == "mousedown" || kind == "pointerdown" {
+            note_user_activation();
+        }
         let buttons = if kind == "mousedown" { 1 << button } else { 0 };
         let event = format!(
             "{{\"target\":{target},\"type\":{},\"class\":\"mouse\",\"bubbles\":true,\"cancelable\":true,\"init\":{{\"clientX\":{x},\"clientY\":{y},\"pageX\":{x},\"pageY\":{y},\"button\":{button},\"buttons\":{buttons},\"detail\":1}}}}",
@@ -740,6 +789,9 @@ impl Scripts {
     /// with its `key`, `code` and `keyCode` (VS Code's keybindings read them); true when the page cancelled it or its
     /// default action (typing in a text control, Tab…) took it: the host does nothing more with it.
     pub fn key_event(&mut self, world: &mut dyn JsWorld, view: &mut View, k: &KeyInput) -> bool {
+        if k.kind == "keydown" && k.key != "Escape" {
+            note_user_activation();
+        }
         let event = format!(
             "{{\"target\":\"active\",\"type\":{},\"class\":\"keyboard\",\"bubbles\":true,\"cancelable\":true,\"init\":{{\"key\":{},\"code\":{},\"keyCode\":{},\"which\":{},\"repeat\":{},\"location\":{},\"shiftKey\":{},\"ctrlKey\":{},\"altKey\":{},\"metaKey\":{}}}}}",
             json::quote(k.kind),
@@ -1068,6 +1120,9 @@ fn window_state(view: &View, width: f32) -> Option<String> {
     if let Some(s) = view.screen {
         fields.push(format!("\"screen\":[{},{},{},{},{},{}]", s[0], s[1], s[2], s[3], s[4], s[5]));
     }
+    if view.clipboard_read_granted {
+        fields.push("\"permissions\":{\"clipboardRead\":true}".into());
+    }
     (!fields.is_empty()).then(|| format!("{{{}}}", fields.join(",")))
 }
 
@@ -1099,13 +1154,8 @@ mod tests {
 /// read only when it is inside the site's folder.
 /// A site file's full path from a script's address, when it is under the site's folder.
 fn site_path(root: &str, src: &str) -> Option<String> {
-    let path = src.strip_prefix("file://").unwrap_or(src);
-    let path = path.split(['?', '#']).next().unwrap_or("");
-    let path = lilyframe_compiler::site::unescape(path);
-    let path = path.strip_prefix('/').filter(|p| p.as_bytes().get(1) == Some(&b':')).unwrap_or(&path);
-    let full = lilyframe_compiler::site::full_path(path);
-    let root = lilyframe_compiler::site::full_path(root);
-    full.to_lowercase().starts_with(&root.to_lowercase()).then_some(full)
+    // (A folder whose name only starts like the site's is not the site's: `inside_site` wants the separator.)
+    crate::files::within_site(root, src)
 }
 
 /// The marker a script file's script.load answers ("\0lfjsbc:" and its source's hash, lilyframe_jsbridge.h) and its

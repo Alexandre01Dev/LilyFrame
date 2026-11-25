@@ -13,6 +13,9 @@ struct World {
 struct HostState {
     console: Vec<String>,
     titles: Vec<String>,
+    /// How many times the page read the clipboard, and what it asked the host to open.
+    clipboard_reads: u32,
+    opened: Vec<String>,
     /// A page laid out, by host id: `box` and `layout` answer where each element shows, the window's scroll and the
     /// scroll of the boxes around it counted, as the hosts do. Others get the fixed answers below.
     laid_out: std::collections::HashMap<&'static str, Laid>,
@@ -54,6 +57,14 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         }
         "title" => {
             state.titles.push(arg.to_string());
+            None
+        }
+        "clipboard.read" => {
+            state.clipboard_reads += 1;
+            Some("secret".to_string())
+        }
+        "open" => {
+            state.opened.push(arg.to_string());
             None
         }
         "box" if state.laid_out.contains_key(arg) => {
@@ -938,4 +949,71 @@ fn intersection_observers_take_their_root_margin_thresholds_and_scrolling_root_a
     w.scroll(&[("null", 0.0, 0.0)]);
     w.call("__lily_pump", "140");
     assert_eq!(w.eval("seen.splice(0).join('\\n') + '|' + inView.takeRecords().length"), "view in false 0 0 0 0 300|0");
+}
+
+/// What only the user's gesture may do (HTML's transient activation, 5 s): the page reads the clipboard after a key or a
+/// press (or with the host's grant), never on its own, and not after Escape; the activation lapses.
+#[test]
+fn the_clipboard_is_read_only_on_a_gesture_or_with_the_hosts_grant() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.call("__lily_pump", "1000");
+    let read = |w: &World| {
+        w.eval("var got = 'pending'; navigator.clipboard.readText().then((t) => got = 'read ' + t, (e) => got = e.name);");
+        w.eval("got")
+    };
+    assert_eq!(read(&w), "NotAllowedError");
+    assert_eq!(w.eval("navigator.clipboard.read().then(() => 'read', (e) => e.name)"), "[object Promise]");
+    assert_eq!(w.eval("[navigator.userActivation.isActive, navigator.userActivation.hasBeenActive, document.execCommand('paste')].join()"), "false,false,false");
+    // Escape is no gesture.
+    w.call("__lily_event", r#"{"target":"active","type":"keydown","class":"keyboard","init":{"key":"Escape"}}"#);
+    assert_eq!(read(&w), "NotAllowedError");
+    assert_eq!(w.host.clipboard_reads, 0);
+    // A key (no default action of its own here): the page reads it.
+    w.call("__lily_event", r#"{"target":"active","type":"keydown","class":"keyboard","init":{"key":"a"}}"#);
+    assert_eq!(read(&w), "read secret");
+    assert_eq!(w.eval("navigator.userActivation.isActive"), "true");
+    // 5 s on, the activation has lapsed.
+    w.call("__lily_pump", "6001");
+    assert_eq!(read(&w), "NotAllowedError");
+    assert_eq!(w.eval("[navigator.userActivation.isActive, navigator.userActivation.hasBeenActive].join()"), "false,true");
+    // A press is a gesture too.
+    w.call("__lily_event", r#"{"class":"pointer","type":"down","target":5,"init":{"x":5,"y":5,"button":0}}"#);
+    assert_eq!(read(&w), "read secret");
+    assert_eq!(w.host.clipboard_reads, 2);
+    // The host's grant (an app it trusts): without a gesture.
+    w.call("__lily_pump", "20000");
+    w.call("__lily_window", r#"{"permissions":{"clipboardRead":true}}"#);
+    assert_eq!(read(&w), "read secret");
+    assert_eq!(w.host.clipboard_reads, 3);
+}
+
+/// Opening another window (window.open, a link with a target): on a gesture only, one window a gesture, the host asked
+/// (which opens only web and mail addresses: lilyframe-host's external::allowed).
+#[test]
+fn window_open_asks_the_host_only_on_a_gesture_once() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.call("__lily_pump", "1000");
+    w.eval("open('https://example.com/a'); const a = document.createElement('a'); a.href = 'https://example.com/b'; a.target = '_blank'; document.body.appendChild(a); a.click();");
+    assert!(w.host.opened.is_empty(), "{:?}", w.host.opened);
+    w.call("__lily_event", r#"{"target":"active","type":"keydown","class":"keyboard","init":{"key":"Enter"}}"#);
+    w.eval("open('https://example.com/c'); open('https://example.com/d');");
+    assert_eq!(w.host.opened, [r#"{"url":"https://example.com/c","target":"_blank"}"#]);
+}
+
+/// What the bridge does not give a page at all: full screen, the file system's pickers.
+#[test]
+fn full_screen_and_the_file_pickers_are_not_given() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval("var fs = 'pending'; document.body.requestFullscreen().then(() => fs = 'granted', (e) => fs = e.name);");
+    assert_eq!(w.eval("fs"), "TypeError");
+    assert_eq!(
+        w.eval("[document.fullscreenElement, typeof showOpenFilePicker, typeof showDirectoryPicker, typeof showSaveFilePicker].join()"),
+        ",undefined,undefined,undefined"
+    );
 }

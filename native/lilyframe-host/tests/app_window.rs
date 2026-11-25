@@ -130,3 +130,34 @@ fn the_systems_theme_changing_restyles_the_page_for_its_colour_scheme_queries() 
 fn lilyframe_compiler_dark() -> bool {
     lilyframe_host::app_window::ThemeWatch::default().dark()
 }
+
+/// A page cannot hide the window's buttons nor take their place: a box drawn above everything (z-index at its highest)
+/// over the overlay, marked as a drag or a no-drag region, still has the three buttons drawn after it and hit-tested
+/// before it (the engine takes the buttons first, then the resize edges, then the page's regions).
+#[test]
+fn a_page_cannot_cover_the_windows_buttons() {
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-cover-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("app.webmanifest"), r#"{"display_override":["window-controls-overlay"]}"#).unwrap();
+    std::fs::write(
+        dir.join("index.html"),
+        r##"<!doctype html><html><head><link rel="manifest" href="app.webmanifest"></head><body style="margin: 0">
+<div id="drag" style="position: fixed; top: 0; right: 0; width: 400px; height: 60px; z-index: 2147483647; background: #ff0000; app-region: drag"></div>
+<div id="keep" style="position: fixed; top: 0; right: 0; width: 200px; height: 60px; z-index: 2147483647; background: #00ff00; app-region: no-drag"></div>
+</body></html>"##,
+    )
+    .unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    let mut opened = lilyframe_host::open_app(&folder, "index.html", 800.0, 600.0, Some(ViewOptions::default())).unwrap();
+    let view = &mut opened.view;
+    let app = view.app_window.clone().expect("an app window");
+    let list = draw(view);
+    // Drawn: the overlay's ground after the page's highest boxes.
+    let last_page = list.items.iter().rposition(|i| i.rgba == 0x00FF_00FF || i.rgba == 0xFF00_00FF).expect("the page's boxes");
+    let ground = list.items.iter().rposition(|i| i.rgba == app.frame_rgba() && i.rect.w == app.controls.unwrap().right).expect("the overlay");
+    assert!(ground > last_page, "the overlay drawn at {ground}, the page's box at {last_page}");
+    // Hit-tested: the buttons are the last regions, over the page's two.
+    let kinds: Vec<u8> = app.title_regions(view).iter().map(|r| r.kind).collect();
+    assert_eq!(kinds, [1, 0, 2, 3, 4]);
+    std::fs::remove_dir_all(&dir).ok();
+}

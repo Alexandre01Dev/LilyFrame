@@ -419,6 +419,8 @@ fn parse() -> Result<Args, String> {
             "--capture" => a.capture = Some(value(&mut i)?),
             "--site" => a.site = Some(value(&mut i)?),
             "--app" => a.app = true,
+            // The page may read the clipboard without a gesture (an app the user trusts).
+            "--allow-clipboard-read" => js::CLIPBOARD_READ_GRANTED.store(true, std::sync::atomic::Ordering::Relaxed),
             "--project" => a.project = Some(value(&mut i)?),
             "--page" => a.page = value(&mut i)?,
             "--eval" => a.eval = Some(value(&mut i)?),
@@ -799,8 +801,12 @@ fn scripted_move(world: &mut World, scripts: &mut PageScripts, view: &mut lilyfr
 /// same again) opens in its place, FrogLight started again on it with the same arguments; a web address opens in the
 /// system's browser. (In the same process later: the page and its scripts replaced in the window.)
 fn navigate(url: &str, site_root: Option<&str>) {
-    if url.starts_with("http://") || url.starts_with("https://") {
-        let _ = std::process::Command::new("explorer").arg(url).spawn();
+    // Another site or a mail: the system's browser or mail client, a web or mail address only (external::open).
+    let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase();
+    if matches!(scheme.as_str(), "http" | "https" | "mailto") {
+        if let Err(e) = lilyframe_host::external::open(url) {
+            eprintln!("navigate: {e}");
+        }
         return;
     }
     let Some(root) = site_root else {
@@ -1252,6 +1258,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let mut stats_at = Instant::now();
     let mut first_error: Option<String> = None;
     let mut app_chrome = app::AppChrome::default();
+    view.clipboard_read_granted = js::CLIPBOARD_READ_GRANTED.load(std::sync::atomic::Ordering::Relaxed);
     let mut theme = lilyframe_host::app_window::ThemeWatch::default();
     let mut test = SelfTest::default();
     // FROGLIGHT_TRACE_TIMES=1: where each frame's time went, since the previous frame (see FrameTimes).
@@ -1783,6 +1790,13 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         if let Some(url) = scripts.as_mut().and_then(|s| s.take_navigation()) {
             let root = scripts.as_ref().and_then(|s| s.site_root());
             navigate(&url, root.as_deref());
+        }
+        // Another window the page opened on a gesture (window.open, a link with a target): a web or mail address, to the
+        // system's browser or mail client (lilyframe-host's external::open checks it again).
+        for url in scripts.as_mut().map(|s| s.take_opened()).unwrap_or_default() {
+            if let Err(e) = lilyframe_host::external::open(&url) {
+                eprintln!("open: {e}");
+            }
         }
         list.clear();
         let frame_started = Instant::now();

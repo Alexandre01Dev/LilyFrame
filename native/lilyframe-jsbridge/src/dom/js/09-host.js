@@ -84,7 +84,13 @@
     confirm: (m) => { hostCall('console', ['info', 'confirm: ' + (m === undefined ? '' : String(m))]); return false; },
     prompt: (m) => { hostCall('console', ['info', 'prompt: ' + (m === undefined ? '' : String(m))]); return null; },
     print() {}, stop() {}, focus() {}, blur() {}, close() {}, captureEvents() {}, releaseEvents() {},
-    open: (url, target) => { hostCall('open', JSON.stringify({ url: url === undefined ? '' : new URL(String(url), documentBaseURL(mainDocument)).href, target: target ?? '_blank' })); return null; },
+    // On a gesture only, as browsers block popups; the host decides what it opens (http, https, mailto: lilyframe-host's
+    // external::allowed).
+    open: (url, target) => {
+      const href = url === undefined ? '' : new URL(String(url), documentBaseURL(mainDocument)).href;
+      if (consumeActivation()) hostCall('open', JSON.stringify({ url: href, target: target ?? '_blank' }));
+      return null;
+    },
     scroll: (x, y) => scrollWindow(x, y, false), scrollTo: (x, y) => scrollWindow(x, y, false), scrollBy: (x, y) => scrollWindow(x, y, true),
     moveTo() {}, moveBy() {}, resizeTo() {}, resizeBy() {},
     EventTarget, Event, CustomEvent, UIEvent, MouseEvent, PointerEvent, KeyboardEvent, FocusEvent, ErrorEvent, PromiseRejectionEvent,
@@ -860,6 +866,8 @@
     return false;
   }
   function pasteAction(id, insert) {
+    // A paste reads the clipboard: the user's Ctrl+V (a gesture), never a script's execCommand('paste') alone.
+    if (!clipboardReadAllowed()) return false;
     const text = hostCall('clipboard.read') ?? '';
     const target = id ? wrap(id) : (documentObject.body || documentObject);
     const ok = fireEvent(target, new G.ClipboardEvent('paste', { bubbles: true, cancelable: true, composed: true, clipboardData: clipboardData(text) }));
@@ -1087,6 +1095,9 @@
     },
     __lily_event(text) {
       const m = JSON.parse(text);
+      // The user's gestures give the window its activation (HTML's activation-triggering input events).
+      if ((m.class === 'pointer' && m.type === 'down') || (m.class === 'mouse' && (m.type === 'mousedown' || m.type === 'pointerdown'))
+        || (m.class === 'keyboard' && m.type === 'keydown' && (m.init || {}).key !== 'Escape')) noteActivation();
       if (m.class === 'pointer' || m.class === 'text') {
         const r = m.class === 'pointer' ? pointerInput(m) : textInput(m);
         checkpoint();
