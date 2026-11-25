@@ -200,6 +200,7 @@ mod sys {
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     const OWNER_SECURITY_INFORMATION: u32 = 1;
     const DACL_SECURITY_INFORMATION: u32 = 4;
+    const LABEL_SECURITY_INFORMATION: u32 = 0x10;
     const SE_FILE_OBJECT: u32 = 1;
     const TOKEN_QUERY: u32 = 8;
     const TOKEN_USER: u32 = 1;
@@ -219,10 +220,37 @@ mod sys {
         }
     }
 
-    /// The SID of the user this process runs as (its token's user, as text), read once.
+    /// The SID of the user this process runs as (its token's user), as SDDL writes it in a descriptor: its string form,
+    /// or the alias SDDL gives it (LA for this machine's own Administrator, whose SID a descriptor names so), read once.
     pub fn user_sid() -> Option<&'static str> {
         static SID: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
         SID.get_or_init(|| {
+            let sid = token_sid()?;
+            // The descriptor "O:<sid>" made, then written back: the owner as every descriptor read later spells it.
+            let sddl: Vec<u16> = format!("O:{sid}").encode_utf16().chain(Some(0)).collect();
+            // SAFETY: a NUL-terminated string; the descriptor and the text freed with LocalFree.
+            unsafe {
+                let mut descriptor = std::ptr::null_mut();
+                if ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), 1, &mut descriptor, std::ptr::null_mut()) == 0 {
+                    return None;
+                }
+                let mut text: *mut u16 = std::ptr::null_mut();
+                let ok = ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, 1, OWNER_SECURITY_INFORMATION, &mut text, std::ptr::null_mut()) != 0;
+                LocalFree(descriptor);
+                if !ok {
+                    return None;
+                }
+                let s = from_wide(text);
+                LocalFree(text.cast());
+                s.strip_prefix("O:").map(str::to_string)
+            }
+        })
+        .as_deref()
+    }
+
+    /// The token user's SID in its string form.
+    fn token_sid() -> Option<String> {
+        {
             // SAFETY: the process's own token, queried into a buffer of the size it asks for, then closed.
             unsafe {
                 let mut token: Handle = std::ptr::null_mut();
@@ -247,17 +275,17 @@ mod sys {
                 LocalFree(text.cast());
                 Some(s)
             }
-        })
-        .as_deref()
+        }
     }
 
-    /// The owner and the access list of an open file or folder, as SDDL ("O:<sid>D:<flags>(ace)...").
+    /// The owner, the access list and the integrity label of an open file or folder, as SDDL
+    /// ("O:<sid>D:<flags>(ace)...S:(ML;...;<level>)", the label's part only when it has one).
     fn sddl_of(file: &std::fs::File) -> Option<String> {
         // SAFETY: a handle opened with READ_CONTROL; the descriptor and the text freed with LocalFree.
         unsafe {
             let mut descriptor: *mut c_void = std::ptr::null_mut();
             let (mut owner, mut dacl) = (std::ptr::null_mut(), std::ptr::null_mut());
-            let information = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+            let information = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION;
             if GetSecurityInfo(file.as_raw_handle(), SE_FILE_OBJECT, information, &mut owner, std::ptr::null_mut(), &mut dacl, std::ptr::null_mut(), &mut descriptor) != 0 {
                 return None;
             }
@@ -273,11 +301,38 @@ mod sys {
         }
     }
 
-    /// An SDDL's owner, its access list's flags and its entries.
+    /// Whether an SDDL's integrity label, if any, is medium or above: none (medium, implied), ME, MP, HI, SI, or a
+    /// S-1-16-<level> of 8192 or more. A lower one (LW, untrusted) is what a low-integrity process gives what it makes:
+    /// not this user's at its own level.
+    pub fn label_at_least_medium(sddl: &str) -> bool {
+        let Some(s) = sddl.find("S:") else { return true };
+        let mut entries = &sddl[s + 2..];
+        // (The label's flags, if any, before its entries.)
+        entries = &entries[entries.find('(').unwrap_or(entries.len())..];
+        while let Some(body) = entries.strip_prefix('(') {
+            let Some(end) = body.find(')') else { return false };
+            let ace = &body[..end];
+            if ace.starts_with("ML;") {
+                let level = ace.rsplit(';').next().unwrap_or("");
+                let ok = match level {
+                    "ME" | "MP" | "HI" | "SI" => true,
+                    l => l.strip_prefix("S-1-16-").and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n >= 0x2000),
+                };
+                if !ok {
+                    return false;
+                }
+            }
+            entries = &body[end + 1..];
+        }
+        true
+    }
+
+    /// An SDDL's owner, its access list's flags and its entries (its label's part, if any, left out).
     pub fn parts(sddl: &str) -> Option<(&str, &str, Vec<&str>)> {
         let rest = sddl.strip_prefix("O:")?;
         let d = rest.find("D:")?;
         let (owner, dacl) = (&rest[..d], &rest[d + 2..]);
+        let dacl = &dacl[..dacl.find("S:").unwrap_or(dacl.len())];
         let first = dacl.find('(').unwrap_or(dacl.len());
         let flags = &dacl[..first];
         let mut aces = Vec::new();
@@ -294,17 +349,23 @@ mod sys {
     /// control inherited by files and folders.
     pub fn is_own_folder(sddl: &str, sid: &str) -> bool {
         let Some((owner, flags, aces)) = parts(sddl) else { return false };
-        owner == sid
+        label_at_least_medium(sddl)
+            && owner == sid
             && flags.contains('P')
             && flags.chars().all(|c| "PAIR".contains(c))
             && aces.len() == 1
             && aces[0] == format!("A;OICI;FA;;;{sid}")
     }
 
-    /// Whether a file's SDDL is owned by `sid` and grants (or denies) no one else anything.
+    /// Whether a file's SDDL is owned by `sid`, at medium integrity or above, and has an access list whose entries grant
+    /// `sid` and no one else (a null list, NO_ACCESS_CONTROL, grants everyone everything).
     pub fn is_own_file(sddl: &str, sid: &str) -> bool {
-        let Some((owner, _, aces)) = parts(sddl) else { return false };
-        owner == sid && aces.iter().all(|a| a.rsplit(';').next() == Some(sid) && a.starts_with("A;"))
+        let Some((owner, flags, aces)) = parts(sddl) else { return false };
+        label_at_least_medium(sddl)
+            && owner == sid
+            && !flags.contains("NO_ACCESS_CONTROL")
+            && !aces.is_empty()
+            && aces.iter().all(|a| a.rsplit(';').next() == Some(sid) && a.starts_with("A;"))
     }
 
     pub fn make(dir: &Path) {
@@ -384,7 +445,10 @@ mod sys {
         let mut file = match opened {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Read::Missing,
-            Err(_) => return Read::Busy,
+            // Open elsewhere without read sharing (another process putting its key in place): to try again.
+            Err(e) if e.raw_os_error() == Some(32) => return Read::Busy,
+            // Not readable by this user (an entry denying it): refused, removed and made again, not waited for.
+            Err(_) => return Read::Refused,
         };
         let Some(info) = information(&file) else { return Read::Refused };
         if info.attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY) != 0 {
@@ -533,4 +597,10 @@ pub fn sddl_of_path(path: &Path) -> Option<String> {
 #[cfg(windows)]
 pub fn is_own_folder_sddl(sddl: &str, sid: &str) -> bool {
     sys::is_own_folder(sddl, sid)
+}
+
+/// Whether an SDDL is that of a file `read` takes for `sid`'s.
+#[cfg(windows)]
+pub fn is_own_file_sddl(sddl: &str, sid: &str) -> bool {
+    sys::is_own_file(sddl, sid)
 }

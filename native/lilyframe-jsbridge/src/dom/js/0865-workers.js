@@ -69,6 +69,8 @@
         return { t: 'V', i, c, b: node(v.buffer, d), o: v.byteOffset, l: c === 'DataView' ? v.byteLength : v.length };
       }
       if (v instanceof DOMException) return { t: 'X', i, n: v.name, m: v.message };
+      // A CryptoKey: a copy parked natively for the receiving realm, named by a random token (076-crypto.js).
+      if (isCryptoKey(v)) { const k = parkCryptoKey(v); return { t: 'K', i, s: k.s, h: k.h }; }
       if (v instanceof Blob) {
         const b = blobData.get(v);
         bytes.push(binaryOf(b.bytes));
@@ -136,6 +138,7 @@
           break;
         }
         case 'P': out = importPort(String(n.id)); ports.push(out); break;
+        case 'K': out = claimCryptoKey(String(n.s), String(n.h)); break;
         default: throw fail('DataCloneError', 'A malformed message.');
       }
       made.set(n.i, out);
@@ -236,7 +239,12 @@
   }
 
   // ---- The Worker (in the realm that makes it). ----
-  const workerState = new WeakMap(); // Worker -> { port, entries, closed, href }
+  const workerJson = JSON.stringify; // on primitives only (taken at start-up)
+  // A page lowered (a later load at an untrustworthy address): its workers follow it down, and theirs.
+  function lowerWorkerRealms() {
+    childRealms.each((entries) => { try { entries.__lily_insecure(); } catch { /* a worker gone wrong */ } }, true);
+  }
+  const workerState = new WeakMap(); // Worker -> { port, closed, href }
   class Worker extends EventTarget {
     constructor(url, options = {}) {
       super();
@@ -247,7 +255,7 @@
       const name = options && options.name !== undefined ? String(options.name) : '';
       const [mine, theirs] = hostJson('lily.port.pair');
       hostCall('lily.port.give', theirs);
-      const state = { port: mine, entries: null, closed: false, href };
+      const state = { port: mine, closed: false, href };
       workerState.set(this, state);
       nativePorts.set(mine, this);
       const worker = this;
@@ -269,9 +277,14 @@
         const source = workerScriptText(href);
         if (source === undefined) { failed(new Error(`${href} could not be loaded`)); return; }
         try {
-          state.entries = newWorkerRealm(JSON.stringify({ href, name, type, port: theirs, source, viewport }));
-          childRealms.add(state.entries);
-          state.entries.__lily_worker_start(String(clock));
+          // Its secure context the page's, as Web Crypto decided it (076-crypto.js). The options written here, of
+          // primitives: no toJSON of the page's is asked of anything.
+          const entries = newWorkerRealm('{"href":' + workerJson('' + href) + ',"name":' + workerJson('' + name) + ',"type":' + workerJson('' + type) +
+            ',"port":' + workerJson('' + theirs) + ',"source":' + workerJson('' + source) + ',"viewport":[' + workerJson(+viewport[0]) + ',' +
+            workerJson(+viewport[1]) + ',' + workerJson(+viewport[2]) + '],"secure":' + workerJson(pageSecureContext() === true) + '}');
+          // Kept where no page code reaches them (07-window.js).
+          childRealms.add(state, entries, true);
+          entries.__lily_worker_start(String(clock));
         } catch (e) {
           // (A string only: nothing of the worker's realm is kept from it.)
           failed(new Error(String(e && e.message || e)));
@@ -287,8 +300,7 @@
       const s = workerState.get(this);
       if (s.closed) return;
       s.closed = true;
-      if (s.entries) childRealms.delete(s.entries);
-      s.entries = null;
+      childRealms.delete(s);
       closeNative(s.port);
     }
     get onmessage() { return handlerOf(this, 'message'); }
@@ -303,7 +315,7 @@
   // What a dedicated worker's global scope keeps of a window's: the engine's own globals and these, each this realm's own.
   const WORKER_SCOPE = new Set(['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', 'queueMicrotask', 'fetch',
     'Request', 'Response', 'Headers', 'URL', 'URLSearchParams', 'Blob', 'File', 'FileReader', 'TextEncoder', 'TextDecoder',
-    'crypto', 'performance', 'structuredClone', 'atob', 'btoa', 'MessageChannel', 'MessagePort', 'MessageEvent', 'Event',
+    'crypto', 'Crypto', 'SubtleCrypto', 'CryptoKey', 'performance', 'structuredClone', 'atob', 'btoa', 'MessageChannel', 'MessagePort', 'MessageEvent', 'Event',
     'EventTarget', 'ErrorEvent', 'CustomEvent', 'AbortController', 'AbortSignal', 'DOMException', 'XMLHttpRequest',
     'ReadableStream', 'WritableStream', 'TransformStream', 'BroadcastChannel', 'navigator', 'indexedDB', 'caches',
     'TextEncoderStream', 'TextDecoderStream', 'CompressionStream', 'DecompressionStream', 'FormData', 'ImageData',
@@ -315,7 +327,7 @@
       // The scope made and its script run, the realm that made it giving its clock.
       __lily_worker_start(now) {
         const o = workerOptions;
-        hostFunctions.__lily_load(JSON.stringify({ href: o.href, name: o.name, viewport: o.viewport || [0, 0, 1] }));
+        hostFunctions.__lily_load(JSON.stringify({ href: o.href, name: o.name, viewport: o.viewport || [0, 0, 1], secureContext: o.secure === true }));
         if (+now > clock) clock = +now;
         hostCall('lily.port.adopt', o.port);
         const scope = G;
@@ -372,6 +384,12 @@
         } catch (e) {
           failed(e);
         }
+        return '';
+      },
+      // Its page lowered to an untrustworthy address (076-crypto.js): so is this realm, and its own workers.
+      __lily_insecure() {
+        lowerSecureContext();
+        lowerWorkerRealms();
         return '';
       },
     };

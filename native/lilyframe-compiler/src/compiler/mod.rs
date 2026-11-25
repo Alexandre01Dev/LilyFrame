@@ -360,6 +360,10 @@ pub struct Compilation {
     pub(crate) math_budget_limit: u32,
     pub(crate) math_glyphs_held: HashMap<ElementId, u32>,
     pub(crate) math_glyphs_total: u32,
+    /// In a pass that keeps the old boxes (patched, not restructured), what the elements built again held before it
+    /// (their parts still in the tree).
+    pub(crate) math_glyphs_kept: HashMap<ElementId, u32>,
+    pub(crate) math_pass_keeps_boxes: bool,
 }
 
 impl Compilation {
@@ -418,6 +422,8 @@ impl Compilation {
             math_budget_limit: start,
             math_glyphs_held: HashMap::new(),
             math_glyphs_total: 0,
+            math_glyphs_kept: HashMap::new(),
+            math_pass_keeps_boxes: false,
         }
     }
 

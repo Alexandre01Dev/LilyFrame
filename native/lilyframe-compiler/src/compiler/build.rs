@@ -70,6 +70,9 @@ impl Compilation {
             if let Some(kept) = self.kept(element) {
                 return kept;
             }
+            // Built again, it gives back the assembly glyphs its last layout stretched, whatever it is built as now (a
+            // formula hidden is built as plain boxes).
+            self.release_assembly_glyphs(element);
             // Under an element whose display: none above it came or went, what is under it is built again whatever its own
             // values: hidden now as the page compiled at this width or in this state builds it (no struts, nothing noted),
             // or shown again. Keeping what nothing else changed (43ee119, then the C# host's way) made a node depend on the

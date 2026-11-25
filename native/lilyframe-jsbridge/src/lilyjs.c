@@ -1000,10 +1000,11 @@ static struct lilyjs_realm *add_realm(lilyjs *js, int kind)
 }
 
 /*
- * __lily_new_realm(document, parent, shared): an iframe's window. A new context of the world's runtime (its own globals
- * and intrinsics; objects pass between them), with the same native DOM, running the DOM's bytecode with document as its
- * main document, parent as its window's parent and `shared` the DOM's state of the world (given here, never through a
- * global a page could read). [its global object, its host entries] is returned.
+ * __lily_new_realm(document, parent, shared, secure): an iframe's window. A new context of the world's runtime (its own
+ * globals and intrinsics; objects pass between them), with the same native DOM, running the DOM's bytecode with document
+ * as its main document, parent as its window's parent, `shared` the DOM's state of the world (given here, never through
+ * a global a page could read) and `secure` its secure context as the parent decided it. [its global object, its host
+ * entries] is returned.
  */
 static JSValue new_realm_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
@@ -1024,6 +1025,8 @@ static JSValue new_realm_call(JSContext *ctx, JSValueConst this_val, int argc, J
     JS_SetPropertyStr(realm, global, "__lily_realm_main", argc > 0 ? JS_DupValue(ctx, argv[0]) : JS_UNDEFINED);
     JS_SetPropertyStr(realm, global, "__lily_realm_parent", argc > 1 ? JS_DupValue(ctx, argv[1]) : JS_UNDEFINED);
     JS_SetPropertyStr(realm, global, "__lily_realm_shared", argc > 2 ? JS_DupValue(ctx, argv[2]) : JS_UNDEFINED);
+    /* Its secure context as the parent decided it (Web Crypto reads it as it starts: 076-crypto.js). */
+    JS_SetPropertyStr(realm, global, "__lily_realm_secure", JS_NewBool(realm, argc > 3 && JS_ToBool(ctx, argv[3]) > 0));
     dombind_install(realm);
     JSValue done = run_payload(realm, payload, payload_length, flags, NULL);
     if (JS_IsException(done)) {
@@ -1031,9 +1034,10 @@ static JSValue new_realm_call(JSContext *ctx, JSValueConst this_val, int argc, J
         return JS_Throw(ctx, JS_GetException(realm));
     }
     JS_FreeValue(realm, done);
+    /* Defined, not set: a setter a page put on Array.prototype is never handed the realm or its entries. */
     JSValue pair = JS_NewArray(ctx);
-    JS_SetPropertyUint32(ctx, pair, 0, global);
-    JS_SetPropertyUint32(ctx, pair, 1, JS_DupValue(realm, r->entries));
+    JS_DefinePropertyValueUint32(ctx, pair, 0, global, JS_PROP_C_W_E);
+    JS_DefinePropertyValueUint32(ctx, pair, 1, JS_DupValue(realm, r->entries), JS_PROP_C_W_E);
     return pair;
 }
 

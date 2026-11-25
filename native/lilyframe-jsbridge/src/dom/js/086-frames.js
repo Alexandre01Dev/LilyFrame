@@ -62,7 +62,7 @@
     frameWindowOf.delete(previous.doc);
     (shared.deadDocs || (shared.deadDocs = new Set())).add(previous.doc);
     if (previous.realm) {
-      childRealms.delete(previous.entries || previous.realm);
+      childRealms.delete(previous.realm);
       const hooks = shared.realmHooks.get(previous.realm.Object.prototype);
       if (hooks) {
         hooks.dead = true;
@@ -142,21 +142,30 @@
       fireEvent(wrap(iframe), new Event('load'));
     }, 1);
   }
-  // An iframe's page in a realm of its own: its document is built and its scripts run there.
+  // An iframe's page in a realm of its own: its document is built and its scripts run there. Its secure context is
+  // decided here as the realm is made (__lily_new_realm's fourth argument), never later; from the making to its first
+  // __lily_load, nothing here calls what a page may have replaced (the collections' methods, a descriptor's prototype,
+  // JSON.stringify of anything but primitives), so no page code holds the realm or its entries before it is loaded.
+  const frameJson = JSON.stringify;
+  const frameApply = Reflect.apply, frameDefine = Object.defineProperty;
+  const frameMapSet = Map.prototype.set, frameMapGet = Map.prototype.get;
   function loadRealm(iframe, url, html, atOnce) {
     const doc = newDocument('html', 'text/html', url);
     retire(frames.get(iframe));
-    // [its global, its host entries] (the entries are not globals of the realm: 09-host.js).
-    const made = newRealm(doc, G, shared);
-    const [realm, entries] = Array.isArray(made) ? made : [made, made];
-    const entry = { doc, window: realm, realm, entries };
-    frames.set(iframe, entry);
-    frameWindowOf.set(doc, realm);
-    childRealms.add(entries);
-    Object.defineProperty(realm, 'frameElement', { value: wrap(iframe), configurable: true, writable: true });
-    Object.defineProperty(realm, 'name', { value: N.getAttr(iframe, 'name') ?? '', configurable: true, writable: true });
-    documents.get(doc).readyState = 'complete';
-    entries.__lily_load(JSON.stringify({ href: url, html, viewport, frameScripts }));
+    // [its global, its host entries] (own elements of an array the engine made: no getter of the page's runs). The
+    // entries are no global of the realm (09-host.js) and are kept where no page code reaches them (childRealms).
+    const made = newRealm(doc, G, shared, frameSecureContext(url));
+    const realm = made[0], entries = made[1];
+    const entry = { doc, window: realm, realm };
+    frameApply(frameMapSet, frames, [iframe, entry]);
+    frameApply(frameMapSet, frameWindowOf, [doc, realm]);
+    childRealms.add(realm, entries);
+    frameDefine(realm, 'frameElement', { __proto__: null, value: wrap(iframe), configurable: true, writable: true });
+    frameDefine(realm, 'name', { __proto__: null, value: N.getAttr(iframe, 'name') ?? '', configurable: true, writable: true });
+    frameApply(frameMapGet, documents, [doc]).readyState = 'complete';
+    // (the message written here, of primitives: no toJSON is asked of anything)
+    entries.__lily_load('{"href":' + frameJson('' + url) + ',"html":' + frameJson('' + (html ?? '')) + ',"viewport":[' + frameJson(+viewport[0]) + ',' +
+      frameJson(+viewport[1]) + ',' + frameJson(+viewport[2]) + '],"frameScripts":' + frameJson(!!frameScripts) + '}');
     entries.__lily_run();
     if (atOnce) {
       fireEvent(wrap(iframe), new Event('load'));

@@ -73,11 +73,21 @@ impl World {
 
     /// Frees the world of an engine's pointer (after the engine's own world).
     pub fn free(js: *mut Lfjs) {
-        let w = {
-            let mut worlds = WORLDS.lock().unwrap();
-            let Some(i) = worlds.iter().position(|(j, _)| *j == js as usize) else { return };
-            worlds.swap_remove(i).1
-        };
+        if let Some(w) = Self::take(js) {
+            Self::drop_taken(w);
+        }
+    }
+
+    /// Takes the world of an engine's pointer out of the registry (before the engine's world is freed: a world made
+    /// meanwhile at the same address is never taken for it); `drop_taken` frees it once the engine's world is gone.
+    pub fn take(js: *mut Lfjs) -> Option<usize> {
+        let mut worlds = WORLDS.lock().unwrap();
+        let i = worlds.iter().position(|(j, _)| *j == js as usize)?;
+        Some(worlds.swap_remove(i).1)
+    }
+
+    /// Frees a world `take` gave.
+    pub fn drop_taken(w: usize) {
         // SAFETY: made by `new`, taken out of the registry: no one else holds it.
         drop(unsafe { Box::from_raw(w as *mut World) });
     }

@@ -31,7 +31,9 @@
       reportException(r.error);
     }
   }
-  function queueTask(fn) { tasks.push(fn); }
+  // (A definition, not push: a page's setter on Array.prototype[0] would take the task of an empty queue.)
+  const defineTask = Object.defineProperty;
+  function queueTask(fn) { defineTask(tasks, tasks.length, { __proto__: null, value: fn, writable: true, enumerable: true, configurable: true }); }
   function runTask(fn) {
     try { fn(); } catch (e) { reportException(e); }
     checkpoint();
@@ -77,18 +79,29 @@
   }
   // Iframes' realms and workers' scopes (their host entries): their event loops run on this one's clock, after its own
   // tasks. (A worker's are called with strings and their answers read as strings: nothing of this realm passes to it.)
-  const childRealms = new Set();
+  // Their entries are kept where no page code reaches them, through functions taken now: a page may replace a
+  // collection's methods or its iterators, and would be handed what they are called with.
+  const childRealms = (() => {
+    const apply = Reflect.apply, mapSet = Map.prototype.set, mapDelete = Map.prototype.delete, mapForEach = Map.prototype.forEach;
+    const all = new Map(); // a realm's key (an iframe's global, a worker's state) -> { entries, worker }
+    return Object.freeze({
+      add: (key, entries, worker) => { apply(mapSet, all, [key, { __proto__: null, entries, worker: !!worker }]); },
+      delete: (key) => { apply(mapDelete, all, [key]); },
+      // Each realm's entries (one made during the walk included); `workers`: the workers' only.
+      each: (fn, workers) => { apply(mapForEach, all, [(r) => { if (!workers || r.worker) fn(r.entries); }]); },
+    });
+  })();
   // The messages of the native ports between realms that share no object (0865-workers.js): taken at each pump.
   let portPoll = () => {};
   let portsPending = () => false;
   let sendNative = null, closeNative = null;
   function nextDue() {
     let due = tasks.length || portsPending() ? clock : Infinity;
-    for (const r of childRealms) {
+    childRealms.each((r) => {
       let d = Infinity;
       try { d = parseFloat(String(r.__lily_next())); } catch { /* a worker gone wrong */ }
       if (d < due) due = d;
-    }
+    });
     for (const t of timers.values()) if (t.due < due) due = t.due;
     if (frameDue !== null && frameDue < due) due = frameDue;
     // The network under way (076-net.js): the host comes back soon to bring its events in.
@@ -141,9 +154,9 @@
         continue;
       }
       if (!id) {
-        for (const r of [...childRealms]) {
+        childRealms.each((r) => {
           try { r.__lily_pump(String(clock)); } catch (e) { hostCall('console', ['error', 'A realm\'s pump failed: ' + String(e && e.message || e)]); }
-        }
+        });
         // What they sent this realm meanwhile.
         portPoll();
         if (tasks.length) continue;
@@ -267,6 +280,7 @@
         }
         if (value instanceof Blob) { out = value.slice(0, value.size, value.type); if (value instanceof File) out = new File([out], value.name, { type: value.type, lastModified: value.lastModified }); break; }
         if (value instanceof DOMException) { out = new DOMException(value.message, value.name); break; }
+        if (isCryptoKey(value)) { out = cloneCryptoKey(value); break; }
         if (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null && !(tag === '[object Object]')) throw fail('DataCloneError', `${tag} could not be cloned.`);
         if (tag !== '[object Object]') throw fail('DataCloneError', `${tag} could not be cloned.`);
         out = {};
@@ -2425,67 +2439,7 @@
     memory: { get: () => ({ usedJSHeapSize: 0, totalJSHeapSize: 0, jsHeapSizeLimit: 0 }) },
   });
 
-  // crypto.getRandomValues and crypto.randomUUID: the system's CSPRNG only (src/crypto: BCryptGenRandom on Windows,
-  // CCRandomGenerateBytes on macOS, /dev/urandom elsewhere), through __dom.crypto, which fills the array's own memory
-  // (its internal slots, natively) and makes the UUID's string. No other source, no fallback. A page may replace any
-  // built-in: what is called here was taken now, before any page script runs, and nothing here reads a getter, a global
-  // or a prototype method of the page's at call time.
-  const cryptoApply = Reflect.apply;
-  const intrinsicGetter = (o, k) => Object.getOwnPropertyDescriptor(o, k).get;
-  const typedArrayTag = intrinsicGetter(Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag);
-  const typedArrayBuffer = intrinsicGetter(Object.getPrototypeOf(Uint8Array.prototype), 'buffer');
-  const typedArrayOffset = intrinsicGetter(Object.getPrototypeOf(Uint8Array.prototype), 'byteOffset');
-  const typedArrayLength = intrinsicGetter(Object.getPrototypeOf(Uint8Array.prototype), 'byteLength');
-  const dataViewLength = intrinsicGetter(DataView.prototype, 'byteLength');
-  const sharedBufferLength = typeof SharedArrayBuffer === 'function' ? intrinsicGetter(SharedArrayBuffer.prototype, 'byteLength') : null;
-  const stringIndexOf = String.prototype.indexOf;
-  const stringSlice = String.prototype.slice;
-  const systemCrypto = N.crypto;
-  const RANDOM_TYPES = Object.freeze(Object.assign(Object.create(null), {
-    Int8Array: true, Uint8Array: true, Uint8ClampedArray: true, Int16Array: true, Uint16Array: true, Int32Array: true,
-    Uint32Array: true, BigInt64Array: true, BigUint64Array: true,
-  }));
-  // The native side's "Name:message", as the exception it names.
-  function systemFailure(r) {
-    const i = cryptoApply(stringIndexOf, r, [':']);
-    const name = cryptoApply(stringSlice, r, [0, i]), message = cryptoApply(stringSlice, r, [i + 1]);
-    return name === 'TypeError' ? new TypeError(message) : fail(name, message);
-  }
-  // A version 4 UUID from the system's CSPRNG (blob: URLs and form boundaries take it here, not from window.crypto).
-  function systemUUID() {
-    const r = cryptoApply(systemCrypto, N, ['uuid']);
-    if (typeof r === 'string') throw systemFailure(r);
-    const uuid = r[0];
-    if (typeof uuid !== 'string' || uuid.length !== 36) throw fail('OperationError', 'The system gave no UUID.');
-    return uuid;
-  }
-  const cryptoObject = {
-    getRandomValues(array) {
-      if (arguments.length < 1) throw new TypeError("Failed to execute 'getRandomValues' on 'Crypto': 1 argument required, but only 0 present.");
-      const tag = array !== null && typeof array === 'object' ? cryptoApply(typedArrayTag, array, []) : undefined;
-      if (tag === undefined) {
-        let view = false;
-        try { cryptoApply(dataViewLength, array, []); view = true; } catch { /* not a DataView */ }
-        if (!view) throw new TypeError("Failed to execute 'getRandomValues' on 'Crypto': parameter 1 is not of type 'ArrayBufferView'.");
-        throw fail('TypeMismatchError', "The provided ArrayBufferView is of type 'DataView', which is not an integer array type.");
-      }
-      if (!(tag in RANDOM_TYPES)) throw fail('TypeMismatchError', `The provided ArrayBufferView is of type '${tag}', which is not an integer array type.`);
-      if (sharedBufferLength) {
-        let shared = false;
-        try { cryptoApply(sharedBufferLength, cryptoApply(typedArrayBuffer, array, []), []); shared = true; } catch { /* not shared */ }
-        // As WebIDL's ArrayBufferView without [AllowShared].
-        if (shared) throw new TypeError("Failed to execute 'getRandomValues' on 'Crypto': The provided ArrayBufferView value must not be shared.");
-      }
-      // Its type, offset and length by the intrinsic getters (they follow a resizable buffer; QuickJS's internal length
-      // does not), checked natively against its internal slots and its buffer as it is now; the quota natively.
-      const r = cryptoApply(systemCrypto, N, ['fill', array, tag, cryptoApply(typedArrayOffset, array, []), cryptoApply(typedArrayLength, array, [])]);
-      if (r !== undefined) throw systemFailure(r);
-      return array;
-    },
-    randomUUID() {
-      return systemUUID();
-    },
-  };
+  // crypto (cryptoObject): 076-crypto.js.
 
   const navigatorObject = Object.freeze(Object.create(Object.create(Object.prototype, { [Symbol.toStringTag]: { value: 'Navigator', configurable: true } }), Object.getOwnPropertyDescriptors({
     // As Chromium says it on the machine (macOS keeps "Intel Mac OS X 10_15_7" on every Mac, Apple silicon included).

@@ -112,6 +112,7 @@
     ReadableStreamBYOBRequest, WritableStream, WritableStreamDefaultWriter, WritableStreamDefaultController, TransformStream,
     TransformStreamDefaultController, CountQueuingStrategy, ByteLengthQueuingStrategy, TextEncoderStream, TextDecoderStream,
     WebKitMutationObserver: MutationObserver,
+    Crypto, SubtleCrypto, CryptoKey,
   };
   for (const [name, value] of Object.entries(globals))
     Object.defineProperty(G, name, { value, writable: true, configurable: true, enumerable: false });
@@ -1027,11 +1028,15 @@
     return 'handled';
   }
 
+  let hostLoaded = false;
   const hostFunctions = {
     __lily_load(text) {
       const m = JSON.parse(text);
       const url = m.href || 'about:blank';
       mainState().url = url;
+      applySecureContext(m.secureContext);
+      // Lowered: its workers, in realms of their own, follow it down (0865-workers.js).
+      if (!pageSecureContext()) lowerWorkerRealms();
       sessionHistory.length = 0;
       sessionHistory.push({ url, state: null });
       historyIndex = 0;
@@ -1048,7 +1053,9 @@
       // The host's records are the main realm's (an iframe's realm leaves them).
       if (!realmMain) N.takeRecords();
       hostRecords.length = 0;
-      frameScripts = !!m.frameScripts;
+      // The host's on the first load only: a later __lily_load, which a page can make itself, keeps it.
+      if (!hostLoaded) frameScripts = !!m.frameScripts;
+      hostLoaded = true;
       readyState = 'loading';
       clock = 0;
       delete documents.get(mainDocument).encoding;
