@@ -1,7 +1,27 @@
-//! Capabilities: what a host grants a world's scripts beyond the emulated DOM. The network now (`net`: fetch,
+//! Capabilities: what a host grants a world's scripts beyond the emulated DOM. The network (`net`: fetch,
 //! XMLHttpRequest and WebSocket to other origins than the page's site); storage, crypto, the GPU and audio are the next
 //! ones. Data, declared by the host once, as it creates the world; enforced by the bridge's native side, so both hosts
 //! (FrogLight, the C# host) get the same rules without code of their own.
+//!
+//! # The trust model's capabilities (security audit of 2026-11-25)
+//!
+//! What the host's own operations do on the user's machine is a capability too, refused by default and checked natively
+//! for each operation (`trust.rs`), whatever the DOM's JavaScript made of it; the host checks them again
+//! (lilyframe-host's `grants.rs`). A host grants them only on a decision of the user's (FrogLight's `--grant`, an
+//! application's manifest the user approved), never because of where the page came from:
+//!
+//! | Name | Operations | Without it |
+//! |---|---|---|
+//! | `fs` | `fs.*` (`lilyframe.fs`) | no `lilyframe.fs`; an operation throws NotAllowedError naming `fs` |
+//! | `pty` | `pty.*` (`lilyframe.pty`) | no `lilyframe.pty`; the same, naming `pty` |
+//! | `clipboard-read` | `clipboard.read` by a script, during the user's gesture | the user's own paste (Ctrl+V) only |
+//! | `clipboard-write` | `clipboard.write` by a script, during the user's gesture | the user's own copy (Ctrl+C) only |
+//! | `trusted-bytecode` | `lfjs_load_bytecode`, `lfjs_load_bytecode_file`: the content's bytecode (a bundle's, a site's) | refused (-1): the sources run. The bridge's own sealed code cache is not this |
+//! | `open-external` | `open`, a `navigate` to http, https or mailto, without the user's gesture | the user's gesture is needed |
+//!
+//! None of them, nor `net`, reaches a worker's scope or an iframe's realm (frameScripts) of the world: the engine says
+//! which realm asks (lilyjs_calling_realm), and `lily.capabilities` answers `{}` there. `LFJS_CAPABILITIES` (the
+//! environment's override) grants `net` only.
 //!
 //! # Declaring
 //!
@@ -231,6 +251,7 @@ impl Capabilities {
     pub fn names(&self) -> Vec<&str> {
         self.granted.iter().map(|(n, _)| n.as_str()).collect()
     }
+
 }
 
 /// A capability's declared value as kept: an object, or None (not granted).

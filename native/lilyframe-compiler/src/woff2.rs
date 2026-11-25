@@ -20,8 +20,8 @@ const HMTX: u32 = u32::from_be_bytes(*b"hmtx");
 const HHEA: u32 = u32::from_be_bytes(*b"hhea");
 const HEAD: u32 = u32::from_be_bytes(*b"head");
 
-/// The largest font rebuilt (as WOFF 1.0's limit).
-const MAX_SFNT: usize = 256 << 20;
+/// The largest font rebuilt (`woff::MAX_SFNT`).
+const MAX_SFNT: usize = crate::woff::MAX_SFNT;
 
 /// Whether `bytes` start as a WOFF 2.0 file does (`wOF2`).
 pub fn is_woff2(bytes: &[u8]) -> bool {
@@ -157,7 +157,7 @@ pub fn to_sfnt(woff2: &[u8]) -> Result<Vec<u8>> {
         }
         entries.push(Entry { tag, transformed, start: stream_size, length });
         stream_size += length;
-        if stream_size > MAX_SFNT {
+        if stream_size > crate::woff::decoded_limit(woff2.len()) {
             return Err("too big a font");
         }
     }
@@ -194,7 +194,11 @@ pub fn to_sfnt(woff2: &[u8]) -> Result<Vec<u8>> {
         rebuilt[h] = Some(rebuild_hmtx(bytes_of(&entries[h]), metrics, &x_mins)?);
     }
     let datas: Vec<&[u8]> = entries.iter().zip(&rebuilt).map(|(e, b)| b.as_deref().unwrap_or_else(|| bytes_of(e))).collect();
-    Ok(assemble(flavor, &entries.iter().map(|e| e.tag).collect::<Vec<_>>(), &datas))
+    let sfnt = assemble(flavor, &entries.iter().map(|e| e.tag).collect::<Vec<_>>(), &datas);
+    if sfnt.len() > crate::woff::decoded_limit(woff2.len()) {
+        return Err("too big a font");
+    }
+    Ok(sfnt)
 }
 
 /// The sfnt of `tags` with `datas`: offset table, records sorted by tag, tables in the given order at four-byte

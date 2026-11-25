@@ -280,15 +280,21 @@ const NO_FRAME: Frame = Frame {
 };
 
 /// Counts what goes to the sink, moved by `shift` (the scroll offsets and transformations of the boxes it is inside).
+/// The column rules a display list draws past one per live node: a page's frames are documents of their own, each with
+/// this much, so a small one (the counter-check of ABI 44's audit: 1 000 `srcdoc` frames, each one container of
+/// 65 535 columns filled by one cut block, asked 6.5e7 rules when it was 65 535) adds 256 at most. Columns a page means
+/// to rule are far fewer than its nodes: a real multi-column container has tens of columns at most.
+const RULES_PAST_NODES: usize = 256;
+
 struct Counting<'a, S: PaintSink> {
     sink: &'a mut S,
     counts: PaintCounts,
     clips: usize,
     shift: Map,
-    /// The column rules the display list may still draw: the document's live nodes and one container's most columns
-    /// (`Multicol::MAX_COUNT`), for the whole list. A container's columns are as many as its content fills, and since
-    /// step 2a an empty block cut into 65 535 columns fills them alone: without this, 5 000 containers of one such block
-    /// would draw 3e8 rules. Within it the display list stays as large as the document (audit of ABI 44, A1).
+    /// The column rules the display list may still draw: the document's live nodes and [`RULES_PAST_NODES`], for the
+    /// whole list. A container's columns are as many as its content fills, and since step 2a an empty block cut into
+    /// 65 535 columns fills them alone: without this, 5 000 containers of one such block would draw 3e8 rules. Within it
+    /// the display list stays as large as the document (audit of ABI 44, A1).
     rules: usize,
     /// The fragments whose background and border the display list may still draw (multicol step 2c): four for each
     /// of the document's live nodes and `FRAGMENTS_PAST_NODES`, for the whole list. A real box spans a few columns,
@@ -507,7 +513,7 @@ impl UiDocument {
                 counts: PaintCounts::default(),
                 clips: 0,
                 shift: Map::IDENTITY,
-                rules: self.live_count.saturating_add(crate::flex::Multicol::MAX_COUNT as usize),
+                rules: self.live_count.saturating_add(RULES_PAST_NODES),
                 fragments: self
                     .live_count
                     .saturating_mul(FRAGMENTS_PER_NODE)
@@ -699,8 +705,7 @@ impl UiDocument {
         let fragments = self.slots[slot as usize]
             .node
             .and_then(|node| node.layout)
-            .filter(|identity| identity.era == self.engine.era())
-            .and_then(|identity| self.engine.box_fragments(identity.children))
+            .and_then(|identity| self.engine.box_fragments(identity.era, identity.children))
             .filter(|fragments| fragments.count as usize <= out.fragments);
         if let Some(fragments) = fragments {
             let fills = visible(style.rgba);
@@ -870,8 +875,7 @@ impl UiDocument {
         let rows = self.slots[slot as usize]
             .node
             .and_then(|node| node.layout)
-            .filter(|identity| identity.era == self.engine.era())
-            .and_then(|identity| self.engine.column_rows(identity.children));
+            .and_then(|identity| self.engine.column_rows(identity.era, identity.children, identity.child_count));
         let whole = [[0.0, content.height, f64::from(used)]];
         for &[top, height, filled] in rows.unwrap_or(&whole) {
             // Within the list's budget (`Counting::rules`): past it, a container draws its first rules only.
@@ -988,8 +992,7 @@ impl UiDocument {
         let moved = self.slots[slot as usize]
             .node
             .and_then(|node| node.layout)
-            .filter(|identity| identity.era == self.engine.era())
-            .and_then(|identity| self.engine.column_lines(identity.children));
+            .and_then(|identity| self.engine.column_lines(identity.era, identity.children));
         let content_box = match moved {
             Some((frame, _)) => PaintRect {
                 x: content_box.x + frame[0],
@@ -1016,6 +1019,11 @@ impl UiDocument {
                 .map(|font| text::line_metrics(font, &strut.style))
         });
         let align = strut.map_or(TextAlign::Start, |strut| strut.style.align);
+        // The layout sets a right-to-left container's lines in its own frame, start on the left, then mirrors them
+        // (`frame.rs`): the painter does the same (`MirrorSink`; To do 0j: an `rtl` line "ABC" laid out at 541 was
+        // painted at 0, and its pieces in the order of the start edge).
+        let mirror = (self.styles[slot as usize].layout.text_direction == crate::flex::Direction::Rtl)
+            .then_some(content_box.width);
         let em = self.em_of(slot);
         let source = PaintSource {
             document: self,
@@ -1064,8 +1072,7 @@ impl UiDocument {
             let replay = self.slots[slot as usize]
                 .node
                 .and_then(|node| node.layout)
-                .filter(|identity| identity.era == self.engine.era())
-                .and_then(|identity| self.engine.float_rooms(identity.children, first))
+                .and_then(|identity| self.engine.float_rooms(identity.era, identity.children, first))
                 .map(|rooms| crate::flex::pass::float::ReplayShape {
                     rooms,
                     width: content_box.width,
@@ -1113,7 +1120,7 @@ impl UiDocument {
                     text: None,
                     text_started: None,
                 };
-                lay_out_moved(&breaker, &mut sink, shifts);
+                lay_out_moved(&breaker, &mut sink, shifts, mirror);
                 sink.end();
                 if let Some(replay) = &replay {
                     replay.next.set(0);
@@ -1127,7 +1134,7 @@ impl UiDocument {
                 anchor: None,
                 current: None,
             };
-            lay_out_moved(&breaker, &mut sink, shifts);
+            lay_out_moved(&breaker, &mut sink, shifts, mirror);
             sink.flush();
             child = end;
         }
@@ -2371,16 +2378,104 @@ impl<S: PaintSink> Painter<'_, '_, S> {
 #[cfg(test)]
 pub(crate) mod tests;
 
-/// Lays a run out into `sink`, its lines moved by `shifts` when there are any (`ShiftSink`).
+/// Lays a run out into `sink`: mirrored into a right-to-left container's content box `mirror` wide when it is one
+/// (`MirrorSink`), its lines moved by `shifts` when there are any (`ShiftSink`).
 fn lay_out_moved<Source: inline::Source>(
     breaker: &Breaker<'_, Source>,
     sink: &mut dyn Sink,
     shifts: &[crate::flex::pass::multicol::LineShift],
+    mirror: Option<f64>,
 ) {
-    if shifts.is_empty() {
-        breaker.lay_out(sink);
-    } else {
-        breaker.lay_out(&mut ShiftSink::new(sink, shifts));
+    match (shifts.is_empty(), mirror) {
+        (true, None) => {
+            breaker.lay_out(sink);
+        }
+        (false, None) => {
+            breaker.lay_out(&mut ShiftSink::new(sink, shifts));
+        }
+        (true, Some(width)) => {
+            breaker.lay_out(&mut MirrorSink::new(sink, width));
+        }
+        (false, Some(width)) => {
+            let mut shifted = ShiftSink::new(sink, shifts);
+            breaker.lay_out(&mut MirrorSink::new(&mut shifted, width));
+        }
+    }
+}
+
+/// A piece of a line `MirrorSink` holds until the line ends.
+enum Mirrored {
+    Word { node: u32, text: String, x: f64, width: f64, baseline: f64 },
+    Atomic { node: u32, x: f64, top: f64, width: f64 },
+    Block { node: u32, x: f64, top: f64 },
+    Open { node: u32, x: f64, baseline: f64, width: f64 },
+    Close { node: u32, x: f64, baseline: f64, width: f64 },
+    Break { node: u32, x: f64, baseline: f64 },
+}
+
+/// A right-to-left container's run as the layout lays it out: in the container's own frame, its start on the left
+/// (`flex::pass::frame`), then mirrored into its content box `width` wide. Each line's pieces come out in reverse, each
+/// at `width - x - its width`, an inline box's start edge as its end edge and the other way round: what the painters
+/// read still goes left to right, a box opening before what it holds.
+struct MirrorSink<'a> {
+    inner: &'a mut dyn Sink,
+    width: f64,
+    held: Vec<Mirrored>,
+}
+
+impl<'a> MirrorSink<'a> {
+    fn new(inner: &'a mut dyn Sink, width: f64) -> Self {
+        MirrorSink { inner, width, held: Vec::new() }
+    }
+}
+
+impl Sink for MirrorSink<'_> {
+    fn word(&mut self, node: u32, text: &str, x: f64, width: f64, baseline: f64) {
+        self.held.push(Mirrored::Word { node, text: text.to_string(), x, width, baseline });
+    }
+    fn atomic(&mut self, node: u32, x: f64, top: f64) {
+        self.held.push(Mirrored::Atomic { node, x, top, width: 0.0 });
+    }
+    fn atomic_sized(&mut self, node: u32, x: f64, top: f64, width: f64) {
+        self.held.push(Mirrored::Atomic { node, x, top, width });
+    }
+    fn block(&mut self, node: u32, x: f64, top: f64) {
+        self.held.push(Mirrored::Block { node, x, top });
+    }
+    fn open(&mut self, node: u32, x: f64, baseline: f64) {
+        self.held.push(Mirrored::Open { node, x, baseline, width: 0.0 });
+    }
+    fn open_sized(&mut self, node: u32, x: f64, baseline: f64, width: f64) {
+        self.held.push(Mirrored::Open { node, x, baseline, width });
+    }
+    fn close(&mut self, node: u32, x: f64, baseline: f64) {
+        self.held.push(Mirrored::Close { node, x, baseline, width: 0.0 });
+    }
+    fn close_sized(&mut self, node: u32, x: f64, baseline: f64, width: f64) {
+        self.held.push(Mirrored::Close { node, x, baseline, width });
+    }
+    fn line_break(&mut self, node: u32, x: f64, baseline: f64) {
+        self.held.push(Mirrored::Break { node, x, baseline });
+    }
+    fn line(&mut self, top: f64, height: f64, baseline: f64) {
+        let width = self.width;
+        for piece in self.held.drain(..).rev() {
+            match piece {
+                Mirrored::Word { node, text, x, width: own, baseline } => {
+                    self.inner.word(node, &text, width - x - own, own, baseline);
+                }
+                Mirrored::Atomic { node, x, top, width: own } => self.inner.atomic_sized(node, width - x - own, top, own),
+                Mirrored::Block { node, x, top } => self.inner.block(node, x, top),
+                Mirrored::Open { node, x, baseline, width: own } => {
+                    self.inner.close_sized(node, width - x - own, baseline, own);
+                }
+                Mirrored::Close { node, x, baseline, width: own } => {
+                    self.inner.open_sized(node, width - x - own, baseline, own);
+                }
+                Mirrored::Break { node, x, baseline } => self.inner.line_break(node, width - x, baseline),
+            }
+        }
+        self.inner.line(top, height, baseline);
     }
 }
 

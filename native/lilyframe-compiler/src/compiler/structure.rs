@@ -136,9 +136,18 @@ impl Compilation {
         super::add_site_faces(&mut self.options, &cascade);
         self.unsupported.extend(unsupported);
         let reach = cascade.changed_since(&self.cascade);
+        // The elements' state rules kept, renumbered for the new cascade's state index (every first hover after a menu's
+        // sheet matched each element's rules again), and their media conditions kept as they are (named by their
+        // text): what the changed rules may reach forgets its own in `restructure`, found again when next needed.
+        if !self.state_rules.is_empty() {
+            let places = cascade.state_places_from(&mut self.cascade);
+            for rules in self.state_rules.values_mut() {
+                let mut kept: Vec<usize> = rules.iter().filter_map(|&r| places.get(r).copied().flatten()).collect();
+                kept.sort_unstable();
+                *rules = kept;
+            }
+        }
         self.cascade = cascade;
-        self.state_rules.clear();
-        self.conditions_of.clear();
         reach
     }
 

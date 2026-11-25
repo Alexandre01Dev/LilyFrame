@@ -496,6 +496,12 @@ fn least_fitting(
 /// 1), with the gaps between them (a percentage of nothing); a `column-width` caps the min-content width and, with an
 /// automatic count, is the max-content width (`MulticolColumnWidthMaxContentClamp`).
 pub(crate) fn intrinsic_width(multicol: &Multicol, style: &Style, content: f64, minimum: bool) -> f64 {
+    // Within Chromium's layout unit, which saturates there (`LAYOUT_UNIT_MAX`): 65 535 columns 65 536 px apart are
+    // 4.3e9 px of gaps alone.
+    intrinsic_width_unclamped(multicol, style, content, minimum).min(crate::flex::style::LAYOUT_UNIT_MAX)
+}
+
+fn intrinsic_width_unclamped(multicol: &Multicol, style: &Style, content: f64, minimum: bool) -> f64 {
     let count = f64::from(multicol.count.max(1));
     let gap = layout_unit(style.column_gap.resolve(Some(0.0)).unwrap_or(0.0).max(0.0));
     let gaps = gap * (count - 1.0);
@@ -543,7 +549,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// Share a multi-column container's in-flow children out between its columns, from where the single column put
     /// them (`content_top` its content box's top, `available` its width): splits those the columns may split
     /// ([`Self::fragmentation`]), moves the records to their columns and returns the columns' height and how many
-    /// columns hold content (at most `u16::MAX`, which the display list's rules use: audit of 2026-11-25, A1).
+    /// columns hold content (at most `u16::MAX`, which the display list's rules use: audit of 2026-11-25, A1), and
+    /// with spanners, its entry of rows (`Workspace::column_rows`), which its record completes.
     /// `definite` is the content box's definite height (then the columns are that tall when `column-fill: auto`, at
     /// most that tall when balanced), `maximum` its maximum.
     #[allow(clippy::too_many_arguments)]
@@ -557,7 +564,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         (content_top, available): (f64, f64),
         definite: Option<f64>,
         maximum: Option<f64>,
-    ) -> Result<(f64, u16), PassError> {
+    ) -> Result<(f64, u16, Option<usize>), PassError> {
         let mut boxes: Vec<ColumnBox> = Vec::new();
         let mut items: Vec<ColumnItem> = Vec::new();
         let rtl = style.text_direction == Direction::Rtl;
@@ -567,7 +574,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // high, the spanner at 50, the container 110 high). `row_top` is where the next row starts, from the content
         // box's top; `flow_top` where its content starts in the single column.
         let (mut row_top, mut flow_top, mut filled) = (0.0, 0.0, 0u16);
-        let rows_at = self.ws.column_rows.len();
+        // This container's own entry of rows, opened at its first row (verification of 939d3e4, C2: an absolute box
+        // with spanners laid out after its container's rows went into the container's entry, still open).
+        let mut entry: Option<usize> = None;
         let limit = definite.or(maximum);
         let remaining = |limit: Option<f64>, row_top: f64| limit.map(|limit| (limit - row_top).max(0.0));
         let mut spanned = false;
@@ -582,14 +591,17 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let row = Row { columns, rtl, available, content_top, row_top, flow_top };
                 let (height, used) =
                     self.share_row(node, &mut boxes, &mut items, &row, None, remaining(limit, row_top))?;
-                self.note_row(row_top, height, used)?;
+                self.note_row(&mut entry, row_top, height, used)?;
                 filled = filled.max(used);
                 row_top += height;
+                // A relative spanner moves alone, as Edge's: its offset is no part of the rows (verification of
+                // 939d3e4, C3: `top: 1000px` moved the next row 1 000 px up).
+                let (_, shift) = self.style(child).relative_offset(Some(available), definite);
                 let laid = self.ws.records[placed as usize];
                 let record = &mut self.ws.records[placed as usize];
-                record.y = layout_unit(content_top + row_top + laid.margins.top);
+                record.y = layout_unit(content_top + row_top + laid.margins.top) + shift;
                 row_top += laid.margins.top + laid.height + laid.margins.bottom;
-                flow_top = laid.y - content_top + laid.height + laid.margins.bottom;
+                flow_top = laid.y - shift - content_top + laid.height + laid.margins.bottom;
                 spanned = true;
                 continue;
             }
@@ -603,15 +615,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let (height, used) = self.share_row(node, &mut boxes, &mut items, &row, sequential, remaining(limit, row_top))?;
         filled = filled.max(used);
         if spanned {
-            self.note_row(row_top, height, used)?;
-        } else {
-            self.ws.column_rows.truncate(rows_at);
+            self.note_row(&mut entry, row_top, height, used)?;
         }
         let height = match sequential {
             Some(_) if !spanned => definite.unwrap_or(0.0).max(0.0),
             _ => row_top + height,
         };
-        Ok((height, filled))
+        Ok((height, filled, entry))
     }
 
     /// Shares a row's pieces (`items`, of `boxes`, from `row.flow_top` in the single column) out between its columns
@@ -680,20 +690,24 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     }
 
     /// Keeps a row of a container with spanners (`top` from its content box's top, `height` high, `filled`
-    /// columns): its rules go in its own gaps only (`Workspace::column_rows`, completed with the container's record).
-    fn note_row(&mut self, top: f64, height: f64, filled: u16) -> Result<(), PassError> {
+    /// columns) in its own `entry` of rows, opened at its first (`Workspace::column_rows`, completed with the
+    /// container's record): its rules go in its own gaps only. Its rows are contiguous: nothing else is laid out while
+    /// a container shares its columns out.
+    fn note_row(&mut self, entry: &mut Option<usize>, top: f64, height: f64, filled: u16) -> Result<(), PassError> {
         let ws = &mut *self.ws;
-        let open = ws.column_rows.last().is_some_and(|rows| rows.children == NONE);
-        if !open {
-            ws.column_rows.try_reserve(1).map_err(|_| allocation_failed())?;
-            let start = ws.row_boxes.len() as u32;
-            ws.column_rows.push(ColumnRows { children: NONE, start, count: 0 });
-        }
+        let index = match *entry {
+            Some(index) => index,
+            None => {
+                ws.column_rows.try_reserve(1).map_err(|_| allocation_failed())?;
+                let start = ws.row_boxes.len() as u32;
+                ws.column_rows.push(ColumnRows { children: NONE, child_count: 0, start, count: 0 });
+                *entry = Some(ws.column_rows.len() - 1);
+                ws.column_rows.len() - 1
+            }
+        };
         ws.row_boxes.try_reserve(1).map_err(|_| allocation_failed())?;
         ws.row_boxes.push([top, height, f64::from(filled)]);
-        if let Some(rows) = ws.column_rows.last_mut() {
-            rows.count += 1;
-        }
+        ws.column_rows[index].count += 1;
         Ok(())
     }
 
@@ -1186,12 +1200,14 @@ struct Row {
     flow_top: f64,
 }
 
-/// The rows of columns of a container with spanners (`Pass::note_row`): its record's children (its layout identity,
-/// [`NONE`] until the record is made) and its rows in `Workspace::row_boxes` (top from the content box's top, height,
-/// columns filled).
+/// The rows of columns of a container with spanners (`Pass::note_row`): its record's children and their count (its
+/// layout identity, [`NONE`] until the record is made; an empty record's `children` may be another's, never with
+/// children: verification of 939d3e4, C1) and its rows in `Workspace::row_boxes` (top from the content box's top,
+/// height, columns filled).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ColumnRows {
     pub children: u32,
+    pub child_count: u32,
     pub start: u32,
     pub count: u32,
 }

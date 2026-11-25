@@ -1511,7 +1511,8 @@ fn abi44_sliced_blocks_stay_within_bounds() {
         let rules = commands.iter().filter(|command| command.kind == PAINT_COLUMN_RULE).count();
         assert!(rules <= usize::from(u16::MAX) - 1, "{label}: {rules} rules");
         match case {
-            0 | 1 => assert_eq!(rules, usize::from(u16::MAX) - 1, "{label}"),
+            // Every column filled, the rules within the document's budget: its two nodes and 256.
+            0 | 1 => assert_eq!(rules, 2 + 256, "{label}"),
             2 => assert_eq!(rules, 0, "{label}"),
             5 => assert_eq!(status, DEPTH_LIMIT, "{label}"),
             _ => {}
@@ -1953,14 +1954,18 @@ fn abi44_column_rules_stay_within_the_documents_size() {
             .iter()
             .filter(|command| command.kind == PAINT_COLUMN_RULE)
             .count();
-        assert!(rules > 60_000 && rules <= operations.len() + usize::from(u16::MAX), "{rules}");
+        // The budget, all of it: the live nodes (one per operation) and 256.
+        assert_eq!(rules, operations.len() + 256, "{rules}");
     }
 }
 
 /// ABI 44 security (rule 6b), `column-span: all`: 5 000 children through the C ABI, every other one a spanner, in
 /// 65 535 columns of 1/64 px, each block between two of them an empty block 1e4 high cut into columns: 2 500 rows,
 /// each balanced and placed on its own, laid out in bounded time with finite boxes, the rules within the document's
-/// budget; spanners deep in the tree and spanners floated or positioned are not spanners.
+/// budget (its nodes and 256). Flagged boxes that are not the container's in-flow block children do not span (the
+/// verification of 939d3e4, C4): one in 97 absolute and one in 89 floated, each laid out in its column, 3 high and
+/// narrower than the content box, and a grandchild in one block of 83, cut into columns as any empty block: the
+/// spanners across the content box are exactly the others.
 #[test]
 fn abi44_spanner_rows_stay_within_bounds() {
     use crate::flex::{Multicol, multicol_flags};
@@ -1975,19 +1980,44 @@ fn abi44_spanner_rows_stay_within_bounds() {
     let mut operations = vec![insert(None, &container)];
     operations[0].extras = extras::MULTICOL;
     operations[0].multicol = RawMulticol { column_count: Multicol::MAX_COUNT, column_width: 0.0, ..columns_record() };
-    for index in 0..5_000u32 {
+    let spanning = |operation: &mut RawOperation| {
+        operation.extras = extras::MULTICOL;
+        operation.multicol =
+            RawMulticol { flags: multicol_flags::SPAN_ALL, column_count: 0, column_width: 0.0, ..columns_record() };
+    };
+    let (mut spanners_in_flow, mut others) = (0usize, 0usize);
+    for index in 0..4_960u32 {
         let mut child = sized(0.0, if index % 2 == 0 { 1e4 } else { 3.0 });
         child.layout.display = flex::Display::Block;
         child.layout.width = Length::Auto;
         child.layout.position = crate::flex::Position::Static;
-        if index % 97 == 5 {
+        if index % 2 == 0 && index % 83 == 0 {
+            // A block whose child is flagged: a grandchild of the container.
+            child.layout.height = Length::Auto;
+            let at = operations.len() as u32;
+            operations.push(insert(Some(0), &child));
+            let mut deep = sized(0.0, 3.0);
+            deep.layout.display = flex::Display::Block;
+            deep.layout.width = Length::Auto;
+            deep.layout.position = crate::flex::Position::Static;
+            let mut operation = insert(Some(at), &deep);
+            spanning(&mut operation);
+            operations.push(operation);
+            continue;
+        }
+        if index % 2 == 1 && index % 97 == 5 {
             child.layout.position = crate::flex::Position::Absolute;
+        } else if index % 2 == 1 && index % 89 == 7 {
+            child.layout.float = crate::flex::Float::Left;
         }
         let mut operation = insert(Some(0), &child);
         if index % 2 == 1 {
-            operation.extras = extras::MULTICOL;
-            operation.multicol =
-                RawMulticol { flags: multicol_flags::SPAN_ALL, column_count: 0, column_width: 0.0, ..columns_record() };
+            spanning(&mut operation);
+            if index % 97 == 5 || index % 89 == 7 {
+                others += 1;
+            } else {
+                spanners_in_flow += 1;
+            }
         }
         operations.push(operation);
     }
@@ -1998,14 +2028,49 @@ fn abi44_spanner_rows_stay_within_bounds() {
     assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
     assert_eq!(read, OK, "{} commands", info.command_count);
     let rules = doc.paint[..info.command_count as usize].iter().filter(|command| command.kind == PAINT_COLUMN_RULE).count();
-    // Within the document's budget (its nodes and at most 65 535 more; 256 once each frame's allowance is merged).
-    assert!(rules <= operations.len() + 65_535, "{rules}");
+    // Within the document's budget (its nodes and 256).
+    assert!(rules <= operations.len() + 256, "{rules}");
     let snapshot = doc.document().snapshot();
     assert!(snapshot.rects.iter().all(|rect| [rect.x, rect.y, rect.width, rect.height].iter().all(|value| value.is_finite())));
-    // Every spanner across the content box, each below the last.
+    // Every spanner across the content box, each below the last; the other flagged boxes in their columns.
     let spanners: Vec<_> = snapshot.rects.iter().filter(|rect| rect.width == 1024.0 && rect.height == 3.0).collect();
-    assert!(spanners.len() > 2_000, "{}", spanners.len());
+    assert_eq!(spanners.len(), spanners_in_flow);
     assert!(spanners.windows(2).all(|pair| pair[0].y < pair[1].y));
+    let narrow = snapshot.rects.iter().filter(|rect| rect.height == 3.0 && rect.width < 1024.0).count();
+    assert_eq!(narrow, others);
+}
+
+/// ABI 44 security (counter-check of the audit, frames): a page's frames are documents of their own, and each draws at
+/// most its live nodes plus 256 column rules. 300 documents, each one container of 65 535 columns filled by one empty
+/// block cut into all of them, draw 258 rules each (6.5e7 for 1 000 frames when the allowance was 65 535).
+#[test]
+fn abi44_small_documents_draw_few_column_rules_each() {
+    use crate::flex::Multicol;
+    let mut total = 0;
+    for _ in 0..300 {
+        let mut doc = Doc::new();
+        doc.paint.resize(1_024, RawPaintCommand::default());
+        let mut container = sized(1024.0, 0.0);
+        container.layout.display = flex::Display::Block;
+        container.layout.height = Length::Auto;
+        container.layout.column_gap = Length::Points(0.0);
+        let mut operation = insert(None, &container);
+        operation.extras = extras::MULTICOL;
+        operation.multicol = RawMulticol { column_count: Multicol::MAX_COUNT, column_width: 0.0, ..columns_record() };
+        let mut block = sized(0.0, 1e5);
+        block.layout.display = flex::Display::Block;
+        block.layout.width = Length::Auto;
+        block.layout.position = crate::flex::Position::Static;
+        let (status, _) = doc.apply(&[operation, insert(Some(0), &block)], b"");
+        assert_eq!(status, OK);
+        let (read, info) = doc.read_paint(1_024, 0);
+        assert_eq!(read, OK, "{} commands", info.command_count);
+        let rules =
+            doc.paint[..info.command_count as usize].iter().filter(|command| command.kind == PAINT_COLUMN_RULE).count();
+        assert_eq!(rules, 2 + 256);
+        total += rules;
+    }
+    assert_eq!(total, 300 * 258);
 }
 
 /// ABI 44 security (rule 6b), multicol step 2c: through the C ABI, 5 000 boxes with a background, a border and padding,
