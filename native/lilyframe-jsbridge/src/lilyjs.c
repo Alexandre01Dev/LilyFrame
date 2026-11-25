@@ -136,6 +136,11 @@ LILYJS_API int lilyjs_calling_realm(lilyjs *js, int *kind)
     return js->in_host ? js->calling_realm : 0;
 }
 
+LILYJS_API void *lilyjs_user(lilyjs *js)
+{
+    return js ? js->user : NULL;
+}
+
 LILYJS_API void lilyjs_install_dom(lilyjs *js, void *dom)
 {
     js->dom = dom;
