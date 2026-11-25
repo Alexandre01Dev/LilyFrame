@@ -72,20 +72,46 @@
     if (frameDue !== null && frameDue < due) due = frameDue;
     return due === Infinity ? '' : String(due);
   }
-  // Runs what is due by the host's clock: tasks in order, timers by due time, a frame when one is due.
+  // The host's turn: once a pump has run the page's tasks for this many milliseconds of real time, it stops and says it
+  // is due again at once, so that the host draws a frame and takes input between them, as a browser renders between
+  // tasks (VS Code's start-up yields to the browser through window.postMessage: run in one pump, 1.3 s of its tasks came
+  // with no frame). LFJS_PUMP_SLICE_MS sets it (0: no limit); LFJS_TRACE_PUMP sums each pump of 50 ms or more up on the
+  // console (the host's lfjs_new gives both, before this runs).
+  let pumpSlice = 50, tracePump = false;
+  if (G.__lily_pump_options) {
+    const o = G.__lily_pump_options;
+    if (o.slice >= 0) pumpSlice = o.slice;
+    tracePump = !!o.trace;
+    delete G.__lily_pump_options;
+  }
+  // Runs what is due by the host's clock: tasks in order, timers by due time, a frame when one is due; up to the host's
+  // turn (pumpSlice), at least one of them.
   function pump(now) {
     if (now > clock) clock = now;
     const last = nextTimer;
-    let ran = 0;
+    const started = Date.now();
+    const stats = tracePump ? { tasks: 0, messages: 0, timers: 0, idle: 0, frames: 0, longest: 0, what: '' } : null;
+    const run = (what, fn) => {
+      if (!stats) return runTask(fn);
+      const t = Date.now();
+      runTask(fn);
+      const ms = Date.now() - t;
+      stats[what]++;
+      if (ms > stats.longest) { stats.longest = ms; stats.what = what; }
+    };
+    let ran = 0, yielded = false;
     for (;;) {
       if (++ran > 100000) break;
+      if (pumpSlice > 0 && ran > 1 && Date.now() - started >= pumpSlice) { yielded = true; break; }
       if (tasks.length) {
-        runTask(tasks.shift());
+        const fn = tasks.shift();
+        run(fn.lilyMessage ? 'messages' : 'tasks', fn);
         continue;
       }
       let id = 0, due = Infinity;
       for (const [k, t] of timers) if (k < last && t.due <= clock && t.due < due) { id = k; due = t.due; }
       if (frameDue !== null && frameDue <= clock && frameDue <= due) {
+        if (stats) stats.frames++;
         runFrame();
         continue;
       }
@@ -97,10 +123,18 @@
       const t = timers.get(id);
       if (t.interval) t.due = Math.max(clock, t.due) + t.interval;
       else timers.delete(id);
-      runTask(() => t.handler(...t.args));
+      run(t.idle ? 'idle' : 'timers', () => t.handler(...t.args));
       if (t.interval && timers.has(id) && t.due <= clock) t.due = clock + 1;
     }
-    return nextDue();
+    const next = nextDue();
+    if (stats) {
+      const ms = Date.now() - started;
+      if (ms >= 50) {
+        hostCall('console', ['debug', `lily pump ${ms} ms at ${clock}: ${stats.tasks} tasks, ${stats.messages} messages, ${stats.timers} timers, `
+          + `${stats.idle} idle callbacks, ${stats.frames} frames; longest ${stats.longest} ms (${stats.what})${yielded ? '; the host\'s turn' : ''}`]);
+      }
+    }
+    return next;
   }
   // A frame: the animation frame callbacks (all of those requested before it, with its time), then the observers.
   function runFrame() {
@@ -296,7 +330,9 @@
       try { if (new URL(origin).origin !== G.location.origin) return; } catch { throw fail('SyntaxError', `'${origin}' is not a valid origin.`); }
     }
     const data = structuredCloneValue(message);
-    queueTask(() => fireEvent(G, new MessageEvent('message', { data, origin: G.location.origin, source: G })));
+    const task = () => fireEvent(G, new MessageEvent('message', { data, origin: G.location.origin, source: G }));
+    task.lilyMessage = true;
+    queueTask(task);
     hostCall('post', JSON.stringify(typeof data === 'string' ? data : (() => { try { return JSON.stringify(data); } catch { return String(data); } })()));
   }
 

@@ -110,6 +110,9 @@ pub unsafe extern "C" fn lfjs_new(host: LfjsHost, user: *mut c_void, memory_limi
             return js;
         }
         lilyjs_install_dom(js, dom::ffi::lfdom_new() as *mut c_void);
+        if let Some(options) = pump_options() {
+            lilyjs_eval(js, options.as_ptr(), options.to_bytes().len(), c"lily-pump-options.js".as_ptr(), 0);
+        }
         let name = c"lily-dom.js";
         let bytecode = DOM_BYTECODE.get_or_init(|| {
             // LFJS_DOM_DEBUG keeps the DOM's line numbers in stack traces (lily-dom.js: src/dom/js concatenated).
@@ -137,6 +140,23 @@ pub unsafe extern "C" fn lfjs_new(host: LfjsHost, user: *mut c_void, memory_limi
         }
         js
     }
+}
+
+/// The event loop's options from the environment, for the DOM to read as it starts (src/dom/js/07-window.js):
+/// `LFJS_PUMP_SLICE_MS`, how long a pump runs the page's tasks before the host gets its turn back (0: no limit), and
+/// `LFJS_TRACE_PUMP`, each pump of 50 ms or more summed up on the console. None when neither is set.
+fn pump_options() -> Option<&'static std::ffi::CStr> {
+    static OPTIONS: std::sync::OnceLock<Option<std::ffi::CString>> = std::sync::OnceLock::new();
+    OPTIONS
+        .get_or_init(|| {
+            let slice = env_number("LFJS_PUMP_SLICE_MS");
+            let trace = std::env::var_os("LFJS_TRACE_PUMP").is_some();
+            (slice.is_some() || trace).then(|| {
+                let slice = slice.map_or(-1, |ms| ms as i64);
+                std::ffi::CString::new(format!("globalThis.__lily_pump_options = {{ slice: {slice}, trace: {trace} }};")).unwrap()
+            })
+        })
+        .as_deref()
 }
 
 /// # Safety
