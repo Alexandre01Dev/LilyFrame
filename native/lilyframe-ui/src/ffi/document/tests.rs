@@ -343,7 +343,7 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
         );
     }
     assert_eq!(handle.addr(), 0x10);
-    assert_eq!(lf_ui_document_abi_version(), 42);
+    assert_eq!(lf_ui_document_abi_version(), 43);
     // The earlier document ABIs (1: fixed boxes; 2: flexbox without measured leaves; 3: no paint or text, records
     // 80 bytes shorter; 4: pointer events without paths; 5: no semantic block, records 32 bytes shorter) are refused
     // explicitly, never misread as version 9; 6 had the label range reserved, 7 every box a containing block, 8
@@ -355,10 +355,11 @@ fn create_checks_the_abi_version_and_arguments_without_writing_on_error() {
     // `direction` (its word reserved), 27 no `last baseline`, 28 styles 40 bytes shorter, 29 no `position:
     // sticky`, 30 no subgrids, 31 no line clamp, 32 no balanced flex lines, 33 no font removal, 34 no
     // replaced elements, 35 no justified baselines, 36 styles 80 bytes shorter (no transforms), 37 styles 24 bytes
-    // shorter, 38 styles 8 bytes shorter, 39 no font size of 0, 40 no `calc()` lengths, 41 no MathML (operations 64 bytes shorter).
+    // shorter, 38 styles 8 bytes shorter, 39 no font size of 0, 40 no `calc()` lengths, 41 no MathML (operations 64 bytes shorter), 42 the identity
+    // transformation none and no outlines.
     for refused in [
         1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-        26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41,
+        26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42,
     ] {
         // SAFETY: live writable slot; the error must not write it.
         assert_eq!(
@@ -1671,6 +1672,29 @@ fn text_flags_round_trip_through_the_abi() {
     }
 }
 
+/// A box's outline is a paint flag (document ABI 43, `paint_flags` at 684) under the background's mask: it decodes and
+/// encodes back; set without that mask, or with an unknown bit, the style is malformed.
+#[test]
+fn an_outline_round_trips_through_the_abi() {
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    assert!(!decode_style(&base, FIELD_ALL, semantic_fields::ALL).unwrap().outline);
+    let outlined = RawStyle {
+        paint_flags: PAINT_FLAG_OUTLINE,
+        ..base
+    };
+    let style = decode_style(&outlined, FIELD_ALL, semantic_fields::ALL).unwrap();
+    assert!(style.outline);
+    assert_eq!(raw_style(&style).paint_flags, PAINT_FLAG_OUTLINE);
+    assert!(decode_style(&outlined, FIELD_ALL & !FIELD_RGBA, semantic_fields::ALL).is_none());
+    for unknown in [2, 1 << 31] {
+        let raw = RawStyle {
+            paint_flags: unknown,
+            ..base
+        };
+        assert!(decode_style(&raw, FIELD_ALL, semantic_fields::ALL).is_none());
+    }
+}
+
 /// A text's `font-kerning` decodes under the content mask and encodes back (document ABI 39); an unknown value or a
 /// nonzero reserved word is malformed.
 #[test]
@@ -1974,10 +1998,6 @@ fn grid_fields_round_trip_through_the_abi() {
     for malformed in [
         RawStyle {
             grid_auto_flow: 4,
-            ..raw
-        },
-        RawStyle {
-            grid_reserved: 1,
             ..raw
         },
         RawStyle {
@@ -2286,13 +2306,20 @@ fn size_keywords_round_trip_through_the_abi() {
     }
 }
 
+/// Only all zero is none: the identity is a transformation (document ABI 43, `transform: scale(1)`), and it encodes
+/// back as itself.
 #[test]
-fn a_transformation_is_none_when_zero_or_the_identity_and_refused_when_not_finite() {
+fn a_transformation_is_none_only_when_zero_and_refused_when_not_finite() {
     assert_eq!(transform(&[0.0; 10]), Some(None));
-    assert_eq!(
-        transform(&[1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
-        Some(None)
-    );
+    let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    assert_eq!(transform(&identity), Some(Some(crate::retained::Transform::IDENTITY)));
+    let raw = RawStyle {
+        transform: identity,
+        ..fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0)
+    };
+    let style = decode_style(&raw, FIELD_ALL, semantic_fields::ALL).unwrap();
+    assert_eq!(style.transform, Some(crate::retained::Transform::IDENTITY));
+    assert_eq!(raw_style(&style).transform, identity);
     let scaled = transform(&[2.0, 0.0, 0.0, 2.0, 0.0, 0.0, -0.5, 0.0, 0.0, -0.5]);
     assert_eq!(
         scaled.flatten().map(|t| (t.a, t.ew, t.fh)),
@@ -2305,5 +2332,33 @@ fn a_transformation_is_none_when_zero_or_the_identity_and_refused_when_not_finit
     assert_eq!(
         transform(&[1.0, 0.0, 0.0, f64::INFINITY, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
         None
+    );
+}
+
+/// An outline crosses the ABI as `LF_UI_PAINT_OUTLINE` (9, document ABI 43): its node and its border box, nothing
+/// else.
+#[test]
+fn an_outline_command_crosses_the_abi() {
+    let node = NodeId::from_parts(7, 3, 2);
+    let raw = raw_paint(PaintCommand::Outline {
+        node,
+        rect: crate::retained::PaintRect {
+            x: 10.0,
+            y: 20.0,
+            width: 30.0,
+            height: 40.0,
+        },
+    });
+    assert_eq!(raw.kind, 9);
+    assert_eq!(raw.node, raw_id(Some(node)));
+    assert_eq!(raw.rect, paint_rect(10.0, 20.0, 30.0, 40.0));
+    assert_eq!(
+        RawPaintCommand {
+            kind: 0,
+            node: RawNodeId::default(),
+            rect: RawPaintRect::default(),
+            ..raw
+        },
+        RawPaintCommand::default()
     );
 }

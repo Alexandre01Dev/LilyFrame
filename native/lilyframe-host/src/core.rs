@@ -9,7 +9,9 @@ use crate::style::Style;
 /// Document ABI 40: the style's text-indent, word-spacing (38), font-kerning (39); a font size may be 0 (40); a
 /// length may be a `calc()` of px and a percentage (41, unit 7; nothing compiles one yet).
 /// MathML Core (42): display math and the operation's math record.
-pub const DOCUMENT_ABI: u32 = 42;
+/// 43: the identity is a transformation (only all zero is none), `paint_flags` at 684 under the RGBA field
+/// (`PAINT_FLAG_OUTLINE`), and the `PAINT_OUTLINE` command for a node with that flag (nothing sends it yet).
+pub const DOCUMENT_ABI: u32 = 43;
 /// `LF_UI_EXTRA_MATH` (document ABI 42): an insert or a patch sets the node's MathML layout.
 pub const EXTRA_MATH: u32 = 1;
 /// The most operations one batch carries (`LF_UI_MAX_OPERATIONS`); a document holds up to 2^20 nodes.
@@ -44,6 +46,10 @@ pub const PAINT_POP_CLIP: u32 = 6;
 /// the commands inside as laid out, within the transformations already pushed.
 pub const PAINT_PUSH_TRANSFORM: u32 = 7;
 pub const PAINT_POP_TRANSFORM: u32 = 8;
+/// Document ABI 43: a node's outline (its border box in `rect`), where Chromium paints it; the host draws the ring.
+pub const PAINT_OUTLINE: u32 = 9;
+/// `LF_UI_PAINT_FLAG_OUTLINE` (document ABI 43), in the style's `paint_flags` (684).
+pub const PAINT_FLAG_OUTLINE: u32 = 1;
 
 pub const KEY_FOCUS_NEXT: u32 = 4;
 pub const KEY_FOCUS_PREVIOUS: u32 = 5;
