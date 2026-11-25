@@ -2415,7 +2415,8 @@ impl View {
             && let Some(shadows) = self.page.nodes[n].shadows.as_deref()
         {
             let covered = c.rgba != FILL_MARKER && self.doc.fill_rgba(c) & 0xFF == 0xFF;
-            crate::shadow::paint_outer(&mut self.shadow_textures, host, list, rect, top, shadows, 0x0000_00FF, scale, !covered);
+            // A shadow waiting for its texture (past the frame's budget): another frame wanted.
+            self.rasters_pending |= crate::shadow::paint_outer(&mut self.shadow_textures, host, list, rect, top, shadows, 0x0000_00FF, scale, !covered);
         }
         let mut fill = if owner == Some(self.page.root()) && top == 0.0 && bottom == 0.0 {
             Rect::new(rect.x - 1.0, rect.y - 1.0, rect.w + 2.0, rect.h + 2.0)
@@ -2496,7 +2497,8 @@ impl View {
                 rect.w - (left + right) as f32,
                 rect.h - (border_top + border_bottom) as f32,
             );
-            crate::shadow::paint_inset(&mut self.shadow_textures, host, list, padding, (top - left.max(border_top) as f32).max(0.0), shadows, scale);
+            self.rasters_pending |=
+                crate::shadow::paint_inset(&mut self.shadow_textures, host, list, padding, (top - left.max(border_top) as f32).max(0.0), shadows, scale);
         }
         // A canvas: what its page's scripts drew, in its content box (scaled to it, as a browser shows its bitmap).
         if let Some(n) = owner
