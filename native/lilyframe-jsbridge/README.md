@@ -212,6 +212,15 @@ draw no pixels. What a script can read back is what it drew.
   `transferControlToOffscreen` (the placeholder canvas shows what the OffscreenCanvas draws, in a worker too, once
   transferred with `postMessage(o, [o])`); `ImageBitmap`, `createImageBitmap` (canvases, ImageBitmaps, ImageData;
   crop, resize, flipY) and `transferToImageBitmap`.
+- To a worker (a realm that shares no object with the page: the audit of lily/wasm-canvas, E7), an `ImageData` or an
+  `ImageBitmap` (cloned, or transferred: the sender's closed) passes as its size and its pixels, copied by the bridge
+  into the message that `src/ports.rs` carries, and becomes an object of the worker's own; an ImageBitmap's taint is
+  written by the sending bridge from its own slots, never read from the message. An `OffscreenCanvas` is transferred
+  only (`DataCloneError` otherwise; `InvalidStateError` once it has a context): the worker gets an OffscreenCanvas of
+  its own of the same size and, when the original was a placeholder's, the id of a native port to the page's realm. At
+  the end of each turn of its event loop the worker sends the bitmap it drew there (size, pixels, taint), and the page
+  makes it its canvas element's bitmap as it takes it: the host shows it, `toDataURL` and `drawImage` read it, a
+  tainted frame taints the placeholder for good. The worker never holds the element.
 - Taint: an image, SVG image or video of another origin drawn into a bitmap (or a pattern of one, or a canvas or
   ImageBitmap it tainted) makes `toDataURL`, `toBlob`, `convertToBlob` and `getImageData` throw a `SecurityError`, as in
   a browser. data: URLs and the page's own origin are clean (a site's files: file: to file:). The host does not say
@@ -242,7 +251,9 @@ reads and changes the module's bytes first):
 - `compile`, `instantiate`, `validate`, `Module`, `Instance`, `Memory`, `Table`, `Global`; `compileStreaming` and
   `instantiateStreaming` over the bridge's `Response` (fetch's or one made by script): type exactly `application/wasm`,
   status ok, body unused, as the JS API asks; a `Module` passes to a worker or `structuredClone` (the same compiled
-  code, a Module of the receiving realm). `compile` and `instantiate` compile in the call (V8 compiles lazily: about
+  code, a Module of the receiving realm): its compiled code waits natively under a random token, which is all the
+  message carries, and the receiving realm claims it once (counted in the world meanwhile, at most 4096 waiting).
+  `src/wasm.js` hands that park and claim to its realm's DOM natively (`__dom.wasm()`), never on a global. `compile` and `instantiate` compile in the call (V8 compiles lazily: about
   1.3 ms for vscode-oniguruma's 456 KB), so the entry's time budget covers it and nothing waits on V8's threads.
 - The world's limits (`LFJS_MEMORY_MB`; 0 lifts them, as VsCompiled's launcher does), after the audit of 2026-11-25:
   - a module of more than `LFJS_WASM_MODULE_MB` (64 MB by default) or a quarter of the world's memory is a

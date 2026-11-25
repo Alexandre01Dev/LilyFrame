@@ -161,17 +161,40 @@
     if (s.element) return placeholders.has(s.element) ? null : s.element;
     return s.offscreen && s.offscreen.placeholder ? s.offscreen.placeholder : null;
   }
-  // What the host is given at the end of a call: each bitmap drawn into, and the element it shows in.
-  let takeCanvases = () => {
+  // What the host is given at the end of a call: each bitmap drawn into, and the element it shows in. The bitmap of an
+  // OffscreenCanvas whose placeholder element is another realm's (it was transferred here: 0865-workers.js) is sent to
+  // that realm instead, as a frame: its size, its pixels (copied) and whether it may be read back, from this realm's
+  // own slots. (A worker's realm takes them after each turn of its event loop.)
+  const takeCanvases = () => {
     const out = [];
     for (const ctx of dirtyCanvases) {
       const s = contexts.get(ctx);
-      const element = s && shownBy(s);
-      if (element && s.px) out.push({ element, px: s.px, w: s.w, h: s.h });
+      if (!s || !s.px) continue;
+      if (s.offscreen && s.offscreen.placeholderPort) {
+        try { sendNative(s.offscreen.placeholderPort, [s.w, s.h, s.clean === true, s.px], undefined); } catch { /* its element's realm is gone */ }
+        continue;
+      }
+      const element = shownBy(s);
+      if (element) out.push({ element, px: s.px, w: s.w, h: s.h });
     }
     dirtyCanvases.clear();
     return out;
   };
+  // A frame of an OffscreenCanvas drawn in another realm, for the canvas element of this realm it shows in (`record`,
+  // the placeholder's: 0865-workers.js checked its size and pixels): the placeholder's bitmap from now on, which the host
+  // is given and toDataURL, toBlob and drawImage read. Tainted once a frame is.
+  function showFrame(record, w, h, clean, px) {
+    if (!record.context) record.context = makeContext(OffscreenCanvasRenderingContext2D.prototype, null, record, null);
+    const s = contexts.get(record.context);
+    record.width = w;
+    record.height = h;
+    s.px = px;
+    s.w = w;
+    s.h = h;
+    s.made = true;
+    if (!clean) s.clean = false;
+    changed(record.context);
+  }
   function changed(ctx) { dirtyCanvases.add(ctx); }
 
   // Straight-alpha source-over of one pixel.
@@ -572,7 +595,7 @@
       super();
       const what = "Failed to construct 'OffscreenCanvas'";
       if (arguments.length < 2) throw new TypeError(`${what}: 2 arguments required, but only ${arguments.length} present.`);
-      const record = { width: enforceSize(width, what), height: enforceSize(height, what), context: null, placeholder: null, object: this, detached: false };
+      const record = { width: enforceSize(width, what), height: enforceSize(height, what), context: null, placeholder: null, placeholderPort: null, object: this, detached: false };
       offscreenSlots.set(this, record);
     }
     get width() { return recordOf(this, 'width').width; }
@@ -632,17 +655,33 @@
     }
   }
   defineHandlers(OffscreenCanvas.prototype, ['contextlost', 'contextrestored']);
-  // An OffscreenCanvas given to another realm (postMessage's transfer list): a new object with its record, the old one
-  // detached. Throws as structured transfer does.
+  // An OffscreenCanvas transferred within this realm (a MessageChannel's transfer list): a new object with its record,
+  // the old one detached. Throws as structured transfer does.
   function transferOffscreen(o) {
     const r = offscreenSlots.get(o);
     if (r.detached) throw fail('DataCloneError', 'An OffscreenCanvas could not be transferred because it was detached.');
     if (r.context) throw fail('InvalidStateError', 'An OffscreenCanvas could not be transferred because it had a rendering context.');
-    const moved = Object.create(OffscreenCanvas.prototype);
+    const moved = new OffscreenCanvas(0, 0);
     offscreenSlots.set(moved, r);
     r.object = moved;
-    offscreenSlots.set(o, { width: 0, height: 0, context: null, placeholder: null, object: o, detached: true });
+    offscreenSlots.set(o, { width: 0, height: 0, context: null, placeholder: null, placeholderPort: null, object: o, detached: true });
     return moved;
+  }
+  // An OffscreenCanvas transferred to another realm (0865-workers.js, once the message is posted): this object
+  // detached. Its record stays its placeholder element's, when it has one here: the frames the other realm draws come
+  // to it (showFrame). The other realm has a new OffscreenCanvas of its own (adoptOffscreen), never this record.
+  function detachOffscreen(o) {
+    const r = offscreenSlots.get(o);
+    offscreenSlots.set(o, { width: 0, height: 0, context: null, placeholder: null, placeholderPort: null, object: o, detached: true });
+    r.object = null;
+    r.placeholderPort = null;
+  }
+  // An OffscreenCanvas of this realm's made of one another realm transferred (0865-workers.js): its size, and the native
+  // port its frames go to when it shows in a canvas element of another realm.
+  function adoptOffscreen(width, height, port) {
+    const o = new OffscreenCanvas(width, height);
+    offscreenSlots.get(o).placeholderPort = port;
+    return o;
   }
 
   // ---- ImageBitmap and createImageBitmap. ----

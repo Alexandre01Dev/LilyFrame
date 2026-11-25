@@ -14,7 +14,7 @@
 //   ArrayBuffer, a growable SharedArrayBuffer. JSPI (WebAssembly.Suspending, promising), whose suspended stacks lie
 //   outside every count, is not there at all.
 // - compileStreaming and instantiateStreaming take the bridge's Response (fetch's): type application/wasm, status ok.
-// - __lily_wasm_adopt(module): the same compiled module as a Module of this realm (postMessage, structuredClone).
+// - A Module's structured clone (postMessage, structuredClone): park and claim, handed over to the DOM natively.
 // Everything here runs on functions taken before the page's first script (Reflect, Object, the error constructors,
 // FinalizationRegistry's register): a page that replaces a built-in changes nothing of the accounting, which is native
 // (`native` is reachable from nothing but these functions).
@@ -23,7 +23,7 @@
   const G = globalThis;
   const apply = Reflect.apply, construct = Reflect.construct, ownKeys = Reflect.ownKeys;
   const defineProperty = Object.defineProperty, getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
-  const create = Object.create, getPrototypeOf = Object.getPrototypeOf, setPrototypeOf = Object.setPrototypeOf;
+  const create = Object.create, getPrototypeOf = Object.getPrototypeOf, setPrototypeOf = Object.setPrototypeOf, freeze = Object.freeze;
   const TypeErrorC = TypeError, RangeErrorC = RangeError, PromiseC = Promise, NumberC = Number, BigIntC = BigInt, StringC = String;
   const isFinite = Number.isFinite, MathMin = Math.min, MathCeil = Math.ceil, MathFloor = Math.floor;
   const then = Promise.prototype.then, toFixed = Number.prototype.toFixed;
@@ -243,15 +243,19 @@
       }]);
     },
   }.instantiateStreaming);
-  defineProperty(G, '__lily_wasm_adopt', {
-    value: function adopt(module) {
-      const r = native.adopt(module);
-      if (typeof r === 'string') throw thrown(r, 'adopt');
+  // A Module's structured clone (postMessage, structuredClone), handed over to this context's DOM natively (its
+  // `__dom.wasm()`), never put on a global (the audit of lily/wasm-canvas, E7: a worker replaced the old global and was
+  // handed the page's own Module). park(module): the token its compiled code waits under natively for the realm the
+  // message goes to (undefined for what is not a module, null when the world refuses); claim(token): a Module of this
+  // context of that code, counted while it lives (undefined for a token that names none).
+  native.handOver(freeze({
+    __proto__: null,
+    park(module) { return native.park(module); },
+    claim(token) {
+      const r = native.claim(token);
+      if (r === undefined) return undefined;
       count(r[0], r[1]);
       return r[0];
     },
-    writable: false,
-    enumerable: false,
-    configurable: true,
-  });
+  }));
 });

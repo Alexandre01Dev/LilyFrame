@@ -423,6 +423,79 @@ fn an_image_bitmap_carries_the_taint_of_its_source() {
     assert_eq!(r, r#"["SecurityError","SecurityError","read","SecurityError","SecurityError"]"#);
 }
 
+/// E7 of the audit of lily/wasm-canvas: what a worker is given of the canvas's (an OffscreenCanvas transferred, an
+/// ImageBitmap and an ImageData cloned) and, under V8, a WebAssembly.Module are objects of the worker's own realm, made
+/// by its bridge of what was copied natively: no constructor of theirs leads to the page's global, no `__lily_*` is on
+/// the worker's (`__lily_wasm_adopt` is gone), and the page's placeholder still shows what the worker draws.
+#[test]
+fn what_a_worker_is_given_of_the_canvas_and_of_webassembly_is_its_own() {
+    let w = World::with_memory(256 << 20);
+    w.call("__lily_load", PAGE_WITH_CANVAS);
+    w.call("__lily_run", "");
+    let module = if cfg!(feature = "v8") { format!("await WebAssembly.compile({})", js_bytes(ADD_MODULE)) } else { "null".to_string() };
+    let r = settle(
+        &w,
+        &format!(
+            "globalThis.pageSecret = 'the page global';
+             const c = document.getElementById('cv');
+             const o = c.transferControlToOffscreen();
+             const src = new OffscreenCanvas(2, 1); const sx = src.getContext('2d'); sx.fillStyle = '#00ff00'; sx.fillRect(0, 0, 2, 1);
+             const bitmap = src.transferToImageBitmap();
+             const data = new ImageData(new Uint8ClampedArray([1, 2, 3, 4]), 1);
+             const module = {module};
+             const code = `
+               const reach = (x) => {{ try {{ const g = x.constructor.constructor('return globalThis')(); return g === self ? 'self' : typeof g.pageSecret; }} catch (e) {{ return e.name; }} }};
+               const lily = Object.getOwnPropertyNames(self).filter((k) => k.startsWith('__lily') || k === '__dom');
+               onmessage = (e) => {{
+                 const [o, b, d, m] = e.data;
+                 const x = o.getContext('2d'); x.drawImage(b, 0, 0); x.fillStyle = '#0000ff'; x.fillRect(2, 0, 2, 2);
+                 postMessage([lily.length, typeof __lily_wasm_adopt, Object.getPrototypeOf(o) === OffscreenCanvas.prototype,
+                   Object.getPrototypeOf(b) === ImageBitmap.prototype, Object.getPrototypeOf(d) === ImageData.prototype,
+                   reach(o), reach(b), reach(d), reach(OffscreenCanvas), reach(createImageBitmap), [...d.data].join(' '), b.width,
+                   m === null ? 'none' : [Object.getPrototypeOf(m) === WebAssembly.Module.prototype, reach(m), new WebAssembly.Instance(m).exports.add(2, 3)].join(' ')]);
+               }};`;
+             const worker = new Worker(URL.createObjectURL(new Blob([code], {{ type: 'text/javascript' }})));
+             const got = await new Promise((resolve) => {{ worker.onmessage = (e) => resolve(e.data); worker.postMessage([o, bitmap, data, module], [o]); }});
+             const px = (x, y) => {{ const k = document.createElement('canvas'); k.width = 4; k.height = 2; const kx = k.getContext('2d'); kx.drawImage(c, 0, 0);
+               return [...kx.getImageData(x, y, 1, 1).data].join(' '); }};
+             return [got, bitmap.width, o.width, px(0, 0), px(3, 1)];"
+        ),
+    );
+    let wasm = if cfg!(feature = "v8") { "true self 5" } else { "none" };
+    assert_eq!(r, format!(r#"[[0,"undefined",true,true,true,"self","self","self","self","self","1 2 3 4",2,"{wasm}"],2,0,"0 255 0 255","0 0 255 255"]"#));
+    // The host was given the worker's frame to show in the placeholder (host id 20).
+    w.call("__lily_mutations", "");
+    let shown = w.host.canvases.iter().rev().find(|a| a.starts_with("20 ")).expect("the host shows the placeholder");
+    assert_eq!(&unbase64(shown.split(' ').nth(3).unwrap())[..4], &[0, 255, 0, 255]);
+}
+
+/// The placeholder of an OffscreenCanvas drawn in a worker takes the taint of what the worker drew: the flag comes with
+/// the frame from the worker's bridge, and the page cannot read the placeholder back once a frame was tainted.
+#[test]
+fn a_placeholder_is_tainted_by_what_its_worker_drew() {
+    let w = World::new();
+    w.call("__lily_load", PAGE_WITH_CANVAS);
+    w.call("__lily_run", "");
+    let r = settle(
+        &w,
+        "const img = await new Promise((r) => { const i = new Image(); i.onload = () => r(i); i.onerror = () => r(i); i.src = 'https://elsewhere.example/a.png'; });
+         const t = document.createElement('canvas'); t.width = 1; t.height = 1; t.getContext('2d').drawImage(img, 0, 0);
+         const tainted = await createImageBitmap(t);
+         const errors = (f) => { try { f(); return 'none'; } catch (e) { return e.name; } };
+         const c = document.getElementById('cv');
+         const o = c.transferControlToOffscreen();
+         const code = `onmessage = (e) => { const [o, b] = e.data; const x = o.getContext('2d'); x.fillRect(0, 0, 1, 1); postMessage('clean');
+           onmessage = () => { x.drawImage(b, 0, 0); postMessage('tainted'); }; };`;
+         const worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+         const say = (m, t) => new Promise((resolve) => { worker.onmessage = (e) => resolve(e.data); worker.postMessage(m, t); });
+         await say([o, tainted], [o]);
+         const before = errors(() => c.toDataURL());
+         await say('draw');
+         return [before, errors(() => c.toDataURL()), errors(() => c.toBlob(() => {}))];",
+    );
+    assert_eq!(r, r#"["none","SecurityError","SecurityError"]"#);
+}
+
 /// The canvas's bounds hold by themselves in a world without a memory limit (where no refused allocation stands in for
 /// them: Q11 to Q13 of the audit's mutants): 32768 a side and 2^28 pixels give no bitmap, an ImageData past them is a
 /// RangeError, nothing of that size is made.

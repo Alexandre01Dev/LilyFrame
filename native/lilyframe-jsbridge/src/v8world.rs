@@ -70,6 +70,12 @@ pub struct World {
     wasm_tracked: HashMap<u64, usize>,
     wasm_reserved: usize,
     wasm_next: u64,
+    /// Modules in transit between two realms (a structured clone: postMessage to a worker, structuredClone): their
+    /// compiled code by the random token the message carries, and what each is counted for in `wasm_reserved` until a
+    /// realm claims it (src/wasm.js's park and claim).
+    wasm_parked: HashMap<String, (v8::CompiledWasmModule, usize)>,
+    /// What src/wasm.js gives each realm's DOM to clone modules with (`__dom.wasm()`), by realm id (0 the main one).
+    wasm_clone: Vec<Option<v8::Global<v8::Object>>>,
     watchdog_handle: v8::IsolateHandle,
     watchdog: Arc<Watchdog>,
     text: Vec<u8>,
@@ -373,6 +379,8 @@ impl Drop for World {
         // Handles go under the lock, then the lock, then the isolate.
         let locker = self.locker.take().unwrap_or_else(|| unsafe { std::mem::transmute(self.isolate.lock()) });
         self.wasm_tracked.clear();
+        self.wasm_parked.clear();
+        self.wasm_clone.clear();
         self.modules.clear();
         self.entries.clear();
         self.realms.clear();
@@ -798,7 +806,8 @@ fn install_wasm(scope: &mut v8::PinScope) {
         native.set(tc, k.into(), v.into());
     }
     put_functions!(tc, native, "now" => wasm_now, "prepare" => wasm_prepare, "room" => wasm_room, "clampPages" => wasm_clamp_pages,
-        "reserveOf" => wasm_reserve_of, "fit" => wasm_fit, "count" => wasm_count, "uncount" => wasm_uncount, "adopt" => wasm_adopt);
+        "reserveOf" => wasm_reserve_of, "fit" => wasm_fit, "count" => wasm_count, "uncount" => wasm_uncount, "park" => wasm_park,
+        "claim" => wasm_claim, "handOver" => wasm_hand_over);
     let undefined = v8::undefined(tc);
     setup.call(tc, undefined.into(), &[native.into()]);
 }
@@ -959,19 +968,93 @@ fn wasm_uncount(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _
     }
 }
 
-/// adopt(module): the same compiled module as a Module of the current context (the one this function belongs to):
-/// [module, what it counts for], or "Name:message".
-fn wasm_adopt(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
-    let Ok(module) = v8::Local::<v8::WasmModuleObject>::try_from(args.get(0)) else {
-        rv.set(utf8(scope, b"TypeError:The argument is not a WebAssembly.Module").into());
-        return;
-    };
+// ---- A Module's structured clone (audit of lily/wasm-canvas, E7): its compiled code parked natively under a random
+// token, which is all the message between two realms carries, and claimed once by the realm that receives it. The two
+// realms share no object: the receiving one makes a Module of its own of the same code (V8 shares the compiled code). ----
+
+/// How many modules may wait in a world to be claimed at once (a message posted to a port that is gone never claims
+/// its own).
+const MAX_PARKED: usize = 4096;
+
+/// A token no realm can guess: 128 bits of the system's randomness, in hex (the process's random hasher keys and the
+/// clock, as ports.rs's ids, should the system refuse).
+fn fresh_token() -> String {
+    let mut b = [0u8; 16];
+    if crate::crypto::fill(&mut b).is_err() {
+        use std::hash::{BuildHasher, Hasher};
+        for (i, chunk) in b.chunks_mut(8).enumerate() {
+            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+            h.write_usize(i);
+            h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+            chunk.copy_from_slice(&h.finish().to_le_bytes());
+        }
+    }
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// park(module): the module's compiled code kept for the realm a message goes to: its token; undefined for what is not
+/// a WebAssembly.Module (by its internal slots); null when the world refuses (MAX_PARKED waiting, or, in a world with a
+/// limit, no room left for it). While it waits it counts in the world as a module does (three times its bytes).
+fn wasm_park(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let Ok(module) = v8::Local::<v8::WasmModuleObject>::try_from(args.get(0)) else { return };
     let compiled = module.get_compiled_module();
-    let limited = world(scope).memory_limit > 0;
-    let cost = if limited { compiled.get_wire_bytes_ref().len().saturating_mul(MODULE_WEIGHT) } else { 0 };
+    let w = world(scope);
+    let cost = if w.memory_limit > 0 { compiled.get_wire_bytes_ref().len().saturating_mul(MODULE_WEIGHT) } else { 0 };
+    if w.wasm_parked.len() >= MAX_PARKED || room_of(scope, w).is_some_and(|room| cost > room) {
+        rv.set_null();
+        return;
+    }
+    let token = loop {
+        let t = fresh_token();
+        if !w.wasm_parked.contains_key(&t) {
+            break t;
+        }
+    };
+    w.wasm_reserved = w.wasm_reserved.saturating_add(cost);
+    w.wasm_parked.insert(token.clone(), (compiled, cost));
+    rv.set(utf8(scope, token.as_bytes()).into());
+}
+
+/// claim(token): the module parked under the token as a Module of the current context (the one this function belongs
+/// to), forgotten from the world's transit: [module, what it counts for]; undefined for a token that names none (made up,
+/// or claimed already).
+fn wasm_claim(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let token = args.get(0);
+    if !token.is_string() {
+        return;
+    }
+    let token = token.to_rust_string_lossy(scope);
+    let w = world(scope);
+    let Some((compiled, cost)) = w.wasm_parked.remove(&token) else { return };
+    w.wasm_reserved = w.wasm_reserved.saturating_sub(cost);
     let Some(copy) = v8::WasmModuleObject::from_compiled_module(scope, &compiled) else { return };
     let c = v8::Number::new(scope, cost as f64);
     rv.set(v8::Array::new_with_elements(scope, &[copy.into(), c.into()]).into());
+}
+
+/// handOver(cloner): what src/wasm.js gives the current realm's DOM to clone modules with (its park and claim), kept the
+/// first time; the DOM's script takes it with `__dom.wasm()`, so that it is never on a global a page reads.
+fn wasm_hand_over(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
+    let Ok(object) = v8::Local::<v8::Object>::try_from(args.get(0)) else { return };
+    let (id, _, _) = current_realm(scope);
+    let global = v8::Global::new(scope, object);
+    let w = world(scope);
+    let i = id as usize;
+    if w.wasm_clone.len() <= i {
+        w.wasm_clone.resize_with(i + 1, || None);
+    }
+    if w.wasm_clone[i].is_none() {
+        w.wasm_clone[i] = Some(global);
+    }
+}
+
+/// __dom.wasm(): what src/wasm.js handed over to the current realm (wasm_hand_over); undefined before.
+fn dom_wasm(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let (id, _, _) = current_realm(scope);
+    if let Some(Some(o)) = world(scope).wasm_clone.get(id as usize) {
+        let o = v8::Local::new(scope, o);
+        rv.set(o.into());
+    }
 }
 
 /// __dom.image(kind, pixels, width, height, quality, base64), as dombind.c's: a canvas's bitmap as PNG or JPEG
@@ -1819,7 +1902,7 @@ fn install_dom(scope: &mut v8::PinScope) {
         "streamFree" => stream_free, "streamNoShadowHosts" => stream_no_shadow_hosts, "templateHost" => template_host,
         "parseDocument" => parse_document, "setQuirks" => set_quirks, "setHostId" => set_host_id, "hostId" => host_id,
         "byHostId" => by_host_id, "setRecording" => set_recording, "takeRecords" => take_records, "version" => version,
-        "elements" => elements, "crypto" => crypto_call, "image" => image_call);
+        "elements" => elements, "crypto" => crypto_call, "image" => image_call, "wasm" => dom_wasm);
     let global = scope.get_current_context().global(scope);
     let k = utf8(scope, b"__dom");
     global.set(scope, k.into(), object.into());
@@ -1887,6 +1970,8 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
         wasm_tracked: HashMap::new(),
         wasm_reserved: 0,
         wasm_next: 1,
+        wasm_parked: HashMap::new(),
+        wasm_clone: Vec::new(),
         watchdog_handle,
         watchdog,
         text: vec![0],
