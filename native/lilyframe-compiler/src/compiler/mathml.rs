@@ -13,7 +13,9 @@ use crate::math_font::{GlyphAssembly, MathConstant as M, MathFont};
 use crate::math_operators::{self as ops, OperatorForm};
 use crate::node::{Node, NodeId};
 use crate::ui::{math_flags as F, UiDisplay, UiEdgeLengths, UiLength, UiLengthUnit, UiMath, UiMathKind, UiStyle};
-use std::collections::HashSet;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// MathML Core's elements below `math` (but the tables'), as the HTML parser puts them in its namespace.
@@ -328,6 +330,45 @@ const MAX_ASSEMBLY_GLYPHS: u32 = 1024;
 /// The most assembly glyphs a page has, all its operators together (security audit E1, 2026-11-25): past it an
 /// operator takes its largest variant, as when its font has no assembly. Each glyph is a node.
 pub(crate) const MAX_PAGE_ASSEMBLY_GLYPHS: u32 = 16384;
+
+/// The assembly glyphs a page and its frames share (security audit R1, 2026-11-25: each frame compiled with a budget
+/// of its own let a page of small iframes have tens of gigabytes of nodes). Each document compiled with it holds what
+/// its last compilation took, under its key: compiled again it takes its share anew, it does not add to it; a
+/// document gone gives its share back (`release`). The C# `LilyMathBudget`.
+#[derive(Debug, Default)]
+pub struct MathBudget {
+    taken: RefCell<HashMap<u64, u32>>,
+    next_key: Cell<u64>,
+}
+
+impl MathBudget {
+    /// A page's budget, its documents' to share (`CompileOptions::math_budget`).
+    pub fn new() -> Rc<MathBudget> {
+        Rc::new(MathBudget::default())
+    }
+
+    /// A key for a document of the page (one per frame, kept by it for its compilations).
+    pub fn key(&self) -> u64 {
+        self.next_key.set(self.next_key.get() + 1);
+        self.next_key.get()
+    }
+
+    /// What a document may take: the page's budget less what the others hold.
+    pub fn left(&self, key: u64) -> u32 {
+        let others: u32 = self.taken.borrow().iter().filter(|entry| *entry.0 != key).fold(0u32, |sum, entry| sum.saturating_add(*entry.1));
+        MAX_PAGE_ASSEMBLY_GLYPHS.saturating_sub(others)
+    }
+
+    /// What a document's last compilation took.
+    pub fn take(&self, key: u64, glyphs: u32) {
+        self.taken.borrow_mut().insert(key, glyphs);
+    }
+
+    /// A document gone: its share back to the others.
+    pub fn release(&self, key: u64) {
+        self.taken.borrow_mut().remove(&key);
+    }
+}
 
 /// A glyph stretched to a size (MathML Core §5.3, as Blink's StretchyOperatorShaper): its first glyph's text and its
 /// token (ink box, italic correction, top accent attachment, raise), whether it is not the character's own glyph, and

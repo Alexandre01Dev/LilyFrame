@@ -422,12 +422,7 @@ fn forged_assemblies_stay_within_the_glyph_cap() {
         assert!(page.tree[id(&page, "open")].children.len() <= 1024);
     }
     // More non-extenders than an assembly may have glyphs (1,099 and one extender): refused, the largest variant.
-    if let Some(mut data) = cambria_patched(&PAREN_BOTTOM, -2, &1100u16.to_be_bytes()) {
-        let first = data.windows(10).position(|w| w == PAREN_BOTTOM).unwrap();
-        for i in 0..1100 {
-            let record = if i == 1099 { [0x06, 0xC8, 0x09, 0xC4, 0x09, 0xC4, 0x09, 0xC5, 0x00, 0x01] } else { PAREN_BOTTOM };
-            data[first + 10 * i..first + 10 * i + 10].copy_from_slice(&record);
-        }
+    if let Some(data) = paren_with_non_extenders(1099) {
         let page = compile(&fenced_column("(", ")", 8), with_font_data(data));
         assert_eq!(page.tree[id(&page, "open")].children.len(), 1);
         assert_finite_and_bounded(&page, "non-extenders");
@@ -504,3 +499,61 @@ fn hostile_mathml_compiles() {
     let parts = page.tree.nodes.iter().filter(|n| n.name.as_deref() == Some("#part")).count();
     assert!(parts <= 16384, "{parts}");
 }
+
+/// Cambria Math with the parenthesis's assembly made of `non_extenders` copies of its bottom, each with connectors of
+/// 300 at both ends (an assembly Blink takes: no connector shorter than the least overlap), and one extender: written
+/// after the file's end (where it overwrites nothing of the MATH table), the parenthesis's MathGlyphConstruction
+/// pointing there (its 16-bit offset reaches it).
+fn paren_with_non_extenders(non_extenders: usize) -> Option<Vec<u8>> {
+    let mut data = std::fs::read(CAMBRIA).ok()?;
+    let construction = data.windows(6).position(|w| w == [0x00, 0x08, 0x12, 0x3A, 0x07, 0x6A])? - 2;
+    let offset = u16::try_from(data.len() - construction).ok()?;
+    data[construction..construction + 2].copy_from_slice(&offset.to_be_bytes());
+    data.extend_from_slice(&[0, 0, 0, 0]);
+    data.extend_from_slice(&((non_extenders + 1) as u16).to_be_bytes());
+    for _ in 0..non_extenders {
+        data.extend_from_slice(&[0x06, 0xC9, 0x01, 0x2C, 0x01, 0x2C, 0x12, 0x7D, 0x00, 0x00]);
+    }
+    data.extend_from_slice(&[0x06, 0xC8, 0x09, 0xC4, 0x09, 0xC4, 0x09, 0xC5, 0x00, 0x01]);
+    Some(data)
+}
+
+#[test]
+fn an_assembly_of_exactly_as_many_non_extenders_as_its_cap_is_kept_and_one_more_is_refused() {
+    // 1,024 non-extenders and an extender: 1,024 glyphs, the cap itself (no room for a repetition).
+    if let Some(data) = paren_with_non_extenders(1024) {
+        let page = compile(&fenced_column("(", ")", 8), with_font_data(data));
+        assert_eq!(page.tree[id(&page, "open")].children.len(), 1024);
+    }
+    // 1,025: refused, the largest variant.
+    if let Some(data) = paren_with_non_extenders(1025) {
+        let page = compile(&fenced_column("(", ")", 8), with_font_data(data));
+        assert_eq!(page.tree[id(&page, "open")].children.len(), 1);
+    }
+}
+
+#[test]
+fn documents_sharing_a_budget_share_its_glyphs_and_take_their_share_anew_when_compiled_again() {
+    // Security audit R1: a page and its frames share one budget.
+    use lilyframe_compiler::compiler::MathBudget;
+    if !has_math_font() {
+        return;
+    }
+    let page = formula(&format!("<mrow><mspace height=\"10000000px\" width=\"1px\"></mspace>{}</mrow>", "<mo>(</mo>".repeat(150)));
+    let budget = MathBudget::new();
+    let (a, b) = (budget.key(), budget.key());
+    let options = |key: u64| CompileOptions { math_budget: Some((budget.clone(), key)), ..with_math_font_and_widths() };
+    let parts = |page: &CompiledPage| page.tree.nodes.iter().filter(|n| n.name.as_deref() == Some("#part")).count();
+    let first = parts(&compile(&page, options(a)));
+    assert!(first > 1000, "{first}");
+    let second = parts(&compile(&page, options(b)));
+    assert!(first + second <= 16384, "{first} + {second}");
+    assert_eq!(budget.left(budget.key()), 0, "nothing left for a third document");
+    // Compiled again, a document takes its share anew, not on top of what it held.
+    assert_eq!(parts(&compile(&page, options(a))), first);
+    // A document gone gives its share back: the first one's, all of it to the second.
+    assert_eq!(budget.left(b), 0);
+    budget.release(a);
+    assert_eq!(budget.left(b), 16384);
+}
+

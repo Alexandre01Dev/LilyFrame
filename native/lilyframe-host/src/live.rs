@@ -210,8 +210,10 @@ impl Reopen {
             return;
         }
         view.recompile_wanted = false;
-        let compiled = LiveSite::open(&self.folder, &self.page, view.bounds.w as f64, view.bounds.h as f64)
-            .and_then(|mut site| recompile_into(&mut site, view, &self.node_element));
+        let compiled = LiveSite::open(&self.folder, &self.page, view.bounds.w as f64, view.bounds.h as f64).and_then(|mut site| {
+            site.share_math_budget(view.math_budget.clone(), view.math_budget_key);
+            recompile_into(&mut site, view, &self.node_element)
+        });
         match compiled {
             Ok(dom) => {
                 self.compiles += 1;
@@ -279,13 +281,14 @@ impl LiveSite {
         no_scrolling: bool,
         width: f64,
         height: f64,
+        math_budget: Option<(std::rc::Rc<lilyframe_compiler::compiler::MathBudget>, u64)>,
     ) -> Result<Option<LiveSite>, String> {
         let (width, height) = (width.max(1.0), height.max(1.0));
         let root = lilyframe_compiler::site::full_path(root);
         let base = desktop_options(width, height);
         if let Some(html) = srcdoc {
             let directory = lilyframe_compiler::site::full_path(directory);
-            let options = CompileOptions { standards_mode: Some(true), ..page_options(&root, &directory, base) };
+            let options = CompileOptions { standards_mode: Some(true), math_budget, ..page_options(&root, &directory, base) };
             return Ok(Some(LiveSite::from_html(options, root, directory, "about:srcdoc".into(), html, Some(no_scrolling), width, height)));
         }
         let Some(file) = file else { return Ok(None) };
@@ -294,7 +297,7 @@ impl LiveSite {
         let directory = file.rsplit_once('\\').map_or("", |d| d.0).to_string();
         // An XHTML file is read as XML; a srcdoc is HTML, whatever the page around it (the C# LilyIframePages, a7577b4c).
         let xhtml = lilyframe_compiler::site::is_xhtml(&file);
-        let options = CompileOptions { xhtml, ..page_options(&root, &directory, base) };
+        let options = CompileOptions { xhtml, math_budget, ..page_options(&root, &directory, base) };
         let href = file_href(&file);
         Ok(Some(LiveSite::from_html(options, root, directory, href, &decode_text(&bytes), Some(no_scrolling), width, height)))
     }
@@ -367,6 +370,11 @@ impl LiveSite {
         if width > 0.0 && height > 0.0 {
             (self.width, self.height) = (width, height);
         }
+    }
+
+    /// The page's share of MathML assembly glyphs: the budget it shares with its frames, and its key in it.
+    pub fn share_math_budget(&mut self, budget: std::rc::Rc<lilyframe_compiler::compiler::MathBudget>, key: u64) {
+        self.options.math_budget = Some((budget, key));
     }
 
     /// The page compiled from its DOM as it is now, as a bundle (in memory): its nodes in their window, the fonts they

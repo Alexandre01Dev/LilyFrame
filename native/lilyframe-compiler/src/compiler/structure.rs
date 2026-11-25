@@ -288,6 +288,7 @@ impl Compilation {
         set_states(self.page_state);
         let ordered = self.document_order(&restyled);
         self.pass = Some(RestylePass { restyled, ..Default::default() });
+        self.math_assembly_budget = self.math_budget_start;
         let arena = self.tree.nodes.len();
         let mut st = Reconcile::default();
         for element in ordered {

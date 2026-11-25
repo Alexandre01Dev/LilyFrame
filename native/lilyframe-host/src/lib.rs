@@ -73,8 +73,13 @@ pub fn open(path: &std::path::Path, options: Option<view::ViewOptions>) -> Resul
 /// `width` by `height`, and builds it as `open` does; its scripts' changes compile it again.
 pub fn open_site(folder: &str, page: &str, width: f64, height: f64, options: Option<view::ViewOptions>) -> Result<Opened, String> {
     let mut live = live::LiveSite::open(folder, page, width, height)?;
+    // The MathML assembly glyphs the page shares with its frames (security audit R1).
+    let budget = lilyframe_compiler::compiler::MathBudget::new();
+    let key = budget.key();
+    live.share_math_budget(budget.clone(), key);
     let bundle = live.compile()?;
     let mut opened = open_bundle(bundle, options)?;
+    (opened.view.math_budget, opened.view.math_budget_key) = (budget, key);
     opened.live = Some(live);
     Ok(opened)
 }

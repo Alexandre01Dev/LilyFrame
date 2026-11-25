@@ -797,3 +797,31 @@ fn a_text_at_font_size_zero_draws_nothing() {
     assert_eq!(list.items.iter().filter(|i| i.kind == ItemKind::Glyph).count(), 4, "only \"Seen\"'s glyphs");
     std::fs::remove_file(path).ok();
 }
+
+#[test]
+fn frames_share_their_page_s_mathml_assembly_glyphs() {
+    // Security audit R1: each iframe compiled with a budget of its own let a page of small frames have tens of gigabytes
+    // of nodes; they now share the page's, through the path FrogLight opens them by.
+    use lilyframe_compiler::compiler::MathBudget;
+    if !std::path::Path::new("C:/Windows/Fonts/cambria.ttc").exists() {
+        return;
+    }
+    let srcdoc = format!(
+        "<!DOCTYPE html><html><body><math><mrow><mspace height=\"10000000px\" width=\"1px\"></mspace>{}</mrow></math></body></html>",
+        "<mo>(</mo>".repeat(150)
+    );
+    let budget = MathBudget::new();
+    let root = std::env::temp_dir().to_string_lossy().into_owned();
+    let mut taken = Vec::new();
+    for _ in 0..3 {
+        let key = budget.key();
+        let mut live = lilyframe_host::live::LiveSite::open_frame(&root, &root, Some(&srcdoc), None, false, 400.0, 300.0, Some((budget.clone(), key)))
+            .expect("a frame")
+            .expect("its page");
+        live.compile().expect("compiled");
+        taken.push(16384 - budget.left(budget.key()));
+    }
+    // The first frame takes most of the budget, the next ones what it leaves: never more than the page's in all.
+    assert!(taken[0] > 1000, "{taken:?}");
+    assert_eq!(taken[2], 16384, "{taken:?}");
+}
