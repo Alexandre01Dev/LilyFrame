@@ -161,7 +161,7 @@
     for (const [, cb] of callbacks) runTask(() => cb(time + PAGE_TIME_OFFSET));
     if (renderingWanted) {
       renderingWanted = false;
-      runTask(updateLayoutObservers);
+      runTask(() => updateLayoutObservers(time + PAGE_TIME_OFFSET));
     }
   }
   function requestAnimationFrame(callback) {

@@ -346,6 +346,22 @@
         }
         if (!own.some((d) => d[0] === 'display')) own.push(['display', defaultDisplay(id), false]);
         if (!own.some((d) => d[0] === 'visibility')) own.push(['visibility', 'visible', false]);
+        // Overflow as the element's style computes it, both axes (the core keeps one value): the host's `overflow`, known
+        // before any layout (the core's number); from a host without it, the layout's: visible for a box that does not
+        // scroll, auto for one that does. Bootstrap's ScrollSpy watches the viewport when its element's overflow-y is
+        // visible, the element otherwise.
+        const overflow = ['overflow', 'overflow-x', 'overflow-y'].filter((p) => !own.some((d) => d[0] === p));
+        if (overflow.length) {
+          const h = N.hostId(id);
+          const kind = h === h ? hostJson('overflow', String(h)) : undefined;
+          const l = typeof kind === 'number' ? null : layoutOf(id);
+          const laid = typeof kind === 'number' ? ['visible', 'hidden', 'scroll', 'auto', 'clip'][kind] ?? 'visible' : l && l.flags & 1 ? 'auto' : 'visible';
+          const ownValue = (p) => own.find((d) => d[0] === p)?.[1];
+          const both = ownValue('overflow')?.trim().split(/\s+/);
+          const x = ownValue('overflow-x') ?? both?.[0] ?? laid;
+          const y = ownValue('overflow-y') ?? both?.[1] ?? both?.[0] ?? laid;
+          for (const p of overflow) own.push([p, p === 'overflow-x' ? x : p === 'overflow-y' ? y : x === y ? x : x + ' ' + y, false]);
+        }
         return own;
       },
     });

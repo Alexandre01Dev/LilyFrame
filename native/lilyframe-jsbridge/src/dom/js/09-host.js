@@ -42,6 +42,8 @@
     if (hostRecords.length === 0) return;
     const out = '[' + hostRecords.join(',') + ']';
     const kept = hostRecords.splice(0);
+    // The page changed: the intersection observers look again at the next frame.
+    layoutChanged();
     if (hostCall('reflow', out) === undefined) {
       reflows = false;
       hostRecords.unshift(...kept);
@@ -1144,6 +1146,7 @@
     __lily_mutations() {
       flushCanvases();
       flushNative();
+      if (hostRecords.length) layoutChanged();
       const out = '[' + hostRecords.join(',') + ']';
       hostRecords.length = 0;
       return out;
@@ -1162,6 +1165,7 @@
     __lily_viewport(text) {
       viewport = JSON.parse(text);
       mediaChanged();
+      layoutChanged();
       queueTask(() => fireEvent(G, new Event('resize')));
     },
     __lily_visibility(text) {
