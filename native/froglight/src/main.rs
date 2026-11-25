@@ -1838,7 +1838,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         // The snapshot and the page both drawn: neither gives back the other's faces.
         host.keep_fonts = splash.is_some();
         // An app's title bar and the window's: regions, buttons' states, title.
-        app_chrome.sync(e, window, &mut view, scale);
+        if app_chrome.sync(e, window, &mut view, scale)
+            && let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut())
+        {
+            s.window_changed(w, &mut view);
+        }
         if let Err(err) = view.frame(&mut host, &mut list, bounds, scale) {
             if first_error.is_none() {
                 eprintln!("froglight: {err}");

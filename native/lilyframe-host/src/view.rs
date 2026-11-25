@@ -265,6 +265,9 @@ pub struct View {
     pub app_window: Option<crate::app_window::AppWindow>,
     /// The main document's title as its scripts say it (the JS bridge's `title`), for the window's title.
     pub document_title: Option<String>,
+    /// The screen the window is on, for the page's `screen`: width, height, then the work area's left, top, width and
+    /// height, in CSS pixels; None: the viewport stands for it.
+    pub screen: Option<[f32; 6]>,
     /// The node to focus once the page is laid out (the element that had the focus before the page was compiled
     /// again), and whether visibly.
     pub refocus: Option<(usize, bool)>,
@@ -456,11 +459,11 @@ impl View {
         let doc = Document::new(fonts, page.nodes.len()).map_err(|e| e.0)?;
         let (bounds, scroll, pointer, serial) = (self.bounds, self.scroll_y, self.states_at, self.page_serial);
         let (site, worlds, nested) = (self.frame_site.take(), self.worlds.take(), self.nested);
-        let (app_window, title) = (self.app_window.take(), self.document_title.take());
+        let (app_window, title, screen) = (self.app_window.take(), self.document_title.take(), self.screen);
         let options = self.options.clone();
         let mut old = std::mem::replace(self, View::new(page, doc, options));
         (self.frame_site, self.worlds, self.nested) = (site, worlds, nested);
-        (self.app_window, self.document_title) = (app_window, title);
+        (self.app_window, self.document_title, self.screen) = (app_window, title, screen);
         // The same clock (its frames, a capture's virtual one), and what ran on the previous page until `adopt` matches it.
         (self.frames, self.motion_epoch, self.motion_virtual_clock, self.motion_clock) =
             (old.frames, old.motion_epoch, old.motion_virtual_clock, old.motion_clock);
@@ -656,6 +659,7 @@ impl View {
             recompile_wanted: false,
             app_window: None,
             document_title: None,
+            screen: None,
             refocus: None,
             page_serial: 0,
             selecting: false,

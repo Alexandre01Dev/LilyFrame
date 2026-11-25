@@ -150,6 +150,8 @@ pub struct Optional {
     /// (FrogEngine-CPP lf-window-controls on).
     pub window_set_title_regions: Option<unsafe extern "C" fn(i32, *const f32, *const i32, i32) -> i32>,
     pub window_title_button_state: Option<unsafe extern "C" fn(i32) -> i32>,
+    /// The screen the window is on: the monitor's and its work area's x, y, width, height in desktop pixels.
+    pub window_get_screen: Option<unsafe extern "C" fn(i32, *mut i32, *mut i32) -> i32>,
 }
 
 /// A trackpad's pinch: (window, magnification, x, y, phase), the zoom growing by 1 + magnification.
@@ -241,6 +243,8 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, *const f32, *const i32, i32) -> i32>(p)),
                         window_title_button_state: find(b"window_title_button_state\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32) -> i32>(p)),
+                        window_get_screen: find(b"window_get_screen\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, *mut i32, *mut i32) -> i32>(p)),
                     };
                     // Font fallback by character (FrogEngine-CPP lf-font-fallback on): the engine's choice, as Edge's on
                     // Windows, for the pages compiled in the process (the compiler's runs and "#text-runs" boxes).

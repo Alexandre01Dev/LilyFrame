@@ -1863,6 +1863,9 @@
   let forcedColors = false;
   let wcoVisible = false;
   let wcoRect = [0, 0, 0, 0];
+  // The screen the window is on (width, height, availLeft, availTop, availWidth, availHeight in CSS pixels), as the host
+  // says it; null: the viewport stands for it (a capture's window).
+  let screenInfo = null;
   class WindowControlsOverlay extends EventTarget {
     constructor() { if (!allowConstruct) throw new TypeError('Illegal constructor'); super(); }
     get visible() { return wcoVisible; }
@@ -1881,6 +1884,7 @@
     if (typeof w.displayMode === 'string' && w.displayMode !== displayMode) { displayMode = w.displayMode; media = true; }
     if ((w.colorScheme === 'dark' || w.colorScheme === 'light') && w.colorScheme !== colorScheme) { colorScheme = w.colorScheme; media = true; }
     if (typeof w.forcedColors === 'boolean' && w.forcedColors !== forcedColors) { forcedColors = w.forcedColors; media = true; }
+    if (Array.isArray(w.screen) && w.screen.length >= 6) screenInfo = w.screen.slice(0, 6).map((v) => Number(v) || 0);
     if (w.wco !== undefined) {
       const visible = !!(w.wco && w.wco.visible);
       const rect = visible && Array.isArray(w.wco.rect) ? [0, 1, 2, 3].map((i) => Number(w.wco.rect[i]) || 0) : [0, 0, 0, 0];
@@ -2275,9 +2279,14 @@
     windowControlsOverlay,
   })));
   const screenObject = Object.freeze(Object.create(Object.create(Object.prototype, { [Symbol.toStringTag]: { value: 'Screen', configurable: true } }), {
-    width: { get: () => viewport[0], enumerable: true }, height: { get: () => viewport[1], enumerable: true },
-    availWidth: { get: () => viewport[0], enumerable: true }, availHeight: { get: () => viewport[1], enumerable: true },
-    availLeft: { value: 0, enumerable: true }, availTop: { value: 0, enumerable: true },
+    // The host's screen (pages tell a full screen window by innerHeight === screen.height: VS Code does); else the
+    // viewport's size.
+    width: { get: () => screenInfo ? screenInfo[0] : viewport[0], enumerable: true },
+    height: { get: () => screenInfo ? screenInfo[1] : viewport[1], enumerable: true },
+    availWidth: { get: () => screenInfo ? screenInfo[4] : viewport[0], enumerable: true },
+    availHeight: { get: () => screenInfo ? screenInfo[5] : viewport[1], enumerable: true },
+    availLeft: { get: () => screenInfo ? screenInfo[2] : 0, enumerable: true },
+    availTop: { get: () => screenInfo ? screenInfo[3] : 0, enumerable: true },
     colorDepth: { value: 24, enumerable: true }, pixelDepth: { value: 24, enumerable: true },
     orientation: { value: Object.freeze({ type: 'landscape-primary', angle: 0, addEventListener() {}, removeEventListener() {}, lock: () => Promise.reject(new TypeError('No lock.')), unlock() {} }), enumerable: true },
     isExtended: { value: false, enumerable: true },

@@ -658,6 +658,10 @@ fn an_apps_window_controls_overlay_display_mode_and_colour_scheme_are_the_hosts(
     w.call("__lily_pump", "0");
     assert_eq!(w.eval("heard.join('; ')"), "dark false; geometry true 662 true; standalone true; forced true; geometry false 0 true");
     assert_eq!(w.eval("[navigator.windowControlsOverlay.visible, navigator.windowControlsOverlay.getTitlebarAreaRect().width].join()"), "false,0");
+    // The screen the window is on, as the host says it (VS Code takes innerHeight === screen.height for a full screen).
+    assert_eq!(w.eval("[screen.width, screen.height, screen.availLeft, screen.availWidth, screen.availHeight].join()"), "400,300,0,400,300");
+    w.call("__lily_window", r#"{"screen":[1707,960,0,0,1707,912]}"#);
+    assert_eq!(w.eval("[screen.width, screen.height, screen.availTop, screen.availWidth, screen.availHeight, innerHeight === screen.height].join()"), "1707,960,0,1707,912,false");
     // A page loaded with nothing said of its window: a browser's tab, light, no overlay.
     let w = World::new();
     w.call("__lily_load", PAGE);

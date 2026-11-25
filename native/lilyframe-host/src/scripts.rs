@@ -471,8 +471,8 @@ impl Scripts {
         // sheets do: a page that picks its theme in script (Bootstrap's color-modes.js) follows the system's dark theme
         // as Edge does (the C# host's LilyFrameScripts sends it the same way).
         let dark = scripts.live.as_ref().map_or_else(lilyframe_compiler::site::platform_dark, |l| l.color_scheme_dark());
-        // An app's window (its display mode, its Window Controls Overlay), for the page's first scripts to see.
-        let window = view.app_window.as_ref().map(|a| format!(",\"window\":{}", a.window_json(viewport.0 as f32))).unwrap_or_default();
+        // The window (an app's display mode and Window Controls Overlay, the screen it is on), for the page's first scripts.
+        let window = window_state(view, viewport.0 as f32).map(|w| format!(",\"window\":{w}")).unwrap_or_default();
         let load = format!(
             "{{\"href\":{},\"name\":{},\"viewport\":[{},{},1],\"colorScheme\":\"{}\"{window},\"document\":{}}}",
             json::quote(&dom.href),
@@ -739,11 +739,18 @@ impl Scripts {
     pub fn viewport(&mut self, world: &mut dyn JsWorld, view: &mut View, width: f64, height: f64) {
         self.call(world, view, "__lily_viewport", &format!("[{width},{height},1]"));
         // An app's title bar area follows the window's width (geometrychange).
-        if let Some(window) = view.app_window.as_ref().map(|a| a.window_json(width as f32)) {
+        if let Some(window) = window_state(view, width as f32) {
             self.call(world, view, "__lily_window", &window);
         }
         // its resize event is a task: the next frame runs it, whatever timer was due later
         self.next_due = None;
+    }
+
+    /// The window changed otherwise than in size (`View::screen`: it moved to another screen): its scripts told.
+    pub fn window_changed(&mut self, world: &mut dyn JsWorld, view: &mut View) {
+        if let Some(window) = window_state(view, view.bounds.w) {
+            self.call(world, view, "__lily_window", &window);
+        }
     }
 
     /// The system's theme changed: the page compiled for it from now on, and its scripts told (`matchMedia`'s change
@@ -981,6 +988,20 @@ impl Scripts {
             );
         }
     }
+}
+
+/// The window as the JS bridge hears it (`__lily_load`'s `window`, `__lily_window`): an app's display mode and Window
+/// Controls Overlay in a viewport `width` wide, the screen it is on; None when the host said nothing of either.
+fn window_state(view: &View, width: f32) -> Option<String> {
+    let mut fields = Vec::new();
+    if let Some(app) = &view.app_window {
+        let json = app.window_json(width);
+        fields.push(json[1..json.len() - 1].to_string());
+    }
+    if let Some(s) = view.screen {
+        fields.push(format!("\"screen\":[{},{},{},{},{},{}]", s[0], s[1], s[2], s[3], s[4], s[5]));
+    }
+    (!fields.is_empty()).then(|| format!("{{{}}}", fields.join(",")))
 }
 
 /// A batch's kinds of change and how many of each (a class and an inline style apart from other attributes).
