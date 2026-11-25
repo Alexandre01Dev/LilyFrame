@@ -110,6 +110,20 @@ pub fn data_root() -> Option<PathBuf> {
     var("XDG_DATA_HOME").map(|p| p.join("lilyframe")).or_else(|| var("HOME").map(|p| p.join(".local").join("share").join("lilyframe")))
 }
 
+/// An application's name as its folder is made from it: a folder of the disk the same whatever host names it (the
+/// C# host's and FrogLight's spellings of one site differ: drive case, short names, separators), any other name as is.
+fn app_key(app: &str) -> String {
+    let Ok(full) = std::fs::canonicalize(app) else { return app.to_string() };
+    let mut s = full.to_string_lossy().into_owned();
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        s = rest.to_string();
+    }
+    if cfg!(windows) {
+        s = s.replace('\\', "/").to_lowercase();
+    }
+    s.trim_end_matches('/').to_string()
+}
+
 /// The `storage` capability's value (an object, `caps.rs`):
 /// - `{"app": "<the application's name or folder>", "quota": n}`: `<data root>/<app>-<hash>/IndexedDB`, the
 ///   application's own data folder, made here so that hosts need no code of their own;
@@ -146,7 +160,11 @@ pub fn storage_from(value: &crate::json::Json) -> Result<Storage, ()> {
             return Err(());
         }
         let root = data_root().ok_or(())?;
-        return Ok(Storage { dir: Some(root.join(folder_name(a)).join("IndexedDB")), quota });
+        // `<its last name>-<hash of the whole>`: readable, and two applications of one name apart
+        let key = app_key(a);
+        let label = folder_name(key.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or(&key));
+        let folder = format!("{}-{:016x}", label.rsplit_once('-').map_or(label.as_str(), |x| x.0), journal::fnv1a(key.as_bytes()));
+        return Ok(Storage { dir: Some(root.join(folder).join("IndexedDB")), quota });
     }
     Ok(Storage { dir: None, quota })
 }

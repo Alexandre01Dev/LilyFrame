@@ -191,6 +191,8 @@
       case '[object Map]': out = new Map(); memory.set(value, out); for (const [k, v] of value) out.set(structuredCloneValue(k, memory), structuredCloneValue(v, memory)); return out;
       case '[object Set]': out = new Set(); memory.set(value, out); for (const v of value) out.add(structuredCloneValue(v, memory)); return out;
       case '[object Error]': {
+        // (the emulated DOMException, where the engine has none, says Error: it stays a DOMException)
+        if (value instanceof DOMException) { out = new DOMException(value.message, value.name); break; }
         const C = { EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError }[value.name] || Error;
         out = new C(value.message);
         if (value.stack) out.stack = value.stack;

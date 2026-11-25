@@ -32,7 +32,10 @@ capability net https://marketplace.visualstudio.com https://*.vsassets.io idleTi
 ```
 
 - `net`: `fetch`, `XMLHttpRequest` and `WebSocket` to origins other than the page's site (below).
-- Next: storage, crypto, the GPU, audio, each a name, its JSON value documented in `caps.rs`, its check where its API
+- `storage`: IndexedDB (below). `{"storage": {"app": "<application>", "quota": 104857600}}` (the application's data
+  folder, made by the bridge), `{"dir": "<absolute folder>"}`, `{"memory": true}` or `capability storage` alone
+  (memory only).
+- Next: crypto, the GPU, audio, each a name, its JSON value documented in `caps.rs`, its check where its API
   starts (`hasCapability` / `requireCapability` in `src/dom/js/01-core.js`, `Capabilities::get` / `allows_origin`
   natively, per-world state in `World::slot`).
 
@@ -55,6 +58,24 @@ that resolve to them) refused unless named, WHATWG's IPv4 spellings read as addr
 forbidden request headers and methods, CR/LF in a request, credentials in a URL, response and message sizes (decompressed
 bytes counted), timeouts (`connectTimeoutMs`, `idleTimeoutMs`, a watchdog exact to 50 ms). Tests: `src/net/tests.rs`,
 against HTTP and WebSocket servers of the test's own on the loopback (no internet), seeded fuzzing of the parsers.
+
+## IndexedDB
+
+IndexedDB 3 with the `storage` capability: the engine is Rust (`src/idb`, no crate: storage, keys' order, indexes, the
+transactions' scheduling and undo, one registry per process), the Web IDL surface is `src/dom/js/0866-indexeddb.js`,
+which reaches it through one native function (`__dom.idb(op, ArrayBuffer)`). Values are the window's structured clone
+written as bytes (`src/idb/value.rs`), keys bytes whose order is IndexedDB's (`key.rs`). Requests run in tasks of the
+page's event loop; a transaction commits when its task's microtasks are done and its requests answered.
+
+On disk (`journal.rs`): `<folder>/<origin>-<hash>/<hash of the name>.lfidb`, a journal of CRC-32 frames, one per
+committed transaction (synced when it asked for `durability: 'strict'`), compacted into a new file renamed over it; an
+interrupted last write is dropped whole when the database next opens, any other damage refuses it (`UnknownError`,
+`deleteDatabase` removes it); `<hash>.lock` is held while a process has the database loaded (another process gets
+`UnknownError`). The origin is the one of the address the host loaded (its `__lily_load`), never what the page says;
+an iframe realm of another origin gets a partition under it, an opaque one none. Writes past the quota fail with
+`QuotaExceededError`; `navigator.storage.estimate()` gives the usage and the quota. The threat model is at the head of
+`src/idb/mod.rs`. Tests: `src/tests_idb.rs` (cases after WPT's IndexedDB files, persistence, a cut write, the quota,
+origins, names aimed at the disk, damaged files fuzzed, two processes, hostile values) and the modules' own.
 
 ## Bytecode compiled ahead of time
 

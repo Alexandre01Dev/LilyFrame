@@ -772,6 +772,12 @@ fn interfaces_scheduling_generator_limit_and_renames() {
     let mut p = Page::new(Some(&storage), "https://misc.example/");
     p.check(
         r#"
+        // made the first time the page reaches for them, WebIDL's data properties from then on
+        ok(typeof Object.getOwnPropertyDescriptor(window, 'IDBKeyRange').get === 'function', 'not made before');
+        const KR = IDBKeyRange;
+        const d = Object.getOwnPropertyDescriptor(window, 'IDBKeyRange');
+        ok(d.value === KR && d.writable && d.configurable && !d.enumerable, 'a data property after');
+        ok(Object.getOwnPropertyDescriptor(window, 'indexedDB').value === indexedDB, 'all of them');
         // interfaces: no constructors, their chain and tags
         for (const C of [IDBFactory, IDBDatabase, IDBTransaction, IDBRequest, IDBOpenDBRequest, IDBObjectStore, IDBIndex, IDBCursor, IDBCursorWithValue, DOMStringList])
           throwsName(() => new C(), 'TypeError', 'new ' + C.name);

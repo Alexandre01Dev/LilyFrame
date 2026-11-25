@@ -14,10 +14,13 @@
 //!          "connectTimeoutMs": 30000, "idleTimeoutMs": 120000}}
 //! {"net": true}        granted whole (every origin); {"net": "*"} and {"net": ["*"]} too
 //! {"net": false}       not granted (as absent, or null)
+//! {"storage": {"app": "VsCompiled", "quota": 1073741824}}   IndexedDB in the application's data folder (src/idb:
+//!                      `storage_from`); {"dir": "<absolute folder>"}; {"memory": true}; a quota per origin
 //!
 //! capability net https://marketplace.visualstudio.com https://*.vsassets.io idleTimeoutMs=60000
 //! capability net *
-//! capability storage
+//! capability storage   (memory only)
+//! capability storage app=VsCompiled quota=1073741824
 //! ```
 //!
 //! A manifest line is `capability <name> [<allow>...] [<key>=<value>...]`: its plain words are the `allow` list, its
