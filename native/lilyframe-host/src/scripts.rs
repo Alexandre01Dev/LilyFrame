@@ -14,6 +14,50 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use crate::bytecode::Bytecode;
+
+/// When the user last gave a page a gesture (a key other than Escape, a press), in milliseconds since the process
+/// started (0: never). What only a gesture may do (reading the clipboard, opening outside the app) is checked here too,
+/// whatever the page's scripts made of the bridge: HTML's transient activation, 5 s as Chromium's.
+static ACTIVATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn process_ms() -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+/// The user gave a gesture (the host's input to the page's scripts calls it).
+pub fn note_user_activation() {
+    ACTIVATION.store(process_ms(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the user gave a gesture in the last 5 s.
+pub fn user_activation_fresh() -> bool {
+    let at = ACTIVATION.load(std::sync::atomic::Ordering::Relaxed);
+    at != 0 && process_ms() - at <= 5000
+}
+
+/// The user's gesture, taken: a page opens one window a gesture, as a browser's popups (the gesture the host gave,
+/// whatever the page's scripts made of the bridge).
+pub fn take_user_activation() -> bool {
+    let at = ACTIVATION.swap(0, std::sync::atomic::Ordering::Relaxed);
+    at != 0 && process_ms() - at <= 5000
+}
+
+/// When the user last pressed the paste keys (Ctrl+V, Cmd+V on macOS, Shift+Insert), as the host gave them to the
+/// page (0: not since the last read).
+static PASTE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The user pressed the paste keys (the host's keys to the page's scripts call it).
+pub fn note_paste_gesture() {
+    PASTE.store(process_ms(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the page may read the clipboard now: only for the user's paste itself, the second before it, and once (the
+/// read takes it). Any other gesture, or a key a page sent itself to the bridge, reads nothing.
+pub fn take_paste_gesture() -> bool {
+    let at = PASTE.swap(0, std::sync::atomic::Ordering::Relaxed);
+    at != 0 && process_ms() - at <= 1000
+}
 use crate::json::{self, Json};
 use crate::view::View;
 
@@ -74,6 +118,9 @@ struct HostData {
     bytecode_files: Vec<String>,
     /// Where the page asked to go (`location`: another page, the same one again), for the host to open.
     navigation: Option<String>,
+    /// Addresses the page asked to open outside the app (window.open, a link with a target), on a gesture and allowed
+    /// (`external::allowed`), for the host to hand the system (`external::open`).
+    opened: Vec<String>,
     /// Where the bridge has the window scrolled (scrollX, scrollY): what was reported to it or a script made it.
     window_scroll: (f64, f64),
 }
@@ -102,6 +149,13 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
     }
     let mut data = data.borrow_mut();
     match op {
+        // The main document's title (the window's): an iframe's says nothing of the window.
+        "title" => {
+            if !view.nested {
+                view.document_title = Some(crate::app_window::window_title(arg));
+            }
+            None
+        }
         "console" => {
             let a = json::parse(arg)?;
             let (level, text) = (a.array().first()?.str().unwrap_or("log"), a.array().get(1)?.str().unwrap_or(""));
@@ -248,9 +302,28 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             Some("1".into())
         }
         "fetch" => {
-            data.site_root.as_ref()?;
+            // The site's own files only (Edge fetches no file: address at all): another file of this machine is not
+            // found, whether it exists or not.
+            let root = data.site_root.clone()?;
             let request = json::parse(arg)?;
-            crate::files::fetch(request.get("url")?.str()?)
+            let url = request.get("url")?.str()?;
+            if !url.starts_with("file:") {
+                return None;
+            }
+            // The path checked is the one read (not the address parsed again another way).
+            match crate::files::within_site(&root, url) {
+                Some(path) => Some(crate::files::fetch_path(&lilyframe_compiler::site::os_path(&path))),
+                None => Some("{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into()),
+            }
+        }
+        "open" => {
+            // Another window: outside the app, a web or mail address only, on the user's gesture (the bridge asks for one
+            // too); the host hands it to the system.
+            let url = json::parse(arg)?.get("url")?.str()?.to_owned();
+            if crate::external::allowed(&url).is_some() && take_user_activation() {
+                data.opened.push(url);
+            }
+            None
         }
         "hit" => {
             // The element at a point of the viewport (`elementFromPoint`), as the core hit-tests: its id.
@@ -482,6 +555,7 @@ impl Scripts {
                 markers: world.loads_bytecode_files(),
                 bytecode_files: Vec::new(),
                 navigation: None,
+                opened: Vec::new(),
                 window_scroll: (0.0, 0.0),
             })),
             text_parent,
@@ -506,8 +580,10 @@ impl Scripts {
         // sheets do: a page that picks its theme in script (Bootstrap's color-modes.js) follows the system's dark theme
         // as Edge does (the C# host's LilyFrameScripts sends it the same way).
         let dark = scripts.live.as_ref().map_or_else(lilyframe_compiler::site::platform_dark, |l| l.color_scheme_dark());
+        // The window (an app's display mode and Window Controls Overlay, the screen it is on), for the page's first scripts.
+        let window = window_state(view, viewport.0 as f32).map(|w| format!(",\"window\":{w}")).unwrap_or_default();
         let load = format!(
-            "{{\"href\":{},\"name\":{},\"viewport\":[{},{},1],\"colorScheme\":\"{}\",\"document\":{}}}",
+            "{{\"href\":{},\"name\":{},\"viewport\":[{},{},1],\"colorScheme\":\"{}\"{window},\"document\":{}}}",
             json::quote(&dom.href),
             json::quote(name),
             viewport.0,
@@ -635,6 +711,12 @@ impl Scripts {
         self.data.borrow_mut().navigation.take()
     }
 
+    /// The addresses the page asked to open outside the app since the last call (each a web or mail address, asked on a
+    /// gesture): for the host to hand the system (`external::open`).
+    pub fn take_opened(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.data.borrow_mut().opened)
+    }
+
     /// The site's folder, for a page compiled from one.
     pub fn site_root(&self) -> Option<String> {
         self.data.borrow().site_root.clone()
@@ -668,6 +750,9 @@ impl Scripts {
             node.and_then(|n| element_of(&view.page, &data.node_element, n))
         };
         let Some(target) = target else { return false };
+        if kind == "mousedown" || kind == "pointerdown" {
+            note_user_activation();
+        }
         let buttons = if kind == "mousedown" { 1 << button } else { 0 };
         let event = format!(
             "{{\"target\":{target},\"type\":{},\"class\":\"mouse\",\"bubbles\":true,\"cancelable\":true,\"init\":{{\"clientX\":{x},\"clientY\":{y},\"pageX\":{x},\"pageY\":{y},\"button\":{button},\"buttons\":{buttons},\"detail\":1}}}}",
@@ -731,6 +816,17 @@ impl Scripts {
     /// with its `key`, `code` and `keyCode` (VS Code's keybindings read them); true when the page cancelled it or its
     /// default action (typing in a text control, Tab…) took it: the host does nothing more with it.
     pub fn key_event(&mut self, world: &mut dyn JsWorld, view: &mut View, k: &KeyInput) -> bool {
+        if k.kind == "keydown" && k.key != "Escape" {
+            note_user_activation();
+            // The paste keys: Ctrl+V (Cmd+V on macOS), Shift+Insert; V by its place too (KeyV), for a layout whose key
+            // there types no Latin letter (Cyrillic, Greek...), as the system's paste shortcut follows it.
+            let (shift, ctrl, meta) = (k.mods & 1 != 0, k.mods & 2 != 0, k.mods & 8 != 0);
+            let command = if cfg!(target_os = "macos") { meta } else { ctrl };
+            let v = k.key.eq_ignore_ascii_case("v") || k.code == "KeyV";
+            if (command && v) || (shift && (k.key == "Insert" || k.code == "Insert")) {
+                note_paste_gesture();
+            }
+        }
         let event = format!(
             "{{\"target\":\"active\",\"type\":{},\"class\":\"keyboard\",\"bubbles\":true,\"cancelable\":true,\"init\":{{\"key\":{},\"code\":{},\"keyCode\":{},\"which\":{},\"repeat\":{},\"location\":{},\"shiftKey\":{},\"ctrlKey\":{},\"altKey\":{},\"metaKey\":{}}}}}",
             json::quote(k.kind),
@@ -796,7 +892,28 @@ impl Scripts {
     /// The window resized: the DOM's viewport (media queries and innerWidth in scripts).
     pub fn viewport(&mut self, world: &mut dyn JsWorld, view: &mut View, width: f64, height: f64) {
         self.call(world, view, "__lily_viewport", &format!("[{width},{height},1]"));
+        // An app's title bar area follows the window's width (geometrychange).
+        if let Some(window) = window_state(view, width as f32) {
+            self.call(world, view, "__lily_window", &window);
+        }
         // its resize event is a task: the next frame runs it, whatever timer was due later
+        self.next_due = None;
+    }
+
+    /// The window changed otherwise than in size (`View::screen`: it moved to another screen): its scripts told.
+    pub fn window_changed(&mut self, world: &mut dyn JsWorld, view: &mut View) {
+        if let Some(window) = window_state(view, view.bounds.w) {
+            self.call(world, view, "__lily_window", &window);
+        }
+    }
+
+    /// The system's theme changed: the page compiled for it from now on, and its scripts told (`matchMedia`'s change
+    /// events: VS Code follows the system's theme so).
+    pub fn color_scheme(&mut self, world: &mut dyn JsWorld, view: &mut View, dark: bool) {
+        if let Some(live) = self.live.as_mut() {
+            live.set_color_scheme(dark);
+        }
+        self.call(world, view, "__lily_window", &format!("{{\"colorScheme\":\"{}\"}}", if dark { "dark" } else { "light" }));
         self.next_due = None;
     }
 
@@ -1001,6 +1118,10 @@ impl Scripts {
         // What the records changed, compiled into the page's tree in place (as a browser restyles and lays out only what
         // changed); the whole page compiled again only when that cannot be done.
         let changes = self.live.as_mut().map(|l| l.take_changes()).unwrap_or_default();
+        // An app's title bar takes the page's theme colour as its scripts change it (VS Code sets it from its theme).
+        if let (Some(app), Some(live)) = (view.app_window.as_mut(), self.live.as_ref()) {
+            app.theme_color = crate::app_window::theme_color_of(live.dom());
+        }
         if (self.needs_compile > before || props) && compile && !changes.is_empty() && self.restructure(view, &changes, &list) {
             return;
         }
@@ -1021,6 +1142,23 @@ impl Scripts {
             );
         }
     }
+}
+
+/// The window as the JS bridge hears it (`__lily_load`'s `window`, `__lily_window`): an app's display mode and Window
+/// Controls Overlay in a viewport `width` wide, the screen it is on; None when the host said nothing of either.
+fn window_state(view: &View, width: f32) -> Option<String> {
+    let mut fields = Vec::new();
+    if let Some(app) = &view.app_window {
+        let json = app.window_json(width);
+        fields.push(json[1..json.len() - 1].to_string());
+    }
+    if let Some(s) = view.screen {
+        fields.push(format!("\"screen\":[{},{},{},{},{},{}]", s[0], s[1], s[2], s[3], s[4], s[5]));
+    }
+    if view.clipboard_read_granted {
+        fields.push("\"permissions\":{\"clipboardRead\":true}".into());
+    }
+    (!fields.is_empty()).then(|| format!("{{{}}}", fields.join(",")))
 }
 
 /// A batch's kinds of change and how many of each (a class and an inline style apart from other attributes).
@@ -1051,13 +1189,8 @@ mod tests {
 /// read only when it is inside the site's folder.
 /// A site file's full path from a script's address, when it is under the site's folder.
 fn site_path(root: &str, src: &str) -> Option<String> {
-    let path = src.strip_prefix("file://").unwrap_or(src);
-    let path = path.split(['?', '#']).next().unwrap_or("");
-    let path = lilyframe_compiler::site::unescape(path);
-    let path = path.strip_prefix('/').filter(|p| p.as_bytes().get(1) == Some(&b':')).unwrap_or(&path);
-    let full = lilyframe_compiler::site::full_path(path);
-    let root = lilyframe_compiler::site::full_path(root);
-    full.to_lowercase().starts_with(&root.to_lowercase()).then_some(full)
+    // (A folder whose name only starts like the site's is not the site's: `inside_site` wants the separator.)
+    crate::files::within_site(root, src)
 }
 
 /// The marker a script file's script.load answers ("\0lfjsbc:" and its source's hash, lilyframe_jsbridge.h) and its

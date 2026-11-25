@@ -60,6 +60,7 @@
           break;
         }
         if (value instanceof Blob || value instanceof DOMException) { out = structuredCloneValue(value); break; }
+        if (isCryptoKey(value)) { out = cloneCryptoKey(value, realm); break; }
         if (tag !== '[object Object]') throw fail('DataCloneError', `${tag} could not be cloned.`);
         out = new R.Object();
         memory.set(value, out);
@@ -113,9 +114,14 @@
   // The worker's global scope on `global` (its realm's global object), for `worker`.
   function makeWorkerScope(worker, state, name) {
     const g = state.global;
+    // The engine's globals of a realm, but its eval (the worker's scripts run through it): the host and new realms
+    // stay the page's, so that a worker reaches no more than the page does (its fetch is the page's, checked the same).
+    for (const k of ['__lily_host', '__lily_microtasks', '__lily_new_realm', '__lily_new_worker_realm', '__lily_bytes', '__lily_binary']) delete g[k];
     const scope = new EventTarget();
     state.scope = scope;
     for (const k of WORKER_SHARED) if (G[k] !== undefined && g[k] === undefined) g[k] = G[k];
+    // Its own Web Crypto (its own keys; the page's secure context).
+    workerCrypto(g);
     // Its own console (a worker may replace its methods: VS Code's extension host sends its logs to the page, whose console
     // would then send them back) and the page's performance (the engine's own has no marks).
     // What the worker puts in place of a method still runs, and the host still prints the line (an extension host's logs

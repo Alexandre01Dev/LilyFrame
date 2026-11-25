@@ -84,7 +84,13 @@
     confirm: (m) => { hostCall('console', ['info', 'confirm: ' + (m === undefined ? '' : String(m))]); return false; },
     prompt: (m) => { hostCall('console', ['info', 'prompt: ' + (m === undefined ? '' : String(m))]); return null; },
     print() {}, stop() {}, focus() {}, blur() {}, close() {}, captureEvents() {}, releaseEvents() {},
-    open: (url, target) => { hostCall('open', JSON.stringify({ url: url === undefined ? '' : new URL(String(url), documentBaseURL(mainDocument)).href, target: target ?? '_blank' })); return null; },
+    // On a gesture only, as browsers block popups; the host decides what it opens (http, https, mailto: lilyframe-host's
+    // external::allowed).
+    open: (url, target) => {
+      const href = url === undefined ? '' : new URL(String(url), documentBaseURL(mainDocument)).href;
+      if (consumeActivation()) hostCall('open', JSON.stringify({ url: href, target: target ?? '_blank' }));
+      return null;
+    },
     scroll: (x, y) => scrollWindow(x, y, false), scrollTo: (x, y) => scrollWindow(x, y, false), scrollBy: (x, y) => scrollWindow(x, y, true),
     moveTo() {}, moveBy() {}, resizeTo() {}, resizeBy() {},
     EventTarget, Event, CustomEvent, UIEvent, MouseEvent, PointerEvent, KeyboardEvent, FocusEvent, ErrorEvent, PromiseRejectionEvent,
@@ -92,17 +98,19 @@
     Node, Element, CharacterData, Text, CDATASection, Comment, ProcessingInstruction, DocumentType, DocumentFragment, ShadowRoot, Attr,
     Document, HTMLDocument, XMLDocument, DOMImplementation, NodeList, HTMLCollection, NamedNodeMap, DOMTokenList, DOMStringMap,
     HTMLElement, HTMLUnknownElement, HTMLFormControlsCollection, HTMLOptionsCollection, RadioNodeList, SVGElement, SVGGraphicsElement,
-    SVGGeometryElement, MathMLElement, CSSStyleDeclaration, CSSStyleSheet, StyleSheet, CSSRule, MediaQueryList, Selection,
+    SVGGeometryElement, MathMLElement, CSSStyleDeclaration, CSSStyleSheet, StyleSheet, CSSRule, MediaQueryList, WindowControlsOverlay, WindowControlsOverlayGeometryChangeEvent, Selection,
     DOMException, DOMRect, DOMRectReadOnly, DOMPoint, DOMPointReadOnly, DOMParser, XMLSerializer, NodeFilter, NodeIterator, TreeWalker,
     Range, StaticRange, AbstractRange,
     MutationObserver, MutationRecord, ResizeObserver, ResizeObserverEntry, IntersectionObserver, IntersectionObserverEntry, PerformanceObserver,
     AbortController, AbortSignal, MessageChannel, MessagePort, BroadcastChannel, CustomElementRegistry, Location, History, Storage,
     Sanitizer, Observable, Subscriber, URL, URLSearchParams, TextEncoder: TextEncoderImpl, TextDecoder: TextDecoderImpl, Blob, File, FileReader, FormData, ClipboardItem, ImageData, CanvasRenderingContext2D, CanvasGradient, CanvasPattern, Path2D, TextMetrics, Headers, Request,
     Response, XMLHttpRequest, XMLHttpRequestEventTarget, Image, Audio, Option, Window,
+    WebSocket,
     ReadableStream, ReadableStreamDefaultReader, ReadableStreamBYOBReader, ReadableStreamDefaultController, ReadableByteStreamController,
     ReadableStreamBYOBRequest, WritableStream, WritableStreamDefaultWriter, WritableStreamDefaultController, TransformStream,
     TransformStreamDefaultController, CountQueuingStrategy, ByteLengthQueuingStrategy, TextEncoderStream, TextDecoderStream,
     WebKitMutationObserver: MutationObserver,
+    Crypto, SubtleCrypto, CryptoKey,
   };
   for (const [name, value] of Object.entries(globals))
     Object.defineProperty(G, name, { value, writable: true, configurable: true, enumerable: false });
@@ -860,6 +868,8 @@
     return false;
   }
   function pasteAction(id, insert) {
+    // A paste reads the clipboard: the user's Ctrl+V (a gesture), never a script's execCommand('paste') alone.
+    if (!clipboardReadAllowed()) return false;
     const text = hostCall('clipboard.read') ?? '';
     const target = id ? wrap(id) : (documentObject.body || documentObject);
     const ok = fireEvent(target, new G.ClipboardEvent('paste', { bubbles: true, cancelable: true, composed: true, clipboardData: clipboardData(text) }));
@@ -1006,17 +1016,21 @@
     return 'handled';
   }
 
+  let hostLoaded = false;
   const hostFunctions = {
     __lily_load(text) {
       const m = JSON.parse(text);
       const url = m.href || 'about:blank';
       mainState().url = url;
+      applySecureContext(m.secureContext);
       sessionHistory.length = 0;
       sessionHistory.push({ url, state: null });
       historyIndex = 0;
       frameName = m.name || '';
       if (m.viewport) viewport = m.viewport;
       if (m.colorScheme) colorScheme = m.colorScheme;
+      if (m.window) applyWindowState(m.window, true);
+      reportedTitle = null;
       if (m.cookie) for (const c of String(m.cookie).split(';')) setCookie(c);
       timeOrigin = m.timeOrigin || Date.now();
       N.setRecording(false);
@@ -1025,7 +1039,9 @@
       // The host's records are the main realm's (an iframe's realm leaves them).
       if (!realmMain) N.takeRecords();
       hostRecords.length = 0;
-      frameScripts = !!m.frameScripts;
+      // The host's on the first load only: a later __lily_load, which a page can make itself, keeps it.
+      if (!hostLoaded) frameScripts = !!m.frameScripts;
+      hostLoaded = true;
       readyState = 'loading';
       clock = 0;
       delete documents.get(mainDocument).encoding;
@@ -1072,6 +1088,7 @@
       currentScript = null;
       fireEvent(documentObject, new Event('readystatechange'));
       checkpoint();
+      reportTitle();
       fireEvent(documentObject, new Event('DOMContentLoaded', { bubbles: true }));
       checkpoint();
       readyState = 'complete';
@@ -1084,6 +1101,9 @@
     },
     __lily_event(text) {
       const m = JSON.parse(text);
+      // The user's gestures give the window its activation (HTML's activation-triggering input events).
+      if ((m.class === 'pointer' && m.type === 'down') || (m.class === 'mouse' && (m.type === 'mousedown' || m.type === 'pointerdown'))
+        || (m.class === 'keyboard' && m.type === 'keydown' && (m.init || {}).key !== 'Escape')) noteActivation();
       if (m.class === 'pointer' || m.class === 'text') {
         const r = m.class === 'pointer' ? pointerInput(m) : textInput(m);
         checkpoint();
@@ -1142,6 +1162,7 @@
     },
     __lily_pump(text) { return pump(+text || 0); },
     __lily_next() { return nextDue(); },
+    __lily_net_close() { netCloseRealm(); return ''; },
     __lily_pty(text) { deliverPty(text); return ''; },
     __lily_mutations() {
       flushCanvases();
@@ -1168,6 +1189,7 @@
       layoutChanged();
       queueTask(() => fireEvent(G, new Event('resize')));
     },
+    __lily_window(text) { applyWindowState(JSON.parse(text), false); return ''; },
     __lily_visibility(text) {
       const hidden = text === 'hidden';
       if (hidden === pageHidden) return;

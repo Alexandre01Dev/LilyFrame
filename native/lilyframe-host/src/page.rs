@@ -228,6 +228,11 @@ pub struct GridLine {
     pub name: String,
 }
 
+/// `Node::app_region`: a press on the box drags the window (an app drawing its own title bar).
+pub const APP_REGION_DRAG: u8 = 1;
+/// `Node::app_region`: it does not, inside a drag region.
+pub const APP_REGION_NO_DRAG: u8 = 2;
+
 /// One node of the page.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Node {
@@ -246,6 +251,8 @@ pub struct Node {
     pub no_pointer: bool,
     /// A form control the page draws (`appearance: none`): its own frame, no arrow (FLAGS bit 32).
     pub page_look: bool,
+    /// CSS `app-region`: [`APP_REGION_DRAG`] (FLAGS bit 128), [`APP_REGION_NO_DRAG`] (bit 256) or 0.
+    pub app_region: u8,
     pub cursor: Cursor,
     pub field: Option<Box<FieldSpec>>,
     pub control: Control,
@@ -551,6 +558,7 @@ impl Node {
                 self.line_height_fixed = flags & 16 != 0;
                 self.no_pointer = flags & 32 != 0;
                 self.page_look = flags & 64 != 0;
+                self.app_region = if flags & 128 != 0 { APP_REGION_DRAG } else if flags & 256 != 0 { APP_REGION_NO_DRAG } else { 0 };
             }
             prop::CURSOR => {
                 let keyword = r.u8()?;
@@ -1287,6 +1295,13 @@ impl Page {
     pub fn resize(&mut self, width: f64, height: f64) -> Vec<Changed> {
         let Some(live) = self.live.as_mut() else { return Vec::new() };
         let restyled = live.resize(width, height);
+        self.take_restyled(restyled)
+    }
+
+    /// A page compiled in the process, for another colour scheme: what its `prefers-color-scheme` queries restyle.
+    pub fn set_dark(&mut self, dark: bool) -> Vec<Changed> {
+        let Some(live) = self.live.as_mut() else { return Vec::new() };
+        let restyled = live.set_dark(dark);
         self.take_restyled(restyled)
     }
 

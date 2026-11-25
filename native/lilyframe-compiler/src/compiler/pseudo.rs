@@ -38,7 +38,7 @@ impl Compilation {
         let declarations: Vec<Declaration> = all.iter().filter(|p| p.0 == which).map(|p| (*p.1.declaration).clone()).collect();
         let content = declarations.iter().rev().find(|d| d.property == "content")?;
         let mut value = content.value.trim().to_string();
-        if value.to_ascii_lowercase().contains("var(") {
+        if super::apply::has_substitution(&value) {
             value = self.substitute(&value, &c.custom, 0).unwrap_or_else(|| "none".into());
         }
         if matches!(lower_invariant(&value).as_str(), "none" | "normal" | "initial" | "unset" | "inherit" | "revert" | "revert-layer") {
@@ -98,6 +98,7 @@ impl Compilation {
         node.strut = Some(Box::new(self.strut_of(&p)));
         node.cursor = p.cursor.clone().unwrap_or_default();
         node.no_pointer = p.pointer_none || !p.visible;
+        node.app_region = p.app_region;
         // Its mix-blend-mode, as an element's (a duotone's tint: ::after { background: ...; mix-blend-mode: multiply }).
         node.blend = p.mix_blend;
         let node = self.tree.add_node(node);

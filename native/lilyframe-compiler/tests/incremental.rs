@@ -298,6 +298,146 @@ fn nodes_removed_and_moved() {
     });
 }
 
+/// As `same`, returning how many drawn elements the change restyled.
+fn same_restyled(body: &str, change: impl FnOnce(&mut Dom) -> DomChanges) -> usize {
+    let mut page = page_of(body);
+    let changes = change(&mut page.dom);
+    let r = page.restructure(&changes).unwrap_or_else(|why| panic!("not compiled in place ({why}): {body}"));
+    let in_place = records(&page);
+    let fresh = records(&compile_dom(page.dom.clone(), options()));
+    assert_eq!(in_place.len(), fresh.len(), "as many nodes: {body}");
+    for (i, (a, b)) in in_place.iter().zip(&fresh).enumerate() {
+        assert!(a == b, "node {i} differs once compiled in place: {body}");
+    }
+    r.restyled
+}
+
+#[test]
+fn a_child_inserted_restyles_its_parent_and_what_is_new_not_the_children_that_stay() {
+    // A menu put in a workbench (VS Code): the workbench, not its parts and all that is under them.
+    let parts = "<section id=w><article class=part><p>one</p><p>two</p></article><article class=part><h2>three</h2><p>four</p></article></section><footer>after</footer>";
+    let restyled = same_restyled(parts, |dom| {
+        let w = id(dom, "w");
+        let menu = element(dom, "nav", &[("class", "menu")], None);
+        let item = element(dom, "span", &[("class", "x")], Some("item"));
+        dom.add(menu, item);
+        dom.add(w, menu);
+        parents(&[w])
+    });
+    assert_eq!(restyled, 1, "the workbench alone (the menu is new, built anyway)");
+    // A text that changes: the element whose text it is, not its other children.
+    let restyled = same_restyled("<h1 id=t>title <em>sub</em> <b>bold</b></h1>", |dom| {
+        let t = id(dom, "t");
+        let text = dom[t].children[0];
+        dom[text].text = Some("another title ".into());
+        parents(&[t])
+    });
+    assert_eq!(restyled, 1);
+    // A child taken out: the parent.
+    let restyled = same_restyled(parts, |dom| {
+        let w = id(dom, "w");
+        let first = dom[w].children[0];
+        dom.detach(first);
+        parents(&[w])
+    });
+    assert_eq!(restyled, 1);
+    // A selector list with a combinator but no place in it (VS Code's `:is(.action-widget .monaco-list …) .title`)
+    // matches by ancestors only: still the parent alone.
+    let listed = format!("<style>:is(.q .r) .t {{ color: red }}</style>{parts}");
+    let restyled = same_restyled(&listed, |dom| {
+        let w = id(dom, "w");
+        let menu = element(dom, "nav", &[("class", "menu")], Some("menu"));
+        dom.add(w, menu);
+        parents(&[w])
+    });
+    assert_eq!(restyled, 1);
+}
+
+#[test]
+fn a_child_inserted_restyles_the_children_and_siblings_a_positional_rule_or_a_sibling_combinator_reaches() {
+    // A sibling combinator inside a selector list (`:is(.q + .r) .u`): what is under the children, restyled.
+    same("<style>:is(.q + .r) .u { color: red }</style><div id=d><p class=r><span class=u>u</span></p></div>", |dom| {
+        let d = id(dom, "d");
+        let first = dom[d].children[0];
+        let q = element(dom, "p", &[("class", "q")], Some("q"));
+        dom.insert_before(d, q, Some(first));
+        parents(&[d])
+    });
+    // li:first-child, li:last-child, li:nth-child(2n), .list > li + li: the items that stay move or get a neighbour.
+    same("<ul id=u class=list><li>a</li><li>b</li><li>c</li></ul>", |dom| {
+        let u = id(dom, "u");
+        let first = dom[u].children[0];
+        let li = element(dom, "li", &[], Some("new first"));
+        dom.insert_before(u, li, Some(first));
+        parents(&[u])
+    });
+    same("<ul id=u class=list><li>a</li><li>b</li><li>c</li></ul>", |dom| {
+        let u = id(dom, "u");
+        let li = element(dom, "li", &[], Some("new last"));
+        dom.add(u, li);
+        parents(&[u])
+    });
+    same("<ul id=u class=list><li>a</li><li id=b>b</li><li>c</li><li>d</li></ul>", |dom| {
+        let (u, b) = (id(dom, "u"), id(dom, "b"));
+        dom.detach(b);
+        parents(&[u])
+    });
+    // .a + .b, .a ~ .c: an .a put before them.
+    same("<div id=d><span class=b>b</span><span class=c>c</span></div>", |dom| {
+        let d = id(dom, "d");
+        let first = dom[d].children[0];
+        let a = element(dom, "span", &[("class", "a")], Some("a"));
+        dom.insert_before(d, a, Some(first));
+        parents(&[d])
+    });
+    // .sib ~ div .leaf: a positional compound before a descendant combinator, what is under the div restyled.
+    same("<section id=s><div><i class=leaf>leaf</i></div></section>", |dom| {
+        let s = id(dom, "s");
+        let first = dom[s].children[0];
+        let sib = element(dom, "p", &[("class", "sib")], Some("sib"));
+        dom.insert_before(s, sib, Some(first));
+        parents(&[s])
+    });
+    // div:empty, an element whose children changed: its next siblings are reached through it only by a rule that
+    // names them after a sibling combinator.
+    same("<div id=e></div><span class=b>after</span>", |dom| {
+        let e = id(dom, "e");
+        let t = dom.create(Element { tag: "#text".into(), text: Some("not empty".into()), ..Default::default() });
+        dom.add(e, t);
+        parents(&[e])
+    });
+}
+
+#[test]
+fn a_child_moved_in_or_wrapped_or_reordered_is_restyled_where_it_goes() {
+    // Moved into another parent: its subtree restyled under its new ancestors (.open .child).
+    same("<div id=from><span id=c class=child>moved</span></div><div id=to class=open><b>here</b></div>", |dom| {
+        let (from, to, c) = (id(dom, "from"), id(dom, "to"), id(dom, "c"));
+        dom.insert_before(to, c, None);
+        parents(&[from, to])
+    });
+    // Wrapped in a new element (the wrapper new, the element in it drawn elsewhere before).
+    same("<div id=d class=open><span id=c class=child>wrapped</span><p>stays</p></div>", |dom| {
+        let (d, c) = (id(dom, "d"), id(dom, "c"));
+        let wrap = element(dom, "section", &[("class", "deep")], None);
+        dom.insert_before(d, wrap, Some(c));
+        dom.add(wrap, c);
+        parents(&[d, wrap])
+    });
+    // Moved up from deeper under the same parent (its node under the parent's already, not as its child): .wrap > *.
+    same("<div id=d class=wrap><section id=s><p id=c>deep</p></section></div>", |dom| {
+        let (d, s, c) = (id(dom, "d"), id(dom, "s"), id(dom, "c"));
+        dom.insert_before(d, c, None);
+        parents(&[d, s])
+    });
+    // Reordered within its parent: everything under the parent, as before.
+    same("<section id=s><article id=one class=x>one</article><article id=two>two</article></section>", |dom| {
+        let (s, one) = (id(dom, "s"), id(dom, "one"));
+        dom.insert_before(s, one, None);
+        parents(&[s])
+    });
+}
+
 #[test]
 fn texts_and_style_sheets() {
     same("<p id=p>before</p>", |dom| {
@@ -394,7 +534,8 @@ fn a_style_sheet_restyles_what_its_rules_are_about() {
 #[test]
 fn keyframes_added_alone_restyle_the_elements_animated_with_them() {
     // @keyframes alone in a new sheet (VS Code's menus add theirs so): the elements whose animation names them, through
-    // a rule of another sheet or their style attribute, restyled, not the page; through var(), the page.
+    // a rule of another sheet or their style attribute, restyled, not the page; through var() too (the rule's subjects:
+    // its var() may name them, on its own elements only).
     let add = |css: &'static str| {
         move |dom: &mut Dom| {
             let head = dom.find(DOCUMENT, "head").unwrap();
@@ -410,7 +551,17 @@ fn keyframes_added_alone_restyle_the_elements_animated_with_them() {
     assert!(restyled < 12, "{restyled} nodes restyled for @keyframes two elements name");
     same(&body, add("@keyframes other { from { opacity: 0 } }"));
     let through_var = format!("<style>.v {{ --a: turn; animation: var(--a) 2s }}</style><div class=v>v</div>{many}");
-    same(&through_var, add("@keyframes turn { from { opacity: 0 } }"));
+    let restyled = same_restyled(&through_var, add("@keyframes turn { from { opacity: 0 } }"));
+    assert!(restyled <= 2, "{restyled} elements restyled for @keyframes a rule may name through var()");
+    // VS Code's: the name as it is, the duration through var().
+    let vs_code = format!("<style>.menu > .scroll {{ animation: fade var(--duration) ease-out }}</style><div class=menu><div class=scroll>m</div></div>{many}");
+    let restyled = same_restyled(&vs_code, add("@keyframes fade { from { opacity: 0 } }"));
+    assert!(restyled <= 2, "{restyled} elements restyled for VS Code's menu @keyframes");
+    // A theme's :root rule: the root element, and what inherits its custom properties as they change.
+    let themed = format!("<style>p {{ color: var(--fg, black) }}</style>{many}");
+    same(&themed, add(":root { --fg: red }"));
+    let restyled = same_restyled(&many, add(":root { margin-top: 1px }"));
+    assert!(restyled <= 2, "{restyled} elements restyled for a :root rule that sets nothing inherited");
     // A rule whose subject names nothing, under a compound that does (VS Code's menu sheet has
     // `.context-view.monaco-menu-container .monaco-action-bar.vertical :focus`): what is under that compound's elements,
     // not the page; after a sibling combinator, the page as before.
