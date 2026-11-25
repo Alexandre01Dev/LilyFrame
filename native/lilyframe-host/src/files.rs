@@ -50,6 +50,12 @@ pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
 /// whose name only starts like the site's, another drive, a share, a device path). Windows' form, as `full_path`.
 /// (The compiler's one rule of confinement, `site::within_root`: by component, and once links and junctions are resolved.)
 pub fn inside_site(root: &str, path: &str) -> Option<String> {
+    inside_site_granted(root, path, &[])
+}
+
+/// As `inside_site`, a link or a junction of the site that leads out of it followed only into a folder the host granted
+/// (`fs`, the user's decision: a site laid out with junctions, as VsCompiled's `extensions`), never elsewhere.
+pub fn inside_site_granted(root: &str, path: &str, granted: &[PathBuf]) -> Option<String> {
     let path = path.trim();
     if path.starts_with("\\\\") || path.starts_with("//") || path.is_empty() {
         return None;
@@ -57,12 +63,22 @@ pub fn inside_site(root: &str, path: &str) -> Option<String> {
     let full = lilyframe_compiler::site::full_path(path);
     let root = lilyframe_compiler::site::full_path(root);
     let below = full.trim_end_matches('\\').len() > root.trim_end_matches('\\').len();
-    (below && lilyframe_compiler::site::within_root(&root, &full)).then_some(full)
+    if !below || !lilyframe_compiler::site::lexically_within(&root, &full) {
+        return None;
+    }
+    let resolved_inside = lilyframe_compiler::site::within_root(&root, &full)
+        || (!granted.is_empty() && lilyframe_compiler::site::confine(granted, &full, true).is_ok());
+    resolved_inside.then_some(full)
 }
 
 /// The site's file a page's address names (`file:///C:/site/x.json`, or a path), as `inside_site`: None for any
 /// address outside the site `root`.
 pub fn within_site(root: &str, address: &str) -> Option<String> {
+    within_site_granted(root, address, &[])
+}
+
+/// As `within_site`, its links followed into the granted folders only (`inside_site_granted`).
+pub fn within_site_granted(root: &str, address: &str, granted: &[PathBuf]) -> Option<String> {
     let rest = match address.trim().strip_prefix("file:") {
         // file:///C:/x and file:/C:/x are this machine's; file://server/share is a share.
         Some(rest) => rest.strip_prefix("//").map_or(Some(rest), |r| r.strip_prefix('/').map(|p| p))?.to_owned(),
@@ -72,7 +88,7 @@ pub fn within_site(root: &str, address: &str) -> Option<String> {
     let rest = rest.split(['?', '#']).next().unwrap_or("");
     let path = lilyframe_compiler::site::unescape(rest);
     let path = path.strip_prefix('/').filter(|p| p.as_bytes().get(1) == Some(&b':')).unwrap_or(&path);
-    inside_site(root, path)
+    inside_site_granted(root, path, granted)
 }
 
 pub fn path_of(text: &str) -> PathBuf {
@@ -434,6 +450,12 @@ mod tests {
                 assert_eq!(op("fs.read", &s(&junction.join("secret.txt"))), "{\"e\":\"EACCES\"}");
                 assert_eq!(op("fs.readdir", &s(&junction)), "{\"e\":\"EACCES\"}");
                 assert_eq!(op("fs.write", &format!("[{},\"aGk=\",true,true]", crate::json::quote(&s(&junction.join("planted.txt"))))), "{\"e\":\"EACCES\"}");
+                // A page's own site with that junction: its files through it are not the site's, unless the user granted
+                // the folder it leads to (a site laid out with junctions, as VsCompiled's).
+                let through = url(&junction.join("secret.txt"));
+                assert_eq!(within_site(&s(&scope), &through), None);
+                assert!(within_site_granted(&s(&scope), &through, &[fs::canonicalize(&base).unwrap()]).is_some());
+                assert_eq!(within_site_granted(&s(&scope), &through, &roots), None, "a grant elsewhere does not open it");
                 assert_eq!(op("fs.delete", &format!("[{},true]", crate::json::quote(&s(&junction)))), "{}");
                 assert!(base.join("secret.txt").exists(), "the junction's target is left");
                 assert!(!base.join("planted.txt").exists());

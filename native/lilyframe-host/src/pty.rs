@@ -346,7 +346,25 @@ mod os {
         // ConPTY came with Windows 10 1809 (build 17763).
         let available = v.major > 10 || (v.major == 10 && v.build >= 17763);
         let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
-        format!("{{\"available\":{available},\"build\":{},\"systemRoot\":{}}}", v.build, crate::json::quote(&root))
+        // The shells found here, for a page granted `pty` but not the whole disk (it cannot look for them itself: its
+        // `fs` stays in its folders).
+        let windows_powershell = format!("{root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+        let pwsh = ["C:\\Program Files\\PowerShell\\7\\pwsh.exe", "C:\\Program Files\\PowerShell\\7-preview\\pwsh.exe"]
+            .into_iter()
+            .find(|p| std::path::Path::new(p).is_file());
+        let mut shells: Vec<String> = Vec::new();
+        let shell = |name: &str, path: &str, args: &str| format!("{{\"name\":{},\"path\":{},\"args\":[{args}]}}", crate::json::quote(name), crate::json::quote(path));
+        if let Some(p) = pwsh {
+            shells.push(shell("PowerShell", p, ""));
+            shells.push(shell("Windows PowerShell", &windows_powershell, ""));
+        } else {
+            shells.push(shell("PowerShell", &windows_powershell, ""));
+        }
+        shells.push(shell("Command Prompt", &format!("{root}\\System32\\cmd.exe"), ""));
+        if let Some(b) = ["C:\\Program Files\\Git\\bin\\bash.exe", "C:\\Program Files (x86)\\Git\\bin\\bash.exe"].into_iter().find(|p| std::path::Path::new(p).is_file()) {
+            shells.push(shell("Git Bash", b, "\"--login\",\"-i\""));
+        }
+        format!("{{\"available\":{available},\"build\":{},\"systemRoot\":{},\"shells\":[{}]}}", v.build, crate::json::quote(&root), shells.join(","))
     }
 
     impl Pty {

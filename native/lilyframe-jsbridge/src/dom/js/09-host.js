@@ -906,6 +906,8 @@
     }
     if (command === 'paste') return pasteAction(id, editable(id) ? (t) => { const el = wrap(id); editText(id, el.selectionStart, el.selectionEnd, t, 'insertFromPaste', t); } : null);
     if (command !== 'copy' && command !== 'cut') return false;
+    // (A script's copy: with `clipboard-write` during the user's gesture only, as browsers want an activation.)
+    if (!clipboardWriteAllowed()) return false;
     let selected = null, after = null;
     if (editable(id)) {
       const el = wrap(id);

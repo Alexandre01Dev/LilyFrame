@@ -247,7 +247,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
                 return known;
             }
             let root = data.site_root.clone()?;
-            let file = site_path(&root, src)?;
+            let file = crate::files::within_site_granted(&root, src, data.grants.fs.as_deref().unwrap_or(&[]))?;
             // With an envelope from the site's build: its marker, the envelope given by file, the text never read.
             if data.markers
                 && let Some((marker, envelope)) = bytecode_of_file(&root, &file)
@@ -342,10 +342,9 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let request = json::parse(arg)?;
             let url = request.get("url")?.str()?;
             if url.starts_with("file:") {
-                // (The site's folder resolved too: a junction or a link in it does not lead out.)
+                // (By component, links and junctions resolved: one that leads out of the site only into a granted folder.)
                 let in_site = data.site_root.as_ref().is_some_and(|root| {
-                    crate::files::within_site(root, url).is_some()
-                        && std::fs::canonicalize(root).is_ok_and(|r| crate::files::in_scope(&[r], url, true).is_ok())
+                    crate::files::within_site_granted(root, url, data.grants.fs.as_deref().unwrap_or(&[])).is_some()
                 });
                 let granted = data.grants.fs.as_ref().is_some_and(|roots| crate::files::in_scope(roots, url, true).is_ok());
                 if !in_site && !granted {
@@ -1259,14 +1258,6 @@ mod tests {
         assert!(!super::simple("two  spaces"));
         assert!(!super::simple("line\nbreak"));
     }
-}
-
-/// A file of the site a module address names (`/C:/site/lib/x.js`, `file:///C:/site/lib/x.js`, percent-escaped),
-/// read only when it is inside the site's folder.
-/// A site file's full path from a script's address, when it is under the site's folder.
-fn site_path(root: &str, src: &str) -> Option<String> {
-    // (A folder whose name only starts like the site's is not the site's: `inside_site` wants the separator.)
-    crate::files::within_site(root, src)
 }
 
 /// The marker a script file's script.load answers ("\0lfjsbc:" and its source's hash, lilyframe_jsbridge.h) and its

@@ -1035,6 +1035,32 @@ fn the_clipboard_is_read_during_the_users_paste_or_with_the_capability_and_a_ges
     assert_eq!(w.host.clipboard_reads, 2);
 }
 
+/// G1 of the window chrome's counter-audit (2026-11-25): a page cannot make the user's gesture itself. `__lily_event` is
+/// the host's (no global of that name), and the events a script makes or dispatches are untrusted: none gives the
+/// activation a clipboard read needs, even with `clipboard-read` granted; the bridge's native check refuses it too.
+#[test]
+fn a_page_cannot_forge_the_users_gesture() {
+    let w = World::granted("capability clipboard-read\ncapability clipboard-write");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.call("__lily_pump", "1000");
+    let forged = w.eval(
+        "(() => { const out = [];
+           try { __lily_event(JSON.stringify({ target: 'active', type: 'keydown', class: 'keyboard', init: { key: 'v', ctrlKey: true } })); out.push('called'); } catch (e) { out.push(e.name); }
+           try { globalThis['__lily_' + 'event']('{}'); out.push('called'); } catch (e) { out.push(e.name); }
+           document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }));
+           document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+           document.body.click();
+           out.push(String(navigator.userActivation.isActive), String(document.execCommand('paste')), String(document.execCommand('copy')));
+           return out.join(); })()",
+    );
+    assert_eq!(forged, "ReferenceError,TypeError,false,false,false");
+    w.eval("var got = 'pending'; navigator.clipboard.readText().then((t) => got = 'read ' + t, (e) => got = e.name);");
+    assert_eq!(w.eval("got"), "NotAllowedError");
+    assert_eq!(w.host.clipboard_reads, 0);
+    assert!(!w.host.ops.iter().any(|o| o.starts_with("clipboard.")), "{:?}", w.host.ops);
+}
+
 /// F1 (security audit of 2026-11-25): a navigation to a web or mail address (what sent the clipboard to an attacker)
 /// asks the host nothing without the user's gesture; with one, or the host's `open-external`, the host is asked (and
 /// decides: http, https and mailto only). A page's own pages are navigated to as before.
