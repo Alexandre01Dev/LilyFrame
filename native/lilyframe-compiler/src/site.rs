@@ -93,8 +93,153 @@ pub fn unescape(s: &str) -> String {
     String::from_utf8(out.clone()).unwrap_or_else(|_| String::from_utf8_lossy(&out).into_owned())
 }
 
+// ---- Confinement: the one rule every reader of the site's files and of the folders a host grants follows (the
+// compiler's addresses here, the host's script.load, fetch, manifest, files and video: lilyframe-host's `files`). The
+// security audits of 2026-11-25 found a prefix of text compared (`C:\site-secret` passed for `C:\site`) and links not
+// resolved. ----
+
+/// Whether `full` (a path as `full_path` gives it: Windows' form, `..` taken out) is the folder `root` or below it, by
+/// component: a folder whose name only starts like the root's is not in it (`C:\site-secret`, `C:\site.` are not in
+/// `C:\site`), compared without case as Windows' file systems do. Lexical: links are `within_root`'s.
+pub fn lexically_within(root: &str, full: &str) -> bool {
+    let r = full_path(root);
+    let r = r.trim_end_matches('\\');
+    let f = full.trim_end_matches('\\');
+    starts_with_ignore_case(f, r) && (f.len() == r.len() || f.as_bytes().get(r.len()) == Some(&b'\\'))
+}
+
+/// Whether two resolved paths are the same or `path` is below `root`, component by component (without case on Windows).
+pub fn components_within(root: &std::path::Path, path: &std::path::Path) -> bool {
+    let (r, p): (Vec<_>, Vec<_>) = (root.components().collect(), path.components().collect());
+    let eq = |a: &std::path::Component, b: &std::path::Component| {
+        if cfg!(windows) { a.as_os_str().to_string_lossy().lower_invariant() == b.as_os_str().to_string_lossy().lower_invariant() } else { a == b }
+    };
+    p.len() >= r.len() && r.iter().zip(&p).all(|(a, b)| eq(a, b))
+}
+
+/// `lexically_within`, and once the system resolves it (links, junctions, short names): a link inside the site that
+/// leads out of it is out. A path that is not there yet is judged by its deepest folder that is. On Windows its names
+/// below the root are plain ones: no alternate data stream (a colon), no name the system would trim (a final dot or
+/// space), as `confine` has them (the counter-checks of 2026-11-25). A hard link is the file itself under another name:
+/// one in the site is the site's (making one needs the site's folder writable, and the file, since Windows' hard-link
+/// mitigation).
+pub fn within_root(root: &str, full: &str) -> bool {
+    if !lexically_within(root, full) {
+        return false;
+    }
+    if cfg!(windows) {
+        let below = full.trim_end_matches('\\').get(full_path(root).trim_end_matches('\\').len()..).unwrap_or("");
+        if below.split(['\\', '/']).any(|p| p.contains(':') || (p.ends_with('.') && !p.trim_matches('.').is_empty()) || p.ends_with(' ')) {
+            return false;
+        }
+    }
+    let Ok(r) = std::fs::canonicalize(&*os_path(&full_path(root))) else { return true };
+    let mut at = std::path::PathBuf::from(&*os_path(full));
+    loop {
+        if let Ok(c) = std::fs::canonicalize(&at) {
+            return components_within(&r, &c);
+        }
+        if !at.pop() {
+            return false;
+        }
+    }
+}
+
+/// What a path names inside the folders `roots` (each resolved by the system: `std::fs::canonicalize`), or why not
+/// (`EACCES`): the rule of the folders a host grants a page (lilyframe-host's `fs` capability).
+/// - Refused before anything touches the file system: a share or a device path (`\\server\share`, `//server`, `\\?\`,
+///   `\\.\`: a `stat` alone would send the user's credentials to that server), a relative or drive-relative path, an
+///   alternate data stream (`a.txt:stream`), a NUL, a name Windows would trim (ending with a dot or a space).
+/// - `.` and `..` taken as the system takes them (by the path's text), then the deepest part that exists resolved
+///   (links, junctions, short names), the rest appended; inside a root by component, never by a prefix of text.
+/// - `follow`: the operation reads or writes through a link (stat, read, write, readdir, copy): the link's target must be
+///   inside too (a link that names nothing yet is refused). An operation on the entry itself (delete, rename, mkdir)
+///   needs its folder inside. The path returned is the resolved one, to operate on.
+pub fn confine(roots: &[std::path::PathBuf], path: &str, follow: bool) -> Result<std::path::PathBuf, &'static str> {
+    use std::path::{Path, PathBuf};
+    let s = path.replace('\\', "/");
+    if s.starts_with("//") || s.contains('\0') || roots.is_empty() {
+        return Err("EACCES");
+    }
+    let (prefix, rest) = if cfg!(windows) {
+        let b = s.as_bytes();
+        if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'/' {
+            return Err("EACCES");
+        }
+        (format!("{}:\\", (b[0] as char).to_ascii_uppercase()), &s[3..])
+    } else {
+        match s.strip_prefix('/') {
+            Some(r) => ("/".to_string(), r),
+            None => return Err("EACCES"),
+        }
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for part in rest.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            p => {
+                if cfg!(windows) && (p.contains(':') || p.ends_with('.') || p.ends_with(' ')) {
+                    return Err("EACCES");
+                }
+                parts.push(p);
+            }
+        }
+    }
+    let mut full = PathBuf::from(&prefix);
+    for p in &parts {
+        full.push(p);
+    }
+    // The deepest folder that exists, resolved; the names below it appended as written.
+    let resolve = |path: &Path| -> Option<PathBuf> {
+        let mut existing = path.to_path_buf();
+        let mut tail: Vec<std::ffi::OsString> = Vec::new();
+        loop {
+            if let Ok(c) = std::fs::canonicalize(&existing) {
+                let mut out = c;
+                for t in tail.iter().rev() {
+                    out.push(t);
+                }
+                return Some(out);
+            }
+            tail.push(existing.file_name()?.to_os_string());
+            existing = existing.parent()?.to_path_buf();
+        }
+    };
+    let inside = |p: &Path| roots.iter().any(|r| components_within(r, p));
+    let same = |p: &Path| roots.iter().any(|r| components_within(r, p) && r.components().count() == p.components().count());
+    // The entry itself: its folder resolved, its own name kept (a link is the link, not what it names).
+    let entry = match (full.parent(), full.file_name()) {
+        (Some(parent), Some(name)) => {
+            let mut e = resolve(parent).ok_or("EACCES")?;
+            e.push(name);
+            e
+        }
+        // A drive's or the file system's root.
+        _ => resolve(&full).ok_or("EACCES")?,
+    };
+    // What it names once resolved (a link followed), when it exists.
+    match std::fs::canonicalize(&full).ok() {
+        Some(t) if follow => {
+            if inside(&t) {
+                Ok(t)
+            } else {
+                Err("EACCES")
+            }
+        }
+        // A granted folder itself, named through what leads to it.
+        Some(t) if same(&t) => Ok(t),
+        // A link that names nothing (yet): written through, it could make a file anywhere.
+        None if follow && std::fs::symlink_metadata(&entry).is_ok() => Err("EACCES"),
+        _ if inside(&entry) => Ok(entry),
+        _ => Err("EACCES"),
+    }
+}
+
 /// The file `href` names in the site (a path from the site's root, or from the page's folder); None for an address
-/// on the web or outside the site.
+/// on the web or outside the site (`within_root`: by component, links resolved).
 pub fn resolve(root: &str, directory: &str, href: &str) -> Option<String> {
     let path = href.trim().split(['?', '#']).next().unwrap_or("");
     if path.is_empty() || path.starts_with("//") || has_scheme(path) {
@@ -106,7 +251,7 @@ pub fn resolve(root: &str, directory: &str, href: &str) -> Option<String> {
     } else {
         combine(directory, &path)
     });
-    starts_with_ignore_case(&full, root).then_some(full)
+    within_root(root, &full).then_some(full)
 }
 
 /// The path a `file:` URL names on this machine (`file:///C:/a/b%20c.woff`, VS Code's `file:///c:/…`): unescaped as
@@ -129,7 +274,7 @@ pub fn file_url_path(address: &str) -> Option<String> {
 /// source outside the site, missing, or that the host cannot read.
 pub fn font_source(root: &str, directory: &str, address: &str) -> Option<String> {
     let file = match file_url_path(address) {
-        Some(path) => Some(full_path(&path)).filter(|f| starts_with_ignore_case(f, root)),
+        Some(path) => Some(full_path(&path)).filter(|f| within_root(root, f)),
         None => resolve(root, directory, address),
     }?;
     // Opened in the platform's form: on macOS `\Users\…\codicon.ttf` names no file, `/Users/…/codicon.ttf` does (the
@@ -170,7 +315,7 @@ pub fn rebase_urls(css: &str, sheet_directory: &str, root: &str) -> String {
             None => (trimmed, ""),
         };
         let full = full_path(&combine(sheet_directory, &unescape(path)));
-        if !starts_with_ignore_case(&full, root) {
+        if !lexically_within(root, &full) {
             return address.to_string();
         }
         let relative = full[root.len()..].trim_start_matches('\\').replace('\\', "/");
@@ -1035,6 +1180,59 @@ mod tests {
         assert_eq!(resolve("C:\\site", "C:\\site", "https://x/y"), None);
         assert_eq!(rebase_urls("a{b:url(\"../img/x.png\") url(data:x) url( y.png )}", "C:\\site\\css", "C:\\site"), "a{b:url(\"/img/x.png\") url(data:x) url(/css/y.png)}");
         assert_eq!(base64("aGVsbG8="), Some(b"hello".to_vec()));
+    }
+
+    /// M2 and the video audit (2026-11-25): an address of the site stays in the site, by component: `site-secret` and
+    /// `site.` are not `site`; the case of a Windows path does not matter; a junction or a link in the site that leads out
+    /// is out.
+    #[test]
+    fn a_sites_addresses_stay_in_its_folder_by_component_and_once_resolved() {
+        let base = std::env::temp_dir().join(format!("lf-site-confine-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let site = base.join("site");
+        std::fs::create_dir_all(site.join("img")).unwrap();
+        std::fs::create_dir_all(base.join("site-secret")).unwrap();
+        std::fs::write(base.join("site-secret").join("key.txt"), "SECRET").unwrap();
+        std::fs::write(site.join("img").join("a.png"), "x").unwrap();
+        let root = full_path(&site.to_string_lossy());
+        let dir = full_path(&site.join("img").to_string_lossy());
+        assert!(resolve(&root, &dir, "a.png").is_some());
+        assert!(resolve(&root, &dir, "/img/a.png").is_some());
+        for outside in ["../../site-secret/key.txt", "/../site-secret/key.txt", "%2e%2e/%2e%2e/site-secret/key.txt", "../../site./img/a.png", "../../SITE-SECRET/key.txt"] {
+            assert_eq!(resolve(&root, &dir, outside), None, "{outside}");
+        }
+        assert!(!lexically_within("C:\\site", "C:\\site-secret\\key.txt"));
+        assert!(!lexically_within("C:\\site", "C:\\site.\\key.txt"));
+        assert!(lexically_within("C:\\site", "C:\\site\\key.txt") && lexically_within("C:\\Site\\", "c:\\SITE\\Key.txt"));
+        // A stream of a file of the site, a name Windows trims: not plain names, refused as `confine` refuses them.
+        #[cfg(windows)]
+        for odd in ["a.png:hidden", "a.png::$DATA", "a.png.", "a.png%20", "%2e%2e%5c%2e%2e%5csite-secret%5ckey.txt"] {
+            assert_eq!(resolve(&root, &dir, odd), None, "{odd}");
+        }
+        assert_eq!(font_source(&root, &dir, &format!("file:///{}/site-secret/key.txt", base.to_string_lossy().replace('\\', "/"))), None);
+        // Through a junction (no privilege needed) or a link (when the system lets this process make one).
+        #[cfg(windows)]
+        {
+            let made = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J", &site.join("out").to_string_lossy(), &base.join("site-secret").to_string_lossy()])
+                .output()
+                .is_ok_and(|o| o.status.success());
+            if made {
+                assert_eq!(resolve(&root, &root, "out/key.txt"), None, "through a junction");
+                assert!(!within_root(&root, &full_path(&site.join("out").join("new.txt").to_string_lossy())), "a file to be made through it");
+            }
+            if std::os::windows::fs::symlink_file(base.join("site-secret").join("key.txt"), site.join("link.txt")).is_ok() {
+                assert_eq!(resolve(&root, &root, "link.txt"), None, "through a symbolic link");
+            }
+        }
+        // The folders a host grants: the same rule, refusing shares and device paths before any access.
+        let roots = vec![std::fs::canonicalize(&site).unwrap()];
+        assert!(confine(&roots, &site.join("img").join("a.png").to_string_lossy(), true).is_ok());
+        for p in [r"\\attacker.example\share\x", "//attacker.example/share/x", r"\\?\C:\x", r"\\.\pipe\x", "img/a.png"] {
+            assert_eq!(confine(&roots, p, true), Err("EACCES"), "{p}");
+        }
+        assert_eq!(confine(&roots, &base.join("site-secret").join("key.txt").to_string_lossy(), true), Err("EACCES"));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
 
