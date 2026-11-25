@@ -86,7 +86,7 @@ fn js_id(tree: &Json, id: &str) -> i32 {
 
 fn draw(view: &mut lilyframe_host::view::View) -> Vec<lilyframe_host::draw::Item> {
     let mut list = DrawList::new();
-    view.frame(&mut FakeHost, &mut list, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).expect("a frame");
+    view.frame(&mut FakeHost, &mut list, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap_or_else(|e| panic!("a frame: {e:?}"));
     list.items.clone()
 }
 
@@ -356,13 +356,13 @@ fn a_page_written_as_a_bundle_reads_back_and_draws_the_same() {
 }
 
 /// An insert record of `n` divs nested in one another under the element `parent`, their JS ids from `first`, the deepest
-/// holding the text "deep".
-fn nested_insert(parent: i32, n: usize, first: i32) -> String {
+/// holding `text`.
+fn nested_insert(parent: i32, n: usize, first: i32, text: &str) -> String {
     let mut s = format!(r#"[{{"o":"insert","p":{parent},"b":null,"n":"#);
     for k in 0..n {
         s.push_str(&format!(r#"{{"i":{},"t":"div","a":{{}},"c":["#, first + k as i32));
     }
-    s.push_str(&format!(r#"{{"i":{},"x":"deep"}}"#, first + n as i32));
+    s.push_str(&format!(r#"{{"i":{},"x":"{text}"}}"#, first + n as i32));
     s.push_str(&"]}".repeat(n));
     s.push_str("}]");
     s
@@ -372,12 +372,13 @@ fn nested_insert(parent: i32, n: usize, first: i32) -> String {
 fn a_script_nesting_thousands_deep_is_capped_and_never_overflows() {
     // The audit of 2026-11-25, N4: the DOM's methods are not bounded by the parser's 512, and a subtree a script nested
     // thousands deep reached the host as one record of as many levels of JSON, read in a recursion (6,000 overflowed a
-    // thread of 1 MiB). Now: the reader refuses past json::MAX_DEPTH (2,048: a subtree of 1,023 elements), what it
-    // reads is put no deeper than the parser nests, beside the deepest (html::insert_capped), and drawn.
+    // thread of 1 MiB). Now: the reader refuses past json::MAX_DEPTH (512 levels: a subtree of some 250 elements), and
+    // subtrees inserted one under another are put no deeper than the parser nests, beside the deepest
+    // (html::insert_capped), and drawn.
     if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
         return;
     }
-    assert_eq!(json::MAX_DEPTH, 2048);
+    assert_eq!(json::MAX_DEPTH, 512);
     std::thread::Builder::new()
         .stack_size(1 << 20)
         .spawn(|| {
@@ -389,13 +390,22 @@ fn a_script_nesting_thousands_deep_is_capped_and_never_overflows() {
             draw(&mut opened.view);
             let dom = opened.dom.take().unwrap();
             let p = js_id(&json::parse(&dom.document).unwrap(), "p");
-            // 600 nested (1,200 levels of JSON): read, and capped; 3,000 and 100,000: refused, at once.
+            // Three subtrees of 240 (some 500 levels of JSON each), each under the last one's deepest: 723 deep, capped to 514;
+            // 3,000 and 100,000 nested in one record: refused, at once.
             let t = std::time::Instant::now();
-            let batches = vec![nested_insert(p, 100_000, 300_000), nested_insert(p, 3_000, 200_000), nested_insert(p, 600, 100_000), "[]".into()];
+            let batches = vec![
+                nested_insert(p, 100_000, 300_000, "deep"),
+                nested_insert(p, 3_000, 200_000, "deep"),
+                nested_insert(100_479, 240, 100_480, "c"),
+                nested_insert(100_239, 240, 100_240, "b"),
+                nested_insert(p, 240, 100_000, "a"),
+                "[]".into(),
+            ];
             let mut world = FakeWorld { batches };
             let mut scripts = lilyframe_host::scripts::Scripts::start_with(&mut world, &mut opened.view, &dom, &[], (400.0, 300.0), opened.live.take());
-            scripts.frame(&mut world, &mut opened.view);
-            scripts.frame(&mut world, &mut opened.view);
+            for _ in 0..4 {
+                scripts.frame(&mut world, &mut opened.view);
+            }
             assert!(t.elapsed() < std::time::Duration::from_secs(30), "{:?}", t.elapsed());
             let live = scripts.live.as_ref().unwrap().dom();
             let mut deepest = 0;
@@ -403,11 +413,12 @@ fn a_script_nesting_thousands_deep_is_capped_and_never_overflows() {
             let mut stack = vec![(lilyframe_compiler::html::DOCUMENT, 0usize)];
             while let Some((e, depth)) = stack.pop() {
                 deepest = deepest.max(depth);
-                texts += usize::from(live[e].text.as_deref() == Some("deep"));
+                texts += usize::from(matches!(live[e].text.as_deref(), Some("a" | "b" | "c")));
+                assert_ne!(live[e].text.as_deref(), Some("deep"), "a record past the reader's depth was applied");
                 stack.extend(live[e].children.iter().map(|&c| (c, depth + 1)));
             }
             assert!(world.batches.is_empty(), "every batch was given: {} left", world.batches.len());
-            assert_eq!(texts, 1, "only the 600 nested were applied");
+            assert_eq!(texts, 3, "the three subtrees of 240 were applied");
             assert!(deepest <= lilyframe_compiler::html::MAX_DEPTH + 2, "{deepest}");
             draw(&mut opened.view);
             std::fs::remove_dir_all(&dir).ok();

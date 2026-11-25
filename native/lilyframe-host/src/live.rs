@@ -114,8 +114,12 @@ impl LiveStates {
         let order = self.page.tree.descendants_and_self(top);
         let index: HashMap<NodeId, i32> = order.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
         let was: Vec<Option<usize>> = order.iter().map(|n| old_index.get(n).map(|&p| p as usize)).collect();
-        let parents: Vec<Option<usize>> =
-            order.iter().map(|&n| self.page.tree[n].parent.and_then(|p| index.get(&p)).map(|&i| i as usize)).collect();
+        // No deeper than the core lays out: the places the bundle's NODE section gives (record::core_parents), not the
+        // compiled tree's, past the core's depth (audit of 2026-11-25, D2 and N4: a script's subtree 723 deep was refused).
+        let parents: Vec<Option<usize>> = lilyframe_compiler::record::core_parents(&self.page.tree, &order, &index)
+            .into_iter()
+            .map(|p| usize::try_from(p).ok())
+            .collect();
         // The records of the new nodes, of the kept ones whose content changed, and of those naming other nodes by their
         // place (a field's text leaf, a counter's label), which may have moved.
         let mut records = HashMap::new();
