@@ -555,6 +555,21 @@ fn variant_slack(slack: usize) -> usize {
     (slack / 8).max(2)
 }
 
+/// What the painter reads of an era's layout by its records' identities (the rooms of lines beside floats, the lines
+/// and the rows of columns), kept for the era before when an era ends (`Workspace::clear`): a batch refused after its
+/// layout ended an era leaves the committed boxes with identities of the era before, painted from these (the
+/// verification of 939d3e4: the rows of a container were lost, its rules drawn across its spanners).
+#[derive(Default)]
+struct PreviousEra {
+    era: Option<u64>,
+    float_lines: Vec<float::FloatLines>,
+    float_rooms: Vec<float::Room>,
+    column_lines: Vec<multicol::ColumnLines>,
+    column_shifts: Vec<multicol::LineShift>,
+    column_rows: Vec<multicol::ColumnRows>,
+    row_boxes: Vec<[f64; 3]>,
+}
+
 /// Everything a layout pass creates; see the module documentation.
 #[derive(Default)]
 pub(crate) struct Workspace {
@@ -661,6 +676,8 @@ pub(crate) struct Workspace {
     /// children, in their order): where the painter draws their rules.
     column_rows: Vec<multicol::ColumnRows>,
     row_boxes: Vec<[f64; 3]>,
+    /// The painter's tables of the era before (`PreviousEra`).
+    previous: PreviousEra,
     /// Containers whose children the last pass walked for a content size (test instrumentation).
     #[cfg(test)]
     content_walks: usize,
@@ -705,6 +722,15 @@ impl Workspace {
         self.intrinsic_entries.clear();
         self.collapses.clear();
         self.last_baselines.clear();
+        // The painter's tables go aside for the era before; those of the one before that are dropped.
+        let previous = &mut self.previous;
+        previous.era = Some(self.era);
+        std::mem::swap(&mut self.float_lines, &mut previous.float_lines);
+        std::mem::swap(&mut self.float_rooms, &mut previous.float_rooms);
+        std::mem::swap(&mut self.column_lines, &mut previous.column_lines);
+        std::mem::swap(&mut self.column_shifts, &mut previous.column_shifts);
+        std::mem::swap(&mut self.column_rows, &mut previous.column_rows);
+        std::mem::swap(&mut self.row_boxes, &mut previous.row_boxes);
         self.float_lines.clear();
         self.float_rooms.clear();
         self.line_sets.clear();
@@ -772,39 +798,55 @@ impl Workspace {
 
     /// The rooms the lines of a block container's run got beside floats, by the container's record's children (its
     /// layout identity) and the run's first child: what the painter breaks the same lines with.
-    pub(crate) fn float_rooms(&self, children: u32, first: u32) -> Option<&[float::Room]> {
-        let lines = self
-            .float_lines
-            .iter()
-            .rev()
-            .find(|lines| lines.children == children && lines.first == first)?;
-        self.float_rooms
-            .get(lines.start as usize..(lines.start + lines.count) as usize)
+    /// Of the layout identity's `era`: this one or the one before (`PreviousEra`).
+    pub(crate) fn float_rooms(&self, era: u64, children: u32, first: u32) -> Option<&[float::Room]> {
+        let (float_lines, float_rooms) = if era == self.era {
+            (&self.float_lines, &self.float_rooms)
+        } else if self.previous.era == Some(era) {
+            (&self.previous.float_lines, &self.previous.float_rooms)
+        } else {
+            return None;
+        };
+        let lines = float_lines.iter().rev().find(|lines| lines.children == children && lines.first == first)?;
+        float_rooms.get(lines.start as usize..(lines.start + lines.count) as usize)
     }
 
     /// How the columns broke a block's lines (multicol step 2b), by its placed record's children (its layout
     /// identity): its first fragment's border box from its own (the frame its lines are broken in again), and from
     /// which line on each later group of lines moved by how much.
-    pub(crate) fn column_lines(&self, children: u32) -> Option<([f64; 4], &[multicol::LineShift])> {
-        let at = self.column_lines.partition_point(|lines| lines.children < children);
-        let lines = self.column_lines.get(at).filter(|lines| lines.children == children)?;
-        let shifts = self.column_shifts.get(lines.start as usize..(lines.start + lines.count) as usize)?;
+    /// Of the layout identity's `era`: this one or the one before (`PreviousEra`).
+    pub(crate) fn column_lines(&self, era: u64, children: u32) -> Option<([f64; 4], &[multicol::LineShift])> {
+        let (column_lines, column_shifts) = if era == self.era {
+            (&self.column_lines, &self.column_shifts)
+        } else if self.previous.era == Some(era) {
+            (&self.previous.column_lines, &self.previous.column_shifts)
+        } else {
+            return None;
+        };
+        let at = column_lines.partition_point(|lines| lines.children < children);
+        let lines = column_lines.get(at).filter(|lines| lines.children == children)?;
+        let shifts = column_shifts.get(lines.start as usize..(lines.start + lines.count) as usize)?;
         Some((lines.frame, shifts))
     }
 
     /// The rows of columns of a multi-column container with spanners, by its record's children and their count (its
     /// layout identity; a container with spanners has children, and two records of an era with children never start
     /// them at the same place): each row's top from the content box's top, its height and how many columns it fills.
-    pub(crate) fn column_rows(&self, children: u32, child_count: u32) -> Option<&[[f64; 3]]> {
+    /// Of the layout identity's `era`: this one or the one before (`PreviousEra`).
+    pub(crate) fn column_rows(&self, era: u64, children: u32, child_count: u32) -> Option<&[[f64; 3]]> {
+        let (column_rows, row_boxes) = if era == self.era {
+            (&self.column_rows, &self.row_boxes)
+        } else if self.previous.era == Some(era) {
+            (&self.previous.column_rows, &self.previous.row_boxes)
+        } else {
+            return None;
+        };
         if child_count == 0 {
             return None;
         }
-        let at = self.column_rows.partition_point(|rows| rows.children < children);
-        let rows = self
-            .column_rows
-            .get(at)
-            .filter(|rows| rows.children == children && rows.child_count == child_count)?;
-        self.row_boxes.get(rows.start as usize..(rows.start + rows.count) as usize)
+        let at = column_rows.partition_point(|rows| rows.children < children);
+        let rows = column_rows.get(at).filter(|rows| rows.children == children && rows.child_count == child_count)?;
+        row_boxes.get(rows.start as usize..(rows.start + rows.count) as usize)
     }
 
     /// A record's last baseline (see [`BoxRecord::last`]).

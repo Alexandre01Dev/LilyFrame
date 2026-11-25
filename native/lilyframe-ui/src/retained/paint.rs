@@ -801,8 +801,7 @@ impl UiDocument {
         let rows = self.slots[slot as usize]
             .node
             .and_then(|node| node.layout)
-            .filter(|identity| identity.era == self.engine.era())
-            .and_then(|identity| self.engine.column_rows(identity.children, identity.child_count));
+            .and_then(|identity| self.engine.column_rows(identity.era, identity.children, identity.child_count));
         let whole = [[0.0, content.height, f64::from(used)]];
         for &[top, height, filled] in rows.unwrap_or(&whole) {
             // Within the list's budget (`Counting::rules`): past it, a container draws its first rules only.
@@ -919,8 +918,7 @@ impl UiDocument {
         let moved = self.slots[slot as usize]
             .node
             .and_then(|node| node.layout)
-            .filter(|identity| identity.era == self.engine.era())
-            .and_then(|identity| self.engine.column_lines(identity.children));
+            .and_then(|identity| self.engine.column_lines(identity.era, identity.children));
         let content_box = match moved {
             Some((frame, _)) => PaintRect {
                 x: content_box.x + frame[0],
@@ -1000,8 +998,7 @@ impl UiDocument {
             let replay = self.slots[slot as usize]
                 .node
                 .and_then(|node| node.layout)
-                .filter(|identity| identity.era == self.engine.era())
-                .and_then(|identity| self.engine.float_rooms(identity.children, first))
+                .and_then(|identity| self.engine.float_rooms(identity.era, identity.children, first))
                 .map(|rooms| crate::flex::pass::float::ReplayShape {
                     rooms,
                     width: content_box.width,
