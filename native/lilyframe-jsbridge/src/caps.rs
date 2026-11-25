@@ -169,10 +169,17 @@ impl Capabilities {
                         Json::Arr(kept)
                     }
                     (_, Json::Num(a), Some(Json::Num(b))) => Json::Num(a.min(*b)),
+                    // storage's "memory" is the narrower when true (nothing on the disk), so either side's true stands
+                    ("memory", Json::Bool(a), Some(Json::Bool(b))) if name == "storage" => Json::Bool(*a || *b),
                     (_, Json::Bool(a), Some(Json::Bool(b))) => Json::Bool(*a && *b),
                     _ => v,
                 };
                 out.push((k, kept));
+            }
+            // An override's storage "memory": true keeps the databases in the process even when the host gave a place on
+            // the disk (with "dir", the two together read as malformed: no storage at all, narrower still).
+            if name == "storage" && !out.iter().any(|(k, _)| k == "memory") && theirs.iter().any(|(k, v)| k == "memory" && *v == Json::Bool(true)) {
+                out.push(("memory".to_string(), Json::Bool(true)));
             }
             *value = Json::Obj(out);
         }

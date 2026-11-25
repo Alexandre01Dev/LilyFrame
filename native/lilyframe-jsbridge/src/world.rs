@@ -201,4 +201,19 @@ mod tests {
         restrict_by_override(&mut d, Some("capability net off"));
         assert_eq!(d.to_json(), "{}");
     }
+
+    /// Storage: "memory": true is the narrower; the environment may keep a host's disk storage in memory, never write a
+    /// host's memory-only storage to the disk, nor move it elsewhere.
+    #[test]
+    fn the_environment_keeps_storage_in_memory_never_on_the_disk() {
+        let mut d = Capabilities::parse(r#"{"storage":{"memory":true,"app":"A"}}"#).unwrap();
+        restrict_by_override(&mut d, Some(r#"{"storage":{"memory":false,"dir":"C:/elsewhere"}}"#));
+        assert_eq!(d.to_json(), r#"{"storage":{"memory":true,"app":"A"}}"#);
+        let mut d = Capabilities::parse(r#"{"storage":{"app":"A","quota":1000}}"#).unwrap();
+        restrict_by_override(&mut d, Some(r#"{"storage":{"memory":true,"quota":10}}"#));
+        assert_eq!(d.to_json(), r#"{"storage":{"app":"A","quota":10,"memory":true}}"#);
+        let mut d = Capabilities::parse(r#"{"storage":{"app":"A"}}"#).unwrap();
+        restrict_by_override(&mut d, Some("capability storage off"));
+        assert_eq!(d.to_json(), "{}");
+    }
 }
