@@ -14141,7 +14141,10 @@ fn content_past_the_coordinates_in_one_column_is_shared_out() {
         if !bordered {
             assert!((rects[1].3 - height / f64::from(count)).abs() < 1.0, "{label}: {}", rects[1].3);
         } else {
-            assert!(rects[1].3 >= height && rects[1].3 < expected + 64.0, "{label}: {}", rects[1].3);
+            // Since multicol 2c (core-fragments) a decorated block is sliced between columns as Edge does, so fewer blocks
+            // than columns share their height out: at least the whole content over the columns, never a block's whole.
+            let shared = height * children as f64 / f64::from(count.max(1));
+            assert!(rects[1].3 >= shared - 1.0 && rects[1].3 < expected + 64.0, "{label}: {}", rects[1].3);
         }
     }
 }
