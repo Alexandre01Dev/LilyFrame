@@ -74,6 +74,8 @@ pub struct Restructured {
     pub remap: Option<Vec<Option<NodeId>>>,
     /// Nodes patched and adopted.
     pub count: usize,
+    /// The drawn elements restyled (built again, or checked to be the same).
+    pub restyled: usize,
 }
 
 /// One reconciliation's bookkeeping.
@@ -153,6 +155,8 @@ impl Compilation {
         let mut tops: HashSet<ElementId> = HashSet::new();
         // Elements whose attributes alone changed, in ways the invalidation knows: what changed in each.
         let mut narrow: Vec<(ElementId, Vec<(u8, String)>)> = Vec::new();
+        // Elements whose children alone changed, drawn: restyled with what is new under them (`reach_of_children`).
+        let mut parents: Vec<ElementId> = Vec::new();
         if sheets.as_ref().is_some_and(|s| s.all) {
             tops.insert(root);
         } else {
@@ -170,6 +174,11 @@ impl Compilation {
                     narrow.push((e, features));
                     continue;
                 }
+                // (With counters, an element's place sets the numbers of the elements after it: from its top, as before.)
+                if changes.parents.contains(&e) && !changes.attributes.contains(&e) && !self.counters_used && self.node_of.contains_key(&e) {
+                    parents.push(e);
+                    continue;
+                }
                 if let Some(t) = self.with_node(e) {
                     tops.insert(t);
                 }
@@ -177,6 +186,26 @@ impl Compilation {
             // Style sheets changed: the elements the changed rules' subjects may be (one not drawn: from its nearest
             // element that is), and the subtrees of those a rule whose subject names nothing is under.
             if let Some(reach) = &sheets {
+                if std::env::var_os("LF_TRACE_REGION").is_some() {
+                    let sample = |set: &HashSet<crate::selector::Name>| {
+                        let mut v: Vec<&str> = set.iter().map(|n| &**n).collect();
+                        v.sort();
+                        format!("{} {:?}", v.len(), v.iter().take(12).collect::<Vec<_>>())
+                    };
+                    let (mut matched, mut under) = (0, 0);
+                    for e in self.dom.descendants_and_self(root) {
+                        if reach.may_match(&self.dom[e]) {
+                            matched += 1;
+                        } else if reach.restyles_under(&self.dom[e]) {
+                            under += 1;
+                        }
+                    }
+                    eprintln!(
+                        "trace: sheet reach: {matched} elements matched, {under} with their subtrees; tags {}; classes {}; ids {}; under tags {}, classes {}, ids {}{}",
+                        sample(&reach.tags), sample(&reach.classes), sample(&reach.ids), sample(&reach.under_tags), sample(&reach.under_classes), sample(&reach.under_ids),
+                        if reach.root { "; :root" } else { "" }
+                    );
+                }
                 for e in self.dom.descendants_and_self(root) {
                     if reach.may_match(&self.dom[e]) {
                         if self.node_of.contains_key(&e) {
@@ -193,19 +222,44 @@ impl Compilation {
             }
         }
         // What a rule can reach from them: themselves, their subtrees (descendant and child combinators, inheritance,
-        // :nth-child and the like for children), their next siblings' (+ and ~). :has() never matches here.
+        // :nth-child and the like for children), their next siblings' (+ and ~). :has() never matches here. (An element
+        // whose children alone changed reaches less: `reach_of_children`, below.)
         let mut region: HashSet<ElementId> = HashSet::new();
+        let tracing = std::env::var_os("LF_TRACE_REGION").is_some();
+        let describe = |c: &Compilation, e: ElementId| format!("<{}{}>", c.dom[e].tag, c.dom[e].attr("class").map(|k| format!(" class={k:?}")).unwrap_or_default());
+        if tracing && !tops.is_empty() {
+            let mut sizes: Vec<(usize, ElementId)> = tops.iter().map(|&t| (self.dom.descendants_and_self(t).len(), t)).collect();
+            sizes.sort_by(|a, b| b.0.cmp(&a.0));
+            let named: Vec<String> = sizes.iter().take(3).map(|&(n, t)| format!("{} ({n})", describe(self, t))).collect();
+            eprintln!("trace: region tops: {} [{}]", tops.len(), named.join(", "));
+        }
         for &t in &tops {
             region.extend(self.dom.descendants_and_self(t));
             for sibling in self.dom.next_elements(t) {
                 region.extend(self.dom.descendants_and_self(sibling));
             }
         }
+        let after_tops = region.len();
+        for p in parents {
+            match self.reach_of_children(p) {
+                Some(reach) => region.extend(reach),
+                // (Its children reordered: everything under it, and its next siblings', as before.)
+                None => {
+                    region.extend(self.dom.descendants_and_self(p));
+                    for sibling in self.dom.next_elements(p) {
+                        region.extend(self.dom.descendants_and_self(sibling));
+                    }
+                }
+            }
+        }
         // An element whose classes, id or such changed: itself, the elements under it a rule naming what changed before
         // a descendant or child combinator may now match (as a browser's invalidation sets: `.nopanel .part.panel`
         // restyles the `.part` and `.panel` under it, not the whole workbench), its next siblings' subtrees for a
         // sibling combinator. What inherits from a restyled element is restyled with it (`Compilation::kept`).
+        let after_parents = region.len();
+        let mut widest: Option<(usize, ElementId, Vec<(u8, String)>)> = None;
         for (e, features) in narrow {
+            let before_this = region.len();
             region.insert(e);
             let reach = self.cascade.invalidation(&features);
             if reach.siblings {
@@ -222,6 +276,17 @@ impl Compilation {
                     }
                 }
             }
+            let added = region.len() - before_this;
+            if tracing && widest.as_ref().is_none_or(|w| added > w.0) {
+                widest = Some((added, e, features.clone()));
+            }
+        }
+        if tracing {
+            if let Some((n, e, f)) = &widest {
+                eprintln!("trace: region: tops {after_tops}, children changed {}, attributes and rules {}; widest {} by {f:?} ({n})", after_parents - after_tops, region.len() - after_parents, describe(self, *e));
+            } else {
+                eprintln!("trace: region: tops {after_tops}, children changed {}, attributes and rules {}", after_parents - after_tops, region.len() - after_parents);
+            }
         }
         self.elements_by_id = None;
         for &e in &region {
@@ -234,7 +299,8 @@ impl Compilation {
         if restyled.is_empty() && !verify {
             return Ok(Restructured::default());
         }
-        let r = if restyled.is_empty() { Restructured::default() } else { self.rebuild_reconciling(restyled.clone())? };
+        let mut r = if restyled.is_empty() { Restructured::default() } else { self.rebuild_reconciling(restyled.clone())? };
+        r.restyled = restyled.len();
         // LF_TRACE_REGION=1: what each change built again, and in how long (VS Code's start: 66 changes, 1.9 s).
         if std::env::var_os("LF_TRACE_REGION").is_some() {
             eprintln!(
@@ -251,6 +317,80 @@ impl Compilation {
             self.verify_restyle(&restyled)?;
         }
         Ok(r)
+    }
+
+    /// What a change of a drawn element's children (some inserted, removed, or moved in or out) restyles: the element
+    /// itself (`:empty`, its text); the subtrees of its children that are new or were drawn elsewhere (moved in), which
+    /// must be built; and of its children and next siblings that stay, those a positional rule or a sibling combinator
+    /// may now match otherwise (`Cascade::positional_reach`), with what is under them when the rule goes on past them.
+    /// Its other children keep their nodes as they are: their ancestors, and so what they match and inherit, did not
+    /// change (the element's own values, restyled, reach them through `Compilation::kept` when they changed). None when
+    /// the children that stay are in another order than their nodes (a move within the element): the caller restyles
+    /// everything under it.
+    fn reach_of_children(&mut self, p: ElementId) -> Option<Vec<ElementId>> {
+        let node = *self.node_of.get(&p)?;
+        // The element's children drawn as its children (the nearest element's node above each one's node is its own:
+        // not one drawn deeper under it before, moved up), in the order of their nodes.
+        let mut drawn = Vec::new();
+        for n in self.tree.descendants_and_self(node) {
+            if let Some(&e) = self.element_of.get(&n)
+                && self.node_of.get(&e) == Some(&n)
+                && self.dom[e].parent == Some(p)
+                && self.drawn_parent(n) == Some(node)
+            {
+                drawn.push(e);
+            }
+        }
+        let children: Vec<ElementId> = self.dom[p].children.iter().copied().filter(|&c| !self.dom[c].is_text()).collect();
+        let staying: HashSet<ElementId> = drawn.iter().copied().collect();
+        let in_order: Vec<ElementId> = children.iter().copied().filter(|c| staying.contains(c)).collect();
+        if in_order != drawn {
+            if std::env::var_os("LF_TRACE_REGION").is_some() {
+                eprintln!("trace: children of <{} class={:?}> in another order than their nodes: {} drawn, {} in the DOM", self.dom[p].tag, self.dom[p].attr("class"), drawn.len(), in_order.len());
+            }
+            return None;
+        }
+        let positional = self.cascade.positional_reach();
+        let reach = |element: &crate::html::Element, parent: Option<&crate::html::Element>| -> (bool, bool) {
+            let subtree = positional.subtree.may_match(element) || parent.is_some_and(|q| positional.subtrees_of.may_match(q));
+            let itself = positional.element.may_match(element) || parent.is_some_and(|q| positional.children_of.may_match(q));
+            (subtree, itself)
+        };
+        let mut out = vec![p];
+        for c in children {
+            let (subtree, itself) = reach(&self.dom[c], Some(&self.dom[p]));
+            if !staying.contains(&c) || subtree {
+                out.extend(self.dom.descendants_and_self(c));
+            } else if itself {
+                out.push(c);
+            }
+        }
+        let grand = self.dom[p].parent.filter(|&q| q != crate::html::DOCUMENT);
+        for sibling in self.dom.next_elements(p) {
+            let (subtree, itself) = reach(&self.dom[sibling], grand.map(|q| &self.dom[q]));
+            if subtree {
+                out.extend(self.dom.descendants_and_self(sibling));
+            } else if itself {
+                out.push(sibling);
+            }
+        }
+        if std::env::var_os("LF_TRACE_REGION").is_some() {
+            let new = self.dom[p].children.iter().filter(|&&c| !self.dom[c].is_text() && !staying.contains(&c)).count();
+            eprintln!("trace: children of <{} class={:?}> changed: {} staying, {new} new or moved in, {} restyled", self.dom[p].tag, self.dom[p].attr("class"), staying.len(), out.len());
+        }
+        Some(out)
+    }
+
+    /// The nearest node above `n` that is an element's own node (anonymous boxes between passed).
+    fn drawn_parent(&self, n: NodeId) -> Option<NodeId> {
+        let mut at = self.tree[n].parent;
+        while let Some(x) = at {
+            if self.element_of.get(&x).is_some_and(|e| self.node_of.get(e) == Some(&x)) {
+                return Some(x);
+            }
+            at = self.tree[x].parent;
+        }
+        None
     }
 
     /// LF_VERIFY_RESTYLE=1 (debugging, slow): after each change compiled in place, every element built again; what
@@ -385,7 +525,7 @@ impl Compilation {
             patched = patched.into_iter().filter_map(|n| map[n]).collect();
             remap = Some(map);
         }
-        Ok(Restructured { patched, remap, count })
+        Ok(Restructured { patched, remap, count, restyled: 0 })
     }
 
     /// The tree's top node (the viewport's, above the root element's).
