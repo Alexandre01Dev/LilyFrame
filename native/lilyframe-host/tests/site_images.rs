@@ -37,6 +37,9 @@ impl Host for Recorder {
     fn image_size(&self, key: &str) -> Option<(u32, u32)> {
         self.images.size(key)
     }
+    fn image_pending(&self, key: &str) -> bool {
+        self.images.pending(key)
+    }
     fn has_image(&self, key: &str) -> bool {
         self.images.has(key)
     }
@@ -51,10 +54,16 @@ impl Host for Recorder {
 
 /// The raster images a frame draws: each one's file name (lower case) and where, to the pixel.
 fn images_drawn(view: &mut View, host: &mut Recorder, w: f32, h: f32) -> Vec<(String, [i32; 4])> {
+    // Frames until its raster images are decoded (by workers: a frame draws what is ready and asks for another).
     let mut list = DrawList::new();
-    for _ in 0..3 {
+    let started = std::time::Instant::now();
+    for n in 0.. {
         list.clear();
         view.frame(host, &mut list, Rect::new(0.0, 0.0, w, h), 1.0).expect("a frame");
+        if n >= 3 && host.images.pending_count() == 0 || started.elapsed().as_secs() >= 20 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
     }
     let mut drawn: Vec<(String, [i32; 4])> = list
         .items
@@ -214,4 +223,243 @@ fn a_corpus_site_draws_the_images_of_its_bundle() {
         }
     }
     assert!(differ.is_empty(), "--site and the bundle draw other images:\n{}", differ.join("\n"));
+}
+
+/// A PNG of one colour declaring `side` by `side` pixels, its rows deflated as stored blocks of zeros would be too long
+/// to write: fixed-Huffman runs instead (0.4 MB for 4,096 by 4,096, 64 MB of pixels; black, transparent).
+fn large_png(side: u32) -> Vec<u8> {
+    fn crc(data: &[u8]) -> u32 {
+        let mut c = 0xFFFF_FFFFu32;
+        for &b in data {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+        }
+        !c
+    }
+    fn chunk(out: &mut Vec<u8>, kind: &[u8], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let mut body = kind.to_vec();
+        body.extend_from_slice(data);
+        out.extend_from_slice(&body);
+        out.extend_from_slice(&crc(&body).to_be_bytes());
+    }
+    // The raw data: side rows of a filter byte and side * 4 zeros. Deflated with fixed codes: a literal 0 (8 bits,
+    // 00110000), then matches of length 258 at distance 1 (code 285: 11000101, distance 0: 00000), the rest as literals.
+    let raw = (side as u64) * (side as u64 * 4 + 1);
+    let mut bits: Vec<bool> = Vec::new();
+    let push = |bits: &mut Vec<bool>, value: u32, count: u32| {
+        for i in (0..count).rev() {
+            bits.push(value >> i & 1 != 0);
+        }
+    };
+    // Block header: final, fixed Huffman (bits in stream order: 1, then 01 least significant first).
+    bits.extend([true, true, false]);
+    push(&mut bits, 0b0011_0000, 8);
+    let mut left = raw - 1;
+    while left >= 258 {
+        push(&mut bits, 0b1100_0101, 8);
+        push(&mut bits, 0, 5);
+        left -= 258;
+    }
+    for _ in 0..left {
+        push(&mut bits, 0b0011_0000, 8);
+    }
+    push(&mut bits, 0, 7);
+    let mut z = vec![0x78, 0x01];
+    for byte in bits.chunks(8) {
+        z.push(byte.iter().enumerate().fold(0u8, |b, (i, &on)| b | (u8::from(on) << i)));
+    }
+    // Adler-32 of zeros: a = 1, b = the count.
+    let adler = (((raw % 65521) as u32) << 16) | 1;
+    z.extend_from_slice(&adler.to_be_bytes());
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&side.to_be_bytes());
+    ihdr.extend_from_slice(&side.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    chunk(&mut out, b"IHDR", &ihdr);
+    chunk(&mut out, b"IDAT", &z);
+    chunk(&mut out, b"IEND", &[]);
+    out
+}
+
+/// A host whose images come from a store: each upload's size kept.
+struct Sizes {
+    images: ImageStore,
+    uploads: Vec<(String, u32, u32)>,
+}
+
+impl Textures for Sizes {
+    fn texture(&mut self, _: &str, _: u32, _: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
+        make();
+        900_000
+    }
+}
+
+impl Host for Sizes {
+    fn glyph(&mut self, _: &str, _: f32, codepoint: u32) -> Option<Glyph> {
+        (codepoint != ' ' as u32).then_some(Glyph { texture: 100_000, width: 8.0, height: 11.0, bearing_x: 0.0, bearing_y: 11.0, uv: Rect::new(0.0, 0.0, 1.0, 1.0) })
+    }
+    fn image(&mut self, key: &str, rounded: Option<(f32, f32, f32)>, shown: (f32, f32)) -> Option<ImageTexture> {
+        let uploads = &mut self.uploads;
+        self.images.image(key, rounded, shown, &mut |k, w, h, rgba| {
+            assert_eq!(rgba.len(), w as usize * h as usize * 4);
+            uploads.push((k.to_owned(), w, h));
+            uploads.len() as u32
+        })
+    }
+    fn image_size(&self, key: &str) -> Option<(u32, u32)> {
+        self.images.size(key)
+    }
+    fn image_pending(&self, key: &str) -> bool {
+        self.images.pending(key)
+    }
+    fn has_image(&self, key: &str) -> bool {
+        self.images.has(key)
+    }
+    fn is_svg(&self, address: &str) -> bool {
+        self.images.is_svg(address)
+    }
+    fn clipboard_set(&mut self, _: &str) {}
+    fn clipboard_get(&mut self) -> Option<String> {
+        None
+    }
+}
+
+fn site_of(name: &str, files: &[(&str, Vec<u8>)], body: &str) -> (std::path::PathBuf, View, Sizes) {
+    let base = std::env::temp_dir().join(format!("lilyframe-site-images-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    for (file, bytes) in files {
+        std::fs::write(base.join(file), bytes).unwrap();
+    }
+    std::fs::write(base.join("index.html"), format!("<!doctype html><html><body style='margin:0'>{body}</body></html>")).unwrap();
+    let opened = lilyframe_host::open_site(&base.to_string_lossy(), "index.html", 800.0, 600.0, None).unwrap();
+    let mut images = ImageStore::new(opened.images);
+    images.set_site(opened.site.clone());
+    (base, opened.view, Sizes { images, uploads: Vec::new() })
+}
+
+/// Frames until the store waits for no image: the longest frame, and how many frames.
+fn frames(view: &mut View, host: &mut Sizes) -> (std::time::Duration, usize) {
+    let mut list = DrawList::new();
+    let (mut longest, started) = (std::time::Duration::ZERO, std::time::Instant::now());
+    for n in 0.. {
+        list.clear();
+        let frame = std::time::Instant::now();
+        view.frame(host, &mut list, Rect::new(0.0, 0.0, 800.0, 600.0), 1.0).expect("a frame");
+        longest = longest.max(frame.elapsed());
+        if n >= 3 && host.images.pending_count() == 0 || started.elapsed().as_secs() >= 60 {
+            return (longest, n + 1);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    unreachable!()
+}
+
+/// E1 of site-images' audit: twelve images of 0.4 MB each declaring 4,096 by 4,096 (16 M pixels, 64 MB of
+/// RGBA each), drawn at 10 px. The page froze 17.6 s on its first frame and uploaded each at its own size (12 GB with
+/// the audit's 16,384 px ones, which their header now refuses). Now no frame waits for a decode (workers decode, two
+/// at a time), each is decoded once, and each texture is the 10 px it is drawn at.
+#[test]
+fn large_images_drawn_small_are_decoded_off_the_frame_and_uploaded_small() {
+    if !windows() {
+        return;
+    }
+    let big = large_png(4096);
+    assert!(big.len() < 500_000, "{} bytes", big.len());
+    let files: Vec<(String, Vec<u8>)> = (0..12).map(|k| (format!("b{k}.png"), big.clone())).collect();
+    let files: Vec<(&str, Vec<u8>)> = files.iter().map(|(n, b)| (n.as_str(), b.clone())).collect();
+    let body: String = (0..12).map(|k| format!("<img src=b{k}.png width=10 height=10>")).collect();
+    let (base, mut view, mut host) = site_of("large", &files, &body);
+    let started = std::time::Instant::now();
+    let (longest, count) = frames(&mut view, &mut host);
+    eprintln!("12 images of 4,096 px drawn at 10 px: {count} frames in {:?}, the longest {longest:?}", started.elapsed());
+    assert_eq!(host.uploads.len(), 12, "{:?}", host.uploads);
+    assert!(host.uploads.iter().all(|u| (u.1, u.2) == (10, 10)), "each at the size it is drawn: {:?}", host.uploads);
+    assert_eq!(host.images.raster_texture_pixels, 12 * 100);
+    assert_eq!(host.images.raster_decoded_pixels, 12 * 4096 * 4096, "each decoded once");
+    assert!(count > 3, "decoded over frames, not in one");
+    if !cfg!(debug_assertions) {
+        assert!(longest.as_millis() < 100, "a frame waited for a decode: {longest:?}");
+    }
+    // A header past the bound (the audit's 16,384 px): no size, never decoded, nothing uploaded.
+    let (other, mut view, mut host) = site_of("bomb", &[("bomb.png", large_png(16_384))], "<img src=bomb.png width=10 height=10>");
+    let (_, _) = frames(&mut view, &mut host);
+    assert!(host.uploads.is_empty() && host.images.raster_decoded_pixels == 0);
+    assert_eq!(host.images.size(&other.join("bomb.png").to_string_lossy()), None);
+    std::fs::remove_dir_all(&base).ok();
+    std::fs::remove_dir_all(&other).ok();
+}
+
+/// The page's budgets: past `PAGE_DECODED_PIXELS` decoded, or `PAGE_TEXTURE_PIXELS` held by its textures, an image is
+/// not shown (and not asked for again); the others are.
+#[test]
+fn a_page_past_its_budgets_shows_no_more_images() {
+    if !windows() {
+        return;
+    }
+    let files = [("a.png", png([200, 30, 30, 255])), ("b.png", png([30, 200, 30, 255])), ("c.png", png([30, 30, 200, 255]))];
+    let body = "<img src=a.png width=40 height=40><img src=b.png width=40 height=40><img src=c.png width=40 height=40>";
+    // Its textures' budget: room for one image of 2 by 2 and no more.
+    let (base, mut view, mut host) = site_of("budget", &files, body);
+    host.images.raster_texture_pixels = lilyframe_host::images::PAGE_TEXTURE_PIXELS - 5;
+    frames(&mut view, &mut host);
+    assert_eq!(host.uploads.len(), 1, "one image within what is left: {:?}", host.uploads);
+    let after = host.images.raster_decoded_pixels;
+    frames(&mut view, &mut host);
+    assert_eq!((host.uploads.len(), host.images.raster_decoded_pixels), (1, after), "those refused are not decoded again");
+    std::fs::remove_dir_all(&base).ok();
+    // Its decodes' budget: spent but for one image.
+    let (base, mut view, mut host) = site_of("budget-decoded", &files, body);
+    host.images.raster_decoded_pixels = lilyframe_host::images::PAGE_DECODED_PIXELS - 5;
+    frames(&mut view, &mut host);
+    assert_eq!(host.uploads.len(), 1, "{:?}", host.uploads);
+    assert_eq!(host.images.raster_decoded_pixels, lilyframe_host::images::PAGE_DECODED_PIXELS - 1);
+    std::fs::remove_dir_all(&base).ok();
+}
+
+/// M1 and M2: a file that is none of the six formats is not shown whatever its name (a TIFF named t.png); a data: URL
+/// is decoded for a site's page, never for a bundle's store (a forged bundle reached the system's codecs through one).
+#[test]
+fn another_format_under_a_png_name_and_a_bundles_data_url_are_not_decoded() {
+    if !windows() {
+        return;
+    }
+    let mut tiff = b"II*\0\x08\0\0\0\x01\0\0\x01\x03\0\x01\0\0\0\x01\0\0\0\0\0\0\0".to_vec();
+    tiff.resize(64, 0);
+    let data = {
+        const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let bytes = png([10, 200, 10, 255]);
+        let mut out = String::from("data:image/png;base64,");
+        for c in bytes.chunks(3) {
+            let n = (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
+            out.push(TABLE[(n >> 18) as usize & 63] as char);
+            out.push(TABLE[(n >> 12) as usize & 63] as char);
+            out.push(if c.len() > 1 { TABLE[(n >> 6) as usize & 63] as char } else { '=' });
+            out.push(if c.len() > 2 { TABLE[n as usize & 63] as char } else { '=' });
+        }
+        out
+    };
+    let body = format!("<img src=t.png width=40 height=40><img src=a.png width=40 height=40><img src=\"{data}\" width=40 height=40>");
+    let (base, mut view, mut host) = site_of("formats", &[("t.png", tiff), ("a.png", png([200, 30, 30, 255]))], &body);
+    frames(&mut view, &mut host);
+    let names: Vec<&str> = host.uploads.iter().map(|u| u.0.as_str()).collect();
+    assert_eq!(host.uploads.len(), 2, "the PNG and the data: URL, not the TIFF: {names:?}");
+    assert!(names.iter().any(|n| n.ends_with("a.png")) && names.iter().any(|n| n.starts_with("data:")) && !names.iter().any(|n| n.ends_with("t.png")));
+    let tiff_path = base.join("t.png").to_string_lossy().into_owned();
+    assert!(!host.images.has(&tiff_path) && host.images.size(&tiff_path).is_none());
+    // A bundle's store (no site): the same data: URL is no image, and nothing is decoded for it.
+    let mut bundle = ImageStore::new(Default::default());
+    assert!(!bundle.has(&data) && bundle.size(&data).is_none());
+    let mut uploads = 0;
+    for _ in 0..50 {
+        assert!(bundle.image(&data, None, (40.0, 40.0), &mut |_, _, _, _| { uploads += 1; 1 }).is_none());
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!((uploads, bundle.raster_decoded_pixels, bundle.pending_count()), (0, 0, 0));
+    assert!(host.images.has(&data), "a site's page shows it");
+    std::fs::remove_dir_all(&base).ok();
 }

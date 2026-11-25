@@ -462,9 +462,20 @@ pub fn read_image(address: &str) -> Option<Vec<u8>> {
             Some(unescape(data).into_bytes())
         };
     }
-    let bytes = std::fs::read(&*os_path(address)).ok()?;
-    (bytes.len() <= 32 * 1024 * 1024).then_some(bytes)
+    // 32 MB at most, and no more than that read (M3 of site-images' audit: the whole file was read before its length
+    // was looked at; one larger than memory ended the process).
+    use std::io::Read;
+    let file = std::fs::File::open(&*os_path(address)).ok()?;
+    if file.metadata().ok()?.len() > MAX_IMAGE_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_IMAGE_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= MAX_IMAGE_BYTES).then_some(bytes)
 }
+
+/// The largest image file read.
+pub const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 
 /// An image's natural size: a PNG's, GIF's, JPEG's, WebP's or SVG's.
 pub fn image_size(address: &str) -> Option<(f64, f64)> {
@@ -1209,6 +1220,26 @@ mod tests {
         assert_eq!(resolve("C:\\site", "C:\\site", "https://x/y"), None);
         assert_eq!(rebase_urls("a{b:url(\"../img/x.png\") url(data:x) url( y.png )}", "C:\\site\\css", "C:\\site"), "a{b:url(\"/img/x.png\") url(data:x) url(/css/y.png)}");
         assert_eq!(base64("aGVsbG8="), Some(b"hello".to_vec()));
+    }
+
+    /// M3 of site-images' audit: an image file past 32 MB is not read at all (it was read whole, then refused); one of
+    /// 32 MB is.
+    #[test]
+    fn an_image_file_past_32_mb_is_not_read() {
+        let dir = std::env::temp_dir().join(format!("lf-site-read-image-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("large.png");
+        // (Its length set, not written: nothing of it is on the disk.)
+        std::fs::File::create(&file).unwrap().set_len(MAX_IMAGE_BYTES + 1).unwrap();
+        let started = std::time::Instant::now();
+        assert!(read_image(&file.to_string_lossy()).is_none(), "32 MB and a byte");
+        assert!(started.elapsed() < std::time::Duration::from_millis(50), "refused by its length, not read: {:?}", started.elapsed());
+        std::fs::File::create(&file).unwrap().set_len(MAX_IMAGE_BYTES).unwrap();
+        assert_eq!(read_image(&file.to_string_lossy()).map(|b| b.len() as u64), Some(MAX_IMAGE_BYTES));
+        std::fs::write(&file, b"small").unwrap();
+        assert_eq!(read_image(&file.to_string_lossy()).as_deref(), Some(&b"small"[..]));
+        assert!(read_image(&dir.join("none.png").to_string_lossy()).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// M2 and the video audit (2026-11-25): an address of the site stays in the site, by component: `site-secret` and

@@ -4,8 +4,10 @@
 //! multithreaded apartment (the window's thread enters no apartment, as FrogLight's video keeps it). Elsewhere: none yet
 //! (a bundle's images are decoded already).
 
-/// The most pixels an image decoded may have (a canvas's: 2^28): past it, not shown.
-pub const MAX_PIXELS: u64 = 1 << 28;
+/// The most pixels an image decoded may have (2^26: 256 MB of RGBA while it is decoded, an 8,192 px square): past it,
+/// not shown. (It was a canvas's 2^28: a file of 383 bytes then cost 1 GB, 2 GB with the codec's own copy: E1 of
+/// site-images' audit.)
+pub const MAX_PIXELS: u64 = 1 << 26;
 /// The longest side an image decoded may have (a canvas's: 32,767 px).
 pub const MAX_SIDE: u32 = 32_767;
 /// The largest file decoded (`site::read_image` reads 32 MB at most).
@@ -18,18 +20,66 @@ pub fn allowed(width: u32, height: u32) -> bool {
     width > 0 && height > 0 && width <= MAX_SIDE && height <= MAX_SIDE && u64::from(width) * u64::from(height) <= MAX_PIXELS
 }
 
-/// An image's pixels: width, height and straight RGBA (top row first); None for what the system cannot decode, an
-/// empty or truncated file, a file past `MAX_BYTES`, a size past `allowed` (refused by its header before anything is
-/// allocated: a decompression bomb's tiny file declaring 65,535 by 65,535), or a decode past `MAX_TIME`. Only the
-/// first frame of an animated GIF, of an icon's images.
-pub fn decode(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+/// The formats decoded, each known by its file's first bytes and by nothing else (not its name, not what the system's
+/// codecs would make of it): the system's decoder of that very format is the only one given the file (M1 of
+/// site-images' audit: found by content, every codec installed could be reached, a TIFF named t.png was decoded).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Png,
+    Jpeg,
+    Gif,
+    Bmp,
+    WebP,
+    Ico,
+}
+
+/// The format a file's signature says, None for any other.
+pub fn format(d: &[u8]) -> Option<Format> {
+    if d.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some(Format::Png)
+    } else if d.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some(Format::Jpeg)
+    } else if d.starts_with(b"GIF87a") || d.starts_with(b"GIF89a") {
+        Some(Format::Gif)
+    } else if d.len() >= 12 && &d[..4] == b"RIFF" && &d[8..12] == b"WEBP" {
+        Some(Format::WebP)
+    } else if d.len() >= 26 && &d[..2] == b"BM" && matches!(le32(d, 14), Some(12 | 40 | 52 | 56 | 64 | 108 | 124)) {
+        Some(Format::Bmp)
+    } else if d.len() >= 22 && d[..4] == [0, 0, 1, 0] && le16(d, 4).is_some_and(|n| n >= 1) {
+        Some(Format::Ico)
+    } else {
+        None
+    }
+}
+
+/// An image's natural size, read from its header: nothing is decoded. None for a file that is none of the formats, or
+/// whose header says no size or one past `allowed`.
+pub fn size(bytes: &[u8]) -> Option<(u32, u32)> {
     if bytes.is_empty() || bytes.len() > MAX_BYTES {
         return None;
     }
-    if declared(bytes).is_some_and(|(w, h)| !allowed(w, h)) {
-        return None;
-    }
-    platform::decode(bytes)
+    format(bytes)?;
+    declared(bytes).filter(|&(w, h)| allowed(w, h))
+}
+
+/// An image's pixels: width, height and straight RGBA (top row first); None for a file that is none of the formats
+/// (`format`), an empty or truncated file, a file past `MAX_BYTES`, a size past `allowed` (refused by its header before
+/// anything is allocated: a decompression bomb's tiny file declaring 65,535 by 65,535; a header that says no size is
+/// refused too), what the system's decoder of that format cannot decode, or a decode past `MAX_TIME`. Only the first
+/// frame of an animated GIF, of an icon's images. On a thread of its own, waited for `MAX_TIME`: for a caller that
+/// may be in an apartment (the image store decodes on its workers with `decode_here`).
+#[allow(dead_code)]
+pub fn decode(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    size(bytes)?;
+    platform::decode(bytes, format(bytes)?)
+}
+
+/// `decode` on the calling thread, however long it takes: for a worker made to decode (the image store's, which
+/// counts its workers until each ends: a slow decode keeps its place, so that they cannot pile up). The thread must be
+/// in no apartment of its own (a new thread).
+pub fn decode_here(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    size(bytes)?;
+    platform::decode_here(bytes, format(bytes)?)
 }
 
 fn be16(d: &[u8], at: usize) -> Option<u32> {
@@ -44,11 +94,59 @@ fn le16(d: &[u8], at: usize) -> Option<u32> {
     Some(u32::from(u16::from_le_bytes([*d.get(at)?, *d.get(at + 1)?])))
 }
 
-/// The size a PNG's, a GIF's or a JPEG's header declares (read before the system's decoder is given the file); None
-/// for another format or a header that says none (WIC's frame is checked then).
+fn le32(d: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes([*d.get(at)?, *d.get(at + 1)?, *d.get(at + 2)?, *d.get(at + 3)?]))
+}
+
+fn le24(d: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes([*d.get(at)?, *d.get(at + 1)?, *d.get(at + 2)?, 0]))
+}
+
+/// The size a BMP's information header says, from where it starts (a BITMAPCOREHEADER's 16 bits, else 32, the height
+/// negative for a top-down one); `halved`: an icon's, whose height counts its mask's rows too.
+fn dib(d: &[u8], at: usize, halved: bool) -> Option<(u32, u32)> {
+    if le32(d, at)? == 12 {
+        return Some((le16(d, at + 4)?, le16(d, at + 6)?));
+    }
+    let (w, h) = (le32(d, at + 4)? as i32, le32(d, at + 8)? as i32);
+    let h = h.unsigned_abs();
+    Some((u32::try_from(w).ok()?, if halved { h / 2 } else { h }))
+}
+
+/// The size a file's header declares (read before the system's decoder is given the file): a PNG's IHDR, a GIF's
+/// screen, a JPEG's first frame, a BMP's information header, a WebP's first chunk (VP8X's canvas, VP8's or VP8L's
+/// picture), an icon's first image (a PNG's or a BMP's header where its directory says it is). None for another format
+/// or a header that says none. (The system's frame is checked again once it has read it.)
 fn declared(d: &[u8]) -> Option<(u32, u32)> {
     if d.starts_with(b"\x89PNG\r\n\x1a\n") {
+        // Its first chunk is the header, 13 bytes long.
+        if d.get(8..16)? != b"\0\0\0\x0dIHDR" {
+            return None;
+        }
         return Some((be32(d, 16)?, be32(d, 20)?));
+    }
+    if d.starts_with(b"BM") {
+        return dib(d, 14, false);
+    }
+    if d.len() >= 12 && &d[..4] == b"RIFF" && &d[8..12] == b"WEBP" {
+        return match d.get(12..16)? {
+            b"VP8X" => Some((le24(d, 24)? + 1, le24(d, 27)? + 1)),
+            b"VP8 " if d.get(23..26)? == [0x9D, 0x01, 0x2A] => Some((le16(d, 26)? & 0x3FFF, le16(d, 28)? & 0x3FFF)),
+            b"VP8L" if *d.get(20)? == 0x2F => {
+                let bits = le32(d, 21)?;
+                Some(((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1))
+            }
+            _ => None,
+        };
+    }
+    if d.len() >= 22 && d[..4] == [0, 0, 1, 0] {
+        // The first image of its directory: where its bytes are, a PNG file or a BMP's information header.
+        let at = le32(d, 18)? as usize;
+        let image = d.get(at..)?;
+        if image.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return declared(image);
+        }
+        return dib(image, 0, true);
     }
     if d.starts_with(b"GIF8") {
         return Some((le16(d, 6)?, le16(d, 8)?));
@@ -89,6 +187,18 @@ mod platform {
     const IID_IWIC_IMAGING_FACTORY: Guid = Guid(0xec5ec8a9, 0xc395, 0x4314, [0x9c, 0x77, 0x54, 0xd7, 0xa9, 0x35, 0xff, 0x70]);
     /// GUID_WICPixelFormat32bppRGBA: straight (not premultiplied) R, G, B, A bytes.
     const PIXEL_FORMAT_32BPP_RGBA: Guid = Guid(0xf5c7ad2d, 0x6a8d, 0x43dd, [0xa7, 0xa8, 0xa2, 0x99, 0x35, 0x26, 0x1a, 0xe9]);
+    /// GUID_ContainerFormat*: the system's decoder of one format (wincodec.h).
+    fn container(format: super::Format) -> Guid {
+        use super::Format::*;
+        match format {
+            Png => Guid(0x1b7cfaf4, 0x713f, 0x473c, [0xbb, 0xcd, 0x61, 0x37, 0x42, 0x5f, 0xae, 0xaf]),
+            Jpeg => Guid(0x19e4a5aa, 0x5662, 0x4fc5, [0xa0, 0xc0, 0x17, 0x58, 0x02, 0x8e, 0x10, 0x57]),
+            Gif => Guid(0x1f8a5601, 0x7d4d, 0x4cbd, [0x9c, 0x82, 0x1b, 0xc8, 0xd4, 0xee, 0xb9, 0xa5]),
+            Bmp => Guid(0x0af1d87e, 0xfcfe, 0x4188, [0xbd, 0xeb, 0xa7, 0x90, 0x64, 0x71, 0xcb, 0xe3]),
+            WebP => Guid(0xe094b0e2, 0x67f2, 0x45b3, [0xb0, 0xea, 0x11, 0x53, 0x37, 0xca, 0x7c, 0xf3]),
+            Ico => Guid(0xa3a860c4, 0x338f, 0x4c17, [0x91, 0x9a, 0xfb, 0xa4, 0xb5, 0x62, 0x8f, 0x21]),
+        }
+    }
     const COINIT_MULTITHREADED: u32 = 0;
     const CLSCTX_INPROC_SERVER: u32 = 1;
     const RPC_E_CHANGED_MODE: i32 = 0x8001_0106_u32 as i32;
@@ -127,7 +237,8 @@ mod platform {
         }
     }
 
-    pub fn decode(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    #[allow(dead_code)]
+    pub fn decode(bytes: &[u8], format: super::Format) -> Option<(u32, u32, Vec<u8>)> {
         // On a thread of its own in the multithreaded apartment: the caller's apartment (none, or a window's) untouched;
         // waited for MAX_TIME at most (a decode past it is not shown, its thread left to end and its result dropped).
         let bytes = bytes.to_vec();
@@ -135,21 +246,56 @@ mod platform {
         std::thread::Builder::new()
             .name("lilyframe-image-decode".into())
             .spawn(move || {
-                // SAFETY: COM entered and left on this thread only.
-                let entered = unsafe { CoInitializeEx(std::ptr::null_mut(), COINIT_MULTITHREADED) };
-                let pixels = if entered >= 0 || entered == RPC_E_CHANGED_MODE { wic(&bytes) } else { None };
-                if entered >= 0 {
-                    // SAFETY: balances the CoInitializeEx above.
-                    unsafe { CoUninitialize() };
-                }
-                let _ = send.send(pixels);
+                let _ = send.send(decode_here(&bytes, format));
             })
             .ok()?;
         receive.recv_timeout(super::MAX_TIME).ok()?
     }
 
-    fn wic(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
-        type CreateDecoderFromStream = unsafe extern "system" fn(*mut c_void, *mut c_void, *const Guid, u32, *mut *mut c_void) -> i32;
+    /// Whether the system has a decoder of that format (found by its container's name).
+    #[cfg(test)]
+    pub fn has_decoder(format: super::Format) -> bool {
+        type CreateDecoder = unsafe extern "system" fn(*mut c_void, *const Guid, *const Guid, *mut *mut c_void) -> i32;
+        std::thread::spawn(move || {
+            // SAFETY: COM entered and left on this thread; WIC's documented calls on objects this owns.
+            unsafe {
+                if CoInitializeEx(std::ptr::null_mut(), COINIT_MULTITHREADED) < 0 {
+                    return false;
+                }
+                let found = {
+                    let mut factory = std::ptr::null_mut();
+                    if CoCreateInstance(&CLSID_WIC_IMAGING_FACTORY, std::ptr::null_mut(), CLSCTX_INPROC_SERVER, &IID_IWIC_IMAGING_FACTORY, &mut factory) < 0 {
+                        false
+                    } else {
+                        let factory = Com(factory);
+                        let mut decoder = std::ptr::null_mut();
+                        let made = method::<CreateDecoder>(factory.0, 7)(factory.0, &container(format), std::ptr::null(), &mut decoder) >= 0;
+                        let _decoder = Com(decoder);
+                        made
+                    }
+                };
+                CoUninitialize();
+                found
+            }
+        })
+        .join()
+        .unwrap_or(false)
+    }
+
+    pub fn decode_here(bytes: &[u8], format: super::Format) -> Option<(u32, u32, Vec<u8>)> {
+        // SAFETY: COM entered and left on this thread only.
+        let entered = unsafe { CoInitializeEx(std::ptr::null_mut(), COINIT_MULTITHREADED) };
+        let pixels = if entered >= 0 || entered == RPC_E_CHANGED_MODE { wic(bytes, format) } else { None };
+        if entered >= 0 {
+            // SAFETY: balances the CoInitializeEx above.
+            unsafe { CoUninitialize() };
+        }
+        pixels
+    }
+
+    fn wic(bytes: &[u8], format: super::Format) -> Option<(u32, u32, Vec<u8>)> {
+        type CreateDecoder = unsafe extern "system" fn(*mut c_void, *const Guid, *const Guid, *mut *mut c_void) -> i32;
+        type InitializeDecoder = unsafe extern "system" fn(*mut c_void, *mut c_void, u32) -> i32;
         type CreateFormatConverter = unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32;
         type GetFrame = unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32;
         type Initialize = unsafe extern "system" fn(*mut c_void, *mut c_void, *const Guid, u32, *mut c_void, f64, u32) -> i32;
@@ -167,12 +313,18 @@ mod platform {
             if stream.0.is_null() {
                 return None;
             }
-            // IWICImagingFactory: CreateDecoderFromStream (4), CreateFormatConverter (10).
+            // IWICImagingFactory: CreateDecoder (7), CreateFormatConverter (10). The decoder of the format the file's
+            // signature says, made by its container's name and then given the stream (IWICBitmapDecoder::Initialize,
+            // 4; metadata read on demand): never CreateDecoderFromStream, which asks every codec installed whose file
+            // this is.
             let mut decoder = std::ptr::null_mut();
-            if method::<CreateDecoderFromStream>(factory.0, 4)(factory.0, stream.0, std::ptr::null(), 0, &mut decoder) < 0 {
+            if method::<CreateDecoder>(factory.0, 7)(factory.0, &container(format), std::ptr::null(), &mut decoder) < 0 {
                 return None;
             }
             let decoder = Com(decoder);
+            if method::<InitializeDecoder>(decoder.0, 4)(decoder.0, stream.0, 0) < 0 {
+                return None;
+            }
             // IWICBitmapDecoder::GetFrame (13): the first frame only (an animated GIF's, an icon's first image).
             let mut frame = std::ptr::null_mut();
             if method::<GetFrame>(decoder.0, 13)(decoder.0, 0, &mut frame) < 0 {
@@ -201,7 +353,10 @@ mod platform {
             }
             let stride = w.checked_mul(4)?;
             let length = stride.checked_mul(h)?;
-            let mut rgba = vec![0u8; length as usize];
+            // (An allocation the machine cannot make is an image not shown, not the process ended.)
+            let mut rgba = Vec::new();
+            rgba.try_reserve_exact(length as usize).ok()?;
+            rgba.resize(length as usize, 0u8);
             if method::<CopyPixels>(converter.0, 7)(converter.0, std::ptr::null(), stride, length, rgba.as_mut_ptr()) < 0 {
                 return None;
             }
@@ -212,8 +367,18 @@ mod platform {
 
 #[cfg(not(windows))]
 mod platform {
-    pub fn decode(_: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    #[allow(dead_code)]
+    pub fn decode(_: &[u8], _: super::Format) -> Option<(u32, u32, Vec<u8>)> {
         None
+    }
+
+    pub fn decode_here(_: &[u8], _: super::Format) -> Option<(u32, u32, Vec<u8>)> {
+        None
+    }
+
+    #[cfg(test)]
+    pub fn has_decoder(_: super::Format) -> bool {
+        false
     }
 }
 
@@ -325,9 +490,146 @@ mod tests {
         assert!(decode(&png_declaring(65_535, 65_535)).is_none());
         assert!(decode(&jpeg_declaring(65_535, 65_535)).is_none());
         assert!(decode(&png_declaring(32_768, 1)).is_none(), "a side past 32,767");
-        assert!(decode(&png_declaring(20_000, 20_000)).is_none(), "past 2^28 pixels");
+        assert!(decode(&png_declaring(20_000, 20_000)).is_none(), "past 2^26 pixels");
+        // The audit's bombs: 16,384 by 16,384 (1 GB of RGBA from a file of 6.6 MB, or of 383 bytes in an icon).
+        assert!(decode(&png_declaring(16_384, 16_384)).is_none(), "2^28 pixels");
+        assert!(decode(&ico(&png_declaring(16_384, 16_384))).is_none(), "an icon of a PNG declaring 2^28 pixels");
+        assert!(decode(&bmp(32_767, 8_192, &[])).is_none(), "a BMP declaring 2^28 pixels");
+        assert!(decode(&png_declaring(8_192, 8_193)).is_none(), "just past 2^26 pixels");
         assert!(started.elapsed() < std::time::Duration::from_millis(500), "{:?}", started.elapsed());
-        assert!(allowed(32_767, 8_192) && !allowed(32_767, 8_193) && !allowed(0, 5));
+        assert!(allowed(8_192, 8_192) && !allowed(8_192, 8_193) && allowed(32_767, 2_048) && !allowed(32_768, 1) && !allowed(0, 5));
+        // No size read from the header: not given to the system's decoder to find one.
+        assert!(size(&png_declaring(8_192, 8_192)).is_some());
+        let mut headless = png();
+        headless[12..16].copy_from_slice(b"tEXt");
+        assert!(size(&headless).is_none() && decode(&headless).is_none(), "a PNG whose first chunk is not its header");
+        // A file past 32 MB is not looked at.
+        let mut huge = png();
+        huge.resize(MAX_BYTES + 1, 0);
+        assert!(size(&huge).is_none() && decode(&huge).is_none(), "past MAX_BYTES");
+    }
+
+    /// A bottom-up 24-bit BMP of `width` by `height` with these pixel bytes (rows padded to 4 bytes by the caller).
+    fn bmp(width: i32, height: i32, pixels: &[u8]) -> Vec<u8> {
+        let mut d = b"BM".to_vec();
+        d.extend_from_slice(&(54 + pixels.len() as u32).to_le_bytes());
+        d.extend_from_slice(&[0; 4]);
+        d.extend_from_slice(&54u32.to_le_bytes());
+        d.extend_from_slice(&40u32.to_le_bytes());
+        d.extend_from_slice(&width.to_le_bytes());
+        d.extend_from_slice(&height.to_le_bytes());
+        d.extend_from_slice(&[1, 0, 24, 0]);
+        d.extend_from_slice(&[0; 4]);
+        d.extend_from_slice(&(pixels.len() as u32).to_le_bytes());
+        d.extend_from_slice(&[0; 16]);
+        d.extend_from_slice(pixels);
+        d
+    }
+
+    /// An icon of one image: a PNG file (as Windows Vista's icons carry one).
+    fn ico(image: &[u8]) -> Vec<u8> {
+        let mut d = vec![0, 0, 1, 0, 1, 0];
+        d.extend_from_slice(&[2, 1, 0, 0, 1, 0, 32, 0]);
+        d.extend_from_slice(&(image.len() as u32).to_le_bytes());
+        d.extend_from_slice(&22u32.to_le_bytes());
+        d.extend_from_slice(image);
+        d
+    }
+
+    /// A TIFF of one white pixel (little-endian, uncompressed): a format the system decodes and this does not take.
+    fn tiff() -> Vec<u8> {
+        let mut d = b"II*\0".to_vec();
+        d.extend_from_slice(&8u32.to_le_bytes());
+        let entries: [(u16, u16, u32, u32); 8] =
+            [(256, 3, 1, 1), (257, 3, 1, 1), (258, 3, 1, 8), (259, 3, 1, 1), (262, 3, 1, 1), (273, 4, 1, 110), (278, 3, 1, 1), (279, 4, 1, 1)];
+        d.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        for (tag, kind, count, value) in entries {
+            d.extend_from_slice(&tag.to_le_bytes());
+            d.extend_from_slice(&kind.to_le_bytes());
+            d.extend_from_slice(&count.to_le_bytes());
+            d.extend_from_slice(&value.to_le_bytes());
+        }
+        d.extend_from_slice(&0u32.to_le_bytes());
+        d.push(255);
+        d
+    }
+
+    /// M1 of site-images' audit: a file is one of the six formats by its first bytes, or it is not decoded: a TIFF
+    /// (whatever its name: the store never looks at one), a DDS, a JPEG XR, an HEIF, a camera's raw file are not given
+    /// to the system, which has a codec for each on some machines.
+    #[test]
+    fn only_the_six_formats_are_decoded_each_known_by_its_signature() {
+        assert_eq!(tiff().len(), 111);
+        assert_eq!(format(&tiff()), None);
+        assert!(decode(&tiff()).is_none() && size(&tiff()).is_none(), "a TIFF");
+        let others: [&[u8]; 7] = [
+            b"MM\0*\0\0\0\x08 a big-endian TIFF",
+            b"DDS |\0\0\0 a DirectDraw surface",
+            b"II\xbc\x01 a JPEG XR picture file",
+            b"\0\0\0\x18ftypheic\0\0\0\0mif1heic an HEIF",
+            b"\0\0\0\x1cftypavif\0\0\0\0avifmif1 an AVIF",
+            b"\0\0\x02\0\x01\0 a cursor, not an icon file",
+            b"GIF8 but neither version 87a nor 89a",
+        ];
+        for other in others {
+            assert_eq!(format(other), None, "{:?}", String::from_utf8_lossy(other));
+            assert!(decode(other).is_none() && size(other).is_none());
+        }
+        assert_eq!(format(&png()), Some(Format::Png));
+        assert_eq!(format(&jpeg_declaring(4, 4)), Some(Format::Jpeg));
+        assert_eq!(format(b"GIF89a\x01\0\x01\0"), Some(Format::Gif));
+        assert_eq!(format(&bmp(2, 1, &[0; 8])), Some(Format::Bmp));
+        assert_eq!(format(b"RIFF\x1a\0\0\0WEBPVP8L"), Some(Format::WebP));
+        assert_eq!(format(&ico(&png())), Some(Format::Ico));
+        // A file of one format's signature is given to that format's decoder only: a BMP's bytes after a PNG's
+        // signature are no PNG, whatever another codec would make of what follows.
+        let mut masked = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x02\0\0\0\x01".to_vec();
+        masked.extend_from_slice(&tiff());
+        assert!(decode(&masked).is_none(), "a PNG's first bytes over a TIFF");
+    }
+
+    /// The sizes read from the headers of the formats the system's frame alone bounded before (BMP, WebP, ICO).
+    #[test]
+    fn a_bmps_a_webps_and_an_icons_header_say_their_size() {
+        assert_eq!(declared(&bmp(300, 200, &[])), Some((300, 200)));
+        assert_eq!(declared(&bmp(300, -200, &[])), Some((300, 200)), "a top-down one");
+        assert_eq!(declared(&bmp(-300, 200, &[])), None, "a negative width");
+        assert_eq!(declared(&ico(&png())), Some((2, 1)), "an icon's PNG");
+        let mut dib = bmp(16, 32, &[])[14..].to_vec();
+        dib.extend_from_slice(&[0; 8]);
+        assert_eq!(declared(&ico(&dib)), Some((16, 16)), "an icon's BMP: its height counts the mask's rows");
+        let mut far = ico(&png());
+        far[18..22].copy_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
+        assert_eq!(declared(&far), None, "an image past the file's end");
+        let webp = |chunk: &[u8]| [b"RIFF\0\0\0\0WEBP".as_slice(), chunk].concat();
+        assert_eq!(declared(&webp(b"VP8X\x0a\0\0\0\0\0\0\0\x2b\x01\0\xc7\0\0")), Some((300, 200)));
+        assert_eq!(declared(&webp(b"VP8 \x10\0\0\0\0\0\0\x9d\x01\x2a\x2c\x01\xc8\0")), Some((300, 200)));
+        assert_eq!(declared(&webp(b"VP8L\x10\0\0\0\x2f\x2b\xc1\x31\0")), Some((300, 200)));
+        assert_eq!(declared(&webp(b"ALPH\x10\0\0\0")), None);
+        assert!(!allowed(16_384, 16_384));
+        assert!(size(&webp(b"VP8X\x0a\0\0\0\0\0\0\0\xff\x3f\0\xff\x3f\0")).is_none(), "a WebP canvas of 16,384 by 16,384");
+    }
+
+    /// A BMP and an icon are decoded, each by the system's decoder of its own format (found by the container's name).
+    #[test]
+    fn a_bmp_and_an_icon_are_decoded_by_their_own_decoders() {
+        if !cfg!(windows) {
+            return;
+        }
+        // Two pixels, blue then red (BGR), the row padded to 8 bytes.
+        let (w, h, rgba) = decode(&bmp(2, 1, &[255, 0, 0, 0, 0, 255, 0, 0])).expect("a BMP decoded");
+        assert_eq!((w, h), (2, 1));
+        assert_eq!(rgba, [0, 0, 255, 255, 255, 0, 0, 255]);
+        let (w, h, rgba) = decode(&ico(&png())).expect("an icon decoded");
+        assert_eq!((w, h), (2, 1));
+        assert_eq!(&rgba[..4], [255, 0, 0, 255]);
+        // A BMP's bytes are no icon to the icon's decoder, nor a PNG's to the BMP's: each format's own or nothing.
+        assert!(platform::decode(&png(), Format::Bmp).is_none());
+        assert!(platform::decode(&bmp(2, 1, &[255, 0, 0, 0, 0, 255, 0, 0]), Format::Png).is_none());
+        for format in [Format::Png, Format::Jpeg, Format::Gif, Format::Bmp, Format::Ico] {
+            assert!(platform::has_decoder(format), "{format:?}: the system's decoder by its container's name");
+        }
+        eprintln!("WebP decoder on this machine: {}", platform::has_decoder(Format::WebP));
     }
 
     /// An animated GIF: its first frame only (white), not the second (black).
