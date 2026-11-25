@@ -102,11 +102,12 @@
   // Their entries are kept where no page code reaches them, through functions taken now: a page may replace a
   // collection's methods or its iterators, and would be handed what they are called with.
   const childRealms = (() => {
-    const apply = Reflect.apply, mapSet = Map.prototype.set, mapDelete = Map.prototype.delete, mapForEach = Map.prototype.forEach;
+    const apply = Reflect.apply, mapSet = Map.prototype.set, mapGet = Map.prototype.get, mapDelete = Map.prototype.delete, mapForEach = Map.prototype.forEach;
     const all = new Map(); // a realm's key (an iframe's global, a worker's state) -> { entries, worker }
     return Object.freeze({
       add: (key, entries, worker) => { apply(mapSet, all, [key, { __proto__: null, entries, worker: !!worker }]); },
       delete: (key) => { apply(mapDelete, all, [key]); },
+      get: (key) => { const r = apply(mapGet, all, [key]); return r ? r.entries : undefined; },
       // Each realm's entries (one made during the walk included); `workers`: the workers' only.
       each: (fn, workers) => { apply(mapForEach, all, [(r) => { if (!workers || r.worker) fn(r.entries); }]); },
     });

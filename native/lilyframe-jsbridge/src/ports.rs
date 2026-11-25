@@ -5,10 +5,16 @@
 //!
 //! A port is an id (random, 64 bits, as text), owned by one realm, entangled with one other port. The operations:
 //! - `lily.port.pair` -> `[a, b]`, two entangled ports owned by the caller.
-//! - `lily.port.post` `{"from": a, "transfer": [ids]}`, a newline, the message: queued for `from`'s peer; the caller must
-//!   own `from` and every port it transfers (they leave it: owned by none until the message is taken).
-//! - `lily.port.take` -> `[[to, [ids transferred], length], …]`, a newline, the messages one after the other (`length`
-//!   UTF-16 units each, as JavaScript counts them): what waits for the ports the caller owns, in order; the ports transferred are the caller's now.
+//! - `lily.port.post` `{"from": a, "transfer": [ids], "tainted": bool, "modules": [tokens]}`, a newline, the message:
+//!   queued for `from`'s peer; the caller must own `from` and every port it transfers (they leave it: owned by none until
+//!   the message is taken). `tainted` and `modules` are written by the sending realm's bridge, out of the message's text
+//!   (the check of lily/wasm-canvas, N2 and N3): whether a bitmap in it may not be read back (the receiving bridge then
+//!   taints every bitmap of the message, whatever its text says), and the tokens of the WebAssembly Modules it carries,
+//!   parked natively (v8world.rs): a message dropped here (its peer closed, its port closed before it was taken) gives
+//!   them back (`take_released`).
+//! - `lily.port.take` -> `[[to, [ids transferred], length(, tainted(, [tokens]))], …]`, a newline, the messages one after
+//!   the other (`length` UTF-16 units each, as JavaScript counts them): what waits for the ports the caller owns, in
+//!   order; the ports transferred are the caller's now.
 //! - `lily.port.give` `a`: the caller hands a port it owns to a realm it makes (a worker's own end), owned by none until
 //!   that realm takes it with `lily.port.adopt` `a` (an id only the two know).
 //! - `lily.port.close` `a`: the port and what waits for it dropped; its peer receives nothing more.
@@ -35,6 +41,8 @@ struct Message {
     to: u64,
     transfer: Vec<u64>,
     data: String,
+    tainted: bool,
+    modules: Vec<String>,
 }
 
 #[derive(Default)]
@@ -47,6 +55,20 @@ struct Inner {
     ports: HashMap<u64, Port>,
     queue: VecDeque<Message>,
     bytes: usize,
+    /// The Modules' tokens of the messages dropped since the engine last took them (take_released).
+    released: Vec<String>,
+}
+
+/// The tokens of the Modules of the messages dropped since the last call: the engine forgets what they parked
+/// (v8world.rs).
+pub fn take_released(ports: &Ports) -> Vec<String> {
+    std::mem::take(&mut ports.inner.borrow_mut().released)
+}
+
+/// The ports a realm owns, each with its peer (tests).
+#[cfg(test)]
+pub fn owned_by(ports: &Ports, realm: i32) -> Vec<(u64, u64)> {
+    ports.inner.borrow().ports.iter().filter(|(_, p)| p.owner == Some(realm)).map(|(&id, p)| (id, p.peer)).collect()
 }
 
 /// A port's id no other realm can guess (the process's random hasher keys, a counter).
@@ -93,9 +115,12 @@ pub fn op(ports: &Ports, realm: i32, op: &str, arg: &str) -> Result<String, Stri
             if inner.queue.len() >= MAX_MESSAGES || inner.bytes + data.len() > MAX_BYTES {
                 return Err("DataCloneError: too many messages wait for the other realms".into());
             }
+            let tainted = head.get("tainted").and_then(|v| v.bool()).unwrap_or(false);
+            let modules: Vec<String> = head.get("modules").map(|t| t.array().iter().filter_map(|v| v.str().map(str::to_string)).collect()).unwrap_or_default();
             let to = inner.ports[&from].peer;
             if !inner.ports.contains_key(&to) {
-                // (Its peer was closed: nothing is delivered, as a browser drops it.)
+                // (Its peer was closed: nothing is delivered, as a browser drops it; its Modules are given back.)
+                inner.released.extend(modules);
                 return Ok(String::new());
             }
             for t in &transfer {
@@ -104,7 +129,7 @@ pub fn op(ports: &Ports, realm: i32, op: &str, arg: &str) -> Result<String, Stri
                 }
             }
             inner.bytes += data.len();
-            inner.queue.push_back(Message { to, transfer, data: data.to_string() });
+            inner.queue.push_back(Message { to, transfer, data: data.to_string(), tainted, modules });
             Ok(String::new())
         }
         "lily.port.take" => {
@@ -122,7 +147,16 @@ pub fn op(ports: &Ports, realm: i32, op: &str, arg: &str) -> Result<String, Stri
                         }
                     }
                     inner.bytes -= m.data.len();
-                    head.push(format!("[\"{}\",[{}],{}]", m.to, pairs.join(","), m.data.encode_utf16().count()));
+                    let mut entry = format!("[\"{}\",[{}],{}", m.to, pairs.join(","), m.data.encode_utf16().count());
+                    if m.tainted || !m.modules.is_empty() {
+                        entry.push_str(if m.tainted { ",true" } else { ",false" });
+                    }
+                    if !m.modules.is_empty() {
+                        let tokens: Vec<String> = m.modules.iter().map(|t| crate::json::quote(t)).collect();
+                        entry.push_str(&format!(",[{}]", tokens.join(",")));
+                    }
+                    entry.push(']');
+                    head.push(entry);
                     body.push_str(&m.data);
                 } else {
                     keep.push_back(m);
@@ -160,14 +194,17 @@ pub fn op(ports: &Ports, realm: i32, op: &str, arg: &str) -> Result<String, Stri
             if owned(&inner, id) {
                 inner.ports.remove(&id);
                 let mut freed = 0;
-                inner.queue.retain(|m| {
+                let mut released = Vec::new();
+                inner.queue.retain_mut(|m| {
                     let keep = m.to != id;
                     if !keep {
                         freed += m.data.len();
+                        released.append(&mut m.modules);
                     }
                     keep
                 });
                 inner.bytes -= freed;
+                inner.released.append(&mut released);
             }
             Ok(String::new())
         }
@@ -215,5 +252,27 @@ mod tests {
         op(&ports, worker, "lily.port.close", &b).unwrap();
         op(&ports, page, "lily.port.post", &format!("{{\"from\":\"{a}\"}}\nlost")).unwrap();
         assert_eq!(op(&ports, worker, "lily.port.take", "").unwrap(), "");
+    }
+
+    /// N2 and N3 of the check of lily/wasm-canvas: a message's taint and its Modules' tokens go beside it, as the
+    /// sending bridge wrote them, and the tokens come back (take_released) when the message is dropped: its peer closed
+    /// when it is posted, or its port closed before it was taken.
+    #[test]
+    fn a_messages_taint_and_modules_go_beside_it_and_come_back_when_it_is_dropped() {
+        let ports = Ports::default();
+        let (page, worker) = (0, 3);
+        let (a, b) = ids(&op(&ports, page, "lily.port.pair", "").unwrap());
+        op(&ports, page, "lily.port.give", &b).unwrap();
+        op(&ports, worker, "lily.port.adopt", &b).unwrap();
+        op(&ports, page, "lily.port.post", &format!("{{\"from\":\"{a}\",\"tainted\":true,\"modules\":[\"t1\"]}}\nhi")).unwrap();
+        op(&ports, page, "lily.port.post", &format!("{{\"from\":\"{a}\",\"tainted\":false}}\nok")).unwrap();
+        assert_eq!(op(&ports, worker, "lily.port.take", "").unwrap(), format!("[[\"{b}\",[],2,true,[\"t1\"]],[\"{b}\",[],2]]\nhiok"));
+        assert!(take_released(&ports).is_empty(), "taken: nothing to give back");
+        op(&ports, page, "lily.port.post", &format!("{{\"from\":\"{a}\",\"modules\":[\"t2\",\"t3\"]}}\nwaits")).unwrap();
+        op(&ports, worker, "lily.port.close", &b).unwrap();
+        assert_eq!(take_released(&ports), ["t2", "t3"]);
+        op(&ports, page, "lily.port.post", &format!("{{\"from\":\"{a}\",\"modules\":[\"t4\"]}}\nlost")).unwrap();
+        assert_eq!(take_released(&ports), ["t4"]);
+        assert!(take_released(&ports).is_empty());
     }
 }
