@@ -56,8 +56,10 @@ impl Json {
 }
 
 /// How deep arrays and objects may nest in what the host parses (the bridge's records of a page's DOM nest two levels a
-/// node): deeper is no JSON of ours, refused before the parser's recursion runs out of stack.
-pub const MAX_DEPTH: u32 = 2048;
+/// node: a subtree 256 nodes deep, where Blink's parser stops at 512 for a whole page): deeper is no JSON of ours,
+/// refused before the parser's recursion (and the value's drop) runs out of stack. 2048 overflowed a test thread's
+/// 2 MB in a debug build; 512 leaves a debug build's 1 MB main thread room.
+pub const MAX_DEPTH: u32 = 512;
 
 pub fn parse(text: &str) -> Option<Json> {
     parse_limited(text, MAX_DEPTH)
