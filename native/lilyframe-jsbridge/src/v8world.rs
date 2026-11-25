@@ -321,6 +321,7 @@ fn new_realm_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments,
     }
     let main = args.get(0);
     let parent = args.get(1);
+    let secure = args.length() > 2 && args.get(2).boolean_value(scope);
     let token = scope.get_current_context().get_security_token(scope);
     let realm = v8::Context::new(scope, Default::default());
     realm.set_security_token(token);
@@ -336,6 +337,10 @@ fn new_realm_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments,
         g.set(scope, k.into(), main);
         let k = utf8(scope, b"__lily_realm_parent");
         g.set(scope, k.into(), parent);
+        // Its secure context as the parent decided it (Web Crypto reads it as it starts: 076-crypto.js).
+        let k = utf8(scope, b"__lily_realm_secure");
+        let secure = v8::Boolean::new(scope, secure);
+        g.set(scope, k.into(), secure.into());
         let source = utf8(scope, &crate::DOM_SOURCE.as_bytes()[..crate::DOM_SOURCE.len() - 1]);
         if evaluate(scope, source, "lily-dom.js", false).is_none() {
             return; // its exception goes on to the caller
@@ -1058,8 +1063,8 @@ fn set_shadow(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: 
 }
 
 /// __dom.crypto(op, ...args), as dombind.c's: Web Crypto's native side for this world (src/crypto). A string argument
-/// gives its UTF-8, a typed array its bytes (copied, then wiped); the result is an array of ArrayBuffers ("uuid": of one
-/// string), or the "Name:message" string of the DOMException to throw. Nothing of the page runs meanwhile: only
+/// gives its UTF-8, a typed array its bytes (copied, then wiped); the result is an array of the outputs (an ArrayBuffer
+/// each, or a string for a text), or the "Name:message" string of the DOMException to throw. Nothing of the page runs meanwhile: only
 /// primitives are converted, the array is made with its elements.
 fn crypto_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
     let op = if args.length() > 0 && args.get(0).is_string() { args.get(0).to_rust_string_lossy(scope) } else { String::new() };
@@ -1090,13 +1095,13 @@ fn crypto_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mu
     let owner = world(scope) as *mut World as usize;
     let (status, out) = crate::crypto::run(owner, &list);
     if status != 0 {
-        rv.set(utf8(scope, &out[0]).into());
+        rv.set(utf8(scope, &out[0].0).into());
         return;
     }
     let items: Vec<v8::Local<v8::Value>> = out
         .iter()
-        .map(|o| {
-            if op == "uuid" {
+        .map(|(o, text)| {
+            if *text {
                 utf8(scope, &o[..]).into()
             } else {
                 let store = v8::ArrayBuffer::new_backing_store_from_vec(o.to_vec()).make_shared();

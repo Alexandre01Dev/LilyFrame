@@ -167,6 +167,55 @@ fn a_box_wider_than_any_page_draws_its_shadow_without_overflowing() {
     sound(&list).unwrap();
 }
 
+/// N5 (the video audit's counter-check, 2026-11-25): a negative blur, which a bundle's BOX_SHADOW may carry (CSS refuses
+/// one), made an inset shadow's margin negative and its kernel's length no usize ("capacity overflow", in release too).
+/// It is no shadow: nothing drawn, outer or inset, at any scale.
+#[test]
+fn a_negative_blur_draws_no_shadow() {
+    let mut host = Sizes::default();
+    let mut cache = Cache::default();
+    for blur in [-1.0, -10.0, -100.0, -0.5, -1.0e6] {
+        for inset in [false, true] {
+            for scale in [1.0, 1.25, 2.0] {
+                let mut list = DrawList::new();
+                let s = [Shadow { x: 3.0, y: 4.0, blur, spread: 2.0, rgba: Some(0x0000_00FF), inset }];
+                if inset {
+                    paint_inset(&mut cache, &mut host, &mut list, Rect::new(0.0, 0.0, 200.0, 100.0), 8.0, &s, scale);
+                } else {
+                    paint_outer(&mut cache, &mut host, &mut list, Rect::new(0.0, 0.0, 200.0, 100.0), 8.0, &s, 0x0000_00FF, scale, false);
+                }
+                assert!(list.items.is_empty(), "blur {blur} (inset {inset}, scale {scale}) drew {:?}", list.items.len());
+            }
+        }
+    }
+    assert_eq!(host.made, 0, "no texture made for a negative blur");
+}
+
+/// Inset shadows (the fuzz above draws their blurs not negative) seeded at random with signed blurs, lengths of every
+/// size and boxes of every shape: none panics, no texture past the limit.
+#[test]
+fn inset_shadows_seeded_at_random_with_signed_blurs_stay_bounded() {
+    let mut rng = Lcg(0x4e35_6e65_6761);
+    let mut host = Sizes::default();
+    let mut cache = Cache::default();
+    for _ in 0..400 {
+        let count = 1 + (rng.next() % 3) as usize;
+        let shadows: Vec<Shadow> = (0..count)
+            .map(|_| Shadow { x: rng.length(), y: rng.length(), blur: rng.length(), spread: rng.length(), rgba: Some((rng.next() as u32) | 1), inset: true })
+            .collect();
+        let rect = Rect::new(rng.length() as f32, rng.length() as f32, rng.length().abs() as f32, rng.length().abs() as f32);
+        let radius = rng.length().abs() as f32;
+        let scale = [1.0, 1.25, 2.0, 3.0][(rng.next() % 4) as usize];
+        let mut list = DrawList::new();
+        paint_inset(&mut cache, &mut host, &mut list, rect, radius, &shadows, scale);
+        for s in &shadows {
+            let mut outer = DrawList::new();
+            paint_outer(&mut cache, &mut host, &mut outer, rect, radius, &[Shadow { inset: false, ..s.clone() }], 0x0000_00FF, scale, true);
+        }
+    }
+    assert!(host.largest <= LIMIT, "a texture of {} pixels", host.largest);
+}
+
 /// A record of one property: its count, its tag, its length, its bytes.
 fn record(tag: u16, body: &[u8]) -> Vec<u8> {
     let mut r = 1u16.to_le_bytes().to_vec();
