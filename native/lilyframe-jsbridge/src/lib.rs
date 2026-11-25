@@ -272,11 +272,13 @@ pub unsafe extern "C" fn lfjs_free(js: *mut Lfjs) {
         }
         // Its Web Crypto keys wiped, its jobs dropped; a page's keys in transit to its workers too.
         crypto::release_world(w.id as usize);
-        if !w.is_worker()
-            && let Some(ports) = w.slot_if_made::<ports::Ports>()
-        {
-            crypto::release_world(ports.hub.id as usize);
+        let page_hub = (!w.is_worker()).then(|| w.slot_if_made::<ports::Ports>().map(|p| p.hub.id)).flatten();
+        if let Some(hub) = page_hub {
+            crypto::release_world(hub as usize);
         }
+        // (V8: the Modules in transit between its worlds.)
+        #[cfg(feature = "v8")]
+        v8world::release_wasm_transit(page_hub, w.id);
     }
     unsafe { lilyjs_free(js) };
     world::World::release(world);
@@ -557,6 +559,11 @@ pub unsafe extern "C" fn lfjs_cache_script(js: *mut Lfjs, code: *const c_char, l
 /// `js` is a live world; `code` has `length` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfjs_give_cached_script(js: *mut Lfjs, code: *const c_char, length: usize, module: c_int) -> c_int {
+    // (Not while a worker's request is served, workers.rs: the bytecode would go to this world, not the worker's; not
+    // given, the host answers the source.)
+    if world::World::of(js).is_some_and(|w| w.serving.get().is_some()) {
+        return 0;
+    }
     #[cfg(not(feature = "v8"))]
     {
         unsafe { lilyjs_give_cached(js, code, length, module) }

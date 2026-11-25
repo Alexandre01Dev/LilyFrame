@@ -1,4 +1,5 @@
-//! `LFJS_JS_PROFILE=1` (V8): a sampling profiler of a world's JavaScript. About every millisecond a thread of its own
+//! `LFJS_JS_PROFILE=<seconds>` (V8): a sampling profiler of a world's JavaScript, from that many seconds after the
+//! first world is made (as the host starts) (0: from the start; a menu's profile leaves the start-up out). About every millisecond a thread of its own
 //! asks V8 to interrupt the world's script (`request_interrupt`, thread-safe); the interrupt, on the world's thread
 //! between two of its instructions, reads its stack (`StackTrace::current_stack_trace`) and counts each function there:
 //! once for its own time (the innermost) and once per sample for its inclusive time. When the world ends, the functions
@@ -35,6 +36,16 @@ struct Counts {
     total: HashMap<String, u64>,
 }
 
+/// When sampling starts: the process's start plus LFJS_JS_PROFILE's seconds.
+fn starts_at() -> std::time::Instant {
+    static AT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    *AT.get_or_init(|| {
+        let delay = std::env::var("LFJS_JS_PROFILE").ok().and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(0.0).max(0.0);
+        // (From the first world profiled, made as the host starts.)
+        std::time::Instant::now() + Duration::from_secs_f64(delay)
+    })
+}
+
 pub fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("LFJS_JS_PROFILE").is_ok_and(|v| !v.trim().is_empty() && v.trim() != "0"))
@@ -47,8 +58,9 @@ pub fn start(handle: v8::IsolateHandle) -> Arc<Profile> {
     let data = Arc::into_raw(profile.clone()) as *mut c_void as usize;
     let p = profile.clone();
     let _ = std::thread::Builder::new().name("lfjs-js-profile".into()).spawn(move || {
+        let at = starts_at();
         while !p.stop.load(Ordering::SeqCst) {
-            if p.running.load(Ordering::SeqCst) && !handle.request_interrupt(sample, data as *mut c_void) {
+            if std::time::Instant::now() >= at && p.running.load(Ordering::SeqCst) && !handle.request_interrupt(sample, data as *mut c_void) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(1));

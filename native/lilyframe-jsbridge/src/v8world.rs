@@ -72,10 +72,6 @@ pub struct World {
     wasm_tracked: HashMap<u64, usize>,
     wasm_reserved: usize,
     wasm_next: u64,
-    /// Modules in transit between two realms (a structured clone: postMessage to a worker, structuredClone): their
-    /// compiled code by the random token the message carries, and what each is counted for in `wasm_reserved` until a
-    /// realm claims it (src/wasm.js's park and claim).
-    wasm_parked: HashMap<String, (v8::CompiledWasmModule, usize)>,
     /// What src/wasm.js gives each realm's DOM to clone modules with (`__dom.wasm()`), by realm id (0 the main one).
     wasm_clone: Vec<Option<v8::Global<v8::Object>>>,
     watchdog_handle: v8::IsolateHandle,
@@ -404,7 +400,6 @@ impl Drop for World {
         // Handles go under the lock, then the lock, then the isolate.
         let locker = self.locker.take().unwrap_or_else(|| unsafe { std::mem::transmute(self.isolate.lock()) });
         self.wasm_tracked.clear();
-        self.wasm_parked.clear();
         self.wasm_clone.clear();
         self.modules.clear();
         self.entries.clear();
@@ -1004,9 +999,47 @@ fn wasm_uncount(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _
 // token, which is all the message between two realms carries, and claimed once by the realm that receives it. The two
 // realms share no object: the receiving one makes a Module of its own of the same code (V8 shares the compiled code). ----
 
-/// How many modules may wait in a world to be claimed at once (a message posted to a port that is gone never claims
-/// its own).
+/// How many modules may wait in a page's worlds to be claimed at once (a message posted to a port that is gone never
+/// claims its own).
 const MAX_PARKED: usize = 4096;
+
+/// A module in transit: its compiled code, what it counts for in the world that parked it, and that world's id.
+struct Parked {
+    compiled: v8::CompiledWasmModule,
+    cost: usize,
+    parker: u64,
+}
+
+// SAFETY: V8's CompiledWasmModule is a shared handle to compiled code made to be shared between the isolates of a process
+// (WasmModuleObject::FromCompiledModule in another isolate); nothing else is in it.
+unsafe impl Send for Parked {}
+
+/// Modules in transit between the realms of a page's worlds (a structured clone: postMessage to a worker, which runs in a
+/// world of its own on its own thread, workers.rs; structuredClone): by the page's hub (ports.rs) and the random token the
+/// message carries. Their cost counts in the world that parked them until a realm claims them; a claim in another world
+/// gives it back to that world (`TRANSIT_RELEASED`, settled at its next park, claim or prepare).
+static TRANSIT: std::sync::LazyLock<Mutex<HashMap<(u64, String), Parked>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+static TRANSIT_RELEASED: std::sync::LazyLock<Mutex<HashMap<u64, usize>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The bridge's ids of this V8 world: its own (World::id) and its page's hub's (ports.rs).
+fn transit_ids(w: &mut World) -> (u64, u64) {
+    crate::world::World::of(w as *mut World as *mut Lfjs).map_or((0, 0), |b| (b.id, b.slot::<crate::ports::Ports>().hub.id))
+}
+
+/// What claims in other worlds gave back to this one.
+fn settle_released(w: &mut World, id: u64) {
+    if let Some(back) = TRANSIT_RELEASED.lock().unwrap_or_else(|e| e.into_inner()).remove(&id) {
+        w.wasm_reserved = w.wasm_reserved.saturating_sub(back);
+    }
+}
+
+/// A world freed: what was owed to it forgotten; a page's (`hub`), the modules still in transit between its worlds too.
+pub fn release_wasm_transit(hub: Option<u64>, world: u64) {
+    if let Some(hub) = hub {
+        TRANSIT.lock().unwrap_or_else(|e| e.into_inner()).retain(|(h, _), _| *h != hub);
+    }
+    TRANSIT_RELEASED.lock().unwrap_or_else(|e| e.into_inner()).remove(&world);
+}
 
 /// A token no realm can guess: 128 bits of the system's randomness, in hex (the process's random hasher keys and the
 /// clock, as ports.rs's ids, should the system refuse).
@@ -1031,19 +1064,23 @@ fn wasm_park(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut 
     let Ok(module) = v8::Local::<v8::WasmModuleObject>::try_from(args.get(0)) else { return };
     let compiled = module.get_compiled_module();
     let w = world(scope);
+    let (id, hub) = transit_ids(w);
+    settle_released(w, id);
     let cost = if w.memory_limit > 0 { compiled.get_wire_bytes_ref().len().saturating_mul(MODULE_WEIGHT) } else { 0 };
-    if w.wasm_parked.len() >= MAX_PARKED || room_of(scope, w).is_some_and(|room| cost > room) {
+    let mut transit = TRANSIT.lock().unwrap_or_else(|e| e.into_inner());
+    if transit.keys().filter(|(h, _)| *h == hub).count() >= MAX_PARKED || room_of(scope, w).is_some_and(|room| cost > room) {
         rv.set_null();
         return;
     }
     let token = loop {
         let t = fresh_token();
-        if !w.wasm_parked.contains_key(&t) {
+        if !transit.contains_key(&(hub, t.clone())) {
             break t;
         }
     };
     w.wasm_reserved = w.wasm_reserved.saturating_add(cost);
-    w.wasm_parked.insert(token.clone(), (compiled, cost));
+    transit.insert((hub, token.clone()), Parked { compiled, cost, parker: id });
+    drop(transit);
     rv.set(utf8(scope, token.as_bytes()).into());
 }
 
@@ -1057,8 +1094,14 @@ fn wasm_claim(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut
     }
     let token = token.to_rust_string_lossy(scope);
     let w = world(scope);
-    let Some((compiled, cost)) = w.wasm_parked.remove(&token) else { return };
-    w.wasm_reserved = w.wasm_reserved.saturating_sub(cost);
+    let (id, hub) = transit_ids(w);
+    settle_released(w, id);
+    let Some(Parked { compiled, cost, parker }) = TRANSIT.lock().unwrap_or_else(|e| e.into_inner()).remove(&(hub, token)) else { return };
+    if parker == id {
+        w.wasm_reserved = w.wasm_reserved.saturating_sub(cost);
+    } else {
+        *TRANSIT_RELEASED.lock().unwrap_or_else(|e| e.into_inner()).entry(parker).or_default() += cost;
+    }
     let Some(copy) = v8::WasmModuleObject::from_compiled_module(scope, &compiled) else { return };
     let c = v8::Number::new(scope, cost as f64);
     rv.set(v8::Array::new_with_elements(scope, &[copy.into(), c.into()]).into());
@@ -2033,7 +2076,6 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
         wasm_tracked: HashMap::new(),
         wasm_reserved: 0,
         wasm_next: 1,
-        wasm_parked: HashMap::new(),
         wasm_clone: Vec::new(),
         watchdog_handle,
         watchdog,
