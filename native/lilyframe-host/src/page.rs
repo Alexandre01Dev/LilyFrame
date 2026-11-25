@@ -277,7 +277,8 @@ pub struct Node {
     pub z_index: Option<i32>,
     pub selection_rgba: u32,
     pub selection_text_rgba: u32,
-    pub media: Option<Box<(String, u8)>>,
+    /// A `<video>` (bundle prop MEDIA): what it plays and how (the C# `LilyMedia`).
+    pub media: Option<Box<MediaSpec>>,
     /// A replaced element's natural size (bundle format 5): the core measures its leaf by it.
     pub natural: Option<Box<(f64, f64)>>,
     /// A slider's, progress bar's or meter's value and range, a colour well's colour (bundle format 6).
@@ -328,6 +329,27 @@ pub struct Node {
     /// Its box-shadow (BOX_SHADOW), the first on top, colours resolved: outer ones drawn under its background, inset ones
     /// over it inside its padding box (the C# `LilyNode.Shadows`, `LilyShadowPainter`).
     pub shadows: Option<Box<Vec<lilyframe_compiler::node::Shadow>>>,
+}
+
+/// A `<video>`'s media (MEDIA: its address, then a byte of flags, then since `lily/host-paint` a second one): what
+/// the host's player plays, and how its box and controls are drawn (the C# `LilyMedia`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MediaSpec {
+    /// What it plays (a file path or a web address); empty when it names nothing the host can play.
+    pub address: String,
+    pub controls: bool,
+    pub autoplay: bool,
+    pub looping: bool,
+    pub muted: bool,
+    /// Its width is the video's own (no CSS width, no width attribute): 300 px until its metadata is in.
+    pub auto_width: bool,
+    /// Its height is the video's own: 150 px (or half its width) until its metadata is in.
+    pub auto_height: bool,
+    /// controlslist="nofullscreen": no full screen button.
+    pub no_fullscreen: bool,
+    /// controlslist="noplaybackrate": no speed in the menu (and no menu button when that leaves it empty).
+    pub no_playback_rate: bool,
+    pub no_picture_in_picture: bool,
 }
 
 /// What ties a form control to others: a radio button's group (its name: checking it unchecks the others of the group),
@@ -399,11 +421,11 @@ pub mod prop {
     /// Format 13 too: a block whose lines end in an ellipsis (text-overflow: ellipsis), no payload.
     pub const TEXT_OVERFLOW: u16 = 47;
     pub const DATE_INPUT: u16 = 48;
+    /// Format 13 too (50: 49 is MATH): an element's box-shadow.
+    pub const BOX_SHADOW: u16 = 50;
     /// A MathML box's layout (document ABI 42): a byte, its kind (LF_UI_MATH_*), a ushort, its flags, then its fourteen
     /// float parameters in points (lf_ui_math).
     pub const MATH: u16 = 49;
-    /// Format 13 too (50: 49 is MATH): an element's box-shadow.
-    pub const BOX_SHADOW: u16 = 50;
     pub const COUNT: usize = 28;
 }
 
@@ -668,7 +690,23 @@ impl Node {
                 self.selection_rgba = r.u32()?;
                 self.selection_text_rgba = r.u32()?;
             }
-            prop::MEDIA => self.media = Some(Box::new((r.str()?, r.u8()?))),
+            prop::MEDIA => {
+                let (address, flags) = (r.str()?, r.u8()?);
+                // The second byte, when the writer gave one.
+                let more = r.u8().unwrap_or(0);
+                self.media = Some(Box::new(MediaSpec {
+                    address,
+                    controls: flags & 1 != 0,
+                    autoplay: flags & 2 != 0,
+                    looping: flags & 4 != 0,
+                    muted: flags & 8 != 0,
+                    auto_width: more & 1 != 0,
+                    auto_height: more & 2 != 0,
+                    no_fullscreen: more & 4 != 0,
+                    no_playback_rate: more & 8 != 0,
+                    no_picture_in_picture: more & 16 != 0,
+                }));
+            }
             prop::NATURAL => self.natural = Some(Box::new((r.f64()?, r.f64()?))),
             prop::GAUGE => {
                 let (value, min, max, low, high, optimum) = (r.f64()?, r.f64()?, r.f64()?, r.f64()?, r.f64()?, r.f64()?);
@@ -965,8 +1003,8 @@ impl Node {
             prop::GROUP_OPACITY => self.group_opacity = from.group_opacity,
             prop::FILTER | prop::FILTER_STEPS => self.filter = from.filter.clone(),
             prop::BACKGROUND_CLIP => self.background_clip = from.background_clip,
-            prop::MATH => self.math = from.math,
             prop::BOX_SHADOW => self.shadows = from.shadows.clone(),
+            prop::MATH => self.math = from.math,
             _ => {}
         }
     }
@@ -1031,8 +1069,8 @@ impl Node {
         check(prop::BACKDROP, self.backdrop == other.backdrop);
         check(prop::BLEND, self.blend == other.blend);
         check(prop::TEXT_OVERFLOW, self.text_overflow == other.text_overflow);
-        check(prop::MATH, self.math == other.math);
         check(prop::BOX_SHADOW, self.shadows == other.shadows);
+        check(prop::MATH, self.math == other.math);
         out
     }
 

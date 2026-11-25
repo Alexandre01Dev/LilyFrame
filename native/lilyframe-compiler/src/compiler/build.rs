@@ -1257,11 +1257,14 @@ impl Compilation {
                 .find(|(s, t)| s.as_deref().is_some_and(|s| !s.is_empty()) && !t.contains("ogg"))
                 .and_then(|(s, _)| s);
         }
-        let resolve = self.options.resolve_image.clone();
-        let address = match &src {
-            Some(s) if !s.is_empty() => resolve.as_ref().and_then(|r| r(s)),
+        // What it plays: a file of the site only (`site::resolve`), never a data: URL or a web address, which the
+        // platform's player would open itself (a path outside the site, the network outside the host's policy: the
+        // video audit's E1 and E2). The poster is an image, decoded here.
+        let address = match (&src, &self.options.site) {
+            (Some(s), Some((root, directory))) if !s.is_empty() => crate::site::resolve(root, directory, s),
             _ => None,
         };
+        let resolve = self.options.resolve_image.clone();
         let poster_source = e.attr("poster").map(|v| v.trim().to_string());
         let poster = match &poster_source {
             Some(p) if !p.is_empty() => resolve.as_ref().and_then(|r| r(p)),
