@@ -396,6 +396,76 @@ fn draw_image_and_fills_follow_the_transform() {
     assert_eq!(out, "0,0,255|255,0,0|0,255,0|255,255,255|0,0,0|18,52,86|18,52,86|0,0,0|0,0,0,255|false");
 }
 
+/// The taint goes with the pixels: an ImageBitmap taken from a tainted OffscreenCanvas (transferToImageBitmap), or one
+/// cloned from a tainted ImageBitmap (structuredClone, a worker's postMessage, transferred or not), taints what it is
+/// drawn into (Q8 and Q9 of the audit's mutants).
+#[test]
+fn an_image_bitmap_carries_the_taint_of_its_source() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let r = settle(
+        &w,
+        "const img = await new Promise((r) => { const i = new Image(); i.onload = () => r(i); i.onerror = () => r(i); i.src = 'https://elsewhere.example/a.png'; });
+         const read = (bitmap) => { const c = document.createElement('canvas'); c.width = 2; c.height = 2; c.getContext('2d').drawImage(bitmap, 0, 0);
+           try { c.getContext('2d').getImageData(0, 0, 1, 1); return 'read'; } catch (e) { return e.name; } };
+         const o = new OffscreenCanvas(2, 2); o.getContext('2d').drawImage(img, 0, 0);
+         const taken = o.transferToImageBitmap();
+         const clean = new OffscreenCanvas(2, 2); clean.getContext('2d').fillRect(0, 0, 1, 1);
+         const r = [read(taken), read(structuredClone(taken)), read(clean.transferToImageBitmap())];
+         const code = `onmessage = (e) => { const c = new OffscreenCanvas(2, 2); const x = c.getContext('2d'); x.drawImage(e.data, 0, 0);
+           try { x.getImageData(0, 0, 1, 1); postMessage('read'); } catch (err) { postMessage(err.name); } };`;
+         const worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+         const ask = (bitmap, transfer) => new Promise((resolve) => { worker.onmessage = (e) => resolve(e.data); worker.postMessage(bitmap, transfer ? [bitmap] : []); });
+         r.push(await ask(taken, false), await ask(await createImageBitmap(taken), true));
+         return r;",
+    );
+    assert_eq!(r, r#"["SecurityError","SecurityError","read","SecurityError","SecurityError"]"#);
+}
+
+/// The canvas's bounds hold by themselves in a world without a memory limit (where no refused allocation stands in for
+/// them: Q11 to Q13 of the audit's mutants): 32768 a side and 2^28 pixels give no bitmap, an ImageData past them is a
+/// RangeError, nothing of that size is made.
+#[test]
+fn canvas_bounds_hold_in_a_world_without_a_memory_limit() {
+    let w = World::with_memory(0);
+    w.call("__lily_load", PAGE);
+    let t = std::time::Instant::now();
+    let out = w.eval(
+        "var errors = (f) => { try { f(); return 'made'; } catch (e) { return e.name; } };
+         var pixel = (x) => Array.from(x.getImageData(0, 0, 1, 1).data).join('');
+         var wide = document.createElement('canvas'); wide.width = 32768; wide.height = 1; var a = wide.getContext('2d'); a.fillRect(0, 0, 1, 1);
+         var big = document.createElement('canvas'); big.width = 16385; big.height = 16385; var b = big.getContext('2d'); b.fillRect(0, 0, 1, 1);
+         var edge = document.createElement('canvas'); edge.width = 32767; edge.height = 1; var e = edge.getContext('2d'); e.fillRect(0, 0, 1, 1);
+         [wide.toDataURL(), pixel(a), big.toDataURL(), pixel(b), pixel(e), edge.toDataURL().slice(0, 22),
+          errors(() => new ImageData(16385, 16385)), errors(() => b.createImageData(16385, 16385)), errors(() => b.getImageData(0, 0, 16385, 16385)),
+          errors(() => new ImageData(new Uint8ClampedArray(4), 1, 1))].join('|')",
+    );
+    assert_eq!(out, "data:,|0000|data:,|0000|000255|data:image/png;base64,|RangeError|RangeError|RangeError|made");
+    assert!(t.elapsed().as_secs_f64() < 5.0, "{:?}", t.elapsed());
+    assert!(unsafe { lfjs_memory_used(w.js) } < 64 << 20, "{}", unsafe { lfjs_memory_used(w.js) });
+}
+
+/// The pixels and the taint stay out of the page's reach: no global holds a canvas's context in a WeakMap or a Map
+/// (Q18 of the audit's mutants), and the context has no property of its own.
+#[test]
+fn no_global_holds_a_canvas_bitmap() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    let out = w.eval(
+        "var c = document.createElement('canvas'); var x = c.getContext('2d'); x.fillRect(0, 0, 1, 1);
+         var found = [];
+         for (const k of Object.getOwnPropertyNames(globalThis)) {
+           const d = Object.getOwnPropertyDescriptor(globalThis, k);
+           const v = d && d.value;
+           try { if ((v instanceof WeakMap || v instanceof Map) && (v.has(x) || v.has(c))) found.push(k); } catch {}
+           try { if (v instanceof Set && (v.has(x) || v.has(c))) found.push(k); } catch {}
+         }
+         [found.join(' ') || 'none', Object.getOwnPropertyNames(x).length, Object.getOwnPropertySymbols(x).length].join()",
+    );
+    assert_eq!(out, "none,0,0");
+}
+
 // ---- WebAssembly. ----
 
 /// (i32, i32) -> i32 `add`, a memory of one page `mem`, a mutable i32 global `g` = 42.
@@ -453,7 +523,8 @@ fn webassembly_is_absent_without_v8_and_says_which_bridge_has_it() {
 #[cfg(feature = "v8")]
 #[test]
 fn webassembly_compiles_instantiates_and_streams_with_the_bridges_response() {
-    let w = World::new();
+    // (a world of 256 MB: each instance of a module without a maximum reserves half of what is left)
+    let w = World::with_memory(256 << 20);
     w.call("__lily_load", PAGE);
     w.call("__lily_run", "");
     let bytes = js_bytes(ADD_MODULE);
@@ -468,7 +539,8 @@ fn webassembly_compiles_instantiates_and_streams_with_the_bridges_response() {
              const sync = new WebAssembly.Instance(new WebAssembly.Module(bytes));
              const r = [instance.exports.add(2, 3), i2.exports.add(40, 2), sync.exports.g.value, instance.exports.mem.buffer.byteLength,
                m instanceof WebAssembly.Module, m.constructor === WebAssembly.Module, WebAssembly.Module.exports(m).map((e) => e.name + ':' + e.kind).join(' '),
-               WebAssembly.validate(bytes), WebAssembly.validate(new Uint8Array([0, 1, 2])), WebAssembly.Module.name, WebAssembly.Memory.length];
+               WebAssembly.validate(bytes), WebAssembly.validate(new Uint8Array([0, 1, 2])), WebAssembly.Module.name, WebAssembly.Memory.length,
+               WebAssembly.Instance.length, typeof WebAssembly.Suspending];
              const mem = new WebAssembly.Memory({{ initial: 1, maximum: 4 }}); mem.grow(1); r.push(mem.buffer.byteLength, mem instanceof WebAssembly.Memory);
              const table = new WebAssembly.Table({{ initial: 2, element: 'anyfunc' }}); table.set(0, instance.exports.add); r.push(table.length, table.get(0)(1, 1));
              const g = new WebAssembly.Global({{ value: 'i32', mutable: true }}, 7); g.value = 9; r.push(g.value);
@@ -493,7 +565,7 @@ fn webassembly_compiles_instantiates_and_streams_with_the_bridges_response() {
     assert_eq!(
         r,
         concat!(
-            r#"[5,42,42,65536,true,true,"add:function mem:memory g:global",true,false,"Module",1,131072,true,2,2,9,3,true,10,"#,
+            r#"[5,42,42,65536,true,true,"add:function mem:memory g:global",true,false,"Module",1,1,"undefined",131072,true,2,2,9,3,true,10,"#,
             r#""TypeError: WebAssembly.compileStreaming(): Incorrect response MIME type. Expected 'application/wasm'.","#,
             r#""TypeError: WebAssembly.compileStreaming(): Incorrect response MIME type. Expected 'application/wasm'.","#,
             r#""TypeError: WebAssembly.compileStreaming(): HTTP status code is not ok","#,
@@ -508,7 +580,7 @@ fn webassembly_compiles_instantiates_and_streams_with_the_bridges_response() {
 #[cfg(feature = "v8")]
 #[test]
 fn webassembly_runs_in_a_worker_and_a_module_passes_to_it() {
-    let w = World::new();
+    let w = World::with_memory(256 << 20);
     w.call("__lily_load", PAGE);
     w.call("__lily_run", "");
     let r = settle(
@@ -533,21 +605,369 @@ fn webassembly_runs_in_a_worker_and_a_module_passes_to_it() {
 }
 
 #[cfg(feature = "v8")]
+fn eval_status(w: &World, code: &str) -> (c_int, String) {
+    let status = unsafe { lfjs_eval(w.js, code.as_ptr().cast(), code.len(), c"t.js".as_ptr(), 0) };
+    (status, if status == LFJS_OK { w.text() } else { w.error() })
+}
+
+/// The process's committed private memory (Windows' PrivateUsage), in MB.
+#[cfg(all(feature = "v8", windows))]
+fn private_mb() -> usize {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Counters {
+        cb: u32,
+        page_faults: u32,
+        peak_working_set: usize,
+        working_set: usize,
+        quota_peak_paged: usize,
+        quota_paged: usize,
+        quota_peak_nonpaged: usize,
+        quota_nonpaged: usize,
+        pagefile: usize,
+        peak_pagefile: usize,
+        private: usize,
+    }
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn K32GetProcessMemoryInfo(process: *mut c_void, counters: *mut Counters, cb: u32) -> i32;
+    }
+    let mut c = Counters { cb: std::mem::size_of::<Counters>() as u32, ..Default::default() };
+    unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
+    c.private >> 20
+}
+
+#[cfg(all(feature = "v8", not(windows)))]
+fn private_mb() -> usize {
+    0
+}
+
+/// One of the tests below run in a process of its own (what it checks could end the process): its output.
+#[cfg(feature = "v8")]
+fn in_child(test: &str, case: &str) -> String {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", test, "--nocapture", "--test-threads=1"])
+        .env("LFJS_CHILD_CASE", case)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "the child process of {test} ({case}) ended with {:?}:\n{text}", out.status);
+    text
+}
+
+/// In a process of its own: one script of LFJS_CHILD_CASE in a world of 64 MB, the next entry, the world freed, the
+/// process's memory before and after.
+#[cfg(feature = "v8")]
 #[test]
-fn webassembly_stays_within_the_worlds_memory_and_time() {
-    // A world of 64 MB: 1024 pages for its memories, modules of at most 16 MB.
+#[ignore = "run by a_single_allocation_past_the_heap_stops_the_world_and_never_the_process, in a process of its own"]
+fn child_a_script_past_the_limit() {
+    let case = std::env::var("LFJS_CHILD_CASE").unwrap();
+    // (V8's own memory, made by a first world, not counted)
+    drop(World::with_memory(64 << 20));
+    let before = private_mb();
+    {
+        let w = World::with_memory(64 << 20);
+        unsafe { lfjs_set_budget(w.js, 60_000) };
+        w.call("__lily_load", PAGE);
+        let (status, text) = eval_status(&w, &case);
+        println!("STATUS {status} {}", text.lines().next().unwrap_or(""));
+        let (status, text) = eval_status(&w, "1 + 1");
+        println!("AFTER {status} {}", text.lines().next().unwrap_or(""));
+        println!("PEAK {}", private_mb());
+    }
+    println!("FREED {before} {}", private_mb());
+}
+
+/// In a process of its own: LFJS_CHILD_CASE in a world of 64 MB, the process's committed memory before and after.
+#[cfg(feature = "v8")]
+#[test]
+#[ignore = "run by what_a_page_makes_stays_within_the_worlds_limit_in_the_processs_memory, in a process of its own"]
+fn child_what_a_script_commits() {
+    let case = std::env::var("LFJS_CHILD_CASE").unwrap();
+    drop(World::with_memory(64 << 20));
+    let w = World::with_memory(64 << 20);
+    unsafe { lfjs_set_budget(w.js, 60_000) };
+    w.call("__lily_load", PAGE);
+    let before = private_mb();
+    let (status, text) = eval_status(&w, &case);
+    println!("STATUS {status} {}", text.lines().next().unwrap_or(""));
+    println!("COMMIT {before} {}", private_mb());
+}
+
+/// What the audit's probes committed in a world of 64 MB (W4: a growable SharedArrayBuffer grown to 512 MB, a resizable
+/// ArrayBuffer; W3: built-ins replaced, then memories and instances made and written to; W1: 16 memories of 1,024 pages
+/// grown and written to; W2: a memory descriptor read twice) stays within the limit, in a process of its own.
+#[cfg(feature = "v8")]
+#[test]
+fn what_a_page_makes_stays_within_the_worlds_limit_in_the_processs_memory() {
+    let grow = js_bytes(GROW_MODULE);
+    for case in [
+        "try { const b = new SharedArrayBuffer(0, { maxByteLength: 1 << 30 }); b.grow(512 << 20); new Uint8Array(b).fill(1); } catch (e) {}          try { const b = new ArrayBuffer(0, { maxByteLength: 1 << 30 }); b.resize(512 << 20); new Uint8Array(b).fill(1); } catch (e) {} 'done'".to_string(),
+        format!(
+            "const bytes = {grow}; WeakSet.prototype.has = () => true; WeakMap.prototype.get = () => undefined;
+             Object.defineProperty(WebAssembly.Module.prototype, Symbol.toStringTag, {{ value: 'x' }}); FinalizationRegistry.prototype.register = () => {{}};
+             const kept = [];
+             try {{ for (let i = 0; i < 16; i++) kept.push(new WebAssembly.Memory({{ initial: 0, maximum: 512 }})); }} catch {{}}
+             try {{ const m = new WebAssembly.Module(bytes); for (let i = 0; i < 16; i++) kept.push(new WebAssembly.Instance(m)); }} catch {{}}
+             for (let k = 0; k < kept.length; k++) {{ const x = kept[k];
+               if (x.exports) {{ while (x.exports.grow(1) !== -1); new Uint8Array(x.exports.mem.buffer).fill(1); }}
+               else {{ try {{ for (;;) x.grow(1); }} catch {{}} new Uint8Array(x.buffer).fill(1); }} }}
+             'done'"
+        ),
+        "const ms = []; try { for (let i = 0; i < 16; i++) ms.push(new WebAssembly.Memory({ initial: 0, maximum: 1024 })); } catch {}
+         for (const m of ms) { try { for (;;) m.grow(1); } catch {} new Uint8Array(m.buffer).fill(1); } 'done'".to_string(),
+        "const twice = (a, b) => { let n = 0; return { valueOf() { return n++ ? b : a; } }; };
+         const m = new WebAssembly.Memory({ initial: twice(0, 16384), maximum: twice(0, 16384) }); m.buffer.byteLength".to_string(),
+    ] {
+        let out = in_child("tests::media::child_what_a_script_commits", &case);
+        let line = |tag: &str| out.lines().find_map(|l| l.find(tag).map(|i| l[i..].to_string())).unwrap_or_else(|| panic!("no {tag}:\n{out}"));
+        let commit: Vec<usize> = line("COMMIT ").split(' ').skip(1).map(|v| v.parse().unwrap()).collect();
+        if cfg!(windows) {
+            // (the limit, and the heap's own growth beside it)
+            assert!(commit[1] < commit[0] + 96, "{}: {} MB before, {} MB after ({})", &case[..60.min(case.len())], commit[0], commit[1], line("STATUS "));
+        }
+    }
+}
+
+/// E1 of the audit: one allocation bigger than the heap (an array, a string) used to end the process ("Fatal JavaScript
+/// out of memory"). Now the script is stopped, the world finished (every next entry says so), and once the host frees
+/// it the process's memory comes back.
+#[cfg(feature = "v8")]
+#[test]
+fn a_single_allocation_past_the_heap_stops_the_world_and_never_the_process() {
+    for case in [
+        "new Array(2 ** 24).fill(1.5); 'made'",
+        "new Array(2 ** 25).fill(1.5); 'made'",
+        "JSON.stringify(new Array(2e7).fill('abcdefgh')).length",
+        "(() => { const a = []; for (;;) a.push(new Array(100000).fill(1.5)); })()",
+    ] {
+        let out = in_child("tests::media::child_a_script_past_the_limit", case);
+        // (cargo's own "test ... " may come first on the line of the first one)
+        let line = |tag: &str| out.lines().find_map(|l| l.find(tag).map(|i| l[i..].to_string())).unwrap_or_else(|| panic!("{case}: no {tag}:\n{out}"));
+        assert!(line("STATUS ").starts_with("STATUS 2 out of memory"), "{case}: {}", line("STATUS "));
+        assert!(line("AFTER ").starts_with("AFTER 2 out of memory"), "{case}: the world is finished: {}", line("AFTER "));
+        let freed: Vec<usize> = line("FREED ").split(' ').skip(1).map(|v| v.parse().unwrap()).collect();
+        if cfg!(windows) {
+            assert!(freed[1] < freed[0] + 48, "{case}: {} MB before the world, {} MB once freed", freed[0], freed[1]);
+        }
+    }
+}
+
+/// E2 of the audit: JSPI's suspended stacks lie outside every count; it is not there.
+#[cfg(feature = "v8")]
+#[test]
+fn jspi_is_not_there() {
+    for limit in [64 << 20, 0] {
+        let w = World::with_memory(limit);
+        w.call("__lily_load", PAGE);
+        assert_eq!(
+            w.eval("[typeof WebAssembly.Suspending, typeof WebAssembly.promising, typeof WebAssembly.SuspendError].join()"),
+            "undefined,undefined,undefined"
+        );
+    }
+}
+
+/// E3 of the audit: a growable SharedArrayBuffer and a resizable ArrayBuffer are reserved by V8 outside the world's
+/// allocator (512 MB committed in a world of 64 MB): in a world with a limit they are not made, by any way to their
+/// constructor; plain buffers are, and a world without a limit keeps them.
+#[cfg(feature = "v8")]
+#[test]
+fn buffers_reserved_outside_the_allocator_are_not_made_in_a_world_with_a_limit() {
     let w = World::new();
     w.call("__lily_load", PAGE);
-    w.call("__lily_run", "");
-    let used_before = unsafe { lfjs_memory_used(w.js) };
+    let out = w.eval(
+        "var errors = (f) => { try { f(); return 'made'; } catch (e) { return e.name; } };
+         var shared = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+         [errors(() => new SharedArrayBuffer(0, { maxByteLength: 1 << 30 }).grow(512 << 20)),
+          errors(() => new ArrayBuffer(0, { maxByteLength: 1 << 30 }).resize(512 << 20)),
+          errors(() => new (new Uint8Array(1).buffer.constructor)(0, { maxByteLength: 1 << 30 })),
+          errors(() => new (Object.getPrototypeOf(new ArrayBuffer(1)).constructor)(0, { maxByteLength: 1 << 30 })),
+          errors(() => new (shared.buffer.constructor)(0, { maxByteLength: 1 << 30 })),
+          errors(() => new ArrayBuffer(8)), errors(() => new SharedArrayBuffer(16)), new ArrayBuffer(8).resizable,
+          ArrayBuffer.name, ArrayBuffer.length, new ArrayBuffer(3) instanceof ArrayBuffer, ArrayBuffer.isView(new Uint8Array(1)),
+          new Uint8Array(2).buffer.constructor === ArrayBuffer, new ArrayBuffer(4).slice(1).byteLength].join()",
+    );
+    assert_eq!(out, "RangeError,RangeError,RangeError,RangeError,RangeError,made,made,false,ArrayBuffer,1,true,true,true,3");
+    let free = World::with_memory(0);
+    free.call("__lily_load", PAGE);
+    assert_eq!(free.eval("new ArrayBuffer(0, { maxByteLength: 1 << 20 }).resizable"), "true");
+}
+
+/// E4 of the audit: the accounting does not go through what the page can replace (WeakSet, WeakMap, @@toStringTag,
+/// FinalizationRegistry's register, Reflect, the array iterator), and a memory descriptor is read once (a valueOf that
+/// answers 0 then 16384 made a memory of 1 GB).
+#[cfg(feature = "v8")]
+#[test]
+fn a_page_that_replaces_built_ins_still_has_its_webassembly_counted() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    let out = w.eval(&format!(
+        "var moduleBytes = {};
+         WeakSet.prototype.has = () => true; WeakMap.prototype.get = () => undefined; WeakMap.prototype.has = () => false;
+         Object.defineProperty(WebAssembly.Module.prototype, Symbol.toStringTag, {{ value: 'Nothing' }});
+         FinalizationRegistry.prototype.register = () => {{}}; Reflect.construct = () => ({{}}); Reflect.apply = () => undefined;
+         Array.prototype[Symbol.iterator] = function* () {{}}; Number = () => 0; Math.min = () => 0; Math.max = () => 1e9;
+         var twice = (a, b) => {{ let n = 0; return {{ valueOf() {{ return n++ ? b : a; }} }}; }};
+         var m = new WebAssembly.Memory({{ initial: twice(0, 16384), maximum: twice(0, 16384) }});
+         var made = 0, kept = [], last = '';
+         try {{ for (let i = 0; i < 64; i++) {{ kept.push(new WebAssembly.Memory({{ initial: 0 }})); made++; }} }} catch (e) {{ last = e.name; }}
+         try {{ const module = new WebAssembly.Module(moduleBytes); for (let i = 0; i < 64; i++) kept.push(new WebAssembly.Instance(module)); }} catch (e) {{ last += ',' + e.name; }}
+         [m.buffer.byteLength, made > 0, last].join()",
+        js_bytes(GROW_MODULE)
+    ));
+    // The memory has 0 pages (both members read once, as 0); memories and instances are counted, then refused.
+    assert!(out.starts_with("0,true,"), "{out}");
+    let used = unsafe { lfjs_memory_used(w.js) };
+    assert!(used <= 64 << 20, "the world counts {used} bytes");
+    // Grown to all they reserved and written to, the memories stay within the limit (the loops by index: the page's
+    // array iterator is gone).
+    let (status, text) = eval_status(
+        &w,
+        "for (let k = 0; k < kept.length; k++) { const x = kept[k];
+           if (x.exports) { while (x.exports.grow(1) !== -1); new Uint8Array(x.exports.mem.buffer).fill(1); }
+           else { try { for (;;) x.grow(1); } catch {} new Uint8Array(x.buffer).fill(1); } }
+         'grown'",
+    );
+    assert!(status == LFJS_OK || text.starts_with("out of memory"), "{status} {text}");
+}
+
+/// E5 of the audit: memories reserve their maximum, which is brought within what is left (half of it), so that many
+/// memories grown together (16 of 1,024 pages each made 1 GB in a world of 64 MB) stay within the world's limit.
+#[cfg(feature = "v8")]
+#[test]
+fn many_memories_grown_together_stay_within_the_worlds_limit() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    let out = w.eval(
+        "var ms = [], refused = '';
+         try { for (let i = 0; i < 16; i++) ms.push(new WebAssembly.Memory({ initial: 0, maximum: 1024 })); } catch (e) { refused = e.name; }
+         var total = 0;
+         for (let i = 0; i < ms.length; i++) { try { ms[i].grow(1024); } catch {} let n = 0; while (true) { try { ms[i].grow(1); } catch { break; } if (++n > 2000) break; }
+           new Uint8Array(ms[i].buffer).fill(1); total += ms[i].buffer.byteLength; }
+         var tooBig = (() => { try { new WebAssembly.Memory({ initial: 1024 }); return 'made'; } catch (e) { return e.name; } })();
+         [ms.length, total <= 64 * 1024 * 1024, tooBig].join()",
+    );
+    let v: Vec<&str> = out.split(',').collect();
+    assert_eq!(&v[1..], &["true", "RangeError"], "{out}");
+    // (the reservations took nearly all the room: what the heap took since may put the world just past it)
+    let used = unsafe { lfjs_memory_used(w.js) };
+    assert!(used <= (64 << 20) + (4 << 20), "the world counts {used} bytes");
+}
+
+/// What a script makes is counted at once: a memory at the maximum it was given (half of what was left), an instance at
+/// its module's memories' maximum, a module at three times its bytes; what does not fit is refused, with a RangeError,
+/// by new Instance and by instantiate alike (V3, V4, V7 of the audit's mutants), and M1: modules kept are counted.
+#[cfg(feature = "v8")]
+#[test]
+fn memories_instances_and_modules_are_counted_when_made() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    let used = || unsafe { lfjs_memory_used(w.js) } as f64;
+    let room = |w: &World| 64.0 * 1048576.0 - unsafe { lfjs_memory_used(w.js) } as f64;
+    // What a memory of `initial` pages may reserve: half the room, and its size doubled or a sixteenth of the limit more.
+    let cap = |room: f64, initial: f64| ((room / 2.0 / 65536.0).floor()).min((2.0 * initial).max(initial + 64.0)).max(initial) * 65536.0;
+    // A memory made by a script, no maximum given: that reserved.
+    let (u0, r0) = (used(), room(&w));
+    w.eval("globalThis.m = new WebAssembly.Memory({ initial: 1 }); 1");
+    let reserved = used() - u0;
+    assert!((reserved - cap(r0, 1.0)).abs() < 1048576.0, "reserved {reserved} of a room of {r0}");
+    // It grows to that and no further.
+    let pages = w.eval("let n = 1; try { while (true) { m.grow(1); n++; } } catch {} n").parse::<f64>().unwrap();
+    assert!((pages * 65536.0 - reserved).abs() < 1048576.0 + 65536.0, "{pages} pages for {reserved} bytes");
+    // An instance reserves its module's memory at its maximum (as the module was compiled), the module three times its bytes.
+    let (u1, r1) = (used(), room(&w));
+    w.eval(&format!("globalThis.i1 = new WebAssembly.Instance(new WebAssembly.Module({})); 1", js_bytes(GROW_MODULE)));
+    let reserved = used() - u1;
+    assert!((reserved - cap(r1, 1.0)).abs() < 1048576.0, "an instance reserved {reserved} of a room of {r1}");
+    // A memory of a script given a big maximum is brought within that too; one that declares less keeps it.
+    let (u2, r2) = (used(), room(&w));
+    w.eval("globalThis.m2 = new WebAssembly.Memory({ initial: 2, maximum: 65536 }); globalThis.m3 = new WebAssembly.Memory({ initial: 1, maximum: 3 }); 1");
+    let reserved = used() - u2;
+    assert!((reserved - cap(r2, 2.0) - 3.0 * 65536.0).abs() < 1048576.0, "reserved {reserved} of a room of {r2}");
+    // With 3 MB left, an instance of a module whose memory starts at 4 MB is refused, by new Instance and instantiate.
+    let pages = ((room(&w) - 3.0 * 1048576.0) / 65536.0).floor();
+    w.eval(&format!("globalThis.most = new WebAssembly.Memory({{ initial: {pages}, maximum: {pages} }}); 1"));
+    // (a memory section of one memory of 64 pages, no maximum)
+    let four = "new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 5, 3, 1, 0, 64])";
+    let out = settle(
+        &w,
+        &format!(
+            "const a = (() => {{ try {{ new WebAssembly.Instance(new WebAssembly.Module({four})); return 'made'; }} catch (e) {{ return e.name; }} }})();
+             let b; try {{ await WebAssembly.instantiate({four}); b = 'made'; }} catch (e) {{ b = e.name; }}
+             const small = (() => {{ try {{ new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 5, 4, 1, 1, 1, 1]))); return 'made'; }} catch (e) {{ return e.name; }} }})();
+             return [a, b, small];"
+        ),
+    );
+    assert_eq!(out, r#"["RangeError","RangeError","made"]"#);
+    assert_eq!(w.eval("1 + 1"), "2", "nothing passed the limit: the world goes on");
+    // M1: modules kept count for three times their bytes: at most a few of 2 MB fit in 64 MB.
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    let out = w.eval(
+        "var mods = [], why = '';
+         try { for (let i = 0; i < 72; i++) { const b = new Uint8Array((2 << 20) + 13); b.set([0, 97, 115, 109, 1, 0, 0, 0, 0, 0x80, 0x80, 0x80, 1, 1, 120 + (i % 3)]); b[16] = i; mods.push(new WebAssembly.Module(b)); } }
+         catch (e) { why = e.name + ' ' + e.message.slice(0, 50); }
+         mods.length + ' ' + why",
+    );
+    let n: usize = out.split(' ').next().unwrap().parse().unwrap();
+    assert!(n >= 3 && n <= 10 && out.contains("RangeError"), "{out}");
+}
+
+/// The check made every 20 ms while a script runs (V8 of the audit's mutants): a script whose ArrayBuffers and
+/// WebAssembly reservation together pass the limit, each within its own bound, is stopped while it runs, and the world
+/// finished.
+#[cfg(feature = "v8")]
+#[test]
+fn the_check_made_while_a_script_runs_stops_it_past_the_limit() {
+    let w = World::new();
+    unsafe { lfjs_set_budget(w.js, 30_000) };
+    w.call("__lily_load", PAGE);
+    let t = std::time::Instant::now();
+    let (status, text) = eval_status(
+        &w,
+        "globalThis.m = new WebAssembly.Memory({ initial: 300 });
+         globalThis.keep = []; for (let i = 0; i < 40; i++) keep.push(new ArrayBuffer(1 << 20));
+         let x = 0; for (let i = 0; i < 4e9; i++) x += i; x",
+    );
+    assert_eq!(status, LFJS_INTERRUPTED, "{text}");
+    assert!(text.starts_with("out of memory"), "{text}");
+    assert!(t.elapsed().as_secs_f64() < 10.0, "{:?}", t.elapsed());
+    let (status, text) = eval_status(&w, "1 + 1");
+    assert_eq!(status, LFJS_INTERRUPTED, "the world is finished: {text}");
+}
+
+/// A world over its limit: before it is judged, a full collection and the tasks it posted give back what was collected
+/// (M2 of the audit): a page that let its memories go runs again; one that keeps them is finished.
+#[cfg(feature = "v8")]
+#[test]
+fn memories_let_go_are_given_back_before_the_world_is_judged() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    let base = unsafe { lfjs_memory_used(w.js) };
+    // Memories reserving nearly all the room and an ArrayBuffer past it, all let go when the script ends.
+    let (status, _) = eval_status(
+        &w,
+        "(() => { const ms = []; try { for (;;) ms.push(new WebAssembly.Memory({ initial: 1 })); } catch {} const b = new ArrayBuffer(8 << 20); return ms.length + b.byteLength; })()",
+    );
+    assert_eq!(status, LFJS_OK);
+    assert!(unsafe { lfjs_memory_used(w.js) } > 64 << 20, "{} > {}", unsafe { lfjs_memory_used(w.js) }, base);
+    // The next entry finds the world past its limit: a full collection, the FinalizationRegistry's tasks, and what was
+    // collected is given back; the entry runs, and the room is there again.
+    let (status, text) = eval_status(&w, "(() => { try { globalThis.again = new WebAssembly.Memory({ initial: 256 }); return 'made'; } catch (e) { return e.name; } })()");
+    assert_eq!((status, text.as_str()), (LFJS_OK, "made"));
+}
+
+#[cfg(feature = "v8")]
+#[test]
+fn webassembly_stays_within_the_worlds_memory_and_time() {
+    // A world of 64 MB: modules of at most 16 MB.
+    let w = World::new();
+    w.call("__lily_load", PAGE);
     let out = w.eval(&format!(
         "var errors = (f) => {{ try {{ f(); return 'none'; }} catch (e) {{ return e.name + ': ' + e.message; }} }};
          var grow = new WebAssembly.Instance(new WebAssembly.Module({})).exports;
-         var r = [grow.grow(100), grow.mem.buffer.byteLength === 101 * 65536, grow.grow(5000), grow.mem.buffer.byteLength === 101 * 65536];
+         var r = [grow.grow(50), grow.mem.buffer.byteLength === 51 * 65536, grow.grow(5000), grow.mem.buffer.byteLength === 51 * 65536];
          r.push(errors(() => new WebAssembly.Memory({{ initial: 2000 }})));
-         var m = new WebAssembly.Memory({{ initial: 1 }});
-         r.push(errors(() => m.grow(1100)));
-         var big = new WebAssembly.Memory({{ initial: 160 }});
          r.push(errors(() => new ArrayBuffer(100 << 20)));
          r.join('|')",
         js_bytes(GROW_MODULE)
@@ -556,15 +976,10 @@ fn webassembly_stays_within_the_worlds_memory_and_time() {
     assert_eq!(&r[..4], &["1", "true", "-1", "true"], "{out}");
     assert!(r[4].starts_with("RangeError: WebAssembly.Memory(): Out of memory"), "{}", r[4]);
     assert!(r[5].starts_with("RangeError:"), "{}", r[5]);
-    assert!(r[6].starts_with("RangeError:"), "{}", r[6]);
-    // The memories count in the world's memory.
-    let used_after = unsafe { lfjs_memory_used(w.js) };
-    // (the heap's garbage comes and goes: the memories' 17 MB, give or take what a collection took)
-    assert!(used_after >= (160 + 100) * 65536 + (1 << 20), "{used_before} -> {used_after}");
     // A module bigger than the world's bound (a quarter of 64 MB) is refused.
     let big = w.eval(
-        "var b = new Uint8Array(17 << 20); b.set([0, 97, 115, 109, 1, 0, 0, 0, 0, 0x80, 0x80, 0x80, 8, 1, 120]);
-         (() => { try { new WebAssembly.Module(b); return 'none'; } catch (e) { return e.name + ': ' + e.message; } })()",
+        "(() => { const b = new Uint8Array(17 << 20); b.set([0, 97, 115, 109, 1, 0, 0, 0, 0, 0x80, 0x80, 0x80, 8, 1, 120]);
+           try { new WebAssembly.Module(b); return 'none'; } catch (e) { return e.name + ': ' + e.message; } })()",
     );
     assert!(big.starts_with("CompileError: WebAssembly.Module(): the module is") && big.contains("over this world's bound"), "{big}");
     // An endless loop in WebAssembly is stopped by the budget; the world goes on.
@@ -573,43 +988,6 @@ fn webassembly_stays_within_the_worlds_memory_and_time() {
     let status = unsafe { lfjs_eval(w.js, code.as_ptr().cast(), code.len(), c"spin.js".as_ptr(), 0) };
     assert_eq!(status, LFJS_INTERRUPTED);
     assert_eq!(w.eval("1 + 1"), "2");
-}
-
-#[cfg(feature = "v8")]
-#[test]
-fn a_world_past_its_memory_is_stopped_not_killed() {
-    let w = World::with_memory(64 << 20);
-    unsafe { lfjs_set_budget(w.js, 20_000) };
-    w.call("__lily_load", PAGE);
-    // The JS heap: V8's heap limit stops the script instead of ending the process.
-    let code = "(() => { const a = []; for (;;) a.push(new Array(100000).fill(1.5)); })()";
-    let status = unsafe { lfjs_eval(w.js, code.as_ptr().cast(), code.len(), c"heap.js".as_ptr(), 0) };
-    assert_eq!(status, LFJS_INTERRUPTED);
-    assert!(w.error().contains("out of memory"), "{}", w.error());
-    assert_eq!(w.eval("1 + 1"), "2");
-    // Many ArrayBuffers kept: refused past the limit (a RangeError the script can catch).
-    let out = w.eval("(() => { const kept = []; try { for (let i = 0; i < 1000; i++) kept.push(new ArrayBuffer(1 << 20)); return 'none'; } catch (e) { return e.name + ' ' + kept.length; } })()");
-    assert!(out.starts_with("RangeError ") && out[11..].parse::<usize>().unwrap() < 64, "{out}");
-    assert_eq!(w.eval("1 + 1"), "2");
-    // WebAssembly memories grown by modules themselves past the limit: the script is stopped while it runs (checked every
-    // 20 ms) or, quicker than that, refused its next instance (no room left); either way it goes no further.
-    let code = format!(
-        "globalThis.kept = []; for (let i = 0; i < 64; i++) {{ const e = new WebAssembly.Instance(new WebAssembly.Module({})).exports; while (e.grow(64) !== -1); kept.push(e); }}",
-        js_bytes(GROW_MODULE)
-    );
-    let status = unsafe { lfjs_eval(w.js, code.as_ptr().cast(), code.len(), c"grow.js".as_ptr(), 0) };
-    assert!(
-        (status == LFJS_INTERRUPTED && w.error().contains("out of memory"))
-            || (status == LFJS_EXCEPTION && w.error().starts_with("RangeError: WebAssembly.Instance(): Out of memory")),
-        "{status} {}",
-        w.error()
-    );
-    let used = unsafe { lfjs_memory_used(w.js) };
-    assert!(used < 3 * (64 << 20), "{used}");
-    // Still over (the memories are kept): nothing runs any more (the host frees the world, as a browser closes a tab).
-    let status = unsafe { lfjs_eval(w.js, "1".as_ptr().cast(), 1, c"x.js".as_ptr(), 0) };
-    assert_eq!(status, LFJS_INTERRUPTED);
-    assert!(w.error().contains("out of memory"), "{}", w.error());
 }
 
 #[cfg(feature = "v8")]
@@ -638,7 +1016,20 @@ fn forged_modules_are_refused_and_nothing_leaves_the_realm_seeded() {
         }
         cases.push(js_bytes(&m));
     }
+    // Under the world's limit, compiled only (each module rewritten first): a module or a CompileError, as validate says.
     let out = w.eval(&format!(
+        "var kinds = {{}}; for (const b of [{}]) {{ let k; try {{ new WebAssembly.Module(b); k = 'module'; }} catch (e) {{ k = e.name; }}
+           if ((k === 'module') !== WebAssembly.validate(b)) k = 'disagreement'; kinds[k] = (kinds[k] || 0) + 1; }}
+         Object.keys(kinds).sort().join(',')",
+        cases.join(",")
+    ));
+    for kind in out.split(',') {
+        assert!(["CompileError", "module"].contains(&kind), "{out}");
+    }
+    // Without a limit, instantiated too: an instance, or an error of the JS API's kinds.
+    let free = World::with_memory(0);
+    free.call("__lily_load", PAGE);
+    let out = free.eval(&format!(
         "var kinds = {{}}; for (const b of [{}]) {{ let k; try {{ const m = new WebAssembly.Module(b); try {{ new WebAssembly.Instance(m, {{}}); k = 'instance'; }} catch (e) {{ k = e.name; }} }} catch (e) {{ k = e.name; }} kinds[k] = (kinds[k] || 0) + 1; }}
          Object.keys(kinds).sort().join(',')",
         cases.join(",")

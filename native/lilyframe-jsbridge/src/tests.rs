@@ -1250,7 +1250,8 @@ fn a_worker_and_an_iframe_get_the_systems_randomness() {
 /// is now (QuickJS's internal length is not kept up to date on a resize), its quota on that length.
 #[test]
 fn a_view_of_a_resizable_buffer_is_filled_over_its_length_as_it_is_now() {
-    let w = World::new();
+    // (V8 makes no resizable buffer in a world with a memory limit: it would reserve it outside the world's allocator)
+    let w = if cfg!(feature = "v8") { World::with_memory(0) } else { World::new() };
     w.call("__lily_load", PAGE);
     let r = w.eval(
         "const out = [];

@@ -51,9 +51,14 @@ pub fn base64(data: &[u8]) -> String {
 
 /// The file `encode` made (or its error), in base64 when asked: what `__dom.image` gives back.
 pub fn run(kind: u32, rgba: &[u8], width: u32, height: u32, quality: f64, in_base64: bool) -> Result<Vec<u8>, String> {
+    run_capped(kind, rgba, width, height, quality, in_base64, MAX_DATA_URL)
+}
+
+/// `run` with the longest data: URL given (a string longer than either engine makes: V8's are at most 2^29 - 24
+/// characters).
+fn run_capped(kind: u32, rgba: &[u8], width: u32, height: u32, quality: f64, in_base64: bool, max_data_url: usize) -> Result<Vec<u8>, String> {
     let file = encode(kind, rgba, width, height, quality)?;
-    // (a string longer than either engine makes: V8's are at most 2^29 - 24 characters)
-    if in_base64 && file.len().div_ceil(3) * 4 > MAX_DATA_URL {
+    if in_base64 && file.len().div_ceil(3) * 4 > max_data_url {
         return Err("IndexSizeError:The image is too large for a data: URL.".into());
     }
     Ok(if in_base64 { base64(&file).into_bytes() } else { file })
@@ -224,6 +229,14 @@ mod tests {
         assert!(encode(PNG, &[], 32000, 32000, 0.0).unwrap_err().starts_with("IndexSizeError:"));
         assert!(encode(PNG, &[0; 15], 2, 2, 0.0).unwrap_err().starts_with("InvalidStateError:"));
         assert!(encode(JPEG, &[0; 17], 2, 2, 0.5).unwrap_err().starts_with("InvalidStateError:"));
+        // A data: URL past its bound is refused (the bytes of a blob are not); the bound is 500,000,000 characters.
+        let px = vec![7u8; 16 * 16 * 4];
+        let file = encode(PNG, &px, 16, 16, 0.0).unwrap();
+        let url = file.len().div_ceil(3) * 4;
+        assert!(run_capped(PNG, &px, 16, 16, 0.0, true, url - 1).unwrap_err().starts_with("IndexSizeError:"));
+        assert_eq!(run_capped(PNG, &px, 16, 16, 0.0, true, url).unwrap().len(), url);
+        assert_eq!(run_capped(PNG, &px, 16, 16, 0.0, false, 1).unwrap(), file);
+        assert_eq!(MAX_DATA_URL, 500_000_000);
         assert_eq!(base64(b"abcde"), "YWJjZGU=");
         assert_eq!(base64(b""), "");
     }

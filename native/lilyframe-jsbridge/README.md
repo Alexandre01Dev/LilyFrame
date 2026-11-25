@@ -141,15 +141,28 @@ reads and changes the module's bytes first):
   status ok, body unused, as the JS API asks; a `Module` passes to a worker or `structuredClone` (the same compiled
   code, a Module of the receiving realm). `compile` and `instantiate` compile in the call (V8 compiles lazily: about
   1.3 ms for vscode-oniguruma's 456 KB), so the entry's time budget covers it and nothing waits on V8's threads.
-- The world's limits (`LFJS_MEMORY_MB`; 0 lifts them, as VsCompiled's launcher does): a module of more than
-  `LFJS_WASM_MODULE_MB` (64 MB by default) or a quarter of the world's memory is a `CompileError`; every memory a
-  module defines gets a maximum within the world's limit (a module whose memory limits this reader does not know is
-  refused, never passed on unclamped); every memory counts in the world's memory (V8 counts none of them): one a script
-  makes or a module exports at its size, one a module keeps to itself at its maximum. Making a memory or an instance,
-  or growing a memory from script, without room is a `RangeError`; what modules grow themselves is checked every 20 ms
-  while a script runs: over the limit, the script is stopped (`LFJS_INTERRUPTED`, "out of memory"), and a world over
-  its limit runs nothing more until the host frees it. The same holds for the JS heap (V8's heap limit stops the script
-  instead of ending the process) and ArrayBuffers (an allocator of the world's refuses one past the limit).
+- The world's limits (`LFJS_MEMORY_MB`; 0 lifts them, as VsCompiled's launcher does), after the audit of 2026-11-25:
+  - a module of more than `LFJS_WASM_MODULE_MB` (64 MB by default) or a quarter of the world's memory is a
+    `CompileError`; a module counts for three times its bytes while it lives (its bytes, code and metadata);
+  - every memory is reserved at its maximum (V8 commits pages only as it grows, but nothing outside a module sees it
+    grow): what it declares, brought within half of what the world has left and within its initial size doubled or a
+    sixteenth of the limit more, whichever is more (src/wasm.rs rewrites a module's memories so; a module whose memory
+    limits this reader does not know is refused, never passed on unclamped). A memory a script makes, an instance (its
+    module's memories) or a module that does not fit is a `RangeError`; a module compiled when there was more room is
+    made again within the room left when it is instantiated. Growing never passes a reservation;
+  - in a world with a limit, a resizable `ArrayBuffer` or growable `SharedArrayBuffer` (which V8 reserves outside the
+    world's allocator) is not made, by any way to its constructor; JSPI (`WebAssembly.Suspending`, `promising`), whose
+    suspended stacks lie outside every count, is not there at all;
+  - the JS heap (V8's heap limit: reaching it stops the script, never the process, even for one allocation bigger than
+    the heap), the ArrayBuffers (an allocator of the world's) and the reservations are counted together
+    (`lfjs_memory_used`); over the limit, checked every 20 ms while a script runs (after a collection) and before each
+    entry (after a collection and the tasks it posted, which give back what was collected), the script is stopped and
+    the world finished: every later entry answers `LFJS_INTERRUPTED`, "out of memory", and the host frees the world
+    (FrogLight and the C# host do so at once), its memory then back.
+  - Everything in `src/wasm.js` runs on functions taken before the page's first script, and the counting is native: a
+    page that replaces a built-in (`WeakMap`, `Reflect`, `@@toStringTag`...) changes nothing of it; a memory
+    descriptor is read once.
 - An endless loop in WebAssembly is stopped by the entry's time budget like any script; a module reaches nothing but
-  its imports; the bridge's natives are reachable from `src/wasm.js` alone.
+  its imports; the bridge's natives are reachable from `src/wasm.js` alone. A module's validation is not interrupted
+  (at most a few hundred ms for the largest module allowed).
 - `LFJS_TRACE_WASM=1` prints each compilation and instantiation with its time and its exported memories.
