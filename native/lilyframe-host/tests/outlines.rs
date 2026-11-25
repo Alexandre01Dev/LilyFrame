@@ -115,3 +115,54 @@ fn an_outline_scrolls_with_its_box_and_is_clipped_by_its_ancestor() {
         assert!(r.w <= 200.0 && r.h <= 100.0, "{r:?}");
     }
 }
+
+#[test]
+fn a_dotted_or_dashed_outline_far_out_draws_a_bounded_number_of_rectangles() {
+    // Security audit E1 (2026-11-25): a dotted outline offset by 1e6 px drew 4 million rectangles a frame (227 ms), 1e8
+    // would have drawn 400 million. Its dashes are drawn where they reach the window; transformed, at most 8,192 a side.
+    for (style, offset, transform) in [
+        ("dotted", "100000px", "none"),
+        ("dotted", "1000000px", "none"),
+        ("dashed", "100000000px", "none"),
+        ("dotted", "1000000000px", "none"),
+        ("dotted", "1e12px", "none"),
+        ("dashed", "1000000px", "rotate(1deg)"),
+        ("dotted", "100000000px", "scale(0.5)"),
+    ] {
+        let page = format!(
+            r#"<!doctype html><html><body style="margin: 50px">
+<div style="outline: 1px {style} rgb(0, 0, 255); outline-offset: {offset}; transform: {transform}; width: 100px; height: 50px"></div>
+<div style="outline: 1px {style} rgb(0, 0, 255); outline-offset: 10px; width: 100px; height: 50px; margin-top: 40px"></div>
+</body></html>"#
+        );
+        let Some(mut view) = open(&page, "far") else { return };
+        let started = std::time::Instant::now();
+        let list = draw(&mut view);
+        let took = started.elapsed();
+        let blue = indices(&list, BLUE).len();
+        // The near outline's dashes (about 80) or dots (about 200) always; the far one's few, or 4 sides of at most 8,192.
+        assert!(blue >= 50, "{style} {offset} {transform}: {blue}");
+        assert!(list.items.len() < 50_000, "{style} {offset} {transform}: {} rectangles", list.items.len());
+        assert!(took.as_millis() < 500, "{style} {offset} {transform}: {took:?}");
+        eprintln!("{style} {offset} {transform}: {} rectangles, {blue} blue, {took:?}", list.items.len());
+    }
+}
+
+#[test]
+fn a_dotted_border_on_a_box_taller_than_the_window_draws_what_shows() {
+    // The same amplification on a border (the core bounds a box to 1e9 px): a 1px dotted side 1e8 px tall is 50 million
+    // dots, of which the window shows 300 or so.
+    const PAGE: &str = r#"<!doctype html><html><body style="margin: 0">
+<div style="border-left: 1px dotted rgb(0, 0, 255); border-top: 1px dotted rgb(0, 0, 255); height: 100000000px; width: 300px"></div>
+</body></html>"#;
+    let Some(mut view) = open(PAGE, "tall") else { return };
+    let started = std::time::Instant::now();
+    let list = draw(&mut view);
+    let took = started.elapsed();
+    let blue = indices(&list, BLUE);
+    assert!(blue.len() > 300 && blue.len() < 1_000, "{} dots", blue.len());
+    // The top's dots from x 0, one in two pixels, as the whole pattern has them.
+    let top: Vec<f32> = blue.iter().map(|&k| list.items[k].rect).filter(|r| r.y == 0.0 && r.h == 1.0 && r.w == 1.0).map(|r| r.x).collect();
+    assert!(top.len() >= 100 && top.iter().all(|x| x.fract() == 0.0), "{top:?}");
+    assert!(took.as_millis() < 500, "{took:?}");
+}

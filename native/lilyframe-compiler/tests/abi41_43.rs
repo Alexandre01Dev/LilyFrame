@@ -231,6 +231,22 @@ fn an_outline_sets_the_paint_flag_of_its_box() {
     assert_eq!(text(&p, "a").style.paint_flags, UiPaintFlags::None);
 }
 
+#[test]
+fn an_outlines_offset_and_width_stay_within_the_cores_coordinates() {
+    // Security audit E1: an offset of 1e8 px made a ring of 400 million dots; both are bounded to LF_UI_MAX_COORDINATE.
+    let p = page(
+        "#a { outline: 1px dotted red; outline-offset: 1000000000000px } #b { outline: 1e12px dashed red; outline-offset: -1e12px }
+         #c { outline: 2px dotted red; outline-offset: 100000px } #d { outline: 1px dotted red; outline-offset: 1e400px }",
+        "<div id=a>a</div><div id=b>b</div><div id=c>c</div><div id=d>d</div>",
+    );
+    let outline = |id: &str| node(&p, id).outline.as_ref().map(|o| (o.width, o.offset));
+    assert_eq!(outline("a"), Some((1.0, 1e9)));
+    assert_eq!(outline("b"), Some((1e9, -1e9)));
+    assert_eq!(outline("c"), Some((2.0, 1e5)));
+    // An offset out of any double is refused: none.
+    assert_eq!(outline("d"), Some((1.0, 0.0)));
+}
+
 const STATES: &str = "#x:hover { outline: 2px solid blue; width: calc(50% - 4px); word-break: break-all; transform: scale(1) }
     #y:focus { outline: auto } #z:hover { unicode-bidi: bidi-override; overflow-wrap: anywhere }
     @media (max-width: 600px) { #x { margin: 0 calc(10% + 2px) } #z { unicode-bidi: isolate } #w { word-wrap: break-word } }";

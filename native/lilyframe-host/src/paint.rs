@@ -6,8 +6,16 @@ use crate::draw::{DrawList, Rect, round};
 use crate::page::{BorderLine, BorderSide, BorderSides};
 use crate::style::Style;
 
+/// The most dashes or dots one side draws (security audit E1 of the hosts at ABI 41/43, 2026-11-25: a dotted outline
+/// offset by 1e6 px drew 4 million rectangles a frame, a dotted border on a box 1e9 px tall would draw 500 million).
+/// Clipped to the view, a side draws a window's length of them; only a transformed one (drawn whole) can reach this:
+/// its pattern is then widened so that this many cover what is drawn.
+pub const MAX_DASHES_PER_SIDE: i64 = 8192;
+
 /// A border of `sides` on the border box `rect`, widths top, right, bottom, left; sides meet on the corners' diagonals.
-pub fn border_sides(list: &mut DrawList, rect: Rect, widths: [f32; 4], sides: &BorderSides) {
+/// Dashes and dots are drawn where they reach `view` (the window and its margin, in the list's coordinates), all of
+/// them when it is None (inside a transformation), at most [`MAX_DASHES_PER_SIDE`] a side.
+pub fn border_sides(list: &mut DrawList, rect: Rect, widths: [f32; 4], sides: &BorderSides, view: Option<Rect>) {
     let mut outer = [0f32; 4];
     let mut inner_from = [0f32; 4];
     let mut outer_color = [0u32; 4];
@@ -42,7 +50,7 @@ pub fn border_sides(list: &mut DrawList, rect: Rect, widths: [f32; 4], sides: &B
             2 => Rect::new(rect.x, rect.y + rect.h - w, rect.w, w),
             _ => Rect::new(rect.x, rect.y, w, rect.h),
         };
-        dashes(list, band, i == 0 || i == 2, w, sides[i].line == BorderLine::Dotted, sides[i].rgba);
+        dashes(list, band, i == 0 || i == 2, w, sides[i].line == BorderLine::Dotted, sides[i].rgba, view);
     }
 }
 
@@ -94,7 +102,9 @@ fn rows(
 }
 
 /// Chromium's dashes (3 widths long, a gap of 2; 2 and 1 from 3 px) or dots, spread to start and end on a whole one.
-fn dashes(list: &mut DrawList, band: Rect, horizontal: bool, width: f32, dotted: bool, color: u32) {
+/// Those that reach `view` drawn (all with None), each where it is in the whole pattern; at most
+/// [`MAX_DASHES_PER_SIDE`], past which the pattern is stretched over the part drawn.
+fn dashes(list: &mut DrawList, band: Rect, horizontal: bool, width: f32, dotted: bool, color: u32, view: Option<Rect>) {
     let length = if horizontal { band.w } else { band.h };
     let dash = if dotted { width } else { width * if width >= 3.0 { 2.0 } else { 3.0 } };
     let gap = if dotted { width } else { width * if width >= 3.0 { 1.0 } else { 2.0 } };
@@ -108,9 +118,40 @@ fn dashes(list: &mut DrawList, band: Rect, horizontal: bool, width: f32, dotted:
         gap_of(fewer + 1)
     };
     let count = (round((length + best) / (dash + best)) as i32).max(1);
-    for k in 0..count {
-        let at = k as f32 * (dash + best);
-        let size = dash.min(length - at);
+    let step = dash + best;
+    // A width out of any float (a hostile bundle's): nothing to space them by.
+    if !(dash > 0.0 && step.is_finite()) {
+        return;
+    }
+    // The dashes to draw: from the one that ends in the view to the one that starts in it.
+    let (mut first, mut last) = (0i64, count as i64 - 1);
+    if let Some(v) = view {
+        let (start, across, thick, v_start, v_end, v_across, v_thick) =
+            if horizontal { (band.x, band.y, band.h, v.x, v.x + v.w, v.y, v.h) } else { (band.y, band.x, band.w, v.y, v.y + v.h, v.x, v.w) };
+        if across + thick < v_across || across > v_across + v_thick {
+            return;
+        }
+        let (start, step) = (start as f64, step as f64);
+        first = first.max(((v_start as f64 - start - dash as f64) / step).floor() as i64);
+        last = last.min(((v_end as f64 - start) / step).ceil() as i64);
+    }
+    let n = last - first + 1;
+    if n <= 0 {
+        return;
+    }
+    // Too many still (a transformed side, drawn whole): MAX_DASHES_PER_SIDE of them, longer and further apart.
+    let widen = (n > MAX_DASHES_PER_SIDE).then(|| n as f64 / MAX_DASHES_PER_SIDE as f64);
+    for j in 0..n.min(MAX_DASHES_PER_SIDE) {
+        let (at, size) = match widen {
+            None => {
+                let at = (first + j) as f32 * step;
+                (at, dash.min(length - at))
+            }
+            Some(f) => {
+                let at = first as f64 * step as f64 + j as f64 * step as f64 * f;
+                (at as f32, (dash as f64 * f).min(length as f64 - at) as f32)
+            }
+        };
         if size <= 0.0 {
             break;
         }
@@ -254,6 +295,48 @@ mod tests {
         assert_eq!(image_position("center", area, 100.0, 100.0), (50.0, 0.0));
         assert_eq!(image_position("right bottom", area, 100.0, 50.0), (100.0, 50.0));
         assert_eq!(image_position("top", area, 100.0, 50.0), (50.0, 0.0));
+    }
+
+    fn dots(view: Option<Rect>, band: Rect, horizontal: bool, width: f32, dotted: bool) -> Vec<Rect> {
+        let mut list = DrawList::new();
+        dashes(&mut list, band, horizontal, width, dotted, 0x0000FFFF, view);
+        list.items.iter().map(|i| i.rect).collect()
+    }
+
+    #[test]
+    fn dashes_in_view_are_where_the_whole_pattern_puts_them() {
+        for (dotted, width) in [(true, 1.0), (true, 4.0), (false, 1.0), (false, 3.0)] {
+            let band = Rect::new(10.0, 20.0, 1000.0, width);
+            let all = dots(None, band, true, width, dotted);
+            assert_eq!(dots(Some(Rect::new(-500.0, -500.0, 3000.0, 3000.0)), band, true, width, dotted), all);
+            // A view over part of the band: its dashes, as the whole pattern has them.
+            let some = dots(Some(Rect::new(300.0, 0.0, 200.0, 100.0)), band, true, width, dotted);
+            assert!(!some.is_empty() && some.len() < all.len(), "{dotted} {width}: {} of {}", some.len(), all.len());
+            // (A dash on either side of it may be drawn too: the range is rounded outwards.)
+            assert!(some.iter().all(|r| all.contains(r) && r.x + r.w >= 300.0 - 20.0 && r.x <= 500.0 + 20.0));
+            // Beside the band, or past its end: none.
+            assert!(dots(Some(Rect::new(0.0, 200.0, 2000.0, 100.0)), band, true, width, dotted).is_empty());
+            assert!(dots(Some(Rect::new(2000.0, 0.0, 100.0, 100.0)), band, true, width, dotted).is_empty());
+            // Upright, the same.
+            let upright = Rect::new(20.0, 10.0, width, 1000.0);
+            assert_eq!(dots(None, upright, false, width, dotted).len(), all.len());
+        }
+    }
+
+    #[test]
+    fn a_side_draws_a_bounded_number_of_dashes_however_long() {
+        // Security audit E1: a side 2e6, 2e8 or 2e9 px long.
+        for length in [2e6f32, 2e8, 2e9] {
+            let band = Rect::new(-length / 2.0, 0.0, length, 1.0);
+            let shown = dots(Some(Rect::new(-128.0, -128.0, 1056.0, 856.0)), band, true, 1.0, true);
+            assert!(shown.len() <= 600, "{length}: {}", shown.len());
+            let whole = dots(None, band, true, 1.0, true);
+            assert!(whole.len() as i64 <= MAX_DASHES_PER_SIDE, "{length}: {}", whole.len());
+            assert!(whole.iter().all(|r| r.x.is_finite() && r.w > 0.0));
+        }
+        // A width no float can space them by: nothing, no panic.
+        assert!(dots(None, Rect::new(0.0, 0.0, 100.0, 1.0), true, f32::NAN, true).is_empty());
+        assert!(dots(None, Rect::new(0.0, 0.0, f32::INFINITY, 1.0), true, 1.0, false).len() as i64 <= MAX_DASHES_PER_SIDE);
     }
 
     #[test]
