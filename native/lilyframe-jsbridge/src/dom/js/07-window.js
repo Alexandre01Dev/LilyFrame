@@ -2011,6 +2011,9 @@
       // Invisible characters (zero width space, word joiner, invisible operators, BOM, soft hyphen...); the joiners
       // U+200C and U+200D stay (Persian words, emoji sequences).
       if (cp === 0x200B || (cp >= 0x2060 && cp <= 0x2064) || cp === 0xFEFF || cp === 0x180E || cp === 0x00AD) continue;
+      // Hangul fillers (blank letters), variation selectors, tag characters.
+      if (cp === 0x115F || cp === 0x1160 || cp === 0x3164 || cp === 0xFFA0) continue;
+      if ((cp >= 0xFE00 && cp <= 0xFE0F) || (cp >= 0xE0100 && cp <= 0xE01EF) || (cp >= 0xE0000 && cp <= 0xE007F)) continue;
       if (cp < 0x20 || (cp >= 0x7F && cp <= 0x9F) || c.trim() === '') {
         space = count > 0;
         continue;
