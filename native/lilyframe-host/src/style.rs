@@ -71,7 +71,8 @@ const FIELD_RANGES: [&[(usize, usize)]; 32] = [
     &[(32, 36), (560, 568)],
     &[(36, 40)],
     &[(40, 44)],
-    &[(44, 48)],
+    // RGBA: the background, and the paint flags (document ABI 43, the outline).
+    &[(44, 48), (684, 688)],
     &[(48, 56)],
     &[(56, 64)],
     &[(64, 72)],
@@ -337,10 +338,9 @@ impl Style {
         }
     }
 
-    /// Whether it is transformed (neither all zero nor the identity).
+    /// Whether it is transformed: not all zero (document ABI 43: the identity is a transformation too).
     pub fn transformed(&self) -> bool {
-        let t = self.transform();
-        t != [0.0; 10] && t != [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        self.transform() != [0.0; 10]
     }
 
     /// What decides where its box is painted, of the Position field: that field's members but the transformation's
@@ -495,9 +495,9 @@ mod tests {
                 }
             }
         }
-        // Only the reserved word is under no field: 684..688.
+        // Every byte is under one field (document ABI 43 gave the reserved word at 684 to RGBA).
         let free: Vec<usize> = (0..STYLE_SIZE).filter(|&i| owner[i] == 0).collect();
-        assert_eq!(free, vec![684, 685, 686, 687]);
+        assert_eq!(free, Vec::<usize>::new());
     }
 
     #[test]
