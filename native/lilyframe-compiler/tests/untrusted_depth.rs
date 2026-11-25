@@ -239,3 +239,147 @@ fn random_nested_markup_compiles_on_a_small_stack() {
         assert!(took < Duration::from_secs(60), "seed {seed}: {took:?}");
     }
 }
+
+/// The width of `#a`, styled `width: 50px; width: {value}`: 50 px when the value is dropped.
+fn width_of(value: &str) -> lilyframe_compiler::ui::UiLength {
+    let p = compiled(format!(r#"<!DOCTYPE html><body><div id="a" style="width: 50px; width: {value}">x</div>"#));
+    let a = p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("a")).expect("#a");
+    a.style.width
+}
+
+#[test]
+fn nested_math_stops_at_blinks_depth_and_drops_the_declaration() {
+    use lilyframe_compiler::ui::UiLength;
+    // Each case as Edge 158 reads it (Blink's kMaxExpressionDepth, 100): the outer function 1, each level inside one
+    // more; a chain one more for each operation Blink keeps as one.
+    let max = lilyframe_compiler::values::MAX_MATH_DEPTH;
+    assert_eq!(max, 100);
+    on_small_stack(move || {
+        let nest = |open: &str, inner: &str, close: &str, n: usize| format!("{}{inner}{}", open.repeat(n), close.repeat(n));
+        let joined = |term: &str, k: usize| format!("calc({})", vec![term; k].join(" + "));
+        // calc( and 99 parentheses: 100 levels, read; 100 parentheses are not.
+        assert_eq!(width_of(&format!("calc({})", nest("(", "10px", ")", max - 1))), UiLength::Points(10.0));
+        assert_eq!(width_of(&format!("calc({})", nest("(", "10px", ")", max))), UiLength::Points(50.0));
+        // 100 nested calc(), min(), clamp(): read; 101 not.
+        for (open, close) in [("calc(", ")"), ("min(", ")"), ("clamp(1px, ", ", 50px)")] {
+            assert_eq!(width_of(&nest(open, "10px", close, max)), UiLength::Points(10.0), "{open}");
+            assert_eq!(width_of(&nest(open, "10px", close, max + 1)), UiLength::Points(50.0), "{open}");
+        }
+        // calc( then min(: 99 read, 100 not.
+        assert_eq!(width_of(&format!("calc({})", nest("min(", "10px", ")", max - 1))), UiLength::Points(10.0));
+        assert_eq!(width_of(&format!("calc({})", nest("min(", "10px", ")", max))), UiLength::Points(50.0));
+        // A chain of operations Blink keeps: pixels and percentages that cancel (99 terms read, 100 not), percentages
+        // from max() (a comparison of percentages is not simplified), 0px and percentages.
+        let cancelling = |k: usize| format!("calc(1px{}{})", " + 1% - 1%".repeat((k - 1) / 2), if k % 2 == 0 { " + 1%" } else { "" });
+        assert_eq!(width_of(&cancelling(99)), UiLength::Points(1.0));
+        assert_eq!(width_of(&cancelling(100)), UiLength::Points(50.0));
+        assert_eq!(width_of(&joined("max(1%, 2%)", 99)), UiLength::Percent(198.0));
+        assert_eq!(width_of(&joined("max(1%, 2%)", 100)), UiLength::Points(50.0));
+        let zero = |k: usize| format!("calc({})", (0..k).map(|i| if i % 2 == 1 { "1%" } else { "0px" }).collect::<Vec<_>>().join(" + "));
+        assert_eq!(width_of(&zero(99)), UiLength::Percent(49.0));
+        assert_eq!(width_of(&zero(100)), UiLength::Points(50.0));
+        // Chains Blink simplifies have no bound: pixels, percentages, min() of pixels, parentheses, products of numbers.
+        assert_eq!(width_of(&joined("1px", 102)), UiLength::Points(102.0));
+        assert_eq!(width_of(&joined("1%", 101)), UiLength::Percent(101.0));
+        assert_eq!(width_of(&joined("min(1px, 2px)", 101)), UiLength::Points(101.0));
+        assert_eq!(width_of(&joined("(1px)", 101)), UiLength::Points(101.0));
+        assert_eq!(width_of(&format!("calc(1px{})", " * 1".repeat(101))), UiLength::Points(1.0));
+        // Ten thousand and a million levels: dropped, on a stack of 1 MiB.
+        for n in [10_000, 1_000_000] {
+            let t = Instant::now();
+            assert_eq!(width_of(&format!("calc({})", nest("(", "10px", ")", n))), UiLength::Points(50.0), "{n}");
+            assert_eq!(width_of(&nest("calc(", "10px", ")", n)), UiLength::Points(50.0), "{n}");
+            assert!(t.elapsed() < Duration::from_secs(30), "{n}: {:?}", t.elapsed());
+        }
+    });
+}
+
+#[test]
+fn deep_parentheses_in_any_property_compile_on_a_small_stack() {
+    // Every property that reads math or functions, a value 100,000 deep (and a million in margins and widths), on a
+    // thread of 1 MiB: dropped or read, never an overflow (the audit's C1 asks for the other recursive readers too).
+    on_small_stack(|| {
+        let deep = |open: &str, close: &str, n: usize| format!("{}10px{}", open.repeat(n), close.repeat(n));
+        let mut values = Vec::new();
+        for (open, close) in [("calc(", ")"), ("(", ")"), ("min(", ")"), ("max(1px, ", ")"), ("var(--x, ", ")")] {
+            values.push(deep(open, close, 100_000));
+        }
+        let t = Instant::now();
+        for value in &values {
+            for property in [
+                "width", "margin", "padding", "inset", "top", "gap", "flex", "flex-basis", "font-size", "line-height", "letter-spacing",
+                "border-radius", "border-width", "outline-offset", "transform", "translate", "filter", "box-shadow", "text-shadow",
+                "background-position", "background-size", "grid-template-columns", "opacity", "z-index", "color", "background",
+            ] {
+                let wrapped = match property {
+                    "transform" => format!("translate({value})"),
+                    "filter" => format!("blur({value})"),
+                    "color" => format!("rgb({value}, 0, 0)"),
+                    "background" => format!("linear-gradient(red {value}, blue)"),
+                    "grid-template-columns" => format!("repeat(2, minmax({value}, 1fr))"),
+                    _ => value.clone(),
+                };
+                compiled(format!(r#"<!DOCTYPE html><style>#a {{ {property}: {wrapped} }}</style><body><div id="a">x</div>"#));
+            }
+        }
+        // Values that nest themselves: colours of colours, repeat() of repeat(), shadows; conditions of conditions.
+        let n = 100_000;
+        for (property, value) in [
+            ("color", format!("{}red{}", "color-mix(in srgb, ".repeat(n), ", blue)".repeat(n))),
+            ("color", format!("{}red{}", "rgb(from ".repeat(n), " r g b)".repeat(n))),
+            ("color", format!("{}red{}", "light-dark(".repeat(n), ", blue)".repeat(n))),
+            ("background-image", format!("linear-gradient({}red{}, blue)", "color-mix(in srgb, ".repeat(n), ", blue)".repeat(n))),
+            ("grid-template-columns", format!("{}10px{}", "repeat(2, ".repeat(n), ")".repeat(n))),
+            ("filter", format!("{}red{}", "drop-shadow(1px 1px ".repeat(n), ")".repeat(n))),
+            ("transform", format!("{}1px{}", "translate(".repeat(n), ")".repeat(n))),
+        ] {
+            compiled(format!(r#"<!DOCTYPE html><style>#a {{ {property}: {value} }}</style><body><div id="a">x</div>"#));
+        }
+        for rule in ["@media", "@supports", "@container"] {
+            let condition = format!("{}(width > 1px){}", "(".repeat(n), ")".repeat(n));
+            let condition = if rule == "@supports" { condition.replace("width > 1px", "display: flex") } else { condition };
+            compiled(format!(r#"<!DOCTYPE html><style>{rule} {condition} {{ #a {{ color: red }} }} {rule} {}x{} {{ #a {{ color: red }} }}</style><body><div id="a">x</div>"#, "not (".repeat(n), ")".repeat(n)));
+        }
+        for property in ["width", "margin"] {
+            compiled(format!(r#"<!DOCTYPE html><body><div style="{property}: {}">x</div>"#, deep("calc(", ")", 1_000_000)));
+        }
+        assert!(t.elapsed() < Duration::from_secs(120), "{:?}", t.elapsed());
+    });
+}
+
+#[test]
+fn nested_colours_and_conditions_stop_at_their_depth() {
+    use lilyframe_compiler::css_color::{try_parse, MAX_COLOR_DEPTH};
+    use lilyframe_compiler::ui::UiLength;
+    let max = MAX_COLOR_DEPTH;
+    let conditions = lilyframe_compiler::cascade::MAX_CONDITION_DEPTH;
+    assert_eq!((max, conditions), (100, 64));
+    on_small_stack(move || {
+        let named = |s: &str| if s == "red" { Some(0xFF0000FF) } else if s == "blue" { Some(0x0000FFFF) } else { None };
+        let around = |open: &str, inner: &str, close: &str, n: usize| format!("{}{inner}{}", open.repeat(n), close.repeat(n));
+        // A colour inside 99 others is read, inside 100 it is not: color-mix() and the relative syntax's origin.
+        for (open, close) in [("color-mix(in srgb, ", ", blue)"), ("rgb(from ", " r g b)")] {
+            assert!(try_parse(&around(open, "red", close, max - 1), &named).is_some(), "{open}");
+            assert!(try_parse(&around(open, "red", close, max), &named).is_none(), "{open}");
+        }
+        // The deepest a colour can nest its parentheses is read: 99 colours round an rgb() whose channel's math is 100 deep.
+        let deepest = |math: usize| {
+            around("color-mix(in srgb, ", &format!("rgb(calc({}) 0 0)", around("(", "255", ")", math - 1)), ", red)", max - 1)
+        };
+        assert!(try_parse(&deepest(100), &named).is_some());
+        assert!(try_parse(&deepest(101), &named).is_none());
+        // Conditions: 64 parentheses read, 65 not; and a too deep one is false whatever `not` stands before it.
+        let supports = |n: usize| lilyframe_compiler::cascade::supports(&around("(", "display: flex", ")", n));
+        assert!(supports(conditions));
+        assert!(!supports(conditions + 1));
+        assert!(!lilyframe_compiler::cascade::supports(&format!("not {}", around("(", "display: nonsense", ")", conditions + 1))));
+        let media = |query: String| {
+            let p = compiled(format!(r#"<!DOCTYPE html><style>#a {{ width: 50px }} @media {query} {{ #a {{ width: 10px }} }}</style><body><div id="a">x</div>"#));
+            p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("a")).expect("#a").style.width
+        };
+        assert_eq!(media(around("(", "min-width: 1px", ")", conditions)), UiLength::Points(10.0));
+        assert_eq!(media(around("(", "min-width: 1px", ")", conditions + 1)), UiLength::Points(50.0));
+        assert_eq!(media(format!("not all and {}", around("(", "max-width: 1px", ")", conditions + 1))), UiLength::Points(50.0));
+        assert_eq!(media(format!("not all and {}", around("(", "max-width: 1px", ")", conditions))), UiLength::Points(10.0));
+    });
+}

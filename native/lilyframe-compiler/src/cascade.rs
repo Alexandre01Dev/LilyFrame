@@ -835,7 +835,7 @@ impl Cascade {
 
     fn query(&self, query: &str) -> Option<bool> {
         if query.starts_with('(') || query.starts_with("not (") || query.starts_with("not(") {
-            return self.condition(query);
+            return self.condition(query, 0).unwrap_or(Some(false));
         }
         if let Some((not, ty, end)) = media_type(query) {
             let type_matches = Some(matches!(ty, "all" | "screen"));
@@ -845,7 +845,8 @@ impl Cascade {
                 if !rest.starts_with("and") {
                     return Some(false);
                 }
-                condition = self.condition(rest[3..].trim());
+                let Ok(read) = self.condition(rest[3..].trim(), 0) else { return Some(false) };
+                condition = read;
             }
             let both = if type_matches == Some(false) || condition == Some(false) {
                 Some(false)
@@ -856,13 +857,17 @@ impl Cascade {
             };
             return if not { both.map(|b| !b) } else { both };
         }
-        self.condition(query)
+        self.condition(query, 0).unwrap_or(Some(false))
     }
 
-    fn condition(&self, text: &str) -> Option<bool> {
+    /// A media condition `nesting` conditions inside the query's; `TooDeep` past `MAX_CONDITION_DEPTH`.
+    fn condition(&self, text: &str, nesting: usize) -> Result<Option<bool>, TooDeep> {
+        if nesting >= MAX_CONDITION_DEPTH {
+            return Err(TooDeep);
+        }
         let text = text.trim();
         if text.starts_with("not ") || text.starts_with("not(") {
-            return self.condition(&text[3..]).map(|b| !b);
+            return Ok(self.condition(&text[3..], nesting + 1)?.map(|b| !b));
         }
         let b = text.as_bytes();
         let mut parts: Vec<&str> = Vec::new();
@@ -885,7 +890,7 @@ impl Cascade {
                     i += word.len();
                     continue;
                 }
-                return Some(false);
+                return Ok(Some(false));
             }
             let mut depth = 0;
             let start = i;
@@ -905,13 +910,13 @@ impl Cascade {
         }
         let distinct: HashSet<&str> = joins.iter().copied().collect();
         if parts.is_empty() || distinct.len() > 1 {
-            return Some(false);
+            return Ok(Some(false));
         }
         let is_or = joins.first() == Some(&"or");
         let mut result = Some(!is_or);
         for part in parts {
             let inner = part.trim();
-            let value = if inner.starts_with('(') || inner.starts_with("not") { self.condition(inner) } else { self.feature(inner) };
+            let value = if inner.starts_with('(') || inner.starts_with("not") { self.condition(inner, nesting + 1)? } else { self.feature(inner) };
             result = if is_or {
                 if result == Some(true) || value == Some(true) {
                     Some(true)
@@ -928,7 +933,7 @@ impl Cascade {
                 Some(true)
             };
         }
-        result
+        Ok(result)
     }
 
     fn feature(&self, feature: &str) -> Option<bool> {
@@ -1585,12 +1590,30 @@ fn media_range(f: &str) -> Option<(&str, &str, &str, Option<(&str, &str)>)> {
     }
 }
 
-/// Feature queries.
+/// How deep the conditions of a media or feature query nest (parentheses and `not`): the bound of CSS syntax's nesting
+/// (`css_parser::MAX_NESTING`). Past it the whole query is false, as Blink takes a query it cannot read (`not all`);
+/// Blink has no bound of its own (its readers recurse), this one keeps a query nesting a million on a stack of 1 MiB and
+/// its time linear (each level reads its text again) (audit of 2026-11-25, C1).
+pub const MAX_CONDITION_DEPTH: usize = crate::css_parser::MAX_NESTING;
+
+/// A query nested past `MAX_CONDITION_DEPTH`: the whole query is false.
+struct TooDeep;
+
+/// Feature queries; false past `MAX_CONDITION_DEPTH`.
 pub fn supports(condition: &str) -> bool {
+    supports_at(condition, 0).unwrap_or(false)
+}
+
+/// A feature query `nesting` conditions inside the outer one. Every part is read, as Blink reads the whole condition
+/// before it answers: one too deep anywhere makes the whole query false.
+fn supports_at(condition: &str, nesting: usize) -> Result<bool, TooDeep> {
+    if nesting >= MAX_CONDITION_DEPTH {
+        return Err(TooDeep);
+    }
     let text = condition.trim();
     let tb = text.as_bytes();
     if tb.len() > 3 && tb[..3].eq_ignore_ascii_case(b"not") && text[3..].chars().next().is_some_and(|c| c.is_whitespace() || c == '(') {
-        return !supports(&text[3..]);
+        return Ok(!supports_at(&text[3..], nesting + 1)?);
     }
     let mut parts: Vec<String> = Vec::new();
     let mut joins: Vec<String> = Vec::new();
@@ -1602,7 +1625,7 @@ pub fn supports(condition: &str) -> bool {
         if i >= tb.len() {
             break;
         }
-        let Some(open) = text[i..].find('(').map(|p| p + i) else { return false };
+        let Some(open) = text[i..].find('(').map(|p| p + i) else { return Ok(false) };
         let word = text[i..open].trim().lower_invariant();
         if word == "and" || word == "or" {
             joins.push(word);
@@ -1628,27 +1651,28 @@ pub fn supports(condition: &str) -> bool {
     }
     let distinct: HashSet<&String> = joins.iter().collect();
     if parts.is_empty() || distinct.len() > 1 {
-        return false;
+        return Ok(false);
     }
     let is_or = joins.first().map(String::as_str) == Some("or");
-    let test = |part: &String| -> bool {
+    let test = |part: &String| -> Result<bool, TooDeep> {
         let p = part.trim();
         let lower = p.to_ascii_lowercase();
         if lower.starts_with("selector(") {
-            return p.len() >= 10 && selector::parse(&p[9..p.len() - 1], false).is_ok();
+            return Ok(p.len() >= 10 && selector::parse(&p[9..p.len() - 1], false).is_ok());
         }
         if lower.starts_with("font-tech(") || lower.starts_with("font-format(") {
-            return false;
+            return Ok(false);
         }
         if p.starts_with('(') || lower.starts_with("not") {
-            return supports(p);
+            return supports_at(p, nesting + 1);
         }
-        let Some(colon) = p.find(':') else { return false };
+        let Some(colon) = p.find(':') else { return Ok(false) };
         let property = p[..colon].trim().lower_invariant();
         let value = p[colon + 1..].trim().lower_invariant();
-        property.starts_with("--") || validity::is_valid(&property, &value)
+        Ok(property.starts_with("--") || validity::is_valid(&property, &value))
     };
-    if is_or { parts.iter().any(test) } else { parts.iter().all(test) }
+    let tested = parts.iter().map(test).collect::<Result<Vec<bool>, TooDeep>>()?;
+    Ok(if is_or { tested.iter().any(|&t| t) } else { tested.iter().all(|&t| t) })
 }
 
 /// Rules found by the last compound of their selector: its id, else a class, else its tag, else anywhere.
