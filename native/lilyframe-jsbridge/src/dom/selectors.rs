@@ -91,6 +91,12 @@ pub struct Selector {
     list: Vec<Complex>,
 }
 
+/// How deep selector lists nest in :is(), :where(), :not(), :has() and An+B of S, the outermost list counted: the Rust
+/// compiler's `selector::MAX_NESTING` (`css_parser::MAX_NESTING`), the C# CssSelector's. Deeper, the selector is invalid
+/// (a forgiving :is() drops that argument): `querySelector(':is('.repeat(1000) + 'p' + ')'.repeat(1000))` overflowed a
+/// thread of 1 MiB, and 100,000 levels the C# host's (the audit's counter-check of 2026-11-25, C-2).
+pub const MAX_NESTING: u32 = 64;
+
 struct Parser<'a> {
     s: &'a [char],
     i: usize,
@@ -522,7 +528,11 @@ impl<'a> Parser<'a> {
 
     fn functional(&mut self, name: &str) -> R<Pseudo> {
         self.skip_ws();
+        // A selector list in this one would nest deeper than MAX_NESTING (`depth`: the functional pseudo-classes around
+        // it, this one counted; the outermost list is one more).
+        let too_deep = self.depth + 1 > MAX_NESTING;
         Ok(match name {
+            "is" | "matches" | "any" | "where" | "-webkit-any" | "not" | "has" if too_deep => return Err(()),
             "is" | "matches" | "any" | "where" | "-webkit-any" => Pseudo::Is(self.forgiving_list()?),
             "not" => Pseudo::Not(self.list(false)?),
             "has" => Pseudo::Has(self.relative_list()?),
@@ -532,7 +542,7 @@ impl<'a> Parser<'a> {
                 let mut of = None;
                 if name.ends_with("child") && self.peek().is_some_and(|c| c == 'o' || c == 'O') {
                     let word = self.ident()?;
-                    if !word.eq_ignore_ascii_case("of") {
+                    if !word.eq_ignore_ascii_case("of") || too_deep {
                         return Err(());
                     }
                     of = Some(self.list(false)?);
@@ -1134,5 +1144,40 @@ mod tests {
         let l = dom.query(dom.main, "#l", false).unwrap()[0];
         assert_eq!(dom.closest(b, "ul"), Some(l));
         assert_eq!(dom.matches_selector(b, "ul > li:nth-of-type(2)"), Some(true));
+    }
+
+    #[test]
+    fn selectors_nest_as_deep_as_the_compilers_and_no_deeper() {
+        // The audit's counter-check of 2026-11-25, C-2: the parser recursed without a bound (:is( 1,000 deep overflowed a
+        // thread of 1 MiB). As the Rust compiler's selector::parse: 63 functional pseudo-classes nested read, 64 not (the
+        // outermost list counted, 64 lists at most); :not(), :has() and An+B of S forgive nothing, a forgiving :is() or
+        // :where() drops the argument that nests too deep and matches nothing there; 100,000 levels at once, on 1 MiB.
+        std::thread::Builder::new()
+            .stack_size(1 << 20)
+            .spawn(|| {
+                let nested = |open: &str, n: usize| format!("{}p{}", open.repeat(n), ")".repeat(n));
+                let max = super::MAX_NESTING as usize;
+                for open in [":not(", ":has(", ":nth-child(2n of "] {
+                    assert!(super::Selector::parse(&nested(open, max - 1)).is_some(), "{open} {}", max - 1);
+                    assert!(super::Selector::parse(&nested(open, max)).is_none(), "{open} {max}");
+                    assert!(super::Selector::parse(&nested(open, 100_000)).is_none(), "{open} 100,000");
+                }
+                let mut dom = page("<p id=p>x</p>");
+                let at_most = nested(":is(", max - 1);
+                assert_eq!(ids(&mut dom, &at_most), ["p"]);
+                for n in [max, 1000, 100_000] {
+                    for open in [":is(", ":where("] {
+                        assert_eq!(ids(&mut dom, &nested(open, n)), Vec::<String>::new(), "{open} {n}");
+                    }
+                }
+                let p = dom.query(dom.main, "#p", false).unwrap()[0];
+                assert_eq!(dom.matches_selector(p, &nested(":not(", 100_000)), None);
+                // closest says none with NONE; an invalid selector with None.
+                assert_eq!(dom.closest(p, &nested(":is(", 100_000)), Some(super::NONE));
+                assert_eq!(dom.closest(p, &nested(":has(", 100_000)), None);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

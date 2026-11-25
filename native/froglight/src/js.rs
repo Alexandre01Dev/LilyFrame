@@ -41,6 +41,12 @@ pub fn set_capabilities(text: String) {
 
 const LFJS_DOM: u32 = 1;
 
+/// The stack the page's scripts may use on the main thread (64 MiB, build.rs): 16 MiB, some 4,000 calls deep, the
+/// rest kept for what a script sets off under its frames (a reflow, a compile). The bridge takes 0 as QuickJS's own
+/// 1 MiB and keeps at least 4 MiB to the host whatever is asked (the audit's counter-check of 2026-11-25, C-1: given 0,
+/// taken as all but 256 KiB, a reflow asked at the scripts' deepest ended FrogLight).
+const SCRIPT_STACK: usize = 16 << 20;
+
 /// Where the bridge comes from when a project says (`choose`): its package's library, or none.
 enum Source {
     File(std::path::PathBuf),
@@ -299,7 +305,7 @@ impl JsBridge {
     pub fn with_capabilities(text: &str) -> Option<JsBridge> {
         let api = api()?;
         // SAFETY: the callback lives for the program; 64 MB of script memory at most.
-        let js = unsafe { (api.new)(Some(host), std::ptr::null_mut(), 64 << 20, 0, LFJS_DOM) };
+        let js = unsafe { (api.new)(Some(host), std::ptr::null_mut(), 64 << 20, SCRIPT_STACK, LFJS_DOM) };
         if js.is_null() {
             return None;
         }

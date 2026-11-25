@@ -1920,3 +1920,117 @@ fn an_iframes_realm_says_nothing_of_the_windows_title() {
     assert_eq!(r, "\"Bank login\"");
     assert_eq!(w.host.titles.len(), before, "{:?}", w.host.titles);
 }
+
+/// How much of this thread's stack is left below here (Windows).
+#[cfg(windows)]
+#[inline(never)]
+fn thread_stack_left() -> usize {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThreadStackLimits(low: *mut usize, high: *mut usize);
+    }
+    let here = 0u8;
+    let at = std::hint::black_box(&here) as *const u8 as usize;
+    let (mut low, mut high) = (0usize, 0usize);
+    // SAFETY: two out-parameters.
+    unsafe { GetCurrentThreadStackLimits(&mut low, &mut high) };
+    at.saturating_sub(low)
+}
+
+/// Uses this thread's stack down to `floor` bytes left, a frame of some 300 bytes at a time.
+#[cfg(windows)]
+#[inline(never)]
+fn burn_stack_to(floor: usize) -> u64 {
+    let mut frame = [0u8; 256];
+    frame[floor & 0xff] = 1;
+    let frame = std::hint::black_box(frame);
+    if thread_stack_left() <= floor { frame[0] as u64 } else { burn_stack_to(floor) + frame[1] as u64 }
+}
+
+#[cfg(windows)]
+thread_local! {
+    /// The least stack left seen in a host call, and how much each such call uses of it (bytes).
+    static LEAST_LEFT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+    static HOST_USES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A host that, asked anything, notes the stack left and uses `HOST_USES` of it, as a reflow under the script's frames
+/// does, when that much is left (an overflow would end the test process, which fails it).
+#[cfg(windows)]
+unsafe extern "C" fn deep_host(_: *mut c_void, _: *mut Lfjs, _: *const c_char, _: usize, _: *const c_char, _: usize) -> c_int {
+    let left = thread_stack_left();
+    LEAST_LEFT.with(|l| l.set(l.get().min(left)));
+    let uses = HOST_USES.with(|u| u.get());
+    if uses > 0 && left > uses + (64 << 10) {
+        std::hint::black_box(burn_stack_to(left - uses));
+    }
+    0
+}
+
+#[cfg(windows)]
+#[test]
+fn a_host_called_at_the_scripts_deepest_keeps_its_reserve_under_them() {
+    // The audit's counter-check of 2026-11-25, C-1: FrogLight gives the world a stack size of 0 on its main thread of
+    // 64 MiB, which N4 took as all but 256 KiB; a script recursing to its limit then asking for a box had the host lay
+    // the page out in what was left, and a reflow of 500 levels takes 1 to 2 MiB: a 6 KB page ended FrogLight. 0 is
+    // QuickJS's 1 MiB again, and the host keeps half of the stack left, 4 MiB once that is more than 8 (lilyjs.c,
+    // HOST_RESERVE). Each case: the thread, the size the host gives, the least the host must have left in a call at the
+    // script's deepest, what it then uses (3 MiB as a reflow would; a third of a 1 MiB thread, the C# host's).
+    for (thread, size, least, uses) in [(64usize << 20, 0usize, 60usize << 20, 3usize << 20), (16 << 20, 15 << 20, 4 << 20, 3 << 20), (1 << 20, 1 << 20, 440 << 10, 340 << 10)] {
+        let (left, depth) = std::thread::Builder::new()
+            .stack_size(thread)
+            .spawn(move || {
+                HOST_USES.with(|u| u.set(uses));
+                let js = unsafe { lfjs_new(Some(deep_host), std::ptr::null_mut(), 64 << 20, size, LFJS_DOM) };
+                assert!(!js.is_null());
+                unsafe { lfjs_set_budget(js, 30_000) };
+                LEAST_LEFT.with(|l| l.set(usize::MAX));
+                let code = "let depth = 0; function f(n) { try { return f(n + 1) } catch (e) { depth = n; console.log('deepest'); return n } } f(0); String(depth)";
+                let status = unsafe { lfjs_eval(js, code.as_ptr().cast(), code.len(), c"deep.js".as_ptr(), 0) };
+                assert_eq!(status, LFJS_OK);
+                let mut length = 0usize;
+                let p = unsafe { lfjs_text(js, &mut length) };
+                let depth: usize = unsafe { std::str::from_utf8(std::slice::from_raw_parts(p as *const u8, length)) }.unwrap().parse().unwrap();
+                unsafe { lfjs_free(js) };
+                (LEAST_LEFT.with(|l| l.get()), depth)
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(left >= least, "thread {thread}, size {size}: {} KiB left to the host at depth {depth}", left >> 10);
+        assert!(depth > 50, "thread {thread}, size {size}: scripts recursed {depth} deep");
+    }
+}
+
+#[test]
+fn a_selector_nested_past_the_bound_is_invalid_for_every_query_on_a_small_stack() {
+    // The audit's counter-check of 2026-11-25, C-2: :is( nested 1,000 deep through querySelector overflowed a thread of
+    // 1 MiB (100,000 the C# host's), as did :not(, :has(, :where( and :nth-child(2n of. Nested past the compiler's
+    // bound, a forgiving :is() or :where() matches nothing there, the others are a SyntaxError, from every query.
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(|| {
+            let w = World::new();
+            w.call("__lily_load", PAGE);
+            w.call("__lily_run", "");
+            let answer = w.eval(
+                "document.body.innerHTML = '<p id=leaf>x</p>'; const leaf = document.getElementById('leaf');
+                 const nested = (open, n) => open.repeat(n) + 'p' + ')'.repeat(n);
+                 const what = (f) => { try { const r = f(); return r === null ? 'null' : typeof r === 'object' ? 'list ' + r.length : String(r) } catch (e) { return e.name } };
+                 [':is(', ':where(', ':not(', ':has(', ':nth-child(2n of '].map(open => [1000, 100000].map(n => {
+                   const s = nested(open, n);
+                   return [what(() => document.querySelector(s)), what(() => document.querySelectorAll(s)), what(() => leaf.matches(s)), what(() => leaf.closest(s))].join(' ');
+                 }).join(' / ')).join(' | ') + ' | ' + what(() => document.querySelector(nested(':is(', 63)).id)",
+            );
+            assert_eq!(
+                answer,
+                "null list 0 false null / null list 0 false null | null list 0 false null / null list 0 false null | \
+                 SyntaxError SyntaxError SyntaxError SyntaxError / SyntaxError SyntaxError SyntaxError SyntaxError | \
+                 SyntaxError SyntaxError SyntaxError SyntaxError / SyntaxError SyntaxError SyntaxError SyntaxError | \
+                 SyntaxError SyntaxError SyntaxError SyntaxError / SyntaxError SyntaxError SyntaxError SyntaxError | leaf"
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
