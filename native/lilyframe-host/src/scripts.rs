@@ -35,6 +35,29 @@ pub fn user_activation_fresh() -> bool {
     let at = ACTIVATION.load(std::sync::atomic::Ordering::Relaxed);
     at != 0 && process_ms() - at <= 5000
 }
+
+/// The user's gesture, taken: a page opens one window a gesture, as a browser's popups (the gesture the host gave,
+/// whatever the page's scripts made of the bridge).
+pub fn take_user_activation() -> bool {
+    let at = ACTIVATION.swap(0, std::sync::atomic::Ordering::Relaxed);
+    at != 0 && process_ms() - at <= 5000
+}
+
+/// When the user last pressed the paste keys (Ctrl+V, Cmd+V on macOS, Shift+Insert), as the host gave them to the
+/// page (0: not since the last read).
+static PASTE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The user pressed the paste keys (the host's keys to the page's scripts call it).
+pub fn note_paste_gesture() {
+    PASTE.store(process_ms(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the page may read the clipboard now: only for the user's paste itself, the second before it, and once (the
+/// read takes it). Any other gesture, or a key a page sent itself to the bridge, reads nothing.
+pub fn take_paste_gesture() -> bool {
+    let at = PASTE.swap(0, std::sync::atomic::Ordering::Relaxed);
+    at != 0 && process_ms() - at <= 1000
+}
 use crate::json::{self, Json};
 use crate::view::View;
 
@@ -118,7 +141,8 @@ pub fn clipboard_permitted(op: &str) -> bool {
         let Some((data, _, _)) = h.as_ref() else { return false };
         let d = data.borrow();
         match op {
-            "clipboard.read" => d.paste_gesture || (d.grants.clipboard_read && user_activation_fresh()),
+            // (The paste keys once: the gesture taken by the read, as lily/window-controls has it.)
+            "clipboard.read" => (d.paste_gesture && take_paste_gesture()) || (d.grants.clipboard_read && user_activation_fresh()),
             "clipboard.write" => d.copy_gesture || (d.grants.clipboard_write && user_activation_fresh()),
             _ => false,
         }
@@ -326,7 +350,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let url = request.get("url").and_then(Json::str).map(str::to_owned)?;
             let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase();
             if matches!(scheme.as_str(), "http" | "https" | "mailto") {
-                if (user_activation_fresh() || data.grants.open_external) && crate::external::allowed(&url).is_some() {
+                if crate::external::allowed(&url).is_some() && (data.grants.open_external || take_user_activation()) {
                     data.opened.push(url);
                 } else {
                     eprintln!("navigate: {url} not opened: the user's gesture or the 'open-external' capability is needed");
@@ -341,25 +365,29 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // another file of this machine is not found, whether it exists or not.
             let request = json::parse(arg)?;
             let url = request.get("url")?.str()?;
-            if url.starts_with("file:") {
-                // (By component, links and junctions resolved: one that leads out of the site only into a granted folder.)
-                let in_site = data.site_root.as_ref().is_some_and(|root| {
-                    crate::files::within_site_granted(root, url, data.grants.fs.as_deref().unwrap_or(&[])).is_some()
-                });
-                let granted = data.grants.fs.as_ref().is_some_and(|roots| crate::files::in_scope(roots, url, true).is_ok());
-                if !in_site && !granted {
-                    return Some("{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into());
-                }
-            } else {
-                data.site_root.as_ref()?;
+            if !url.starts_with("file:") {
+                return None;
             }
-            crate::files::fetch(url)
+            // The path checked is the one read (not the address parsed again another way): the site's (by component,
+            // links resolved, one leading out of it only into a granted folder), or one of the `fs` folders'.
+            let granted = data.grants.fs.as_deref().unwrap_or(&[]);
+            let path = data
+                .site_root
+                .as_ref()
+                .and_then(|root| crate::files::within_site_granted(root, url, granted))
+                .map(|p| lilyframe_compiler::site::os_path(&p).into_owned())
+                .or_else(|| data.grants.fs.as_ref().and_then(|roots| crate::files::in_scope(roots, url, true).ok()).map(|p| crate::grants::display(&p)));
+            match path {
+                Some(p) => Some(crate::files::fetch_path(&p)),
+                None => Some("{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into()),
+            }
         }
         "open" => {
             // Another window: outside the app, a web or mail address only, on the user's gesture or with the
             // `open-external` capability (the bridge asks for the same); the host hands it to the system.
             let url = json::parse(arg)?.get("url")?.str()?.to_owned();
-            if (user_activation_fresh() || data.grants.open_external) && crate::external::allowed(&url).is_some() {
+            // (One window a gesture, the gesture taken, as lily/window-controls has it; open-external opens without one.)
+            if crate::external::allowed(&url).is_some() && (data.grants.open_external || take_user_activation()) {
                 data.opened.push(url);
             }
             None
@@ -884,6 +912,12 @@ impl Scripts {
     pub fn key_event(&mut self, world: &mut dyn JsWorld, view: &mut View, k: &KeyInput) -> bool {
         if k.kind == "keydown" && k.key != "Escape" {
             note_user_activation();
+            // The paste keys: Ctrl+V (Cmd+V on macOS), Shift+Insert.
+            let (shift, ctrl, meta) = (k.mods & 1 != 0, k.mods & 2 != 0, k.mods & 8 != 0);
+            let command = if cfg!(target_os = "macos") { meta } else { ctrl };
+            if (command && k.key.eq_ignore_ascii_case("v")) || (shift && k.key == "Insert") {
+                note_paste_gesture();
+            }
         }
         let event = format!(
             "{{\"target\":\"active\",\"type\":{},\"class\":\"keyboard\",\"bubbles\":true,\"cancelable\":true,\"init\":{{\"key\":{},\"code\":{},\"keyCode\":{},\"which\":{},\"repeat\":{},\"location\":{},\"shiftKey\":{},\"ctrlKey\":{},\"altKey\":{},\"metaKey\":{}}}}}",

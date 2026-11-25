@@ -1216,8 +1216,17 @@ fn substitute_in(value: &str, custom: &CustomProperties, depth: i32, env: &mut d
     let lower = value.to_ascii_lowercase();
     let mut result = String::new();
     let mut i = 0;
+    // The next var( and env( ahead, each searched again only once passed: searched from each var() to the end of the
+    // value for an env( that is not there, a value of 50 000 var() took 4.7 s instead of 20 ms (quadratic).
+    let (mut next_var, mut next_env) = (function_at(&lower, "var(", 0), function_at(&lower, "env(", 0));
     while i < b.len() {
-        let found = match (function_at(&lower, "var(", i), function_at(&lower, "env(", i)) {
+        if next_var.is_some_and(|v| v < i) {
+            next_var = function_at(&lower, "var(", i);
+        }
+        if next_env.is_some_and(|e| e < i) {
+            next_env = function_at(&lower, "env(", i);
+        }
+        let found = match (next_var, next_env) {
             (Some(v), Some(e)) => Some(if e < v { (e, true) } else { (v, false) }),
             (Some(v), None) => Some((v, false)),
             (None, Some(e)) => Some((e, true)),
