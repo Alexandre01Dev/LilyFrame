@@ -64,14 +64,26 @@ pub fn dependencies(text: &str) -> BTreeSet<String> {
 }
 
 /// The folder of `platform`'s native library in an installed package (its `native <lib> <rid> <path>` lines, the
-/// file there), None when it has none for it.
+/// file there), None when it has none for it. The path is the package's own (C4, audit 2026-11-25): relative, without
+/// `..`, a drive, a root, a share or a device path, and still inside the package once links and junctions are
+/// resolved; a manifest naming a library elsewhere names none.
 pub fn native_folder(package: &Path, text: &str, platform: &str) -> Option<PathBuf> {
     directives(text).find_map(|w| {
         if w.len() != 4 || w[0] != "native" || w[2] != platform {
             return None;
         }
-        let file = std::path::absolute(package.join(w[3])).ok()?;
-        if file.is_file() { file.parent().map(Path::to_path_buf) } else { None }
+        let relative = Path::new(w[3]);
+        let plain = !w[3].contains(':')
+            && !w[3].starts_with(['/', '\\'])
+            && relative.components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir));
+        if !plain {
+            return None;
+        }
+        let resolved = std::fs::canonicalize(package.join(relative)).ok()?;
+        if !resolved.starts_with(std::fs::canonicalize(package).ok()?) || !resolved.is_file() {
+            return None;
+        }
+        std::path::absolute(package.join(relative)).ok()?.parent().map(Path::to_path_buf)
     })
 }
 
@@ -214,6 +226,49 @@ mod tests {
         let bare = temp("bare");
         assert_eq!(find_root(&bare).filter(|r| r.starts_with(&bare)), None);
         let _ = std::fs::remove_dir_all(&bare);
+    }
+
+    /// C4 (audit 2026-11-25): a package's manifest names a library of its own folder only: an absolute path, `..`, a
+    /// drive, a share or a device path, or a junction leading out, name none (the application's own copy is used).
+    #[test]
+    fn a_packages_library_is_never_taken_from_outside_its_folder() {
+        let root = temp("c4");
+        let platform = platform();
+        let package = root.join("package");
+        std::fs::create_dir_all(package.join("native")).unwrap();
+        std::fs::create_dir_all(root.join("elsewhere")).unwrap();
+        let dll = library_file("lilyframe_jsbridge");
+        std::fs::write(package.join("native").join(&dll), b"").unwrap();
+        std::fs::write(root.join("elsewhere").join(&dll), b"").unwrap();
+        let line = |path: &str| format!("native lilyframe_jsbridge {platform} {path}\n");
+        assert!(native_folder(&package, &line(&format!("native/{dll}")), &platform).is_some(), "its own");
+        let elsewhere = root.join("elsewhere").join(&dll);
+        for path in [
+            elsewhere.to_string_lossy().into_owned(),
+            elsewhere.to_string_lossy().replace('\\', "/"),
+            format!("../elsewhere/{dll}"),
+            format!("native/../../elsewhere/{dll}"),
+            format!(r"\\attacker.example\share\{dll}"),
+            format!("//attacker.example/share/{dll}"),
+            format!(r"\\?\{}", elsewhere.display()),
+            format!("/{dll}"),
+            format!("C:{dll}"),
+        ] {
+            assert_eq!(native_folder(&package, &line(&path), &platform), None, "{path}");
+        }
+        #[cfg(windows)]
+        {
+            let junction = package.join("linked");
+            let made = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J", &junction.to_string_lossy(), &root.join("elsewhere").to_string_lossy()])
+                .output()
+                .is_ok_and(|o| o.status.success());
+            if made {
+                assert_eq!(native_folder(&package, &line(&format!("linked/{dll}")), &platform), None, "through a junction");
+                let _ = std::fs::remove_dir(&junction);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

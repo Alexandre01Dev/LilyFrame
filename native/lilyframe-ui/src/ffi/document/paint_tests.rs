@@ -1510,7 +1510,8 @@ fn abi44_sliced_blocks_stay_within_bounds() {
         let rules = commands.iter().filter(|command| command.kind == PAINT_COLUMN_RULE).count();
         assert!(rules <= usize::from(u16::MAX) - 1, "{label}: {rules} rules");
         match case {
-            0 | 1 => assert_eq!(rules, usize::from(u16::MAX) - 1, "{label}"),
+            // Every column filled, the rules within the document's budget: its two nodes and 256.
+            0 | 1 => assert_eq!(rules, 2 + 256, "{label}"),
             2 => assert_eq!(rules, 0, "{label}"),
             5 => assert_eq!(status, DEPTH_LIMIT, "{label}"),
             _ => {}
@@ -1952,7 +1953,8 @@ fn abi44_column_rules_stay_within_the_documents_size() {
             .iter()
             .filter(|command| command.kind == PAINT_COLUMN_RULE)
             .count();
-        assert!(rules > 60_000 && rules <= operations.len() + usize::from(u16::MAX), "{rules}");
+        // The budget, all of it: the live nodes (one per operation) and 256.
+        assert_eq!(rules, operations.len() + 256, "{rules}");
     }
 }
 
@@ -2005,4 +2007,37 @@ fn abi44_spanner_rows_stay_within_bounds() {
     let spanners: Vec<_> = snapshot.rects.iter().filter(|rect| rect.width == 1024.0 && rect.height == 3.0).collect();
     assert!(spanners.len() > 2_000, "{}", spanners.len());
     assert!(spanners.windows(2).all(|pair| pair[0].y < pair[1].y));
+}
+
+/// ABI 44 security (counter-check of the audit, frames): a page's frames are documents of their own, and each draws at
+/// most its live nodes plus 256 column rules. 300 documents, each one container of 65 535 columns filled by one empty
+/// block cut into all of them, draw 258 rules each (6.5e7 for 1 000 frames when the allowance was 65 535).
+#[test]
+fn abi44_small_documents_draw_few_column_rules_each() {
+    use crate::flex::Multicol;
+    let mut total = 0;
+    for _ in 0..300 {
+        let mut doc = Doc::new();
+        doc.paint.resize(1_024, RawPaintCommand::default());
+        let mut container = sized(1024.0, 0.0);
+        container.layout.display = flex::Display::Block;
+        container.layout.height = Length::Auto;
+        container.layout.column_gap = Length::Points(0.0);
+        let mut operation = insert(None, &container);
+        operation.extras = extras::MULTICOL;
+        operation.multicol = RawMulticol { column_count: Multicol::MAX_COUNT, column_width: 0.0, ..columns_record() };
+        let mut block = sized(0.0, 1e5);
+        block.layout.display = flex::Display::Block;
+        block.layout.width = Length::Auto;
+        block.layout.position = crate::flex::Position::Static;
+        let (status, _) = doc.apply(&[operation, insert(Some(0), &block)], b"");
+        assert_eq!(status, OK);
+        let (read, info) = doc.read_paint(1_024, 0);
+        assert_eq!(read, OK, "{} commands", info.command_count);
+        let rules =
+            doc.paint[..info.command_count as usize].iter().filter(|command| command.kind == PAINT_COLUMN_RULE).count();
+        assert_eq!(rules, 2 + 256);
+        total += rules;
+    }
+    assert_eq!(total, 300 * 258);
 }

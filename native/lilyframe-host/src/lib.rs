@@ -6,6 +6,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod app_window;
+pub mod approvals;
 pub mod bundle;
 pub mod bytecode;
 pub mod clusters;
@@ -19,6 +20,7 @@ pub mod ffi;
 pub mod field;
 pub mod files;
 pub mod frames;
+pub mod grants;
 pub mod images;
 pub mod inflate;
 mod input;
@@ -121,9 +123,13 @@ pub fn open_bundle(mut bundle: bundle::Bundle, options: Option<view::ViewOptions
     let page = page::Page::from_bundle(&bundle)?.with_live(bundle.live.take());
     // The records and states read into the page: given back before the core builds its document (the load's peak).
     (bundle.nodes, bundle.deltas) = (Vec::new(), Vec::new());
-    let default_file = bundle.faces.iter().find(|f| f.0.is_empty()).map(|f| f.1.clone()).unwrap_or_default();
+    // The bundle's font files as it names them, but a share's or a device's: reading one would reach the network (and
+    // hand it the user's credentials) as the page opens. A bundle chooses no file off this machine (N1, the video's
+    // counter-check of 2026-11-25), as it chooses no root (`meta["site"]` is not one).
+    let local = |f: &String| !f.replace('\\', "/").starts_with("//");
+    let default_file = bundle.faces.iter().find(|f| f.0.is_empty()).map(|f| f.1.clone()).filter(local).unwrap_or_default();
     let default_file = if default_file.is_empty() { "C:/Windows/Fonts/times.ttf".to_owned() } else { default_file };
-    let faces: HashMap<String, String> = bundle.faces.iter().filter(|f| !f.0.is_empty()).cloned().collect();
+    let faces: HashMap<String, String> = bundle.faces.iter().filter(|f| !f.0.is_empty() && local(&f.1)).cloned().collect();
     let fonts = document::FontFiles::new(default_file, faces);
     let doc = document::Document::new(fonts, page.nodes.len()).map_err(|e| e.0)?;
     let mut options = options.unwrap_or_default();

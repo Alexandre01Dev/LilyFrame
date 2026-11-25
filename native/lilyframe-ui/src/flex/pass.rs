@@ -1977,10 +1977,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // heights fill a definite containing block.
         // An absolute box's room is its containing block less its insets (an auto one counts 0).
         let insets = if style.position.out_of_flow() {
-            let inset = style.inset.resolve(cb_width);
+            let inset = style.inset.resolve_insets(cb_width);
             (
                 inset.horizontal(),
-                style.inset.resolve(cb_height).vertical(),
+                style.inset.resolve_insets(cb_height).vertical(),
             )
         } else {
             (0.0, 0.0)
@@ -3299,10 +3299,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         self.ws.children.truncate(child_base);
         if sum_up && in_flow > 1 && style.display == Display::Flex {
             let gap = if row { style.column_gap } else { style.row_gap };
-            value += (in_flow - 1) as f64
-                * gap
-                    .resolve(if row { inner_width } else { inner_height })
-                    .unwrap_or(0.0);
+            value += (in_flow - 1) as f64 * gap.resolve_gap(if row { inner_width } else { inner_height });
         }
         let value = value.max(floor).max(0.0);
         self.store_intrinsic(node, flags, bits, present, value)?;
@@ -3515,8 +3512,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         room: f64,
         inner_width: Option<f64>,
     ) -> Result<f64, PassError> {
-        let row_gap = style.row_gap.resolve(Some(room)).unwrap_or(0.0);
-        let column_gap = style.column_gap.resolve(inner_width).unwrap_or(0.0);
+        let row_gap = style.row_gap.resolve_gap(Some(room));
+        let column_gap = style.column_gap.resolve_gap(inner_width);
         let (child_base, count) = self.push_children(node)?;
         let flow_base = self.ws.flow.len();
         for index in 0..count {
@@ -3796,11 +3793,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let percent_main = if row { inner_width } else { percent_height };
         let definite_cross = if row { inner_height } else { inner_width };
         let main_gap = (if row { style.column_gap } else { style.row_gap })
-            .resolve(if row { inner_width } else { percent_height })
-            .unwrap_or(0.0);
+            .resolve_gap(if row { inner_width } else { percent_height });
         let cross_gap = (if row { style.row_gap } else { style.column_gap })
-            .resolve(if row { percent_height } else { inner_width })
-            .unwrap_or(0.0);
+            .resolve_gap(if row { percent_height } else { inner_width });
 
         let (child_base, child_count) = self.push_children(node)?;
         let flow_base = self.ws.flow.len();
@@ -6718,7 +6713,7 @@ fn clamp_dimension(
     let limit = |length: Length| {
         if !row && length == Length::Stretch {
             let insets = if style.position.out_of_flow() {
-                style.inset.resolve(reference).vertical()
+                style.inset.resolve_insets(reference).vertical()
             } else {
                 0.0
             };

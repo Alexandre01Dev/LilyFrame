@@ -213,8 +213,11 @@ fn align(
         VerticalAlign::TextBottom => descent - em.descent,
         // Its middle at the parent's baseline plus half its x-height (half its font size).
         VerticalAlign::Middle => em.size / 4.0 - (ascent - descent) / 2.0,
-        VerticalAlign::Length(length) => length,
-        VerticalAlign::Percent(percent) => percent / 100.0 * line_height,
+        // Within Chromium's layout unit, which saturates there (`LAYOUT_UNIT_MAX`).
+        VerticalAlign::Length(length) => length.clamp(-crate::flex::LAYOUT_UNIT_MAX, crate::flex::LAYOUT_UNIT_MAX),
+        VerticalAlign::Percent(percent) => {
+            (percent / 100.0 * line_height).clamp(-crate::flex::LAYOUT_UNIT_MAX, crate::flex::LAYOUT_UNIT_MAX)
+        }
         VerticalAlign::Top => {
             return Place {
                 shift: 0.0,

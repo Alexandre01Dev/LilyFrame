@@ -403,7 +403,8 @@ fn compare_states(ours: &StateSections, bundle: &[u8], show: usize) {
         let from = f64::from_le_bytes(theirs[at..at + 8].try_into().unwrap());
         let to = f64::from_le_bytes(theirs[at + 8..at + 16].try_into().unwrap());
         let len = i32::from_le_bytes(theirs[at + 16..at + 20].try_into().unwrap()) as usize;
-        let delta = lilyframe_compiler::zlib::zlib(&theirs[at + 20..at + 20 + len], len * 8).expect("a zlib stream");
+        // The C# bundle this compares with is the tool's own (trusted); MDIA does not say how large a delta unpacks.
+        let delta = lilyframe_compiler::zlib::zlib(&theirs[at + 20..at + 20 + len], 256 << 20).expect("a zlib stream");
         ranges.push((from, to, delta));
         at += 20 + len;
     }

@@ -386,6 +386,12 @@ pub(crate) fn balanced_height(
 /// 1), with the gaps between them (a percentage of nothing); a `column-width` caps the min-content width and, with an
 /// automatic count, is the max-content width (`MulticolColumnWidthMaxContentClamp`).
 pub(crate) fn intrinsic_width(multicol: &Multicol, style: &Style, content: f64, minimum: bool) -> f64 {
+    // Within Chromium's layout unit, which saturates there (`LAYOUT_UNIT_MAX`): 65 535 columns 65 536 px apart are
+    // 4.3e9 px of gaps alone.
+    intrinsic_width_unclamped(multicol, style, content, minimum).min(crate::flex::style::LAYOUT_UNIT_MAX)
+}
+
+fn intrinsic_width_unclamped(multicol: &Multicol, style: &Style, content: f64, minimum: bool) -> f64 {
     let count = f64::from(multicol.count.max(1));
     let gap = layout_unit(style.column_gap.resolve(Some(0.0)).unwrap_or(0.0).max(0.0));
     let gaps = gap * (count - 1.0);
