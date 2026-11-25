@@ -118,6 +118,11 @@ pub unsafe extern "C" fn lfc_page_bytes(page: *const LfcPage, kind: u32, length:
                 let Some(root) = page.root else { return (Vec::new(), Vec::new()) };
                 let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let s = state_sections(&mut page.page.borrow_mut(), root, page.size.0, page.size.1);
+                    // A state or a width giving an element past the core's depth what flattening would lose: none of
+                    // them (the page stays as it was accepted at rest; the C# bundle is refused).
+                    if s.refusal.is_some() {
+                        return (crate::states::StateSections::default().stat(), crate::states::StateSections::default().mdia());
+                    }
                     (s.stat(), s.mdia())
                 }));
                 made.unwrap_or_default()

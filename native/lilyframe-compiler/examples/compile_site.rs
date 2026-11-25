@@ -202,6 +202,9 @@ fn main() {
     let clock = Instant::now();
     let states = if with_states { state_sections(&mut compiled, root, width, height) } else { StateSections::default() };
     let states_time = clock.elapsed();
+    if let Some(why) = &states.refusal {
+        println!("states refused: {why}");
+    }
     println!(
         "states: {} deltas, {} media ranges in {:.1} ms ({} unapplied)",
         states.deltas.len(),

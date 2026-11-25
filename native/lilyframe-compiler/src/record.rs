@@ -786,6 +786,58 @@ pub fn core_hidden(tree: &Tree, id: NodeId) -> bool {
     false
 }
 
+/// Whether flattening puts what `id` holds beside it: `id` is at the core's deepest level or past it, the tree's top at
+/// 1 (`core_parents`). The C# LilyCoreTree.FlattensChildren.
+pub fn flattens_children(tree: &Tree, id: NodeId) -> bool {
+    let mut depth: usize = 1;
+    let mut at = tree[id].parent;
+    while let Some(p) = at {
+        depth += 1;
+        if depth >= CORE_MAX_DEPTH {
+            return true;
+        }
+        at = tree[p].parent;
+    }
+    depth >= CORE_MAX_DEPTH
+}
+
+/// Whether `id` or one of its ancestors is display: none.
+fn under_none(tree: &Tree, id: NodeId) -> bool {
+    let mut at = Some(id);
+    while let Some(n) = at {
+        if tree[n].style.display == crate::ui::UiDisplay::None {
+            return true;
+        }
+        at = tree[n].parent;
+    }
+    false
+}
+
+/// What a restyle patched (`patched`), with what flattening puts beside a patched node: its descendants, which a style
+/// hiding it hides (`core_hidden`); and why the page cannot be shown so when the restyle gives such a node what
+/// flattening would lose (`lost_by_flattening`, the node not under a display: none). A state, a width or a script's
+/// change hid nothing past the core's depth, and could give an element there an effect the load refuses (the audit's
+/// counter-check of 2026-11-25, M-1). The C# LilyCoreTree.WithFlattened.
+pub fn with_flattened(tree: &Tree, patched: &std::collections::HashSet<NodeId>) -> (std::collections::HashSet<NodeId>, Option<String>) {
+    let mut all = patched.clone();
+    let mut refusal = None;
+    for &n in patched {
+        if tree[n].children.is_empty() || !flattens_children(tree, n) {
+            continue;
+        }
+        if refusal.is_none()
+            && !under_none(tree, n)
+            && let Some(what) = lost_by_flattening(&tree[n])
+        {
+            refusal = Some(format!(
+                "the page nests deeper than the core lays out ({CORE_MAX_DEPTH} levels) under an element whose {what} what is past that depth would lose"
+            ));
+        }
+        all.extend(tree.descendants_and_self(n));
+    }
+    (all, refusal)
+}
+
 /// The bundle's `NODE` section body: the count, then each node in pre-order with its parent's place (-1 for the
 /// root) and its record; no deeper than the core lays out (`core_parents`).
 pub fn node_section(tree: &Tree, root: NodeId) -> Vec<u8> {

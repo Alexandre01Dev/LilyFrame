@@ -992,3 +992,55 @@ fn flattening_hides_what_a_display_none_holds_and_refuses_what_it_would_unclip()
         assert!(refused.contains("deeper than the core lays out"), "{style}: {refused}");
     }
 }
+
+#[test]
+fn a_restyle_past_the_cores_depth_hides_what_flattening_put_beside_and_a_lost_effect_shows_the_page_no_more() {
+    // The audit's counter-check of 2026-11-25, M-1: a :hover giving display: none to an element 150 deep re-sent it
+    // alone, what flattening put beside it still drawn (SECRET); one giving it opacity: 0 too, and a refusal left the
+    // image before shown. Now the restyle carries what flattening put beside it, and a lost effect is refused, after
+    // which the view draws nothing.
+    use lilyframe_host::live::{LiveStates, Restyled};
+    let states = |style: &str| {
+        let mut html = format!("<!DOCTYPE html><style>#x:hover {{ {style} }}</style><body>");
+        for k in 1..=200 {
+            html.push_str(if k == 150 { "<div id=x>" } else { "<div>" });
+        }
+        html.push_str("SECRET");
+        html.push_str(&"</div>".repeat(200));
+        let page = lilyframe_compiler::compiler::compile(
+            &html,
+            lilyframe_compiler::compiler::CompileOptions { viewport_width: 400.0, viewport_height: 300.0, best_effort: true, states: true, ..Default::default() },
+        );
+        let root = page.root.unwrap();
+        let order = page.tree.descendants_and_self(root);
+        let x = order.iter().position(|&n| page.tree[n].name.as_deref() == Some("x")).unwrap();
+        let index = order.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
+        (LiveStates::new(page, order, index), x)
+    };
+    let (mut live, x) = states("display: none");
+    let sent = match live.apply(Some(x), None, None) {
+        Restyled::Records(records) => records.len(),
+        Restyled::Tree(change) => change.records.len(),
+        Restyled::Refused(why) => panic!("refused: {why}"),
+    };
+    assert!(sent > 1, "#x re-sent alone");
+    let (mut live, x) = states("opacity: 0");
+    assert!(matches!(live.apply(Some(x), None, None), Restyled::Refused(why) if why.contains("opacity")));
+    let (mut live, x) = states("color: red");
+    assert!(!matches!(live.apply(Some(x), None, None), Restyled::Refused(_)));
+    // Refused, the view draws nothing (not the image before).
+    if !std::path::Path::new(ARIAL).exists() {
+        return;
+    }
+    let Some(path) = page() else { return };
+    let mut opened = lilyframe_host::open(&path, Some(options())).unwrap();
+    let (mut host, mut list) = (FakeHost::default(), DrawList::new());
+    let bounds = Rect::new(0.0, 0.0, 400.0, 300.0);
+    opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    assert!(!list.items.is_empty());
+    opened.view.page.refuse("a test".into());
+    list.clear();
+    opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    assert!(list.items.is_empty());
+    std::fs::remove_file(path).ok();
+}

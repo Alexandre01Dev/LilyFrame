@@ -1207,6 +1207,9 @@ pub struct Page {
     live: Option<crate::live::LiveStates>,
     /// A live page's new tree, when its last restyle added or took out boxes (`take_tree_change`, `View::rebase`).
     tree_change: Option<crate::live::TreeChange>,
+    /// Why the page is shown no more: a restyle, or its scripts' changes, gave an element past the core's depth what
+    /// flattening would lose (the audit's counter-check of 2026-11-25, M-1: the image before stayed shown).
+    refusal: Option<String>,
 }
 
 /// What a change of states did to one node.
@@ -1311,6 +1314,7 @@ impl Page {
             has_states: bundle.meta.get("states").is_some_and(|v| v == "1"),
             live: None,
             tree_change: None,
+            refusal: None,
         })
     }
 
@@ -1351,7 +1355,23 @@ impl Page {
                 self.tree_change = Some(change);
                 Vec::new()
             }
+            crate::live::Restyled::Refused(why) => {
+                self.refuse(why);
+                Vec::new()
+            }
         }
+    }
+
+    /// The page shown no more, and why (`View::frame` draws nothing then): failing closed, not on the image before.
+    pub fn refuse(&mut self, why: String) {
+        if self.refusal.is_none() {
+            self.refusal = Some(why);
+        }
+    }
+
+    /// Why the page is shown no more (`refuse`).
+    pub fn refusal(&self) -> Option<&str> {
+        self.refusal.as_deref()
     }
 
     /// A live page's new tree, when its last restyle added or took out boxes: the view shows it (`View::rebase`).

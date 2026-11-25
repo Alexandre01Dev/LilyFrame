@@ -658,3 +658,37 @@ fn a_documents_var_substitutions_stop_at_their_budget() {
         assert!(took < Duration::from_secs(8), "{took:?}");
     });
 }
+
+#[test]
+fn a_state_or_a_width_past_the_cores_depth_hides_what_flattening_put_beside_it_or_refuses() {
+    // The audit's counter-check of 2026-11-25, M-1: N6 held at load only. A :hover or a width giving display: none to an
+    // element past the core's depth patched it alone, what flattening put beside it still drawn; and one giving it an
+    // effect flattening loses (opacity: 0) was not refused. Now a delta carries what flattening put beside the patched
+    // element, hidden with it, and such an effect refuses the page's states. The C# test of the same name.
+    use lilyframe_compiler::states::state_sections;
+    let page = |style: &str| {
+        let mut html = format!("<!DOCTYPE html><style>#x:hover {{ {style} }} @media (max-width: 300px) {{ #x {{ {style} }} }}</style><body>");
+        for k in 1..=200 {
+            html.push_str(if k == 150 { "<div id=x>" } else { "<div>" });
+        }
+        html.push_str("SECRET");
+        html.push_str(&"</div>".repeat(200));
+        compiled(html)
+    };
+    let count = |delta: &[u8]| i32::from_le_bytes(delta[0..4].try_into().unwrap());
+    let mut p = page("display: none");
+    let root = p.root.unwrap();
+    let x = p.tree.descendants_and_self(root).iter().position(|&n| p.tree[n].name.as_deref() == Some("x")).unwrap();
+    let s = state_sections(&mut p, root, 800.0, 600.0);
+    assert!(s.refusal.is_none(), "{:?}", s.refusal);
+    assert!(s.hover[x] >= 0);
+    assert!(count(&s.deltas[s.hover[x] as usize]) > 1, "the hover patched #x alone");
+    assert!(s.media.iter().any(|(_, _, d)| count(d) > 1), "the width patched #x alone");
+    let mut p = page("opacity: 0");
+    let root = p.root.unwrap();
+    assert!(state_sections(&mut p, root, 800.0, 600.0).refusal.is_some_and(|why| why.contains("opacity")));
+    // An effect flattening keeps (a colour) is no refusal.
+    let mut p = page("color: red");
+    let root = p.root.unwrap();
+    assert!(state_sections(&mut p, root, 800.0, 600.0).refusal.is_none());
+}

@@ -24,6 +24,9 @@ pub struct StateSections {
     /// Each range of window widths the page differs at (from, to excluded), and its delta.
     pub media: Vec<(f64, f64, Vec<u8>)>,
     pub notes: Vec<String>,
+    /// Why the page cannot be shown with its states: one gives an element past the core's depth what flattening would
+    /// lose (`record::with_flattened`; the C# LilyBundle throws then).
+    pub refusal: Option<String>,
 }
 
 impl StateSections {
@@ -73,9 +76,14 @@ fn delta_bytes(entries: &[(i32, Vec<u8>)]) -> Vec<u8> {
     w.bytes
 }
 
-/// The records of the patched nodes of the page that differ from rest, in the page's order.
-fn entries(page: &CompiledPage, patched: &HashSet<NodeId>, index: &HashMap<NodeId, i32>, rest: &[Vec<u8>]) -> Vec<(i32, Vec<u8>)> {
-    let mut entries: Vec<(i32, Vec<u8>)> = patched
+/// The records of the patched nodes of the page that differ from rest, in the page's order; with what flattening puts
+/// beside a patched node past the core's depth, and why a patch there cannot be shown (`record::with_flattened`).
+fn entries(page: &CompiledPage, patched: &HashSet<NodeId>, index: &HashMap<NodeId, i32>, rest: &[Vec<u8>], refusal: &mut Option<String>) -> Vec<(i32, Vec<u8>)> {
+    let (all, why) = crate::record::with_flattened(&page.tree, patched);
+    if refusal.is_none() {
+        *refusal = why;
+    }
+    let mut entries: Vec<(i32, Vec<u8>)> = all
         .iter()
         .filter_map(|n| index.get(n).map(|&i| (i, record(&page.tree, *n, index))))
         .filter(|(i, r)| *r != rest[*i as usize])
@@ -107,7 +115,7 @@ pub fn state_sections(page: &mut CompiledPage, root: NodeId, width: f64, height:
             page.apply_states(None, None, None, false);
             return -1;
         }
-        let entries = entries(page, &patched, &index, &rest);
+        let entries = entries(page, &patched, &index, &rest, &mut s.refusal);
         page.apply_states(None, None, None, false);
         if entries.is_empty() {
             return -1;
@@ -144,6 +152,7 @@ pub fn state_sections(page: &mut CompiledPage, root: NodeId, width: f64, height:
     // that width patches, from rest.
     let (w0, h0) = (width, height);
     let mut variants: HashMap<u64, Option<Vec<u8>>> = HashMap::new();
+    let mut media_refusal = None;
     let mut key = |page: &mut CompiledPage, width: f64| -> Option<Vec<u8>> {
         if let Some(known) = variants.get(&width.to_bits()) {
             return known.clone();
@@ -151,7 +160,7 @@ pub fn state_sections(page: &mut CompiledPage, root: NodeId, width: f64, height:
         let mut bytes = None;
         let (_, patched) = page.resize(width, h0);
         if !patched.is_empty() {
-            let entries = entries(page, &patched, &index, &rest);
+            let entries = entries(page, &patched, &index, &rest, &mut media_refusal);
             if !entries.is_empty() {
                 bytes = Some(delta_bytes(&entries));
             }
@@ -193,6 +202,10 @@ pub fn state_sections(page: &mut CompiledPage, root: NodeId, width: f64, height:
             }
         }
         s.media.push((from, to, bytes));
+    }
+    drop(key);
+    if s.refusal.is_none() {
+        s.refusal = media_refusal;
     }
     if viewport_units {
         s.notes.push(format!("the page sizes boxes in viewport units: {} width ranges (sampled), at the compiled height ({h0} px)", s.media.len()));

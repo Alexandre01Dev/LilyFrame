@@ -36,6 +36,9 @@ impl std::fmt::Debug for LiveStates {
 pub enum Restyled {
     Records(Vec<(usize, Vec<u8>)>),
     Tree(TreeChange),
+    /// Not shown: it gives an element past the core's depth what flattening would lose (the audit's counter-check of
+    /// 2026-11-25, M-1); the page is then shown no more (`Page::refusal`).
+    Refused(String),
 }
 
 impl LiveStates {
@@ -49,10 +52,18 @@ impl LiveStates {
     /// What a restyle did (`restructured`: the compilation's count of restructurings before it): the records of the
     /// nodes it patched, or the tree it made when it added or took out boxes.
     fn restyled(&mut self, restructured: u32, patched: HashSet<NodeId>) -> Restyled {
+        // With what flattening puts beside a patched node past the core's depth (a state hiding it hides them).
+        let (patched, refused) = lilyframe_compiler::record::with_flattened(&self.page.tree, &patched);
+        if let Some(why) = refused {
+            return Restyled::Refused(why);
+        }
         if self.page.restructured() == restructured {
             return Restyled::Records(self.records(patched));
         }
-        Restyled::Tree(self.retree(None, &patched).unwrap_or_else(|_| TreeChange::default()))
+        match self.retree(None, &patched) {
+            Ok(change) => Restyled::Tree(change),
+            Err(why) => Restyled::Refused(why.to_string()),
+        }
     }
 
     /// The records of the nodes a change patched, by their place.
@@ -112,6 +123,12 @@ impl LiveStates {
             ),
         };
         let order = self.page.tree.descendants_and_self(top);
+        // With what flattening puts beside a patched node past the core's depth (a script's class hiding it hides them).
+        let (patched, refused) = lilyframe_compiler::record::with_flattened(&self.page.tree, patched);
+        if refused.is_some() {
+            return Err("the page nests deeper than the core lays out under an element whose effect flattening would lose");
+        }
+        let patched = &patched;
         let index: HashMap<NodeId, i32> = order.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
         let was: Vec<Option<usize>> = order.iter().map(|n| old_index.get(n).map(|&p| p as usize)).collect();
         // No deeper than the core lays out: the places the bundle's NODE section gives (record::core_parents), not the

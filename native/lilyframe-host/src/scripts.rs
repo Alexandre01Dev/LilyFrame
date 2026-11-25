@@ -1166,7 +1166,11 @@ impl Scripts {
                 }
                 self.remap_canvases(view);
             }
-            Err(e) => eprintln!("scripts: {e}"),
+            // Not shown as the image before it (the audit's counter-check of 2026-11-25, M-1): shown no more, and why.
+            Err(e) => {
+                eprintln!("scripts: {e}");
+                view.page.refuse(e);
+            }
         }
     }
 
