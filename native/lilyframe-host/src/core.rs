@@ -7,12 +7,13 @@ use core::ffi::c_void;
 use crate::style::Style;
 
 /// Document ABI 40: the style's text-indent, word-spacing (38), font-kerning (39); a font size may be 0 (40); a
-/// length may be a `calc()` of px and a percentage (41, unit 7; nothing compiles one yet).
+/// length may be a `calc()` of px and a percentage (41, unit 7), the text flags at 932 (41).
 /// MathML Core (42): display math and the operation's math record.
 /// 43: the identity is a transformation (only all zero is none), `paint_flags` at 684 under the RGBA field
-/// (`PAINT_FLAG_OUTLINE`), and the `PAINT_OUTLINE` command for a node with that flag (nothing sends it yet).
+/// (`PAINT_FLAG_OUTLINE`, the compiler sets it with an outline), and the `PAINT_OUTLINE` command for such a node, at which
+/// the view draws its ring (`View::paint_outline`).
 /// 44: multi-column layout, the operation's `lf_ui_multicol` (`lf_ui_op` 1120 bytes) and `PAINT_COLUMN_RULE` (nothing
-/// sends columns yet).
+/// sends columns yet on this branch: lily/hosts-abi44 does).
 pub const DOCUMENT_ABI: u32 = 44;
 /// `LF_UI_EXTRA_MATH` (document ABI 42): an insert or a patch sets the node's MathML layout.
 pub const EXTRA_MATH: u32 = 1;
