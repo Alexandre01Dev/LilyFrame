@@ -919,6 +919,43 @@ fn set_shadow(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: 
     unsafe { dom::lfdom_set_shadow(dom_of(scope), host, root) };
 }
 
+/// __dom.crypto(op, ...args), as dombind.c's: Web Crypto's native side for this world (src/crypto). A string argument
+/// gives its UTF-8, a typed array its bytes (copied, then wiped); the result is an array of ArrayBuffers, or the
+/// "Name:message" string of the DOMException to throw.
+fn crypto_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let mut owned: Vec<crate::crypto::Secret> = Vec::new();
+    for i in 0..args.length().min(8) {
+        let v = args.get(i);
+        if v.is_undefined() || v.is_null() {
+            owned.push(crate::crypto::Secret::default());
+        } else if let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(v) {
+            let mut bytes = crate::crypto::Secret::zeroed(view.byte_length());
+            view.copy_contents(&mut bytes);
+            owned.push(bytes);
+        } else {
+            match v.to_string(scope) {
+                Some(text) => owned.push(crate::crypto::Secret::new(text.to_rust_string_lossy(scope).into_bytes())),
+                None => return,
+            }
+        }
+    }
+    let list: Vec<&[u8]> = owned.iter().map(|b| &b[..]).collect();
+    let owner = world(scope) as *mut World as usize;
+    let (status, out) = crate::crypto::run(owner, &list);
+    if status != 0 {
+        rv.set(utf8(scope, &out[0]).into());
+        return;
+    }
+    let items: Vec<v8::Local<v8::Value>> = out
+        .iter()
+        .map(|o| {
+            let store = v8::ArrayBuffer::new_backing_store_from_vec(o.to_vec()).make_shared();
+            v8::ArrayBuffer::with_backing_store(scope, &store).into()
+        })
+        .collect();
+    rv.set(v8::Array::new_with_elements(scope, &items).into());
+}
+
 /// Puts __dom on the current context's global object (the DOM's script takes it and deletes it).
 fn install_dom(scope: &mut v8::PinScope) {
     let object = v8::Object::new(scope);
@@ -937,7 +974,7 @@ fn install_dom(scope: &mut v8::PinScope) {
         "streamFree" => stream_free, "streamNoShadowHosts" => stream_no_shadow_hosts, "templateHost" => template_host,
         "parseDocument" => parse_document, "setQuirks" => set_quirks, "setHostId" => set_host_id, "hostId" => host_id,
         "byHostId" => by_host_id, "setRecording" => set_recording, "takeRecords" => take_records, "version" => version,
-        "elements" => elements);
+        "elements" => elements, "crypto" => crypto_call);
     let global = scope.get_current_context().global(scope);
     let k = utf8(scope, b"__dom");
     global.set(scope, k.into(), object.into());

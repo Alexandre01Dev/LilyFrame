@@ -64,6 +64,10 @@ void lfdom_set_state(DomWorld *w, uint32_t id, uint32_t bits, uint32_t on);
 void lfdom_set_html_document(DomWorld *w, uint32_t doc, uint32_t html);
 void lfdom_set_shadow(DomWorld *w, uint32_t host, uint32_t root);
 const uint32_t *lfdom_elements(DomWorld *w, uint32_t root, uint32_t how, const char *arg, size_t n, size_t *length);
+/* Web Crypto (src/crypto/mod.rs): a call for its world, its outputs, their wiping once copied. */
+uint32_t lfcrypto_call(void *owner, const uint8_t *const *args, const size_t *lengths, size_t count, size_t *outputs);
+const uint8_t *lfcrypto_output(size_t index, size_t *length);
+void lfcrypto_done(void);
 
 #define W lilyjs_dom_of(ctx)
 #define FN(name) static JSValue js_##name(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
@@ -459,6 +463,77 @@ FN(set_state) { (void)this_val; lfdom_set_state(W, u(ctx, argc, argv, 0), u(ctx,
 FN(set_html_document) { (void)this_val; lfdom_set_html_document(W, u(ctx, argc, argv, 0), argc > 1 && JS_ToBool(ctx, argv[1])); return JS_UNDEFINED; }
 FN(set_shadow) { (void)this_val; lfdom_set_shadow(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1)); return JS_UNDEFINED; }
 
+/*
+ * __dom.crypto(op, ...args): Web Crypto's native side for the world (its keys are the world's). An argument is a
+ * string (its UTF-8) or a typed array (its bytes, read in place: the surface passes Uint8Arrays); the result is an array
+ * of ArrayBuffers, or the string "Name:message" of the DOMException to throw. The outputs are wiped once copied.
+ */
+FN(crypto)
+{
+    (void)this_val;
+    enum { MAX_ARGS = 8 };
+    const uint8_t *ptrs[MAX_ARGS];
+    size_t lengths[MAX_ARGS];
+    const char *strings[MAX_ARGS];
+    int n = argc < MAX_ARGS ? argc : MAX_ARGS;
+    int i;
+    for (i = 0; i < n; i++) {
+        ptrs[i] = NULL;
+        lengths[i] = 0;
+        strings[i] = NULL;
+    }
+    for (i = 0; i < n; i++) {
+        JSValueConst v = argv[i];
+        if (JS_IsUndefined(v) || JS_IsNull(v))
+            continue;
+        if (JS_IsObject(v)) {
+            size_t offset = 0, length = 0, per = 0, size = 0;
+            JSValue buffer = JS_GetTypedArrayBuffer(ctx, v, &offset, &length, &per);
+            if (JS_IsException(buffer))
+                goto fail;
+            uint8_t *p = JS_GetArrayBuffer(ctx, &size, buffer);
+            JS_FreeValue(ctx, buffer);
+            if (p == NULL || offset + length > size) {
+                /* detached: no bytes (a pending exception is dropped) */
+                JS_FreeValue(ctx, JS_GetException(ctx));
+                continue;
+            }
+            ptrs[i] = p + offset;
+            lengths[i] = length;
+        } else {
+            strings[i] = JS_ToCStringLen(ctx, &lengths[i], v);
+            if (strings[i] == NULL)
+                goto fail;
+            ptrs[i] = (const uint8_t *)strings[i];
+        }
+    }
+    size_t outputs = 0;
+    uint32_t status = lfcrypto_call(JS_GetContextOpaque(ctx), ptrs, lengths, (size_t)n, &outputs);
+    for (i = 0; i < n; i++)
+        if (strings[i])
+            JS_FreeCString(ctx, strings[i]);
+    JSValue result;
+    if (status != 0) {
+        size_t length = 0;
+        const uint8_t *p = lfcrypto_output(0, &length);
+        result = JS_NewStringLen(ctx, (const char *)p, length);
+    } else {
+        result = JS_NewArray(ctx);
+        for (size_t k = 0; k < outputs; k++) {
+            size_t length = 0;
+            const uint8_t *p = lfcrypto_output(k, &length);
+            JS_SetPropertyUint32(ctx, result, (uint32_t)k, JS_NewArrayBufferCopy(ctx, p, length));
+        }
+    }
+    lfcrypto_done();
+    return result;
+fail:
+    for (i = 0; i < n; i++)
+        if (strings[i])
+            JS_FreeCString(ctx, strings[i]);
+    return JS_EXCEPTION;
+}
+
 static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("query", 3, js_query),
     JS_CFUNC_DEF("matches", 2, js_matches),
@@ -518,6 +593,7 @@ static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("takeRecords", 0, js_take_records),
     JS_CFUNC_DEF("version", 0, js_version),
     JS_CFUNC_DEF("elements", 3, js_elements),
+    JS_CFUNC_DEF("crypto", 1, js_crypto),
 };
 
 /* Puts __dom on the global object (the DOM's script takes it and deletes it). */

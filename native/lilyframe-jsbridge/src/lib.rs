@@ -4,6 +4,8 @@
 //! one library. See `include/lilyframe_jsbridge.h` for the protocol.
 
 pub mod dom;
+/// Web Crypto's native side (`__dom.crypto`): the system's primitives, the worlds' keys.
+pub mod crypto;
 
 use std::ffi::{c_char, c_int, c_void};
 
@@ -164,6 +166,8 @@ fn pump_options() -> Option<&'static std::ffi::CStr> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfjs_free(js: *mut Lfjs) {
     unsafe { lilyjs_free(js) }
+    // Its Web Crypto keys, wiped.
+    crypto::release_world(js as usize);
 }
 
 /// # Safety
