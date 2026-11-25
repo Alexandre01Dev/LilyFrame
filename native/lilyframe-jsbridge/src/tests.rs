@@ -258,6 +258,30 @@ fn timers_run_on_the_hosts_clock_and_tree_changes_are_recorded() {
 }
 
 #[test]
+fn a_pump_gives_the_host_its_turn_after_its_slice_and_an_idle_callbacks_time_runs_out() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    // Three tasks of 30 ms each (window.postMessage: how VS Code yields to the browser): a pump stops after the second
+    // (60 ms, past its 50 ms slice) and says it is due again at once, so the host draws a frame; the next runs the third.
+    w.eval(
+        "var ran = []; addEventListener('message', (e) => { const end = Date.now() + 30; while (Date.now() < end) {} ran.push(e.data); });
+         postMessage(1, '*'); postMessage(2, '*'); postMessage(3, '*');",
+    );
+    assert_eq!(w.call("__lily_pump", "5"), "5");
+    assert_eq!(w.eval("ran.join()"), "1,2");
+    assert_eq!(w.call("__lily_pump", "5"), "");
+    assert_eq!(w.eval("ran.join()"), "1,2,3");
+    // An idle callback's time remaining falls as real time passes (a loop working while it lasts stops, and asks again).
+    w.eval(
+        "var left = []; requestIdleCallback((d) => { left.push(d.timeRemaining() > 0); const end = Date.now() + 15;
+                                                    while (Date.now() < end) {} left.push(d.timeRemaining()); });",
+    );
+    w.call("__lily_pump", "10");
+    assert_eq!(w.eval("left.join()"), "true,0");
+}
+
+#[test]
 fn selectors_html_classes_and_styles() {
     let w = World::new();
     w.call("__lily_load", PAGE);
