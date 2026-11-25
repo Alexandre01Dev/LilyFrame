@@ -45,6 +45,7 @@ pub mod svg;
 pub mod text_lines;
 pub mod trace;
 pub mod truetype;
+pub mod video;
 pub mod view;
 
 /// Font fallback by character (the compiler's): the host that loads the engine installs its `font_fallback_runs` here.
@@ -111,7 +112,7 @@ pub fn open_app(folder: &str, page: &str, width: f64, height: f64, options: Opti
     let bundle = live.compile()?;
     let mut opened = open_bundle(bundle, options)?;
     if let Some(mut app) = app {
-        app.theme_color = app_window::theme_color_of(live.dom());
+        app.theme_color = app_window::theme_color_of(live.dom(), app_window::viewport_media(width, height, lilyframe_compiler::site::platform_dark()));
         opened.view.app_window = Some(app);
     }
     opened.live = Some(live);

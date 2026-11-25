@@ -157,12 +157,15 @@ fn boxes_scroll_with_the_wheel_their_bars_and_the_page_after_them() {
 struct ScrollWorld {
     scrolled: Vec<String>,
     answers: Vec<String>,
+    /// How many times the host said it laid the page out again (`__lily_relaid`).
+    relaid: u32,
 }
 
 impl lilyframe_host::scripts::JsWorld for ScrollWorld {
     fn call(&mut self, name: &str, arg: &str) -> Result<String, String> {
         match name {
             "__lily_scrolled" => self.scrolled.push(arg.to_owned()),
+            "__lily_relaid" => self.relaid += 1,
             "scroll.test" => self.answers.push(lilyframe_host::scripts::host_op("scroll", arg).unwrap_or_default()),
             // Any host operation, as the bridge asks it (`host.box`: getBoundingClientRect's question).
             op if op.starts_with("host.") => self.answers.push(lilyframe_host::scripts::host_op(&op[5..], arg).unwrap_or_default()),
@@ -285,6 +288,23 @@ fn the_scripts_boxes_are_where_they_show_the_boxes_scroll_counted_as_the_windows
     view.set_scroll_y(30.0);
     draw(view);
     assert_eq!(tops(&mut world, view), [-30.0, -80.0, 70.0]);
+
+    // The page laid out again (here at another width, as an image's size or a transition would): said once at the next
+    // frame (`__lily_relaid`, the bridge's observers look again), not again while the geometry stands; scrolling is not
+    // laying out.
+    scripts.frame(&mut world, view);
+    let first = world.relaid;
+    assert!(first >= 1, "the page's first geometry is said");
+    scripts.frame(&mut world, view);
+    view.doc.scroll(b, 0.0, 20.0).unwrap();
+    draw(view);
+    scripts.frame(&mut world, view);
+    assert_eq!(world.relaid, first, "nothing laid out again");
+    let mut list = DrawList::new();
+    view.frame(&mut FakeHost, &mut list, Rect::new(0.0, 0.0, 700.0, 600.0), 1.0).expect("a frame");
+    scripts.frame(&mut world, view);
+    scripts.frame(&mut world, view);
+    assert_eq!(world.relaid, first + 1);
     std::fs::remove_dir_all(&dir).ok();
 }
 

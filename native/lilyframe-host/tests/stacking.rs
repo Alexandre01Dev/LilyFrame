@@ -1,0 +1,92 @@
+//! Stacking contexts in the view's paint order (CSS 2 Appendix E, `paint_order.rs`): a positioned box with z-index
+//! auto is painted as if it were a context, but the contexts inside it belong to the context it is in. Laid out by
+//! the real core; needs Windows' fonts (skipped elsewhere).
+
+use lilyframe_host::draw::{DrawList, Rect};
+use lilyframe_host::scrollbar::Textures;
+use lilyframe_host::view::{Glyph, Host, ImageTexture, View};
+
+struct FakeHost;
+
+impl Textures for FakeHost {
+    fn texture(&mut self, _: &str, _: u32, _: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
+        make();
+        1
+    }
+}
+
+impl Host for FakeHost {
+    fn glyph(&mut self, _: &str, _: f32, codepoint: u32) -> Option<Glyph> {
+        (codepoint != ' ' as u32).then_some(Glyph { texture: 7, width: 8.0, height: 11.0, bearing_x: 0.0, bearing_y: 11.0, uv: Rect::new(0.0, 0.0, 1.0, 1.0) })
+    }
+    fn image(&mut self, _: &str, _: Option<(f32, f32, f32)>, _: (f32, f32)) -> Option<ImageTexture> {
+        None
+    }
+    fn image_size(&self, _: &str) -> Option<(u32, u32)> {
+        None
+    }
+    fn has_image(&self, _: &str) -> bool {
+        false
+    }
+    fn is_svg(&self, _: &str) -> bool {
+        false
+    }
+    fn clipboard_set(&mut self, _: &str) {}
+    fn clipboard_get(&mut self) -> Option<String> {
+        None
+    }
+}
+
+const BLUE: u32 = 0x3B82F6FF;
+const RED: u32 = 0xFF0000FF;
+const GREY: u32 = 0xEEEEEEFF;
+
+fn open(page: &str, name: &str) -> Option<View> {
+    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+        return None;
+    }
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-stacking-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), page).unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    Some(lilyframe_host::open_site(&folder, "index.html", 800.0, 600.0, None).unwrap().view)
+}
+
+/// Where each colour is drawn first in a frame of `page`.
+fn first_of(page: &str, name: &str) -> Option<(Option<usize>, Option<usize>, Option<usize>)> {
+    let mut view = open(page, name)?;
+    let mut list = DrawList::new();
+    view.frame(&mut FakeHost, &mut list, Rect::new(0.0, 0.0, 800.0, 600.0), 1.0).expect("a frame");
+    let first = |rgba: u32| list.items.iter().position(|item| item.rgba == rgba);
+    Some((first(BLUE), first(RED), first(GREY)))
+}
+
+/// A box of z-index 1 in one positioned with z-index auto goes above a later sibling of that box with z-index 0, or
+/// auto (the diagnosis of VsCompiled's borders, cause 4a: the line under the active editor tab drawn over the tab's
+/// fill; `pages/9-zindex-scope.html`, cases 2 and 4, as Edge 158). With z-index 0 on the box around it, the box is a
+/// context: what it holds stays in it, under the later sibling. One of z-index -1 stays in the positioned box, above its
+/// background (Edge puts it under, unless the box is isolated, which the pages do not say yet): as before.
+#[test]
+fn contexts_in_a_positioned_box_with_z_index_auto_are_its_context_s() {
+    let page = |item: &str, cover_z: i32, line: &str| {
+        format!(
+            r#"<!doctype html><html><body style="margin: 0">
+<div style="position: absolute; top: 10px; left: 10px; width: 120px; height: 50px; background: rgb(238, 238, 238)">
+<div style="position: relative; width: 70px; height: 50px; {item}"><div style="position: absolute; inset: 0; z-index: {cover_z}; background: rgb(59, 130, 246)"></div></div>
+<div style="position: absolute; bottom: 10px; left: 0; width: 100%; height: 4px; {line} background: rgb(255, 0, 0)"></div>
+</div></body></html>"#
+        )
+    };
+    // The line of z-index 0, then auto, after the box: the cover above it.
+    for (name, line) in [("z0", "z-index: 0;"), ("auto", "")] {
+        let Some((blue, red, _)) = first_of(&page("", 1, line), name) else { return };
+        let (blue, red) = (blue.expect("blue"), red.expect("red"));
+        assert!(red < blue, "{name}: the cover above the line ({red} < {blue})");
+    }
+    // A cover of z-index -1: in the positioned box, over its own grey background, as before.
+    let Some((blue, _, grey)) = first_of(&page("", -1, "z-index: 0;"), "negative") else { return };
+    assert!(grey.expect("grey") < blue.expect("blue"), "the negative cover kept in the grey box");
+    // The box around the cover a context (z-index 0): the cover stays in it, under the later line.
+    let Some((blue, red, _)) = first_of(&page("z-index: 0;", 1, "z-index: 0;"), "context") else { return };
+    assert!(blue.expect("blue") < red.expect("red"), "the cover in its context, under the line");
+}

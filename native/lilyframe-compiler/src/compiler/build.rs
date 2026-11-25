@@ -190,6 +190,7 @@ impl Compilation {
         // A replaced element on a line is one atomic box.
         if fallback.is_none() && is_replaced(&self.dom, element) && style.display == UiDisplay::Inline {
             style.display = UiDisplay::InlineBlock;
+            super::finish::inline_box_only(&mut style);
         }
         let inside = hidden || none;
         // An element that is not rendered has nothing else to compile.
@@ -281,6 +282,10 @@ impl Compilation {
         }
         // Its strut's line height as a number, zero included: line-height: 0 is not normal.
         style.line_height_unit = line_height_unit(c.line_height_kind);
+        // Its outline (outline-style other than none with a width, or auto): the core's display list gives it an outline
+        // command where Chromium paints it, at which the host draws the ring (document ABI 43, LF_UI_PAINT_FLAG_OUTLINE).
+        let outline = if inside { None } else { outline_of(&c, &style) };
+        style.paint_flags = if outline.is_some() { UiPaintFlags::Outline } else { UiPaintFlags::None };
         let mut node = Node::new(style);
         {
             let e = &self.dom[element];
@@ -337,7 +342,8 @@ impl Compilation {
             node.cursor = c.cursor.clone().unwrap_or_default();
             node.no_pointer = c.pointer_none || !c.visible;
             node.app_region = c.app_region;
-            node.outline = if inside { None } else { outline_of(&c, &style).map(Box::new) };
+            node.outline = outline.map(Box::new);
+            node.multicol = if inside { None } else { super::finish::multicol_of(&c).map(Box::new) };
             node.natural = if inside { None } else { self.natural.map(Box::new) };
         }
         node.border_sides = if inside { None } else { self.sides_of(&c, &style, &mut paint).map(Box::new) };
@@ -709,6 +715,7 @@ impl Compilation {
             let s = &mut self.tree[node].style;
             let on_line = matches!(s.display, UiDisplay::Inline | UiDisplay::InlineBlock | UiDisplay::InlineFlex);
             s.display = if on_line { UiDisplay::InlineFlex } else { UiDisplay::Flex };
+            super::finish::inline_box_only(s);
             s.justify_content = UiJustifyContent::Center;
             s.align_items = UiAlign::Center;
             if !label.is_empty() {
@@ -790,6 +797,7 @@ impl Compilation {
                 }
             }
             self.tree[node].style.display = UiDisplay::Block;
+            super::finish::inline_box_only(&mut self.tree[node].style);
             if hidden {
                 self.unsupported.extend(throwaway_own.iter().cloned());
             } else {
@@ -957,6 +965,8 @@ impl Compilation {
             } else {
                 UiFontKerning::Auto
             },
+            // How its words break (document ABI 41): overflow-wrap (and its alias word-wrap) and word-break, inherited.
+            text_flags: text_wrap_of(c),
             ..UiStyle::initial()
         };
         // A size of 0 is sent as it is (document ABI 40): no advance but the letter and word spacing, lines of no
@@ -1090,6 +1100,7 @@ impl Compilation {
             s.height = UiLength::Points(number("rows", 2) as f64 * line + if s.box_sizing == UiBoxSizing::BorderBox { down(s) } else { 0.0 });
         }
         s.display = if matches!(s.display, UiDisplay::Inline | UiDisplay::InlineBlock | UiDisplay::InlineFlex) { UiDisplay::InlineFlex } else { UiDisplay::Flex };
+        super::finish::inline_box_only(s);
         s.direction = if area { UiFlexDirection::Column } else { UiFlexDirection::Row };
         s.align_items = if area { UiAlign::Stretch } else { UiAlign::Center };
         s.overflow = if area { UiOverflow::Hidden } else { UiOverflow::Visible };
@@ -1247,11 +1258,14 @@ impl Compilation {
                 .find(|(s, t)| s.as_deref().is_some_and(|s| !s.is_empty()) && !t.contains("ogg"))
                 .and_then(|(s, _)| s);
         }
-        let resolve = self.options.resolve_image.clone();
-        let address = match &src {
-            Some(s) if !s.is_empty() => resolve.as_ref().and_then(|r| r(s)),
+        // What it plays: a file of the site only (`site::resolve`), never a data: URL or a web address, which the
+        // platform's player would open itself (a path outside the site, the network outside the host's policy: the
+        // video audit's E1 and E2). The poster is an image, decoded here.
+        let address = match (&src, &self.options.site) {
+            (Some(s), Some((root, directory))) if !s.is_empty() => crate::site::resolve(root, directory, s),
             _ => None,
         };
+        let resolve = self.options.resolve_image.clone();
         let poster_source = e.attr("poster").map(|v| v.trim().to_string());
         let poster = match &poster_source {
             Some(p) if !p.is_empty() => resolve.as_ref().and_then(|r| r(p)),
@@ -1730,7 +1744,10 @@ fn outline_of(c: &Computed, style: &UiStyle) -> Option<Outline> {
     if !auto && c.outline_width <= 0.0 {
         return None;
     }
-    let mut offset = c.outline_offset;
+    // Its offset and width within the core's coordinates (LF_UI_MAX_COORDINATE; security audit E1 of the hosts at
+    // ABI 41/43: an offset of 1e8 px drew a ring of 400 million dots). The C# `OutlineOf` does the same.
+    const MAX_COORDINATE: f64 = 1e9;
+    let mut offset = c.outline_offset.clamp(-MAX_COORDINATE, MAX_COORDINATE);
     if auto {
         let bordered = style.border.top > 0.0 || style.border.right > 0.0 || style.border.bottom > 0.0 || style.border.left > 0.0;
         offset -= 1.0 + if bordered { 1.0 } else { 0.0 };
@@ -1743,7 +1760,14 @@ fn outline_of(c: &Computed, style: &UiStyle) -> Option<Outline> {
     } else {
         None
     };
-    Some(Outline { width: if auto { 2.0 } else { c.outline_width }, offset, rgba: color, auto, line, sides })
+    Some(Outline { width: if auto { 2.0 } else { line_width(c.outline_width.min(MAX_COORDINATE)) }, offset, rgba: color, auto, line, sides })
+}
+
+/// A line's width as Blink keeps it (StyleBuilderConverter's ClampLineWidth, core/css/resolver/style_builder_converter.cc
+/// @158.0.8127.100; read, not copied): under a pixel but above none, a pixel; otherwise whole pixels, rounded down
+/// (security audit N2: an outline 1e-30 px wide was dotted at that pitch). The C# `LineWidth`.
+pub(crate) fn line_width(width: f64) -> f64 {
+    if width > 0.0 && width < 1.0 { 1.0 } else { width.floor() }
 }
 
 /// A date or time input's type (date, time, datetime-local, month, week); None for anything else.
@@ -2042,6 +2066,24 @@ fn toggle_kind(ty: &str) -> Option<Control> {
         "radio" => Some(Control::Radio),
         _ => None,
     }
+}
+
+/// A text's `overflow-wrap` (`word-wrap` is its alias, see `apply`) and `word-break` as the core's `text_flags` bits 0 to 3
+/// (document ABI 41, `LF_UI_TEXT_FLAGS_*`): break-word 1 and anywhere 2; break-all 4, keep-all 8 and break-word 12; any
+/// other value normal (0, reported by `check_text`). The C# `TextWrapOf`.
+pub(crate) fn text_wrap_of(c: &Computed) -> UiTextFlags {
+    let overflow = match c.text_other.get("overflow-wrap").map(String::as_str) {
+        Some("break-word") => UiTextFlags::OverflowWrapBreakWord.0,
+        Some("anywhere") => UiTextFlags::OverflowWrapAnywhere.0,
+        _ => 0,
+    };
+    let word_break = match c.text_other.get("word-break").map(String::as_str) {
+        Some("break-all") => UiTextFlags::WordBreakBreakAll.0,
+        Some("keep-all") => UiTextFlags::WordBreakKeepAll.0,
+        Some("break-word") => UiTextFlags::WordBreakBreakWord.0,
+        _ => 0,
+    };
+    UiTextFlags(overflow | word_break)
 }
 
 /// The element's `word-spacing` in pixels (any sign; `normal` is 0, when no entry is recorded), or None for a value the
