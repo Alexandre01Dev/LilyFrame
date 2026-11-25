@@ -1565,6 +1565,105 @@ fn boxes_are_painted_in_stacking_order() {
     assert_eq!(drawn(&document.display_list()), reference(&document));
 }
 
+/// The audit of document ABI 45, H1: a paint's layer walks visit each context a bounded number of times, whatever the
+/// number of layers. n positioned boxes of n different z-indices under the root (half negative): at most 8 visits a
+/// box at 10 000 and at 40 000 (a walk of the context for each layer visited each n times: 3.5 s and 54 s a paint), the
+/// boxes painted from the lowest z-index to the highest, and a second paint allocates nothing.
+#[test]
+fn a_paint_visits_each_stacking_context_a_bounded_number_of_times() {
+    use crate::flex::Position;
+    for count in [10_000usize, 40_000] {
+        let (mut document, _) = document();
+        let mut root = sized(400.0, 400.0);
+        root.layout.display = Display::Block;
+        let ids = apply(&mut document, &[insert(None, root)], "");
+        // A batch holds 10 000 operations at most.
+        for batch in 0..count / 5_000 {
+            let operations: Vec<Mutation> = (batch * 5_000..(batch + 1) * 5_000)
+                .map(|index| {
+                    let mut boxed = sized(3.0, 1.0);
+                    boxed.layout.position = Position::Relative;
+                    boxed.rgba = 0x2222_22ff;
+                    // Different z-indices, not in tree order.
+                    boxed.z_index = Some(((index * 7_919) % count) as i32 - (count / 2) as i32);
+                    Mutation::Insert { parent: Some(NodeRef::Existing(ids[0])), before: None, style: boxed }
+                })
+                .collect();
+            apply(&mut document, &operations, "");
+        }
+        let list = document.display_list();
+        let visits = LAYER_VISITS.with(|visits| visits.get());
+        assert!(visits <= 8 * count, "{count} contexts: {visits} visits");
+        let painted: Vec<i32> = list
+            .commands
+            .iter()
+            .filter_map(|command| match *command {
+                PaintCommand::Fill { node, .. } if node != ids[0] => document.style_of(node).and_then(|style| style.z_index),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(painted.len(), count);
+        assert!(painted.windows(2).all(|pair| pair[0] < pair[1]), "{count}: layers out of order");
+        let mut again = DisplayList::default();
+        document.paint(&mut again);
+        again.commands.clear();
+        again.glyphs.clear();
+        let before = allocations();
+        document.paint(&mut again);
+        assert_eq!(allocations(), before, "{count}");
+        assert_eq!(again.commands, list.commands);
+    }
+}
+
+/// `layers_of` (the contexts gathered once and sorted) gives the commands of a walk of the context for each layer
+/// (`layers_by_walks`), clips pushed and popped at the same places: seeded trees of clipping and plain wrappers three
+/// deep, positioned or not, holding contexts of z-indices from -3 to 3 (several a layer, under the same wrapper and
+/// under different ones), fixed boxes and nested contexts.
+#[test]
+fn gathered_layers_paint_as_a_walk_for_each_layer() {
+    use crate::flex::Position;
+    let mut random = Seeded(0x1a_7e25);
+    let (mut contexts, mut clips) = (0, 0);
+    for _ in 0..300 {
+        let (mut document, _) = document();
+        let mut root = sized(400.0, 400.0);
+        root.layout.display = Display::Block;
+        let mut operations = vec![insert(None, root)];
+        // (operation, depth) of the boxes that may take children.
+        let mut parents = vec![(0usize, 0u32)];
+        for _ in 0..random.next(4, 40) {
+            let (parent, depth) = parents[random.next(0, parents.len() as u64) as usize];
+            let mut boxed = sized(random.next(5, 60) as f64, random.next(5, 40) as f64);
+            boxed.rgba = 0x1000_00ff + (operations.len() as u32) * 0x100;
+            boxed.layout.position = match random.next(0, 6) {
+                0 => Position::Relative,
+                1 => Position::Absolute,
+                2 => Position::Fixed,
+                _ => Position::Static,
+            };
+            if random.next(0, 3) == 0 {
+                boxed.layout.overflow = Overflow::Hidden;
+                clips += 1;
+            }
+            if random.next(0, 2) == 0 {
+                boxed.z_index = Some(random.next(0, 7) as i32 - 3);
+                contexts += 1;
+            }
+            operations.push(insert(Some(parent), boxed));
+            if depth < 4 {
+                parents.push((operations.len() - 1, depth + 1));
+            }
+        }
+        apply(&mut document, &operations, "");
+        let gathered = document.display_list();
+        LAYERS_BY_WALKS.with(|walks| walks.set(true));
+        let walked = document.display_list();
+        LAYERS_BY_WALKS.with(|walks| walks.set(false));
+        assert_eq!(gathered.commands, walked.commands);
+    }
+    assert!(contexts > 1_000 && clips > 500, "{contexts} contexts, {clips} clips");
+}
+
 /// Documents that never say static, or always do, and set no z-index paint in tree order, as before.
 #[test]
 fn documents_without_mixed_positions_paint_in_tree_order() {
