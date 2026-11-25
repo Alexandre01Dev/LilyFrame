@@ -1206,7 +1206,21 @@ mod tests {
         std::thread::Builder::new()
             .stack_size(1 << 20)
             .spawn(|| {
-                let deep = |n: usize| page(&format!("{}<p id=leaf>x</p>{}", "<div>".repeat(n), "</div>".repeat(n)));
+                // Nested as a script nests them (the parser puts what is past 512 beside, as Blink's): the DOM's methods.
+                let deep = |n: usize| {
+                    let mut dom = page("");
+                    let body = dom.query(dom.main, "body", false).unwrap()[0];
+                    let mut at = body;
+                    for _ in 0..n {
+                        let div = dom.create_element(dom.main, super::super::NS_HTML, "", "div");
+                        dom.insert(at, div, super::super::NONE);
+                        at = div;
+                    }
+                    let leaf = dom.create_element(dom.main, super::super::NS_HTML, "", "p");
+                    dom.set_attr(leaf, "id", "leaf");
+                    dom.insert(at, leaf, super::super::NONE);
+                    dom
+                };
                 // The audit's chain of 3,000 divs, all of them read by the selector.
                 let mut dom = deep(3000);
                 let leaf = dom.query(dom.main, "#leaf", false).unwrap()[0];

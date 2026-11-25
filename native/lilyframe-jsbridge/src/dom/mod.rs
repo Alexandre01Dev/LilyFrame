@@ -7,6 +7,12 @@ pub mod ffi;
 mod html5lib;
 pub mod selectors;
 
+/// How many elements deep one insert record nests (two levels of JSON an element): a subtree a script made deeper comes
+/// in several records, each within what both hosts read. Rust's JSON reads 512 levels (lilyframe-host json::MAX_DEPTH),
+/// some 254 elements, the C# host's 2,048: a subtree of 300 to 1,000 levels inserted at once was capped at 514 by the C#
+/// host and refused whole by FrogLight (the audit's counter-check of 2026-11-25, M-4). Both now cap it alike.
+pub const RECORD_DEPTH: usize = 200;
+
 thread_local! {
     /// When the script being run on this thread runs out of its budget (`lfdom_set_native_budget`), None for never.
     static NATIVE_DEADLINE: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
@@ -843,7 +849,9 @@ impl Dom {
     /// The host's view of a node: an element, a script or style with its raw text, a text node; false for what the host
     /// does not show (comments, processing instructions, doctypes). From a stack, in the recursion's order (each node's
     /// host id given in pre-order): a subtree a script nests thousands deep overflowed the stack (audit of 2026-11-25, N4).
-    fn host_node(&mut self, id: Id, out: &mut String) -> bool {
+    /// `id` as the hosts read a node (JSON), its elements no deeper than `RECORD_DEPTH`: one at that depth is written
+    /// without what it holds, and put in `deferred` for that to come in records of its own.
+    fn host_node(&mut self, id: Id, out: &mut String, deferred: &mut Vec<Id>) -> bool {
         use std::fmt::Write;
         /// A node to write, or the end of an element's children.
         enum Step {
@@ -893,6 +901,13 @@ impl Dom {
                 continue;
             }
             out.push_str(",\"c\":[");
+            if firsts.len() + 1 >= RECORD_DEPTH {
+                out.push_str("]}");
+                if !self.shown_children(id).is_empty() {
+                    deferred.push(id);
+                }
+                continue;
+            }
             firsts.push(true);
             steps.push(Step::Close);
             steps.extend(self.shown_children(id).into_iter().rev().map(Step::Node));
@@ -920,7 +935,8 @@ impl Dom {
         }
         let Some(shown) = self.shown_parent(parent) else { return };
         let mut n = String::new();
-        if !self.host_node(node, &mut n) {
+        let mut deferred = Vec::new();
+        if !self.host_node(node, &mut n, &mut deferred) {
             return;
         }
         // The next sibling the host knows (it does not see comments and the like).
@@ -931,6 +947,19 @@ impl Dom {
         let p = self.host_id(shown);
         let b = if before == NONE { "null".to_string() } else { self.host_id(before).to_string() };
         self.records.json.push(format!("{{\"o\":\"insert\",\"p\":{p},\"b\":{b},\"n\":{n}}}"));
+        // What is under the elements at RECORD_DEPTH: each of their children appended in a record of its own, the
+        // parents' before what is under them.
+        let mut waiting = std::collections::VecDeque::from(deferred);
+        while let Some(parent) = waiting.pop_front() {
+            let p = self.host_id(parent);
+            for child in self.shown_children(parent) {
+                let (mut n, mut deeper) = (String::new(), Vec::new());
+                if self.host_node(child, &mut n, &mut deeper) {
+                    self.records.json.push(format!("{{\"o\":\"insert\",\"p\":{p},\"b\":null,\"n\":{n}}}"));
+                    waiting.extend(deeper);
+                }
+            }
+        }
     }
 
     fn changed_remove(&mut self, parent: Id, node: Id) {

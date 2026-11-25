@@ -2079,3 +2079,69 @@ fn a_long_native_query_stops_at_the_scripts_budget() {
     // The world goes on.
     assert_eq!(w.eval("document.querySelectorAll('div').length > 3000"), "true");
 }
+
+#[test]
+fn the_parser_nests_no_deeper_than_blinks_and_a_deep_insertion_comes_in_records_the_hosts_read() {
+    // The audit's counter-check of 2026-11-25, M-4. innerHTML, DOMParser, a template or insertAdjacentHTML built 20,000
+    // levels, where Blink's parser puts what is past 512 open elements beside the current one, as the compilers do. And
+    // a subtree a script inserted at once came as one record as deep as it: FrogLight's JSON reads 512 levels (some 254
+    // elements) and refused it whole, the C# host read 2,048 and capped it at 514. Now no record nests more than
+    // RECORD_DEPTH elements, what is under the deepest following in records of its own.
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(|| {
+            let w = World::new();
+            w.call("__lily_load", PAGE);
+            w.call("__lily_run", "");
+            // The deepest path follows the first children: what is past the bound goes beside, after them.
+            let depth = "(root) => { let n = 0; for (let at = root.firstElementChild; at; at = at.firstElementChild) n++; return n; }";
+            assert_eq!(
+                w.eval(&format!("const depth = {depth}; const d = document.createElement('div'); d.innerHTML = '<div>'.repeat(20000); [depth(d) <= 512, depth(d) >= 500, d.querySelectorAll('div').length].join(' ')")),
+                "true true 20000"
+            );
+            assert_eq!(
+                w.eval(&format!("{{ const depth = {depth}; const doc = new DOMParser().parseFromString('<div>'.repeat(20000), 'text/html'); depth(doc.body) <= 512 }}")),
+                "true"
+            );
+            // A subtree 1,000 deep put in at once.
+            w.call("__lily_mutations", "");
+            w.eval("{ const top = document.createElement('section'); let at = top; for (let i = 1; i < 1000; i++) { const d = document.createElement('div'); at.appendChild(d); at = d; } document.body.appendChild(top); }");
+            let records = w.call("__lily_mutations", "");
+            // Each record's deepest nesting of JSON, outside its strings.
+            let mut deepest = Vec::new();
+            let (mut level, mut most, mut in_string, mut escaped) = (0usize, 0usize, false, false);
+            for c in records.chars() {
+                if in_string {
+                    match c {
+                        _ if escaped => escaped = false,
+                        '\\' => escaped = true,
+                        '"' => in_string = false,
+                        _ => {}
+                    }
+                    continue;
+                }
+                match c {
+                    '"' => in_string = true,
+                    '{' | '[' => {
+                        level += 1;
+                        most = most.max(level);
+                    }
+                    '}' | ']' => {
+                        level -= 1;
+                        // A record closed (the array of records is level 1).
+                        if level == 1 {
+                            deepest.push(most);
+                            most = 0;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            assert!(deepest.len() >= 5, "{} records", deepest.len());
+            assert!(deepest.iter().all(|&d| d <= 2 * dom::RECORD_DEPTH + 4), "{deepest:?}");
+            assert_eq!(records.matches("\"t\":\"div\"").count() + records.matches("\"t\":\"section\"").count(), 1000);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

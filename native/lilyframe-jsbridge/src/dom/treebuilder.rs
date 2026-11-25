@@ -5,6 +5,9 @@
 use super::tokenizer::{Doctype, State, Tag, Token, Tokenizer};
 use super::*;
 
+/// The open elements past which the parser puts a node beside the current one (`capped`): Blink's 512.
+const MAX_PARSER_DEPTH: usize = 512;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
     Initial,
@@ -570,8 +573,19 @@ impl<'a> Builder<'a> {
         self.put(place.0, node, place.1);
     }
 
+    /// Past Blink's `kMaximumHTMLParserDOMTreeDepth` (512 open elements, html_construction_site.cc, BSD), beside the
+    /// current node, under its parent, as the compilers' html::parent_for: innerHTML, DOMParser, a template or
+    /// insertAdjacentHTML built 20,000 levels the hosts then capped otherwise (the audit's counter-check of 2026-11-25, M-4).
+    fn capped(&self, place: (Id, Id)) -> (Id, Id) {
+        if self.open.len() <= MAX_PARSER_DEPTH {
+            return place;
+        }
+        let parent = self.dom.node(place.0).parent;
+        if parent == NONE { place } else { (parent, NONE) }
+    }
+
     fn insert_element(&mut self, tag: &Tag, ns: u8) -> Id {
-        let place = self.insertion_place(None);
+        let place = self.capped(self.insertion_place(None));
         let id = self.create_element(tag, ns);
         self.insert_node_at(id, place);
         self.open.push(id);
@@ -583,7 +597,7 @@ impl<'a> Builder<'a> {
     }
 
     fn insert_char(&mut self, c: char) {
-        let (parent, before) = self.insertion_place(None);
+        let (parent, before) = self.capped(self.insertion_place(None));
         if self.dom.kind(parent) == DOCUMENT {
             return;
         }
