@@ -308,33 +308,134 @@ impl std::hash::Hasher for Fnv {
     }
 }
 
-pub fn matches(dom: &Dom, selector: &Complex, element: ElementId, unknown: &mut Option<String>) -> Match {
-    match_from(dom, selector, selector.compounds.len() - 1, element, unknown)
+/// How matching a selector from one of its compounds went, as Blink's `SelectorChecker::MatchStatus`
+/// (selector_checker.cc @158.0.8127.100; read, not copied): a failure says how far the elements it stands for may go.
+/// `FailsLocally`: another candidate may match; `FailsAllSiblings`: no earlier sibling of this element can;
+/// `FailsCompletely`: no ancestor either. Unknown compounds count as failing, `maybe` keeping whether a path through
+/// them could match: the pruning holds for those paths too (what a later candidate would try, the failure already tried).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Status {
+    Matches,
+    FailsLocally,
+    FailsAllSiblings,
+    FailsCompletely,
 }
 
-fn match_from(dom: &Dom, selector: &Complex, index: usize, element: ElementId, unknown: &mut Option<String>) -> Match {
-    let here = match_compound(dom, &selector.compounds[index], element, unknown);
-    if here == Match::No || index == 0 {
-        return here;
-    }
-    let candidates: Vec<ElementId> = match selector.combinators[index - 1] {
-        b' ' => ancestors(dom, element),
-        b'>' => parent_element(dom, element).into_iter().collect(),
-        b'+' => dom.previous_elements(element).into_iter().take(1).collect(),
-        _ => dom.previous_elements(element),
-    };
-    let mut rest = Match::No;
-    for candidate in candidates {
-        let m = match_from(dom, selector, index - 1, candidate, unknown);
-        if m == Match::Yes {
-            rest = Match::Yes;
-            break;
+/// One compound being matched, waiting for what its combinator's candidates give (`matches`).
+struct Walk {
+    /// The compound's index in the selector.
+    index: usize,
+    /// How the compound matched its element (Yes or Unknown).
+    here: Match,
+    /// The combinator before it.
+    combinator: u8,
+    /// The candidate being tried: an ancestor, or a sibling by its index in its parent's children.
+    at: ElementId,
+    sibling: usize,
+    /// Whether a candidate tried so far might match (an unknown compound on its path).
+    maybe: bool,
+}
+
+/// The element sibling before `children[from]` (text skipped), with its index.
+fn previous_element_at(dom: &Dom, children: &[ElementId], from: usize) -> Option<(ElementId, usize)> {
+    (0..from).rev().map(|i| (children[i], i)).find(|&(c, _)| !dom[c].is_text())
+}
+
+/// Whether `selector` matches `element`: its compounds from the last, each combinator's candidates tried in turn, as
+/// Blink's `SelectorChecker::MatchSelector` with its statuses (a failure that no later candidate can undo stops the
+/// candidates of every combinator it reaches), from a stack rather than one call per compound (the audit of
+/// 2026-11-25, P-1 and P-2: `i + i + … + i` overflowed a 1 MiB stack, `i ~ … ~ i` and `div div … div` took minutes).
+/// The same answer as before, Yes, Unknown or No; the C# `CssSelector.Matches`.
+pub fn matches(dom: &Dom, selector: &Complex, element: ElementId, unknown: &mut Option<String>) -> Match {
+    match_steps(dom, selector, element, unknown, false)
+}
+
+/// `matches`, each compound a step of `:has()`'s budget when `counted` (a relative selector's candidate).
+fn match_steps(dom: &Dom, selector: &Complex, element: ElementId, unknown: &mut Option<String>, counted: bool) -> Match {
+    let mut walks: Vec<Walk> = Vec::new();
+    // The compound to match next, its element, and that element's index among its siblings when known.
+    let mut enter = Some((selector.compounds.len() - 1, element, None::<usize>));
+    loop {
+        // Match a compound on its element, then try its combinator's first candidate.
+        let (mut status, mut maybe) = (Status::FailsLocally, false);
+        if let Some((index, element, known)) = enter.take() {
+            let here = match_compound(dom, &selector.compounds[index], element, unknown);
+            if counted && !has_step(unknown) {
+                return Match::Unknown;
+            }
+            if here == Match::No {
+                (status, maybe) = (Status::FailsLocally, false);
+            } else if index == 0 {
+                (status, maybe) = if here == Match::Yes { (Status::Matches, false) } else { (Status::FailsLocally, true) };
+            } else {
+                let combinator = selector.combinators[index - 1];
+                let first = if matches!(combinator, b' ' | b'>') {
+                    parent_element(dom, element).map(|p| (p, 0))
+                } else {
+                    dom[element].parent.and_then(|p| {
+                        let children = &dom[p].children;
+                        let at = known.unwrap_or_else(|| children.iter().position(|&c| c == element).unwrap_or(0));
+                        previous_element_at(dom, children, at)
+                    })
+                };
+                match first {
+                    Some((at, sibling)) => {
+                        walks.push(Walk { index, here, combinator, at, sibling, maybe: false });
+                        let known = (!matches!(combinator, b' ' | b'>')).then_some(sibling);
+                        enter = Some((index - 1, at, known));
+                        continue;
+                    }
+                    None => {
+                        status = if matches!(combinator, b' ' | b'>') { Status::FailsCompletely } else { Status::FailsAllSiblings };
+                    }
+                }
+                // No candidate: the failure is this compound's result, whatever its own match.
+            }
         }
-        if m == Match::Unknown {
-            rest = Match::Unknown;
+        // Give the result to the compounds waiting for it, the latest first.
+        loop {
+            let Some(walk) = walks.last_mut() else {
+                return match (status, maybe) {
+                    (Status::Matches, _) => Match::Yes,
+                    (_, true) => Match::Unknown,
+                    _ => Match::No,
+                };
+            };
+            walk.maybe |= maybe;
+            let decided = match walk.combinator {
+                // An ancestor: the next one unless it matched or no ancestor can.
+                b' ' => matches!(status, Status::Matches | Status::FailsCompletely),
+                // A sibling: the previous one unless it matched or no sibling can.
+                b'~' => matches!(status, Status::Matches | Status::FailsAllSiblings | Status::FailsCompletely),
+                // The parent or the sibling just before: the one candidate.
+                _ => true,
+            };
+            if !decided {
+                let next = if walk.combinator == b' ' {
+                    parent_element(dom, walk.at).map(|p| (p, 0))
+                } else {
+                    let children = &dom[dom[walk.at].parent.unwrap()].children;
+                    previous_element_at(dom, children, walk.sibling)
+                };
+                if let Some((at, sibling)) = next {
+                    (walk.at, walk.sibling) = (at, sibling);
+                    let known = (walk.combinator == b'~').then_some(sibling);
+                    enter = Some((walk.index - 1, at, known));
+                    break;
+                }
+                status = if walk.combinator == b' ' { Status::FailsCompletely } else { Status::FailsAllSiblings };
+            }
+            // The candidates' result through this compound's own match.
+            let walk = walks.pop().unwrap();
+            (status, maybe) = match status {
+                Status::Matches if walk.here == Match::Yes => (Status::Matches, false),
+                // Matched beyond an unknown compound: might match; another candidate may still.
+                Status::Matches => (Status::FailsLocally, true),
+                // Failed: might still match if a candidate tried might have.
+                failed => (failed, walk.maybe),
+            };
         }
     }
-    and(here, rest)
 }
 
 fn and(a: Match, b: Match) -> Match {
@@ -365,16 +466,6 @@ fn within(dom: &Dom, element: ElementId, inner: ElementId) -> bool {
 
 pub fn parent_element(dom: &Dom, element: ElementId) -> Option<ElementId> {
     dom[element].parent.filter(|&p| dom[p].tag != "#document")
-}
-
-fn ancestors(dom: &Dom, element: ElementId) -> Vec<ElementId> {
-    let mut out = Vec::new();
-    let mut p = parent_element(dom, element);
-    while let Some(x) = p {
-        out.push(x);
-        p = parent_element(dom, x);
-    }
-    out
 }
 
 fn match_compound(dom: &Dom, compound: &Compound, element: ElementId, unknown: &mut Option<String>) -> Match {
@@ -469,26 +560,120 @@ pub fn is_state(name: &str) -> bool {
 /// no author's selector can name it.
 const HAS_ANCHOR_NAME: &str = "-lily-has-anchor";
 
-/// How many elements one compilation, or one restyling pass, tries for `:has()` in all: past it `:has()` is unknown
-/// again, as it was before it was evaluated. Each `:has()` looks under its element (and after it, with a sibling
-/// combinator), so a page of nested elements each asking one is quadratic. The C# CssSelector.MaxHasCandidates.
-pub const MAX_HAS_CANDIDATES: u32 = 1_000_000;
+/// The work one compilation, or one restyling pass, gives `:has()` in all, in steps: each node its relative selectors'
+/// candidates walk and each compound they match (the audit of 2026-11-25, H-1 to H-3: counting the candidates tried
+/// left uncounted the siblings listed before them, quadratic, and a selector's backtracking under each). Past it,
+/// `:has()` is unknown, as it was before it was evaluated: about a hundredth of a second. The C#
+/// `CssSelectors.MaxHasSteps`.
+pub const MAX_HAS_STEPS: u32 = 100_000;
+
+/// The steps a page's passes give `:has()` in one second, all together: a script changing a class at each frame does
+/// not buy a new budget each time (H-3). The C# `CssSelectors.MaxHasStepsPerSecond`.
+pub const MAX_HAS_STEPS_PER_SECOND: u32 = 500_000;
+
+/// A page's `:has()` work over its passes: the second it counts from, and the steps used in it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HasWindow {
+    pub since: Option<std::time::Instant>,
+    pub used: u32,
+}
 
 thread_local! {
     /// The element the `:has()` being matched is on.
     static HAS_ANCHOR: std::cell::Cell<Option<ElementId>> = const { std::cell::Cell::new(None) };
-    /// What `:has()` has tried so far (`MAX_HAS_CANDIDATES`).
-    static HAS_TRIED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// The steps of this pass, and its budget.
+    static HAS_STEPS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static HAS_LIMIT: std::cell::Cell<u32> = const { std::cell::Cell::new(MAX_HAS_STEPS) };
 }
 
-/// A compilation's or a restyling pass's start: its own `MAX_HAS_CANDIDATES`.
-pub fn start_has_budget() {
-    HAS_TRIED.with(|t| t.set(0));
+/// A compilation's or a restyling pass's start: `MAX_HAS_STEPS`, or what is left of `MAX_HAS_STEPS_PER_SECOND` in the
+/// page's current second.
+pub fn start_has_budget(window: &mut HasWindow) {
+    let now = std::time::Instant::now();
+    if window.since.is_none_or(|since| now.duration_since(since) >= std::time::Duration::from_secs(1)) {
+        *window = HasWindow { since: Some(now), used: 0 };
+    }
+    HAS_STEPS.with(|s| s.set(0));
+    HAS_LIMIT.with(|l| l.set(MAX_HAS_STEPS.min(MAX_HAS_STEPS_PER_SECOND.saturating_sub(window.used))));
+}
+
+/// The pass's end: its steps counted in the page's second.
+pub fn end_has_budget(window: &mut HasWindow) {
+    window.used = window.used.saturating_add(HAS_STEPS.with(|s| s.replace(0)));
+    HAS_LIMIT.with(|l| l.set(MAX_HAS_STEPS));
+}
+
+/// One step of `:has()`'s work; false past its budget (the reason noted).
+fn has_step(unknown: &mut Option<String>) -> bool {
+    let steps = HAS_STEPS.with(|s| s.get());
+    if steps >= HAS_LIMIT.with(|l| l.get()) {
+        if unknown.is_none() {
+            *unknown = Some(":has() past its budget".into());
+        }
+        return false;
+    }
+    HAS_STEPS.with(|s| s.set(steps + 1));
+    true
+}
+
+/// What a relative selector of `:has()` on `element` can reach, in document order (text nodes too), walked as they
+/// are tried, not listed first (H-1: each `:has(~ …)` of 20,000 siblings listed the siblings after it and their
+/// subtrees): with a leading descendant or child combinator, its descendants; with a leading sibling one, the siblings
+/// after it and theirs. Only as far as the selector goes: without a descendant combinator, as many levels down as it has
+/// child combinators; without `~`, as many siblings along as it has `+` (`:has(+ i)` tries one sibling). The C#
+/// `CssSelectors.HasCandidates`.
+struct HasCandidates<'a> {
+    dom: &'a Dom,
+    depth_reach: usize,
+    stack: Vec<(ElementId, usize)>,
+    /// The siblings still to walk: their parent, the next index, and how many more may be taken.
+    siblings: Option<(ElementId, usize, usize)>,
+}
+
+impl<'a> HasCandidates<'a> {
+    fn new(dom: &'a Dom, element: ElementId, relative: &Complex) -> Self {
+        let combinators = &relative.combinators;
+        let depth_reach = if combinators.contains(&b' ') { usize::MAX } else { combinators.iter().filter(|&&c| c == b'>').count() };
+        let mut walk = HasCandidates { dom, depth_reach, stack: Vec::new(), siblings: None };
+        if matches!(combinators[0], b' ' | b'>') {
+            walk.stack.extend(dom[element].children.iter().rev().map(|&c| (c, 1)));
+        } else if let Some(parent) = dom[element].parent {
+            let reach = if combinators.contains(&b'~') { usize::MAX } else { combinators.iter().filter(|&&c| c == b'+').count() };
+            let at = dom[parent].children.iter().position(|&c| c == element).map_or(usize::MAX, |i| i + 1);
+            walk.siblings = Some((parent, at, reach));
+        }
+        walk
+    }
+}
+
+impl Iterator for HasCandidates<'_> {
+    type Item = ElementId;
+    fn next(&mut self) -> Option<ElementId> {
+        loop {
+            if let Some((node, depth)) = self.stack.pop() {
+                if depth < self.depth_reach {
+                    self.stack.extend(self.dom[node].children.iter().rev().map(|&c| (c, depth + 1)));
+                }
+                return Some(node);
+            }
+            let (parent, at, reach) = self.siblings.as_mut()?;
+            let children = &self.dom[*parent].children;
+            if *at >= children.len() || *reach == 0 {
+                return None;
+            }
+            let sibling = children[*at];
+            *at += 1;
+            if !self.dom[sibling].is_text() {
+                *reach -= 1;
+            }
+            self.stack.push((sibling, 0));
+        }
+    }
 }
 
 /// `:has(list)` on `element` (Selectors 4 §4.5): some element its relative selectors reach from it matches; each tried
-/// as the selector anchored to `element`, among its descendants and, with a sibling combinator, the siblings after it
-/// and theirs. Unknown past `MAX_HAS_CANDIDATES`, or for a list naming a state (kept empty).
+/// as the selector anchored to `element`, among its descendants, or with a leading sibling combinator the siblings after
+/// it and theirs (`HasCandidates`). Unknown past `MAX_HAS_STEPS`, or for a list naming a state (kept empty).
 fn match_has(dom: &Dom, list: &SelectorList, element: ElementId, unknown: &mut Option<String>) -> Match {
     if list.selectors.is_empty() {
         if unknown.is_none() {
@@ -496,8 +681,8 @@ fn match_has(dom: &Dom, list: &SelectorList, element: ElementId, unknown: &mut O
         }
         return Match::Unknown;
     }
-    // Past the budget, at once (not after listing what is under it).
-    if HAS_TRIED.with(|t| t.get()) >= MAX_HAS_CANDIDATES {
+    // Past the budget, at once.
+    if HAS_STEPS.with(|s| s.get()) >= HAS_LIMIT.with(|l| l.get()) {
         if unknown.is_none() {
             *unknown = Some(":has() past its budget".into());
         }
@@ -506,30 +691,16 @@ fn match_has(dom: &Dom, list: &SelectorList, element: ElementId, unknown: &mut O
     let outer = HAS_ANCHOR.with(|a| a.replace(Some(element)));
     let mut result = Match::No;
     'all: for complex in &list.selectors {
-        let mut candidates = dom.descendants_and_self(element);
-        candidates.remove(0);
-        if complex.combinators.iter().any(|&c| c == b'+' || c == b'~') {
-            for sibling in dom.next_elements(element) {
-                candidates.extend(dom.descendants_and_self(sibling));
-            }
-        }
-        for candidate in candidates {
-            if dom[candidate].is_text() {
-                continue;
-            }
-            let tried = HAS_TRIED.with(|t| {
-                let n = t.get();
-                t.set(n.saturating_add(1));
-                n
-            });
-            if tried >= MAX_HAS_CANDIDATES {
-                if unknown.is_none() {
-                    *unknown = Some(":has() past its budget".into());
-                }
+        for candidate in HasCandidates::new(dom, element, complex) {
+            // Every node walked is a step, text too, as each compound matched.
+            if !has_step(unknown) {
                 result = Match::Unknown;
                 break 'all;
             }
-            match matches(dom, complex, candidate, unknown) {
+            if dom[candidate].is_text() {
+                continue;
+            }
+            match match_steps(dom, complex, candidate, unknown, true) {
                 Match::Yes => {
                     result = Match::Yes;
                     break 'all;
@@ -1329,5 +1500,93 @@ mod tests {
         assert_eq!(an_plus_b("n- 1"), Some((1, -1)));
         assert!(parse("a > ", false).is_err());
         assert!(matches!(parse("svg|a", false), Err(ParseError::Unsupported(_))));
+    }
+
+    /// The matcher before the audit's P-1, one call per compound and every candidate tried: what `matches` must answer.
+    fn recursive(dom: &Dom, selector: &Complex, index: usize, element: ElementId, unknown: &mut Option<String>) -> Match {
+        let here = match_compound(dom, &selector.compounds[index], element, unknown);
+        if here == Match::No || index == 0 {
+            return here;
+        }
+        let candidates: Vec<ElementId> = match selector.combinators[index - 1] {
+            b' ' => {
+                let mut out = Vec::new();
+                let mut p = parent_element(dom, element);
+                while let Some(x) = p {
+                    out.push(x);
+                    p = parent_element(dom, x);
+                }
+                out
+            }
+            b'>' => parent_element(dom, element).into_iter().collect(),
+            b'+' => dom.previous_elements(element).into_iter().take(1).collect(),
+            _ => dom.previous_elements(element),
+        };
+        let mut rest = Match::No;
+        for candidate in candidates {
+            match recursive(dom, selector, index - 1, candidate, unknown) {
+                Match::Yes => {
+                    rest = Match::Yes;
+                    break;
+                }
+                Match::Unknown => rest = Match::Unknown,
+                Match::No => {}
+            }
+        }
+        and(here, rest)
+    }
+
+    /// The iterative matcher with Blink's statuses answers as the recursive one, Yes, Unknown (a state at rest) or No, on
+    /// random pages and selectors of every combinator.
+    #[test]
+    fn the_iterative_matcher_answers_as_the_recursive_one() {
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = |n: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        };
+        let tags = ["q-a", "q-b", "q-c"];
+        let compounds = ["q-a", "q-b", "q-c", "*", ".x", "q-a.x", ":hover", "q-b:hover", ":not(.x)", "q-c:first-child", ":is(q-a, :hover)"];
+        let combinators = [" ", " > ", " + ", " ~ "];
+        let mut seen = [0usize; 3];
+        for _ in 0..80 {
+            let mut html = String::from("<body>");
+            let mut open: Vec<&str> = Vec::new();
+            for _ in 0..48 {
+                let tag = tags[next(3) as usize];
+                let class = if next(3) == 0 { " class=x" } else { "" };
+                match next(4) {
+                    0 | 1 if open.len() < 7 => {
+                        html += &format!("<{tag}{class}>");
+                        open.push(tag);
+                    }
+                    2 if !open.is_empty() => html += &format!("</{}>", open.pop().unwrap()),
+                    _ => html += &format!("<{tag}{class}></{tag}>"),
+                }
+            }
+            let dom = parse_html(&html, false);
+            let elements: Vec<ElementId> = dom.descendants_and_self(DOCUMENT).into_iter().filter(|&e| tags.contains(&dom[e].tag.as_str())).collect();
+            // States unknown (a page kept for its states: Unknown), or one element hovered.
+            let hovered = elements.get(next(elements.len().max(1) as u64) as usize).copied();
+            set_state(MatchState { focused: None, focus_visible: false, hovered, active: None, any_state: next(2) == 0 });
+            for _ in 0..40 {
+                let mut text = String::from(compounds[next(compounds.len() as u64) as usize]);
+                for _ in 0..next(6) {
+                    text += combinators[next(4) as usize];
+                    text += compounds[next(compounds.len() as u64) as usize];
+                }
+                let list = parse(&text, false).unwrap();
+                let selector = &list.selectors[0];
+                for &e in &elements {
+                    let (mut a, mut b) = (None, None);
+                    let expected = recursive(&dom, selector, selector.compounds.len() - 1, e, &mut a);
+                    assert_eq!(matches(&dom, selector, e, &mut b), expected, "{text} on {html}");
+                    seen[expected as usize] += 1;
+                }
+            }
+        }
+        set_state(MatchState { focused: None, focus_visible: false, hovered: None, active: None, any_state: false });
+        // Every answer among them, often.
+        assert!(seen.iter().all(|&n| n > 1000), "{seen:?}");
     }
 }

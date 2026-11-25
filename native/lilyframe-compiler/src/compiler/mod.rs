@@ -366,11 +366,12 @@ pub struct Compilation {
     /// (their parts still in the tree).
     pub(crate) math_glyphs_kept: HashMap<ElementId, u32>,
     pub(crate) math_pass_keeps_boxes: bool,
+    /// The page's `:has()` work over its passes (`selector::MAX_HAS_STEPS_PER_SECOND`).
+    pub(crate) has_window: crate::selector::HasWindow,
 }
 
 impl Compilation {
     pub fn new(options: CompileOptions, dom: Dom) -> Compilation {
-        crate::selector::start_has_budget();
         let mut options = options;
         let dark = options.color_scheme_dark.unwrap_or_else(crate::site::platform_dark);
         let media = Media { width: options.viewport_width, height: options.viewport_height, dark, scripting: options.scripting };
@@ -428,10 +429,19 @@ impl Compilation {
             math_glyphs_total: 0,
             math_glyphs_kept: HashMap::new(),
             math_pass_keeps_boxes: false,
+            has_window: Default::default(),
         }
     }
 
     pub fn run(&mut self, root: ElementId) -> CompiledPage {
+        // :has()'s budget for the compilation, counted in the page's second.
+        crate::selector::start_has_budget(&mut self.has_window);
+        let page = self.run_page(root);
+        crate::selector::end_has_budget(&mut self.has_window);
+        page
+    }
+
+    fn run_page(&mut self, root: ElementId) -> CompiledPage {
         // Every ancestor's computed values first: the root inherits from them, and is placed by them.
         let mut chain = Vec::new();
         let mut e = self.dom[root].parent;

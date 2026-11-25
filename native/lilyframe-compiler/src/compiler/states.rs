@@ -295,7 +295,7 @@ impl Compilation {
         let ordered = self.document_order(&restyled);
         self.pass = Some(RestylePass { restyled, ..Default::default() });
         self.start_math_pass(!self.restructures);
-        crate::selector::start_has_budget();
+        crate::selector::start_has_budget(&mut self.has_window);
         // The nodes built for the pass go after the page's, and are dropped once it is patched.
         let arena = self.tree.nodes.len();
         let mut count = 0;
@@ -333,6 +333,7 @@ impl Compilation {
             self.tree.nodes.truncate(arena);
         }
         self.settle_math_budget(true);
+        crate::selector::end_has_budget(&mut self.has_window);
         count
     }
 
@@ -1020,6 +1021,15 @@ impl CompiledPage {
         }
         let r = self.restructure(&dom_changes).ok()?;
         Some((r.count, r.patched))
+    }
+
+    /// The page's current second of `:has()` work as if `used` steps were spent in it already (the tests of
+    /// `selector::MAX_HAS_STEPS_PER_SECOND`).
+    #[doc(hidden)]
+    pub fn spend_has_second(&mut self, used: u32) {
+        if let Some(c) = self.compilation.as_mut() {
+            c.has_window = crate::selector::HasWindow { since: Some(std::time::Instant::now()), used };
+        }
     }
 
     /// The page for a viewport of this size: how many nodes changed, and which.
