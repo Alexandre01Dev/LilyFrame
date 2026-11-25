@@ -551,3 +551,220 @@ fn fonts_are_removed_and_replaced_across_the_abi() {
     let (status, info) = doc.read_paint(u32::MAX, u32::MAX);
     assert_eq!((status, info.glyph_count), (OK, 5));
 }
+
+// ───────────────────────── Document ABI 43 at the boundary: hostile inputs (security rule 6b) ─────────────────────────
+
+/// An insert under the existing node `parent`.
+fn insert_under(parent: RawNodeId, style: RawStyle) -> RawOperation {
+    RawOperation {
+        kind: OP_INSERT,
+        fields: fields::ALL,
+        semantics: semantic_fields::ALL,
+        parent: reference(REF_EXISTING, 0, parent),
+        style,
+        ..RawOperation::default()
+    }
+}
+
+/// A patch of `target` under `fields` with `style`.
+fn raw_patch(target: RawNodeId, fields: u32, style: RawStyle) -> RawOperation {
+    RawOperation {
+        kind: OP_PATCH,
+        fields,
+        target: reference(REF_EXISTING, 0, target),
+        style,
+        ..RawOperation::default()
+    }
+}
+
+/// ABI 43 security: `paint_flags` with any bit but `LF_UI_PAINT_FLAG_OUTLINE`, or the outline set without the
+/// background's mask, makes its operation malformed, in an insert as in a patch: the batch is refused at that
+/// operation (after a valid one), nothing commits, and the display list reads as before.
+#[test]
+fn abi43_hostile_paint_flags_are_refused_and_commit_nothing() {
+    let mut doc = Doc::new();
+    let mut root = sized(100.0, 100.0);
+    root.rgba = 0x0000_ffff;
+    assert_eq!(doc.apply(&[insert(None, &root)], b"").0, OK);
+    let root_id = doc.inserted[0];
+    let (status, before) = doc.read_paint(256, 0);
+    assert_eq!(status, OK);
+    let listed: Vec<RawPaintCommand> = doc.paint[..before.command_count as usize].to_vec();
+    let revision = doc.document().document_revision();
+    let mut child = raw_style(&sized(10.0, 10.0));
+    child.rgba = 0xff00_00ff;
+    let valid = raw_patch(root_id, fields::RGBA, RawStyle { rgba: 0x00ff_00ff, ..RawStyle::default() });
+    let mut hostile: Vec<u32> = (1..32).map(|bit| 1u32 << bit).collect();
+    hostile.extend([u32::MAX, u32::MAX - 1, 0x8000_0001, 3, PAINT_FLAG_OUTLINE | (1 << 7)]);
+    let mut cases = Vec::new();
+    for &flags in &hostile {
+        cases.push(insert_under(root_id, RawStyle { paint_flags: flags, ..child }));
+        cases.push(raw_patch(root_id, fields::RGBA, RawStyle { rgba: 1, paint_flags: flags, ..RawStyle::default() }));
+    }
+    // The outline without the background's mask: a patch of the width alone, an insert under every mask but RGBA.
+    cases.push(raw_patch(
+        root_id,
+        fields::WIDTH,
+        RawStyle { width: raw_style(&sized(50.0, 0.0)).width, paint_flags: PAINT_FLAG_OUTLINE, ..RawStyle::default() },
+    ));
+    cases.push(RawOperation {
+        fields: fields::ALL & !fields::RGBA,
+        ..insert_under(root_id, RawStyle { rgba: 0, paint_flags: PAINT_FLAG_OUTLINE, ..child })
+    });
+    for case in cases {
+        let (status, result) = doc.apply(&[valid, case], b"");
+        assert_eq!(status, MALFORMED_OPERATION, "{case:?}");
+        assert_eq!(result.error_operation, 1, "{case:?}");
+        assert_eq!(doc.document().document_revision(), revision);
+        let (status, after) = doc.read_paint(256, 0);
+        assert_eq!(status, OK);
+        assert_eq!(doc.paint[..after.command_count as usize], listed[..]);
+    }
+}
+
+/// ABI 43 security: reading a display list with outlines (and the clips popped and pushed again around a clipping
+/// box's own outline) writes nothing past the capacity given, whatever it is: below the count, `BUFFER_TOO_SMALL`
+/// with the full count and every slot from the capacity on untouched; at the count, the same list as a roomy read.
+#[test]
+fn abi43_outline_commands_never_write_past_the_capacity() {
+    use crate::flex::{Overflow, Position};
+    let mut doc = Doc::new();
+    let mut root = sized(300.0, 300.0);
+    root.rgba = 0x0000_ffff;
+    root.outline = true;
+    root.layout.overflow = Overflow::Hidden;
+    let mut operations = vec![insert(None, &root)];
+    for index in 0..12u32 {
+        let mut child = sized(20.0, 20.0);
+        child.layout.display = flex::Display::Block;
+        child.layout.position = if index % 3 == 0 { Position::Relative } else { Position::Static };
+        child.layout.overflow = if index % 2 == 0 { Overflow::Hidden } else { Overflow::Visible };
+        child.rgba = 0xff00_00ff;
+        child.outline = index % 4 != 3;
+        // Every other one inside the previous one, the rest under the root.
+        let parent = if index % 2 == 1 { operations.len() as u32 - 1 } else { 0 };
+        operations.push(insert(Some(parent), &child));
+    }
+    assert_eq!(doc.apply(&operations, b"").0, OK);
+    let (status, full) = doc.read_paint(256, 0);
+    assert_eq!(status, OK);
+    let needed = full.command_count;
+    let listed: Vec<RawPaintCommand> = doc.paint[..needed as usize].to_vec();
+    assert!(listed.iter().filter(|command| command.kind == PAINT_OUTLINE).count() >= 9);
+    let sentinel = RawPaintCommand {
+        kind: 0xdead_beef,
+        reserved: 0x5a5a_5a5a,
+        ..RawPaintCommand::default()
+    };
+    for capacity in 0..=needed {
+        doc.paint.iter_mut().for_each(|command| *command = sentinel);
+        let (status, info) = doc.read_paint(capacity, 0);
+        assert_eq!(info.command_count, needed, "capacity {capacity}");
+        if capacity < needed {
+            assert_eq!(status, BUFFER_TOO_SMALL, "capacity {capacity}");
+        } else {
+            assert_eq!(status, OK);
+            assert_eq!(doc.paint[..needed as usize], listed[..]);
+        }
+        assert!(doc.paint[capacity as usize..].iter().all(|command| *command == sentinel), "capacity {capacity}");
+    }
+}
+
+/// ABI 43 security, seeded: random documents of hostile styles through the C ABI (transformations all zero, the
+/// identity, scaled, flipped, huge, -0.0, NaN or infinite; paint flags valid or random; clips, positions, z-indexes,
+/// floats, display none) never panic across the boundary. A batch is applied or refused whole; every read of the
+/// display list succeeds with its clips and transformations balanced, and an outline only for a node that has one.
+#[test]
+fn abi43_seeded_hostile_documents_never_panic_across_the_abi() {
+    use crate::flex::{Display, Float, Overflow, Position};
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            self.0 >> 33
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+    let mut random = Lcg(0x43_5ec_u64);
+    let transforms: [[f64; 10]; 9] = [
+        [0.0; 10],
+        [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        [2.0, 0.0, 0.0, 0.5, 10.0, -5.0, -0.5, 0.0, 0.0, -0.25],
+        [-1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        [1e300, 0.0, 0.0, 1e300, 1e300, -1e300, 0.0, 0.0, 0.0, 0.0],
+        [-0.0, 0.0, 0.0, -0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        [f64::NAN, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0, f64::INFINITY, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    ];
+    let (mut applied, mut refused) = (0, 0);
+    for _ in 0..200 {
+        let mut doc = Doc::new();
+        // Each node in a batch of its own: a refused one leaves the document as it was, the others build it.
+        let mut live: Vec<(RawNodeId, u32)> = Vec::new();
+        let count = 1 + random.below(30) as usize;
+        for _ in 0..count {
+            let mut style = sized(1.0 + random.below(120) as f64, 1.0 + random.below(80) as f64);
+            style.layout.display = match random.below(6) {
+                0 => Display::None,
+                1 => Display::Flex,
+                2 => Display::FlowRoot,
+                _ => Display::Block,
+            };
+            style.layout.inline = random.below(5) == 0;
+            style.layout.position = match random.below(6) {
+                0 => Position::Absolute,
+                1 => Position::Fixed,
+                2 | 3 => Position::Static,
+                _ => Position::Relative,
+            };
+            style.layout.float = if random.below(6) == 0 { Float::Left } else { Float::None };
+            style.layout.overflow = if random.below(3) == 0 { Overflow::Hidden } else { Overflow::Visible };
+            style.z_index = (random.below(4) == 0).then(|| random.below(5) as i32 - 2);
+            style.rgba = random.next() as u32 | 0xff;
+            let mut raw = raw_style(&style);
+            raw.transform = transforms[random.below(transforms.len() as u64) as usize];
+            raw.paint_flags = match random.below(8) {
+                0 => random.next() as u32,
+                1 | 2 => 0,
+                _ => PAINT_FLAG_OUTLINE,
+            };
+            let operation = match live.len() {
+                0 => insert(None, &style),
+                n => insert_under(live[random.below(n as u64) as usize].0, raw),
+            };
+            let operation = RawOperation { style: raw, ..operation };
+            let (status, _) = doc.apply(&[operation], b"");
+            assert_ne!(status, PANIC);
+            match status {
+                OK => live.push((doc.inserted[0], raw.paint_flags)),
+                MALFORMED_OPERATION => refused += 1,
+                other => panic!("status {other}"),
+            }
+            let (status, info) = doc.read_paint(256, 0);
+            assert_eq!(status, OK);
+            let commands = &doc.paint[..info.command_count as usize];
+            let (mut clips, mut transforms_open) = (0i64, 0i64);
+            for command in commands {
+                match command.kind {
+                    PAINT_PUSH_CLIP => clips += 1,
+                    PAINT_POP_CLIP => clips -= 1,
+                    PAINT_PUSH_TRANSFORM => transforms_open += 1,
+                    PAINT_POP_TRANSFORM => transforms_open -= 1,
+                    _ => {}
+                }
+                assert!(clips >= 0 && transforms_open >= 0);
+            }
+            assert_eq!((clips, transforms_open), (0, 0));
+            for command in commands.iter().filter(|command| command.kind == PAINT_OUTLINE) {
+                let flags = live.iter().find(|(id, _)| *id == command.node).expect("a live node").1;
+                assert_eq!(flags, PAINT_FLAG_OUTLINE);
+                applied += 1;
+            }
+        }
+    }
+    // Both paths are exercised: outlines drawn, and hostile operations refused.
+    assert!(applied > 200 && refused > 100, "{applied} outlines, {refused} refused");
+}
