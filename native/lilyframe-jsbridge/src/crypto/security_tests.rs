@@ -279,7 +279,10 @@ fn randomness_comes_from_the_system_only() {
     for x in &a {
         counts[*x as usize] += 1;
     }
-    assert!(counts.iter().all(|&c| (192..=320).contains(&c)), "{counts:?}");
+    // Chi-square over the 256 values (255 degrees of freedom: about 255 +- 23 from a uniform source; 400 is beyond 6
+    // sigma, so a sound source fails it next to never and a biased one at once).
+    let chi2: f64 = counts.iter().map(|&c| (c as f64 - 256.0).powi(2) / 256.0).sum();
+    assert!(chi2 < 400.0 && counts.iter().all(|&c| c > 0), "chi-square {chi2}: {counts:?}");
 }
 
 // ---- Fuzzing ----
