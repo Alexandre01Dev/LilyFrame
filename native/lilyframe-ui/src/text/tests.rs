@@ -843,19 +843,62 @@ fn lines_break_after_a_hyphen_or_a_slash_before_a_letter() {
         measured("well-known", MeasureMode::Undefined, 0.0),
         (72.0, 18.0)
     );
-    // The slash stays at the end of its line, nothing is added.
-    let (glyphs, lines) = set_lines("and/or", &STYLE, 30.0);
-    assert_eq!(glyphs.iter().map(|&(c, _)| c).collect::<String>(), "and/or");
+    // The hyphen stays at the end of its line, nothing is added.
+    let (glyphs, lines) = set_lines("and-or", &STYLE, 30.0);
+    assert_eq!(glyphs.iter().map(|&(c, _)| c).collect::<String>(), "and-or");
     assert_eq!(lines, [(0.0, 24.0), (0.0, 16.0)]);
-    // A URL breaks after the slashes that come before letters, never between two of them: "a://", "bc/", "de".
-    assert_eq!(
-        measured("a://bc/de", MeasureMode::MinContent, 0.0),
-        (16.0, 54.0)
-    );
-    // No break before a digit, after a hyphen that starts the word, or before another hyphen.
-    assert_eq!(measured("a-1", MeasureMode::MinContent, 0.0), (15.0, 18.0));
-    assert_eq!(measured("-abc", MeasureMode::MinContent, 0.0), (24.0, 18.0));
-    assert_eq!(measured("a--b", MeasureMode::MinContent, 0.0), (8.0, 36.0));
+    // As Edge 158 breaks each in a box 1 px wide (probed 2026-11-25): the lines it takes (18 px each).
+    let lines_of = |text: &str| measured(text, MeasureMode::MinContent, 0.0).1 / 18.0;
+    for (text, lines) in [
+        // After a slash, only before a letter past ASCII (not Hebrew): a URL and "and/or" stay whole.
+        ("and/or", 1.0),
+        ("d/decade", 1.0),
+        ("a://bc/de", 1.0),
+        ("a/b/c", 1.0),
+        ("a/1", 1.0),
+        ("1/2", 1.0),
+        // After a hyphen: before a letter, and before a digit after a letter or a digit; never one that starts the
+        // word (a minus sign), nor before another hyphen.
+        ("e-mail", 2.0),
+        ("a-1", 2.0),
+        ("1-2", 2.0),
+        // At the width of its widest part: "11-" "22-" "33"; "2020-", then "11-25" which fits in it.
+        ("11-22-33", 3.0),
+        ("2020-11-25", 2.0),
+        ("a-b-c", 3.0),
+        ("-1", 1.0),
+        ("-abc", 1.0),
+        ("a-", 1.0),
+        ("a--b", 2.0),
+        // After a question mark, before a letter or a digit.
+        ("a?b", 2.0),
+        ("a?1", 2.0),
+        ("9?9", 2.0),
+        ("x?y=z", 2.0),
+        ("a?)", 1.0),
+        ("a?!b", 1.0),
+        ("a?/b", 1.0),
+        ("a?", 1.0),
+    ] {
+        assert_eq!(lines_of(text), lines, "{text}");
+    }
+    // Letters the test font has no glyph for, on the rule itself: before, the character, after, and whether Edge
+    // breaks after the character.
+    for (before, character, next, breaks) in [
+        ('a', '/', '\u{e8}', true),
+        ('1', '/', '\u{e9}', true),
+        ('\u{6f22}', '/', '\u{5b57}', true),
+        ('\u{e8}', '/', 'a', false),
+        ('a', '/', '\u{5d1}', false),
+        ('a', '-', '\u{e9}', true),
+        ('\u{e9}', '-', 'a', true),
+        ('a', '?', '\u{e9}', true),
+    ] {
+        assert_eq!(super::breaks_after(Some(before), character, next, false), breaks, "{before}{character}{next}");
+    }
+    // At the start of a word: a question mark breaks before a letter ("?" then "a" in Edge), a hyphen and a slash do not.
+    assert!(super::breaks_after(None, '?', 'a', true));
+    assert!(!super::breaks_after(None, '-', 'a', true) && !super::breaks_after(None, '/', '\u{e8}', true));
     // nowrap still sets one line.
     let nowrap = TextStyle {
         white_space: WhiteSpace::NoWrap,

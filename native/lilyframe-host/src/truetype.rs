@@ -1,5 +1,6 @@
 //! A font file read as a browser lays text out with it (the C# host's TrueTypeMetrics and TrueTypeKerning): unhinted
-//! fractional advances from `hmtx`, line metrics rounded as Chromium rounds them (`OS/2` win metrics unless
+//! fractional advances from `hmtx` (whole pixels at the sizes the font has embedded bitmaps for, as Edge measures them:
+//! `gdi_classic`), line metrics rounded as Chromium rounds them (`OS/2` win metrics unless
 //! USE_TYPO_METRICS, `hhea` otherwise), the Unicode `cmap` (formats 12 and 4), and kerning from GPOS PairPos (the
 //! `kern` feature of the Latin or default script), or the old `kern` table.
 
@@ -11,6 +12,70 @@ pub struct TrueType {
     glyphs: CharacterMap,
     vertical: Vertical,
     kerning: Kerning,
+    /// The sizes (pixels per em) of its embedded bitmap strikes (`EBLC`), and its `gasp` ranges (each one's last size
+    /// and flags, in order): what `gdi_classic` reads.
+    strikes: Vec<u8>,
+    gasp: Vec<(u16, u16)>,
+}
+
+/// The sizes of a font's embedded bitmap strikes as Skia counts them (`has_bitmap_strike`): square ones of more than
+/// three glyphs.
+fn bitmap_strikes(eblc: &[u8]) -> Vec<u8> {
+    let mut strikes = Vec::new();
+    let (Some(0x0002_0000), Some(count)) = (u32_at(eblc, 0), u32_at(eblc, 4)) else { return strikes };
+    if count > 1024 {
+        return strikes;
+    }
+    for i in 0..count as usize {
+        let at = 8 + 48 * i;
+        let (Some(first), Some(last), Some(&[x, y])) = (u16_at(eblc, at + 40), u16_at(eblc, at + 42), eblc.get(at + 44..at + 46))
+        else {
+            break;
+        };
+        if x == y && last >= first + 3 {
+            strikes.push(x);
+        }
+    }
+    strikes
+}
+
+/// A font's family name (`name` table, name 1): the Windows Unicode record in English when there is one, else the
+/// first Windows or Macintosh Roman record.
+fn family_name(name: &[u8]) -> Option<String> {
+    let (count, strings) = (u16_at(name, 2)? as usize, u16_at(name, 4)? as usize);
+    let mut found: Option<(u32, String)> = None;
+    for i in 0..count.min(4096) {
+        let at = 6 + 12 * i;
+        let (platform, language, id) = (u16_at(name, at)?, u16_at(name, at + 4)?, u16_at(name, at + 6)?);
+        if id != 1 || !matches!(platform, 1 | 3) {
+            continue;
+        }
+        let (length, offset) = (u16_at(name, at + 8)? as usize, u16_at(name, at + 10)? as usize);
+        let Some(bytes) = name.get(strings + offset..strings + offset + length) else { continue };
+        let text = if platform == 3 {
+            String::from_utf16_lossy(&bytes.chunks_exact(2).map(|pair| u16::from_be_bytes([pair[0], pair[1]])).collect::<Vec<_>>())
+        } else {
+            bytes.iter().map(|&byte| byte as char).collect()
+        };
+        // Windows, English (United States) first; then any Windows record; then Macintosh.
+        let rank = match (platform, language) {
+            (3, 0x0409) => 0,
+            (3, _) => 1,
+            _ => 2,
+        };
+        if found.as_ref().is_none_or(|&(best, _)| rank < best) {
+            found = Some((rank, text));
+        }
+    }
+    found.map(|(_, text)| text)
+}
+
+/// A font's `gasp` ranges: each one's last size and its flags.
+fn gasp_ranges(gasp: &[u8]) -> Vec<(u16, u16)> {
+    let (Some(0 | 1), Some(count)) = (u16_at(gasp, 0), u16_at(gasp, 2)) else { return Vec::new() };
+    (0..count as usize)
+        .map_while(|i| Some((u16_at(gasp, 4 + 4 * i)? as u16, u16_at(gasp, 6 + 4 * i)? as u16)))
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -107,7 +172,13 @@ impl TrueType {
             vertical.win_descent = u16_at(os2, 76)? as i32;
         }
         let kerning = Kerning::read(table(b"GPOS").unwrap_or(&[]), table(b"kern").unwrap_or(&[]));
-        Some(TrueType { units_per_em, advances, glyphs: character_map(table(b"cmap")?)?, vertical, kerning })
+        // Blink asks no embedded bitmaps of these two families (`bitmap_glyphs_block_list.cc`, Chromium 158, BSD:
+        // "Calibri is the only font we encountered which has embedded bitmaps and vector outlines for Latin glyphs"):
+        // they keep their fractional advances at every size.
+        let blocked = table(b"name").and_then(family_name).is_some_and(|family| family == "Calibri" || family == "Courier New");
+        let strikes = if blocked { Vec::new() } else { table(b"EBLC").map(bitmap_strikes).unwrap_or_default() };
+        let gasp = table(b"gasp").map(gasp_ranges).unwrap_or_default();
+        Some(TrueType { units_per_em, advances, glyphs: character_map(table(b"cmap")?)?, vertical, kerning, strikes, gasp })
     }
 
     pub fn has(&self, c: u32) -> bool {
@@ -118,7 +189,43 @@ impl TrueType {
         glyph_code_point(c).or_else(|| self.glyphs.get(c).filter(|&g| g != 0))
     }
 
-    /// The advance of `c` at `size` pixels, `None` when the font has no glyph for it.
+    /// Whether Edge measures the font at `size` pixels as GDI did, each advance a whole number of pixels: Skia's
+    /// DirectWrite scaler takes `DWRITE_MEASURING_MODE_GDI_CLASSIC` when embedded bitmaps are wanted (Blink asks for
+    /// them) and the font has a bitmap strike at that size, or anywhere in its `gasp` range when that range is
+    /// grid-fitted only (`SkScalerContext_win_dw.cpp`, `SkScalerContext_DW`'s constructor and `has_bitmap_strike`, Skia
+    /// m158, BSD; read and reimplemented). Cambria has strikes at 12, 13, 15, 16, 17 and 19: Edge 158 sets "season" 42
+    /// px wide in Cambria at 15 px, its `hmtx` advances add up to 43.86 (and a line of a justified column 270 px wide
+    /// took a word less than Edge's: corpus layout-multicol). Calibri has the same strikes, and Blink asks none of it
+    /// (`TrueType::load`): its advances stay fractional.
+    pub fn gdi_classic(&self, size: f64) -> bool {
+        if self.strikes.is_empty() || !(size > 0.0) {
+            return false;
+        }
+        // The size Skia asks GDI-compatible metrics for, rounded to 1/64, then truncated to pixels per em.
+        let ppem = ((size * 64.0).round() / 64.0).trunc();
+        if !(1.0..=255.0).contains(&ppem) {
+            return false;
+        }
+        let ppem = ppem as u16;
+        let (mut from, mut to) = (ppem, ppem);
+        let mut first = 0u16;
+        for &(last, flags) in &self.gasp {
+            if ppem <= last {
+                // Grid-fitted only (GASP_GRIDFIT alone): the whole range counts.
+                if flags == 1 {
+                    (from, to) = (first, last);
+                }
+                break;
+            }
+            first = last.saturating_add(1);
+        }
+        self.strikes.iter().any(|&strike| (from..=to).contains(&u16::from(strike)))
+    }
+
+    /// The advance of `c` at `size` pixels, `None` when the font has no glyph for it: a whole number of pixels where
+    /// Edge measures the font as GDI did (`gdi_classic`), the advance at the size rounded to whole pixels per em, rounded
+    /// (Edge's widths for Cambria at 15 px, nine strings probed; at 12.5 and 12.9 px its widths at 13, at 15.5 those at
+    /// 16, at 13.5 and 19.5 whole pixels of 14 and 20, sizes it has no strike for).
     pub fn advance(&self, c: u32, size: f64) -> Option<f64> {
         let glyph = self.glyph(c)? as usize;
         // A default ignorable takes no room whatever the font gives it, as HarfBuzz hides it (Segoe UI Emoji's VS16 is
@@ -127,7 +234,8 @@ impl TrueType {
             return Some(0.0);
         }
         let advance = self.advances[glyph.min(self.advances.len() - 1)];
-        Some(advance as f64 * size / self.units_per_em as f64)
+        let advance = advance as f64 / self.units_per_em as f64;
+        Some(if self.gdi_classic(size) { (advance * size.round()).round() } else { advance * size })
     }
 
     /// Ascent, descent (positive) and line gap at `size`, rounded half away from zero as Chromium rounds them.
@@ -539,6 +647,103 @@ mod tests {
         assert!(arial.kerns());
         let pairs = arial.kerning_pairs(&['A' as u32, 'V' as u32], 16.0);
         assert!(pairs.iter().any(|&(l, r, a)| l == 'A' as u32 && r == 'V' as u32 && a < 0.0));
+        // No embedded bitmaps: never measured as GDI did.
+        assert!((9..40).all(|size| !arial.gdi_classic(f64::from(size))));
+    }
+
+    /// Cambria has embedded bitmaps at 12, 13, 15, 16, 17 and 19 px: Edge 158 measures it there with whole-pixel
+    /// advances (probed 2026-11-25, `font: 15px Cambria`, `font-kerning: none`: these widths), and with its fractional
+    /// ones elsewhere.
+    #[test]
+    fn a_font_with_bitmap_strikes_is_measured_in_whole_pixels_at_their_sizes() {
+        let Some(cambria) = TrueType::load("C:/Windows/Fonts/cambria.ttc") else { return };
+        let sizes: Vec<u32> = (9..=24).filter(|&size| cambria.gdi_classic(f64::from(size))).collect();
+        assert_eq!(sizes, [12, 13, 15, 16, 17, 19]);
+        // The size is truncated to pixels per em: 15.9 is 15, 14.99 (rounded to 1/64: 14.984375) is 14.
+        assert!(cambria.gdi_classic(15.9) && !cambria.gdi_classic(14.99) && !cambria.gdi_classic(0.0));
+        assert!(!cambria.gdi_classic(f64::NAN) && !cambria.gdi_classic(1e9));
+        let width = |text: &str, size: f64| -> f64 { text.chars().map(|c| cambria.advance(c as u32, size).unwrap()).sum() };
+        for (text, edge) in [
+            ("season", 42.0),
+            ("opens,", 40.0),
+            ("ferries", 41.0),
+            ("and when", 61.0),
+            ("icefishing", 60.0),
+            ("a a", 17.0),
+            ("when ferries", 79.0),
+            ("icefishing season opens, and when ferries", 256.0),
+            ("ice-fishing season opens, and when ferries", 261.0),
+        ] {
+            assert_eq!(width(text, 15.0), edge, "{text}");
+        }
+        // At 14 px, its own advances.
+        assert!((width("season", 14.0) - 43.86 * 14.0 / 15.0).abs() < 0.01);
+        // A fractional size: the whole pixels of the size rounded (Edge: 12.5 and 12.9 as 13, 15.5 as 16, 13.5 as 14).
+        let text = "School of Environmental Data";
+        assert_eq!(width(text, 12.5), width(text, 13.0));
+        assert_eq!(width(text, 12.9), width(text, 13.0));
+        assert_eq!(width(text, 15.5), width(text, 16.0));
+        assert_eq!(width(text, 13.5).fract(), 0.0);
+        assert!(width(text, 13.5) != width(text, 14.0) && width(text, 14.0).fract() != 0.0);
+        // Calibri has the same strikes, and Blink asks no bitmaps of it: fractional at every size (Edge 158: 143.97
+        // px at 12 px, 155.97 at 13, 12 px a pixel of size, kerned).
+        let Some(calibri) = TrueType::load("C:/Windows/Fonts/calibri.ttf") else { return };
+        assert!((9..40).all(|size| !calibri.gdi_classic(f64::from(size))));
+        let calibri_width: f64 = text.chars().map(|c| calibri.advance(c as u32, 12.0).unwrap()).sum();
+        assert!((calibri_width - 144.87).abs() < 0.01, "{calibri_width}");
+    }
+
+    /// Security (rule 6b): the tables read for the rule come from a page's own fonts too. Truncated, empty and hostile
+    /// `EBLC`, `gasp` and `name` tables (counts past the table, offsets past its end, every byte 0xFF, seeded noise)
+    /// are read without a panic, give no strike past what the bytes hold and at most the counts the readers cap.
+    #[test]
+    fn hostile_bitmap_gasp_and_name_tables_are_read_within_their_bytes() {
+        // A valid EBLC of one strike at 15 px, glyphs 4 to 100.
+        let mut eblc = vec![0u8; 8 + 48];
+        eblc[..4].copy_from_slice(&0x0002_0000u32.to_be_bytes());
+        eblc[4..8].copy_from_slice(&1u32.to_be_bytes());
+        eblc[8 + 40..8 + 42].copy_from_slice(&4u16.to_be_bytes());
+        eblc[8 + 42..8 + 44].copy_from_slice(&100u16.to_be_bytes());
+        (eblc[8 + 44], eblc[8 + 45]) = (15, 15);
+        assert_eq!(bitmap_strikes(&eblc), [15]);
+        // Its count says 1 000 strikes, then 2^32 - 1: only what the bytes hold, or nothing past the cap.
+        eblc[4..8].copy_from_slice(&1000u32.to_be_bytes());
+        assert_eq!(bitmap_strikes(&eblc), [15]);
+        eblc[4..8].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(bitmap_strikes(&eblc).is_empty());
+        for cut in 0..eblc.len() {
+            assert!(bitmap_strikes(&eblc[..cut]).len() <= 1);
+        }
+        // gasp: a count past the table gives the ranges that are there.
+        let gasp = [0u8, 1, 0xFF, 0xFF, 0, 8, 0, 1, 0xFF, 0xFF, 0, 15];
+        assert_eq!(gasp_ranges(&gasp), [(8, 1), (0xFFFF, 15)]);
+        assert!(gasp_ranges(&gasp[..5]).is_empty() && gasp_ranges(&[]).is_empty());
+        // name: a record whose string lies past the table is skipped.
+        let mut name = vec![0u8; 6 + 12];
+        name[2..4].copy_from_slice(&1u16.to_be_bytes());
+        name[4..6].copy_from_slice(&18u16.to_be_bytes());
+        name[6..8].copy_from_slice(&3u16.to_be_bytes());
+        name[12..14].copy_from_slice(&1u16.to_be_bytes());
+        name[14..16].copy_from_slice(&0xFFFFu16.to_be_bytes());
+        name[16..18].copy_from_slice(&0xFFFFu16.to_be_bytes());
+        assert_eq!(family_name(&name), None);
+        // Noise, and every byte set, at every length up to 300.
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        for length in 0..300usize {
+            let noise: Vec<u8> = (0..length)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    state as u8
+                })
+                .collect();
+            for bytes in [noise, vec![0xFF; length]] {
+                assert!(bitmap_strikes(&bytes).len() <= 1024);
+                assert!(gasp_ranges(&bytes).len() <= length / 4);
+                let _ = family_name(&bytes);
+            }
+        }
     }
 }
 
