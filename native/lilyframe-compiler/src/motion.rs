@@ -798,13 +798,17 @@ pub fn mix(from: u32, to: u32, p: f64) -> u32 {
     (channel(24) << 24) | (channel(16) << 16) | (channel(8) << 8) | (a * 255.0).round_ties_even().clamp(0.0, 255.0) as u32
 }
 
-/// Between two transformations, number by number (none as the identity); the identity comes back as none.
+/// Between two transformations, number by number (none as the identity). None only between two nones: while a
+/// transformation moves, the box keeps one, the identity included (document ABI 43: a stacking context and a containing
+/// block, as Blink's `HasCurrentTransformRelatedAnimation` in core/style/computed_style.h @158.0.8127.100).
 pub fn interpolate_transform(from: &UiTransform, to: &UiTransform, p: f64) -> UiTransform {
+    if from.is_none() && to.is_none() {
+        return UiTransform::default();
+    }
     let a = if from.is_none() { UiTransform::IDENTITY } else { *from };
     let b = if to.is_none() { UiTransform::IDENTITY } else { *to };
     let l = |x: f64, y: f64| x + (y - x) * p;
-    let t = UiTransform::new(l(a.a, b.a), l(a.b, b.b), l(a.c, b.c), l(a.d, b.d), l(a.e, b.e), l(a.f, b.f), l(a.ew, b.ew), l(a.fw, b.fw), l(a.eh, b.eh), l(a.fh, b.fh));
-    if t == UiTransform::IDENTITY { UiTransform::default() } else { t }
+    UiTransform::new(l(a.a, b.a), l(a.b, b.b), l(a.c, b.c), l(a.d, b.d), l(a.e, b.e), l(a.f, b.f), l(a.ew, b.ew), l(a.fw, b.fw), l(a.eh, b.eh), l(a.fh, b.fh))
 }
 
 /// The animation-* lists of an element, from the shorthand (§3.10) or its longhands.

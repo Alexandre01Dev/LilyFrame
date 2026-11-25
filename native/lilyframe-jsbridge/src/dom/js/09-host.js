@@ -23,14 +23,13 @@
   let canvasesShown = !realmParent;
   function flushCanvases() {
     if (!canvasesShown) { takeCanvases(); return; }
-    for (const ctx of takeCanvases()) {
-      const id = idOf(ctx.canvas);
+    for (const { element, px, w, h: height } of takeCanvases()) {
+      const id = idOf(element);
       const h = id ? N.hostId(id) : NaN;
-      const px = ctx._pixels;
-      if (h !== h || !px || !ctx._w || !ctx._h || inDocument(id) !== mainDocument) continue;
+      if (h !== h || !px || !w || !height || inDocument(id) !== mainDocument) continue;
       let s = '';
       for (let i = 0; i < px.length; i += 0x8000) s += String.fromCharCode.apply(null, px.subarray(i, i + 0x8000));
-      if (hostCall('canvas', `${h} ${ctx._w} ${ctx._h} ${btoaImpl(s)}`) === undefined) { canvasesShown = false; return; }
+      if (hostCall('canvas', `${h} ${w} ${height} ${btoaImpl(s)}`) === undefined) { canvasesShown = false; return; }
     }
   }
   // A question about the layout after the page changed: the changes given to the host now, which lays the page out
@@ -106,6 +105,7 @@
     MutationObserver, MutationRecord, ResizeObserver, ResizeObserverEntry, IntersectionObserver, IntersectionObserverEntry, PerformanceObserver,
     AbortController, AbortSignal, MessageChannel, MessagePort, BroadcastChannel, CustomElementRegistry, Location, History, Storage,
     Sanitizer, Observable, Subscriber, URL, URLSearchParams, TextEncoder: TextEncoderImpl, TextDecoder: TextDecoderImpl, Blob, File, FileReader, FormData, ClipboardItem, ImageData, CanvasRenderingContext2D, CanvasGradient, CanvasPattern, Path2D, TextMetrics, Headers, Request,
+    OffscreenCanvas, OffscreenCanvasRenderingContext2D, ImageBitmap, createImageBitmap,
     Response, XMLHttpRequest, XMLHttpRequestEventTarget, Image, Audio, Option, Window,
     WebSocket,
     ReadableStream, ReadableStreamDefaultReader, ReadableStreamBYOBReader, ReadableStreamDefaultController, ReadableByteStreamController,

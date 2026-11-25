@@ -1292,8 +1292,16 @@ The pieces are balanced as before. The columns are at least as tall as the talle
 be cut runs on into the next columns, at most 131 070 of them, and the rest overflows the last. A forced break before
 or after a box goes before its first piece or after its last. The work is the document's, not the columns': cuts are counted, a
 cut piece's columns are one segment of tops, the balancing estimate searches the 1/64 px lattice (about 36 × 17 steps
-per run whatever the count), and the whole display list draws at most the live nodes plus 65 535 column rules (the
+per run whatever the count; past 16 passes stretching the columns by the smallest shortage, the least height that
+fits is searched for on that lattice, since stretching may take one pass for every two pieces), and the whole display list draws at most the live nodes plus 65 535 column rules (the
 first containers'): 2 000 containers each filling 65 535 columns with one cut block would otherwise ask 1.3e8.
+
+**Spanners (`column-span: all`, CSS Multi-column 1 §6).** A container's own in-flow block children with
+`LF_UI_MULTICOL_SPAN_ALL` are laid out across its content box and split its columns into rows, as Edge 158 (probed on
+2026-11-25): each row balanced on its own, a spanner below the row before it with its margins its own, the next row
+below it; `column-fill: auto` fills only the last row, in the height left. Each row draws its own rules, as tall as
+the row. Six blocks 20 high, a spanner 30 high with margins of 10, three blocks, in three columns: rows 40 and 20 high,
+the spanner at 50, the container 110 high.
 
 **Step 2b: lines split between columns.** A block whose content is one run of text and inline boxes is split between
 its lines, `orphans` and `widows` at their initial 2, as Edge 158 (probed with 20 px line boxes):
@@ -1310,16 +1318,38 @@ fragments, and its text records are where its first fragment puts them. The pain
 first fragment's frame and moves each later group of lines to its column (`Workspace::column_lines`): the glyphs of
 the display list, its `Text` lines (one command per line) and its inline boxes' fragments. Nothing changes for a host.
 
+**Step 2c: decorated boxes split between columns.** A box with a background, a border or padding is split as any other
+(`box-decoration-break: slice`, the initial value): its block-start border and padding in its first fragment, its
+block-end ones in its last, as Edge 158 (probed on 2026-11-25 with `getClientRects`, 300 wide, 12 apart):
+- six 20 px lines in a box with a border of 2 and padding of 3, three columns: 45 high, two lines in each, at 5 in the
+  first column and at the top of the others; every fragment 45 high (the first and the ones between run to the
+  columns' end, the last ends where the box ends);
+- four blocks 30 high in such a box: 43.34 high (130 / 3), the second and third blocks cut, the last fragment 43.31;
+- two blocks 40 high then padding of 30, two columns: 55, the padding at the end of the second;
+- a box's block-end border and padding go with its last piece: a break before them is a last resort (Blink's
+  `FinishFragmentation`), so two blocks 30 high in a box with a bottom border of 10, `column-fill: auto` 60 high, put
+  the second block in the second column with the border, not the border alone;
+- nested boxes each have their fragments (a box with a border of 4 around one with a border of 2 and padding of 3).
+
+The box is still one rectangle, the union of its fragments. The display list draws its background
+(`LF_UI_PAINT_FILL`) and its border (`LF_UI_PAINT_BORDER`) once in each fragment, several commands with the same
+`node`: a fragment's border has no top width but in the first fragment and no bottom width but in the last, and its
+corners are rounded only there (`Workspace::box_fragments`, `paint_fragments`). Within a budget for the whole list:
+four fragments for each live node and 256 (`FRAGMENTS_PER_NODE`, `FRAGMENTS_PAST_NODES`); past it a box is drawn
+once, over the union of its fragments (5 000 empty blocks cut into 131 070 columns would otherwise draw 6.6e8 fills and
+as many borders). Nothing changes for a host but more commands per node.
+
 Kept whole for now, though Edge splits them:
 - a run with an atomic inline (an inline-block, an image), painted from its own box, or a float;
-- a box with a border or padding, or one that paints a background, an outline or a transformation (step 2c: each
-  fragment would need its own). Columns lay out again when such a box starts or stops painting, while the document has
-  multi-column containers;
+- a box with an outline or a transformation (drawn once, not in each fragment). Columns lay out again when such a box
+  gains or loses one, while the document has multi-column containers;
 - `break-inside: avoid` (Blink breaks inside when nothing better fits), scroll containers, flex, grid, table and MathML
   boxes, replaced or measured content, nested multi-column containers.
 
-Not yet either: `orphans` and `widows` other than 2, a split line's hit-testing (text in a later column hits its block, the
-union), `column-span: all`, floats and absolute boxes inside the columns (left where
+Not yet either: `orphans` and `widows` other than 2, a split line's or fragment's hit-testing (text in a later column
+hits its block, the union), the empty space a box with a definite height keeps after its content (never cut: it goes
+with the box's end border and padding, or the columns leave it out), a spanner deeper than the container's own
+children, floats and absolute boxes inside the columns (left where
 the strip puts them), a container whose content is inline-level (one column), vertical writing modes.
 
 The display list gives `LF_UI_PAINT_COLUMN_RULE` (10, C# `UiPaintKind.ColumnRule`) after the container's background

@@ -73,6 +73,24 @@ public sealed class RustUiPaintTests
         }
     }
 
+    /// <summary>
+    /// The reader grows its buffers to what the library asks, twice their length at least, never past
+    /// <see cref="UiDisplayList.MaxCommands"/> or <see cref="UiDisplayList.MaxGlyphs"/>: a count past them (up to a
+    /// uint's largest) is refused before any allocation.
+    /// </summary>
+    [Fact]
+    public void TheReaderGrowsItsBuffersWithinTheirBounds()
+    {
+        Assert.Equal(512, UiDisplayList.GrownLength(256, 300, UiDisplayList.MaxCommands));
+        Assert.Equal(1000, UiDisplayList.GrownLength(256, 1000, UiDisplayList.MaxCommands));
+        Assert.Equal((int)UiDisplayList.MaxCommands, UiDisplayList.GrownLength(1 << 23 | 1, (1u << 23) + 2, UiDisplayList.MaxCommands));
+        Assert.Equal((int)UiDisplayList.MaxCommands, UiDisplayList.GrownLength(0, UiDisplayList.MaxCommands, UiDisplayList.MaxCommands));
+        Assert.Throws<InvalidOperationException>(() => UiDisplayList.GrownLength(256, UiDisplayList.MaxCommands + 1, UiDisplayList.MaxCommands));
+        Assert.Throws<InvalidOperationException>(() => UiDisplayList.GrownLength(4096, uint.MaxValue, UiDisplayList.MaxGlyphs));
+        Assert.Equal(1u << 24, UiDisplayList.MaxCommands);
+        Assert.Equal(1u << 27, UiDisplayList.MaxGlyphs);
+    }
+
     [Fact]
     public void PaintStructuresMatchTheCHeaderLayout()
     {

@@ -1104,6 +1104,11 @@ impl Scripts {
         if let Some(live) = self.live.as_mut() {
             live.set_color_scheme(dark);
         }
+        // A theme colour chosen by its `media` (prefers-color-scheme) changes with the scheme, scripts or not.
+        if let (Some(app), Some(live)) = (view.app_window.as_mut(), self.live.as_ref()) {
+            let media = crate::app_window::viewport_media(view.bounds.w as f64, view.bounds.h as f64, dark);
+            app.theme_color = crate::app_window::theme_color_of(live.dom(), media);
+        }
         self.call(world, view, "__lily_window", &format!("{{\"colorScheme\":\"{}\"}}", if dark { "dark" } else { "light" }));
         self.next_due = None;
     }
@@ -1309,9 +1314,17 @@ impl Scripts {
         // What the records changed, compiled into the page's tree in place (as a browser restyles and lays out only what
         // changed); the whole page compiled again only when that cannot be done.
         let changes = self.live.as_mut().map(|l| l.take_changes()).unwrap_or_default();
+        // A style sheet changed, whatever record said it: the page restyled. `styles` knows only the sheets the page
+        // started with, and a `<style>` the scripts made then wrote (VS Code's theme: its variables, light from the
+        // system's scheme first, then the saved dark theme) changed nothing: the page kept the first text, and its
+        // changes left the batch with the records (an active tab stayed white in a dark theme).
+        if changes.sheets {
+            self.needs_compile += 1;
+        }
         // An app's title bar takes the page's theme colour as its scripts change it (VS Code sets it from its theme).
         if let (Some(app), Some(live)) = (view.app_window.as_mut(), self.live.as_ref()) {
-            app.theme_color = crate::app_window::theme_color_of(live.dom());
+            let media = crate::app_window::viewport_media(view.bounds.w as f64, view.bounds.h as f64, lilyframe_compiler::site::platform_dark());
+            app.theme_color = crate::app_window::theme_color_of(live.dom(), media);
         }
         if (self.needs_compile > before || props) && compile && !changes.is_empty() && self.restructure(view, &changes, &list) {
             return;
