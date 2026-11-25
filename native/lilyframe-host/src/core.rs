@@ -13,7 +13,8 @@ use crate::style::Style;
 /// (`PAINT_FLAG_OUTLINE`), and the `PAINT_OUTLINE` command for a node with that flag (nothing sends it yet).
 /// 44: multi-column layout, the operation's `lf_ui_multicol` (`lf_ui_op` 1120 bytes) and `PAINT_COLUMN_RULE` (nothing
 /// sends columns yet).
-pub const DOCUMENT_ABI: u32 = 44;
+/// 45: `lf_ui_box` ends with the box where it is drawn, through the transformations (`LayoutBox::drawn_*`, 264 bytes).
+pub const DOCUMENT_ABI: u32 = 45;
 /// `LF_UI_EXTRA_MATH` (document ABI 42): an insert or a patch sets the node's MathML layout.
 pub const EXTRA_MATH: u32 = 1;
 /// `LF_UI_EXTRA_MULTICOL` (document ABI 44): an insert or a patch sets the node's columns.
@@ -274,7 +275,8 @@ pub struct KeyEvent {
 
 #[derive(Debug, Clone, Copy, Default)]
 #[repr(C)]
-/// A node's boxes as the CSSOM View reads them (`lf_ui_box`, document ABI 26).
+/// A node's boxes as the CSSOM View reads them (`lf_ui_box`, document ABI 26; the drawn box, 45). `x`..`height` are
+/// the border box as laid out with the scroll offsets, `drawn_*` where it is drawn, through the transformations.
 pub struct LayoutBox {
     pub node: NodeId,
     pub flags: u32,
@@ -296,6 +298,10 @@ pub struct LayoutBox {
     pub offset_parent: NodeId,
     pub offset_x: f64,
     pub offset_y: f64,
+    pub drawn_x: f64,
+    pub drawn_y: f64,
+    pub drawn_width: f64,
+    pub drawn_height: f64,
 }
 
 pub const BOX_LAID_OUT: u32 = 1;
@@ -418,7 +424,7 @@ const _: () = {
     assert!(size_of::<KeyEvent>() == 48);
     assert!(size_of::<PointerResult>() == 24);
     assert!(size_of::<Scroll>() == 48);
-    assert!(size_of::<LayoutBox>() == 232);
+    assert!(size_of::<LayoutBox>() == 264);
     assert!(size_of::<FontMetrics>() == 40);
     assert!(size_of::<GlyphAdvance>() == 16);
     assert!(size_of::<KernPair>() == 16);

@@ -336,7 +336,8 @@
     if (layoutWatched()) queueRenderingStep();
   }
   // The layout as one frame's observations read it, each element's once (targets share their ancestors): the host's
-  // `layout` answer (null for no box), or its `box` for a host that does not give it.
+  // `layout` answer (null for no box; its size as laid out, `drawn` where it is drawn), or its `box` for a host that does
+  // not give it.
   function frameLayout() {
     const read = new Map();
     return (id) => {
@@ -348,10 +349,10 @@
         forceLayout();
         const r = hostJson('layout', String(h));
         if (Array.isArray(r)) {
-          if (r.length >= 26) l = { x: r[0], y: r[1], width: r[2], height: r[3], flags: r[4], border: r.slice(9, 13), clientWidth: r[17], clientHeight: r[18] };
+          if (r.length >= 26) l = { x: r[0], y: r[1], width: r[2], height: r[3], flags: r[4], border: r.slice(9, 13), clientWidth: r[17], clientHeight: r[18], drawn: drawnOf(r) };
         } else {
           const b = hostJson('box', String(h));
-          if (Array.isArray(b)) l = { x: b[0], y: b[1], width: b[2], height: b[3], flags: 0, border: [0, 0, 0, 0], clientWidth: b[2], clientHeight: b[3] };
+          if (Array.isArray(b)) l = { x: b[0], y: b[1], width: b[2], height: b[3], flags: 0, border: [0, 0, 0, 0], clientWidth: b[2], clientHeight: b[3], drawn: b.slice(0, 4) };
         }
       }
       read.set(id, l);
@@ -375,13 +376,14 @@
     return true;
   }
   // One target's intersection with an observer's root ("compute the intersection", as Chromium's IntersectionGeometry
-  // does it), all in the viewport: the target's border box (the host counts the window's and the boxes' scroll), clipped
-  // by each box around it that clips (its padding box, grown by the scroll margin) up to the root or a fixed box (which
-  // nothing around it moves or clips); then by the root's rectangle grown by the root margin: the viewport, or the root
-  // element's padding box when it clips (else its border box).
+  // does it), all in the viewport: the target's border box where it is drawn (the host counts the window's and the
+  // boxes' scroll, and the transformations), clipped by each box around it that clips (its padding box where it is
+  // drawn, grown by the scroll margin) up to the root or a fixed box (which nothing around it moves or clips); then by
+  // the root's rectangle grown by the root margin: the viewport, or the root element's padding box when it clips (else
+  // its border box).
   function intersectionOf(s, id, layout) {
     const target = isConnected(id) ? layout(id) : null;
-    const box = target ? [target.x, target.y, target.x + target.width, target.y + target.height] : null;
+    const box = target ? [target.drawn[0], target.drawn[1], target.drawn[0] + target.drawn[2], target.drawn[1] + target.drawn[3]] : null;
     let rect = box;
     let reached = s.rootId === 0 || N.kind(s.rootId) === 9;
     let below = target;
@@ -393,7 +395,7 @@
       if (!l) continue;
       if (below.flags & 2 && !(l.flags & 2)) break;
       if (l.flags & 1 && clipsInside(p, layout)) {
-        let clip = [l.x + l.border[0], l.y + l.border[1], l.x + l.border[0] + l.clientWidth, l.y + l.border[1] + l.clientHeight];
+        let clip = drawnPort(l).port;
         if (s.scrollMargined) clip = grow(clip, s.scrollMargin);
         rect = meet(rect, clip);
       }
@@ -403,7 +405,7 @@
     if (s.rootId === 0 || N.kind(s.rootId) === 9) root = [0, 0, viewport[0], viewport[1]];
     else {
       const l = isConnected(s.rootId) ? layout(s.rootId) : null;
-      if (l) root = l.flags & 1 ? [l.x + l.border[0], l.y + l.border[1], l.x + l.border[0] + l.clientWidth, l.y + l.border[1] + l.clientHeight] : [l.x, l.y, l.x + l.width, l.y + l.height];
+      if (l) root = l.flags & 1 ? drawnPort(l).port : [l.drawn[0], l.drawn[1], l.drawn[0] + l.drawn[2], l.drawn[1] + l.drawn[3]];
     }
     if (root) root = grow(root, s.rootMargin);
     if (rect && (!reached || !root || root[2] < root[0] || root[3] < root[1])) rect = null;
@@ -421,11 +423,14 @@
   }
   // Run at a frame, after the animation frame callbacks.
   function updateLayoutObservers(time = clock + PAGE_TIME_OFFSET) {
+    // Sizes as laid out: a transformation draws a box larger or turned, it does not resize it.
+    const sized = frameLayout();
     for (const o of resizeObservers) {
       const s = layoutObserverState.get(o);
       const entries = [];
       for (const [id, t] of s.targets) {
-        const r = boxOf(id);
+        const l = sized(id);
+        const r = l ? { width: l.width, height: l.height } : { width: 0, height: 0 };
         const key = r.width + 'x' + r.height;
         if (key === t.last) continue;
         t.last = key;

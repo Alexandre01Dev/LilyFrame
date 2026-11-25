@@ -251,18 +251,20 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             None
         }
         "box" => {
-            // An element's border box where it shows (getBoundingClientRect): the core's (ABI 26), moved by the scroll of
-            // the boxes around it as its paint moves it (up to a fixed box), and by the window's; none without a box.
+            // An element's border box where it shows (getBoundingClientRect): the core's drawn box (ABI 45), through its
+            // own and its ancestors' transformations, moved by the scroll of the boxes around it as its paint moves it (up
+            // to a fixed box), and by the window's; none without a box.
             let node = *data.element_node.get(&arg.trim().parse::<i32>().ok()?)?;
             let (b, _) = view.doc.read_box(node)?;
             let dy = view.shift(Some(node)) as f64;
-            Some(format!("[{},{},{},{}]", b.x, b.y + dy, b.width, b.height))
+            Some(format!("[{},{},{},{}]", b.drawn_x, b.drawn_y + dy, b.drawn_width, b.drawn_height))
         }
         "layout" => {
             // The CSSOM View's boxes (ABI 26): [x, y, width, height, flags (1 scrolls, 2 fixed, 4 inline), margin, border,
             // padding (left, top, right, bottom each), client width and height, scroll width and height, scroll x and y,
-            // the offset parent's id (-1 for none), offset x and y]; [] for an element without a box. x and y are where
-            // it shows, as `box` gives them.
+            // the offset parent's id (-1 for none), offset x and y, then (ABI 45) the drawn box's x, y, width and height,
+            // as `box` gives it]; [] for an element without a box. The first four are the border box as laid out (its
+            // size untransformed: offsetWidth), moved by the scrolling as `box` is.
             let Some(&node) = arg.trim().parse::<i32>().ok().and_then(|id| data.element_node.get(&id)) else { return Some("[]".into()) };
             let Some((b, parent)) = view.doc.read_box(node) else { return Some("[]".into()) };
             let dy = view.shift(Some(node)) as f64;
@@ -282,6 +284,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             values.extend(b.border);
             values.extend(b.padding);
             values.extend([b.client_width, b.client_height, b.scroll_width, b.scroll_height, b.scroll_x, b.scroll_y, parent as f64, b.offset_x, b.offset_y]);
+            values.extend([b.drawn_x, b.drawn_y + dy, b.drawn_width, b.drawn_height]);
             Some(format!("[{}]", values.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",")))
         }
         "overflow" => {

@@ -277,6 +277,9 @@ fn the_scripts_boxes_are_where_they_show_the_boxes_scroll_counted_as_the_windows
         let answers: Vec<Vec<f64>> = world.answers.iter().map(|a| numbers(a)).collect();
         for pair in answers.chunks(2) {
             assert_eq!(pair[0][..4], pair[1][..4], "box and layout agree: {:?}", world.answers);
+            // Nothing transformed: the drawn box (ABI 45, the last four) is the box.
+            assert_eq!(pair[1].len(), 30, "{:?}", world.answers);
+            assert_eq!(pair[0][..4], pair[1][26..], "{:?}", world.answers);
         }
         answers.iter().step_by(2).map(|a| a[1]).collect()
     };
@@ -305,6 +308,66 @@ fn the_scripts_boxes_are_where_they_show_the_boxes_scroll_counted_as_the_windows
     scripts.frame(&mut world, view);
     scripts.frame(&mut world, view);
     assert_eq!(world.relaid, first + 1);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Transformed boxes as the scripts read them (core document ABI 45), as Edge 158 gives them: `box`
+/// (getBoundingClientRect) where it is drawn, through its own and its ancestors' transformations with the scrolling
+/// between them; `layout` its box as laid out (offsetWidth) and, last, the drawn one.
+#[test]
+fn the_scripts_read_transformed_boxes_where_they_are_drawn_and_their_size_as_laid_out() {
+    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+        return;
+    }
+    const TRANSFORMED: &str = r#"<!doctype html><html><head></head><body style="margin: 0">
+<div id="box" style="width: 200px; height: 100px; overflow: auto; transform: scale(0.5); transform-origin: 0 0"><div style="height: 150px"></div><div id="in" style="width: 100px; height: 50px"></div><div style="height: 300px"></div></div>
+<div id="moved" style="width: 100px; height: 50px; transform: translate(30px, 40px) rotate(90deg)"></div>
+<div style="height: 2000px"></div>
+</body></html>"#;
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-script-transformed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), TRANSFORMED).unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    let mut opened = lilyframe_host::open_site(&folder, "index.html", 800.0, 600.0, None).unwrap();
+    let view = &mut opened.view;
+    draw(view);
+    let (b, inner, moved) = (node(view, "box"), node(view, "in"), node(view, "moved"));
+    let mut dom = dom_of(b);
+    dom.map.extend([(6, inner as i32), (7, moved as i32)]);
+    let mut world = ScrollWorld::default();
+    let mut scripts = lilyframe_host::scripts::Scripts::start(&mut world, view, &dom, &[], (800.0, 600.0));
+    let numbers = |s: &str| s.trim_matches(['[', ']']).split(',').map(|v| (v.parse::<f64>().unwrap() * 100.0).round() / 100.0).collect::<Vec<_>>();
+    // Each element's drawn box (`box`), its box as laid out and its drawn box (`layout`'s first four and last four).
+    let mut read = |world: &mut ScrollWorld, view: &mut View| -> Vec<[Vec<f64>; 3]> {
+        ["5", "6", "7"]
+            .iter()
+            .map(|id| {
+                world.answers.clear();
+                scripts.call_function(world, view, "host.box", id);
+                scripts.call_function(world, view, "host.layout", id);
+                let (drawn, layout) = (numbers(&world.answers[0]), numbers(&world.answers[1]));
+                [drawn, layout[..4].to_vec(), layout[26..].to_vec()]
+            })
+            .collect()
+    };
+    let boxes = read(&mut world, view);
+    // #box drawn at half its size from its corner; laid out 200 by 100.
+    assert_eq!(boxes[0], [vec![0.0, 0.0, 100.0, 50.0], vec![0.0, 0.0, 200.0, 100.0], vec![0.0, 0.0, 100.0, 50.0]]);
+    // #in 150 px into it, drawn 75 px into it at half its size.
+    assert_eq!(boxes[1][0], [0.0, 75.0, 50.0, 25.0]);
+    assert_eq!(boxes[1][1], [0.0, 150.0, 100.0, 50.0]);
+    // #moved (laid out at 100) turned a quarter about its centre (50, 125), then moved 30 across and 40 down.
+    assert_eq!(boxes[2][0], [55.0, 115.0, 50.0, 100.0]);
+    assert_eq!(boxes[2][1], [0.0, 100.0, 100.0, 50.0]);
+    assert_eq!(boxes[2][0], boxes[2][2]);
+    // #box scrolled 100 (in its own units): #in drawn 50 px higher; the window scrolled 30: everything 30 higher.
+    view.doc.scroll(b, 0.0, 100.0).unwrap();
+    view.set_scroll_y(30.0);
+    draw(view);
+    let boxes = read(&mut world, view);
+    assert_eq!(boxes[1][0], [0.0, -5.0, 50.0, 25.0]);
+    assert_eq!(boxes[1][1], [0.0, 20.0, 100.0, 50.0]);
+    assert_eq!(boxes[2][0], [55.0, 85.0, 50.0, 100.0]);
     std::fs::remove_dir_all(&dir).ok();
 }
 

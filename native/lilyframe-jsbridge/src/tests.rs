@@ -34,16 +34,19 @@ struct HostState {
 }
 
 /// An element of the page laid out: its border box in the document, the box around it that scrolls it, how far it
-/// scrolls itself (None: it does not scroll).
+/// scrolls itself (None: it does not scroll), and where a transformation draws its border box in the document (None:
+/// where it is laid out).
 #[derive(Clone, Copy)]
 struct Laid {
     rect: [f64; 4],
     around: Option<&'static str>,
     scrolls: Option<f64>,
+    drawn: Option<[f64; 4]>,
 }
 
 impl HostState {
-    fn shown(&self, id: &str) -> Option<([f64; 4], Laid)> {
+    /// Where an element shows (its border box as laid out, then as drawn), the scroll around it counted.
+    fn shown(&self, id: &str) -> Option<([f64; 4], [f64; 4], Laid)> {
         let laid = *self.laid_out.get(id)?;
         let (mut dx, mut dy) = self.scrolled.get("null").copied().unwrap_or_default();
         let mut around = laid.around;
@@ -52,7 +55,12 @@ impl HostState {
             (dx, dy) = (dx + x, dy + y);
             around = self.laid_out[a].around;
         }
-        Some(([laid.rect[0] - dx, laid.rect[1] - dy, laid.rect[2], laid.rect[3]], laid))
+        let drawn = laid.drawn.unwrap_or(laid.rect);
+        Some((
+            [laid.rect[0] - dx, laid.rect[1] - dy, laid.rect[2], laid.rect[3]],
+            [drawn[0] - dx, drawn[1] - dy, drawn[2], drawn[3]],
+            laid,
+        ))
     }
 }
 
@@ -90,16 +98,22 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             None
         }
         "box" if state.laid_out.contains_key(arg) => {
-            let ([x, y, w, h], _) = state.shown(arg).unwrap();
+            let (_, [x, y, w, h], _) = state.shown(arg).unwrap();
             Some(format!("[{x},{y},{w},{h}]"))
         }
         // Its overflow as its style computes it (the core's number): auto for a box that scrolls, visible for the others.
         "overflow" if state.laid_out.contains_key(arg) => Some(if state.laid_out[arg].scrolls.is_some() { "3" } else { "0" }.to_string()),
         "layout" if state.laid_out.contains_key(arg) => {
-            let ([x, y, w, h], laid) = state.shown(arg).unwrap();
+            let ([x, y, w, h], [dx, dy, dw, dh], laid) = state.shown(arg).unwrap();
             let (sx, sy) = state.scrolled.get(arg).copied().unwrap_or_default();
             let max = laid.scrolls.unwrap_or(0.0);
-            Some(format!("[{x},{y},{w},{h},{},0,0,0,0,0,0,0,0,0,0,0,0,{w},{h},{w},{},{sx},{sy},-1,{},{}]", laid.scrolls.is_some() as u8, h + max, laid.rect[0], laid.rect[1]))
+            Some(format!(
+                "[{x},{y},{w},{h},{},0,0,0,0,0,0,0,0,0,0,0,0,{w},{h},{w},{},{sx},{sy},-1,{},{},{dx},{dy},{dw},{dh}]",
+                laid.scrolls.is_some() as u8,
+                h + max,
+                laid.rect[0],
+                laid.rect[1]
+            ))
         }
         // #outer (host id 7) a box 60 px tall that scrolls, #go (8) below its bottom in the layout; others anywhere.
         "box" => Some(match arg { "7" => "[0,100,200,60]", "8" => "[10,180,30,20]", _ => "[10,20,30,40]" }.to_string()),
@@ -1055,6 +1069,43 @@ fn the_computed_zoom_is_one_as_the_page_is_drawn() {
     assert_eq!(w.eval(level), "1");
 }
 
+/// A transformed box as Edge 158 reads it (the hosts give where it is drawn, core document ABI 45): getBoundingClientRect
+/// and IntersectionObserver where it is drawn, a scaled scroller clipping at its scaled padding box; offsetWidth and
+/// ResizeObserver at its size as laid out.
+#[test]
+fn transformed_boxes_are_observed_where_they_are_drawn_and_sized_as_laid_out() {
+    let mut w = World::new();
+    // #s1 translated 250 px down; #s2 scaled by half about its centre; #box (scrolling 200 px) scaled by half about its
+    // top left corner, #in 150 px into it drawn 75 px into it.
+    w.host.laid_out.insert("4", Laid { rect: [0.0, 0.0, 400.0, 200.0], around: None, scrolls: None, drawn: Some([0.0, 250.0, 400.0, 200.0]) });
+    w.host.laid_out.insert("5", Laid { rect: [0.0, 200.0, 400.0, 200.0], around: None, scrolls: None, drawn: Some([100.0, 250.0, 200.0, 100.0]) });
+    w.host.laid_out.insert("7", Laid { rect: [0.0, 700.0, 200.0, 100.0], around: None, scrolls: Some(200.0), drawn: Some([0.0, 700.0, 100.0, 50.0]) });
+    w.host.laid_out.insert("8", Laid { rect: [0.0, 850.0, 100.0, 50.0], around: Some("7"), scrolls: None, drawn: Some([0.0, 775.0, 50.0, 25.0]) });
+    w.call("__lily_load", SECTIONS);
+    w.call("__lily_run", "");
+    w.eval(
+        "var seen = [];
+         const show = (es) => { for (const e of es) seen.push([e.target.id, e.isIntersecting, e.intersectionRatio, e.boundingClientRect.y, e.boundingClientRect.height].join(' ')); };
+         const io = new IntersectionObserver(show, { threshold: [0, 0.25, 0.5, 1] });
+         io.observe(document.getElementById('s1')); io.observe(document.getElementById('s2'));
+         new IntersectionObserver(show, { root: document.getElementById('box'), threshold: [0, 1] }).observe(document.getElementById('in'));
+         new ResizeObserver((es) => seen.push('size ' + es[0].contentRect.width + 'x' + es[0].contentRect.height)).observe(document.getElementById('s2'));
+         var s2 = document.getElementById('s2');",
+    );
+    assert_eq!(
+        w.eval("const r = s2.getBoundingClientRect(); [r.x, r.y, r.width, r.height, s2.offsetWidth, s2.offsetHeight, s2.offsetTop].join()"),
+        "100,250,200,100,400,200,200"
+    );
+    // #s1 shows its top 50 px (a quarter), #s2 its top 50 of 100 (half); #in is under #box's scaled scrollport (700 to
+    // 750). The resize observer sees #s2 as laid out.
+    w.call("__lily_pump", "20");
+    assert_eq!(w.eval("seen.splice(0).join('|')"), "size 400x200|s1 true 0.25 250 200|s2 true 0.5 250 100|in false 0 775 25");
+    // The window scrolled 200: both sections all in view.
+    w.scroll(&[("null", 0.0, 200.0)]);
+    w.call("__lily_pump", "40");
+    assert_eq!(w.eval("seen.splice(0).join('|')"), "s1 true 1 50 200|s2 true 1 50 100");
+}
+
 #[test]
 fn scrollend_follows_a_scripts_scroll_at_once_and_the_hosts_when_it_has_come_to_rest() {
     // As Edge 158 sends it: after the scroll event of the same frame for a script's (instant) scroll; for the host's
@@ -1099,8 +1150,8 @@ fn the_root_scrolls_the_window_and_scroll_into_view_scrolls_the_boxes_around_the
     let mut w = World::new();
     // #outer (host id 7) a box 60 px tall at 300 in the document that scrolls 50 px, #go (8) 80 px into it (below its
     // bottom); the host's boxes are where they show (the window's scroll and #outer's counted).
-    w.host.laid_out.insert("7", Laid { rect: [0.0, 300.0, 200.0, 60.0], around: None, scrolls: Some(50.0) });
-    w.host.laid_out.insert("8", Laid { rect: [10.0, 380.0, 30.0, 20.0], around: Some("7"), scrolls: None });
+    w.host.laid_out.insert("7", Laid { rect: [0.0, 300.0, 200.0, 60.0], around: None, scrolls: Some(50.0), drawn: None });
+    w.host.laid_out.insert("8", Laid { rect: [10.0, 380.0, 30.0, 20.0], around: Some("7"), scrolls: None, drawn: None });
     w.call("__lily_load", PAGE);
     w.call("__lily_run", "");
     // The scrolling element (the root element in standards mode) is the window's, read and set.
@@ -1137,10 +1188,10 @@ fn intersection_observers_take_their_root_margin_thresholds_and_scrolling_root_a
     // Three sections 200 px tall from the top of a 300 px window; #box (100 px tall at 700, scrolling 200 px) with #in
     // (50 px tall) 150 px into it, below its scrollport.
     for (id, y) in [("4", 0.0), ("5", 200.0), ("6", 400.0)] {
-        w.host.laid_out.insert(id, Laid { rect: [0.0, y, 400.0, 200.0], around: None, scrolls: None });
+        w.host.laid_out.insert(id, Laid { rect: [0.0, y, 400.0, 200.0], around: None, scrolls: None, drawn: None });
     }
-    w.host.laid_out.insert("7", Laid { rect: [0.0, 700.0, 200.0, 100.0], around: None, scrolls: Some(200.0) });
-    w.host.laid_out.insert("8", Laid { rect: [0.0, 850.0, 100.0, 50.0], around: Some("7"), scrolls: None });
+    w.host.laid_out.insert("7", Laid { rect: [0.0, 700.0, 200.0, 100.0], around: None, scrolls: Some(200.0), drawn: None });
+    w.host.laid_out.insert("8", Laid { rect: [0.0, 850.0, 100.0, 50.0], around: Some("7"), scrolls: None, drawn: None });
     w.call("__lily_load", SECTIONS);
     w.call("__lily_run", "");
     // Bootstrap's ScrollSpy (agency's root margin, its thresholds); an element box as the root, 10 px around it; the
@@ -1230,8 +1281,8 @@ fn intersection_observers_take_their_root_margin_thresholds_and_scrolling_root_a
     w.eval("new ResizeObserver((es) => seen.push('size ' + es[0].contentRect.height)).observe(document.getElementById('s3'))");
     w.call("__lily_pump", "160");
     assert_eq!(w.eval("seen.splice(0).join('\\n')"), "size 200");
-    w.host.laid_out.insert("5", Laid { rect: [0.0, 50.0, 400.0, 200.0], around: None, scrolls: None });
-    w.host.laid_out.insert("6", Laid { rect: [0.0, 250.0, 400.0, 300.0], around: None, scrolls: None });
+    w.host.laid_out.insert("5", Laid { rect: [0.0, 50.0, 400.0, 200.0], around: None, scrolls: None, drawn: None });
+    w.host.laid_out.insert("6", Laid { rect: [0.0, 250.0, 400.0, 300.0], around: None, scrolls: None, drawn: None });
     w.call("__lily_pump", "180");
     assert_eq!(w.eval("seen.length"), "0");
     w.call("__lily_relaid", "");
