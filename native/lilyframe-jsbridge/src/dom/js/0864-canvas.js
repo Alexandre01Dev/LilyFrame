@@ -5,16 +5,31 @@
   // keep their state and answer as a browser's would, without pixels. A bitmap drawn into is given to the host at the
   // end of the call to show in its canvas's box (09-host.js); toDataURL, toBlob and convertToBlob encode it natively
   // (src/image: PNG, JPEG). A bitmap an image of another origin was drawn into is tainted: reading it back throws a
-  // SecurityError, as in a browser. The pixels live behind WeakMaps, out of the page's reach. ----
+  // SecurityError, as in a browser. The pixels and the taint live behind WeakMaps whose methods are taken as the DOM
+  // starts; a page that replaces other built-ins may still see a bitmap's pixels on their way (README, Canvas). ----
   const CANVAS_MAX_SIDE = 32767;
   const CANVAS_MAX_AREA = 2 ** 28;
   const SVG_NS_ID = 2;
   // (Pixels written four bytes at a time where the machine is little-endian: every one the bridge is built for.)
   const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
   const pixelWords = (px) => new Uint32Array(px.buffer, px.byteOffset, px.length >> 2);
+  // The canvas's slots (an ImageData's, a context's, a bitmap's pixels and taint), each kept in a WeakMap reached through
+  // its methods as they were when the DOM started (the check of lily/wasm-canvas, N2: a page that replaced
+  // WeakMap.prototype.get was handed a tainted bitmap's slots, its pixels and its flag). (Other built-ins a page replaces
+  // still see a canvas's pixels on their way: see the README, Canvas.)
+  const slotApply = Reflect.apply, slotGet = WeakMap.prototype.get, slotHas = WeakMap.prototype.has, slotSet = WeakMap.prototype.set;
+  const canvasSlots = () => {
+    const m = new WeakMap();
+    return Object.freeze({
+      __proto__: null,
+      get: (k) => slotApply(slotGet, m, [k]),
+      has: (k) => slotApply(slotHas, m, [k]),
+      set: (k, v) => { slotApply(slotSet, m, [k, v]); },
+    });
+  };
 
   // ImageData: its slots out of the page's reach (the data, width and height attributes are read-only).
-  const imageDataSlots = new WeakMap();
+  const imageDataSlots = canvasSlots();
   const imageDataOf = (v, what) => {
     const s = imageDataSlots.get(v);
     if (!s) throw new TypeError(`${what}: parameter is not of type 'ImageData'.`);
@@ -68,7 +83,7 @@
 
   class CanvasGradient { addColorStop() {} }
   // A pattern keeps whether its image may be read back: drawing with one that may not taints the bitmap.
-  const patternClean = new WeakMap();
+  const patternClean = canvasSlots();
   class CanvasPattern { setTransform() {} }
   class TextMetrics {}
   class Path2D {
@@ -101,9 +116,9 @@
   // ---- Bitmaps. A context's slots: its canvas (an element's wrapper, or an OffscreenCanvas's record), its drawing
   // state, its bitmap (px, w, h: made again, cleared, when the canvas's size changed; null when the canvas has no pixels:
   // a side of 0, past the bound, or memory refused) and whether it may be read back (clean). ----
-  const contexts = new WeakMap();
-  const elementContexts = new WeakMap(); // canvas element wrapper -> its 2D context
-  const placeholders = new WeakMap(); // canvas element wrapper -> the record of the OffscreenCanvas it shows
+  const contexts = canvasSlots();
+  const elementContexts = canvasSlots(); // canvas element wrapper -> its 2D context
+  const placeholders = canvasSlots(); // canvas element wrapper -> the record of the OffscreenCanvas it shows
   // The contexts drawn into since the host was last given their pixels.
   const dirtyCanvases = new Set();
   const ctxSlots = (ctx) => {
@@ -163,15 +178,20 @@
   }
   // What the host is given at the end of a call: each bitmap drawn into, and the element it shows in. The bitmap of an
   // OffscreenCanvas whose placeholder element is another realm's (it was transferred here: 0865-workers.js) is sent to
-  // that realm instead, as a frame: its size, its pixels (copied) and whether it may be read back, from this realm's
-  // own slots. (A worker's realm takes them after each turn of its event loop.)
+  // that realm instead, as a frame (postFrame): its size, its pixels (copied natively) and whether it may be read back,
+  // from this realm's own slots. (A worker's realm takes them after each turn of its event loop.) A frame ports.rs refuses
+  // (past the 64 MiB a world's messages may wait in, a pixel byte of 128 or more counting two) is lost, and the console
+  // says so (the check of lily/wasm-canvas, N4): the canvas element keeps showing the frame before.
   const takeCanvases = () => {
     const out = [];
     for (const ctx of dirtyCanvases) {
       const s = contexts.get(ctx);
       if (!s || !s.px) continue;
       if (s.offscreen && s.offscreen.placeholderPort) {
-        try { sendNative(s.offscreen.placeholderPort, [s.w, s.h, s.clean === true, s.px], undefined); } catch { /* its element's realm is gone */ }
+        try { postFrame(s.offscreen.placeholderPort, s.w, s.h, s.clean === true, s.px); } catch (e) {
+          const why = hostStringOf(e && e.message);
+          hostCall('console', '[' + hostStringify('warn') + ',' + hostStringify(`An OffscreenCanvas's frame of ${s.w} x ${s.h} pixels was not shown in its canvas element: ${why}`) + ']');
+        }
         continue;
       }
       const element = shownBy(s);
@@ -576,7 +596,7 @@
 
   // ---- OffscreenCanvas: its record (size, context, the placeholder canvas it shows in) moves to the new object when
   // it is transferred (to a worker); the old one is left detached. ----
-  const offscreenSlots = new WeakMap();
+  const offscreenSlots = canvasSlots();
   const recordOf = (o, what) => {
     const r = offscreenSlots.get(o);
     if (!r) throw new TypeError(`${what}: Illegal invocation`);
@@ -685,7 +705,7 @@
   }
 
   // ---- ImageBitmap and createImageBitmap. ----
-  const bitmapSlots = new WeakMap();
+  const bitmapSlots = canvasSlots();
   const bitmapOfImage = (b, what) => {
     const s = bitmapSlots.get(b);
     if (!s) throw new TypeError(`${what}: Illegal invocation`);

@@ -247,10 +247,12 @@
   // `__dom.wasm()`), never put on a global (the audit of lily/wasm-canvas, E7: a worker replaced the old global and was
   // handed the page's own Module). park(module): the token its compiled code waits under natively for the realm the
   // message goes to (undefined for what is not a module, null when the world refuses); claim(token): a Module of this
-  // context of that code, counted while it lives (undefined for a token that names none).
+  // context of that code, counted while it lives (undefined for a token that names none); release(token): the parked
+  // code forgotten, for a message that was not sent or that this realm dropped unread.
   native.handOver(freeze({
     __proto__: null,
     park(module) { return native.park(module); },
+    release(token) { native.release(token); },
     claim(token) {
       const r = native.claim(token);
       if (r === undefined) return undefined;
