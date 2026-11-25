@@ -895,8 +895,12 @@ fn get_random_values_and_random_uuid_come_from_the_systems_csprng() {
         w.eval("const b = new Uint8Array(16); crypto.getRandomValues(new Uint8Array(b.buffer, 4, 8)); b.slice(0, 4).every((x) => x === 0) && b.slice(12).every((x) => x === 0) && b.slice(4, 12).some((x) => x !== 0)"),
         "true"
     );
-    // Every byte value about as often (65536 bytes: 256 each expected; far beyond 4 sigma, a bias would show).
-    assert_eq!(w.eval("const c = new Array(256).fill(0); for (const x of crypto.getRandomValues(new Uint8Array(65536))) c[x]++; c.every((n) => n >= 192 && n <= 320)"), "true");
+    // Every byte value about as often: chi-square over the 256 values (255 degrees of freedom: about 255 +- 23 from a
+    // uniform source; 400 is beyond 6 sigma).
+    assert_eq!(
+        w.eval("const c = new Array(256).fill(0); for (const x of crypto.getRandomValues(new Uint8Array(65536))) c[x]++; c.reduce((s, n) => s + (n - 256) ** 2 / 256, 0) < 400 && c.every((n) => n > 0)"),
+        "true"
+    );
     // UUIDs: version 4, variant 10, all different.
     assert_eq!(
         w.eval("const u = new Set(); for (let i = 0; i < 1000; i++) u.add(crypto.randomUUID()); [...u].every((s) => /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(s)) && u.size"),
