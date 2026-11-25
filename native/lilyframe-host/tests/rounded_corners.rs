@@ -1,0 +1,175 @@
+//! Rounded corners as Edge draws them (VsCompiled's floating cards, the diagnosis of 2026-11-25): each corner its own
+//! radius (`border-radius: 8px 0 0 8px` keeps its right corners square) for the background, the border and the outline,
+//! and a box with `overflow: hidden` clipping what it holds to its rounded corners (what reaches a corner through a mask,
+//! the rest as it is). Laid out by the real core; needs Windows' fonts (skipped elsewhere).
+
+use lilyframe_host::draw::{DrawList, Item, ItemKind, Rect};
+use lilyframe_host::scrollbar::Textures;
+use lilyframe_host::view::{Glyph, Host, ImageTexture, View};
+
+struct FakeHost;
+
+impl Textures for FakeHost {
+    fn texture(&mut self, _: &str, _: u32, _: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
+        make();
+        1
+    }
+}
+
+impl Host for FakeHost {
+    fn glyph(&mut self, _: &str, _: f32, codepoint: u32) -> Option<Glyph> {
+        (codepoint != ' ' as u32).then_some(Glyph { texture: 7, width: 6.0, height: 9.0, bearing_x: 0.0, bearing_y: 9.0, uv: Rect::new(0.0, 0.0, 1.0, 1.0) })
+    }
+    fn image(&mut self, _: &str, _: Option<(f32, f32, f32)>, _: (f32, f32)) -> Option<ImageTexture> {
+        None
+    }
+    fn image_size(&self, _: &str) -> Option<(u32, u32)> {
+        None
+    }
+    fn has_image(&self, _: &str) -> bool {
+        false
+    }
+    fn is_svg(&self, _: &str) -> bool {
+        false
+    }
+    fn clipboard_set(&mut self, _: &str) {}
+    fn clipboard_get(&mut self) -> Option<String> {
+        None
+    }
+}
+
+fn fonts() -> bool {
+    std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists()
+}
+
+/// The page's first frame at 680 by 230.
+fn draw(name: &str, page: &str) -> DrawList {
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-corners-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), page).unwrap();
+    let mut view: View = lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 680.0, 230.0, None).unwrap().view;
+    let mut list = DrawList::new();
+    view.frame(&mut FakeHost, &mut list, Rect::new(0.0, 0.0, 680.0, 230.0), 1.0).expect("a frame");
+    let _ = std::fs::remove_dir_all(&dir);
+    list
+}
+
+/// Whether an item covers a point's pixel as the UI shader draws it (its top corners rounded by `radius`, its bottom ones
+/// by `bottom_radius`; a ring hollow), within its clip.
+fn covers(list: &DrawList, item: &Item, x: f32, y: f32) -> bool {
+    if item.clip >= 0 && !list.clips[item.clip as usize].contains(x, y) {
+        return false;
+    }
+    let r = item.rect;
+    if !(x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) {
+        return false;
+    }
+    let radius = if y < r.y + r.h / 2.0 { item.radius } else { item.bottom_radius }.min(r.w / 2.0).min(r.h / 2.0);
+    let cx = if x < r.x + radius { r.x + radius } else if x > r.x + r.w - radius { r.x + r.w - radius } else { x };
+    let cy = if y < r.y + radius { r.y + radius } else if y > r.y + r.h - radius { r.y + r.h - radius } else { y };
+    let inside = (x - cx).hypot(y - cy) <= radius || radius <= 0.0;
+    match item.kind {
+        ItemKind::Rect => inside,
+        ItemKind::Ring => {
+            let t = item.thickness;
+            inside && !(x >= r.x + t && x < r.x + r.w - t && y >= r.y + t && y < r.y + r.h - t && {
+                let inner = (radius - t).max(0.0);
+                let (ix, iy) = (r.x + t, r.y + t);
+                let (iw, ih) = (r.w - 2.0 * t, r.h - 2.0 * t);
+                let cx = if x < ix + inner { ix + inner } else if x > ix + iw - inner { ix + iw - inner } else { x };
+                let cy = if y < iy + inner { iy + inner } else if y > iy + ih - inner { iy + ih - inner } else { y };
+                (x - cx).hypot(y - cy) <= inner || inner <= 0.0
+            })
+        }
+        _ => false,
+    }
+}
+
+/// The colours drawn over a pixel's centre, in order (layer marks left out).
+fn drawn_at(list: &DrawList, x: f32, y: f32) -> Vec<u32> {
+    list.items.iter().filter(|i| covers(list, i, x + 0.5, y + 0.5)).map(|i| i.rgba).collect()
+}
+
+#[test]
+fn each_corner_takes_its_own_radius() {
+    if !fonts() {
+        return;
+    }
+    // The diagnosis's page 5: a border rounded on the right only, one on the left only, a background on the right only.
+    let list = draw(
+        "mixed",
+        r#"<!doctype html><style>body{margin:0;background:#fff}.b{position:absolute;width:120px;height:70px;box-sizing:border-box;border:2px solid #555}</style>
+<div class="b" style="left:10px;top:10px;border-radius:0 16px 16px 0"></div>
+<div class="b" style="left:140px;top:10px;border-radius:16px 0 0 16px"></div>
+<div class="b" style="left:270px;top:10px;border:0;background:#93c5fd;border-radius:0 16px 16px 0"></div>"#,
+    );
+    let ring = 0x5555_55FF;
+    // Square corners keep their pixel; rounded ones leave it out.
+    assert!(drawn_at(&list, 10.0, 10.0).contains(&ring), "the first box's top-left corner is square");
+    assert!(!drawn_at(&list, 129.0, 10.0).contains(&ring), "its top-right one is rounded");
+    assert!(drawn_at(&list, 10.0, 79.0).contains(&ring), "its bottom-left one is square");
+    assert!(!drawn_at(&list, 140.0, 10.0).contains(&ring), "the second box's top-left corner is rounded");
+    assert!(drawn_at(&list, 259.0, 10.0).contains(&ring), "its top-right one is square");
+    assert!(drawn_at(&list, 259.0, 79.0).contains(&ring), "its bottom-right one is square");
+    let fill = 0x93C5_FDFF;
+    assert!(drawn_at(&list, 270.0, 10.0).contains(&fill) && drawn_at(&list, 270.0, 79.0).contains(&fill), "the background's left corners are square");
+    assert!(!drawn_at(&list, 389.0, 10.0).contains(&fill) && !drawn_at(&list, 389.0, 79.0).contains(&fill), "its right ones are rounded");
+    // Nothing is drawn twice: each pixel of each box's ring or background once.
+    for (x, y) in [(10.0, 40.0), (60.0, 10.0), (128.0, 40.0), (200.0, 78.0), (271.0, 40.0), (330.0, 40.0), (388.0, 40.0)] {
+        let n = drawn_at(&list, x, y).iter().filter(|&&c| c == ring || c == fill).count();
+        assert_eq!(n, 1, "({x}, {y}) drawn {n} times");
+    }
+}
+
+#[test]
+fn a_box_clips_what_it_holds_to_its_rounded_corners() {
+    if !fonts() {
+        return;
+    }
+    // The diagnosis's page 2: a title band and a footer (positioned) in a card with overflow: hidden and rounded corners.
+    let list = draw(
+        "clip",
+        r#"<!doctype html><style>body{margin:0;background:#f8f8fa;font:13px Arial}
+.part{position:absolute;top:20px;left:20px;width:200px;height:120px;box-sizing:border-box;border:1px solid #999;border-radius:12px;overflow:hidden;background:#fff}
+.title{height:32px;background:#3b82f6;color:#fff;padding-left:20px;line-height:32px}.foot{position:absolute;left:0;right:0;bottom:0;height:24px;background:#22c55e}
+</style><div class="part"><div class="title">x</div><div class="foot"></div></div>"#,
+    );
+    // Each band is drawn in a mask layer (after its mask, before its end); the text in the middle is not in any layer.
+    let at = |rgba: u32| list.items.iter().position(|i| i.rgba == rgba && i.kind == ItemKind::Rect).expect("drawn");
+    let depth = |index: usize| {
+        list.items[..index].iter().fold(0i32, |d, i| match i.kind {
+            ItemKind::LayerBegin => d + 1,
+            ItemKind::LayerEnd => d - 1,
+            _ => d,
+        })
+    };
+    let masked = |index: usize| list.items[..index].iter().rev().find(|i| i.kind != ItemKind::Rect).is_some_and(|i| i.kind == ItemKind::LayerBegin);
+    for band in [0x3B82_F6FF, 0x22C5_5EFF] {
+        let i = at(band);
+        assert_eq!(depth(i), 2, "the band in its mask's isolated layer");
+        assert!(masked(i));
+        // Its mask: a rounded rectangle in white, the padding box's corners less the border (11 px).
+        let mask = list.items[..i].iter().rev().find(|m| m.kind == ItemKind::Rect && m.rgba == 0xFFFF_FFFF).expect("its mask");
+        assert_eq!((mask.rect, mask.radius, mask.bottom_radius), (Rect::new(21.0, 21.0, 198.0, 118.0), 11.0, 11.0));
+    }
+    let glyph = list.items.iter().position(|i| i.kind == ItemKind::Glyph).expect("the title's text");
+    assert_eq!(depth(glyph), 0, "the text in the middle drawn as it is, subpixel, no layer");
+    let opened = list.items.iter().filter(|i| i.kind == ItemKind::LayerBegin).count();
+    assert_eq!(opened, list.items.iter().filter(|i| i.kind == ItemKind::LayerEnd).count(), "every layer closed");
+}
+
+#[test]
+fn a_round_box_clips_by_its_percentages() {
+    if !fonts() {
+        return;
+    }
+    // border-radius: 50% (the core sees only pixels): an avatar's square picture cut round.
+    let list = draw(
+        "percent",
+        r#"<!doctype html><style>body{margin:0}.a{position:absolute;left:10px;top:10px;width:64px;height:64px;border-radius:50%;overflow:hidden}
+.a div{width:64px;height:64px;background:#e11d48}</style><div class="a"><div></div></div>"#,
+    );
+    let red = list.items.iter().position(|i| i.rgba == 0xE11D_48FF).expect("the picture");
+    let mask = list.items[..red].iter().rev().find(|m| m.kind == ItemKind::Rect && m.rgba == 0xFFFF_FFFF).expect("a round mask");
+    assert_eq!((mask.rect, mask.radius), (Rect::new(10.0, 10.0, 64.0, 64.0), 32.0));
+}

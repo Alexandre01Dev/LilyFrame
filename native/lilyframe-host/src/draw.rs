@@ -125,6 +125,39 @@ pub struct DrawList {
     pub has_blends: bool,
     /// The dashes and dots the frame may still draw (`paint::DASHES_PER_FRAME` when cleared).
     pub dash_budget: u32,
+    /// The rounded clips in force (`push_rounded_clip`), outermost first.
+    rounded: Vec<Rounded>,
+    /// The layers open, innermost last: a rounded clip's mask (the clip's number; two layers) or another (None).
+    open: Vec<Option<u64>>,
+    /// The next rounded clip's number.
+    next_rounded: u64,
+    /// How many rounded clips' masks are open (some of them perhaps of clips popped already, closed at the next item).
+    masks_open: usize,
+    /// Drawing a rounded clip's own mask or layers (not what it clips).
+    masking: bool,
+    /// The layer about to be pushed reads what is under it (a blend): drawn outside the rounded clips' masks.
+    unmasked: bool,
+    /// The rounded clips' masks opened since the list was cleared (`MAX_ROUNDED_MASKS` a frame).
+    masks_made: u32,
+}
+
+/// The most rounded clips' masks a frame opens (each two layers, each a render target of the renderer's): past them,
+/// what reaches a rounded corner is drawn as it is, its corner square (a page of a thousand rounded cards, or one drawing
+/// in and out of its corners at every item, costs no more than this many targets).
+pub const MAX_ROUNDED_MASKS: u32 = 32;
+
+/// A rounded clip in force: its rectangle and radii, the squares its corners are rounded in (on screen), the clip and
+/// matrix it was pushed in, and whether its mask is open.
+#[derive(Debug, Clone)]
+struct Rounded {
+    id: u64,
+    rect: Rect,
+    radii: Corners,
+    scale: f32,
+    squares: [Rect; 4],
+    clip: i32,
+    matrix: i32,
+    open: bool,
 }
 
 impl DrawList {
@@ -145,6 +178,13 @@ impl DrawList {
             has_backdrops: false,
             has_blends: false,
             dash_budget: crate::paint::DASHES_PER_FRAME,
+            rounded: Vec::new(),
+            open: Vec::new(),
+            next_rounded: 0,
+            masks_open: 0,
+            masking: false,
+            unmasked: false,
+            masks_made: 0,
         }
     }
 
@@ -164,6 +204,12 @@ impl DrawList {
         self.has_backdrops = false;
         self.has_blends = false;
         self.dash_budget = crate::paint::DASHES_PER_FRAME;
+        self.rounded.clear();
+        self.open.clear();
+        self.masks_open = 0;
+        self.masking = false;
+        self.unmasked = false;
+        self.masks_made = 0;
     }
 
     /// Whether what is drawn now is inside a layer pushed with a filter, an empty one included (CSS's filter, any function):
@@ -201,7 +247,13 @@ impl DrawList {
     /// covering it: the renderer copies what is under the layer beside its picture and blends the two (UI shader mode
     /// 10); on an engine without it, laid over as usual. Its text drawn in grayscale, as in a filtered layer (FrogUI's
     /// DrawList.PushBlendLayer, 75fb4adb).
+    /// It reads what is under it: inside rounded clips it is drawn outside their masks (their open masks closed first;
+    /// its corners not rounded by them), where what is under it is there (in a mask, under it is nothing yet).
     pub fn push_blend_layer(&mut self, alpha: f32, filter: Option<&NodeFilter>, blend: BlendMode) {
+        if blend != 0 && !self.masking {
+            self.reach(Some(Rect::default()));
+            self.unmasked = true;
+        }
         self.push_layer_as(alpha, filter, true);
         if blend != 0 {
             if let Some(begin) = self.items.last_mut() {
@@ -234,6 +286,8 @@ impl DrawList {
         if rect.is_empty() || alpha <= 0.0 {
             return;
         }
+        // What is under it, read back: outside the rounded clips' masks (its own corners round it).
+        self.reach(Some(Rect::default()));
         self.has_layers = true;
         self.has_backdrops = true;
         self.filters.push(filter.clone());
@@ -253,6 +307,12 @@ impl DrawList {
     }
 
     fn push_layer_as(&mut self, alpha: f32, filter: Option<&NodeFilter>, isolated: bool) {
+        if !self.masking {
+            if !std::mem::take(&mut self.unmasked) {
+                self.reach(None);
+            }
+            self.open.push(None);
+        }
         let mut filter_index = 0u32;
         let drawn = |f: &&NodeFilter| !f.is_empty() && !(f.is_color_only() && f.color_matrix().is_none_or(|m| m.is_identity()));
         if let Some(f) = filter.filter(drawn) {
@@ -312,6 +372,13 @@ impl DrawList {
     pub fn pop_layer(&mut self) {
         if self.layers == 0 {
             return;
+        }
+        if !self.masking {
+            // The masks opened inside it closed first, then it.
+            while let Some(&Some(_)) = self.open.last() {
+                self.close_top_mask();
+            }
+            self.open.pop();
         }
         self.layers -= 1;
         if self.layer_filtered.pop() == Some(true) {
@@ -417,6 +484,9 @@ impl DrawList {
         if rect.is_empty() || rgba & 0xFF == 0 {
             return None;
         }
+        if !self.rounded.is_empty() || self.masks_open > 0 {
+            self.reach(Some(self.on_screen(rect)));
+        }
         self.items.push(Item {
             kind,
             rgba,
@@ -451,6 +521,184 @@ impl DrawList {
         }
     }
 
+    /// A rectangle each of whose corners is rounded by its own radius (`radii`: top-left, top-right, bottom-right,
+    /// bottom-left), as Chromium draws `border-radius: 8px 0 0 8px`. An item rounds its top corners alike and its bottom
+    /// ones alike: when its left and right corners differ, each rounded corner is an item's corner seen through a clip of
+    /// its own, a square on whole device pixels at `scale`, and the rest plain bands between them, so that nothing is
+    /// drawn twice (a translucent colour stays even) and no seam shows (the scissor cuts on whole pixels). Inside a
+    /// matrix (where a clip is the bounds of its turned rectangle) its top-left and bottom-left radii, as before.
+    pub fn rect_corners(&mut self, rect: Rect, rgba: u32, radii: Corners, scale: f32) {
+        if (radii[0] == radii[1] && radii[3] == radii[2]) || self.has_matrix() || rect.is_empty() || rgba & 0xFF == 0 {
+            self.rect(rect, rgba, radii[0], Some(radii[3]));
+            return;
+        }
+        let r = fit_corners(radii, rect.w, rect.h);
+        let Some(b) = corner_boxes(r, [0.0; 4], rect, scale) else {
+            self.rect(rect, rgba, radii[0], Some(radii[3]));
+            return;
+        };
+        for (corner, at) in corner_squares(rect, b).into_iter().enumerate() {
+            if r[corner] > 0.0 {
+                self.push_clip(at.0);
+                self.rect(at.1, rgba, r[corner], None);
+                self.pop_clip();
+            }
+        }
+        // The bands between the corners' squares: a row of the box is cut by the squares it crosses.
+        let (x, y, w, h) = (rect.x, rect.y, rect.w, rect.h);
+        let mut ys = [y, y + b[0], y + b[1], y + h - b[3], y + h - b[2], y + h];
+        ys.sort_by(f32::total_cmp);
+        for pair in ys.windows(2) {
+            let (top, bottom) = (pair[0], pair[1]);
+            if bottom <= top {
+                continue;
+            }
+            let middle = (top + bottom) / 2.0;
+            let left = if middle < y + b[0] { b[0] } else if middle > y + h - b[3] { b[3] } else { 0.0 };
+            let right = if middle < y + b[1] { b[1] } else if middle > y + h - b[2] { b[2] } else { 0.0 };
+            if w - left - right > 0.0 {
+                self.rect(Rect::new(x + left, top, w - left - right, bottom - top), rgba, 0.0, None);
+            }
+        }
+    }
+
+    /// A ring `thickness` wide inside `rect`, each corner rounded by its own radius (top-left, top-right, bottom-right,
+    /// bottom-left; its inside by the radius less the thickness): `ring` when they are all alike, else each rounded corner a
+    /// ring's corner through a clip of its own and the sides plain between them (`rect_corners`). Inside a matrix, or
+    /// where the corners' squares would meet, its top-left radius all round, as before.
+    pub fn ring_corners(&mut self, rect: Rect, rgba: u32, thickness: f32, radii: Corners, scale: f32) {
+        if thickness <= 0.0 {
+            return;
+        }
+        if radii.iter().all(|&r| r == radii[0]) || self.has_matrix() || rect.is_empty() || rgba & 0xFF == 0 {
+            self.ring(rect, rgba, thickness, radii[0]);
+            return;
+        }
+        let r = fit_corners(radii, rect.w, rect.h);
+        let Some(b) = corner_boxes(r, [thickness; 4], rect, scale) else {
+            self.ring(rect, rgba, thickness, radii[0]);
+            return;
+        };
+        for (corner, at) in corner_squares(rect, b).into_iter().enumerate() {
+            if r[corner] > 0.0 {
+                self.push_clip(at.0);
+                self.ring(at.1, rgba, thickness, r[corner]);
+                self.pop_clip();
+            }
+        }
+        // The sides between the rounded corners' squares; a square corner belongs to the top and bottom sides.
+        let (x, y, w, h, t) = (rect.x, rect.y, rect.w, rect.h, thickness.min(rect.w / 2.0).min(rect.h / 2.0));
+        self.rect(Rect::new(x + b[0], y, w - b[0] - b[1], t), rgba, 0.0, None);
+        self.rect(Rect::new(x + b[3], y + h - t, w - b[3] - b[2], t), rgba, 0.0, None);
+        let (from_left, to_left) = (if b[0] > 0.0 { b[0] } else { t }, if b[3] > 0.0 { b[3] } else { t });
+        let (from_right, to_right) = (if b[1] > 0.0 { b[1] } else { t }, if b[2] > 0.0 { b[2] } else { t });
+        self.rect(Rect::new(x, y + from_left, t, h - from_left - to_left), rgba, 0.0, None);
+        self.rect(Rect::new(x + w - t, y + from_right, t, h - from_right - to_right), rgba, 0.0, None);
+    }
+
+    /// Clips what follows to `rect`, its corners rounded by `radii` (top-left, top-right, bottom-right, bottom-left), as
+    /// `overflow: hidden` clips a box with rounded corners. The rectangle is a clip; what is drawn within reach of a rounded
+    /// corner (in the square it is rounded in) goes through a mask layer whose mask is the rounded rectangle
+    /// (`push_mask_layer`, antialiased as Chromium's), in an isolated layer (one picture multiplied by the mask once, as a
+    /// clip-path's). The mask opens when something reaches a corner and closes when something does not: the rest is drawn
+    /// as it would be (subpixel text, no target). Whether it is a rounded clip: `pop_rounded_clip` closes it.
+    pub fn push_rounded_clip(&mut self, rect: Rect, radii: Corners, scale: f32) -> bool {
+        self.push_clip(rect);
+        if !radii.iter().any(|&r| r > 0.0) || rect.is_empty() {
+            return false;
+        }
+        let r = fit_corners(radii, rect.w, rect.h);
+        let s = if scale.is_finite() { scale.max(1.0) } else { 1.0 };
+        // Each corner's square, a device pixel larger than its radius (its antialiased edge); a square corner has none.
+        let b = r.map(|v| if v > 0.0 { (v * s).ceil() / s + 1.0 / s } else { 0.0 });
+        let squares = corner_squares(rect, b).map(|(square, _)| self.on_screen(square));
+        let (clip, matrix) = (self.current, self.current_matrix);
+        self.next_rounded += 1;
+        self.rounded.push(Rounded { id: self.next_rounded, rect, radii, scale, squares, clip, matrix, open: false });
+        true
+    }
+
+    /// Closes what `push_rounded_clip` opened (`rounded`: it was a rounded clip): its mask when it is open and nothing is
+    /// open inside it (else at the next item drawn, or when the layer open inside it closes), then its clip.
+    pub fn pop_rounded_clip(&mut self, rounded: bool) {
+        if rounded
+            && let Some(l) = self.rounded.pop()
+            && l.open
+            && self.open.last() == Some(&Some(l.id))
+        {
+            self.close_top_mask();
+        }
+        self.pop_clip();
+    }
+
+    /// Closes every rounded clip's mask still open (at the list's end).
+    pub fn close_masks(&mut self) {
+        while self.masks_open > 0 {
+            match self.open.last() {
+                Some(Some(_)) => self.close_top_mask(),
+                // A mask under a layer still open: that layer first.
+                Some(None) => self.pop_layer(),
+                None => break,
+            }
+        }
+    }
+
+    /// Before drawing over `bounds` (on screen; None: not known, a layer's), the masks of the rounded clips whose corners'
+    /// squares it meets opened, and those on top it does not need closed (a mask of a clip popped already among them).
+    /// Masks close only from the top: one under a layer still open stays open (it only masks more than needed).
+    fn reach(&mut self, bounds: Option<Rect>) {
+        if self.masking {
+            return;
+        }
+        let needs = |l: &Rounded| bounds.is_none_or(|b| l.squares.iter().any(|s| s.w > 0.0 && s.h > 0.0 && overlaps(s, &b)));
+        while let Some(&Some(id)) = self.open.last() {
+            if self.rounded.iter().find(|l| l.id == id).is_some_and(|l| needs(l)) {
+                break;
+            }
+            self.close_top_mask();
+        }
+        for level in 0..self.rounded.len() {
+            if !self.rounded[level].open && needs(&self.rounded[level]) {
+                self.open_mask(level);
+            }
+        }
+    }
+
+    /// Opens a rounded clip's mask, in the clip and matrix it was pushed in: its rounded rectangle in white, then what
+    /// follows one picture multiplied by it.
+    fn open_mask(&mut self, level: usize) {
+        if self.masks_made >= MAX_ROUNDED_MASKS {
+            return;
+        }
+        self.masks_made += 1;
+        self.masking = true;
+        let (clip, matrix) = (self.current, self.current_matrix);
+        let l = self.rounded[level].clone();
+        (self.current, self.current_matrix) = (l.clip, l.matrix);
+        self.push_mask_layer();
+        self.rect_corners(l.rect, 0xFFFF_FFFF, l.radii, l.scale);
+        self.begin_masked_content();
+        self.push_isolated_layer(1.0, None);
+        (self.current, self.current_matrix) = (clip, matrix);
+        self.rounded[level].open = true;
+        self.open.push(Some(l.id));
+        self.masks_open += 1;
+        self.masking = false;
+    }
+
+    /// Closes the mask on top of the open layers (its two layers).
+    fn close_top_mask(&mut self) {
+        let Some(Some(id)) = self.open.pop() else { return };
+        self.masking = true;
+        self.pop_layer();
+        self.pop_layer();
+        self.masking = false;
+        self.masks_open -= 1;
+        if let Some(l) = self.rounded.iter_mut().find(|l| l.id == id) {
+            l.open = false;
+        }
+    }
+
     pub fn image(&mut self, texture: u32, rect: Rect, uv: Rect, tint: u32) {
         if let Some(item) = self.push(ItemKind::Image, rect, tint) {
             item.texture = texture;
@@ -464,6 +712,62 @@ impl DrawList {
             item.uv = uv;
         }
     }
+}
+
+/// Whether two rectangles share some area.
+fn overlaps(a: &Rect, b: &Rect) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
+/// A box's corner radii: top-left, top-right, bottom-right, bottom-left.
+pub type Corners = [f32; 4];
+
+/// Radii scaled down together until each side holds the two on it (CSS Backgrounds 3 §5.5: f = min(side / sum)); none
+/// negative nor out of any float.
+pub fn fit_corners(radii: Corners, width: f32, height: f32) -> Corners {
+    let r = radii.map(|v| if v.is_finite() { v.max(0.0) } else { 0.0 });
+    let mut f = 1.0f32;
+    for (side, a, b) in [(width, r[0], r[1]), (height, r[1], r[2]), (width, r[3], r[2]), (height, r[0], r[3])] {
+        if a + b > 0.0 && side.max(0.0) < (a + b) {
+            f = f.min(side.max(0.0) / (a + b));
+        }
+    }
+    if f < 1.0 { r.map(|v| v * f) } else { r }
+}
+
+/// The squares a box's rounded corners are drawn in (`rect_corners`, `ring_corners`): each the larger of its radius and
+/// `least` (a ring's thickness), on whole device pixels; 0 for a square corner. None when two on a side would overlap (a
+/// thick ring on a small box).
+fn corner_boxes(r: Corners, least: [f32; 4], rect: Rect, scale: f32) -> Option<Corners> {
+    let s = if scale.is_finite() { scale.max(1.0) } else { 1.0 };
+    let mut b = [0.0f32; 4];
+    for i in 0..4 {
+        if r[i] > 0.0 {
+            b[i] = (r[i].max(least[i]) * s - 1e-3).ceil() / s;
+        }
+    }
+    let fits = |a: f32, c: f32, side: f32| a + c <= side + 1e-3;
+    // Opposite corners' squares meet when they pass each other both ways (radii of 90 and 90 across a box of 100).
+    let apart = |a: f32, c: f32| fits(a, c, rect.w) || fits(a, c, rect.h);
+    (fits(b[0], b[1], rect.w)
+        && fits(b[3], b[2], rect.w)
+        && fits(b[0], b[3], rect.h)
+        && fits(b[1], b[2], rect.h)
+        && apart(b[0], b[2])
+        && apart(b[1], b[3]))
+    .then_some(b)
+}
+
+/// Each corner's square (its clip) and the item seen through it: a square twice as large from the same corner, rounded
+/// all round by that corner's radius (its other corners outside the clip).
+fn corner_squares(rect: Rect, b: Corners) -> [(Rect, Rect); 4] {
+    let (x, y, right, bottom) = (rect.x, rect.y, rect.x + rect.w, rect.y + rect.h);
+    [
+        (Rect::new(x, y, b[0], b[0]), Rect::new(x, y, 2.0 * b[0], 2.0 * b[0])),
+        (Rect::new(right - b[1], y, b[1], b[1]), Rect::new(right - 2.0 * b[1], y, 2.0 * b[1], 2.0 * b[1])),
+        (Rect::new(right - b[2], bottom - b[2], b[2], b[2]), Rect::new(right - 2.0 * b[2], bottom - 2.0 * b[2], 2.0 * b[2], 2.0 * b[2])),
+        (Rect::new(x, bottom - b[3], b[3], b[3]), Rect::new(x, bottom - 2.0 * b[3], 2.0 * b[3], 2.0 * b[3])),
+    ]
 }
 
 /// A rectangle on whole device pixels, as Chromium paints backgrounds and borders (the C# `SnapToPixels`): halves go up,
@@ -517,5 +821,274 @@ mod tests {
         assert_eq!(invert.apply(0x0064FFFF), 0xFF9B00FF);
         list.clear();
         assert!(list.filters.is_empty());
+    }
+
+    /// Whether a point lies in a rounded rectangle whose corners have these radii (top-left, top-right, bottom-right,
+    /// bottom-left), by the corners' circles.
+    fn in_rounded(r: Rect, radii: Corners, x: f32, y: f32) -> bool {
+        if !(x >= r.x && x < r.right() && y >= r.y && y < r.bottom()) {
+            return false;
+        }
+        let k = fit_corners(radii, r.w, r.h);
+        let centres = [(r.x + k[0], r.y + k[0]), (r.right() - k[1], r.y + k[1]), (r.right() - k[2], r.bottom() - k[2]), (r.x + k[3], r.bottom() - k[3])];
+        for (i, &(cx, cy)) in centres.iter().enumerate() {
+            let left = i == 0 || i == 3;
+            let outside_x = if left { x < cx } else { x > cx };
+            let outside_y = if i < 2 { y < cy } else { y > cy };
+            if k[i] > 0.0 && outside_x && outside_y && (x - cx).hypot(y - cy) > k[i] {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Whether an item covers a point as the UI shader draws it (an item rounds its top corners by `radius` and its bottom
+    /// ones by `bottom_radius`, a ring hollow inside), within its clip.
+    fn covers(list: &DrawList, item: &Item, x: f32, y: f32) -> bool {
+        if item.clip >= 0 && !list.clips[item.clip as usize].contains(x, y) {
+            return false;
+        }
+        let r = item.rect;
+        let (top, bottom) = (item.radius.min(r.w / 2.0).min(r.h / 2.0), item.bottom_radius.min(r.w / 2.0).min(r.h / 2.0));
+        let outer = in_rounded(r, [top, top, bottom, bottom], x, y);
+        match item.kind {
+            ItemKind::Rect => outer,
+            ItemKind::Ring => {
+                let t = item.thickness;
+                let inner = Rect::new(r.x + t, r.y + t, r.w - 2.0 * t, r.h - 2.0 * t);
+                outer && !(inner.w > 0.0 && inner.h > 0.0 && in_rounded(inner, [(top - t).max(0.0), (top - t).max(0.0), (bottom - t).max(0.0), (bottom - t).max(0.0)], x, y))
+            }
+            _ => false,
+        }
+    }
+
+    /// How many of the list's items cover each pixel's centre of `area`, against whether `shape` holds it; pixels within
+    /// a pixel of a curve (antialiased) left out. Fails on any pixel covered twice, or covered where it should not be,
+    /// or not where it should.
+    fn check(list: &DrawList, area: Rect, shape: &dyn Fn(f32, f32) -> bool, curves: &dyn Fn(f32, f32) -> bool) {
+        let mut y = area.y + 0.5;
+        while y < area.bottom() {
+            let mut x = area.x + 0.5;
+            while x < area.right() {
+                let n = list.items.iter().filter(|i| covers(list, i, x, y)).count();
+                assert!(n <= 1, "({x}, {y}) drawn {n} times");
+                if !curves(x, y) {
+                    assert_eq!(n == 1, shape(x, y), "({x}, {y}): drawn {n}, in the shape {}", shape(x, y));
+                }
+                x += 1.0;
+            }
+            y += 1.0;
+        }
+    }
+
+    /// Near one of a box's rounded corners' curves (where antialiasing decides).
+    fn near_curve(r: Rect, radii: Corners, x: f32, y: f32) -> bool {
+        let k = fit_corners(radii, r.w, r.h);
+        let centres = [(r.x + k[0], r.y + k[0]), (r.right() - k[1], r.y + k[1]), (r.right() - k[2], r.bottom() - k[2]), (r.x + k[3], r.bottom() - k[3])];
+        centres.iter().zip(k).any(|(&(cx, cy), radius)| radius > 0.0 && ((x - cx).hypot(y - cy) - radius).abs() < 1.0)
+    }
+
+    #[test]
+    fn a_rectangle_takes_each_corners_own_radius_and_is_drawn_once_everywhere() {
+        for (radii, w, h) in [
+            ([0.0, 16.0, 16.0, 0.0], 120.0, 70.0),
+            ([16.0, 0.0, 0.0, 16.0], 120.0, 70.0),
+            ([8.0, 0.0, 0.0, 8.0], 48.0, 300.0),
+            ([3.0, 9.0, 27.0, 5.5], 60.0, 50.0),
+            ([100.0, 0.0, 0.0, 100.0], 150.0, 200.0),
+            ([500.0, 0.0, 30.0, 0.0], 80.0, 40.0),
+        ] {
+            let mut list = DrawList::new();
+            let rect = Rect::new(10.0, 20.0, w, h);
+            list.rect_corners(rect, 0x3366_9980, radii, 1.0);
+            let area = Rect::new(0.0, 0.0, w + 20.0, h + 40.0);
+            check(&list, area, &|x, y| in_rounded(rect, radii, x, y), &|x, y| near_curve(rect, radii, x, y));
+            // Its clips end where the list began.
+            assert_eq!(list.current_clip_index(), -1);
+        }
+        // Corners alike two by two (the top ones, the bottom ones): one item, as always.
+        let mut list = DrawList::new();
+        list.rect_corners(Rect::new(0.0, 0.0, 50.0, 30.0), 0xFF, [6.0, 6.0, 2.0, 2.0], 1.0);
+        assert_eq!(list.items.len(), 1);
+        assert_eq!((list.items[0].radius, list.items[0].bottom_radius), (6.0, 2.0));
+        assert!(list.clips.is_empty());
+        // Opposite corners whose squares would overlap (90 and 90 across 100): one item, nothing drawn twice.
+        let mut list = DrawList::new();
+        list.rect_corners(Rect::new(0.0, 0.0, 100.0, 100.0), 0xFF, [90.0, 10.0, 90.0, 10.0], 1.0);
+        assert_eq!(list.items.len(), 1);
+    }
+
+    #[test]
+    fn a_ring_takes_each_corners_own_radius_and_is_drawn_once_everywhere() {
+        for (radii, t, w, h) in [
+            ([0.0, 16.0, 16.0, 0.0], 2.0, 120.0, 70.0),
+            ([16.0, 0.0, 0.0, 16.0], 2.0, 120.0, 70.0),
+            ([8.0, 0.0, 0.0, 8.0], 1.0, 48.0, 300.0),
+            ([4.0, 12.0, 0.0, 20.0], 6.0, 90.0, 80.0),
+            ([3.0, 0.0, 0.0, 0.0], 10.0, 60.0, 60.0),
+        ] {
+            let mut list = DrawList::new();
+            let rect = Rect::new(10.0, 20.0, w, h);
+            list.ring_corners(rect, 0x3366_9980, t, radii, 1.0);
+            let inner = Rect::new(rect.x + t, rect.y + t, w - 2.0 * t, h - 2.0 * t);
+            let inner_radii = fit_corners(radii, w, h).map(|r| (r - t).max(0.0));
+            let shape = |x: f32, y: f32| in_rounded(rect, radii, x, y) && !in_rounded(inner, inner_radii, x, y);
+            let curves = |x: f32, y: f32| near_curve(rect, radii, x, y) || near_curve(inner, inner_radii, x, y);
+            check(&list, Rect::new(0.0, 0.0, w + 20.0, h + 40.0), &shape, &curves);
+        }
+        // Alike all round: one ring, as always.
+        let mut list = DrawList::new();
+        list.ring_corners(Rect::new(0.0, 0.0, 50.0, 30.0), 0xFF, 2.0, [5.0; 4], 1.0);
+        assert_eq!(list.items.len(), 1);
+    }
+
+    #[test]
+    fn corners_at_a_scale_meet_on_device_pixels() {
+        // At 1.5 device pixels a pixel, a corner's square is a whole number of device pixels.
+        let mut list = DrawList::new();
+        list.rect_corners(Rect::new(0.0, 0.0, 40.0, 20.0), 0xFF, [5.0, 0.0, 0.0, 5.0], 1.5);
+        for clip in &list.clips {
+            for v in [clip.x, clip.y, clip.w, clip.h] {
+                assert!(((v * 1.5) - (v * 1.5).round()).abs() < 1e-3, "{clip:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn radii_too_large_for_their_sides_are_scaled_down_together() {
+        assert_eq!(fit_corners([10.0, 10.0, 10.0, 10.0], 100.0, 100.0), [10.0; 4]);
+        assert_eq!(fit_corners([100.0, 100.0, 0.0, 0.0], 100.0, 400.0), [50.0, 50.0, 0.0, 0.0]);
+        assert_eq!(fit_corners([f32::NAN, -3.0, f32::INFINITY, 4.0], 10.0, 10.0), [0.0, 0.0, 0.0, 4.0]);
+        let k = fit_corners([30.0, 10.0, 0.0, 30.0], 20.0, 100.0);
+        assert!((k[0] + k[1] - 20.0).abs() < 1e-4 && (k[0] / k[1] - 3.0).abs() < 1e-4);
+    }
+
+    /// The kinds of a list's items, layers as letters: B begin, M mask, E end, I an isolated begin, d anything drawn.
+    fn marks(list: &DrawList) -> String {
+        list.items
+            .iter()
+            .map(|i| match i.kind {
+                ItemKind::LayerBegin if DrawList::is_isolated(i) => 'I',
+                ItemKind::LayerBegin => 'B',
+                ItemKind::LayerMask => 'M',
+                ItemKind::LayerEnd => 'E',
+                _ => 'd',
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_rounded_clip_masks_only_what_reaches_its_corners() {
+        let card = Rect::new(0.0, 0.0, 200.0, 120.0);
+        let glyph = |list: &mut DrawList, x: f32, y: f32| list.glyph(7, Rect::new(x, y, 6.0, 9.0), Rect::new(0.0, 0.0, 1.0, 1.0), 0xFF);
+        let mut list = DrawList::new();
+        assert!(list.push_rounded_clip(card, [12.0; 4], 1.0));
+        // Text in the middle: drawn as it is (no layer, subpixel); a band across the top reaches two corners: masked; text
+        // again: the mask closed first, in order; a band across the bottom: masked again.
+        glyph(&mut list, 50.0, 50.0);
+        list.rect(Rect::new(0.0, 0.0, 200.0, 32.0), 0x3B82_F6FF, 0.0, None);
+        glyph(&mut list, 60.0, 40.0);
+        list.rect(Rect::new(0.0, 96.0, 200.0, 24.0), 0x22C5_5EFF, 0.0, None);
+        list.pop_rounded_clip(true);
+        // (Its corners alike: the mask is one rounded rectangle.)
+        assert_eq!(marks(&list), "dBdMIdEEdBdMIdEE");
+        assert_eq!(list.current_clip_index(), -1);
+        // The mask's items are drawn in the clip it was pushed in, even inside another clip pushed since.
+        let mut list = DrawList::new();
+        list.push_rounded_clip(card, [0.0, 12.0, 12.0, 0.0], 1.0);
+        let outer = list.clips[list.current_clip_index() as usize];
+        list.push_clip(Rect::new(150.0, 0.0, 50.0, 20.0));
+        list.rect(Rect::new(150.0, 0.0, 50.0, 20.0), 0xFF, 0.0, None);
+        let mask_end = list.items.iter().position(|i| i.kind == ItemKind::LayerMask).unwrap();
+        let clips: Vec<Rect> = list.items[1..mask_end].iter().map(|i| list.clips[i.clip as usize]).collect();
+        assert!(clips.contains(&outer), "{clips:?}");
+        assert!(!clips.contains(&Rect::new(150.0, 0.0, 50.0, 20.0)), "{clips:?}");
+        list.pop_clip();
+        // Its left corners are square: nothing drawn there is masked (the mask closed first).
+        let before = list.items.len();
+        list.rect(Rect::new(0.0, 40.0, 30.0, 30.0), 0xFF, 0.0, None);
+        assert_eq!(&marks(&list)[before..], "EEd");
+        list.pop_rounded_clip(true);
+        // A layer of the page inside: through the mask whatever it holds; the clip popped while it is open keeps its mask
+        // until the layer closes, which closes the mask first.
+        let mut list = DrawList::new();
+        list.push_rounded_clip(card, [12.0; 4], 1.0);
+        list.push_layer(0.5);
+        glyph(&mut list, 50.0, 50.0);
+        list.pop_rounded_clip(true);
+        list.pop_layer();
+        glyph(&mut list, 50.0, 50.0);
+        assert_eq!(marks(&list), "BdMIBdEEEd");
+        // A clip popped with its mask under a layer, that layer and the one around closing later: all closed in order.
+        let mut list = DrawList::new();
+        list.push_layer(0.5);
+        list.push_rounded_clip(card, [12.0; 4], 1.0);
+        list.rect(card, 0xFF, 0.0, None);
+        list.push_layer(0.5);
+        list.pop_rounded_clip(true);
+        list.pop_layer();
+        list.pop_layer();
+        list.close_masks();
+        assert_eq!(marks(&list), "BBdMIdBEEEE");
+        // A blend layer (mix-blend-mode) reads what is under it: the mask open for the band before it closed first, the
+        // layer drawn outside it (in it, under it would be nothing yet), whatever it holds; and a backdrop likewise.
+        let mut list = DrawList::new();
+        list.push_rounded_clip(card, [12.0; 4], 1.0);
+        list.rect(card, 0x2B1C_FFFF, 0.0, None);
+        list.push_blend_layer(1.0, None, 1);
+        list.rect(Rect::new(50.0, 50.0, 20.0, 20.0), 0xFF, 0.0, None);
+        list.pop_layer();
+        list.add_backdrop(card, &NodeFilter { ops: vec![] }, 1.0, 12.0, None);
+        list.pop_rounded_clip(true);
+        assert_eq!(marks(&list), "BdMIdEEIdEd");
+        assert_eq!(DrawList::blend_of(&list.items[7]), 1);
+    }
+
+    #[test]
+    fn a_frame_opens_a_bounded_number_of_rounded_masks() {
+        // A thousand rounded cards, each drawn to its corners: the first ones masked, the rest drawn as they are.
+        let mut list = DrawList::new();
+        for i in 0..1000 {
+            let card = Rect::new((i % 40) as f32 * 30.0, (i / 40) as f32 * 30.0, 28.0, 28.0);
+            list.push_rounded_clip(card, [6.0; 4], 1.0);
+            list.rect(card, 0xFF, 0.0, None);
+            list.pop_rounded_clip(true);
+        }
+        let begins = list.items.iter().filter(|i| i.kind == ItemKind::LayerBegin).count();
+        assert_eq!(begins, 2 * MAX_ROUNDED_MASKS as usize);
+        assert_eq!(list.items.iter().filter(|i| i.kind == ItemKind::LayerEnd).count(), begins);
+        assert_eq!(list.items.iter().filter(|i| i.rgba == 0xFF).count(), 1000, "every card drawn");
+        // A new frame (the list cleared) has its own.
+        list.clear();
+        list.push_rounded_clip(Rect::new(0.0, 0.0, 28.0, 28.0), [6.0; 4], 1.0);
+        list.rect(Rect::new(0.0, 0.0, 28.0, 28.0), 0xFF, 0.0, None);
+        list.pop_rounded_clip(true);
+        assert_eq!(list.items.iter().filter(|i| i.kind == ItemKind::LayerBegin).count(), 2);
+    }
+
+    #[test]
+    fn a_rounded_clip_masks_what_follows_and_a_square_one_only_clips() {
+        let mut list = DrawList::new();
+        assert!(!list.push_rounded_clip(Rect::new(0.0, 0.0, 50.0, 50.0), [0.0; 4], 1.0));
+        assert!(list.items.is_empty() && list.clips.len() == 1);
+        list.pop_clip();
+        assert!(list.push_rounded_clip(Rect::new(0.0, 0.0, 50.0, 50.0), [12.0, 0.0, 0.0, 12.0], 1.0));
+        list.rect(Rect::new(0.0, 0.0, 50.0, 50.0), 0x00FF_00FF, 0.0, None);
+        list.pop_rounded_clip(true);
+        assert_eq!(list.current_clip_index(), -1);
+        let kinds: Vec<ItemKind> = list.items.iter().map(|i| i.kind).collect();
+        let mask = kinds.iter().position(|&k| k == ItemKind::LayerMask).expect("the content shown through the mask");
+        assert_eq!((kinds[0], *kinds.last().unwrap()), (ItemKind::LayerBegin, ItemKind::LayerEnd));
+        // What it holds is one picture (an isolated layer) inside the mask layer, both closed.
+        assert!(DrawList::is_isolated(&list.items[mask + 1]));
+        assert_eq!(kinds.iter().filter(|&&k| k == ItemKind::LayerBegin).count(), 2);
+        assert_eq!(kinds.iter().filter(|&&k| k == ItemKind::LayerEnd).count(), 2);
+        // The mask: the rounded rectangle in white, its rounded corners square only on the right.
+        let masks = DrawList { items: list.items[1..mask].to_vec(), ..list.clone() };
+        check(&masks, Rect::new(0.0, 0.0, 50.0, 50.0), &|x, y| in_rounded(Rect::new(0.0, 0.0, 50.0, 50.0), [12.0, 0.0, 0.0, 12.0], x, y), &|x, y| {
+            near_curve(Rect::new(0.0, 0.0, 50.0, 50.0), [12.0, 0.0, 0.0, 12.0], x, y)
+        });
+        assert!(list.items[1..mask].iter().all(|i| i.rgba == 0xFFFF_FFFF));
+        assert_eq!(list.items[mask + 2].rgba, 0x00FF_00FF);
     }
 }

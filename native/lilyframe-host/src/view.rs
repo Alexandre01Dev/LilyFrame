@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::core;
 use crate::document::{CoreError, Document};
-use crate::draw::{DrawList, Rect, round, snap};
+use crate::draw::{Corners, DrawList, Rect, round, snap};
 use crate::field::Field;
 use crate::page::{Control, Page, StateKey};
 use crate::paint;
@@ -2038,6 +2038,8 @@ impl View {
                 && r.x <= bounds.x + bounds.w + CULL_MARGIN
         };
         let (mut clips, mut matrices, mut layers) = (0usize, 0usize, 0usize);
+        // For each clip pushed, whether it is a rounded one (its corners' mask opened as what is drawn reaches them).
+        let mut clip_masks: Vec<bool> = Vec::new();
         // How many layers each open box pushed (two for a clip-path: its mask layer, then the box inside it).
         let mut layer_pushes: Vec<usize> = Vec::new();
         // Magnified by a pinch, the host draws the list that much larger: text and images are made for the pixels they
@@ -2099,7 +2101,7 @@ impl View {
             }
             if step.pop {
                 if clips > 0 {
-                    list.pop_clip();
+                    close_clip(list, &mut clip_masks);
                     clips -= 1;
                 }
                 continue;
@@ -2135,7 +2137,8 @@ impl View {
                 && owner.is_none_or(|n| n == self.page.root() || self.fixed.as_ref().is_some_and(|f| f.contains(&n)));
             let (items_before, clips_before) = (list.items.len(), list.clips.len());
             if step.clip {
-                list.push_clip(rect);
+                let masked = self.push_clip_rounded(list, c, owner, rect, matrices == 0, scale);
+                clip_masks.push(masked);
                 clips += 1;
                 if fixed_here {
                     still.push((items_before, list.items.len(), clips_before, list.clips.len()));
@@ -2167,7 +2170,8 @@ impl View {
                     }
                 }
                 core::PAINT_PUSH_CLIP => {
-                    list.push_clip(rect);
+                    let masked = self.push_clip_rounded(list, c, owner, rect, matrices == 0, scale);
+                    clip_masks.push(masked);
                     clips += 1;
                     // A box that scrolls: its scrollport, where its bars go once its content is drawn.
                     if let Some(n) = owner.filter(|&n| self.user_scrolls(n)) {
@@ -2175,7 +2179,7 @@ impl View {
                     }
                 }
                 core::PAINT_POP_CLIP if clips > 0 => {
-                    list.pop_clip();
+                    close_clip(list, &mut clip_masks);
                     clips -= 1;
                     if let Some(n) = owner.filter(|&n| self.user_scrolls(n))
                         && let Some(&(port, seen_port)) = self.scrollports.get(&n)
@@ -2190,7 +2194,7 @@ impl View {
             }
         }
         for _ in 0..clips {
-            list.pop_clip();
+            close_clip(list, &mut clip_masks);
         }
         for _ in 0..matrices {
             list.pop_matrix();
@@ -2198,6 +2202,7 @@ impl View {
         for _ in 0..layers {
             list.pop_layer();
         }
+        list.close_masks();
         self.doc.paint = commands;
         self.plan = Some(Plan { revision, order, owners, kinds, steps });
         self.paint_caret(list, scale);
@@ -2395,14 +2400,39 @@ impl View {
         list.image(texture, r, Rect::new(0.0, 0.0, 1.0, 1.0), 0xFFFF_FFFF);
     }
 
-    fn corners(&self, c: &core::PaintCommand, owner: Option<usize>, rect: Rect) -> (f32, f32) {
+    /// A box's corner radii in its border box `rect` (top-left, top-right, bottom-right, bottom-left): its percentages
+    /// resolved with its pixels when it has any, else the core's.
+    fn corners(&self, c: &core::PaintCommand, owner: Option<usize>, rect: Rect) -> Corners {
         match owner {
             Some(n) if self.page.nodes[n].radii_percent != [0.0; 4] => {
-                let k = self.page.nodes[n].radii_in(rect.w as f64, rect.h as f64);
-                (k[0] as f32, k[3] as f32)
+                self.page.nodes[n].radii_in(rect.w as f64, rect.h as f64).map(|r| r as f32)
             }
-            _ => (c.radii[0], c.radii[3]),
+            _ => c.radii,
         }
+    }
+
+    /// Pushes a clip command's clip (its padding box `rect`), its corners rounded when it has any (on whole device
+    /// pixels where nothing turns it, so that its mask's parts meet without a seam); whether a mask layer was opened.
+    fn push_clip_rounded(&self, list: &mut DrawList, c: &core::PaintCommand, owner: Option<usize>, rect: Rect, straight: bool, scale: f32) -> bool {
+        let radii = self.clip_corners(c, owner);
+        if !radii.iter().any(|&r| r > 0.0) {
+            list.push_clip(rect);
+            return false;
+        }
+        list.push_rounded_clip(if straight { snap(rect, scale) } else { rect }, radii, scale)
+    }
+
+    /// A clip's corners: its padding box's, each radius less the wider border beside it, as the core gives them; those of
+    /// a box whose radii have percentages (which the core does not see) resolved in its border box first.
+    fn clip_corners(&self, c: &core::PaintCommand, owner: Option<usize>) -> Corners {
+        let Some(n) = owner.filter(|&n| self.page.nodes.get(n).is_some_and(|node| node.radii_percent != [0.0; 4])) else {
+            return c.radii;
+        };
+        let Some(b) = self.doc.box_of(n) else { return c.radii };
+        let k = self.page.nodes[n].radii_in(b.width, b.height);
+        let [left, top, right, bottom] = self.page.nodes[n].style.border();
+        let less = |r: f64, a: f64, b: f64| (r - a.max(b)).max(0.0) as f32;
+        [less(k[0], left, top), less(k[1], right, top), less(k[2], right, bottom), less(k[3], left, bottom)]
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2416,7 +2446,7 @@ impl View {
         scale: f32,
         commands: &[core::PaintCommand],
     ) {
-        let (top, bottom) = self.corners(c, owner, rect);
+        let radii = self.corners(c, owner, rect);
         // Its outer shadows, under its background (box-shadow; the C# host's LilyShadowPainter.Paint), left out of the box
         // when its background colour is not opaque, as Blink decides it (by the colour alone: a white menu whose
         // background stops at its padding keeps the shadow under its translucent border, as Edge 158 shows it).
@@ -2424,9 +2454,9 @@ impl View {
             && let Some(shadows) = self.page.nodes[n].shadows.as_deref()
         {
             let covered = c.rgba != FILL_MARKER && self.doc.fill_rgba(c) & 0xFF == 0xFF;
-            crate::shadow::paint_outer(&mut self.shadow_textures, host, list, rect, top, shadows, 0x0000_00FF, scale, !covered);
+            crate::shadow::paint_outer(&mut self.shadow_textures, host, list, rect, radii, shadows, 0x0000_00FF, scale, !covered);
         }
-        let mut fill = if owner == Some(self.page.root()) && top == 0.0 && bottom == 0.0 {
+        let mut fill = if owner == Some(self.page.root()) && radii == [0.0; 4] {
             Rect::new(rect.x - 1.0, rect.y - 1.0, rect.w + 2.0, rect.h + 2.0)
         } else {
             rect
@@ -2453,11 +2483,13 @@ impl View {
             self.paint_image_list(host, list, n, image, rect, 0.0, scale, true, None, None);
             list.begin_masked_content();
         }
-        let (mut fill_top, mut fill_bottom) = (top, bottom);
+        let mut fill_radii = radii;
         if let Some(n) = clipped {
-            let (b, inset) = self.clip_background(n, rect);
+            let (b, [left, top, right, bottom]) = self.clip_background(n, rect);
             fill = b;
-            (fill_top, fill_bottom) = ((top - inset).max(0.0), (bottom - inset).max(0.0));
+            // Each corner less the wider of the two insets beside it.
+            let less = |r: f32, a: f32, b: f32| (r - a.max(b)).max(0.0);
+            fill_radii = [less(radii[0], left, top), less(radii[1], right, top), less(radii[2], right, bottom), less(radii[3], left, bottom)];
         }
         match owner {
             Some(n) if self.page.nodes[n].is_toggle() => self.paint_toggle(host, list, rect, n, scale),
@@ -2474,19 +2506,32 @@ impl View {
                 let rgba = self.doc.fill_rgba(c);
                 self.paint_control_face(list, rect, n, rgba)
             }
-            _ if c.rgba != FILL_MARKER => list.rect(fill, self.doc.fill_rgba(c), fill_top, (fill_bottom != fill_top).then_some(fill_bottom)),
+            _ if c.rgba != FILL_MARKER => list.rect_corners(fill, self.doc.fill_rgba(c), fill_radii, scale),
             _ => {}
         }
         // Its images (a background's within its clip).
         if let Some(n) = owner
             && (self.page.nodes[n].background.is_some() || self.page.nodes[n].image.is_some())
         {
-            if clipped.is_some() {
-                list.push_clip(fill);
-            }
-            self.paint_images(host, list, n, rect, fill_top, scale);
-            if clipped.is_some() {
-                list.pop_clip();
+            // Within its background's box, its corners rounded as its background's: a background image or gradient is cut
+            // at them (a mask layer, `push_rounded_clip`), and so is a picture whose corners differ (one rounds itself
+            // alike). Not the canvas's background, painted over the whole window.
+            let canvas = self.page.nodes[self.page.root()].children.first() == Some(&n);
+            let alike = fill_radii.iter().all(|&r| r == fill_radii[0]);
+            let rounded = !canvas
+                && fill_radii.iter().any(|&r| r > 0.0)
+                && (self.page.nodes[n].background.is_some() || !alike);
+            let layered = match (clipped.is_some(), rounded) {
+                (_, true) => list.push_rounded_clip(if list.has_matrix() { fill } else { snap(fill, scale) }, fill_radii, scale),
+                (true, false) => {
+                    list.push_clip(fill);
+                    false
+                }
+                _ => false,
+            };
+            self.paint_images(host, list, n, rect, fill_radii[0], scale);
+            if clipped.is_some() || rounded {
+                list.pop_rounded_clip(layered);
             }
         }
         if text_clip.is_some() || masked.is_some() {
@@ -2505,7 +2550,14 @@ impl View {
                 rect.w - (left + right) as f32,
                 rect.h - (border_top + border_bottom) as f32,
             );
-            crate::shadow::paint_inset(&mut self.shadow_textures, host, list, padding, (top - left.max(border_top) as f32).max(0.0), shadows, scale);
+            let less = |r: f32, a: f64, b: f64| (r - a.max(b) as f32).max(0.0);
+            let inner = [
+                less(radii[0], left, border_top),
+                less(radii[1], right, border_top),
+                less(radii[2], right, border_bottom),
+                less(radii[3], left, border_bottom),
+            ];
+            crate::shadow::paint_inset(&mut self.shadow_textures, host, list, padding, inner, shadows, scale);
         }
         // A canvas: what its page's scripts drew, in its content box (scaled to it, as a browser shows its bitmap).
         if let Some(n) = owner
@@ -2538,7 +2590,7 @@ impl View {
     /// the C# host reads them).
     // A background's box inside the border box (background-clip: padding-box, content-box), and by how much its corners
     // shrink: its border, its padding too where it is in pixels (a percentage of padding is left in it).
-    fn clip_background(&self, n: usize, rect: Rect) -> (Rect, f32) {
+    fn clip_background(&self, n: usize, rect: Rect) -> (Rect, [f32; 4]) {
         let node = &self.page.nodes[n];
         let [mut left, mut top, mut right, mut bottom] = node.style.border();
         if node.background_clip == 2 {
@@ -2547,7 +2599,7 @@ impl View {
             (left, top, right, bottom) = (left + px(p[0]), top + px(p[1]), right + px(p[2]), bottom + px(p[3]));
         }
         let (w, h) = ((rect.w - (left + right) as f32).max(0.0), (rect.h - (top + bottom) as f32).max(0.0));
-        (Rect::new(rect.x + left as f32, rect.y + top as f32, w, h), left.max(top) as f32)
+        (Rect::new(rect.x + left as f32, rect.y + top as f32, w, h), [left as f32, top as f32, right as f32, bottom as f32])
     }
 
     pub(crate) fn content_box(&self, rect: Rect, n: usize) -> Rect {
@@ -2594,9 +2646,16 @@ impl View {
                 return;
             }
         }
-        let radius = self.corners(c, owner, rect).0;
+        let radii = self.corners(c, owner, rect);
         if left == top && left == right && left == bottom {
-            list.ring(rect, c.rgba, left, radius);
+            list.ring_corners(rect, c.rgba, left, radii, scale);
+            return;
+        }
+        // Sides of different widths around rounded corners: the ring rasterized, its corners cut between its sides, as
+        // borders of different colours are.
+        if radii.iter().any(|&r| r > 0.0) {
+            let side = crate::page::BorderSide { line: crate::page::BorderLine::Solid, rgba: c.rgba, inner_rgba: c.rgba };
+            crate::rounded::rounded_border(list, rect, [top, right, bottom, left], radii, &[side; 4], scale);
             return;
         }
         if top > 0.0 {
@@ -3395,11 +3454,13 @@ impl View {
         if !(ring.w > 0.0 && ring.h > 0.0 && ring.x.is_finite() && ring.y.is_finite() && ring.w.is_finite() && ring.h.is_finite()) {
             return;
         }
-        let radius = node.corner_radius.max(node.style.radii()[0] as f32);
+        // Its corners follow the border box's, each grown by how far it lies outside (a square corner stays square).
+        let own = if node.radii_percent != [0.0; 4] { node.radii_in(border_box.w as f64, border_box.h as f64) } else { node.style.radii() };
+        let radii = own.map(|r| node.corner_radius.max(r as f32));
         ring = snap(ring, scale);
         let width = width as f32;
-        if radius > 0.0 {
-            list.ring(ring, outline.rgba, width, (radius + outside).max(0.0));
+        if radii.iter().any(|&r| r > 0.0) {
+            list.ring_corners(ring, outline.rgba, width, radii.map(|r| if r > 0.0 { (r + outside).max(0.0) } else { 0.0 }), scale);
         } else if outline.line != crate::page::BorderLine::Solid || outline.sides.is_some() {
             let side = crate::page::BorderSide { line: outline.line, rgba: outline.rgba, inner_rgba: outline.rgba };
             paint::border_sides(list, ring, [width; 4], &outline.sides.unwrap_or([side; 4]), view);
@@ -3930,4 +3991,9 @@ fn skipping_ink(into: &mut Vec<Rect>, x: f32, width: f32, y: f32, thickness: f32
     if end > x {
         into.push(Rect::new(x, y, end - x, thickness));
     }
+}
+
+/// Pops the clip pushed last (a rounded one's mask closed with it: `DrawList::pop_rounded_clip`).
+fn close_clip(list: &mut DrawList, rounded: &mut Vec<bool>) {
+    list.pop_rounded_clip(rounded.pop().unwrap_or(false));
 }

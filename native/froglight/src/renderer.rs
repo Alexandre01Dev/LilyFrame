@@ -414,6 +414,15 @@ impl Renderer {
                     }
                 }
             }
+            // A mask layer whose masked part draws nothing (what it holds skipped or out of the surface): nothing at all, its
+            // mask included. Its mask's coverage, never multiplied, would be drawn as white over what lies under it (a
+            // rounded clip's mask opened for a layer whose content is out of the window).
+            if let Some(m) = layers[l].mask_at
+                && !masked_part_draws(items, &bounds, &layers, &layer_at, m + 1, end)
+            {
+                layers[l].mode = LayerMode::Skip;
+                continue;
+            }
             if drawn == 0 {
                 layers[l].mode = LayerMode::Skip;
                 continue;
@@ -1184,6 +1193,27 @@ const COMPOSITE_MODE: f32 = 6.0;
 /// (red's, green's), then blue's weights in the shape (its mode last), blue's offset and the alpha in misc (FrogUI's
 /// UIRenderer.WriteComposite).
 const FILTERED_COMPOSITE_MODE: f32 = 7.0;
+
+/// Whether items `from`..`to` (a mask layer's masked part) draw anything: an item with bounds on the surface, not inside a
+/// layer that is skipped (the layers inside are planned already).
+fn masked_part_draws(items: &[Item], bounds: &[Rect], layers: &[Layer], layer_at: &[i32], from: usize, to: usize) -> bool {
+    let mut i = from;
+    while i < to {
+        let item = &items[i];
+        if item.kind == ItemKind::LayerBegin
+            && let Some(layer) = usize::try_from(layer_at[i]).ok().and_then(|l| layers.get(l))
+            && layer.mode == LayerMode::Skip
+        {
+            i = layer.end.map_or(to, |end| end + 1);
+            continue;
+        }
+        if !item.kind.is_layer_mark() && item.kind != ItemKind::Backdrop && bounds[i].w > 0.0 && bounds[i].h > 0.0 {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
 
 /// A layer's picture as one textured quad at its bounds: its target's top-left part (the target is written bottom-up, so
 /// V goes down from 1), its colour the alpha on all four channels (premultiplied), in shader mode 6; a filtered one's in
