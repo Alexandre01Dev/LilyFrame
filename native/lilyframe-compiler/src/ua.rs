@@ -1,5 +1,6 @@
 //! The browser's default styles, copied from the C# `Css/UserAgentStylesheet.cs` (the HTML Standard's rendering
-//! section as Chromium applies it, and Edge 158's form controls on Windows 11).
+//! section as Chromium applies it, and Edge 158's form controls on Windows 11). Its unicode-bidi rules are Blink 158's
+//! html.css (core/html/resources/html.css @158.0.8127.100, the HTML Standard §15.3.5).
 
 pub const CSS: &str = r#"html, address, blockquote, body, center, dialog, div, figure, figcaption, footer, form, header, hr, legend,
 listing, main, p, plaintext, pre, search, xmp, article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section,
