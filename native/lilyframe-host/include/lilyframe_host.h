@@ -342,6 +342,9 @@ typedef struct lfh_event {
 /* H4.4: a batch of input in one call, given in order as the single calls give theirs; taken (may be NULL, count bytes)
  * = 1 for each key the page's scripts took. A batch holding an event that is not one is refused whole. */
 uint32_t lfh_view_events(lfh_view *view, const lfh_host *host, const lfh_event *events, uint32_t count, uint8_t *taken);
+/* H4.4: the view keeps the host's glyphs (asked once a face file, whole size and code point); forgets them when the
+ * host's atlas changed (a font given back, a scale changed): they are asked again as drawn. */
+uint32_t lfh_view_forget_glyphs(lfh_view *view);
 
 /* ABI 3: what the page's scripts asked of the host, taken once: *length 0 when nothing; LFH_BUFFER_TOO_SMALL with the
  * length needed (the request kept). A page of its own site to go to (location), its path in the site's folder with

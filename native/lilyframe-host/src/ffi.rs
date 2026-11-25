@@ -460,6 +460,8 @@ struct Inner {
     filters: Vec<LfhFilter>,
     filter_ops: Vec<LfhFilterOp>,
     viewport: (f64, f64),
+    /// The host's glyphs by face file, then (whole pixel size, code point): asked of the host once each.
+    glyphs: GlyphCache,
     /// A site's page: its scripts' session and its folder.
     live: Option<LiveScripts>,
     root: Option<String>,
@@ -492,6 +494,7 @@ impl Inner {
             filters: Vec::new(),
             filter_ops: Vec::new(),
             viewport,
+            glyphs: GlyphCache::default(),
             live: None,
             root: None,
             capabilities_refused: false,
@@ -533,7 +536,7 @@ impl Inner {
     /// One input event, given as `lfh_view_pointer`, `lfh_view_key` and `lfh_view_text` give theirs; true for a key the
     /// page's scripts took.
     fn input(&mut self, host: &LfhHost, input: Input) -> bool {
-        let mut bridge = Bridge { host, images: &mut self.images };
+        let mut bridge = Bridge { host, images: &mut self.images, glyphs: &mut self.glyphs };
         let took = match input {
             Input::Pointer(p, mods) => {
                 match self.live.as_mut() {
@@ -570,7 +573,7 @@ impl Inner {
         }
         self.collect();
         self.list.clear();
-        let mut bridge = Bridge { host, images: &mut self.images };
+        let mut bridge = Bridge { host, images: &mut self.images, glyphs: &mut self.glyphs };
         let status = match self.view.frame(&mut bridge, &mut self.list, bounds, scale) {
             Ok(()) => LFH_OK,
             Err(e) => {
@@ -800,9 +803,16 @@ unsafe fn host_table<'a>(host: *const LfhHost) -> Option<&'a LfhHost> {
     host.reserved.iter().all(|p| p.is_null()).then_some(host)
 }
 
+/// The host's glyphs a view keeps (a face's file, then its whole pixel size and code point; None: the face has none).
+type GlyphCache = std::collections::HashMap<String, std::collections::HashMap<(i32, u32), Option<Glyph>>>;
+
+/// The most glyphs a view keeps before it starts again (a page of every script and size).
+const MAX_GLYPHS: usize = 1 << 16;
+
 struct Bridge<'a> {
     host: &'a LfhHost,
     images: &'a mut ImageStore,
+    glyphs: &'a mut GlyphCache,
 }
 
 impl Textures for Bridge<'_> {
@@ -818,22 +828,29 @@ impl Textures for Bridge<'_> {
 impl Host for Bridge<'_> {
     fn glyph(&mut self, font_file: &str, size: f32, codepoint: u32) -> Option<Glyph> {
         let f = self.host.glyph?;
-        let file = CString::new(font_file).ok()?;
-        let mut out = LfhGlyph::default();
         // The C ABI's glyph callback takes whole pixel sizes (lilyframe_host.h): the nearest one.
         let whole = (size.round_ties_even() as i32).max(1);
-        // SAFETY: as above.
-        if unsafe { f(self.host.context, file.as_ptr(), whole, codepoint, &mut out) } == 0 {
-            return None;
+        // Asked of the host once a glyph (H4.7: nothing asked, nothing allocated, at rest).
+        if let Some(known) = self.glyphs.get(font_file).and_then(|face| face.get(&(whole, codepoint))) {
+            return *known;
         }
-        Some(Glyph {
+        let file = CString::new(font_file).ok()?;
+        let mut out = LfhGlyph::default();
+        // SAFETY: as above.
+        let found = unsafe { f(self.host.context, file.as_ptr(), whole, codepoint, &mut out) } != 0;
+        if self.glyphs.values().map(std::collections::HashMap::len).sum::<usize>() >= MAX_GLYPHS {
+            self.glyphs.clear();
+        }
+        let glyph = found.then_some(Glyph {
             texture: out.texture,
             width: out.width,
             height: out.height,
             bearing_x: out.bearing_x,
             bearing_y: out.bearing_y,
             uv: out.uv,
-        })
+        });
+        self.glyphs.entry(font_file.to_owned()).or_default().insert((whole, codepoint), glyph);
+        glyph
     }
 
     fn image(&mut self, key: &str, rounded: Option<(f32, f32, f32)>, shown: (f32, f32)) -> Option<ImageTexture> {
@@ -1305,6 +1322,24 @@ pub unsafe extern "C" fn lfh_view_render(view: *mut LfhView, host: *const LfhHos
         let status = v.draw(table, Rect::new(x, y, w, h), scale);
         // SAFETY: as documented.
         unsafe { out.write(v.frame_out(status)) };
+        LFH_OK
+    })
+}
+
+/// H4.4: the glyphs the view keeps of the host's forgotten (the host's atlas changed: a font given back, a scale
+/// changed); they are asked again as they are drawn.
+///
+/// # Safety
+/// `view` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfh_view_forget_glyphs(view: *mut LfhView) -> u32 {
+    // SAFETY: as documented.
+    let call = match unsafe { Call::enter(view) } {
+        Ok(c) => c,
+        Err(status) => return status,
+    };
+    call.run(std::ptr::null(), LFH_PANIC, |v| {
+        v.glyphs.clear();
         LFH_OK
     })
 }

@@ -157,3 +157,51 @@ fn a_hud_of_500_elements_stays_within_the_frame_budget() {
     destroy(view);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The host's glyph callback, counting its calls (the context is the counter).
+unsafe extern "C" fn counted_glyph(context: *mut std::ffi::c_void, _file: *const std::ffi::c_char, size: i32, _codepoint: u32, out: *mut LfhGlyph) -> i32 {
+    // SAFETY: the context is the test's counter, alive for the view's frames.
+    let calls = unsafe { &*(context as *const std::sync::atomic::AtomicU32) };
+    calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let s = size as f32;
+    // SAFETY: the library gives a glyph to write.
+    unsafe { *out = LfhGlyph { texture: 7, width: s * 0.5, height: s * 0.7, bearing_x: 0.0, bearing_y: s * 0.7, ..LfhGlyph::default() } };
+    1
+}
+
+/// H4.7: a host's glyph callback is asked once a glyph, not at each frame (a managed host allocates nothing at rest);
+/// forgotten (`lfh_view_forget_glyphs`), the glyphs are asked again as drawn.
+#[test]
+fn the_host_is_asked_for_a_glyph_once() {
+    if !fonts() {
+        return;
+    }
+    let page = "<!doctype html><html><body><p>Hello glyphs, hello again</p><p style='font-size:30px'>Hello</p></body></html>";
+    let dir = site("glyphs", &[("index.html", page)]);
+    let calls = std::sync::atomic::AtomicU32::new(0);
+    let mut host = LfhHost::new();
+    host.context = &calls as *const _ as *mut std::ffi::c_void;
+    host.glyph = Some(counted_glyph);
+    let view = open(&dir, "index.html", None, "");
+    let first = render(view, &host, 400.0, 300.0);
+    assert!(first.item_count > 0);
+    let asked = calls.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(asked > 0, "the first frame asks for its glyphs");
+    // "Hello glyphs, hello again" and "Hello" at another size: fewer calls than characters drawn.
+    assert!(asked < 30, "{asked} calls: one a glyph and size, not one a character");
+    for _ in 0..5 {
+        render(view, &host, 400.0, 300.0);
+    }
+    // SAFETY: a live view.
+    unsafe { lfh_view_set_scroll_y(view, 1.0) };
+    render(view, &host, 400.0, 300.0);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), asked, "later frames ask for nothing");
+    // SAFETY: a live view.
+    assert_eq!(unsafe { lfh_view_forget_glyphs(view) }, LFH_OK);
+    render(view, &host, 400.0, 300.0);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), asked * 2, "forgotten: asked again, once each");
+    // SAFETY: a null view is refused.
+    assert_ne!(unsafe { lfh_view_forget_glyphs(std::ptr::null_mut()) }, LFH_OK);
+    destroy(view);
+    let _ = std::fs::remove_dir_all(&dir);
+}
