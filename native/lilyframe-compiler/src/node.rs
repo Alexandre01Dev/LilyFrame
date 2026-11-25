@@ -541,6 +541,9 @@ pub struct Node {
     /// Never the pointer's target (`pointer-events: none`, `visibility: hidden`): hit-testing passes through it to
     /// what is under it (its children may still be targets).
     pub no_pointer: bool,
+    /// `app-region`: `APP_REGION_DRAG` (a press there drags the window), `APP_REGION_NO_DRAG` (it does not, inside a
+    /// drag region), or 0.
+    pub app_region: u8,
     /// A form control the page draws (`appearance: none`): its own border and background, no arrow; it still acts as
     /// the control.
     pub page_look: bool,
@@ -641,6 +644,7 @@ impl Node {
             fixed: false,
             selectable: true,
             no_pointer: false,
+            app_region: 0,
             page_look: false,
             selection_rgba: 0,
             selection_text_rgba: 0,
@@ -691,6 +695,11 @@ impl Node {
 }
 
 /// background-clip: border-box (the initial value), padding-box, content-box (the C# `LilyBackgroundClip`).
+/// `app-region: drag` (`Node::app_region`).
+pub const APP_REGION_DRAG: u8 = 1;
+/// `app-region: no-drag`.
+pub const APP_REGION_NO_DRAG: u8 = 2;
+
 pub const BACKGROUND_CLIP_BORDER_BOX: u8 = 0;
 pub const BACKGROUND_CLIP_PADDING_BOX: u8 = 1;
 pub const BACKGROUND_CLIP_CONTENT_BOX: u8 = 2;

@@ -191,6 +191,8 @@ pub struct Computed {
     pub visible: bool,
     /// `pointer-events: none` (inherited): never the target of the pointer.
     pub pointer_none: bool,
+    /// `app-region` (not inherited): `node::APP_REGION_DRAG`, `APP_REGION_NO_DRAG` or 0 (none).
+    pub app_region: u8,
     pub list_markers: bool,
     /// list-style-type (a counter style's name, or a quoted string) and list-style-position: inside (inherited).
     pub list_style_type: String,
@@ -379,6 +381,7 @@ impl Computed {
             inherited_opacity: 1.0,
             visible: true,
             pointer_none: false,
+            app_region: 0,
             list_markers: true,
             list_style_type: "disc".into(),
             list_inside: false,
