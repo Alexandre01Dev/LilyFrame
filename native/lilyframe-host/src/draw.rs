@@ -125,6 +125,10 @@ pub struct DrawList {
     pub has_blends: bool,
     /// The dashes and dots the frame may still draw (`paint::DASHES_PER_FRAME` when cleared).
     pub dash_budget: u32,
+    /// The kernel taps box-shadow textures may still cost this frame (`shadow::BLUR_WORK_PER_FRAME` when cleared).
+    pub blur_budget: u64,
+    /// The shadows' stand-ins this frame may still make (`shadow::STAND_INS_PER_FRAME` when cleared).
+    pub stand_ins: u32,
 }
 
 impl DrawList {
@@ -145,6 +149,8 @@ impl DrawList {
             has_backdrops: false,
             has_blends: false,
             dash_budget: crate::paint::DASHES_PER_FRAME,
+            blur_budget: crate::shadow::BLUR_WORK_PER_FRAME,
+            stand_ins: crate::shadow::STAND_INS_PER_FRAME,
         }
     }
 
@@ -164,6 +170,8 @@ impl DrawList {
         self.has_backdrops = false;
         self.has_blends = false;
         self.dash_budget = crate::paint::DASHES_PER_FRAME;
+        self.blur_budget = crate::shadow::BLUR_WORK_PER_FRAME;
+        self.stand_ins = crate::shadow::STAND_INS_PER_FRAME;
     }
 
     /// Whether what is drawn now is inside a layer pushed with a filter, an empty one included (CSS's filter, any function):
