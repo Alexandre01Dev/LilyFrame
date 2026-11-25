@@ -2117,6 +2117,12 @@ impl View {
                 core::PAINT_FILL => self.paint_fill(host, list, c, owner, rect, scale, &commands),
                 core::PAINT_BORDER => self.paint_border(host, list, c, owner, rect, scale),
                 core::PAINT_TEXT => self.paint_glyphs(host, list, c, owner, dy, step.command, false),
+                // Its outline, where Chromium paints it (document ABI 43): `rect` is its border box as drawn.
+                core::PAINT_OUTLINE => {
+                    if let Some(n) = owner {
+                        self.paint_outline(list, n, rect, scale);
+                    }
+                }
                 core::PAINT_PUSH_CLIP => {
                     list.push_clip(rect);
                     clips += 1;
@@ -3264,39 +3270,49 @@ impl View {
         }
     }
 
-    /// The page's outlines, over its content: a ring around each border box, outside it by the outline's offset.
+    /// The outlines the core gives no command for, over the page's content: a page bundled before document ABI 43 (its
+    /// styles without `LF_UI_PAINT_FLAG_OUTLINE`). Every other outline is drawn at its `PAINT_OUTLINE` command.
     fn paint_outlines(&mut self, list: &mut DrawList, scale: f32) {
         if self.outlined.is_none() {
-            self.outlined = Some((0..self.page.nodes.len()).filter(|&n| self.page.nodes[n].outline.is_some()).collect());
-        }
-        for &n in self.outlined.as_ref().unwrap() {
-            let node = &self.page.nodes[n];
-            let Some(outline) = &node.outline else { continue };
-            if outline.auto && node.control != Control::None || outline.rgba & 0xFF == 0 {
-                continue;
-            }
-            let Some(b) = self.doc.box_of(n) else { continue };
-            let outside = (outline.offset + outline.width) as f32;
-            let mut ring = Rect::new(
-                self.bounds.x + b.x as f32 - outside,
-                self.bounds.y + b.y as f32 + self.shift(Some(n)) - outside,
-                b.width as f32 + 2.0 * outside,
-                b.height as f32 + 2.0 * outside,
+            self.outlined = Some(
+                (0..self.page.nodes.len())
+                    .filter(|&n| self.page.nodes[n].outline.is_some() && self.page.nodes[n].style.u32_at(684) & core::PAINT_FLAG_OUTLINE == 0)
+                    .collect(),
             );
-            if ring.w <= 0.0 || ring.h <= 0.0 {
-                continue;
-            }
-            let radius = node.corner_radius.max(node.style.radii()[0] as f32);
-            ring = snap(ring, scale);
-            let width = outline.width as f32;
-            if radius > 0.0 {
-                list.ring(ring, outline.rgba, width, (radius + outside).max(0.0));
-            } else if outline.line != crate::page::BorderLine::Solid || outline.sides.is_some() {
-                let side = crate::page::BorderSide { line: outline.line, rgba: outline.rgba, inner_rgba: outline.rgba };
-                paint::border_sides(list, ring, [width; 4], &outline.sides.unwrap_or([side; 4]));
-            } else {
-                paint::ring(list, ring, [width; 4], [outline.rgba; 4]);
-            }
+        }
+        for i in 0..self.outlined.as_ref().map_or(0, Vec::len) {
+            let n = self.outlined.as_ref().unwrap()[i];
+            let Some(b) = self.doc.box_of(n) else { continue };
+            let border_box = Rect::new(self.bounds.x + b.x as f32, self.bounds.y + b.y as f32 + self.shift(Some(n)), b.width as f32, b.height as f32);
+            self.paint_outline(list, n, border_box, scale);
+        }
+    }
+
+    /// A node's outline (document ABI 43: at its `PAINT_OUTLINE` command, where Chromium paints it, within its ancestors'
+    /// clips): a ring around its border box, outside it by the outline's offset; its width, style, colour and radii the
+    /// host's. A form control's focus ring is its control's to draw.
+    fn paint_outline(&self, list: &mut DrawList, n: usize, border_box: Rect, scale: f32) {
+        let node = &self.page.nodes[n];
+        let Some(outline) = &node.outline else { return };
+        if outline.auto && node.control != Control::None || outline.rgba & 0xFF == 0 {
+            return;
+        }
+        let outside = (outline.offset + outline.width) as f32;
+        let mut ring = Rect::new(border_box.x - outside, border_box.y - outside, border_box.w + 2.0 * outside, border_box.h + 2.0 * outside);
+        // A ring of no size, or one a huge offset or width puts out of any float: nothing to draw.
+        if !(ring.w > 0.0 && ring.h > 0.0 && ring.x.is_finite() && ring.y.is_finite() && ring.w.is_finite() && ring.h.is_finite()) {
+            return;
+        }
+        let radius = node.corner_radius.max(node.style.radii()[0] as f32);
+        ring = snap(ring, scale);
+        let width = outline.width as f32;
+        if radius > 0.0 {
+            list.ring(ring, outline.rgba, width, (radius + outside).max(0.0));
+        } else if outline.line != crate::page::BorderLine::Solid || outline.sides.is_some() {
+            let side = crate::page::BorderSide { line: outline.line, rgba: outline.rgba, inner_rgba: outline.rgba };
+            paint::border_sides(list, ring, [width; 4], &outline.sides.unwrap_or([side; 4]));
+        } else {
+            paint::ring(list, ring, [width; 4], [outline.rgba; 4]);
         }
     }
 

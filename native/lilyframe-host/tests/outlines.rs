@@ -1,0 +1,117 @@
+//! Outlines drawn where Chromium paints them (document ABI 43): the compiler sets the box's paint flag, the core's display
+//! list gives an outline command after the in-flow boxes of its stacking context and before its positioned boxes, and
+//! the view draws the ring there, once, no longer over everything at the end. Laid out by the real core; needs Windows'
+//! fonts (skipped elsewhere).
+
+use lilyframe_host::draw::{DrawList, Rect};
+use lilyframe_host::scrollbar::Textures;
+use lilyframe_host::view::{Glyph, Host, ImageTexture, View};
+
+struct FakeHost;
+
+impl Textures for FakeHost {
+    fn texture(&mut self, _: &str, _: u32, _: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
+        make();
+        1
+    }
+}
+
+impl Host for FakeHost {
+    fn glyph(&mut self, _: &str, _: f32, codepoint: u32) -> Option<Glyph> {
+        (codepoint != ' ' as u32).then_some(Glyph { texture: 7, width: 8.0, height: 11.0, bearing_x: 0.0, bearing_y: 11.0, uv: Rect::new(0.0, 0.0, 1.0, 1.0) })
+    }
+    fn image(&mut self, _: &str, _: Option<(f32, f32, f32)>, _: (f32, f32)) -> Option<ImageTexture> {
+        None
+    }
+    fn image_size(&self, _: &str) -> Option<(u32, u32)> {
+        None
+    }
+    fn has_image(&self, _: &str) -> bool {
+        false
+    }
+    fn is_svg(&self, _: &str) -> bool {
+        false
+    }
+    fn clipboard_set(&mut self, _: &str) {}
+    fn clipboard_get(&mut self) -> Option<String> {
+        None
+    }
+}
+
+const BLUE: u32 = 0x0000FFFF;
+const RED: u32 = 0xFF0000FF;
+const GREEN: u32 = 0x00FF00FF;
+
+fn open(page: &str, name: &str) -> Option<View> {
+    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+        return None;
+    }
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-outlines-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), page).unwrap();
+    let folder = dir.to_string_lossy().into_owned();
+    Some(lilyframe_host::open_site(&folder, "index.html", 800.0, 600.0, None).unwrap().view)
+}
+
+fn draw(view: &mut View) -> DrawList {
+    let mut list = DrawList::new();
+    view.frame(&mut FakeHost, &mut list, Rect::new(0.0, 0.0, 800.0, 600.0), 1.0).expect("a frame");
+    list
+}
+
+fn indices(list: &DrawList, rgba: u32) -> Vec<usize> {
+    list.items.iter().enumerate().filter(|(_, i)| i.rgba == rgba).map(|(k, _)| k).collect()
+}
+
+#[test]
+fn an_in_flow_outline_is_drawn_under_a_positioned_box_after_it() {
+    // #a's blue ring, then #p (relative, z-index auto) drawn over it: Chromium paints the in-flow outlines of a stacking
+    // context before its positioned boxes.
+    const PAGE: &str = r#"<!doctype html><html><body style="margin: 20px">
+<div id="a" style="outline: 4px solid rgb(0, 0, 255); width: 100px; height: 50px; background: rgb(0, 255, 0)"></div>
+<div id="p" style="position: relative; top: -30px; width: 100px; height: 50px; background: rgb(255, 0, 0)"></div>
+</body></html>"#;
+    let Some(mut view) = open(PAGE, "order") else { return };
+    let a = view.page.nodes.iter().position(|n| n.name.as_deref() == Some("a")).unwrap();
+    assert_eq!(view.page.nodes[a].style.u32_at(684), 1, "the outline's paint flag");
+    let list = draw(&mut view);
+    let (blue, red, green) = (indices(&list, BLUE), indices(&list, RED), indices(&list, GREEN));
+    assert!(!blue.is_empty() && !red.is_empty() && !green.is_empty(), "{blue:?} {red:?} {green:?}");
+    assert!(green[0] < blue[0], "the box, then its ring");
+    assert!(*blue.last().unwrap() < red[0], "the ring under the positioned box: {blue:?} {red:?}");
+    // The ring once: 4 px around a 100 by 50 box from (16, 16).
+    let ring = blue.iter().map(|&k| list.items[k].rect).fold(None::<Rect>, |u, r| {
+        Some(match u {
+            None => r,
+            Some(u) => {
+                let (x, y) = (u.x.min(r.x), u.y.min(r.y));
+                Rect::new(x, y, (u.x + u.w).max(r.x + r.w) - x, (u.y + u.h).max(r.y + r.h) - y)
+            }
+        })
+    });
+    assert_eq!(ring, Some(Rect::new(16.0, 16.0, 108.0, 58.0)));
+    let again = draw(&mut view);
+    assert_eq!(indices(&again, BLUE).len(), blue.len(), "drawn once a frame");
+}
+
+#[test]
+fn an_outline_scrolls_with_its_box_and_is_clipped_by_its_ancestor() {
+    // An outlined box in a box that scrolls: its ring where the box is drawn, under the scroller's clip.
+    const PAGE: &str = r#"<!doctype html><html><body style="margin: 0">
+<div id="s" style="width: 200px; height: 100px; overflow: hidden"><div style="height: 30px"></div>
+<div id="o" style="outline: 2px solid rgb(0, 0, 255); width: 50px; height: 20px"></div><div style="height: 400px"></div></div>
+</body></html>"#;
+    let Some(mut view) = open(PAGE, "clip") else { return };
+    let list = draw(&mut view);
+    let blue = indices(&list, BLUE);
+    assert!(!blue.is_empty());
+    let top = blue.iter().map(|&k| list.items[k].rect.y).fold(f32::MAX, f32::min);
+    assert_eq!(top, 28.0);
+    // Inside the scroller's clip (its padding box, 200 by 100).
+    for &k in &blue {
+        let clip = list.items[k].clip;
+        assert!(clip >= 0, "clipped by its ancestor");
+        let r = list.clips[clip as usize];
+        assert!(r.w <= 200.0 && r.h <= 100.0, "{r:?}");
+    }
+}
