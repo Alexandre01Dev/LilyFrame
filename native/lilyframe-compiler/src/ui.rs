@@ -23,6 +23,15 @@ impl UiLength {
     pub fn Percent(value: f64) -> UiLength {
         UiLength { unit: UiLengthUnit::Percent, reserved: 0, value }
     }
+    /// `calc(px + percent%)` (document ABI 41, `LF_UI_LENGTH_CALC`): both parts kept as floats, as Chromium keeps them
+    /// (`PixelsAndPercent`): the pixels in `value`, the percentage's float bits in `reserved` (the C# `UiLength.Calc`).
+    pub fn Calc(px: f32, percent: f32) -> UiLength {
+        UiLength { unit: UiLengthUnit::Calc, reserved: percent.to_bits(), value: px as f64 }
+    }
+    /// The percentage part of a `Calc` length (0 for the others; the C# `UiLength.CalcPercent`).
+    pub fn calc_percent(&self) -> f32 {
+        if self.unit == UiLengthUnit::Calc { f32::from_bits(self.reserved) } else { 0.0 }
+    }
     pub const MinContent: UiLength = UiLength { unit: UiLengthUnit::MinContent, reserved: 0, value: 0.0 };
     pub const MaxContent: UiLength = UiLength { unit: UiLengthUnit::MaxContent, reserved: 0, value: 0.0 };
     pub const FitContent: UiLength = UiLength { unit: UiLengthUnit::FitContent, reserved: 0, value: 0.0 };
@@ -94,8 +103,9 @@ impl UiCorners {
 }
 
 /// `lf_ui_style.transform` (document ABI 36): the map of the points of a box's border box, relative to its top left
-/// corner, x' = a x + c y + e + ew w + eh h and y' = b x + d y + f + fw w + fh h for a border box w by h; all zero, or
-/// the identity, for none (the C# `UiTransform`).
+/// corner, x' = a x + c y + e + ew w + eh h and y' = b x + d y + f + fw w + fh h for a border box w by h; all zero for
+/// none (the C# `UiTransform`). Since document ABI 43 the identity is a transformation (CSS Transforms 1 §2: a stacking
+/// context and the containing block of its absolute and fixed descendants, as Chromium).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct UiTransform {
@@ -118,9 +128,9 @@ impl UiTransform {
         UiTransform { a, b, c, d, e, f, ew, fw, eh, fh }
     }
     pub const IDENTITY: UiTransform = UiTransform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0, ew: 0.0, fw: 0.0, eh: 0.0, fh: 0.0 };
-    /// None: the default (all zero) or the identity.
+    /// None: the default (all zero). The identity is a transformation (document ABI 43; the C# `UiTransform.IsNone`).
     pub fn is_none(&self) -> bool {
-        *self == UiTransform::default() || *self == UiTransform::IDENTITY
+        *self == UiTransform::default()
     }
     /// It only moves and scales along the axes, without flipping: what the core draws transformed.
     pub fn axis_aligned(&self) -> bool {

@@ -196,6 +196,14 @@ impl World {
         unsafe { std::str::from_utf8(std::slice::from_raw_parts(p as *const u8, length)).unwrap().to_string() }
     }
 
+    /// The text as bytes (an envelope lfjs_compile_to_bytecode left).
+    #[allow(dead_code)]
+    fn text_bytes(&self) -> Vec<u8> {
+        let mut length = 0usize;
+        let p = unsafe { lfjs_text(self.js, &mut length) };
+        unsafe { std::slice::from_raw_parts(p as *const u8, length).to_vec() }
+    }
+
     fn error(&self) -> String {
         let mut length = 0usize;
         let p = unsafe { lfjs_error(self.js, &mut length) };
@@ -372,6 +380,82 @@ fn cache_files_of(source: &str, module: bool) -> Vec<std::path::PathBuf> {
     // (No folder yet: nothing written.)
     let Ok(entries) = std::fs::read_dir(test_code_cache()) else { return Vec::new() };
     entries.filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().ends_with(&suffix)).map(|e| e.path()).collect()
+}
+
+/// A script a host's build compiled into its sealed cache (`lfjs_cache_script`), by its source.
+#[cfg(not(feature = "v8"))]
+fn host_build(source: &str, module: bool) {
+    let w = World::new();
+    let status = unsafe { lfjs_cache_script(w.js, source.as_ptr().cast(), source.len(), c"/lib.js".as_ptr(), module as c_int) };
+    assert_eq!(status, LFJS_OK, "{}", w.error());
+}
+
+#[cfg(not(feature = "v8"))]
+fn give_cached(w: &World, source: &str) -> c_int {
+    unsafe { lfjs_give_cached_script(w.js, source.as_ptr().cast(), source.len(), 0) }
+}
+
+#[cfg(not(feature = "v8"))]
+#[test]
+fn a_hosts_build_gives_a_world_the_bytecode_it_compiled_bound_to_its_source_and_never_the_contents() {
+    // Built by the host (its CompileSite), given by the host, run instead of the source.
+    let source = "var built = 6 * 7; String(built)";
+    host_build(source, false);
+    let w = World::new();
+    assert_eq!(give_cached(&w, source), 1);
+    let before = unsafe { lfjs_bytecode_hits(w.js) };
+    assert_eq!(w.eval(source), "42");
+    assert_eq!(unsafe { lfjs_bytecode_hits(w.js) }, before + 1, "not run from the host's build");
+    // By its marker too (the host answers it for a file whose envelope it gave, its text never crossing).
+    let hash = unsafe { lfjs_source_hash(source.as_ptr().cast(), source.len()) };
+    let marker = format!("\0lfjsbc:{hash:016x}");
+    assert_eq!(w.eval(&marker), "42");
+    // A source the build never compiled: nothing to give, it runs from its source.
+    assert_eq!(give_cached(&w, "var other = 1; 'other'"), 0);
+    assert_eq!(w.eval("var other = 1; 'other'"), "other");
+    drop(w);
+
+    // Two sources of one FNV-1a 64 (the audit's): the one built is given, the other is never run as it.
+    let attacker = include_str!("testdata/fnv-collision-attacker.js");
+    let victim = include_str!("testdata/fnv-collision-victim.js");
+    host_build(attacker, false);
+    let w = World::new();
+    assert_eq!(give_cached(&w, attacker), 1);
+    assert_eq!(w.eval(victim), "victim__");
+    assert_eq!(w.eval(attacker), "attacker");
+    drop(w);
+
+    // A forged envelope where a site's build puts its own (<site>/.lily/bytecode/<hash>.lfjsbc): the content's, refused
+    // without trusted-bytecode; the script runs from its source.
+    let site = std::env::temp_dir().join(format!("lfjs-site-{}", std::process::id()));
+    let folder = site.join(".lily").join("bytecode");
+    std::fs::create_dir_all(&folder).unwrap();
+    let forger = World::new();
+    let forged_source = "var built = 'forged'; String(built)";
+    assert_eq!(unsafe { lfjs_compile_to_bytecode(forger.js, forged_source.as_ptr().cast(), forged_source.len(), c"lib.js".as_ptr(), 0) }, LFJS_OK);
+    let envelope = forger.text_bytes();
+    drop(forger);
+    let file = folder.join(format!("{hash:016x}.lfjsbc"));
+    std::fs::write(&file, &envelope).unwrap();
+    let w = World::new();
+    let path = std::ffi::CString::new(file.to_string_lossy().as_bytes()).unwrap();
+    assert_eq!(unsafe { lfjs_load_bytecode_file(w.js, path.as_ptr()) }, -1, "the site's envelope taken without trusted-bytecode");
+    assert_eq!(w.eval(source), "42");
+    drop(w);
+    let _ = std::fs::remove_dir_all(&site);
+
+    // A file put in the host's cache for that source, sealed with another key (planted): refused, forgotten, and the
+    // source compiled.
+    let cached = crate::code_cache::testing::host_file(source.as_bytes(), false);
+    let mut planted = crate::code_cache::testing::key(cached.parent().unwrap());
+    planted[0] ^= 0x5a;
+    crate::code_cache::testing::reseal(&cached, crate::code_cache::testing::engine(), false, source.as_bytes(), &envelope, &planted);
+    let w = World::new();
+    assert_eq!(give_cached(&w, source), LFJS_BAD_BYTECODE);
+    assert!(!cached.exists(), "the planted file is kept");
+    let before = unsafe { lfjs_bytecode_hits(w.js) };
+    assert_eq!(w.eval(source), "42");
+    assert_eq!(unsafe { lfjs_bytecode_hits(w.js) }, before);
 }
 
 #[cfg(not(feature = "v8"))]

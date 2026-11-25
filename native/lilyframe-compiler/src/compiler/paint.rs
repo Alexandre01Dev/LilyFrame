@@ -22,7 +22,7 @@ pub const PAINT: &[&str] = &[
     "background-size", "background-position", "background-repeat", "scrollbar-color", "z-index", "user-select", "appearance",
     "-webkit-appearance", "outline", "outline-style", "outline-width", "outline-color", "outline-offset", "caret-color", "cursor",
     "clip", "-webkit-mask", "-webkit-mask-image", "-webkit-mask-size", "-webkit-mask-position", "-webkit-mask-repeat", "mask-size",
-    "mask-position", "mask-repeat", "-webkit-text-fill-color", "text-overflow",
+    "mask-position", "mask-repeat", "-webkit-text-fill-color", "text-overflow", "unicode-bidi",
 ];
 
 const BORDER_STYLE_WORDS: &[&str] = &["none", "hidden", "solid", "dashed", "dotted", "double", "groove", "ridge", "inset", "outset"];
@@ -756,6 +756,19 @@ impl Compilation {
                     }
                 }
             }
+            "unicode-bidi" => {
+                // Not inherited: what an inline box opens for the bidi algorithm from its start edge to its end edge,
+                // in its direction (document ABI 41, text_flags bits 4 to 6, sent by finish on an inline box). Blink's
+                // keywords and its -webkit- aliases (core/css/css_properties.json5 and
+                // core/css/parser/css_parser_fast_paths.cc @158.0.8127.100).
+                if wide {
+                    c.unicode_bidi = if inherit { parent.unicode_bidi } else { UiTextFlags::None };
+                } else if let Some(bidi) = unicode_bidi(value) {
+                    c.unicode_bidi = bidi;
+                } else {
+                    self.invalid(property, value);
+                }
+            }
             "text-overflow" => {
                 // Not inherited: clip, or ellipsis (Chromium takes one value, neither a string nor two; the C# host's
                 // 6453d461).
@@ -1019,6 +1032,20 @@ impl Compilation {
     pub(crate) fn try_color(&self, value: &str) -> Option<Option<u32>> {
         try_color(value)
     }
+}
+
+/// A `unicode-bidi` keyword as the core's `text_flags` bits 4 to 6 (`LF_UI_TEXT_FLAGS_UNICODE_BIDI_*`); None for no
+/// keyword of it. The C# `UnicodeBidiOf`.
+pub fn unicode_bidi(value: &str) -> Option<UiTextFlags> {
+    Some(match value {
+        "normal" => UiTextFlags::None,
+        "embed" => UiTextFlags::UnicodeBidiEmbed,
+        "isolate" | "-webkit-isolate" => UiTextFlags::UnicodeBidiIsolate,
+        "bidi-override" => UiTextFlags::UnicodeBidiBidiOverride,
+        "isolate-override" | "-webkit-isolate-override" => UiTextFlags::UnicodeBidiIsolateOverride,
+        "plaintext" | "-webkit-plaintext" => UiTextFlags::UnicodeBidiPlaintext,
+        _ => return None,
+    })
 }
 
 fn with_corner(mut k: UiCorners, property: &str, value: f64) -> UiCorners {

@@ -157,7 +157,8 @@ fn raw(t: &UiTransform) -> [f64; 10] {
     [t.a, t.b, t.c, t.d, t.e, t.f, t.ew, t.fw, t.eh, t.fh]
 }
 
-/// None as the core's default (all zero): the identity reads as none too.
+/// None as the core's default (all zero, its negative zeros made positive). The identity is a transformation since
+/// document ABI 43 (a stacking context and a containing block), so it stays as it is.
 fn canonical(t: [f64; 10]) -> [f64; 10] {
     if ui(&t).is_none() { [0.0; 10] } else { t }
 }
@@ -210,13 +211,14 @@ fn field_of(kind: u8) -> u32 {
 }
 
 /// The patch fields that carry what differs between two nodes' values (the C# `LilyTransitionRunner.Changed`; the
-/// identity and none alike, as the core draws them).
+/// identity and none differ since document ABI 43).
 pub fn changed_fields(a: &Values, b: &Values) -> u32 {
     KINDS.filter(|&k| of(k, a) != of(k, b)).fold(0, |f, k| f | field_of(k))
 }
 
 /// Whether the core draws two transformations differently: since document ABI 37 it draws every one (rotations, skews
-/// and flips through a pushed matrix), so whenever they differ (the identity and none drawn alike).
+/// and flips through a pushed matrix), so whenever they differ (the identity and none too since document ABI 43: one is
+/// a stacking context).
 pub fn drawn_differently(a: &[f64; 10], b: &[f64; 10]) -> bool {
     canonical(*a) != canonical(*b)
 }

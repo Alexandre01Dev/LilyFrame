@@ -198,8 +198,20 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
     // text-indent (document ABI 38), inherited: the core indents the first line of a block container's content by it.
     // It goes with the strut fields; a box sent without a font sends none (the host's document).
     s.text_indent = super::build::text_indent_of(c).unwrap_or(UiLength::Auto);
+    // unicode-bidi (document ABI 41): what an inline box opens for the bidi algorithm, in text_flags bits 4 to 6 with
+    // its strut fields; no other box sends it (the core reads it on inline boxes only; `inline_box_only` clears it where
+    // the box stops being one).
+    s.text_flags = if s.display == UiDisplay::Inline { c.unicode_bidi } else { UiTextFlags::None };
     c.style = s.into();
     s
+}
+
+/// An inline box made another kind of box after `finish` (a replaced element on a line, an inline box around a block, a
+/// field): the unicode-bidi it sent as one is cleared (the C# `InlineBoxOnly`).
+pub fn inline_box_only(s: &mut UiStyle) {
+    if s.display != UiDisplay::Inline {
+        s.text_flags = UiTextFlags(s.text_flags.0 & !0b111_0000);
+    }
 }
 
 /// `start` and `end` follow the writing mode, `flex-start` and `flex-end` the flex lines: a logical keyword on a

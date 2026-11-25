@@ -798,6 +798,51 @@ fn a_text_at_font_size_zero_draws_nothing() {
     std::fs::remove_file(path).ok();
 }
 
+/// A bundle carries the core's style as it is (document ABIs 41 and 43): a calc() length, a text's flags and an outline's
+/// paint flag are laid out and drawn; values out of their domain (a NaN percentage, a paint flag or a text flag the
+/// core has no meaning for) come back as the core's refusal, never as a panic of the host.
+#[test]
+fn a_bundles_abi_41_and_43_fields_are_taken_and_out_of_domain_ones_refused_without_a_panic() {
+    if !std::path::Path::new(ARIAL).exists() {
+        return;
+    }
+    let calc = |percent: f32, px: f64| {
+        let mut l = [0u8; 16];
+        l[0..4].copy_from_slice(&7u32.to_le_bytes());
+        l[4..8].copy_from_slice(&percent.to_bits().to_le_bytes());
+        l[8..16].copy_from_slice(&px.to_le_bytes());
+        l
+    };
+    let page = |card_width: [u8; 16], paint_flags: u32, text_flags: u32| {
+        let mut card = block(0xEEEEEEFF);
+        card.0[88..104].copy_from_slice(&card_width);
+        card.set_length(104, Length::Points(50.0));
+        card.set_u32(684, paint_flags);
+        let mut text = text_node(1, "word");
+        let mut style = Style::from_bytes(&text.props[0].1).unwrap();
+        style.set_u32(932, text_flags);
+        text.props[0].1 = style.0.to_vec();
+        let nodes = vec![box_node(-1, block(0xFFFFFFFF), Some("#viewport"), vec![]), box_node(0, card, Some("card"), vec![]), text];
+        write("abi43", &bundle(&nodes, &[], &[]))
+    };
+    let frame = |path: &std::path::Path| -> Result<lilyframe_host::view::View, String> {
+        let mut opened = lilyframe_host::open(path, Some(options())).map_err(|e| format!("{e:?}"))?;
+        let mut list = DrawList::new();
+        opened.view.frame(&mut FakeHost::default(), &mut list, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).map_err(|e| format!("{e:?}"))?;
+        Ok(opened.view)
+    };
+    // calc(50% - 10px) of 400: 190; overflow-wrap: anywhere and an outline.
+    let ok = page(calc(50.0, -10.0), 1, 2);
+    let view = frame(&ok).expect("taken");
+    assert_eq!(view.doc.box_of(1).map(|b| b.width), Some(190.0));
+    std::fs::remove_file(ok).ok();
+    for (width, paint, text) in [(calc(f32::NAN, 0.0), 0, 0), (calc(1.0, f64::INFINITY), 0, 0), (calc(50.0, 0.0), 1 << 31, 0), (calc(50.0, 0.0), 0, 1 << 7)] {
+        let bad = page(width, paint, text);
+        assert!(frame(&bad).is_err(), "refused: paint {paint:#x}, text {text:#x}");
+        std::fs::remove_file(bad).ok();
+    }
+}
+
 #[test]
 fn frames_share_their_page_s_mathml_assembly_glyphs() {
     // Security audit R1: each iframe compiled with a budget of its own let a page of small frames have tens of gigabytes
