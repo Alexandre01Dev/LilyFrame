@@ -50,6 +50,8 @@ and `lily-tests`), 399 shots, in 33-35 s on this machine (16 cores, Radeon RX 78
   picture with Edge's and the C# host's on the spot (pixels within 8 on every channel), printing a line a shot. Its
   pictures are those of `--capture`, pixel for pixel (`--keep` writes them as `flfast-<i>.bmp` to check).
 - `workers` FrogLights at once, the shots shared out by what each took the last time (`times.json` in the cache).
+- `--cs` takes the C# host's pictures again (another C# build or core: 16 hidden LilyFrameDesktops at once, about 9 min)
+  as `native-<i>.bmp` in each suite's `cs` folder.
 
 ```powershell
 # config.json: { "desktop": "<LilyFrameDesktop folder>", "froglight": "<froglight.exe>", "cache": "<folder>", "workers": 16,

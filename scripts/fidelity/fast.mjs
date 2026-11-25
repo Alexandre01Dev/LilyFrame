@@ -66,7 +66,7 @@ for (const suite of config.suites) {
 // Bundles written again where the page or the writer changed, on every core at once.
 function run(exe, args, onLine, log) {
   return new Promise((resolve) => {
-    const p = spawn(exe, args, { env, windowsHide: true });
+    const p = spawn(exe, args, { env, windowsHide: true, cwd: config.cache });
     const errors = log ? fs.createWriteStream(log) : null;
     let rest = '';
     p.stdout.on('data', (b) => {
@@ -95,6 +95,18 @@ await pool(stale, workers, async (p) => {
   await run(desktopExe, ['--site', p.site, '--size', '1000x1000', '--color-scheme', 'light', '--bundle', p.bundle]);
   if (fs.existsSync(p.bundle)) fs.writeFileSync(p.bundle + '.stamp', p.stamp);
 });
+// --cs: the C# host's pictures taken again (another C# or core), `workers` hidden LilyFrameDesktops at once, as
+// native-<i>.bmp in each suite's "cs" folder (preferred to a native-<i>.png there).
+if (argv.includes('--cs')) {
+  const jobs = pages.flatMap((p) => p.scrolls.map((y, i) => ({ p, y, i })));
+  await pool(jobs, workers, async ({ p, y, i }) => {
+    fs.mkdirSync(p.cs, { recursive: true });
+    const args = ['--site', p.site, '--size', '1000x1000', '--color-scheme', 'light', '--hidden', '--capture', path.join(p.cs, `native-${i}.bmp`)];
+    if (y > 0) args.push('--scroll', String(y));
+    await run(desktopExe, args);
+  });
+  console.log(`the C# host's pictures taken again: ${jobs.length} in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+}
 const t1 = Date.now();
 
 // The plans: the longest shots first, each to the FrogLight with the least to do so far, by what each shot took last
@@ -107,7 +119,7 @@ for (const p of pages) {
   if (!fs.existsSync(p.bundle)) continue;
   const size = fs.statSync(p.bundle).size;
   p.scrolls.forEach((y, i) => {
-    const pic = (dir, prefix) => { const f = path.join(dir, `${prefix}-${i}.png`); return fs.existsSync(f) ? f : '-'; };
+    const pic = (dir, prefix) => [`${prefix}-${i}.bmp`, `${prefix}-${i}.png`].map((f) => path.join(dir, f)).find((f) => fs.existsSync(f)) ?? '-';
     const keepPages = flag('--keep-pages')?.split(',');
     const keep = argv.includes('--keep') || keepPages?.includes(p.name) ? path.join(p.cs, `flfast-${i}.bmp`) : '-';
     const key = `${p.suite}/${p.name}`;
