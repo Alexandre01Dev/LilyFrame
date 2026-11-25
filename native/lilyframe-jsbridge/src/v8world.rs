@@ -403,10 +403,10 @@ fn engine_tag() -> &'static str {
 }
 
 /// The code cache file of a source (its UTF-8 bytes when the caller has them) and what its seal names the source by;
-/// None when the cache is off or the source is too small for one.
-fn cache_file(scope: &v8::PinScope, code: v8::Local<v8::String>, bytes: Option<&[u8]>, module: bool) -> Option<(std::path::PathBuf, crate::code_cache::SourceId)> {
+/// None when the cache is off, the source is too small for one, or `name`s one a page makes up (code_cache::cacheable).
+fn cache_file(scope: &v8::PinScope, code: v8::Local<v8::String>, bytes: Option<&[u8]>, module: bool, name: &str) -> Option<(std::path::PathBuf, crate::code_cache::SourceId)> {
     // (A string of fewer UTF-16 units than a third of the threshold cannot have its bytes.)
-    if crate::code_cache::dir().is_none() || code.length() * 3 < crate::code_cache::MIN_SOURCE {
+    if crate::code_cache::dir().is_none() || code.length() * 3 < crate::code_cache::MIN_SOURCE || !crate::code_cache::cacheable(name) {
         return None;
     }
     let owned;
@@ -414,6 +414,11 @@ fn cache_file(scope: &v8::PinScope, code: v8::Local<v8::String>, bytes: Option<&
         Some(b) => b,
         None => {
             owned = code.to_rust_string_lossy(scope);
+            // A string with a lone surrogate gives U+FFFD as a real one would: two sources, one id. Neither is cached
+            // (V8 itself checks only a source's length against its cache).
+            if owned.contains('�') {
+                return None;
+            }
             owned.as_bytes()
         }
     };
@@ -444,8 +449,8 @@ fn after_compile(scope: &v8::PinScope, file: Option<(std::path::PathBuf, crate::
 fn compile_script<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String>, name: &str) -> Option<v8::Local<'s, v8::Script>> {
     use v8::script_compiler::{CachedData, CompileOptions, NoCacheReason, Source};
     let origin = origin(scope, name, false);
-    let path = cache_file(scope, code, None, false);
-    let cached = path.as_ref().and_then(|(p, id)| crate::code_cache::load(p, engine_tag(), id));
+    let path = cache_file(scope, code, None, false, name);
+    let cached = path.as_ref().and_then(|(p, id)| crate::code_cache::load(p, engine_tag(), false, id));
     let had = cached.as_ref().map(Vec::len);
     let (script, used) = match &cached {
         Some(data) => {
@@ -467,8 +472,8 @@ fn compile_script<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::
 fn compile_module<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String>, name: &str, bytes: Option<&[u8]>) -> Option<v8::Local<'s, v8::Module>> {
     use v8::script_compiler::{CachedData, CompileOptions, NoCacheReason, Source};
     let origin = origin(scope, name, true);
-    let path = cache_file(scope, code, bytes, true);
-    let cached = path.as_ref().and_then(|(p, id)| crate::code_cache::load(p, engine_tag(), id));
+    let path = cache_file(scope, code, bytes, true, name);
+    let cached = path.as_ref().and_then(|(p, id)| crate::code_cache::load(p, engine_tag(), true, id));
     let had = cached.as_ref().map(Vec::len);
     let (m, used) = match &cached {
         Some(data) => {
@@ -505,9 +510,10 @@ fn write_code_caches(scope: &v8::PinScope, all: bool) {
         };
         let Some(data) = data else { continue };
         let bytes = data.to_vec();
+        let module = matches!(u.code, UncachedCode::Module(_));
         let (path, id) = (u.path, u.id);
         let write = move || {
-            crate::code_cache::store(&path, engine_tag(), &id, &bytes);
+            crate::code_cache::store(&path, engine_tag(), module, &id, &bytes);
         };
         if all {
             write();

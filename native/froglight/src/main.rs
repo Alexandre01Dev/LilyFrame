@@ -22,6 +22,10 @@ mod js;
 mod webview;
 mod renderer;
 mod resident;
+// The folder of the start-up snapshots checked as the JS code cache's is (one file for both).
+#[path = "../../lilyframe-jsbridge/src/private_dir.rs"]
+#[allow(dead_code)]
+mod private_dir;
 mod snapshot;
 mod sys;
 

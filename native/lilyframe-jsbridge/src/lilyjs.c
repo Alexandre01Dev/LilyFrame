@@ -246,8 +246,9 @@ static int open_envelope(const uint8_t *data, size_t length, const uint8_t **pay
     return 1;
 }
 
-/* A script's bytecode, read and run (consumed by JS_EvalFunction); a module's imports resolved first. */
-static JSValue run_payload(JSContext *ctx, const uint8_t *payload, size_t length, uint32_t flags, payload_block *kept)
+/* A script's or a module's function read from its bytecode (lazily from `kept`, which the world keeps for its functions
+   still to read); JS_EXCEPTION when it does not read. */
+static JSValue read_payload(JSContext *ctx, const uint8_t *payload, size_t length, payload_block *kept)
 {
     JSValue function;
 #ifndef LILYJS_BELLARD
@@ -261,13 +262,26 @@ static JSValue run_payload(JSContext *ctx, const uint8_t *payload, size_t length
         (void)kept;
         function = JS_ReadObject(ctx, payload, length, JS_READ_OBJ_BYTECODE);
     }
-    if (JS_IsException(function))
-        return function;
+    return function;
+}
+
+/* A function read from bytecode, run (consumed by JS_EvalFunction); a module's imports resolved first. */
+static JSValue run_function(JSContext *ctx, JSValue function, uint32_t flags)
+{
     if ((flags & LILYJS_BYTECODE_MODULE) && JS_ResolveModule(ctx, function) < 0) {
         JS_FreeValue(ctx, function);
         return JS_EXCEPTION;
     }
     return JS_EvalFunction(ctx, function);
+}
+
+/* A script's bytecode, read and run. */
+static JSValue run_payload(JSContext *ctx, const uint8_t *payload, size_t length, uint32_t flags, payload_block *kept)
+{
+    JSValue function = read_payload(ctx, payload, length, kept);
+    if (JS_IsException(function))
+        return function;
+    return run_function(ctx, function, flags);
 }
 
 /* "\0lfjsbc:" and 16 hex digits: what a host answers for a script whose envelope it gave the world (lilyjs.h), instead
@@ -287,7 +301,8 @@ static uint64_t bytecode_marker(const char *code, size_t length)
     return hash;
 }
 
-/* The bytecode given for this source (or this marker), if any. */
+/* The bytecode the host gave for this source (or this marker), if any. (The code cache's files are not in this table:
+   each is run as the block its seal was checked on, never found by a hash another source may share.) */
 static const struct bytecode *find_bytecode(lilyjs *js, const char *code, size_t length, int module)
 {
     if (js->bytecode_count == 0)
@@ -305,29 +320,37 @@ static const struct bytecode *find_bytecode(lilyjs *js, const char *code, size_t
 
 /* ---- The automatic code cache (src/code_cache.rs, the Rust side: its folder, files and their writing). ---- */
 
-/* A source's cache file: 0 when there is none to use or write (the cache off, a small source), 1 when the file is
-   there, 2 when it is to be written; its UTF-8 path in `path`. */
-int lilyjs_cache_file(const char *code, size_t length, int module, char *path, size_t capacity);
-/* A mapped cache file's envelope length when its seal holds for this QuickJS and this source; 0 otherwise. */
-size_t lilyjs_cache_check(const char *path, const char *code, size_t length, const uint8_t *data, size_t size);
-/* Writes an envelope to a cache file, sealed for this source. */
-void lilyjs_cache_store(const char *path, const uint8_t *data, size_t length, const char *code, size_t code_length);
+/* A source's cache file: 0 when there is none to use or write (the cache off, a small source, a script `name`d as one
+   a page makes up), 1 when the file is there, 2 when it is to be written; its UTF-8 path in `path`. */
+int lilyjs_cache_file(const char *code, size_t length, int module, const char *name, char *path, size_t capacity);
+/* A mapped cache file's envelope length when its seal holds for this QuickJS, this build, this kind of source and this
+   source; 0 otherwise. */
+size_t lilyjs_cache_check(const char *path, const char *code, size_t length, int module, const uint8_t *data, size_t size);
+/* Writes an envelope to a cache file, sealed for this source and kind. */
+void lilyjs_cache_store(const char *path, const uint8_t *data, size_t length, const char *code, size_t code_length,
+                        int module);
 void lilyjs_cache_forget(const char *path);
-static int add_cached_file(lilyjs *js, const char *path, const char *code, size_t length);
+static payload_block *map_block(const char *path, int keep_open);
 
-/* What the cache has for a source the host gave no bytecode of: its file mapped, its seal checked, given to the world
-   (functions read on their first call), its bytecode found. NULL otherwise, `cache` then saying whether the compile is
-   to be written there (2), at `path`. A file refused (its seal, or this QuickJS) is forgotten and made again. */
-static const struct bytecode *from_cache(lilyjs *js, const char *code, size_t length, int module, int *cache, char *path,
-                                         size_t capacity)
+/* What the cache has for a source the host gave no bytecode of: its file mapped and kept open, its seal checked on the
+   very pages the world reads, its envelope opened (of this kind, for this source), its parts out, and its block
+   returned with one count for the caller, who reads that very payload (functions read on their first call keep the
+   block). NULL otherwise, `cache` then saying whether the compile is to be written there (2), at `path`. A file
+   refused (its seal, this QuickJS) is forgotten and made again. */
+static payload_block *from_cache(const char *code, size_t length, int module, const char *name, int *cache, char *path,
+                                 size_t capacity, const uint8_t **payload, size_t *payload_length, uint32_t *flags)
 {
-    *cache = lilyjs_cache_file(code, length, module, path, capacity);
+    *cache = lilyjs_cache_file(code, length, module, name, path, capacity);
     if (*cache != 1)
         return NULL;
-    if (add_cached_file(js, path, code, length) == LILYJS_OK) {
-        const struct bytecode *b = find_bytecode(js, code, length, module);
-        if (b != NULL)
-            return b;
+    payload_block *block = map_block(path, 1);
+    if (block != NULL) {
+        size_t sealed = lilyjs_cache_check(path, code, length, module, (const uint8_t *)block->view, block->view_length);
+        uint64_t hash = 0;
+        if (sealed != 0 && open_envelope((const uint8_t *)block->view, sealed, payload, payload_length, flags, &hash)
+            && ((*flags & LILYJS_BYTECODE_MODULE) != 0) == (module != 0) && hash == fnv1a((const uint8_t *)code, length))
+            return block;
+        payload_release(block);
     }
     lilyjs_cache_forget(path);
     *cache = 2;
@@ -345,7 +368,7 @@ static void to_cache(JSContext *ctx, const char *code, size_t length, JSValueCon
             JS_FreeValue(ctx, JS_GetException(ctx));
         return;
     }
-    lilyjs_cache_store(path, envelope, n, code, length);
+    lilyjs_cache_store(path, envelope, n, code, length, module);
     free(envelope);
 }
 
@@ -361,16 +384,31 @@ static JSValue evaluate(lilyjs *js, const char *code, size_t length, const char 
 static JSValue evaluate_in(lilyjs *js, JSContext *ctx, const char *code, size_t length, const char *filename, int module)
 {
     const struct bytecode *b = find_bytecode(js, code, length, module);
-    char cache_path[1024];
-    int cache = 0;
-    if (b == NULL && !bytecode_marker(code, length))
-        b = from_cache(js, code, length, module, &cache, cache_path, sizeof cache_path);
     if (b != NULL) {
         js->bytecode_hits++;
         return run_payload(ctx, b->payload, b->length, b->flags, b->block);
     }
     if (bytecode_marker(code, length))
         return JS_ThrowReferenceError(ctx, "the bytecode of '%s' was not given", filename ? filename : "<script>");
+    char cache_path[1024];
+    int cache = 0;
+    const uint8_t *payload = NULL;
+    size_t payload_length = 0;
+    uint32_t flags = 0;
+    payload_block *cached = from_cache(code, length, module, filename, &cache, cache_path, sizeof cache_path, &payload,
+                                       &payload_length, &flags);
+    if (cached != NULL) {
+        JSValue function = read_payload(ctx, payload, payload_length, cached);
+        payload_release(cached);
+        if (!JS_IsException(function)) {
+            js->bytecode_hits++;
+            return run_function(ctx, function, flags);
+        }
+        /* Sealed for this source, yet its bytecode does not read: forgotten, compiled from the source, written again. */
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        lilyjs_cache_forget(cache_path);
+        cache = 2;
+    }
     const char *name = filename ? filename : "<script>";
     int type = module ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL;
     if (cache != 2)
@@ -679,8 +717,13 @@ static JSModuleDef *module_loader(JSContext *ctx, const char *name, void *opaque
     const struct bytecode *b = find_bytecode(js, code, length, 1);
     char cache_path[1024];
     int cache = 0;
-    if (b == NULL && !bytecode_marker(code, length))
-        b = from_cache(js, code, length, 1, &cache, cache_path, sizeof cache_path);
+    struct bytecode from_file = {0, 0, NULL, NULL, 0};
+    if (b == NULL && !bytecode_marker(code, length)) {
+        from_file.block = from_cache(code, length, 1, name, &cache, cache_path, sizeof cache_path, &from_file.payload,
+                                     &from_file.length, &from_file.flags);
+        if (from_file.block != NULL)
+            b = &from_file;
+    }
     if (b != NULL) {
         /* A module is known by its name (QuickJS's cache): the build names a site's module by its path in the site
            (/lib/x.js), a desktop host loads it under its file's path (/C:/site/lib/x.js). The source is the same (its
@@ -696,6 +739,9 @@ static JSModuleDef *module_loader(JSContext *ctx, const char *name, void *opaque
         module = JS_ReadObjectLazy(ctx, b->payload, b->length, JS_READ_OBJ_BYTECODE, atom, payload_release, kept);
         JS_FreeAtom(ctx, atom);
 #endif
+        /* (The caller's count of a cache file's block: its functions still to read keep their own.) */
+        if (from_file.block != NULL)
+            payload_release(from_file.block);
         if (!JS_IsException(module)) {
             js->bytecode_hits++;
         } else {
@@ -1239,21 +1285,6 @@ LILYJS_API int lilyjs_add_bytecode_file(lilyjs *js, const char *path)
     if (block == NULL)
         return LILYJS_BAD_BYTECODE;
     return keep_mapped(js, block, block->view_length);
-}
-
-/* A code cache file (src/code_cache.rs) given to the world: mapped and kept open, its seal checked on the very pages the
-   world reads (for this QuickJS and this source), then its envelope kept as a host's bytecode. */
-static int add_cached_file(lilyjs *js, const char *path, const char *code, size_t length)
-{
-    payload_block *block = map_block(path, 1);
-    if (block == NULL)
-        return LILYJS_BAD_BYTECODE;
-    size_t sealed = lilyjs_cache_check(path, code, length, (const uint8_t *)block->view, block->view_length);
-    if (sealed == 0) {
-        payload_release(block);
-        return LILYJS_BAD_BYTECODE;
-    }
-    return keep_mapped(js, block, sealed);
 }
 
 LILYJS_API int lilyjs_run_bytecode(lilyjs *js, const uint8_t *data, size_t length)

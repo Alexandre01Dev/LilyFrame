@@ -4,6 +4,7 @@
 //! one library. See `include/lilyframe_jsbridge.h` for the protocol.
 
 pub mod code_cache;
+pub mod private_dir;
 pub mod dom;
 
 use std::ffi::{c_char, c_int, c_void};
