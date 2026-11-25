@@ -4,7 +4,11 @@
 //! one library. See `include/lilyframe_jsbridge.h` for the protocol.
 
 pub mod caps;
+pub mod code_cache;
+pub mod private_dir;
 pub mod dom;
+/// Web Crypto's native side (`__dom.crypto`): the system's primitives, the worlds' keys.
+pub mod crypto;
 mod json;
 mod net;
 mod ports;
@@ -191,6 +195,8 @@ fn pump_options() -> Option<&'static std::ffi::CStr> {
 pub unsafe extern "C" fn lfjs_free(js: *mut Lfjs) {
     unsafe { lilyjs_free(js) };
     world::World::free(js);
+    // Its Web Crypto keys, wiped.
+    crypto::release_world(js as usize);
 }
 
 /// What the host grants the world's scripts beyond the DOM (caps.rs: the network now; storage, crypto, the GPU, audio

@@ -107,6 +107,9 @@ pub(crate) mod os {
 pub struct Optional {
     pub engine_request_backend: Option<unsafe extern "C" fn(i32)>,
     pub engine_set_ui_memory_profile: Option<unsafe extern "C" fn(i32)>,
+    /// The graphics backend made ahead on a thread of the engine's, the first window taking it (FrogEngine-CPP
+    /// lf-engine-parallel on): 1 when started.
+    pub engine_prepare_context: Option<unsafe extern "C" fn() -> i32>,
     pub engine_backend_kind: Option<unsafe extern "C" fn() -> i32>,
     pub engine_trim_working_set: Option<unsafe extern "C" fn()>,
     /// A face at a fractional pixel size (FrogEngine-CPP lf-ui-d3d 142c1a8 on).
@@ -198,6 +201,8 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32)>(p)),
                         engine_set_ui_memory_profile: find(b"engine_set_ui_memory_profile\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32)>(p)),
+                        engine_prepare_context: find(b"engine_prepare_context\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(p)),
                         engine_backend_kind: find(b"engine_backend_kind\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(p)),
                         engine_trim_working_set: find(b"engine_trim_working_set\0")

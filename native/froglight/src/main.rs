@@ -13,6 +13,7 @@
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod app;
+mod batch;
 mod cpuprof;
 mod diff;
 mod engine;
@@ -23,6 +24,10 @@ mod js;
 mod webview;
 mod renderer;
 mod resident;
+// The folder of the start-up snapshots checked as the JS code cache's is (one file for both).
+#[path = "../../lilyframe-jsbridge/src/private_dir.rs"]
+#[allow(dead_code)]
+mod private_dir;
 mod snapshot;
 mod sys;
 
@@ -302,6 +307,8 @@ struct Args {
     memory_profile: bool,
     /// Images uploaded no larger than they are drawn (--images displayed).
     images_displayed: bool,
+    /// `--batch <plan>`: the fidelity bench's fast mode (batch.rs).
+    batch: Option<String>,
 }
 
 fn key_code(name: &str) -> Option<i32> {
@@ -468,6 +475,7 @@ fn parse() -> Result<Args, String> {
         renderer: None,
         memory_profile: true,
         images_displayed: false,
+        batch: None,
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -494,6 +502,7 @@ fn parse() -> Result<Args, String> {
                 a.steps.push(Step::Window(w.parse().map_err(|_| "--resize-window WxH")?, h.parse().map_err(|_| "--resize-window WxH")?));
             }
             "--capture" => a.capture = Some(value(&mut i)?),
+            "--batch" => a.batch = Some(value(&mut i)?),
             "--site" => a.site = Some(value(&mut i)?),
             "--app" => a.app = true,
             // What the user grants the page beyond the DOM (grants.rs): refused without it, whatever the page's path.
@@ -737,6 +746,13 @@ fn main() {
             std::process::exit(64);
         }
     };
+    if let Some(plan) = args.batch.clone() {
+        if let Err(e) = batch::run(args, &plan) {
+            eprintln!("froglight: {e}");
+            std::process::exit(1);
+        }
+        std::process::exit(0);
+    }
     let Some(bundle) = args.bundle.clone().or_else(|| args.site.clone()) else {
         eprintln!(
             "usage: froglight <page.lfb> [options]; make a bundle with: LilyFrameDesktop --site <folder> --bundle page.lfb"
@@ -1044,7 +1060,52 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     if let Some(w) = args.wheel.clone() {
         options.behavior = w;
     }
+    // `--scrollbar`: a page compiled here leaves its bar the room that style takes (none for macOS's overlay bar), as
+    // LilyFrameDesktop compiles with its style's gutter.
+    if let Some(bar) = args.scrollbar.clone() {
+        options.scrollbar = bar;
+    }
     trace("engine loaded");
+    unsafe {
+        // Everything on this thread: events, layout and GL.
+        (e.engine_set_threading_mode)(1);
+        // The lightest API an interface needs (Direct3D 11 on Windows, Metal on macOS: no OpenGL context at all) and the
+        // engine's interface memory profile (one shared glyph atlas, no depth buffer, the working set given back), where
+        // the engine has them; FROG_RENDERER and FROG_MEMORY_PROFILE in the environment still win.
+        let lightest = if cfg!(windows) { 4 } else if cfg!(target_os = "macos") { 2 } else { 0 };
+        if let Some(request) = e.optional.engine_request_backend
+            && e.optional.engine_set_ui_memory_profile.is_some()
+        {
+            let wanted = args.renderer.unwrap_or(lightest);
+            if wanted != 0 {
+                request(wanted);
+            }
+        }
+        if let Some(profile) = e.optional.engine_set_ui_memory_profile {
+            profile(args.memory_profile as i32);
+        }
+        // The graphics device made on a thread of the engine's while the page is compiled and its scripts are loaded
+        // (the driver's 0.7 s): the first window takes it.
+        if let Some(prepare) = e.optional.engine_prepare_context {
+            prepare();
+        }
+        if (e.engine_init)() == 0 {
+            return Err("the engine did not start".into());
+        }
+        (e.font_init)();
+        // Text as Edge draws it (DirectWrite ClearType, Skia's gamma tables, quarter-pixel pens), before the page's fonts
+        // are made; FROG_TEXT_RENDERING chooses otherwise (as the C# host since d3bc279a). An engine without text options
+        // draws its own text.
+        if std::env::var_os("FROG_TEXT_RENDERING").is_none_or(|v| v.is_empty())
+            && let Some(preset) = e.optional.font_set_render_preset
+        {
+            preset(engine::c("edge").as_ptr());
+        }
+        if args.capture.is_some() || args.hidden {
+            (e.window_set_hidden_hint)(1);
+        }
+    }
+    trace("engine set up");
     let snapshot_options = options.clone();
     let mut opened = match &args.site {
         Some(site) => {
@@ -1081,41 +1142,69 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             .map(|s| s.rsplit(['\\', '/']).next().unwrap_or(s).to_owned())
             .unwrap_or_else(|| bundle.to_owned())
     );
-
-    unsafe {
-        // Everything on this thread: events, layout and GL.
-        (e.engine_set_threading_mode)(1);
-        // The lightest API an interface needs (Direct3D 11 on Windows, Metal on macOS: no OpenGL context at all) and the
-        // engine's interface memory profile (one shared glyph atlas, no depth buffer, the working set given back), where
-        // the engine has them; FROG_RENDERER and FROG_MEMORY_PROFILE in the environment still win.
-        let lightest = if cfg!(windows) { 4 } else if cfg!(target_os = "macos") { 2 } else { 0 };
-        if let Some(request) = e.optional.engine_request_backend
-            && e.optional.engine_set_ui_memory_profile.is_some()
-        {
-            let wanted = args.renderer.unwrap_or(lightest);
-            if wanted != 0 {
-                request(wanted);
-            }
-        }
-        if let Some(profile) = e.optional.engine_set_ui_memory_profile {
-            profile(args.memory_profile as i32);
-        }
-        if (e.engine_init)() == 0 {
-            return Err("the engine did not start".into());
-        }
-        (e.font_init)();
-        // Text as Edge draws it (DirectWrite ClearType, Skia's gamma tables, quarter-pixel pens), before the page's fonts
-        // are made; FROG_TEXT_RENDERING chooses otherwise (as the C# host since d3bc279a). An engine without text options
-        // draws its own text.
-        if std::env::var_os("FROG_TEXT_RENDERING").is_none_or(|v| v.is_empty())
-            && let Some(preset) = e.optional.font_set_render_preset
-        {
-            preset(engine::c("edge").as_ptr());
-        }
-        if capture.is_some() || args.hidden {
-            (e.window_set_hidden_hint)(1);
+    // (The page's file: a query or a fragment is its address's only.)
+    let page_file = args.page.split(['?', '#']).next().unwrap_or(&args.page).to_owned();
+    let mut dom = opened.dom.take();
+    let mut bytecode = std::mem::take(&mut opened.scripts);
+    // The optional modules the project turns on, as the C# host reads them: only what its froglet.fletproj lists and
+    // .frog/packages has, each native library from its package. The project is the one the user names (--project),
+    // never one found beside the content or above it (C4, audit 2026-11-25: a manifest put next to a downloaded page,
+    // or in Downloads, named the library FrogLight loaded). Without a project, the bridge is FROG_JSBRIDGE's or the one
+    // beside froglight.
+    if args.project.is_none() {
+        let content = args.site.clone().or_else(|| std::path::Path::new(bundle).parent().map(|p| p.to_string_lossy().into_owned()));
+        if let Some(found) = content.and_then(|c| lilyframe_host::project::find_root(std::path::Path::new(&c))) {
+            eprintln!(
+                "froglight: {} beside the content is not read (its modules and capabilities: --project {} if you trust it)",
+                found.join(lilyframe_host::project::MANIFEST).display(),
+                found.display()
+            );
         }
     }
+    let modules = args
+        .project
+        .as_ref()
+        .map(|f| {
+            lilyframe_host::project::load_project(
+                std::path::Path::new(f),
+                &[lilyframe_host::project::JSBRIDGE, lilyframe_host::project::WEBVIEW],
+            )
+        })
+        .unwrap_or_default();
+    let bridge_listed = js::choose(&modules);
+    // What the page's scripts may do beyond the DOM (the capabilities, lilyframe-host's grants.rs): the command line's
+    // --grant, and what the project's manifest asks for once the user approved it at its first start (asked then; a run
+    // that cannot ask grants it nothing), then --net. Nothing granted by default: the page reaches its own site only.
+    // (Declared before the page's world is made just below.)
+    let interactive = capture.is_none() && !args.hidden && args.bench.is_none() && !args.self_test && args.exit_after.is_none();
+    let (approved, requested) = manifest_approval(modules.project.as_deref(), interactive);
+    let mut grants = args.grant.clone();
+    if approved {
+        grants.merge(&requested);
+    }
+    if !grants.is_empty() {
+        eprintln!("froglight: the page is granted {}", grants.names().join(", "));
+    }
+    js::set_capabilities(capabilities(&grants, args.net.as_deref()));
+    // A JS world only for a page that can run a script (QuickJS and the DOM in it cost megabytes). Made before the
+    // window: the bridge loaded and its world started while the engine still makes the graphics device
+    // (engine_prepare_context).
+    let has_scripts = !bytecode.is_empty() || dom.as_ref().is_some_and(|d| d.has_scripts());
+    let mut world = if has_scripts && args.scripts { js::JsBridge::new() } else { None };
+    if has_scripts && args.scripts && world.is_none() {
+        if bridge_listed {
+            eprintln!(
+                "scripts: the page has scripts but no JS bridge was found (FROG_JSBRIDGE, lilyframe_jsbridge.dll beside froglight)"
+            );
+        } else {
+            eprintln!(
+                "scripts: the page's scripts do not run: they need the JS bridge (frog add {})",
+                lilyframe_host::project::JSBRIDGE
+            );
+        }
+    }
+    trace("scripts' world made");
+
     sys::keep_window_while_busy();
     let window = unsafe { (e.window_create)(width, height, c(&title).as_ptr(), 0) };
     js::set_clipboard(e.glfw_get_clipboard, e.glfw_set_clipboard, window);
@@ -1157,8 +1246,6 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let mut host = host::EngineHost::new(e, window, scale, ImageStore::new(std::mem::take(&mut opened.images)));
     host.images.displayed = args.images_displayed;
     let mut view = opened.view;
-    // (The page's file: a query or a fragment is its address's only.)
-    let page_file = args.page.split(['?', '#']).next().unwrap_or(&args.page).to_owned();
     view.frame_site = frame_site(args.site.as_deref(), &page_file, bundle, &opened.meta);
     // A capture runs transitions and animations on a clock of its own, a 60th of a second a frame (as LilyFrameDesktop).
     view.motion_virtual_clock = capture.is_some();
@@ -1173,47 +1260,6 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     // (the page laid out, so that scripts asking for boxes get them).
     let mut steps_seen = 0usize;
     let mut scenario_done = false;
-    let mut dom = opened.dom.take();
-    let mut bytecode = std::mem::take(&mut opened.scripts);
-    // The optional modules the project turns on, as the C# host reads them: only what its froglet.fletproj lists and
-    // .frog/packages has, each native library from its package. The project is the one the user names (--project),
-    // never one found beside the content or above it (C4, audit 2026-11-25: a manifest put next to a downloaded page,
-    // or in Downloads, named the library FrogLight loaded). Without a project, the bridge is FROG_JSBRIDGE's or the one
-    // beside froglight.
-    if args.project.is_none() {
-        let content = args.site.clone().or_else(|| std::path::Path::new(bundle).parent().map(|p| p.to_string_lossy().into_owned()));
-        if let Some(found) = content.and_then(|c| lilyframe_host::project::find_root(std::path::Path::new(&c))) {
-            eprintln!(
-                "froglight: {} beside the content is not read (its modules and capabilities: --project {} if you trust it)",
-                found.join(lilyframe_host::project::MANIFEST).display(),
-                found.display()
-            );
-        }
-    }
-    let modules = args
-        .project
-        .as_ref()
-        .map(|f| {
-            lilyframe_host::project::load_project(
-                std::path::Path::new(f),
-                &[lilyframe_host::project::JSBRIDGE, lilyframe_host::project::WEBVIEW],
-            )
-        })
-        .unwrap_or_default();
-    let bridge_listed = js::choose(&modules);
-    // What the page's scripts may do beyond the DOM (the capabilities, lilyframe-host's grants.rs): the command line's
-    // --grant, and what the project's manifest asks for once the user approved it at its first start (asked then; a run
-    // that cannot ask grants it nothing), then --net. Nothing granted by default: the page reaches its own site only.
-    let interactive = capture.is_none() && !args.hidden && args.bench.is_none() && !args.self_test && args.exit_after.is_none();
-    let (approved, requested) = manifest_approval(modules.project.as_deref(), interactive);
-    let mut grants = args.grant.clone();
-    if approved {
-        grants.merge(&requested);
-    }
-    if !grants.is_empty() {
-        eprintln!("froglight: the page is granted {}", grants.names().join(", "));
-    }
-    js::set_capabilities(capabilities(&grants, args.net.as_deref()));
     // The web view module, as the bridge: the project's package (the application's copy when it has none for this
     // platform), FROG_WEBVIEW or beside froglight without a project; it shows the page's data-lily-webview iframes and
     // those at web addresses (from the page's IFRAME records, read again each time the page is compiled again).
@@ -1235,21 +1281,6 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     });
     if let Some(frames) = follow.as_mut().and_then(|f| f.frames(&view, &mut host.webviews)) {
         host.set_frames(frames);
-    }
-    // A JS world only for a page that can run a script (QuickJS and the DOM in it cost megabytes).
-    let has_scripts = !bytecode.is_empty() || dom.as_ref().is_some_and(|d| d.has_scripts());
-    let mut world = if has_scripts && args.scripts { js::JsBridge::new() } else { None };
-    if has_scripts && args.scripts && world.is_none() {
-        if bridge_listed {
-            eprintln!(
-                "scripts: the page has scripts but no JS bridge was found (FROG_JSBRIDGE, lilyframe_jsbridge.dll beside froglight)"
-            );
-        } else {
-            eprintln!(
-                "scripts: the page's scripts do not run: they need the JS bridge (frog add {})",
-                lilyframe_host::project::JSBRIDGE
-            );
-        }
     }
     let mut scripts: Option<lilyframe_host::scripts::Scripts> = None;
     let mut scripts_started_at: Option<Instant> = None;

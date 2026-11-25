@@ -232,6 +232,9 @@ fn root(path: &Path) -> Result<PathBuf, String> {
         return Err(format!("fs: {text}: a share or a device path is not granted"));
     }
     let resolved = std::fs::canonicalize(path).map_err(|e| format!("fs: {text}: {e}"))?;
+    if crate::files::protected(&resolved) {
+        return Err(format!("fs: {text}: LilyFrame's own folder (its code cache, its decisions) is never granted"));
+    }
     if !resolved.is_dir() {
         return Err(format!("fs: {text} is not a folder"));
     }

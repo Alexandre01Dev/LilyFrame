@@ -1,5 +1,6 @@
 //! The browser's default styles, copied from the C# `Css/UserAgentStylesheet.cs` (the HTML Standard's rendering
-//! section as Chromium applies it, and Edge 158's form controls on Windows 11).
+//! section as Chromium applies it, the phrasing elements' italics, sizes, offsets and lines included, and Edge 158's form
+//! controls on Windows 11).
 
 pub const CSS: &str = r#"html, address, blockquote, body, center, dialog, div, figure, figcaption, footer, form, header, hr, legend,
 listing, main, p, plaintext, pre, search, xmp, article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section,
@@ -52,6 +53,14 @@ hr { margin: 0.5em auto; border-width: 1px; border-style: inset; overflow: hidde
 iframe { border: 2px inset; }
 fieldset { margin-left: 2px; margin-right: 2px; padding: 0.35em 0.75em 0.625em; border: 2px groove; }
 b, strong, th { font-weight: bolder; }
+u, ins { text-decoration: underline; }
+abbr[title], acronym[title] { text-decoration: dotted underline; }
+i, cite, em, var, address, dfn { font-style: italic; }
+big { font-size: larger; }
+small { font-size: smaller; }
+s, strike, del { text-decoration: line-through; }
+sub { vertical-align: sub; font-size: smaller; }
+sup { vertical-align: super; font-size: smaller; }
 pre, listing, xmp, plaintext, code, kbd, samp, tt { font-family: monospace; }
 pre, listing, xmp, plaintext { white-space: pre; }
 a:any-link { color: #0000ee; text-decoration: underline; cursor: pointer; }

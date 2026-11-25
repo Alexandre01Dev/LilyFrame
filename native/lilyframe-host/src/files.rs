@@ -67,7 +67,7 @@ pub fn inside_site_granted(root: &str, path: &str, granted: &[PathBuf]) -> Optio
         return None;
     }
     let resolved_inside = lilyframe_compiler::site::within_root(&root, &full)
-        || (!granted.is_empty() && lilyframe_compiler::site::confine(granted, &full, true).is_ok());
+        || (!granted.is_empty() && lilyframe_compiler::site::confine(granted, &full, true).is_ok_and(|p| !protected(&p)));
     resolved_inside.then_some(full)
 }
 
@@ -187,8 +187,53 @@ fn readdir(path: &Path) -> String {
 /// compiler's one rule of confinement (`site::confine`, shared with the site's own addresses): shares and device paths
 /// refused before any access, `..` taken as the system takes it, links, junctions and short names resolved, compared
 /// by component. `follow`: the operation reads or writes through a link (its target must be inside too).
+/// Never inside a folder that is LilyFrame's own (`protected_folders`), whatever was granted around it.
 pub fn in_scope(roots: &[PathBuf], text: &str, follow: bool) -> Result<PathBuf, &'static str> {
-    lilyframe_compiler::site::confine(roots, &path_of(text).to_string_lossy(), follow)
+    let path = lilyframe_compiler::site::confine(roots, &path_of(text).to_string_lossy(), follow)?;
+    if protected(&path) {
+        return Err("EACCES");
+    }
+    Ok(path)
+}
+
+/// The folders of LilyFrame's own on this computer, which no grant reaches (a grant of the user's whole folder
+/// included): the JS bridge's private folder (its code cache and the key that seals it, FrogLight's start-up snapshots:
+/// the bridge's `private_dir.rs`, `code_cache::dir`'s rule, `LFJS_CODE_CACHE` and `LILYFRAME_CACHE` in its place) and
+/// the user's decisions on what applications may do (`approvals.rs`). A page that could write there would run code of
+/// its own at the next start, or grant itself capabilities.
+pub fn protected_folders() -> Vec<PathBuf> {
+    let variable = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
+    let mut out = Vec::new();
+    match variable("LILYFRAME_CACHE") {
+        Some(root) => out.push(PathBuf::from(root)),
+        None => {
+            if let Some(local) = variable("LOCALAPPDATA") {
+                out.push(Path::new(&local).join("LilyFrame"));
+            }
+            if let Some(home) = variable("HOME") {
+                out.push(Path::new(&home).join(".cache").join("lilyframe"));
+                out.push(Path::new(&home).join(".local").join("share").join("lilyframe"));
+            }
+        }
+    }
+    if let Some(v) = variable("LFJS_CODE_CACHE").filter(|v| v != "0" && v != "1") {
+        out.push(PathBuf::from(v));
+    }
+    if let Some(p) = variable("LILYFRAME_APPROVALS")
+        && let Some(dir) = Path::new(&p).parent()
+    {
+        out.push(dir.to_path_buf());
+    }
+    if let Some(data) = variable("XDG_DATA_HOME") {
+        out.push(Path::new(&data).join("lilyframe"));
+    }
+    // As the system names them (links resolved), when they are there.
+    out.into_iter().map(|p| fs::canonicalize(&p).unwrap_or(p)).collect()
+}
+
+/// Whether a resolved path is in one of LilyFrame's own folders (or is one).
+pub fn protected(path: &Path) -> bool {
+    protected_folders().iter().any(|f| lilyframe_compiler::site::components_within(f, path))
 }
 
 /// Whether `path` is one of the granted folders itself.
@@ -465,5 +510,32 @@ mod tests {
         }
         assert_eq!(op("fs.delete", &format!("[{},false]", crate::json::quote(&new))), "{}");
         let _ = fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod protected_tests {
+    use super::*;
+
+    /// The code cache's folder (its key), the start-up snapshots and the user's decisions are never in a grant, even the
+    /// grant of a folder around them (a page that wrote there would run code of its own at the next start).
+    #[test]
+    fn lilyframes_own_folders_are_never_granted() {
+        let home = std::env::temp_dir().join(format!("lf-protected-{}", std::process::id()));
+        let cache = home.join("AppData").join("Local").join("LilyFrame");
+        fs::create_dir_all(cache.join("js")).unwrap();
+        fs::write(cache.join("js").join("key"), b"0123456789abcdef0123456789abcdef").unwrap();
+        fs::write(home.join("notes.txt"), b"mine").unwrap();
+        // SAFETY (edition 2024): only this test reads LILYFRAME_CACHE.
+        unsafe { std::env::set_var("LILYFRAME_CACHE", &cache) };
+        let roots = vec![fs::canonicalize(&home).unwrap()];
+        let s = |p: &Path| p.to_string_lossy().into_owned();
+        assert!(operate(&roots, "fs.read", &s(&home.join("notes.txt"))).unwrap().contains("\"b\""));
+        assert_eq!(operate(&roots, "fs.read", &s(&cache.join("js").join("key"))).unwrap(), "{\"e\":\"EACCES\"}");
+        assert_eq!(operate(&roots, "fs.write", &format!("[{},\"aGk=\",true,true]", crate::json::quote(&s(&cache.join("js").join("planted"))))).unwrap(), "{\"e\":\"EACCES\"}");
+        assert_eq!(operate(&roots, "fs.delete", &format!("[{},true]", crate::json::quote(&s(&cache)))).unwrap(), "{\"e\":\"EACCES\"}");
+        assert!(crate::grants::Grants::parse_option(&format!("fs={}", cache.display())).is_err(), "not grantable itself");
+        unsafe { std::env::remove_var("LILYFRAME_CACHE") };
+        let _ = fs::remove_dir_all(&home);
     }
 }

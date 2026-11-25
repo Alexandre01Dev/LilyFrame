@@ -78,7 +78,16 @@ fn same(body: &str, change: impl FnOnce(&mut Dom) -> DomChanges) -> usize {
     let changes = change(&mut page.dom);
     let r = page.restructure(&changes).unwrap_or_else(|why| panic!("not compiled in place ({why}): {body}"));
     let in_place = records(&page);
-    let fresh = records(&compile_dom(page.dom.clone(), options()));
+    let fresh_page = compile_dom(page.dom.clone(), options());
+    let fresh = records(&fresh_page);
+    // (What differs, said before the assertions fail: "here" the page compiled in place, "in C#" the fresh one.)
+    if in_place != fresh {
+        let a = lilyframe_compiler::record::node_section(&page.tree, page.root.unwrap());
+        let b = lilyframe_compiler::record::node_section(&fresh_page.tree, fresh_page.root.unwrap());
+        for line in lilyframe_compiler::record::describe_differences(&a, &b, 12) {
+            eprintln!("differs: {line}");
+        }
+    }
     assert_eq!(in_place.len(), fresh.len(), "as many nodes: {body}");
     for (i, (a, b)) in in_place.iter().zip(&fresh).enumerate() {
         assert!(a == b, "node {i} differs once compiled in place: {body}");
@@ -311,10 +320,12 @@ fn texts_and_style_sheets() {
         dom[style].text = Some(old.replace(".x { color: blue }", ".x { color: teal; margin: 9px }"));
         DomChanges { sheets: true, ..Default::default() }
     });
+    // (Taken out of its head: the head's children changed, as a host says it.)
     same("<p class=x>x</p><li>li</li>", |dom| {
         let style = dom.find(DOCUMENT, "style").unwrap();
+        let head = dom[style].parent.unwrap();
         dom.detach(style);
-        DomChanges { sheets: true, ..Default::default() }
+        DomChanges { sheets: true, parents: [head].into_iter().collect(), ..Default::default() }
     });
 }
 
@@ -371,11 +382,42 @@ fn a_style_sheet_restyles_what_its_rules_are_about() {
     // A sheet taken out, in the same batch as an attribute changed.
     same("<p id=d class=x>x</p><li>li</li>", |dom| {
         let style = dom.find(DOCUMENT, "style").unwrap();
+        let head = dom[style].parent.unwrap();
         dom.detach(style);
         let mut changes = noted(dom, "d", "class", Some("big"));
         changes.sheets = true;
+        changes.parents.insert(head);
         changes
     });
+}
+
+#[test]
+fn keyframes_added_alone_restyle_the_elements_animated_with_them() {
+    // @keyframes alone in a new sheet (VS Code's menus add theirs so): the elements whose animation names them, through
+    // a rule of another sheet or their style attribute, restyled, not the page; through var(), the page.
+    let add = |css: &'static str| {
+        move |dom: &mut Dom| {
+            let head = dom.find(DOCUMENT, "head").unwrap();
+            let style = element(dom, "style", &[], None);
+            dom[style].text = Some(css.into());
+            dom.add(head, style);
+            DomChanges { sheets: true, parents: [head].into_iter().collect(), ..Default::default() }
+        }
+    };
+    let many = "<p>p</p>".repeat(30);
+    let body = format!("<style>.spin {{ animation: turn 1s }}</style><div class=spin>s</div><i style='animation: turn 2s'>i</i>{many}");
+    let restyled = same(&body, add("@keyframes turn { from { opacity: 0 } to { opacity: 1 } }"));
+    assert!(restyled < 12, "{restyled} nodes restyled for @keyframes two elements name");
+    same(&body, add("@keyframes other { from { opacity: 0 } }"));
+    let through_var = format!("<style>.v {{ --a: turn; animation: var(--a) 2s }}</style><div class=v>v</div>{many}");
+    same(&through_var, add("@keyframes turn { from { opacity: 0 } }"));
+    // A rule whose subject names nothing, under a compound that does (VS Code's menu sheet has
+    // `.context-view.monaco-menu-container .monaco-action-bar.vertical :focus`): what is under that compound's elements,
+    // not the page; after a sibling combinator, the page as before.
+    let bar = format!("<div class=bar><span>a</span><b>b</b></div>{many}");
+    let restyled = same(&bar, add(".bar > * { padding: 2px } .menu .bar :focus { color: red }"));
+    assert!(restyled < 12, "{restyled} nodes restyled for rules under .bar");
+    same(&bar, add(".bar + * { margin: 3px }"));
 }
 
 #[test]
