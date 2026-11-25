@@ -442,7 +442,10 @@ pub(crate) fn balanced_height(
             break;
         }
         if pass + 1 >= STRETCH_PASSES {
-            height = least_fitting(items, count, taller, constrain(tallest_run.max(taller)), placement)?;
+            // Up to where every run fits in a column of its own: its lowest piece's bottom, which may not be its last
+            // one's (a negative margin; counter-check of the audit, C1-ter: 116 px in three columns, not 200 in two).
+            let lowest = items.iter().map(|item| item.bottom() + item.margin_after.max(0.0)).fold(0.0, f64::max);
+            height = least_fitting(items, count, taller, constrain(tallest_run.max(lowest).max(taller)), placement)?;
             break;
         }
         height = taller;
@@ -458,8 +461,10 @@ pub(crate) fn balanced_height(
 const STRETCH_PASSES: usize = 16;
 
 /// The least height from `low` to `high` (on the 1/64 px lattice, or `high` itself) in which `items` fill at most
-/// `count` columns, `high` when none does; `low` is known not to. As many fills as halvings of the range: 36 for a
-/// column 1e9 high.
+/// `count` columns, `high` when none does; nothing below `low` does. As many fills as halvings of the range: 36 for a
+/// column 1e9 high, at most 53. The lattice is counted in integers, as Blink's layout unit: a float stops counting
+/// 64ths one by one past 2^47 px, and the search went on forever (counter-check of the audit, C1-bis: columns 1e15 px
+/// high).
 fn least_fitting(
     items: &[ColumnItem],
     count: u32,
@@ -471,16 +476,23 @@ fn least_fitting(
     if !fits(high)? {
         return Ok(high);
     }
-    // `lower` does not fit (it is at most `low`); `best` does, and every lattice point up to `upper` is to be tried.
+    // The lattice points from `low` to `high`, `low` itself the first when it is one; past 2^53 of them, `high`.
+    let (first, last) = ((low.max(0.0) * 64.0).ceil(), (high * 64.0).floor());
+    if !(first <= last && last < 9_007_199_254_740_992.0) {
+        return Ok(high);
+    }
+    let (mut lower, mut upper) = (first as u64, last as u64);
     let mut best = high;
-    let (mut lower, mut upper) = ((low * 64.0).floor(), (high * 64.0).floor());
-    while upper > lower {
-        let middle = lower + ((upper - lower) / 2.0).ceil();
-        if fits(middle / 64.0)? {
-            best = middle / 64.0;
-            upper = middle - 1.0;
+    while lower <= upper {
+        let middle = lower + (upper - lower) / 2;
+        if fits(middle as f64 / 64.0)? {
+            best = middle as f64 / 64.0;
+            if middle == 0 {
+                break;
+            }
+            upper = middle - 1;
         } else {
-            lower = middle;
+            lower = middle + 1;
         }
     }
     Ok(best)
@@ -1555,6 +1567,44 @@ mod tests {
             assert_eq!(height, f64::from(2 * m), "{m}");
             assert_eq!(placement.last().map(|place| place.1), Some(1), "{m}");
         }
+    }
+
+    /// The counter-check of the audit of step 2c: the search counts the lattice in integers (C1-bis: m blocks 1e13 px
+    /// high, one 1e15 high and m more, in two columns, searched forever in floats), tries its lower bound (C1-ter: m of
+    /// 31 and 32 gave 62 and 64 and 1/64), and goes up to the lowest piece's bottom (C1-ter: a last piece above the
+    /// others, pulled up by a negative margin, left the content in three columns of two).
+    #[test]
+    fn the_balancing_search_ends_and_is_exact() {
+        let pattern = |m: u32, small: f64| -> Vec<ColumnItem> {
+            let mut items = Vec::new();
+            let mut at = 0.0;
+            for index in 0..2 * m + 1 {
+                let height = if index == m { f64::from(m) * small } else { small };
+                items.push(item(at, height));
+                at += height;
+            }
+            items
+        };
+        let balance = |items: &[ColumnItem], count: u32| {
+            let mut placement = vec![(0, 0); items.len()];
+            let mut tops = Vec::new();
+            let started = std::time::Instant::now();
+            let height = balanced_height(items, count, None, &mut placement, &mut tops).unwrap();
+            assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+            (height, placement.last().map_or(0, |place| place.1) + 1)
+        };
+        for m in [31u32, 32, 100] {
+            assert_eq!(balance(&pattern(m, 1.0), 2), (f64::from(2 * m), 2), "{m}");
+        }
+        // 100 blocks 1e13 high, one 1e15 high, 100 more: past 2^47 px.
+        let (height, used) = balance(&pattern(100, 1e13), 2);
+        assert!(height.is_finite() && height >= 2e15 && used <= 2, "{height} {used}");
+        // A last piece pulled up above the others' bottom: the columns hold everything in two all the same.
+        let mut items = pattern(100, 1.0);
+        let end = items.last().map_or(0.0, |item| item.bottom());
+        items.push(item(end - 150.0, 1.0));
+        let (_, used) = balance(&items, 2);
+        assert_eq!(used, 2);
     }
 
     /// An item that may be cut runs on into at most `MAX_SLICED_COLUMNS` more columns, counted at once: one block

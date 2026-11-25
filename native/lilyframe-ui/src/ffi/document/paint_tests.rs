@@ -2192,3 +2192,34 @@ fn abi44_nested_spanners_stay_within_bounds() {
         }
     }
 }
+
+/// ABI 44 security (rule 6b), the counter-check of the audit of step 2c (C1-bis): balancing columns whose height is
+/// searched for past 2^47 px ends. Through the C ABI, two columns, 100 whole blocks 1e13 px high, one 1e15 high and 100
+/// more: the search counted 64ths of a pixel in floats and went on forever; it is refused with the geometry limit (past
+/// the core's coordinates) in bounded time.
+#[test]
+fn abi44_columns_searched_past_2_47_px_end() {
+    let mut doc = Doc::new();
+    doc.inserted.resize(512, RawNodeId::default());
+    doc.commands.resize(4_096, RawSceneCommand::default());
+    doc.paint.resize(4_096, RawPaintCommand::default());
+    let mut container = sized(300.0, 0.0);
+    container.layout.display = flex::Display::Block;
+    container.layout.height = Length::Auto;
+    let mut operations = vec![insert(None, &container)];
+    operations[0].extras = extras::MULTICOL;
+    operations[0].multicol = RawMulticol { column_count: 2, column_width: 0.0, ..columns_record() };
+    for index in 0..201u32 {
+        let mut child = sized(0.0, if index == 100 { 1e15 } else { 1e13 });
+        child.layout.display = flex::Display::Block;
+        child.layout.width = Length::Auto;
+        child.layout.position = crate::flex::Position::Static;
+        // Outlined, so kept whole.
+        child.outline = true;
+        operations.push(insert(Some(0), &child));
+    }
+    let started = std::time::Instant::now();
+    let (status, _) = doc.apply(&operations, b"");
+    assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+    assert!([OK, GEOMETRY_LIMIT].contains(&status), "{status}");
+}
