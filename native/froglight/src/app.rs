@@ -5,6 +5,7 @@
 //! focus states read back for drawing them.
 
 use crate::engine::{c, Engine};
+use lilyframe_host::app_window::AppWindow;
 use lilyframe_host::view::View;
 
 #[derive(Default)]
@@ -44,6 +45,27 @@ impl AppChrome {
             Answer::AskAgain
         } else {
             Answer::GiveUp
+        }
+    }
+
+    /// What the engine's answer does to the window and its page: None while the overlay stays, else whether the page is
+    /// to hear of it now (what `sync` returns). Not yet: no, the regions are given again at the next frame. Given up: the
+    /// window takes its frame back (`decorate`) and the overlay goes, which the page hears through the window's state
+    /// its scripts are told (`Scripts::window_changed`): navigator.windowControlsOverlay.visible false, geometrychange,
+    /// display-mode standalone.
+    pub fn take_answer(&mut self, hit_test: bool, app: &mut AppWindow, decorate: impl FnOnce()) -> Option<bool> {
+        match self.answered(hit_test) {
+            Answer::Hit => None,
+            Answer::AskAgain => {
+                (self.rects, self.kinds) = (Vec::new(), Vec::new());
+                Some(false)
+            }
+            Answer::GiveUp => {
+                eprintln!("froglight: the engine does not hit-test the page's title bar; the window keeps the system's");
+                decorate();
+                app.controls = None;
+                Some(true)
+            }
         }
     }
 
@@ -95,24 +117,16 @@ impl AppChrome {
         {
             let hit_test = unsafe { set(window, rects.as_ptr(), kinds.as_ptr(), kinds.len() as i32) } != 0;
             (self.rects, self.kinds) = (rects, kinds);
-            match self.answered(hit_test) {
-                Answer::Hit => {}
-                Answer::AskAgain => {
-                    (self.rects, self.kinds) = (Vec::new(), Vec::new());
-                    return screen_changed;
+            let decorated = e.optional.window_set_decorated;
+            let decorate = || {
+                if let Some(decorate) = decorated {
+                    unsafe { decorate(window, 1) };
                 }
-                Answer::GiveUp => {
-                    eprintln!("froglight: the engine does not hit-test the page's title bar; the window keeps the system's");
-                    if let Some(decorate) = e.optional.window_set_decorated {
-                        unsafe { decorate(window, 1) };
-                    }
-                    // The page told: its overlay gone (navigator.windowControlsOverlay.visible false, geometrychange,
-                    // display-mode standalone), through the window's state its scripts hear.
-                    if let Some(app) = view.app_window.as_mut() {
-                        app.controls = None;
-                    }
-                    return true;
-                }
+            };
+            if let Some(app) = view.app_window.as_mut()
+                && let Some(told) = self.take_answer(hit_test, app, decorate)
+            {
+                return told || screen_changed;
             }
         }
         let state = e.optional.window_title_button_state.map_or(0, |f| unsafe { f(window) });
@@ -143,5 +157,30 @@ mod tests {
         assert!(!never.system_hit_test);
         let mut at_once = AppChrome::default();
         assert_eq!(at_once.answered(true), Answer::Hit);
+    }
+
+    /// Given up, the window takes its frame back and the page is told its overlay is gone (the audit's mutant F2: the
+    /// page not told); not yet, it is told nothing and the regions go again.
+    #[test]
+    fn the_page_is_told_when_the_overlay_is_given_up() {
+        use lilyframe_host::app_window::{AppManifest, AppWindow, Controls};
+        let manifest = AppManifest { display_override: vec!["window-controls-overlay".into()], ..AppManifest::default() };
+        let mut app = AppWindow::new(manifest);
+        assert_eq!(app.controls, Some(Controls::platform()));
+        let mut chrome = AppChrome { rects: vec![0.0, 0.0, 10.0, 10.0], kinds: vec![1], ..AppChrome::default() };
+        let mut decorated = 0;
+        for _ in 0..3 {
+            assert_eq!(chrome.take_answer(false, &mut app, || decorated += 1), Some(false));
+            assert!(chrome.rects.is_empty() && chrome.kinds.is_empty(), "given again at the next frame");
+        }
+        assert_eq!((decorated, app.display_mode()), (0, "window-controls-overlay"));
+        assert_eq!(chrome.take_answer(false, &mut app, || decorated += 1), Some(true));
+        assert_eq!(decorated, 1);
+        assert_eq!(app.controls, None);
+        assert_eq!(app.window_json(800.0), "{\"displayMode\":\"standalone\",\"wco\":{\"visible\":false}}");
+        // An engine that hit-tests at once: the overlay stays, nothing told.
+        let mut app = AppWindow::new(AppManifest { display_override: vec!["window-controls-overlay".into()], ..AppManifest::default() });
+        assert_eq!(AppChrome::default().take_answer(true, &mut app, || unreachable!()), None);
+        assert!(app.controls.is_some());
     }
 }

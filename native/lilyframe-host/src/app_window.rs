@@ -493,6 +493,10 @@ mod tests {
         for c in ['\u{034F}', '\u{17B4}', '\u{180D}', '\u{2065}', '\u{206D}', '\u{FFF8}', '\u{FFFA}', '\u{1D179}', '\u{1343F}', '\u{1BCA3}', '\u{2800}', '\u{E0FFF}'] {
             assert!(title_ignorable(c), "{:04X}", c as u32);
         }
+        // Kaithi's number signs (Cf, outside the Basic Multilingual Plane: the audit's mutant H2).
+        assert_eq!(window_title("K\u{110BD}ai\u{110CD}thi"), "Kaithi");
+        assert!(title_ignorable('\u{110BD}') && title_ignorable('\u{110CD}'));
+        assert!(!title_ignorable('\u{110BC}') && !title_ignorable('\u{110CE}'));
         for c in ['a', ' ', '\u{200C}', '\u{200D}', '\u{0645}', '\u{2764}', '\u{2801}'] {
             assert!(!title_ignorable(c), "{:04X}", c as u32);
         }
