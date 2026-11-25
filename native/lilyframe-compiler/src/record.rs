@@ -75,8 +75,6 @@ pub mod prop {
     pub const BOX_SHADOW: u16 = 50;
     /// Format 13 too: a MathML box's layout (see the node's `math`), skipped by older readers (laid out as a flex box).
     pub const MATH: u16 = 49;
-    /// Format 13 too (50: 49 is MATH): an element's box-shadow, skipped by older readers (no shadow drawn).
-    pub const BOX_SHADOW: u16 = 50;
 }
 
 /// .NET's `BinaryWriter`, little-endian.
