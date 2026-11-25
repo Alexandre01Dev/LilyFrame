@@ -202,8 +202,36 @@ pub fn finish(c: &mut Computed, parent: &Computed, is_root: bool, tag: &str, sin
     // its strut fields; no other box sends it (the core reads it on inline boxes only; `inline_box_only` clears it where
     // the box stops being one).
     s.text_flags = if s.display == UiDisplay::Inline { c.unicode_bidi } else { UiTextFlags::None };
+    // column-gap: normal is 1em in a multi-column container, a block container with a count or a width (document ABI 44:
+    // the core takes the style's column gap; Blink: ComputedStyle::ColumnGap's normal, the font size).
+    if c.column_gap_normal
+        && (c.column_count > 0 || c.column_width > 0.0)
+        && matches!(s.display, UiDisplay::Block | UiDisplay::FlowRoot | UiDisplay::InlineBlock)
+    {
+        s.column_gap = UiLength::Points(c.font_size);
+    }
     c.style = s.into();
     s
+}
+
+/// A box's columns (document ABI 44), None when it has none: a container's count, width, `column-fill: auto` and rule
+/// (a rule of style none or hidden has no width nor colour; its colour faded as the box's border), and any box's breaks
+/// and span. The C# `MulticolOf`.
+pub fn multicol_of(c: &Computed) -> Option<UiMulticol> {
+    use crate::ui::{column_rule, multicol_flags};
+    let mut m = UiMulticol { flags: c.multicol_flags & multicol_flags::CHILD, ..UiMulticol::default() };
+    if c.column_count > 0 || c.column_width > 0.0 {
+        m.column_count = c.column_count;
+        m.column_width = c.column_width;
+        m.flags |= c.multicol_flags & multicol_flags::FILL_AUTO;
+        m.rule_style = c.column_rule_style;
+        if !matches!(c.column_rule_style, column_rule::NONE | column_rule::HIDDEN) {
+            // Rounded as a line width (security audit N2: a rule 0.01 px wide was dotted at that pitch).
+            m.rule_width = super::build::line_width(c.column_rule_width);
+            m.rule_rgba = super::paint::fade(c.column_rule_color.unwrap_or(c.color), if c.visible { c.group_opacity() } else { 0.0 });
+        }
+    }
+    (m != UiMulticol::default()).then_some(m)
 }
 
 /// An inline box made another kind of box after `finish` (a replaced element on a line, an inline box around a block, a

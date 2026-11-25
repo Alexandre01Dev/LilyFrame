@@ -75,6 +75,9 @@ pub mod prop {
     pub const BOX_SHADOW: u16 = 50;
     /// Format 13 too: a MathML box's layout (see the node's `math`), skipped by older readers (laid out as a flex box).
     pub const MATH: u16 = 49;
+    /// A box's columns (document ABI 44): the core's `lf_ui_multicol`, 32 bytes (see the node's `multicol`), skipped by
+    /// older readers. 50 is BOX_SHADOW (H4.2).
+    pub const MULTICOL: u16 = 51;
 }
 
 /// .NET's `BinaryWriter`, little-endian.
@@ -471,6 +474,19 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
             for &p in math.parameters() {
                 b.f32(p);
             }
+        });
+    }
+    // MULTICOL (51), a box's columns (document ABI 44): a u32 column count, a u32 of LF_UI_MULTICOL_* flags, the column
+    // width and the rule's width (doubles), the rule's colour (u32) and LF_UI_RULE_* style (u32), as the core's
+    // lf_ui_multicol. After MATH, before ANIMATIONS, as the C# writes it.
+    if let Some(m) = n.multicol.as_deref() {
+        add(prop::MULTICOL, &|b| {
+            b.u32(m.column_count);
+            b.u32(m.flags);
+            b.f64(m.column_width);
+            b.f64(m.rule_width);
+            b.u32(m.rule_rgba);
+            b.u32(m.rule_style);
         });
     }
     if let Some(motion) = n.motion.as_deref()

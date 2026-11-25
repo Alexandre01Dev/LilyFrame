@@ -321,6 +321,9 @@ pub struct Node {
     /// A MathML box's layout (MATH, document ABI 42): its kind, flags and parameters in points, which the core lays it
     /// out by; None for any other node.
     pub math: Option<crate::core::Math>,
+    /// Its columns (MULTICOL, document ABI 44): a multi-column container's count, width, fill and rule, or a child's
+    /// breaks, sent with `LF_UI_EXTRA_MULTICOL`; None for a box without (or a record out of the core's domain).
+    pub multicol: Option<crate::core::Multicol>,
     /// A text leaf whose line height is a length: it keeps its pixels while its size moves (bundle format 12).
     pub line_height_fixed: bool,
     /// A date or time input's fields as Chromium edits them (bundle prop DATE_INPUT 44), their boxes found when the page
@@ -426,6 +429,9 @@ pub mod prop {
     /// A MathML box's layout (document ABI 42): a byte, its kind (LF_UI_MATH_*), a ushort, its flags, then its fourteen
     /// float parameters in points (lf_ui_math).
     pub const MATH: u16 = 49;
+    /// A box's columns (document ABI 44): lf_ui_multicol, a u32 count, a u32 of flags, the column and rule widths
+    /// (doubles), the rule's colour and style (u32). 50 is BOX_SHADOW.
+    pub const MULTICOL: u16 = 51;
     pub const COUNT: usize = 28;
 }
 
@@ -801,6 +807,18 @@ impl Node {
                 }
                 self.math = Some(crate::core::Math { kind, flags, params });
             }
+            prop::MULTICOL => {
+                let m = crate::core::Multicol {
+                    column_count: r.u32()?,
+                    flags: r.u32()?,
+                    column_width: r.f64()?,
+                    rule_width: r.f64()?,
+                    rule_rgba: r.u32()?,
+                    rule_style: r.u32()?,
+                };
+                // A record the core would refuse (the whole batch with it) is left out: the box laid out without columns.
+                self.multicol = m.valid().then_some(m);
+            }
             // After TEXT_STYLE: its lines' colour, part of the text style (compared and copied with it).
             prop::DECORATION_RGBA => self.text_style.decoration_rgba = r.u32()?,
             prop::TEXT_SHADOW => {
@@ -1005,6 +1023,7 @@ impl Node {
             prop::BACKGROUND_CLIP => self.background_clip = from.background_clip,
             prop::BOX_SHADOW => self.shadows = from.shadows.clone(),
             prop::MATH => self.math = from.math,
+            prop::MULTICOL => self.multicol = from.multicol,
             _ => {}
         }
     }
@@ -1071,6 +1090,7 @@ impl Node {
         check(prop::TEXT_OVERFLOW, self.text_overflow == other.text_overflow);
         check(prop::BOX_SHADOW, self.shadows == other.shadows);
         check(prop::MATH, self.math == other.math);
+        check(prop::MULTICOL, self.multicol == other.multicol);
         out
     }
 
@@ -1594,7 +1614,8 @@ impl Page {
             let text = text && !colour_only;
             let host = differing.iter().any(|&t| t != prop::STYLE && t != prop::TEXT && t != prop::TEXT_STYLE);
             let strut = differing.contains(&prop::STRUT);
-            let grid = differing.contains(&prop::GRID) || differing.contains(&prop::GRID_PLACEMENT);
+            // Its grid, or its columns (sent with the display patch, document ABI 44).
+            let grid = differing.contains(&prop::GRID) || differing.contains(&prop::GRID_PLACEMENT) || differing.contains(&prop::MULTICOL);
             let mut fields = fields;
             if strut {
                 fields |= field::CONTENT;

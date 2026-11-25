@@ -343,6 +343,7 @@ impl Compilation {
             node.no_pointer = c.pointer_none || !c.visible;
             node.app_region = c.app_region;
             node.outline = outline.map(Box::new);
+            node.multicol = if inside { None } else { super::finish::multicol_of(&c).map(Box::new) };
             node.natural = if inside { None } else { self.natural.map(Box::new) };
         }
         node.border_sides = if inside { None } else { self.sides_of(&c, &style, &mut paint).map(Box::new) };
