@@ -120,7 +120,11 @@ impl Compilation {
     }
 
     pub(crate) fn apply(&mut self, c: &mut Computed, parent: &Computed, d: &Declaration, sink: &mut HashSet<String>, not_drawn: &mut HashSet<String>, is_root_element: bool) {
-        let property = crate::values::logical_to_physical_in(&d.property, &c.writing_mode, &c.direction);
+        let mut property = crate::values::logical_to_physical_in(&d.property, &c.writing_mode, &c.direction);
+        // word-wrap is overflow-wrap's legacy name (CSS Text 3 §5.5): one property, the later declaration wins.
+        if property == "word-wrap" {
+            property = "overflow-wrap".to_string();
+        }
         // pointer-events (inherited): none keeps the box from the pointer (its children still may be its targets); the
         // SVG keywords other than none are auto for a box.
         // app-region (-webkit-app-region; not inherited): the boxes a press drags the window by, and those inside them it
@@ -569,7 +573,8 @@ impl Compilation {
             // content is auto's; the size keywords pass (document ABI 23).
             // content: the item's max-content size (CSS Flexbox §7.2.3 as Chromium sizes it).
             "flex-basis" => set!(c.style.basis, if value == "content" { Some(UiLength::MaxContent) } else { size(value, true) }),
-            "flex" => flex(&parts, &mut c.style),
+            // calc() keeps its spaces: a shorthand of lengths is split outside parentheses (document ABI 41).
+            "flex" => flex(&length_parts(value), &mut c.style),
             "width" => set!(c.style.width, size(value, true)),
             "height" => set!(c.style.height, size(value, true)),
             "min-width" => set!(c.style.min_width, size(value, true)),
@@ -578,23 +583,29 @@ impl Compilation {
             "max-height" => set!(c.style.max_height, if value == "none" { Some(UiLength::Auto) } else { size(value, false) }),
             "aspect-ratio" => set!(c.style.aspect_ratio, ratio(value)),
             "gap" | "grid-gap" => {
+                let parts = length_parts(value);
                 if parts.is_empty() || parts.len() > 2 {
                     return false;
                 }
                 let (Some(row), Some(column)) = (gap(parts[0]), gap(parts[parts.len() - 1])) else { return false };
                 (c.style.row_gap, c.style.column_gap) = (row, column);
+                c.column_gap_normal = parts[parts.len() - 1] == "normal";
                 true
             }
             "row-gap" | "grid-row-gap" => set!(c.style.row_gap, gap(value)),
-            "column-gap" | "grid-column-gap" => set!(c.style.column_gap, gap(value)),
-            "margin" => edges(&parts, true, &mut c.style.margin),
-            "padding" => edges(&parts, false, &mut c.style.padding),
-            "inset" => edges(&parts, true, &mut c.style.inset),
+            "column-gap" | "grid-column-gap" => {
+                c.column_gap_normal = value == "normal";
+                set!(c.style.column_gap, gap(value))
+            }
+            "margin" => edges(&length_parts(value), true, &mut c.style.margin),
+            "padding" => edges(&length_parts(value), false, &mut c.style.padding),
+            "inset" => edges(&length_parts(value), true, &mut c.style.inset),
             "margin-left" => edge(value, true, &mut c.style.margin, 0),
             "margin-top" => edge(value, true, &mut c.style.margin, 1),
             "margin-right" => edge(value, true, &mut c.style.margin, 2),
             "margin-bottom" => edge(value, true, &mut c.style.margin, 3),
             "margin-inline" | "margin-block" | "padding-inline" | "padding-block" | "inset-inline" | "inset-block" => {
+                let parts = length_parts(value);
                 if parts.is_empty() || parts.len() > 2 {
                     return false;
                 }
@@ -1100,7 +1111,7 @@ impl Compilation {
                 }
                 true
             }
-            "container-type" | "content-visibility" | "zoom" | "columns" | "column-count" | "column-width" | "container"
+            "container-type" | "content-visibility" | "zoom" | "container"
             | "container-name" | "box-decoration-break" | "shape-outside" => {
                 matches!(value, "none" | "normal" | "visible" | "auto" | "1" | "100%" | "outside" | "slice")
             }
@@ -1326,9 +1337,15 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         "max-width" => s.max_width = from.max_width,
         "max-height" => s.max_height = from.max_height,
         "aspect-ratio" => s.aspect_ratio = from.aspect_ratio,
-        "gap" => (s.row_gap, s.column_gap) = (from.row_gap, from.column_gap),
+        "gap" => {
+            (s.row_gap, s.column_gap) = (from.row_gap, from.column_gap);
+            c.column_gap_normal = source.column_gap_normal;
+        }
         "row-gap" => s.row_gap = from.row_gap,
-        "column-gap" => s.column_gap = from.column_gap,
+        "column-gap" => {
+            s.column_gap = from.column_gap;
+            c.column_gap_normal = source.column_gap_normal;
+        }
         "margin" => s.margin = from.margin,
         "padding" => s.padding = from.padding,
         "inset" => s.inset = from.inset,
@@ -1455,14 +1472,14 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
     true
 }
 
-/// A size (width, height, their minimum and maximum, flex-basis): a length or a percentage, or a size keyword
-/// (document ABI 23) and Chromium's prefixed aliases.
+/// A size (width, height, their minimum and maximum, flex-basis): a length or a percentage, calc() of both (document
+/// ABI 41), or a size keyword (document ABI 23) and Chromium's prefixed aliases.
 fn size(value: &str, allow_auto: bool) -> Option<UiLength> {
     match value {
         "min-content" | "-webkit-min-content" => Some(UiLength::MinContent),
         "max-content" | "-webkit-max-content" => Some(UiLength::MaxContent),
         "fit-content" | "-webkit-fit-content" => Some(UiLength::FitContent),
         "stretch" | "-webkit-fill-available" => Some(UiLength::Stretch),
-        _ => length(value, allow_auto),
+        _ => box_length(value, allow_auto),
     }
 }

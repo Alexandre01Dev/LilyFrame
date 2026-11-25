@@ -252,3 +252,60 @@ fn the_paste_keys_let_the_page_read_the_clipboard_once_whatever_the_layout() {
     assert!(!lilyframe_host::scripts::take_paste_gesture(), "V alone, Ctrl+C");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A world whose page changes its DOM as a script would: the records the bridge gives after the host's next call.
+#[derive(Default)]
+struct RecordsWorld {
+    records: Option<String>,
+}
+
+impl lilyframe_host::scripts::JsWorld for RecordsWorld {
+    fn call(&mut self, name: &str, _: &str) -> Result<String, String> {
+        Ok(if name == "__lily_mutations" { self.records.take().unwrap_or_else(|| "[]".into()) } else { String::new() })
+    }
+    fn run_jobs(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn load_bytecode(&mut self, _: &[u8]) -> bool {
+        true
+    }
+}
+
+/// The ground under the window's buttons follows the theme colour a script sets (VS Code sets it from its theme, and
+/// dims it under a modal editor's backdrop): changed, it is the new colour at the next frame; removed, the manifest's.
+#[test]
+fn the_theme_colour_a_script_changes_is_the_ground_under_the_buttons() {
+    let (dir, folder) = site(r##"{"name":"App","display":"standalone","display_override":["window-controls-overlay"],"theme_color":"#ffffff"}"##);
+    let mut opened = lilyframe_host::open_app(&folder, "index.html", 800.0, 600.0, Some(ViewOptions::default()), true).unwrap();
+    let dom = opened.dom.take().expect("the page's DOM for its scripts");
+    let live = opened.live.take();
+    // The bridge's ids of the page's <head> and <meta name="theme-color">.
+    let id_of = |tag: &str| -> i64 {
+        let at = dom.document.find(&format!(r#""t":"{tag}""#)).expect("the element in the document");
+        let before = &dom.document[..at];
+        before[before.rfind(r#""i":"#).unwrap() + 4..].trim_end_matches(',').parse().expect("its id")
+    };
+    let (head, meta) = (id_of("head"), id_of("meta"));
+    let view = &mut opened.view;
+    draw(view);
+    let controls = view.app_window.as_ref().and_then(|a| a.controls).expect("the overlay");
+    let ground = |list: &DrawList, rgba: u32| list.items.iter().any(|i| i.rgba == rgba && i.rect.x == 800.0 - controls.right && i.rect.w == controls.right);
+    let mut world = RecordsWorld::default();
+    let mut scripts = lilyframe_host::scripts::Scripts::start_with(&mut world, view, &dom, &[], (800.0, 600.0), live);
+    assert_eq!(view.app_window.as_ref().unwrap().theme_color, Some(0x1F1F_1FFF));
+    // A script sets the meta's content (metaElement.content = '#336699').
+    world.records = Some(format!(r##"[{{"o":"attr","i":{meta},"n":"content","v":"#336699"}}]"##));
+    scripts.frame(&mut world, view);
+    assert_eq!(view.app_window.as_ref().unwrap().theme_color, Some(0x3366_99FF));
+    assert!(ground(&draw(view), 0x3366_99FF), "the new colour under the buttons");
+    // Dimmed by half with black, as VS Code's modal backdrop: rgb() taken too.
+    world.records = Some(format!(r##"[{{"o":"attr","i":{meta},"n":"content","v":"rgb(25, 51, 76)"}}]"##));
+    scripts.frame(&mut world, view);
+    assert!(ground(&draw(view), 0x1933_4CFF), "the dimmed colour under the buttons");
+    // A script removes it: the manifest's theme colour.
+    world.records = Some(format!(r##"[{{"o":"remove","p":{head},"i":{meta}}}]"##));
+    scripts.frame(&mut world, view);
+    assert_eq!(view.app_window.as_ref().unwrap().theme_color, None);
+    assert!(ground(&draw(view), 0xFFFF_FFFF), "the manifest's colour once the page's is gone");
+    std::fs::remove_dir_all(&dir).ok();
+}

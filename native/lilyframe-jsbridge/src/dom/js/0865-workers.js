@@ -9,17 +9,40 @@
   // natively the host's files, programs, clipboard and opener (trust.rs). ----
 
   // ---- Serialization (HTML's structured serialization, to a string): a JSON head of tagged nodes, then the bytes of the
-  // ArrayBuffers and Blobs one after the other as binary strings. ----
+  // ArrayBuffers, Blobs, ImageData and ImageBitmaps one after the other as binary strings. ----
+  // What the canvas's and WebAssembly's objects become (audit of lily/wasm-canvas, E7: a worker given the page's own
+  // OffscreenCanvas, ImageBitmap or Module reached the page's global through their constructors): their contents copied
+  // by the bridge, natively, and objects of the receiving realm's own made of them there. An ImageData or ImageBitmap
+  // passes as its size and its pixels; an ImageBitmap's taint is written here from this realm's own slots, never read
+  // from what the page gives. A Module passes as a random token for its compiled code, parked natively (src/wasm.js,
+  // V8's bridge only) and claimed once by the receiving realm. An OffscreenCanvas (transferred only) passes as its size
+  // and, when it shows in a canvas element (transferControlToOffscreen), the id of a native port to the realm that holds
+  // the element: the realm that draws sends its frames there (0864-canvas.js), and never holds the element.
   const SERIAL_DEPTH = 512;
   function serializeMessage(message, transferList) {
     const list = transferList && typeof transferList === 'object' && !Array.isArray(transferList) && 'transfer' in transferList ? transferList.transfer : transferList;
     const transferPorts = new Set();
+    const transferBitmaps = new Set();
+    const transferOffscreens = new Set();
     for (const t of list || []) {
       if (t instanceof MessagePort) {
         if (transferPorts.has(t)) throw fail('DataCloneError', 'A MessagePort is transferred twice.');
         transferPorts.add(t);
-      } else if (!(t instanceof ArrayBuffer)) throw fail('DataCloneError', 'Only MessagePorts and ArrayBuffers are transferred.');
+      } else if (bitmapSlots.has(t)) {
+        if (transferBitmaps.has(t)) throw fail('DataCloneError', 'An ImageBitmap is transferred twice.');
+        if (!bitmapSlots.get(t).px) throw fail('DataCloneError', 'An ImageBitmap could not be transferred because it was detached.');
+        transferBitmaps.add(t);
+      } else if (offscreenSlots.has(t)) {
+        if (transferOffscreens.has(t)) throw fail('DataCloneError', 'An OffscreenCanvas is transferred twice.');
+        const r = offscreenSlots.get(t);
+        if (r.detached) throw fail('DataCloneError', 'An OffscreenCanvas could not be transferred because it was detached.');
+        if (r.context) throw fail('InvalidStateError', 'An OffscreenCanvas could not be transferred because it had a rendering context.');
+        transferOffscreens.add(t);
+      } else if (!(t instanceof ArrayBuffer)) throw fail('DataCloneError', 'Only MessagePorts, ArrayBuffers, ImageBitmaps and OffscreenCanvases are transferred.');
     }
+    const offscreensOut = []; // [OffscreenCanvas, its node] for each one in the message
+    const parked = []; // the tokens of the Modules in the message (claimed here again, so forgotten, if it is not sent)
+    const unpark = () => { for (const t of parked) wasmClone.claim(t); };
     const memory = new Map();
     const bytes = [];
     const portIds = new Map(); // port -> its native id, made once
@@ -71,6 +94,30 @@
       if (v instanceof DOMException) return { t: 'X', i, n: v.name, m: v.message };
       // A CryptoKey: a copy parked natively for the receiving realm, named by a random token (076-crypto.js).
       if (isCryptoKey(v)) { const k = parkCryptoKey(v); return { t: 'K', i, s: k.s, h: k.h }; }
+      if (imageDataSlots.has(v)) {
+        const s = imageDataSlots.get(v);
+        if (s.data.byteLength !== s.width * s.height * 4) throw fail('DataCloneError', 'An ImageData could not be cloned because its data was detached.');
+        bytes.push(binaryOf(new Uint8Array(s.data.buffer, s.data.byteOffset, s.data.byteLength)));
+        return { t: 'G', i, w: s.width, h: s.height, d: bytes.length - 1 };
+      }
+      if (bitmapSlots.has(v)) {
+        const s = bitmapSlots.get(v);
+        if (!s.px) throw fail('DataCloneError', 'An ImageBitmap could not be cloned because it was detached.');
+        bytes.push(binaryOf(new Uint8Array(s.px.buffer, s.px.byteOffset, s.px.byteLength)));
+        return { t: 'I', i, w: s.w, h: s.h, c: s.clean === true ? 1 : 0, d: bytes.length - 1 };
+      }
+      if (offscreenSlots.has(v)) {
+        if (!transferOffscreens.has(v)) throw fail('DataCloneError', 'An OffscreenCanvas could not be cloned because it was not transferred.');
+        const r = offscreenSlots.get(v);
+        const n = { t: 'C', i, w: r.width, h: r.height, p: '' };
+        offscreensOut.push([v, n]);
+        return n;
+      }
+      if (tag === '[object WebAssembly.Module]' && wasmClone) {
+        const s = wasmClone.park(v);
+        if (s === null) throw fail('DataCloneError', 'A WebAssembly.Module could not be cloned: too many wait to be received, or the world has no room left for it.');
+        if (s !== undefined) { parked.push(s); return { t: 'Y', i, s }; }
+      }
       if (v instanceof Blob) {
         const b = blobData.get(v);
         bytes.push(binaryOf(b.bytes));
@@ -79,10 +126,31 @@
       if (tag !== '[object Object]') throw fail('DataCloneError', `${tag} could not be cloned.`);
       return { t: 'O', i, p: Object.keys(v).map((k) => [k, node(v[k], d)]) };
     };
-    const tree = node(message, 0);
+    let tree;
+    try {
+      tree = node(message, 0);
+    } catch (e) {
+      unpark();
+      throw e;
+    }
     // The ports transferred though not in the message are transferred all the same.
     for (const p of transferPorts) if (!portIds.has(p)) portIds.set(p, exportPort(p));
-    return { head: JSON.stringify({ v: tree, b: bytes.map((s) => s.length) }), body: bytes.join(''), ports: [...portIds.values()] };
+    // The frames' port of each OffscreenCanvas in the message, transferred with it (made now for one whose placeholder
+    // element is this realm's); the canvases and bitmaps transferred leave this realm once the message is posted.
+    const frames = [];
+    const made = [];
+    for (const [o, n] of offscreensOut) {
+      const r = offscreenSlots.get(o);
+      if (r.placeholderPort) n.p = r.placeholderPort;
+      else if (r.placeholder) { const pair = showFramesOf(r); made.push(pair.mine, pair.theirs); n.p = pair.theirs; }
+      if (n.p) frames.push(n.p);
+    }
+    const commit = () => {
+      for (const o of transferOffscreens) detachOffscreen(o);
+      for (const b of transferBitmaps) { const s = bitmapSlots.get(b); s.px = null; s.w = 0; s.h = 0; }
+    };
+    const abort = () => { for (const id of made) closeNative(id); unpark(); };
+    return { head: JSON.stringify({ v: tree, b: bytes.map((s) => s.length) }), body: bytes.join(''), ports: [...portIds.values(), ...frames], commit, abort };
   }
   // A message serialized by any realm of the world, as this realm's own values; its ports this realm's.
   function deserializeMessage(text) {
@@ -101,6 +169,13 @@
     };
     const made = new Map();
     const ports = [];
+    // An ImageData's or an ImageBitmap's pixels: its size's, or the message is malformed.
+    const pixelsOf = (n) => {
+      const w = n.w, h = n.h;
+      const px = new Uint8ClampedArray(bytesOf(n.d).buffer);
+      if (!Number.isInteger(w) || !Number.isInteger(h) || w <= 0 || h <= 0 || px.length !== w * h * 4) throw fail('DataCloneError', 'A malformed message.');
+      return px;
+    };
     const value = (n, depth) => {
       if (n === null || typeof n !== 'object') return n;
       if (depth > SERIAL_DEPTH + 2) throw fail('DataCloneError', 'The message is nested too deeply.');
@@ -139,6 +214,15 @@
         }
         case 'P': out = importPort(String(n.id)); ports.push(out); break;
         case 'K': out = claimCryptoKey(String(n.s), String(n.h)); break;
+        // The canvas's objects and a Module, made here of what the sending realm's bridge wrote (0864-canvas.js's).
+        case 'G': out = newImageData(n.w, n.h, 'postMessage', pixelsOf(n)); break;
+        case 'I': out = makeImageBitmap(pixelsOf(n), n.w, n.h, n.c === 1); break;
+        case 'C': out = adoptOffscreen(n.w, n.h, n.p ? String(n.p) : null); break;
+        case 'Y':
+          if (!wasmClone) throw fail('DataCloneError', 'A WebAssembly.Module could not be cloned: this engine has no WebAssembly.');
+          out = wasmClone.claim(String(n.s));
+          if (out === undefined) throw fail('DataCloneError', 'A malformed message.');
+          break;
         default: throw fail('DataCloneError', 'A malformed message.');
       }
       made.set(n.i, out);
@@ -181,9 +265,15 @@
   }
   // A message to the peer of native port `from`.
   function postNative(from, message, transfer, extra) {
-    const { head, body, ports } = serializeMessage(message, transfer);
+    const { head, body, ports, commit, abort } = serializeMessage(message, transfer);
     const h = extra ? JSON.stringify(Object.assign(JSON.parse(head), extra)) : head;
-    hostCall('lily.port.post', JSON.stringify({ from, transfer: ports }) + '\n' + h + '\n' + body);
+    try {
+      hostCall('lily.port.post', JSON.stringify({ from, transfer: ports }) + '\n' + h + '\n' + body);
+    } catch (e) {
+      abort();
+      throw e;
+    }
+    commit();
   }
   sendNative = postNative;
   closeNative = (id) => { nativePorts.delete(id); try { hostCall('lily.port.close', id); } catch { /* gone */ } };
@@ -200,6 +290,12 @@
       at += length;
       const target = nativePorts.get(to);
       if (!target) continue;
+      // An OffscreenCanvas's frame, shown at once (no script of the page runs for it): a message the drawing realm
+      // posted after drawing finds the placeholder showing what it drew.
+      if (frameSinks.has(target)) {
+        try { receive(target, deserializeMessage(text)); } catch { /* a malformed frame: dropped */ }
+        continue;
+      }
       let m;
       try { m = deserializeMessage(text); } catch {
         queueTask(() => fireEvent(target, new MessageEvent('messageerror', { data: null })));
@@ -217,6 +313,25 @@
   function receive(target, m) {
     const r = receivers.get(target);
     if (r) r(m);
+  }
+  // The frames of an OffscreenCanvas transferred to another realm, for the canvas element of this realm it shows in
+  // (its placeholder): a native port pair, `theirs` going with the OffscreenCanvas. What arrives on `mine` is
+  // [width, height, clean, pixels], written by the drawing realm's bridge (0864-canvas.js's takeCanvases), and becomes
+  // the placeholder's bitmap as it is taken (portPoll); anything else is dropped, a frame not said clean is tainted.
+  const frameSinks = new WeakSet();
+  function showFramesOf(record) {
+    const [mine, theirs] = hostJson('lily.port.pair');
+    const sink = Object.create(null);
+    frameSinks.add(sink);
+    nativePorts.set(mine, sink);
+    receivers.set(sink, (m) => {
+      const d = m.data;
+      if (!Array.isArray(d) || d.length !== 4) return;
+      const w = d[0], h = d[1], px = d[3];
+      if (!Number.isInteger(w) || !Number.isInteger(h) || w <= 0 || h <= 0 || !isUint8Clamped(px) || px.length !== w * h * 4) return;
+      showFrame(record, w, h, d[2] === true, px);
+    });
+    return { mine, theirs };
   }
 
   // A script's text by its address: a blob: URL's own bytes, a data: URL, a file of the site through the host.
@@ -342,7 +457,8 @@
     'EventTarget', 'ErrorEvent', 'CustomEvent', 'AbortController', 'AbortSignal', 'DOMException', 'XMLHttpRequest',
     'ReadableStream', 'WritableStream', 'TransformStream', 'BroadcastChannel', 'navigator', 'indexedDB', 'caches',
     'TextEncoderStream', 'TextDecoderStream', 'CompressionStream', 'DecompressionStream', 'FormData', 'ImageData',
-    'OffscreenCanvas', 'WebSocket', 'requestAnimationFrame', 'cancelAnimationFrame', 'console', 'Worker', 'reportError',
+    'OffscreenCanvas', 'OffscreenCanvasRenderingContext2D', 'ImageBitmap', 'createImageBitmap', 'CanvasGradient', 'CanvasPattern',
+    'Path2D', 'TextMetrics', 'WebSocket', 'requestAnimationFrame', 'cancelAnimationFrame', 'console', 'Worker', 'reportError',
     'PromiseRejectionEvent', 'ProgressEvent', 'CloseEvent', 'DOMParser', 'origin', 'isSecureContext',
     'addEventListener', 'removeEventListener', 'dispatchEvent']);
   function workerEntries() {
@@ -379,7 +495,9 @@
         own('self', G);
         own('name', o.name || '');
         own('location', location);
-        own('postMessage', (message, transfer) => { if (!closed) postNative(o.port, message, transfer); });
+        // (What its OffscreenCanvases drew before the message goes first: on a thread of its own, the page could take the
+        // message before the frames the worker sends at the end of its turn.)
+        own('postMessage', (message, transfer) => { if (!closed) { takeCanvases(); postNative(o.port, message, transfer); } });
         // (On a thread of its own, the thread ends after this turn.)
         own('close', () => { closed = true; try { hostCall('lily.worker.close'); } catch { /* in the page's world */ } });
         own('importScripts', (...urls) => {
@@ -408,7 +526,15 @@
         } catch (e) {
           failed(e);
         }
+        takeCanvases();
         return '';
+      },
+      // A turn of its event loop, then the frames of the OffscreenCanvases it drew into sent to the canvas elements they
+      // show in (0864-canvas.js): a worker has no host of its own to give them to.
+      __lily_pump(text) {
+        const next = pump(+text || 0);
+        takeCanvases();
+        return next;
       },
       // Its page lowered to an untrustworthy address (076-crypto.js): so is this realm, and its own workers.
       __lily_insecure() {

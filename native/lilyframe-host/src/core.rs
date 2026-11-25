@@ -7,12 +7,12 @@ use core::ffi::c_void;
 use crate::style::Style;
 
 /// Document ABI 40: the style's text-indent, word-spacing (38), font-kerning (39); a font size may be 0 (40); a
-/// length may be a `calc()` of px and a percentage (41, unit 7; nothing compiles one yet).
+/// length may be a `calc()` of px and a percentage (41, unit 7), the text flags at 932 (41).
 /// MathML Core (42): display math and the operation's math record.
 /// 43: the identity is a transformation (only all zero is none), `paint_flags` at 684 under the RGBA field
-/// (`PAINT_FLAG_OUTLINE`), and the `PAINT_OUTLINE` command for a node with that flag (nothing sends it yet).
-/// 44: multi-column layout, the operation's `lf_ui_multicol` (`lf_ui_op` 1120 bytes) and `PAINT_COLUMN_RULE` (nothing
-/// sends columns yet).
+/// (`PAINT_FLAG_OUTLINE`, the compiler sets it with an outline), and the `PAINT_OUTLINE` command for such a node, at which
+/// the view draws its ring (`View::paint_outline`).
+/// 44: multi-column layout, the operation's `lf_ui_multicol` (`lf_ui_op` 1120 bytes) and `PAINT_COLUMN_RULE`.
 pub const DOCUMENT_ABI: u32 = 44;
 /// `LF_UI_EXTRA_MATH` (document ABI 42): an insert or a patch sets the node's MathML layout.
 pub const EXTRA_MATH: u32 = 1;
@@ -149,6 +149,31 @@ impl Op {
     /// The extras word for a node's math (none without one).
     pub fn extras_of(math: &Math) -> u32 {
         if math.kind == 0 { 0 } else { EXTRA_MATH }
+    }
+}
+
+/// `LF_UI_MULTICOL_*` bits (document ABI 44): a container's fill, a child's span and breaks.
+pub const MULTICOL_FLAGS: u32 = 0b1_1111;
+/// `LF_UI_MULTICOL_MAX_COUNT`.
+pub const MULTICOL_MAX_COUNT: u32 = 65535;
+/// `LF_UI_RULE_OUTSET`, the last rule style.
+pub const RULE_STYLE_LAST: u32 = 9;
+
+impl Multicol {
+    /// What the core takes (lilyframe_ui.h, document ABI 44): a count up to 65535, finite widths from 0 to 1e9, known
+    /// flags and rule styles.
+    pub fn valid(&self) -> bool {
+        let width = |w: f64| w.is_finite() && (0.0..=1e9).contains(&w);
+        self.column_count <= MULTICOL_MAX_COUNT
+            && self.flags & !MULTICOL_FLAGS == 0
+            && width(self.column_width)
+            && width(self.rule_width)
+            && self.rule_style <= RULE_STYLE_LAST
+    }
+
+    /// The extras word for a node's columns (none without them).
+    pub fn extras_of(multicol: Option<&Multicol>) -> u32 {
+        if multicol.is_some_and(|m| *m != Multicol::default()) { EXTRA_MULTICOL } else { 0 }
     }
 }
 

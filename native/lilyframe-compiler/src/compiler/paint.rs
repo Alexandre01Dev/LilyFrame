@@ -8,7 +8,7 @@ use crate::node::{shade, BorderLine, BorderSide, BorderSides, Cursor, Shadow};
 use crate::number::parse_double;
 use crate::ui::*;
 use crate::validity::WIDE_KEYWORDS;
-use crate::values::{px, resolve_math};
+use crate::values::{border_width, px, resolve_math};
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
@@ -22,7 +22,11 @@ pub const PAINT: &[&str] = &[
     "background-size", "background-position", "background-repeat", "scrollbar-color", "z-index", "user-select", "appearance",
     "-webkit-appearance", "outline", "outline-style", "outline-width", "outline-color", "outline-offset", "caret-color", "cursor",
     "clip", "-webkit-mask", "-webkit-mask-image", "-webkit-mask-size", "-webkit-mask-position", "-webkit-mask-repeat", "mask-size",
-    "mask-position", "mask-repeat", "-webkit-text-fill-color", "text-overflow",
+    "mask-position", "mask-repeat", "-webkit-text-fill-color", "text-overflow", "unicode-bidi",
+    // Multi-column layout (document ABI 44), applied here for their keywords and colour (see `apply_multicol`).
+    "columns", "column-count", "column-width", "column-fill", "column-span", "column-rule", "column-rule-width",
+    "column-rule-style", "column-rule-color", "break-before", "break-after", "break-inside", "page-break-before",
+    "page-break-after", "page-break-inside",
 ];
 
 const BORDER_STYLE_WORDS: &[&str] = &["none", "hidden", "solid", "dashed", "dotted", "double", "groove", "ridge", "inset", "outset"];
@@ -756,6 +760,26 @@ impl Compilation {
                     }
                 }
             }
+            "columns" | "column-count" | "column-width" | "column-fill" | "column-span" | "column-rule" | "column-rule-width"
+            | "column-rule-style" | "column-rule-color" | "break-before" | "break-after" | "break-inside" | "page-break-before"
+            | "page-break-after" | "page-break-inside" => {
+                if !self.apply_multicol(c, parent, property, value) {
+                    self.invalid(property, value);
+                }
+            }
+            "unicode-bidi" => {
+                // Not inherited: what an inline box opens for the bidi algorithm from its start edge to its end edge,
+                // in its direction (document ABI 41, text_flags bits 4 to 6, sent by finish on an inline box). Blink's
+                // keywords and its -webkit- aliases (core/css/css_properties.json5 and
+                // core/css/parser/css_parser_fast_paths.cc @158.0.8127.100).
+                if wide {
+                    c.unicode_bidi = if inherit { parent.unicode_bidi } else { UiTextFlags::None };
+                } else if let Some(bidi) = unicode_bidi(value) {
+                    c.unicode_bidi = bidi;
+                } else {
+                    self.invalid(property, value);
+                }
+            }
             "text-overflow" => {
                 // Not inherited: clip, or ellipsis (Chromium takes one value, neither a string nor two; the C# host's
                 // 6453d461).
@@ -863,6 +887,187 @@ impl Compilation {
 
     fn invalid(&mut self, property: &str, value: &str) {
         self.warnings.insert(format!("{INVALID_PREFIX}{property}: {value}"));
+    }
+
+    /// A multi-column property (document ABI 44, CSS Multi-column Layout 1 and Fragmentation 3), none of them inherited;
+    /// false for a value the browser drops. As Blink parses them (core/css/properties/css_parsing_utils.cc
+    /// @158.0.8127.100: `ConsumeColumnCount`, a positive integer kept in 16 bits; `ConsumeColumnLength`, a length not
+    /// below 0 and no percentage; `ConsumeColumnWidthOrCount` for `columns`). A width past 1e9 px is 1e9 (the core's
+    /// bound: one column all the same). The C# `ApplyMulticol`.
+    fn apply_multicol(&mut self, c: &mut Computed, parent: &Computed, property: &str, value: &str) -> bool {
+        use crate::ui::{column_rule, multicol_flags as f, UiMulticol};
+        let wide = WIDE_KEYWORDS.contains(&value);
+        let inherit = value == "inherit";
+        // The bit a property sets, and whether its value sets it (None: not a value of the property).
+        let flag = |bit: u32, on: Option<bool>, c: &mut Computed| -> bool {
+            let Some(on) = (if wide { Some(if inherit { parent.multicol_flags & bit != 0 } else { false }) } else { on }) else { return false };
+            c.multicol_flags = if on { c.multicol_flags | bit } else { c.multicol_flags & !bit };
+            true
+        };
+        match property {
+            "column-fill" => flag(f::FILL_AUTO, match value { "auto" => Some(true), "balance" | "balance-all" => Some(false), _ => None }, c),
+            "column-span" => flag(f::SPAN_ALL, match value { "all" => Some(true), "none" => Some(false), _ => None }, c),
+            "break-inside" => flag(
+                f::AVOID_BREAK_INSIDE,
+                match value {
+                    "avoid" | "avoid-column" => Some(true),
+                    "auto" | "avoid-page" | "avoid-region" => Some(false),
+                    _ => None,
+                },
+                c,
+            ),
+            "page-break-inside" => flag(f::AVOID_BREAK_INSIDE, match value { "avoid" => Some(true), "auto" => Some(false), _ => None }, c),
+            "break-before" | "break-after" => flag(
+                if property == "break-before" { f::BREAK_BEFORE } else { f::BREAK_AFTER },
+                match value {
+                    "column" | "page" | "always" => Some(true),
+                    "auto" | "avoid" | "avoid-page" | "avoid-column" | "left" | "right" | "recto" | "verso" | "region" | "avoid-region" => Some(false),
+                    _ => None,
+                },
+                c,
+            ),
+            "page-break-before" | "page-break-after" => flag(
+                if property == "page-break-before" { f::BREAK_BEFORE } else { f::BREAK_AFTER },
+                match value {
+                    "always" => Some(true),
+                    "auto" | "avoid" | "left" | "right" => Some(false),
+                    _ => None,
+                },
+                c,
+            ),
+            "column-count" | "column-width" | "columns" if wide => {
+                if property != "column-width" {
+                    c.column_count = if inherit { parent.column_count } else { 0 };
+                }
+                if property != "column-count" {
+                    c.column_width = if inherit { parent.column_width } else { 0.0 };
+                }
+                true
+            }
+            "column-count" => match self.column_count(value) {
+                Some(n) => {
+                    c.column_count = n;
+                    true
+                }
+                None => false,
+            },
+            "column-width" => match self.column_length(value, c) {
+                Some(w) => {
+                    c.column_width = w;
+                    true
+                }
+                None => false,
+            },
+            "columns" => {
+                let parts = tokens(value);
+                if parts.is_empty() || parts.len() > 2 {
+                    return false;
+                }
+                let (mut count, mut width) = (None, None);
+                for part in &parts {
+                    if part == "auto" {
+                        continue;
+                    }
+                    if width.is_none()
+                        && let Some(w) = self.column_length(part, c)
+                    {
+                        width = Some(w);
+                    } else if count.is_none()
+                        && let Some(n) = self.column_count(part)
+                    {
+                        count = Some(n);
+                    } else {
+                        return false;
+                    }
+                }
+                (c.column_count, c.column_width) = (count.unwrap_or(0), width.unwrap_or(0.0));
+                true
+            }
+            "column-rule-width" => {
+                if wide {
+                    c.column_rule_width = if inherit { parent.column_rule_width } else { 3.0 };
+                    return true;
+                }
+                match border_width(&self.units(value, c)).or_else(|| border_width(value)) {
+                    Some(w) => {
+                        c.column_rule_width = w.min(UiMulticol::MAX_WIDTH);
+                        true
+                    }
+                    None => false,
+                }
+            }
+            "column-rule-style" => {
+                if wide {
+                    c.column_rule_style = if inherit { parent.column_rule_style } else { column_rule::NONE };
+                    return true;
+                }
+                column_rule::of(value).map(|s| c.column_rule_style = s).is_some()
+            }
+            "column-rule-color" => {
+                if wide {
+                    c.column_rule_color = if inherit { parent.column_rule_color } else { None };
+                    return true;
+                }
+                try_color(value).map(|color| c.column_rule_color = color).is_some()
+            }
+            _ => {
+                // column-rule: a width, a style and a colour in any order; the ones left out are reset (medium, none,
+                // currentcolor).
+                if wide {
+                    (c.column_rule_width, c.column_rule_style, c.column_rule_color) = if inherit {
+                        (parent.column_rule_width, parent.column_rule_style, parent.column_rule_color)
+                    } else {
+                        (3.0, column_rule::NONE, None)
+                    };
+                    return true;
+                }
+                let (mut width, mut style, mut color) = (None, None, None);
+                for part in tokens(value) {
+                    if style.is_none()
+                        && let Some(s) = column_rule::of(&part)
+                    {
+                        style = Some(s);
+                    } else if width.is_none()
+                        && let Some(w) = border_width(&self.units(&part, c)).or_else(|| border_width(&part))
+                    {
+                        width = Some(w.min(UiMulticol::MAX_WIDTH));
+                    } else if color.is_none()
+                        && let Some(k) = try_color(&part)
+                    {
+                        color = Some(k);
+                    } else {
+                        return false;
+                    }
+                }
+                (c.column_rule_width, c.column_rule_style, c.column_rule_color) =
+                    (width.unwrap_or(3.0), style.unwrap_or(column_rule::NONE), color.unwrap_or(None));
+                true
+            }
+        }
+    }
+
+    /// `column-count`: auto (0), or a positive integer, at most 65535 (Blink's `SetColumnCount` clamps to 16 bits).
+    fn column_count(&self, value: &str) -> Option<u32> {
+        if value == "auto" {
+            return Some(0);
+        }
+        let digits = value.strip_prefix('+').unwrap_or(value);
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let n = parse_double(digits)?;
+        (n >= 1.0).then(|| n.min(crate::ui::UiMulticol::MAX_COUNT as f64) as u32)
+    }
+
+    /// `column-width`: auto (0), or a length not below 0 (no percentage), in px, at most 1e9.
+    fn column_length(&mut self, value: &str, c: &Computed) -> Option<f64> {
+        if value == "auto" {
+            return Some(0.0);
+        }
+        if value.ends_with('%') {
+            return None;
+        }
+        px(&self.units(value, c)).filter(|&w| w >= 0.0).map(|w| w.min(crate::ui::UiMulticol::MAX_WIDTH))
     }
 
     /// A background's size or position in pixels (em, rem, viewport units, calc() of one kind).
@@ -1019,6 +1224,20 @@ impl Compilation {
     pub(crate) fn try_color(&self, value: &str) -> Option<Option<u32>> {
         try_color(value)
     }
+}
+
+/// A `unicode-bidi` keyword as the core's `text_flags` bits 4 to 6 (`LF_UI_TEXT_FLAGS_UNICODE_BIDI_*`); None for no
+/// keyword of it. The C# `UnicodeBidiOf`.
+pub fn unicode_bidi(value: &str) -> Option<UiTextFlags> {
+    Some(match value {
+        "normal" => UiTextFlags::None,
+        "embed" => UiTextFlags::UnicodeBidiEmbed,
+        "isolate" | "-webkit-isolate" => UiTextFlags::UnicodeBidiIsolate,
+        "bidi-override" => UiTextFlags::UnicodeBidiBidiOverride,
+        "isolate-override" | "-webkit-isolate-override" => UiTextFlags::UnicodeBidiIsolateOverride,
+        "plaintext" | "-webkit-plaintext" => UiTextFlags::UnicodeBidiPlaintext,
+        _ => return None,
+    })
 }
 
 fn with_corner(mut k: UiCorners, property: &str, value: f64) -> UiCorners {

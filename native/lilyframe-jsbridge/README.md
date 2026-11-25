@@ -43,7 +43,10 @@ capability net https://marketplace.visualstudio.com https://*.vsassets.io idleTi
   and MessagePorts cross natively: `src/ports.rs`) nor an iframe's realm (frameScripts, same-origin pages only).
 - The host's entry points (`__lily_load`, `__lily_event`...) are registered natively by the DOM, never globals: a page
   cannot call them nor replace them.
-- Next: storage, crypto, the GPU, audio, each a name, its JSON value documented in `caps.rs`, its check where its API
+- `storage`: IndexedDB (below). `{"storage": {"app": "<application>", "quota": 104857600}}` (the application's data
+  folder, made by the bridge), `{"dir": "<absolute folder>"}`, `{"memory": true}` or `capability storage` alone
+  (memory only); the page's realm alone (no worker's, no iframe's).
+- Next: crypto, the GPU, audio, each a name, its JSON value documented in `caps.rs`, its check where its API
   starts (`hasCapability` / `requireCapability` in `src/dom/js/01-core.js`, `Capabilities::get` / `allows_origin`
   natively, per-world state in `World::slot`).
 
@@ -67,6 +70,33 @@ forbidden request headers and methods, CR/LF in a request, credentials in a URL,
 bytes counted; a WebSocket message counted in the world's budget as it is assembled, 1009 beyond), a removed iframe's
 requests cancelled, timeouts (`connectTimeoutMs`, `idleTimeoutMs`, a watchdog exact to 50 ms). Tests: `src/net/tests.rs`,
 against HTTP and WebSocket servers of the test's own on the loopback (no internet), seeded fuzzing of the parsers.
+
+## IndexedDB
+
+IndexedDB 3 with the `storage` capability: the engine is Rust (`src/idb`, no crate: storage, keys' order, indexes, the
+transactions' scheduling and undo, one registry per process), the Web IDL surface is `src/dom/js/0866-indexeddb.js`,
+which reaches it through one native function (`__dom.idb(op, ArrayBuffer)`). Values are the window's structured clone
+written as bytes (`src/idb/value.rs`), keys bytes whose order is IndexedDB's (`key.rs`). Requests run in tasks of the
+page's event loop; a transaction commits when its task's microtasks are done and its requests answered.
+
+On disk (`journal.rs`): `<folder>/<origin>-<hash>/<hash of the name>.lfidb` (SHA-256 cut to 128 bits; the folder
+holds `.lilyframe-origin`, its owner, an application's folder `.lilyframe-app`: a folder of another, or one with files
+and no marker, is refused), a journal of frames (a length, a CRC-32 of the length, a CRC-32 of the frame), one per
+committed transaction (synced when it asked for `durability: 'strict'`), compacted into a new file renamed over it; an
+interrupted last write is dropped when the database next opens (the cut bytes kept aside in `<hash>.lfidb.damaged`),
+any other damage, a lying length in the middle included, refuses it (`UnknownError`, `deleteDatabase` removes it,
+with the cut tails); `<hash>.lock` is held while a process has the database loaded (another process gets
+`UnknownError`); on Unix the folders are 0700, the files 0600. The origin is the one of the address the host first
+loaded (its `__lily_load`), never what the page says, and a world the host loads another origin in has no storage
+from then on. An iframe gets a realm of its own (its scripts run) only when it is of the page's origin; another
+origin's page is shown with nothing of it running (no script, no inline handler, no `javascript:` link), so a world
+has one origin and one quota. The quota counts the records, the index entries, the names and a fixed cost per
+database, file and record; a transaction's pending changes (its undo and redo, a range's bounds among them) are
+bounded apart, by twice the quota, checked by every operation that adds to them; a key is 1 MB at most. Writes past the quota fail with `QuotaExceededError`; `navigator.storage.estimate()` gives the usage and
+the quota. The threat model is at the head of `src/idb/mod.rs`. Tests: `src/tests_idb.rs` (cases after WPT's
+IndexedDB files, persistence, a cut write, the quota, origins, names aimed at the disk, damaged files fuzzed, two
+processes, hostile values, the audit's probes: the native heap a request makes, the multiEntry rewrite's time, forged
+requests) and the modules' own.
 
 ## Bytecode compiled ahead of time
 
@@ -193,3 +223,94 @@ context a page grants itself or reaches in an iframe's realm before its load, a 
 jobs, the process's cap on jobs, wiping). Under CI (or `LFCRYPTO_REQUIRE_NODE`), a missing
 Node fails the comparison. The macOS backend is type-checked
 elsewhere with `RUSTFLAGS="--cfg lfcrypto_apple_check" cargo check`.
+
+## Canvas
+
+A 2D context's bitmap is the bridge's own pixel buffer (`src/dom/js/0864-canvas.js`), straight RGBA as `getImageData`
+gives it; the host is given a bitmap drawn into at the end of a call (`canvas`: host id, width, height, RGBA in base64)
+and shows it in the canvas's box. No second graphics engine: rectangles, image data, other canvases and ImageBitmaps are
+drawn through the current transform (nearest pixel, no antialiasing); paths, text and gradients keep their state and
+draw no pixels. What a script can read back is what it drew.
+
+- `toDataURL(type, quality)`, `toBlob(callback, type, quality)` and `OffscreenCanvas.convertToBlob()` encode natively
+  (`src/image`, no crate): PNG (deflate of its own: LZ77 over hash chains with lazy matching, dynamic, fixed or stored
+  blocks, the smallest; per-row filters chosen as libpng does), and baseline JPEG for `image/jpeg` (4:2:0, Annex K
+  tables scaled by the quality, 0.92 by default, alpha onto black); any other type gives a PNG, as HTML allows. A
+  canvas of no pixels gives `data:,` (`toBlob`: null).
+- `getImageData`, `putImageData` (dirty rectangles, negative sizes, clipping as HTML's algorithm has them),
+  `createImageData` and `ImageData` with read-only attributes; `OffscreenCanvas` and its context, in a page or a worker;
+  `transferControlToOffscreen` (the placeholder canvas shows what the OffscreenCanvas draws, in a worker too, once
+  transferred with `postMessage(o, [o])`); `ImageBitmap`, `createImageBitmap` (canvases, ImageBitmaps, ImageData;
+  crop, resize, flipY) and `transferToImageBitmap`.
+- To a worker (a realm that shares no object with the page: the audit of lily/wasm-canvas, E7), an `ImageData` or an
+  `ImageBitmap` (cloned, or transferred: the sender's closed) passes as its size and its pixels, copied by the bridge
+  into the message that `src/ports.rs` carries, and becomes an object of the worker's own; an ImageBitmap's taint is
+  written by the sending bridge from its own slots, never read from the message. An `OffscreenCanvas` is transferred
+  only (`DataCloneError` otherwise; `InvalidStateError` once it has a context): the worker gets an OffscreenCanvas of
+  its own of the same size and, when the original was a placeholder's, the id of a native port to the page's realm. At
+  the end of each turn of its event loop the worker sends the bitmap it drew there (size, pixels, taint), and the page
+  makes it its canvas element's bitmap as it takes it: the host shows it, `toDataURL` and `drawImage` read it, a
+  tainted frame taints the placeholder for good. The worker never holds the element.
+- Taint: an image, SVG image or video of another origin drawn into a bitmap (or a pattern of one, or a canvas or
+  ImageBitmap it tainted) makes `toDataURL`, `toBlob`, `convertToBlob` and `getImageData` throw a `SecurityError`, as in
+  a browser. data: URLs and the page's own origin are clean (a site's files: file: to file:). The host does not say
+  whether an image's CORS check passed, so a `crossorigin` image of another origin taints all the same; resizing a
+  tainted canvas does not clean it. The pixels and the flag live behind WeakMaps, out of the page's reach.
+- Bounds: a bitmap of more than 32767 pixels a side or 2^28 pixels has none (drawing does nothing, `toDataURL` gives
+  `data:,`); an ImageData past that, or that the world's memory refuses, is a `RangeError`; a data: URL is at most
+  500,000,000 characters.
+
+## WebAssembly
+
+Only the V8 bridge has WebAssembly (QuickJS has none, and an interpreter would be a dependency). In the QuickJS
+bridges `WebAssembly` stays absent (`typeof WebAssembly` is `"undefined"`, so feature tests take their fallback), and
+using it throws a `ReferenceError` that says so: "WebAssembly is not defined: this JavaScript engine (QuickJS) has no
+WebAssembly: run the application with the bridge built on V8 ...".
+
+How a host chooses V8 for an application that needs it: the bridge is chosen by the library the host loads, built
+with `cargo build --release --lib --features v8` (`RUSTY_V8_ARCHIVE` may point at a local `rusty_v8.lib` so nothing is
+downloaded; on Windows with `RUSTFLAGS=-C target-feature=+crt-static`). FrogLight takes it from `FROG_JSBRIDGE`
+(`FROG_JSBRIDGE=C:\...\lilyframe_jsbridge_v8.dll`), or from the project's `lilyframe_jsbridge` package when the
+project lists one (a package for an application that needs WebAssembly carries the V8 library); VsCompiled's launcher
+(`vscompiled.ps1 -Js v8`) does that. The C# host loads the library its build copies (`-p:LilyJsBridgeBuilt=<the V8
+build's folder>`).
+
+Under V8 (`src/wasm.js` over V8's own, run in every context: a page's, an iframe's realm, a worker's; `src/wasm.rs`
+reads and changes the module's bytes first):
+
+- `compile`, `instantiate`, `validate`, `Module`, `Instance`, `Memory`, `Table`, `Global`; `compileStreaming` and
+  `instantiateStreaming` over the bridge's `Response` (fetch's or one made by script): type exactly `application/wasm`,
+  status ok, body unused, as the JS API asks; a `Module` passes to a worker or `structuredClone` (the same compiled
+  code, a Module of the receiving realm): its compiled code waits natively under a random token, which is all the
+  message carries, and the receiving realm claims it once (counted in the world meanwhile, at most 4096 waiting).
+  `src/wasm.js` hands that park and claim to its realm's DOM natively (`__dom.wasm()`), never on a global. `compile` and `instantiate` compile in the call (V8 compiles lazily: about
+  1.3 ms for vscode-oniguruma's 456 KB), so the entry's time budget covers it and nothing waits on V8's threads.
+- The world's limits (`LFJS_MEMORY_MB`; 0 lifts them, as VsCompiled's launcher does), after the audit of 2026-11-25:
+  - a module of more than `LFJS_WASM_MODULE_MB` (64 MB by default) or a quarter of the world's memory is a
+    `CompileError`; a module counts for three times its bytes while it lives (its bytes, code and metadata);
+  - every memory is reserved at its maximum (V8 commits pages only as it grows, but nothing outside a module sees it
+    grow): what it declares, brought within half of what the world has left and within its initial size doubled or a
+    sixteenth of the limit more, whichever is more (src/wasm.rs rewrites a module's memories so; a module whose memory
+    limits this reader does not know is refused, never passed on unclamped). A memory a script makes, an instance (its
+    module's memories) or a module that does not fit is a `RangeError`; a module compiled when there was more room is
+    made again within the room left when it is instantiated. Growing never passes a reservation. The rule, in one
+    sentence: each memory takes at most half of the room left, so the reservations together never pass the limit, no
+    module without a maximum can starve the JS heap, and a module that wants to grow further gets a `RangeError`, as
+    in a browser out of memory. VsCompiled runs without a limit (`LFJS_MEMORY_MB=0`), so none of this touches its
+    modules (vscode-oniguruma's `onig.wasm` keeps its own maximum);
+  - in a world with a limit, a resizable `ArrayBuffer` or growable `SharedArrayBuffer` (which V8 reserves outside the
+    world's allocator) is not made, by any way to its constructor; JSPI (`WebAssembly.Suspending`, `promising`), whose
+    suspended stacks lie outside every count, is not there at all;
+  - the JS heap (V8's heap limit: reaching it stops the script, never the process, even for one allocation bigger than
+    the heap), the ArrayBuffers (an allocator of the world's) and the reservations are counted together
+    (`lfjs_memory_used`); over the limit, checked every 20 ms while a script runs (after a collection) and before each
+    entry (after a collection and the tasks it posted, which give back what was collected), the script is stopped and
+    the world finished: every later entry answers `LFJS_INTERRUPTED`, "out of memory", and the host frees the world
+    (FrogLight and the C# host do so at once), its memory then back.
+  - Everything in `src/wasm.js` runs on functions taken before the page's first script, and the counting is native: a
+    page that replaces a built-in (`WeakMap`, `Reflect`, `@@toStringTag`...) changes nothing of it; a memory
+    descriptor is read once.
+- An endless loop in WebAssembly is stopped by the entry's time budget like any script; a module reaches nothing but
+  its imports; the bridge's natives are reachable from `src/wasm.js` alone. A module's validation is not interrupted
+  (at most a few hundred ms for the largest module allowed).
+- `LFJS_TRACE_WASM=1` prints each compilation and instantiation with its time and its exported memories.

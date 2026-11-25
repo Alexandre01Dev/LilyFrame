@@ -1,0 +1,830 @@
+  // ---- Canvas (the HTML Standard's canvas element, its 2D context, OffscreenCanvas, ImageData, ImageBitmap). A
+  // context's bitmap is the bridge's own pixel buffer, straight RGBA as getImageData gives it (no second graphics
+  // engine: the host draws the page; this only keeps what a script may read back). Rectangles, image data and other
+  // canvases or bitmaps are drawn into it through the current transform (nearest pixel, no antialiasing); paths and text
+  // keep their state and answer as a browser's would, without pixels. A bitmap drawn into is given to the host at the
+  // end of the call to show in its canvas's box (09-host.js); toDataURL, toBlob and convertToBlob encode it natively
+  // (src/image: PNG, JPEG). A bitmap an image of another origin was drawn into is tainted: reading it back throws a
+  // SecurityError, as in a browser. The pixels live behind WeakMaps, out of the page's reach. ----
+  const CANVAS_MAX_SIDE = 32767;
+  const CANVAS_MAX_AREA = 2 ** 28;
+  const SVG_NS_ID = 2;
+  // (Pixels written four bytes at a time where the machine is little-endian: every one the bridge is built for.)
+  const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+  const pixelWords = (px) => new Uint32Array(px.buffer, px.byteOffset, px.length >> 2);
+
+  // ImageData: its slots out of the page's reach (the data, width and height attributes are read-only).
+  const imageDataSlots = new WeakMap();
+  const imageDataOf = (v, what) => {
+    const s = imageDataSlots.get(v);
+    if (!s) throw new TypeError(`${what}: parameter is not of type 'ImageData'.`);
+    return s;
+  };
+  // Pixels for w x h, or a RangeError when the bound or the world's memory refuses them.
+  function pixelArray(w, h, what) {
+    if (w * h > CANVAS_MAX_AREA) throw new RangeError(`${what}: Out of memory at ImageData creation.`);
+    try {
+      return new Uint8ClampedArray(w * h * 4);
+    } catch {
+      throw new RangeError(`${what}: Out of memory at ImageData creation.`);
+    }
+  }
+  const isUint8Clamped = (a) => ArrayBuffer.isView(a) && Object.prototype.toString.call(a) === '[object Uint8ClampedArray]';
+  class ImageData {
+    constructor(a, b, c, settings) {
+      const what = "Failed to construct 'ImageData'";
+      if (arguments.length < 2) throw new TypeError(`${what}: 2 arguments required, but only ${arguments.length} present.`);
+      void settings;
+      let data, w, h;
+      if (typeof a === 'object' && a !== null) {
+        if (!isUint8Clamped(a)) throw new TypeError(`${what}: parameter 1 is not of type 'Uint8ClampedArray'.`);
+        w = b >>> 0;
+        if (a.length === 0 || a.length % 4) throw fail('InvalidStateError', `${what}: The input data length is not a multiple of 4.`);
+        if (w === 0) throw fail('IndexSizeError', `${what}: The source width is zero or not a number.`);
+        if ((a.length / 4) % w) throw fail('IndexSizeError', `${what}: The input data length is not a multiple of (4 * width).`);
+        h = a.length / 4 / w;
+        if (c !== undefined && c >>> 0 !== h) throw fail('IndexSizeError', `${what}: The input data length is not equal to (4 * width * height).`);
+        data = a;
+      } else {
+        w = a >>> 0;
+        h = b >>> 0;
+        if (!w) throw fail('IndexSizeError', `${what}: The source width is zero or not a number.`);
+        if (!h) throw fail('IndexSizeError', `${what}: The source height is zero or not a number.`);
+        data = pixelArray(w, h, what);
+      }
+      imageDataSlots.set(this, { data, width: w, height: h });
+    }
+    get data() { return imageDataOf(this, 'data').data; }
+    get width() { return imageDataOf(this, 'width').width; }
+    get height() { return imageDataOf(this, 'height').height; }
+    get colorSpace() { imageDataOf(this, 'colorSpace'); return 'srgb'; }
+    get pixelFormat() { imageDataOf(this, 'pixelFormat'); return 'rgba-unorm8'; }
+  }
+  function newImageData(w, h, what, data) {
+    const img = Object.create(ImageData.prototype);
+    imageDataSlots.set(img, { data: data || pixelArray(w, h, what), width: w, height: h });
+    return img;
+  }
+
+  class CanvasGradient { addColorStop() {} }
+  // A pattern keeps whether its image may be read back: drawing with one that may not taints the bitmap.
+  const patternClean = new WeakMap();
+  class CanvasPattern { setTransform() {} }
+  class TextMetrics {}
+  class Path2D {
+    constructor() {}
+    addPath() {} closePath() {} moveTo() {} lineTo() {} bezierCurveTo() {} quadraticCurveTo() {} arc() {} arcTo() {}
+    ellipse() {} rect() {} roundRect() {}
+  }
+  const NAMED_COLORS = { black: [0, 0, 0, 255], white: [255, 255, 255, 255], red: [255, 0, 0, 255], green: [0, 128, 0, 255],
+    blue: [0, 0, 255, 255], transparent: [0, 0, 0, 0], gray: [128, 128, 128, 255], grey: [128, 128, 128, 255] };
+  function canvasColor(s) {
+    if (typeof s !== 'string') return [0, 0, 0, 0];
+    const v = s.trim().toLowerCase();
+    if (NAMED_COLORS[v]) return NAMED_COLORS[v];
+    let m = /^#([0-9a-f]{3,8})$/.exec(v);
+    if (m) {
+      const h = m[1];
+      const x = (i, n) => parseInt(h.substr(i, n), 16) * (n === 1 ? 17 : 1);
+      if (h.length === 3 || h.length === 4) return [x(0, 1), x(1, 1), x(2, 1), h.length === 4 ? x(3, 1) : 255];
+      if (h.length === 6 || h.length === 8) return [x(0, 2), x(2, 2), x(4, 2), h.length === 8 ? x(6, 2) : 255];
+    }
+    m = /^rgba?\(([^)]*)\)$/.exec(v);
+    if (m) {
+      const p = m[1].split(/[\s,/]+/).filter(Boolean).map((t) => (t.endsWith('%') ? parseFloat(t) * 2.55 : parseFloat(t)));
+      const a = p.length > 3 ? p[3] : 1;
+      return [p[0] | 0, p[1] | 0, p[2] | 0, Math.round((a > 1 ? a / 255 : a) * 255)];
+    }
+    return [0, 0, 0, 255];
+  }
+
+  // ---- Bitmaps. A context's slots: its canvas (an element's wrapper, or an OffscreenCanvas's record), its drawing
+  // state, its bitmap (px, w, h: made again, cleared, when the canvas's size changed; null when the canvas has no pixels:
+  // a side of 0, past the bound, or memory refused) and whether it may be read back (clean). ----
+  const contexts = new WeakMap();
+  const elementContexts = new WeakMap(); // canvas element wrapper -> its 2D context
+  const placeholders = new WeakMap(); // canvas element wrapper -> the record of the OffscreenCanvas it shows
+  // The contexts drawn into since the host was last given their pixels.
+  const dirtyCanvases = new Set();
+  const ctxSlots = (ctx) => {
+    const s = contexts.get(ctx);
+    if (!s) throw new TypeError('Illegal invocation');
+    return s;
+  };
+  function canvasSize(element) {
+    const id = element[ID];
+    const w = parseNonNegative(getA(id, 'width') ?? '');
+    const h = parseNonNegative(getA(id, 'height') ?? '');
+    return [w === null ? 300 : w, h === null ? 150 : h];
+  }
+  const canvasSizeOf = (s) => (s.offscreen ? [s.offscreen.width, s.offscreen.height] : canvasSize(s.element));
+  const defaultState = () => ({ fillStyle: '#000000', strokeStyle: '#000000', globalAlpha: 1, globalCompositeOperation: 'source-over', lineWidth: 1,
+    lineCap: 'butt', lineJoin: 'miter', miterLimit: 10, lineDashOffset: 0, dash: [], font: '10px sans-serif', textAlign: 'start',
+    textBaseline: 'alphabetic', direction: 'inherit', imageSmoothingEnabled: true, imageSmoothingQuality: 'low', shadowBlur: 0,
+    shadowColor: 'rgba(0, 0, 0, 0)', shadowOffsetX: 0, shadowOffsetY: 0, filter: 'none', letterSpacing: '0px', fontKerning: 'auto',
+    m: [1, 0, 0, 1, 0, 0] });
+  function bitmapOf(s) {
+    const [w, h] = canvasSizeOf(s);
+    if (s.w === w && s.h === h && s.made) return s.px;
+    s.px = null;
+    s.w = w;
+    s.h = h;
+    s.made = true;
+    if (!w || !h || w > CANVAS_MAX_SIDE || h > CANVAS_MAX_SIDE || w * h > CANVAS_MAX_AREA) return null;
+    try {
+      s.px = new Uint8ClampedArray(w * h * 4);
+    } catch {
+      return (s.px = null);
+    }
+    // An opaque context starts opaque black.
+    if (!s.alpha) {
+      if (LITTLE_ENDIAN) pixelWords(s.px).fill(0xFF000000);
+      else for (let i = 3; i < s.px.length; i += 4) s.px[i] = 255;
+    }
+    return s.px;
+  }
+  // The bitmap reset (its size set again): cleared, the drawing state back to its defaults; a tainted one stays so.
+  function resetContext(s) {
+    s.made = false;
+    s.px = null;
+    s.state = defaultState();
+    s.stack = [];
+  }
+  function makeContext(proto, element, offscreen, options) {
+    const ctx = Object.create(proto);
+    const alpha = !(options && typeof options === 'object' && 'alpha' in options) || !!options.alpha;
+    contexts.set(ctx, { element, offscreen, alpha, state: defaultState(), stack: [], px: null, w: 0, h: 0, made: false, clean: true });
+    return ctx;
+  }
+  // The element a context's pixels show in (its canvas, or the placeholder of its OffscreenCanvas), or null.
+  function shownBy(s) {
+    if (s.element) return placeholders.has(s.element) ? null : s.element;
+    return s.offscreen && s.offscreen.placeholder ? s.offscreen.placeholder : null;
+  }
+  // What the host is given at the end of a call: each bitmap drawn into, and the element it shows in. The bitmap of an
+  // OffscreenCanvas whose placeholder element is another realm's (it was transferred here: 0865-workers.js) is sent to
+  // that realm instead, as a frame: its size, its pixels (copied) and whether it may be read back, from this realm's
+  // own slots. (A worker's realm takes them after each turn of its event loop.)
+  const takeCanvases = () => {
+    const out = [];
+    for (const ctx of dirtyCanvases) {
+      const s = contexts.get(ctx);
+      if (!s || !s.px) continue;
+      if (s.offscreen && s.offscreen.placeholderPort) {
+        try { sendNative(s.offscreen.placeholderPort, [s.w, s.h, s.clean === true, s.px], undefined); } catch { /* its element's realm is gone */ }
+        continue;
+      }
+      const element = shownBy(s);
+      if (element) out.push({ element, px: s.px, w: s.w, h: s.h });
+    }
+    dirtyCanvases.clear();
+    return out;
+  };
+  // A frame of an OffscreenCanvas drawn in another realm, for the canvas element of this realm it shows in (`record`,
+  // the placeholder's: 0865-workers.js checked its size and pixels): the placeholder's bitmap from now on, which the host
+  // is given and toDataURL, toBlob and drawImage read. Tainted once a frame is.
+  function showFrame(record, w, h, clean, px) {
+    if (!record.context) record.context = makeContext(OffscreenCanvasRenderingContext2D.prototype, null, record, null);
+    const s = contexts.get(record.context);
+    record.width = w;
+    record.height = h;
+    s.px = px;
+    s.w = w;
+    s.h = h;
+    s.made = true;
+    if (!clean) s.clean = false;
+    changed(record.context);
+  }
+  function changed(ctx) { dirtyCanvases.add(ctx); }
+
+  // Straight-alpha source-over of one pixel.
+  function blend(px, i, r, g, b, a) {
+    if (a <= 0) return;
+    if (a >= 1) { px[i] = r; px[i + 1] = g; px[i + 2] = b; px[i + 3] = 255; return; }
+    const da = px[i + 3] / 255;
+    const oa = a + da * (1 - a);
+    const k = da * (1 - a);
+    px[i] = (r * a + px[i] * k) / oa;
+    px[i + 1] = (g * a + px[i + 1] * k) / oa;
+    px[i + 2] = (b * a + px[i + 2] * k) / oa;
+    px[i + 3] = oa * 255;
+  }
+  // The device pixels whose centres fall in the user-space rectangle (x, y, w, h) through the transform m, each given
+  // to visit(i, ux, uy) with its place in the rectangle's own space.
+  function eachPixel(s, x, y, w, h, visit) {
+    const [a, b, c, d, e, f] = s.state.m;
+    const det = a * d - b * c;
+    if (!det || !Number.isFinite(det)) return;
+    const corners = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]].map(([u, v]) => [a * u + c * v + e, b * u + d * v + f]);
+    const x0 = Math.max(0, Math.floor(Math.min(...corners.map((p) => p[0])))), x1 = Math.min(s.w, Math.ceil(Math.max(...corners.map((p) => p[0]))));
+    const y0 = Math.max(0, Math.floor(Math.min(...corners.map((p) => p[1])))), y1 = Math.min(s.h, Math.ceil(Math.max(...corners.map((p) => p[1]))));
+    if (!(x1 > x0 && y1 > y0)) return;
+    const ia = d / det, ib = -b / det, ic = -c / det, id = a / det;
+    for (let Y = y0; Y < y1; Y++) {
+      for (let X = x0; X < x1; X++) {
+        const px = X + 0.5 - e, py = Y + 0.5 - f;
+        const ux = ia * px + ic * py, uy = ib * px + id * py;
+        if (ux < x || ux >= x + w || uy < y || uy >= y + h) continue;
+        visit((Y * s.w + X) * 4, ux - x, uy - y);
+      }
+    }
+  }
+  // The device pixels whose centres fall in the user-space rectangle when the transform neither rotates nor skews:
+  // [x0, x1, y0, y1], clipped to the bitmap; null for any other transform (eachPixel then).
+  function axisRect(s, x, y, w, h) {
+    const [a, b, c, d, e, f] = s.state.m;
+    if (b !== 0 || c !== 0) return null;
+    let X0 = a * x + e, X1 = a * (x + w) + e, Y0 = d * y + f, Y1 = d * (y + h) + f;
+    if (X0 > X1) [X0, X1] = [X1, X0];
+    if (Y0 > Y1) [Y0, Y1] = [Y1, Y0];
+    return [Math.max(0, Math.ceil(X0 - 0.5)), Math.min(s.w, Math.ceil(X1 - 0.5)), Math.max(0, Math.ceil(Y0 - 0.5)), Math.min(s.h, Math.ceil(Y1 - 0.5))];
+  }
+  const normRect = (x, y, w, h) => [w < 0 ? x + w : x, h < 0 ? y + h : y, Math.abs(w), Math.abs(h)];
+  function fillRectangle(s, x, y, w, h, rgba) {
+    const px = bitmapOf(s);
+    if (!px) return;
+    [x, y, w, h] = normRect(x, y, w, h);
+    const alpha = rgba ? (rgba[3] / 255) * s.state.globalAlpha : 0;
+    const r = axisRect(s, x, y, w, h);
+    if (r) {
+      const [x0, x1, y0, y1] = r;
+      if (x1 <= x0 || y1 <= y0) return;
+      if (LITTLE_ENDIAN && (!rgba || alpha >= 1)) {
+        const word = !rgba ? (s.alpha ? 0 : 0xFF000000) : (0xFF000000 | (rgba[2] << 16) | (rgba[1] << 8) | rgba[0]) >>> 0;
+        const u32 = pixelWords(px);
+        for (let y = y0; y < y1; y++) u32.fill(word, y * s.w + x0, y * s.w + x1);
+        return;
+      }
+      for (let y = y0; y < y1; y++) {
+        for (let i = (y * s.w + x0) * 4, end = (y * s.w + x1) * 4; i < end; i += 4) {
+          if (!rgba) { px[i] = px[i + 1] = px[i + 2] = 0; px[i + 3] = s.alpha ? 0 : 255; } else blend(px, i, rgba[0], rgba[1], rgba[2], alpha);
+        }
+      }
+      return;
+    }
+    eachPixel(s, x, y, w, h, (i) => {
+      if (!rgba) { px[i] = px[i + 1] = px[i + 2] = 0; px[i + 3] = s.alpha ? 0 : 255; return; }
+      blend(px, i, rgba[0], rgba[1], rgba[2], alpha);
+    });
+  }
+
+  // Whether an image at this address may be read back once drawn: data: URLs and the page's own origin (a site's
+  // files: file: to file: is the host's own); another origin taints, with or without CORS (the host does not say
+  // whether an image's CORS check passed, so none is taken as passed).
+  function urlOriginClean(raw, id) {
+    if (raw === null || raw === undefined || String(raw).trim() === '') return true;
+    let u;
+    try { u = new URL(String(raw), documentBaseURL(N.owner(id))); } catch { return true; }
+    if (u.protocol === 'data:') return true;
+    let mine;
+    try { mine = new URL(documentBaseURL(N.main())).origin; } catch { mine = 'null'; }
+    return u.origin === mine;
+  }
+  const srcsetURLs = (v) => (v === null ? [] : String(v).split(',').map((c) => c.trim().split(/\s+/)[0]).filter(Boolean));
+  const canvasImageTypes = "'(HTMLCanvasElement or HTMLImageElement or HTMLVideoElement or ImageBitmap or OffscreenCanvas or SVGImageElement or VideoFrame)'";
+  // What a CanvasImageSource gives drawImage, createPattern and createImageBitmap: its pixels when the bridge has them
+  // ({ px, w, h }; an image or a video has none here), whether what it puts in a bitmap may be read back (clean), or
+  // null when it is not ready to be drawn (nothing happens). Throws as the HTML Standard's usability check does.
+  function imageSource(image, what) {
+    if (image === null || typeof image !== 'object') throw new TypeError(`${what}: The provided value is not of type ${canvasImageTypes}.`);
+    const id = idOf(image);
+    if (id !== undefined && N.kind(id) === 1) {
+      if (isHtml(id, 'canvas')) {
+        const record = placeholders.get(image);
+        const [w, h] = record ? [record.width, record.height] : canvasSize(image);
+        if (!w || !h) throw fail('InvalidStateError', `${what}: The image argument is a canvas element with a width or height of 0.`);
+        const ctx = record ? record.context : elementContexts.get(image);
+        const s = ctx && contexts.get(ctx);
+        return { px: s ? bitmapOf(s) : null, w, h, clean: s ? s.clean : true };
+      }
+      if (isHtml(id, 'img')) {
+        if (imageRequests.has(id)) return null;
+        const urls = [getA(id, 'src'), ...srcsetURLs(getA(id, 'srcset'))].filter((u) => u !== null && u !== '');
+        if (urls.length === 0) return null;
+        return { px: null, w: 0, h: 0, clean: urls.every((u) => urlOriginClean(u, id)) };
+      }
+      if (isHtml(id, 'video')) {
+        const urls = [getA(id, 'src'), ...N.elements(id, 1, 'source').map((sid) => getA(sid, 'src'))].filter((u) => u !== null && u !== '');
+        if (urls.length === 0) return null;
+        return { px: null, w: 0, h: 0, clean: urls.every((u) => urlOriginClean(u, id)) };
+      }
+      if (N.ns(id) === SVG_NS_ID && N.string(id, 0) === 'image') {
+        const href = N.getAttrNS(id, '', 'href') ?? N.getAttrNS(id, 'http://www.w3.org/1999/xlink', 'href');
+        if (href === null || href === '') return null;
+        return { px: null, w: 0, h: 0, clean: urlOriginClean(href, id) };
+      }
+    }
+    const bitmap = bitmapSlots.get(image);
+    if (bitmap) {
+      if (!bitmap.px) throw fail('InvalidStateError', `${what}: The image source is detached.`);
+      return { px: bitmap.px, w: bitmap.w, h: bitmap.h, clean: bitmap.clean };
+    }
+    const record = offscreenSlots.get(image);
+    if (record) {
+      if (record.detached) throw fail('InvalidStateError', `${what}: The image source is detached.`);
+      if (!record.width || !record.height) throw fail('InvalidStateError', `${what}: The image argument is an OffscreenCanvas element with a width or height of 0.`);
+      const s = record.context && contexts.get(record.context);
+      return { px: s ? bitmapOf(s) : null, w: record.width, h: record.height, clean: s ? s.clean : true };
+    }
+    throw new TypeError(`${what}: The provided value is not of type ${canvasImageTypes}.`);
+  }
+
+  const contextAttribute = (k) => ({
+    get() { return ctxSlots(this).state[k]; },
+    set(v) {
+      const s = ctxSlots(this);
+      if ((k === 'fillStyle' || k === 'strokeStyle') && v instanceof CanvasPattern && patternClean.get(v) === false) s.clean = false;
+      s.state[k] = v;
+    },
+    enumerable: true,
+    configurable: true,
+  });
+  // The 2D context's methods, the same for a canvas element's and an OffscreenCanvas's.
+  const context2D = {
+    save() { const s = ctxSlots(this); s.stack.push(Object.assign({}, s.state, { m: s.state.m.slice(), dash: s.state.dash.slice() })); },
+    restore() { const s = ctxSlots(this); if (s.stack.length) s.state = s.stack.pop(); },
+    reset() { const s = ctxSlots(this); resetContext(s); changed(this); },
+    scale(x, y) { const m = ctxSlots(this).state.m; m[0] *= x; m[1] *= x; m[2] *= y; m[3] *= y; },
+    translate(x, y) { const m = ctxSlots(this).state.m; m[4] += m[0] * x + m[2] * y; m[5] += m[1] * x + m[3] * y; },
+    rotate(angle) {
+      const s = ctxSlots(this);
+      if (!Number.isFinite(+angle)) return;
+      const [cos, sin] = [Math.cos(angle), Math.sin(angle)];
+      const m = s.state.m;
+      s.state.m = [m[0] * cos + m[2] * sin, m[1] * cos + m[3] * sin, m[2] * cos - m[0] * sin, m[3] * cos - m[1] * sin, m[4], m[5]];
+    },
+    transform(a, b, c, d, e, f) {
+      const s = ctxSlots(this);
+      if (![a, b, c, d, e, f].every((v) => Number.isFinite(+v))) return;
+      const m = s.state.m;
+      s.state.m = [m[0] * a + m[2] * b, m[1] * a + m[3] * b, m[0] * c + m[2] * d, m[1] * c + m[3] * d, m[0] * e + m[2] * f + m[4], m[1] * e + m[3] * f + m[5]];
+    },
+    setTransform(a, b, c, d, e, f) {
+      const s = ctxSlots(this);
+      if (typeof a === 'object' && a) s.state.m = [a.a ?? a.m11 ?? 1, a.b ?? a.m12 ?? 0, a.c ?? a.m21 ?? 0, a.d ?? a.m22 ?? 1, a.e ?? a.m41 ?? 0, a.f ?? a.m42 ?? 0];
+      else if (arguments.length === 0) s.state.m = [1, 0, 0, 1, 0, 0];
+      else if ([a, b, c, d, e, f].every((v) => Number.isFinite(+v))) s.state.m = [+a, +b, +c, +d, +e, +f];
+    },
+    resetTransform() { ctxSlots(this).state.m = [1, 0, 0, 1, 0, 0]; },
+    getTransform() { const [a, b, c, d, e, f] = ctxSlots(this).state.m; return G.DOMMatrix ? new G.DOMMatrix([a, b, c, d, e, f]) : { a, b, c, d, e, f }; },
+    clearRect(x, y, w, h) {
+      const s = ctxSlots(this);
+      if (![x, y, w, h].every((v) => Number.isFinite(+v))) return;
+      fillRectangle(s, +x, +y, +w, +h, null);
+      changed(this);
+    },
+    fillRect(x, y, w, h) {
+      const s = ctxSlots(this);
+      if (![x, y, w, h].every((v) => Number.isFinite(+v))) return;
+      const style = s.state.fillStyle;
+      if (typeof style === 'string') fillRectangle(s, +x, +y, +w, +h, canvasColor(style));
+      changed(this);
+    },
+    strokeRect() {},
+    beginPath() {}, closePath() {}, moveTo() {}, lineTo() {}, bezierCurveTo() {}, quadraticCurveTo() {}, arc() {}, arcTo() {},
+    ellipse() {}, rect() {}, roundRect() {}, fill() {}, stroke() {}, clip() {},
+    isPointInPath() { return false; },
+    isPointInStroke() { return false; },
+    fillText() {}, strokeText() {},
+    measureText(text) {
+      const m = /(\d+(?:\.\d+)?)px/.exec(ctxSlots(this).state.font);
+      const size = m ? +m[1] : 10;
+      const t = new TextMetrics();
+      const width = String(text).length * size * 0.55;
+      Object.assign(t, { width, actualBoundingBoxLeft: 0, actualBoundingBoxRight: width, actualBoundingBoxAscent: size * 0.8,
+        actualBoundingBoxDescent: size * 0.2, fontBoundingBoxAscent: size * 0.9, fontBoundingBoxDescent: size * 0.25,
+        emHeightAscent: size * 0.8, emHeightDescent: size * 0.2, alphabeticBaseline: 0, hangingBaseline: size * 0.8, ideographicBaseline: -size * 0.2 });
+      return t;
+    },
+    setLineDash(d) { ctxSlots(this).state.dash = Array.from(d || [], Number); },
+    getLineDash() { return ctxSlots(this).state.dash.slice(); },
+    createLinearGradient() { return new CanvasGradient(); },
+    createRadialGradient() { return new CanvasGradient(); },
+    createConicGradient() { return new CanvasGradient(); },
+    createPattern(image, repetition) {
+      ctxSlots(this);
+      const src = imageSource(image, "Failed to execute 'createPattern' on 'CanvasRenderingContext2D'");
+      void repetition;
+      if (!src) return null;
+      const pattern = new CanvasPattern();
+      patternClean.set(pattern, src.clean);
+      return pattern;
+    },
+    createImageData(a, b) {
+      ctxSlots(this);
+      const what = "Failed to execute 'createImageData' on 'CanvasRenderingContext2D'";
+      if (imageDataSlots.has(a)) { const s = imageDataSlots.get(a); return newImageData(s.width, s.height, what); }
+      if (arguments.length < 2) throw new TypeError(`${what}: 2 arguments required, but only ${arguments.length} present.`);
+      const w = Math.abs(a | 0), h = Math.abs(b | 0);
+      if (!w) throw fail('IndexSizeError', `${what}: The source width is 0.`);
+      if (!h) throw fail('IndexSizeError', `${what}: The source height is 0.`);
+      return newImageData(w, h, what);
+    },
+    getImageData(sx, sy, sw, sh) {
+      const s = ctxSlots(this);
+      const what = "Failed to execute 'getImageData' on 'CanvasRenderingContext2D'";
+      if (arguments.length < 4) throw new TypeError(`${what}: 4 arguments required, but only ${arguments.length} present.`);
+      [sx, sy, sw, sh] = [sx | 0, sy | 0, sw | 0, sh | 0];
+      if (!sw) throw fail('IndexSizeError', `${what}: The source width is 0.`);
+      if (!sh) throw fail('IndexSizeError', `${what}: The source height is 0.`);
+      if (!s.clean) throw fail('SecurityError', `${what}: The canvas has been tainted by cross-origin data.`);
+      if (sw < 0) { sx += sw; sw = -sw; }
+      if (sh < 0) { sy += sh; sh = -sh; }
+      const out = newImageData(sw, sh, what);
+      const px = bitmapOf(s);
+      if (!px) return out;
+      const data = imageDataSlots.get(out).data;
+      const x0 = Math.max(0, sx), x1 = Math.min(s.w, sx + sw), y0 = Math.max(0, sy), y1 = Math.min(s.h, sy + sh);
+      if (x1 > x0) {
+        for (let y = y0; y < y1; y++) data.set(px.subarray((y * s.w + x0) * 4, (y * s.w + x1) * 4), ((y - sy) * sw + (x0 - sx)) * 4);
+      }
+      return out;
+    },
+    putImageData(imagedata, dx, dy, dirtyX, dirtyY, dirtyWidth, dirtyHeight) {
+      const s = ctxSlots(this);
+      const what = "Failed to execute 'putImageData' on 'CanvasRenderingContext2D'";
+      if (arguments.length !== 3 && arguments.length !== 7) throw new TypeError(`${what}: Valid arities are: [3, 7], but ${arguments.length} arguments provided.`);
+      const img = imageDataOf(imagedata, what);
+      const data = img.data;
+      if (data.byteLength !== img.width * img.height * 4) throw fail('InvalidStateError', `${what}: The source data has been detached.`);
+      dx |= 0; dy |= 0;
+      let [x, y, w, h] = arguments.length === 7 ? [dirtyX | 0, dirtyY | 0, dirtyWidth | 0, dirtyHeight | 0] : [0, 0, img.width, img.height];
+      if (w < 0) { x += w; w = -w; }
+      if (h < 0) { y += h; h = -h; }
+      if (x < 0) { w += x; x = 0; }
+      if (y < 0) { h += y; y = 0; }
+      if (x + w > img.width) w = img.width - x;
+      if (y + h > img.height) h = img.height - y;
+      if (w <= 0 || h <= 0) return;
+      const px = bitmapOf(s);
+      changed(this);
+      if (!px) return;
+      // The dirty rectangle where it lands in the bitmap, clipped to it.
+      const tx0 = Math.max(0, dx + x), tx1 = Math.min(s.w, dx + x + w), ty0 = Math.max(0, dy + y), ty1 = Math.min(s.h, dy + y + h);
+      if (tx1 <= tx0) return;
+      for (let ty = ty0; ty < ty1; ty++) {
+        const sy = ty - dy;
+        px.set(data.subarray((sy * img.width + (tx0 - dx)) * 4, (sy * img.width + (tx1 - dx)) * 4), (ty * s.w + tx0) * 4);
+      }
+      if (!s.alpha) for (let ty = ty0; ty < ty1; ty++) for (let tx = tx0; tx < tx1; tx++) px[(ty * s.w + tx) * 4 + 3] = 255;
+    },
+    // Another bitmap of the bridge's (a canvas, an OffscreenCanvas, an ImageBitmap) is drawn pixel by pixel; an image or
+    // a video draws nothing here (its pixels are the host's), but one of another origin taints all the same.
+    drawImage(image, ...a) {
+      const s = ctxSlots(this);
+      const what = "Failed to execute 'drawImage' on 'CanvasRenderingContext2D'";
+      if (a.length !== 2 && a.length !== 4 && a.length !== 8) throw new TypeError(`${what}: Valid arities are: [3, 5, 9], but ${a.length + 1} arguments provided.`);
+      const src = imageSource(image, what);
+      if (!src) return;
+      if (!src.clean) s.clean = false;
+      const n = a.map(Number);
+      if (!n.every(Number.isFinite)) return;
+      let [sx, sy, sw, sh, dx, dy, dw, dh] = n.length === 8 ? n : n.length === 4 ? [0, 0, src.w, src.h, ...n] : [0, 0, src.w, src.h, n[0], n[1], src.w, src.h];
+      if (!sw || !sh || !src.px) return;
+      [sx, sy, sw, sh] = normRect(sx, sy, sw, sh);
+      [dx, dy, dw, dh] = normRect(dx, dy, dw, dh);
+      if (!dw || !dh) return;
+      const px = bitmapOf(s);
+      if (!px) return;
+      const spx = src.px, galpha = s.state.globalAlpha;
+      const r = axisRect(s, dx, dy, dw, dh);
+      if (r) {
+        // Each device pixel's centre mapped back to the source, row by row.
+        const [x0, x1, y0, y1] = r;
+        const [a, , , d, e, f] = s.state.m;
+        const cols = new Int32Array(Math.max(0, x1 - x0));
+        for (let X = x0; X < x1; X++) cols[X - x0] = Math.floor(sx + ((X + 0.5 - e) / a - dx) / dw * sw);
+        for (let Y = y0; Y < y1; Y++) {
+          const y = Math.floor(sy + ((Y + 0.5 - f) / d - dy) / dh * sh);
+          if (y < 0 || y >= src.h) continue;
+          for (let X = x0; X < x1; X++) {
+            const x = cols[X - x0];
+            if (x < 0 || x >= src.w) continue;
+            const k = (y * src.w + x) * 4;
+            blend(px, (Y * s.w + X) * 4, spx[k], spx[k + 1], spx[k + 2], (spx[k + 3] / 255) * galpha);
+          }
+        }
+        changed(this);
+        return;
+      }
+      eachPixel(s, dx, dy, dw, dh, (i, u, v) => {
+        const x = Math.floor(sx + (u / dw) * sw), y = Math.floor(sy + (v / dh) * sh);
+        if (x < 0 || y < 0 || x >= src.w || y >= src.h) return;
+        const k = (y * src.w + x) * 4;
+        blend(px, i, spx[k], spx[k + 1], spx[k + 2], (spx[k + 3] / 255) * galpha);
+      });
+      changed(this);
+    },
+    getContextAttributes() { return { alpha: ctxSlots(this).alpha, colorSpace: 'srgb', desynchronized: false, willReadFrequently: false }; },
+    isContextLost() { return false; },
+  };
+  for (const k of ['fillStyle', 'strokeStyle', 'globalAlpha', 'globalCompositeOperation', 'lineWidth', 'lineCap', 'lineJoin', 'miterLimit',
+    'lineDashOffset', 'font', 'textAlign', 'textBaseline', 'direction', 'imageSmoothingEnabled', 'imageSmoothingQuality', 'shadowBlur',
+    'shadowColor', 'shadowOffsetX', 'shadowOffsetY', 'filter', 'letterSpacing', 'fontKerning']) {
+    Object.defineProperty(context2D, k, contextAttribute(k));
+  }
+  class CanvasRenderingContext2D {
+    constructor() { throw new TypeError('Illegal constructor'); }
+    get canvas() { return ctxSlots(this).element; }
+  }
+  class OffscreenCanvasRenderingContext2D {
+    constructor() { throw new TypeError('Illegal constructor'); }
+    get canvas() { const s = ctxSlots(this); return s.offscreen.object; }
+  }
+  for (const C of [CanvasRenderingContext2D, OffscreenCanvasRenderingContext2D]) {
+    for (const k of Object.getOwnPropertyNames(context2D)) {
+      const d = Object.getOwnPropertyDescriptor(context2D, k);
+      if (typeof d.value === 'function') {
+        const f = d.value;
+        Object.defineProperty(C.prototype, k, { value: f, writable: true, enumerable: true, configurable: true });
+      } else {
+        Object.defineProperty(C.prototype, k, d);
+      }
+    }
+  }
+
+  // ---- Serializing a bitmap: toDataURL, toBlob, convertToBlob. ----
+  // The kind __dom.image encodes for a MIME type: 1 for JPEG, 0 (PNG) for every other, as the HTML Standard allows.
+  const imageKind = (type) => (String(type).toLowerCase() === 'image/jpeg' ? 1 : 0);
+  const imageQuality = (q) => (typeof q === 'number' && q >= 0 && q <= 1 ? q : -1);
+  // A bitmap's file: [bytes or base64 string, MIME type], or null when it has no pixels (a side of 0 or too big).
+  function encodeBitmap(px, w, h, type, quality, base64, what) {
+    if (!w || !h) return null;
+    if (!px) {
+      if (w > CANVAS_MAX_SIDE || h > CANVAS_MAX_SIDE || w * h > CANVAS_MAX_AREA) return null;
+      // A canvas never drawn into: transparent black.
+      try { px = new Uint8ClampedArray(w * h * 4); } catch { return null; }
+    }
+    const kind = imageKind(type);
+    const r = N.image(kind, px, w, h, imageQuality(quality), base64);
+    if (typeof r === 'string') {
+      const colon = r.indexOf(':');
+      if (r.startsWith('IndexSizeError:')) return null;
+      throw fail(r.slice(0, colon), `${what}: ${r.slice(colon + 1)}`);
+    }
+    return [r[0], kind ? 'image/jpeg' : 'image/png'];
+  }
+  // A canvas element's bitmap for serializing: its 2D context's, its OffscreenCanvas's when it is a placeholder, or
+  // none (never drawn into).
+  function elementBitmap(element) {
+    const record = placeholders.get(element);
+    const ctx = record ? record.context : elementContexts.get(element);
+    const s = ctx && contexts.get(ctx);
+    const [w, h] = record ? [record.width, record.height] : canvasSize(element);
+    return { s, px: s ? bitmapOf(s) : null, w, h };
+  }
+
+  // ---- OffscreenCanvas: its record (size, context, the placeholder canvas it shows in) moves to the new object when
+  // it is transferred (to a worker); the old one is left detached. ----
+  const offscreenSlots = new WeakMap();
+  const recordOf = (o, what) => {
+    const r = offscreenSlots.get(o);
+    if (!r) throw new TypeError(`${what}: Illegal invocation`);
+    return r;
+  };
+  // [EnforceRange] unsigned long long.
+  function enforceSize(v, what) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) throw new TypeError(`${what}: Value is not a finite number.`);
+    const t = Math.trunc(n);
+    if (t < 0 || t > Number.MAX_SAFE_INTEGER) throw new TypeError(`${what}: Value is outside the 'unsigned long long' value range.`);
+    return t;
+  }
+  class OffscreenCanvas extends EventTarget {
+    constructor(width, height) {
+      super();
+      const what = "Failed to construct 'OffscreenCanvas'";
+      if (arguments.length < 2) throw new TypeError(`${what}: 2 arguments required, but only ${arguments.length} present.`);
+      const record = { width: enforceSize(width, what), height: enforceSize(height, what), context: null, placeholder: null, placeholderPort: null, object: this, detached: false };
+      offscreenSlots.set(this, record);
+    }
+    get width() { return recordOf(this, 'width').width; }
+    set width(v) {
+      const r = recordOf(this, 'width');
+      if (r.detached) throw fail('InvalidStateError', 'The OffscreenCanvas is detached.');
+      r.width = enforceSize(v, "Failed to set the 'width' property on 'OffscreenCanvas'");
+      if (r.context) { resetContext(contexts.get(r.context)); changed(r.context); }
+    }
+    get height() { return recordOf(this, 'height').height; }
+    set height(v) {
+      const r = recordOf(this, 'height');
+      if (r.detached) throw fail('InvalidStateError', 'The OffscreenCanvas is detached.');
+      r.height = enforceSize(v, "Failed to set the 'height' property on 'OffscreenCanvas'");
+      if (r.context) { resetContext(contexts.get(r.context)); changed(r.context); }
+    }
+    getContext(type, options) {
+      const what = "Failed to execute 'getContext' on 'OffscreenCanvas'";
+      const r = recordOf(this, what);
+      if (arguments.length < 1) throw new TypeError(`${what}: 1 argument required, but only 0 present.`);
+      type = String(type);
+      if (!['2d', 'bitmaprenderer', 'webgl', 'webgl2', 'webgpu'].includes(type)) {
+        throw new TypeError(`${what}: The provided value '${type}' is not a valid enum value of type OffscreenRenderingContextType.`);
+      }
+      if (r.detached) throw fail('InvalidStateError', `${what}: OffscreenCanvas object is detached.`);
+      if (type !== '2d') return null;
+      if (!r.context) r.context = makeContext(OffscreenCanvasRenderingContext2D.prototype, null, r, options);
+      return r.context;
+    }
+    transferToImageBitmap() {
+      const what = "Failed to execute 'transferToImageBitmap' on 'OffscreenCanvas'";
+      const r = recordOf(this, what);
+      if (r.detached) throw fail('InvalidStateError', `${what}: Cannot transfer an ImageBitmap from a detached OffscreenCanvas.`);
+      if (!r.context) throw fail('InvalidStateError', `${what}: Cannot transfer an ImageBitmap from an OffscreenCanvas with no context.`);
+      const s = contexts.get(r.context);
+      const px = bitmapOf(s);
+      const bitmap = makeImageBitmap(px ? px.slice() : null, s.w, s.h, s.clean);
+      // The canvas starts over from a transparent bitmap.
+      if (px) { s.made = false; bitmapOf(s); }
+      changed(r.context);
+      return bitmap;
+    }
+    convertToBlob(options) {
+      const what = "Failed to execute 'convertToBlob' on 'OffscreenCanvas'";
+      return new Promise((resolve, reject) => {
+        const r = recordOf(this, what);
+        if (r.detached) throw fail('InvalidStateError', `${what}: OffscreenCanvas object is detached.`);
+        const s = r.context && contexts.get(r.context);
+        if (s && !s.clean) throw fail('SecurityError', `${what}: Tainted OffscreenCanvas may not be exported.`);
+        if (!r.width || !r.height) throw fail('IndexSizeError', `${what}: The size of the OffscreenCanvas is zero.`);
+        const o = options && typeof options === 'object' ? options : {};
+        const file = encodeBitmap(s ? bitmapOf(s) : null, r.width, r.height, o.type === undefined ? 'image/png' : o.type, o.quality, false, what);
+        if (!file) throw fail('EncodingError', `${what}: Encoding of the OffscreenCanvas failed.`);
+        resolve(new Blob([new Uint8Array(file[0])], { type: file[1] }));
+        void reject;
+      });
+    }
+  }
+  defineHandlers(OffscreenCanvas.prototype, ['contextlost', 'contextrestored']);
+  // An OffscreenCanvas transferred within this realm (a MessageChannel's transfer list): a new object with its record,
+  // the old one detached. Throws as structured transfer does.
+  function transferOffscreen(o) {
+    const r = offscreenSlots.get(o);
+    if (r.detached) throw fail('DataCloneError', 'An OffscreenCanvas could not be transferred because it was detached.');
+    if (r.context) throw fail('InvalidStateError', 'An OffscreenCanvas could not be transferred because it had a rendering context.');
+    const moved = new OffscreenCanvas(0, 0);
+    offscreenSlots.set(moved, r);
+    r.object = moved;
+    offscreenSlots.set(o, { width: 0, height: 0, context: null, placeholder: null, placeholderPort: null, object: o, detached: true });
+    return moved;
+  }
+  // An OffscreenCanvas transferred to another realm (0865-workers.js, once the message is posted): this object
+  // detached. Its record stays its placeholder element's, when it has one here: the frames the other realm draws come
+  // to it (showFrame). The other realm has a new OffscreenCanvas of its own (adoptOffscreen), never this record.
+  function detachOffscreen(o) {
+    const r = offscreenSlots.get(o);
+    offscreenSlots.set(o, { width: 0, height: 0, context: null, placeholder: null, placeholderPort: null, object: o, detached: true });
+    r.object = null;
+    r.placeholderPort = null;
+  }
+  // An OffscreenCanvas of this realm's made of one another realm transferred (0865-workers.js): its size, and the native
+  // port its frames go to when it shows in a canvas element of another realm.
+  function adoptOffscreen(width, height, port) {
+    const o = new OffscreenCanvas(width, height);
+    offscreenSlots.get(o).placeholderPort = port;
+    return o;
+  }
+
+  // ---- ImageBitmap and createImageBitmap. ----
+  const bitmapSlots = new WeakMap();
+  const bitmapOfImage = (b, what) => {
+    const s = bitmapSlots.get(b);
+    if (!s) throw new TypeError(`${what}: Illegal invocation`);
+    return s;
+  };
+  class ImageBitmap {
+    constructor() { throw new TypeError('Illegal constructor'); }
+    get width() { return bitmapOfImage(this, 'width').w; }
+    get height() { return bitmapOfImage(this, 'height').h; }
+    close() { const s = bitmapOfImage(this, 'close'); s.px = null; s.w = 0; s.h = 0; }
+  }
+  function makeImageBitmap(px, w, h, clean) {
+    const b = Object.create(ImageBitmap.prototype);
+    if (!px && w && h) px = pixelArray(w, h, 'ImageBitmap');
+    bitmapSlots.set(b, { px, w, h, clean });
+    return b;
+  }
+  // An ImageBitmap for another realm: cloned (its pixels copied), or transferred (the old one closed).
+  function cloneBitmap(b, transfer) {
+    const s = bitmapSlots.get(b);
+    if (!s.px) throw fail('DataCloneError', 'An ImageBitmap could not be cloned because it was detached.');
+    const out = makeImageBitmap(transfer ? s.px : s.px.slice(), s.w, s.h, s.clean);
+    if (transfer) { s.px = null; s.w = 0; s.h = 0; }
+    return out;
+  }
+  function createImageBitmap(image, ...rest) {
+    const what = "Failed to execute 'createImageBitmap' on 'Window'";
+    return new Promise((resolve) => {
+      if (arguments.length < 1) throw new TypeError(`${what}: 1 argument required, but only 0 present.`);
+      let crop = null, options = {};
+      if (rest.length >= 4) {
+        crop = rest.slice(0, 4).map((v) => v | 0);
+        options = rest[4];
+        if (!crop[2]) throw new RangeError(`${what}: The crop rect width is 0.`);
+        if (!crop[3]) throw new RangeError(`${what}: The crop rect height is 0.`);
+      } else if (rest.length === 1) {
+        options = rest[0];
+      } else if (rest.length > 1) {
+        throw new TypeError(`${what}: Valid arities are: [1, 2, 5, 6], but ${arguments.length} arguments provided.`);
+      }
+      options = options && typeof options === 'object' ? options : {};
+      let src;
+      if (imageDataSlots.has(image)) {
+        const d = imageDataSlots.get(image);
+        if (d.data.byteLength !== d.width * d.height * 4) throw fail('InvalidStateError', `${what}: The source data has been detached.`);
+        src = { px: d.data, w: d.width, h: d.height, clean: true };
+      } else if (image instanceof Blob) {
+        throw fail('InvalidStateError', `${what}: The source image could not be decoded.`);
+      } else {
+        src = imageSource(image, what);
+      }
+      if (!src || (!src.px && !src.w)) throw fail('InvalidStateError', `${what}: The source image could not be decoded.`);
+      let [cx, cy, cw, ch] = crop ? normRect(...crop) : [0, 0, src.w, src.h];
+      const rw = options.resizeWidth === undefined ? cw : enforceSize(options.resizeWidth, what);
+      const rh = options.resizeHeight === undefined ? ch : enforceSize(options.resizeHeight, what);
+      if (!rw || !rh) throw fail('InvalidStateError', `${what}: The resize width or height is 0.`);
+      const out = pixelArray(rw, rh, what);
+      const flip = options.imageOrientation === 'flipY';
+      if (src.px) {
+        for (let y = 0; y < rh; y++) {
+          const sy = cy + Math.floor(((flip ? rh - 1 - y : y) + 0.5) * ch / rh);
+          if (sy < 0 || sy >= src.h) continue;
+          for (let x = 0; x < rw; x++) {
+            const sx = cx + Math.floor((x + 0.5) * cw / rw);
+            if (sx < 0 || sx >= src.w) continue;
+            const i = (y * rw + x) * 4, k = (sy * src.w + sx) * 4;
+            out[i] = src.px[k]; out[i + 1] = src.px[k + 1]; out[i + 2] = src.px[k + 2]; out[i + 3] = src.px[k + 3];
+          }
+        }
+      }
+      resolve(makeImageBitmap(out, rw, rh, src.clean));
+    });
+  }
+
+  // ---- The canvas element. ----
+  iface('HTMLCanvasElement', 'canvas', (c) => {
+    reflect(c, 'width:n height:n', { width: 300, height: 150 });
+    // A placeholder's size is its OffscreenCanvas's: setting it throws.
+    for (const p of ['width', 'height']) {
+      const d = Object.getOwnPropertyDescriptor(c.prototype, p);
+      Object.defineProperty(c.prototype, p, {
+        get: d.get,
+        set(v) {
+          if (placeholders.has(this)) throw fail('InvalidStateError', `Failed to set the '${p}' property on 'HTMLCanvasElement': Cannot resize canvas after call to transferControlToOffscreen().`);
+          d.set.call(this, v);
+        },
+        enumerable: true,
+        configurable: true,
+      });
+    }
+    c.prototype.getContext = function getContext(type, options) {
+      const what = "Failed to execute 'getContext' on 'HTMLCanvasElement'";
+      if (!isHtml(this[ID], 'canvas')) throw new TypeError('Illegal invocation');
+      if (arguments.length < 1) throw new TypeError(`${what}: 1 argument required, but only 0 present.`);
+      if (placeholders.has(this)) throw fail('InvalidStateError', `${what}: Cannot get context from a canvas that has transferred its control to offscreen.`);
+      if (String(type) !== '2d') return null;
+      let ctx = elementContexts.get(this);
+      if (!ctx) elementContexts.set(this, (ctx = makeContext(CanvasRenderingContext2D.prototype, this, null, options)));
+      return ctx;
+    };
+    c.prototype.toDataURL = function toDataURL(type = 'image/png', quality) {
+      const what = "Failed to execute 'toDataURL' on 'HTMLCanvasElement'";
+      if (!isHtml(this[ID], 'canvas')) throw new TypeError('Illegal invocation');
+      const b = elementBitmap(this);
+      if (b.s && !b.s.clean) throw fail('SecurityError', `${what}: Tainted canvases may not be exported.`);
+      const file = encodeBitmap(b.px, b.w, b.h, type, quality, true, what);
+      return file ? `data:${file[1]};base64,${file[0]}` : 'data:,';
+    };
+    c.prototype.toBlob = function toBlob(callback, type = 'image/png', quality) {
+      const what = "Failed to execute 'toBlob' on 'HTMLCanvasElement'";
+      if (!isHtml(this[ID], 'canvas')) throw new TypeError('Illegal invocation');
+      if (typeof callback !== 'function') throw new TypeError(`${what}: The callback provided as parameter 1 is not a function.`);
+      const b = elementBitmap(this);
+      if (b.s && !b.s.clean) throw fail('SecurityError', `${what}: Tainted canvases may not be exported.`);
+      // The bitmap as it is now (encoded at once), given in a task.
+      const file = encodeBitmap(b.px, b.w, b.h, type, quality, false, what);
+      const blob = file ? new Blob([new Uint8Array(file[0])], { type: file[1] }) : null;
+      queueTask(() => callback.call(undefined, blob));
+    };
+    c.prototype.transferControlToOffscreen = function transferControlToOffscreen() {
+      const what = "Failed to execute 'transferControlToOffscreen' on 'HTMLCanvasElement'";
+      if (!isHtml(this[ID], 'canvas')) throw new TypeError('Illegal invocation');
+      if (elementContexts.has(this)) throw fail('InvalidStateError', `${what}: Cannot transfer control from a canvas that has a rendering context.`);
+      if (placeholders.has(this)) throw fail('InvalidStateError', `${what}: Cannot transfer control from a canvas for more than one time.`);
+      const [w, h] = canvasSize(this);
+      const offscreen = new OffscreenCanvas(w, h);
+      const record = offscreenSlots.get(offscreen);
+      record.placeholder = this;
+      placeholders.set(this, record);
+      return offscreen;
+    };
+  });
+  // Setting a canvas's width or height (to any value) resets its bitmap.
+  {
+    const previous = attributeSteps;
+    attributeSteps = (e, local, ns, old, value) => {
+      previous(e, local, ns, old, value);
+      if (ns !== null || (local !== 'width' && local !== 'height') || !isHtml(e, 'canvas')) return;
+      const ctx = elementContexts.get(wrap(e));
+      if (ctx) { resetContext(contexts.get(ctx)); changed(ctx); }
+    };
+  }
