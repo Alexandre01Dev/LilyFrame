@@ -12,6 +12,11 @@ use crate::style::Style;
 /// its pattern is then widened so that this many cover what is drawn.
 pub const MAX_DASHES_PER_SIDE: i64 = 8192;
 
+/// The dashes and dots a frame draws in all (security audit N2 of the hosts at ABI 41/43: each side within its cap, 1,000
+/// far outlines under a rotation still drew 32.8 million, 4,800 outlines 1e-30 px wide 157 million): past them, a side
+/// is drawn as one solid band where it shows. What is left is the frame's `DrawList::dash_budget`.
+pub const DASHES_PER_FRAME: u32 = 1 << 18;
+
 /// A border of `sides` on the border box `rect`, widths top, right, bottom, left; sides meet on the corners' diagonals.
 /// Dashes and dots are drawn where they reach `view` (the window and its margin, in the list's coordinates), all of
 /// them when it is None (inside a transformation), at most [`MAX_DASHES_PER_SIDE`] a side.
@@ -103,11 +108,16 @@ fn rows(
 
 /// Chromium's dashes (3 widths long, a gap of 2; 2 and 1 from 3 px) or dots, spread to start and end on a whole one.
 /// Those that reach `view` drawn (all with None), each where it is in the whole pattern; at most
-/// [`MAX_DASHES_PER_SIDE`], past which the pattern is stretched over the part drawn.
+/// [`MAX_DASHES_PER_SIDE`], past which the pattern is stretched over the part drawn; past the frame's budget, one solid
+/// band. Spaced as if a pixel wide at least, whatever width a bundle gives (as Blink rounds a line width up to a pixel).
 fn dashes(list: &mut DrawList, band: Rect, horizontal: bool, width: f32, dotted: bool, color: u32, view: Option<Rect>) {
+    if !(width > 0.0 && width.is_finite()) {
+        return;
+    }
     let length = if horizontal { band.w } else { band.h };
-    let dash = if dotted { width } else { width * if width >= 3.0 { 2.0 } else { 3.0 } };
-    let gap = if dotted { width } else { width * if width >= 3.0 { 1.0 } else { 2.0 } };
+    let unit = width.max(1.0);
+    let dash = if dotted { unit } else { unit * if unit >= 3.0 { 2.0 } else { 3.0 } };
+    let gap = if dotted { unit } else { unit * if unit >= 3.0 { 1.0 } else { 2.0 } };
     let fewer = ((length + gap) / (dash + gap)).floor() as i32;
     let gap_of = |n: i32| if n > 1 { (length - n as f32 * dash) / (n - 1) as f32 } else { length };
     let best = if fewer < 1 {
@@ -139,6 +149,18 @@ fn dashes(list: &mut DrawList, band: Rect, horizontal: bool, width: f32, dotted:
     if n <= 0 {
         return;
     }
+    // Past the frame's budget: the part of the side to draw as one band.
+    let drawn = n.min(MAX_DASHES_PER_SIDE);
+    if drawn > list.dash_budget as i64 {
+        let from = (first as f64 * step as f64).max(0.0) as f32;
+        let to = ((last as f64 * step as f64 + dash as f64) as f32).min(length);
+        if to > from {
+            let piece = if horizontal { Rect::new(band.x + from, band.y, to - from, band.h) } else { Rect::new(band.x, band.y + from, band.w, to - from) };
+            list.rect(piece, color, 0.0, None);
+        }
+        return;
+    }
+    list.dash_budget -= drawn as u32;
     // Too many still (a transformed side, drawn whole): MAX_DASHES_PER_SIDE of them, longer and further apart.
     let widen = (n > MAX_DASHES_PER_SIDE).then(|| n as f64 / MAX_DASHES_PER_SIDE as f64);
     for j in 0..n.min(MAX_DASHES_PER_SIDE) {
@@ -336,6 +358,26 @@ mod tests {
         }
         // A width no float can space them by: nothing, no panic.
         assert!(dots(None, Rect::new(0.0, 0.0, 100.0, 1.0), true, f32::NAN, true).is_empty());
+        // Narrower than a pixel (a bundle's 1e-30 px): spaced as a pixel wide, 51 on a 100 px side, not 5e31.
+        assert_eq!(dots(None, Rect::new(0.0, 0.0, 100.0, 1e-30), true, 1e-30, true).len(), 51);
+    }
+
+    #[test]
+    fn past_the_frames_budget_a_side_is_one_band() {
+        // Security audit N2: the cap of a side does not bound a frame; its budget does.
+        let band = Rect::new(0.0, 0.0, 1000.0, 1.0);
+        let per_side = dots(None, band, true, 1.0, true).len();
+        let mut list = DrawList::new();
+        for _ in 0..600 {
+            dashes(&mut list, band, true, 1.0, true, 0x0000FFFF, None);
+        }
+        // As many sides as the budget holds, dotted; each after them one band.
+        let bands = list.items.iter().filter(|i| i.rect == band).count();
+        assert_eq!(bands, 600 - DASHES_PER_FRAME as usize / per_side);
+        assert!(list.items.len() <= DASHES_PER_FRAME as usize + 600, "{}", list.items.len());
+        // The next frame has its budget again.
+        list.clear();
+        assert_eq!(list.dash_budget, DASHES_PER_FRAME);
         assert!(dots(None, Rect::new(0.0, 0.0, f32::INFINITY, 1.0), true, 1.0, false).len() as i64 <= MAX_DASHES_PER_SIDE);
     }
 

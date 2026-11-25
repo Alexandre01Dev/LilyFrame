@@ -3358,6 +3358,8 @@ impl View {
             return;
         }
         let (offset, width) = (outline.offset.clamp(-MAX_COORDINATE, MAX_COORDINATE), outline.width.min(MAX_COORDINATE));
+        // Narrower than a pixel, a pixel (Blink's ClampLineWidth, as the compilers round it; a bundle could say 1e-30).
+        let width = if width > 0.0 && width < 1.0 { 1.0 } else { width };
         let outside = (offset + width) as f32;
         let mut ring = Rect::new(border_box.x - outside, border_box.y - outside, border_box.w + 2.0 * outside, border_box.h + 2.0 * outside);
         // A ring of no size, or one a huge offset or width puts out of any float: nothing to draw.

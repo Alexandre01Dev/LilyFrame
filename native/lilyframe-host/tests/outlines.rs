@@ -166,3 +166,35 @@ fn a_dotted_border_on_a_box_taller_than_the_window_draws_what_shows() {
     assert!(top.len() >= 100 && top.iter().all(|x| x.fract() == 0.0), "{top:?}");
     assert!(took.as_millis() < 500, "{took:?}");
 }
+
+#[test]
+fn an_outline_far_out_draws_what_reaches_the_window() {
+    // Security audit F3: drawn whole (without the window), a dotted outline offset by 1e6 px is 4 x 8,192 dots, under any
+    // bound of a frame; drawn where it shows, none of them. The near one's 200 or so always.
+    let page = r#"<!doctype html><html><body style="margin: 50px">
+<div style="outline: 1px dotted rgb(0, 0, 255); outline-offset: 1000000px; width: 100px; height: 50px"></div>
+<div style="outline: 1px dotted rgb(0, 0, 255); outline-offset: 10px; width: 100px; height: 50px; margin-top: 40px"></div>
+</body></html>"#;
+    let Some(mut view) = open(page, "far-view") else { return };
+    let list = draw(&mut view);
+    let blue = indices(&list, BLUE).len();
+    assert!((100..1_000).contains(&blue), "{blue}");
+}
+
+#[test]
+fn a_frame_of_many_outlines_draws_a_bounded_number_of_dashes() {
+    // Security audit N2: 4,800 outlines 1e-30 px wide drew 157 million dots a frame (12 to 14 s), 1,000 far ones under a
+    // rotation 32.8 million (2 s). A width under a pixel is a pixel; a frame draws at most DASHES_PER_FRAME dashes.
+    let thin: String = (0..5000).map(|_| r#"<div style="display: inline-block; width: 10px; height: 10px; margin: 2px; outline: 1e-30px dotted rgb(0, 0, 255)"></div>"#).collect();
+    let far: String = (0..1000).map(|_| r#"<div style="width: 10px; height: 10px; outline: 1px dotted rgb(0, 0, 255); outline-offset: 1000000000px"></div>"#).collect();
+    for (label, body) in [("thin", thin), ("far, rotated", format!(r#"<div style="transform: rotate(1deg)">{far}</div>"#))] {
+        let page = format!(r#"<!doctype html><html><body style="margin: 0">{body}</body></html>"#);
+        let Some(mut view) = open(&page, "many-outlines") else { return };
+        let started = std::time::Instant::now();
+        let list = draw(&mut view);
+        let took = started.elapsed();
+        eprintln!("{label}: {} rectangles, {took:?}", list.items.len());
+        assert!(list.items.len() < 500_000, "{label}: {}", list.items.len());
+        assert!(took.as_millis() < 2_000, "{label}: {took:?}");
+    }
+}
