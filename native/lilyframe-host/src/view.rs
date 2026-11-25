@@ -86,6 +86,12 @@ pub trait Host: Textures {
     fn blurs_layers(&self) -> bool {
         false
     }
+    /// Whether the renderer draws `ItemKind::Shape` (the engine's UI shader mode 11: `engine_ui_shader_modes` 12 or
+    /// more): rounded rectangles and borders are then one item each, their corners analytic (CSS border-radius, any four
+    /// radii); without it, decomposed into the items it has. None by default.
+    fn round_shapes(&self) -> bool {
+        false
+    }
     /// An image of the page (an address, or `address|WxH` for an SVG drawn at that size), uploaded; with `rounded`
     /// (shown width, height, corner radius) its corners cut round; `shown` is the size it is drawn at in physical pixels
     /// (a host may upload it no larger). Its width and height are always its natural ones. `None` when it is not there.
@@ -1942,6 +1948,7 @@ impl View {
 
     pub fn frame(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, pixel_scale: f32) -> Result<(), CoreError> {
         self.bounds = bounds;
+        list.round_shapes = host.round_shapes();
         // Magnified by a pinch: the part shown kept within a window that may have been resized since.
         self.pinch.fit(self.window_size());
         self.rasters_pending = false;
@@ -2785,7 +2792,10 @@ impl View {
                     c.radii
                 };
                 if radii != [0.0; 4] {
-                    crate::rounded::rounded_border(list, rect, [top, right, bottom, left], radii, sides, scale);
+                    // Solid sides: shapes, one a colour, where the renderer draws them; other lines rasterized.
+                    if !border_shapes(list, rect, [top, right, bottom, left], radii, sides) {
+                        crate::rounded::rounded_border(list, rect, [top, right, bottom, left], radii, sides, scale);
+                    }
                 } else {
                     paint::border_sides(list, rect, [top, right, bottom, left], sides, view);
                 }
@@ -2801,7 +2811,9 @@ impl View {
         // borders of different colours are.
         if radii.iter().any(|&r| r > 0.0) {
             let side = crate::page::BorderSide { line: crate::page::BorderLine::Solid, rgba: c.rgba, inner_rgba: c.rgba };
-            crate::rounded::rounded_border(list, rect, [top, right, bottom, left], radii, &[side; 4], scale);
+            if !border_shapes(list, rect, [top, right, bottom, left], radii, &[side; 4]) {
+                crate::rounded::rounded_border(list, rect, [top, right, bottom, left], radii, &[side; 4], scale);
+            }
             return;
         }
         if top > 0.0 {
@@ -4137,6 +4149,31 @@ fn skipping_ink(into: &mut Vec<Rect>, x: f32, width: f32, y: f32, thickness: f32
     if end > x {
         into.push(Rect::new(x, y, end - x, thickness));
     }
+}
+
+/// A border around rounded corners as shapes (`ItemKind::Shape`), where the renderer draws them and its sides are all
+/// solid: one shape a colour, drawing the sides of that colour (all of them when they share one), each corner split
+/// between its two sides as Chromium splits it. `widths` top, right, bottom, left, as `sides`. False when it cannot be
+/// (another line style, or no shapes): the caller rasterizes it.
+fn border_shapes(list: &mut DrawList, rect: Rect, widths: [f32; 4], radii: Corners, sides: &crate::page::BorderSides) -> bool {
+    use crate::page::BorderLine;
+    if !list.round_shapes || (0..4).any(|i| widths[i] > 0.0 && sides[i].line != BorderLine::Solid) {
+        return false;
+    }
+    let r = crate::draw::fit_corners(radii, rect.w, rect.h);
+    let shape = crate::draw::Shape { rx: r, ry: r, widths };
+    let present = (0..4).filter(|&i| widths[i] > 0.0).fold(0u32, |m, i| m | 1 << i);
+    let mut done = 0u32;
+    for i in 0..4 {
+        if widths[i] <= 0.0 || done & (1 << i) != 0 {
+            continue;
+        }
+        let rgba = sides[i].rgba;
+        let mask = (0..4).filter(|&j| widths[j] > 0.0 && sides[j].rgba == rgba).fold(0u32, |m, j| m | 1 << j);
+        done |= mask;
+        list.shape(rect, rgba, shape, if mask == present { 0 } else { mask });
+    }
+    true
 }
 
 /// Pops the clip pushed last (a rounded one's mask closed with it: `DrawList::pop_rounded_clip`).

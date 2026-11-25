@@ -65,6 +65,21 @@ pub enum ItemKind {
     /// (`DrawList::filters`[texture - 1]), drawn back within `rect` (its corners rounded: `radius` at the top,
     /// `bottom_radius` at the bottom) at its alpha (in `thickness`). Not a quad.
     Backdrop = 7,
+    /// A rectangle whose four corners are ellipses of their own, filled, or the ring of a border whose four sides have
+    /// widths of their own (UI shader mode 11): its radii and widths in `DrawList::shapes`[texture - 1]; `thickness`
+    /// the sides it draws when not 0 (1 top, 2 right, 4 bottom, 8 left: one colour of a border of several). Only in a
+    /// list whose renderer draws them (`DrawList::round_shapes`).
+    Shape = 8,
+}
+
+/// A shape's corners and sides (`ItemKind::Shape`): each corner's horizontal and vertical radius (top-left, top-right,
+/// bottom-right, bottom-left) and each side's width (top, right, bottom, left; all zero: filled).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[repr(C)]
+pub struct Shape {
+    pub rx: Corners,
+    pub ry: Corners,
+    pub widths: [f32; 4],
 }
 
 impl ItemKind {
@@ -143,6 +158,12 @@ pub struct DrawList {
     pub blur_budget: u64,
     /// The shadows' stand-ins this frame may still make (`shadow::STAND_INS_PER_FRAME` when cleared).
     pub stand_ins: u32,
+    /// What `ItemKind::Shape` items draw, by their `texture` - 1.
+    pub shapes: Vec<Shape>,
+    /// Whether the renderer draws `ItemKind::Shape` (the engine's UI shader mode 11): rounded rectangles and rings are
+    /// then one item each, whatever their corners; without it, decomposed as before. Kept when the list is cleared (the
+    /// view sets it from its host each frame).
+    pub round_shapes: bool,
 }
 
 /// The most rounded clips' masks a frame opens (each two layers, each a render target of the renderer's): past them,
@@ -191,6 +212,8 @@ impl DrawList {
             masks_made: 0,
             blur_budget: crate::shadow::BLUR_WORK_PER_FRAME,
             stand_ins: crate::shadow::STAND_INS_PER_FRAME,
+            shapes: Vec::new(),
+            round_shapes: false,
         }
     }
 
@@ -218,6 +241,7 @@ impl DrawList {
         self.masks_made = 0;
         self.blur_budget = crate::shadow::BLUR_WORK_PER_FRAME;
         self.stand_ins = crate::shadow::STAND_INS_PER_FRAME;
+        self.shapes.clear();
     }
 
     /// Whether what is drawn now is inside a layer pushed with a filter, an empty one included (CSS's filter, any function):
@@ -536,6 +560,12 @@ impl DrawList {
     /// drawn twice (a translucent colour stays even) and no seam shows (the scissor cuts on whole pixels). Inside a
     /// matrix (where a clip is the bounds of its turned rectangle) its top-left and bottom-left radii, as before.
     pub fn rect_corners(&mut self, rect: Rect, rgba: u32, radii: Corners, scale: f32) {
+        // One shape where the renderer draws them (its corners analytic, turned or not).
+        if self.round_shapes && !(radii[0] == radii[1] && radii[3] == radii[2]) && !rect.is_empty() && rgba & 0xFF != 0 {
+            let r = fit_corners(radii, rect.w, rect.h);
+            self.shape(rect, rgba, Shape { rx: r, ry: r, widths: [0.0; 4] }, 0);
+            return;
+        }
         if (radii[0] == radii[1] && radii[3] == radii[2]) || self.has_matrix() || rect.is_empty() || rgba & 0xFF == 0 {
             self.rect(rect, rgba, radii[0], Some(radii[3]));
             return;
@@ -570,12 +600,33 @@ impl DrawList {
         }
     }
 
+    /// A shape (`ItemKind::Shape`): `rect` its border box, its corners' radii fitted to its sides already, its widths
+    /// (none: filled), `sides` the ones it draws (0: all; 1 top, 2 right, 4 bottom, 8 left). Only where `round_shapes`.
+    pub fn shape(&mut self, rect: Rect, rgba: u32, shape: Shape, sides: u32) {
+        let clean = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+        let shape = Shape { rx: shape.rx.map(clean), ry: shape.ry.map(clean), widths: shape.widths.map(clean) };
+        if !self.round_shapes || !(rect.w.is_finite() && rect.h.is_finite() && rect.x.is_finite() && rect.y.is_finite()) {
+            return;
+        }
+        let index = self.shapes.len() as u32 + 1;
+        if let Some(item) = self.push(ItemKind::Shape, rect, rgba) {
+            item.texture = index;
+            item.thickness = (sides & 0xF) as f32;
+            self.shapes.push(shape);
+        }
+    }
+
     /// A ring `thickness` wide inside `rect`, each corner rounded by its own radius (top-left, top-right, bottom-right,
     /// bottom-left; its inside by the radius less the thickness): `ring` when they are all alike, else each rounded corner a
     /// ring's corner through a clip of its own and the sides plain between them (`rect_corners`). Inside a matrix, or
     /// where the corners' squares would meet, its top-left radius all round, as before.
     pub fn ring_corners(&mut self, rect: Rect, rgba: u32, thickness: f32, radii: Corners, scale: f32) {
         if thickness <= 0.0 {
+            return;
+        }
+        if self.round_shapes && !radii.iter().all(|&r| r == radii[0]) && !rect.is_empty() && rgba & 0xFF != 0 {
+            let r = fit_corners(radii, rect.w, rect.h);
+            self.shape(rect, rgba, Shape { rx: r, ry: r, widths: [thickness; 4] }, 0);
             return;
         }
         if radii.iter().all(|&r| r == radii[0]) || self.has_matrix() || rect.is_empty() || rgba & 0xFF == 0 {
@@ -1050,6 +1101,41 @@ mod tests {
         list.pop_rounded_clip(true);
         assert_eq!(marks(&list), "BdMIdEEIdEd");
         assert_eq!(DrawList::blend_of(&list.items[7]), 1);
+    }
+
+    #[test]
+    fn a_renderer_that_draws_shapes_gets_one_item_a_rounded_rectangle() {
+        let rect = Rect::new(10.0, 20.0, 120.0, 70.0);
+        let mut list = DrawList::new();
+        list.round_shapes = true;
+        // Corners of their own: one shape, its radii fitted to its sides; a ring the same, its widths the thickness.
+        list.rect_corners(rect, 0x3366_99FF, [0.0, 16.0, 16.0, 0.0], 1.0);
+        list.ring_corners(rect, 0x5555_55FF, 2.0, [500.0, 0.0, 0.0, 500.0], 1.0);
+        assert_eq!(list.items.len(), 2);
+        assert!(list.items.iter().all(|i| i.kind == ItemKind::Shape && i.clip == -1));
+        assert_eq!((list.items[0].texture, list.items[1].texture), (1, 2));
+        assert_eq!(list.shapes[0], Shape { rx: [0.0, 16.0, 16.0, 0.0], ry: [0.0, 16.0, 16.0, 0.0], widths: [0.0; 4] });
+        assert_eq!(list.shapes[1].rx, [35.0, 0.0, 0.0, 35.0], "fitted: 500 + 500 over 70");
+        assert_eq!(list.shapes[1].widths, [2.0; 4]);
+        // Turned: a shape all the same (its corners analytic in its own space).
+        list.push_matrix([0.9, 0.2, -0.2, 0.9, 5.0, 5.0]);
+        list.rect_corners(rect, 0xFF, [0.0, 8.0, 8.0, 0.0], 1.0);
+        list.pop_matrix();
+        assert_eq!(list.items[2].kind, ItemKind::Shape);
+        assert_eq!(list.items[2].matrix, 1);
+        // Corners alike two by two: the item it always was (the same pixels).
+        list.rect_corners(rect, 0xFF, [6.0, 6.0, 2.0, 2.0], 1.0);
+        assert_eq!(list.items[3].kind, ItemKind::Rect);
+        // A side mask, hostile numbers cleaned; nothing without shapes; the table cleared with the list, the switch kept.
+        list.shape(rect, 0xFF, Shape { rx: [f32::NAN, -1.0, f32::INFINITY, 4.0], ry: [1.0; 4], widths: [1.0; 4] }, 0x12);
+        assert_eq!(list.items[4].thickness, 2.0);
+        assert_eq!(list.shapes[3].rx, [0.0, 0.0, 0.0, 4.0]);
+        list.clear();
+        assert!(list.shapes.is_empty() && list.round_shapes);
+        list.round_shapes = false;
+        list.shape(rect, 0xFF, Shape::default(), 0);
+        list.rect_corners(rect, 0xFF, [0.0, 16.0, 16.0, 0.0], 1.0);
+        assert!(list.items.iter().all(|i| i.kind != ItemKind::Shape) && list.shapes.is_empty());
     }
 
     #[test]

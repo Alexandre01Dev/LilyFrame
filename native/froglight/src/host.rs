@@ -279,6 +279,13 @@ impl Host for EngineHost<'_> {
         Some((g, whole + g.bearing_x))
     }
 
+    fn round_shapes(&self) -> bool {
+        // The engine's UI shader draws a rectangle with corners of their own (mode 11: engine_ui_shader_modes 12 or more);
+        // FROG_UI_ROUND_SHAPES=0 keeps the decomposition.
+        std::env::var("FROG_UI_ROUND_SHAPES").as_deref() != Ok("0")
+            && self.e.optional.engine_ui_shader_modes.is_some_and(|modes| unsafe { modes() } >= 12)
+    }
+
     fn blurs_layers(&self) -> bool {
         // The engine's UI shader blurs (mode 8: engine_ui_shader_modes 9 or more), as the renderer decides it.
         std::env::var("FROG_UI_FILTER_COMPOSITE").as_deref() != Ok("0")

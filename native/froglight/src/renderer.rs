@@ -9,7 +9,7 @@
 //! premultiplied at its alpha (blend mode 4); when none overlaps another its alpha is folded into its items (the same
 //! picture); an empty or invisible one is not drawn. Without render targets every layer folds.
 
-use lilyframe_host::draw::{ColorMatrix, DrawList, FilterOpKind, Item, ItemKind, NodeFilter, Rect};
+use lilyframe_host::draw::{ColorMatrix, DrawList, FilterOpKind, Item, ItemKind, NodeFilter, Rect, Shape};
 
 use crate::engine::{Engine, VertexAttribute, c};
 
@@ -903,7 +903,8 @@ impl Renderer {
             } else {
                 item
             };
-            let needs_texture = item.texture != 0;
+            // (A shape's `texture` names its corners in the list's shapes, not a texture.)
+            let needs_texture = item.texture != 0 && item.kind != ItemKind::Shape;
             let texture_break = needs_texture && texture != 0 && item.texture != texture;
             let clip_break = item.clip != clip && clip != i32::MIN;
             // Drawn through another matrix: another projection, another run.
@@ -920,6 +921,16 @@ impl Renderer {
                 texture = item.texture;
             }
             matrix = item.matrix;
+            if item.kind == ItemKind::Shape {
+                // A rectangle with corners of its own (UI shader mode 11): one instance, its radii and widths from the
+                // list's shapes.
+                if let Some(shape) = (item.texture as usize).checked_sub(1).and_then(|s| list.shapes.get(s)) {
+                    write_shape(&mut self.vertices, item, shape, scale);
+                    cursor += 1;
+                    run += 1;
+                }
+                continue;
+            }
             if feathers(item) {
                 // Its edges cross pixels at an angle: the outer ring fades over one device pixel (half a pixel each side of
                 // the edge, in the quad's own space: the matrix's scale taken out), as a browser antialiases them.
@@ -1593,6 +1604,7 @@ fn write_quad(v: &mut Vec<f32>, item: &Item, scale: f32, table: u32) {
         ItemKind::Glyph => 1.0,
         ItemKind::Rect => 2.0,
         ItemKind::Ring => 3.0,
+        ItemKind::Shape => 11.0,
         ItemKind::LayerBegin | ItemKind::LayerEnd | ItemKind::LayerMask | ItemKind::Backdrop => 0.0,
     };
     let sdf = mode >= 2.0;
@@ -1620,6 +1632,30 @@ fn write_quad(v: &mut Vec<f32>, item: &Item, scale: f32, table: u32) {
     v.extend_from_slice(&[
         x0, y0, x1, y1, u0, v0, u1, v1, lo, hi, lo, hi, lo, hi, lo, hi, half_w, half_h, radius, mode, thickness, misc_y,
         -cx, -cy, tl, th, tl, th, tl, th, tl, th,
+    ]);
+}
+
+/// A shape (UI shader mode 11, ui_instanced.vert): one instance, its coordinates from its centre as a rectangle's (mode
+/// 2), its sides' widths in misc (top, right, bottom, left), its corners' horizontal radii in the first halo slots and
+/// their vertical ones in the second (top-left, top-right, bottom-right, bottom-left; raw floats), the sides it draws in
+/// the radius slot. All in device pixels.
+fn write_shape(v: &mut Vec<f32>, item: &Item, shape: &Shape, scale: f32) {
+    let (mut x0, mut y0) = (item.rect.x * scale, item.rect.y * scale);
+    let (mut x1, mut y1) = ((item.rect.x + item.rect.w) * scale, (item.rect.y + item.rect.h) * scale);
+    let (half_w, half_h) = ((x1 - x0) * 0.5, (y1 - y0) * 0.5);
+    let (mut u0, mut v0, mut u1, mut v1) = (-half_w, -half_h, half_w, half_h);
+    // Turned by a matrix: its edges' antialiasing reaches past the quad, which grows by a margin (as write_quad's).
+    if item.matrix != 0 {
+        let m = 1.5 * scale;
+        (x0, y0, x1, y1) = (x0 - m, y0 - m, x1 + m, y1 + m);
+        (u0, v0, u1, v1) = (u0 - m, v0 - m, u1 + m, v1 + m);
+    }
+    let (lo, hi) = packed(item.rgba);
+    let s = |a: [f32; 4]| a.map(|r| r * scale);
+    let (rx, ry, w) = (s(shape.rx), s(shape.ry), s(shape.widths));
+    v.extend_from_slice(&[
+        x0, y0, x1, y1, u0, v0, u1, v1, lo, hi, lo, hi, lo, hi, lo, hi, half_w, half_h, item.thickness, 11.0, w[0], w[1], w[2],
+        w[3], rx[0], rx[1], rx[2], rx[3], ry[0], ry[1], ry[2], ry[3],
     ]);
 }
 

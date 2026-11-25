@@ -9,6 +9,41 @@ use lilyframe_host::view::{Glyph, Host, ImageTexture, View};
 
 struct FakeHost;
 
+/// A host whose renderer draws shapes (the engine's UI shader mode 11).
+struct ShapesHost;
+
+impl Textures for ShapesHost {
+    fn texture(&mut self, _: &str, _: u32, _: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
+        make();
+        1
+    }
+}
+
+impl Host for ShapesHost {
+    fn glyph(&mut self, a: &str, b: f32, c: u32) -> Option<Glyph> {
+        FakeHost.glyph(a, b, c)
+    }
+    fn round_shapes(&self) -> bool {
+        true
+    }
+    fn image(&mut self, _: &str, _: Option<(f32, f32, f32)>, _: (f32, f32)) -> Option<ImageTexture> {
+        None
+    }
+    fn image_size(&self, _: &str) -> Option<(u32, u32)> {
+        None
+    }
+    fn has_image(&self, _: &str) -> bool {
+        false
+    }
+    fn is_svg(&self, _: &str) -> bool {
+        false
+    }
+    fn clipboard_set(&mut self, _: &str) {}
+    fn clipboard_get(&mut self) -> Option<String> {
+        None
+    }
+}
+
 impl Textures for FakeHost {
     fn texture(&mut self, _: &str, _: u32, _: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
         make();
@@ -44,14 +79,61 @@ fn fonts() -> bool {
 
 /// The page's first frame at 680 by 230.
 fn draw(name: &str, page: &str) -> DrawList {
+    draw_with(name, page, &mut FakeHost)
+}
+
+fn draw_with(name: &str, page: &str, host: &mut dyn Host) -> DrawList {
     let dir = std::env::temp_dir().join(format!("lilyframe-host-corners-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("index.html"), page).unwrap();
     let mut view: View = lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 680.0, 230.0, None).unwrap().view;
     let mut list = DrawList::new();
-    view.frame(&mut FakeHost, &mut list, Rect::new(0.0, 0.0, 680.0, 230.0), 1.0).expect("a frame");
+    view.frame(host, &mut list, Rect::new(0.0, 0.0, 680.0, 230.0), 1.0).expect("a frame");
     let _ = std::fs::remove_dir_all(&dir);
     list
+}
+
+#[test]
+fn a_renderer_that_draws_shapes_gets_each_rounded_box_as_one() {
+    if !fonts() {
+        return;
+    }
+    let list = draw_with(
+        "shapes",
+        r#"<!doctype html><style>body{margin:0;background:#fff}.b{position:absolute;top:10px;width:120px;height:70px;box-sizing:border-box}</style>
+<div class="b" style="left:10px;border:2px solid #555;border-radius:0 16px 16px 0"></div>
+<div class="b" style="left:140px;border:0;background:#93c5fd;border-radius:0 16px 16px 0"></div>
+<div class="b" style="left:270px;border-style:solid;border-width:2px 10px 18px 4px;border-color:#555;border-radius:24px 6px 40px 12px"></div>
+<div class="b" style="left:400px;border:8px solid;border-color:#e11d48 #3b82f6 #e11d48 #3b82f6;border-radius:30px"></div>
+<div class="b" style="left:530px;border:6px dashed #555;border-radius:20px"></div>"#,
+        &mut ShapesHost,
+    );
+    let shapes: Vec<(&lilyframe_host::draw::Item, lilyframe_host::draw::Shape)> = list
+        .items
+        .iter()
+        .filter(|i| i.kind == ItemKind::Shape)
+        .map(|i| (i, list.shapes[i.texture as usize - 1]))
+        .collect();
+    let at = |x: f32| shapes.iter().filter(move |(i, _)| (i.rect.x - x).abs() < 0.5).collect::<Vec<_>>();
+    // The ring on the right only, one shape, nothing clipped.
+    let ring = at(10.0);
+    assert_eq!(ring.len(), 1);
+    assert_eq!((ring[0].1.rx, ring[0].1.widths, ring[0].0.thickness), ([0.0, 16.0, 16.0, 0.0], [2.0; 4], 0.0));
+    // The background: one shape, filled.
+    let fill = at(140.0);
+    assert_eq!((fill.len(), fill[0].1.widths, fill[0].0.rgba), (1, [0.0; 4], 0x93C5_FDFF));
+    // Widths of their own (top, right, bottom, left) and corners of their own: one shape.
+    let widths = at(270.0);
+    assert_eq!((widths.len(), widths[0].1.widths, widths[0].1.rx), (1, [2.0, 10.0, 18.0, 4.0], [24.0, 6.0, 40.0, 12.0]));
+    // Two colours: a shape each, its sides (red top and bottom: 1 | 4; blue right and left: 2 | 8).
+    let colours = at(400.0);
+    let mut masks: Vec<(u32, u32)> = colours.iter().map(|(i, _)| (i.rgba, i.thickness as u32)).collect();
+    masks.sort();
+    assert_eq!(masks, vec![(0x3B82_F6FF, 2 | 8), (0xE11D_48FF, 1 | 4)]);
+    // Dashes: not a shape (rasterized, as before).
+    assert!(at(530.0).is_empty());
+    // No corner pieces through clips for the shaped boxes (the dashed one, rasterized, has its own).
+    assert!(list.items.iter().filter(|i| i.rect.x < 520.0).all(|i| i.clip < 0 || i.kind != ItemKind::Rect || i.rgba != 0x5555_55FF), "no corner pieces");
 }
 
 /// Whether an item covers a point's pixel as the UI shader draws it (its top corners rounded by `radius`, its bottom ones
