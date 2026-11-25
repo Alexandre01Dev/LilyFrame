@@ -1292,7 +1292,7 @@ fn crypto_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mu
     }
     let list: Vec<&[u8]> = owned.iter().map(|b| &b[..]).collect();
     let owner = world(scope) as *mut World as usize;
-    let (status, out) = crate::crypto::run(owner, &list);
+    let (status, out) = crate::crypto::run(crate::crypto::world_id(owner), &list);
     if status != 0 {
         rv.set(utf8(scope, &out[0].0).into());
         return;
@@ -1618,6 +1618,11 @@ pub unsafe fn lilyjs_run_bytecode(_js: *mut Lfjs, _data: *const u8, _length: usi
 /// The scripts and modules compiled from their code cache (V8's counterpart of QuickJS's bytecode run).
 pub unsafe fn lilyjs_bytecode_hits(js: *mut Lfjs) -> u32 {
     unsafe { (*(js as *mut World)).cache_hits }
+}
+
+/// The user pointer given to lilyjs_new (the bridge's World), as lilyjs.c's.
+pub unsafe fn lilyjs_user(js: *mut Lfjs) -> *mut c_void {
+    if js.is_null() { std::ptr::null_mut() } else { unsafe { (*(js as *mut World)).user } }
 }
 
 pub unsafe fn lilyjs_set_dom_bytecode(_js: *mut Lfjs, _data: *const u8, _length: usize) {}

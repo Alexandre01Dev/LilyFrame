@@ -151,6 +151,11 @@ void *lilyjs_dom(lilyjs *js)
     return js->dom;
 }
 
+LILYJS_API void *lilyjs_user(lilyjs *js)
+{
+    return js ? js->user : NULL;
+}
+
 LILYJS_API void lilyjs_install_dom(lilyjs *js, void *dom)
 {
     js->dom = dom;

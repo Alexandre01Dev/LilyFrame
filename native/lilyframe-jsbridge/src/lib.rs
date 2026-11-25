@@ -90,6 +90,7 @@ unsafe extern "C" {
     fn lilyjs_add_bytecode_file(js: *mut Lfjs, path: *const c_char) -> c_int;
     fn lilyjs_run_bytecode(js: *mut Lfjs, data: *const u8, length: usize) -> c_int;
     fn lilyjs_bytecode_hits(js: *mut Lfjs) -> u32;
+    fn lilyjs_user(js: *mut Lfjs) -> *mut c_void;
     fn lilyjs_set_dom_bytecode(js: *mut Lfjs, data: *const u8, length: usize);
     fn lilyjs_install_dom(js: *mut Lfjs, dom: *mut c_void);
     fn lilyjs_dom(js: *mut Lfjs) -> *mut c_void;
@@ -182,8 +183,7 @@ pub unsafe extern "C" fn lfjs_new(host: LfjsHost, user: *mut c_void, memory_limi
             status = lilyjs_eval(js, DOM_SOURCE.as_ptr().cast(), DOM_SOURCE.len() - 1, name.as_ptr(), 0);
         }
         if status != LFJS_OK {
-            lilyjs_free(js);
-            world::World::free(js);
+            lfjs_free(js);
             return std::ptr::null_mut();
         }
         js
@@ -211,14 +211,16 @@ fn pump_options() -> Option<&'static std::ffi::CStr> {
 /// `js` comes from `lfjs_new` and is not used again.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfjs_free(js: *mut Lfjs) {
-    // Its Web Crypto keys wiped and its world's state out of the registry first: a world made on another thread meanwhile
-    // could get this address. The state itself is dropped after the engine's world, whose last calls may still use it.
-    crypto::release_world(js as usize);
+    // What the bridge keeps for the world is keyed by its id, never reused, and let go before the engine's world: a
+    // world made on another thread meanwhile may get this address, never this one's grants, keys or jobs (the
+    // integration's F3-e). The World itself goes last: the engine's host calls, while its world goes, still reach it.
     let world = world::World::take(js);
-    unsafe { lilyjs_free(js) };
-    if let Some(w) = world {
-        world::World::drop_taken(w);
+    if let Some(w) = unsafe { world.as_ref() } {
+        // Its Web Crypto keys wiped, its jobs dropped.
+        crypto::release_world(w.id as usize);
     }
+    unsafe { lilyjs_free(js) };
+    world::World::release(world);
 }
 
 /// What the host grants the world's scripts beyond the DOM (caps.rs: the network now; storage, crypto, the GPU, audio
