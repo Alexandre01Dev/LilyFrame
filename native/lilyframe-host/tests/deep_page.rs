@@ -1,5 +1,6 @@
 //! A page deeper than the core takes (`LF_UI_MAX_DEPTH`, 128 levels), opened from its folder as FrogLight's `--site`
-//! opens it: refused with an error (no panic); one within the limit opens and draws. On a stack as large as FrogLight's
+//! opens it: no panic, whether the core refuses it or (lily/depth-bounds) the compiler flattens it to the core's depth;
+//! one within the limit opens and draws. A box the core refuses (3e9 px wide: its GeometryLimit) is an error, no panic. On a stack as large as FrogLight's
 //! main thread has (64 MB, froglight's build.rs): the compiler on main still recurses a frame or more an element (it
 //! overflows 1 MB from some 80 levels; lily/depth-bounds bounds it).
 
@@ -43,7 +44,7 @@ fn nested(levels: usize) -> String {
 }
 
 #[test]
-fn a_page_deeper_than_the_core_takes_is_refused_without_a_panic() {
+fn a_page_deeper_than_the_core_takes_or_a_box_it_refuses_panics_nothing() {
     std::thread::Builder::new().stack_size(64 << 20).spawn(deep_page).unwrap().join().unwrap();
 }
 
@@ -56,6 +57,7 @@ fn deep_page() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("deep.html"), nested(200)).unwrap();
     std::fs::write(dir.join("shallow.html"), nested(100)).unwrap();
+    std::fs::write(dir.join("wide.html"), "<!doctype html><html><body><div style='width: 3000000000px'>wide</div></body></html>").unwrap();
     let folder = dir.to_string_lossy().into_owned();
     let draw = |page: &str| -> Result<(), String> {
         let mut opened = lilyframe_host::open_site(&folder, page, 400.0, 300.0, None)?;
@@ -66,7 +68,11 @@ fn deep_page() {
         Ok(())
     };
     assert_eq!(draw("shallow.html"), Ok(()), "within the core's depth: it opens and draws");
+    // Past the core's depth: refused (main) or flattened and drawn (lily/depth-bounds): either way, nothing panics.
     let deep = std::panic::catch_unwind(|| draw("deep.html"));
-    assert!(matches!(deep, Ok(Err(_))), "past it: an error, no panic ({deep:?})");
+    assert!(deep.is_ok(), "past the core's depth: a panic");
+    // A box the core refuses: an error, no panic.
+    let wide = std::panic::catch_unwind(|| draw("wide.html"));
+    assert!(matches!(wide, Ok(Err(_))), "a box past the core's geometry: an error, no panic ({wide:?})");
     let _ = std::fs::remove_dir_all(&dir);
 }
