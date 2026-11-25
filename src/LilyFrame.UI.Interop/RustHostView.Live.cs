@@ -33,6 +33,8 @@ public sealed unsafe partial class RustHostView
     /// <paramref name="trustedAbsoluteJsBridgePath"/> (none: they do not run) with the capabilities
     /// <paramref name="capabilities"/> granted (the bridge's manifest lines, <c>capability &lt;name&gt; …</c>) and nothing
     /// else: no capability is inferred from the folder or a manifest in it.
+    /// The page is compiled on the calling thread, here and again as its scripts change it: call from a thread with a
+    /// large stack (<c>new Thread(start, 64 &lt;&lt; 20)</c>), as FrogLight's main thread has.
     /// </summary>
     /// <exception cref="InvalidOperationException">The page could not be opened (its status in the message:
     /// <see cref="LfhStatus.CapabilitiesRefused"/> for a declaration the library refuses).</exception>

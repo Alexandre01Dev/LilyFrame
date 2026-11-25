@@ -23,6 +23,10 @@
  * (a callback of the host's that calls it gets LFH_BUSY, and lfh_view_destroy then frees it when that call ends), and
  * after a panic caught in it only lfh_view_destroy is taken (LFH_POISONED). Pointers the library returns (items,
  * clips, matrices, filters) are valid until the view's next frame.
+ * A site's page is compiled on the calling thread (lfh_view_open_site, and again as its scripts change it, in
+ * lfh_view_frame and the input calls): call from a thread with a large stack, 64 MB as FrogLight's main thread (the
+ * compiler bounds its recursion; this is the safety net). The core refuses a tree deeper than 128 levels: the page
+ * then fails to open (LFH_OPEN_FAILED) or to lay out (LFH_CORE_FAILED), nothing panics.
  *
  * The parts. 1. The page (open, frame, draw list, input, scroll, scripts' requests): the shared host's.
  *            2. An app's window (lfh_view_app, lfh_view_title_regions, lfh_view_set_window): the window controls
