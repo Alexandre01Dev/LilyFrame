@@ -277,7 +277,7 @@ fn a_polluting_page_neither_reads_nor_forges_handles() {
     );
     assert_eq!(r, r#"{"toJSONSaw":0,"encryptsWithB":true,"madeIsAKey":true,"madeUsages":"encrypt","arrayAccessor":"true,encrypt,true","Astill":true,"random":true,"uuid":36}"#);
     // 5 (cont.): with register replaced, keys the page drops are still released.
-    #[cfg(not(feature = "v8"))]
+    #[cfg(not(any(feature = "v8", feature = "bellard")))]
     {
         w.run("await new Promise((r) => setTimeout(r, 1));");
         let before = stored_keys(w.owner());

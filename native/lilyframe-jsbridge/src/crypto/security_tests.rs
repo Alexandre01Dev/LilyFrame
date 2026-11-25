@@ -163,8 +163,9 @@ fn a_page_that_replaces_built_ins_sees_no_key_bytes_and_cannot_forge_a_key() {
 }
 
 /// A CryptoKey the page no longer reaches is released natively (FinalizationRegistry), its bytes wiped. QuickJS frees
-/// by reference count, so it is soon; V8's collector decides when (not checked there).
-#[cfg(not(feature = "v8"))]
+/// by reference count, so it is soon; V8 and Bellard's QuickJS (its cycle collector runs them) decide when (not checked
+/// there: the world's end wipes what is left).
+#[cfg(not(any(feature = "v8", feature = "bellard")))]
 #[test]
 fn a_key_the_page_drops_is_released_natively() {
     let w = World::at("https://example.com/", "");
