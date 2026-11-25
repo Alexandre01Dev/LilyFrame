@@ -884,7 +884,19 @@ fn flattening_hides_what_a_display_none_holds_and_refuses_what_it_would_unclip()
     assert_eq!(glyphs(open("display: none").unwrap()), 4);
     // A relative element its insets do not move is no containing block the flattening loses (as the anonymous boxes).
     assert_eq!(glyphs(open("position: relative").unwrap()), 10);
-    for style in ["overflow: hidden; height: 0", "opacity: 0", "filter: opacity(0)", "transform: translateX(-9999px)", "position: relative; left: -9999px"] {
+    // A margin that does not move it off screen is none the flattening loses either.
+    assert_eq!(glyphs(open("margin-left: 10px").unwrap()), 10);
+    for style in [
+        "overflow: hidden; height: 0",
+        "opacity: 0",
+        "filter: opacity(0)",
+        "transform: translateX(-9999px)",
+        "position: relative; left: -9999px",
+        // The audit's counter-check, M-2: a negative margin, floated or not, and a negative indent.
+        "margin-left: -9999px",
+        "float: left; margin-left: -9999px",
+        "text-indent: -9999px",
+    ] {
         let refused = open(style).err().unwrap_or_else(|| panic!("{style}: shown"));
         assert!(refused.contains("deeper than the core lays out"), "{style}: {refused}");
     }

@@ -708,11 +708,12 @@ pub fn core_refusal(tree: &Tree, root: NodeId) -> Option<String> {
 
 /// What `node` does to what it holds that a node flattened beside it would no longer get: its clip (overflow other than
 /// visible; paint containment is compiled as one), its group opacity, its filter, its transform, its positioning
-/// (absolute, fixed or sticky; relative when its insets move it: the compiler's anonymous boxes are relative with none).
-/// The C# LilyCoreTree.Lost.
+/// (absolute, fixed or sticky; relative when its insets move it: the compiler's anonymous boxes are relative with none),
+/// a negative margin (floated or not) or text-indent, which keep content off screen. The C# LilyCoreTree.Lost.
 pub fn lost_by_flattening(node: &crate::node::Node) -> Option<&'static str> {
-    use crate::ui::{UiEdgeLengths, UiOverflow, UiPosition};
+    use crate::ui::{UiEdgeLengths, UiLength, UiLengthUnit, UiOverflow, UiPosition};
     let s = &node.style;
+    let negative = |l: &UiLength| l.unit != UiLengthUnit::Auto && l.value < 0.0;
     if s.overflow != UiOverflow::Visible {
         Some("overflow clip")
     } else if node.group_opacity.is_some_and(|o| o < 1.0) {
@@ -725,6 +726,12 @@ pub fn lost_by_flattening(node: &crate::node::Node) -> Option<&'static str> {
         || (s.position == UiPosition::Relative && s.inset != UiEdgeLengths::Auto)
     {
         Some("position")
+    } else if [&s.margin.left, &s.margin.top, &s.margin.right, &s.margin.bottom].into_iter().any(negative) {
+        // A drawer kept off screen by a negative margin, floated or not (the audit's counter-check, M-2).
+        Some("negative margin")
+    } else if negative(&s.text_indent) {
+        // Its first line pushed off screen (M-2).
+        Some("negative text-indent")
     } else {
         None
     }
