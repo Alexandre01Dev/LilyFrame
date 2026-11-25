@@ -1155,6 +1155,36 @@ impl Cascade {
         !self.conditional().rules.is_empty()
     }
 
+    /// For each rule of `before`'s state index, its place in this cascade's (the same entry, shared through the seed,
+    /// or one alike: a sheet parsed again); None for a rule that is gone. An element's state rules found under
+    /// `before` stay true here for the rules that stayed: only a rule added can apply to it besides, and an element a
+    /// changed rule may match is restyled with the change, its state rules found again (`Compilation::restructure`).
+    pub fn state_places_from(&mut self, before: &mut Cascade) -> Vec<Option<usize>> {
+        let old: Vec<usize> = before.stateful().rules.clone();
+        self.stateful();
+        let new = &self.stateful.as_ref().unwrap().rules;
+        let mut by_pointer: HashMap<*const Entry, usize> = HashMap::with_capacity(new.len());
+        for (place, &i) in new.iter().enumerate() {
+            by_pointer.insert(Rc::as_ptr(&self.entries[i]), place);
+        }
+        let mut by_content: Option<HashMap<u64, usize>> = None;
+        old.iter()
+            .map(|&i| {
+                let entry = &before.entries[i];
+                by_pointer.get(&Rc::as_ptr(entry)).copied().or_else(|| {
+                    let contents = by_content.get_or_insert_with(|| {
+                        let mut m = HashMap::with_capacity(new.len());
+                        for (place, &j) in new.iter().enumerate() {
+                            m.entry(content_hash(&self.entries[j])).or_insert(place);
+                        }
+                        m
+                    });
+                    contents.get(&content_hash(entry)).copied()
+                })
+            })
+            .collect()
+    }
+
     /// The state rules that may apply to `element` in some state, in order.
     pub fn state_rules_for(&mut self, dom: &Dom, element: ElementId) -> Vec<usize> {
         self.stateful();
@@ -1903,12 +1933,22 @@ impl RuleIndex {
         }
         let mut found: Vec<usize> = Vec::new();
         let state = MatchState { any_state: true, ..selector::state() };
+        // The ancestor filter, as `Cascade::cascade` has it: a rule whose ancestors' types, ids or classes the element's
+        // ancestors lack is not tried (those keys name no state: `.a:hover .b` needs an `.a` above in any state).
+        let mut ancestors = None;
         selector::with_state(state, || {
             let mut try_bucket = |bucket: Option<&Vec<usize>>| {
                 if let Some(bucket) = bucket {
                     for &i in bucket {
+                        let entry = &entries[self.rules[i]];
+                        if !entry.ancestor_keys.is_empty() {
+                            let set = ancestors.get_or_insert_with(|| selector::ancestors_of(dom, element));
+                            if entry.ancestor_keys.iter().any(|(kind, name)| !set.contains(&(*kind, &**name))) {
+                                continue;
+                            }
+                        }
                         let mut why = None;
-                        if selector::matches(dom, &entries[self.rules[i]].selector, element, &mut why) != Match::No {
+                        if selector::matches(dom, &entry.selector, element, &mut why) != Match::No {
                             found.push(i);
                         }
                     }
