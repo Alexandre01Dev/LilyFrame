@@ -1057,6 +1057,98 @@ fn set_shadow(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: 
     unsafe { dom::lfdom_set_shadow(dom_of(scope), host, root) };
 }
 
+/// __dom.crypto(op, ...args), as dombind.c's: Web Crypto's native side for this world (src/crypto). A string argument
+/// gives its UTF-8, a typed array its bytes (copied, then wiped); the result is an array of ArrayBuffers ("uuid": of one
+/// string), or the "Name:message" string of the DOMException to throw. Nothing of the page runs meanwhile: only
+/// primitives are converted, the array is made with its elements.
+fn crypto_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let op = if args.length() > 0 && args.get(0).is_string() { args.get(0).to_rust_string_lossy(scope) } else { String::new() };
+    if op == "fill" {
+        crypto_fill(scope, &args, rv);
+        return;
+    }
+    let mut owned: Vec<crate::crypto::Secret> = Vec::new();
+    for i in 0..args.length().min(8) {
+        let v = args.get(i);
+        if v.is_undefined() || v.is_null() {
+            owned.push(crate::crypto::Secret::default());
+        } else if let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(v) {
+            let mut bytes = crate::crypto::Secret::zeroed(view.byte_length());
+            view.copy_contents(&mut bytes);
+            owned.push(bytes);
+        } else if v.is_string() || v.is_number() || v.is_boolean() {
+            match v.to_string(scope) {
+                Some(text) => owned.push(crate::crypto::Secret::new(text.to_rust_string_lossy(scope).into_bytes())),
+                None => return,
+            }
+        } else {
+            rv.set(utf8(scope, b"TypeError:crypto: an argument is neither a string nor a typed array").into());
+            return;
+        }
+    }
+    let list: Vec<&[u8]> = owned.iter().map(|b| &b[..]).collect();
+    let owner = world(scope) as *mut World as usize;
+    let (status, out) = crate::crypto::run(owner, &list);
+    if status != 0 {
+        rv.set(utf8(scope, &out[0]).into());
+        return;
+    }
+    let items: Vec<v8::Local<v8::Value>> = out
+        .iter()
+        .map(|o| {
+            if op == "uuid" {
+                utf8(scope, &o[..]).into()
+            } else {
+                let store = v8::ArrayBuffer::new_backing_store_from_vec(o.to_vec()).make_shared();
+                v8::ArrayBuffer::with_backing_store(scope, &store).into()
+            }
+        })
+        .collect();
+    rv.set(v8::Array::new_with_elements(scope, &items).into());
+}
+
+/// getRandomValues: the typed array's own memory filled by the system's CSPRNG, its type, buffer, offset and length
+/// read from its internal slots (not from getters a page may replace); undefined, or "Name:message".
+fn crypto_fill(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    let v = args.get(1);
+    let fail = |scope: &mut v8::PinScope, rv: &mut v8::ReturnValue<v8::Value>, text: &str| rv.set(utf8(scope, text.as_bytes()).into());
+    let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(v) else {
+        return fail(scope, &mut rv, "TypeError:The argument is not an ArrayBufferView.");
+    };
+    let integer = v.is_int8_array()
+        || v.is_uint8_array()
+        || v.is_uint8_clamped_array()
+        || v.is_int16_array()
+        || v.is_uint16_array()
+        || v.is_int32_array()
+        || v.is_uint32_array()
+        || v.is_big_int64_array()
+        || v.is_big_uint64_array();
+    if !integer {
+        return fail(scope, &mut rv, "TypeMismatchError:The array is not an integer typed array.");
+    }
+    let Some(buffer) = view.buffer(scope) else {
+        return fail(scope, &mut rv, "OperationError:The array has no buffer.");
+    };
+    if buffer.was_detached() {
+        return fail(scope, &mut rv, "TypeError:The array's buffer is detached.");
+    }
+    if buffer.get_backing_store().is_shared() {
+        return fail(scope, &mut rv, "TypeError:The array's buffer is shared.");
+    }
+    let n = view.byte_length();
+    let p = view.data() as *mut u8;
+    if n > 0 && p.is_null() {
+        return fail(scope, &mut rv, "OperationError:The array has no memory.");
+    }
+    // SAFETY: the view's own bytes, alive while it is (it is an argument of this call); nothing runs meanwhile.
+    let out: &mut [u8] = if n == 0 { &mut [] } else { unsafe { std::slice::from_raw_parts_mut(p, n) } };
+    match crate::crypto::fill(out) {
+        Ok(()) => rv.set_undefined(),
+        Err((name, message)) => fail(scope, &mut rv, &format!("{name}:{message}")),
+    }
+}
+
 /// Puts __dom on the current context's global object (the DOM's script takes it and deletes it).
 fn install_dom(scope: &mut v8::PinScope) {
     let object = v8::Object::new(scope);
@@ -1075,7 +1167,7 @@ fn install_dom(scope: &mut v8::PinScope) {
         "streamFree" => stream_free, "streamNoShadowHosts" => stream_no_shadow_hosts, "templateHost" => template_host,
         "parseDocument" => parse_document, "setQuirks" => set_quirks, "setHostId" => set_host_id, "hostId" => host_id,
         "byHostId" => by_host_id, "setRecording" => set_recording, "takeRecords" => take_records, "version" => version,
-        "elements" => elements);
+        "elements" => elements, "crypto" => crypto_call);
     let global = scope.get_current_context().global(scope);
     let k = utf8(scope, b"__dom");
     global.set(scope, k.into(), object.into());
