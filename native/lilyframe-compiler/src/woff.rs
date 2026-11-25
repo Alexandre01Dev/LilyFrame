@@ -23,8 +23,6 @@ fn u32_at(b: &[u8], at: usize) -> u32 {
 
 const HEADER: usize = 44;
 const ENTRY: usize = 20;
-/// The largest font decoded: a CJK font is some tens of megabytes; a bigger one is a zip bomb.
-const MAX_SFNT: u64 = 256 << 20;
 
 /// A table of the WOFF's directory.
 #[derive(Clone, Copy)]
@@ -78,12 +76,25 @@ fn read_directory(woff: &[u8]) -> Result<(u32, Vec<Table>), &'static str> {
             return Err("a table twice");
         }
         size += (table.original as u64 + 3) & !3;
-        if size > MAX_SFNT {
+        if size > MAX_SFNT as u64 {
             return Err("too big a font");
         }
         tables.push(table);
     }
     Ok((flavor, tables))
+}
+
+/// The largest font a WOFF 1.0 or 2.0 file decodes to: the WOFF 2.0 converter's Chromium hands web fonts to (woff2's
+/// kDefaultMaxSize, 30 MiB, with OTS's ratio below; neither is in the reference sources, the figures are theirs as
+/// published). A WOFF2 of 463 bytes claimed 256 MiB and wrote them to the cache (audit of 2026-11-25, M11).
+pub const MAX_SFNT: usize = 30 << 20;
+
+/// How many times its file a font may decode to (OTS's kMaxPlausibleCompressionRatio, 100).
+pub const MAX_RATIO: usize = 100;
+
+/// The most a WOFF file of `file` bytes may decode to (`MAX_SFNT`, `MAX_RATIO`).
+pub fn decoded_limit(file: usize) -> usize {
+    MAX_SFNT.min(file.saturating_mul(MAX_RATIO))
 }
 
 /// The size of the sfnt a WOFF 1.0 file packs ([`to_sfnt`]'s length), from its directory alone; None for a file that
@@ -100,6 +111,9 @@ pub fn sfnt_length(woff: &[u8]) -> Option<u64> {
 /// table that does not inflate to its original length.
 pub fn to_sfnt(woff: &[u8]) -> Result<Vec<u8>, &'static str> {
     let (flavor, tables) = read_directory(woff)?;
+    if sfnt_length(woff).is_none_or(|l| l > decoded_limit(woff.len()) as u64) {
+        return Err("too big a font");
+    }
     let count = tables.len();
     let mut by_offset: Vec<usize> = (0..count).collect();
     by_offset.sort_by_key(|&i| tables[i].offset);
@@ -197,6 +211,51 @@ pub fn font_file(file: &str) -> Option<String> {
     result
 }
 
+/// The most the font cache keeps (`trim_cache`): decoded fonts are tens of KB to a few MB, and a site's fonts could fill
+/// a disk before (each WOFF2 of 463 bytes wrote 256 MiB, never taken out: audit of 2026-11-25, M11).
+pub const CACHE_QUOTA: u64 = 256 << 20;
+
+/// Marks a cached font used now (its time of change), for `trim_cache` to take out those used longest ago first. A
+/// font another process holds open may refuse: nothing is lost then.
+fn touch(path: &str) {
+    if let Ok(file) = std::fs::File::options().write(true).open(path) {
+        let _ = file.set_modified(std::time::SystemTime::now());
+    }
+}
+
+/// Brings the cache `folder` under `CACHE_QUOTA` once `kept` is written: its fonts (.ttf, .otf, and the .tmp a process
+/// left) used longest ago taken out first, never `kept`; one that cannot be taken out (open: Windows keeps a font in use)
+/// is left. The C# host's Woff.TrimCache: both write the same folder.
+fn trim_cache(folder: &str, kept: &str) {
+    let Ok(entries) = std::fs::read_dir(folder) else { return };
+    let mut files: Vec<(std::time::SystemTime, u64, std::path::PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter(|e| e.path().extension().and_then(|x| x.to_str()).is_some_and(|x| matches!(x, "ttf" | "otf" | "tmp")))
+        .filter_map(|e| {
+            let meta = e.metadata().ok()?;
+            meta.is_file().then(|| (meta.modified().unwrap_or(std::time::UNIX_EPOCH), meta.len(), e.path()))
+        })
+        .collect();
+    let mut total: u64 = files.iter().map(|f| f.1).sum();
+    if total <= CACHE_QUOTA {
+        return;
+    }
+    // The oldest first; on a tie, by name, so that every host takes out the same.
+    files.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
+    let kept = std::path::PathBuf::from(kept);
+    for (_, length, path) in files {
+        if total <= CACHE_QUOTA {
+            break;
+        }
+        if path == kept {
+            continue;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total -= length;
+        }
+    }
+}
+
 fn decoded(file: &str) -> Option<String> {
     use std::io::Read;
     let mut magic = [0u8; 4];
@@ -218,6 +277,7 @@ fn decoded(file: &str) -> Option<String> {
         std::path::Path::new(&folder).join(cache_name(&woff)).to_string_lossy().into_owned()
     };
     if std::fs::metadata(&path).is_ok_and(|m| m.is_file() && length.map_or(m.len() > 0, |l| m.len() == l)) {
+        touch(&path);
         return Some(path);
     }
     let sfnt = if version2 { crate::woff2::to_sfnt(&woff).ok()? } else { to_sfnt(&woff).ok()? };
@@ -232,6 +292,7 @@ fn decoded(file: &str) -> Option<String> {
             return None;
         }
     }
+    trim_cache(&folder, &path);
     Some(path)
 }
 

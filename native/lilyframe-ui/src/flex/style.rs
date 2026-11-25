@@ -94,6 +94,12 @@ impl Length {
     }
 }
 
+/// The largest value of Chromium's layout unit ((2^31 - 1) / 64 px, `LayoutUnit::Max`), where its arithmetic stops:
+/// what the core clamps the lengths Chromium's saturation keeps within it, where they would otherwise pass the core's
+/// coordinate limit and refuse the batch (WPT css-tables `multicol-table-crash`: `vertical-align: 1e16em`; CSS2
+/// floats `line-pushed-by-floats-crash`: 65 535 columns 65 536 px apart; Edge 158 lays both out).
+pub(crate) const LAYOUT_UNIT_MAX: f64 = 33_554_431.984375;
+
 /// `value` in Chromium's layout unit: taken as a float and truncated to 1/64 px, toward zero (`LayoutUnit(float)`;
 /// Edge 158 lays out `width: 33.999px` 33.984375 wide). Past that unit's range (2^25 px), and when it is not finite,
 /// it stays as it is: the core's coordinate limit is wider and refuses what is too far.
