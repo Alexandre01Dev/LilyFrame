@@ -2,7 +2,7 @@
 //! core's node tree. Each C# partial is a module here, each adding to `Compilation`'s `impl`.
 
 mod apply;
-pub use apply::MAX_VARIABLE_BYTES;
+pub use apply::{MAX_SUBSTITUTED_BYTES, MAX_VARIABLE_BYTES};
 mod build;
 mod compute;
 mod counter_styles;
@@ -378,6 +378,7 @@ pub struct Compilation {
 
 impl Compilation {
     pub fn new(options: CompileOptions, dom: Dom) -> Compilation {
+        apply::start_substitutions();
         let mut options = options;
         let dark = options.color_scheme_dark.unwrap_or_else(crate::site::platform_dark);
         let media = Media { width: options.viewport_width, height: options.viewport_height, dark, scripting: options.scripting };

@@ -626,3 +626,29 @@ fn what_a_resize_builds_again_starts_from_the_counters_and_rows_of_its_place() {
         assert!(differs.is_none() && got.lines().count() == want.lines().count(), "at {width}, line {differs:?}: {:?} for {:?}", differs.map(|i| got.lines().nth(i).unwrap().chars().take(300).collect::<String>()), differs.map(|i| want.lines().nth(i).unwrap().chars().take(300).collect::<String>()));
     }
 }
+
+#[test]
+fn a_documents_var_substitutions_stop_at_their_budget() {
+    // The audit's counter-check of 2026-11-25, E-2: N2 bounded what one value expands to, not how often. A string of
+    // 1 MiB read by 1,000 sibling divs (12.6 KB of page) took 22 s here, 53 s in C#, each use expanding it again. A
+    // compilation (or a restyling pass) substitutes MAX_SUBSTITUTED_BYTES in all; past it a var() is invalid at
+    // computed-value time: #first, before them, is 10 px wide, #last, after them, as wide as if it had no width. The
+    // C# test of the same name.
+    use lilyframe_compiler::compiler::MAX_SUBSTITUTED_BYTES;
+    use lilyframe_compiler::ui::UiLength;
+    assert_eq!(MAX_SUBSTITUTED_BYTES, 64 << 20);
+    on_small_stack(|| {
+        let big = format!("'{}'", "a".repeat((1 << 20) - 2));
+        let html = format!(
+            "<!DOCTYPE html><style>body {{ --big: {big}; --w: 10px }} #first, #last {{ width: var(--w) }} .d {{ margin-left: var(--big) }}</style><body><div id=first>x</div>{}<div id=last>x</div>",
+            "<div class=d></div>".repeat(1000)
+        );
+        let t = Instant::now();
+        let p = compiled(html);
+        let took = t.elapsed();
+        let width = |id: &str| p.tree.nodes.iter().find(|n| n.name.as_deref() == Some(id)).expect(id).style.width;
+        assert_eq!(width("first"), UiLength::Points(10.0));
+        assert_ne!(width("last"), UiLength::Points(10.0));
+        assert!(took < Duration::from_secs(8), "{took:?}");
+    });
+}

@@ -1193,6 +1193,23 @@ pub fn environment(name: &str, area: Option<super::TitlebarArea>, viewport_width
 /// HtmlCssCompiler.MaxVariableBytes.
 pub const MAX_VARIABLE_BYTES: usize = 2 << 20;
 
+/// How many bytes one compilation, or one restyling pass, substitutes for `var()` in all: past it a `var()` is invalid at
+/// computed-value time. Each use expands its variables again (Blink computes a custom property once and shares it): a
+/// variable of 1 MiB read by 1,000 sibling divs (12.6 KB of page) took 22 s, 1,000 declarations of one element 30 s (the
+/// audit's counter-check of 2026-11-25, E-2). 64 MiB is about 1.3 s of it, and far past what a page substitutes. Counted
+/// in UTF-8 bytes of each value substituted. The C# HtmlCssCompiler.MaxSubstitutedBytes.
+pub const MAX_SUBSTITUTED_BYTES: usize = 64 << 20;
+
+thread_local! {
+    /// What the current compilation or restyling pass has substituted so far (`MAX_SUBSTITUTED_BYTES`).
+    static SUBSTITUTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A compilation's or a restyling pass's start: its own `MAX_SUBSTITUTED_BYTES`.
+pub(crate) fn start_substitutions() {
+    SUBSTITUTED.with(|s| s.set(0));
+}
+
 /// Replaces every `var(--name, fallback)` and `env(name, fallback)` (the variables of a window with no title bar
 /// overlay); None when one cannot be (no value, no fallback, a cycle, longer than `MAX_VARIABLE_BYTES`).
 pub fn substitute(value: &str, custom: &CustomProperties, depth: i32) -> Option<String> {
@@ -1213,9 +1230,14 @@ fn function_at(lower: &str, name: &str, mut from: usize) -> Option<usize> {
     None
 }
 
-/// `substitute`, the environment's variables from `env`.
+/// `substitute`, the environment's variables from `env`; None past `MAX_SUBSTITUTED_BYTES`.
 fn substitute_in(value: &str, custom: &CustomProperties, depth: i32, env: &mut dyn FnMut(&str) -> Option<String>) -> Option<String> {
-    expand(value, custom, depth, env, &mut HashMap::new())
+    if SUBSTITUTED.with(|s| s.get()) >= MAX_SUBSTITUTED_BYTES {
+        return None;
+    }
+    let result = expand(value, custom, depth, env, &mut HashMap::new())?;
+    SUBSTITUTED.with(|s| s.set(s.get().saturating_add(result.len())));
+    Some(result)
 }
 
 /// `substitute_in`, each custom property expanded once at each depth (`expanded`, by name and depth: the same text then,
