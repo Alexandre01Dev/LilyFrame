@@ -25,6 +25,12 @@ const MAX_TEXTURE_PIXELS: i64 = 4096 * 4096;
 /// Offsets, blurs and spreads beyond a million CSS pixels, or not finite, are no page's: such a shadow is not drawn.
 const MAX_LENGTH: f64 = 1.0e6;
 
+/// `LILYFRAME_NO_BOX_SHADOW=1`: no box-shadow drawn (a bench's proof of what the shadows alone change on a page).
+pub fn disabled() -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OFF.get_or_init(|| std::env::var("LILYFRAME_NO_BOX_SHADOW").is_ok_and(|v| v == "1"))
+}
+
 /// Whether a shadow's lengths can be drawn (finite, within a million pixels).
 fn sane(s: &Shadow) -> bool {
     [s.x, s.y, s.blur, s.spread].iter().all(|v| v.is_finite() && v.abs() <= MAX_LENGTH)
@@ -151,6 +157,9 @@ pub fn paint_outer(
     scale: f32,
     clip_out: bool,
 ) {
+    if disabled() {
+        return;
+    }
     let scale = if scale.is_finite() { scale.clamp(1.0, 16.0) } else { 1.0 };
     let radius = if radius.is_finite() { radius.max(0.0) } else { 0.0 };
     for shadow in shadows.iter().rev() {
@@ -215,6 +224,9 @@ pub fn paint_outer(
 /// `radius`; a shadow without a colour is not drawn (as in the C# host).
 #[allow(clippy::too_many_arguments)]
 pub fn paint_inset(cache: &mut Cache, host: &mut dyn Textures, list: &mut DrawList, padding: Rect, radius: f32, shadows: &[Shadow], scale: f32) {
+    if disabled() {
+        return;
+    }
     let scale = if scale.is_finite() { scale.clamp(1.0, 16.0) } else { 1.0 };
     let radius = if radius.is_finite() { radius.max(0.0) } else { 0.0 };
     for shadow in shadows.iter().rev() {

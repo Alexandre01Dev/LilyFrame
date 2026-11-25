@@ -6,7 +6,8 @@
 //! The plan: one shot a line, tab-separated: name, shot number, bundle, scroll, Edge's picture, the C# host's picture
 //! (PNG or BMP; `-` for none), where to keep FrogLight's picture (`-`: not kept). Each shot prints a line:
 //! `RESULT name shot fl_vs_edge cs_vs_edge fl_vs_cs ms frames` (the share of pixels within 8 on every channel, in %), or
-//! `ERROR name shot why`.
+//! `ERROR name shot why`. With `FROGLIGHT_BATCH_BOXES=1`, a line a node with a box-shadow:
+//! `BOX name shot node tag name x y width height` (its border box in the page).
 
 use std::time::{Duration, Instant};
 
@@ -215,6 +216,24 @@ fn capture(
             }
             if let Some(keep) = &shot.keep {
                 let _ = std::fs::copy(scratch, keep);
+            }
+            // FROGLIGHT_BATCH_BOXES=1: each node with a box-shadow, its border box in the page (the bench's proof that a
+            // shadow's page differs from Edge's where the box does).
+            if std::env::var("FROGLIGHT_BATCH_BOXES").is_ok_and(|v| v == "1") {
+                for (n, node) in view.page.nodes.iter().enumerate() {
+                    if node.shadows.is_none() {
+                        continue;
+                    }
+                    let b = view.doc.box_of(n);
+                    let (x, y, w, h) = b.map_or((f64::NAN, f64::NAN, f64::NAN, f64::NAN), |b| (b.x, b.y, b.width, b.height));
+                    println!(
+                        "BOX\t{}\t{}\t{n}\t{}\t{}\t{x:.2}\t{y:.2}\t{w:.2}\t{h:.2}",
+                        shot.name,
+                        shot.index,
+                        node.tag.as_deref().unwrap_or(""),
+                        node.name.as_deref().unwrap_or("")
+                    );
+                }
             }
             return diff::read(scratch).map(|p| (p, frames));
         }
