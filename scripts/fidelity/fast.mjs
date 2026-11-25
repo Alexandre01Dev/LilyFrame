@@ -121,7 +121,7 @@ if (rustHost) {
   await pool(jobs, workers, async ({ p, y, i }) => {
     const shot = rustShot(p, i);
     fs.rmSync(shot, { force: true });
-    const args = ['--host', 'rust', '--open-bundle', p.bundle, '--size', '1000x1000', '--hidden', '--capture', shot];
+    const args = ['--host', 'rust', '--open-bundle', p.bundle, '--site', p.site, '--size', '1000x1000', '--hidden', '--capture', shot];
     if (y > 0) args.push('--scroll', String(y));
     await run(exe, args);
   });

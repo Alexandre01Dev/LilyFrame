@@ -17,6 +17,7 @@ public sealed unsafe partial class RustHostView
     private delegate* unmanaged[Cdecl]<IntPtr, float> _scrollY;
     private delegate* unmanaged[Cdecl]<IntPtr, float, void> _setScrollY;
     private delegate* unmanaged[Cdecl]<IntPtr, uint, LfhStatus> _setVirtualClock;
+    private delegate* unmanaged[Cdecl]<IntPtr, byte*, byte*, LfhStatus> _setSite;
     private ILfhHost? _hostCalls;
     private GCHandle _self;
 
@@ -28,6 +29,7 @@ public sealed unsafe partial class RustHostView
         _scrollY = (delegate* unmanaged[Cdecl]<IntPtr, float>)Export("lfh_view_scroll_y");
         _setScrollY = (delegate* unmanaged[Cdecl]<IntPtr, float, void>)Export("lfh_view_set_scroll_y");
         _setVirtualClock = (delegate* unmanaged[Cdecl]<IntPtr, uint, LfhStatus>)Export("lfh_view_set_virtual_clock");
+        _setSite = (delegate* unmanaged[Cdecl]<IntPtr, byte*, byte*, LfhStatus>)Export("lfh_view_set_site");
     }
 
     /// <summary>The engine calls the library asks for (glyphs, textures, the clipboard, colour pages), from now on.</summary>
@@ -108,6 +110,21 @@ public sealed unsafe partial class RustHostView
     /// capture's, a test's), instead of the real time.
     /// </summary>
     public LfhStatus SetVirtualClock(bool on) => _setVirtualClock(Live, on ? 1u : 0u);
+
+    /// <summary>
+    /// The site a bundle's view belongs to, named by its host (never inferred from the bundle): where its iframes find
+    /// their pages. <paramref name="folder"/> an absolute local folder that exists, <paramref name="page"/> a relative
+    /// path in it; <see cref="LfhStatus.InvalidArgument"/> otherwise.
+    /// </summary>
+    public LfhStatus SetSite(string folder, string page)
+    {
+        byte[] f = Encoding.UTF8.GetBytes(folder + "\0"), p = Encoding.UTF8.GetBytes(page + "\0");
+        fixed (byte* fp = f)
+        fixed (byte* pp = p)
+        {
+            return _setSite(Live, fp, pp);
+        }
+    }
 
     /// <summary>The glyphs the library keeps of the host's forgotten (the host's atlas changed); asked again as drawn.</summary>
     public LfhStatus ForgetGlyphs() => _forgetGlyphs(Live);
