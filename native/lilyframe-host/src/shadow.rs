@@ -127,8 +127,10 @@ impl OuterPlan {
 /// The texture of an outer shadow's plan: the cache's, else made within the frame's budget (`stand_in`: within its
 /// stand-ins); None when the frame has no room for it.
 fn outer_texture(cache: &mut Cache, host: &mut dyn Textures, list: &mut DrawList, p: &OuterPlan, stand_in: bool) -> Option<u32> {
-    if let Some(&t) = cache.outer.get(&p.key) {
-        return Some(t);
+    let frame = cache.frame;
+    if let Some(e) = cache.outer.get_mut(&p.key) {
+        e.used = frame;
+        return Some(e.texture);
     }
     if stand_in {
         if list.stand_ins == 0 {
@@ -146,7 +148,9 @@ fn outer_texture(cache: &mut Cache, host: &mut dyn Textures, list: &mut DrawList
     let name = format!("box-shadow:{w}x{h}:{}:{:08x}:{}", k.radius, k.sigma, k.margin);
     let t = host.texture(&name, (w + 2 * k.margin) as u32, (h + 2 * k.margin) as u32, &mut || make_outer(w, h, k.radius, s, k.margin));
     if t != 0 {
-        cache.outer.insert(k, t);
+        let pixels = ((w + 2 * k.margin) as u64) * ((h + 2 * k.margin) as u64);
+        cache.pixels += pixels;
+        cache.outer.insert(k, Entry { texture: t, name, pixels, used: frame });
     }
     Some(t)
 }
@@ -181,8 +185,69 @@ struct InsetKey {
 /// then), found again without a string or an allocation.
 #[derive(Default)]
 pub struct Cache {
-    outer: HashMap<OuterKey, u32>,
-    inset: HashMap<InsetKey, u32>,
+    outer: HashMap<OuterKey, Entry>,
+    inset: HashMap<InsetKey, Entry>,
+    /// The frames counted (`begin_frame`), and the pixels the textures kept hold.
+    frame: u64,
+    pixels: u64,
+}
+
+/// A texture kept: its host's id and name (to give it back), its pixels, the last frame that drew it.
+struct Entry {
+    texture: u32,
+    name: String,
+    pixels: u64,
+    used: u64,
+}
+
+/// The most pixels the shadow textures kept may hold (64 MB of RGBA): past them, the least recently drawn are given back.
+pub const MAX_CACHED_PIXELS: u64 = 16 << 20;
+/// The frames a shadow texture is kept without being drawn (about 10 s at 60 frames a second).
+pub const MAX_IDLE_FRAMES: u64 = 600;
+
+impl Cache {
+    /// A new frame: the textures no frame drew for `MAX_IDLE_FRAMES`, then the least recently drawn while they hold more
+    /// than `MAX_CACHED_PIXELS`, given back to the host (`Textures::forget_texture`). The short check of
+    /// shadow-blur-budget: sixty sizes of a window kept 1,037 textures (65 M pixels) for good.
+    pub fn begin_frame(&mut self, host: &mut dyn Textures) {
+        self.frame += 1;
+        let frame = self.frame;
+        let idle = |e: &Entry| e.used + MAX_IDLE_FRAMES < frame;
+        if self.outer.values().any(idle) || self.inset.values().any(idle) || self.pixels > MAX_CACHED_PIXELS {
+            let mut gone: Vec<Entry> = Vec::new();
+            self.outer.retain(|_, e| !idle(e) || {
+                gone.push(Entry { texture: e.texture, name: std::mem::take(&mut e.name), pixels: e.pixels, used: e.used });
+                false
+            });
+            self.inset.retain(|_, e| !idle(e) || {
+                gone.push(Entry { texture: e.texture, name: std::mem::take(&mut e.name), pixels: e.pixels, used: e.used });
+                false
+            });
+            for e in &gone {
+                self.pixels -= e.pixels;
+                host.forget_texture(&e.name);
+            }
+            while self.pixels > MAX_CACHED_PIXELS {
+                let oldest_outer = self.outer.iter().min_by_key(|(_, e)| e.used).map(|(k, e)| (*k, e.used));
+                let oldest_inset = self.inset.iter().min_by_key(|(_, e)| e.used).map(|(k, e)| (*k, e.used));
+                let e = match (oldest_outer, oldest_inset) {
+                    (Some((k, a)), Some((_, b))) if a <= b => self.outer.remove(&k),
+                    (_, Some((k, _))) => self.inset.remove(&k),
+                    (Some((k, _)), None) => self.outer.remove(&k),
+                    (None, None) => break,
+                };
+                if let Some(e) = e {
+                    self.pixels -= e.pixels;
+                    host.forget_texture(&e.name);
+                }
+            }
+        }
+    }
+
+    /// The textures kept and their pixels.
+    pub fn held(&self) -> (usize, u64) {
+        (self.outer.len() + self.inset.len(), self.pixels)
+    }
 }
 
 /// Up to `N` items in a fixed array.
@@ -351,6 +416,12 @@ pub fn paint_inset(cache: &mut Cache, host: &mut dyn Textures, list: &mut DrawLi
         if !shadow.inset || rgba & 0xFF == 0 || !(padding.w > 0.0 && padding.h > 0.0) || !drawable(padding, scale) || !sane(shadow) {
             continue;
         }
+        // No blur: the padding box less its hole, without a texture (no budget, no stand-in; the short check: a shadow that
+        // hides what is under it, `inset 0 0 0 200px`, must never miss a frame). A ring when the hole is not moved, bands
+        // when the box is square cornered; else the texture, as before.
+        if shadow.blur as f32 / 2.0 * scale < 0.1 && sharp_inset(list, padding, radius, shadow, rgba) {
+            continue;
+        }
         let (full, pixels) = InsetPlan::at(padding, radius, shadow, scale, scale);
         if pixels > MAX_TEXTURE_PIXELS {
             // Too large a texture: a shadow without a hole (spread past the box) is the padding box filled; another is
@@ -398,6 +469,43 @@ pub fn paint_inset(cache: &mut Cache, host: &mut dyn Textures, list: &mut DrawLi
         }
     }
     pending
+}
+
+/// An inset shadow of no blur drawn without a texture, when it can be: the padding box filled when its hole is gone, a
+/// ring (its inner corners the outer less the spread, as CSS has them) when the hole is not moved, four bands around a
+/// moved hole in a square cornered box. False: none of these (a moved hole in a rounded box), drawn from its texture.
+fn sharp_inset(list: &mut DrawList, padding: Rect, radius: f32, shadow: &Shadow, rgba: u32) -> bool {
+    let (spread, dx, dy) = (shadow.spread as f32, shadow.x as f32, shadow.y as f32);
+    let radius = radius.min(padding.w.min(padding.h) / 2.0);
+    let hole = Rect::new(padding.x + dx + spread, padding.y + dy + spread, padding.w - 2.0 * spread, padding.h - 2.0 * spread);
+    let (left, top) = (hole.x.max(padding.x), hole.y.max(padding.y));
+    let (right, bottom) = ((hole.x + hole.w).min(padding.x + padding.w), (hole.y + hole.h).min(padding.y + padding.h));
+    if hole.w <= 0.0 || hole.h <= 0.0 || right <= left || bottom <= top {
+        // No hole left in the box: all of it shadowed.
+        list.rect(padding, rgba, radius, None);
+        return true;
+    }
+    if dx == 0.0 && dy == 0.0 {
+        if spread > 0.0 {
+            list.ring(padding, rgba, spread, radius);
+        }
+        return true;
+    }
+    if radius > 0.0 {
+        return false;
+    }
+    let (px, py, pr, pb) = (padding.x, padding.y, padding.x + padding.w, padding.y + padding.h);
+    for band in [
+        Rect::new(px, py, padding.w, top - py),
+        Rect::new(px, bottom, padding.w, pb - bottom),
+        Rect::new(px, top, left - px, bottom - top),
+        Rect::new(right, top, pr - right, bottom - top),
+    ] {
+        if band.w > 0.0 && band.h > 0.0 {
+            list.rect(band, rgba, 0.0, None);
+        }
+    }
+    true
 }
 
 /// An inset shadow's texture at a density: its key, the padding box's size at it, its spread, and what it costs.
@@ -453,8 +561,10 @@ impl InsetPlan {
 
 /// The texture of an inset shadow's plan, as `outer_texture` finds or makes one.
 fn inset_texture(cache: &mut Cache, host: &mut dyn Textures, list: &mut DrawList, p: &InsetPlan, stand_in: bool) -> Option<u32> {
-    if let Some(&t) = cache.inset.get(&p.key) {
-        return Some(t);
+    let frame = cache.frame;
+    if let Some(e) = cache.inset.get_mut(&p.key) {
+        e.used = frame;
+        return Some(e.texture);
     }
     if stand_in {
         if list.stand_ins == 0 {
@@ -475,7 +585,9 @@ fn inset_texture(cache: &mut Cache, host: &mut dyn Textures, list: &mut DrawList
     let sigma = f32::from_bits(k.sigma);
     let t = host.texture(&name, k.width as u32, k.height as u32, &mut || make_inset(&k, sigma, k.margin));
     if t != 0 {
-        cache.inset.insert(k, t);
+        let pixels = (k.width as u64) * (k.height as u64);
+        cache.pixels += pixels;
+        cache.inset.insert(k, Entry { texture: t, name, pixels, used: frame });
     }
     Some(t)
 }
@@ -828,6 +940,80 @@ mod tests {
         list.clear();
         assert_eq!((list.blur_budget, list.stand_ins), (BLUR_WORK_PER_FRAME, STAND_INS_PER_FRAME));
         assert!(!paint_outer(&mut cache, &mut host, &mut list, box_(2.0), 0.0, &[shadow(20.0)], 0xFF, 1.0, false));
+    }
+
+    /// A host counting the textures it was told to forget.
+    #[derive(Default)]
+    struct Forgetful {
+        made: u32,
+        forgotten: Vec<String>,
+    }
+
+    impl Textures for Forgetful {
+        fn texture(&mut self, _: &str, _: u32, _: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
+            make();
+            self.made += 1;
+            self.made
+        }
+        fn forget_texture(&mut self, key: &str) {
+            self.forgotten.push(key.to_owned());
+        }
+    }
+
+    /// The cache within its pixels however many sizes a window takes (the short check: sixty sizes kept 1,037 textures,
+    /// 65 M pixels), the least recently drawn given back to the host; a texture no frame drew for MAX_IDLE_FRAMES given
+    /// back; one drawn every frame kept.
+    #[test]
+    fn the_textures_kept_stay_within_their_pixels_and_go_when_unused() {
+        let (mut cache, mut host) = (Cache::default(), Forgetful::default());
+        // Shadows of a large blur over boxes of many sizes: each a texture of its own (about 800 by 800).
+        for k in 0..120 {
+            cache.begin_frame(&mut host);
+            let mut list = DrawList::new();
+            paint_outer(&mut cache, &mut host, &mut list, Rect::new(0.0, 0.0, 300.0 + k as f32, 200.0), 0.0, &[shadow(160.0)], 0xFF, 1.0, false);
+            assert!(cache.held().1 <= MAX_CACHED_PIXELS + 1_000_000, "{:?} after {k}", cache.held());
+        }
+        let made = host.made as usize;
+        assert!(made >= 100, "{made} textures made");
+        assert!(!host.forgotten.is_empty(), "the oldest given back");
+        assert_eq!(cache.held().0 + host.forgotten.len(), made, "every texture kept or given back, once");
+        // One drawn at every frame stays; the others go once idle.
+        let kept = Rect::new(0.0, 0.0, 50.0, 40.0);
+        for _ in 0..=MAX_IDLE_FRAMES + 1 {
+            cache.begin_frame(&mut host);
+            paint_outer(&mut cache, &mut host, &mut DrawList::new(), kept, 0.0, &[shadow(8.0)], 0xFF, 1.0, false);
+        }
+        assert_eq!(cache.held().0, 1, "the one drawn every frame");
+        assert_eq!(host.forgotten.len(), made, "every other one given back");
+        let mut forgotten = host.forgotten.clone();
+        forgotten.sort();
+        forgotten.dedup();
+        assert_eq!(forgotten.len(), made, "each given back once");
+    }
+
+    /// An inset shadow of no blur is drawn whatever the frame's budget and stand-ins (it may hide what is under it): a
+    /// ring, bands around a moved hole, the box filled when no hole is left; no texture made.
+    #[test]
+    fn an_inset_shadow_of_no_blur_needs_no_texture() {
+        let (mut cache, mut host) = (Cache::default(), Count::default());
+        let mut list = DrawList::new();
+        (list.blur_budget, list.stand_ins) = (0, 0);
+        let padding = Rect::new(0.0, 0.0, 100.0, 60.0);
+        let inset = |x: f64, y: f64, spread: f64| Shadow { x, y, blur: 0.0, spread, rgba: Some(0x0000_FFFF), inset: true };
+        // The page's cover: a spread past the box fills it.
+        assert!(!paint_inset(&mut cache, &mut host, &mut list, padding, 0.0, &[inset(0.0, 0.0, 200.0)], 1.0));
+        assert_eq!((list.items.len(), list.items[0].kind), (1, crate::draw::ItemKind::Rect));
+        // A ring, rounded.
+        list.clear();
+        (list.blur_budget, list.stand_ins) = (0, 0);
+        assert!(!paint_inset(&mut cache, &mut host, &mut list, padding, 12.0, &[inset(0.0, 0.0, 6.0)], 1.0));
+        assert_eq!((list.items.len(), list.items[0].kind, list.items[0].thickness), (1, crate::draw::ItemKind::Ring, 6.0));
+        // A moved hole in a square box: bands.
+        list.clear();
+        (list.blur_budget, list.stand_ins) = (0, 0);
+        assert!(!paint_inset(&mut cache, &mut host, &mut list, padding, 0.0, &[inset(4.0, 2.0, 3.0)], 1.0));
+        assert!((2..=4).contains(&list.items.len()) && list.items.iter().all(|i| i.kind == crate::draw::ItemKind::Rect), "{}", list.items.len());
+        assert_eq!(host.0, 0, "no texture");
     }
 
     #[test]

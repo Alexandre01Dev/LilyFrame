@@ -1907,6 +1907,8 @@ impl View {
 
     pub fn frame(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, pixel_scale: f32) -> Result<(), CoreError> {
         self.bounds = bounds;
+        // The shadow textures no frame drew for long, or past their pixels, given back.
+        self.shadow_textures.begin_frame(host);
         // Magnified by a pinch: the part shown kept within a window that may have been resized since.
         self.pinch.fit(self.window_size());
         self.rasters_pending = false;
