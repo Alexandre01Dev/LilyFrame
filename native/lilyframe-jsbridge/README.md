@@ -90,3 +90,55 @@ Not yet: an iframe's realm shares the wrappers of the parent's nodes, but brand 
 the other realm's classes) differ from a browser's; WritableStream and the streaming HTML methods; processing
 instructions in the HTML parser (WICG's declarative partial updates); layout reads beyond the box (the core's next
 ABI); a detached node's memory is not given back yet.
+
+## Web Crypto
+
+`crypto.getRandomValues`, `crypto.randomUUID` and `crypto.subtle` (W3C Web Cryptography API), the same for both hosts
+with no code of theirs: the primitives are the system's, called from Rust through declarations written by hand
+(`src/crypto`: CNG's `bcrypt.dll` on Windows, CommonCrypto and Security.framework on macOS; no crate, no cryptography
+written here), the JS surface is `src/dom/js/076-crypto.js`. Its threat model is at the head of `src/crypto/mod.rs`:
+the page's JavaScript is not trusted, so keys never live in the JS heap (a `CryptoKey` holds a handle, 64 random bits,
+into the native store of its realm or worker: one each, named by a token the page never sees), their algorithm, type,
+usages and `extractable` are enforced natively, and the surface calls nothing at call time that a page may have
+replaced (built-ins taken at start-up, records without a prototype, its own JSON). A key passes from one store to another
+only as a structured clone, copied natively. Limits: a key's material 64 KiB, a world's keys 16 MiB and 100,000, an
+import 256 KiB, PBKDF2's iterations times blocks 10^8; RSA generation and PBKDF2 run on a thread of their own (four
+at once per world), polled from the event loop.
+
+| | algorithms | formats |
+|---|---|---|
+| digest | SHA-1, SHA-256, SHA-384, SHA-512 | |
+| sign, verify | HMAC, ECDSA (P-256, P-384, P-521), RSASSA-PKCS1-v1_5, RSA-PSS | |
+| encrypt, decrypt | AES-GCM, AES-CBC, AES-CTR, RSA-OAEP | |
+| deriveBits, deriveKey | PBKDF2, HKDF, ECDH | |
+| generateKey | AES-*, HMAC, ECDSA, ECDH, RSA-* (exponent 65537) | |
+| importKey, exportKey | all of the above | raw, jwk, spki, pkcs8 (as each algorithm allows) |
+| wrapKey, unwrapKey | over AES-GCM, AES-CBC, AES-CTR, RSA-OAEP | raw, jwk, spki, pkcs8 |
+
+Not implemented (a NotSupportedError says so): AES-KW, Ed25519, X25519 and the drafts' algorithms; AES-GCM with an iv
+of other than 96 bits (CNG's GCM takes 96); IndexedDB does not keep CryptoKeys. macOS: `crypto.subtle` is refused
+(NotSupportedError) until `src/crypto/apple.rs` (CommonCrypto, Security.framework) has run its tests on a Mac:
+`RUSTFLAGS="--cfg lfcrypto_apple" cargo test --lib crypto::` there; randomness is the system's on macOS already. With
+it on, RSA-PSS takes a salt of the hash's length only and RSA-OAEP no label (Security.framework's limits). The
+promises settle in a task of the bridge's event loop.
+
+Secure context: `crypto.subtle`, `crypto.randomUUID`, `SubtleCrypto` and `CryptoKey` exist only in one, decided as a
+browser does: https:, wss:, file: (the hosts' local sites), localhost, *.localhost, 127.0.0.0/8, [::1], about:blank,
+about:srcdoc, data:, blob: by its creator (not blob:null at the top). An iframe's is decided by its parent as it makes
+the realm (`__lily_new_realm`'s third argument), and a realm is never secure before. A host may decide it itself:
+`"secureContext": true|false` in the first `__lily_load`; a later one can only lower it, the page's workers with it
+(a page can call `__lily_load` itself until the host's entry points are its own; `frameScripts` and `secureContext` are
+the first load's only). Every `crypto.subtle` method and `randomUUID` checks the context at each call: one taken
+before a lowering throws a SecurityError. `isSecureContext` reads it. `getRandomValues` exists everywhere.
+
+Tested by `cargo test` (`src/crypto/tests.rs`, `src/crypto/security_tests.rs`): FIPS 180, RFC 4231, RFC 6070, RFC 5869,
+SP 800-38A, the GCM specification's, RFC 5903 and RFC 6979 vectors; the page's `crypto.subtle` against Node 22 on seeded
+inputs (`tests/webcrypto/compare.js`, run in both: deterministic outputs byte for byte, ECDSA/RSA signatures, RSA-OAEP
+ciphertexts and every key format checked across; `LFCRYPTO_SEED`, `LFCRYPTO_ROUNDS`); the threat model's properties,
+with seeded fuzzing of every import format and every operation's parameters (`LFCRYPTO_FUZZ`, `LFCRYPTO_FUZZ_SEED`); the
+audit's probes and its counter-check's (`src/crypto/audit_tests.rs`: invalid points and scalars, degenerate RSA keys and
+mixed CRT keys, degenerate ECDSA signatures, hostile DER, AES-CTR's counter against Node, prototype pollution, a secure
+context a page grants itself or reaches in an iframe's realm before its load, a page that lowers itself, the limits and
+jobs, the process's cap on jobs, wiping). Under CI (or `LFCRYPTO_REQUIRE_NODE`), a missing
+Node fails the comparison. The macOS backend is type-checked
+elsewhere with `RUSTFLAGS="--cfg lfcrypto_apple_check" cargo check`.

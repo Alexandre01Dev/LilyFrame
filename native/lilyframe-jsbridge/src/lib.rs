@@ -43,6 +43,7 @@ pub static DOM_SOURCE: &str = concat!(
     ";\n",
     include_str!("dom/js/07-window.js"),
     include_str!("dom/js/075-streams.js"),
+    include_str!("dom/js/076-crypto.js"),
     include_str!("dom/js/08-range.js"),
     include_str!("dom/js/085-insertion.js"),
     include_str!("dom/js/086-frames.js"),
@@ -167,9 +168,9 @@ fn pump_options() -> Option<&'static std::ffi::CStr> {
 /// `js` comes from `lfjs_new` and is not used again.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfjs_free(js: *mut Lfjs) {
-    unsafe { lilyjs_free(js) }
-    // Its Web Crypto keys, wiped.
+    // Its Web Crypto keys wiped first: a world made on another thread meanwhile could get this address.
     crypto::release_world(js as usize);
+    unsafe { lilyjs_free(js) }
 }
 
 /// # Safety

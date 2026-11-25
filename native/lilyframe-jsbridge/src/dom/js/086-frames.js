@@ -128,19 +128,27 @@
       fireEvent(wrap(iframe), new Event('load'));
     }, 1);
   }
-  // An iframe's page in a realm of its own: its document is built and its scripts run there.
+  // An iframe's page in a realm of its own: its document is built and its scripts run there. Its secure context is
+  // decided here as the realm is made (__lily_new_realm's third argument), never later; from the making to its first
+  // __lily_load, nothing here calls what a page may have replaced (the collections' methods, a descriptor's prototype,
+  // JSON.stringify of anything but primitives), so no page code holds the realm before it is loaded.
+  const frameJson = JSON.stringify;
+  const frameApply = Reflect.apply, frameDefine = Object.defineProperty;
+  const frameMapSet = Map.prototype.set, frameMapGet = Map.prototype.get, frameSetAdd = Set.prototype.add;
   function loadRealm(iframe, url, html, atOnce) {
     const doc = newDocument('html', 'text/html', url);
     retire(frames.get(iframe));
-    const realm = newRealm(doc, G);
+    const realm = newRealm(doc, G, frameSecureContext(url));
     const entry = { doc, window: realm, realm };
-    frames.set(iframe, entry);
-    frameWindowOf.set(doc, realm);
-    childRealms.add(realm);
-    Object.defineProperty(realm, 'frameElement', { value: wrap(iframe), configurable: true, writable: true });
-    Object.defineProperty(realm, 'name', { value: N.getAttr(iframe, 'name') ?? '', configurable: true, writable: true });
-    documents.get(doc).readyState = 'complete';
-    realm.__lily_load(JSON.stringify({ href: url, html, viewport, frameScripts }));
+    frameApply(frameMapSet, frames, [iframe, entry]);
+    frameApply(frameMapSet, frameWindowOf, [doc, realm]);
+    frameApply(frameSetAdd, childRealms, [realm]);
+    frameDefine(realm, 'frameElement', { __proto__: null, value: wrap(iframe), configurable: true, writable: true });
+    frameDefine(realm, 'name', { __proto__: null, value: N.getAttr(iframe, 'name') ?? '', configurable: true, writable: true });
+    frameApply(frameMapGet, documents, [doc]).readyState = 'complete';
+    // (the message written here, of primitives: no toJSON is asked of anything)
+    realm.__lily_load('{"href":' + frameJson('' + url) + ',"html":' + frameJson('' + (html ?? '')) + ',"viewport":[' + frameJson(+viewport[0]) + ',' +
+      frameJson(+viewport[1]) + ',' + frameJson(+viewport[2]) + '],"frameScripts":' + frameJson(!!frameScripts) + '}');
     realm.__lily_run();
     if (atOnce) {
       fireEvent(wrap(iframe), new Event('load'));

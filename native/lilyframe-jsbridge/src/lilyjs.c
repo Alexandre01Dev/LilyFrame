@@ -851,6 +851,8 @@ static JSValue new_realm_call(JSContext *ctx, JSValueConst this_val, int argc, J
     JSValue global = JS_GetGlobalObject(realm);
     JS_SetPropertyStr(realm, global, "__lily_realm_main", argc > 0 ? JS_DupValue(ctx, argv[0]) : JS_UNDEFINED);
     JS_SetPropertyStr(realm, global, "__lily_realm_parent", argc > 1 ? JS_DupValue(ctx, argv[1]) : JS_UNDEFINED);
+    /* Its secure context as the parent decided it (Web Crypto reads it as it starts: 076-crypto.js). */
+    JS_SetPropertyStr(realm, global, "__lily_realm_secure", JS_NewBool(realm, argc > 2 && JS_ToBool(ctx, argv[2]) > 0));
     dombind_install(realm);
     JSValue done = run_payload(realm, payload, payload_length, flags, NULL);
     if (JS_IsException(done)) {
