@@ -663,3 +663,62 @@ fn a_page_without_states_kept_for_its_scripts() {
     page.restructure(&parents(&[d])).expect("compiled in place");
     assert_eq!(records(&page), records(&compile_dom(page.dom.clone(), options())));
 }
+
+/// A style sheet added, taken out and added again, as VS Code does with each submenu's: the page takes again the cascade
+/// it had for the same sheets (its rule indexes and invalidation sets with it: `Compilation::reload_sheets`), and is at
+/// each step the same DOM compiled again, hovered or not. A linked sheet's file is read once.
+#[test]
+fn a_style_sheet_added_taken_out_and_added_again_takes_its_cascade_again() {
+    let seed = std::rc::Rc::new(std::cell::RefCell::new(Default::default()));
+    let reads = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counted = reads.clone();
+    let seeded = CompileOptions {
+        cascade_seed: Some(seed.clone()),
+        keep_compilation: true,
+        load_stylesheet: Some(std::rc::Rc::new(move |href: &str| {
+            counted.set(counted.get() + 1);
+            (href == "linked.css").then(|| ".linked { margin-left: 7px }".to_string())
+        })),
+        ..options()
+    };
+    let unseeded = || CompileOptions { load_stylesheet: Some(std::rc::Rc::new(|href: &str| (href == "linked.css").then(|| ".linked { margin-left: 7px }".to_string()))), ..options() };
+    let body = "<p id=p class='x linked'>hover me</p><div id=d class=k>under <em>em</em></div><ul class=list><li id=li class=item>a</li><li class=item>b</li></ul>";
+    let text = format!("<!doctype html><html><head>{CSS}<link rel=stylesheet href=linked.css></head><body>{body}</body></html>");
+    let mut page = compile_dom(html::parse_with(&text, false, true), seeded);
+    let hover = |page: &mut CompiledPage, name: Option<&str>| {
+        let n = name.map(|name| {
+            let e = id(&page.dom, name);
+            page.element_nodes().expect("a page kept for its states")[&e]
+        });
+        page.apply_states(n, None, None, false);
+    };
+    let head = page.dom.find(DOCUMENT, "head").unwrap();
+    let sheet = |dom: &mut Dom, css: &str| {
+        let style = element(dom, "style", &[], None);
+        dom[style].text = Some(css.into());
+        style
+    };
+    let menu = sheet(&mut page.dom, ".item { padding: 4px } .item:hover { color: teal } .k em { font-weight: bold } @keyframes fade { from { opacity: 0 } }");
+    let other = sheet(&mut page.dom, ".x { letter-spacing: 2px } .k:hover em { color: olive }");
+    let changed = || DomChanges { sheets: true, parents: [head].into_iter().collect(), ..Default::default() };
+    // (in the document?, the sheet, how many cascades taken again by then)
+    let steps = [(true, menu, 0), (false, menu, 1), (true, menu, 2), (true, other, 2), (false, other, 3), (false, menu, 4), (true, other, 4), (true, menu, 4)];
+    for (i, &(put, style, again)) in steps.iter().enumerate() {
+        if put {
+            page.dom.add(head, style);
+        } else {
+            page.dom.detach(style);
+        }
+        page.restructure(&changed()).unwrap_or_else(|why| panic!("step {i} not compiled in place: {why}"));
+        assert_eq!(page.cascades_taken_again(), again, "step {i}");
+        let mut fresh = compile_dom(page.dom.clone(), unseeded());
+        assert!(records(&page) == records(&fresh), "step {i}: as the same DOM compiled again");
+        for name in [Some("li"), Some("d"), Some("p"), None] {
+            hover(&mut page, name);
+            hover(&mut fresh, name);
+            assert!(records(&page) == records(&fresh), "step {i}: hovering {name:?}");
+        }
+    }
+    // The linked sheet: read by the first compilation, and never again by the eight changes.
+    assert_eq!(reads.get(), 1, "the linked sheet read once");
+}

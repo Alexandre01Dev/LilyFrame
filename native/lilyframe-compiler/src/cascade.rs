@@ -94,6 +94,38 @@ pub struct CascadeSeed {
     pub reused: u32,
 }
 
+/// What a seed says of the cascade last made from it (`CascadeSeed::snapshot`), kept with that cascade when a
+/// compilation sets it aside for another (`Compilation::reload_sheets`): given back to the seed when the cascade is
+/// taken again, so that the next one made from the seed shares its rules.
+pub struct SeedSnapshot {
+    inputs: Vec<SheetInput>,
+    states: Vec<SheetState>,
+    entries: Vec<Rc<Entry>>,
+    font_faces: Vec<(String, Vec<String>)>,
+}
+
+impl SeedSnapshot {
+    /// Whether the cascade was made from these very stylesheets.
+    pub fn is_of(&self, inputs: &[SheetInput]) -> bool {
+        self.inputs == inputs
+    }
+}
+
+impl CascadeSeed {
+    pub fn snapshot(&self) -> SeedSnapshot {
+        SeedSnapshot { inputs: self.inputs.clone(), states: self.states.clone(), entries: self.entries.clone(), font_faces: self.font_faces.clone() }
+    }
+
+    /// The seed as it was when `cascade`, taken again, was last made from it; its rule indexes the cascade's own.
+    pub fn restore(&mut self, snapshot: &SeedSnapshot, cascade: &Cascade) {
+        self.inputs = snapshot.inputs.clone();
+        self.states = snapshot.states.clone();
+        self.entries = snapshot.entries.clone();
+        self.font_faces = snapshot.font_faces.clone();
+        (self.index, self.stateful, self.conditional) = (cascade.index.clone(), cascade.stateful.clone(), cascade.conditional.clone());
+    }
+}
+
 pub struct Cascade {
     conditions: Rc<[String]>,
     index: Option<Rc<RuleIndex>>,
@@ -1215,6 +1247,12 @@ impl Cascade {
     /// Forgets what was found about `element` for its states (its attributes changed: what it matches may have).
     pub fn forget(&mut self, element: ElementId) {
         self.state_reach.remove(&element);
+    }
+
+    /// The cascade set aside and taken again for the same stylesheets (`Compilation::reload_sheets`): what it remembers
+    /// of the elements, which changed meanwhile, forgotten; its rules, their indexes and invalidation sets kept.
+    pub fn taken_again(&mut self) {
+        self.state_reach.clear();
     }
 
     /// Whether a change of `element`'s state (hovered, pressed, focused, or no longer) can restyle what is under it (a rule

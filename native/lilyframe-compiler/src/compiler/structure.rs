@@ -130,12 +130,53 @@ impl Compilation {
     /// The cascade made again from the DOM's style sheets as they are now (the seed parses only what changed); what
     /// the rules that changed can restyle (`Cascade::changed_since`).
     fn reload_sheets(&mut self) -> Invalidation {
-        let mut cascade = Cascade::new(self.cascade.media(), self.options.load_stylesheet.clone());
-        let (inputs, unsupported) = super::sheet_inputs(&self.options, &self.dom);
-        cascade.add_all(inputs, self.options.cascade_seed.as_deref());
-        super::add_site_faces(&mut self.options, &cascade);
+        let t0 = std::time::Instant::now();
+        let (inputs, unsupported) = super::sheet_inputs(&self.options, &self.dom, &mut self.linked_sheets);
+        let t1 = std::time::Instant::now();
+        let seed = self.options.cascade_seed.clone();
+        // What the seed says of the cascade the page has now, to keep with it.
+        let current = seed.as_ref().map(|s| s.borrow().snapshot());
+        // A cascade the page had for these very sheets, at this viewport (a menu's sheet added again, or taken out):
+        // taken again, with its rule indexes and invalidation sets (building them again for VS Code's 15 000 rules took
+        // some 20 ms of each submenu's opening and closing).
+        let media = self.cascade.media();
+        self.set_aside.retain(|(_, c)| c.media() == media);
+        let again = self.set_aside.iter().position(|(s, _)| s.is_of(&inputs));
+        let reused = again.is_some();
+        let mut cascade = match (again, &seed) {
+            (Some(at), Some(seed)) => {
+                let (snapshot, mut cascade) = self.set_aside.remove(at);
+                seed.borrow_mut().restore(&snapshot, &cascade);
+                cascade.taken_again();
+                self.taken_again += 1;
+                cascade
+            }
+            _ => {
+                let mut cascade = Cascade::new(media, self.options.load_stylesheet.clone());
+                cascade.add_all(inputs, seed.as_deref());
+                cascade
+            }
+        };
+        let t2 = std::time::Instant::now();
+        // (A cascade taken again: its @font-face fonts are the site's faces already.)
+        if !reused {
+            super::add_site_faces(&mut self.options, &cascade);
+        }
         self.unsupported.extend(unsupported);
+        let t3 = std::time::Instant::now();
         let reach = cascade.changed_since(&self.cascade);
+        // LF_TRACE_SHEETS=1: how long each part of a style sheet change took.
+        if std::env::var_os("LF_TRACE_SHEETS").is_some() {
+            let ms = |a: std::time::Instant, b: std::time::Instant| (b - a).as_secs_f64() * 1000.0;
+            eprintln!(
+                "trace: sheets: read in {:.1} ms, {} in {:.1} ms, faces in {:.1} ms, compared in {:.1} ms",
+                ms(t0, t1),
+                if reused { "taken again" } else { "added" },
+                ms(t1, t2),
+                ms(t2, t3),
+                t3.elapsed().as_secs_f64() * 1000.0
+            );
+        }
         // The elements' state rules kept, renumbered for the new cascade's state index (every first hover after a menu's
         // sheet matched each element's rules again), and their media conditions kept as they are (named by their
         // text): what the changed rules may reach forgets its own in `restructure`, found again when next needed.
@@ -147,7 +188,14 @@ impl Compilation {
                 *rules = kept;
             }
         }
-        self.cascade = cascade;
+        let before = std::mem::replace(&mut self.cascade, cascade);
+        // The cascade the page had, set aside with what the seed said of it (the oldest let go).
+        if let Some(snapshot) = current {
+            self.set_aside.push((snapshot, before));
+            if self.set_aside.len() > super::KEPT_CASCADES {
+                self.set_aside.remove(0);
+            }
+        }
         reach
     }
 
@@ -308,8 +356,18 @@ impl Compilation {
         if restyled.is_empty() && !verify {
             return Ok(Restructured::default());
         }
+        let rebuilding = std::time::Instant::now();
         let mut r = if restyled.is_empty() { Restructured::default() } else { self.rebuild_reconciling(restyled.clone())? };
         r.restyled = restyled.len();
+        if std::env::var_os("LF_TRACE_SHEETS").is_some() {
+            eprintln!(
+                "trace: restructure: {} elements found in {:.1} ms (style sheets {}), built again in {:.1} ms",
+                restyled.len(),
+                (rebuilding - started).as_secs_f64() * 1000.0,
+                sheets.is_some(),
+                rebuilding.elapsed().as_secs_f64() * 1000.0
+            );
+        }
         // LF_TRACE_REGION=1: what each change built again, and in how long (VS Code's start: 66 changes, 1.9 s).
         if std::env::var_os("LF_TRACE_REGION").is_some() {
             eprintln!(

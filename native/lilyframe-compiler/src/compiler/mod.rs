@@ -366,7 +366,18 @@ pub struct Compilation {
     /// (their parts still in the tree).
     pub(crate) math_glyphs_kept: HashMap<ElementId, u32>,
     pub(crate) math_pass_keeps_boxes: bool,
+    /// The cascades the page had before its style sheets last changed, the latest last (at most `KEPT_CASCADES`), each
+    /// with what its seed said of it: a change back to the same sheets takes one again with its rule indexes and
+    /// invalidation sets (`reload_sheets`). VS Code adds a style sheet with each submenu and takes it out with it.
+    pub(crate) set_aside: Vec<(crate::cascade::SeedSnapshot, Cascade)>,
+    /// How many times one was taken again.
+    pub(crate) taken_again: u32,
+    /// The linked style sheets read, by address: read once in the page's life, as a browser fetches them.
+    pub(crate) linked_sheets: HashMap<String, Rc<str>>,
 }
+
+/// How many cascades a compilation keeps beside its own (`Compilation::set_aside`).
+pub(crate) const KEPT_CASCADES: usize = 4;
 
 impl Compilation {
     pub fn new(options: CompileOptions, dom: Dom) -> Compilation {
@@ -374,7 +385,8 @@ impl Compilation {
         let dark = options.color_scheme_dark.unwrap_or_else(crate::site::platform_dark);
         let media = Media { width: options.viewport_width, height: options.viewport_height, dark, scripting: options.scripting };
         let mut cascade = Cascade::new(media, options.load_stylesheet.clone());
-        let (inputs, unsupported) = sheet_inputs(&options, &dom);
+        let mut linked_sheets = HashMap::new();
+        let (inputs, unsupported) = sheet_inputs(&options, &dom, &mut linked_sheets);
         cascade.add_all(inputs, options.cascade_seed.as_deref());
         add_site_faces(&mut options, &cascade);
         // What the document may take of the assembly glyphs: its own budget, or what its page and frames leave it.
@@ -427,6 +439,9 @@ impl Compilation {
             math_glyphs_total: 0,
             math_glyphs_kept: HashMap::new(),
             math_pass_keeps_boxes: false,
+            set_aside: Vec::new(),
+            taken_again: 0,
+            linked_sheets,
         }
     }
 
@@ -503,7 +518,8 @@ impl Compilation {
 
 /// The stylesheets a compilation adds, in order: the user agent's, the options', the page's (`<style>`, `<link
 /// rel=stylesheet>`) in document order; and the links it cannot load.
-pub(crate) fn sheet_inputs(options: &CompileOptions, dom: &Dom) -> (Vec<SheetInput>, HashSet<String>) {
+/// `linked`: the linked sheets already read, by address (read once; those read now are added).
+pub(crate) fn sheet_inputs(options: &CompileOptions, dom: &Dom, linked: &mut HashMap<String, Rc<str>>) -> (Vec<SheetInput>, HashSet<String>) {
     let input = |css: &str, origin: Origin, source: &str, media: Option<String>| SheetInput { css: Rc::from(css), origin, source: source.to_string(), media };
     let mut inputs = vec![input(crate::ua::CSS, Origin::UserAgent, "the browser's defaults", None)];
     // A browser running scripts renders no noscript (Chromium's sheet for scripting).
@@ -529,8 +545,16 @@ pub(crate) fn sheet_inputs(options: &CompileOptions, dom: &Dom) -> (Vec<SheetInp
                 continue;
             }
             let Some(href) = e.attr("href").map(str::to_string) else { continue };
-            match options.load_stylesheet.as_ref().and_then(|load| load(&href)) {
-                Some(css) => inputs.push(input(&css, Origin::Author, &href, e.attr("media").map(str::to_string))),
+            let css = match linked.get(&href) {
+                Some(css) => Some(css.clone()),
+                None => options.load_stylesheet.as_ref().and_then(|load| load(&href)).map(|css| {
+                    let css: Rc<str> = Rc::from(css.as_str());
+                    linked.insert(href.clone(), css.clone());
+                    css
+                }),
+            };
+            match css {
+                Some(css) => inputs.push(SheetInput { css, origin: Origin::Author, source: href.clone(), media: e.attr("media").map(str::to_string) }),
                 None => {
                     unsupported.insert(format!("a stylesheet the compiler cannot load ({href})"));
                 }

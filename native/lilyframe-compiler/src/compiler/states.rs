@@ -1065,6 +1065,11 @@ impl CompiledPage {
     }
 
     /// How many changes added or took out boxes since the page was compiled.
+    /// How many style sheet changes took again a cascade the page had before (`Compilation::reload_sheets`).
+    pub fn cascades_taken_again(&self) -> u32 {
+        self.compilation.as_ref().map_or(0, |c| c.taken_again)
+    }
+
     pub fn restructured(&self) -> u32 {
         self.compilation.as_ref().map_or(0, |c| c.restructured)
     }
