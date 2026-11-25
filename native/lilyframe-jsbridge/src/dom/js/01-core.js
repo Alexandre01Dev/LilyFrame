@@ -41,10 +41,18 @@
       writable: true, configurable: true, enumerable: true,
     });
   }
-  const hostCall = (op, arg) => host(op, arg === undefined ? undefined : typeof arg === 'string' ? arg : JSON.stringify(arg));
+  // JSON's functions as the DOM starts, before any script of the page (which may replace them): `hostString` quotes a
+  // primitive string (no toJSON is asked of one), the answers are parsed with `hostParse`. A request the page's powers,
+  // the clipboard or the opener make is written from primitives with them (09-host.js: the counter-check 2 of
+  // 2026-11-25, R5-bis); an object given to hostCall is stringified with the function taken now.
+  const hostStringify = JSON.stringify, hostParse = JSON.parse, hostStringOf = String;
+  // A value the web's APIs take as a string (WebIDL's DOMString), converted with String as the DOM started.
+  const hostText = (v) => hostStringOf(v);
+  const hostString = (s) => hostStringify(typeof s === 'string' ? s : '' + (s === undefined || s === null ? '' : typeof s === 'object' || typeof s === 'function' ? '' : s));
+  const hostCall = (op, arg) => host(op, arg === undefined ? undefined : typeof arg === 'string' ? arg : hostStringify(arg));
   const hostJson = (op, arg) => {
     const r = hostCall(op, arg);
-    return r === undefined || r === '' ? undefined : JSON.parse(r);
+    return r === undefined || r === '' ? undefined : hostParse(r);
   };
   // Capabilities (src/caps.rs): what the host granted this world beyond the DOM (the network; storage, crypto, the GPU,
   // audio next), declared once as it creates the world and enforced natively. Read on first use, then sealed. An API

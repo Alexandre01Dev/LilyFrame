@@ -180,6 +180,9 @@ thread_local! {
 pub const REALM_PAGE: i32 = 0;
 pub const REALM_FRAME: i32 = 1;
 pub const REALM_WORKER: i32 = 2;
+/// A bridge that cannot say which realm asks (one without `lfjs_calling_realm`): served as another realm than the page's
+/// (no grant), since its workers may run in the page's realm.
+pub const REALM_UNKNOWN: i32 = -1;
 
 /// Runs `f` (a host operation's answer: `host_op`, the clipboard) as asked by `realm`: what the host granted is the
 /// page's alone, another realm is served what a page granted nothing is (its site's files; no `fs`, `pty`, clipboard,

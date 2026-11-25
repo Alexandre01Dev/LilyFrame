@@ -193,6 +193,9 @@ fn load() -> Option<Api> {
             calling_realm: sym(b"lfjs_calling_realm\0").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(p)),
         };
         eprintln!("scripts: the JS bridge from {}", path.display());
+        if api.calling_realm.is_none() {
+            eprintln!("scripts: this JS bridge does not say which realm asks (no lfjs_calling_realm): the page is served none of what it was granted");
+        }
         (((api.abi_version)()) == 1).then_some(api)
     }
     // macOS and Linux: dlopen, as the engine's library (engine.rs), kept for the process.
@@ -230,6 +233,9 @@ fn load() -> Option<Api> {
             calling_realm: sym(b"lfjs_calling_realm\0").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(p)),
         };
         eprintln!("scripts: the JS bridge from {}", path.display());
+        if api.calling_realm.is_none() {
+            eprintln!("scripts: this JS bridge does not say which realm asks (no lfjs_calling_realm): the page is served none of what it was granted");
+        }
         (((api.abi_version)()) == 1).then_some(api)
     }
     #[cfg(not(any(windows, unix)))]
@@ -254,8 +260,10 @@ unsafe extern "C" fn host(
     };
     let (op, arg) = (text(op, op_len), if arg.is_null() { String::new() } else { text(arg, arg_len) });
     // The realm that asks (the page's, an iframe's, a worker's): what the page was granted is served to the page only.
+    // A bridge that cannot say (an older one, FROG_JSBRIDGE's) is served no grant at all (the counter-check 2 of
+    // 2026-11-25): its workers may run in the page's realm.
     // SAFETY: a live world, inside its host call.
-    let realm = api().and_then(|a| a.calling_realm).map_or(lilyframe_host::scripts::REALM_PAGE, |f| unsafe { f(js) });
+    let realm = api().and_then(|a| a.calling_realm).map_or(lilyframe_host::scripts::REALM_UNKNOWN, |f| unsafe { f(js) });
     let answer = lilyframe_host::scripts::with_calling_realm(realm, || match clipboard_op(&op, &arg) {
         Some(answer) => answer,
         None => std::panic::catch_unwind(|| lilyframe_host::scripts::host_op(&op, &arg)).ok().flatten(),

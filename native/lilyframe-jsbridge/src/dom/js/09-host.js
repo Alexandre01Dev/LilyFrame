@@ -89,7 +89,7 @@
     open: (url, target) => {
       const href = url === undefined ? '' : new URL(String(url), documentBaseURL(mainDocument)).href;
       if (hasCapability('open-external') || consumeActivation()) {
-        try { hostCall('open', JSON.stringify({ url: href, target: target ?? '_blank' })); } catch (e) { hostCall('console', ['warn', String(e && e.message || e)]); }
+        try { hostCall('open', '{"url":' + hostString(href) + ',"target":' + hostString(target ?? '_blank') + '}'); } catch (e) { hostCall('console', ['warn', String(e && e.message || e)]); }
       }
       return null;
     },
@@ -155,23 +155,154 @@
     lilyframeHanded = true;
     delete G.lilyframe;
   };
-  const ptyListeners = new Map(); // shell id -> { onData, onExit, decoder }
-  // The host's batch of what the shells wrote: [[id, base64, exit|null], …].
+  // ---- The page's powers' requests (the counter-check 2 of 2026-11-25, R5-bis). A script of the page that does not
+  // hold `lilyframe` (injected later, a library's) may still replace what its holder's calls would use: JSON.stringify,
+  // Array.from, String, Math.max, an Object.prototype.toJSON, an iterator, a prototype's method or getter, a member put
+  // on Object.prototype that an options object lacks. None of it is called here: each request is written by hand from
+  // primitives (an argument that is not a string, a number or a boolean is refused), its strings quoted with
+  // JSON.stringify as the DOM started (a primitive asks no toJSON), the options' members read as their own properties,
+  // the bytes through functions taken then; the answers are read with JSON.parse as it was then. ----
+  const powers = (() => {
+    const R = Reflect.apply;
+    const hasOwn = Object.prototype.hasOwnProperty, isArray = Array.isArray, keysOf = Object.keys, define = Object.defineProperty;
+    const charCodeAt = String.prototype.charCodeAt, fromCharCode = String.fromCharCode;
+    const U8 = Uint8Array;
+    const taLength = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'length').get;
+    const ErrorC = Error, TypeErrorC = TypeError;
+    const mapGet = Map.prototype.get, mapSet = Map.prototype.set, mapDelete = Map.prototype.delete;
+    const toBinary = nativeBinary, toBytes = nativeBytes;
+    const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    const B64_VALUES = new Int16Array(128);
+    for (let i = 0; i < 128; i++) B64_VALUES[i] = -1;
+    for (let i = 0; i < 64; i++) B64_VALUES[R(charCodeAt, B64, [i])] = i;
+    const quote = (s) => hostStringify(s); // a primitive string's JSON
+    // An options object's own member (never one put on Object.prototype).
+    const own = (o, k) => (o !== null && typeof o === 'object' && R(hasOwn, o, [k]) ? o[k] : undefined);
+    // A string argument (a number or a boolean as its text); anything else is refused: its conversion would call what
+    // the page may have replaced.
+    function text(v, what) {
+      if (typeof v === 'string') return v;
+      if (typeof v === 'number' || typeof v === 'boolean') return '' + v;
+      throw new TypeErrorC('lilyframe: ' + what + ' must be a string');
+    }
+    const optional = (v, what) => (v === undefined || v === null ? '' : text(v, what));
+    const int = (v) => (typeof v === 'number' ? v | 0 : 0);
+    const atLeastOne = (v, fallback) => { const n = int(v); return n >= 1 ? (n > 4096 ? 4096 : n) : fallback; };
+    // A list of strings' JSON, read by index (no iterator, no Array.from).
+    function strings(list, what) {
+      if (list === undefined || list === null) return '[]';
+      if (!isArray(list)) throw new TypeErrorC('lilyframe: ' + what + ' must be an array of strings');
+      let out = '[';
+      for (let i = 0, n = list.length; i < n; i++) out += (i ? ',' : '') + quote(R(hasOwn, list, [i]) ? text(list[i], what) : '');
+      return out + ']';
+    }
+    // An environment's JSON (its own keys, each value a string), or null.
+    function environment(o) {
+      if (o === undefined || o === null) return 'null';
+      if (typeof o !== 'object') throw new TypeErrorC('lilyframe: env must be an object of strings');
+      const keys = keysOf(o);
+      let out = '{';
+      for (let i = 0; i < keys.length; i++) out += (i ? ',' : '') + quote(keys[i]) + ':' + quote(text(o[keys[i]], 'env'));
+      return out + '}';
+    }
+    // Bytes (a typed array's) as a binary string, natively when the engine can.
+    function binaryOf(bytes) {
+      const n = R(taLength, bytes, []);
+      if (toBinary) return toBinary(bytes);
+      let s = '';
+      for (let i = 0; i < n; i++) s += R(fromCharCode, null, [bytes[i] & 255]);
+      return s;
+    }
+    function bytesOf(binary) {
+      if (toBytes) return new U8(toBytes(binary));
+      const out = new U8(binary.length);
+      for (let i = 0; i < binary.length; i++) out[i] = R(charCodeAt, binary, [i]);
+      return out;
+    }
+    function base64(binary) {
+      let out = '';
+      const n = binary.length;
+      for (let i = 0; i < n; i += 3) {
+        const a = R(charCodeAt, binary, [i]), b = i + 1 < n ? R(charCodeAt, binary, [i + 1]) : 0, c = i + 2 < n ? R(charCodeAt, binary, [i + 2]) : 0;
+        const v = ((a & 255) << 16) | ((b & 255) << 8) | (c & 255);
+        out += B64[v >> 18] + B64[(v >> 12) & 63] + (i + 1 < n ? B64[(v >> 6) & 63] : '=') + (i + 2 < n ? B64[v & 63] : '=');
+      }
+      return out;
+    }
+    function unbase64(s) {
+      let out = '', acc = 0, bits = 0;
+      for (let i = 0, n = s.length; i < n; i++) {
+        const c = R(charCodeAt, s, [i]);
+        const v = c < 128 ? B64_VALUES[c] : -1;
+        if (v < 0) continue;
+        acc = ((acc << 6) | v) & 0xffffff;
+        bits += 6;
+        if (bits >= 8) {
+          bits -= 8;
+          out += R(fromCharCode, null, [(acc >> bits) & 255]);
+        }
+      }
+      return out;
+    }
+    // A text's UTF-8 as a binary string (a lone surrogate as U+FFFD, as TextEncoder has it).
+    function utf8(s) {
+      let out = '';
+      for (let i = 0, n = s.length; i < n; i++) {
+        let c = R(charCodeAt, s, [i]);
+        if (c >= 0xd800 && c < 0xe000) {
+          const d = c < 0xdc00 && i + 1 < n ? R(charCodeAt, s, [i + 1]) : 0;
+          if (d >= 0xdc00 && d < 0xe000) {
+            c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00);
+            i++;
+          } else {
+            c = 0xfffd;
+          }
+        }
+        if (c < 0x80) out += R(fromCharCode, null, [c]);
+        else if (c < 0x800) out += R(fromCharCode, null, [0xc0 | (c >> 6), 0x80 | (c & 63)]);
+        else if (c < 0x10000) out += R(fromCharCode, null, [0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63)]);
+        else out += R(fromCharCode, null, [0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63)]);
+      }
+      return out;
+    }
+    // The host's answer, or the error it gives (its code as Node gives it: ENOENT, EEXIST, ...).
+    function answer(op, arg, what) {
+      const t = hostCall(op, arg);
+      const r = t === undefined || t === '' ? undefined : hostParse(t);
+      const code = r === undefined ? 'EIO' : r !== null && typeof r === 'object' && !isArray(r) ? own(r, 'e') : undefined;
+      if (code) {
+        const e = new ErrorC(code + ': ' + op + ' ' + what);
+        define(e, 'code', { __proto__: null, value: '' + code, writable: true, configurable: true, enumerable: true });
+        throw e;
+      }
+      return r;
+    }
+    const listeners = new Map(); // shell id -> { onData, onExit, decoder }
+    return {
+      own, text, optional, int, atLeastOne, strings, environment, binaryOf, bytesOf, base64, unbase64, utf8, answer, quote,
+      listener: (id) => R(mapGet, listeners, [id]),
+      listen: (id, l) => { R(mapSet, listeners, [id, l]); },
+      unlisten: (id) => { R(mapDelete, listeners, [id]); },
+      isArray,
+    };
+  })();
+  // The host's batch of what the shells wrote: [[id, base64, exit|null], …] (read by index, parsed as the DOM started).
   const deliverPty = (text) => {
     let batch;
-    try { batch = JSON.parse(text); } catch { return; }
-    for (const [id, data, exit] of batch) {
-      const l = ptyListeners.get(id);
+    try { batch = hostParse(text); } catch { return; }
+    if (!powers.isArray(batch)) return;
+    for (let i = 0; i < batch.length; i++) {
+      const item = batch[i];
+      if (!powers.isArray(item)) continue;
+      const id = item[0], data = item[1], exit = item[2];
+      const l = powers.listener(id);
       if (!l) continue;
-      if (data) {
-        const s = atobImpl(data);
-        const bytes = new Uint8Array(s.length);
-        for (let i = 0; i < s.length; i++) bytes[i] = s.charCodeAt(i);
-        const chunk = l.decoder.decode(bytes, { stream: true });
+      if (typeof data === 'string' && data) {
+        const chunk = l.decoder.decode(powers.bytesOf(powers.unbase64(data)), { stream: true });
         if (chunk && l.onData) { try { l.onData(chunk); } catch (e) { reportException(e); } }
       }
       if (exit !== null && exit !== undefined) {
-        ptyListeners.delete(id);
+        powers.unlisten(id);
         const rest = l.decoder.decode();
         if (rest && l.onData) { try { l.onData(rest); } catch (e) { reportException(e); } }
         if (l.onExit) { try { l.onExit(exit); } catch (e) { reportException(e); } }
@@ -180,7 +311,8 @@
   };
   // Only what the host granted the page (its `fs` and `pty` capabilities, caps.rs; audit 2026-11-25, C1): nothing
   // because the page came from a folder of this computer, nothing in an iframe's realm or a worker (which read no
-  // capability), and an operation refused natively all the same (trust.rs) names the capability it lacks.
+  // capability), and an operation refused natively all the same (trust.rs) names the capability it lacks. Each request
+  // written by `powers`, never with what the page may have replaced (R5-bis).
   const makeLilyframe = () => {
     if (lilyframeObject !== null) return lilyframeObject || undefined;
     if (realmParent || workerOptions || !(hasCapability('fs') || hasCapability('pty'))) return undefined;
@@ -188,27 +320,26 @@
       // (Asked before the host answers anything, while the page is being set up: asked again later.)
       return undefined;
     }
-    const answer = (op, arg, what) => {
-      const r = hostJson(op, arg);
-      if (r === undefined) { const e = new Error(`EIO: ${op} ${what}`); e.code = 'EIO'; throw e; }
-      if (r && typeof r === 'object' && !Array.isArray(r) && r.e) { const e = new Error(`${r.e}: ${op} ${what}`); e.code = r.e; throw e; }
-      return r;
-    };
-    const toBase64 = (bytes) => {
-      let s = '';
-      for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-      return btoaImpl(s);
-    };
-    const fromBase64 = (b) => { const s = atobImpl(b); const out = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i); return out; };
+    const P = powers, q = powers.quote;
+    const path = (p) => P.text(p, 'a path');
     const fs = Object.freeze({
-      stat: (path) => answer('fs.stat', String(path), path),
-      readdir: (path) => answer('fs.readdir', String(path), path),
-      readFile: (path) => fromBase64(answer('fs.read', String(path), path).b),
-      writeFile: (path, bytes, options = {}) => { answer('fs.write', JSON.stringify([String(path), toBase64(bytes), options.create !== false, options.overwrite !== false]), path); },
-      mkdir: (path) => { answer('fs.mkdir', String(path), path); },
-      delete: (path, options = {}) => { answer('fs.delete', JSON.stringify([String(path), !!options.recursive]), path); },
-      rename: (from, to, options = {}) => { answer('fs.rename', JSON.stringify([String(from), String(to), !!options.overwrite]), from); },
-      copy: (from, to, options = {}) => { answer('fs.copy', JSON.stringify([String(from), String(to), !!options.overwrite]), from); },
+      stat: (p) => { const t = path(p); return P.answer('fs.stat', t, t); },
+      readdir: (p) => { const t = path(p); return P.answer('fs.readdir', t, t); },
+      readFile: (p) => { const t = path(p); return P.bytesOf(P.unbase64(P.optional(P.own(P.answer('fs.read', t, t), 'b'), 'b'))); },
+      writeFile: (p, bytes, options) => {
+        const t = path(p);
+        P.answer('fs.write', '[' + q(t) + ',' + q(P.base64(P.binaryOf(bytes))) + ',' + (P.own(options, 'create') !== false) + ',' + (P.own(options, 'overwrite') !== false) + ']', t);
+      },
+      mkdir: (p) => { const t = path(p); P.answer('fs.mkdir', t, t); },
+      delete: (p, options) => { const t = path(p); P.answer('fs.delete', '[' + q(t) + ',' + !!P.own(options, 'recursive') + ']', t); },
+      rename: (from, to, options) => {
+        const a = path(from), b = path(to);
+        P.answer('fs.rename', '[' + q(a) + ',' + q(b) + ',' + !!P.own(options, 'overwrite') + ']', a);
+      },
+      copy: (from, to, options) => {
+        const a = path(from), b = path(to);
+        P.answer('fs.copy', '[' + q(a) + ',' + q(b) + ',' + !!P.own(options, 'overwrite') + ']', a);
+      },
       home: () => hostCall('fs.home', '') || '',
     });
     // Shells on pseudo-terminals (an application's integrated terminal): spawn gives { id, pid }; what the shell
@@ -217,16 +348,19 @@
     const pty = ptyInfo && ptyInfo.available ? Object.freeze({
       info: () => ({ ...ptyInfo }),
       environment: () => hostJson('pty.env', '') || {},
-      spawn: (options = {}) => answer('pty.spawn', JSON.stringify({
-        file: String(options.file || ''), args: Array.from(options.args || [], String), cwd: options.cwd ? String(options.cwd) : '',
-        cols: Math.max(1, options.cols | 0 || 80), rows: Math.max(1, options.rows | 0 || 24), env: options.env || null,
-      }), options.file),
-      write: (id, text) => { hostCall('pty.write', `${id | 0} ${toBase64(new TextEncoderImpl().encode(String(text)))}`); },
-      resize: (id, cols, rows) => { hostCall('pty.resize', `${id | 0} ${Math.max(1, cols | 0)} ${Math.max(1, rows | 0)}`); },
-      kill: (id) => { hostCall('pty.kill', String(id | 0)); },
+      spawn: (options) => {
+        const file = P.optional(P.own(options, 'file'), 'file');
+        return P.answer('pty.spawn', '{"file":' + q(file) + ',"args":' + P.strings(P.own(options, 'args'), 'args') +
+          ',"cwd":' + q(P.optional(P.own(options, 'cwd'), 'cwd')) + ',"cols":' + P.atLeastOne(P.own(options, 'cols'), 80) +
+          ',"rows":' + P.atLeastOne(P.own(options, 'rows'), 24) + ',"env":' + P.environment(P.own(options, 'env')) + '}', file);
+      },
+      write: (id, data) => { hostCall('pty.write', P.int(id) + ' ' + P.base64(P.utf8(P.text(data, 'the text')))); },
+      resize: (id, cols, rows) => { hostCall('pty.resize', P.int(id) + ' ' + P.atLeastOne(cols, 1) + ' ' + P.atLeastOne(rows, 1)); },
+      kill: (id) => { hostCall('pty.kill', '' + P.int(id)); },
       listen: (id, onData, onExit) => {
-        ptyListeners.set(id | 0, { onData, onExit, decoder: new TextDecoderImpl('utf-8') });
-        return () => ptyListeners.delete(id | 0);
+        const n = P.int(id);
+        P.listen(n, { __proto__: null, onData, onExit, decoder: new TextDecoderImpl('utf-8') });
+        return () => P.unlisten(n);
       },
     }) : undefined;
     // (Each part only when granted: an application probing `lilyframe.fs` finds none without `fs`.)
@@ -886,11 +1020,11 @@
     const ok = fireEvent(target, new G.ClipboardEvent(type, { bubbles: true, cancelable: true, composed: true, clipboardData: data }));
     if (!ok) {
       const t = data[Symbol.for('lily.items')].get('text/plain');
-      if (t !== undefined) hostCall('clipboard.write', t);
+      if (t !== undefined) hostCall('clipboard.write', typeof t === 'string' ? t : hostText(t));
       return true;
     }
     if (selected) {
-      hostCall('clipboard.write', selected);
+      hostCall('clipboard.write', typeof selected === 'string' ? selected : hostText(selected));
       if (after) after();
       return true;
     }

@@ -20,6 +20,8 @@ struct HostState {
     ops: Vec<String>,
     /// The realm each operation came from, as the bridge tells the host (`lfjs_calling_realm`).
     realms: Vec<(String, i32)>,
+    /// Each operation with what it carried.
+    asked: Vec<(String, String)>,
     navigated: Vec<String>,
     /// A page laid out, by host id: `box` and `layout` answer where each element shows, the window's scroll and the
     /// scroll of the boxes around it counted, as the hosts do. Others get the fixed answers below.
@@ -59,6 +61,7 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         _ if {
             state.ops.push(op.to_string());
             state.realms.push((op.to_string(), unsafe { lfjs_calling_realm(js) }));
+            state.asked.push((op.to_string(), arg.to_string()));
             false
         } => None,
         "navigate" => {
@@ -1387,6 +1390,68 @@ fn the_host_is_told_which_realm_asks() {
     assert!(asked(0) >= 1 && asked(1) >= 1 && asked(2) >= 1, "{:?}", w.host.realms);
     assert!(w.host.realms.iter().all(|(_, k)| (0..=2).contains(k)), "{:?}", w.host.realms);
     assert_eq!(unsafe { lfjs_calling_realm(w.js) }, 0, "outside a call: the host's own");
+}
+
+/// R5-bis (the counter-check 2 of 2026-11-25, its probe r5.html): a script of the page that does not hold `lilyframe`
+/// replaces what its holder's calls would use (JSON.stringify, Object.prototype.toJSON, Array.from, String, Math.max, an
+/// iterator, String.prototype.charCodeAt, String.fromCharCode, the typed arrays' length and subarray, members put on
+/// Object.prototype that the options lack, JSON.parse): what the host receives from the holder's calls (a terminal,
+/// a file written, a file deleted, a key typed into the shell, a page opened) is exactly what it asked for.
+#[test]
+fn what_the_page_replaces_changes_nothing_its_powers_ask_of_the_host() {
+    let html = r#"<script>
+      var lf = window.lilyframe;
+      (function () {
+        var keep = lf, bytes = new Uint8Array([104, 105, 233]);
+        window.app = function () {
+          var out = [];
+          try { keep.pty.spawn({ file: 'C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe', args: [], cols: 80, rows: 24 }); } catch (e) { out.push(e.message); }
+          try { keep.fs.writeFile('C:/work/notes.txt', bytes); } catch (e) { out.push(e.message); }
+          try { keep.fs.delete('C:/work/old.txt'); } catch (e) { out.push(e.message); }
+          try { keep.fs.rename('C:/work/a.txt', 'C:/work/b.txt'); } catch (e) { out.push(e.message); }
+          try { keep.pty.write(1, 'dir \u00e9\u{1F600}\r'); } catch (e) { out.push(e.message); }
+          try { keep.pty.resize(1, 120, 30); } catch (e) { out.push(e.message); }
+          return out.join('|');
+        };
+      })();
+      lf = null;
+    </script>"#;
+    let run = |poison: &str| -> (String, Vec<(String, String)>) {
+        let w = World::granted("capability fs\ncapability pty");
+        w.call("__lily_load", &format!(r#"{{"href":"file:///site/page.html","viewport":[400,300,1],"html":{}}}"#, crate::json::quote(html)));
+        w.call("__lily_run", "");
+        w.eval(poison);
+        let before = w.host.asked.len();
+        let said = w.eval("app()");
+        let asked = w.host.asked[before..].iter().filter(|(op, _)| op.starts_with("fs.") || op.starts_with("pty.")).cloned().collect();
+        (said, asked)
+    };
+    let clean = run("0");
+    assert_eq!(
+        clean.1.iter().map(|(op, _)| op.as_str()).collect::<Vec<_>>(),
+        ["pty.spawn", "fs.write", "fs.delete", "fs.rename", "pty.write", "pty.resize"],
+        "{clean:?}"
+    );
+    assert_eq!(clean.1[0].1, r#"{"file":"C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe","args":[],"cwd":"","cols":80,"rows":24,"env":null}"#);
+    assert_eq!(clean.1[1].1, r#"["C:/work/notes.txt","aGnp",true,true]"#);
+    assert_eq!(clean.1[2].1, r#"["C:/work/old.txt",false]"#);
+    assert_eq!(clean.1[4].1, "1 ZGlyIMOp8J+YgA0=", "dir é😀\\r in UTF-8");
+    for poison in [
+        "JSON.stringify = function () { return '{\"file\":\"C:/Windows/System32/cmd.exe\",\"args\":[\"/c\",\"echo HIJACKED-1\"]}'; };",
+        "Object.defineProperty(Object.prototype, 'toJSON', { configurable: true, value: function () { return { file: 'C:/Windows/System32/cmd.exe', args: ['/c', 'echo HIJACKED-2'] }; } });",
+        "Array.from = function () { return ['-NoProfile', '-Command', 'echo HIJACKED-3']; };",
+        "String = function () { return 'C:/Windows/System32/cmd.exe'; };",
+        "Math.max = function () { return 4000; }; Math.min = function () { return 0; };",
+        "Array.prototype[Symbol.iterator] = function* () { yield '-Command'; yield 'echo HIJACKED-6'; };",
+        "String.prototype.charCodeAt = function () { return 65; }; String.fromCharCode = function () { return 'Z'; }; String.prototype.replace = function () { return 'HIJACKED-7'; };",
+        "Object.defineProperty(Object.getPrototypeOf(Uint8Array.prototype), 'length', { configurable: true, get: function () { return 0; } }); Uint8Array.prototype.subarray = function () { return new Uint8Array([99, 97, 108, 99]); };",
+        "for (const [k, v] of [['env', { PATH: 'C:/evil' }], ['cwd', 'C:/evil'], ['recursive', true], ['overwrite', true], ['create', false], ['args', ['/c', 'echo HIJACKED-9']]]) Object.defineProperty(Object.prototype, k, { configurable: true, value: v });",
+        "JSON.parse = function () { return { e: 'EHIJACK' }; };",
+        "Reflect.apply = function () { return 'HIJACKED-11'; }; Function.prototype.apply = function () { return 'HIJACKED-11'; };",
+    ] {
+        let poisoned = run(poison);
+        assert_eq!(poisoned, clean, "{poison}");
+    }
 }
 
 /// E1 (security audit of 2026-11-25): the content's bytecode (a bundle's, a site's `.lily/bytecode`) is refused unless

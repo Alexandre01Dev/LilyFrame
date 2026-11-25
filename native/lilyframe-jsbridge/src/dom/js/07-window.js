@@ -1064,7 +1064,7 @@
         // A data promise rejected (VS Code cancels the one it makes on each key press): NotAllowedError, as browsers say.
         let text;
         try { text = await (await item.getType('text/plain')).text(); } catch { throw new DOMException('Write permission denied.', 'NotAllowedError'); }
-        hostCall('clipboard.write', text);
+        hostCall('clipboard.write', typeof text === 'string' ? text : hostText(text));
         return;
       }
     }
@@ -1777,7 +1777,7 @@
       hostCall('console', ['warn', `Navigation to ${target.href.split(/[?#]/)[0]} blocked: it needs the user's gesture (or the host's 'open-external' capability).`]);
       return;
     }
-    try { hostCall('navigate', JSON.stringify({ url: target.href, replace: !!replace })); } catch (e) { hostCall('console', ['warn', String(e && e.message || e)]); }
+    try { hostCall('navigate', '{"url":' + hostString(target.href) + ',"replace":' + !!replace + '}'); } catch (e) { hostCall('console', ['warn', String(e && e.message || e)]); }
   }
   followHyperlink = (id) => {
     const href = N.getAttr(id, 'href');
@@ -1786,7 +1786,7 @@
     // Another window (the system's browser): on a gesture only (a script's click() without one is blocked, as popups are).
     if (target && target !== '_self') {
       if (hasCapability('open-external') || consumeActivation()) {
-        try { hostCall('open', JSON.stringify({ url: new URL(href, documentBaseURL(N.owner(id))).href, target })); } catch (e) { hostCall('console', ['warn', String(e && e.message || e)]); }
+        try { hostCall('open', '{"url":' + hostString(new URL(href, documentBaseURL(N.owner(id))).href) + ',"target":' + hostString(target) + '}'); } catch (e) { hostCall('console', ['warn', String(e && e.message || e)]); }
       }
       return;
     }
@@ -1838,7 +1838,7 @@
     get ancestorOrigins() { return { length: 0, item: () => null, contains: () => false }; }
     assign(url) { navigate(url, false); }
     replace(url) { navigate(url, true); }
-    reload() { hostCall('navigate', JSON.stringify({ url: currentURL(), reload: true })); }
+    reload() { hostCall('navigate', '{"url":' + hostString(currentURL()) + ',"reload":true}'); }
     toString() { return currentURL(); }
     valueOf() { return this; }
   }
@@ -2454,7 +2454,7 @@
     clipboard: Object.freeze({
       writeText: (t) => {
         if (!clipboardWriteAllowed()) return Promise.reject(clipboardDenied('clipboard-write', 'Writing the clipboard'));
-        try { hostCall('clipboard.write', String(t)); } catch (e) { return Promise.reject(e); }
+        try { hostCall('clipboard.write', typeof t === 'string' ? t : hostText(t)); } catch (e) { return Promise.reject(e); }
         return Promise.resolve();
       },
       readText: () => {

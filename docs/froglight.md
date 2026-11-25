@@ -865,10 +865,16 @@ loaded, its bytecode was run unchecked, it read the clipboard and opened the sys
   worker runs in a realm of its own (its own DOM and copy of the bridge's script), messages and ports carried natively.
   `lilyframe` is handed once a document: the first script that reads it takes it and the global is gone (a script
   injected later, a timer's string, a same-origin frame find none); one nobody took is gone once the document has
-  loaded. An application takes it in its first script and keeps it to itself.
+  loaded. An application takes it in its first script and keeps it to itself. What its calls send the host (files,
+  programs, keys typed into a shell) is written by the bridge from primitives, with JSON's and the strings' functions
+  as they were when the DOM started, the options read as their own members: a script that replaces `JSON.stringify`,
+  `Array.from`, `String`, an iterator or puts a `toJSON` or an `env` on `Object.prototype` changes nothing the host
+  receives (the arguments are strings, numbers or booleans; anything else is refused). The clipboard's text and the
+  addresses opened are written the same way.
 - **Which realm asks**: the bridge tells the host (`lfjs_calling_realm`: the page's, an iframe's realm, a worker's) and
   the host serves another realm than the page's nothing it was granted: a worker's `fetch` or `importScripts` of a
-  granted folder's file is not found, its site's files are (lilyframe-host's `with_calling_realm`).
+  granted folder's file is not found, its site's files are (lilyframe-host's `with_calling_realm`). A bridge without
+  `lfjs_calling_realm` (an older one) is served no grant at all.
 - **A bundle chooses no file off this machine and no root**: its `meta["site"]` is not one, a font it names on a share
   is not read.
 - **VsCompiled**: its launcher (VsCompiled's `lilyframe/launch.ps1`) passes `--app --grant fs-read=<site>;
