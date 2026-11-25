@@ -13,8 +13,8 @@ use crate::style::Style;
 /// (`PAINT_FLAG_OUTLINE`), and the `PAINT_OUTLINE` command for a node with that flag (nothing sends it yet).
 /// 44: multi-column layout, the operation's `lf_ui_multicol` (`lf_ui_op` 1120 bytes) and `PAINT_COLUMN_RULE` (nothing
 /// sends columns yet).
-/// 45: `lf_ui_box` ends with the box where it is drawn, through the transformations (`LayoutBox::drawn_*`, 264 bytes).
-pub const DOCUMENT_ABI: u32 = 45;
+/// 46: `lf_ui_box` ends with the box where it is drawn, through the transformations (`LayoutBox::drawn_*`, 264 bytes).
+pub const DOCUMENT_ABI: u32 = 46;
 /// `LF_UI_EXTRA_MATH` (document ABI 42): an insert or a patch sets the node's MathML layout.
 pub const EXTRA_MATH: u32 = 1;
 /// `LF_UI_EXTRA_MULTICOL` (document ABI 44): an insert or a patch sets the node's columns.
@@ -275,7 +275,7 @@ pub struct KeyEvent {
 
 #[derive(Debug, Clone, Copy, Default)]
 #[repr(C)]
-/// A node's boxes as the CSSOM View reads them (`lf_ui_box`, document ABI 26; the drawn box, 45). `x`..`height` are
+/// A node's boxes as the CSSOM View reads them (`lf_ui_box`, document ABI 26; the drawn box, 46). `x`..`height` are
 /// the border box as laid out with the scroll offsets, `drawn_*` where it is drawn, through the transformations.
 pub struct LayoutBox {
     pub node: NodeId,

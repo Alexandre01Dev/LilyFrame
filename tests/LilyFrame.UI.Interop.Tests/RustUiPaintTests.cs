@@ -736,7 +736,7 @@ public sealed class RustUiPaintTests
     [Fact]
     public void TransformedBoxesAreReadWhereTheyAreDrawnThroughTheAbi()
     {
-        // Document ABI 45: lf_ui_box (264 bytes) ends with the box where it is drawn. A 100 × 50 box scaled by 2 about
+        // Document ABI 46: lf_ui_box (264 bytes) ends with the box where it is drawn. A 100 × 50 box scaled by 2 about
         // its centre: laid out at (0, 0), drawn at (-50, -25), 200 × 100.
         Assert.Equal(264, System.Runtime.CompilerServices.Unsafe.SizeOf<UiBox>());
         using Fixture fixture = new();
@@ -801,7 +801,7 @@ public sealed class RustUiPaintTests
         Assert.Equal((12.0 - 30.0, 2.0 - 40.0), (boxes[1].X, boxes[1].Y));
         Assert.Equal((fixture.Inserted[1], 0.0, 0.0), (boxes[1].OffsetParent, boxes[1].OffsetX, boxes[1].OffsetY));
         Assert.Equal(default, boxes[2]);
-        // Nothing transforms them: drawn where they are (document ABI 45).
+        // Nothing transforms them: drawn where they are (document ABI 46).
         Assert.Equal((boxes[1].X, boxes[1].Y, boxes[1].Width, boxes[1].Height),
             (boxes[1].DrawnX, boxes[1].DrawnY, boxes[1].DrawnWidth, boxes[1].DrawnHeight));
         UiStyle[] styles = new UiStyle[1];

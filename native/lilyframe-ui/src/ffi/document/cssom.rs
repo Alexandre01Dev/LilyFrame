@@ -34,7 +34,7 @@ pub struct RawBox {
     pub offset_parent: RawNodeId,
     pub offset_x: f64,
     pub offset_y: f64,
-    /// Document ABI 45: the border box where it is drawn (`NodeBoxes::drawn_box`).
+    /// Document ABI 46: the border box where it is drawn (`NodeBoxes::drawn_box`).
     pub drawn_x: f64,
     pub drawn_y: f64,
     pub drawn_width: f64,

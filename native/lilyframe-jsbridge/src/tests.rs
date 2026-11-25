@@ -1069,7 +1069,7 @@ fn the_computed_zoom_is_one_as_the_page_is_drawn() {
     assert_eq!(w.eval(level), "1");
 }
 
-/// A transformed box as Edge 158 reads it (the hosts give where it is drawn, core document ABI 45): getBoundingClientRect
+/// A transformed box as Edge 158 reads it (the hosts give where it is drawn, core document ABI 46): getBoundingClientRect
 /// and IntersectionObserver where it is drawn, a scaled scroller clipping at its scaled padding box; offsetWidth and
 /// ResizeObserver at its size as laid out.
 #[test]

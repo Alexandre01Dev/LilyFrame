@@ -412,15 +412,15 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * middle of each gap between two columns that hold content: node the container, rect the rule, rgba its
  * colour, content its LF_UI_RULE_* style (the host draws it as one side of a border). Document ABIs 1 to
  * 43 are refused.
- * Document ABI 45: lf_ui_box ends with the border box where it is drawn (drawn_x, drawn_y, drawn_width,
+ * Document ABI 46: lf_ui_box ends with the border box where it is drawn (drawn_x, drawn_y, drawn_width,
  * drawn_height at offset 232; lf_ui_box 264 bytes): through the box's transformation and those of its
  * ancestors, its scroll containers' offsets between them, as getBoundingClientRect and
  * IntersectionObserver read it (x, y, width and height stay the box as laid out, its size untransformed:
- * offsetWidth, ResizeObserver). Nothing else changes. Document ABIs 1 to 44 are refused.
+ * offsetWidth, ResizeObserver). Nothing else changes. Document ABIs 1 to 45 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 45u
+#define LF_UI_DOCUMENT_ABI_VERSION 46u
 #define LF_UI_MAX_OPERATIONS 10000u
 /* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
 #define LF_UI_DOCUMENT_MAX_NODES 1048576u
@@ -1402,7 +1402,7 @@ typedef struct lf_ui_box {
                                   * the root and a fixed box (a host maps the root to body as it needs) */
     double offset_x;            /* offset 216: its border box from the offset parent's padding edge, as */
     double offset_y;            /* offset 224:   laid out (no scroll offset counts); from the origin without one */
-    double drawn_x;             /* offset 232 (document ABI 45): the border box where it is drawn */
+    double drawn_x;             /* offset 232 (document ABI 46): the border box where it is drawn */
     double drawn_y;             /* offset 240:   (getBoundingClientRect, IntersectionObserver): through its */
     double drawn_width;         /* offset 248:   own and its ancestors' transformations, the scroll offsets */
     double drawn_height;        /* offset 256:   between them (the bounds of its corners); x, y, width and

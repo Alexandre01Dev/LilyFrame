@@ -37,7 +37,7 @@ pub struct NodeBoxes {
     /// Its border box as laid out, moved up and left by its scroll containers' offsets (up to the fixed box it is in): its
     /// size is the laid-out one (`offsetWidth`, `ResizeObserver`), whatever transformation draws it.
     pub border_box: crate::flex::Rect,
-    /// Its border box where it is drawn (document ABI 45; `getBoundingClientRect`, `IntersectionObserver`): through its
+    /// Its border box where it is drawn (document ABI 46; `getBoundingClientRect`, `IntersectionObserver`): through its
     /// own transformation, then moved by each scroll container's offset and through each transformed ancestor's, up to
     /// the fixed box it is in; the bounds of its four corners when one of them turns or skews it. The border box when
     /// nothing transforms it; within ±[`DRAWN_LIMIT`].

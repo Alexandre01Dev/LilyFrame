@@ -614,7 +614,7 @@
     };
   }
   // Where a `layout` answer's box is drawn ([x, y, width, height]): through the transformations (its last four values,
-  // the core's document ABI 45), else as laid out (a host without them).
+  // the core's document ABI 46), else as laid out (a host without them).
   function drawnOf(r) {
     return r.length >= 30 ? r.slice(26, 30) : r.slice(0, 4);
   }

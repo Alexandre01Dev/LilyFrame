@@ -251,7 +251,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             None
         }
         "box" => {
-            // An element's border box where it shows (getBoundingClientRect): the core's drawn box (ABI 45), through its
+            // An element's border box where it shows (getBoundingClientRect): the core's drawn box (ABI 46), through its
             // own and its ancestors' transformations, moved by the scroll of the boxes around it as its paint moves it (up
             // to a fixed box), and by the window's; none without a box.
             let node = *data.element_node.get(&arg.trim().parse::<i32>().ok()?)?;
@@ -262,7 +262,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         "layout" => {
             // The CSSOM View's boxes (ABI 26): [x, y, width, height, flags (1 scrolls, 2 fixed, 4 inline), margin, border,
             // padding (left, top, right, bottom each), client width and height, scroll width and height, scroll x and y,
-            // the offset parent's id (-1 for none), offset x and y, then (ABI 45) the drawn box's x, y, width and height,
+            // the offset parent's id (-1 for none), offset x and y, then (ABI 46) the drawn box's x, y, width and height,
             // as `box` gives it]; [] for an element without a box. The first four are the border box as laid out (its
             // size untransformed: offsetWidth), moved by the scrolling as `box` is.
             let Some(&node) = arg.trim().parse::<i32>().ok().and_then(|id| data.element_node.get(&id)) else { return Some("[]".into()) };

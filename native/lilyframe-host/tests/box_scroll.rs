@@ -277,7 +277,7 @@ fn the_scripts_boxes_are_where_they_show_the_boxes_scroll_counted_as_the_windows
         let answers: Vec<Vec<f64>> = world.answers.iter().map(|a| numbers(a)).collect();
         for pair in answers.chunks(2) {
             assert_eq!(pair[0][..4], pair[1][..4], "box and layout agree: {:?}", world.answers);
-            // Nothing transformed: the drawn box (ABI 45, the last four) is the box.
+            // Nothing transformed: the drawn box (ABI 46, the last four) is the box.
             assert_eq!(pair[1].len(), 30, "{:?}", world.answers);
             assert_eq!(pair[0][..4], pair[1][26..], "{:?}", world.answers);
         }
@@ -311,7 +311,7 @@ fn the_scripts_boxes_are_where_they_show_the_boxes_scroll_counted_as_the_windows
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// Transformed boxes as the scripts read them (core document ABI 45), as Edge 158 gives them: `box`
+/// Transformed boxes as the scripts read them (core document ABI 46), as Edge 158 gives them: `box`
 /// (getBoundingClientRect) where it is drawn, through its own and its ancestors' transformations with the scrolling
 /// between them; `layout` its box as laid out (offsetWidth) and, last, the drawn one.
 #[test]
