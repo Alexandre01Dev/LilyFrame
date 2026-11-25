@@ -94,9 +94,9 @@ pub(crate) trait LayoutSource {
     fn multicol(&self, _node: u32) -> Option<&crate::flex::Multicol> {
         None
     }
-    /// Whether a box paints something of its own (a background, an outline, a transformation) that the columns
-    /// would have to paint in each of its fragments, which the display list cannot yet: they keep it whole (document
-    /// ABI 44, step 2a; `FlexTree::set_unbreakable`).
+    /// Whether a box paints something the columns would have to paint in each of its fragments, which the display
+    /// list cannot yet (an outline, a transformation): they keep it whole (document ABI 44, steps 2a and 2c;
+    /// `FlexTree::set_unbreakable`). A background and a border are drawn in each fragment (`Workspace::box_fragments`).
     fn unbreakable(&self, _node: u32) -> bool {
         false
     }
@@ -556,7 +556,7 @@ fn variant_slack(slack: usize) -> usize {
 }
 
 /// What the painter reads of an era's layout by its records' identities (the rooms of lines beside floats, the lines
-/// and the rows of columns), kept for the era before when an era ends (`Workspace::clear`): a batch refused after its
+/// and the rows of columns, the fragments of boxes), kept for the era before when an era ends (`Workspace::clear`): a batch refused after its
 /// layout ended an era leaves the committed boxes with identities of the era before, painted from these (the
 /// verification of 939d3e4: the rows of a container were lost, its rules drawn across its spanners).
 #[derive(Default)]
@@ -568,6 +568,7 @@ struct PreviousEra {
     column_shifts: Vec<multicol::LineShift>,
     column_rows: Vec<multicol::ColumnRows>,
     row_boxes: Vec<[f64; 3]>,
+    box_fragments: Vec<multicol::BoxFragments>,
 }
 
 /// Everything a layout pass creates; see the module documentation.
@@ -676,6 +677,9 @@ pub(crate) struct Workspace {
     /// children, in their order): where the painter draws their rules.
     column_rows: Vec<multicol::ColumnRows>,
     row_boxes: Vec<[f64; 3]>,
+    /// The boxes the columns placed over several columns (`multicol::BoxFragments`, era-scoped, by their placed
+    /// record's children, in their order): where the painter draws each fragment's background and border (step 2c).
+    box_fragments: Vec<multicol::BoxFragments>,
     /// The painter's tables of the era before (`PreviousEra`).
     previous: PreviousEra,
     /// Containers whose children the last pass walked for a content size (test instrumentation).
@@ -731,6 +735,7 @@ impl Workspace {
         std::mem::swap(&mut self.column_shifts, &mut previous.column_shifts);
         std::mem::swap(&mut self.column_rows, &mut previous.column_rows);
         std::mem::swap(&mut self.row_boxes, &mut previous.row_boxes);
+        std::mem::swap(&mut self.box_fragments, &mut previous.box_fragments);
         self.float_lines.clear();
         self.float_rooms.clear();
         self.line_sets.clear();
@@ -739,6 +744,7 @@ impl Workspace {
         self.column_shifts.clear();
         self.column_rows.clear();
         self.row_boxes.clear();
+        self.box_fragments.clear();
         let kept = self.compact_measures();
         for slots in &mut self.sources {
             let (measures, measure_count) = if kept {
@@ -827,6 +833,21 @@ impl Workspace {
         let lines = column_lines.get(at).filter(|lines| lines.children == children)?;
         let shifts = column_shifts.get(lines.start as usize..(lines.start + lines.count) as usize)?;
         Some((lines.frame, shifts))
+    }
+
+    /// The fragments of a box the columns placed over several columns (multicol step 2c), by its placed record's
+    /// children (its layout identity).
+    /// Of the layout identity's `era`: this one or the one before (`PreviousEra`).
+    pub(crate) fn box_fragments(&self, era: u64, children: u32) -> Option<multicol::BoxFragments> {
+        let box_fragments = if era == self.era {
+            &self.box_fragments
+        } else if self.previous.era == Some(era) {
+            &self.previous.box_fragments
+        } else {
+            return None;
+        };
+        let at = box_fragments.partition_point(|fragments| fragments.children < children);
+        box_fragments.get(at).filter(|fragments| fragments.children == children).copied()
     }
 
     /// The rows of columns of a multi-column container with spanners, by its record's children and their count (its
