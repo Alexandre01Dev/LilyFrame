@@ -213,6 +213,13 @@ pub const MAX_DEPTH: usize = 2048;
 /// nested <g> overflowed a thread of 1 MiB). No SVG of the corpus nests past 12.
 pub const MAX_DRAWN_DEPTH: u32 = 256;
 
+/// How many elements one drawing takes from `<use>` instances (drawn, counted for a group's opacity, or measured for a
+/// box), each element of an instance once, nested instances' too: past it the instances stop there. A fan-out of uses
+/// grows as its width to the power of its depth: 7 levels of 10 (1.5 KB) took 62 s, about 6 µs an element; this is
+/// 0.6 s at most, and far past a page of icons (a few elements an instance). Ours: Blink's SVGUseElement is not in
+/// D:\ref (audit of 2026-11-25, N3).
+pub const MAX_INSTANCED: u32 = 100_000;
+
 struct Reader<'a> {
     xml: &'a str,
     at: usize,
@@ -959,7 +966,18 @@ pub fn render_in(svg: &str, width: u32, height: u32, viewport_width: f64, viewpo
         }
     }
     let legacy_stroke = root.attr("data-lily-stroke").map(str::trim) == Some("legacy");
-    let context = Context { rules: &rules, ids: &ids, legacy_stroke, nesting: std::cell::Cell::new(0), drawn_depth: std::cell::Cell::new(0), root: &root, msaa, auto_msaa };
+    let context = Context {
+        rules: &rules,
+        ids: &ids,
+        legacy_stroke,
+        nesting: std::cell::Cell::new(0),
+        drawn_depth: std::cell::Cell::new(0),
+        in_use: std::cell::Cell::new(0),
+        instanced: std::cell::Cell::new(0),
+        root: &root,
+        msaa,
+        auto_msaa,
+    };
     context.draw(&root, &Paint::initial(), &view, &mut canvas, v2(b[2] as f32, b[3] as f32), 0, None);
     let mut rgba = canvas.rgba;
     bleed(width as usize, height as usize, &mut rgba);
@@ -977,6 +995,10 @@ struct Context<'a> {
     nesting: std::cell::Cell<u32>,
     /// How deep in groups drawing is (`MAX_DRAWN_DEPTH`).
     drawn_depth: std::cell::Cell<u32>,
+    /// How many `<use>` instances the element being drawn, counted or measured is in (0: none).
+    in_use: std::cell::Cell<u32>,
+    /// How many elements `<use>` instances took so far (`MAX_INSTANCED`).
+    instanced: std::cell::Cell<u32>,
     /// data-lily-msaa="4" on the root: every layer drawn with Direct3D's four samples, as the canvas.
     msaa: bool,
     /// Paths that are not convex drawn with four samples (`Canvas::auto_msaa`).
@@ -1019,9 +1041,34 @@ impl Context<'_> {
         c
     }
 
+    /// One more element taken by a `<use>` instance (none counted outside one); false past `MAX_INSTANCED`, when the
+    /// instance stops there.
+    fn instance(&self) -> bool {
+        if self.in_use.get() == 0 {
+            return true;
+        }
+        let taken = self.instanced.get();
+        if taken >= MAX_INSTANCED {
+            return false;
+        }
+        self.instanced.set(taken + 1);
+        true
+    }
+
+    /// `f` in a `<use>` instance: what it draws, counts or measures is taken from `MAX_INSTANCED`.
+    fn within_use<T>(&self, f: impl FnOnce() -> T) -> T {
+        self.in_use.set(self.in_use.get() + 1);
+        let result = f();
+        self.in_use.set(self.in_use.get() - 1);
+        result
+    }
+
     /// Draws `e` and what it holds, in `transform` (its parent's user space to the canvas), within `clip` when there is one.
     #[allow(clippy::too_many_arguments)]
     fn draw(&self, e: &Element, inherited: &Paint, transform: &M, canvas: &mut Canvas, viewport: V2, depth: u32, clip: Option<&Mask>) {
+        if !self.instance() {
+            return;
+        }
         let name = e.name.as_str();
         if name == "use" {
             self.use_(e, inherited, transform, canvas, viewport, depth, clip);
@@ -1073,7 +1120,7 @@ impl Context<'_> {
     /// How many times an element paints (0, 1, or 2 for more): each shape's fill and stroke, each text's, through
     /// groups and uses.
     fn paints(&self, e: &Element, paint: &Paint, depth: u32) -> u32 {
-        if depth > 16 {
+        if depth > 16 || !self.instance() {
             return 2;
         }
         let name = e.name.as_str();
@@ -1101,10 +1148,10 @@ impl Context<'_> {
             let href = e.attr("href").or_else(|| e.attr("xlink:href")).map(str::trim).unwrap_or("");
             let Some(&target) = href.strip_prefix('#').and_then(|h| self.ids.get(h)) else { return 0 };
             if target.name == "symbol" || target.name == "svg" {
-                return count_children(&target.children, &paint.with(&properties(target, self.rules))).min(2);
+                return self.within_use(|| count_children(&target.children, &paint.with(&properties(target, self.rules))).min(2));
             }
             let p = properties(target, self.rules);
-            return self.paints(target, &paint.with(&p), depth + 1);
+            return self.within_use(|| self.paints(target, &paint.with(&p), depth + 1));
         }
         if !paint.visible {
             return 0;
@@ -1382,7 +1429,7 @@ impl Context<'_> {
     /// The bounding box of `e`'s geometry in its user space (SVG 2 §8.10: no stroke; a container's children's boxes in its
     /// space), None when it has none.
     fn object_bbox(&self, e: &Element, viewport: V2, depth: u32) -> Option<[f32; 4]> {
-        if depth > 16 {
+        if depth > 16 || !self.instance() {
             return None;
         }
         if is_container(&e.name) || e.name == "symbol" {
@@ -1397,7 +1444,7 @@ impl Context<'_> {
         if e.name == "use" {
             let href = e.attr("href").or_else(|| e.attr("xlink:href")).map(str::trim).unwrap_or("");
             let &target = href.strip_prefix('#').and_then(|h| self.ids.get(h))?;
-            return self.child_bbox(target, viewport, depth + 1);
+            return self.within_use(|| self.child_bbox(target, viewport, depth + 1));
         }
         points_bbox(&shape(e, viewport)?)
     }
@@ -1458,11 +1505,11 @@ impl Context<'_> {
             let mut faded = paint.clone();
             faded.opacity = inherited.opacity;
             let mut layer = self.canvas(canvas.width, canvas.height());
-            self.use_content(e, target, &faded, local, &mut layer, viewport, depth, None);
+            self.within_use(|| self.use_content(e, target, &faded, local, &mut layer, viewport, depth, None));
             canvas.composite(&layer, opacity, clip);
             return;
         }
-        self.use_content(e, target, &paint, local, canvas, viewport, depth, clip);
+        self.within_use(|| self.use_content(e, target, &paint, local, canvas, viewport, depth, clip));
     }
 
     /// A use's target drawn (a symbol or an svg as a viewport).

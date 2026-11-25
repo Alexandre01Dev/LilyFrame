@@ -99,3 +99,32 @@ fn random_blurs_regions_and_depths_are_drawn_in_bounded_time() {
         assert!(took < Duration::from_secs(5), "case {case} (stdDeviation {deviation}, {region}, {depth} groups, {size} px): {took:?}");
     }
 }
+
+#[test]
+fn use_instances_stop_at_their_budget_in_bounded_time() {
+    // The audit of 2026-11-25, N3: a fan-out of <use> (7 levels of 10, 1.5 KB) instanced 10^7 elements in 62 s. One
+    // drawing takes at most MAX_INSTANCED elements from instances (drawn, counted or measured); past it they stop.
+    use lilyframe_svg::MAX_INSTANCED;
+    assert_eq!(MAX_INSTANCED, 100_000);
+    on_small_stack(|| {
+        let mut fan = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><defs><rect id="l0" width="1" height="1" fill="red"/>"#);
+        for level in 1..=7 {
+            fan.push_str(&format!(r#"<g id="l{level}" opacity="0.5" fill="url(#p)">{}</g>"#, format!(r##"<use href="#l{}"/>"##, level - 1).repeat(10)));
+        }
+        fan.push_str(r##"<linearGradient id="p" gradientUnits="objectBoundingBox"><stop offset="0" stop-color="blue"/></linearGradient></defs><use href="#l7"/></svg>"##);
+        let t = Instant::now();
+        assert!(lilyframe_svg::render(&fan, 8, 8).is_some());
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        // The budget exactly: 300 more uses of a pixel than it allows, each at its own pixel: the first MAX_INSTANCED drawn.
+        let (w, h) = (400usize, 251usize);
+        let count = MAX_INSTANCED as usize + 300;
+        let mut grid = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}"><defs><rect id="r" width="1" height="1" fill="red"/></defs>"#);
+        for i in 0..count {
+            grid.push_str(&format!(r##"<use href="#r" x="{}" y="{}"/>"##, i % w, i / w));
+        }
+        grid.push_str("</svg>");
+        let rgba = lilyframe_svg::render(&grid, w as u32, h as u32).expect("drawn");
+        let painted = rgba.chunks(4).filter(|p| p[3] > 128).count();
+        assert_eq!(painted, MAX_INSTANCED as usize);
+    });
+}
