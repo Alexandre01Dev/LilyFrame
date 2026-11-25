@@ -246,16 +246,42 @@ mod tests {
     use super::*;
 
     /// JSON nested deeper than the host takes is refused, not parsed until the stack runs out (a manifest of 8 KB nested
-    /// 3 500 times overflowed it).
+    /// 3 500 times overflowed it): the parser stops at its bound before it recurses further, so 100 000 levels cost no
+    /// more stack than MAX_DEPTH. Run on a thread with a stack of its own (a debug build's frames are larger than a
+    /// release build's), so that the test checks the bound, not the test runner's stack size.
     #[test]
     fn json_nested_too_deep_is_refused() {
-        let deep = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
-        assert!(parse(&deep(MAX_DEPTH as usize)).is_some());
-        assert!(parse(&deep(MAX_DEPTH as usize + 1)).is_none());
-        assert!(parse(&deep(100_000)).is_none());
-        assert!(parse(&format!("{}1{}", "{\"a\":".repeat(100_000), "}".repeat(100_000))).is_none());
-        assert!(parse_limited(&deep(4), 4).is_some());
-        assert!(parse_limited(&deep(5), 4).is_none());
+        std::thread::Builder::new()
+            .stack_size(16 << 20)
+            .spawn(|| {
+                let deep = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
+                assert!(parse(&deep(MAX_DEPTH as usize)).is_some());
+                assert!(parse(&deep(MAX_DEPTH as usize + 1)).is_none());
+                assert!(parse(&deep(100_000)).is_none());
+                assert!(parse(&format!("{}1{}", "{\"a\":".repeat(100_000), "}".repeat(100_000))).is_none());
+                assert!(parse_limited(&deep(4), 4).is_some());
+                assert!(parse_limited(&deep(5), 4).is_none());
+            })
+            .unwrap()
+            .join()
+            .expect("the deep JSON checks");
+    }
+
+    /// The bound holds whatever the thread's stack: refusing 100 000 levels takes no more of it than MAX_DEPTH levels do,
+    /// checked on a thread with a small stack (256 KB, a quarter of a debug build's 1 MB main thread) with a bound that
+    /// fits it.
+    #[test]
+    fn deep_json_is_refused_before_the_stack_is_used_up() {
+        std::thread::Builder::new()
+            .stack_size(256 << 10)
+            .spawn(|| {
+                let deep = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
+                assert!(parse_limited(&deep(64), 64).is_some());
+                assert!(parse_limited(&deep(1_000_000), 64).is_none());
+            })
+            .unwrap()
+            .join()
+            .expect("the deep JSON refused on a small stack");
     }
 
     #[test]
