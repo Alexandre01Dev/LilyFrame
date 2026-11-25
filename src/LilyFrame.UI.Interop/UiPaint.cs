@@ -215,6 +215,27 @@ public sealed class UiDisplayList
     private UiPaintInfo _info;
     private bool _read;
 
+    /// <summary>
+    /// The most commands a read takes: 16 a node of the largest document (<c>LF_UI_DOCUMENT_MAX_NODES</c>, 2^20), 1.7 GB
+    /// of commands. A count past it (a library that answers more than any page draws) is refused, never allocated.
+    /// </summary>
+    public const uint MaxCommands = 1u << 24;
+
+    /// <summary>The most glyphs a read takes: 2^27, 1 GB of glyphs. A count past it is refused, never allocated.</summary>
+    public const uint MaxGlyphs = 1u << 27;
+
+    /// <summary>
+    /// The length a buffer of <paramref name="length"/> grows to for <paramref name="needed"/> items: twice its length at
+    /// least, never past <paramref name="max"/>; a need past <paramref name="max"/> throws.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">More than <paramref name="max"/> items asked.</exception>
+    public static int GrownLength(int length, uint needed, uint max)
+    {
+        if (needed > max)
+            throw new InvalidOperationException($"Reading the display list: {needed} items asked, more than {max}.");
+        return (int)Math.Min(max, Math.Max(needed, (uint)Math.Max(length, 0) * 2));
+    }
+
     /// <summary>Empty buffers of the given capacities.</summary>
     public UiDisplayList(int commandCapacity = 256, int glyphCapacity = 4096)
     {
@@ -259,7 +280,8 @@ public sealed class UiDisplayList
     }
 
     /// <summary>Reads the display list now, growing the buffers as needed.</summary>
-    /// <exception cref="InvalidOperationException">The library refused the read.</exception>
+    /// <exception cref="InvalidOperationException">The library refused the read, or asked for more room than
+    /// <see cref="MaxCommands"/> or <see cref="MaxGlyphs"/>.</exception>
     public void Read(RustUiDocument document)
     {
         ArgumentNullException.ThrowIfNull(document);
@@ -276,14 +298,14 @@ public sealed class UiDisplayList
             {
                 throw new InvalidOperationException($"Reading the display list failed: {status}.");
             }
-            if (info.CommandCount > _commands.Length)
-            {
-                _commands = new UiPaintCommand[Math.Max(info.CommandCount, (uint)_commands.Length * 2)];
-            }
-            if (info.GlyphCount > _glyphs.Length)
-            {
-                _glyphs = new UiPaintGlyph[Math.Max(info.GlyphCount, (uint)_glyphs.Length * 2)];
-            }
+            bool moreCommands = info.CommandCount > _commands.Length, moreGlyphs = info.GlyphCount > _glyphs.Length;
+            // Too small, yet asking for no more than there is: the library contradicts itself; never read again.
+            if (!moreCommands && !moreGlyphs)
+                throw new InvalidOperationException($"Reading the display list: too small for {info.CommandCount} commands and {info.GlyphCount} glyphs, which fit.");
+            if (moreCommands)
+                _commands = new UiPaintCommand[GrownLength(_commands.Length, info.CommandCount, MaxCommands)];
+            if (moreGlyphs)
+                _glyphs = new UiPaintGlyph[GrownLength(_glyphs.Length, info.GlyphCount, MaxGlyphs)];
         }
     }
 }

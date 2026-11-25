@@ -138,6 +138,12 @@ struct Pending {
 }
 
 /// The core's document for a page.
+/// The most commands a display list read takes: 16 a node of the largest document (2^20 nodes), as the C#
+/// `UiDisplayList.MaxCommands`; a count past it is refused, never allocated.
+pub const MAX_PAINT_COMMANDS: u32 = 1 << 24;
+/// The most glyphs a read takes (the C# `UiDisplayList.MaxGlyphs`).
+pub const MAX_PAINT_GLYPHS: u32 = 1 << 27;
+
 pub struct Document {
     doc: *mut core::Document,
     pub fonts: FontFiles,
@@ -1267,10 +1273,14 @@ impl Document {
         self.glyphs.resize(glyphs, core::PaintGlyph::default());
         let mut status = read(self, &mut info);
         if status == core::BUFFER_TOO_SMALL {
+            // A count past what any page draws (the C# UiDisplayList's bounds) is refused, never allocated.
+            if info.command_count > MAX_PAINT_COMMANDS || info.glyph_count > MAX_PAINT_GLYPHS {
+                return Err(CoreError(format!("reading the display list: {} commands and {} glyphs asked", info.command_count, info.glyph_count)));
+            }
             // A quarter more than asked: a page laid out again at another width rarely needs a second read.
-            let more = |n: u32| n as usize + n as usize / 4 + 16;
-            self.paint.resize(more(info.command_count), core::PaintCommand::default());
-            self.glyphs.resize(more(info.glyph_count), core::PaintGlyph::default());
+            let more = |n: u32, max: u32| (n as usize + n as usize / 4 + 16).min(max as usize);
+            self.paint.resize(more(info.command_count, MAX_PAINT_COMMANDS), core::PaintCommand::default());
+            self.glyphs.resize(more(info.glyph_count, MAX_PAINT_GLYPHS), core::PaintGlyph::default());
             status = read(self, &mut info);
         }
         if status != core::OK {
