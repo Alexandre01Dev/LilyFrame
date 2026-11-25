@@ -362,6 +362,8 @@ const BODY: &str = r##"{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":
 impl World {
     /// A world whose page is at `href` (`extra`: more members of __lily_load's message).
     pub fn at(href: &str, extra: &str) -> World {
+        // The test process's code cache (src/tests.rs), never the user's.
+        crate::tests::test_code_cache();
         let mut console = Box::new(Vec::new());
         let js = unsafe { crate::lfjs_new(Some(quiet_host), (&mut *console) as *mut Vec<String> as *mut std::ffi::c_void, 256 << 20, 1 << 20, crate::LFJS_DOM) };
         assert!(!js.is_null());

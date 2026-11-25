@@ -94,7 +94,7 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
 }
 
 /// The code cache of this test process (src/code_cache.rs): a folder of its own, never the user's.
-fn test_code_cache() -> std::path::PathBuf {
+pub(crate) fn test_code_cache() -> std::path::PathBuf {
     static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
         let dir = std::env::temp_dir().join(format!("lfjs-tests-code-cache-{}", std::process::id()));
