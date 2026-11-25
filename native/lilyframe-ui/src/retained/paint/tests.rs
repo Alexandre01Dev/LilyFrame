@@ -12932,3 +12932,50 @@ fn moved_lines_are_read_from_the_committed_layouts_era_only() {
     // older era than the workspace, which the filter guards should that change.
     assert_eq!(refused_eras, 0);
 }
+
+/// Lengths Chromium's layout unit saturates stay within it in the core too (`LAYOUT_UNIT_MAX`), instead of passing the
+/// core's coordinate limit and refusing the batch (WPT css-tables `multicol-table-crash`, CSS2 floats
+/// `line-pushed-by-floats-crash`, which Edge 158 lays out): an inline 1.6e17 px above its baseline in two columns, and
+/// a float of 65 535 columns 65 536 px apart (4.3e9 of gaps), as wide as that unit's largest value.
+#[test]
+fn saturated_lengths_lay_out_instead_of_refusing_the_batch() {
+    use crate::flex::{Float, Multicol, VerticalAlign};
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut columns = static_block(300.0, 0.0);
+    columns.layout.height = Length::Auto;
+    columns.multicol = Some(Multicol { count: 2, ..Multicol::default() });
+    let mut paragraph = static_block(0.0, 0.0);
+    (paragraph.layout.width, paragraph.layout.height) = (Length::Auto, Length::Auto);
+    paragraph.strut = Some(Strut { font, style: SET });
+    let mut raised = text_leaf(Style::default(), font, &mut text, "foo");
+    raised.layout.display = Display::Block;
+    raised.layout.inline = true;
+    raised.layout.shrink = 1.0;
+    raised.layout.vertical_align = VerticalAlign::Length(1.6e17);
+    let mut float = static_block(0.0, 10.0);
+    float.layout.width = Length::Auto;
+    float.layout.float = Float::Left;
+    float.layout.column_gap = Length::Points(65_536.0);
+    float.multicol = Some(Multicol { count: Multicol::MAX_COUNT, ..Multicol::default() });
+    let revision = document.document_revision();
+    let result = document.apply_batch_text(
+        revision,
+        &[
+            insert(None, root),
+            insert(Some(0), columns),
+            insert(Some(1), paragraph),
+            insert(Some(2), raised),
+            insert(Some(0), float),
+        ],
+        &text,
+        Some(&mut Host),
+    );
+    let ids: Vec<NodeId> = result.expect("laid out, not refused").inserted_ids.into_iter().flatten().collect();
+    let rects = rects_of(&document, &ids);
+    assert!(rects.iter().all(|rect| [rect.0, rect.1, rect.2, rect.3].iter().all(|value| value.is_finite())));
+    assert_eq!(rects[4].2, crate::flex::LAYOUT_UNIT_MAX);
+}
