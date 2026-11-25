@@ -33,18 +33,11 @@ static WORLDS: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
 
 impl World {
     pub fn new(host: LfjsHost, user: *mut c_void) -> *mut World {
-        let mut caps = Capabilities::default();
-        // A developer's override from the environment (both hosts have it), merged over what the host declares.
-        if let Some(text) = std::env::var_os("LFJS_CAPABILITIES").and_then(|t| t.into_string().ok()) {
-            match Capabilities::parse(&text) {
-                Ok(c) => caps.merge(c),
-                Err(e) => eprintln!("lilyframe_jsbridge: LFJS_CAPABILITIES ignored: {e}"),
-            }
-        }
+        // Nothing until the host declares (the environment's override only narrows a declaration: `declare`).
         Box::into_raw(Box::new(World {
             host,
             user,
-            caps: RefCell::new(caps),
+            caps: RefCell::new(Capabilities::default()),
             sealed: Cell::new(false),
             slots: RefCell::new(Vec::new()),
             js: Cell::new(std::ptr::null_mut()),
@@ -87,19 +80,15 @@ impl World {
         self.caps.borrow()
     }
 
-    /// The host's declaration (`lfjs_set_capabilities`): 0 taken, -1 malformed, -2 too late.
+    /// The host's declaration (`lfjs_set_capabilities`): 0 taken, -1 malformed, -2 too late (sealed).
     pub fn declare(&self, text: &str) -> c_int {
         if self.sealed.get() {
             return -2;
         }
+        let env = std::env::var_os("LFJS_CAPABILITIES").and_then(|t| t.into_string().ok());
         match Capabilities::parse(text) {
             Ok(mut declared) => {
-                // The environment's override stays over the host's.
-                if let Some(env) = std::env::var_os("LFJS_CAPABILITIES").and_then(|t| t.into_string().ok())
-                    && let Ok(c) = Capabilities::parse(&env)
-                {
-                    declared.merge(c);
-                }
+                restrict_by_override(&mut declared, env.as_deref());
                 *self.caps.borrow_mut() = declared;
                 0
             }
@@ -108,6 +97,12 @@ impl World {
                 -1
             }
         }
+    }
+
+    /// No declaration is taken any more (audit F8): from the first entry point the host calls (eval, call), or the first
+    /// operation of the bridge's own a script makes.
+    pub fn seal(&self) {
+        self.sealed.set(true);
     }
 
     /// A module's state in this world, made on first use, dropped with the world.
@@ -130,6 +125,9 @@ impl World {
     /// The bridge's own operations: None when `op` is the host's.
     fn native_op(&self, op: &str, arg: &str) -> Option<Result<String, String>> {
         let (prefix, _) = op.split_once('.')?;
+        if prefix == "lily" || prefix == "net" {
+            self.seal();
+        }
         match prefix {
             "lily" => Some(match op {
                 "lily.capabilities" => {
@@ -171,5 +169,36 @@ pub unsafe extern "C" fn shim(user: *mut c_void, js: *mut Lfjs, op: *const c_cha
         // SAFETY: the host's callback with its own pointer, as it gave them to lfjs_new.
         Some(host) => unsafe { host(world.user, js, op, op_length, arg, arg_length) },
         None => 0,
+    }
+}
+
+/// `LFJS_CAPABILITIES` over a host's declaration: it may only narrow it (audit M1), and says so on the error stream.
+fn restrict_by_override(declared: &mut Capabilities, env: Option<&str>) {
+    let Some(text) = env.filter(|t| !t.trim().is_empty()) else { return };
+    match Capabilities::parse(text) {
+        Ok(by) => {
+            declared.restrict(&by);
+            eprintln!("lilyframe_jsbridge: LFJS_CAPABILITIES narrows what the host declared");
+        }
+        Err(e) => eprintln!("lilyframe_jsbridge: LFJS_CAPABILITIES ignored: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Audit M1 and P9: the environment never widens, and a host's `off` stands.
+    #[test]
+    fn the_environments_override_narrows_and_never_widens() {
+        let mut d = Capabilities::parse("capability net off").unwrap();
+        restrict_by_override(&mut d, Some("capability net * localNetwork=true"));
+        assert_eq!(d.to_json(), "{}");
+        let mut d = Capabilities::parse("capability net https://a.test").unwrap();
+        restrict_by_override(&mut d, Some("capability net * localNetwork=true\ncapability storage"));
+        assert_eq!(d.to_json(), r#"{"net":{"allow":["https://a.test"]}}"#);
+        let mut d = Capabilities::parse("capability net *").unwrap();
+        restrict_by_override(&mut d, Some("capability net off"));
+        assert_eq!(d.to_json(), "{}");
     }
 }

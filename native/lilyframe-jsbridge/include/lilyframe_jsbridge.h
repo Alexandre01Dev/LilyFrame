@@ -79,14 +79,14 @@ void lfjs_free(lfjs *js);
  * Capabilities (src/caps.rs): what the host grants the world's scripts beyond the DOM, declared right after lfjs_new,
  * before the page loads. text: JSON or a project manifest's lines (its "capability" lines are read):
  *   {"net": {"allow": ["https://marketplace.visualstudio.com", "https://*.vsassets.io"], "connectTimeoutMs": 30000,
- *            "idleTimeoutMs": 120000}}         or {"net": true} for every origin; absent, false: not granted
+ *            "idleTimeoutMs": 120000}}         or {"net": "*"} for every origin but the local network; no allow list: no origin; absent, false: not granted
  *   capability net https://marketplace.visualstudio.com https://*.vsassets.io idleTimeoutMs=60000
- * Returns 0 (taken), -1 (malformed: nothing taken) or -2 (too late: the page's scripts already read the grants, which
- * never change after). Nothing declared: nothing granted (a page still reaches its own site through the host's fetch).
+ * Returns 0 (taken), -1 (malformed: nothing taken) or -2 (too late: the host already ran something in the world, or its
+ * scripts read the grants; they never change after). Nothing declared: nothing granted (a page still reaches its own site through the host's fetch).
  * The bridge enforces them itself and answers its own operations (lily.*, net.*) without the host. LFJS_CAPABILITIES
- * in the environment (same text) is merged over the host's declaration, a developer's override.
+ * in the environment (same text) may only narrow the host's declaration (it never adds; the host's "off" stands).
  * net: fetch, XMLHttpRequest and WebSocket to http(s)/ws(s) origins other than the page's own, over the system's HTTP
- * stack (WinHTTP, NSURLSession), its TLS; the allow list stands in for CORS; no cookies.
+ * stack (WinHTTP; NSURLSession behind the net-apple feature, macOS refusing the network meanwhile), its TLS; the allow list stands in for CORS; no cookies.
  */
 int lfjs_set_capabilities(lfjs *js, const char *text, size_t length);
 void lfjs_set_budget(lfjs *js, uint32_t milliseconds);

@@ -6,16 +6,19 @@
 //! # Declaring
 //!
 //! Right after `lfjs_new`, before the page loads: `lfjs_set_capabilities(js, text, length)`. 0: taken; -1: the text is
-//! malformed (nothing taken); -2: too late (the page's scripts already read the grants; they never change after).
+//! malformed (nothing taken); -2: too late (the host already called into the world, or a script used the bridge; they never change after).
 //! `text` is JSON or a project manifest's lines (`froglet.fletproj`: its `capability` lines are read, the rest ignored):
 //!
 //! ```text
 //! {"net": {"allow": ["https://marketplace.visualstudio.com", "https://*.vsassets.io", "http://127.0.0.1:*"],
 //!          "connectTimeoutMs": 30000, "idleTimeoutMs": 120000}}
-//!   net's members, all optional: allow (origins; none: every origin), localNetwork (true: the user's machine and
-//!   network for every allowed origin, not only those named), connectTimeoutMs (30 000), idleTimeoutMs (120 000),
-//!   maxResponseBytes (512 MB, decompressed), maxMessageBytes (64 MB, a WebSocket message), maxRequests (256 at once, a refusal beyond)
-//! {"net": true}        granted whole (every origin); {"net": "*"} and {"net": ["*"]} too
+//!   net's members: allow (the origins; left out or empty: none, "*" is written out), and optional localNetwork
+//!   (true: the user's machine and network for every allowed origin, not only those named), connectTimeoutMs (30 000),
+//!   idleTimeoutMs (120 000), maxResponseBytes (64 MB, decompressed), maxMessageBytes (64 MB, a WebSocket message),
+//!   maxRequests (256 at once, a refusal beyond), maxBufferedBytes (64 MB waiting for the page in a world, and in a
+//!   socket's send queue)
+//! {"net": "*"}         every origin but the local network; {"net": ["*"]} too
+//! {"net": true}        granted with no origin: reaches nothing (as {"net": {}})
 //! {"net": false}       not granted (as absent, or null)
 //!
 //! capability net https://marketplace.visualstudio.com https://*.vsassets.io idleTimeoutMs=60000
@@ -28,8 +31,9 @@
 //! A later line replaces an earlier one, so a host appends its command line's choice to the manifest's text (FrogLight
 //! and LilyFrameDesktop's `--net`: `capability net <origins>`, `capability net *`, `capability net off`). A host that declares nothing grants
 //! nothing: a page still reaches its own site through the host (`fetch`), as before. `LFJS_CAPABILITIES` (JSON or
-//! manifest lines, read from the environment so both hosts have it) is a developer's override, merged over what the
-//! host declared, name by name.
+//! manifest lines, read from the environment) may only narrow what the host declared (`Capabilities::restrict`: audit
+//! M1): it turns capabilities off, keeps the allow patterns the host's cover, the smaller limits; it never adds one, and
+//! a host's `off` stands. The bridge says on its error stream when it applies one.
 //!
 //! # Values
 //!
@@ -37,8 +41,8 @@
 //! `allow` is a list of origin patterns, the same for every capability that is per origin (`allows_origin`):
 //! `*` (any), `https://host`, `https://host:8443`, `https://*.host` (its subdomains, not itself), `http://127.0.0.1:*`
 //! (any port), or a host alone (`example.com`: http, https, ws, wss on their default ports). A pattern's `ws`/`wss`
-//! is `http`/`https`'s: a WebSocket is allowed where an HTTP request to the same origin is. No `allow` member: granted
-//! for every origin.
+//! is `http`/`https`'s: a WebSocket is allowed where an HTTP request to the same origin is. No `allow` member, or an
+//! empty one: no origin (audit M3).
 //!
 //! # Using one (the next modules: storage, crypto, GPU, audio)
 //!
@@ -56,6 +60,8 @@ use crate::json::Json;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Capabilities {
     granted: Vec<(String, Json)>,
+    /// The names explicitly taken away (`capability <name> off`, `"<name>": false`): what an override takes away.
+    removed: Vec<String>,
 }
 
 impl Capabilities {
@@ -73,6 +79,7 @@ impl Capabilities {
                     caps.set(&name, v);
                 } else {
                     caps.remove(&name);
+                    caps.removed.push(name);
                 }
             }
             return Ok(caps);
@@ -88,6 +95,7 @@ impl Capabilities {
             // `capability <name> off`: not granted (a host's option over its manifest).
             if words.len() == 3 && words[2] == "off" {
                 caps.remove(name);
+                caps.removed.push(name.to_string());
                 continue;
             }
             let mut allow = Vec::new();
@@ -115,6 +123,7 @@ impl Capabilities {
 
     fn set(&mut self, name: &str, value: Json) {
         self.remove(name);
+        self.removed.retain(|n| n != name);
         self.granted.push((name.to_string(), value));
     }
 
@@ -126,6 +135,42 @@ impl Capabilities {
     pub fn merge(&mut self, other: Capabilities) {
         for (name, value) in other.granted {
             self.set(&name, value);
+        }
+    }
+
+    /// These narrowed by `by` (an override that may only take away: audit M1). A capability `by` turns off goes; one
+    /// `by` leaves out stays as it is; one both have keeps only what both grant: the allow patterns of `by` that these
+    /// cover (`*`, or the same pattern), the smaller of two numbers (limits, timeouts), true only where both say true.
+    /// Nothing `by` has alone is added.
+    pub fn restrict(&mut self, by: &Capabilities) {
+        self.granted.retain(|(n, _)| !by.removed.contains(n));
+        for (name, value) in self.granted.iter_mut() {
+            let Some(narrow) = by.get(name) else { continue };
+            let (Json::Obj(mine), Json::Obj(theirs)) = (value.clone(), narrow) else { continue };
+            let mut out = Vec::new();
+            for (k, v) in mine {
+                let kept = match (k.as_str(), &v, theirs.iter().find(|(tk, _)| *tk == k).map(|(_, tv)| tv)) {
+                    ("allow", Json::Arr(have), Some(Json::Arr(want))) => {
+                        // The override's "*" keeps the host's; its other patterns stay where the host's cover them.
+                        let covers = |p: &str| have.iter().filter_map(Json::str).any(|h| h.trim() == "*" || h.trim().eq_ignore_ascii_case(p.trim()));
+                        let mut kept: Vec<Json> = Vec::new();
+                        for p in want.iter().filter_map(Json::str) {
+                            let add: Vec<Json> = if p.trim() == "*" { have.clone() } else if covers(p) { vec![Json::Str(p.to_string())] } else { Vec::new() };
+                            for x in add {
+                                if !kept.contains(&x) {
+                                    kept.push(x);
+                                }
+                            }
+                        }
+                        Json::Arr(kept)
+                    }
+                    (_, Json::Num(a), Some(Json::Num(b))) => Json::Num(a.min(*b)),
+                    (_, Json::Bool(a), Some(Json::Bool(b))) => Json::Bool(*a && *b),
+                    _ => v,
+                };
+                out.push((k, kept));
+            }
+            *value = Json::Obj(out);
         }
     }
 
@@ -146,7 +191,8 @@ impl Capabilities {
     /// Whether capability `name` is granted for an origin (scheme in lower case, host in lower case, port).
     pub fn allows_origin(&self, name: &str, scheme: &str, host: &str, port: u16) -> bool {
         let Some(value) = self.get(name) else { return false };
-        let Some(allow) = value.get("allow") else { return true };
+        // (Audit M3: no allow list, no origin; "*" is written out.)
+        let Some(allow) = value.get("allow") else { return false };
         allow.array().iter().filter_map(Json::str).any(|p| pattern_matches(p, scheme, host, port))
     }
 
@@ -256,7 +302,12 @@ mod tests {
         assert!(c.allows_origin("net", "http", "127.0.0.1", 8123));
         assert!(c.allows_origin("net", "ws", "example.com", 80) && c.allows_origin("net", "https", "example.com", 443));
         assert!(!c.allows_origin("net", "https", "example.com", 8443));
-        assert!(c.allows_origin("storage", "https", "anything.test", 443));
+        // No allow list: no origin.
+        assert!(!c.allows_origin("storage", "https", "anything.test", 443));
+        assert!(!Capabilities::parse("capability net").unwrap().allows_origin("net", "https", "a.test", 443));
+        assert!(!Capabilities::parse("capability net idleTimeoutMs=5000").unwrap().allows_origin("net", "https", "a.test", 443));
+        assert!(!Capabilities::parse(r#"{"net":{}}"#).unwrap().allows_origin("net", "https", "a.test", 443));
+        assert!(!Capabilities::parse(r#"{"net":true}"#).unwrap().allows_origin("net", "https", "a.test", 443));
         assert_eq!(c.to_json(), r#"{"net":{"allow":["https://*.vsassets.io","http://127.0.0.1:*","example.com"],"idleTimeoutMs":5000},"storage":{}}"#);
 
         let m = Capabilities::parse("# app\ndependency lilyframe_jsbridge 1.0\ncapability net https://marketplace.visualstudio.com:443 idleTimeoutMs=60000\ncapability crypto;\n").unwrap();
@@ -271,6 +322,27 @@ mod tests {
         assert_eq!(Capabilities::parse(r#"{"net":"*"}"#).unwrap().allows_origin("net", "ws", "x.test", 9), true);
         assert!(Capabilities::parse("{\"net\":").is_err());
         assert_eq!(Capabilities::parse("").unwrap(), Capabilities::default());
+    }
+
+    #[test]
+    fn an_override_only_narrows_what_the_host_declared() {
+        let host = Capabilities::parse(r#"{"net":{"allow":["*"],"idleTimeoutMs":5000,"localNetwork":false},"storage":{}}"#).unwrap();
+        // It turns a capability off.
+        let mut c = host.clone();
+        c.restrict(&Capabilities::parse("capability net off").unwrap());
+        assert!(!c.granted("net") && c.granted("storage"));
+        // It never widens: no local network, no larger limit, no capability the host did not declare.
+        let mut c = host.clone();
+        c.restrict(&Capabilities::parse("capability net https://a.test localNetwork=true idleTimeoutMs=999999\ncapability gpu").unwrap());
+        assert_eq!(c.to_json(), r#"{"net":{"allow":["https://a.test"],"idleTimeoutMs":5000,"localNetwork":false},"storage":{}}"#);
+        // Origins the host did not grant are dropped.
+        let mut c = Capabilities::parse("capability net https://a.test").unwrap();
+        c.restrict(&Capabilities::parse("capability net https://a.test https://evil.test").unwrap());
+        assert_eq!(c.to_json(), r#"{"net":{"allow":["https://a.test"]}}"#);
+        // Nothing declared: the override grants nothing.
+        let mut c = Capabilities::default();
+        c.restrict(&Capabilities::parse("capability net * localNetwork=true").unwrap());
+        assert_eq!(c.to_json(), "{}");
     }
 
     /// A world without the DOM keeps `__lily_host` as a global: what the DOM asks, asked directly.

@@ -1,12 +1,22 @@
 //! Windows' transport: WinHTTP (winhttp.dll, part of the system), synchronous, each request and socket on threads of
-//! its own (mod.rs). Its TLS is the system's (SChannel) with the system's certificate validation, never turned off;
-//! its proxy settings are the system's (automatic proxy). Per request: no cookies (neither sent nor kept), no redirection
-//! followed (mod.rs follows them, checking each hop), no automatic Windows logon, gzip and deflate decoded. A request is
-//! cancelled by closing its handle from another thread, which WinHTTP documents for synchronous requests.
+//! its own (mod.rs). Its TLS is the system's (SChannel) with the system's certificate validation, never turned off, TLS
+//! 1.2 at least; its proxy settings are the system's (automatic proxy). Per request: no cookies (neither sent nor kept),
+//! no redirection followed (mod.rs follows them, checking each hop), no authentication of WinHTTP's own (no NTLM,
+//! Negotiate or other answer with the user's Windows identity: `WINHTTP_DISABLE_AUTHENTICATION`, audit E1; the page's
+//! own `Authorization` header still goes), gzip and deflate decoded. Each response says the address it came from
+//! (`WINHTTP_OPTION_CONNECTION_INFO`), which mod.rs checks against the local network before the page sees anything
+//! (audit E3).
+//!
+//! Cancelling (audit E2): WinHTTP gives a closed handle's value to the next handle it opens, in this process's one
+//! session, whatever world opens it. So a handle is shared with its cancellation through `Guarded`: its owner calls
+//! WinHTTP on it only while it is not cancelled, each call counted; a cancellation closes it at once when no call is
+//! under way, else after a short delay (the call it interrupts has begun) unless the call ended meanwhile (its owner then
+//! closes it). Once closed, a handle is never used again. What remains: a cancellation in the instant between a call's
+//! check and its entry into WinHTTP, delayed 5 ms to let that call begin. WinHTTP's asynchronous mode would close it.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use super::{policy, BodyReader, Cancel, Head, Kind, Message, NetError, Policy, Request, Socket, Url};
 
@@ -19,6 +29,7 @@ unsafe extern "system" {
     fn WinHttpOpenRequest(connect: H, verb: *const u16, object: *const u16, version: *const u16, referrer: *const u16, accept: *const *const u16, flags: u32) -> H;
     fn WinHttpSetTimeouts(h: H, resolve: i32, connect: i32, send: i32, receive: i32) -> i32;
     fn WinHttpSetOption(h: H, option: u32, buffer: *const c_void, length: u32) -> i32;
+    fn WinHttpQueryOption(h: H, option: u32, buffer: *mut c_void, length: *mut u32) -> i32;
     fn WinHttpAddRequestHeaders(h: H, headers: *const u16, length: u32, modifiers: u32) -> i32;
     fn WinHttpSendRequest(h: H, headers: *const u16, headers_length: u32, optional: *const c_void, optional_length: u32, total: u32, context: usize) -> i32;
     fn WinHttpWriteData(h: H, buffer: *const c_void, length: u32, written: *mut u32) -> i32;
@@ -49,8 +60,13 @@ const OPTION_RECEIVE_RESPONSE_TIMEOUT: u32 = 7;
 const OPTION_DISABLE_FEATURE: u32 = 63;
 const DISABLE_COOKIES: u32 = 0x1;
 const DISABLE_REDIRECTS: u32 = 0x2;
+const DISABLE_AUTHENTICATION: u32 = 0x4;
 const OPTION_AUTOLOGON_POLICY: u32 = 77;
 const AUTOLOGON_SECURITY_LEVEL_HIGH: u32 = 2;
+const OPTION_SECURE_PROTOCOLS: u32 = 84;
+const SECURE_PROTOCOL_TLS1_2: u32 = 0x800;
+const SECURE_PROTOCOL_TLS1_3: u32 = 0x2000;
+const OPTION_CONNECTION_INFO: u32 = 93;
 const OPTION_UPGRADE_TO_WEB_SOCKET: u32 = 114;
 const OPTION_DECOMPRESSION: u32 = 118;
 const DECOMPRESSION_FLAG_ALL: u32 = 3;
@@ -71,7 +87,7 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
-/// An owned WinHTTP handle, closed when dropped.
+/// An owned WinHTTP handle, closed when dropped (a connection's: no other thread ever uses it).
 struct Handle(usize);
 
 impl Drop for Handle {
@@ -84,9 +100,83 @@ impl Drop for Handle {
 }
 
 impl Handle {
-    /// The handle, left to whoever closes it now (a cancellation's closer).
     fn release(mut self) -> usize {
         std::mem::replace(&mut self.0, 0)
+    }
+}
+
+/// A request's or socket's handle shared with its cancellation (see the module's documentation).
+pub(super) struct Guarded {
+    state: Mutex<GuardState>,
+}
+
+struct GuardState {
+    handle: usize,
+    calls: u32,
+    cancelled: bool,
+}
+
+impl Guarded {
+    fn new(handle: usize) -> Arc<Guarded> {
+        Arc::new(Guarded { state: Mutex::new(GuardState { handle, calls: 0, cancelled: false }) })
+    }
+
+    /// Runs `f` on the handle, counted as a call under way; None once cancelled (the handle is not touched).
+    fn call<R>(&self, f: impl FnOnce(H) -> R) -> Option<R> {
+        let h = {
+            let mut s = self.state.lock().unwrap();
+            if s.cancelled || s.handle == 0 {
+                return None;
+            }
+            s.calls += 1;
+            s.handle
+        };
+        let r = f(h as H);
+        let mut s = self.state.lock().unwrap();
+        s.calls -= 1;
+        if s.cancelled && s.calls == 0 && s.handle != 0 {
+            // SAFETY: the call that held it is over and no other starts: closed once, here.
+            unsafe { WinHttpCloseHandle(std::mem::replace(&mut s.handle, 0) as H) };
+        }
+        Some(r)
+    }
+
+    /// From any thread: no call starts any more; the handle is closed now when no call is under way, else after 5 ms
+    /// (the call has entered WinHTTP, which the close interrupts) unless that call ended first and closed it.
+    fn cancel(&self) {
+        {
+            let mut s = self.state.lock().unwrap();
+            s.cancelled = true;
+            if s.handle == 0 {
+                return;
+            }
+            if s.calls == 0 {
+                // SAFETY: nobody is in or about to enter a call on it (calls start under this lock).
+                unsafe { WinHttpCloseHandle(std::mem::replace(&mut s.handle, 0) as H) };
+                return;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let mut s = self.state.lock().unwrap();
+        if s.handle != 0 {
+            // SAFETY: interrupts the call under way (WinHTTP's documented cancellation); closed once.
+            unsafe { WinHttpCloseHandle(std::mem::replace(&mut s.handle, 0) as H) };
+        }
+    }
+
+    /// Whether a cancellation came (the handle is gone or going).
+    fn cancelled(&self) -> bool {
+        self.state.lock().unwrap().cancelled
+    }
+}
+
+impl Drop for Guarded {
+    fn drop(&mut self) {
+        let s = self.state.get_mut().unwrap();
+        if s.handle != 0 {
+            // SAFETY: the last owner: no call can be under way.
+            unsafe { WinHttpCloseHandle(std::mem::replace(&mut s.handle, 0) as H) };
+        }
     }
 }
 
@@ -106,6 +196,12 @@ fn session() -> Result<usize, NetError> {
             WinHttpSetOption(s, OPTION_ENABLE_HTTP_PROTOCOL, (&http2 as *const u32).cast(), 4);
             let decompress = DECOMPRESSION_FLAG_ALL;
             WinHttpSetOption(s, OPTION_DECOMPRESSION, (&decompress as *const u32).cast(), 4);
+            // TLS 1.2 at least (1.3 where the system has it).
+            let tls = SECURE_PROTOCOL_TLS1_2 | SECURE_PROTOCOL_TLS1_3;
+            if WinHttpSetOption(s, OPTION_SECURE_PROTOCOLS, (&tls as *const u32).cast(), 4) == 0 {
+                let tls = SECURE_PROTOCOL_TLS1_2;
+                WinHttpSetOption(s, OPTION_SECURE_PROTOCOLS, (&tls as *const u32).cast(), 4);
+            }
         }
         s as usize
     });
@@ -115,7 +211,7 @@ fn session() -> Result<usize, NetError> {
     Ok(s)
 }
 
-/// The last WinHTTP error as the page sees it, naming only the origin.
+/// A WinHTTP error as the page sees it, naming only the origin.
 fn error(code: u32, origin: &str, cancel: Option<&Cancel>) -> NetError {
     if cancel.is_some_and(Cancel::timed_out) {
         return NetError::new(Kind::Timeout, format!("NetworkError: {origin}: timed out"));
@@ -135,27 +231,22 @@ fn error(code: u32, origin: &str, cancel: Option<&Cancel>) -> NetError {
     NetError::new(kind, format!("NetworkError: {origin}: {what} (WinHTTP {code})"))
 }
 
-fn last_error(origin: &str, cancel: Option<&Cancel>) -> NetError {
-    // SAFETY: a plain system call.
-    error(unsafe { GetLastError() }, origin, cancel)
-}
-
 /// A connection and a request on it, not sent yet.
 fn open(url: &Url, method: &str, connect_ms: u32, idle_ms: u32) -> Result<(Handle, Handle), NetError> {
     let origin = url.origin();
     let session = session()?;
     unsafe {
-        let host = wide(&url.host.connect_text());
+        let host = wide(&connect_host(url));
         let connect = Handle(WinHttpConnect(session as H, host.as_ptr(), url.port, 0) as usize);
         if connect.0 == 0 {
-            return Err(last_error(&origin, None));
+            return Err(error(GetLastError(), &origin, None));
         }
         let verb = wide(method);
         let path = wide(&url.path);
         let flags = FLAG_ESCAPE_DISABLE | FLAG_ESCAPE_DISABLE_QUERY | if url.secure() { FLAG_SECURE } else { 0 };
         let request = Handle(WinHttpOpenRequest(connect.0 as H, verb.as_ptr(), path.as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), flags) as usize);
         if request.0 == 0 {
-            return Err(last_error(&origin, None));
+            return Err(error(GetLastError(), &origin, None));
         }
         let r = request.0 as H;
         let ms = |v: u32| v.min(i32::MAX as u32) as i32;
@@ -163,139 +254,179 @@ fn open(url: &Url, method: &str, connect_ms: u32, idle_ms: u32) -> Result<(Handl
         // The wait for the response's head too (its own timeout, 90 s otherwise).
         let head_ms = idle_ms;
         WinHttpSetOption(r, OPTION_RECEIVE_RESPONSE_TIMEOUT, (&head_ms as *const u32).cast(), 4);
-        let disable = DISABLE_COOKIES | DISABLE_REDIRECTS;
+        let disable = DISABLE_COOKIES | DISABLE_REDIRECTS | DISABLE_AUTHENTICATION;
         let autologon = AUTOLOGON_SECURITY_LEVEL_HIGH;
         if WinHttpSetOption(r, OPTION_DISABLE_FEATURE, (&disable as *const u32).cast(), 4) == 0
             || WinHttpSetOption(r, OPTION_AUTOLOGON_POLICY, (&autologon as *const u32).cast(), 4) == 0
         {
-            return Err(last_error(&origin, None));
+            return Err(error(GetLastError(), &origin, None));
         }
         Ok((connect, request))
     }
 }
 
-fn query_number(request: usize, level: u32) -> Option<u32> {
+/// The name WinHTTP connects to: the URL's host (a test may send a name to the loopback: `test_hooks`).
+fn connect_host(url: &Url) -> String {
+    #[cfg(test)]
+    if let Some(ip) = super::test_hooks::connect_to(&url.host.text()) {
+        return ip.to_string();
+    }
+    url.host.connect_text()
+}
+
+fn query_number(request: H, level: u32) -> Option<u32> {
     let mut value = 0u32;
     let mut length = 4u32;
-    // SAFETY: a live request; a u32 buffer of its size.
-    let ok = unsafe { WinHttpQueryHeaders(request as H, level | QUERY_FLAG_NUMBER, std::ptr::null(), (&mut value as *mut u32).cast(), &mut length, std::ptr::null_mut()) };
+    // SAFETY: a live request (the guard's call); a u32 buffer of its size.
+    let ok = unsafe { WinHttpQueryHeaders(request, level | QUERY_FLAG_NUMBER, std::ptr::null(), (&mut value as *mut u32).cast(), &mut length, std::ptr::null_mut()) };
     (ok != 0).then_some(value)
 }
 
-fn query_text(request: usize, level: u32, name: Option<&str>) -> Option<String> {
-    let name = name.map(wide);
-    let name_ptr = name.as_ref().map_or(std::ptr::null(), |n| n.as_ptr());
+fn query_text(request: H, level: u32) -> Option<String> {
     let mut length = 0u32;
     unsafe {
         // The size first (in bytes), then the text.
-        WinHttpQueryHeaders(request as H, level, name_ptr, std::ptr::null_mut(), &mut length, std::ptr::null_mut());
+        WinHttpQueryHeaders(request, level, std::ptr::null(), std::ptr::null_mut(), &mut length, std::ptr::null_mut());
         if length == 0 || length > 1 << 20 {
             return None;
         }
         let mut buf = vec![0u16; length as usize / 2 + 1];
-        if WinHttpQueryHeaders(request as H, level, name_ptr, buf.as_mut_ptr().cast(), &mut length, std::ptr::null_mut()) == 0 {
+        if WinHttpQueryHeaders(request, level, std::ptr::null(), buf.as_mut_ptr().cast(), &mut length, std::ptr::null_mut()) == 0 {
             return None;
         }
         Some(String::from_utf16_lossy(&buf[..(length as usize / 2).min(buf.len())]))
     }
 }
 
-/// A request whose handle `cancel` closes from now on; given back to its closer at the end.
+/// WINHTTP_CONNECTION_INFO (8-byte packing on 64 bits: the size, then two SOCKADDR_STORAGE).
+#[repr(C, align(8))]
+struct ConnectionInfo {
+    size: u32,
+    _pad: u32,
+    local: [u8; 128],
+    remote: [u8; 128],
+}
+
+/// The address a request's connection reached (after it was sent).
+fn remote_address(request: H) -> Option<IpAddr> {
+    let mut info = ConnectionInfo { size: std::mem::size_of::<ConnectionInfo>() as u32, _pad: 0, local: [0; 128], remote: [0; 128] };
+    let mut length = std::mem::size_of::<ConnectionInfo>() as u32;
+    // SAFETY: a live request; a buffer of the structure's size.
+    if unsafe { WinHttpQueryOption(request, OPTION_CONNECTION_INFO, (&mut info as *mut ConnectionInfo).cast(), &mut length) } == 0 {
+        return None;
+    }
+    sockaddr(&info.remote)
+}
+
+/// A SOCKADDR_STORAGE's address (AF_INET 2, AF_INET6 23).
+fn sockaddr(s: &[u8; 128]) -> Option<IpAddr> {
+    match u16::from_le_bytes([s[0], s[1]]) {
+        2 => Some(IpAddr::from([s[4], s[5], s[6], s[7]])),
+        23 => {
+            let mut a = [0u8; 16];
+            a.copy_from_slice(&s[8..24]);
+            Some(IpAddr::from(a))
+        }
+        _ => None,
+    }
+}
+
+/// A request whose handle its cancellation may close (`Guarded`); its connection's handle closed after it.
 struct Pending {
-    request: usize,
+    request: Arc<Guarded>,
     cancel: Arc<Cancel>,
-    /// Dropped after the request's handle is closed (fields drop after `drop`).
+    origin: String,
+    /// Dropped after `request` (fields drop in order): the connection outlives its request.
     connect: Handle,
 }
 
 impl Drop for Pending {
     fn drop(&mut self) {
-        if let Some(close) = self.cancel.take_closer() {
-            close();
-        }
+        self.cancel.take_closer();
+        self.request.cancel();
     }
 }
 
 fn pending(connect: Handle, request: Handle, cancel: &Arc<Cancel>, origin: &str) -> Result<Pending, NetError> {
-    let raw = request.release();
-    // SAFETY (the closer): the request's handle, closed once, by whoever takes the closer.
-    let close = Box::new(move || unsafe {
-        WinHttpCloseHandle(raw as H);
-    });
-    if !cancel.set_closer(close) {
-        // SAFETY: not handed to anyone.
-        unsafe { WinHttpCloseHandle(raw as H) };
+    let g = Guarded::new(request.release());
+    let p = Pending { request: g.clone(), cancel: cancel.clone(), origin: origin.to_string(), connect };
+    if !cancel.set_closer(Box::new(move || g.cancel())) {
         return Err(error(12017, origin, Some(cancel)));
     }
-    Ok(Pending { request: raw, cancel: cancel.clone(), connect })
+    Ok(p)
 }
 
-/// Sends the request, its body in pieces (`progress` after each), and reads the response's head.
-fn exchange(p: &Pending, req: &Request, progress: &mut dyn FnMut(u64, u64)) -> Result<Head, NetError> {
-    let origin = req.url.origin();
-    let r = p.request as H;
-    let fail = || last_error(&origin, Some(&p.cancel));
-    unsafe {
-        if !req.headers.is_empty() {
-            let text: String = req.headers.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
-            let w = wide(&text);
-            if WinHttpAddRequestHeaders(r, w.as_ptr(), (w.len() - 1) as u32, ADDREQ_FLAG_ADD) == 0 {
-                return Err(fail());
-            }
-        }
-        let total = u32::try_from(req.body.len()).map_err(|_| NetError::new(Kind::TooBig, format!("NetworkError: {origin}: a request body over 4 GB")))?;
-        // Each step within its time (mod.rs's watchdog): connecting, then each piece sent, then the head.
-        p.cancel.arm(req.connect_timeout_ms.saturating_add(req.idle_timeout_ms));
-        if WinHttpSendRequest(r, std::ptr::null(), 0, std::ptr::null(), 0, total, 0) == 0 {
-            return Err(fail());
-        }
-        let mut sent = 0u64;
-        for chunk in req.body.chunks(64 << 10) {
-            let mut written = 0u32;
-            p.cancel.arm(req.idle_timeout_ms);
-            if WinHttpWriteData(r, chunk.as_ptr().cast(), chunk.len() as u32, &mut written) == 0 {
-                return Err(fail());
-            }
-            sent += written as u64;
-            progress(sent, total as u64);
-        }
-        p.cancel.arm(req.idle_timeout_ms);
-        if WinHttpReceiveResponse(r, std::ptr::null_mut()) == 0 {
-            return Err(fail());
+impl Pending {
+    /// One WinHTTP call returning a BOOL: Ok, or its error (WinHTTP's last, read in the call; the cancellation's).
+    fn step(&self, f: impl FnOnce(H) -> i32) -> Result<(), NetError> {
+        let r = self.request.call(|h| {
+            let ok = f(h);
+            // SAFETY: a plain system call, right after the one it reports on.
+            (ok, if ok == 0 { unsafe { GetLastError() } } else { 0 })
+        });
+        match r {
+            Some((ok, _)) if ok != 0 => Ok(()),
+            Some((_, code)) => Err(error(code, &self.origin, Some(&self.cancel))),
+            None => Err(error(12017, &self.origin, Some(&self.cancel))),
         }
     }
-    let status = query_number(p.request, QUERY_STATUS_CODE).unwrap_or(0);
+}
+
+/// Sends the request, its body in pieces (`progress` after each), and reads the response's head and where it came from.
+fn exchange(p: &Pending, req: &Request, progress: &mut dyn FnMut(u64, u64)) -> Result<Head, NetError> {
+    let origin = req.url.origin();
+    if !req.headers.is_empty() {
+        let text: String = req.headers.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
+        let w = wide(&text);
+        // SAFETY: a live request (the guard's); the text lives through the call.
+        p.step(|r| unsafe { WinHttpAddRequestHeaders(r, w.as_ptr(), (w.len() - 1) as u32, ADDREQ_FLAG_ADD) })?;
+    }
+    let total = u32::try_from(req.body.len()).map_err(|_| NetError::new(Kind::TooBig, format!("NetworkError: {origin}: a request body over 4 GB")))?;
+    // Each step within its time (mod.rs's watchdog): connecting (WinHTTP's synchronous send waits for the response's
+    // first bytes too), then each piece sent, then the head.
+    p.cancel.arm(req.connect_timeout_ms.saturating_add(req.idle_timeout_ms));
+    // SAFETY: as above.
+    p.step(|r| unsafe { WinHttpSendRequest(r, std::ptr::null(), 0, std::ptr::null(), 0, total, 0) })?;
+    let mut sent = 0u64;
+    for chunk in req.body.chunks(64 << 10) {
+        let mut written = 0u32;
+        p.cancel.arm(req.idle_timeout_ms);
+        // SAFETY: as above; the chunk lives through the call.
+        p.step(|r| unsafe { WinHttpWriteData(r, chunk.as_ptr().cast(), chunk.len() as u32, &mut written) })?;
+        sent += written as u64;
+        progress(sent, total as u64);
+    }
+    p.cancel.arm(req.idle_timeout_ms);
+    // SAFETY: as above.
+    p.step(|r| unsafe { WinHttpReceiveResponse(r, std::ptr::null_mut()) })?;
+    let (status, status_text, raw, remote) = p
+        .request
+        .call(|r| (query_number(r, QUERY_STATUS_CODE).unwrap_or(0), query_text(r, QUERY_STATUS_TEXT).unwrap_or_default(), query_text(r, QUERY_RAW_HEADERS_CRLF).unwrap_or_default(), remote_address(r)))
+        .ok_or_else(|| error(12017, &origin, Some(&p.cancel)))?;
     if !(100..=599).contains(&status) {
         return Err(NetError::new(Kind::Network, format!("NetworkError: {origin}: the server's status is out of range")));
     }
-    let status_text = query_text(p.request, QUERY_STATUS_TEXT, None).unwrap_or_default();
-    let raw = query_text(p.request, QUERY_RAW_HEADERS_CRLF, None).unwrap_or_default();
-    Ok(Head { status: status as u16, status_text, headers: policy::parse_response_headers(&raw) })
+    Ok(Head { status: status as u16, status_text, headers: policy::parse_response_headers(&raw), remote })
 }
 
 struct Body {
     p: Pending,
-    origin: String,
 }
 
 impl BodyReader for Body {
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, NetError> {
         // What has arrived (waiting for something), then that much: a synchronous read of a whole buffer would wait for
         // the buffer to fill, and a stream would come in late.
-        let (mut available, mut read) = (0u32, 0u32);
-        // SAFETY: a live request (or one a cancellation closed: WinHTTP then fails the call).
-        unsafe {
-            if WinHttpQueryDataAvailable(self.p.request as H, &mut available) == 0 {
-                return Err(last_error(&self.origin, Some(&self.p.cancel)));
-            }
-            if available == 0 {
-                return Ok(0);
-            }
-            let want = (available as usize).min(buf.len()) as u32;
-            if WinHttpReadData(self.p.request as H, buf.as_mut_ptr().cast(), want, &mut read) == 0 {
-                return Err(last_error(&self.origin, Some(&self.p.cancel)));
-            }
+        let mut available = 0u32;
+        // SAFETY: a live request (the guard's).
+        self.p.step(|r| unsafe { WinHttpQueryDataAvailable(r, &mut available) })?;
+        if available == 0 {
+            return Ok(0);
         }
+        let want = (available as usize).min(buf.len()) as u32;
+        let mut read = 0u32;
+        // SAFETY: as above; the buffer holds `want` bytes.
+        self.p.step(|r| unsafe { WinHttpReadData(r, buf.as_mut_ptr().cast(), want, &mut read) })?;
         Ok(read as usize)
     }
 }
@@ -305,15 +436,15 @@ pub fn send(req: &Request, cancel: &Arc<Cancel>, progress: &mut dyn FnMut(u64, u
     let (connect, request) = open(&req.url, &req.method, req.connect_timeout_ms, req.idle_timeout_ms)?;
     let p = pending(connect, request, cancel, &origin)?;
     let head = exchange(&p, req, progress)?;
-    Ok((head, Box::new(Body { p, origin })))
+    Ok((head, Box::new(Body { p })))
 }
 
-pub fn connect_socket(url: &Url, protocols: &[String], policy: &Policy, cancel: &Arc<Cancel>) -> Result<(Arc<dyn Socket>, String), NetError> {
+pub fn connect_socket(url: &Url, protocols: &[String], policy: &Policy, cancel: &Arc<Cancel>) -> Result<(Arc<dyn Socket>, String, Option<IpAddr>), NetError> {
     let origin = url.origin();
     let (connect, request) = open(url, "GET", policy.connect_timeout_ms, policy.idle_timeout_ms)?;
-    // SAFETY: a live request, not sent.
+    // SAFETY: a live request, not sent, used by this thread alone so far.
     if unsafe { WinHttpSetOption(request.0 as H, OPTION_UPGRADE_TO_WEB_SOCKET, std::ptr::null(), 0) } == 0 {
-        return Err(last_error(&origin, None));
+        return Err(error(unsafe { GetLastError() }, &origin, None));
     }
     let mut headers = Vec::new();
     if !protocols.is_empty() {
@@ -327,61 +458,62 @@ pub fn connect_socket(url: &Url, protocols: &[String], policy: &Policy, cancel: 
     }
     let protocol = head.header("sec-websocket-protocol").unwrap_or("").trim().to_string();
     // SAFETY: the request, answered 101; the socket's handle is its own from now on.
-    let ws = unsafe { WinHttpWebSocketCompleteUpgrade(p.request as H, 0) } as usize;
+    let ws = p.request.call(|r| unsafe { WinHttpWebSocketCompleteUpgrade(r, 0) } as usize).ok_or_else(|| error(12017, &origin, Some(cancel)))?;
     if ws == 0 {
-        return Err(last_error(&origin, Some(cancel)));
+        return Err(error(unsafe { GetLastError() }, &origin, Some(cancel)));
     }
     // A socket waits for the server as long as it is open (the idle timeout was the handshake's).
     let forever = 0u32;
-    // SAFETY: a live socket handle.
+    // SAFETY: a live socket handle, not yet shared.
     unsafe { WinHttpSetOption(ws as H, OPTION_RECEIVE_TIMEOUT, (&forever as *const u32).cast(), 4) };
     // The request's handle is closed (the socket keeps the connection); the connection's handle goes with the socket.
     let mut p = p;
     let connect = std::mem::replace(&mut p.connect.0, 0);
     drop(p);
-    Ok((Arc::new(WinSocket { ws: AtomicUsize::new(ws), connect, origin }), protocol))
+    Ok((Arc::new(WinSocket { ws: Guarded::new(ws), _connect: Handle(connect), origin }), protocol, head.remote))
 }
 
 struct WinSocket {
-    ws: AtomicUsize,
-    connect: usize,
+    /// Its sender's and receiver's calls counted, so that an abort never leaves one using a closed handle.
+    ws: Arc<Guarded>,
+    /// Closed after `ws` (fields drop in order).
+    _connect: Handle,
     origin: String,
 }
 
 impl WinSocket {
-    fn handle(&self) -> Result<H, NetError> {
-        match self.ws.load(Ordering::SeqCst) {
-            0 => Err(NetError::new(Kind::Network, format!("NetworkError: {}: the connection was closed", self.origin))),
-            h => Ok(h as H),
+    fn check(&self, code: Option<u32>) -> Result<(), NetError> {
+        match code {
+            Some(0) => Ok(()),
+            Some(code) => Err(error(code, &self.origin, None)),
+            None => Err(NetError::new(Kind::Network, format!("NetworkError: {}: the connection was closed", self.origin))),
         }
-    }
-
-    fn check(&self, code: u32) -> Result<(), NetError> {
-        if code == 0 { Ok(()) } else { Err(error(code, &self.origin, None)) }
     }
 }
 
 impl Socket for WinSocket {
     fn send(&self, binary: bool, data: &[u8]) -> Result<(), NetError> {
-        let h = self.handle()?;
         let kind = if binary { WS_BINARY_MESSAGE } else { WS_UTF8_MESSAGE };
-        // SAFETY: a socket handle (closed by abort at worst: the call fails).
-        self.check(unsafe { WinHttpWebSocketSend(h, kind, data.as_ptr().cast(), data.len() as u32) })
+        let length = u32::try_from(data.len()).map_err(|_| NetError::new(Kind::TooBig, format!("NetworkError: {}: a message over 4 GB", self.origin)))?;
+        // SAFETY: a socket handle (the guard's); the data lives through the call.
+        self.check(self.ws.call(|h| unsafe { WinHttpWebSocketSend(h, kind, data.as_ptr().cast(), length) }))
     }
 
     fn receive(&self, limit: u64) -> Result<Message, NetError> {
         let mut message = Vec::new();
         let mut buf = vec![0u8; 64 << 10];
         loop {
-            let h = self.handle()?;
             let (mut read, mut kind) = (0u32, 0u32);
-            // SAFETY: as above.
-            self.check(unsafe { WinHttpWebSocketReceive(h, buf.as_mut_ptr().cast(), buf.len() as u32, &mut read, &mut kind) })?;
+            // SAFETY: as above; the buffer lives through the call.
+            self.check(self.ws.call(|h| unsafe { WinHttpWebSocketReceive(h, buf.as_mut_ptr().cast(), buf.len() as u32, &mut read, &mut kind) }))?;
             if kind == WS_CLOSE {
                 let (mut code, mut consumed) = (0u16, 0u32);
                 let mut reason = [0u8; 123];
                 // SAFETY: as above; a buffer of the largest reason.
-                let status = unsafe { WinHttpWebSocketQueryCloseStatus(h, &mut code, reason.as_mut_ptr().cast(), reason.len() as u32, &mut consumed) };
+                let status = self
+                    .ws
+                    .call(|h| unsafe { WinHttpWebSocketQueryCloseStatus(h, &mut code, reason.as_mut_ptr().cast(), reason.len() as u32, &mut consumed) })
+                    .unwrap_or(1);
                 let reason = if status == 0 { String::from_utf8_lossy(&reason[..(consumed as usize).min(123)]).into_owned() } else { String::new() };
                 return Ok(Message::Close(if status == 0 { code } else { 1005 }, reason));
             }
@@ -403,27 +535,63 @@ impl Socket for WinSocket {
     }
 
     fn shutdown(&self, code: u16, reason: &str) -> Result<(), NetError> {
-        let h = self.handle()?;
-        let reason = &reason.as_bytes()[..reason.len().min(123)];
-        // SAFETY: as above.
-        self.check(unsafe { WinHttpWebSocketShutdown(h, code, reason.as_ptr().cast(), reason.len() as u32) })
+        let reason = reason.as_bytes();
+        // SAFETY: as above; the reason lives through the call (mod.rs gives at most 123 bytes, whole characters).
+        self.check(self.ws.call(|h| unsafe { WinHttpWebSocketShutdown(h, code, reason.as_ptr().cast(), reason.len().min(123) as u32) }))
     }
 
     fn abort(&self) {
-        let h = self.ws.swap(0, Ordering::SeqCst);
-        if h != 0 {
-            // SAFETY: taken out once: closed once; a blocked call on it returns.
-            unsafe { WinHttpCloseHandle(h as H) };
-        }
+        self.ws.cancel();
+    }
+
+    fn aborted(&self) -> bool {
+        self.ws.cancelled()
     }
 }
 
 impl Drop for WinSocket {
     fn drop(&mut self) {
-        self.abort();
-        if self.connect != 0 {
-            // SAFETY: the connection's handle, given to this socket alone.
-            unsafe { WinHttpCloseHandle(self.connect as H) };
-        }
+        self.ws.cancel();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A cancelled handle is never given to a call again, and is closed once (audit E2).
+    #[test]
+    fn a_cancelled_handle_is_never_used_again() {
+        let s = session().unwrap();
+        let host = wide("127.0.0.1");
+        // SAFETY: plain WinHTTP calls on handles made here.
+        let connect = Handle(unsafe { WinHttpConnect(s as H, host.as_ptr(), 9, 0) } as usize);
+        let verb = wide("GET");
+        let path = wide("/");
+        let raw = unsafe { WinHttpOpenRequest(connect.0 as H, verb.as_ptr(), path.as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), 0) } as usize;
+        let g = Guarded::new(raw);
+        assert!(g.call(|_| ()).is_some());
+        g.cancel();
+        assert!(g.cancelled());
+        let mut touched = false;
+        assert!(g.call(|_| touched = true).is_none());
+        assert!(!touched);
+        // A cancel during a call: the call's own end closes it, no later call starts.
+        let g = Guarded::new(unsafe { WinHttpOpenRequest(connect.0 as H, verb.as_ptr(), path.as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), 0) } as usize);
+        let (g2, g3) = (g.clone(), g.clone());
+        let r = g.call(move |_| {
+            let canceller = std::thread::spawn(move || g2.cancel());
+            // The cancellation came while this call was under way.
+            let started = std::time::Instant::now();
+            while !g3.cancelled() && started.elapsed() < std::time::Duration::from_secs(10) {
+                std::thread::yield_now();
+            }
+            (1, canceller)
+        });
+        let (one, canceller) = r.unwrap();
+        assert_eq!(one, 1);
+        canceller.join().unwrap();
+        assert!(g.call(|_| ()).is_none());
+        assert_eq!(g.state.lock().unwrap().handle, 0);
     }
 }
