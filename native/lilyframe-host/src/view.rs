@@ -365,6 +365,10 @@ pub struct View {
     pub frame_site: Option<crate::frames::FrameSite>,
     /// What runs the scripts of the page's iframes (a JS world each): set by the host; None, they do not run.
     pub worlds: Option<crate::frames::Worlds>,
+    /// The MathML assembly glyphs the page and its frames share (security audit R1), and this page's key in it (0: its
+    /// page was not compiled here).
+    pub math_budget: std::rc::Rc<lilyframe_compiler::compiler::MathBudget>,
+    pub math_budget_key: u64,
     /// The page's iframes showing a page of ours, by node, once drawn or loaded; the nodes of those it has (found once).
     pub(crate) iframes: HashMap<usize, crate::frames::Frame>,
     pub(crate) iframe_nodes: Option<Vec<usize>>,
@@ -715,6 +719,8 @@ impl View {
             sticky_offsets: HashMap::new(),
             frame_site: None,
             worlds: None,
+            math_budget: lilyframe_compiler::compiler::MathBudget::new(),
+            math_budget_key: 0,
             iframes: HashMap::new(),
             iframe_nodes: None,
             pointer_frame: None,

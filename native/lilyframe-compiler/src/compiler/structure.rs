@@ -175,7 +175,7 @@ impl Compilation {
                 }
             }
             // Style sheets changed: the elements the changed rules' subjects may be (one not drawn: from its nearest
-            // element that is).
+            // element that is), and the subtrees of those a rule whose subject names nothing is under.
             if let Some(reach) = &sheets {
                 for e in self.dom.descendants_and_self(root) {
                     if reach.may_match(&self.dom[e]) {
@@ -184,6 +184,10 @@ impl Compilation {
                         } else if let Some(t) = self.with_node(e) {
                             tops.insert(t);
                         }
+                    } else if reach.restyles_under(&self.dom[e])
+                        && let Some(t) = self.with_node(e)
+                    {
+                        tops.insert(t);
                     }
                 }
             }
@@ -288,6 +292,7 @@ impl Compilation {
         set_states(self.page_state);
         let ordered = self.document_order(&restyled);
         self.pass = Some(RestylePass { restyled, ..Default::default() });
+        let math_held = self.start_math_pass();
         let arena = self.tree.nodes.len();
         let mut st = Reconcile::default();
         for element in ordered {
@@ -314,6 +319,7 @@ impl Compilation {
         let pass = self.pass.take().unwrap();
         set_states((None, None, None, false));
         if let Some(why) = st.failed {
+            self.restore_math_pass(math_held);
             return Err(why);
         }
         // What is taken out is no element's node any more; what is adopted is its elements' nodes.
@@ -381,6 +387,7 @@ impl Compilation {
             patched = patched.into_iter().filter_map(|n| map[n]).collect();
             remap = Some(map);
         }
+        self.settle_math_budget(true);
         Ok(Restructured { patched, remap, count })
     }
 
