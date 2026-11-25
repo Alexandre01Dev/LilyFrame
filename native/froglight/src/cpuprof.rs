@@ -333,4 +333,35 @@ pub fn report() {
             }
         }
     }
+    // FROG_CPU_PROFILE_UNDER=name: what the functions whose name holds it spend their time in (the samples inside them:
+    // each function under them once per sample, and the innermost), in percent of all samples.
+    if let Ok(needle) = std::env::var("FROG_CPU_PROFILE_UNDER") {
+        for needle in needle.split(',').filter(|n| !n.is_empty()) {
+            let (mut under, mut innermost, mut inside) = (HashMap::<&str, usize>::new(), HashMap::<&str, usize>::new(), 0);
+            for stack in &stacks {
+                // (The outermost frame of that name: what is under it, recursion included.)
+                let Some(at) = stack.iter().rposition(|n| n.contains(needle)) else { continue };
+                inside += 1;
+                let mut seen = HashSet::new();
+                for n in &stack[..at] {
+                    if seen.insert(n.as_str()) {
+                        *under.entry(n).or_default() += 1;
+                    }
+                }
+                *innermost.entry(stack[0].as_str()).or_default() += 1;
+            }
+            println!("  under {needle} ({:.1}%):", pct(inside));
+            let mut by: Vec<_> = under.into_iter().collect();
+            by.sort_by(|a, b| b.1.cmp(&a.1));
+            for (name, n) in by.iter().take(40) {
+                println!("  {:>6.1}%  {}", pct(*n), short(name));
+            }
+            println!("  under {needle}, own:");
+            let mut by: Vec<_> = innermost.into_iter().collect();
+            by.sort_by(|a, b| b.1.cmp(&a.1));
+            for (name, n) in by.iter().take(25) {
+                println!("  {:>6.1}%  {}", pct(*n), short(name));
+            }
+        }
+    }
 }
