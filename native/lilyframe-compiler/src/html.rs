@@ -439,9 +439,12 @@ fn table_parts(dom: &mut Dom, open: &mut Vec<ElementId>, name: &str) {
     if !open.iter().rev().any(|&e| dom[e].tag == "table") {
         return;
     }
+    // A row or a cell also ends the column group a column opened: HTML's "in column group" insertion mode pops it and
+    // takes the tag again "in table", where a row gets an implied tbody, a cell a tbody and a tr (WPT's css-tables
+    // fixed-layout-calc-width-001 and auto-layout-calc-width-001 had their row in the anonymous colgroup).
     let closes: &[&str] = match name {
-        "td" | "th" => &["td", "th"],
-        "tr" => &["td", "th", "tr"],
+        "td" | "th" => &["td", "th", "colgroup"],
+        "tr" => &["td", "th", "tr", "colgroup"],
         "col" => &["td", "th", "tr", "tbody", "thead", "tfoot", "caption"],
         _ => &["td", "th", "tr", "tbody", "thead", "tfoot", "caption", "colgroup"],
     };
@@ -875,6 +878,35 @@ mod tests {
         let tags: Vec<&str> = dom.elements(body).map(|e| dom[e].tag.as_str()).collect();
         assert_eq!(tags, ["p", "div"]);
         assert!(!is_quirks_mode(&dom));
+    }
+
+    /// An element as compared: its tag and its children, a text quoted.
+    fn shape(dom: &Dom, e: ElementId) -> String {
+        if dom[e].is_text() {
+            return format!("'{}'", dom[e].text.as_deref().unwrap_or(""));
+        }
+        let kids: Vec<String> = dom[e].children.iter().map(|&c| shape(dom, c)).collect();
+        if kids.is_empty() { dom[e].tag.clone() } else { format!("{}({})", dom[e].tag, kids.join(" ")) }
+    }
+
+    #[test]
+    fn a_row_or_a_cell_after_a_column_leaves_its_column_group() {
+        // HTML's "in column group" insertion mode: a row or a cell pops the column group a column opened (implied or
+        // not) and is taken again "in table": a row in an implied tbody, a cell in an implied tbody and tr (Edge 158
+        // builds these trees; WPT's fixed-layout-calc-width-001 and auto-layout-calc-width-001 had their row in the
+        // colgroup). The C# TablePartsTests, case for case.
+        for (html, want) in [
+            ("<table><col><tr><td>a</table>", "table(colgroup(col) tbody(tr(td('a'))))"),
+            ("<table><colgroup><col><col><tr><td>a<td>b</table>", "table(colgroup(col col) tbody(tr(td('a') td('b'))))"),
+            ("<table><col><td>a</table>", "table(colgroup(col) tbody(tr(td('a'))))"),
+            ("<table><col><th>a</table>", "table(colgroup(col) tbody(tr(th('a'))))"),
+            ("<table><col><tbody><tr><td>a</table>", "table(colgroup(col) tbody(tr(td('a'))))"),
+            ("<table><col><caption>c</caption><tr><td>a</table>", "table(colgroup(col) caption('c') tbody(tr(td('a'))))"),
+            ("<table><tr><td>a<table><col><tr><td>b</table></table>", "table(tbody(tr(td('a' table(colgroup(col) tbody(tr(td('b'))))))))"),
+        ] {
+            let dom = parse(html, false);
+            assert_eq!(shape(&dom, dom.find(DOCUMENT, "table").unwrap()), want, "{html}");
+        }
     }
 
     #[test]
