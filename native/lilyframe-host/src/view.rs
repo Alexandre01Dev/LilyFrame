@@ -1955,6 +1955,7 @@ impl View {
         self.bounds = bounds;
         list.round_shapes = host.round_shapes();
         list.cut_shapes = list.round_shapes && host.cut_shapes();
+        list.pixel_scale = if pixel_scale.is_finite() && pixel_scale > 0.0 { pixel_scale } else { 1.0 };
         // Magnified by a pinch: the part shown kept within a window that may have been resized since.
         self.pinch.fit(self.window_size());
         self.rasters_pending = false;

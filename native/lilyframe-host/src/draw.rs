@@ -203,6 +203,9 @@ pub struct DrawList {
     /// Whether the renderer draws cut shapes too (`Shape::is_cut`, the engine's UI shader mode 12): a translucent box's
     /// shadow is then left out of the box's curve with no mask. Kept when the list is cleared, as `round_shapes`.
     pub cut_shapes: bool,
+    /// Device pixels a pixel of the list's (the view's frame gives it; 1 otherwise): a dashed or dotted shape's centre
+    /// line is found on whole device pixels (`rounded::centre_line_corners`). Kept when the list is cleared.
+    pub pixel_scale: f32,
 }
 
 /// The most rounded clips' masks a frame opens (each two layers, each a render target of the renderer's): past them,
@@ -261,6 +264,7 @@ impl DrawList {
             shapes: Vec::new(),
             round_shapes: false,
             cut_shapes: false,
+            pixel_scale: 1.0,
         }
     }
 
@@ -663,7 +667,7 @@ impl DrawList {
             return;
         }
         // (Measured only for what is drawn, within the frame's budget.)
-        let arcs = if lines != 0 { crate::rounded::centre_line_corners(widths, rx, ry, &mut self.corner_budget) } else { [0.0; 4] };
+        let arcs = if lines != 0 { crate::rounded::centre_line_corners(widths, rx, ry, self.pixel_scale, &mut self.corner_budget) } else { [0.0; 4] };
         let shape = Shape { rx, ry, widths, arcs, ..Shape::default() };
         let index = self.shapes.len() as u32 + 1;
         if let Some(item) = self.push(ItemKind::Shape, rect, rgba) {
@@ -1281,6 +1285,26 @@ mod tests {
         list.shape(rect, 0xFF, Shape::default(), 0);
         list.rect_corners(rect, 0xFF, [0.0, 16.0, 16.0, 0.0], 1.0);
         assert!(list.items.iter().all(|i| i.kind != ItemKind::Shape) && list.shapes.is_empty());
+    }
+
+    #[test]
+    fn a_dashed_shapes_corners_are_measured_on_the_lists_device_pixels() {
+        // A dashed border of 1.5 px round corners of 16: at one device pixel a pixel its centre line is on its outer edge
+        // (half of 1.5 in whole pixels: none), a corner of 16; at two, 3 device pixels wide, one device pixel in: 15.5.
+        let dashed = 0b0101_0101 << 4;
+        let ring = Shape { rx: [16.0; 4], ry: [16.0; 4], widths: [1.5; 4], ..Shape::default() };
+        let mut list = DrawList::new();
+        list.round_shapes = true;
+        list.shape(Rect::new(0.0, 0.0, 100.0, 60.0), 0xFF, ring, dashed);
+        list.pixel_scale = 2.0;
+        list.shape(Rect::new(0.0, 0.0, 100.0, 60.0), 0xFF, ring, dashed);
+        let quarter = |r: f32| std::f32::consts::FRAC_PI_2 * r;
+        assert!((list.shapes[0].arcs[0] - quarter(16.0)).abs() < 0.3, "{:?}", list.shapes[0].arcs);
+        assert!((list.shapes[1].arcs[0] - quarter(15.5)).abs() < 0.3, "{:?}", list.shapes[1].arcs);
+        assert!(list.shapes[0].arcs[0] - list.shapes[1].arcs[0] > 0.5);
+        // Kept when the list is cleared, as the renderer's switches are.
+        list.clear();
+        assert_eq!(list.pixel_scale, 2.0);
     }
 
     #[test]

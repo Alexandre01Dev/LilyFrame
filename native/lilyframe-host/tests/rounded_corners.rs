@@ -773,3 +773,61 @@ fn radii_in_percentages_are_fitted_on_both_axes_together() {
     assert_eq!((shapes[0].1.rx, shapes[0].1.ry), ([100.0; 4], [50.0; 4]));
     assert_eq!((shapes[1].1.rx, shapes[1].1.ry), ([180.0, 0.0, 180.0, 0.0], [120.0, 0.0, 120.0, 0.0]));
 }
+
+#[test]
+fn an_iframe_is_lent_half_of_what_a_frame_may_measure_and_rasterize() {
+    if !fonts() {
+        return;
+    }
+    let frames_of = |name: &str, inner: &str, host: &mut dyn Host, mut each: Box<dyn FnMut(&DrawList)>| {
+        let page = format!("<!doctype html><html><body style=\"margin: 0\"><iframe style=\"width: 300px; height: 200px; border: 0\" srcdoc=\"{inner}\"></iframe></body></html>");
+        let (mut view, dir) = open_page(name, &page);
+        let site = dir.to_string_lossy().into_owned();
+        view.frame_site = Some(lilyframe_host::frames::FrameSite { root: site.clone(), directory: site });
+        let mut list = DrawList::new();
+        for _ in 0..6 {
+            list.clear();
+            view.frame(host, &mut list, Rect::new(0.0, 0.0, 680.0, 230.0), 1.0).expect("a frame");
+            each(&list);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    };
+    // Dashed circles of sizes of their own in a frame, more to measure than a whole frame's budget: it spends its half,
+    // the page keeps the other.
+    let circles: String = (0..800).map(|k| format!("<div style='width:{0}px;height:{0}px'></div>", 500 + k)).collect();
+    let inner = format!("<style>body{{margin:0}}div{{position:absolute;left:0;top:0;box-sizing:border-box;border:3px dashed #555;border-radius:50%}}</style>{circles}");
+    let full = lilyframe_host::rounded::CORNER_WORK_PER_FRAME;
+    let least = std::rc::Rc::new(std::cell::Cell::new(full));
+    let seen = least.clone();
+    frames_of("iframe-corners", &inner, &mut ShapesHost, Box::new(move |list| seen.set(seen.get().min(list.corner_budget))));
+    assert!(least.get() >= full / 2 && least.get() < full / 2 + 200, "the frame measured {} of {full}", full - least.get());
+    // Double circles in a frame where the renderer draws no shapes, more to rasterize than a frame's work: likewise.
+    let circles: String = (0..20).map(|k| format!("<div style='width:{0}px;height:{0}px'></div>", 100 + k)).collect();
+    let inner = format!("<style>body{{margin:0}}div{{position:absolute;left:0;top:0;box-sizing:border-box;border:6px double #123456;border-radius:50%}}</style>{circles}");
+    let full = lilyframe_host::rounded::RASTER_WORK_PER_FRAME;
+    let least = std::rc::Rc::new(std::cell::Cell::new(full));
+    let seen = least.clone();
+    frames_of("iframe-rasters", &inner, &mut FakeHost, Box::new(move |list| seen.set(seen.get().min(list.raster_budget))));
+    assert!(least.get() >= full / 2 && least.get() < full / 2 + 14_200, "the frame rasterized {} of {full}", full - least.get());
+}
+
+#[test]
+fn the_frames_scale_reaches_the_list_for_a_dashed_borders_centre_line() {
+    if !fonts() {
+        return;
+    }
+    let page = "<!doctype html><style>body{margin:0}div{position:absolute;left:20px;top:20px;width:200px;height:100px;box-sizing:border-box;border:1.5px dashed #555;border-radius:16px}</style><div></div>";
+    let arc_at = |scale: f32| {
+        let (mut view, dir) = open_page(&format!("scale-{scale}"), page);
+        let mut list = DrawList::new();
+        view.frame(&mut ShapesHost, &mut list, Rect::new(0.0, 0.0, 680.0, 230.0), scale).expect("a frame");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(list.pixel_scale, scale);
+        shapes_of(&list)[0].1
+    };
+    // The same border, its width in device pixels 1 or 3 (whatever the compiler makes of 1.5 px): its centre line on its
+    // outer edge at a scale of 1, a device pixel in at 2: a shorter corner.
+    let (one, two) = (arc_at(1.0), arc_at(2.0));
+    assert_eq!(one.widths, two.widths);
+    assert!(one.arcs[0] > two.arcs[0], "{:?} {:?}", one.arcs, two.arcs);
+}

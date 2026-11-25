@@ -397,13 +397,22 @@ fn side_of(g: &Geometry, x: f32, y: f32) -> usize {
     }
 }
 
-// The centre line (the box inset by half the widths), measured from the bottom of its left side round to it again (the
-// dashes start at the top side: in_dash), its pieces' lengths, and each dashed or dotted side's pattern on it.
+/// How far inside a side's outer edge the centre line runs, for a width in device pixels: half of it in whole pixels,
+/// rounded down, as Chromium has it (BoxBorderPainter::CenterOutsets gives integer outsets, so half a width of 3 is 1:
+/// core/paint/box_border_painter.cc @158.0.8127.100): 1 px for a border of 3, the outer edge itself for one of 1. Half
+/// the width itself put a dotted or dashed border of an odd width out of step with Edge towards the end of its path
+/// (seen by superposing: the dots of a 3 px border 2 to 3 px off along its left side and top-left corner).
+fn centre_inset(width: f32) -> f32 {
+    (width * 0.5 + 0.001).floor().max(0.0)
+}
+
+// The centre line (the box inset by `centre_inset` of each width), measured from the bottom of its left side round to it
+// again (the dashes start at the top side: in_dash), its pieces' lengths, and each dashed or dotted side's pattern on it.
 fn centre_line(g: &mut Geometry) {
-    let [t, r, b, l] = g.widths;
-    (g.x0, g.y0, g.x1, g.y1) = (l / 2.0, t / 2.0, g.w - r / 2.0, g.h - b / 2.0);
-    let beside = [l / 2.0, r / 2.0, r / 2.0, l / 2.0];
-    let above = [t / 2.0, t / 2.0, b / 2.0, b / 2.0];
+    let [t, r, b, l] = g.widths.map(centre_inset);
+    (g.x0, g.y0, g.x1, g.y1) = (l, t, g.w - r, g.h - b);
+    let beside = [l, r, r, l];
+    let above = [t, t, b, b];
     for c in 0..4 {
         g.crx[c] = (g.radii[c] - beside[c]).max(0.0);
         g.cry[c] = (g.radii[c] - above[c]).max(0.0);
@@ -433,15 +442,17 @@ fn centre_line(g: &mut Geometry) {
     }
 }
 
-/// The lengths of a border's four corners along its centre line (the box inset by half the widths: top, right, bottom,
-/// left), top-left, top-right, bottom-right, bottom-left, as Skia measures them (`arc_table`'s chords): what the UI
+/// The lengths of a border's four corners along its centre line (the box inset by `centre_inset` of each width in
+/// device pixels, `scale` of them a pixel: top, right, bottom, left), top-left, top-right, bottom-right, bottom-left, as
+/// Skia measures them (`arc_table`'s chords): what the UI
 /// shader's mode 11 places a dashed or dotted border's pattern with, as this file's rasterizer does. Kept by radii;
 /// `budget` is what the frame may still measure (`DrawList::corner_budget`, `CORNER_WORK_PER_FRAME` a frame): past it a
 /// corner not measured yet takes its quarter ellipse's length in closed form (`quarter_ellipse`).
-pub fn centre_line_corners(widths: [f32; 4], rx: [f32; 4], ry: [f32; 4], budget: &mut u32) -> [f32; 4] {
-    let [t, r, b, l] = widths;
-    let beside = [l / 2.0, r / 2.0, r / 2.0, l / 2.0];
-    let above = [t / 2.0, t / 2.0, b / 2.0, b / 2.0];
+pub fn centre_line_corners(widths: [f32; 4], rx: [f32; 4], ry: [f32; 4], scale: f32, budget: &mut u32) -> [f32; 4] {
+    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    let [t, r, b, l] = widths.map(|w| centre_inset(w * scale) / scale);
+    let beside = [l, r, r, l];
+    let above = [t, t, b, b];
     std::array::from_fn(|c| corner_length((rx[c] - beside[c]).max(0.0), (ry[c] - above[c]).max(0.0), c == 0 || c == 2, budget))
 }
 
@@ -820,9 +831,9 @@ mod bound_tests {
     fn the_centre_line_is_the_box_inset_by_half_each_width() {
         // Widths top 8, right 4, bottom 2, left 6 around corners of 20: each corner of the centre line is a quarter
         // ellipse of 20 less half the width beside it by 20 less half the width above or below it (the step 2
-        // verification's mutant T6: other widths went unseen).
+        // verification's mutant T6: other widths went unseen). Half in whole device pixels, rounded down: below.
         let mut budget = u32::MAX;
-        let lengths = centre_line_corners([8.0, 4.0, 2.0, 6.0], [20.0; 4], [20.0; 4], &mut budget);
+        let lengths = centre_line_corners([8.0, 4.0, 2.0, 6.0], [20.0; 4], [20.0; 4], 1.0, &mut budget);
         let expected = [(17.0, 16.0, true), (18.0, 16.0, false), (18.0, 19.0, true), (17.0, 19.0, false)];
         for (corner, (rx, ry, from_vertical)) in expected.into_iter().enumerate() {
             assert_eq!(lengths[corner].to_bits(), arc_table(rx, ry, from_vertical)[ARC_STEPS].to_bits(), "corner {corner}: {lengths:?}");
@@ -833,12 +844,31 @@ mod bound_tests {
                 assert!((lengths[a] - lengths[b]).abs() > 0.3, "each corner its own: {lengths:?}");
             }
         }
+        // An odd width's half is rounded down, in device pixels, as Chromium's centre line (Edge's dots of a 3 px border
+        // were 2 to 3 px further along its last corner): 3 px, 1 in; 1 px, on the outer edge; 1.5 px at a scale of 2,
+        // 3 device pixels, half a pixel in; a width that is no whole number, as its whole part.
+        let same = |widths: f32, scale: f32, radius: f32| {
+            let lengths = centre_line_corners([widths; 4], [16.0; 4], [16.0; 4], scale, &mut u32::MAX.clone());
+            assert_eq!(lengths[0].to_bits(), arc_table(radius, radius, true)[ARC_STEPS].to_bits(), "{widths} at {scale}: {lengths:?}");
+        };
+        same(3.0, 1.0, 15.0);
+        same(1.0, 1.0, 16.0);
+        same(5.0, 1.0, 14.0);
+        same(1.5, 2.0, 15.5);
+        same(3.75, 1.0, 15.0);
+        same(4.0, 1.0, 14.0);
+        // The rasterizer's line the same: a box of 150 by 90 with a border of 3 round corners of 16.
+        let mut g = Geometry { w: 150.0, h: 90.0, widths: [3.0; 4], radii: [16.0; 4], sides: sides(BorderLine::Dotted), ..Default::default() };
+        centre_line(&mut g);
+        assert_eq!((g.x0, g.y0, g.x1, g.y1, g.crx, g.cry), (1.0, 1.0, 149.0, 89.0, [15.0; 4], [15.0; 4]));
+        assert!((g.length - (2.0 * 118.0 + 2.0 * 58.0 + 4.0 * quarter_ellipse(15.0, 15.0))).abs() < 1.5, "{}", g.length);
         // Widths that leave no corner; radii that are no numbers.
-        assert_eq!(centre_line_corners([50.0; 4], [20.0; 4], [20.0; 4], &mut budget), [0.0; 4]);
-        assert_eq!(centre_line_corners([1.0; 4], [f32::NAN, f32::INFINITY, -4.0, 0.0], [9.0; 4], &mut budget), [0.0; 4]);
+        assert_eq!(centre_line_corners([50.0; 4], [20.0; 4], [20.0; 4], 1.0, &mut budget), [0.0; 4]);
+        assert_eq!(centre_line_corners([1.0; 4], [f32::NAN, f32::INFINITY, -4.0, 0.0], [9.0; 4], 1.0, &mut budget), [0.0; 4]);
+        assert_eq!(centre_line_corners([f32::NAN; 4], [9.0; 4], [9.0; 4], f32::NAN, &mut budget)[0].to_bits(), arc_table(9.0, 9.0, true)[ARC_STEPS].to_bits());
         // Numbers so large that their length is none: zero, never NaN or infinite.
         for huge in [3e38f32, f32::MAX, 1e30] {
-            let lengths = centre_line_corners([1.0; 4], [huge; 4], [huge; 4], &mut budget);
+            let lengths = centre_line_corners([1.0; 4], [huge; 4], [huge; 4], 1.0, &mut budget);
             assert!(lengths.iter().all(|l| l.is_finite() && *l >= 0.0), "{huge}: {lengths:?}");
         }
     }
