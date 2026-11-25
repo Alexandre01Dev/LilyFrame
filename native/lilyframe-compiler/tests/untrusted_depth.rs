@@ -501,3 +501,43 @@ fn layers_are_kept_by_segment_and_an_empty_segment_drops_the_rule() {
         assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
     });
 }
+
+#[test]
+fn a_colours_prescan_and_its_channels_math_are_each_bounded_on_their_own() {
+    // The audit of 2026-11-25, N7 (mutants M4, M6, M7 survived): each bound its own test, not masked by another. The
+    // pre-scan: a million nested color-mix() refused at once (without it, each of 100 levels read the 26 MB again). A
+    // channel's math, in one colour (its parentheses far under the pre-scan's 200): calc( and 99 parentheses read, 100
+    // not; a chain of 99 terms with an origin's channel read, 100 not (Edge 158, probed). The C# test of the same name.
+    use lilyframe_compiler::css_color::try_parse;
+    on_small_stack(|| {
+        let named = |s: &str| if s == "red" { Some(0xFF0000FF) } else { None };
+        let around = |open: &str, inner: &str, close: &str, n: usize| format!("{}{inner}{}", open.repeat(n), close.repeat(n));
+        let t = Instant::now();
+        assert!(try_parse(&around("color-mix(in srgb, ", "red", ", red)", 1_000_000), &named).is_none());
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        let channel = |parens: usize| format!("rgb(calc({}) 0 0)", around("(", "10", ")", parens));
+        assert!(try_parse(&channel(99), &named).is_some());
+        assert!(try_parse(&channel(100), &named).is_none());
+        let chain = |terms: usize| format!("rgb(from red r g calc(b{}))", " + 1".repeat(terms - 1));
+        assert!(try_parse(&chain(99), &named).is_some());
+        assert!(try_parse(&chain(100), &named).is_none());
+    });
+}
+
+#[test]
+fn a_resize_restyling_many_deep_elements_orders_them_in_one_walk() {
+    // The audit of 2026-11-25, N7 (mutant M9 survived) and D4: a resize restyling 50,000 elements 500 deep ordered them
+    // by each one's path from the top (500 steps each, then a sort of those paths); one walk of the document orders them
+    // now. Each span is rebuilt alone (cheap), so the order is most of the resize: no slower than 1.5 times the compile
+    // (about 0.7 with one walk, 2.2 by the paths).
+    let mut html = String::from("<!DOCTYPE html><style>@media (max-width: 500px) { span { color: red } }</style><body>");
+    html.push_str(&"<div>".repeat(500));
+    html.push_str(&"<span>x</span>".repeat(50_000));
+    let t = Instant::now();
+    let mut p = compiled(html);
+    let compile = t.elapsed();
+    let t = Instant::now();
+    p.resize(400.0, 600.0);
+    let resize = t.elapsed();
+    assert!(resize * 2 < compile * 3, "resized in {resize:?}, compiled in {compile:?}");
+}
