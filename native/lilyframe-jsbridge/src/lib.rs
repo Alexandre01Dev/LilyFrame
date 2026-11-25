@@ -43,6 +43,7 @@ pub static DOM_SOURCE: &str = concat!(
     ";\n",
     include_str!("dom/js/07-window.js"),
     include_str!("dom/js/075-streams.js"),
+    include_str!("dom/js/076-net.js"),
     include_str!("dom/js/08-range.js"),
     include_str!("dom/js/085-insertion.js"),
     include_str!("dom/js/086-frames.js"),

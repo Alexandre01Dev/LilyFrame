@@ -108,7 +108,6 @@ impl Json {
 }
 
 /// A string as a JSON string literal.
-#[allow(dead_code)]
 pub fn quote(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     quote_into(s, &mut out);

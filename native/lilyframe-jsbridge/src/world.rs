@@ -23,7 +23,6 @@ pub struct World {
     caps: RefCell<Capabilities>,
     /// The page's scripts read the grants: they no longer change.
     sealed: Cell<bool>,
-    #[allow(dead_code)]
     slots: RefCell<Vec<Box<dyn Any>>>,
     /// The engine's world, for a module that calls back into it (none yet).
     pub js: Cell<*mut Lfjs>,
@@ -112,7 +111,6 @@ impl World {
     }
 
     /// A module's state in this world, made on first use, dropped with the world.
-    #[allow(dead_code)]
     pub fn slot<T: Default + 'static>(&self) -> &T {
         {
             let slots = self.slots.borrow();
