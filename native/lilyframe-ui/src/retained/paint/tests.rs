@@ -13531,7 +13531,7 @@ fn spanners_are_in_flow_block_children_only() {
 /// The layout's era and the rows: the painter reads a container's rows from the era its layout identity is of. The
 /// probed rows in a container 300 then 240 wide, 200 times, each followed by a batch refused at placement after its
 /// layout ran (a box past the coordinate limit; eras end as the workspace's pools outgrow their base, also in a
-/// refused batch's layout, which leaves the committed identities of the era before: `PreviousEra`, tested on its own
+/// refused batch's layout, which leaves the committed identities of an ended era: `CommittedEra`, tested on its own
 /// by `the_era_before_s_painter_tables_are_read_by_its_identities`): every paint draws the committed layout's rules.
 #[test]
 fn column_rows_are_read_from_the_committed_layouts_era_only() {
@@ -13569,4 +13569,96 @@ fn column_rows_are_read_from_the_committed_layouts_era_only() {
         assert_eq!(rules_of(&page, ids[1]), rules, "round {round}, refused");
     }
     assert!(page.engine.era() > first_era);
+}
+
+/// The verification after 2f9d32d, P1: batches refused after their layout ended eras, many in a row, leave the
+/// committed rows drawn (`CommittedEra`; kept for the era before only, they were lost from the second: rules across
+/// the spanner). The probed rows, then 40 refused batches of 2 000 blocks each (their pools end eras), each followed by
+/// a paint: the committed rules every time; then a committed change, its own rules.
+#[test]
+fn committed_rows_outlast_refused_eras() {
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let (mut page, _) = document();
+    let mut operations = vec![insert(None, root), insert(Some(0), ruled_columns(3))];
+    operations.extend(probed_rows(1));
+    let ids = apply(&mut page, &operations, "");
+    assert_eq!(rules_of(&page, ids[1]), PROBED_RULES);
+    let era = page.engine.era();
+    for round in 0..40 {
+        let mut refused: Vec<Mutation> = (0..2_000)
+            .map(|_| Mutation::Insert { parent: Some(NodeRef::Existing(ids[0])), before: None, style: flow_block(1.0, false) })
+            .collect();
+        let mut far = flow_block(20.0, false);
+        far.layout.position = crate::flex::Position::Relative;
+        far.layout.inset.left = Length::Points(2e9);
+        refused.push(Mutation::Insert { parent: Some(NodeRef::Existing(ids[0])), before: None, style: far });
+        let revision = page.document_revision();
+        assert!(page.apply_batch_text(revision, &refused, "", Some(&mut Host)).is_err(), "round {round}");
+        assert_eq!(rules_of(&page, ids[1]), PROBED_RULES, "round {round}");
+    }
+    assert!(page.engine.era() > era + 1, "eras ended: {}", page.engine.era() - era);
+    let mut wider = ruled_columns(3);
+    wider.layout.width = Length::Points(240.0);
+    apply(&mut page, &[patch(ids[1], fields::WIDTH, wider)], "");
+    let rules: Vec<_> = rules_of(&page, ids[1]).iter().map(|rule| (rule.1, rule.3)).collect();
+    assert_eq!(rules.len(), 4);
+    assert_ne!(rules_of(&page, ids[1]), PROBED_RULES);
+}
+
+/// The verification after 2f9d32d, P2: a failed pass drops the entries of rows it left open, which would else stay in
+/// the middle of the ordered list. Containers S and T with spanners; a batch refused at `DepthLimit` in S (an absolute
+/// chain too deep) after S's rows were noted; then a batch that lays T out again: T's rows are found, its rules cut at
+/// its spanner, and S's committed ones too.
+#[test]
+fn rows_left_open_by_a_failed_pass_are_dropped() {
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let (mut page, _) = document();
+    let mut outer = ruled_columns(3);
+    outer.layout.position = crate::flex::Position::Relative;
+    let mut operations = vec![insert(None, root), insert(Some(0), outer)];
+    operations.extend(probed_rows(1));
+    let other = operations.len();
+    operations.push(insert(Some(0), ruled_columns(3)));
+    operations.extend(probed_rows(other));
+    // Enough boxes besides, in a block of their own (laid out once), that the failed batch's records end no era
+    // (which would empty the list anyway).
+    let filler = operations.len();
+    let mut wrapper = static_block(0.0, 0.0);
+    (wrapper.layout.width, wrapper.layout.height) = (Length::Auto, Length::Auto);
+    operations.push(insert(Some(0), wrapper));
+    for _ in 0..3_000 {
+        operations.push(insert(Some(filler), flow_block(1.0, false)));
+    }
+    let ids = apply(&mut page, &operations, "");
+    assert_eq!(rules_of(&page, ids[1]), PROBED_RULES);
+    let (s, t) = (ids[1], ids[other]);
+    let mut deep = vec![Mutation::Insert {
+        parent: Some(NodeRef::Existing(s)),
+        before: None,
+        style: {
+            let mut first = sized(10.0, 10.0);
+            first.layout.position = crate::flex::Position::Absolute;
+            first
+        },
+    }];
+    for level in 0..200 {
+        deep.push(insert(Some(level), sized(10.0, 10.0)));
+    }
+    // Rounds of a failed batch, which leaves no entry open, then T laid out again (an era may end in between, which
+    // empties the list of rows anyway: the entries are checked right after the failure).
+    for round in 0..20 {
+        let revision = page.document_revision();
+        let refused = page.apply_batch_text(revision, &deep, "", Some(&mut Host));
+        assert_eq!(refused.err(), Some(RetainedError::DepthLimit), "round {round}");
+        assert_eq!(page.engine.open_row_entries(), 0, "round {round}");
+        let mut wider = ruled_columns(3);
+        wider.layout.width = Length::Points(if round % 2 == 0 { 240.0 } else { 300.0 });
+        apply(&mut page, &[patch(t, fields::WIDTH, wider)], "");
+        let rows: Vec<_> = rules_of(&page, t).iter().map(|rule| (rule.1, rule.3)).collect();
+        assert_eq!(rows.len(), 4, "round {round}: {rows:?}");
+        assert!(rows[0].1 < rows[2].0, "round {round}: T's rules cut at its spanner: {rows:?}");
+        assert_eq!(rules_of(&page, s), PROBED_RULES, "round {round}");
+    }
 }

@@ -1018,6 +1018,8 @@ pub(crate) struct BatchSummary {
 #[derive(Clone, Copy, Debug)]
 struct Pending {
     arena_changed: bool,
+    /// The batch's layout ran: committing it commits that layout (`Workspace::note_committed`).
+    laid_out: bool,
     scene_changed: bool,
     document_revision: u64,
     scene_revision: u64,
@@ -1921,6 +1923,7 @@ impl UiDocument {
         if operations.is_empty() {
             self.pending = Some(Pending {
                 arena_changed: false,
+                laid_out: false,
                 scene_changed: false,
                 document_revision: self.document_revision,
                 scene_revision: self.scene_revision,
@@ -2028,6 +2031,7 @@ impl UiDocument {
         self.grids.prepare_commit(committed_len).map_err(failed)?;
         self.pending = Some(Pending {
             arena_changed: true,
+            laid_out: model_changed && self.layout_needed,
             scene_changed,
             document_revision: next_document_revision,
             scene_revision: next_scene_revision,
@@ -2971,6 +2975,9 @@ impl UiDocument {
     /// Publish a staged batch. Infallible: everything that can fail happened while staging.
     pub(crate) fn commit_staged(&mut self) -> BatchSummary {
         if let Some(pending) = self.pending.take() {
+            if pending.laid_out {
+                self.engine.note_committed();
+            }
             if pending.arena_changed {
                 let committed_len = self.committed_len;
                 // The arena holds the batch already: only the count of z-indexed styles follows.
