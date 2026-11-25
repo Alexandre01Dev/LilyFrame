@@ -414,7 +414,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             && style.float == crate::flex::Float::None
     }
 
-    fn inline_kind(&self, node: u32) -> InlineKind {
+    pub(super) fn inline_kind(&self, node: u32) -> InlineKind {
         let style = self.own_style(node);
         // A float is not on the lines: the container places it (`float.rs`).
         if style.display == Display::None

@@ -1,0 +1,339 @@
+  // ---- The network (src/net): fetch, XMLHttpRequest and WebSocket to other origins than the page's site, over the
+  // system's HTTP stack, when the host granted the 'net' capability (src/caps.rs). Requests run natively and never
+  // block this thread: their events wait in the world's inbox and come in as tasks, polled at each turn of the event
+  // loop while something is under way (nextDue asks the host to come back soon meanwhile). Every check that matters
+  // (the origins allowed, the local network, ports, headers, methods, sizes, each redirection) is native: what this
+  // file passes is not trusted. A same-origin request, and any request when 'net' is not granted, stays the host's
+  // (its fetch operation: the site's own files). ----
+
+  const NET_POLL_MS = 8;
+  const CloseEventClass = G.CloseEvent;
+  let netRealmId = 0;
+  const netHandlers = new Map(); // request or socket id -> (event, payload) => void
+  const netRealm = () => netRealmId || (netRealmId = +hostCall('net.realm'));
+  const netActive = () => netHandlers.size > 0;
+  // Bytes travel as binary strings (one character per byte) through the bridge's operations.
+  function bytesToBinary(bytes) {
+    if (nativeBinary) return nativeBinary(bytes);
+    let s = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return s;
+  }
+  function binaryToBytes(s, start, n) {
+    if (nativeBytes) return new Uint8Array(nativeBytes(start === 0 && n === s.length ? s : s.slice(start, start + n)));
+    const out = new Uint8Array(n);
+    for (let i = 0; i < n; i++) out[i] = s.charCodeAt(start + i);
+    return out;
+  }
+  // What came back since the last turn, each event a task of its own.
+  function netPoll() {
+    if (!netHandlers.size) return;
+    for (let round = 0; round < 16; round++) {
+      const text = hostCall('net.poll', String(netRealm()));
+      if (!text) return;
+      let at = 0;
+      while (at < text.length) {
+        const nl = text.indexOf('\n', at);
+        if (nl < 0) break;
+        const ev = JSON.parse(text.slice(at, nl));
+        const start = nl + 1;
+        at = start + ev.n;
+        const handler = netHandlers.get(ev.id);
+        if (!handler) continue;
+        const payload = ev.n === 0 ? null : ev.e === 'message' && !ev.binary ? text.slice(start, at) : binaryToBytes(text, start, ev.n);
+        queueTask(() => handler(ev, payload));
+      }
+    }
+  }
+  const pageOrigin = () => { try { return new URL(currentURL()).origin; } catch { return 'null'; } };
+  const pageSecure = () => { try { return new URL(currentURL()).protocol === 'https:'; } catch { return false; } };
+  // Whether a request goes over the network (another origin, http or https, 'net' granted) rather than to the host.
+  function netRoute(url) {
+    if (!/^https?:/i.test(url)) return false;
+    let origin;
+    try { origin = new URL(url).origin; } catch { return false; }
+    return origin !== pageOrigin() && hasCapability('net');
+  }
+  // A cross-origin http(s) address the host did not serve, 'net' not granted: the error says why.
+  function netRefusal(url) {
+    if (!/^https?:/i.test(url) || hasCapability('net')) return null;
+    let origin;
+    try { origin = new URL(url).origin; } catch { return null; }
+    return origin === pageOrigin() ? null : capabilityError('net', `Failed to fetch ${origin}`).message;
+  }
+  // The bridge's refusal ("NotAllowedError: …") as its name and message.
+  function netErrorParts(e) {
+    const text = e && e.message !== undefined ? String(e.message) : String(e);
+    const m = /^(\w+Error): ([\s\S]*)$/.exec(text);
+    return m ? [m[1], m[2]] : ['NetworkError', text];
+  }
+  // A request over the network: its events to `on` (head, data, upload, end, error). Returns its id; throws the bridge's
+  // refusal (the capability, the origin, a forbidden method, a header with CR or LF).
+  function netRequest(url, method, headers, bytes, options, on) {
+    const list = [];
+    for (const [k, v] of headers) list.push([k, v]);
+    if (!list.some(([k]) => k === 'user-agent')) list.push(['user-agent', navigatorObject.userAgent]);
+    if (!list.some(([k]) => k === 'accept')) list.push(['accept', '*/*']);
+    const head = JSON.stringify({ realm: netRealm(), url, method, headers: list, redirect: options.redirect || 'follow', secure: pageSecure(), upload: !!options.upload });
+    const id = +hostCall('net.fetch', head + '\n' + (bytes && bytes.length ? bytesToBinary(bytes) : ''));
+    netHandlers.set(id, (ev, payload) => {
+      if (ev.e === 'end' || ev.e === 'error') netHandlers.delete(id);
+      const f = on[ev.e];
+      if (f) f(ev, payload);
+    });
+    return id;
+  }
+  function netAbort(id) {
+    if (id && netHandlers.delete(id)) hostCall('net.abort', String(id));
+  }
+  // This realm goes (its iframe removed or navigated): its requests and sockets end, and the bridge drops what they left
+  // waiting, so that nobody's unread events hold the world's budget (audit M2, R5).
+  function netCloseRealm() {
+    netHandlers.clear();
+    if (netRealmId) hostCall('net.realm.close', String(netRealmId));
+  }
+
+  // fetch's network half: a Response as soon as the head is here, its body a stream fed as the bytes come.
+  function netFetch(s, bytes) {
+    const signal = s.signal;
+    return new Promise((resolve, reject) => {
+      let id = 0, controller = null, settled = false, finished = false;
+      const fault = (e) => {
+        finished = true;
+        if (!settled) { settled = true; reject(e); } else if (controller) { try { controller.error(e); } catch { /* closed */ } }
+      };
+      try {
+        id = netRequest(s.url, s.method, s.headers, bytes, { redirect: s.redirect }, {
+          head(ev) {
+            if (settled) return;
+            settled = true;
+            const response = new Response(null, { status: 200, headers: ev.opaque ? [] : ev.headers });
+            const rs = responseState.get(response);
+            if (ev.opaque) {
+              Object.assign(rs, { status: 0, statusText: '', url: '', type: 'opaqueredirect', redirected: false });
+              resolve(response);
+              return;
+            }
+            const stream = new ReadableStream({ start(c) { controller = c; }, cancel() { finished = true; netAbort(id); } });
+            Object.assign(rs, { status: ev.status, statusText: ev.statusText, url: ev.url, type: 'cors', redirected: ev.redirected });
+            bodies.set(response, { bytes: null, used: false, stream });
+            resolve(response);
+          },
+          data(ev, chunk) { if (controller) { try { controller.enqueue(chunk); } catch { /* cancelled */ } } },
+          end() { finished = true; if (controller) { try { controller.close(); } catch { /* cancelled */ } } },
+          error(ev) { fault(new TypeError(`Failed to fetch: ${ev.message}`)); },
+        });
+      } catch (e) {
+        reject(new TypeError(`Failed to fetch: ${netErrorParts(e)[1]}`));
+        return;
+      }
+      abortAlgorithms(signal).push(() => {
+        if (finished) return;
+        netAbort(id);
+        fault(signal.reason);
+      });
+    });
+  }
+
+  // XMLHttpRequest's network half (asynchronous only: the bridge never blocks its thread).
+  function netXhrSend(xhr, s, bytes) {
+    if (!s.async) throw fail('InvalidAccessError', 'A synchronous XMLHttpRequest to the network is not supported: the bridge never blocks its thread.');
+    const upload = xhr.upload;
+    const sending = bytes ? bytes.length : 0;
+    let uploadDone = sending === 0;
+    const chunks = [];
+    let loaded = 0, total = 0;
+    const joined = () => {
+      const out = new Uint8Array(loaded);
+      let at = 0;
+      for (const c of chunks) { out.set(c, at); at += c.length; }
+      chunks.length = 0;
+      if (out.length) chunks.push(out);
+      return out;
+    };
+    const progress = (type, l, t) => new ProgressEvent(type, { lengthComputable: t > 0, loaded: l, total: t });
+    const finishUpload = (type) => {
+      if (uploadDone) return;
+      uploadDone = true;
+      if (type === 'load') fireEvent(upload, progress('progress', sending, sending));
+      fireEvent(upload, progress(type, type === 'load' ? sending : 0, type === 'load' ? sending : 0));
+      fireEvent(upload, progress('loadend', type === 'load' ? sending : 0, type === 'load' ? sending : 0));
+    };
+    const stopTimer = () => { if (s.netTimer) { timers.delete(s.netTimer); s.netTimer = 0; } };
+    const fault = (type) => {
+      stopTimer();
+      s.netId = 0;
+      Object.assign(s, { readyState: 4, status: 0, statusText: '', response: null, responseHeaders: {} });
+      fireEvent(xhr, new Event('readystatechange'));
+      finishUpload(type);
+      fireEvent(xhr, progress(type, 0, 0));
+      fireEvent(xhr, progress('loadend', 0, 0));
+    };
+    fireEvent(xhr, progress('loadstart', 0, 0));
+    if (!uploadDone) fireEvent(upload, progress('loadstart', 0, sending));
+    let id;
+    try {
+      id = netRequest(s.url, s.method, s.headers, bytes, { upload: !uploadDone }, {
+        upload(ev) { if (!uploadDone && ev.loaded < ev.total) fireEvent(upload, progress('progress', ev.loaded, ev.total)); },
+        head(ev) {
+          if (s.aborted) return;
+          finishUpload('load');
+          const headers = {};
+          for (const [k, v] of ev.headers) headers[k] = k in headers ? headers[k] + ', ' + v : v;
+          total = Number(headers['content-length']) || 0;
+          Object.assign(s, { status: ev.status, statusText: ev.statusText, responseHeaders: headers, url: ev.url, readyState: 2 });
+          fireEvent(xhr, new Event('readystatechange'));
+        },
+        data(ev, chunk) {
+          if (s.aborted) return;
+          chunks.push(chunk);
+          loaded += chunk.length;
+          s.readyState = 3;
+          s.response = joined();
+          fireEvent(xhr, new Event('readystatechange'));
+          fireEvent(xhr, progress('progress', loaded, total));
+        },
+        end() {
+          if (s.aborted) return;
+          stopTimer();
+          s.netId = 0;
+          s.response = joined();
+          s.readyState = 4;
+          fireEvent(xhr, new Event('readystatechange'));
+          fireEvent(xhr, progress('load', loaded, total));
+          fireEvent(xhr, progress('loadend', loaded, total));
+        },
+        error() { if (!s.aborted) fault('error'); },
+      });
+    } catch (e) {
+      queueTask(() => fault('error'));
+      return;
+    }
+    s.netId = id;
+    if (xhr.timeout > 0) {
+      s.netTimer = addInternalTimer(() => {
+        s.netTimer = 0;
+        if (s.readyState === 4 || s.aborted || s.netId !== id) return;
+        netAbort(id);
+        fault('timeout');
+      }, xhr.timeout);
+    }
+  }
+
+  // ---- WebSocket. ----
+
+  const socketStates = new WeakMap();
+  const socketOf = (ws) => {
+    const s = socketStates.get(ws);
+    if (!s) throw new TypeError('Illegal invocation');
+    return s;
+  };
+  const utf8Length = (text) => new TextEncoderImpl().encode(text).length;
+  class WebSocket extends EventTarget {
+    constructor(url, protocols = []) {
+      if (arguments.length < 1) throw new TypeError("Failed to construct 'WebSocket': 1 argument required, but only 0 present.");
+      super();
+      let u;
+      try { u = new URL(String(url), documentBaseURL(N.main())); } catch { throw fail('SyntaxError', `Failed to construct 'WebSocket': The URL '${url}' is invalid.`); }
+      if (u.protocol === 'http:') u.protocol = 'ws:';
+      else if (u.protocol === 'https:') u.protocol = 'wss:';
+      if (u.protocol !== 'ws:' && u.protocol !== 'wss:') throw fail('SyntaxError', `Failed to construct 'WebSocket': The URL's scheme must be either 'http', 'https', 'ws', or 'wss'. '${u.protocol.slice(0, -1)}' is not allowed.`);
+      if (u.hash) throw fail('SyntaxError', `Failed to construct 'WebSocket': The URL contains a fragment identifier ('${u.hash}'). Fragment identifiers are not allowed in WebSocket URLs.`);
+      const list = typeof protocols === 'string' ? [protocols] : Array.from(protocols, String);
+      for (const p of list) if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(p)) throw fail('SyntaxError', `Failed to construct 'WebSocket': The subprotocol '${p}' is invalid.`);
+      if (new Set(list).size !== list.length) throw fail('SyntaxError', "Failed to construct 'WebSocket': The subprotocols contain duplicates.");
+      const where = `${u.protocol}//${u.host}`;
+      requireCapability('net', `new WebSocket('${where}')`);
+      let id;
+      try {
+        id = +hostCall('net.ws.open', JSON.stringify({ realm: netRealm(), url: u.href, protocols: list, secure: pageSecure() }));
+      } catch (e) {
+        const [name, message] = netErrorParts(e);
+        throw fail(name === 'NetworkError' ? 'SecurityError' : name, `Failed to construct 'WebSocket': ${message}`);
+      }
+      const st = { id, url: u.href, origin: where, readyState: 0, protocol: '', binaryType: 'blob', buffered: 0, failed: false };
+      socketStates.set(this, st);
+      netHandlers.set(id, (ev, payload) => {
+        switch (ev.e) {
+          case 'open':
+            if (st.readyState !== 0) return;
+            st.readyState = 1;
+            st.protocol = ev.protocol || '';
+            fireEvent(this, new Event('open'));
+            return;
+          case 'message': {
+            if (st.readyState !== 1) return;
+            let data = payload === null ? (ev.binary ? new Uint8Array(0) : '') : payload;
+            if (ev.binary) data = st.binaryType === 'arraybuffer' ? data.buffer : new Blob([data]);
+            fireEvent(this, new MessageEvent('message', { data, origin: where }));
+            return;
+          }
+          case 'sent':
+            st.buffered = Math.max(0, st.buffered - ev.amount);
+            return;
+          case 'error':
+            st.failed = true;
+            fireEvent(this, new Event('error'));
+            return;
+          case 'close':
+            netHandlers.delete(id);
+            if (st.closedWhileConnecting && !st.failed) fireEvent(this, new Event('error'));
+            st.readyState = 3;
+            fireEvent(this, new CloseEventClass('close', { wasClean: !!ev.clean, code: ev.code, reason: ev.reason || '' }));
+            return;
+        }
+      });
+    }
+    get url() { return socketOf(this).url; }
+    get readyState() { return socketOf(this).readyState; }
+    get bufferedAmount() { return socketOf(this).buffered; }
+    get protocol() { return socketOf(this).protocol; }
+    get extensions() { return ''; }
+    get binaryType() { return socketOf(this).binaryType; }
+    set binaryType(v) { if (v === 'blob' || v === 'arraybuffer') socketOf(this).binaryType = v; }
+    send(data) {
+      const st = socketOf(this);
+      if (arguments.length < 1) throw new TypeError("Failed to execute 'send' on 'WebSocket': 1 argument required, but only 0 present.");
+      if (st.readyState === 0) throw fail('InvalidStateError', "Failed to execute 'send' on 'WebSocket': Still in CONNECTING state.");
+      let bytes = null, text = null;
+      if (data instanceof ArrayBuffer) bytes = new Uint8Array(data.slice(0));
+      else if (ArrayBuffer.isView(data)) bytes = new Uint8Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+      else if (data instanceof Blob) bytes = blobData.get(data).bytes;
+      else text = String(data);
+      const size = bytes ? bytes.length : utf8Length(text);
+      st.buffered += size;
+      if (st.readyState !== 1) return;
+      try {
+        hostCall('net.ws.send', `${st.id} ${bytes ? 'b' : 't'}\n${bytes ? bytesToBinary(bytes) : text}`);
+      } catch {
+        // More waiting to be sent than the host allows: the connection fails (an error, then a close), as a browser's.
+        st.readyState = 2;
+        st.closedWhileConnecting = true;
+        hostCall('net.abort', String(st.id));
+      }
+    }
+    close(code, reason) {
+      const st = socketOf(this);
+      if (code !== undefined) {
+        code = Number(code);
+        if (!Number.isInteger(code) || (code !== 1000 && (code < 3000 || code > 4999)))
+          throw fail('InvalidAccessError', `Failed to execute 'close' on 'WebSocket': The close code must be either 1000, or between 3000 and 4999. ${code} is neither.`);
+      }
+      if (reason !== undefined) {
+        reason = String(reason);
+        if (utf8Length(reason) > 123) throw fail('SyntaxError', "Failed to execute 'close' on 'WebSocket': The close reason must not be greater than 123 UTF-8 bytes.");
+      }
+      if (st.readyState >= 2) return;
+      if (st.readyState === 0) {
+        // Failing the connection: an error, then a close (1006), as the native side ends it.
+        st.readyState = 2;
+        st.closedWhileConnecting = true;
+        hostCall('net.abort', String(st.id));
+        return;
+      }
+      st.readyState = 2;
+      hostCall('net.ws.close', `${st.id} ${code === undefined ? 0 : code} ${reason === undefined ? '' : reason}`);
+    }
+  }
+  constants(WebSocket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
+  defineHandlers(WebSocket.prototype, ['open', 'message', 'error', 'close']);
