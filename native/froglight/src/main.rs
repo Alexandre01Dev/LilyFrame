@@ -972,6 +972,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     if let Some(w) = args.wheel.clone() {
         options.behavior = w;
     }
+    // `--scrollbar`: a page compiled here leaves its bar the room that style takes (none for macOS's overlay bar), as
+    // LilyFrameDesktop compiles with its style's gutter.
+    if let Some(bar) = args.scrollbar.clone() {
+        options.scrollbar = bar;
+    }
     trace("engine loaded");
     let snapshot_options = options.clone();
     let mut opened = match &args.site {

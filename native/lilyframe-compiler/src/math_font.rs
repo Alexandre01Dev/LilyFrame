@@ -80,6 +80,24 @@ pub struct GlyphBox {
     pub y_max: i16,
 }
 
+/// A part of a glyph assembly (GlyphPartRecord), in font units: its glyph, its start and end connectors' lengths, its
+/// full advance in the stretch axis, and whether it is an extender (repeated as needed).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GlyphPart {
+    pub glyph: u32,
+    pub start: i32,
+    pub end: i32,
+    pub full: i32,
+    pub extender: bool,
+}
+
+/// A glyph's assembly (GlyphAssembly): its italic correction (font units) and its parts, bottom to top or left to right.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GlyphAssembly {
+    pub italic: i16,
+    pub parts: Vec<GlyphPart>,
+}
+
 /// A face's MATH table and the glyph data MathML layout reads (the C# `LilyMathFont`).
 pub struct MathFont {
     data: Vec<u8>,
@@ -137,6 +155,10 @@ impl MathFont {
         let head = table(b"head")?;
         let math = table(b"MATH")?;
         let units_per_em = r.u16(head + 18)? as i32;
+        // No scale from font units (security audit F2): not a math font.
+        if units_per_em == 0 {
+            return None;
+        }
         let mut x_height = 0;
         if let Some(os2) = table(b"OS/2")
             && r.u16(os2)? >= 2
@@ -220,6 +242,12 @@ impl MathFont {
         }
         let font = std::fs::read(file).ok().and_then(|data| MathFont::parse(data, face)).map(Arc::new);
         cache.lock().unwrap().entry(key).or_insert(font).clone()
+    }
+
+    /// A font's MATH table from its bytes (a collection's face `face`), not cached; None without one or for data it
+    /// cannot read (the C# `LilyMathFont.FromData`).
+    pub fn from_data(data: Vec<u8>, face: usize) -> Option<Arc<MathFont>> {
+        MathFont::parse(data, face).map(Arc::new)
     }
 
     /// A MATH constant, in font units (the two percentages and the degree's raise as percents).
@@ -399,6 +427,50 @@ impl MathFont {
             }
         }
         Some((variants, parts))
+    }
+
+    /// MathVariants' minConnectorOverlap: how much two parts of an assembly overlap at least (font units; 0 without
+    /// MathVariants).
+    pub fn min_connector_overlap(&self) -> i32 {
+        if self.variants == 0 { 0 } else { self.r().u16(self.variants).unwrap_or(0) as i32 }
+    }
+
+    /// A glyph's assembly in the block axis or the inline one (GlyphAssembly): its italic correction and its parts,
+    /// bottom to top or left to right; None for a glyph without one.
+    pub fn assembly(&self, glyph: u32, inline: bool) -> Option<GlyphAssembly> {
+        if self.variants == 0 {
+            return None;
+        }
+        let r = self.r();
+        let at = self.variants;
+        let (vertical, horizontal) = (r.u16(at + 6)?, r.u16(at + 8)?);
+        let coverage_offset = r.u16(at + if inline { 4 } else { 2 })?;
+        if coverage_offset == 0 {
+            return None;
+        }
+        let index = self.coverage_index(at + coverage_offset as usize, glyph)?;
+        if index < 0 || index >= if inline { horizontal } else { vertical } {
+            return None;
+        }
+        let construction = at + r.u16(at + 10 + 2 * ((if inline { vertical } else { 0 }) + index) as usize)? as usize;
+        let assembly = r.u16(construction)?;
+        if assembly == 0 {
+            return None;
+        }
+        let at = construction + assembly as usize;
+        let italic = r.i16(at)?;
+        let mut parts = Vec::new();
+        for i in 0..r.u16(at + 4)? as usize {
+            let part = at + 6 + 10 * i;
+            parts.push(GlyphPart {
+                glyph: r.u16(part)? as u32,
+                start: r.u16(part + 2)? as i32,
+                end: r.u16(part + 4)? as i32,
+                full: r.u16(part + 6)? as i32,
+                extender: r.u16(part + 8)? & 1 != 0,
+            });
+        }
+        Some(GlyphAssembly { italic, parts })
     }
 
     /// A block-stretchy glyph's preferred inline size (MathML Core §5.3.1): the largest advance of its variants and
