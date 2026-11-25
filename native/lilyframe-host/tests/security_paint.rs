@@ -118,6 +118,55 @@ fn shadows_seeded_at_random_stay_bounded() {
     assert!(host.largest <= LIMIT, "a texture of {} pixels", host.largest);
 }
 
+/// Every item drawn has a finite place and a size that is not negative.
+fn sound(list: &DrawList) -> Result<(), String> {
+    for item in &list.items {
+        let r = item.rect;
+        if ![r.x, r.y, r.w, r.h].iter().all(|v| v.is_finite()) || r.w < 0.0 || r.h < 0.0 {
+            return Err(format!("{:?} at {r:?}", item.kind));
+        }
+    }
+    Ok(())
+}
+
+/// The draw of seed 0x6b5f_4865_7861 (`shadows_seeded_at_random_stay_bounded`) that overflowed `tw + 2 * margin`
+/// (shadow.rs): a box about 2e29 px wide, whose shadow's size in device pixels saturated i32 before its margins were
+/// added (a panic in debug, a size wrapped negative in release). A box larger than any page lays out draws its shadow
+/// as the plain shape; inset ones in such a box draw nothing past it. Checked in release by what is drawn.
+#[test]
+fn a_box_wider_than_any_page_draws_its_shadow_without_overflowing() {
+    let mut host = Sizes::default();
+    let mut cache = Cache::default();
+    let shadow = Shadow { x: 15.768589951417255, y: 1133.0679372388452, blur: 68.57601211606233, spread: 80.9442537778119, rgba: Some(2230834065), inset: false };
+    let seed70 = Rect::new(-46.509724, 4.261563, 1.9957425e29, 2709.8716);
+    for rect in [seed70, Rect::new(0.0, 0.0, 3.0e9, 3.0e9), Rect::new(0.0, 0.0, 2.0e7, 40.0), Rect::new(f32::NAN, 0.0, 10.0, 10.0), Rect::new(0.0, 0.0, f32::INFINITY, 10.0)] {
+        for clip_out in [false, true] {
+            for inset in [false, true] {
+                let mut list = DrawList::new();
+                let s = [Shadow { inset, ..shadow.clone() }];
+                if inset {
+                    paint_inset(&mut cache, &mut host, &mut list, rect, 6.7096004, &s, 1.25);
+                } else {
+                    paint_outer(&mut cache, &mut host, &mut list, rect, 6.7096004, &s, 0x0000_00FF, 1.25, clip_out);
+                }
+                if let Err(item) = sound(&list) {
+                    panic!("{rect:?} (inset {inset}, clip out {clip_out}): {item}");
+                }
+                // A box larger than any page's still shows its outer shadow (the overflow drew none in release).
+                if !inset && [rect.x, rect.y, rect.w, rect.h].iter().all(|v| v.is_finite()) {
+                    assert!(!list.items.is_empty(), "{rect:?} (clip out {clip_out}): its shadow not drawn");
+                }
+            }
+        }
+    }
+    assert!(host.largest <= LIMIT, "a texture of {} pixels", host.largest);
+    // A large box a page may have (a million pixels) still gets its blurred shadow.
+    let mut list = DrawList::new();
+    paint_outer(&mut cache, &mut host, &mut list, Rect::new(0.0, 0.0, 1.0e6, 300.0), 0.0, &[shadow], 0x0000_00FF, 1.0, false);
+    assert!(list.items.iter().any(|i| i.texture != 0), "drawn from its texture");
+    sound(&list).unwrap();
+}
+
 /// A record of one property: its count, its tag, its length, its bytes.
 fn record(tag: u16, body: &[u8]) -> Vec<u8> {
     let mut r = 1u16.to_le_bytes().to_vec();
