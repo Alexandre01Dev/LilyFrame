@@ -9,7 +9,7 @@ use super::{CompiledElement, Compilation};
 use crate::computed::Computed;
 use crate::css_parser::Declaration;
 use crate::html::{Dom, ElementId};
-use crate::math_font::{MathConstant as M, MathFont};
+use crate::math_font::{GlyphAssembly, MathConstant as M, MathFont};
 use crate::math_operators::{self as ops, OperatorForm};
 use crate::node::{Node, NodeId};
 use crate::ui::{math_flags as F, UiDisplay, UiEdgeLengths, UiLength, UiLengthUnit, UiMath, UiMathKind, UiStyle};
@@ -33,6 +33,8 @@ pub(crate) struct MathBuilt {
     pub font: Option<Arc<MathFont>>,
     pub display: UiDisplay,
     pub math: Option<UiMath>,
+    /// An `mo`'s computed values (the text leaves of the assembly a fence stretches to are in them).
+    pub computed: Option<Arc<Computed>>,
 }
 
 fn is_token(tag: &str) -> bool {
@@ -316,18 +318,71 @@ fn char_of(c: u32) -> String {
     char::from_u32(c).map(String::from).unwrap_or_default()
 }
 
-/// A stretchy glyph at a block size (MathML Core §5.3): the smallest of its variants that reaches it (the largest
-/// without one), its text the character, or the variant's glyph code point (U+100000 + glyph: the engine draws the
-/// glyph, the hosts measure it); its box its ink, centred on the math axis when it is symmetric (the glyph raised by
-/// the token's sixth parameter). Whether a variant other than the character's own glyph was taken.
-fn stretch(font: &MathFont, k: f64, codepoint: u32, target: f64, center: bool, axis: f64, kind: UiMathKind) -> (String, UiMath, bool) {
+/// The most glyphs an assembly has: repetitions beyond it are dropped, as Blink drops them past
+/// `HarfBuzzRunGlyphData::kMaxGlyphs` (1 << 15, platform/fonts/shaping/glyph_data.h @158.0.8127.100). Lower here,
+/// each glyph being a node of the page: a font's MATH table is untrusted data, and an extender a unit tall would
+/// otherwise make a page of tens of thousands of nodes per operator; real fonts' extenders, half an em or more, reach
+/// hundreds of ems first.
+const MAX_ASSEMBLY_GLYPHS: u32 = 1024;
+
+/// The most assembly glyphs a page has, all its operators together (security audit E1, 2026-11-25): past it an
+/// operator takes its largest variant, as when its font has no assembly. Each glyph is a node.
+pub(crate) const MAX_PAGE_ASSEMBLY_GLYPHS: u32 = 16384;
+
+/// A glyph stretched to a size (MathML Core §5.3, as Blink's StretchyOperatorShaper): its first glyph's text and its
+/// token (ink box, italic correction, top accent attachment, raise), whether it is not the character's own glyph, and
+/// an assembly's glyphs after its first, each a token of its own.
+pub(crate) struct Stretched {
+    pub text: String,
+    pub token: UiMath,
+    pub stretched: bool,
+    pub parts: Vec<StretchedPart>,
+    /// How wide its glyphs lay out (the first one as the core rounds a text; an inline assembly to its last).
+    pub width: f64,
+    /// An assembly's glyphs (what it takes of the page's budget); 0 for a glyph or a variant.
+    pub assembly_glyphs: u32,
+}
+
+/// A glyph of an assembly after its first: its text (a glyph code point), its token (its ink box above and below the
+/// operator's baseline, its glyph raised by its sixth parameter), and the margins of its box, which is no wide: where
+/// it goes from the box before it, and after the last one, how wide the assembly is.
+pub(crate) struct StretchedPart {
+    pub text: String,
+    pub token: UiMath,
+    pub margin_left: f64,
+    pub margin_right: f64,
+}
+
+/// A stretchy glyph at a size in the block axis or the inline one (MathML Core §5.3.2, as Blink's
+/// StretchyOperatorShaper::Shape): the first of the character's own glyph and its variants whose ink reaches the size;
+/// else its assembly when it has a valid one (§5.3.1); else its largest variant. Its text is the character, or the
+/// glyph's code point (U+100000 + glyph: the engine draws the glyph, the hosts measure it); its box its ink, centred on
+/// the math axis when it is symmetric (the glyph raised by the token's sixth parameter). As Blink: third_party/blink/renderer/platform/fonts/shaping/stretchy_operator_shaper.cc @158.0.8127.100.
+#[allow(clippy::too_many_arguments)]
+fn stretch(font: &MathFont, k: f64, codepoint: u32, target: f64, center: bool, axis: f64, kind: UiMathKind, inline: bool, budget: u32) -> Stretched {
+    // A size that is not a number stretches nothing (security audit F2: no NaN into the arithmetic below).
+    let target = if target.is_finite() { target } else { 0.0 };
     let own = font.glyph(codepoint);
+    // Blink compares the ink of the glyph and of each variant (not their advance measurements) with the size.
+    let extent = |glyph: u32| {
+        font.bounds(glyph).map_or(0.0, |b| if inline { b.x_max as f64 - b.x_min as f64 } else { b.y_max as f64 - b.y_min as f64 } * k)
+    };
     let mut glyph = own;
-    for (variant, size) in font.construction(own, false).0 {
-        glyph = variant;
-        if size as f64 * k >= target {
-            break;
+    let mut reached = extent(own) >= target;
+    if !reached {
+        for (variant, _) in font.construction(own, inline).0 {
+            glyph = variant;
+            if extent(variant) >= target {
+                reached = true;
+                break;
+            }
         }
+    }
+    if !reached
+        && let Some(assembly) = font.assembly(own, inline)
+        && let Some(stretched) = assemble(font, k, &assembly, target, center, axis, kind, inline, budget)
+    {
+        return stretched;
     }
     let text = char_of(if glyph == own { codepoint } else { 0x100000 + glyph });
     let (y_min, y_max) = font.bounds(glyph).map_or((0, 0), |b| (b.y_min, b.y_max));
@@ -342,7 +397,137 @@ fn stretch(font: &MathFont, k: f64, codepoint: u32, target: f64, center: bool, a
         (top, flags) = ((attachment as f64 * k) as f32, F::TOP_ACCENT);
     }
     let italic = (font.italic_correction(glyph).unwrap_or(0) as i32 as f64 * k) as f32;
-    (text, UiMath::new(kind, flags, &[ascent as f32, descent as f32, italic, top, 0.0, raise as f32]), glyph != own)
+    let token = UiMath::new(kind, flags, &[ascent as f32, descent as f32, italic, top, 0.0, raise as f32]);
+    Stretched { text, token, stretched: glyph != own, parts: Vec::new(), width: snapped_width(font.advance(glyph), k), assembly_glyphs: 0 }
+}
+
+/// A glyph assembly at a size (MathML Core §5.3.1, in Blink's arithmetic: GetAssemblyParameters, in floats): the
+/// fewest repetitions of its extenders that reach the size, then the overlap between parts that makes it that size, at
+/// least minConnectorOverlap and at most what its connectors allow; its parts placed one after the other, bottom to top
+/// or left to right. Its box is its glyphs' ink, centred on the math axis when `center`; its italic correction the
+/// assembly's. None for an assembly Blink refuses (no extender, connectors shorter than the least overlap). As Blink:
+/// third_party/blink/renderer/platform/fonts/shaping/stretchy_operator_shaper.cc @158.0.8127.100, GetAssemblyParameters.
+#[allow(clippy::too_many_arguments)]
+fn assemble(font: &MathFont, k: f64, assembly: &GlyphAssembly, target: f64, center: bool, axis: f64, kind: UiMathKind, inline: bool, budget: u32) -> Option<Stretched> {
+    let px = |units: i32| (units as f64 * k) as f32;
+    let min_overlap = px(font.min_connector_overlap());
+    let mut max_overlap = f32::MAX;
+    let (mut non_sum, mut ext_sum, mut non_count, mut ext_count) = (0f32, 0f32, 0u32, 0u32);
+    let last = assembly.parts.len().checked_sub(1)?;
+    for (i, part) in assembly.parts.iter().enumerate() {
+        if part.extender {
+            ext_count += 1;
+            ext_sum += px(part.full);
+        } else {
+            non_count += 1;
+            non_sum += px(part.full);
+        }
+        // The start connector of all but the first part, the end connector of all but the last.
+        if part.extender || i != 0 {
+            max_overlap = max_overlap.min(px(part.start));
+        }
+        if part.extender || i != last {
+            max_overlap = max_overlap.min(px(part.end));
+        }
+    }
+    let ext_non_overlapping = ext_sum - min_overlap * ext_count as f32;
+    if ext_count == 0 || max_overlap < min_overlap || ext_non_overlapping <= 0.0 {
+        return None;
+    }
+    // Not Blink's: an assembly of numbers that are not finite (a font size or a scale out of range), or of more
+    // non-extenders than an assembly may have glyphs, is refused (security audit E1, F2).
+    if !(non_sum.is_finite() && ext_sum.is_finite() && min_overlap.is_finite() && max_overlap.is_finite()) || non_count > MAX_ASSEMBLY_GLYPHS {
+        return None;
+    }
+    let target = target as f32;
+    // Blink's counts are unsigned: no non-extender would wrap (as there).
+    let repetitions = ((target - non_sum + min_overlap * non_count.wrapping_sub(1) as f32) / ext_non_overlapping).ceil().max(0.0) as u32;
+    let repetitions = repetitions.min(MAX_ASSEMBLY_GLYPHS.saturating_sub(non_count) / ext_count);
+    let count = non_count + repetitions * ext_count;
+    // Past what is left of the page's budget: its largest variant instead (security audit E1).
+    if count > budget {
+        return None;
+    }
+    let mut overlap = max_overlap;
+    if count > 1 {
+        let theoretical = (non_sum + repetitions as f32 * ext_sum - target) / (count - 1) as f32;
+        overlap = min_overlap.max(overlap.min(theoretical));
+    }
+    // Its glyphs where they go in the stretch axis, from the first.
+    let mut glyphs: Vec<(u32, f32)> = Vec::with_capacity(count as usize);
+    let mut at = 0f32;
+    for part in &assembly.parts {
+        for _ in 0..if part.extender { repetitions } else { 1 } {
+            glyphs.push((part.glyph, at));
+            at += px(part.full) - overlap;
+        }
+    }
+    if glyphs.is_empty() {
+        return None;
+    }
+    // Its ink above and below the first glyph's baseline.
+    let (mut top, mut bottom) = (f64::NEG_INFINITY, f64::INFINITY);
+    for &(glyph, at) in &glyphs {
+        if let Some(b) = font.bounds(glyph) {
+            let shift = if inline { 0.0 } else { at as f64 };
+            top = net_max(top, shift + b.y_max as f64 * k);
+            bottom = net_min(bottom, shift + b.y_min as f64 * k);
+        }
+    }
+    if top == f64::NEG_INFINITY {
+        (top, bottom) = (0.0, 0.0);
+    }
+    let (mut ascent, mut descent, mut raise) = (top, -bottom, 0.0);
+    if center {
+        let half = (ascent + descent) / 2.0;
+        raise = half + axis - ascent;
+        (ascent, descent) = (half + axis, half - axis);
+    }
+    let italic = (assembly.italic as i32 as f64 * k) as f32;
+    let token = UiMath::new(kind, F::NONE, &[ascent as f32, descent as f32, italic, 0.0, 0.0, raise as f32]);
+    // The other glyphs are boxes no wide after the first's text, placed by margins in whole 64ths (which the core keeps
+    // as they are): back over the first's width (its advance as the core rounds a text's width) and up in the block
+    // axis; each where it goes in the inline one; the last's margin-right takes the row to the assembly's width (the
+    // first's in the block axis), which its token's layout centres.
+    let first = snapped_width(font.advance(glyphs[0].0), k);
+    let mut parts = Vec::with_capacity(glyphs.len() - 1);
+    let (mut cursor, mut width) = (first, first);
+    for (i, &(glyph, at)) in glyphs.iter().enumerate().skip(1) {
+        let b = font.bounds(glyph).unwrap_or_default();
+        let shift = if inline { 0.0 } else { at as f64 };
+        let place = if inline { unit(at as f64) } else { 0.0 };
+        let margin_left = place - cursor;
+        cursor = place;
+        let end = if inline { unit(at as f64 + font.advance(glyph) as f64 * k) } else { first };
+        width = end;
+        let margin_right = if i == glyphs.len() - 1 { end - place } else { 0.0 };
+        let ink = [(shift + b.y_max as f64 * k) as f32, (-(shift + b.y_min as f64 * k)) as f32, 0.0, 0.0, 0.0, shift as f32];
+        parts.push(StretchedPart { text: char_of(0x100000 + glyph), token: UiMath::new(UiMathKind::Token, F::NONE, &ink), margin_left, margin_right });
+    }
+    Some(Stretched { text: char_of(0x100000 + glyphs[0].0), token, stretched: true, parts, width, assembly_glyphs: count })
+}
+
+/// A length in points; a percentage or auto counts nothing.
+fn points(length: UiLength) -> f64 {
+    if length.unit == UiLengthUnit::Points { length.value } else { 0.0 }
+}
+
+/// A length in whole 64ths of a pixel, the nearest (the core keeps a margin of whole 64ths as it is).
+fn unit(value: f64) -> f64 {
+    (value * 64.0).round() / 64.0
+}
+
+/// A glyph's advance as the core lays a text of it out: as Chromium's shaper keeps it (a float truncated to 1/65536
+/// px), then rounded up to 64ths (`text::shaped`, `text::ceil_unit` in lilyframe-ui).
+fn snapped_width(advance: i32, k: f64) -> f64 {
+    let fixed = ((advance as f64 * k) as f32 * 65536.0).trunc();
+    let width = if fixed.is_finite() { f64::from(fixed) / 65536.0 } else { advance as f64 * k };
+    ceil_unit(width)
+}
+
+/// A text's width as the core lays it out: rounded up to 64ths (`text::ceil_unit` in lilyframe-ui).
+fn ceil_unit(width: f64) -> f64 {
+    (width * 64.0 - 1e-6).ceil() / 64.0
 }
 
 /// A token's box: its text's ink (the font's glyph boxes), a single glyph's italic correction and top accent.
@@ -411,7 +596,8 @@ impl Compilation {
         let tag = self.dom[element].tag.clone();
         let font = self.math_font_of(c);
         let display = self.tree[node].style.display;
-        self.math_built.insert(element, MathBuilt { node, font_size: c.font_size, font: font.clone(), display, math: None });
+        let computed = (tag == "mo").then(|| Arc::new(c.clone()));
+        self.math_built.insert(element, MathBuilt { node, font_size: c.font_size, font: font.clone(), display, math: None, computed });
         let k = font.as_ref().map_or(0.0, |f| c.font_size / f.units_per_em as f64);
         let p = |constant: M| -> f32 { font.as_ref().map_or(0.0, |f| (f.get(constant) as f64 * k) as f32) };
         // A token: its text, white space collapsed and trimmed, a single letter of an mi in its italic form.
@@ -430,7 +616,7 @@ impl Compilation {
             }
             // A large operator in display style: its variant at least DisplayOperatorMinHeight tall, centred on the math
             // axis (MathML Core §3.2.4.3).
-            let mut large = None;
+            let (mut large, mut parts, mut large_width) = (None, Vec::new(), None);
             if tag == "mo"
                 && !c.math_compact
                 && let Some(f) = font.as_deref()
@@ -438,18 +624,25 @@ impl Compilation {
                 && !attribute_is(&self.dom, element, "largeop", "false")
             {
                 let codepoint = ops::single_code_point(&text).unwrap();
-                let (stretched, token, _) =
-                    stretch(f, k, codepoint, f.get(M::DisplayOperatorMinHeight) as f64 * k, true, p(M::AxisHeight) as f64, UiMathKind::Token);
-                text = stretched;
-                large = Some(token);
+                let stretched =
+                    stretch(f, k, codepoint, f.get(M::DisplayOperatorMinHeight) as f64 * k, true, p(M::AxisHeight) as f64, UiMathKind::Token, false, self.math_assembly_budget);
+                self.math_assembly_budget -= stretched.assembly_glyphs;
+                text = stretched.text;
+                large = Some(stretched.token);
+                parts = stretched.parts;
+                large_width = Some(stretched.width);
             }
             if !text.is_empty() {
                 let leaf = self.text_leaf(&text, c);
                 self.tree.add(node, &[leaf]);
+                self.add_assembly_parts(node, &parts, c);
             }
             let token = large.unwrap_or_else(|| token_math(&text, c, font.as_deref(), k, UiMathKind::Token));
             self.set_math(element, Some(node), token);
             self.math_metrics.insert(element, (token.get(0) as f64, token.get(1) as f64));
+            if let Some(width) = large_width.or_else(|| self.text_width_of(&text, c)) {
+                self.math_widths.insert(element, net_max(width, token.get(4) as f64) + self.box_extra(node));
+            }
             return node;
         }
         // A container: its element children (white space and text between them are not rendered).
@@ -458,6 +651,8 @@ impl Compilation {
         self.tree.add(node, &built);
         let in_flow: Vec<usize> = (0..kids.len()).filter(|&i| self.tree[built[i]].style.display != UiDisplay::None).collect();
         let count = in_flow.len();
+        // A radical's sign: how wide it lays out.
+        let mut sign_width = Some(0.0);
         let math = match tag.as_str() {
             "mtable" => UiMath::new(UiMathKind::Table, F::NONE, &[p(M::AxisHeight)]),
             "mfrac" if count == 2 => {
@@ -507,6 +702,7 @@ impl Compilation {
                 self.scripts_math(kind, c, &p, kids[in_flow[0]])
             }
             "munder" | "mover" | "munderover" if count == if tag == "munderover" { 3 } else { 2 } => {
+                self.stretch_inline(&kids, &built, &in_flow);
                 let base = kids[in_flow[0]];
                 let core = self.core_operator_text(base);
                 let kind = match tag.as_str() {
@@ -524,9 +720,14 @@ impl Compilation {
                     self.scripts_math(scripts, c, &p, base)
                 } else {
                     let largeop = core.as_deref().is_some_and(ops::large_op);
+                    // A base stretched along the inline axis keeps its scripts as a stretch stack (MathML Core §3.4.2.1,
+                    // Blink's GetUnderOverVerticalParameters): limits, of the StretchStack constants (third_party/blink/renderer/core/layout/mathml/math_under_over_layout_algorithm.cc @158.0.8127.100).
+                    let stretched = !largeop && self.inline_stretchy(&kids, in_flow[0]).is_some();
+                    let limits = largeop || stretched;
                     let accent = tag != "munder" && attribute_is(&self.dom, element, "accent", "true");
                     let accent_under = tag != "mover" && attribute_is(&self.dom, element, "accentunder", "true");
-                    let mut flags = if largeop { F::LARGE_OP_BASE | F::UNDER_LIMIT | F::OVER_LIMIT } else { F::NONE }
+                    let mut flags = if largeop { F::LARGE_OP_BASE } else { F::NONE }
+                        | if limits { F::UNDER_LIMIT | F::OVER_LIMIT } else { F::NONE }
                         | if accent { F::ACCENT } else { F::NONE }
                         | if accent_under { F::ACCENT_UNDER } else { F::NONE };
                     let mut top = 0.0f32;
@@ -543,12 +744,36 @@ impl Compilation {
                         kind,
                         flags,
                         &[
-                            if largeop { p(M::LowerLimitBaselineDropMin) } else { 0.0 },
-                            if largeop { p(M::LowerLimitGapMin) } else { p(M::UnderbarVerticalGap) },
-                            if largeop { 0.0 } else { p(M::UnderbarExtraDescender) },
-                            if largeop { p(M::UpperLimitBaselineRiseMin) } else { 0.0 },
-                            if largeop { p(M::UpperLimitGapMin) } else { p(M::OverbarVerticalGap) },
-                            if largeop { 0.0 } else { p(M::OverbarExtraAscender) },
+                            if largeop {
+                                p(M::LowerLimitBaselineDropMin)
+                            } else if stretched {
+                                p(M::StretchStackBottomShiftDown)
+                            } else {
+                                0.0
+                            },
+                            if largeop {
+                                p(M::LowerLimitGapMin)
+                            } else if stretched {
+                                p(M::StretchStackGapBelowMin)
+                            } else {
+                                p(M::UnderbarVerticalGap)
+                            },
+                            if limits { 0.0 } else { p(M::UnderbarExtraDescender) },
+                            if largeop {
+                                p(M::UpperLimitBaselineRiseMin)
+                            } else if stretched {
+                                p(M::StretchStackTopShiftUp)
+                            } else {
+                                0.0
+                            },
+                            if largeop {
+                                p(M::UpperLimitGapMin)
+                            } else if stretched {
+                                p(M::StretchStackGapAboveMin)
+                            } else {
+                                p(M::OverbarVerticalGap)
+                            },
+                            if limits { 0.0 } else { p(M::OverbarExtraAscender) },
                             p(M::AccentBaseHeight),
                             italic,
                             top,
@@ -586,20 +811,26 @@ impl Compilation {
                 // The sign (a token of √ in the radical's font, or of the variant it stretches to), then the overbar.
                 let mut surd_text = "√".to_string();
                 let mut surd = token_math(&surd_text, c, font.as_deref(), k, UiMathKind::Surd);
+                let mut parts = Vec::new();
+                sign_width = self.text_width_of(&surd_text, c);
                 if let Some(f) = font.as_deref() {
-                    let stretched;
-                    (surd_text, surd, stretched) =
-                        stretch(f, k, 0x221A, (math.get(1) + math.get(0)) as f64 + base_ascent + base_descent, false, 0.0, UiMathKind::Surd);
-                    // Unstretched, a radical's sign is as wide as its widest variant; stretched, as its variant.
-                    if !stretched {
+                    let stretched =
+                        stretch(f, k, 0x221A, (math.get(1) + math.get(0)) as f64 + base_ascent + base_descent, false, 0.0, UiMathKind::Surd, false, self.math_assembly_budget);
+                    self.math_assembly_budget -= stretched.assembly_glyphs;
+                    (surd_text, surd, parts) = (stretched.text, stretched.token, stretched.parts);
+                    // Unstretched, a radical's sign is as wide as its widest variant; stretched, as its variant (or its
+                    // assembly).
+                    if !stretched.stretched {
                         surd.set(4, (f.preferred_width(f.glyph(0x221A)) as f64 * k) as f32);
                     }
+                    sign_width = Some(net_max(stretched.width, surd.get(4) as f64));
                 }
                 let mut sign = Node::new(UiStyle { display: UiDisplay::Math, ..UiStyle::initial() });
                 sign.name = Some("#radical".into());
                 let sign = self.tree.add_node(sign);
                 let leaf = self.text_leaf(&surd_text, c);
                 self.tree.add(sign, &[leaf]);
+                self.add_assembly_parts(sign, &parts, c);
                 self.tree[sign].math = Some(Box::new(surd));
                 self.tree.add(node, &[sign]);
                 let bar = self.math_bar(c);
@@ -653,7 +884,157 @@ impl Compilation {
         self.set_math(element, Some(node), math);
         let metrics = self.metrics_of(element, &math, &kids, &in_flow, node, font.as_deref(), k);
         self.math_metrics.insert(element, metrics);
+        if let Some(width) = sign_width.and_then(|sign| self.width_of_math(&math, &kids, &built, &in_flow, sign)) {
+            self.math_widths.insert(element, width + self.box_extra(node));
+        }
         node
+    }
+
+    /// A token's text as the core lays it out: its width as the host measures it (each run in the face that draws it),
+    /// rounded up to 64ths; None when the compiler measures no text.
+    fn text_width_of(&self, text: &str, c: &Computed) -> Option<f64> {
+        if text.is_empty() {
+            return Some(0.0);
+        }
+        self.width_of(&self.face_of(c), c.font_size, text, c).map(ceil_unit)
+    }
+
+    /// A box's padding and border across, in points (a percentage counts nothing).
+    fn box_extra(&self, node: NodeId) -> f64 {
+        let style = &self.tree[node].style;
+        points(style.padding.left) + points(style.padding.right) + style.border.left + style.border.right
+    }
+
+    /// A MathML box's content width from its children's margin boxes, as the core's layouts compute it
+    /// (flex/pass/math.rs: a row, a fraction, scripts, under and over, a radical, a space, a padded box); None when a
+    /// child's is not known here (a table, a box not of MathML).
+    fn width_of_math(&self, math: &UiMath, kids: &[ElementId], built: &[NodeId], in_flow: &[usize], sign: f64) -> Option<f64> {
+        let mut widths = Vec::with_capacity(in_flow.len());
+        for &i in in_flow {
+            let margin = self.tree[built[i]].style.margin;
+            widths.push(*self.math_widths.get(&kids[i])? + points(margin.left) + points(margin.right));
+        }
+        let p = |i: usize| math.get(i) as f64;
+        let has = |flag: u32| math.flags & flag != 0;
+        // Added up from 0 as the C# does (Rust's float sum starts at -0).
+        let row = widths.iter().fold(0.0, |sum, width| sum + width);
+        Some(match (math.kind, widths.len()) {
+            (UiMathKind::Fraction, 2) => net_max(widths[0], widths[1]),
+            (UiMathKind::Sub | UiMathKind::Sup, 2) | (UiMathKind::SubSup, 3) => {
+                let (italic, largeop_italic) = if has(F::LARGE_OP_BASE) { (0.0, p(9)) } else { (p(9), 0.0) };
+                let base = widths[0];
+                let mut end = base;
+                if math.kind != UiMathKind::Sup {
+                    end = net_max(end, base - largeop_italic + widths[1]);
+                }
+                if math.kind != UiMathKind::Sub {
+                    end = net_max(end, base + italic + widths[widths.len() - 1]);
+                }
+                end + p(8)
+            }
+            (UiMathKind::Under | UiMathKind::Over, 2) | (UiMathKind::UnderOver, 3) => {
+                let italic = if has(F::LARGE_OP_BASE) { p(7) } else { 0.0 };
+                let base = widths[0];
+                let (mut right, mut left) = (base / 2.0, -base / 2.0);
+                if math.kind != UiMathKind::Over {
+                    let width = widths[1];
+                    right = net_max(right, width / 2.0 - italic / 2.0);
+                    left = net_min(left, -width / 2.0 - italic / 2.0);
+                }
+                if math.kind != UiMathKind::Under {
+                    let width = widths[widths.len() - 1];
+                    let attachment = if has(F::TOP_ACCENT) { p(8) } else { width / 2.0 };
+                    right = net_max(right, width - attachment + italic / 2.0);
+                    left = net_min(left, -attachment + italic / 2.0);
+                }
+                right - left
+            }
+            (UiMathKind::Sqrt, _) => sign + row,
+            (UiMathKind::Root, 2) => net_max(p(3), 0.0) + widths[1] + net_max(p(4), -widths[1]) + sign + widths[0],
+            (UiMathKind::Space, _) => net_max(p(0), 0.0),
+            (UiMathKind::Padded, _) => {
+                if has(F::AUTO_WIDTH) {
+                    row
+                } else {
+                    net_max(p(0), 0.0)
+                }
+            }
+            (UiMathKind::Table, _) => return None,
+            _ => row,
+        })
+    }
+
+    /// MathML Core §3.4.2, as Blink lays out under and over scripts: the children that are operators stretchy along the
+    /// inline axis stretch to the widest of the others' boxes (their margins left out), or to nothing when all of them
+    /// stretch; all are left as they are when a width is not known here. As Blink: third_party/blink/renderer/core/layout/mathml/math_under_over_layout_algorithm.cc @158.0.8127.100.
+    fn stretch_inline(&mut self, kids: &[ElementId], built: &[NodeId], in_flow: &[usize]) {
+        let stretchy: Vec<(usize, u32, String)> =
+            in_flow.iter().filter_map(|&i| self.inline_stretchy(kids, i).map(|(codepoint, text)| (i, codepoint, text))).collect();
+        if stretchy.is_empty() {
+            return;
+        }
+        let mut target = 0.0;
+        for &i in in_flow {
+            if stretchy.iter().any(|s| s.0 == i) {
+                continue;
+            }
+            match self.math_widths.get(&kids[i]) {
+                Some(&width) => target = net_max(target, width),
+                None => return,
+            }
+        }
+        for (index, codepoint, text) in stretchy {
+            let mo = kids[index];
+            let core = self.math_built[&mo].clone();
+            let Some(font) = core.font.as_deref() else { continue };
+            let k = core.font_size / font.units_per_em as f64;
+            let stretched = stretch(font, k, codepoint, target, false, 0.0, UiMathKind::Token, true, self.math_assembly_budget);
+            self.math_assembly_budget -= stretched.assembly_glyphs;
+            // Its node when this pass built it (a kept one's node is the page's, which the C# would change in place).
+            let node = (core.node == built[index]).then_some(core.node);
+            if let Some(node) = node
+                && stretched.text != text
+                && let [leaf] = self.tree[node].children[..]
+                && self.tree[leaf].text.is_some()
+            {
+                self.tree[leaf].text = Some(stretched.text.clone());
+                if let Some(c) = core.computed.as_deref() {
+                    self.add_assembly_parts(node, &stretched.parts, c);
+                }
+            }
+            let token = stretched.token;
+            self.set_math(mo, node, token);
+            self.math_metrics.insert(mo, (token.get(0) as f64, token.get(1) as f64));
+            self.math_widths.insert(mo, net_max(stretched.width, token.get(4) as f64) + self.box_extra(built[index]));
+        }
+    }
+
+    /// An `mo` child that stretches along the inline axis: its code point and its text. MathML Core §3.2.4: its
+    /// stretchy attribute, else Blink's dictionary in its form (its form attribute, else its place among its element
+    /// siblings: first of several prefix, last postfix, infix otherwise, as Blink's `ComputeDictionaryCategory`).
+    fn inline_stretchy(&self, kids: &[ElementId], i: usize) -> Option<(u32, String)> {
+        let mo = kids[i];
+        if self.dom[mo].tag != "mo" || !self.math_built.get(&mo).and_then(|b| b.math).is_some_and(|m| m.kind == UiMathKind::Token) {
+            return None;
+        }
+        let text = collapse(&text_content(&self.dom, mo)).trim().to_string();
+        let codepoint = ops::single_code_point(&text).filter(|&c| ops::inline_axis(c))?;
+        let stretchy = if attribute_is(&self.dom, mo, "stretchy", "true") {
+            true
+        } else if attribute_is(&self.dom, mo, "stretchy", "false") {
+            false
+        } else {
+            let (form, explicit) = match self.dom[mo].attr("form").map(|f| super::lower_invariant(f.trim())).as_deref() {
+                Some("prefix") => (OperatorForm::Prefix, true),
+                Some("postfix") => (OperatorForm::Postfix, true),
+                Some("infix") => (OperatorForm::Infix, true),
+                _ if i == 0 && kids.len() > 1 => (OperatorForm::Prefix, false),
+                _ if i > 0 && i == kids.len() - 1 => (OperatorForm::Postfix, false),
+                _ => (OperatorForm::Infix, false),
+            };
+            ops::inline_stretchy(codepoint, form, explicit)
+        };
+        stretchy.then_some((codepoint, text))
     }
 
     /// A MathML box's ascent and descent from its children's, as the core's layouts compute them (flex/pass/math.rs):
@@ -823,6 +1204,24 @@ impl Compilation {
     }
 
     /// A fraction's bar or a radical's overbar: a box of the text's colour its parent sizes and places.
+    /// An assembly's glyphs after its first (see [`StretchedPart`]): each a token of its own ("#part", no wide) after
+    /// the operator's text, in its computed values.
+    fn add_assembly_parts(&mut self, node: NodeId, parts: &[StretchedPart], c: &Computed) {
+        for part in parts {
+            let mut style = UiStyle { display: UiDisplay::Math, width: UiLength::Points(0.0), ..UiStyle::initial() };
+            let margin = style.margin;
+            style.margin =
+                UiEdgeLengths::new(UiLength::Points(part.margin_left), margin.top, UiLength::Points(part.margin_right), margin.bottom);
+            let mut glyph = Node::new(style);
+            glyph.name = Some("#part".into());
+            glyph.math = Some(Box::new(part.token));
+            let glyph = self.tree.add_node(glyph);
+            let leaf = self.text_leaf(&part.text, c);
+            self.tree.add(glyph, &[leaf]);
+            self.tree.add(node, &[glyph]);
+        }
+    }
+
     fn math_bar(&mut self, c: &Computed) -> NodeId {
         let rgba = if c.visible { super::build::fade(c.color, c.group_opacity()) } else { 0 };
         let mut bar = Node::new(UiStyle { display: UiDisplay::Math, rgba, ..UiStyle::initial() });
@@ -935,8 +1334,9 @@ impl Compilation {
             let k = core.font_size / font.units_per_em as f64;
             let axis = font.get(M::AxisHeight) as f64 * k;
             let half = net_max(ink_ascent - axis, ink_descent + axis);
-            let (glyph, mut token, _) =
-                stretch(font, k, codepoint, if others.is_empty() { 0.0 } else { 2.0 * half }, true, axis, UiMathKind::Token);
+            let stretched = stretch(font, k, codepoint, if others.is_empty() { 0.0 } else { 2.0 * half }, true, axis, UiMathKind::Token, false, self.math_assembly_budget);
+            self.math_assembly_budget -= stretched.assembly_glyphs;
+            let (glyph, mut token) = (stretched.text, stretched.token);
             token.set(4, (font.preferred_width(font.glyph(codepoint)) as f64 * k) as f32);
             // Its node when this pass built it (a kept one's node is the page's, which the C# would change in place).
             let node = (core.node == built[index]).then_some(core.node);
@@ -946,9 +1346,13 @@ impl Compilation {
                 && self.tree[leaf].text.is_some()
             {
                 self.tree[leaf].text = Some(glyph);
+                if let Some(c) = core.computed.as_deref() {
+                    self.add_assembly_parts(node, &stretched.parts, c);
+                }
             }
             self.set_math(mo, node, token);
             self.math_metrics.insert(mo, (token.get(0) as f64, token.get(1) as f64));
+            self.math_widths.insert(mo, net_max(stretched.width, token.get(4) as f64) + self.box_extra(built[index]));
         }
     }
 }

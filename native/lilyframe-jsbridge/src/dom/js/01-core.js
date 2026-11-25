@@ -64,12 +64,17 @@
     URLMismatchError: 21, QuotaExceededError: 22, TimeoutError: 23, InvalidNodeTypeError: 24, DataCloneError: 25 };
   const DOMException = G.DOMException || (() => {
     const exceptionData = new WeakMap();
+    // (Taken now: a page that replaces String, Reflect or WeakMap's methods does not change the names of the errors
+    // the DOM throws, getRandomValues' QuotaExceededError for one.)
+    const toString = String, construct = Reflect.construct, ErrorClass = Error, apply = Reflect.apply;
+    const dataSet = WeakMap.prototype.set, dataGet = WeakMap.prototype.get;
     function DOMException(message, name) {
       if (!new.target) throw new TypeError("Constructor DOMException requires 'new'");
-      const e = Reflect.construct(Error, [message === undefined ? '' : String(message)], new.target);
-      exceptionData.set(e, { name: name === undefined ? 'Error' : String(name), message: message === undefined ? '' : String(message) });
+      const e = construct(ErrorClass, [message === undefined ? '' : toString(message)], new.target);
+      apply(dataSet, exceptionData, [e, { name: name === undefined ? 'Error' : toString(name), message: message === undefined ? '' : toString(message) }]);
       return e;
     }
+    exceptionData.get = (e) => apply(dataGet, exceptionData, [e]);
     DOMException.prototype = Object.create(Error.prototype, { constructor: { value: DOMException, writable: true, configurable: true } });
     Object.setPrototypeOf(DOMException, Error);
     accessors(DOMException.prototype, {

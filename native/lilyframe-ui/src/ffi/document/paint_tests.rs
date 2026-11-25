@@ -949,3 +949,59 @@ fn e2_seeded_patches_removals_and_rollbacks_keep_the_styles_consistent() {
     }
     assert!(committed > 500 && rolled_back > 300 && outlines > 1000, "{committed} {rolled_back} {outlines}");
 }
+
+/// F5 (audit of 2026-11-25): finite but huge transformations, axis-aligned or not, around boxes with backgrounds,
+/// borders, radii and outlines give a display list whose every value is a finite float (rectangles, radii, border
+/// widths, matrices, baselines): within 1e18, never infinite or NaN.
+#[test]
+fn f5_huge_transformations_give_finite_paint_values() {
+    let transforms: [[f64; 10]; 4] = [
+        [1e300, 0.0, 0.0, 1e300, 1e300, -1e300, 0.0, 0.0, 0.0, 0.0],
+        [0.0, 1e300, -1e300, 0.0, 1e300, 1e300, 1e300, 0.0, 0.0, 1e300],
+        [1e-300, 0.0, 0.0, 1e-300, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        [-1e300, 1e300, 1e300, -1e300, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    ];
+    for transform in transforms {
+        let mut doc = Doc::new();
+        let mut root = sized(300.0, 300.0);
+        root.layout.display = flex::Display::Block;
+        let mut boxed = sized(100.0, 100.0);
+        boxed.layout.display = flex::Display::Block;
+        boxed.layout.border = crate::flex::Edges { left: 2.0, top: 2.0, right: 2.0, bottom: 2.0 };
+        boxed.border_rgba = 0xff;
+        boxed.rgba = 0xff00_00ff;
+        boxed.radii = crate::retained::Corners { top_left: 8.0, top_right: 8.0, bottom_right: 8.0, bottom_left: 8.0 };
+        boxed.outline = true;
+        let mut raw = raw_style(&boxed);
+        raw.transform = transform;
+        let mut inner = sized(10.0, 10.0);
+        inner.rgba = 0x00ff_00ff;
+        inner.outline = true;
+        let (status, _) = doc.apply(
+            &[insert(None, &root), RawOperation { style: raw, ..insert(Some(0), &boxed) }, insert(Some(1), &inner)],
+            b"",
+        );
+        assert_eq!(status, OK, "{transform:?}");
+        let (status, info) = doc.read_paint(256, 0);
+        assert_eq!(status, OK);
+        for command in &doc.paint[..info.command_count as usize] {
+            let values = [
+                command.rect.x,
+                command.rect.y,
+                command.rect.width,
+                command.rect.height,
+                command.radii.top_left,
+                command.radii.top_right,
+                command.radii.bottom_right,
+                command.radii.bottom_left,
+                command.border.left,
+                command.border.top,
+                command.border.right,
+                command.border.bottom,
+                command.font_size,
+                command.baseline,
+            ];
+            assert!(values.iter().all(|value| value.is_finite() && value.abs() <= 1e18), "{transform:?} {command:?}");
+        }
+    }
+}

@@ -262,20 +262,26 @@ fn a_pump_gives_the_host_its_turn_after_its_slice_and_an_idle_callbacks_time_run
     let w = World::new();
     w.call("__lily_load", PAGE);
     w.call("__lily_run", "");
-    // Three tasks of 30 ms each (window.postMessage: how VS Code yields to the browser): a pump stops after the second
-    // (60 ms, past its 50 ms slice) and says it is due again at once, so the host draws a frame; the next runs the third.
+    // Three tasks of 60 ms each (window.postMessage: how VS Code yields to the browser): each is past the 50 ms slice
+    // alone, by the clock the pump reads too, so every pump runs one and says it is due again at once while some are
+    // left (the host draws a frame between them), whatever Date.now's step (15.6 ms on Windows) or a preemption adds.
+    // (Tasks shorter than the slice made the count per pump depend on the machine's load.)
     w.eval(
-        "var ran = []; addEventListener('message', (e) => { const end = Date.now() + 30; while (Date.now() < end) {} ran.push(e.data); });
+        "var ran = []; addEventListener('message', (e) => { const end = Date.now() + 60; while (Date.now() < end) {} ran.push(e.data); });
          postMessage(1, '*'); postMessage(2, '*'); postMessage(3, '*');",
     );
+    assert_eq!(w.call("__lily_pump", "5"), "5");
+    assert_eq!(w.eval("ran.join()"), "1");
     assert_eq!(w.call("__lily_pump", "5"), "5");
     assert_eq!(w.eval("ran.join()"), "1,2");
     assert_eq!(w.call("__lily_pump", "5"), "");
     assert_eq!(w.eval("ran.join()"), "1,2,3");
-    // An idle callback's time remaining falls as real time passes (a loop working while it lasts stops, and asks again).
+    // An idle callback's time remaining is at most its 10 ms period and falls to 0 once that much real time has passed
+    // (a loop working while it lasts stops, and asks again). Bounds only: a clock step between the period's start and the
+    // first question may already have used it up.
     w.eval(
-        "var left = []; requestIdleCallback((d) => { left.push(d.timeRemaining() > 0); const end = Date.now() + 15;
-                                                    while (Date.now() < end) {} left.push(d.timeRemaining()); });",
+        "var left = []; requestIdleCallback((d) => { const first = d.timeRemaining(); left.push(first >= 0 && first <= 10);
+                                                    const end = Date.now() + 15; while (Date.now() < end) {} left.push(d.timeRemaining()); });",
     );
     w.call("__lily_pump", "10");
     assert_eq!(w.eval("left.join()"), "true,0");
@@ -868,4 +874,203 @@ fn intersection_observers_take_their_root_margin_thresholds_and_scrolling_root_a
     w.scroll(&[("null", 0.0, 0.0)]);
     w.call("__lily_pump", "140");
     assert_eq!(w.eval("seen.splice(0).join('\\n') + '|' + inView.takeRecords().length"), "view in false 0 0 0 0 300|0");
+}
+
+#[test]
+fn get_random_values_and_random_uuid_come_from_the_systems_csprng() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    assert_eq!(w.eval("const a = new Uint8Array(32); crypto.getRandomValues(a) === a && a.some((x) => x !== 0)"), "true");
+    for t in ["Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "BigInt64Array", "BigUint64Array"] {
+        assert_eq!(w.eval(&format!("crypto.getRandomValues(new {t}(8)).length")), "8", "{t}");
+    }
+    let threw = |code: &str| w.eval(&format!("try {{ {code}; 'none' }} catch (e) {{ e.name + (e.code === undefined ? '' : ' ' + e.code) }}"));
+    // The quota: 65536 bytes at most.
+    assert_eq!(threw("crypto.getRandomValues(new Uint8Array(65536))"), "none");
+    assert_eq!(threw("crypto.getRandomValues(new Uint8Array(65537))"), "QuotaExceededError 22");
+    assert_eq!(threw("crypto.getRandomValues(new Uint32Array(16385))"), "QuotaExceededError 22");
+    // Integer typed arrays only.
+    for t in ["new Float32Array(4)", "new Float64Array(4)", "new DataView(new ArrayBuffer(4))"] {
+        assert_eq!(threw(&format!("crypto.getRandomValues({t})")), "TypeMismatchError 17", "{t}");
+    }
+    for t in ["new ArrayBuffer(4)", "4", "null", "[1, 2]", ""] {
+        assert_eq!(threw(&format!("crypto.getRandomValues({t})")), "TypeError", "{t}");
+    }
+    // A view over part of a buffer: its bytes only.
+    assert_eq!(
+        w.eval("const b = new Uint8Array(16); crypto.getRandomValues(new Uint8Array(b.buffer, 4, 8)); b.slice(0, 4).every((x) => x === 0) && b.slice(12).every((x) => x === 0) && b.slice(4, 12).some((x) => x !== 0)"),
+        "true"
+    );
+    // Every byte value about as often: chi-square over the 256 values (255 degrees of freedom: about 255 +- 23 from a
+    // uniform source; 400 is beyond 6 sigma).
+    assert_eq!(
+        w.eval("const c = new Array(256).fill(0); for (const x of crypto.getRandomValues(new Uint8Array(65536))) c[x]++; c.reduce((s, n) => s + (n - 256) ** 2 / 256, 0) < 400 && c.every((n) => n > 0)"),
+        "true"
+    );
+    // UUIDs: version 4, variant 10, all different.
+    assert_eq!(
+        w.eval("const u = new Set(); for (let i = 0; i < 1000; i++) u.add(crypto.randomUUID()); [...u].every((s) => /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(s)) && u.size"),
+        "1000"
+    );
+}
+
+#[test]
+fn math_random_is_never_used_for_randomness() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    // Math.random replaced by a spy that throws: crypto still gives its bytes and UUIDs, as do blob: URLs and form
+    // boundaries, and the spy is never called. (This test's host, as every host, answers no 'random'.)
+    let calls = w.eval(
+        "let calls = 0; Math.random = () => { calls++; throw new Error('Math.random'); };
+         for (let i = 0; i < 50; i++) { crypto.getRandomValues(new Uint8Array(64)); crypto.getRandomValues(new BigUint64Array(4)); crypto.randomUUID(); }
+         URL.createObjectURL(new Blob(['x']));
+         new Response(Object.assign(new FormData(), {}));
+         calls",
+    );
+    assert_eq!(calls, "0");
+    // Nowhere in the DOM's script, and not the host's 'random' either.
+    assert!(!DOM_SOURCE.contains("Math.random"), "Math.random is used in the DOM's script");
+    assert!(!DOM_SOURCE.contains("hostCall('random'"));
+}
+
+/// Runs an async function's body, the event loop pumped until it settles: its result as JSON, or "ERR …".
+fn settle(w: &World, body: &str) -> String {
+    w.eval(&format!(
+        "globalThis.__done = undefined; (async () => {{ {body} \n}})().then((r) => {{ globalThis.__done = JSON.stringify(r); }}, (e) => {{ globalThis.__done = 'ERR ' + e; }});"
+    ));
+    for t in 1..20_000 {
+        let done = w.eval("globalThis.__done === undefined ? '' : 'x' + globalThis.__done");
+        if !done.is_empty() {
+            return done[1..].to_string();
+        }
+        w.call("__lily_pump", &t.to_string());
+    }
+    panic!("the script never settled");
+}
+
+/// The audit's probes (2026-11-25): a page replaces built-ins after a library took getRandomValues and randomUUID
+/// (as the uuid package does); they still give the system's bytes, keep the quota, and a version 4 UUID.
+#[test]
+fn a_page_that_replaces_built_ins_still_gets_the_systems_randomness() {
+    let probe = |setup: &str| {
+        let w = World::new();
+        w.call("__lily_load", PAGE);
+        w.eval(&format!(
+            "var g = crypto.getRandomValues.bind(crypto), u = crypto.randomUUID.bind(crypto), O = Uint8Array, TA = Object.getPrototypeOf(O.prototype);
+             var v4 = /^[0-9a-f]{{8}}-[0-9a-f]{{4}}-4[0-9a-f]{{3}}-[89ab][0-9a-f]{{3}}-[0-9a-f]{{12}}$/, test = RegExp.prototype.test;
+             var a = new O(32), big = new O(65537), f64 = new Float64Array(2);
+             {setup}
+             var r, q, v, t;
+             try {{ const b = g(a); let nonzero = false; for (let i = 0; i < 32; i++) if (a[i] !== 0) nonzero = true; r = b === a && nonzero ? 'random' : 'zeros'; }} catch (e) {{ r = 'threw ' + e.name; }}
+             try {{ g(big); q = 'no quota'; }} catch (e) {{ q = e.name; }}
+             try {{ v = test.call(v4, u()) ? 'v4' : 'bad'; }} catch (e) {{ v = 'threw ' + e.name; }}
+             try {{ g(f64); t = 'filled'; }} catch (e) {{ t = e.name; }}
+             r + ',' + q + ',' + v + ',' + t"
+        ))
+    };
+    let expected = "random,QuotaExceededError,v4,TypeMismatchError";
+    let setups = [
+        // P5: the typed arrays' getters (zeros, and the quota got round).
+        "Object.defineProperty(TA, 'byteLength', { get: () => 0, configurable: true });",
+        "Object.defineProperty(TA, 'byteOffset', { get: () => 1e9, configurable: true }); Object.defineProperty(TA, 'length', { get: () => 0, configurable: true });",
+        "Object.defineProperty(TA, 'buffer', { get: () => new ArrayBuffer(0), configurable: true });",
+        "Object.defineProperty(TA, Symbol.toStringTag, { get: () => 'Uint8Array', configurable: true });",
+        // P7, P8, P9, P12: globals and prototype methods.
+        "globalThis.Uint8Array = function () { return new O(0); };",
+        "TA.set = function () {};",
+        "String.fromCharCode = () => 'fixed';",
+        "Array.prototype.includes = () => true; String.prototype.indexOf = () => -1; String.prototype.slice = () => '';",
+        // P6: an accessor on Array.prototype[0] (the native result array is made with own properties).
+        "Object.defineProperty(Array.prototype, 0, { get() { return new ArrayBuffer(32); }, set() {}, configurable: true });",
+        // The crypto object's own methods replaced do not change what was taken before.
+        "crypto.getRandomValues = (x) => x; crypto.randomUUID = () => 'fixed';",
+        // (last: the joined probe replaces the globals after the prototypes)
+        "globalThis.String = () => '0';",
+        "Reflect.apply = () => undefined; Function.prototype.apply = () => undefined;",
+    ];
+    for setup in setups {
+        assert_eq!(probe(setup), expected, "{setup}");
+    }
+    assert_eq!(probe(&setups.join("\n")), expected, "all at once");
+}
+
+#[test]
+fn the_native_result_never_goes_through_a_pages_setter() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    // A setter on Array.prototype[0] that would see (and steal) the result, and call crypto back in the middle.
+    let r = w.eval(
+        "let seen = 0; Object.defineProperty(Array.prototype, 0, { set(v) { seen++; crypto.randomUUID(); }, get() { return undefined; }, configurable: true });
+         const a = crypto.getRandomValues(new Uint8Array(16)); const u = crypto.randomUUID();
+         delete Array.prototype[0];
+         seen + ',' + u.length + ',' + a.some((x) => x !== 0)",
+    );
+    assert_eq!(r, "0,36,true");
+}
+
+#[test]
+fn a_failing_system_generator_throws_an_operation_error_and_leaves_the_array_as_it_was() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    crate::crypto::FAIL_RANDOM.with(|f| f.set(true));
+    let r = w.eval(
+        "const a = new Uint8Array(16).fill(0xab); let e1, e2, e3;
+         try { crypto.getRandomValues(a); e1 = 'none'; } catch (e) { e1 = e.name; }
+         try { crypto.randomUUID(); e2 = 'none'; } catch (e) { e2 = e.name; }
+         try { URL.createObjectURL(new Blob(['x'])); e3 = 'none'; } catch (e) { e3 = e.name; }
+         [e1, e2, e3, a.every((x) => x === 0xab)].join()",
+    );
+    crate::crypto::FAIL_RANDOM.with(|f| f.set(false));
+    assert_eq!(r, "OperationError,OperationError,OperationError,true");
+    assert_eq!(w.eval("crypto.getRandomValues(new Uint8Array(16)).some((x) => x !== 0)"), "true");
+}
+
+#[test]
+fn a_shared_array_buffer_is_refused_and_blob_urls_and_form_boundaries_use_the_systems_uuid() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    assert_eq!(
+        w.eval("typeof SharedArrayBuffer !== 'function' ? 'TypeError' : (() => { try { crypto.getRandomValues(new Uint8Array(new SharedArrayBuffer(8))); return 'filled'; } catch (e) { return e.name; } })()"),
+        "TypeError"
+    );
+    // window.crypto replaced by the page: blob: URLs still get distinct UUIDs of the system's.
+    assert_eq!(
+        w.eval("crypto.randomUUID = () => 'fixed'; const a = URL.createObjectURL(new Blob(['a'])), b = URL.createObjectURL(new Blob(['b'])); a !== b && /\\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(a)"),
+        "true"
+    );
+}
+
+#[test]
+fn a_worker_and_an_iframe_get_the_systems_randomness() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    // A worker (its realm shares the page's crypto): its Math.random a spy that throws, its typed arrays' getters replaced.
+    let r = settle(
+        &w,
+        "const code = `Math.random = () => { throw new Error('Math.random'); };
+           Object.defineProperty(Object.getPrototypeOf(Uint8Array.prototype), 'byteLength', { get: () => 0 });
+           onmessage = () => { const a = crypto.getRandomValues(new Uint8Array(16)); let nonzero = false; for (let i = 0; i < 16; i++) if (a[i]) nonzero = true;
+             postMessage([nonzero, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(crypto.randomUUID()), a instanceof Uint8Array]); };`;
+         const worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+         return await new Promise((resolve) => { worker.onmessage = (e) => resolve(e.data); worker.postMessage(1); });",
+    );
+    assert_eq!(r, "[true,true,true]");
+    // An iframe, without and with a realm of its own (frameScripts): its crypto, its built-ins replaced.
+    for frame_scripts in [false, true] {
+        let w = World::new();
+        w.call("__lily_load", &PAGE.replace("\"name\":\"frame\"", &format!("\"name\":\"frame\",\"frameScripts\":{frame_scripts}")));
+        w.call("__lily_run", "");
+        let r = settle(
+            &w,
+            "const f = document.createElement('iframe'); f.srcdoc = '<p>x'; document.body.appendChild(f);
+             await new Promise((r) => setTimeout(r, 10));
+             const c = f.contentWindow;
+             c.Math.random = () => { throw new Error('Math.random'); };
+             c.Object.defineProperty(c.Object.getPrototypeOf(c.Uint8Array.prototype), 'byteLength', { get: () => 0, configurable: true });
+             const a = c.crypto.getRandomValues(new c.Uint8Array(16)); let nonzero = false; for (let i = 0; i < 16; i++) if (a[i]) nonzero = true;
+             return [c.crypto === crypto, nonzero, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(c.crypto.randomUUID())];",
+        );
+        assert_eq!(r, format!("[{},true,true]", !frame_scripts), "frameScripts {frame_scripts}");
+    }
 }

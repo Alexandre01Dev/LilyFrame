@@ -25,6 +25,11 @@ fn with_math_font() -> CompileOptions {
     }
 }
 
+/// Cambria Math, and texts measured half an em a character (what the inline stretching needs to know widths).
+fn with_math_font_and_widths() -> CompileOptions {
+    CompileOptions { text_width: Some(Rc::new(|_: &str, size: f64, text: &str| Some(text.chars().count() as f64 * size / 2.0))), ..with_math_font() }
+}
+
 fn has_math_font() -> bool {
     MathFont::load(&format!("{CAMBRIA}#1")).is_some()
 }
@@ -111,4 +116,391 @@ fn cambria_maths_table_reads_as_the_c_sharp_reads_it() {
     assert!(font.preferred_width(surd) >= font.advance(surd));
     // Cambria (face 0 of the collection) has no MATH table.
     assert!(MathFont::load(&format!("{CAMBRIA}#0")).is_none());
+}
+
+#[test]
+fn cambria_maths_assemblies_read_as_blink_reads_them() {
+    let Some(font) = MathFont::load(&format!("{CAMBRIA}#1")) else { return };
+    use lilyframe_compiler::math_font::GlyphPart;
+    assert_eq!(font.min_connector_overlap(), 200);
+    // A parenthesis: its bottom, an extender, its top (bottom to top).
+    let paren = font.assembly(font.glyph('(' as u32), false).expect("an assembly");
+    assert_eq!(
+        paren.parts,
+        [
+            GlyphPart { glyph: 1737, start: 0, end: 300, full: 4733, extender: false },
+            GlyphPart { glyph: 1736, start: 2500, end: 2500, full: 2501, extender: true },
+            GlyphPart { glyph: 1735, start: 300, end: 0, full: 4733, extender: false },
+        ]
+    );
+    // An arrow stretches in the inline axis only (left to right); a sum has no assembly.
+    let arrow = font.glyph(0x2192);
+    assert_eq!(font.assembly(arrow, true).map(|a| a.parts.len()), Some(3));
+    assert!(font.assembly(arrow, false).is_none());
+    assert!(font.assembly(font.glyph(0x2211), false).is_none());
+}
+
+/// A column of `rows` numbers, between `open` and `close` (MathML).
+fn fenced_column(open: &str, close: &str, rows: usize) -> String {
+    let cells: String = (1..=rows).map(|n| format!("<mtr><mtd><mn>{n}</mn></mtd></mtr>")).collect();
+    format!(
+        "<!DOCTYPE html><html><body><p style=\"font-size: 18px\"><math><mrow><mo id=\"open\">{open}</mo><mtable>{cells}</mtable><mo>{close}</mo></mrow></math></p></body></html>"
+    )
+}
+
+#[test]
+fn a_fence_past_its_largest_variant_is_assembled_as_blink_assembles_it() {
+    let page = compile(&fenced_column("(", ")", 8), with_math_font());
+    if !has_math_font() {
+        return;
+    }
+    let open = id(&page, "open");
+    let children = &page.tree[open].children;
+    // The bottom glyph in the operator's text, then five extenders and the top, boxes no wide that its layout places.
+    assert_eq!(children.len(), 7);
+    assert_eq!(page.tree[children[0]].text.as_deref(), Some("\u{1006C9}"));
+    let parts: Vec<_> = children[1..].iter().map(|&p| &page.tree[p]).collect();
+    let texts: Vec<_> = parts.iter().map(|p| page.tree[p.children[0]].text.clone().unwrap()).collect();
+    assert_eq!(texts, ["\u{1006C8}", "\u{1006C8}", "\u{1006C8}", "\u{1006C8}", "\u{1006C8}", "\u{1006C7}"]);
+    for part in &parts {
+        assert_eq!(part.name.as_deref(), Some("#part"));
+        assert_eq!(part.style.width.value, 0.0);
+    }
+    // Back over the bottom glyph's width (1553 units at 18px, rounded up to 64ths), and back again after the top.
+    assert_eq!(parts[0].style.margin.left.value, -13.65625);
+    assert!(parts[1..].iter().all(|p| p.style.margin.left.value == 0.0));
+    assert_eq!(parts[5].style.margin.right.value, 13.65625);
+    // Each glyph higher than the one before; the whole is centred on the math axis, as tall as Blink makes it.
+    let raises: Vec<f32> = parts.iter().map(|p| p.math.as_ref().unwrap().get(5)).collect();
+    assert!(raises.windows(2).all(|w| w[0] < w[1]), "{raises:?}");
+    let token = page.tree[open].math.as_ref().unwrap();
+    let height = token.get(0) + token.get(1);
+    assert!((height - 177.28).abs() < 0.5, "{height}");
+    // As wide as the widest of its variants and parts (Edge 158).
+    assert!((token.get(4) - 1553.0 * 18.0 / 2048.0).abs() < 1e-4);
+}
+
+#[test]
+fn a_fence_its_variants_reach_is_not_assembled() {
+    let page = compile(&fenced_column("(", ")", 3), with_math_font());
+    if !has_math_font() {
+        return;
+    }
+    let open = id(&page, "open");
+    assert_eq!(page.tree[open].children.len(), 1);
+    assert!(page.tree[page.tree[open].children[0]].text.as_deref().is_some_and(|t| t.chars().all(|c| c as u32 >= 0x100000)));
+}
+
+/// A page of one formula at 22px.
+fn formula(math: &str) -> String {
+    format!("<!DOCTYPE html><html><body><p style=\"font-size: 22px\"><math>{math}</math></p></body></html>")
+}
+
+const ROW: &str = "<mrow><mi>x</mi><mo>+</mo><mi>y</mi><mo>+</mo><mi>z</mi><mo>+</mo><mi>w</mi><mo>+</mo><mi>u</mi></mrow>";
+
+#[test]
+fn an_arrow_over_a_row_stretches_along_it() {
+    let page = compile(&formula(&format!("<mover>{ROW}<mo id=\"arrow\">→</mo></mover>")), with_math_font_and_widths());
+    if !has_math_font() {
+        return;
+    }
+    let arrow = id(&page, "arrow");
+    let children = &page.tree[arrow].children;
+    // Its left end, extenders, its head: left to right, boxes no wide placed by margins in whole 64ths.
+    assert!(children.len() > 3, "{} glyphs", children.len());
+    assert_eq!(page.tree[children[0]].text.as_deref(), Some("\u{101231}"));
+    let parts: Vec<_> = children[1..].iter().map(|&p| &page.tree[p]).collect();
+    let last = parts.len() - 1;
+    for (i, part) in parts.iter().enumerate() {
+        let text = page.tree[part.children[0]].text.clone().unwrap();
+        assert_eq!(text, if i == last { "\u{10122E}" } else { "\u{1006DB}" });
+        assert_eq!(part.style.width.value, 0.0);
+        assert_eq!(part.math.as_ref().unwrap().get(5), 0.0, "on the baseline");
+        let margin = part.style.margin.left.value * 64.0;
+        assert_eq!(margin, margin.round(), "a whole 64th");
+    }
+    // The assembly reaches across the row: its width is the last part's margin-right past the first glyph's start.
+    let reach: f64 = parts.iter().map(|p| p.style.margin.left.value).sum::<f64>() + parts[last].style.margin.right.value;
+    assert!(reach > 60.0, "{reach}");
+}
+
+#[test]
+fn an_arrow_that_does_not_stretch_stays_its_character() {
+    let page = compile(&formula(&format!("<mover>{ROW}<mo id=\"arrow\" stretchy=\"false\">→</mo></mover>")), with_math_font_and_widths());
+    if !has_math_font() {
+        return;
+    }
+    let arrow = id(&page, "arrow");
+    assert_eq!(page.tree[arrow].children.len(), 1);
+    assert_eq!(page.tree[page.tree[arrow].children[0]].text.as_deref(), Some("→"));
+}
+
+#[test]
+fn a_label_over_a_stretched_arrow_is_a_stretch_stack() {
+    use lilyframe_compiler::math_font::MathConstant as M;
+    use lilyframe_compiler::ui::math_flags as F;
+    let page = compile(&formula("<mover id=\"stack\"><mo>→</mo><mtext>long label</mtext></mover>"), with_math_font_and_widths());
+    let Some(font) = MathFont::load(&format!("{CAMBRIA}#1")) else { return };
+    let math = page.tree[id(&page, "stack")].math.as_deref().copied().unwrap();
+    assert_eq!(math.flags & (F::UNDER_LIMIT | F::OVER_LIMIT | F::LARGE_OP_BASE), F::UNDER_LIMIT | F::OVER_LIMIT);
+    let k = 22.0 / font.units_per_em as f64;
+    assert_eq!(math.get(3), (font.get(M::StretchStackTopShiftUp) as f64 * k) as f32);
+    assert_eq!(math.get(4), (font.get(M::StretchStackGapAboveMin) as f64 * k) as f32);
+}
+
+#[test]
+fn a_radical_over_a_tall_base_is_assembled() {
+    let cells: String = (1..=6).map(|n| format!("<mtr><mtd><mn>{n}</mn></mtd></mtr>")).collect();
+    let page = compile(
+        &format!("<!DOCTYPE html><html><body><p style=\"font-size: 18px\"><math><msqrt id=\"r\"><mtable>{cells}</mtable></msqrt></math></p></body></html>"),
+        with_math_font(),
+    );
+    if !has_math_font() {
+        return;
+    }
+    let sign = id(&page, "#radical");
+    let children = &page.tree[sign].children;
+    assert!(children.len() > 2, "{} glyphs", children.len());
+    // Its bottom (the check) first, its top (the hook to the overbar) last.
+    assert_eq!(page.tree[children[0]].text.as_deref(), Some("\u{1006E3}"));
+    let top = &page.tree[*children.last().unwrap()];
+    assert_eq!(page.tree[top.children[0]].text.as_deref(), Some("\u{101208}"));
+    assert_eq!(page.tree[sign].math.as_ref().map(|m| m.kind), Some(UiMathKind::Surd));
+}
+
+// Security (rule 6b of LILYFRAME_STATUS.md): a font's MATH table is untrusted data (a page can give math its own font).
+
+/// Cambria Math's bytes, its parenthesis extender's record (glyph 1736, connectors 2500, full advance 2501, extender)
+/// given another full advance.
+fn cambria_with_paren_extender(full: u16) -> Option<Vec<u8>> {
+    let mut data = std::fs::read(CAMBRIA).ok()?;
+    let record = [0x06, 0xC8, 0x09, 0xC4, 0x09, 0xC4, 0x09, 0xC5, 0x00, 0x01];
+    let at = data.windows(record.len()).position(|w| w == record)?;
+    data[at + 6..at + 8].copy_from_slice(&full.to_be_bytes());
+    Some(data)
+}
+
+fn with_font_data(data: Vec<u8>) -> CompileOptions {
+    let font = MathFont::from_data(data, 1);
+    CompileOptions {
+        best_effort: true,
+        math_font: Some(Rc::new(move |face: &str| if face == "cambria math" { font.clone() } else { None })),
+        text_width: Some(Rc::new(|_: &str, size: f64, text: &str| Some(text.chars().count() as f64 * size / 2.0))),
+        ..CompileOptions::default()
+    }
+}
+
+#[test]
+fn an_extender_barely_longer_than_the_overlap_stops_at_the_glyph_cap() {
+    // A unit past minConnectorOverlap: Blink would repeat it tens of thousands of times; here it stops at 1024 glyphs.
+    let Some(data) = cambria_with_paren_extender(201) else { return };
+    let page = compile(&fenced_column("(", ")", 8), with_font_data(data));
+    let open = id(&page, "open");
+    let glyphs = page.tree[open].children.len();
+    assert!(glyphs > 100 && glyphs <= 1024, "{glyphs} glyphs");
+}
+
+#[test]
+fn an_extender_no_longer_than_the_overlap_is_refused() {
+    // Nothing left of it once overlapped: Blink refuses the assembly, the largest variant is taken.
+    let Some(data) = cambria_with_paren_extender(200) else { return };
+    let page = compile(&fenced_column("(", ")", 8), with_font_data(data));
+    assert_eq!(page.tree[id(&page, "open")].children.len(), 1);
+}
+
+/// The same pseudo-random numbers as the C# test (xorshift32).
+fn xorshift(state: &mut u32) -> u32 {
+    *state ^= *state << 13;
+    *state ^= *state >> 17;
+    *state ^= *state << 5;
+    *state
+}
+
+#[test]
+fn hostile_math_tables_do_not_break_the_compiler() {
+    let Ok(cambria) = std::fs::read(CAMBRIA) else { return };
+    // Face 1's MATH table: where its bytes are.
+    let be32 = |at: usize| u32::from_be_bytes(cambria[at..at + 4].try_into().unwrap()) as usize;
+    let face = be32(12 + 4);
+    let tables = u16::from_be_bytes([cambria[face + 4], cambria[face + 5]]) as usize;
+    let record = (0..tables).map(|i| face + 12 + 16 * i).find(|&r| &cambria[r..r + 4] == b"MATH").expect("a MATH table");
+    let (math, length) = (be32(record + 8), be32(record + 12));
+    let cells: String = (1..=8).map(|n| format!("<mtr><mtd><mn>{n}</mn></mtd></mtr>")).collect();
+    let page = formula(&format!(
+        "<mrow><mo>(</mo><mtable>{cells}</mtable><mo>)</mo></mrow><msqrt><mtable>{cells}</mtable></msqrt><mover>{ROW}<mo>→</mo></mover>\
+         <munder>{ROW}<mo>⏟</mo></munder><mstyle displaystyle=\"true\"><munderover><mo>∑</mo><mi>i</mi><mi>n</mi></munderover></mstyle>"
+    ));
+    let mut state = 0x6C69_6C79u32;
+    for round in 0..48 {
+        let mut data = cambria.clone();
+        for _ in 0..24 {
+            let at = math + xorshift(&mut state) as usize % length;
+            data[at] = xorshift(&mut state) as u8;
+        }
+        // One round in four, the MATH table cut: moved to the file's end (its record pointing there) and cut there, so
+        // that the tables after it in the file (cmap, head, hhea) still read and the font still loads.
+        if round % 4 == 3 {
+            let cut = data[math..math + xorshift(&mut state) as usize % length].to_vec();
+            let end = data.len() as u32;
+            data.extend_from_slice(&cut);
+            data[record + 8..record + 12].copy_from_slice(&end.to_be_bytes());
+            assert!(MathFont::from_data(data.clone(), 1).is_some(), "round {round}: the font still loads");
+        }
+        let compiled = compile(&page, with_font_data(data));
+        assert_finite_and_bounded(&compiled, &format!("round {round}"));
+    }
+}
+
+/// No node of more than an assembly's glyphs, nothing infinite or NaN in a layout or a margin.
+fn assert_finite_and_bounded(page: &CompiledPage, what: &str) {
+    for node in &page.tree.nodes {
+        assert!(node.children.len() <= 1024, "{what}: a node of {} children", node.children.len());
+        if let Some(math) = node.math.as_deref() {
+            assert!(math.parameters().iter().all(|p| p.is_finite()), "{what}: {math:?}");
+        }
+        let margin = node.style.margin;
+        assert!([margin.left, margin.right].iter().all(|m| m.value.is_finite()), "{what}: margins {margin:?}");
+    }
+}
+
+/// Cambria Math's bytes with `patch` applied at the first place `pattern` is found (None without the font or the place).
+fn cambria_patched(pattern: &[u8], offset: isize, patch: &[u8]) -> Option<Vec<u8>> {
+    let mut data = std::fs::read(CAMBRIA).ok()?;
+    let at = data.windows(pattern.len()).position(|w| w == pattern)? as isize + offset;
+    data[at as usize..at as usize + patch.len()].copy_from_slice(patch);
+    Some(data)
+}
+
+/// Face 1's table `tag`: its offset in the collection.
+fn cambria_table(data: &[u8], tag: &[u8; 4]) -> usize {
+    let be32 = |at: usize| u32::from_be_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+    let face = be32(12 + 4);
+    let tables = u16::from_be_bytes([data[face + 4], data[face + 5]]) as usize;
+    let record = (0..tables).map(|i| face + 12 + 16 * i).find(|&r| &data[r..r + 4] == tag).expect("the table");
+    be32(record + 8)
+}
+
+/// The parenthesis assembly's first part record (glyph 1737, connectors 0 and 300, full advance 4733, not an extender).
+const PAREN_BOTTOM: [u8; 10] = [0x06, 0xC9, 0x00, 0x00, 0x01, 0x2C, 0x12, 0x7D, 0x00, 0x00];
+
+#[test]
+fn giant_targets_stay_within_the_page_budget() {
+    // Security audit E1: operators stretched to ten million pixels, with Cambria Math itself.
+    if !has_math_font() {
+        return;
+    }
+    let mut math = String::new();
+    for _ in 0..100 {
+        math += "<msqrt><mspace height=\"10000000px\" width=\"1px\"></mspace></msqrt>";
+        math += "<mrow><mo>(</mo><mspace height=\"10000000px\" width=\"1px\"></mspace><mo>)</mo></mrow>";
+        math += "<mover><mspace width=\"10000000px\" height=\"1px\"></mspace><mo>→</mo></mover>";
+    }
+    let start = std::time::Instant::now();
+    let page = compile(&formula(&math), with_math_font_and_widths());
+    let elapsed = start.elapsed();
+    let parts = page.tree.nodes.iter().filter(|n| n.name.as_deref() == Some("#part")).count();
+    assert!(parts > 1000 && parts <= 16384, "{parts} glyph boxes");
+    assert!(page.tree.nodes.len() < 40_000, "{} nodes", page.tree.nodes.len());
+    assert!(elapsed.as_secs() < 10, "{elapsed:?}");
+}
+
+#[test]
+fn forged_assemblies_stay_within_the_glyph_cap() {
+    // 65,535 parts claimed (the records past the three real ones are whatever follows them in the table).
+    if let Some(data) = cambria_patched(&PAREN_BOTTOM, -2, &[0xFF, 0xFF]) {
+        let page = compile(&fenced_column("(", ")", 8), with_font_data(data));
+        assert!(page.tree[id(&page, "open")].children.len() <= 1024);
+    }
+    // Extenders only, minConnectorOverlap 200: Blink's unsigned count wraps and repeats them to its cap at any size.
+    let mut extenders = PAREN_BOTTOM.to_vec();
+    extenders[9] = 1;
+    if let Some(mut data) = cambria_patched(&PAREN_BOTTOM, 0, &extenders) {
+        let top = [0x06, 0xC7, 0x01, 0x2C, 0x00, 0x00, 0x12, 0x7D, 0x00, 0x00];
+        let at = data.windows(10).position(|w| w == top).expect("the top part");
+        data[at + 9] = 1;
+        let page = compile(&fenced_column("(", ")", 2), with_font_data(data));
+        assert!(page.tree[id(&page, "open")].children.len() <= 1024);
+    }
+    // More non-extenders than an assembly may have glyphs (1,099 and one extender): refused, the largest variant.
+    if let Some(mut data) = cambria_patched(&PAREN_BOTTOM, -2, &1100u16.to_be_bytes()) {
+        let first = data.windows(10).position(|w| w == PAREN_BOTTOM).unwrap();
+        for i in 0..1100 {
+            let record = if i == 1099 { [0x06, 0xC8, 0x09, 0xC4, 0x09, 0xC4, 0x09, 0xC5, 0x00, 0x01] } else { PAREN_BOTTOM };
+            data[first + 10 * i..first + 10 * i + 10].copy_from_slice(&record);
+        }
+        let page = compile(&fenced_column("(", ")", 8), with_font_data(data));
+        assert_eq!(page.tree[id(&page, "open")].children.len(), 1);
+        assert_finite_and_bounded(&page, "non-extenders");
+    }
+    // The parenthesis's assembly offset (its MathGlyphConstruction: offset, 8 variants, the first 4666 of 1898): past the
+    // table (0xFFFF), and aliased onto its own variant records (4).
+    let construction = [0x00, 0x08, 0x12, 0x3A, 0x07, 0x6A];
+    for offset in [0xFFFFu16, 4] {
+        if let Some(data) = cambria_patched(&construction, -2, &offset.to_be_bytes()) {
+            let page = compile(&fenced_column("(", ")", 8), with_font_data(data));
+            assert_finite_and_bounded(&page, &format!("assembly offset {offset}"));
+        }
+    }
+}
+
+#[test]
+fn a_row_of_fences_under_one_tall_space_stays_within_the_page_budget() {
+    // The counter-audit's realistic worst case with Cambria Math: 150 fences stretched to one ten-million-pixel space.
+    if !has_math_font() {
+        return;
+    }
+    let math = format!("<mrow><mspace height=\"10000000px\" width=\"1px\"></mspace>{}</mrow>", "<mo>(</mo>".repeat(150));
+    let start = std::time::Instant::now();
+    let page = compile(&formula(&math), with_math_font_and_widths());
+    let parts = page.tree.nodes.iter().filter(|n| n.name.as_deref() == Some("#part")).count();
+    assert!(parts > 1000 && parts <= 16384, "{parts} glyph boxes");
+    assert!(page.tree.nodes.len() < 35_000, "{} nodes", page.tree.nodes.len());
+    assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+    assert_finite_and_bounded(&page, "150 fences");
+}
+
+#[test]
+fn forged_tables_read_nothing_rather_than_panic() {
+    let Ok(cambria) = std::fs::read(CAMBRIA) else { return };
+    // unitsPerEm 0: not a math font.
+    let mut zero = cambria.clone();
+    let head = cambria_table(&zero, b"head");
+    zero[head + 18..head + 20].copy_from_slice(&[0, 0]);
+    assert!(MathFont::from_data(zero, 1).is_none());
+    // MathVariants past the table: nothing stretches, the page compiles.
+    let mut far = cambria.clone();
+    let math = cambria_table(&far, b"MATH");
+    far[math + 8..math + 10].copy_from_slice(&[0xFF, 0xF0]);
+    let font = MathFont::from_data(far.clone(), 1).expect("its constants still read");
+    assert!(font.assembly(font.glyph('(' as u32), false).is_none() && font.construction(font.glyph('(' as u32), false).0.is_empty());
+    let page = compile(&fenced_column("(", ")", 8), with_font_data(far));
+    assert_eq!(page.tree[id(&page, "open")].children.len(), 1);
+}
+
+#[test]
+fn hostile_mathml_compiles() {
+    if !has_math_font() {
+        return;
+    }
+    // Deep nesting, on a stack as large as the C# host compiles on (OnLargeStack, 256 MB): compiler-rs recurses by
+    // element whatever the element (400 nested divs overflow a 1 MB main thread too; reported apart, not MathML's).
+    let deep = std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(|| {
+            let deep = format!("{}<mi>x</mi>{}", "<mrow>".repeat(400), "</mrow>".repeat(400));
+            compile(&formula(&deep), with_math_font_and_widths()).root.is_some()
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(deep);
+    // Extreme attributes.
+    let extreme = "<mspace width=\"1e308px\" height=\"-1e308px\" depth=\"1e400px\"></mspace>\
+        <mfrac linethickness=\"1e308px\"><mi>a</mi><mi>b</mi></mfrac><mstyle scriptlevel=\"2147483647\"><mi>c</mi></mstyle>\
+        <mpadded width=\"1e308px\" voffset=\"-1e308px\" lspace=\"1e308px\"><mi>d</mi></mpadded>\
+        <mrow><mo lspace=\"1e308em\" rspace=\"-1e308em\">(</mo><mspace height=\"1e308px\"></mspace><mo>)</mo></mrow>\
+        <mover><mspace width=\"1e308px\"></mspace><mo>→</mo></mover><mi mathsize=\"1e309%\">e</mi>";
+    let page = compile(&formula(extreme), with_math_font_and_widths());
+    let parts = page.tree.nodes.iter().filter(|n| n.name.as_deref() == Some("#part")).count();
+    assert!(parts <= 16384, "{parts}");
 }

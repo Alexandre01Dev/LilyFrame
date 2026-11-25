@@ -820,6 +820,7 @@ const _: () = {
     assert!(std::mem::offset_of!(RawStyle, grid_template_areas_offset) == 656);
     assert!(std::mem::offset_of!(RawStyle, grid_auto_rows_length) == 676);
     assert!(std::mem::offset_of!(RawStyle, grid_auto_flow) == 680);
+    assert!(std::mem::offset_of!(RawStyle, paint_flags) == 684);
     assert!(std::mem::offset_of!(RawStyle, grid_row_start) == 688);
     assert!(std::mem::offset_of!(RawStyle, grid_column_end) == 736);
     assert!(size_of::<RawGridLine>() == 16);
@@ -1312,21 +1313,31 @@ struct PaintWriter {
     glyph_count: usize,
 }
 
+/// The furthest a display-list value goes, far past the core's coordinate limit and well within a float.
+const PAINT_LIMIT: f64 = 1e18;
+
+/// A display-list value as a float a host can draw: NaN as 0, anything else within `PAINT_LIMIT` (audit of
+/// 2026-11-25, F5: a finite but huge transformation, or 0 times infinity in a composed map, made rectangles, radii
+/// and matrices infinite or NaN).
+fn paint_float(value: f64) -> f32 {
+    if value.is_nan() { 0.0 } else { value.clamp(-PAINT_LIMIT, PAINT_LIMIT) as f32 }
+}
+
 fn paint_rect(x: f64, y: f64, width: f64, height: f64) -> RawPaintRect {
     RawPaintRect {
-        x: x as f32,
-        y: y as f32,
-        width: width as f32,
-        height: height as f32,
+        x: paint_float(x),
+        y: paint_float(y),
+        width: paint_float(width),
+        height: paint_float(height),
     }
 }
 
 fn paint_corners(radii: Corners) -> RawPaintCorners {
     RawPaintCorners {
-        top_left: radii.top_left as f32,
-        top_right: radii.top_right as f32,
-        bottom_right: radii.bottom_right as f32,
-        bottom_left: radii.bottom_left as f32,
+        top_left: paint_float(radii.top_left),
+        top_right: paint_float(radii.top_right),
+        bottom_right: paint_float(radii.bottom_right),
+        bottom_left: paint_float(radii.bottom_left),
     }
 }
 
@@ -1360,10 +1371,10 @@ fn raw_paint(command: PaintCommand) -> RawPaintCommand {
             rect: rect(area),
             radii: paint_corners(radii),
             border: RawPaintEdges {
-                left: widths.left as f32,
-                top: widths.top as f32,
-                right: widths.right as f32,
-                bottom: widths.bottom as f32,
+                left: paint_float(widths.left),
+                top: paint_float(widths.top),
+                right: paint_float(widths.right),
+                bottom: paint_float(widths.bottom),
             },
             ..RawPaintCommand::default()
         },
@@ -1384,8 +1395,8 @@ fn raw_paint(command: PaintCommand) -> RawPaintCommand {
             font,
             first_glyph,
             glyph_count,
-            font_size: font_size as f32,
-            baseline: baseline as f32,
+            font_size: paint_float(font_size),
+            baseline: paint_float(baseline),
             ..RawPaintCommand::default()
         },
         PaintCommand::Content {
@@ -1422,16 +1433,16 @@ fn raw_paint(command: PaintCommand) -> RawPaintCommand {
             kind: PAINT_PUSH_TRANSFORM,
             node: raw_id(Some(node)),
             rect: RawPaintRect {
-                x: e as f32,
-                y: f as f32,
+                x: paint_float(e),
+                y: paint_float(f),
                 width: 0.0,
                 height: 0.0,
             },
             radii: RawPaintCorners {
-                top_left: a as f32,
-                top_right: b as f32,
-                bottom_right: c as f32,
-                bottom_left: d as f32,
+                top_left: paint_float(a),
+                top_right: paint_float(b),
+                bottom_right: paint_float(c),
+                bottom_left: paint_float(d),
             },
             ..RawPaintCommand::default()
         },
@@ -1466,7 +1477,7 @@ impl PaintSink for PaintWriter {
         if self.glyph_count < self.glyph_capacity {
             let raw = RawPaintGlyph {
                 codepoint: glyph.character as u32,
-                x: glyph.x as f32,
+                x: paint_float(glyph.x),
             };
             // SAFETY: index < capacity of a shape-checked, disjoint, writable caller range.
             unsafe { self.glyphs.add(self.glyph_count).write(raw) };
