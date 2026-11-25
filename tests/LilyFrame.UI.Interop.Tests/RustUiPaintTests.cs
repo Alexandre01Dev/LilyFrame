@@ -98,7 +98,33 @@ public sealed class RustUiPaintTests
         Assert.Equal(24, (int)Marshal.OffsetOf<UiPaintInfo>(nameof(UiPaintInfo.ClipDepth)));
         Assert.Equal((1u, 2u, 3u, 4u, 5u, 6u), ((uint)UiPaintKind.Fill, (uint)UiPaintKind.Border,
             (uint)UiPaintKind.Text, (uint)UiPaintKind.Content, (uint)UiPaintKind.PushClip, (uint)UiPaintKind.PopClip));
+        Assert.Equal((7u, 8u, 9u, 1u), ((uint)UiPaintKind.PushTransform, (uint)UiPaintKind.PopTransform,
+            (uint)UiPaintKind.Outline, (uint)UiPaintFlags.Outline));
         Assert.Equal((32u, 33u), ((uint)UiDocumentStatus.InvalidFont, (uint)UiDocumentStatus.InvalidText));
+    }
+
+    [Fact]
+    public void OutlinesComeWhereChromiumPaintsThem()
+    {
+        using Fixture fixture = new();
+        UiStyle panel = Box(200, 100, 0x2020_20ff);
+        panel.PaintFlags = UiPaintFlags.Outline;
+        UiStyle item = Box(50, 40, 0x1122_33ff);
+        item.Position = UiPosition.Static;
+        item.PaintFlags = UiPaintFlags.Outline;
+        UiOperation[] operations =
+        [
+            UiOperation.Insert(UiNodeRef.None, panel),
+            UiOperation.Insert(UiNodeRef.Inserted(0), item),
+        ];
+        Assert.Equal(UiDocumentStatus.Ok, fixture.Apply(operations, new UiBatchText(), out _));
+        UiDisplayList list = new(commandCapacity: 1, glyphCapacity: 1);
+        Assert.True(list.Refresh(fixture.Document));
+        // The flex item is painted atomically, its outline right after it; the panel's own comes last.
+        Assert.Equal([UiPaintKind.Fill, UiPaintKind.Fill, UiPaintKind.Outline, UiPaintKind.Outline],
+            list.Commands.ToArray().Select(command => command.Kind));
+        Assert.Equal(new UiPaintRect(0, 0, 50, 40), list.Commands[2].Rect);
+        Assert.Equal(new UiPaintRect(0, 0, 200, 100), list.Commands[3].Rect);
     }
 
     [Fact]
