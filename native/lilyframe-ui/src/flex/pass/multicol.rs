@@ -271,17 +271,20 @@ fn part_size(content: f64, parts: u32) -> f64 {
 /// breaks one by one cost the count (audit of 2026-11-25, A2: 1e9 comparisons for 65 535 columns of 32 768 runs by
 /// scanning, and, through a heap, still 65 535 steps for every container of one run, 2.6e8 for 2 000 of them).
 ///
-/// Content taller than the core's coordinates (`MAX_COORDINATE`) is not searched: its columns are refused after the
-/// pass (`GeometryLimit`) whatever their height, and its 64ths no longer fit the search's integers (Z0, the verifier
-/// of 2026-11-25: three blocks 3e17 px high in two columns saturated `u64`, and the search went on forever; a run past
-/// `f32`'s range, 3.4e38, is infinite to `part_size`). The tallest run is then the columns' estimate, finite.
+/// The search goes no higher than the core's coordinates (`MAX_COORDINATE`, 6.4e10 64ths, within `u64`): columns
+/// taller are refused after the pass (`GeometryLimit`) whatever their height, and the 64ths of more no longer fit the
+/// search's integers (Z0, the verifier of 2026-11-25: three blocks 3e17 px high in two columns saturated `u64`, and the
+/// search went on forever; a run past `f32`'s range, 3.4e38, is infinite to `part_size`). So a whole item past them
+/// ends the search at once, and content no column that high can hold gives its tallest run, finite. Content past them
+/// in one column but not in the columns is searched as any (the verification of e7b8b37, R1: two blocks 6e8 px high in
+/// two columns, or an empty block 1e10 high in 65 535, were refused).
 fn distribute_implicit_breaks(runs: &[f64], count: u32, floor: f64) -> Result<f64, FlexError> {
     let tallest = runs.iter().map(|&content| part_size(content, 1)).fold(0.0, f64::max);
-    if !(tallest <= crate::layout::MAX_COORDINATE && floor <= crate::layout::MAX_COORDINATE) {
+    if !(floor <= crate::layout::MAX_COORDINATE) {
         return Ok(tallest.max(floor).min(f64::MAX));
     }
     if runs.len() as u64 >= u64::from(count) || tallest <= floor {
-        return Ok(tallest);
+        return Ok(tallest.min(f64::MAX));
     }
     // The fewest parts of a run no taller than `size` (part sizes only shrink as the parts grow), `count + 1` for none.
     let parts = |content: f64, size: f64| -> u64 {
@@ -312,10 +315,22 @@ fn distribute_implicit_breaks(runs: &[f64], count: u32, floor: f64) -> Result<f6
     if fits(floor) {
         return Ok(floor);
     }
-    // In 64ths (within the core's coordinates, so far within `u64`): `low` does not fit (it is at most `floor`), `high`
-    // does (one part per run).
-    let (mut low, mut high) = ((floor * 64.0).floor().max(0.0) as u64, (tallest * 64.0).ceil() as u64);
+    let ceiling = tallest.min(crate::layout::MAX_COORDINATE);
+    if !fits(ceiling) {
+        return Ok(tallest.min(f64::MAX));
+    }
+    // In 64ths (at most 6.4e10, within `u64`): `low` does not fit (it is at most `floor`), `high` does.
+    let (mut low, mut high) = ((floor * 64.0).floor().max(0.0) as u64, (ceiling * 64.0).ceil() as u64);
+    // Test builds hold the search to its halvings (36 for 6.4e10), so that a test fails instead of running on (the
+    // verification of e7b8b37, R3: the test of Z0 checked its time only once the layout returned).
+    #[cfg(test)]
+    let mut steps = 0u32;
     while low.saturating_add(1) < high {
+        #[cfg(test)]
+        {
+            steps += 1;
+            assert!(steps <= 64, "distribute_implicit_breaks: {steps} halvings");
+        }
         let middle = low + (high - low) / 2;
         if fits(middle as f64 / 64.0) {
             high = middle;
