@@ -30,4 +30,9 @@ _Static_assert(offsetof(lfh_app_info, controls_right) == 36, "app_info.controls_
 _Static_assert(sizeof(lfh_title_region) == 20, "title_region");
 _Static_assert(sizeof(lfh_window_state) == 40, "window_state");
 _Static_assert(offsetof(lfh_window_state, screen) == 16, "window_state.screen");
+_Static_assert(sizeof(lfh_frame) == 16 + 5 * sizeof(void *) + 48, "frame");
+_Static_assert(offsetof(lfh_frame, items) == 16, "frame.items");
+_Static_assert(offsetof(lfh_frame, wake) == 80, "frame.wake");
+_Static_assert(offsetof(lfh_frame, picture) == 96, "frame.picture");
+_Static_assert(sizeof(lfh_event) == 32, "event");
 int main(void) { return LFH_ABI_VERSION == 3 ? 0 : 1; }

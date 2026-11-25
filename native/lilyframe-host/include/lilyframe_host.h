@@ -304,6 +304,45 @@ uint32_t lfh_view_animating(const lfh_view *view, double *wake);
 float lfh_view_scroll_y(const lfh_view *view);
 void lfh_view_set_scroll_y(lfh_view *view, float y);
 
+/* H4.4: a frame in one call (a host's frame: at most three calls, none per element). The host sets size; the library
+ * writes the rest. The tables are valid until the view's next frame; picture changes only when the list, its clips,
+ * matrices and filters do (a host keeps what it submitted for an unchanged picture). */
+typedef struct lfh_frame {
+    uint32_t size;                /* offset 0: sizeof(lfh_frame), set by the host */
+    uint32_t status;              /* offset 4: the frame's: LFH_OK, LFH_CORE_FAILED */
+    uint32_t flags;               /* offset 8: LFH_FRAME_* */
+    uint32_t cursor;              /* offset 12: as lfh_view_cursor */
+    const lfh_draw_item *items;   /* offset 16 */
+    const lfh_rect *clips;        /* offset 24 */
+    const lfh_matrix *matrices;   /* offset 32 */
+    const lfh_filter *filters;    /* offset 40 */
+    const lfh_filter_op *filter_ops; /* offset 48 */
+    uint32_t item_count, clip_count, matrix_count, filter_count, filter_op_count; /* offset 56 */
+    uint32_t animating;           /* offset 76: 1 while something moves on its own */
+    double wake;                  /* offset 80: seconds until the next frame wanted, < 0 none */
+    float scroll_y;               /* offset 88 */
+    uint32_t reserved0;
+    uint64_t picture;             /* offset 96: the same as the last frame's for the same picture */
+} lfh_frame;                      /* size 104 on 64-bit */
+/* Lays the page out and draws a frame, as lfh_view_frame, everything in *out. Returns the call's status. */
+uint32_t lfh_view_render(lfh_view *view, const lfh_host *host, float x, float y, float w, float h, float scale, lfh_frame *out);
+
+/* lfh_event.kind */
+#define LFH_EVENT_POINTER 1u      /* code: its kind as lfh_view_pointer's (1-5); action: the button; x, y, notches */
+#define LFH_EVENT_KEY 2u          /* code: GLFW's key; action: 0 release, 1 press, 2 repeat; typed: its character or 0 */
+#define LFH_EVENT_TEXT 3u         /* code: the code point typed */
+#define LFH_MAX_EVENTS 4096u
+
+typedef struct lfh_event {
+    uint32_t kind, code, action;
+    uint32_t mods;                /* GLFW's modifier bits */
+    float x, y, notches;
+    uint32_t typed;
+} lfh_event;                      /* size 32 */
+/* H4.4: a batch of input in one call, given in order as the single calls give theirs; taken (may be NULL, count bytes)
+ * = 1 for each key the page's scripts took. A batch holding an event that is not one is refused whole. */
+uint32_t lfh_view_events(lfh_view *view, const lfh_host *host, const lfh_event *events, uint32_t count, uint8_t *taken);
+
 /* ABI 3: what the page's scripts asked of the host, taken once: *length 0 when nothing; LFH_BUFFER_TOO_SMALL with the
  * length needed (the request kept). A page of its own site to go to (location), its path in the site's folder with
  * its query or fragment, for the host to open with lfh_view_open_site in its place; an address to open outside the

@@ -324,6 +324,133 @@ pub struct LfhWindowState {
     pub screen: [f32; 6],
 }
 
+/// H4.4: a frame in one call (`lfh_frame`, 104 bytes): the host sets `size`, the library writes the rest. The tables
+/// are valid until the view's next frame; `picture` changes only when the list does (a host keeps what it submitted
+/// for an unchanged picture).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct LfhFrame {
+    /// `sizeof(lfh_frame)`, set by the host.
+    pub size: u32,
+    /// The frame's: `LFH_OK`, or `LFH_CORE_FAILED` (the core refused the page as it lays it out).
+    pub status: u32,
+    /// `LFH_FRAME_*`.
+    pub flags: u32,
+    /// The pointer's look (as `lfh_view_cursor`).
+    pub cursor: u32,
+    pub items: *const Item,
+    pub clips: *const Rect,
+    pub matrices: *const [f32; 6],
+    pub filters: *const LfhFilter,
+    pub filter_ops: *const LfhFilterOp,
+    pub item_count: u32,
+    pub clip_count: u32,
+    pub matrix_count: u32,
+    pub filter_count: u32,
+    pub filter_op_count: u32,
+    /// 1 while something moves on its own (draw again).
+    pub animating: u32,
+    /// Seconds until the next frame wanted, < 0 for none (as `lfh_view_animating`).
+    pub wake: f64,
+    pub scroll_y: f32,
+    pub reserved0: u32,
+    /// The picture's number: the same as the last frame's when the list, its clips, matrices and filters are.
+    pub picture: u64,
+}
+
+impl Default for LfhFrame {
+    fn default() -> Self {
+        LfhFrame {
+            size: size_of::<LfhFrame>() as u32,
+            status: 0,
+            flags: 0,
+            cursor: 0,
+            items: std::ptr::null(),
+            clips: std::ptr::null(),
+            matrices: std::ptr::null(),
+            filters: std::ptr::null(),
+            filter_ops: std::ptr::null(),
+            item_count: 0,
+            clip_count: 0,
+            matrix_count: 0,
+            filter_count: 0,
+            filter_op_count: 0,
+            animating: 0,
+            wake: -1.0,
+            scroll_y: 0.0,
+            reserved0: 0,
+            picture: 0,
+        }
+    }
+}
+
+/// `lfh_event.kind`: the pointer (`code` its kind as `lfh_view_pointer`'s, `action` its button, `x`, `y`, `notches`).
+pub const LFH_EVENT_POINTER: u32 = 1;
+/// A key (`code` GLFW's key, `action` 0 release / 1 press / 2 repeat, `typed` the character it types or 0).
+pub const LFH_EVENT_KEY: u32 = 2;
+/// A character typed (`code` its code point).
+pub const LFH_EVENT_TEXT: u32 = 3;
+/// The most events a batch takes.
+pub const LFH_MAX_EVENTS: u32 = 4096;
+
+/// H4.4: one input event of a batch (`lfh_event`, 32 bytes).
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct LfhEvent {
+    pub kind: u32,
+    pub code: u32,
+    pub action: u32,
+    /// GLFW's modifier bits.
+    pub mods: u32,
+    pub x: f32,
+    pub y: f32,
+    pub notches: f32,
+    pub typed: u32,
+}
+
+/// An event checked, before any of its batch is given (a batch with one bad event is refused whole).
+enum Input {
+    Pointer(Pointer, i32),
+    Key(i32, i32, i32, Option<char>),
+    Text(u32),
+}
+
+fn checked(e: &LfhEvent) -> Option<Input> {
+    let mods = (e.mods & 0x3F) as i32;
+    match e.kind {
+        LFH_EVENT_POINTER => {
+            let kind = pointer_kind(e.code)?;
+            if !(e.x.is_finite() && e.y.is_finite() && e.notches.is_finite()) || e.action > 7 {
+                return None;
+            }
+            Some(Input::Pointer(Pointer { kind, x: e.x, y: e.y, button: e.action, notches: e.notches, shift: mods & crate::keys::MOD_SHIFT != 0 }, mods))
+        }
+        LFH_EVENT_KEY => {
+            if e.action > 2 || e.code > i32::MAX as u32 {
+                return None;
+            }
+            let typed = if e.typed == 0 { None } else { char::from_u32(e.typed).filter(|c| !c.is_control()) };
+            Some(Input::Key(e.code as i32, e.action as i32, mods, typed))
+        }
+        LFH_EVENT_TEXT => char::from_u32(e.code).map(|_| Input::Text(e.code)),
+        _ => None,
+    }
+}
+
+/// FNV-1a over a table's bytes: the picture's number.
+fn mix(hash: u64, bytes: &[u8]) -> u64 {
+    let mut h = hash;
+    for &b in bytes {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    h
+}
+
+fn bytes_of<T: Copy>(items: &[T]) -> &[u8] {
+    // SAFETY: plain repr(C) data (items, rects, matrices, filters), read as its bytes.
+    unsafe { std::slice::from_raw_parts(items.as_ptr().cast::<u8>(), std::mem::size_of_val(items)) }
+}
+
 /// What a view holds.
 struct Inner {
     view: View,
@@ -400,6 +527,98 @@ impl Inner {
             matrix_count: l.matrices.len() as u32,
             filter_count: self.filters.len() as u32,
             filter_op_count: self.filter_ops.len() as u32,
+        }
+    }
+
+    /// One input event, given as `lfh_view_pointer`, `lfh_view_key` and `lfh_view_text` give theirs; true for a key the
+    /// page's scripts took.
+    fn input(&mut self, host: &LfhHost, input: Input) -> bool {
+        let mut bridge = Bridge { host, images: &mut self.images };
+        let took = match input {
+            Input::Pointer(p, mods) => {
+                match self.live.as_mut() {
+                    Some(live) => live.pointer(&mut self.view, &mut bridge, p, mods),
+                    None => {
+                        self.view.pointer(&mut bridge, p);
+                    }
+                }
+                false
+            }
+            Input::Key(key, action, mods, typed) => match self.live.as_mut() {
+                Some(live) => live.key(&mut self.view, &mut bridge, key, action, mods, typed),
+                None => {
+                    self.view.key(&mut bridge, key, action, mods);
+                    false
+                }
+            },
+            Input::Text(cp) => {
+                match self.live.as_mut() {
+                    Some(live) => live.text(&mut self.view, &mut bridge, cp),
+                    None => self.view.text(&mut bridge, cp),
+                }
+                false
+            }
+        };
+        self.collect();
+        took
+    }
+
+    /// A frame in `bounds` at `scale`: the scripts' turn first, then the list made; its status.
+    fn draw(&mut self, host: &LfhHost, bounds: Rect, scale: f32) -> u32 {
+        if let Some(live) = self.live.as_mut() {
+            live.before_frame(&mut self.view, (bounds.w as f64, bounds.h as f64));
+        }
+        self.collect();
+        self.list.clear();
+        let mut bridge = Bridge { host, images: &mut self.images };
+        let status = match self.view.frame(&mut bridge, &mut self.list, bounds, scale) {
+            Ok(()) => LFH_OK,
+            Err(e) => {
+                eprintln!("lfh_view_frame: {e}");
+                LFH_CORE_FAILED
+            }
+        };
+        self.flatten_filters();
+        status
+    }
+
+    /// The last frame as `lfh_frame` gives it.
+    fn frame_out(&self, status: u32) -> LfhFrame {
+        let l = &self.list;
+        let info = self.frame_info();
+        let scripts = self.live.as_ref().and_then(LiveScripts::next_wake);
+        let at = match (self.view.wake_at(), scripts) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let mut picture = mix(0xCBF2_9CE4_8422_2325, bytes_of(&l.items));
+        picture = mix(picture, bytes_of(&l.clips));
+        picture = mix(picture, bytes_of(&l.matrices));
+        picture = mix(picture, bytes_of(&self.filters));
+        picture = mix(picture, bytes_of(&self.filter_ops));
+        LfhFrame {
+            size: size_of::<LfhFrame>() as u32,
+            status,
+            flags: info.flags,
+            cursor: match self.view.cursor {
+                CursorShape::Default => 0,
+                CursorShape::Keyword(k) => k as u32 + 1,
+            },
+            items: l.items.as_ptr(),
+            clips: l.clips.as_ptr(),
+            matrices: l.matrices.as_ptr(),
+            filters: self.filters.as_ptr(),
+            filter_ops: self.filter_ops.as_ptr(),
+            item_count: l.items.len() as u32,
+            clip_count: l.clips.len() as u32,
+            matrix_count: l.matrices.len() as u32,
+            filter_count: self.filters.len() as u32,
+            filter_op_count: self.filter_ops.len() as u32,
+            animating: (self.view.animating() || self.live.as_ref().is_some_and(LiveScripts::io_pending)) as u32,
+            wake: at.map(|t| t.saturating_duration_since(std::time::Instant::now()).as_secs_f64()).unwrap_or(-1.0),
+            scroll_y: self.view.scroll_y(),
+            reserved0: 0,
+            picture: picture.max(1),
         }
     }
 
@@ -1046,26 +1265,83 @@ pub unsafe extern "C" fn lfh_view_frame(
         Err(status) => return status,
     };
     call.run(host, LFH_PANIC, |v| {
-        if let Some(live) = v.live.as_mut() {
-            live.before_frame(&mut v.view, (w as f64, h as f64));
-        }
-        v.collect();
-        v.list.clear();
-        let mut bridge = Bridge { host: table, images: &mut v.images };
-        let status = match v.view.frame(&mut bridge, &mut v.list, Rect::new(x, y, w, h), scale) {
-            Ok(()) => LFH_OK,
-            Err(e) => {
-                eprintln!("lfh_view_frame: {e}");
-                LFH_CORE_FAILED
-            }
-        };
-        v.flatten_filters();
+        let status = v.draw(table, Rect::new(x, y, w, h), scale);
         // SAFETY: as documented.
         unsafe {
             item_count.write(v.list.items.len() as u32);
             clip_count.write(v.list.clips.len() as u32);
         }
         status
+    })
+}
+
+/// H4.4: a frame in one call. Lays the page out in `x, y, w, h` at `scale` and draws it, as `lfh_view_frame`; `out`
+/// (its `size` set by the host) then holds the list and its tables, the cursor, whether it animates, when it wants its
+/// next frame, the scroll and the picture's number. Returns the call's status (the frame's own is `out.status`).
+///
+/// # Safety
+/// `view` and `host` must be valid; `out` writable, at least as large as its `size` says.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfh_view_render(view: *mut LfhView, host: *const LfhHost, x: f32, y: f32, w: f32, h: f32, scale: f32, out: *mut LfhFrame) -> u32 {
+    if out.is_null() {
+        return LFH_INVALID_ARGUMENT;
+    }
+    // SAFETY: as documented; the size first.
+    let size = unsafe { std::ptr::addr_of!((*out).size).read_unaligned() };
+    if (size as usize) < size_of::<LfhFrame>() {
+        return LFH_INVALID_ARGUMENT;
+    }
+    // SAFETY: as documented.
+    let Some(table) = (unsafe { host_table(host) }) else { return LFH_INVALID_ARGUMENT };
+    if ![x, y, w, h, scale].iter().all(|v| v.is_finite()) || w < 0.0 || h < 0.0 || scale <= 0.0 {
+        return LFH_INVALID_ARGUMENT;
+    }
+    // SAFETY: as documented.
+    let call = match unsafe { Call::enter(view) } {
+        Ok(c) => c,
+        Err(status) => return status,
+    };
+    call.run(host, LFH_PANIC, |v| {
+        let status = v.draw(table, Rect::new(x, y, w, h), scale);
+        // SAFETY: as documented.
+        unsafe { out.write(v.frame_out(status)) };
+        LFH_OK
+    })
+}
+
+/// H4.4: a batch of input in one call (`count` events, at most `LFH_MAX_EVENTS`), each given in order as
+/// `lfh_view_pointer`, `lfh_view_key` and `lfh_view_text` give theirs; `taken` (may be null; `count` bytes) set to
+/// 1 for each key the page's scripts took. A batch with an event that is not one is refused whole (none given).
+///
+/// # Safety
+/// `view` and `host` must be valid; `events` has `count` entries; `taken` null or `count` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfh_view_events(view: *mut LfhView, host: *const LfhHost, events: *const LfhEvent, count: u32, taken: *mut u8) -> u32 {
+    if count > LFH_MAX_EVENTS || (count > 0 && events.is_null()) {
+        return LFH_INVALID_ARGUMENT;
+    }
+    // SAFETY: as documented.
+    let Some(table) = (unsafe { host_table(host) }) else { return LFH_INVALID_ARGUMENT };
+    // SAFETY: `count` entries, as documented (none when 0).
+    let batch = if count == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(events, count as usize) } };
+    if !batch.iter().all(|e| checked(e).is_some()) {
+        return LFH_INVALID_ARGUMENT;
+    }
+    // SAFETY: as documented.
+    let call = match unsafe { Call::enter(view) } {
+        Ok(c) => c,
+        Err(status) => return status,
+    };
+    call.run(host, LFH_PANIC, |v| {
+        for (i, e) in batch.iter().enumerate() {
+            let Some(input) = checked(e) else { continue };
+            let took = v.input(table, input);
+            if !taken.is_null() {
+                // SAFETY: `count` writable bytes, as documented.
+                unsafe { taken.add(i).write(took as u8) };
+            }
+        }
+        LFH_OK
     })
 }
 
@@ -1185,15 +1461,7 @@ pub unsafe extern "C" fn lfh_view_pointer(
     };
     call.run(host, LFH_PANIC, |v| {
         let mods = (mods & 0x3F) as i32;
-        let p = Pointer { kind, x, y, button, notches, shift: mods & crate::keys::MOD_SHIFT != 0 };
-        let mut bridge = Bridge { host: table, images: &mut v.images };
-        match v.live.as_mut() {
-            Some(live) => live.pointer(&mut v.view, &mut bridge, p, mods),
-            None => {
-                v.view.pointer(&mut bridge, p);
-            }
-        }
-        v.collect();
+        v.input(table, Input::Pointer(Pointer { kind, x, y, button, notches, shift: mods & crate::keys::MOD_SHIFT != 0 }, mods));
         LFH_OK
     })
 }
@@ -1226,15 +1494,7 @@ pub unsafe extern "C" fn lfh_view_key(
         Err(status) => return status,
     };
     call.run(host, LFH_PANIC, |v| {
-        let mut bridge = Bridge { host: table, images: &mut v.images };
-        let took = match v.live.as_mut() {
-            Some(live) => live.key(&mut v.view, &mut bridge, key, action, mods & 0x3F, typed),
-            None => {
-                v.view.key(&mut bridge, key, action, mods & 0x3F);
-                false
-            }
-        };
-        v.collect();
+        let took = v.input(table, Input::Key(key, action, mods & 0x3F, typed));
         if !taken.is_null() {
             // SAFETY: as documented.
             unsafe { taken.write(took as u32) };
@@ -1260,12 +1520,7 @@ pub unsafe extern "C" fn lfh_view_text(view: *mut LfhView, host: *const LfhHost,
         Err(status) => return status,
     };
     call.run(host, LFH_PANIC, |v| {
-        let mut bridge = Bridge { host: table, images: &mut v.images };
-        match v.live.as_mut() {
-            Some(live) => live.text(&mut v.view, &mut bridge, codepoint),
-            None => v.view.text(&mut bridge, codepoint),
-        }
-        v.collect();
+        v.input(table, Input::Text(codepoint));
         LFH_OK
     })
 }
@@ -1565,6 +1820,8 @@ const _: () = {
     assert!(size_of::<LfhAppInfo>() == 40);
     assert!(size_of::<LfhTitleRegion>() == 20);
     assert!(size_of::<LfhWindowState>() == 40);
+    assert!(size_of::<LfhFrame>() == 104);
+    assert!(size_of::<LfhEvent>() == 32);
 };
 
 #[cfg(test)]
