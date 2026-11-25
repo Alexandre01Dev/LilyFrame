@@ -112,3 +112,96 @@ fn cambria_maths_table_reads_as_the_c_sharp_reads_it() {
     // Cambria (face 0 of the collection) has no MATH table.
     assert!(MathFont::load(&format!("{CAMBRIA}#0")).is_none());
 }
+
+#[test]
+fn cambria_maths_assemblies_read_as_blink_reads_them() {
+    let Some(font) = MathFont::load(&format!("{CAMBRIA}#1")) else { return };
+    use lilyframe_compiler::math_font::GlyphPart;
+    assert_eq!(font.min_connector_overlap(), 200);
+    // A parenthesis: its bottom, an extender, its top (bottom to top).
+    let paren = font.assembly(font.glyph('(' as u32), false).expect("an assembly");
+    assert_eq!(
+        paren.parts,
+        [
+            GlyphPart { glyph: 1737, start: 0, end: 300, full: 4733, extender: false },
+            GlyphPart { glyph: 1736, start: 2500, end: 2500, full: 2501, extender: true },
+            GlyphPart { glyph: 1735, start: 300, end: 0, full: 4733, extender: false },
+        ]
+    );
+    // An arrow stretches in the inline axis only (left to right); a sum has no assembly.
+    let arrow = font.glyph(0x2192);
+    assert_eq!(font.assembly(arrow, true).map(|a| a.parts.len()), Some(3));
+    assert!(font.assembly(arrow, false).is_none());
+    assert!(font.assembly(font.glyph(0x2211), false).is_none());
+}
+
+/// A column of `rows` numbers, between `open` and `close` (MathML).
+fn fenced_column(open: &str, close: &str, rows: usize) -> String {
+    let cells: String = (1..=rows).map(|n| format!("<mtr><mtd><mn>{n}</mn></mtd></mtr>")).collect();
+    format!(
+        "<!DOCTYPE html><html><body><p style=\"font-size: 18px\"><math><mrow><mo id=\"open\">{open}</mo><mtable>{cells}</mtable><mo>{close}</mo></mrow></math></p></body></html>"
+    )
+}
+
+#[test]
+fn a_fence_past_its_largest_variant_is_assembled_as_blink_assembles_it() {
+    let page = compile(&fenced_column("(", ")", 8), with_math_font());
+    if !has_math_font() {
+        return;
+    }
+    let open = id(&page, "open");
+    let children = &page.tree[open].children;
+    // The bottom glyph in the operator's text, then five extenders and the top, boxes no wide that its layout places.
+    assert_eq!(children.len(), 7);
+    assert_eq!(page.tree[children[0]].text.as_deref(), Some("\u{1006C9}"));
+    let parts: Vec<_> = children[1..].iter().map(|&p| &page.tree[p]).collect();
+    let texts: Vec<_> = parts.iter().map(|p| page.tree[p.children[0]].text.clone().unwrap()).collect();
+    assert_eq!(texts, ["\u{1006C8}", "\u{1006C8}", "\u{1006C8}", "\u{1006C8}", "\u{1006C8}", "\u{1006C7}"]);
+    for part in &parts {
+        assert_eq!(part.name.as_deref(), Some("#part"));
+        assert_eq!(part.style.width.value, 0.0);
+    }
+    // Back over the bottom glyph's width (1553 units at 18px, rounded up to 64ths), and back again after the top.
+    assert_eq!(parts[0].style.margin.left.value, -13.65625);
+    assert!(parts[1..].iter().all(|p| p.style.margin.left.value == 0.0));
+    assert_eq!(parts[5].style.margin.right.value, 13.65625);
+    // Each glyph higher than the one before; the whole is centred on the math axis, as tall as Blink makes it.
+    let raises: Vec<f32> = parts.iter().map(|p| p.math.as_ref().unwrap().get(5)).collect();
+    assert!(raises.windows(2).all(|w| w[0] < w[1]), "{raises:?}");
+    let token = page.tree[open].math.as_ref().unwrap();
+    let height = token.get(0) + token.get(1);
+    assert!((height - 177.28).abs() < 0.5, "{height}");
+    // As wide as the widest of its variants and parts (Edge 158).
+    assert!((token.get(4) - 1553.0 * 18.0 / 2048.0).abs() < 1e-4);
+}
+
+#[test]
+fn a_fence_its_variants_reach_is_not_assembled() {
+    let page = compile(&fenced_column("(", ")", 3), with_math_font());
+    if !has_math_font() {
+        return;
+    }
+    let open = id(&page, "open");
+    assert_eq!(page.tree[open].children.len(), 1);
+    assert!(page.tree[page.tree[open].children[0]].text.as_deref().is_some_and(|t| t.chars().all(|c| c as u32 >= 0x100000)));
+}
+
+#[test]
+fn a_radical_over_a_tall_base_is_assembled() {
+    let cells: String = (1..=6).map(|n| format!("<mtr><mtd><mn>{n}</mn></mtd></mtr>")).collect();
+    let page = compile(
+        &format!("<!DOCTYPE html><html><body><p style=\"font-size: 18px\"><math><msqrt id=\"r\"><mtable>{cells}</mtable></msqrt></math></p></body></html>"),
+        with_math_font(),
+    );
+    if !has_math_font() {
+        return;
+    }
+    let sign = id(&page, "#radical");
+    let children = &page.tree[sign].children;
+    assert!(children.len() > 2, "{} glyphs", children.len());
+    // Its bottom (the check) first, its top (the hook to the overbar) last.
+    assert_eq!(page.tree[children[0]].text.as_deref(), Some("\u{1006E3}"));
+    let top = &page.tree[*children.last().unwrap()];
+    assert_eq!(page.tree[top.children[0]].text.as_deref(), Some("\u{101208}"));
+    assert_eq!(page.tree[sign].math.as_ref().map(|m| m.kind), Some(UiMathKind::Surd));
+}
