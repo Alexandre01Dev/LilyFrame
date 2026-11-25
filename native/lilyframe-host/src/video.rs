@@ -28,6 +28,12 @@ pub trait VideoPlayer {
     fn read_frame(&mut self, rgba: &mut Vec<u8>) -> Option<(u32, u32)>;
 }
 
+/// The largest picture a video is drawn from (Chromium's media limits: 16384 a side; 8K's pixels): a player that
+/// gives a larger one, or one its pixels do not fill, is not drawn from.
+pub fn fits(width: u32, height: u32) -> bool {
+    width > 0 && height > 0 && width <= 16384 && height <= 16384 && u64::from(width) * u64::from(height) <= 1 << 25
+}
+
 /// What the view keeps of a video.
 pub(crate) struct Video {
     player: Option<Box<dyn VideoPlayer>>,
@@ -113,7 +119,7 @@ impl Video {
         if self.sized {
             return None;
         }
-        let size = self.player.as_ref()?.video_size().filter(|&(w, h)| w > 0 && h > 0)?;
+        let size = self.player.as_ref()?.video_size().filter(|&(w, h)| fits(w, h))?;
         self.sized = true;
         Some(size)
     }
@@ -122,7 +128,11 @@ impl Video {
     pub(crate) fn take_frame(&mut self, host: &mut dyn Host) -> bool {
         let Some(player) = self.player.as_mut() else { return false };
         let Some((w, h)) = player.read_frame(&mut self.rgba) else { return false };
-        self.texture = host.replace_texture(&self.key, w, h, &self.rgba[..(w * h * 4) as usize]);
+        // A picture its size does not describe (a player that lied) is not drawn.
+        if !fits(w, h) || self.rgba.len() < w as usize * h as usize * 4 {
+            return false;
+        }
+        self.texture = host.replace_texture(&self.key, w, h, &self.rgba[..w as usize * h as usize * 4]);
         (self.width, self.height) = (w, h);
         if !player.paused() && !self.played {
             self.played = true;

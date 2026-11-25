@@ -644,7 +644,7 @@ mod windows {
             if hr != 0 {
                 return None;
             }
-            let (width, height) = self.video_size()?;
+            let (width, height) = self.video_size().filter(|&(w, h)| lilyframe_host::video::fits(w, h))?;
             let read = if self.d3d.is_some() { self.read_gpu_frame(rgba, width, height) } else { self.read_cpu_frame(rgba, width, height) };
             if !read {
                 return None;
