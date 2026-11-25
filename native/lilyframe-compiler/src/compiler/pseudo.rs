@@ -75,6 +75,13 @@ impl Compilation {
         if empty_table {
             p.display = "flow-root".into();
         }
+        // Its opacity, and a filter's opacity(), as an element's (build.rs): one picture faded as a whole on its node, its
+        // colours compiled at opacity 1; each of them was faded apart, its text over its background showing through.
+        let filter_opacity = p.filter.as_ref().map_or(1.0, |f| f.opacity);
+        let mut group_opacity = None;
+        if p.opacity * filter_opacity < 1.0 {
+            (group_opacity, p.opacity) = (Some(p.opacity * filter_opacity), 1.0);
+        }
         let best_effort = self.options.best_effort;
         let mut style = self.finish(&mut p, c, false, &format!("::{which}"), &mut sink, best_effort);
         if empty_table && style.width.unit == UiLengthUnit::Auto {
@@ -104,6 +111,13 @@ impl Compilation {
         // Its clip-path, as an element's: VsCompiled's active tab draws its shoulder as an ::after whose shadow
         // clip-path: inset(0) cuts (it spread square past it).
         node.clip_path = p.clip_path.as_deref().cloned().map(Box::new);
+        // Its group opacity and its filter, as an element's (the audit's diagnosis of VsCompiled's edges).
+        node.group_opacity = group_opacity;
+        node.filter = match p.filter.as_deref() {
+            Some(f) if f.drawn => Some(f.to_filter(p.color).unwrap_or_default()),
+            Some(f) => f.to_filter(p.color),
+            None => None,
+        };
         let node = self.tree.add_node(node);
         // Its url() images among its text, each a box of its natural size on the baseline (Chromium's anonymous image;
         // the C# host's 72060ac9).

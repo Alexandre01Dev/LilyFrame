@@ -89,3 +89,22 @@ fn has_on_a_large_document_stops_at_its_budget() {
     assert!(p > 20_000);
     assert!(t.elapsed() < Duration::from_secs(30), "{:?}", t.elapsed());
 }
+
+#[test]
+fn a_pseudo_elements_opacity_and_filter_are_its_own() {
+    // As an element's: its opacity (and a filter's opacity()) one picture faded on its node, its colours unfaded (each
+    // of them was faded apart, its text over its background showing through); its filter on its node.
+    let p = compiled(
+        "<!DOCTYPE html><style>#a::after { content: 'x'; opacity: 0.5; background: rgb(255, 0, 0) } #b::before { content: 'y'; filter: grayscale(1) } #c::before { content: 'z' }</style><body><div id=a></div><div id=b></div><div id=c></div>",
+    );
+    let pseudo = |owner: &str, which: &str| {
+        let owner = p.tree.nodes.iter().position(|n| n.name.as_deref() == Some(owner)).unwrap();
+        p.tree.descendants_and_self(owner).into_iter().find(|&n| p.tree[n].name.as_deref() == Some(which)).map(|n| &p.tree[n]).unwrap()
+    };
+    let after = pseudo("a", "::after");
+    assert_eq!(after.group_opacity, Some(0.5));
+    assert_eq!(after.style.rgba, 0xFF0000FF, "its background faded apart");
+    assert!(pseudo("b", "::before").filter.is_some());
+    let plain = pseudo("c", "::before");
+    assert!(plain.group_opacity.is_none() && plain.filter.is_none());
+}
