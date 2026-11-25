@@ -2117,6 +2117,8 @@ impl View {
                 core::PAINT_FILL => self.paint_fill(host, list, c, owner, rect, scale, &commands),
                 core::PAINT_BORDER => self.paint_border(host, list, c, owner, rect, scale),
                 core::PAINT_TEXT => self.paint_glyphs(host, list, c, owner, dy, step.command, false),
+                // A rule between two columns (document ABI 44), right after its container's background and border.
+                core::PAINT_COLUMN_RULE => paint_column_rule(list, c.rgba, c.content, rect),
                 // Its outline, where Chromium paints it (document ABI 43): `rect` is its border box as drawn.
                 core::PAINT_OUTLINE => {
                     if let Some(n) = owner {
@@ -3838,4 +3840,31 @@ fn skipping_ink(into: &mut Vec<Rect>, x: f32, width: f32, y: f32, thickness: f32
     if end > x {
         into.push(Rect::new(x, y, end - x, thickness));
     }
+}
+
+/// A rule between two columns (`PAINT_COLUMN_RULE`, document ABI 44): `rect` the rule, `rgba` its colour, `style` its
+/// `LF_UI_RULE_*` style, drawn as the left side of a border (Blink's gap decorations draw a column rule with
+/// `BoxBorderPainter::DrawBoxSide`, its inset as ridge and outset as groove: core/paint/gap_decorations_painter.cc,
+/// `ComputedStyle::CollapsedBorderStyle` in core/style/computed_style.h @158.0.8127.100). None or hidden, transparent,
+/// empty or out of any float: nothing (the C# host's `PaintColumnRule`).
+pub(crate) fn paint_column_rule(list: &mut DrawList, rgba: u32, style: u64, rect: Rect) {
+    use crate::page::{BorderLine, BorderSide};
+    let finite = rect.x.is_finite() && rect.y.is_finite() && rect.w.is_finite() && rect.h.is_finite();
+    if rgba & 0xFF == 0 || !finite || rect.w <= 0.0 || rect.h <= 0.0 {
+        return;
+    }
+    let (dark, light) = (paint::shade(rgba, false), paint::shade(rgba, true));
+    let side = |line, outer, inner| BorderSide { line, rgba: outer, inner_rgba: inner };
+    let left = match style {
+        2 => side(BorderLine::Dotted, rgba, rgba),
+        3 => side(BorderLine::Dashed, rgba, rgba),
+        4 => side(BorderLine::Solid, rgba, rgba),
+        5 => side(BorderLine::Double, rgba, rgba),
+        // groove, and outset drawn as groove: dark outside on a left side, light inside.
+        6 | 9 => side(BorderLine::TwoTone, dark, light),
+        // ridge, and inset drawn as ridge.
+        7 | 8 => side(BorderLine::TwoTone, light, dark),
+        _ => return,
+    };
+    paint::border_sides(list, rect, [0.0, 0.0, 0.0, rect.w], &[left; 4]);
 }

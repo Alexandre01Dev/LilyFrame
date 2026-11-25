@@ -579,6 +579,11 @@ impl Compilation {
                 self.tree[old].strut = self.tree[fresh].strut.clone();
                 fields |= FIELD_CONTENT;
             }
+            // Its columns (document ABI 44): patched with the display, which a host sends them with (LF_UI_EXTRA_MULTICOL).
+            if self.tree[old].multicol != self.tree[fresh].multicol {
+                self.tree[old].multicol = self.tree[fresh].multicol.clone();
+                fields |= FIELD_DISPLAY;
+            }
             // A replaced element's natural size (a srcset candidate chosen again at another width, at its density; the C#
             // host's 84973f1a).
             if self.tree[old].natural != self.tree[fresh].natural {

@@ -249,6 +249,17 @@ pub struct Computed {
     pub text_overflow_ellipsis: bool,
     /// unicode-bidi (not inherited): its `text_flags` bits 4 to 6, sent on an inline box (document ABI 41).
     pub unicode_bidi: UiTextFlags,
+    /// Multi-column layout (document ABI 44), none of it inherited: `column-count` (0 auto, at most 65535),
+    /// `column-width` in px (0 auto), the `LF_UI_MULTICOL_*` bits its properties set (`column-fill`, `column-span`,
+    /// `break-*`), the rule's width (medium, 3 px, at first), style (`LF_UI_RULE_*`) and colour (None: currentcolor).
+    pub column_count: u32,
+    pub column_width: f64,
+    pub multicol_flags: u32,
+    pub column_rule_width: f64,
+    pub column_rule_style: u32,
+    pub column_rule_color: Option<u32>,
+    /// `column-gap: normal` (or none given): 1em in a multi-column container (Chromium), the core's normal elsewhere.
+    pub column_gap_normal: bool,
     /// Another clip-path shape than one that leaves nothing (not inherited): drawn as a layer through its coverage.
     pub clip_path: Option<std::rc::Rc<crate::clip_path::ClipPath>>,
     pub border_style_top: String,
@@ -453,6 +464,13 @@ impl Computed {
             mix_blend: 0,
             text_overflow_ellipsis: false,
             unicode_bidi: UiTextFlags::None,
+            column_count: 0,
+            column_width: 0.0,
+            multicol_flags: 0,
+            column_rule_width: 3.0,
+            column_rule_style: 0,
+            column_rule_color: None,
+            column_gap_normal: true,
             list_style_image: None,
             mask_image: None,
             mask_size: None,

@@ -290,6 +290,7 @@ impl Compilation {
             node.cursor = c.cursor.clone().unwrap_or_default();
             node.no_pointer = c.pointer_none || !c.visible;
             node.outline = outline.map(Box::new);
+            node.multicol = if inside { None } else { super::finish::multicol_of(&c).map(Box::new) };
             node.natural = if inside { None } else { self.natural.map(Box::new) };
         }
         node.border_sides = if inside { None } else { self.sides_of(&c, &style, &mut paint).map(Box::new) };

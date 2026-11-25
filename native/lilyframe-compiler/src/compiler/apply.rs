@@ -560,10 +560,14 @@ impl Compilation {
                 }
                 let (Some(row), Some(column)) = (gap(parts[0]), gap(parts[parts.len() - 1])) else { return false };
                 (c.style.row_gap, c.style.column_gap) = (row, column);
+                c.column_gap_normal = parts[parts.len() - 1] == "normal";
                 true
             }
             "row-gap" | "grid-row-gap" => set!(c.style.row_gap, gap(value)),
-            "column-gap" | "grid-column-gap" => set!(c.style.column_gap, gap(value)),
+            "column-gap" | "grid-column-gap" => {
+                c.column_gap_normal = value == "normal";
+                set!(c.style.column_gap, gap(value))
+            }
             "margin" => edges(&length_parts(value), true, &mut c.style.margin),
             "padding" => edges(&length_parts(value), false, &mut c.style.padding),
             "inset" => edges(&length_parts(value), true, &mut c.style.inset),
@@ -1078,7 +1082,7 @@ impl Compilation {
                 }
                 true
             }
-            "container-type" | "content-visibility" | "zoom" | "columns" | "column-count" | "column-width" | "container"
+            "container-type" | "content-visibility" | "zoom" | "container"
             | "container-name" | "box-decoration-break" | "shape-outside" => {
                 matches!(value, "none" | "normal" | "visible" | "auto" | "1" | "100%" | "outside" | "slice")
             }
@@ -1241,9 +1245,15 @@ pub fn copy(c: &mut Computed, source: &Computed, property: &str) -> bool {
         "max-width" => s.max_width = from.max_width,
         "max-height" => s.max_height = from.max_height,
         "aspect-ratio" => s.aspect_ratio = from.aspect_ratio,
-        "gap" => (s.row_gap, s.column_gap) = (from.row_gap, from.column_gap),
+        "gap" => {
+            (s.row_gap, s.column_gap) = (from.row_gap, from.column_gap);
+            c.column_gap_normal = source.column_gap_normal;
+        }
         "row-gap" => s.row_gap = from.row_gap,
-        "column-gap" => s.column_gap = from.column_gap,
+        "column-gap" => {
+            s.column_gap = from.column_gap;
+            c.column_gap_normal = source.column_gap_normal;
+        }
         "margin" => s.margin = from.margin,
         "padding" => s.padding = from.padding,
         "inset" => s.inset = from.inset,

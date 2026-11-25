@@ -506,6 +506,9 @@ pub struct Node {
     pub control: Control,
     pub tab_index: Option<i32>,
     pub outline: Option<Box<Outline>>,
+    /// Its columns (document ABI 44): a multi-column container's count, width, fill and rule, or a child's breaks; None
+    /// for a box with none of them (the C# `Multicol`). Sent with `LF_UI_EXTRA_MULTICOL`.
+    pub multicol: Option<Box<crate::ui::UiMulticol>>,
     pub grid: Option<Box<Grid>>,
     pub grid_placement: Option<Box<GridPlacement>>,
     pub media: Option<Box<Media>>,
@@ -616,6 +619,7 @@ impl Node {
             control: Control::None,
             tab_index: None,
             outline: None,
+            multicol: None,
             grid: None,
             grid_placement: None,
             media: None,

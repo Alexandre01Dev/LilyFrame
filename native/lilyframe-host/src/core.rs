@@ -152,6 +152,31 @@ impl Op {
     }
 }
 
+/// `LF_UI_MULTICOL_*` bits (document ABI 44): a container's fill, a child's span and breaks.
+pub const MULTICOL_FLAGS: u32 = 0b1_1111;
+/// `LF_UI_MULTICOL_MAX_COUNT`.
+pub const MULTICOL_MAX_COUNT: u32 = 65535;
+/// `LF_UI_RULE_OUTSET`, the last rule style.
+pub const RULE_STYLE_LAST: u32 = 9;
+
+impl Multicol {
+    /// What the core takes (lilyframe_ui.h, document ABI 44): a count up to 65535, finite widths from 0 to 1e9, known
+    /// flags and rule styles.
+    pub fn valid(&self) -> bool {
+        let width = |w: f64| w.is_finite() && (0.0..=1e9).contains(&w);
+        self.column_count <= MULTICOL_MAX_COUNT
+            && self.flags & !MULTICOL_FLAGS == 0
+            && width(self.column_width)
+            && width(self.rule_width)
+            && self.rule_style <= RULE_STYLE_LAST
+    }
+
+    /// The extras word for a node's columns (none without them).
+    pub fn extras_of(multicol: Option<&Multicol>) -> u32 {
+        if multicol.is_some_and(|m| *m != Multicol::default()) { EXTRA_MULTICOL } else { 0 }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 #[repr(C)]
 pub struct BatchResult {
