@@ -1,0 +1,447 @@
+//! A page is untrusted data: however deep its elements, its selectors or its rules nest, it is compiled (and restyled,
+//! and written) on a thread of 1 MiB, FrogLight's main thread, in a bounded time, never by overflowing the stack (the
+//! audit of 2026-11-25, E5 and E7: 70 nested `<div>`s, 700 nested `:is(`, 1,500 nested `@media` did). The parser nests
+//! no deeper than Chromium's 512 (`html::MAX_DEPTH`), `build` keeps a small frame a level, `patch` works from a list, and
+//! selectors and rules nest at most 64 deep (`css_parser::MAX_NESTING`). The C# host's UntrustedDepthTests.
+use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
+use std::time::{Duration, Instant};
+
+/// Runs `f` on a thread of 1 MiB of stack (an overflow aborts the test process, which fails it).
+fn on_small_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    std::thread::Builder::new().stack_size(1 << 20).spawn(f).unwrap().join().unwrap()
+}
+
+fn compiled(html: String) -> CompiledPage {
+    compile(&html, CompileOptions { viewport_width: 800.0, viewport_height: 600.0, best_effort: true, states: true, ..CompileOptions::default() })
+}
+
+/// The first element of this tag under the document.
+fn find(dom: &lilyframe_compiler::html::Dom, tag: &str) -> Option<lilyframe_compiler::html::ElementId> {
+    let mut stack = vec![lilyframe_compiler::html::DOCUMENT];
+    while let Some(e) = stack.pop() {
+        if !dom[e].is_text() && dom[e].tag == tag {
+            return Some(e);
+        }
+        stack.extend(dom[e].children.iter().rev());
+    }
+    None
+}
+
+/// The deepest element of the parsed page (html at 1).
+fn parsed_depth(html: &str) -> usize {
+    let dom = lilyframe_compiler::html::parse(html, false);
+    let mut deepest = 0;
+    let mut stack = vec![(lilyframe_compiler::html::DOCUMENT, 0usize)];
+    while let Some((e, d)) = stack.pop() {
+        if !dom[e].is_text() {
+            deepest = deepest.max(d);
+        }
+        stack.extend(dom[e].children.iter().map(|&c| (c, d + 1)));
+    }
+    deepest
+}
+
+#[test]
+fn the_parser_nests_no_deeper_than_chromium() {
+    // Chromium's tree: html 1, body 2, then the divs, the 514th deep at most; those after it beside it.
+    let page = |n: usize| format!("<!DOCTYPE html><body>{}x{}", "<div>".repeat(n), "</div>".repeat(n));
+    assert_eq!(parsed_depth(&page(100)), 102);
+    assert_eq!(parsed_depth(&page(512)), 514);
+    assert_eq!(parsed_depth(&page(513)), 514);
+    assert_eq!(parsed_depth(&page(100_000)), 514);
+    // An implied html and body counted as Chromium has them.
+    assert_eq!(parsed_depth(&format!("{}x", "<div>".repeat(1000))), 514);
+    // The elements past the depth keep their order, beside the deepest one.
+    let dom = lilyframe_compiler::html::parse(&format!("<!DOCTYPE html><body>{}<i>a</i><b>b</b>", "<div>".repeat(600)), false);
+    let (i, b) = (find(&dom, "i").unwrap(), find(&dom, "b").unwrap());
+    assert_eq!(dom[i].parent, dom[b].parent);
+}
+
+#[test]
+fn nested_elements_compile_restyle_and_write_on_a_small_stack() {
+    for (kind, n) in [("div", 100_000), ("span", 20_000), ("table", 5_000), ("list", 5_000), ("math", 2_000), ("svg", 20_000)] {
+        let took = on_small_stack(move || {
+            let (open, close) = match kind {
+                "span" => ("<span>", "</span>"),
+                "table" => ("<table><tr><td>", "</td></tr></table>"),
+                "list" => ("<ul><li>", "</li></ul>"),
+                "math" => ("<mrow>", "</mrow>"),
+                "svg" => ("<g>", "</g>"),
+                _ => ("<div>", "</div>"),
+            };
+            let (before, after) = match kind {
+                "math" => ("<math>", "<mi>x</mi></math>"),
+                "svg" => ("<svg width=\"8\" height=\"8\">", "<rect width=\"8\" height=\"8\"/></svg>"),
+                _ => ("", "x"),
+            };
+            let html = format!(
+                "<!DOCTYPE html><style>@media (max-width: 500px) {{ div, span, td, li {{ padding-left: 1px; display: block }} }}</style><body>{before}{}{after}{}",
+                open.repeat(n),
+                close.repeat(n)
+            );
+            let t = Instant::now();
+            let mut page = compiled(html);
+            page.set_restructures(true);
+            page.resize(400.0, 600.0);
+            let root = page.root.unwrap();
+            assert!(!lilyframe_compiler::record::node_section(&page.tree, root).is_empty());
+            t.elapsed()
+        });
+        assert!(took < Duration::from_secs(120), "{kind} x{n}: {took:?}");
+    }
+}
+
+#[test]
+fn a_tree_deeper_than_the_build_goes_is_compiled_to_its_depth() {
+    // A tree no parser makes (a script's): its elements past 1024 not compiled, and said so.
+    let mut dom = lilyframe_compiler::html::parse("<!DOCTYPE html><body><div id=\"top\"></div>", false);
+    let mut at = find(&dom, "div").unwrap();
+    for _ in 0..5_000 {
+        let child = dom.create(lilyframe_compiler::html::Element::new("div"));
+        dom.add(at, child);
+        at = child;
+    }
+    let said = on_small_stack(move || {
+        let page = lilyframe_compiler::compiler::compile_dom(dom, CompileOptions { viewport_width: 800.0, viewport_height: 600.0, best_effort: true, ..CompileOptions::default() });
+        page.unsupported.iter().any(|u| u.contains("nested deeper than 1024"))
+    });
+    assert!(said);
+}
+
+#[test]
+fn nested_selectors_and_rules_stop_at_their_depth() {
+    let max = lilyframe_compiler::css_parser::MAX_NESTING;
+    let nested = |pseudo: &str, n: usize| format!("{}a{}", format!(":{pseudo}(").repeat(n), ")".repeat(n));
+    let nested_is = move |n: usize| nested("is", n);
+    let took = on_small_stack(move || {
+        let t = Instant::now();
+        // As deep as the bound: read; one more: invalid (:not() forgives nothing); a hundred thousand: at once. A
+        // forgiving :is() drops its argument that nests too deep and matches nothing there.
+        assert!(lilyframe_compiler::selector::parse(&nested("not", max - 1), false).is_ok());
+        assert!(lilyframe_compiler::selector::parse(&nested("not", max + 1), false).is_err());
+        assert!(lilyframe_compiler::selector::parse(&nested("not", 100_000), false).is_err());
+        assert!(lilyframe_compiler::selector::parse(&nested_is(max - 1), false).is_ok());
+        let _ = lilyframe_compiler::selector::parse(&nested_is(100_000), false);
+        // Rules: a block nested past the bound is dropped, those above it kept.
+        let sheet = |n: usize| format!("{}a {{ color: red }}{}", "@media all {".repeat(n), "}".repeat(n));
+        let shallow = lilyframe_compiler::css_parser::parse_stylesheet(&sheet(8));
+        assert_eq!(shallow.rules.len(), 1);
+        let deep = lilyframe_compiler::css_parser::parse_stylesheet(&sheet(100_000));
+        assert_eq!(deep.rules.len(), 1);
+        // CSS nesting too.
+        let nest = |n: usize| format!("a {{ {} color: red {} }}", "& b {".repeat(n), "}".repeat(n));
+        let _ = lilyframe_compiler::css_parser::parse_stylesheet(&nest(100_000));
+        // And a page of them.
+        let page = compiled(format!("<!DOCTYPE html><style>{}{} {{ color: red }}{}</style><body><a>x</a>", "@media all {".repeat(5_000), nested_is(5_000), "}".repeat(5_000)));
+        assert!(page.root.is_some());
+        t.elapsed()
+    });
+    assert!(took < Duration::from_secs(30), "{took:?}");
+}
+
+/// How deep the rule holding `color: red` sits in blocks (None when it was dropped).
+fn red_depth(rules: &[lilyframe_compiler::css_parser::Rule], depth: usize) -> Option<usize> {
+    use lilyframe_compiler::css_parser::Rule;
+    rules.iter().find_map(|rule| match rule {
+        Rule::Style { declarations, .. } if declarations.iter().any(|d| d.property == "color" && d.value.trim() == "red") => Some(depth),
+        Rule::Block { rules, .. } => red_depth(rules, depth + 1),
+        _ => None,
+    })
+}
+
+#[test]
+fn each_bound_holds_just_under_it_and_stops_just_over_it() {
+    let max = lilyframe_compiler::css_parser::MAX_NESTING;
+    on_small_stack(move || {
+        // Selectors: the top selector and 63 nested :not( are 64 levels.
+        let not = |n: usize| format!("{}a{}", ":not(".repeat(n), ")".repeat(n));
+        assert!(lilyframe_compiler::selector::parse(&not(max - 1), false).is_ok());
+        assert!(lilyframe_compiler::selector::parse(&not(max), false).is_err());
+        // Blocks: 63 nested @media keep their rule, 64 drop it (and only it).
+        let media = |n: usize| format!("b {{ color: blue }}{}a {{ color: red }}{}", "@media all {".repeat(n), "}".repeat(n));
+        assert_eq!(red_depth(&lilyframe_compiler::css_parser::parse_stylesheet(&media(max - 1)).rules, 0), Some(max - 1));
+        assert_eq!(red_depth(&lilyframe_compiler::css_parser::parse_stylesheet(&media(max)).rules[1..], 0), None);
+        // CSS nesting: 63 nested rules keep their declarations, 64 drop the deepest.
+        let nest = |n: usize| format!("a {{ {} color: red {} }}", "& b {".repeat(n), "}".repeat(n));
+        let red = |n: usize| {
+            lilyframe_compiler::css_parser::parse_stylesheet(&nest(n)).rules.iter().any(|r| {
+                matches!(r, lilyframe_compiler::css_parser::Rule::Style { declarations, .. } if declarations.iter().any(|d| d.property == "color"))
+            })
+        };
+        assert!(red(max - 1));
+        assert!(!red(max));
+    });
+    // The parser: 511 and 512 nested divs as written, one more beside the deepest.
+    let page = |n: usize| format!("<!DOCTYPE html><body>{}x", "<div>".repeat(n));
+    assert_eq!(parsed_depth(&page(511)), 513);
+    assert_eq!(parsed_depth(&page(512)), 514);
+    assert_eq!(parsed_depth(&page(513)), 514);
+    // The build: an element 1,024 below the root is compiled, one 1,025 below is not.
+    let too_deep = |below_top: usize| {
+        let mut dom = lilyframe_compiler::html::parse("<!DOCTYPE html><body><div></div>", false);
+        let mut at = find(&dom, "div").unwrap();
+        for _ in 0..below_top {
+            let child = dom.create(lilyframe_compiler::html::Element::new("div"));
+            dom.add(at, child);
+            at = child;
+        }
+        on_small_stack(move || {
+            let page = lilyframe_compiler::compiler::compile_dom(dom, CompileOptions { viewport_width: 800.0, viewport_height: 600.0, best_effort: true, ..CompileOptions::default() });
+            page.unsupported.iter().any(|u| u.contains("nested deeper than 1024"))
+        })
+    };
+    // body 1 and the first div 2 below html: 1,022 more make the deepest 1,024.
+    assert!(!too_deep(1_022));
+    assert!(too_deep(1_023));
+}
+
+/// A small generator of the same numbers on every machine (a linear congruential one, Knuth's MMIX constants).
+struct Seeded(u64);
+
+impl Seeded {
+    fn next(&mut self, below: u64) -> u64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (self.0 >> 33) % below
+    }
+}
+
+#[test]
+fn random_nested_markup_compiles_on_a_small_stack() {
+    // Seeded: tags of every kind opened deep, closed at random, some unclosed or misclosed, text and styles between.
+    const OPEN: &[&str] = &[
+        "<div>", "<span>", "<table>", "<tr>", "<td>", "<ul>", "<li>", "<p>", "<b>", "<button>", "<select>", "<option>", "<math>",
+        "<mrow>", "<mfrac>", "<svg>", "<g>", "<figure>", "<figcaption>", "<a href=\"#\">", "<label>", "<details>", "<summary>",
+        "<span style=\"display: table-cell\">", "<div style=\"display: table\">", "<div style=\"display: contents\">",
+    ];
+    const CLOSE: &[&str] = &["</div>", "</span>", "</table>", "</tr>", "</td>", "</ul>", "</li>", "</p>", "</b>", "</math>", "</g>", "</svg>"];
+    for seed in 0..12u64 {
+        let mut random = Seeded(seed);
+        let mut html = String::from("<!DOCTYPE html><style>@media (max-width: 500px) { div, span, td, li { display: block; padding: 1px } }</style><body>");
+        let count = 2_000 + random.next(4_000) as usize;
+        for _ in 0..count {
+            match random.next(10) {
+                0..=5 => html.push_str(OPEN[random.next(OPEN.len() as u64) as usize]),
+                6 => html.push_str(CLOSE[random.next(CLOSE.len() as u64) as usize]),
+                7 => html.push_str(" text "),
+                8 => html.push_str("<img src=\"\" width=\"20\">"),
+                _ => html.push_str(&format!("<i style=\"font-size: {}px\">x</i>", 1 + random.next(40))),
+            }
+        }
+        let took = on_small_stack(move || {
+            let t = Instant::now();
+            let mut page = compiled(html);
+            page.set_restructures(true);
+            page.resize(400.0, 600.0);
+            page.resize(1200.0, 600.0);
+            assert!(page.root.is_some());
+            t.elapsed()
+        });
+        assert!(took < Duration::from_secs(60), "seed {seed}: {took:?}");
+    }
+}
+
+/// The width of `#a`, styled `width: 50px; width: {value}`: 50 px when the value is dropped.
+fn width_of(value: &str) -> lilyframe_compiler::ui::UiLength {
+    let p = compiled(format!(r#"<!DOCTYPE html><body><div id="a" style="width: 50px; width: {value}">x</div>"#));
+    let a = p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("a")).expect("#a");
+    a.style.width
+}
+
+#[test]
+fn nested_math_stops_at_blinks_depth_and_drops_the_declaration() {
+    use lilyframe_compiler::ui::UiLength;
+    // Each case as Edge 158 reads it (Blink's kMaxExpressionDepth, 100): the outer function 1, each level inside one
+    // more; a chain one more for each operation Blink keeps as one.
+    let max = lilyframe_compiler::values::MAX_MATH_DEPTH;
+    assert_eq!(max, 100);
+    on_small_stack(move || {
+        let nest = |open: &str, inner: &str, close: &str, n: usize| format!("{}{inner}{}", open.repeat(n), close.repeat(n));
+        let joined = |term: &str, k: usize| format!("calc({})", vec![term; k].join(" + "));
+        // calc( and 99 parentheses: 100 levels, read; 100 parentheses are not.
+        assert_eq!(width_of(&format!("calc({})", nest("(", "10px", ")", max - 1))), UiLength::Points(10.0));
+        assert_eq!(width_of(&format!("calc({})", nest("(", "10px", ")", max))), UiLength::Points(50.0));
+        // 100 nested calc(), min(), clamp(): read; 101 not.
+        for (open, close) in [("calc(", ")"), ("min(", ")"), ("clamp(1px, ", ", 50px)")] {
+            assert_eq!(width_of(&nest(open, "10px", close, max)), UiLength::Points(10.0), "{open}");
+            assert_eq!(width_of(&nest(open, "10px", close, max + 1)), UiLength::Points(50.0), "{open}");
+        }
+        // calc( then min(: 99 read, 100 not.
+        assert_eq!(width_of(&format!("calc({})", nest("min(", "10px", ")", max - 1))), UiLength::Points(10.0));
+        assert_eq!(width_of(&format!("calc({})", nest("min(", "10px", ")", max))), UiLength::Points(50.0));
+        // A chain of operations Blink keeps: pixels and percentages that cancel (99 terms read, 100 not), percentages
+        // from max() (a comparison of percentages is not simplified), 0px and percentages.
+        let cancelling = |k: usize| format!("calc(1px{}{})", " + 1% - 1%".repeat((k - 1) / 2), if k % 2 == 0 { " + 1%" } else { "" });
+        assert_eq!(width_of(&cancelling(99)), UiLength::Points(1.0));
+        assert_eq!(width_of(&cancelling(100)), UiLength::Points(50.0));
+        assert_eq!(width_of(&joined("max(1%, 2%)", 99)), UiLength::Percent(198.0));
+        assert_eq!(width_of(&joined("max(1%, 2%)", 100)), UiLength::Points(50.0));
+        let zero = |k: usize| format!("calc({})", (0..k).map(|i| if i % 2 == 1 { "1%" } else { "0px" }).collect::<Vec<_>>().join(" + "));
+        assert_eq!(width_of(&zero(99)), UiLength::Percent(49.0));
+        assert_eq!(width_of(&zero(100)), UiLength::Points(50.0));
+        // Chains Blink simplifies have no bound: pixels, percentages, min() of pixels, parentheses, products of numbers.
+        assert_eq!(width_of(&joined("1px", 102)), UiLength::Points(102.0));
+        assert_eq!(width_of(&joined("1%", 101)), UiLength::Percent(101.0));
+        assert_eq!(width_of(&joined("min(1px, 2px)", 101)), UiLength::Points(101.0));
+        assert_eq!(width_of(&joined("(1px)", 101)), UiLength::Points(101.0));
+        assert_eq!(width_of(&format!("calc(1px{})", " * 1".repeat(101))), UiLength::Points(1.0));
+        // Ten thousand and a million levels: dropped, on a stack of 1 MiB.
+        for n in [10_000, 1_000_000] {
+            let t = Instant::now();
+            assert_eq!(width_of(&format!("calc({})", nest("(", "10px", ")", n))), UiLength::Points(50.0), "{n}");
+            assert_eq!(width_of(&nest("calc(", "10px", ")", n)), UiLength::Points(50.0), "{n}");
+            assert!(t.elapsed() < Duration::from_secs(30), "{n}: {:?}", t.elapsed());
+        }
+    });
+}
+
+#[test]
+fn deep_parentheses_in_any_property_compile_on_a_small_stack() {
+    // Every property that reads math or functions, a value 100,000 deep (and a million in margins and widths), on a
+    // thread of 1 MiB: dropped or read, never an overflow (the audit's C1 asks for the other recursive readers too).
+    on_small_stack(|| {
+        let deep = |open: &str, close: &str, n: usize| format!("{}10px{}", open.repeat(n), close.repeat(n));
+        let mut values = Vec::new();
+        for (open, close) in [("calc(", ")"), ("(", ")"), ("min(", ")"), ("max(1px, ", ")"), ("var(--x, ", ")")] {
+            values.push(deep(open, close, 100_000));
+        }
+        let t = Instant::now();
+        for value in &values {
+            for property in [
+                "width", "margin", "padding", "inset", "top", "gap", "flex", "flex-basis", "font-size", "line-height", "letter-spacing",
+                "border-radius", "border-width", "outline-offset", "transform", "translate", "filter", "box-shadow", "text-shadow",
+                "background-position", "background-size", "grid-template-columns", "opacity", "z-index", "color", "background",
+            ] {
+                let wrapped = match property {
+                    "transform" => format!("translate({value})"),
+                    "filter" => format!("blur({value})"),
+                    "color" => format!("rgb({value}, 0, 0)"),
+                    "background" => format!("linear-gradient(red {value}, blue)"),
+                    "grid-template-columns" => format!("repeat(2, minmax({value}, 1fr))"),
+                    _ => value.clone(),
+                };
+                compiled(format!(r#"<!DOCTYPE html><style>#a {{ {property}: {wrapped} }}</style><body><div id="a">x</div>"#));
+            }
+        }
+        // Values that nest themselves: colours of colours, repeat() of repeat(), shadows; conditions of conditions.
+        let n = 100_000;
+        for (property, value) in [
+            ("color", format!("{}red{}", "color-mix(in srgb, ".repeat(n), ", blue)".repeat(n))),
+            ("color", format!("{}red{}", "rgb(from ".repeat(n), " r g b)".repeat(n))),
+            ("color", format!("{}red{}", "light-dark(".repeat(n), ", blue)".repeat(n))),
+            ("background-image", format!("linear-gradient({}red{}, blue)", "color-mix(in srgb, ".repeat(n), ", blue)".repeat(n))),
+            ("grid-template-columns", format!("{}10px{}", "repeat(2, ".repeat(n), ")".repeat(n))),
+            ("filter", format!("{}red{}", "drop-shadow(1px 1px ".repeat(n), ")".repeat(n))),
+            ("transform", format!("{}1px{}", "translate(".repeat(n), ")".repeat(n))),
+        ] {
+            compiled(format!(r#"<!DOCTYPE html><style>#a {{ {property}: {value} }}</style><body><div id="a">x</div>"#));
+        }
+        for rule in ["@media", "@supports", "@container"] {
+            let condition = format!("{}(width > 1px){}", "(".repeat(n), ")".repeat(n));
+            let condition = if rule == "@supports" { condition.replace("width > 1px", "display: flex") } else { condition };
+            compiled(format!(r#"<!DOCTYPE html><style>{rule} {condition} {{ #a {{ color: red }} }} {rule} {}x{} {{ #a {{ color: red }} }}</style><body><div id="a">x</div>"#, "not (".repeat(n), ")".repeat(n)));
+        }
+        for property in ["width", "margin"] {
+            compiled(format!(r#"<!DOCTYPE html><body><div style="{property}: {}">x</div>"#, deep("calc(", ")", 1_000_000)));
+        }
+        assert!(t.elapsed() < Duration::from_secs(120), "{:?}", t.elapsed());
+    });
+}
+
+#[test]
+fn nested_colours_and_conditions_stop_at_their_depth() {
+    use lilyframe_compiler::css_color::{try_parse, MAX_COLOR_DEPTH};
+    use lilyframe_compiler::ui::UiLength;
+    let max = MAX_COLOR_DEPTH;
+    let conditions = lilyframe_compiler::cascade::MAX_CONDITION_DEPTH;
+    assert_eq!((max, conditions), (100, 64));
+    on_small_stack(move || {
+        let named = |s: &str| if s == "red" { Some(0xFF0000FF) } else if s == "blue" { Some(0x0000FFFF) } else { None };
+        let around = |open: &str, inner: &str, close: &str, n: usize| format!("{}{inner}{}", open.repeat(n), close.repeat(n));
+        // A colour inside 99 others is read, inside 100 it is not: color-mix() and the relative syntax's origin.
+        for (open, close) in [("color-mix(in srgb, ", ", blue)"), ("rgb(from ", " r g b)")] {
+            assert!(try_parse(&around(open, "red", close, max - 1), &named).is_some(), "{open}");
+            assert!(try_parse(&around(open, "red", close, max), &named).is_none(), "{open}");
+        }
+        // The deepest a colour can nest its parentheses is read: 99 colours round an rgb() whose channel's math is 100 deep.
+        let deepest = |math: usize| {
+            around("color-mix(in srgb, ", &format!("rgb(calc({}) 0 0)", around("(", "255", ")", math - 1)), ", red)", max - 1)
+        };
+        assert!(try_parse(&deepest(100), &named).is_some());
+        assert!(try_parse(&deepest(101), &named).is_none());
+        // Conditions: 64 parentheses read, 65 not; and a too deep one is false whatever `not` stands before it.
+        let supports = |n: usize| lilyframe_compiler::cascade::supports(&around("(", "display: flex", ")", n));
+        assert!(supports(conditions));
+        assert!(!supports(conditions + 1));
+        assert!(!lilyframe_compiler::cascade::supports(&format!("not {}", around("(", "display: nonsense", ")", conditions + 1))));
+        let media = |query: String| {
+            let p = compiled(format!(r#"<!DOCTYPE html><style>#a {{ width: 50px }} @media {query} {{ #a {{ width: 10px }} }}</style><body><div id="a">x</div>"#));
+            p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("a")).expect("#a").style.width
+        };
+        assert_eq!(media(around("(", "min-width: 1px", ")", conditions)), UiLength::Points(10.0));
+        assert_eq!(media(around("(", "min-width: 1px", ")", conditions + 1)), UiLength::Points(50.0));
+        assert_eq!(media(format!("not all and {}", around("(", "max-width: 1px", ")", conditions + 1))), UiLength::Points(50.0));
+        assert_eq!(media(format!("not all and {}", around("(", "max-width: 1px", ")", conditions))), UiLength::Points(10.0));
+    });
+}
+
+#[test]
+fn the_tree_handed_to_the_core_is_no_deeper_than_it_lays_out() {
+    // The audit of 2026-11-25, D2: the compiled tree goes as deep as the parser (512); the NODE section the core is
+    // handed is flattened to its LF_UI_MAX_DEPTH (read from its header), each node kept in its place and order.
+    use lilyframe_compiler::record::{node_section, read_nodes, CORE_MAX_DEPTH};
+    on_small_stack(|| {
+        for n in [CORE_MAX_DEPTH - 10, CORE_MAX_DEPTH - 2, CORE_MAX_DEPTH, 200, 600, 100_000] {
+            let p = compiled(format!("<!DOCTYPE html><body>{}deep{}<p>after</p>", "<div>".repeat(n), "</div>".repeat(n)));
+            let root = p.root.expect("a root");
+            let order = p.tree.descendants_and_self(root);
+            let nodes = read_nodes(&node_section(&p.tree, root));
+            assert_eq!(nodes.len(), order.len(), "{n}");
+            let (mut depth, mut compiled_depth) = (vec![0usize; nodes.len()], vec![0usize; nodes.len()]);
+            let place: std::collections::HashMap<_, _> = order.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+            for (i, (parent, _)) in nodes.iter().enumerate() {
+                assert!(*parent < i as i32, "{n}: node {i} before its parent");
+                depth[i] = if *parent < 0 { 1 } else { depth[*parent as usize] + 1 };
+                assert!(depth[i] <= CORE_MAX_DEPTH, "{n}: node {i} at depth {}", depth[i]);
+                let own = p.tree[order[i]].parent.and_then(|q| place.get(&q).copied());
+                compiled_depth[i] = own.map_or(1, |q| compiled_depth[q] + 1);
+                // Under the limit, the node's own parent; past it, beside the deepest.
+                if compiled_depth[i] <= CORE_MAX_DEPTH {
+                    assert_eq!(*parent, own.map_or(-1, |q| q as i32), "{n}: node {i}");
+                } else {
+                    assert_eq!(depth[i], CORE_MAX_DEPTH, "{n}: node {i}");
+                }
+            }
+            let deepest = compiled_depth.iter().copied().max().unwrap_or(0);
+            assert_eq!(depth.iter().copied().max().unwrap_or(0), deepest.min(CORE_MAX_DEPTH), "{n}");
+        }
+    });
+}
+
+#[test]
+fn layer_names_stop_at_their_segments_on_a_small_stack() {
+    // The audit of 2026-11-25, N1: each prefix of a layer's name is a layer, registered in a recursion (6 KB of `a.a.….a`
+    // overflowed the stack). Now in a loop, and a name of more than 64 segments (its enclosing layers' counted) drops its
+    // rule, its rules with it.
+    use lilyframe_compiler::cascade::MAX_LAYER_SEGMENTS;
+    use lilyframe_compiler::ui::UiLength;
+    assert_eq!(MAX_LAYER_SEGMENTS, 64);
+    on_small_stack(|| {
+        let name = |n: usize| vec!["a"; n].join(".");
+        let width = |css: String| {
+            let p = compiled(format!(r#"<!DOCTYPE html><style>{css}</style><body><div id="a">x</div>"#));
+            p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("a")).expect("#a").style.width
+        };
+        let ten = UiLength::Points(10.0);
+        assert_eq!(width(format!("@layer {} {{ #a {{ width: 10px }} }}", name(64))), ten);
+        assert_ne!(width(format!("@layer {} {{ #a {{ width: 10px }} }}", name(65))), ten);
+        assert_eq!(width(format!("@layer {} {{ @layer {} {{ #a {{ width: 10px }} }} }}", name(32), name(32))), ten);
+        assert_ne!(width(format!("@layer {} {{ @layer {} {{ #a {{ width: 10px }} }} }}", name(32), name(33))), ten);
+        // Their order kept: the layer named later wins, a statement naming them first orders them.
+        assert_eq!(width(format!("@layer {0}, b; @layer b {{ #a {{ width: 20px }} }} @layer {0} {{ #a {{ width: 10px }} }}", name(64))), UiLength::Points(20.0));
+        assert_eq!(width(format!("@layer b, {0}; @layer {0} {{ #a {{ width: 10px }} }} @layer b {{ #a {{ width: 20px }} }}", name(64))), ten);
+        // A hundred thousand segments, as a block and as a statement: dropped, at once.
+        let t = Instant::now();
+        assert_ne!(width(format!("@layer {}; @layer {} {{ #a {{ width: 10px }} }}", name(100_000), name(100_000))), ten);
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    });
+}

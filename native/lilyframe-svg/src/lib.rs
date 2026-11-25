@@ -162,16 +162,27 @@ struct Element {
     order: Vec<usize>,
 }
 
+impl Drop for Element {
+    /// Its children dropped from a list rather than by recursion (a tree as deep as `MAX_DEPTH`).
+    fn drop(&mut self) {
+        let mut list = std::mem::take(&mut self.children);
+        while let Some(mut child) = list.pop() {
+            list.append(&mut child.children);
+        }
+    }
+}
+
 impl Element {
     fn attr(&self, name: &str) -> Option<&str> {
         self.attributes.get(name).map(String::as_str)
     }
 
-    /// Every element below this one, in document order.
+    /// Every element below this one, in document order (from a stack: a tree as deep as `MAX_DEPTH`).
     fn descendants<'a>(&'a self, out: &mut Vec<&'a Element>) {
-        for c in &self.children {
+        let mut stack: Vec<&'a Element> = self.children.iter().rev().collect();
+        while let Some(c) = stack.pop() {
             out.push(c);
-            c.descendants(out);
+            stack.extend(c.children.iter().rev());
         }
     }
 
@@ -193,6 +204,14 @@ impl Element {
         all.push_str(&self.text[at..]);
     }
 }
+
+/// How deep a document may nest: as libxml2 lets Chromium's XML parser go (XML_PARSE_HUGE, xml_document_parser.cc
+/// @158.0.8127.100), deeper refused whole, as a parse error. Drawing goes less deep (`MAX_DRAWN_DEPTH`).
+pub const MAX_DEPTH: usize = 2048;
+
+/// How deep groups are drawn: what is nested deeper is not drawn (ours: Chromium draws it, on a stack of 8 MiB; 300
+/// nested <g> overflowed a thread of 1 MiB). No SVG of the corpus nests past 12.
+pub const MAX_DRAWN_DEPTH: u32 = 256;
 
 struct Reader<'a> {
     xml: &'a str,
@@ -246,7 +265,69 @@ impl<'a> Reader<'a> {
         Some(())
     }
 
+    /// An element and what it holds, from a stack of the elements open (not by recursion: a document as deep as
+    /// `MAX_DEPTH`, deeper refused).
     fn element(&mut self) -> Option<Element> {
+        let (root, name, closed) = self.start_tag()?;
+        if closed {
+            return Some(root);
+        }
+        let mut open: Vec<(Element, String)> = vec![(root, name)];
+        // Content: text, CDATA, comments, processing instructions, children, then the end tag.
+        loop {
+            if self.at >= self.xml.len() {
+                return None;
+            }
+            if self.starts("</") {
+                self.at += 2;
+                let closing = self.name()?;
+                if closing != open.last()?.1 {
+                    return None;
+                }
+                self.skip_space();
+                self.expect('>')?;
+                let (done, _) = open.pop()?;
+                match open.last_mut() {
+                    None => return Some(done),
+                    Some((parent, _)) => {
+                        parent.order.push(parent.text.len());
+                        parent.children.push(done);
+                    }
+                }
+                continue;
+            }
+            if self.starts("<![CDATA[") {
+                let end = self.at + self.rest().find("]]>")?;
+                let element = &mut open.last_mut()?.0;
+                element.text.push_str(&self.xml[self.at + 9..end]);
+                self.at = end + 3;
+            } else if self.starts("<!--") {
+                self.skip_past("-->")?;
+            } else if self.starts("<?") {
+                self.skip_past("?>")?;
+            } else if self.peek() == Some('<') {
+                if open.len() >= MAX_DEPTH {
+                    return None;
+                }
+                let (child, name, closed) = self.start_tag()?;
+                if closed {
+                    let parent = &mut open.last_mut()?.0;
+                    parent.order.push(parent.text.len());
+                    parent.children.push(child);
+                } else {
+                    open.push((child, name));
+                }
+            } else {
+                let end = self.at + self.rest().find('<')?;
+                let text = decode(&self.xml[self.at..end]);
+                open.last_mut()?.0.text.push_str(&text);
+                self.at = end;
+            }
+        }
+    }
+
+    /// A start tag: the element with its attributes, its name as written, and whether it closed itself (`/>`).
+    fn start_tag(&mut self) -> Option<(Element, String, bool)> {
         self.at += 1; // '<'
         let name = self.name()?;
         let local = match name.find(':') {
@@ -254,17 +335,18 @@ impl<'a> Reader<'a> {
             None => name.clone(),
         };
         let local = svg_case(local, SVG_ELEMENTS);
-        let mut element = Element { name: local, ..Default::default() };
+        let mut element = Element::default();
+        element.name = local;
         loop {
             self.skip_space();
             let c = self.peek()?;
             if self.starts("/>") {
                 self.at += 2;
-                return Some(element);
+                return Some((element, name, true));
             }
             if c == '>' {
                 self.at += 1;
-                break;
+                return Some((element, name, false));
             }
             let attribute = self.name()?;
             self.skip_space();
@@ -279,39 +361,6 @@ impl<'a> Reader<'a> {
             let value = decode(&self.xml[self.at + 1..end]).replace(['\t', '\n', '\r'], " ");
             element.attributes.insert(svg_case(attribute, SVG_ATTRIBUTES), value);
             self.at = end + 1;
-        }
-        // Content: text, CDATA, comments, processing instructions, children, then the end tag.
-        loop {
-            if self.at >= self.xml.len() {
-                return None;
-            }
-            if self.starts("</") {
-                self.at += 2;
-                let closing = self.name()?;
-                if closing != name {
-                    return None;
-                }
-                self.skip_space();
-                self.expect('>')?;
-                return Some(element);
-            }
-            if self.starts("<![CDATA[") {
-                let end = self.at + self.rest().find("]]>")?;
-                element.text.push_str(&self.xml[self.at + 9..end]);
-                self.at = end + 3;
-            } else if self.starts("<!--") {
-                self.skip_past("-->")?;
-            } else if self.starts("<?") {
-                self.skip_past("?>")?;
-            } else if self.peek() == Some('<') {
-                let child = self.element()?;
-                element.order.push(element.text.len());
-                element.children.push(child);
-            } else {
-                let end = self.at + self.rest().find('<')?;
-                element.text.push_str(&decode(&self.xml[self.at..end]));
-                self.at = end;
-            }
         }
     }
 
@@ -910,7 +959,7 @@ pub fn render_in(svg: &str, width: u32, height: u32, viewport_width: f64, viewpo
         }
     }
     let legacy_stroke = root.attr("data-lily-stroke").map(str::trim) == Some("legacy");
-    let context = Context { rules: &rules, ids: &ids, legacy_stroke, nesting: std::cell::Cell::new(0), root: &root, msaa, auto_msaa };
+    let context = Context { rules: &rules, ids: &ids, legacy_stroke, nesting: std::cell::Cell::new(0), drawn_depth: std::cell::Cell::new(0), root: &root, msaa, auto_msaa };
     context.draw(&root, &Paint::initial(), &view, &mut canvas, v2(b[2] as f32, b[3] as f32), 0, None);
     let mut rgba = canvas.rgba;
     bleed(width as usize, height as usize, &mut rgba);
@@ -926,6 +975,8 @@ struct Context<'a> {
     root: &'a Element,
     /// How deep in patterns and masks drawing is (a pattern drawing itself stops).
     nesting: std::cell::Cell<u32>,
+    /// How deep in groups drawing is (`MAX_DRAWN_DEPTH`).
+    drawn_depth: std::cell::Cell<u32>,
     /// data-lily-msaa="4" on the root: every layer drawn with Direct3D's four samples, as the canvas.
     msaa: bool,
     /// Paths that are not convex drawn with four samples (`Canvas::auto_msaa`).
@@ -1110,15 +1161,25 @@ impl Context<'_> {
                 })
             };
             let clip = own.as_ref().or(clip);
+            if self.drawn_depth.get() >= MAX_DRAWN_DEPTH {
+                return;
+            }
+            self.drawn_depth.set(self.drawn_depth.get() + 1);
             for child in &e.children {
                 self.draw(child, &paint, &inner, canvas, inner_viewport, depth, clip);
             }
+            self.drawn_depth.set(self.drawn_depth.get() - 1);
             return;
         }
         if is_container(name) {
+            if self.drawn_depth.get() >= MAX_DRAWN_DEPTH {
+                return;
+            }
+            self.drawn_depth.set(self.drawn_depth.get() + 1);
             for child in &e.children {
                 self.draw(child, &paint, &local, canvas, viewport, depth, clip);
             }
+            self.drawn_depth.set(self.drawn_depth.get() - 1);
             return;
         }
         if name == "text" {

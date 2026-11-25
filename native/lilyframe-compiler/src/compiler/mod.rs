@@ -306,6 +306,8 @@ pub struct Compilation {
     // PseudoElements.
     pub(crate) pseudo_of: HashMap<ElementId, Vec<(String, Cascaded)>>,
     pub(crate) pending_after: Option<(NodeId, Computed, Option<String>)>,
+    /// How deep `build` is in the element tree (`build::MAX_BUILD_DEPTH`).
+    pub(crate) build_depth: usize,
     // States.
     pub(crate) root_element: Option<ElementId>,
     pub(crate) root_parent: Computed,
@@ -391,6 +393,7 @@ impl Compilation {
             tree: Tree::default(),
             pseudo_of: HashMap::new(),
             pending_after: None,
+            build_depth: 0,
             root_element: None,
             root_parent: Computed::initial(),
             node_of: HashMap::new(),
