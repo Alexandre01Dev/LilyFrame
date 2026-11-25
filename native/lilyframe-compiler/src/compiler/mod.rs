@@ -232,10 +232,8 @@ pub fn compile_dom(mut dom: Dom, options: CompileOptions) -> CompiledPage {
     };
     let mut compilation = Compilation::new(options, dom);
     let mut page = compilation.run(root);
-    // What it took of the budget it shares (with its page, or its frames).
-    if let Some((budget, key)) = &compilation.options.math_budget {
-        budget.take(*key, compilation.math_budget_start - compilation.math_assembly_budget);
-    }
+    // What it holds of the budget it shares (with its page, or its frames).
+    compilation.settle_math_budget(false);
     if let Some(seed) = &compilation.options.cascade_seed {
         compilation.cascade.keep_indexes(seed);
     }
@@ -339,10 +337,13 @@ pub struct Compilation {
     /// The width each MathML element's box takes (its border box, when known here), for its under or over operators that
     /// stretch along the inline axis.
     pub(crate) math_widths: HashMap<ElementId, f64>,
-    /// The assembly glyphs the page may still have, and what it had at its start (each restyling pass starts again
-    /// from that: a pass's nodes are dropped once patched).
-    pub(crate) math_assembly_budget: u32,
-    pub(crate) math_budget_start: u32,
+    /// The assembly glyphs the document may hold (its own budget, or what its page and frames leave it, read again at
+    /// each restyling pass), and those it holds, by the element whose layout stretched them, with their sum (security
+    /// audit R1-b: an element built again gives its own back first, those of the elements a pass does not build again
+    /// stay theirs).
+    pub(crate) math_budget_limit: u32,
+    pub(crate) math_glyphs_held: HashMap<ElementId, u32>,
+    pub(crate) math_glyphs_total: u32,
 }
 
 impl Compilation {
@@ -398,8 +399,9 @@ impl Compilation {
             math_built: HashMap::new(),
             math_metrics: HashMap::new(),
             math_widths: HashMap::new(),
-            math_assembly_budget: start,
-            math_budget_start: start,
+            math_budget_limit: start,
+            math_glyphs_held: HashMap::new(),
+            math_glyphs_total: 0,
         }
     }
 

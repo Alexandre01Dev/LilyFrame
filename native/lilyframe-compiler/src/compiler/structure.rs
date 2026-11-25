@@ -288,7 +288,7 @@ impl Compilation {
         set_states(self.page_state);
         let ordered = self.document_order(&restyled);
         self.pass = Some(RestylePass { restyled, ..Default::default() });
-        self.math_assembly_budget = self.math_budget_start;
+        let math_held = self.start_math_pass();
         let arena = self.tree.nodes.len();
         let mut st = Reconcile::default();
         for element in ordered {
@@ -315,6 +315,7 @@ impl Compilation {
         let pass = self.pass.take().unwrap();
         set_states((None, None, None, false));
         if let Some(why) = st.failed {
+            self.restore_math_pass(math_held);
             return Err(why);
         }
         // What is taken out is no element's node any more; what is adopted is its elements' nodes.
@@ -382,6 +383,7 @@ impl Compilation {
             patched = patched.into_iter().filter_map(|n| map[n]).collect();
             remap = Some(map);
         }
+        self.settle_math_budget(true);
         Ok(Restructured { patched, remap, count })
     }
 

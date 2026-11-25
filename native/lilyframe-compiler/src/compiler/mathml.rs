@@ -616,6 +616,46 @@ impl Compilation {
         math_scale(self.math_font_of(parent).as_deref(), parent.math_depth, c.math_depth)
     }
 
+    /// What the document may still take of the assembly glyphs: what it may hold less what its elements hold.
+    fn math_budget_left(&self) -> u32 {
+        self.math_budget_limit.saturating_sub(self.math_glyphs_total)
+    }
+
+    /// An assembly's glyphs, held by the element whose layout stretched it until it is built again.
+    fn hold_assembly_glyphs(&mut self, owner: ElementId, glyphs: u32) {
+        if glyphs > 0 {
+            *self.math_glyphs_held.entry(owner).or_default() += glyphs;
+            self.math_glyphs_total += glyphs;
+        }
+    }
+
+    /// A restyling pass's start (security audit R1-b): what the document may hold is what its page and frames leave it
+    /// now; what its elements hold stays theirs until they are built again. What they held, to put back if it fails.
+    pub(crate) fn start_math_pass(&mut self) -> HashMap<ElementId, u32> {
+        self.math_budget_limit =
+            self.options.math_budget.as_ref().map_or(MAX_PAGE_ASSEMBLY_GLYPHS, |(budget, key)| budget.left(*key));
+        self.math_glyphs_held.clone()
+    }
+
+    /// A pass that failed: its elements hold what they held before it.
+    pub(crate) fn restore_math_pass(&mut self, held: HashMap<ElementId, u32>) {
+        self.math_glyphs_total = held.values().fold(0u32, |sum, g| sum.saturating_add(*g));
+        self.math_glyphs_held = held;
+    }
+
+    /// After a compilation or a pass: the elements no longer in the page (a pass took their boxes out) hold nothing, and
+    /// the budget the document shares is told what it holds.
+    pub(crate) fn settle_math_budget(&mut self, pass: bool) {
+        if pass && self.options.states {
+            let node_of = &self.node_of;
+            self.math_glyphs_held.retain(|e, _| node_of.contains_key(e));
+            self.math_glyphs_total = self.math_glyphs_held.values().fold(0u32, |sum, g| sum.saturating_add(*g));
+        }
+        if let Some((budget, key)) = &self.options.math_budget {
+            budget.take(*key, self.math_glyphs_total);
+        }
+    }
+
     /// The vertical extent a MathML element's box takes, (0, 0) for one not built as a MathML box.
     fn metrics_of_element(&self, element: ElementId) -> (f64, f64) {
         self.math_metrics.get(&element).copied().unwrap_or((0.0, 0.0))
@@ -638,6 +678,10 @@ impl Compilation {
         let font = self.math_font_of(c);
         let display = self.tree[node].style.display;
         let computed = (tag == "mo").then(|| Arc::new(c.clone()));
+        // Built again (a restyling pass), it gives back the assembly glyphs its last layout stretched.
+        if let Some(glyphs) = self.math_glyphs_held.remove(&element) {
+            self.math_glyphs_total -= glyphs;
+        }
         self.math_built.insert(element, MathBuilt { node, font_size: c.font_size, font: font.clone(), display, math: None, computed });
         let k = font.as_ref().map_or(0.0, |f| c.font_size / f.units_per_em as f64);
         let p = |constant: M| -> f32 { font.as_ref().map_or(0.0, |f| (f.get(constant) as f64 * k) as f32) };
@@ -666,8 +710,8 @@ impl Compilation {
             {
                 let codepoint = ops::single_code_point(&text).unwrap();
                 let stretched =
-                    stretch(f, k, codepoint, f.get(M::DisplayOperatorMinHeight) as f64 * k, true, p(M::AxisHeight) as f64, UiMathKind::Token, false, self.math_assembly_budget);
-                self.math_assembly_budget -= stretched.assembly_glyphs;
+                    stretch(f, k, codepoint, f.get(M::DisplayOperatorMinHeight) as f64 * k, true, p(M::AxisHeight) as f64, UiMathKind::Token, false, self.math_budget_left());
+                self.hold_assembly_glyphs(element, stretched.assembly_glyphs);
                 text = stretched.text;
                 large = Some(stretched.token);
                 parts = stretched.parts;
@@ -743,7 +787,7 @@ impl Compilation {
                 self.scripts_math(kind, c, &p, kids[in_flow[0]])
             }
             "munder" | "mover" | "munderover" if count == if tag == "munderover" { 3 } else { 2 } => {
-                self.stretch_inline(&kids, &built, &in_flow);
+                self.stretch_inline(element, &kids, &built, &in_flow);
                 let base = kids[in_flow[0]];
                 let core = self.core_operator_text(base);
                 let kind = match tag.as_str() {
@@ -856,8 +900,8 @@ impl Compilation {
                 sign_width = self.text_width_of(&surd_text, c);
                 if let Some(f) = font.as_deref() {
                     let stretched =
-                        stretch(f, k, 0x221A, (math.get(1) + math.get(0)) as f64 + base_ascent + base_descent, false, 0.0, UiMathKind::Surd, false, self.math_assembly_budget);
-                    self.math_assembly_budget -= stretched.assembly_glyphs;
+                        stretch(f, k, 0x221A, (math.get(1) + math.get(0)) as f64 + base_ascent + base_descent, false, 0.0, UiMathKind::Surd, false, self.math_budget_left());
+                    self.hold_assembly_glyphs(element, stretched.assembly_glyphs);
                     (surd_text, surd, parts) = (stretched.text, stretched.token, stretched.parts);
                     // Unstretched, a radical's sign is as wide as its widest variant; stretched, as its variant (or its
                     // assembly).
@@ -1008,7 +1052,7 @@ impl Compilation {
     /// MathML Core §3.4.2, as Blink lays out under and over scripts: the children that are operators stretchy along the
     /// inline axis stretch to the widest of the others' boxes (their margins left out), or to nothing when all of them
     /// stretch; all are left as they are when a width is not known here. As Blink: third_party/blink/renderer/core/layout/mathml/math_under_over_layout_algorithm.cc @158.0.8127.100.
-    fn stretch_inline(&mut self, kids: &[ElementId], built: &[NodeId], in_flow: &[usize]) {
+    fn stretch_inline(&mut self, owner: ElementId, kids: &[ElementId], built: &[NodeId], in_flow: &[usize]) {
         let stretchy: Vec<(usize, u32, String)> =
             in_flow.iter().filter_map(|&i| self.inline_stretchy(kids, i).map(|(codepoint, text)| (i, codepoint, text))).collect();
         if stretchy.is_empty() {
@@ -1029,8 +1073,8 @@ impl Compilation {
             let core = self.math_built[&mo].clone();
             let Some(font) = core.font.as_deref() else { continue };
             let k = core.font_size / font.units_per_em as f64;
-            let stretched = stretch(font, k, codepoint, target, false, 0.0, UiMathKind::Token, true, self.math_assembly_budget);
-            self.math_assembly_budget -= stretched.assembly_glyphs;
+            let stretched = stretch(font, k, codepoint, target, false, 0.0, UiMathKind::Token, true, self.math_budget_left());
+            self.hold_assembly_glyphs(owner, stretched.assembly_glyphs);
             // Its node when this pass built it (a kept one's node is the page's, which the C# would change in place).
             let node = (core.node == built[index]).then_some(core.node);
             if let Some(node) = node
@@ -1375,8 +1419,8 @@ impl Compilation {
             let k = core.font_size / font.units_per_em as f64;
             let axis = font.get(M::AxisHeight) as f64 * k;
             let half = net_max(ink_ascent - axis, ink_descent + axis);
-            let stretched = stretch(font, k, codepoint, if others.is_empty() { 0.0 } else { 2.0 * half }, true, axis, UiMathKind::Token, false, self.math_assembly_budget);
-            self.math_assembly_budget -= stretched.assembly_glyphs;
+            let stretched = stretch(font, k, codepoint, if others.is_empty() { 0.0 } else { 2.0 * half }, true, axis, UiMathKind::Token, false, self.math_budget_left());
+            self.hold_assembly_glyphs(row, stretched.assembly_glyphs);
             let (glyph, mut token) = (stretched.text, stretched.token);
             token.set(4, (font.preferred_width(font.glyph(codepoint)) as f64 * k) as f32);
             // Its node when this pass built it (a kept one's node is the page's, which the C# would change in place).

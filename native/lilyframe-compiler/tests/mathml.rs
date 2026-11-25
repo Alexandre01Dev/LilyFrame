@@ -557,3 +557,105 @@ fn documents_sharing_a_budget_share_its_glyphs_and_take_their_share_anew_when_co
     assert_eq!(budget.left(b), 16384);
 }
 
+
+/// Blocks of four fences, each stretched to an assembly of 1 024 glyphs (4 096 a block), hidden by their class.
+fn formula_blocks(count: usize, class: &str, style: &str) -> String {
+    let block = format!("<math><mrow><mspace height=\"20000px\" width=\"1px\"></mspace>{}</mrow></math>", "<mo>(</mo>".repeat(4));
+    let blocks: String = (0..count).map(|i| format!("<div id=\"b{i}\" class=\"{class}\">{block}</div>")).collect();
+    format!("<!DOCTYPE html><html><head><style>.hide {{ display: none }} {style}</style></head><body style=\"font-size: 22px\">{blocks}</body></html>")
+}
+
+/// The assembly parts in the page's tree (those a pass built and did not keep are not).
+fn parts_in_tree(page: &CompiledPage) -> usize {
+    page.tree.descendants_and_self(page.root.unwrap()).into_iter().filter(|&n| page.tree[n].name.as_deref() == Some("#part")).count()
+}
+
+/// Compiled with its states and kept, sharing `budget` under `key`.
+fn sharing(budget: &Rc<lilyframe_compiler::compiler::MathBudget>, key: u64) -> CompileOptions {
+    CompileOptions { states: true, keep_compilation: true, math_budget: Some((budget.clone(), key)), ..with_math_font() }
+}
+
+/// Each hidden block shown in turn (its class taken away, the page compiled in place); what another document of the
+/// page may then take, after each.
+fn reveal_one_by_one(page: &mut CompiledPage, count: usize, left: impl Fn() -> u32, others: usize) -> Vec<u32> {
+    let mut lefts = vec![left()];
+    for i in 0..count {
+        let block = page.dom.find_by_id(lilyframe_compiler::html::DOCUMENT, &format!("b{i}")).unwrap();
+        page.restyle_attributes(&[(block, "class".into(), None)]).expect("compiled in place");
+        assert!(others + parts_in_tree(page) <= 16384, "block {i}: {} parts", others + parts_in_tree(page));
+        lefts.push(left());
+    }
+    lefts
+}
+
+#[test]
+fn hidden_formulas_shown_one_by_one_hold_no_more_than_the_page_s_budget() {
+    // Security audit R1-b: each restyling pass started again from the whole budget and told the page nothing, so six
+    // blocks shown one after the other held 6 × 4 096 glyphs. Now each pass takes what the elements it does not build
+    // again leave, and the page's budget is told what the document holds after it.
+    use lilyframe_compiler::compiler::MathBudget;
+    if !has_math_font() {
+        return;
+    }
+    let budget = MathBudget::new();
+    let key = budget.key();
+    let mut page = compile(&formula_blocks(6, "hide", ""), sharing(&budget, key));
+    let other = budget.key();
+    let lefts = reveal_one_by_one(&mut page, 6, || budget.left(other), 0);
+    assert_eq!(lefts, [16384, 12288, 8192, 4096, 0, 0, 0]);
+    assert_eq!(parts_in_tree(&page), 4 * 4 * 1023);
+}
+
+#[test]
+fn hidden_formulas_shown_one_by_one_in_a_frame_share_its_page_s_budget() {
+    // The same in a frame: what its page holds stays the page's, what the frame shows takes what the page leaves.
+    use lilyframe_compiler::compiler::MathBudget;
+    if !has_math_font() {
+        return;
+    }
+    let budget = MathBudget::new();
+    let (page_key, frame_key) = (budget.key(), budget.key());
+    let page = compile(&formula_blocks(1, "", ""), sharing(&budget, page_key));
+    assert_eq!(parts_in_tree(&page), 4 * 1023);
+    let mut frame = compile(&formula_blocks(6, "hide", ""), sharing(&budget, frame_key));
+    let lefts = reveal_one_by_one(&mut frame, 6, || budget.left(page_key), parts_in_tree(&page));
+    // What the page may take: all but what the frame holds (three blocks, all the page leaves it).
+    assert_eq!(lefts, [16384, 12288, 8192, 4096, 4096, 4096, 4096]);
+    assert_eq!(budget.left(frame_key), 12288);
+    // The frame gone, its share back to the page.
+    budget.release(frame_key);
+    assert_eq!(budget.left(page_key), 16384);
+}
+
+#[test]
+fn a_hover_that_restructures_formulas_neither_exceeds_the_page_s_budget_nor_wears_it_out() {
+    // A block hovered gets a ::before (its boxes built again and put in the tree) and its formula another colour: built
+    // again, it takes what the other blocks leave. Under the budget, not more; hovered again and again, not less.
+    use lilyframe_compiler::compiler::MathBudget;
+    if !has_math_font() {
+        return;
+    }
+    let budget = MathBudget::new();
+    let key = budget.key();
+    let style = "div:hover::before { content: \"*\" } div:hover math { color: red }";
+    let mut page = compile(&formula_blocks(6, "", style), sharing(&budget, key));
+    page.set_restructures(true);
+    let held = 4 * 4 * 1023;
+    assert_eq!(parts_in_tree(&page), held, "four blocks stretched, the page's budget all taken");
+    let block = |page: &CompiledPage, i: usize| {
+        page.tree.descendants_and_self(page.root.unwrap()).into_iter().find(|&n| page.tree[n].name.as_deref() == Some(&format!("b{i}"))).unwrap()
+    };
+    let restructured = page.restructured();
+    for round in 0..3 {
+        for i in [5, 0, 4, 1, 3, 2] {
+            let n = block(&page, i);
+            page.apply_states(Some(n), None, None, false);
+            assert_eq!(parts_in_tree(&page), held, "round {round}, block {i} hovered");
+            assert_eq!(budget.left(budget.key()), 0);
+        }
+    }
+    assert!(page.restructured() > restructured, "the hovers restructured");
+    page.apply_states(None, None, None, false);
+    assert_eq!(parts_in_tree(&page), held);
+    assert_eq!(16384 - budget.left(budget.key()), 16384);
+}

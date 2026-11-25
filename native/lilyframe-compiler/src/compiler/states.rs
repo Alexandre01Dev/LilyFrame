@@ -250,7 +250,7 @@ impl Compilation {
         set_states(self.page_state);
         let ordered = self.document_order(&restyled);
         self.pass = Some(RestylePass { restyled, ..Default::default() });
-        self.math_assembly_budget = self.math_budget_start;
+        self.start_math_pass();
         // The nodes built for the pass go after the page's, and are dropped once it is patched.
         let arena = self.tree.nodes.len();
         let mut count = 0;
@@ -287,6 +287,7 @@ impl Compilation {
         if !adopted {
             self.tree.nodes.truncate(arena);
         }
+        self.settle_math_budget(true);
         count
     }
 
