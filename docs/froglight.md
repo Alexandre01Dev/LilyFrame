@@ -394,8 +394,9 @@ As the C# host since 4e8b440d, e9973449, 421d29ed, 1a33e6d0, 0693f6fb, f8936d9f 
   larger than its corners need, laid in nine slices whose middle stretches; without a blur, the moved rectangle. An
   inset shadow (over the background and images, under the border) is the padding box less a hole (moved by the offsets,
   shrunk by the spread), blurred, cut to the padding box's rounded shape. Unlike the C# host, an outer shadow is left
-  out of its box where the box's background does not cover it (transparent, translucent, clipped to its padding), as
-  Chromium clips it out of the border box: its slices cut around the box (`shadow::around`; a rounded corner's square
+  out of its border box when the box's background colour is not opaque (transparent, translucent), as Blink decides it
+  (by the colour alone: an opaque background clipped to its padding keeps the shadow under a translucent border, as Edge
+  158 draws Bootstrap's menus): its slices cut around the box (`shadow::around`; a rounded corner's square
   kept, a few pixels inside its curve). A box with shadows is culled 256 px out of the window, as the C# host's.
 - **mask-image** (the C# host's 188d523e, bundle prop MASK 41): a node with a mask (not a control, not text-clipped) is
   drawn in a mask layer: its mask's picture in white, its alpha the coverage (the image store's `|mask` keys: a raster,
