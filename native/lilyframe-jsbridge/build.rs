@@ -18,11 +18,12 @@ fn main() {
     if bellard && v8 {
         panic!("the features bellard and v8 each choose the engine: take one");
     }
+    let mut build = cc::Build::new();
+    fingerprint(&build, bellard, v8);
     if v8 {
         return;
     }
     let target = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
-    let mut build = cc::Build::new();
     if bellard {
         if build.get_compiler().is_like_msvc() {
             panic!("Bellard's QuickJS needs GCC or clang: on Windows, build for x86_64-pc-windows-gnu");
@@ -65,4 +66,66 @@ fn main() {
         // Bellard's QuickJS takes its threads (Atomics.wait) from winpthreads.
         println!("cargo:rustc-link-lib=pthread");
     }
+}
+
+/// LFJS_BUILD_FINGERPRINT, which the code cache seals its files for (src/code_cache.rs): FNV-1a over the engine's
+/// sources as compiled here (QuickJS's and lilyjs.c, dombind.c: what decides the bytecode's layout) and how they are
+/// compiled (the target, the profile, the features, the C compiler and its version, CFLAGS, rustc's version). Another
+/// build that may read bytecode otherwise does not read this one's cache files.
+fn fingerprint(build: &cc::Build, bellard: bool, v8: bool) {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut feed = |bytes: &[u8]| {
+        for &b in bytes.iter().chain(b"\0") {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    // (build.rs itself: its defines and flags make the bytecode as much as the sources do.)
+    let mut files = vec!["build.rs", "src/lilyjs.c", "src/lilyjs.h", "src/dombind.c"];
+    if bellard {
+        files.extend(["vendor/quickjs-bellard/quickjs.c", "vendor/quickjs-bellard/quickjs.h", "vendor/quickjs-bellard/VERSION"]);
+    } else if !v8 {
+        files.extend(["vendor/quickjs-ng/quickjs-amalgam.c", "vendor/quickjs-ng/quickjs.h"]);
+    }
+    if !v8 {
+        for f in files {
+            feed(f.as_bytes());
+            feed(&std::fs::read(f).unwrap_or_default());
+        }
+    }
+    // What cc reads besides CFLAGS and CC: their forms for this target (CFLAGS_<target>, with dashes or underscores)
+    // and for target or host builds.
+    let target = std::env::var("TARGET").unwrap_or_default();
+    let mut variables: Vec<String> = ["TARGET", "PROFILE", "OPT_LEVEL", "CFLAGS", "CC", "TARGET_CFLAGS", "TARGET_CC", "CARGO_CFG_TARGET_FEATURE"]
+        .iter()
+        .map(|v| v.to_string())
+        .collect();
+    for base in ["CFLAGS", "CC"] {
+        variables.push(format!("{base}_{target}"));
+        variables.push(format!("{base}_{}", target.replace('-', "_")));
+    }
+    for v in &variables {
+        println!("cargo:rerun-if-env-changed={v}");
+        feed(v.as_bytes());
+        feed(std::env::var(v).unwrap_or_default().as_bytes());
+    }
+    let mut features: Vec<String> = std::env::vars().map(|(k, _)| k).filter(|k| k.starts_with("CARGO_FEATURE_")).collect();
+    features.sort();
+    feed(features.join(",").as_bytes());
+    let version = |program: &std::ffi::OsStr, arg: Option<&str>, env: &[(std::ffi::OsString, std::ffi::OsString)]| {
+        let mut c = std::process::Command::new(program);
+        c.envs(env.iter().map(|(k, v)| (k, v)));
+        if let Some(a) = arg {
+            c.arg(a);
+        }
+        c.output().map(|o| [o.stdout, o.stderr].concat()).unwrap_or_default().split(|&b| b == b'\n').next().map(<[u8]>::to_vec).unwrap_or_default()
+    };
+    if !v8 {
+        let compiler = build.get_compiler();
+        feed(compiler.path().as_os_str().to_string_lossy().as_bytes());
+        // (cl prints its version when given nothing; gcc and clang with --version.)
+        feed(&version(compiler.path().as_os_str(), if compiler.is_like_msvc() { None } else { Some("--version") }, compiler.env()));
+    }
+    feed(&version(&std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()), Some("-V"), &[]));
+    println!("cargo:rustc-env=LFJS_BUILD_FINGERPRINT={h:016x}");
 }
