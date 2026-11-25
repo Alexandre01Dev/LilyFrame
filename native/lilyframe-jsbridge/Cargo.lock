@@ -327,6 +327,7 @@ name = "lilyframe_jsbridge"
 version = "0.1.0"
 dependencies = [
  "cc",
+ "libc",
  "v8",
 ]
 

@@ -841,6 +841,33 @@ fn a_bundles_abi_41_and_43_fields_are_taken_and_out_of_domain_ones_refused_witho
         assert!(frame(&bad).is_err(), "refused: paint {paint:#x}, text {text:#x}");
         std::fs::remove_file(bad).ok();
     }
+
+#[test]
+fn frames_share_their_page_s_mathml_assembly_glyphs() {
+    // Security audit R1: each iframe compiled with a budget of its own let a page of small frames have tens of gigabytes
+    // of nodes; they now share the page's, through the path FrogLight opens them by.
+    use lilyframe_compiler::compiler::MathBudget;
+    if !std::path::Path::new("C:/Windows/Fonts/cambria.ttc").exists() {
+        return;
+    }
+    let srcdoc = format!(
+        "<!DOCTYPE html><html><body><math><mrow><mspace height=\"10000000px\" width=\"1px\"></mspace>{}</mrow></math></body></html>",
+        "<mo>(</mo>".repeat(150)
+    );
+    let budget = MathBudget::new();
+    let root = std::env::temp_dir().to_string_lossy().into_owned();
+    let mut taken = Vec::new();
+    for _ in 0..3 {
+        let key = budget.key();
+        let mut live = lilyframe_host::live::LiveSite::open_frame(&root, &root, Some(&srcdoc), None, false, 400.0, 300.0, Some((budget.clone(), key)))
+            .expect("a frame")
+            .expect("its page");
+        live.compile().expect("compiled");
+        taken.push(16384 - budget.left(budget.key()));
+    }
+    // The first frame takes most of the budget, the next ones what it leaves: never more than the page's in all.
+    assert!(taken[0] > 1000, "{taken:?}");
+    assert_eq!(taken[2], 16384, "{taken:?}");
 }
 
 /// A bundle's MULTICOL record (document ABI 44) is the box's columns as the core takes them; one out of the core's
