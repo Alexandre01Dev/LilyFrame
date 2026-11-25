@@ -66,16 +66,32 @@
   // (the user's scrolling the host reports, or a script's), once however many times it moved; the document's event
   // bubbles (to the window: window.onscroll, body onscroll), an element's does not. Before the animation frame
   // callbacks, as Chromium dispatches them; the observers (IntersectionObserver) look again after.
+  // Then scrollend (CSSOM View), bubbling as scroll does, once the target is at rest, as Edge 158 sends it: a script's
+  // scroll (always instant here) ends at the same frame, right after its scroll event; what the host scrolled (the
+  // user's wheel, keys, bar, which the host may ease over several frames) ends at the first frame it has not moved since.
   const pendingScrolls = new Set();
-  function scrolled(target) {
+  const scriptScrolls = new Set();
+  const hostScrolling = new Set();
+  function scrolled(target, byScript = false) {
     pendingScrolls.add(target);
+    if (byScript) scriptScrolls.add(target);
+    else scriptScrolls.delete(target);
     queueRenderingStep();
   }
   function runScrollSteps() {
-    if (!pendingScrolls.size) return;
+    if (!pendingScrolls.size && !hostScrolling.size) return;
     const targets = [...pendingScrolls];
     pendingScrolls.clear();
-    for (const t of targets) runTask(() => fireEvent(t, new Event('scroll', { bubbles: t === documentObject })));
+    const ended = [];
+    for (const t of hostScrolling) if (!targets.includes(t)) { hostScrolling.delete(t); ended.push(t); }
+    for (const t of targets) {
+      runTask(() => fireEvent(t, new Event('scroll', { bubbles: t === documentObject })));
+      if (scriptScrolls.delete(t)) { hostScrolling.delete(t); ended.push(t); }
+      else hostScrolling.add(t);
+    }
+    for (const t of ended) runTask(() => fireEvent(t, new Event('scrollend', { bubbles: t === documentObject })));
+    // A frame more, to see whether what the host moves has come to rest.
+    if (hostScrolling.size) queueRenderingStep();
   }
   // Iframes' realms and workers' scopes (their host entries): their event loops run on this one's clock, after its own
   // tasks. (A worker's are called with strings and their answers read as strings: nothing of this realm passes to it.)
