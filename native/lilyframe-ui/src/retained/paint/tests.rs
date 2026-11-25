@@ -13858,8 +13858,8 @@ fn spanners_are_in_flow_block_children_only() {
 /// The layout's era and the rows: the painter reads a container's rows from the era its layout identity is of. The
 /// probed rows in a container 300 then 240 wide, 200 times, each followed by a batch refused at placement after its
 /// layout ran (a box past the coordinate limit; eras end as the workspace's pools outgrow their base, also in a
-/// refused batch's layout, which leaves the committed identities of the era before: `PreviousEra`): every paint draws
-/// the committed layout's rules. Without the era before, its rules ran across the spanner.
+/// refused batch's layout, which leaves the committed identities of the era before: `PreviousEra`, tested on its own
+/// by `the_era_before_s_painter_tables_are_read_by_its_identities`): every paint draws the committed layout's rules.
 #[test]
 fn column_rows_are_read_from_the_committed_layouts_era_only() {
     let mut root = sized(1000.0, 600.0);
@@ -13877,7 +13877,6 @@ fn column_rows_are_read_from_the_committed_layouts_era_only() {
     let narrow = rules_of(&page, ids[1]);
     assert_ne!(narrow, PROBED_RULES);
     let first_era = page.engine.era();
-    let mut refused_eras = 0;
     for round in 0..200 {
         let (width, rules) = if round % 2 == 0 { (300.0, PROBED_RULES.to_vec()) } else { (240.0, narrow.clone()) };
         apply(&mut page, &[patch(ids[1], fields::WIDTH, style_at(width))], "");
@@ -13885,7 +13884,6 @@ fn column_rows_are_read_from_the_committed_layouts_era_only() {
         let mut far = flow_block(20.0, false);
         far.layout.position = crate::flex::Position::Relative;
         far.layout.inset.left = Length::Points(2e9);
-        let era = page.engine.era();
         let revision = page.document_revision();
         let other = if round % 2 == 0 { 240.0 } else { 300.0 };
         let refused = page.apply_batch_text(
@@ -13895,10 +13893,7 @@ fn column_rows_are_read_from_the_committed_layouts_era_only() {
             Some(&mut Host),
         );
         assert!(refused.is_err());
-        refused_eras += usize::from(page.engine.era() != era);
         assert_eq!(rules_of(&page, ids[1]), rules, "round {round}, refused");
     }
     assert!(page.engine.era() > first_era);
-    // Refused batches whose layout ended an era: their committed rows are read from the era before.
-    assert!(refused_eras > 0);
 }

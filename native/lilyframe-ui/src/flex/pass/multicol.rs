@@ -1216,6 +1216,33 @@ pub(crate) struct ColumnRows {
 mod tests {
     use super::*;
 
+    /// The painter's tables of the era before (`PreviousEra`): when an era ends, what the painter reads by the
+    /// identities of the era before stays readable by them, never by this era's, and goes when the next era ends. A
+    /// batch refused after its layout ended an era leaves the committed boxes with identities of the era before.
+    #[test]
+    fn the_era_before_s_painter_tables_are_read_by_its_identities() {
+        let mut ws = Workspace::default();
+        ws.column_rows.push(ColumnRows { children: 4, child_count: 2, start: 0, count: 1 });
+        ws.row_boxes.push([0.0, 40.0, 3.0]);
+        ws.column_lines.push(ColumnLines { children: 7, frame: [0.0, 0.0, 92.0, 20.0], start: 0, count: 1 });
+        ws.column_shifts.push(LineShift { from: 2, dx: 104.0, dy: -40.0 });
+        let rows: &[[f64; 3]] = &[[0.0, 40.0, 3.0]];
+        let era = ws.era();
+        for (when, at) in [("this era", era), ("the era before", era)] {
+            assert_eq!(ws.column_rows(at, 4, 2), Some(rows), "{when}");
+            assert_eq!(ws.column_rows(at, 4, 0), None, "{when}: an empty record");
+            assert_eq!(ws.column_lines(at, 7).map(|(_, shifts)| shifts.len()), Some(1), "{when}");
+            if when == "this era" {
+                ws.clear();
+                assert_ne!(ws.era(), era);
+            }
+        }
+        assert_eq!(ws.column_rows(ws.era(), 4, 2), None, "the new era's");
+        ws.clear();
+        assert_eq!(ws.column_rows(era, 4, 2), None, "two eras before");
+        assert_eq!(ws.column_lines(era, 7), None, "two eras before");
+    }
+
     fn item(top: f64, height: f64) -> ColumnItem {
         ColumnItem { top, height, margin_after: 0.0, flags: 0, sliceable: false, group: NONE, line: 0, lines: 0, tail: false }
     }
