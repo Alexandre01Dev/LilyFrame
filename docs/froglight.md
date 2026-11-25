@@ -74,6 +74,11 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
   muted (Chromium's policy without the user's gesture); one whose address changes, whose node goes or that gives
   nothing in the time waited is let go, its texture given back. COM's multithreaded apartment is a thread of its own:
   the window's thread enters none.
+- **Network**: by default the page's scripts reach only its own site. The project's `froglet.fletproj` grants more with
+  `capability net <origin>…` lines (the bridge's capabilities: `native/lilyframe-jsbridge/src/caps.rs`), and
+  `--net` over it: `--net https://marketplace.visualstudio.com,https://*.vsassets.io` (those origins), `--net *` (every
+  origin but the local network), `--net off` (none, whatever the manifest says). `fetch`, `XMLHttpRequest` and
+  `WebSocket` then go over the system's HTTP stack, in the bridge (no code in FrogLight).
 - **Images**: `--images displayed` uploads a raster no larger than it is drawn (box-filtered down): far less texture
   memory for photos shown smaller than they are, pixels that differ slightly from the GPU's own minification (off by
   default).

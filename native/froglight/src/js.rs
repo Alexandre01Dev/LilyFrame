@@ -21,9 +21,19 @@ struct Api {
     load_bytecode: unsafe extern "C" fn(*mut c_void, *const u8, usize) -> i32,
     /// `lfjs_load_bytecode_file`, in bridges since the lazy function bodies (optional).
     load_bytecode_file: Option<unsafe extern "C" fn(*mut c_void, *const c_char) -> i32>,
+    /// `lfjs_set_capabilities`, in bridges since the capabilities (optional: an older bridge grants nothing anyway).
+    set_capabilities: Option<unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> i32>,
 }
 
 static API: OnceLock<Option<Api>> = OnceLock::new();
+
+/// What every world is granted beyond the DOM (the bridge's capabilities: JSON or manifest lines), set once by main.
+static CAPABILITIES: OnceLock<String> = OnceLock::new();
+
+/// The capabilities the worlds are created with (main: the project's manifest and --net).
+pub fn set_capabilities(text: String) {
+    let _ = CAPABILITIES.set(text);
+}
 
 const LFJS_DOM: u32 = 1;
 
@@ -178,6 +188,8 @@ fn load() -> Option<Api> {
             // optional: the bridges before the lazy function bodies do not have it
             load_bytecode_file: sym(b"lfjs_load_bytecode_file\0")
                 .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char) -> i32>(p)),
+            set_capabilities: sym(b"lfjs_set_capabilities\0")
+                .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> i32>(p)),
         };
         eprintln!("scripts: the JS bridge from {}", path.display());
         (((api.abi_version)()) == 1).then_some(api)
@@ -212,6 +224,8 @@ fn load() -> Option<Api> {
             load_bytecode: f!("lfjs_load_bytecode"),
             load_bytecode_file: sym(b"lfjs_load_bytecode_file\0")
                 .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char) -> i32>(p)),
+            set_capabilities: sym(b"lfjs_set_capabilities\0")
+                .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> i32>(p)),
         };
         eprintln!("scripts: the JS bridge from {}", path.display());
         (((api.abi_version)()) == 1).then_some(api)
@@ -270,6 +284,14 @@ impl JsBridge {
         let js = unsafe { (api.new)(Some(host), std::ptr::null_mut(), 64 << 20, 0, LFJS_DOM) };
         if js.is_null() {
             return None;
+        }
+        // Declared before the page loads (the bridge seals them once the page reads them).
+        if let (Some(set), Some(text)) = (api.set_capabilities, CAPABILITIES.get())
+            && !text.trim().is_empty()
+            // SAFETY: a live world; the text lives through the call.
+            && unsafe { set(js, text.as_ptr().cast(), text.len()) } != 0
+        {
+            eprintln!("scripts: the JS bridge refused the capabilities (the project's capability lines, --net)");
         }
         unsafe { (api.set_budget)(js, 5000) };
         Some(JsBridge { js })

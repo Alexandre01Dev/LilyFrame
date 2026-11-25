@@ -61,6 +61,8 @@
     if (!previous) return;
     frameWindowOf.delete(previous.doc);
     (shared.deadDocs || (shared.deadDocs = new Set())).add(previous.doc);
+    // Its realm's requests and sockets end, and what they left waiting goes (076-net.js): nobody reads it any more.
+    if (previous.realm && typeof previous.realm.__lily_net_close === 'function') previous.realm.__lily_net_close();
     if (previous.realm) {
       childRealms.delete(previous.realm);
       const hooks = shared.realmHooks.get(previous.realm.Object.prototype);

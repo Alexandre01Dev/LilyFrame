@@ -572,6 +572,46 @@ fn keyframes_added_alone_restyle_the_elements_animated_with_them() {
 }
 
 #[test]
+fn hovers_after_a_style_sheet_changed_match_the_state_rules_kept_and_those_added() {
+    // A page hovered (its elements' state rules found), then a sheet put before its others (the state index renumbered)
+    // with hover rules of its own: the next hovers restyle as the same page compiled with that sheet does.
+    let body = "<p id=p class=x>hover me</p><div id=d class=k>under <em>em</em></div><ul class=list><li id=li>a</li></ul>";
+    let mut page = page_of(body);
+    let hover = |page: &mut CompiledPage, name: Option<&str>| {
+        let n = name.map(|name| {
+            let e = id(&page.dom, name);
+            page.element_nodes().expect("a page kept for its states")[&e]
+        });
+        page.apply_states(n, None, None, false);
+    };
+    for name in ["p", "d", "li"] {
+        hover(&mut page, Some(name));
+    }
+    hover(&mut page, None);
+    let head = page.dom.find(DOCUMENT, "head").unwrap();
+    let style = element(&mut page.dom, "style", &[], None);
+    page.dom[style].text = Some(".x:hover { letter-spacing: 3px } .k:hover em { color: teal } li:hover { padding: 2px }".into());
+    let first = page.dom[head].children[0];
+    page.dom.insert_before(head, style, Some(first));
+    page.restructure(&DomChanges { sheets: true, parents: [head].into_iter().collect(), ..Default::default() }).unwrap();
+    let mut fresh = compile_dom(page.dom.clone(), options());
+    for name in [Some("p"), Some("d"), Some("li"), None, Some("p")] {
+        hover(&mut page, name);
+        hover(&mut fresh, name);
+        assert!(records(&page) == records(&fresh), "hovering {name:?} after the sheet");
+    }
+    // And the sheet taken out again: the hover rules it had go with it.
+    page.dom.detach(style);
+    page.restructure(&DomChanges { sheets: true, parents: [head].into_iter().collect(), ..Default::default() }).unwrap();
+    let mut fresh = compile_dom(page.dom.clone(), options());
+    for name in [Some("p"), Some("d"), None] {
+        hover(&mut page, name);
+        hover(&mut fresh, name);
+        assert!(records(&page) == records(&fresh), "hovering {name:?} once the sheet is gone");
+    }
+}
+
+#[test]
 fn several_changes_in_one_batch() {
     same("<ul id=u class=list><li>a</li><li id=b>b</li></ul><div id=d>d</div><p id=p>p</p>", |dom| {
         let (u, b, d, p) = (id(dom, "u"), id(dom, "b"), id(dom, "d"), id(dom, "p"));
