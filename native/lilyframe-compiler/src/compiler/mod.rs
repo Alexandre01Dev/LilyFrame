@@ -327,6 +327,9 @@ pub struct Compilation {
     pub(crate) math_built: HashMap<ElementId, mathml::MathBuilt>,
     /// The vertical extent each MathML element's box takes (its ascent and descent), for its parent's stretchy operators.
     pub(crate) math_metrics: HashMap<ElementId, (f64, f64)>,
+    /// The width each MathML element's box takes (its border box, when known here), for its under or over operators that
+    /// stretch along the inline axis.
+    pub(crate) math_widths: HashMap<ElementId, f64>,
 }
 
 impl Compilation {
@@ -379,6 +382,7 @@ impl Compilation {
             custom_layers: HashMap::new(),
             math_built: HashMap::new(),
             math_metrics: HashMap::new(),
+            math_widths: HashMap::new(),
         }
     }
 

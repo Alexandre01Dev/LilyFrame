@@ -41,6 +41,18 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyMathFont.cs` (OpenType MATH) | `math_font.rs` | ported |
 | `LilyMathOperators.cs`, `.Data.cs` | `math_operators.rs`, `math_operators_data.rs` (generated from the same measurements, `gen-operators.js`) | ported |
 
+## Checked (at 47b5b4a2: MathML stretching along the inline axis)
+
+- munder, mover and munderover stretch their inline-stretchy operator children as Blink does (lf-lily-mathml
+  47b5b4a2): `math_operators::inline_axis` and `inline_stretchy` (Blink's inline-axis list and its dictionary's
+  categories A and I, the form from the element siblings with Blink's fallback), `stretch_inline` and `inline_stretchy`
+  (`StretchInline`, `InlineStretchyChild`); a base stretched along the inline axis gets the StretchStack constants as
+  limits. The widths a stretch reaches are the core's, at compile time (`math_widths`: `text_width_of`,
+  `width_of_math`, `box_extra`; the C# `mathWidths`, `TextWidthOf`, `WidthOfMath`, `BoxExtra`), the row's widths added
+  from 0 as LINQ does (Rust's float sum starts at -0). Tests: `tests/mathml.rs` (an arrow over a row, stretchy="false",
+  a stretch stack, with texts measured half an em a character), `math_operators::tests`. lily-tests/mathml,
+  mathml-stretch and a 13-case probe: NODE, STAT and MDIA identical with `compile_site --like-csharp`.
+
 ## Checked (at 4b83a8b2: MathML glyph assemblies)
 
 - Stretchy glyphs as Blink's StretchyOperatorShaper takes them (lf-lily-mathml 4b83a8b2): the character's glyph then

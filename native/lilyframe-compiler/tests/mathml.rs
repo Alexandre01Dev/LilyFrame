@@ -25,6 +25,11 @@ fn with_math_font() -> CompileOptions {
     }
 }
 
+/// Cambria Math, and texts measured half an em a character (what the inline stretching needs to know widths).
+fn with_math_font_and_widths() -> CompileOptions {
+    CompileOptions { text_width: Some(Rc::new(|_: &str, size: f64, text: &str| Some(text.chars().count() as f64 * size / 2.0))), ..with_math_font() }
+}
+
 fn has_math_font() -> bool {
     MathFont::load(&format!("{CAMBRIA}#1")).is_some()
 }
@@ -184,6 +189,63 @@ fn a_fence_its_variants_reach_is_not_assembled() {
     let open = id(&page, "open");
     assert_eq!(page.tree[open].children.len(), 1);
     assert!(page.tree[page.tree[open].children[0]].text.as_deref().is_some_and(|t| t.chars().all(|c| c as u32 >= 0x100000)));
+}
+
+/// A page of one formula at 22px.
+fn formula(math: &str) -> String {
+    format!("<!DOCTYPE html><html><body><p style=\"font-size: 22px\"><math>{math}</math></p></body></html>")
+}
+
+const ROW: &str = "<mrow><mi>x</mi><mo>+</mo><mi>y</mi><mo>+</mo><mi>z</mi><mo>+</mo><mi>w</mi><mo>+</mo><mi>u</mi></mrow>";
+
+#[test]
+fn an_arrow_over_a_row_stretches_along_it() {
+    let page = compile(&formula(&format!("<mover>{ROW}<mo id=\"arrow\">→</mo></mover>")), with_math_font_and_widths());
+    if !has_math_font() {
+        return;
+    }
+    let arrow = id(&page, "arrow");
+    let children = &page.tree[arrow].children;
+    // Its left end, extenders, its head: left to right, boxes no wide placed by margins in whole 64ths.
+    assert!(children.len() > 3, "{} glyphs", children.len());
+    assert_eq!(page.tree[children[0]].text.as_deref(), Some("\u{101231}"));
+    let parts: Vec<_> = children[1..].iter().map(|&p| &page.tree[p]).collect();
+    let last = parts.len() - 1;
+    for (i, part) in parts.iter().enumerate() {
+        let text = page.tree[part.children[0]].text.clone().unwrap();
+        assert_eq!(text, if i == last { "\u{10122E}" } else { "\u{1006DB}" });
+        assert_eq!(part.style.width.value, 0.0);
+        assert_eq!(part.math.as_ref().unwrap().get(5), 0.0, "on the baseline");
+        let margin = part.style.margin.left.value * 64.0;
+        assert_eq!(margin, margin.round(), "a whole 64th");
+    }
+    // The assembly reaches across the row: its width is the last part's margin-right past the first glyph's start.
+    let reach: f64 = parts.iter().map(|p| p.style.margin.left.value).sum::<f64>() + parts[last].style.margin.right.value;
+    assert!(reach > 60.0, "{reach}");
+}
+
+#[test]
+fn an_arrow_that_does_not_stretch_stays_its_character() {
+    let page = compile(&formula(&format!("<mover>{ROW}<mo id=\"arrow\" stretchy=\"false\">→</mo></mover>")), with_math_font_and_widths());
+    if !has_math_font() {
+        return;
+    }
+    let arrow = id(&page, "arrow");
+    assert_eq!(page.tree[arrow].children.len(), 1);
+    assert_eq!(page.tree[page.tree[arrow].children[0]].text.as_deref(), Some("→"));
+}
+
+#[test]
+fn a_label_over_a_stretched_arrow_is_a_stretch_stack() {
+    use lilyframe_compiler::math_font::MathConstant as M;
+    use lilyframe_compiler::ui::math_flags as F;
+    let page = compile(&formula("<mover id=\"stack\"><mo>→</mo><mtext>long label</mtext></mover>"), with_math_font_and_widths());
+    let Some(font) = MathFont::load(&format!("{CAMBRIA}#1")) else { return };
+    let math = page.tree[id(&page, "stack")].math.as_deref().copied().unwrap();
+    assert_eq!(math.flags & (F::UNDER_LIMIT | F::OVER_LIMIT | F::LARGE_OP_BASE), F::UNDER_LIMIT | F::OVER_LIMIT);
+    let k = 22.0 / font.units_per_em as f64;
+    assert_eq!(math.get(3), (font.get(M::StretchStackTopShiftUp) as f64 * k) as f32);
+    assert_eq!(math.get(4), (font.get(M::StretchStackGapAboveMin) as f64 * k) as f32);
 }
 
 #[test]
