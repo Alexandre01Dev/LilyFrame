@@ -804,7 +804,13 @@ unsafe fn host_table<'a>(host: *const LfhHost) -> Option<&'a LfhHost> {
 }
 
 /// The host's glyphs a view keeps (a face's file, then its whole pixel size and code point; None: the face has none).
-type GlyphCache = std::collections::HashMap<String, std::collections::HashMap<(i32, u32), Option<Glyph>>>;
+#[derive(Default)]
+struct GlyphCache {
+    faces: std::collections::HashMap<String, std::collections::HashMap<(i32, u32), Option<Glyph>>>,
+    /// Whether an atlas texture is a colour page, asked once a texture.
+    colors: std::collections::HashMap<u32, bool>,
+    count: usize,
+}
 
 /// The most glyphs a view keeps before it starts again (a page of every script and size).
 const MAX_GLYPHS: usize = 1 << 16;
@@ -831,15 +837,15 @@ impl Host for Bridge<'_> {
         // The C ABI's glyph callback takes whole pixel sizes (lilyframe_host.h): the nearest one.
         let whole = (size.round_ties_even() as i32).max(1);
         // Asked of the host once a glyph (H4.7: nothing asked, nothing allocated, at rest).
-        if let Some(known) = self.glyphs.get(font_file).and_then(|face| face.get(&(whole, codepoint))) {
+        if let Some(known) = self.glyphs.faces.get(font_file).and_then(|face| face.get(&(whole, codepoint))) {
             return *known;
         }
         let file = CString::new(font_file).ok()?;
         let mut out = LfhGlyph::default();
         // SAFETY: as above.
         let found = unsafe { f(self.host.context, file.as_ptr(), whole, codepoint, &mut out) } != 0;
-        if self.glyphs.values().map(std::collections::HashMap::len).sum::<usize>() >= MAX_GLYPHS {
-            self.glyphs.clear();
+        if self.glyphs.count >= MAX_GLYPHS {
+            *self.glyphs = GlyphCache::default();
         }
         let glyph = found.then_some(Glyph {
             texture: out.texture,
@@ -849,7 +855,8 @@ impl Host for Bridge<'_> {
             bearing_y: out.bearing_y,
             uv: out.uv,
         });
-        self.glyphs.entry(font_file.to_owned()).or_default().insert((whole, codepoint), glyph);
+        self.glyphs.faces.entry(font_file.to_owned()).or_default().insert((whole, codepoint), glyph);
+        self.glyphs.count += 1;
         glyph
     }
 
@@ -880,8 +887,16 @@ impl Host for Bridge<'_> {
     }
 
     fn texture_is_color(&mut self, texture: u32) -> bool {
+        if texture == 0 {
+            return false;
+        }
+        if let Some(&known) = self.glyphs.colors.get(&texture) {
+            return known;
+        }
         // SAFETY: the host promised a valid callback when it gave one.
-        texture != 0 && self.host.texture_is_color.is_some_and(|f| unsafe { f(self.host.context, texture) } == 1)
+        let color = self.host.texture_is_color.is_some_and(|f| unsafe { f(self.host.context, texture) } == 1);
+        self.glyphs.colors.insert(texture, color);
+        color
     }
 
     fn clipboard_get(&mut self) -> Option<String> {
@@ -1339,7 +1354,7 @@ pub unsafe extern "C" fn lfh_view_forget_glyphs(view: *mut LfhView) -> u32 {
         Err(status) => return status,
     };
     call.run(std::ptr::null(), LFH_PANIC, |v| {
-        v.glyphs.clear();
+        v.glyphs = GlyphCache::default();
         LFH_OK
     })
 }

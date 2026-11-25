@@ -169,8 +169,17 @@ unsafe extern "C" fn counted_glyph(context: *mut std::ffi::c_void, _file: *const
     1
 }
 
+/// Colour-page questions asked (one test uses it).
+static COLOR_CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+unsafe extern "C" fn counted_color(_context: *mut std::ffi::c_void, _texture: u32) -> i32 {
+    COLOR_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    0
+}
+
 /// H4.7: a host's glyph callback is asked once a glyph, not at each frame (a managed host allocates nothing at rest);
-/// forgotten (`lfh_view_forget_glyphs`), the glyphs are asked again as drawn.
+/// forgotten (`lfh_view_forget_glyphs`), the glyphs are asked again as drawn. Whether a texture is a colour page: asked
+/// once a texture.
 #[test]
 fn the_host_is_asked_for_a_glyph_once() {
     if !fonts() {
@@ -182,6 +191,7 @@ fn the_host_is_asked_for_a_glyph_once() {
     let mut host = LfhHost::new();
     host.context = &calls as *const _ as *mut std::ffi::c_void;
     host.glyph = Some(counted_glyph);
+    host.texture_is_color = Some(counted_color);
     let view = open(&dir, "index.html", None, "");
     let first = render(view, &host, 400.0, 300.0);
     assert!(first.item_count > 0);
@@ -196,12 +206,54 @@ fn the_host_is_asked_for_a_glyph_once() {
     unsafe { lfh_view_set_scroll_y(view, 1.0) };
     render(view, &host, 400.0, 300.0);
     assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), asked, "later frames ask for nothing");
+    assert_eq!(COLOR_CALLS.load(std::sync::atomic::Ordering::Relaxed), 1, "one texture: asked once whether it is a colour page");
     // SAFETY: a live view.
     assert_eq!(unsafe { lfh_view_forget_glyphs(view) }, LFH_OK);
     render(view, &host, 400.0, 300.0);
     assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), asked * 2, "forgotten: asked again, once each");
     // SAFETY: a null view is refused.
     assert_ne!(unsafe { lfh_view_forget_glyphs(std::ptr::null_mut()) }, LFH_OK);
+    destroy(view);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// H4.7's open point, measured: a HUD of 500 text labels (about 1,400 glyphs from the host) at rest. Each frame lays
+/// its list out again (its glyphs from the view's cache): reported, not yet held to the 0.2 ms budget.
+#[test]
+fn a_hud_of_500_labels_is_measured() {
+    if !fonts() {
+        return;
+    }
+    let mut s = String::from("<!doctype html><html><body style='margin:0'>");
+    for i in 0..HUD {
+        s.push_str(&format!(
+            "<div style='position:absolute;left:{}px;top:{}px;width:60px;height:18px;background:#{:06x};font:12px sans-serif'>{i}</div>",
+            (i % 25) * 64,
+            (i / 25) * 22,
+            0x203040 + i * 97
+        ));
+    }
+    let dir = site("labels", &[("index.html", &(s + "</body></html>"))]);
+    let calls = std::sync::atomic::AtomicU32::new(0);
+    let mut host = LfhHost::new();
+    host.context = &calls as *const _ as *mut std::ffi::c_void;
+    host.glyph = Some(counted_glyph);
+    let view = open(&dir, "index.html", None, "");
+    let first = render(view, &host, 1600.0, 500.0);
+    for _ in 0..20 {
+        render(view, &host, 1600.0, 500.0);
+    }
+    let asked = calls.load(std::sync::atomic::Ordering::Relaxed);
+    let mut times = Vec::new();
+    for _ in 0..200 {
+        let start = std::time::Instant::now();
+        let out = render(view, &host, 1600.0, 500.0);
+        times.push(start.elapsed().as_secs_f64() * 1e6);
+        assert_eq!(out.picture, first.picture);
+    }
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), asked, "no glyph asked at rest");
+    times.sort_by(f64::total_cmp);
+    eprintln!("HUD of {HUD} labels: lfh_view_render median {:.1} us, p95 {:.1} us ({} items)", times[100], times[190], first.item_count);
     destroy(view);
     let _ = std::fs::remove_dir_all(&dir);
 }

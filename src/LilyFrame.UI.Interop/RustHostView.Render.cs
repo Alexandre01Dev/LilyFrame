@@ -1,0 +1,179 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace LilyFrame.UI.Interop;
+
+/// <summary>
+/// H4.4: the host's engine calls bound (<see cref="SetHost"/>), a frame in one call (<see cref="Render"/>) and a batch of
+/// input in one (<see cref="Events"/>): a host's frame is two calls, none per element (H4.7's contract for games).
+/// Nothing is allocated per frame.
+/// </summary>
+public sealed unsafe partial class RustHostView
+{
+    private delegate* unmanaged[Cdecl]<IntPtr, HostTable*, float, float, float, float, float, LfhFrame*, LfhStatus> _render;
+    private delegate* unmanaged[Cdecl]<IntPtr, HostTable*, LfhEvent*, uint, byte*, LfhStatus> _events;
+    private delegate* unmanaged[Cdecl]<IntPtr, LfhStatus> _forgetGlyphs;
+    private ILfhHost? _hostCalls;
+    private GCHandle _self;
+
+    private void BindRender()
+    {
+        _render = (delegate* unmanaged[Cdecl]<IntPtr, HostTable*, float, float, float, float, float, LfhFrame*, LfhStatus>)Export("lfh_view_render");
+        _events = (delegate* unmanaged[Cdecl]<IntPtr, HostTable*, LfhEvent*, uint, byte*, LfhStatus>)Export("lfh_view_events");
+        _forgetGlyphs = (delegate* unmanaged[Cdecl]<IntPtr, LfhStatus>)Export("lfh_view_forget_glyphs");
+    }
+
+    /// <summary>The engine calls the library asks for (glyphs, textures, the clipboard, colour pages), from now on.</summary>
+    public void SetHost(ILfhHost host)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+        _hostCalls = host;
+        if (!_self.IsAllocated)
+        {
+            _self = GCHandle.Alloc(this);
+        }
+        _host.Context = GCHandle.ToIntPtr(_self);
+        _host.Glyph = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, byte*, int, uint, LfhGlyph*, int>)&GlyphCall;
+        _host.Texture = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, byte*, uint, uint, byte*, uint>)&TextureCall;
+        _host.ClipboardSet = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, byte*, void>)&ClipboardSetCall;
+        _host.ClipboardGet = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, byte*, uint, uint>)&ClipboardGetCall;
+        _host.TextureIsColor = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, uint, int>)&TextureIsColorCall;
+    }
+
+    /// <summary>
+    /// Lays the page out in the box and draws a frame, in one call: then <see cref="LastFrame"/> and the spans below hold
+    /// it until the next one. Returns the call's status (the frame's own is <see cref="LfhFrame.Status"/>).
+    /// </summary>
+    public LfhStatus Render(float x, float y, float width, float height, float scale)
+    {
+        IntPtr view = Live;
+        LfhFrame frame = default;
+        frame.Size = (uint)sizeof(LfhFrame);
+        LfhStatus status;
+        fixed (HostTable* host = &_host)
+        {
+            status = _render(view, host, x, y, width, height, scale, &frame);
+        }
+        if (status == LfhStatus.Ok)
+        {
+            _lastFrame = frame;
+            _rendered = true;
+            (_itemCount, _clipCount) = (frame.ItemCount, frame.ClipCount);
+            _frameInfo = new LfhFrameInfo(frame.Flags, frame.MatrixCount, frame.FilterCount, frame.FilterOpCount);
+        }
+        return status;
+    }
+
+    /// <summary>The last frame <see cref="Render"/> drew.</summary>
+    public ref readonly LfhFrame LastFrame => ref _lastFrame;
+
+    /// <summary>
+    /// Gives the page a batch of input in one call, in order (at most 4096); <paramref name="taken"/> (empty, or as long
+    /// as <paramref name="events"/>) set to 1 for each key the page's scripts took. A batch holding an event that is not
+    /// one is refused whole.
+    /// </summary>
+    public LfhStatus Events(ReadOnlySpan<LfhEvent> events, Span<byte> taken = default)
+    {
+        if (!taken.IsEmpty && taken.Length < events.Length)
+        {
+            throw new ArgumentException("One flag an event.", nameof(taken));
+        }
+        IntPtr view = Live;
+        fixed (HostTable* host = &_host)
+        fixed (LfhEvent* e = events)
+        fixed (byte* t = taken)
+        {
+            return _events(view, host, e, (uint)events.Length, taken.IsEmpty ? null : t);
+        }
+    }
+
+    /// <summary>The glyphs the library keeps of the host's forgotten (the host's atlas changed); asked again as drawn.</summary>
+    public LfhStatus ForgetGlyphs() => _forgetGlyphs(Live);
+
+    private static RustHostView? Of(IntPtr context) =>
+        context == IntPtr.Zero ? null : GCHandle.FromIntPtr(context).Target as RustHostView;
+
+    private static string Utf8(byte* text) => text == null ? "" : Marshal.PtrToStringUTF8((IntPtr)text) ?? "";
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static int GlyphCall(IntPtr context, byte* fontFile, int size, uint codepoint, LfhGlyph* output)
+    {
+        try
+        {
+            if (Of(context)?._hostCalls is not { } host || output == null || !host.Glyph(Utf8(fontFile), size, codepoint, out LfhGlyph glyph))
+            {
+                return 0;
+            }
+            *output = glyph;
+            return 1;
+        }
+        catch
+        {
+            return 0; // nothing thrown across the native frames
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static uint TextureCall(IntPtr context, byte* key, uint width, uint height, byte* rgba)
+    {
+        try
+        {
+            if (Of(context)?._hostCalls is not { } host || rgba == null || width == 0 || height == 0 || width > 16384 || height > 16384)
+            {
+                return 0;
+            }
+            return host.Texture(Utf8(key), (int)width, (int)height, new ReadOnlySpan<byte>(rgba, checked((int)(width * height * 4))));
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void ClipboardSetCall(IntPtr context, byte* text)
+    {
+        try
+        {
+            Of(context)?._hostCalls?.ClipboardSet(Utf8(text));
+        }
+        catch
+        {
+            // nothing thrown across the native frames
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static uint ClipboardGetCall(IntPtr context, byte* buffer, uint capacity)
+    {
+        try
+        {
+            string text = Of(context)?._hostCalls?.ClipboardGet() ?? "";
+            int length = Encoding.UTF8.GetByteCount(text);
+            if (buffer != null && (uint)length < capacity)
+            {
+                Encoding.UTF8.GetBytes(text, new Span<byte>(buffer, length));
+                buffer[length] = 0;
+            }
+            return (uint)length;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static int TextureIsColorCall(IntPtr context, uint texture)
+    {
+        try
+        {
+            return Of(context)?._hostCalls?.TextureIsColor(texture) == true ? 1 : 0;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+}
