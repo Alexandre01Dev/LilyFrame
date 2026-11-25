@@ -32,6 +32,16 @@
     const r = hostCall(op, arg);
     return r === undefined || r === '' ? undefined : JSON.parse(r);
   };
+  // Capabilities (src/caps.rs): what the host granted this world beyond the DOM (the network; storage, crypto, the GPU,
+  // audio next), declared once as it creates the world and enforced natively. Read on first use, then sealed. An API
+  // whose capability is not granted throws, or rejects with, a NotAllowedError that names the capability.
+  let grantedCapabilities = null;
+  const capabilities = () => grantedCapabilities || (grantedCapabilities = Object.freeze(hostJson('lily.capabilities') || {}));
+  const hasCapability = (name) => Object.prototype.hasOwnProperty.call(capabilities(), name);
+  const capabilityValue = (name) => (hasCapability(name) ? capabilities()[name] : undefined);
+  const capabilityError = (name, what) =>
+    new DOMException(`${what}: the host did not grant the '${name}' capability (lfjs_set_capabilities, or a 'capability ${name}' line in the project's manifest).`, 'NotAllowedError');
+  const requireCapability = (name, what) => { if (!hasCapability(name)) throw capabilityError(name, what); };
 
   const HTML_NS = 'http://www.w3.org/1999/xhtml';
   const SVG_NS = 'http://www.w3.org/2000/svg';

@@ -17,6 +17,25 @@ cargo run --release --example page -- <site root> <page.html> [--wpt] [--ms n]  
 cargo run --release --example bench -- <library.js>[=dom]...                    # source vs bytecode: time, memory
 ```
 
+## Capabilities
+
+What a host grants a world's scripts beyond the DOM is data it declares once, right after `lfjs_new`:
+`lfjs_set_capabilities(js, text, length)`, JSON or a project manifest's `capability` lines (`src/caps.rs` has the
+format). Nothing declared, nothing granted. The bridge enforces the grants natively and answers its own operations
+(`lily.*`, `net.*`: `src/world.rs`) before the host's callback is asked, so both hosts get the same rules without code
+of their own; an API whose capability is missing throws, or rejects with, a `NotAllowedError` that names it.
+`LFJS_CAPABILITIES` in the environment is merged over the host's declaration (a developer's override).
+
+```text
+{"net": {"allow": ["https://marketplace.visualstudio.com", "https://*.vsassets.io"], "idleTimeoutMs": 60000}}
+capability net https://marketplace.visualstudio.com https://*.vsassets.io idleTimeoutMs=60000
+```
+
+- `net`: `fetch`, `XMLHttpRequest` and `WebSocket` to origins other than the page's site (in progress on `lily/net`).
+- Next: storage, crypto, the GPU, audio, each a name, its JSON value documented in `caps.rs`, its check where its API
+  starts (`hasCapability` / `requireCapability` in `src/dom/js/01-core.js`, `Capabilities::get` / `allows_origin`
+  natively, per-world state in `World::slot`).
+
 ## Bytecode compiled ahead of time
 
 A page's scripts (and npm libraries) can be compiled to QuickJS bytecode at build time (`lfjs_compile_to_bytecode`:
