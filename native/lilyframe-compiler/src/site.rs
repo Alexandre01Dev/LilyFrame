@@ -286,11 +286,16 @@ pub fn font_source(root: &str, directory: &str, address: &str) -> Option<String>
     crate::woff::font_file(&file)
 }
 
-/// An image's address: a data: URL as it is, a file of the site, None for the web (offline).
+/// An image's address: a data: URL as it is, a file of the site (by a path, or by a `file:` URL into it, as a script
+/// names it: VS Code's extensions' icons, `file:///d:/…/extensions/ipynb/media/icon.png`), None for the web (offline).
 pub fn image_address(root: &str, directory: &str, src: &str) -> Option<String> {
     let mut address = src.trim().to_string();
     if address.len() >= 5 && address[..5].eq_ignore_ascii_case("data:") {
         return Some(address);
+    }
+    if let Some(path) = file_url_path(&address) {
+        let full = full_path(&path);
+        return within_root(root, &full).then_some(full);
     }
     if address.starts_with("//") {
         address = format!("https:{address}");
@@ -1239,6 +1244,17 @@ mod tests {
             assert_eq!(resolve(&root, &dir, odd), None, "{odd}");
         }
         assert_eq!(font_source(&root, &dir, &format!("file:///{}/site-secret/key.txt", base.to_string_lossy().replace('\\', "/"))), None);
+        // An image named by a file: URL (VS Code's extensions' icons): the site's file, its drive in either case, escapes
+        // undone; outside the site, by .. or on another host, none.
+        let url = format!("file:///{}", base.to_string_lossy().replace('\\', "/"));
+        let a_png = full_path(&site.join("img").join("a.png").to_string_lossy());
+        assert_eq!(image_address(&root, &dir, &format!("{url}/site/img/a.png")).as_deref(), Some(&*a_png));
+        let lower = format!("{}{}", &url[..8], url[8..].to_string().replacen(&url[8..9], &url[8..9].to_ascii_lowercase(), 1));
+        assert_eq!(image_address(&root, &dir, &format!("{lower}/site/img/a.png")).as_deref(), Some(&*a_png), "its drive in lower case");
+        assert_eq!(image_address(&root, &dir, &format!("{url}/site/img/%61.png?v=1")).as_deref(), Some(&*a_png), "escapes and query");
+        for outside in [format!("{url}/site-secret/key.txt"), format!("{url}/site/../site-secret/key.txt"), "file://server/share/a.png".to_owned()] {
+            assert_eq!(image_address(&root, &dir, &outside), None, "{outside}");
+        }
         // Through a junction (no privilege needed) or a link (when the system lets this process make one).
         #[cfg(windows)]
         {
