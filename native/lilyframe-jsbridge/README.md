@@ -24,7 +24,7 @@ What a host grants a world's scripts beyond the DOM is data it declares once, ri
 format). Nothing declared, nothing granted. The bridge enforces the grants natively and answers its own operations
 (`lily.*`, `net.*`: `src/world.rs`) before the host's callback is asked, so both hosts get the same rules without code
 of their own; an API whose capability is missing throws, or rejects with, a `NotAllowedError` that names it.
-`LFJS_CAPABILITIES` in the environment is merged over the host's declaration (a developer's override).
+`LFJS_CAPABILITIES` in the environment is merged over the host's declaration (a developer's override: `net` only).
 
 ```text
 {"net": {"allow": ["https://marketplace.visualstudio.com", "https://*.vsassets.io"], "idleTimeoutMs": 60000}}
@@ -32,6 +32,14 @@ capability net https://marketplace.visualstudio.com https://*.vsassets.io idleTi
 ```
 
 - `net`: `fetch`, `XMLHttpRequest` and `WebSocket` to origins other than the page's site (below).
+- The trust model (security audit of 2026-11-25, `src/trust.rs`): `fs`, `pty`, `clipboard-read`, `clipboard-write`,
+  `trusted-bytecode`, `open-external`, refused by default and checked natively for each host operation (the host checks
+  them again: lilyframe-host's `grants.rs`). A host grants them on the user's decision only, never because of where the
+  page came from. The user's gesture (HTML's transient activation) comes from the host's `__lily_event` calls alone.
+- No capability reaches a worker's scope (an isolated realm with its own DOM and copy of the DOM's script; messages
+  and MessagePorts cross natively: `src/ports.rs`) nor an iframe's realm (frameScripts, same-origin pages only).
+- The host's entry points (`__lily_load`, `__lily_event`...) are registered natively by the DOM, never globals: a page
+  cannot call them nor replace them.
 - Next: storage, crypto, the GPU, audio, each a name, its JSON value documented in `caps.rs`, its check where its API
   starts (`hasCapability` / `requireCapability` in `src/dom/js/01-core.js`, `Capabilities::get` / `allows_origin`
   natively, per-world state in `World::slot`).

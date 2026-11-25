@@ -23,7 +23,17 @@ pub struct World {
     locker: Option<v8::Locker<'static>>,
     context: Option<v8::Global<v8::Context>>,
     realms: Vec<v8::Global<v8::Context>>,
-    /// Modules by their name (what `__lily_resolve` gave), and each module's name by its identity.
+    /// What each realm of `realms` is (its kind, its own DOM).
+    realm_tags: Vec<RealmTag>,
+    /// The host entries each realm's DOM registered (`__lily_entries`), by realm id (0 the main one): what lilyjs_call
+    /// and the module loader call, never a global of that name (lilyjs.c's).
+    entries: Vec<Option<v8::Global<v8::Object>>>,
+    /// The native DOMs of the workers' realms (freed with the world).
+    realm_doms: Vec<*mut DomWorld>,
+    /// The realm whose script is in the host call in progress (lilyjs_calling_realm): (id, kind).
+    calling: (i32, i32),
+    /// Modules by their realm and name (what `__lily_resolve` gave: a worker's realm never gets another realm's module),
+    /// and each module's name by its identity.
     modules: HashMap<String, v8::Global<v8::Module>>,
     module_names: HashMap<i32, String>,
     /// The current host call's result.
@@ -40,6 +50,34 @@ pub struct World {
 
 /// What callbacks find the world by.
 struct WorldSlot(*mut World);
+
+/// What a realm other than the main one is: its kind (trust.rs: 1 an iframe's window, 2 a worker's scope) and its own
+/// native DOM (a worker's) or null (the world's), by realm id - 1 (its index in `World::realms`). (Not a context's slot:
+/// rusty_v8's slots need a weak handle, which a shared isolate has not.)
+#[derive(Clone, Copy)]
+struct RealmTag {
+    kind: i32,
+    dom: *mut DomWorld,
+}
+
+/// The current context's realm: (id, kind, its own DOM or null); 0 for the main one, found by the context's identity.
+fn current_realm(scope: &v8::PinScope) -> (i32, i32, *mut DomWorld) {
+    let w = world(scope);
+    if w.realms.is_empty() {
+        return (0, 0, std::ptr::null_mut());
+    }
+    let current = scope.get_current_context();
+    if w.context.as_ref().is_some_and(|c| v8::Local::new(scope, c) == current) {
+        return (0, 0, std::ptr::null_mut());
+    }
+    for (i, r) in w.realms.iter().enumerate() {
+        if v8::Local::new(scope, r) == current {
+            let t = w.realm_tags.get(i).copied().unwrap_or(RealmTag { kind: 1, dom: std::ptr::null_mut() });
+            return (i as i32 + 1, t.kind, t.dom);
+        }
+    }
+    (0, 0, std::ptr::null_mut())
+}
 
 /// Stops a script that runs past its entry's deadline (`lilyjs_set_budget`): a thread waits for the deadline and asks
 /// V8 to terminate the execution.
@@ -111,6 +149,7 @@ impl Drop for World {
         // Handles go under the lock, then the lock, then the isolate.
         let locker = self.locker.take().unwrap_or_else(|| unsafe { std::mem::transmute(self.isolate.lock()) });
         self.modules.clear();
+        self.entries.clear();
         self.realms.clear();
         self.context = None;
         drop(locker);
@@ -186,11 +225,16 @@ fn throw_error(scope: &v8::PinScope, message: &str) {
     scope.throw_exception(e);
 }
 
-/// A global function of the current context, if it has one.
+/// A host entry of the current realm (`__lily_…`) from what its DOM registered (`__lily_entries`); any other name, or a
+/// world without the DOM, from its global object.
 fn global_function<'s>(scope: &v8::PinScope<'s, '_>, name: &str) -> Option<v8::Local<'s, v8::Function>> {
-    let global = scope.get_current_context().global(scope);
+    let (id, _, _) = current_realm(scope);
     let key = utf8(scope, name.as_bytes());
-    let f = global.get(scope, key.into())?;
+    let registered = world(scope).entries.get(id as usize).and_then(|e| e.as_ref()).map(|e| v8::Local::new(scope, e));
+    let f = match registered {
+        Some(entries) if name.starts_with("__lily_") => entries.get(scope, key.into())?,
+        _ => scope.get_current_context().global(scope).get(scope, key.into())?,
+    };
     v8::Local::<v8::Function>::try_from(f).ok()
 }
 
@@ -255,7 +299,11 @@ fn host_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut 
             None => return,
         }
     };
+    // Which realm asks (lilyjs_calling_realm): known by the context the call comes from, not by the script.
+    let (id, kind, _) = current_realm(scope);
     let saved = w.result.take();
+    let saved_calling = w.calling;
+    w.calling = (id, kind);
     w.in_host += 1;
     let status = match w.host {
         // SAFETY: the host's callback, with its user pointer and this world, the strings valid for the call.
@@ -264,6 +312,7 @@ fn host_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut 
     };
     let w = world(scope);
     w.in_host -= 1;
+    w.calling = saved_calling;
     let result = std::mem::replace(&mut w.result, saved);
     if status != 0 {
         throw_error(scope, result.as_deref().unwrap_or("the host refused the operation"));
@@ -271,6 +320,37 @@ fn host_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut 
     }
     if let Some(text) = result {
         rv.set(utf8(scope, text.as_bytes()).into());
+    }
+}
+
+/// `__lily_entries(entries)`: the realm's host entries, kept the first time (lilyjs.c's entries_call).
+fn entries_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
+    let Ok(object) = v8::Local::<v8::Object>::try_from(args.get(0)) else { return };
+    let (id, _, _) = current_realm(scope);
+    let global = v8::Global::new(scope, object);
+    let w = world(scope);
+    let i = id as usize;
+    if w.entries.len() <= i {
+        w.entries.resize_with(i + 1, || None);
+    }
+    if w.entries[i].is_none() {
+        w.entries[i] = Some(global);
+    }
+}
+
+/// The realm id the next realm made takes, its tag set on its context.
+fn tag_realm(scope: &v8::PinScope, realm: v8::Local<v8::Context>, kind: i32, dom: *mut DomWorld) -> i32 {
+    let w = world(scope);
+    w.realms.push(v8::Global::new(scope, realm));
+    w.realm_tags.push(RealmTag { kind, dom });
+    w.realms.len() as i32
+}
+
+/// The entries a realm registered, as a local value (undefined before).
+fn entries_of<'s>(scope: &v8::PinScope<'s, '_>, id: i32) -> v8::Local<'s, v8::Value> {
+    match world(scope).entries.get(id as usize).and_then(|e| e.as_ref()) {
+        Some(e) => v8::Local::new(scope, e).into(),
+        None => v8::undefined(scope).into(),
     }
 }
 
@@ -329,50 +409,98 @@ fn new_realm_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments,
     }
     let main = args.get(0);
     let parent = args.get(1);
+    let shared = args.get(2);
     let token = scope.get_current_context().get_security_token(scope);
     let realm = v8::Context::new(scope, Default::default());
     realm.set_security_token(token);
-    let w = world(scope);
-    w.realms.push(v8::Global::new(scope, realm));
+    let id = tag_realm(scope, realm, crate::trust::REALM_FRAME, std::ptr::null_mut());
     let global = realm.global(scope);
     {
         let scope = &mut v8::ContextScope::new(scope, realm);
-        install_globals(scope);
+        install_globals(scope, false);
         install_dom(scope);
         let g = realm.global(scope);
         let k = utf8(scope, b"__lily_realm_main");
         g.set(scope, k.into(), main);
         let k = utf8(scope, b"__lily_realm_parent");
         g.set(scope, k.into(), parent);
+        let k = utf8(scope, b"__lily_realm_shared");
+        g.set(scope, k.into(), shared);
         let source = utf8(scope, &crate::DOM_SOURCE.as_bytes()[..crate::DOM_SOURCE.len() - 1]);
         if evaluate(scope, source, "lily-dom.js", false).is_none() {
             return; // its exception goes on to the caller
         }
     }
-    rv.set(global.into());
+    // [its global, its host entries] (lilyjs.c's).
+    let entries = entries_of(scope, id);
+    let pair = v8::Array::new_with_elements(scope, &[global.into(), entries]);
+    rv.set(pair.into());
 }
 
-/// `__lily_new_worker_realm()`: a Worker's global scope: a context with the host's globals and none of the DOM (the
-/// worker's scope is made by the DOM of the realm that made it). Its global object is returned.
-fn new_worker_realm_call(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+/// `__lily_new_worker_realm(options)`: a Worker's global scope, isolated from the realm that makes it (lilyjs.c's: C2,
+/// audit 2026-11-25): a context with a native DOM of its own and its own copy of the DOM's script in worker mode
+/// (`__lily_worker`: the options), reaching the realm that made it through strings only. Its host entries are returned,
+/// never its global object.
+fn new_worker_realm_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
+    if !args.get(0).is_string() {
+        throw_error(scope, "__lily_new_worker_realm(options): the options as a string");
+        return;
+    }
+    let options = args.get(0).to_rust_string_lossy(scope);
     let token = scope.get_current_context().get_security_token(scope);
     let realm = v8::Context::new(scope, Default::default());
     realm.set_security_token(token);
-    let w = world(scope);
-    w.realms.push(v8::Global::new(scope, realm));
-    let global = realm.global(scope);
-    {
+    let dom_world = dom::lfdom_new();
+    world(scope).realm_doms.push(dom_world);
+    let id = tag_realm(scope, realm, crate::trust::REALM_WORKER, dom_world);
+    let failed: Option<String> = {
         let scope = &mut v8::ContextScope::new(scope, realm);
-        install_globals(scope);
+        v8::tc_scope!(let tc, scope);
+        install_globals(tc, true);
+        install_dom(tc);
+        let g = realm.global(tc);
+        let k = utf8(tc, b"__lily_worker");
+        let v = utf8(tc, options.as_bytes());
+        g.set(tc, k.into(), v.into());
+        let source = utf8(tc, &crate::DOM_SOURCE.as_bytes()[..crate::DOM_SOURCE.len() - 1]);
+        if evaluate(tc, source, "lily-dom.js", false).is_none() {
+            // Its error's message only, a string: no object of the worker's passes.
+            Some(tc.exception().map(|e| e.to_rust_string_lossy(tc)).unwrap_or_default())
+        } else {
+            None
+        }
+    };
+    if let Some(m) = failed {
+        throw_error(scope, &format!("the worker's scope could not be made: {m}"));
+        return;
     }
-    rv.set(global.into());
+    let entries = entries_of(scope, id);
+    if entries.is_undefined() {
+        throw_error(scope, "the worker's scope registered no entries");
+        return;
+    }
+    rv.set(entries);
 }
 
-fn install_globals(scope: &mut v8::PinScope) {
+/// The globals a realm's DOM takes (and deletes); a worker's realm makes nested workers only.
+fn install_globals(scope: &mut v8::PinScope, worker: bool) {
     let global = scope.get_current_context().global(scope);
     put_functions!(scope, global, "__lily_host" => host_call, "__lily_eval" => eval_call, "__lily_microtasks" => microtasks_call,
-        "__lily_new_realm" => new_realm_call, "__lily_new_worker_realm" => new_worker_realm_call,
+        "__lily_entries" => entries_call, "__lily_new_worker_realm" => new_worker_realm_call,
         "__lily_bytes" => bytes_call, "__lily_binary" => binary_call);
+    if !worker {
+        put_functions!(scope, global, "__lily_new_realm" => new_realm_call);
+    }
+}
+
+/// The realm whose script is in the host call in progress (lilyjs.c's lilyjs_calling_realm).
+pub unsafe fn lilyjs_calling_realm(js: *mut Lfjs, kind: *mut c_int) -> c_int {
+    let w = unsafe { &*(js as *mut World) };
+    let (id, k) = if w.in_host > 0 { w.calling } else { (0, 0) };
+    if !kind.is_null() {
+        unsafe { *kind = k };
+    }
+    id
 }
 
 /// Each function on the object under its name (V8 takes a callback by its type: each one its own call).
@@ -406,13 +534,20 @@ fn evaluate<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String
     m.evaluate(scope)
 }
 
+/// A module's key in the world's map: its realm and its name (a realm gets its own modules, never another's).
+fn module_key(scope: &v8::PinScope, name: &str) -> String {
+    let (id, _, _) = current_realm(scope);
+    format!("{id}\u{0}{name}")
+}
+
 fn compile_module<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::String>, name: &str) -> Option<v8::Local<'s, v8::Module>> {
     let origin = origin(scope, name, true);
     let mut source = v8::script_compiler::Source::new(code, Some(&origin));
     let m = v8::script_compiler::compile_module(scope, &mut source)?;
+    let key = module_key(scope, name);
     let w = world(scope);
     w.module_names.insert(m.get_identity_hash().get(), name.to_string());
-    w.modules.insert(name.to_string(), v8::Global::new(scope, m));
+    w.modules.insert(key, v8::Global::new(scope, m));
     Some(m)
 }
 
@@ -449,7 +584,7 @@ fn normalize(scope: &mut v8::PinScope, specifier: &str, base: &str) -> Option<St
 /// A module by its name: the one made already, else its source (the DOM's __lily_module_source, else the host's
 /// "module.load") compiled. None with an exception pending.
 fn load_module<'s>(scope: &mut v8::PinScope<'s, '_>, name: &str) -> Option<v8::Local<'s, v8::Module>> {
-    if let Some(m) = world(scope).modules.get(name) {
+    if let Some(m) = world(scope).modules.get(&module_key(scope, name)) {
         return Some(v8::Local::new(scope, m));
     }
     let source: Option<String> = if let Some(give) = global_function(scope, "__lily_module_source") {
@@ -575,7 +710,9 @@ fn then_namespace<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, 
 // ---- The native DOM's glue (dombind.c's): __dom's functions over src/dom's lfdom_*. ----
 
 fn dom_of(scope: &v8::PinScope) -> *mut DomWorld {
-    world(scope).dom
+    // A worker's realm has a native DOM of its own; the others the world's.
+    let (_, _, own) = current_realm(scope);
+    if own.is_null() { world(scope).dom } else { own }
 }
 
 fn u(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments, i: i32) -> u32 {
@@ -1011,6 +1148,10 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
         locker: None,
         context: None,
         realms: Vec::new(),
+        realm_tags: Vec::new(),
+        entries: Vec::new(),
+        realm_doms: Vec::new(),
+        calling: (0, 0),
         modules: HashMap::new(),
         module_names: HashMap::new(),
         result: None,
@@ -1034,7 +1175,7 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
         // Its realms take this token: their objects pass between them.
         let token = v8::Object::new(scope);
         context.set_security_token(token.into());
-        install_globals(scope);
+        install_globals(scope, false);
     }
     world.locker = None;
     w as *mut Lfjs
@@ -1044,11 +1185,15 @@ pub unsafe fn lilyjs_free(js: *mut Lfjs) {
     if js.is_null() {
         return;
     }
-    let w = unsafe { Box::from_raw(js as *mut World) };
+    let mut w = unsafe { Box::from_raw(js as *mut World) };
     let dom = w.dom;
+    let realm_doms = std::mem::take(&mut w.realm_doms);
     drop(w);
     if !dom.is_null() {
         unsafe { dom::lfdom_free(dom) };
+    }
+    for d in realm_doms {
+        unsafe { dom::lfdom_free(d) };
     }
 }
 

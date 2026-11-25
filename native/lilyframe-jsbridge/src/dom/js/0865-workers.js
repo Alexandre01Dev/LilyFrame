@@ -1,97 +1,222 @@
-  // ---- Workers: a dedicated worker's global scope in a realm of its own (no DOM: __lily_new_worker_realm), run on
-  // this realm's event loop (tasks and timers interleaved with the page's, not in parallel). Its scope is made here:
-  // postMessage, onmessage, importScripts, close, location, and the page's own fetch, timers, encoders, URL, Blob,
-  // MessageChannel... A message is cloned into the realm that receives it (its ArrayBuffers, arrays and objects that
-  // realm's), what the transfer list names passed as itself (a MessagePort), so instanceof holds on both sides. ----
+  // ---- Workers: a dedicated worker's global scope in a realm of its own that holds no object of the realm that made it
+  // (C2, security audit of 2026-11-25: a worker given the page's own setTimeout, fetch or navigator reached the page's
+  // global through their constructor, and with it everything the page was granted). The engine makes the realm
+  // (__lily_new_worker_realm) with a native DOM of its own and runs this same script there in worker mode
+  // (`workerOptions`); its event loop is pumped by the realm that made it, on the same clock. What passes between them
+  // is a string: messages are serialized here and carried by the bridge's native message ports (ports.rs), the realm
+  // that sends known natively, never by the message. A MessagePort transferred to or from a worker becomes such a native
+  // port on both sides. A worker reads no capability (`lily.capabilities` is `{}` there) and the bridge refuses it
+  // natively the host's files, programs, clipboard and opener (trust.rs). ----
 
-  // A value cloned with the receiving realm's constructors (its global `realm`); `memory` maps what is already done,
-  // and what is transferred to itself.
-  function cloneInto(value, realm, memory) {
-    if (value === null || (typeof value !== 'object' && typeof value !== 'function')) {
-      if (typeof value === 'symbol') throw fail('DataCloneError', 'A symbol could not be cloned.');
-      return value;
+  // ---- Serialization (HTML's structured serialization, to a string): a JSON head of tagged nodes, then the bytes of the
+  // ArrayBuffers and Blobs one after the other as binary strings. ----
+  const SERIAL_DEPTH = 512;
+  function serializeMessage(message, transferList) {
+    const list = transferList && typeof transferList === 'object' && !Array.isArray(transferList) && 'transfer' in transferList ? transferList.transfer : transferList;
+    const transferPorts = new Set();
+    for (const t of list || []) {
+      if (t instanceof MessagePort) {
+        if (transferPorts.has(t)) throw fail('DataCloneError', 'A MessagePort is transferred twice.');
+        transferPorts.add(t);
+      } else if (!(t instanceof ArrayBuffer)) throw fail('DataCloneError', 'Only MessagePorts and ArrayBuffers are transferred.');
     }
-    if (memory.has(value)) return memory.get(value);
-    if (typeof value === 'function') throw fail('DataCloneError', `${value.name || 'A function'} could not be cloned.`);
-    if (value instanceof MessagePort) throw fail('DataCloneError', 'A MessagePort could not be cloned without being transferred.');
-    const R = realm;
-    const tag = Object.prototype.toString.call(value);
-    let out;
-    switch (tag) {
-      case '[object ArrayBuffer]': {
-        out = new R.ArrayBuffer(value.byteLength);
-        new R.Uint8Array(out).set(new Uint8Array(value));
-        break;
+    const memory = new Map();
+    const bytes = [];
+    const portIds = new Map(); // port -> its native id, made once
+    let next = 0;
+    const binaryOf = (u8) => (nativeBinary ? nativeBinary(u8) : (() => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return s; })());
+    const node = (v, depth) => {
+      if (v === undefined) return { u: 1 };
+      if (v === null || typeof v === 'boolean' || typeof v === 'string') return v;
+      if (typeof v === 'number') {
+        if (Number.isNaN(v)) return { n: 'NaN' };
+        if (v === Infinity) return { n: 'Infinity' };
+        if (v === -Infinity) return { n: '-Infinity' };
+        if (Object.is(v, -0)) return { n: '-0' };
+        return v;
       }
-      case '[object Array]': {
-        out = new R.Array(value.length);
-        memory.set(value, out);
-        for (const k of Object.keys(value)) out[k] = cloneInto(value[k], realm, memory);
-        return out;
+      if (typeof v === 'bigint') return { g: v.toString() };
+      if (typeof v === 'symbol') throw fail('DataCloneError', 'A symbol could not be cloned.');
+      if (memory.has(v)) return { r: memory.get(v) };
+      if (typeof v === 'function') throw fail('DataCloneError', `${v.name || 'A function'} could not be cloned.`);
+      if (depth > SERIAL_DEPTH) throw fail('DataCloneError', 'The message is nested too deeply.');
+      if (idOf(v) !== undefined || v === G) throw fail('DataCloneError', 'A DOM node could not be cloned.');
+      const i = next++;
+      memory.set(v, i);
+      const d = depth + 1;
+      const tag = Object.prototype.toString.call(v);
+      if (v instanceof MessagePort) {
+        if (!transferPorts.has(v)) throw fail('DataCloneError', 'A MessagePort could not be cloned without being transferred.');
+        if (!portIds.has(v)) portIds.set(v, exportPort(v));
+        return { t: 'P', i, id: portIds.get(v) };
       }
-      case '[object Map]': {
-        out = new R.Map();
-        memory.set(value, out);
-        for (const [k, v] of value) out.set(cloneInto(k, realm, memory), cloneInto(v, realm, memory));
-        return out;
+      switch (tag) {
+        case '[object ArrayBuffer]': bytes.push(binaryOf(new Uint8Array(v))); return { t: 'B', i, d: bytes.length - 1 };
+        case '[object Array]': return { t: 'A', i, l: v.length, p: Object.keys(v).map((k) => [k, node(v[k], d)]) };
+        case '[object Map]': return { t: 'M', i, e: [...v].map(([k, x]) => [node(k, d), node(x, d)]) };
+        case '[object Set]': return { t: 'S', i, e: [...v].map((x) => node(x, d)) };
+        case '[object Date]': return { t: 'D', i, v: v.getTime() };
+        case '[object RegExp]': return { t: 'R', i, s: v.source, f: v.flags };
+        case '[object Boolean]': return { t: 'W', i, k: 'b', v: Boolean.prototype.valueOf.call(v) };
+        case '[object Number]': return { t: 'W', i, k: 'n', v: node(Number.prototype.valueOf.call(v), d) };
+        case '[object String]': return { t: 'W', i, k: 's', v: String.prototype.valueOf.call(v) };
+        case '[object BigInt]': return { t: 'W', i, k: 'g', v: BigInt.prototype.valueOf.call(v).toString() };
+        case '[object Error]': return { t: 'E', i, n: String(v.name), m: String(v.message), s: v.stack ? String(v.stack) : '' };
+        default: break;
       }
-      case '[object Set]': {
-        out = new R.Set();
-        memory.set(value, out);
-        for (const v of value) out.add(cloneInto(v, realm, memory));
-        return out;
+      if (ArrayBuffer.isView(v)) {
+        const c = v instanceof DataView ? 'DataView' : v.constructor && v.constructor.name;
+        return { t: 'V', i, c, b: node(v.buffer, d), o: v.byteOffset, l: c === 'DataView' ? v.byteLength : v.length };
       }
-      case '[object Date]': out = new R.Date(value.getTime()); break;
-      case '[object RegExp]': out = new R.RegExp(value.source, value.flags); break;
-      case '[object Boolean]': case '[object Number]': case '[object String]': case '[object BigInt]':
-        out = R.Object(value.valueOf()); break;
-      case '[object Error]': {
-        const C = R[value.name] && typeof R[value.name] === 'function' ? R[value.name] : R.Error;
-        out = new C(value.message);
-        if (value.stack) out.stack = value.stack;
-        break;
+      if (v instanceof DOMException) return { t: 'X', i, n: v.name, m: v.message };
+      if (v instanceof Blob) {
+        const b = blobData.get(v);
+        bytes.push(binaryOf(b.bytes));
+        return v instanceof File ? { t: 'F', i, d: bytes.length - 1, y: b.type, f: v.name, lm: v.lastModified } : { t: 'F', i, d: bytes.length - 1, y: b.type };
       }
-      default:
-        if (ArrayBuffer.isView(value) || (R.ArrayBuffer && R.ArrayBuffer.isView(value))) {
-          const buffer = cloneInto(value.buffer, realm, memory);
-          const name = value.constructor && value.constructor.name;
-          out = name === 'DataView' ? new R.DataView(buffer, value.byteOffset, value.byteLength)
-            : new (R[name] || R.Uint8Array)(buffer, value.byteOffset, value.length);
+      if (tag !== '[object Object]') throw fail('DataCloneError', `${tag} could not be cloned.`);
+      return { t: 'O', i, p: Object.keys(v).map((k) => [k, node(v[k], d)]) };
+    };
+    const tree = node(message, 0);
+    // The ports transferred though not in the message are transferred all the same.
+    for (const p of transferPorts) if (!portIds.has(p)) portIds.set(p, exportPort(p));
+    return { head: JSON.stringify({ v: tree, b: bytes.map((s) => s.length) }), body: bytes.join(''), ports: [...portIds.values()] };
+  }
+  // A message serialized by any realm of the world, as this realm's own values; its ports this realm's.
+  function deserializeMessage(text) {
+    const nl = text.indexOf('\n');
+    const head = JSON.parse(nl < 0 ? text : text.slice(0, nl));
+    const body = nl < 0 ? '' : text.slice(nl + 1);
+    const chunks = [];
+    let at = 0;
+    for (const n of head.b || []) { chunks.push(body.slice(at, at + n)); at += n; }
+    const bytesOf = (k) => {
+      const s = chunks[k] || '';
+      if (nativeBytes) return new Uint8Array(nativeBytes(s));
+      const u8 = new Uint8Array(s.length);
+      for (let i = 0; i < s.length; i++) u8[i] = s.charCodeAt(i);
+      return u8;
+    };
+    const made = new Map();
+    const ports = [];
+    const value = (n, depth) => {
+      if (n === null || typeof n !== 'object') return n;
+      if (depth > SERIAL_DEPTH + 2) throw fail('DataCloneError', 'The message is nested too deeply.');
+      if (n.u) return undefined;
+      if (n.n !== undefined) return n.n === 'NaN' ? NaN : n.n === 'Infinity' ? Infinity : n.n === '-Infinity' ? -Infinity : -0;
+      if (n.g !== undefined) return BigInt(n.g);
+      if (n.r !== undefined) return made.get(n.r);
+      const d = depth + 1;
+      let out;
+      switch (n.t) {
+        case 'B': out = bytesOf(n.d).buffer; break;
+        case 'A': out = new Array(n.l); made.set(n.i, out); for (const [k, x] of n.p) out[k] = value(x, d); return out;
+        case 'O': out = {}; made.set(n.i, out); for (const [k, x] of n.p) out[k] = value(x, d); return out;
+        case 'M': out = new Map(); made.set(n.i, out); for (const [k, x] of n.e) out.set(value(k, d), value(x, d)); return out;
+        case 'S': out = new Set(); made.set(n.i, out); for (const x of n.e) out.add(value(x, d)); return out;
+        case 'D': out = new Date(n.v); break;
+        case 'R': out = new RegExp(n.s, n.f); break;
+        case 'W': out = n.k === 'b' ? Object(!!n.v) : n.k === 'n' ? Object(Number(value(n.v, d))) : n.k === 's' ? Object(String(n.v)) : Object(BigInt(n.v)); break;
+        case 'E': {
+          const C = { EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError }[n.n] || Error;
+          out = new C(n.m);
+          if (n.s) out.stack = n.s;
           break;
         }
-        if (value instanceof Blob || value instanceof DOMException) { out = structuredCloneValue(value); break; }
-        if (tag !== '[object Object]') throw fail('DataCloneError', `${tag} could not be cloned.`);
-        out = new R.Object();
-        memory.set(value, out);
-        for (const k of Object.keys(value)) out[k] = cloneInto(value[k], realm, memory);
-        return out;
-    }
-    memory.set(value, out);
-    return out;
+        case 'X': out = new DOMException(n.m, n.n); break;
+        case 'V': {
+          const buffer = value(n.b, d);
+          const C = n.c === 'DataView' ? DataView : ({ Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array })[n.c] || Uint8Array;
+          out = new C(buffer, n.o, n.l);
+          break;
+        }
+        case 'F': {
+          const b = new Blob([bytesOf(n.d)], { type: n.y });
+          out = n.f !== undefined ? new File([b], n.f, { type: n.y, lastModified: n.lm }) : b;
+          break;
+        }
+        case 'P': out = importPort(String(n.id)); ports.push(out); break;
+        default: throw fail('DataCloneError', 'A malformed message.');
+      }
+      made.set(n.i, out);
+      return out;
+    };
+    return { data: value(head.v, 0), ports, kind: head.k, error: head.e };
   }
-  // A message for the realm whose global is `realm`: { data, ports }; the ports transferred now belong to that realm.
-  messageInto = (message, transfer, realm) => {
-    const list = transfer && typeof transfer === 'object' && !Array.isArray(transfer) && transfer.transfer ? transfer.transfer : transfer;
-    const memory = new Map();
-    const ports = [];
-    // (A port passes as itself; an ArrayBuffer is copied into the receiving realm all the same: realms cannot share one.)
-    for (const t of list || []) {
-      if (t instanceof MessagePort) { memory.set(t, t); ports.push(t); portRealm(t, realm); }
+
+  // ---- Native message ports (ports.rs): a port whose peer is in another realm. ----
+  const nativePorts = new Map(); // native id -> what receives its messages: a MessagePort, a Worker, the worker's scope
+  // A port of this realm about to leave it with a message: its native id (made now for a port entangled in this realm,
+  // its partner then a native port too); the port itself is neutered.
+  function exportPort(port) {
+    const s = portState.get(port);
+    if (s.detached) throw fail('DataCloneError', 'A MessagePort was already transferred.');
+    let id = s.native;
+    if (id) nativePorts.delete(id);
+    else {
+      const [mine, theirs] = hostJson('lily.port.pair');
+      id = mine;
+      const other = s.other;
+      if (other) {
+        const os = portState.get(other);
+        os.other = null;
+        os.native = theirs;
+        nativePorts.set(theirs, other);
+      } else hostCall('lily.port.close', theirs);
     }
-    return { data: cloneInto(message, realm, memory), ports };
+    s.detached = true; s.closed = true; s.other = null; s.native = null;
+    return id;
+  }
+  // A port of another realm's that this realm now has (a message brought it).
+  function importPort(id) {
+    allowConstruct++;
+    let p;
+    try { p = new MessagePort(); } finally { allowConstruct--; }
+    portState.get(p).native = id;
+    nativePorts.set(id, p);
+    return p;
+  }
+  // A message to the peer of native port `from`.
+  function postNative(from, message, transfer, extra) {
+    const { head, body, ports } = serializeMessage(message, transfer);
+    const h = extra ? JSON.stringify(Object.assign(JSON.parse(head), extra)) : head;
+    hostCall('lily.port.post', JSON.stringify({ from, transfer: ports }) + '\n' + h + '\n' + body);
+  }
+  sendNative = postNative;
+  closeNative = (id) => { nativePorts.delete(id); try { hostCall('lily.port.close', id); } catch { /* gone */ } };
+  // What waits for this realm's native ports, as tasks (at each pump: 07-window.js).
+  portPoll = () => {
+    if (!nativePorts.size) return;
+    const r = hostCall('lily.port.take');
+    if (!r) return;
+    const nl = r.indexOf('\n');
+    const list = JSON.parse(r.slice(0, nl));
+    let at = nl + 1;
+    for (const [to, , length] of list) {
+      const text = r.slice(at, at + length);
+      at += length;
+      const target = nativePorts.get(to);
+      if (!target) continue;
+      let m;
+      try { m = deserializeMessage(text); } catch {
+        queueTask(() => fireEvent(target, new MessageEvent('messageerror', { data: null })));
+        continue;
+      }
+      if (target instanceof MessagePort) { queueTask(() => deliverPort(target, m.data, m.ports)); continue; }
+      const task = () => receive(target, m);
+      task.lilyMessage = true;
+      queueTask(task);
+    }
   };
+  portsPending = () => nativePorts.size > 0 && hostCall('lily.port.pending') !== '0';
+  // A message for a Worker (from its scope) or for the worker's scope (from its Worker).
+  const receivers = new WeakMap(); // Worker or scope -> (message) => void
+  function receive(target, m) {
+    const r = receivers.get(target);
+    if (r) r(m);
+  }
 
-  const workerState = new WeakMap(); // Worker -> { global, scope, closed, href }
-  // What a worker's global scope shares with the page (the same objects: they work across realms).
-  const WORKER_SHARED = ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', 'queueMicrotask', 'fetch',
-    'Request', 'Response', 'Headers', 'URL', 'URLSearchParams', 'Blob', 'File', 'FileReader', 'TextEncoder', 'TextDecoder',
-    'crypto', 'performance', 'structuredClone', 'atob', 'btoa', 'MessageChannel', 'MessagePort', 'MessageEvent', 'Event',
-    'EventTarget', 'ErrorEvent', 'CustomEvent', 'AbortController', 'AbortSignal', 'DOMException', 'XMLHttpRequest',
-    'ReadableStream', 'WritableStream', 'TransformStream', 'BroadcastChannel', 'navigator', 'indexedDB', 'caches',
-    'TextEncoderStream', 'TextDecoderStream', 'CompressionStream', 'DecompressionStream', 'FormData', 'ImageData',
-    'OffscreenCanvas', 'WebSocket', 'requestAnimationFrame', 'cancelAnimationFrame'];
-
-  // A script's text by its address: a blob: URL's own bytes, a file of the site through the host.
+  // A script's text by its address: a blob: URL's own bytes, a data: URL, a file of the site through the host.
   function workerScriptText(href) {
     if (href.startsWith('blob:')) {
       const blob = blobURLs.get(href);
@@ -110,64 +235,8 @@
     return m[2] ? Uint8Array.from(atobImpl(m[3]), (c) => c.charCodeAt(0)) : percentDecodeBytes(m[3]);
   }
 
-  // The worker's global scope on `global` (its realm's global object), for `worker`.
-  function makeWorkerScope(worker, state, name) {
-    const g = state.global;
-    // The engine's globals of a realm, but its eval (the worker's scripts run through it): the host and new realms
-    // stay the page's, so that a worker reaches no more than the page does (its fetch is the page's, checked the same).
-    for (const k of ['__lily_host', '__lily_microtasks', '__lily_new_realm', '__lily_new_worker_realm', '__lily_bytes', '__lily_binary']) delete g[k];
-    const scope = new EventTarget();
-    state.scope = scope;
-    for (const k of WORKER_SHARED) if (G[k] !== undefined && g[k] === undefined) g[k] = G[k];
-    // Its own console (a worker may replace its methods: VS Code's extension host sends its logs to the page, whose console
-    // would then send them back) and the page's performance (the engine's own has no marks).
-    // What the worker puts in place of a method still runs, and the host still prints the line (an extension host's logs
-    // otherwise go only to its output channel).
-    g.console = Object.create(null);
-    for (const k of Object.keys(console)) {
-      if (typeof console[k] !== 'function') continue;
-      let replaced = null;
-      const own = (...args) => { console[k](...args); if (replaced) replaced(...args); };
-      Object.defineProperty(g.console, k, { get: () => own, set: (f) => { replaced = typeof f === 'function' ? f : null; }, enumerable: true, configurable: true });
-    }
-    g.performance = G.performance;
-    g.Worker = Worker;
-    // The module loader asks the realm that imports for these (resolving, sources, import.meta.url): the page's.
-    for (const k of ['__lily_resolve', '__lily_module_source', '__lily_module_url']) {
-      if (G[k]) Object.defineProperty(g, k, { value: G[k], configurable: true, writable: false, enumerable: false });
-    }
-    // Its own channels: their ports are used in the worker (what they receive is its realm's).
-    g.MessageChannel = class MessageChannel extends G.MessageChannel {
-      constructor() { super(); portRealm(this.port1, g); portRealm(this.port2, g); }
-    };
-    g.self = g;
-    g.name = name;
-    g.location = Object.freeze(Object.assign(Object.create(null), (() => {
-      const u = new URL(state.href);
-      return { href: u.href, origin: u.origin, protocol: u.protocol, host: u.host, hostname: u.hostname, port: u.port, pathname: u.pathname, search: u.search, hash: u.hash, toString: () => u.href };
-    })()));
-    g.addEventListener = (type, listener, options) => scope.addEventListener(type, listener, options);
-    g.removeEventListener = (type, listener, options) => scope.removeEventListener(type, listener, options);
-    g.dispatchEvent = (event) => scope.dispatchEvent(event);
-    for (const type of ['message', 'messageerror', 'error']) {
-      Object.defineProperty(g, 'on' + type, { get: () => handlerOf(scope, type), set: (v) => setHandler(scope, type, v), configurable: true });
-    }
-    g.postMessage = (message, transfer) => {
-      if (state.closed) return;
-      const { data, ports } = messageInto(message, transfer, G);
-      queueTask(() => { if (!state.closed) fireEvent(worker, new MessageEvent('message', { data, ports })); });
-    };
-    g.close = () => { state.closed = true; };
-    g.importScripts = (...urls) => {
-      for (const u of urls) {
-        const href = new URL(String(u), state.href).href;
-        const text = workerScriptText(href);
-        if (text === undefined) throw fail('NetworkError', `${href} could not be loaded.`);
-        g.__lily_eval(text, href, false);
-      }
-    };
-  }
-
+  // ---- The Worker (in the realm that makes it). ----
+  const workerState = new WeakMap(); // Worker -> { port, entries, closed, href }
   class Worker extends EventTarget {
     constructor(url, options = {}) {
       super();
@@ -175,37 +244,135 @@
       if (!newWorkerRealm) throw fail('NotSupportedError', 'Workers are not available here.');
       const href = new URL(String(url), documentBaseURL(N.main())).href;
       const type = options && options.type === 'module' ? 'module' : 'classic';
-      const state = { global: newWorkerRealm(), scope: null, closed: false, href };
+      const name = options && options.name !== undefined ? String(options.name) : '';
+      const [mine, theirs] = hostJson('lily.port.pair');
+      hostCall('lily.port.give', theirs);
+      const state = { port: mine, entries: null, closed: false, href };
       workerState.set(this, state);
-      makeWorkerScope(this, state, options && options.name !== undefined ? String(options.name) : '');
+      nativePorts.set(mine, this);
       const worker = this;
+      receivers.set(this, (m) => {
+        if (state.closed) return;
+        if (m.kind === 'error') {
+          const e = m.error || {};
+          fireEvent(worker, new ErrorEvent('error', { message: String(e.message || ''), filename: String(e.filename || href), lineno: e.lineno | 0, colno: e.colno | 0, cancelable: true }));
+          return;
+        }
+        fireEvent(worker, new MessageEvent('message', { data: m.data, ports: m.ports }));
+      });
       const failed = (e) => {
         hostCall('console', ['error', `Worker ${href}: ${e && (e.stack || e.message) || e}`]);
-        fireEvent(worker, new ErrorEvent('error', { message: String(e && e.message || e), error: e, filename: href }));
+        fireEvent(worker, new ErrorEvent('error', { message: String(e && e.message || e), filename: href }));
       };
       queueTask(() => {
         if (state.closed) return;
-        const text = workerScriptText(href);
-        if (text === undefined) { failed(new Error(`${href} could not be loaded`)); return; }
+        const source = workerScriptText(href);
+        if (source === undefined) { failed(new Error(`${href} could not be loaded`)); return; }
         try {
-          const r = state.global.__lily_eval(text, href, type === 'module');
-          if (r && typeof r.then === 'function') r.then(undefined, failed);
+          state.entries = newWorkerRealm(JSON.stringify({ href, name, type, port: theirs, source, viewport }));
+          childRealms.add(state.entries);
+          state.entries.__lily_worker_start(String(clock));
         } catch (e) {
-          failed(e);
+          // (A string only: nothing of the worker's realm is kept from it.)
+          failed(new Error(String(e && e.message || e)));
         }
       });
     }
     postMessage(message, transfer) {
       const s = workerState.get(this);
       if (s.closed) return;
-      const { data, ports } = messageInto(message, transfer, s.global);
-      queueTask(() => { if (!s.closed) fireEvent(s.scope, new MessageEvent('message', { data, ports })); });
+      postNative(s.port, message, transfer);
     }
-    terminate() { workerState.get(this).closed = true; }
+    terminate() {
+      const s = workerState.get(this);
+      if (s.closed) return;
+      s.closed = true;
+      if (s.entries) childRealms.delete(s.entries);
+      s.entries = null;
+      closeNative(s.port);
+    }
     get onmessage() { return handlerOf(this, 'message'); }
     set onmessage(v) { setHandler(this, 'message', v); }
     get onmessageerror() { return handlerOf(this, 'messageerror'); }
     set onmessageerror(v) { setHandler(this, 'messageerror', v); }
     get onerror() { return handlerOf(this, 'error'); }
     set onerror(v) { setHandler(this, 'error', v); }
+  }
+
+  // ---- The worker's scope (this realm is a worker's: workerOptions). ----
+  // What a dedicated worker's global scope keeps of a window's: the engine's own globals and these, each this realm's own.
+  const WORKER_SCOPE = new Set(['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', 'queueMicrotask', 'fetch',
+    'Request', 'Response', 'Headers', 'URL', 'URLSearchParams', 'Blob', 'File', 'FileReader', 'TextEncoder', 'TextDecoder',
+    'crypto', 'performance', 'structuredClone', 'atob', 'btoa', 'MessageChannel', 'MessagePort', 'MessageEvent', 'Event',
+    'EventTarget', 'ErrorEvent', 'CustomEvent', 'AbortController', 'AbortSignal', 'DOMException', 'XMLHttpRequest',
+    'ReadableStream', 'WritableStream', 'TransformStream', 'BroadcastChannel', 'navigator', 'indexedDB', 'caches',
+    'TextEncoderStream', 'TextDecoderStream', 'CompressionStream', 'DecompressionStream', 'FormData', 'ImageData',
+    'OffscreenCanvas', 'WebSocket', 'requestAnimationFrame', 'cancelAnimationFrame', 'console', 'Worker', 'reportError',
+    'PromiseRejectionEvent', 'ProgressEvent', 'CloseEvent', 'DOMParser', 'origin', 'isSecureContext',
+    'addEventListener', 'removeEventListener', 'dispatchEvent']);
+  function workerEntries() {
+    return {
+      // The scope made and its script run, the realm that made it giving its clock.
+      __lily_worker_start(now) {
+        const o = workerOptions;
+        hostFunctions.__lily_load(JSON.stringify({ href: o.href, name: o.name, viewport: o.viewport || [0, 0, 1] }));
+        if (+now > clock) clock = +now;
+        hostCall('lily.port.adopt', o.port);
+        const scope = G;
+        nativePorts.set(o.port, scope);
+        let closed = false;
+        receivers.set(scope, (m) => { if (!closed) fireEvent(scope, new MessageEvent('message', { data: m.data, ports: m.ports })); });
+        // A window's own globals go: a worker has no document, no window, no host's files, no clipboard, no opener.
+        const keep = (k) => (engineGlobals && engineGlobals.has(k)) || WORKER_SCOPE.has(k);
+        for (const k of Object.getOwnPropertyNames(G)) {
+          if (keep(k)) continue;
+          try { delete G[k]; } catch { /* not configurable */ }
+          if (k in G) try { Object.defineProperty(G, k, { value: undefined, configurable: true, writable: true }); } catch { /* kept */ }
+        }
+        // Its navigator: a WorkerNavigator's (no clipboard, no activation).
+        const nav = {};
+        for (const k of ['userAgent', 'appName', 'appCodeName', 'appVersion', 'product', 'platform', 'language', 'languages', 'onLine', 'hardwareConcurrency', 'deviceMemory', 'storage', 'userAgentData']) {
+          if (navigator && navigator[k] !== undefined) nav[k] = navigator[k];
+        }
+        Object.defineProperty(G, 'navigator', { value: Object.freeze(nav), configurable: true, writable: false });
+        const u = new URL(o.href);
+        const location = Object.freeze(Object.assign(Object.create(null), {
+          href: u.href, origin: u.origin, protocol: u.protocol, host: u.host, hostname: u.hostname, port: u.port, pathname: u.pathname, search: u.search, hash: u.hash,
+          toString: () => u.href,
+        }));
+        const own = (k, value) => Object.defineProperty(G, k, { value, configurable: true, writable: true, enumerable: true });
+        own('self', G);
+        own('name', o.name || '');
+        own('location', location);
+        own('postMessage', (message, transfer) => { if (!closed) postNative(o.port, message, transfer); });
+        own('close', () => { closed = true; });
+        own('importScripts', (...urls) => {
+          for (const x of urls) {
+            const href = new URL(String(x), o.href).href;
+            const text = workerScriptText(href);
+            if (text === undefined) throw fail('NetworkError', `${href} could not be loaded.`);
+            evalScript(text, href, false);
+          }
+        });
+        for (const type of ['message', 'messageerror']) {
+          Object.defineProperty(G, 'on' + type, { get: () => handlerOf(scope, type), set: (v) => setHandler(scope, type, v), configurable: true });
+        }
+        // Its uncaught errors are told to its Worker too (an error event there), unless its own handler took them.
+        G.addEventListener('error', (e) => {
+          if (e.defaultPrevented || closed) return;
+          try { postNative(o.port, null, undefined, { k: 'error', e: { message: e.message, filename: e.filename, lineno: e.lineno, colno: e.colno } }); } catch { /* the page is gone */ }
+        });
+        const failed = (e) => {
+          hostCall('console', ['error', `Worker ${o.href}: ${e && (e.stack || e.message) || e}`]);
+          try { postNative(o.port, null, undefined, { k: 'error', e: { message: String(e && e.message || e), filename: o.href } }); } catch { /* gone */ }
+        };
+        try {
+          const r = evalScript(o.source, o.href, o.type === 'module');
+          if (r && typeof r.then === 'function') r.then(undefined, failed);
+        } catch (e) {
+          failed(e);
+        }
+        return '';
+      },
+    };
   }

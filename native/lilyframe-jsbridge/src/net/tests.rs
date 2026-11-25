@@ -878,7 +878,7 @@ fn security_mixed_content_websocket_policy_and_protocols_the_page_did_not_offer(
 }
 
 #[test]
-fn security_workers_inherit_the_policy_without_widening_it() {
+fn security_workers_are_granted_no_network() {
     let s = server();
     let p = Page::new(Some(&allow(&s)), "file:///site/index.html");
     let other = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
@@ -888,8 +888,8 @@ fn security_workers_inherit_the_policy_without_widening_it() {
          return await new Promise((resolve) => {{ w.onmessage = (e) => resolve(e.data); w.postMessage(['http://127.0.0.1:{}/text', 'http://127.0.0.1:{other}/text']); }});",
         s.port
     ));
-    // (The worker's realm has no host of its own: its requests are the page's, checked the same.)
-    assert_eq!(r, r#"["hello","refused","undefined","undefined","undefined"]"#);
+    // (C2, audit 2026-11-25: a worker is granted nothing; its realm has no host function of its own in reach.)
+    assert_eq!(r, r#"["refused","refused","undefined","undefined","undefined"]"#);
 }
 
 #[test]
