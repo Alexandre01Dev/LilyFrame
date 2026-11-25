@@ -785,6 +785,9 @@ fn the_documents_title_is_said_to_the_host_at_the_load_and_when_a_script_changes
     w.eval("document.title = 'photo\\u202Egpj.exe'; document.title = 'a\\u0007b\\u2067c\\u2069'; document.title = 'x'.repeat(100000);");
     assert_eq!(w.host.titles[2..4], ["photogpj.exe", "a bc"]);
     assert_eq!(w.host.titles[4].chars().count(), 4096);
+    // Invisible characters out, the joiners kept.
+    w.eval("document.title = 'Pay\\u200BPal\\uFEFF\\u2060\\u00AD'; document.title = 'a\\u200Db\\u200Cc';");
+    assert_eq!(w.host.titles[5..7], ["PayPal", "a\u{200D}b\u{200C}c"]);
 }
 
 #[test]

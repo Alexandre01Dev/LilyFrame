@@ -35,6 +35,29 @@ pub fn user_activation_fresh() -> bool {
     let at = ACTIVATION.load(std::sync::atomic::Ordering::Relaxed);
     at != 0 && process_ms() - at <= 5000
 }
+
+/// The user's gesture, taken: a page opens one window a gesture, as a browser's popups (the gesture the host gave,
+/// whatever the page's scripts made of the bridge).
+pub fn take_user_activation() -> bool {
+    let at = ACTIVATION.swap(0, std::sync::atomic::Ordering::Relaxed);
+    at != 0 && process_ms() - at <= 5000
+}
+
+/// When the user last pressed the paste keys (Ctrl+V, Cmd+V on macOS, Shift+Insert), as the host gave them to the
+/// page (0: not since the last read).
+static PASTE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The user pressed the paste keys (the host's keys to the page's scripts call it).
+pub fn note_paste_gesture() {
+    PASTE.store(process_ms(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the page may read the clipboard now: only for the user's paste itself, the second before it, and once (the
+/// read takes it). Any other gesture, or a key a page sent itself to the bridge, reads nothing.
+pub fn take_paste_gesture() -> bool {
+    let at = PASTE.swap(0, std::sync::atomic::Ordering::Relaxed);
+    at != 0 && process_ms() - at <= 1000
+}
 use crate::json::{self, Json};
 use crate::view::View;
 
@@ -284,16 +307,20 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let root = data.site_root.clone()?;
             let request = json::parse(arg)?;
             let url = request.get("url")?.str()?;
-            if url.starts_with("file:") && crate::files::within_site(&root, url).is_none() {
-                return Some("{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into());
+            if !url.starts_with("file:") {
+                return None;
             }
-            crate::files::fetch(url)
+            // The path checked is the one read (not the address parsed again another way).
+            match crate::files::within_site(&root, url) {
+                Some(path) => Some(crate::files::fetch_path(&lilyframe_compiler::site::os_path(&path))),
+                None => Some("{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into()),
+            }
         }
         "open" => {
             // Another window: outside the app, a web or mail address only, on the user's gesture (the bridge asks for one
             // too); the host hands it to the system.
             let url = json::parse(arg)?.get("url")?.str()?.to_owned();
-            if user_activation_fresh() && crate::external::allowed(&url).is_some() {
+            if crate::external::allowed(&url).is_some() && take_user_activation() {
                 data.opened.push(url);
             }
             None
@@ -791,6 +818,12 @@ impl Scripts {
     pub fn key_event(&mut self, world: &mut dyn JsWorld, view: &mut View, k: &KeyInput) -> bool {
         if k.kind == "keydown" && k.key != "Escape" {
             note_user_activation();
+            // The paste keys: Ctrl+V (Cmd+V on macOS), Shift+Insert.
+            let (shift, ctrl, meta) = (k.mods & 1 != 0, k.mods & 2 != 0, k.mods & 8 != 0);
+            let command = if cfg!(target_os = "macos") { meta } else { ctrl };
+            if (command && k.key.eq_ignore_ascii_case("v")) || (shift && k.key == "Insert") {
+                note_paste_gesture();
+            }
         }
         let event = format!(
             "{{\"target\":\"active\",\"type\":{},\"class\":\"keyboard\",\"bubbles\":true,\"cancelable\":true,\"init\":{{\"key\":{},\"code\":{},\"keyCode\":{},\"which\":{},\"repeat\":{},\"location\":{},\"shiftKey\":{},\"ctrlKey\":{},\"altKey\":{},\"metaKey\":{}}}}}",

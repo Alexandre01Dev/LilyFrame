@@ -78,3 +78,19 @@ fn a_resize_gives_the_title_bar_area_its_new_width() {
     assert_eq!(px(node(&page, "bar").style.width), 1062.0);
     assert_eq!(px(node(&page, "controls").style.width), 138.0);
 }
+
+/// A value with many var() and no env() (or the other way round) is substituted in linear time: searched again for an
+/// env( at each var(), 50 000 of them took seconds (the audit's M2).
+#[test]
+fn many_variables_are_substituted_in_linear_time() {
+    let n = 50_000;
+    let value: String = (0..n).map(|_| "var(--a)").collect::<Vec<_>>().join(" ");
+    let page = format!(
+        "<!DOCTYPE html><html><head><style>:root {{ --a: 1px }} #x {{ margin-left: {value}; width: calc(env(titlebar-area-width, 10px) + 0px); }}</style></head><body><div id=x></div></body></html>"
+    );
+    let started = std::time::Instant::now();
+    let compiled = compile(&page, options(800.0, None));
+    let took = started.elapsed();
+    assert_eq!(px(node(&compiled, "x").style.width), 10.0);
+    assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+}

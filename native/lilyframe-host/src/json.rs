@@ -55,8 +55,17 @@ impl Json {
     }
 }
 
+/// How deep arrays and objects may nest in what the host parses (the bridge's records of a page's DOM nest two levels a
+/// node): deeper is no JSON of ours, refused before the parser's recursion runs out of stack.
+pub const MAX_DEPTH: u32 = 2048;
+
 pub fn parse(text: &str) -> Option<Json> {
-    let mut p = Parser { s: text.as_bytes(), at: 0 };
+    parse_limited(text, MAX_DEPTH)
+}
+
+/// `parse` with at most `max_depth` levels of arrays and objects (a file a page names, its manifest: a few).
+pub fn parse_limited(text: &str, max_depth: u32) -> Option<Json> {
+    let mut p = Parser { s: text.as_bytes(), at: 0, depth: 0, max_depth };
     let v = p.value()?;
     p.ws();
     (p.at == p.s.len()).then_some(v)
@@ -65,16 +74,28 @@ pub fn parse(text: &str) -> Option<Json> {
 struct Parser<'a> {
     s: &'a [u8],
     at: usize,
+    depth: u32,
+    max_depth: u32,
 }
 
 impl Parser<'_> {
+    fn value(&mut self) -> Option<Json> {
+        if self.depth >= self.max_depth {
+            return None;
+        }
+        self.depth += 1;
+        let v = self.value_within();
+        self.depth -= 1;
+        v
+    }
+
     fn ws(&mut self) {
         while self.at < self.s.len() && matches!(self.s[self.at], b' ' | b'\t' | b'\n' | b'\r') {
             self.at += 1;
         }
     }
 
-    fn value(&mut self) -> Option<Json> {
+    fn value_within(&mut self) -> Option<Json> {
         self.ws();
         match *self.s.get(self.at)? {
             b'{' => {
@@ -221,6 +242,19 @@ pub fn quote(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// JSON nested deeper than the host takes is refused, not parsed until the stack runs out (a manifest of 8 KB nested
+    /// 3 500 times overflowed it).
+    #[test]
+    fn json_nested_too_deep_is_refused() {
+        let deep = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
+        assert!(parse(&deep(MAX_DEPTH as usize)).is_some());
+        assert!(parse(&deep(MAX_DEPTH as usize + 1)).is_none());
+        assert!(parse(&deep(100_000)).is_none());
+        assert!(parse(&format!("{}1{}", "{\"a\":".repeat(100_000), "}".repeat(100_000))).is_none());
+        assert!(parse_limited(&deep(4), 4).is_some());
+        assert!(parse_limited(&deep(5), 4).is_none());
+    }
 
     #[test]
     fn reads_records() {

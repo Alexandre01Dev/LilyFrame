@@ -60,7 +60,9 @@ fn clipboard_op(op: &str, arg: &str) -> Option<Option<String>> {
         "clipboard.read" => {
             // Only on the user's gesture (or the host's grant): a page never reads the clipboard on its own, whatever it
             // made of the bridge's own check.
-            if !lilyframe_host::scripts::user_activation_fresh() && !CLIPBOARD_READ_GRANTED.load(std::sync::atomic::Ordering::Relaxed) {
+            // The user's paste itself (the paste keys the host gave the page, once), or the host's grant: not any gesture,
+            // and not a key a page sent itself to the bridge (__lily_event is the page's to call).
+            if !CLIPBOARD_READ_GRANTED.load(std::sync::atomic::Ordering::Relaxed) && !lilyframe_host::scripts::take_paste_gesture() {
                 return Some(None);
             }
             // SAFETY: as above.

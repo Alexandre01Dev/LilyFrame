@@ -27,7 +27,8 @@ const DESKTOP_MODES: [&str; 4] = ["window-controls-overlay", "standalone", "mini
 impl AppManifest {
     /// The manifest's JSON; None when it is not an object.
     pub fn parse(text: &str) -> Option<AppManifest> {
-        let json = crate::json::parse(text.trim_start_matches('\u{feff}'))?;
+        // A manifest is a flat object with a few short arrays and objects (icons, shortcuts): deeper is none.
+        let json = crate::json::parse_limited(text.trim_start_matches('\u{feff}'), MAX_MANIFEST_DEPTH)?;
         let string = |key: &str| json.get(key).and_then(|v| v.str()).map(|s| s.trim().to_owned());
         let color = |key: &str| string(key).and_then(|s| lilyframe_compiler::compiler::parse_color(&s.to_ascii_lowercase()));
         if !matches!(json, crate::json::Json::Object(_)) {
@@ -74,7 +75,24 @@ pub fn manifest_of(dom: &Dom, directory: &str, root: &str) -> Option<AppManifest
         let relative = lilyframe_compiler::site::unescape(href.split(['?', '#']).next().unwrap_or(""));
         crate::files::inside_site(root, &format!("{directory}\\{relative}"))?
     };
-    AppManifest::parse(&std::fs::read_to_string(&*lilyframe_compiler::site::os_path(&file)).ok()?)
+    AppManifest::parse(&read_small_file(&lilyframe_compiler::site::os_path(&file), MAX_MANIFEST_BYTES)?)
+}
+
+/// The largest manifest read, and how deep its JSON may nest.
+pub const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
+pub const MAX_MANIFEST_DEPTH: u32 = 16;
+
+/// A regular file's text when it is no larger than `max` bytes: never a folder, a device or a pipe (whose read could
+/// block the host), never more than `max` bytes read.
+fn read_small_file(path: &str, max: u64) -> Option<String> {
+    use std::io::Read;
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > max {
+        return None;
+    }
+    let mut text = String::new();
+    std::fs::File::open(path).ok()?.take(max).read_to_string(&mut text).ok()?;
+    Some(text)
 }
 
 /// The page's theme colour (`<meta name="theme-color" content>`, the first that is a colour), which Edge gives an
@@ -102,7 +120,11 @@ pub fn window_title(raw: &str) -> String {
     let mut space = false;
     for c in raw.chars() {
         let bidi = matches!(c, '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
-        if bidi {
+        // Invisible characters (zero width space, word joiner, invisible operators, BOM, Mongolian vowel separator, soft
+        // hyphen): a name padded with them reads as another. The joiners (U+200C, U+200D) stay: Persian words and emoji
+        // sequences need them.
+        let invisible = matches!(c, '\u{200B}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}' | '\u{180E}' | '\u{00AD}');
+        if bidi || invisible {
             continue;
         }
         if c.is_control() || c.is_whitespace() {
@@ -398,7 +420,31 @@ mod tests {
         };
         assert!(with("inside.json").is_some());
         let outside = base.join("outside.json").to_string_lossy().replace('\\', "/");
-        for href in ["../../outside.json", "..\\..\\outside.json", "%2e%2e/%2e%2e/outside.json", "/outside.json", &format!("file:///{outside}"), &outside, "https://example.com/m.json"] {
+        for href in [
+            "../../outside.json",
+            "..\\..\\outside.json",
+            "%2e%2e/%2e%2e/outside.json",
+            "/outside.json",
+            &format!("file:///{outside}"),
+            &outside,
+            "https://example.com/m.json",
+            // A share (an SMB connection with the user's identity) and devices (a read that blocks).
+            "//attacker.example/share/m.json",
+            "\\\\attacker.example\\share\\m.json",
+            "file://attacker.example/share/m.json",
+            "//./CONIN$",
+            "\\\\.\\CONIN$",
+            "file:////./CONIN$",
+        ] {
+            assert!(with(href).is_none(), "{href}");
+        }
+        // In the site but no manifest: nested past what a manifest nests (8 KB, 3 500 levels: the stack is not run
+        // out), larger than a manifest is, a folder.
+        let sub = site.join("sub");
+        std::fs::write(sub.join("deep.json"), format!("{}{}", "[".repeat(3500), "]".repeat(3500))).unwrap();
+        std::fs::write(sub.join("big.json"), format!("{{\"name\":\"{}\"}}", "a".repeat(MAX_MANIFEST_BYTES as usize))).unwrap();
+        std::fs::create_dir_all(sub.join("folder.json")).unwrap();
+        for href in ["deep.json", "big.json", "folder.json"] {
             assert!(with(href).is_none(), "{href}");
         }
         std::fs::remove_dir_all(&base).ok();
@@ -416,12 +462,23 @@ mod tests {
         let giant = "é".repeat(100_000);
         assert_eq!(window_title(&giant).chars().count(), MAX_TITLE_CHARS);
         assert_eq!(window_title("\u{202E}\n\u{7}"), "");
+        // Invisible characters taken out; the joiners kept (an emoji family, a Persian word).
+        assert_eq!(window_title("Pay\u{200B}Pal\u{FEFF}\u{2060}\u{00AD}"), "PayPal");
+        assert_eq!(window_title("\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} \u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0647}\u{0645}").chars().count(), 14);
     }
 
+    /// The host's own view of the user's gestures (whatever a page made of the bridge): one window a gesture, and the
+    /// clipboard read only for the paste keys themselves, once.
     #[test]
-    fn the_user_activation_lasts_after_a_gesture() {
+    fn the_hosts_gestures_are_taken_once() {
         crate::scripts::note_user_activation();
         assert!(crate::scripts::user_activation_fresh());
+        assert!(crate::scripts::take_user_activation());
+        assert!(!crate::scripts::take_user_activation());
+        assert!(!crate::scripts::take_paste_gesture());
+        crate::scripts::note_paste_gesture();
+        assert!(crate::scripts::take_paste_gesture());
+        assert!(!crate::scripts::take_paste_gesture());
     }
 
     #[test]

@@ -11,8 +11,8 @@
 //!             [--edit name=text] [--type text] [--stats] [--project <folder>]
 //!   froglight --diff a.bmp b.png [--diff-out d.bmp] [--rows y0,y1]
 
-#[cfg(all(windows, target_arch = "x86_64"))]
 mod app;
+#[cfg(all(windows, target_arch = "x86_64"))]
 mod cpuprof;
 mod diff;
 mod engine;
@@ -969,7 +969,10 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             let (w, h) = args.size.unwrap_or((1000, 1000));
             let clock = Instant::now();
             let opened = if args.app {
-                lilyframe_host::open_app(site, &args.page, w as f64, h as f64, Some(options))?
+                // The overlay only where the engine has the system hit-test the title bar the page draws (Windows):
+                // elsewhere the window keeps its system title bar, and the page is a standalone app's.
+                let overlay = cfg!(windows) && e.optional.window_set_title_regions.is_some() && e.optional.window_set_decorated.is_some();
+                lilyframe_host::open_app(site, &args.page, w as f64, h as f64, Some(options), overlay)?
             } else {
                 lilyframe_host::open_site(site, &args.page, w as f64, h as f64, Some(options))?
             };

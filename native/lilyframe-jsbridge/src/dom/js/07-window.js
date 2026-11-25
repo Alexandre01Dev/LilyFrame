@@ -2008,6 +2008,9 @@
     for (const c of String(text)) {
       const cp = c.codePointAt(0);
       if (cp === 0x200E || cp === 0x200F || cp === 0x061C || (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2066 && cp <= 0x2069)) continue;
+      // Invisible characters (zero width space, word joiner, invisible operators, BOM, soft hyphen...); the joiners
+      // U+200C and U+200D stay (Persian words, emoji sequences).
+      if (cp === 0x200B || (cp >= 0x2060 && cp <= 0x2064) || cp === 0xFEFF || cp === 0x180E || cp === 0x00AD) continue;
       if (cp < 0x20 || (cp >= 0x7F && cp <= 0x9F) || c.trim() === '') {
         space = count > 0;
         continue;

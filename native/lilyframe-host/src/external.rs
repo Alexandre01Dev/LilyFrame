@@ -26,8 +26,13 @@ pub fn allowed(url: &str) -> Option<&str> {
             let authority = rest.strip_prefix("//")?.split(['/', '?', '#']).next()?;
             (!authority.is_empty() && !authority.contains('@') && !authority.starts_with(':')).then_some(url)
         }
-        // A mail address (mailto:someone@example.com, with a subject...).
-        "mailto" => (!rest.is_empty() && !rest.starts_with('/')).then_some(url),
+        // A mail address (mailto:someone@example.com, with a subject...), never asking the mail client to attach a file
+        // (some honour attach= or attachment=: a file of this machine sent away).
+        "mailto" => {
+            let lower = rest.to_ascii_lowercase();
+            let attaches = lower.split(['?', '&']).skip(1).any(|p| p.starts_with("attach"));
+            (!rest.is_empty() && !rest.starts_with('/') && !attaches).then_some(url)
+        }
         _ => None,
     }
 }
@@ -38,14 +43,30 @@ pub fn open(url: &str) -> Result<(), String> {
     let Some(url) = allowed(url) else {
         return Err(format!("not opened outside the app (only http, https and mailto): {url}"));
     };
-    // The system's opener for an address (no shell: the address is one argument, already checked).
-    let opener = if cfg!(windows) {
-        "explorer.exe"
-    } else if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
+    open_with_system(url)
+}
+
+/// Windows: ShellExecuteW's open verb with the address alone (no command line for another program to read: explorer.exe
+/// took a comma as a separator of its own switches).
+#[cfg(windows)]
+fn open_with_system(url: &str) -> Result<(), String> {
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(hwnd: *mut std::ffi::c_void, operation: *const u16, file: *const u16, parameters: *const u16, directory: *const u16, show: i32) -> isize;
+    }
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (verb, file) = (wide("open"), wide(url));
+    const SW_SHOWNORMAL: i32 = 1;
+    // SAFETY: NUL-terminated wide strings living through the call; no window, parameters or folder.
+    let result = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
+    // ShellExecuteW: greater than 32 on success.
+    if result > 32 { Ok(()) } else { Err(format!("ShellExecuteW: {result}")) }
+}
+
+/// macOS and Linux: open or xdg-open with the address as its one argument (no shell).
+#[cfg(not(windows))]
+fn open_with_system(url: &str) -> Result<(), String> {
+    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
     std::process::Command::new(opener).arg(url).spawn().map(|_| ()).map_err(|e| format!("{opener}: {e}"))
 }
 
@@ -61,6 +82,8 @@ mod tests {
             "HTTPS://Example.com/",
             "mailto:someone@example.com",
             "mailto:a@b.c?subject=Hello%20there",
+            // A comma is an address's (ShellExecuteW reads no switch in it).
+            "https://maps.example.com/@48.85,2.35,12z",
         ] {
             assert_eq!(allowed(url), Some(url), "{url}");
         }
@@ -106,6 +129,8 @@ mod tests {
         a_new_line_is_refused: "https://example.com/\nfile:///C:/x";
         a_non_ascii_address_is_refused: "https://exämple.com/";
         an_empty_mail_is_refused: "mailto:";
+        a_mail_attaching_a_file_is_refused: "mailto:a@b.c?subject=x&attach=C:/Users/me/secret.txt";
+        a_mail_attaching_a_file_first_is_refused: "mailto:a@b.c?ATTACHMENT=file:///C:/secret.txt";
         an_overlong_address_is_refused: &format!("https://example.com/{}", "a".repeat(3000));
     }
 }

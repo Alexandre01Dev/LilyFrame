@@ -85,9 +85,18 @@ pub fn open_site(folder: &str, page: &str, width: f64, height: f64, options: Opt
 /// Window Controls Overlay (`display_override: ["window-controls-overlay"]`) the page compiled for the title bar area
 /// the window's buttons leave (`env(titlebar-area-*)`) and `View::app_window` set, for the host to draw the buttons
 /// and give the window its title bar regions. A page without a manifest opens as `open_site` opens it.
-pub fn open_app(folder: &str, page: &str, width: f64, height: f64, options: Option<view::ViewOptions>) -> Result<Opened, String> {
+/// `overlay`: whether the host can give the window a title bar the page draws (the engine hit-tests it: FrogEngine's
+/// window_set_title_regions on Windows); without, an app asking for the overlay is shown as a standalone one, its
+/// window keeping the system's title bar.
+pub fn open_app(folder: &str, page: &str, width: f64, height: f64, options: Option<view::ViewOptions>, overlay: bool) -> Result<Opened, String> {
     let mut live = live::LiveSite::open(folder, page, width, height)?;
-    let app = live.app_manifest().map(app_window::AppWindow::new);
+    let app = live.app_manifest().map(|manifest| {
+        let mut app = app_window::AppWindow::new(manifest);
+        if !overlay {
+            app.controls = None;
+        }
+        app
+    });
     live.set_titlebar_area(app.as_ref().and_then(|a| a.titlebar_area()));
     let bundle = live.compile()?;
     let mut opened = open_bundle(bundle, options)?;

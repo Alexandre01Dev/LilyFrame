@@ -237,8 +237,17 @@ pub fn fetch(url: &str) -> Option<String> {
     if !url.starts_with("file:") {
         return None;
     }
-    let path = path_of(url);
-    Some(match fs::read(&path) {
+    Some(fetch_path(&path_of(url).to_string_lossy()))
+}
+
+/// A fetch's answer for the file at `path` (its status, its type, its body in base64): a regular file's only (a
+/// folder, a device or a pipe is not found).
+pub fn fetch_path(path: &str) -> String {
+    let path = Path::new(path);
+    if !fs::metadata(path).is_ok_and(|m| m.is_file()) {
+        return "{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into();
+    }
+    match fs::read(path) {
         Ok(bytes) => {
             let kind = match path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
                 Some("json") => "application/json",
@@ -253,7 +262,7 @@ pub fn fetch(url: &str) -> Option<String> {
             format!("{{\"status\":200,\"statusText\":\"OK\",\"headers\":{{\"content-type\":\"{kind}\"}},\"body64\":\"{}\"}}", base64_encode(&bytes))
         }
         Err(_) => "{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into(),
-    })
+    }
 }
 
 #[cfg(test)]
