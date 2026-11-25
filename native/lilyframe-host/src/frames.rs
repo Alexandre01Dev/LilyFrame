@@ -156,7 +156,13 @@ impl View {
         (view.motion_clock, view.motion_virtual_clock) = (Some(clock), virtual_clock);
         let content = f.content;
         list.push_clip(content);
+        // Its dashes come out of this page's frame budget, half of what is left at most: a frame cannot make all of its
+        // page's dashed and dotted sides solid (the short check of N2), and its own frames have half of its half.
+        let left = list.dash_budget;
+        let lent = left / 2;
+        list.dash_budget = lent;
         let drawn = view.frame(host, list, content, scale);
+        list.dash_budget = left - (lent - list.dash_budget.min(lent));
         list.pop_clip();
         match drawn {
             Err(e) => {
