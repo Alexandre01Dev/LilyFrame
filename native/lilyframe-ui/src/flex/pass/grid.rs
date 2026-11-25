@@ -1567,7 +1567,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let context = self.subgrid_of(node);
         let gap = |axis: usize, length: Length, basis: Option<f64>| match context {
             Some(context) if context.span[axis] > 0 && length == Length::Auto => context.gaps[axis],
-            _ => length.resolve(basis).unwrap_or(0.0),
+            _ => length.resolve_gap(basis),
         };
         [
             gap(0, style.column_gap, width),

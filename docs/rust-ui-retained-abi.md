@@ -1277,11 +1277,49 @@ wide, 12 apart) at 0, 104 and 208, two in each, the container 60 high; floats wi
 80 wide content and the 16 px `normal` gap), `column-width: 100px` alone (100), `3` and `60px` with 8 apart (286);
 `column-fill: auto` overflowing to a third column at 320. All as the core lays them out (core tests).
 
-**Not yet (step 2).** Edge splits every breakable child between columns (a paragraph between its lines, an empty
-block with a height anywhere); this step keeps every child whole, so it matches Edge only where no child straddles a
-column's end at the balanced height (short items, `break-inside: avoid` cards, replaced content). Not yet either:
-`column-span: all`, floats and absolute boxes inside the columns (left where the strip puts them), a container whose
-content is inline-level (one column), vertical writing modes.
+**Step 2a: blocks split between columns** (CSS Fragmentation 3, no change to the ABI;
+`flex/pass/multicol.rs`, `collect_pieces`, `fragmentation`, `place_pieces`). As Edge 158 splits them (probed on
+2026-11-25 with `getClientRects`):
+- an empty block with a height is cut anywhere: one 100 high in two columns is 50 and 50;
+- a block whose in-flow children are all block-level is split between them, and they are split in turn: three blocks
+  30 high in one, then one 30 high, in three columns 40 high, give the second cut 10 + 20, the third 20 + 10, the last
+  at 10 in the third column;
+- a box over several columns is one rectangle, the union of its fragments (Edge's `getBoundingClientRect`): from its
+  first column to its last, as high as the columns. Its children are placed again from it.
+
+The pieces are balanced as before. The columns are at least as tall as the tallest piece kept whole; a piece that may
+be cut runs on into the next columns, at most 131 070 of them, and the rest overflows the last. A forced break before
+or after a box goes before its first piece or after its last. The work is the document's, not the columns': cuts are counted, a
+cut piece's columns are one segment of tops, the balancing estimate searches the 1/64 px lattice (about 36 × 17 steps
+per run whatever the count), and the whole display list draws at most the live nodes plus 65 535 column rules (the
+first containers'): 2 000 containers each filling 65 535 columns with one cut block would otherwise ask 1.3e8.
+
+**Step 2b: lines split between columns.** A block whose content is one run of text and inline boxes is split between
+its lines, `orphans` and `widows` at their initial 2, as Edge 158 (probed with 20 px line boxes):
+- seven lines in three columns are 3 + 2 + 2, 60 high (not 3 + 3 + 1: the last column would keep one line);
+- four blocks of three lines in three columns are 100 high: the second block's last line alone at the top of the
+  second column (three lines cannot give two to each side; the break then goes where they overflow);
+- a block 20 high, then four lines, in two columns: 60 high, two lines in each (50 would leave one in the first).
+
+Each line is a piece kept whole. When a block's line does not fit, the column starts before the block's first line in
+that column, if fewer than two of its lines would stay and something comes before it. Otherwise it starts one line
+earlier, if two lines would follow the break and two still stay. Failing both, it starts at the line itself. The layout
+keeps such a block's line boxes while inside columns (era-scoped, as the records). The block is the union of its
+fragments, and its text records are where its first fragment puts them. The painter breaks its lines again in its
+first fragment's frame and moves each later group of lines to its column (`Workspace::column_lines`): the glyphs of
+the display list, its `Text` lines (one command per line) and its inline boxes' fragments. Nothing changes for a host.
+
+Kept whole for now, though Edge splits them:
+- a run with an atomic inline (an inline-block, an image), painted from its own box, or a float;
+- a box with a border or padding, or one that paints a background, an outline or a transformation (step 2c: each
+  fragment would need its own). Columns lay out again when such a box starts or stops painting, while the document has
+  multi-column containers;
+- `break-inside: avoid` (Blink breaks inside when nothing better fits), scroll containers, flex, grid, table and MathML
+  boxes, replaced or measured content, nested multi-column containers.
+
+Not yet either: `orphans` and `widows` other than 2, a split line's hit-testing (text in a later column hits its block, the
+union), `column-span: all`, floats and absolute boxes inside the columns (left where
+the strip puts them), a container whose content is inline-level (one column), vertical writing modes.
 
 The display list gives `LF_UI_PAINT_COLUMN_RULE` (10, C# `UiPaintKind.ColumnRule`) after the container's background
 and border (where Blink paints gap decorations, `paint/box_fragment_painter.cc`), with what scrolls inside it: one in

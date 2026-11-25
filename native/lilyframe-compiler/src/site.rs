@@ -93,8 +93,153 @@ pub fn unescape(s: &str) -> String {
     String::from_utf8(out.clone()).unwrap_or_else(|_| String::from_utf8_lossy(&out).into_owned())
 }
 
+// ---- Confinement: the one rule every reader of the site's files and of the folders a host grants follows (the
+// compiler's addresses here, the host's script.load, fetch, manifest, files and video: lilyframe-host's `files`). The
+// security audits of 2026-11-25 found a prefix of text compared (`C:\site-secret` passed for `C:\site`) and links not
+// resolved. ----
+
+/// Whether `full` (a path as `full_path` gives it: Windows' form, `..` taken out) is the folder `root` or below it, by
+/// component: a folder whose name only starts like the root's is not in it (`C:\site-secret`, `C:\site.` are not in
+/// `C:\site`), compared without case as Windows' file systems do. Lexical: links are `within_root`'s.
+pub fn lexically_within(root: &str, full: &str) -> bool {
+    let r = full_path(root);
+    let r = r.trim_end_matches('\\');
+    let f = full.trim_end_matches('\\');
+    starts_with_ignore_case(f, r) && (f.len() == r.len() || f.as_bytes().get(r.len()) == Some(&b'\\'))
+}
+
+/// Whether two resolved paths are the same or `path` is below `root`, component by component (without case on Windows).
+pub fn components_within(root: &std::path::Path, path: &std::path::Path) -> bool {
+    let (r, p): (Vec<_>, Vec<_>) = (root.components().collect(), path.components().collect());
+    let eq = |a: &std::path::Component, b: &std::path::Component| {
+        if cfg!(windows) { a.as_os_str().to_string_lossy().lower_invariant() == b.as_os_str().to_string_lossy().lower_invariant() } else { a == b }
+    };
+    p.len() >= r.len() && r.iter().zip(&p).all(|(a, b)| eq(a, b))
+}
+
+/// `lexically_within`, and once the system resolves it (links, junctions, short names): a link inside the site that
+/// leads out of it is out. A path that is not there yet is judged by its deepest folder that is. On Windows its names
+/// below the root are plain ones: no alternate data stream (a colon), no name the system would trim (a final dot or
+/// space), as `confine` has them (the counter-checks of 2026-11-25). A hard link is the file itself under another name:
+/// one in the site is the site's (making one needs the site's folder writable, and the file, since Windows' hard-link
+/// mitigation).
+pub fn within_root(root: &str, full: &str) -> bool {
+    if !lexically_within(root, full) {
+        return false;
+    }
+    if cfg!(windows) {
+        let below = full.trim_end_matches('\\').get(full_path(root).trim_end_matches('\\').len()..).unwrap_or("");
+        if below.split(['\\', '/']).any(|p| p.contains(':') || (p.ends_with('.') && !p.trim_matches('.').is_empty()) || p.ends_with(' ')) {
+            return false;
+        }
+    }
+    let Ok(r) = std::fs::canonicalize(&*os_path(&full_path(root))) else { return true };
+    let mut at = std::path::PathBuf::from(&*os_path(full));
+    loop {
+        if let Ok(c) = std::fs::canonicalize(&at) {
+            return components_within(&r, &c);
+        }
+        if !at.pop() {
+            return false;
+        }
+    }
+}
+
+/// What a path names inside the folders `roots` (each resolved by the system: `std::fs::canonicalize`), or why not
+/// (`EACCES`): the rule of the folders a host grants a page (lilyframe-host's `fs` capability).
+/// - Refused before anything touches the file system: a share or a device path (`\\server\share`, `//server`, `\\?\`,
+///   `\\.\`: a `stat` alone would send the user's credentials to that server), a relative or drive-relative path, an
+///   alternate data stream (`a.txt:stream`), a NUL, a name Windows would trim (ending with a dot or a space).
+/// - `.` and `..` taken as the system takes them (by the path's text), then the deepest part that exists resolved
+///   (links, junctions, short names), the rest appended; inside a root by component, never by a prefix of text.
+/// - `follow`: the operation reads or writes through a link (stat, read, write, readdir, copy): the link's target must be
+///   inside too (a link that names nothing yet is refused). An operation on the entry itself (delete, rename, mkdir)
+///   needs its folder inside. The path returned is the resolved one, to operate on.
+pub fn confine(roots: &[std::path::PathBuf], path: &str, follow: bool) -> Result<std::path::PathBuf, &'static str> {
+    use std::path::{Path, PathBuf};
+    let s = path.replace('\\', "/");
+    if s.starts_with("//") || s.contains('\0') || roots.is_empty() {
+        return Err("EACCES");
+    }
+    let (prefix, rest) = if cfg!(windows) {
+        let b = s.as_bytes();
+        if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'/' {
+            return Err("EACCES");
+        }
+        (format!("{}:\\", (b[0] as char).to_ascii_uppercase()), &s[3..])
+    } else {
+        match s.strip_prefix('/') {
+            Some(r) => ("/".to_string(), r),
+            None => return Err("EACCES"),
+        }
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for part in rest.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            p => {
+                if cfg!(windows) && (p.contains(':') || p.ends_with('.') || p.ends_with(' ')) {
+                    return Err("EACCES");
+                }
+                parts.push(p);
+            }
+        }
+    }
+    let mut full = PathBuf::from(&prefix);
+    for p in &parts {
+        full.push(p);
+    }
+    // The deepest folder that exists, resolved; the names below it appended as written.
+    let resolve = |path: &Path| -> Option<PathBuf> {
+        let mut existing = path.to_path_buf();
+        let mut tail: Vec<std::ffi::OsString> = Vec::new();
+        loop {
+            if let Ok(c) = std::fs::canonicalize(&existing) {
+                let mut out = c;
+                for t in tail.iter().rev() {
+                    out.push(t);
+                }
+                return Some(out);
+            }
+            tail.push(existing.file_name()?.to_os_string());
+            existing = existing.parent()?.to_path_buf();
+        }
+    };
+    let inside = |p: &Path| roots.iter().any(|r| components_within(r, p));
+    let same = |p: &Path| roots.iter().any(|r| components_within(r, p) && r.components().count() == p.components().count());
+    // The entry itself: its folder resolved, its own name kept (a link is the link, not what it names).
+    let entry = match (full.parent(), full.file_name()) {
+        (Some(parent), Some(name)) => {
+            let mut e = resolve(parent).ok_or("EACCES")?;
+            e.push(name);
+            e
+        }
+        // A drive's or the file system's root.
+        _ => resolve(&full).ok_or("EACCES")?,
+    };
+    // What it names once resolved (a link followed), when it exists.
+    match std::fs::canonicalize(&full).ok() {
+        Some(t) if follow => {
+            if inside(&t) {
+                Ok(t)
+            } else {
+                Err("EACCES")
+            }
+        }
+        // A granted folder itself, named through what leads to it.
+        Some(t) if same(&t) => Ok(t),
+        // A link that names nothing (yet): written through, it could make a file anywhere.
+        None if follow && std::fs::symlink_metadata(&entry).is_ok() => Err("EACCES"),
+        _ if inside(&entry) => Ok(entry),
+        _ => Err("EACCES"),
+    }
+}
+
 /// The file `href` names in the site (a path from the site's root, or from the page's folder); None for an address
-/// on the web or outside the site.
+/// on the web or outside the site (`within_root`: by component, links resolved).
 pub fn resolve(root: &str, directory: &str, href: &str) -> Option<String> {
     let path = href.trim().split(['?', '#']).next().unwrap_or("");
     if path.is_empty() || path.starts_with("//") || has_scheme(path) {
@@ -106,7 +251,7 @@ pub fn resolve(root: &str, directory: &str, href: &str) -> Option<String> {
     } else {
         combine(directory, &path)
     });
-    starts_with_ignore_case(&full, root).then_some(full)
+    within_root(root, &full).then_some(full)
 }
 
 /// The path a `file:` URL names on this machine (`file:///C:/a/b%20c.woff`, VS Code's `file:///c:/…`): unescaped as
@@ -129,7 +274,7 @@ pub fn file_url_path(address: &str) -> Option<String> {
 /// source outside the site, missing, or that the host cannot read.
 pub fn font_source(root: &str, directory: &str, address: &str) -> Option<String> {
     let file = match file_url_path(address) {
-        Some(path) => Some(full_path(&path)).filter(|f| starts_with_ignore_case(f, root)),
+        Some(path) => Some(full_path(&path)).filter(|f| within_root(root, f)),
         None => resolve(root, directory, address),
     }?;
     // Opened in the platform's form: on macOS `\Users\…\codicon.ttf` names no file, `/Users/…/codicon.ttf` does (the
@@ -170,7 +315,7 @@ pub fn rebase_urls(css: &str, sheet_directory: &str, root: &str) -> String {
             None => (trimmed, ""),
         };
         let full = full_path(&combine(sheet_directory, &unescape(path)));
-        if !starts_with_ignore_case(&full, root) {
+        if !lexically_within(root, &full) {
             return address.to_string();
         }
         let relative = full[root.len()..].trim_start_matches('\\').replace('\\', "/");
@@ -675,6 +820,13 @@ fn full_name(table: &[u8]) -> Option<String> {
 
 #[cfg(windows)]
 fn read_faces() -> HashMap<String, String> {
+    read_faces_checking(false)
+}
+
+/// The registry's faces; `per_file`: each file's presence asked of the file itself (what the listing replaces: the tests
+/// compare the two tables).
+#[cfg(windows)]
+fn read_faces_checking(per_file: bool) -> HashMap<String, String> {
     use std::ffi::c_void;
     #[link(name = "advapi32")]
     unsafe extern "system" {
@@ -691,6 +843,31 @@ fn read_faces() -> HashMap<String, String> {
     let system = format!("{windows}\\Fonts");
     let sub: Vec<u16> = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts\0".encode_utf16().collect();
     let mut faces = HashMap::new();
+    // The buffers made once (a value's name, its data, an expanded path), not zeroed again for each of the hundreds of
+    // values: 96 KB a value made most of the table's 75 to 115 ms here.
+    let mut name = vec![0u16; 16384];
+    let mut data = vec![0u8; 65536];
+    let mut dst = vec![0u16; 32768];
+    // Whether a font file is there, from one listing of its folder (lower case: Windows' names ignore case) rather
+    // than a query of each file: 373 of them took 32 to 40 ms here, a folder's listing a few. A folder that cannot be
+    // listed asks for the file itself.
+    let mut listed: HashMap<String, Option<std::collections::HashSet<String>>> = HashMap::new();
+    let mut is_there = |path: &str| -> bool {
+        if per_file {
+            return std::path::Path::new(path).exists();
+        }
+        let Some(cut) = path.rfind(['\\', '/']) else { return std::path::Path::new(path).exists() };
+        let (folder, file) = (crate::compiler::lower_invariant(&path[..cut]), crate::compiler::lower_invariant(&path[cut + 1..]));
+        let names = listed.entry(folder).or_insert_with_key(|folder| {
+            std::fs::read_dir(&*os_path(folder)).ok().map(|entries| {
+                entries.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file())).map(|e| crate::compiler::lower_invariant(&e.file_name().to_string_lossy())).collect()
+            })
+        });
+        match names {
+            Some(names) => names.contains(&file),
+            None => std::path::Path::new(path).exists(),
+        }
+    };
     for hive in [0x80000002u32 as i32 as isize, 0x80000001u32 as i32 as isize] {
         let mut key: isize = 0;
         // SAFETY: plain Win32 registry calls on buffers this function owns.
@@ -700,10 +877,8 @@ fn read_faces() -> HashMap<String, String> {
             }
             let mut index = 0;
             loop {
-                let mut name = vec![0u16; 16384];
                 let mut name_len = name.len() as u32;
                 let mut ty = 0u32;
-                let mut data = vec![0u8; 65536];
                 let mut data_len = data.len() as u32;
                 let r = RegEnumValueW(key, index, name.as_mut_ptr(), &mut name_len, std::ptr::null_mut(), &mut ty, data.as_mut_ptr(), &mut data_len);
                 if r != 0 {
@@ -719,7 +894,6 @@ fn read_faces() -> HashMap<String, String> {
                 let mut file = String::from_utf16_lossy(&wide[..end]);
                 if ty == 2 {
                     let src: Vec<u16> = file.encode_utf16().chain(std::iter::once(0)).collect();
-                    let mut dst = vec![0u16; 32768];
                     let n = ExpandEnvironmentStringsW(src.as_ptr(), dst.as_mut_ptr(), dst.len() as u32);
                     if n > 0 {
                         file = String::from_utf16_lossy(&dst[..(n as usize - 1).min(dst.len())]);
@@ -742,7 +916,7 @@ fn read_faces() -> HashMap<String, String> {
                 }
                 let face = strip_font_kind(&name).trim().to_string();
                 let face = crate::compiler::lower_invariant(&face);
-                if std::path::Path::new(&path).exists() {
+                if is_there(&path) {
                     faces.entry(face).or_insert(path);
                 }
             }
@@ -948,8 +1122,31 @@ pub fn platform_dark() -> bool {
         2 => return true,
         _ => {}
     }
-    static DARK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *DARK.get_or_init(|| {
+    match PLATFORM_DARK.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => platform_dark_now(),
+    }
+}
+
+/// The platform's colour scheme as last read (0 not yet, 1 light, 2 dark).
+static PLATFORM_DARK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// `platform_dark` read again from the system now (a host following the system's theme while a page runs, as Edge
+/// does), and kept for the pages compiled from then on.
+pub fn platform_dark_now() -> bool {
+    match COLOR_SCHEME.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
+    let dark = read_platform_dark();
+    PLATFORM_DARK.store(if dark { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+    dark
+}
+
+fn read_platform_dark() -> bool {
+    {
         #[cfg(windows)]
         {
             #[link(name = "advapi32")]
@@ -969,7 +1166,7 @@ pub fn platform_dark() -> bool {
         }
         #[cfg(not(windows))]
         false
-    })
+    }
 }
 
 /// The platforms a desktop page is compiled for (MOSS's `@windows`, `@windows11`, `@macos`, `@linux` blocks): the
@@ -1012,6 +1209,59 @@ mod tests {
         assert_eq!(resolve("C:\\site", "C:\\site", "https://x/y"), None);
         assert_eq!(rebase_urls("a{b:url(\"../img/x.png\") url(data:x) url( y.png )}", "C:\\site\\css", "C:\\site"), "a{b:url(\"/img/x.png\") url(data:x) url(/css/y.png)}");
         assert_eq!(base64("aGVsbG8="), Some(b"hello".to_vec()));
+    }
+
+    /// M2 and the video audit (2026-11-25): an address of the site stays in the site, by component: `site-secret` and
+    /// `site.` are not `site`; the case of a Windows path does not matter; a junction or a link in the site that leads out
+    /// is out.
+    #[test]
+    fn a_sites_addresses_stay_in_its_folder_by_component_and_once_resolved() {
+        let base = std::env::temp_dir().join(format!("lf-site-confine-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let site = base.join("site");
+        std::fs::create_dir_all(site.join("img")).unwrap();
+        std::fs::create_dir_all(base.join("site-secret")).unwrap();
+        std::fs::write(base.join("site-secret").join("key.txt"), "SECRET").unwrap();
+        std::fs::write(site.join("img").join("a.png"), "x").unwrap();
+        let root = full_path(&site.to_string_lossy());
+        let dir = full_path(&site.join("img").to_string_lossy());
+        assert!(resolve(&root, &dir, "a.png").is_some());
+        assert!(resolve(&root, &dir, "/img/a.png").is_some());
+        for outside in ["../../site-secret/key.txt", "/../site-secret/key.txt", "%2e%2e/%2e%2e/site-secret/key.txt", "../../site./img/a.png", "../../SITE-SECRET/key.txt"] {
+            assert_eq!(resolve(&root, &dir, outside), None, "{outside}");
+        }
+        assert!(!lexically_within("C:\\site", "C:\\site-secret\\key.txt"));
+        assert!(!lexically_within("C:\\site", "C:\\site.\\key.txt"));
+        assert!(lexically_within("C:\\site", "C:\\site\\key.txt") && lexically_within("C:\\Site\\", "c:\\SITE\\Key.txt"));
+        // A stream of a file of the site, a name Windows trims: not plain names, refused as `confine` refuses them.
+        #[cfg(windows)]
+        for odd in ["a.png:hidden", "a.png::$DATA", "a.png.", "a.png%20", "%2e%2e%5c%2e%2e%5csite-secret%5ckey.txt"] {
+            assert_eq!(resolve(&root, &dir, odd), None, "{odd}");
+        }
+        assert_eq!(font_source(&root, &dir, &format!("file:///{}/site-secret/key.txt", base.to_string_lossy().replace('\\', "/"))), None);
+        // Through a junction (no privilege needed) or a link (when the system lets this process make one).
+        #[cfg(windows)]
+        {
+            let made = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J", &site.join("out").to_string_lossy(), &base.join("site-secret").to_string_lossy()])
+                .output()
+                .is_ok_and(|o| o.status.success());
+            if made {
+                assert_eq!(resolve(&root, &root, "out/key.txt"), None, "through a junction");
+                assert!(!within_root(&root, &full_path(&site.join("out").join("new.txt").to_string_lossy())), "a file to be made through it");
+            }
+            if std::os::windows::fs::symlink_file(base.join("site-secret").join("key.txt"), site.join("link.txt")).is_ok() {
+                assert_eq!(resolve(&root, &root, "link.txt"), None, "through a symbolic link");
+            }
+        }
+        // The folders a host grants: the same rule, refusing shares and device paths before any access.
+        let roots = vec![std::fs::canonicalize(&site).unwrap()];
+        assert!(confine(&roots, &site.join("img").join("a.png").to_string_lossy(), true).is_ok());
+        for p in [r"\\attacker.example\share\x", "//attacker.example/share/x", r"\\?\C:\x", r"\\.\pipe\x", "img/a.png"] {
+            assert_eq!(confine(&roots, p, true), Err("EACCES"), "{p}");
+        }
+        assert_eq!(confine(&roots, &base.join("site-secret").join("key.txt").to_string_lossy(), true), Err("EACCES"));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
 
@@ -1073,5 +1323,23 @@ pub fn decode_text(bytes: &[u8]) -> String {
         utf16(&bytes[2..], true)
     } else {
         String::from_utf8_lossy(bytes).into_owned()
+    }
+}
+
+#[cfg(all(test, windows))]
+mod system_faces {
+    #[test]
+    fn the_system_faces_found_from_their_folders_listings_are_those_found_file_by_file() {
+        let listed = super::read_faces();
+        let by_file = super::read_faces_checking(true);
+        assert!(listed.len() > 20, "{} faces", listed.len());
+        assert_eq!(listed, by_file);
+        // (The time each takes, for the record: `cargo test system_faces -- --nocapture`.)
+        let t = std::time::Instant::now();
+        super::read_faces();
+        let a = t.elapsed();
+        let t = std::time::Instant::now();
+        super::read_faces_checking(true);
+        eprintln!("system faces: {} in {:.1} ms from listings, {:.1} ms file by file", listed.len(), a.as_secs_f64() * 1e3, t.elapsed().as_secs_f64() * 1e3);
     }
 }

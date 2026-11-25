@@ -3,6 +3,7 @@
 //! the `lfjs_` names and installs the DOM, so any host (FrogEngine's C# host, FrogLight without .NET, a C program) loads
 //! one library. See `include/lilyframe_jsbridge.h` for the protocol.
 
+pub mod caps;
 pub mod code_cache;
 pub mod private_dir;
 pub mod dom;
@@ -12,6 +13,11 @@ pub mod crypto;
 pub mod image;
 /// What the V8 bridge checks and changes in a WebAssembly module before compiling it (its size, its memories' maximum).
 pub mod wasm;
+mod json;
+mod net;
+mod ports;
+mod trust;
+mod world;
 
 use std::ffi::{c_char, c_int, c_void};
 
@@ -47,6 +53,8 @@ pub static DOM_SOURCE: &str = concat!(
     ";\n",
     include_str!("dom/js/07-window.js"),
     include_str!("dom/js/075-streams.js"),
+    include_str!("dom/js/076-crypto.js"),
+    include_str!("dom/js/076-net.js"),
     include_str!("dom/js/08-range.js"),
     include_str!("dom/js/085-insertion.js"),
     include_str!("dom/js/086-frames.js"),
@@ -87,6 +95,27 @@ unsafe extern "C" {
     fn lilyjs_bytecode_hits(js: *mut Lfjs) -> u32;
     fn lilyjs_set_dom_bytecode(js: *mut Lfjs, data: *const u8, length: usize);
     fn lilyjs_install_dom(js: *mut Lfjs, dom: *mut c_void);
+    fn lilyjs_calling_realm(js: *mut Lfjs, kind: *mut c_int) -> c_int;
+}
+
+/// The realm whose script is in the host call in progress, as the engine knows it (the context the call comes from):
+/// its id (0 the page's) and its kind (trust.rs: REALM_MAIN, REALM_FRAME, REALM_WORKER).
+pub(crate) fn calling_realm(js: *mut Lfjs) -> (i32, i32) {
+    let mut kind: c_int = 0;
+    // SAFETY: a live world (the shim is called by its engine, inside a host call).
+    let id = unsafe { lilyjs_calling_realm(js, &mut kind) };
+    (id, kind)
+}
+
+/// For the host, during its callback: the kind of the realm whose script asks (0 the page's, 1 an iframe's realm, 2 a
+/// worker's; 0 outside a call). A host serves another realm nothing the page was granted (the counter-check of
+/// 2026-11-25, R1: a worker read the page's granted folders through `fetch('file:…')`).
+///
+/// # Safety
+/// `js` is a live world.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_calling_realm(js: *mut Lfjs) -> c_int {
+    calling_realm(js).1
 }
 
 pub const LFJS_BAD_BYTECODE: c_int = 4;
@@ -114,8 +143,16 @@ pub extern "C" fn lfjs_engine_version() -> *const c_char {
 pub unsafe extern "C" fn lfjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize, stack_size: usize, flags: u32) -> *mut Lfjs {
     let memory_limit = env_number("LFJS_MEMORY_MB").map_or(memory_limit, |mb| mb << 20);
     unsafe {
-        let js = lilyjs_new(host, user, memory_limit, stack_size);
-        if js.is_null() || flags & LFJS_DOM == 0 {
+        // The engine calls the bridge's shim, which answers the bridge's own operations (capabilities, the network) and
+        // passes the rest to the host's callback (world.rs).
+        let world = world::World::new(host, user);
+        let js = lilyjs_new(Some(world::shim), world.cast(), memory_limit, stack_size);
+        if js.is_null() {
+            world::World::discard(world);
+            return js;
+        }
+        world::World::register(world, js);
+        if flags & LFJS_DOM == 0 {
             return js;
         }
         lilyjs_install_dom(js, dom::ffi::lfdom_new() as *mut c_void);
@@ -145,6 +182,7 @@ pub unsafe extern "C" fn lfjs_new(host: LfjsHost, user: *mut c_void, memory_limi
         }
         if status != LFJS_OK {
             lilyjs_free(js);
+            world::World::free(js);
             return std::ptr::null_mut();
         }
         js
@@ -172,9 +210,31 @@ fn pump_options() -> Option<&'static std::ffi::CStr> {
 /// `js` comes from `lfjs_new` and is not used again.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfjs_free(js: *mut Lfjs) {
-    unsafe { lilyjs_free(js) }
-    // Its Web Crypto keys, wiped.
+    // Its Web Crypto keys wiped and its world's state out of the registry first: a world made on another thread meanwhile
+    // could get this address. The state itself is dropped after the engine's world, whose last calls may still use it.
     crypto::release_world(js as usize);
+    let world = world::World::take(js);
+    unsafe { lilyjs_free(js) };
+    if let Some(w) = world {
+        world::World::drop_taken(w);
+    }
+}
+
+/// What the host grants the world's scripts beyond the DOM (caps.rs: the network now; storage, crypto, the GPU, audio
+/// next): JSON or a project manifest's `capability` lines, declared right after `lfjs_new`, before the page loads.
+/// 0: taken; -1: malformed (nothing taken); -2: too late (the host already ran something in it, or a script used the bridge). Nothing declared:
+/// nothing granted.
+///
+/// # Safety
+/// `js` is a live world; `text` has `length` bytes of UTF-8 (or is null).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_set_capabilities(js: *mut Lfjs, text: *const c_char, length: usize) -> c_int {
+    let Some(world) = world::World::of(js) else { return -1 };
+    let bytes = if text.is_null() || length == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(text as *const u8, length) } };
+    match std::str::from_utf8(bytes) {
+        Ok(t) => world.declare(t),
+        Err(_) => -1,
+    }
 }
 
 /// # Safety
@@ -196,6 +256,10 @@ pub(crate) fn env_number(name: &str) -> Option<usize> {
 /// `js` is a live world; `code` has `length` bytes; `filename` is null or NUL-terminated.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfjs_eval(js: *mut Lfjs, code: *const c_char, length: usize, filename: *const c_char, module: c_int) -> c_int {
+    // The host runs something: its declaration is over (audit F8).
+    if let Some(w) = world::World::of(js) {
+        w.seal();
+    }
     unsafe { lilyjs_eval(js, code, length, filename, module) }
 }
 
@@ -203,7 +267,23 @@ pub unsafe extern "C" fn lfjs_eval(js: *mut Lfjs, code: *const c_char, length: u
 /// `js` is a live world; `name` is NUL-terminated; `arg` has `length` bytes (or is null).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfjs_call(js: *mut Lfjs, name: *const c_char, arg: *const c_char, length: usize) -> c_int {
-    unsafe { lilyjs_call(js, name, arg, length) }
+    if let Some(w) = world::World::of(js) {
+        w.seal();
+    }
+    // The user's input the host gives the page (`__lily_event`): its gesture, known here from the host's call alone
+    // (trust.rs; a page's script cannot make this call), and its own paste or copy held for the call.
+    let gesture = (!name.is_null() && unsafe { std::ffi::CStr::from_ptr(name) }.to_bytes() == b"__lily_event" && !arg.is_null())
+        .then(|| trust::Gesture::of_event(&String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(arg as *const u8, length) })));
+    let world = gesture.and_then(|_| world::World::of(js));
+    let before = match (world, gesture) {
+        (Some(w), Some(g)) => Some(w.begin_gesture(g)),
+        _ => None,
+    };
+    let status = unsafe { lilyjs_call(js, name, arg, length) };
+    if let (Some(w), Some(b)) = (world, before) {
+        w.end_gesture(b);
+    }
+    status
 }
 
 /// # Safety
@@ -270,13 +350,24 @@ pub unsafe extern "C" fn lfjs_compile_to_bytecode(js: *mut Lfjs, code: *const c_
     unsafe { lilyjs_compile(js, code, length, filename, flags) }
 }
 
-/// Gives the world a script's bytecode (the host's own: its bundle's or package's, never the network's): when a script
-/// with that very source is evaluated, the bytecode runs instead. `LFJS_BAD_BYTECODE`: another QuickJS, or damaged.
+/// Whether the host trusts the content's bytecode for this world (`trusted-bytecode`, caps.rs): the engine reads an
+/// envelope as code, not as a hostile input (E1, audit 2026-11-25: a bundle's or a site's forged bytecode corrupted the
+/// host's memory). The bridge's own sealed code cache does not come this way.
+fn bytecode_trusted(js: *mut Lfjs) -> bool {
+    world::World::of(js).is_some_and(|w| w.caps().granted("trusted-bytecode"))
+}
+
+/// Gives the world a script's bytecode (the content's: a bundle's or a site's, never the network's) when the host
+/// granted it `trusted-bytecode`: when a script with that very source is evaluated, the bytecode runs instead.
+/// -1: not trusted (the source will be compiled). `LFJS_BAD_BYTECODE`: another QuickJS, or damaged.
 ///
 /// # Safety
 /// `js` is a live world; `data` has `length` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfjs_load_bytecode(js: *mut Lfjs, data: *const u8, length: usize) -> c_int {
+    if !bytecode_trusted(js) {
+        return -1;
+    }
     unsafe { lilyjs_add_bytecode(js, data, length) }
 }
 
@@ -292,15 +383,21 @@ pub unsafe extern "C" fn lfjs_load_bytecode(js: *mut Lfjs, data: *const u8, leng
 #[cfg(not(any(feature = "bellard", feature = "v8")))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfjs_load_bytecode_file(js: *mut Lfjs, path: *const c_char) -> c_int {
+    if !bytecode_trusted(js) {
+        return -1;
+    }
     unsafe { lilyjs_add_bytecode_file(js, path) }
 }
 
-/// Runs an envelope's script now.
+/// Runs an envelope's script now, when the host trusts the content's bytecode (`trusted-bytecode`); -1 otherwise.
 ///
 /// # Safety
 /// `js` is a live world; `data` has `length` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfjs_run_bytecode(js: *mut Lfjs, data: *const u8, length: usize) -> c_int {
+    if !bytecode_trusted(js) {
+        return -1;
+    }
     unsafe { lilyjs_run_bytecode(js, data, length) }
 }
 

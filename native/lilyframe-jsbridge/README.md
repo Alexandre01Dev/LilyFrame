@@ -17,6 +17,57 @@ cargo run --release --example page -- <site root> <page.html> [--wpt] [--ms n]  
 cargo run --release --example bench -- <library.js>[=dom]...                    # source vs bytecode: time, memory
 ```
 
+## Capabilities
+
+What a host grants a world's scripts beyond the DOM is data it declares once, right after `lfjs_new`:
+`lfjs_set_capabilities(js, text, length)`, JSON or a project manifest's `capability` lines (`src/caps.rs` has the
+format). Nothing declared, nothing granted. The bridge enforces the grants natively and answers its own operations
+(`lily.*`, `net.*`: `src/world.rs`) before the host's callback is asked, so both hosts get the same rules without code
+of their own; an API whose capability is missing throws, or rejects with, a `NotAllowedError` that names it.
+`LFJS_CAPABILITIES` in the environment may only narrow the host's declaration: it turns capabilities off, keeps the
+origins and limits both grant (an override's zero or negative number narrows nothing), for each boolean the more
+restrictive, never adds one (a developer's override). For `net` it is a second policy, checked with the host's at each
+request: both must allow the origin, the local network included, and each limit is the smaller of the two.
+
+```text
+{"net": {"allow": ["https://marketplace.visualstudio.com", "https://*.vsassets.io"], "idleTimeoutMs": 60000}}
+capability net https://marketplace.visualstudio.com https://*.vsassets.io idleTimeoutMs=60000
+```
+
+- `net`: `fetch`, `XMLHttpRequest` and `WebSocket` to origins other than the page's site (below).
+- The trust model (security audit of 2026-11-25, `src/trust.rs`): `fs`, `pty`, `clipboard-read`, `clipboard-write`,
+  `trusted-bytecode`, `open-external`, refused by default and checked natively for each host operation (the host checks
+  them again: lilyframe-host's `grants.rs`). A host grants them on the user's decision only, never because of where the
+  page came from. The user's gesture (HTML's transient activation) comes from the host's `__lily_event` calls alone.
+- No capability reaches a worker's scope (an isolated realm with its own DOM and copy of the DOM's script; messages
+  and MessagePorts cross natively: `src/ports.rs`) nor an iframe's realm (frameScripts, same-origin pages only).
+- The host's entry points (`__lily_load`, `__lily_event`...) are registered natively by the DOM, never globals: a page
+  cannot call them nor replace them.
+- Next: storage, crypto, the GPU, audio, each a name, its JSON value documented in `caps.rs`, its check where its API
+  starts (`hasCapability` / `requireCapability` in `src/dom/js/01-core.js`, `Capabilities::get` / `allows_origin`
+  natively, per-world state in `World::slot`).
+
+## The network
+
+With the `net` capability, `fetch`, `XMLHttpRequest` and `WebSocket` reach other origins than the page's site over the
+system's HTTP stack (`src/net`: WinHTTP on Windows, by hand, `winhttp.dll`; NSURLSession on macOS, `apple.rs`, by the Objective-C runtime, written and type-checked on Windows but not yet run on a Mac: behind the `net-apple` feature, macOS refusing the network meanwhile; refused
+elsewhere), with the system's TLS, certificate validation and proxy. A same-origin request, and any request when `net`
+is not granted, stays the host's (its `fetch` operation, the site's files), as before. Requests run on threads of their
+own; their events wait in the world's inbox and enter the page as tasks at the next `__lily_pump` (while something is
+under way `__lily_next` asks the host to come back within 8 ms): the page's thread never waits. Covered: `fetch`
+(methods, headers, bodies of every kind, redirections followed natively hop by hop, `manual` and `error`,
+`AbortSignal`, status and headers, the body as a stream), `XMLHttpRequest` (asynchronous only, every `responseType`,
+`upload` and progress events, `timeout`, `abort`), `WebSocket` (text and binary, `close` with code and reason,
+`bufferedAmount`, subprotocols, `binaryType`). No cookies: none sent, none kept, `Set-Cookie` never shown.
+
+Instead of CORS, the host's allow list: a page reads what it may reach. The threat model and every check are at the head
+of `src/net/mod.rs`: the origins, the local network (loopback, private and link-local addresses, local names, names
+that resolve to them) refused unless named, WHATWG's IPv4 spellings read as addresses, Fetch's bad ports, mixed content,
+forbidden request headers and methods, CR/LF in a request, credentials in a URL, response and message sizes (decompressed
+bytes counted; a WebSocket message counted in the world's budget as it is assembled, 1009 beyond), a removed iframe's
+requests cancelled, timeouts (`connectTimeoutMs`, `idleTimeoutMs`, a watchdog exact to 50 ms). Tests: `src/net/tests.rs`,
+against HTTP and WebSocket servers of the test's own on the loopback (no internet), seeded fuzzing of the parsers.
+
 ## Bytecode compiled ahead of time
 
 A page's scripts (and npm libraries) can be compiled to QuickJS bytecode at build time (`lfjs_compile_to_bytecode`:
@@ -90,6 +141,58 @@ Not yet: an iframe's realm shares the wrappers of the parent's nodes, but brand 
 the other realm's classes) differ from a browser's; WritableStream and the streaming HTML methods; processing
 instructions in the HTML parser (WICG's declarative partial updates); layout reads beyond the box (the core's next
 ABI); a detached node's memory is not given back yet.
+
+## Web Crypto
+
+`crypto.getRandomValues`, `crypto.randomUUID` and `crypto.subtle` (W3C Web Cryptography API), the same for both hosts
+with no code of theirs: the primitives are the system's, called from Rust through declarations written by hand
+(`src/crypto`: CNG's `bcrypt.dll` on Windows, CommonCrypto and Security.framework on macOS; no crate, no cryptography
+written here), the JS surface is `src/dom/js/076-crypto.js`. Its threat model is at the head of `src/crypto/mod.rs`:
+the page's JavaScript is not trusted, so keys never live in the JS heap (a `CryptoKey` holds a handle, 64 random bits,
+into the native store of its realm or worker: one each, named by a token the page never sees), their algorithm, type,
+usages and `extractable` are enforced natively, and the surface calls nothing at call time that a page may have
+replaced (built-ins taken at start-up, records without a prototype, its own JSON). A key passes from one store to another
+only as a structured clone, copied natively. Limits: a key's material 64 KiB, a world's keys 16 MiB and 100,000, an
+import 256 KiB, PBKDF2's iterations times blocks 10^8; RSA generation and PBKDF2 run on a thread of their own (four
+at once per world), polled from the event loop.
+
+| | algorithms | formats |
+|---|---|---|
+| digest | SHA-1, SHA-256, SHA-384, SHA-512 | |
+| sign, verify | HMAC, ECDSA (P-256, P-384, P-521), RSASSA-PKCS1-v1_5, RSA-PSS | |
+| encrypt, decrypt | AES-GCM, AES-CBC, AES-CTR, RSA-OAEP | |
+| deriveBits, deriveKey | PBKDF2, HKDF, ECDH | |
+| generateKey | AES-*, HMAC, ECDSA, ECDH, RSA-* (exponent 65537) | |
+| importKey, exportKey | all of the above | raw, jwk, spki, pkcs8 (as each algorithm allows) |
+| wrapKey, unwrapKey | over AES-GCM, AES-CBC, AES-CTR, RSA-OAEP | raw, jwk, spki, pkcs8 |
+
+Not implemented (a NotSupportedError says so): AES-KW, Ed25519, X25519 and the drafts' algorithms; AES-GCM with an iv
+of other than 96 bits (CNG's GCM takes 96); IndexedDB does not keep CryptoKeys. macOS: `crypto.subtle` is refused
+(NotSupportedError) until `src/crypto/apple.rs` (CommonCrypto, Security.framework) has run its tests on a Mac:
+`RUSTFLAGS="--cfg lfcrypto_apple" cargo test --lib crypto::` there; randomness is the system's on macOS already. With
+it on, RSA-PSS takes a salt of the hash's length only and RSA-OAEP no label (Security.framework's limits). The
+promises settle in a task of the bridge's event loop.
+
+Secure context: `crypto.subtle`, `crypto.randomUUID`, `SubtleCrypto` and `CryptoKey` exist only in one, decided as a
+browser does: https:, wss:, file: (the hosts' local sites), localhost, *.localhost, 127.0.0.0/8, [::1], about:blank,
+about:srcdoc, data:, blob: by its creator (not blob:null at the top). An iframe's is decided by its parent as it makes
+the realm (`__lily_new_realm`'s third argument), and a realm is never secure before. A host may decide it itself:
+`"secureContext": true|false` in the first `__lily_load`; a later one can only lower it, the page's workers with it
+(a page can call `__lily_load` itself until the host's entry points are its own; `frameScripts` and `secureContext` are
+the first load's only). Every `crypto.subtle` method and `randomUUID` checks the context at each call: one taken
+before a lowering throws a SecurityError. `isSecureContext` reads it. `getRandomValues` exists everywhere.
+
+Tested by `cargo test` (`src/crypto/tests.rs`, `src/crypto/security_tests.rs`): FIPS 180, RFC 4231, RFC 6070, RFC 5869,
+SP 800-38A, the GCM specification's, RFC 5903 and RFC 6979 vectors; the page's `crypto.subtle` against Node 22 on seeded
+inputs (`tests/webcrypto/compare.js`, run in both: deterministic outputs byte for byte, ECDSA/RSA signatures, RSA-OAEP
+ciphertexts and every key format checked across; `LFCRYPTO_SEED`, `LFCRYPTO_ROUNDS`); the threat model's properties,
+with seeded fuzzing of every import format and every operation's parameters (`LFCRYPTO_FUZZ`, `LFCRYPTO_FUZZ_SEED`); the
+audit's probes and its counter-check's (`src/crypto/audit_tests.rs`: invalid points and scalars, degenerate RSA keys and
+mixed CRT keys, degenerate ECDSA signatures, hostile DER, AES-CTR's counter against Node, prototype pollution, a secure
+context a page grants itself or reaches in an iframe's realm before its load, a page that lowers itself, the limits and
+jobs, the process's cap on jobs, wiping). Under CI (or `LFCRYPTO_REQUIRE_NODE`), a missing
+Node fails the comparison. The macOS backend is type-checked
+elsewhere with `RUSTFLAGS="--cfg lfcrypto_apple_check" cargo check`.
 
 ## Canvas
 

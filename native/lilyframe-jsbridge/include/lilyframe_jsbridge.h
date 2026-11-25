@@ -11,7 +11,10 @@
  * With LFJS_DOM the world has the emulated DOM (window, document, elements, events, timers, console, fetch). The DOM
  * holds the page's tree; the host gives it the page and receives what scripts change as mutation records, which it
  * applies to its own document (FrogEngine: its HTML and the core document; FrogLight: the core document). The DOM's
- * functions, called with lfjs_call (one JSON string argument, a JSON or plain string back):
+ * functions, called with lfjs_call (one JSON string argument, a JSON or plain string back). They are the host's only:
+ * the DOM gives them to the engine (no global of theirs; a page's script can neither call them nor put its own under
+ * their names, security audit of 2026-11-25), and lfjs_call takes a __lily_ name from them, never from the global
+ * object:
  *
  *   __lily_load({href, name, viewport:[width, height, scale], document: NODE})   the page; NODE below
  *   __lily_run()                     its scripts in document order (each sees the elements before it), the deferred
@@ -74,6 +77,27 @@ const char *lfjs_engine_version(void);
 /* A new world (memory_limit, stack_size in bytes, 0: QuickJS's defaults); NULL when it cannot start. */
 lfjs *lfjs_new(lfjs_host host, void *user, size_t memory_limit, size_t stack_size, uint32_t flags);
 void lfjs_free(lfjs *js);
+
+/*
+ * Capabilities (src/caps.rs): what the host grants the world's scripts beyond the DOM, declared right after lfjs_new,
+ * before the page loads. text: JSON or a project manifest's lines (its "capability" lines are read):
+ *   {"net": {"allow": ["https://marketplace.visualstudio.com", "https://*.vsassets.io"], "connectTimeoutMs": 30000,
+ *            "idleTimeoutMs": 120000}}         or {"net": "*"} for every origin but the local network; no allow list: no origin; absent, false: not granted
+ *   capability net https://marketplace.visualstudio.com https://*.vsassets.io idleTimeoutMs=60000
+ * Returns 0 (taken), -1 (malformed: nothing taken) or -2 (too late: the host already ran something in the world, or its
+ * scripts read the grants; they never change after). Nothing declared: nothing granted (a page still reaches its own site through the host's fetch).
+ * The bridge enforces them itself and answers its own operations (lily.*, net.*) without the host. LFJS_CAPABILITIES
+ * in the environment (same text) may only narrow the host's declaration (it never adds; the host's "off" stands).
+ * net: fetch, XMLHttpRequest and WebSocket to http(s)/ws(s) origins other than the page's own, over the system's HTTP
+ * stack (WinHTTP; NSURLSession behind the net-apple feature, macOS refusing the network meanwhile), its TLS; the allow list stands in for CORS; no cookies.
+ */
+int lfjs_set_capabilities(lfjs *js, const char *text, size_t length);
+/*
+ * During the host callback: the kind of the realm whose script asks: 0 the page's, 1 an iframe's realm, 2 a worker's
+ * (0 outside a call). The capabilities are the page's alone: a host serves another realm nothing they grant (a
+ * worker's fetch of a file: address in a granted folder, its importScripts there: the page's site only).
+ */
+int lfjs_calling_realm(lfjs *js);
 void lfjs_set_budget(lfjs *js, uint32_t milliseconds);
 int lfjs_eval(lfjs *js, const char *code, size_t length, const char *filename, int module);
 int lfjs_call(lfjs *js, const char *name, const char *arg, size_t length);
@@ -107,7 +131,9 @@ const char *lfjs_dom_source(size_t *length);
  * written behind their length and read on their first call (lfjs_load_bytecode_file maps the envelope for that).
  * QuickJS's bytecode reader is not safe
  * against hostile input: give a world only bytecode the host produced itself (its bundle's, its package's), never
- * bytecode that came from the network. The web export keeps the JavaScript sources.
+ * bytecode that came from the network. The web export keeps the JavaScript sources. Since the audit of 2026-11-25
+ * (E1): lfjs_load_bytecode, lfjs_load_bytecode_file and lfjs_run_bytecode refuse (-1) unless the host declared the
+ * capability `trusted-bytecode` (lfjs_set_capabilities): a bundle's or a site's envelopes are the content's.
  */
 #define LFJS_BAD_BYTECODE 4
 #define LFJS_BYTECODE_MODULE 1u /* a module */
