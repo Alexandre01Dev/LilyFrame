@@ -37,7 +37,7 @@ _Static_assert(LF_UI_JUSTIFY_SELF_LAST_BASELINE == 7u, "justified baselines (doc
 _Static_assert(LF_UI_DISPLAY_CONTENTS == 19u, "display: contents (document ABI 22)");
 _Static_assert(LF_UI_LENGTH_MIN_CONTENT == 3u && LF_UI_LENGTH_STRETCH == 6u, "size keywords (document ABI 23)");
 _Static_assert(LF_UI_ALIGN_NORMAL == 6u, "align normal (document ABI 24)");
-_Static_assert(sizeof(lf_ui_box) == 232 && offsetof(lf_ui_box, x) == 24 && offsetof(lf_ui_box, margin) == 56 && offsetof(lf_ui_box, client_width) == 152 && offsetof(lf_ui_box, offset_parent) == 200 && offsetof(lf_ui_box, offset_y) == 224 && LF_UI_BOX_INLINE == 8u, "CSSOM boxes (document ABI 26)");
+_Static_assert(sizeof(lf_ui_box) == 264 && offsetof(lf_ui_box, drawn_x) == 232 && offsetof(lf_ui_box, drawn_height) == 256 && offsetof(lf_ui_box, x) == 24 && offsetof(lf_ui_box, margin) == 56 && offsetof(lf_ui_box, client_width) == 152 && offsetof(lf_ui_box, offset_parent) == 200 && offsetof(lf_ui_box, offset_y) == 224 && LF_UI_BOX_INLINE == 8u, "CSSOM boxes (document ABI 26), drawn (45)");
 _Static_assert(LF_UI_ALIGN_LAST_BASELINE == 7u, "last baseline (document ABI 28)");
 _Static_assert(LF_UI_POSITION_STICKY == 4u, "sticky position (document ABI 30)");
 _Static_assert(offsetof(lf_ui_style, text_direction) == 636 && LF_UI_TEXT_DIRECTION_RTL == 1u, "direction (document ABI 27)");
@@ -54,7 +54,7 @@ _Static_assert(sizeof(lf_ui_key_input) == 40 && offsetof(lf_ui_key_input, node) 
 _Static_assert(sizeof(lf_ui_key_event) == 48 && offsetof(lf_ui_key_event, target) == 24, "key event layout");
 _Static_assert(sizeof(lf_ui_access_node) == 56 && offsetof(lf_ui_access_node, bounds) == 40, "access node layout");
 _Static_assert(sizeof(lf_ui_access_info) == 24 && offsetof(lf_ui_access_info, focused) == 16, "access info layout");
-_Static_assert(LF_UI_POSITION_STATIC == 2u && LF_UI_DOCUMENT_ABI_VERSION == 44u && LF_UI_LENGTH_CALC == 7u && offsetof(lf_ui_style, text_flags) == 932 && LF_UI_TEXT_FLAGS_WORD_BREAK_BREAK_WORD == 12u && LF_UI_TEXT_FLAGS_UNICODE_BIDI_PLAINTEXT == 80u, "static position (document ABI 8), calc() lengths and text flags (41), math (42)");
+_Static_assert(LF_UI_POSITION_STATIC == 2u && LF_UI_DOCUMENT_ABI_VERSION == 45u && LF_UI_LENGTH_CALC == 7u && offsetof(lf_ui_style, text_flags) == 932 && LF_UI_TEXT_FLAGS_WORD_BREAK_BREAK_WORD == 12u && LF_UI_TEXT_FLAGS_UNICODE_BIDI_PLAINTEXT == 80u, "static position (document ABI 8), calc() lengths and text flags (41), math (42)");
 _Static_assert(offsetof(lf_ui_style, paint_flags) == 684 && LF_UI_PAINT_FLAG_OUTLINE == 1u && LF_UI_PAINT_OUTLINE == 9u, "outlines (document ABI 43)");
 _Static_assert(LF_UI_POSITION_FIXED == 3u, "fixed position (document ABI 19)");
 _Static_assert(sizeof(lf_ui_scroll) == 48 && offsetof(lf_ui_scroll, x) == 16 && offsetof(lf_ui_scroll, max_y) == 40, "scroll states (document ABI 18)");

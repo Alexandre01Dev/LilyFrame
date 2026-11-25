@@ -6845,6 +6845,141 @@ fn boxes_read_as_the_cssom_view_reads_them() {
     assert_eq!(document.node_boxes(ids[3]), None);
 }
 
+/// A transformed box is read where it is drawn (document ABI 37), as Edge 158's `getBoundingClientRect` gives it: moved,
+/// scaled about its centre, turned (the bounds of its corners), inside a translated box, and inside a box that scrolls
+/// inside a scaled one (the scroll first, the scale about the outer box after). Its offsets stay as laid out.
+#[test]
+fn transformed_boxes_read_where_they_are_drawn() {
+    use crate::flex::Position;
+    use crate::retained::Transform;
+    let block = |width: f64, height: f64| {
+        let mut style = sized(width, height);
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        style
+    };
+    let mut root = block(1000.0, 600.0);
+    root.layout.position = Position::Relative;
+    // translate(30px, 40px)
+    let mut moved = block(100.0, 50.0);
+    moved.transform = Some(Transform { e: 30.0, f: 40.0, ..Transform::IDENTITY });
+    // scale(2) about the centre: x' = 2 x - w / 2, y' = 2 y - h / 2.
+    let mut scaled = block(100.0, 50.0);
+    scaled.transform = Some(Transform { a: 2.0, d: 2.0, ew: -0.5, fh: -0.5, ..Transform::IDENTITY });
+    // rotate(45deg) about the centre.
+    let (sin, cos) = std::f64::consts::FRAC_PI_4.sin_cos();
+    let mut turned = block(100.0, 100.0);
+    turned.transform = Some(Transform {
+        a: cos,
+        b: sin,
+        c: -sin,
+        d: cos,
+        ew: 0.5 - 0.5 * cos,
+        eh: 0.5 * sin,
+        fw: -0.5 * sin,
+        fh: 0.5 - 0.5 * cos,
+        ..Transform::IDENTITY
+    });
+    // translate(0, 100px) around a box translated (5px, 5px) itself.
+    let mut outer = block(300.0, 100.0);
+    outer.transform = Some(Transform { f: 100.0, ..Transform::IDENTITY });
+    let mut inner = block(100.0, 50.0);
+    inner.transform = Some(Transform { e: 5.0, f: 5.0, ..Transform::IDENTITY });
+    // scale(0.5) about its top left corner, around a box that scrolls.
+    let mut shrunk = block(300.0, 200.0);
+    shrunk.transform = Some(Transform { a: 0.5, d: 0.5, ..Transform::IDENTITY });
+    let mut scroller = block(200.0, 100.0);
+    scroller.layout.overflow = Overflow::Hidden;
+    let (mut document, _) = document();
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, root),
+            insert(Some(0), moved),
+            insert(Some(0), scaled),
+            insert(Some(0), turned),
+            insert(Some(0), outer),
+            insert(Some(4), inner),
+            insert(Some(0), shrunk),
+            insert(Some(6), scroller),
+            insert(Some(7), block(100.0, 150.0)),
+            insert(Some(7), block(100.0, 50.0)),
+            insert(Some(7), block(100.0, 300.0)),
+        ],
+        "",
+    );
+    document.set_scroll(ids[7], 0.0, 100.0).unwrap().unwrap();
+    let round = |value: f64| (value * 100.0).round() / 100.0;
+    let rect = |index: usize| {
+        let rect = document.node_boxes(ids[index]).unwrap().drawn_box;
+        (round(rect.x), round(rect.y), round(rect.width), round(rect.height))
+    };
+    let laid = |index: usize| {
+        let rect = document.node_boxes(ids[index]).unwrap().border_box;
+        (rect.x, rect.y, rect.width, rect.height)
+    };
+    // The border box stays as laid out (offsetWidth, ResizeObserver), the scroll offsets counted.
+    assert_eq!(laid(2), (0.0, 50.0, 100.0, 50.0));
+    assert_eq!(laid(3), (0.0, 100.0, 100.0, 100.0));
+    assert_eq!(laid(9), (0.0, 350.0, 100.0, 50.0));
+    // The root and what nothing transforms: the border box itself.
+    let root = document.node_boxes(ids[0]).unwrap();
+    assert_eq!(root.drawn_box, root.border_box);
+    assert_eq!(rect(1), (30.0, 40.0, 100.0, 50.0));
+    assert_eq!(rect(2), (-50.0, 25.0, 200.0, 100.0));
+    assert_eq!(rect(3), (-20.71, 79.29, 141.42, 141.42));
+    assert_eq!(rect(4), (0.0, 300.0, 300.0, 100.0));
+    assert_eq!(rect(5), (5.0, 305.0, 100.0, 50.0));
+    assert_eq!(rect(6), (0.0, 300.0, 150.0, 100.0));
+    assert_eq!(rect(7), (0.0, 300.0, 100.0, 50.0));
+    // Laid out at 450, scrolled up 100 in its box, then halved about the outer box's corner at 300.
+    assert_eq!(rect(9), (0.0, 325.0, 50.0, 25.0));
+    // Offsets ignore transformations.
+    let moved = document.node_boxes(ids[1]).unwrap();
+    assert_eq!((moved.offset, moved.client), ((0.0, 0.0), (100.0, 50.0)));
+    // From the root (its parent is static), as laid out: not moved 100 + 5 down.
+    assert_eq!(document.node_boxes(ids[5]).unwrap().offset, (0.0, 200.0));
+}
+
+/// Hostile transformations (audit of 2026-11-25, F5, for the drawn box): finite ones compose to infinities through a
+/// deep tree, and a scale of 0 after one makes 0 times infinity. The drawn box stays finite, within the limit, never NaN;
+/// the border box stays as laid out.
+#[test]
+fn hostile_transformations_keep_the_drawn_box_finite() {
+    use crate::flex::Position;
+    use crate::retained::{DRAWN_LIMIT, Transform};
+    let block = |transform: Option<Transform>| {
+        let mut style = sized(10.0, 10.0);
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        style.transform = transform;
+        style
+    };
+    let huge = Transform { a: 1e300, d: 1e300, e: 1e300, f: -1e300, ..Transform::IDENTITY };
+    let flat = Transform { a: 0.0, b: 0.0, c: 0.0, d: 0.0, ..Transform::IDENTITY };
+    let turned = Transform { a: f64::MAX, b: -f64::MAX, c: f64::MAX, d: f64::MAX, ..Transform::IDENTITY };
+    let (mut document, _) = document();
+    let mut operations = vec![insert(None, block(None))];
+    // 120 levels each scaled by 1e300, then one flattened to a point and a turned one inside it.
+    for level in 0..120 {
+        operations.push(insert(Some(level), block(Some(huge))));
+    }
+    operations.push(insert(Some(120), block(Some(flat))));
+    operations.push(insert(Some(121), block(Some(turned))));
+    operations.push(insert(Some(122), block(None)));
+    let ids = apply(&mut document, &operations, "");
+    for (index, id) in ids.iter().enumerate() {
+        let boxes = document.node_boxes(*id).unwrap();
+        let drawn = boxes.drawn_box;
+        for value in [drawn.x, drawn.y, drawn.width, drawn.height] {
+            assert!(value.is_finite(), "node {index}: {drawn:?}");
+        }
+        assert!(drawn.x.abs() <= DRAWN_LIMIT && drawn.y.abs() <= DRAWN_LIMIT, "node {index}: {drawn:?}");
+        assert!(drawn.width >= 0.0 && drawn.height >= 0.0, "node {index}: {drawn:?}");
+        assert_eq!((boxes.border_box.width, boxes.border_box.height), (10.0, 10.0));
+    }
+}
+
 /// `clear` on a forced break (`br { clear: both }`, WPT css-flexbox `image-as-flexitem-size-*`): the line after it goes
 /// below the floats it clears, and the floats after it with it.
 #[test]

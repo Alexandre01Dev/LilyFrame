@@ -223,7 +223,8 @@ public enum UiBoxFlags : uint
     Inline = 8,
 }
 
-/// <summary>A node's boxes as the CSSOM View reads them (<c>lf_ui_box</c>, document ABI 26), in scene coordinates.</summary>
+/// <summary>A node's boxes as the CSSOM View reads them (<c>lf_ui_box</c>, document ABI 26; the drawn box, 45), in
+/// scene coordinates.</summary>
 [StructLayout(LayoutKind.Sequential)]
 public readonly record struct UiBox
 {
@@ -232,8 +233,8 @@ public readonly record struct UiBox
     /// <summary>What the box is.</summary>
     public readonly UiBoxFlags Flags;
     private readonly uint _reserved;
-    /// <summary>The border box where it is drawn (<c>getBoundingClientRect</c>): as laid out, moved by its scroll
-    /// containers' offsets.</summary>
+    /// <summary>The border box as laid out, moved by its scroll containers' offsets: its size untransformed
+    /// (<c>offsetWidth</c>, <c>ResizeObserver</c>); <see cref="DrawnX"/> is where it is drawn.</summary>
     public readonly double X;
     /// <summary>See <see cref="X"/>.</summary>
     public readonly double Y;
@@ -266,6 +267,16 @@ public readonly record struct UiBox
     public readonly double OffsetX;
     /// <summary>See <see cref="OffsetX"/>.</summary>
     public readonly double OffsetY;
+    /// <summary>The border box where it is drawn (document ABI 45; <c>getBoundingClientRect</c>,
+    /// <c>IntersectionObserver</c>): through its own and its ancestors' transformations, the scroll offsets between
+    /// them, the bounds of its corners; <see cref="X"/>.. when nothing transforms it; within ±1e18.</summary>
+    public readonly double DrawnX;
+    /// <summary>See <see cref="DrawnX"/>.</summary>
+    public readonly double DrawnY;
+    /// <summary>See <see cref="DrawnX"/>.</summary>
+    public readonly double DrawnWidth;
+    /// <summary>See <see cref="DrawnX"/>.</summary>
+    public readonly double DrawnHeight;
 }
 
 /// <summary>A grid container's CSS <c>grid-auto-flow</c> (<c>LF_UI_GRID_FLOW_*</c>, document ABI 16).</summary>
