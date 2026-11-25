@@ -93,8 +93,21 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
     0
 }
 
+/// The code cache of this test process (src/code_cache.rs): a folder of its own, never the user's.
+fn test_code_cache() -> std::path::PathBuf {
+    static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("lfjs-tests-code-cache-{}", std::process::id()));
+        // SAFETY: set once, before this process's first world (every test makes its worlds through World::new).
+        unsafe { std::env::set_var("LFJS_CODE_CACHE", &dir) };
+        dir
+    })
+    .clone()
+}
+
 impl World {
     fn new() -> World {
+        test_code_cache();
         let mut state = Box::new(HostState::default());
         let user = (&mut *state) as *mut HostState as *mut c_void;
         let js = unsafe { lfjs_new(Some(host), user, 64 << 20, 1 << 20, LFJS_DOM) };
@@ -258,24 +271,177 @@ fn timers_run_on_the_hosts_clock_and_tree_changes_are_recorded() {
 }
 
 #[test]
+fn a_big_script_compiled_once_runs_from_the_code_cache_in_the_next_world() {
+    // A script past the cache's threshold: a function per line, their sum.
+    let mut source = String::from("var total = 0;\n");
+    for i in 0..1200 {
+        source.push_str(&format!("function cached{i}(x) {{ return x + {i}; }} total += cached{i}(1);\n"));
+    }
+    source.push_str("String(total)");
+    assert!(source.len() >= crate::code_cache::MIN_SOURCE);
+    let first = World::new();
+    assert_eq!(first.eval(&source), "720600");
+    // (V8 writes its cache some seconds after the compile, or as the world ends; QuickJS as it compiles.)
+    drop(first);
+    let suffix = format!("-{:016x}-{}-s.bin", crate::code_cache::fnv1a(source.as_bytes()), source.len());
+    let written: Vec<_> = std::fs::read_dir(test_code_cache())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(&suffix))
+        .collect();
+    assert_eq!(written.len(), 1, "the script's cache file in {:?}", test_code_cache());
+    let second = World::new();
+    let before = unsafe { lfjs_bytecode_hits(second.js) };
+    assert_eq!(second.eval(&source), "720600");
+    assert_eq!(unsafe { lfjs_bytecode_hits(second.js) }, before + 1, "the second world compiled it again");
+    drop(second);
+    // A damaged file (one byte of its compiled code changed): refused by its seal, the script compiled from its source
+    // and its file written again, which the next world reads.
+    let file = written[0].path();
+    let mut bytes = std::fs::read(&file).unwrap();
+    let middle = bytes.len() / 3;
+    bytes[middle] ^= 0x5a;
+    std::fs::write(&file, &bytes).unwrap();
+    let third = World::new();
+    let before = unsafe { lfjs_bytecode_hits(third.js) };
+    assert_eq!(third.eval(&source), "720600");
+    assert_eq!(unsafe { lfjs_bytecode_hits(third.js) }, before, "the damaged file was used");
+    drop(third);
+    assert!(std::fs::read(&file).is_ok_and(|b| b != bytes), "the file was not written again");
+    let fourth = World::new();
+    let before = unsafe { lfjs_bytecode_hits(fourth.js) };
+    assert_eq!(fourth.eval(&source), "720600");
+    assert_eq!(unsafe { lfjs_bytecode_hits(fourth.js) }, before + 1, "the file written again was not used");
+    drop(fourth);
+    let _ = std::fs::remove_file(file);
+}
+
+/// The cache files of a source in the tests' cache folder (its FNV, length and kind in their names).
+fn cache_files_of(source: &str, module: bool) -> Vec<std::path::PathBuf> {
+    let suffix = format!("-{:016x}-{}-{}.bin", crate::code_cache::fnv1a(source.as_bytes()), source.len(), if module { 'm' } else { 's' });
+    // (No folder yet: nothing written.)
+    let Ok(entries) = std::fs::read_dir(test_code_cache()) else { return Vec::new() };
+    entries.filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().ends_with(&suffix)).map(|e| e.path()).collect()
+}
+
+#[cfg(not(feature = "v8"))]
+#[test]
+fn a_cached_script_never_runs_in_place_of_another_with_the_same_fnv() {
+    // Two sources of 16 456 bytes with one FNV-1a 64 (d7ca538cbec20857), found in 42 s by the audit of 2026-11-25: the
+    // envelopes and the cache files' names know a source by that hash, so they share one file name.
+    let attacker = include_str!("testdata/fnv-collision-attacker.js");
+    let victim = include_str!("testdata/fnv-collision-victim.js");
+    assert_ne!(attacker, victim);
+    assert_eq!(crate::code_cache::fnv1a(attacker.as_bytes()), crate::code_cache::fnv1a(victim.as_bytes()), "the fixtures changed (line ends?)");
+    assert_eq!(attacker.len(), victim.len());
+    let first = World::new();
+    assert_eq!(first.eval(attacker), "attacker");
+    drop(first);
+    assert_eq!(cache_files_of(attacker, false).len(), 1);
+    // The next world reads the attacker's script from the cache, then runs the victim's: its own, compiled (the file's
+    // seal is for the other source), never the bytecode just read under the same hash.
+    let second = World::new();
+    let before = unsafe { lfjs_bytecode_hits(second.js) };
+    assert_eq!(second.eval(attacker), "attacker");
+    assert_eq!(unsafe { lfjs_bytecode_hits(second.js) }, before + 1, "the attacker's script was not read from the cache");
+    assert_eq!(second.eval(victim), "victim__");
+    assert_eq!(second.eval(attacker), "attacker");
+    drop(second);
+    for f in cache_files_of(victim, false) {
+        let _ = std::fs::remove_file(f);
+    }
+}
+
+#[cfg(not(feature = "v8"))]
+#[test]
+fn a_cache_file_whose_envelope_holds_is_refused_sealed_wrong_and_compiled_again_when_its_bytecode_does_not_read() {
+    let mut source = String::from("var total = 0;\n");
+    for i in 0..1300 {
+        source.push_str(&format!("function resealed{i}(x) {{ return x * 2 + {i}; }} total += resealed{i}(1);\n"));
+    }
+    source.push_str("String(total)");
+    let expected = (0..1300).map(|i| 2 + i).sum::<i64>().to_string();
+    let first = World::new();
+    assert_eq!(first.eval(&source), expected);
+    drop(first);
+    let files = cache_files_of(&source, false);
+    assert_eq!(files.len(), 1);
+    let file = &files[0];
+    let engine = crate::code_cache::testing::engine();
+    let envelope = crate::code_cache::testing::payload(file, engine, false, source.as_bytes()).expect("the file's seal");
+    // The envelope as lilyjs.c writes it: magic (8), flags (4), engine (16), the source's FNV (8, at 28), the bytecode's
+    // FNV (8, at 36), its length (4, at 44), the bytecode (at 48), whose first byte is its format's version. Changed,
+    // with the bytecode's FNV made again: an envelope that opens over bytecode QuickJS refuses as it starts reading it.
+    let mut broken = envelope.clone();
+    broken[48] ^= 0xff;
+    let fnv = crate::code_cache::fnv1a(&broken[48..]);
+    broken[36..44].copy_from_slice(&fnv.to_le_bytes());
+    let key = crate::code_cache::testing::key(&test_code_cache());
+    let run = |label: &str| {
+        let w = World::new();
+        let before = unsafe { lfjs_bytecode_hits(w.js) };
+        assert_eq!(w.eval(&source), expected, "{label}");
+        assert_eq!(unsafe { lfjs_bytecode_hits(w.js) }, before, "{label}: the file was used");
+        drop(w);
+        let again = crate::code_cache::testing::payload(file, engine, false, source.as_bytes());
+        assert!(again.is_some_and(|e| e != broken), "{label}: the file was not written again from the source");
+    };
+    // Sealed with another key (one planted, another user's): its seal refuses it before QuickJS sees a byte of it.
+    let mut other = key;
+    other[0] ^= 1;
+    crate::code_cache::testing::reseal(file, engine, false, source.as_bytes(), &broken, &other);
+    run("sealed with another key");
+    // Sealed with this folder's own key (its seal holds): QuickJS refuses the bytecode, the script is compiled from its
+    // source, and its file written again.
+    crate::code_cache::testing::reseal(file, engine, false, source.as_bytes(), &broken, &key);
+    run("sealed right, its bytecode broken");
+    let w = World::new();
+    let before = unsafe { lfjs_bytecode_hits(w.js) };
+    assert_eq!(w.eval(&source), expected);
+    assert_eq!(unsafe { lfjs_bytecode_hits(w.js) }, before + 1, "the file written again was not used");
+    drop(w);
+    let _ = std::fs::remove_file(file);
+}
+
+#[test]
+fn a_page_s_inline_scripts_and_timers_strings_get_no_cache_file() {
+    let mut source = String::from("var made = 0;\n");
+    for i in 0..1200 {
+        source.push_str(&format!("made += {i};\n"));
+    }
+    source.push_str("String(made)");
+    let w = World::new();
+    let status = unsafe { lfjs_eval(w.js, source.as_ptr().cast(), source.len(), c"file:///site/index.html (inline script)".as_ptr(), 0) };
+    assert_eq!(status, LFJS_OK, "{}", w.error());
+    drop(w);
+    assert!(cache_files_of(&source, false).is_empty(), "an inline script was written to the cache");
+}
+
+#[test]
 fn a_pump_gives_the_host_its_turn_after_its_slice_and_an_idle_callbacks_time_runs_out() {
     let w = World::new();
     w.call("__lily_load", PAGE);
     w.call("__lily_run", "");
-    // Three tasks of 30 ms each (window.postMessage: how VS Code yields to the browser): a pump stops after the second
-    // (60 ms, past its 50 ms slice) and says it is due again at once, so the host draws a frame; the next runs the third.
+    // Three tasks of 60 ms each (window.postMessage: how VS Code yields to the browser): each is past the 50 ms slice
+    // alone, by the clock the pump reads too, so every pump runs one and says it is due again at once while some are
+    // left (the host draws a frame between them), whatever Date.now's step (15.6 ms on Windows) or a preemption adds.
+    // (Tasks shorter than the slice made the count per pump depend on the machine's load.)
     w.eval(
-        "var ran = []; addEventListener('message', (e) => { const end = Date.now() + 30; while (Date.now() < end) {} ran.push(e.data); });
+        "var ran = []; addEventListener('message', (e) => { const end = Date.now() + 60; while (Date.now() < end) {} ran.push(e.data); });
          postMessage(1, '*'); postMessage(2, '*'); postMessage(3, '*');",
     );
+    assert_eq!(w.call("__lily_pump", "5"), "5");
+    assert_eq!(w.eval("ran.join()"), "1");
     assert_eq!(w.call("__lily_pump", "5"), "5");
     assert_eq!(w.eval("ran.join()"), "1,2");
     assert_eq!(w.call("__lily_pump", "5"), "");
     assert_eq!(w.eval("ran.join()"), "1,2,3");
-    // An idle callback's time remaining falls as real time passes (a loop working while it lasts stops, and asks again).
+    // An idle callback's time remaining is at most its 10 ms period and falls to 0 once that much real time has passed
+    // (a loop working while it lasts stops, and asks again). Bounds only: a clock step between the period's start and the
+    // first question may already have used it up.
     w.eval(
-        "var left = []; requestIdleCallback((d) => { left.push(d.timeRemaining() > 0); const end = Date.now() + 15;
-                                                    while (Date.now() < end) {} left.push(d.timeRemaining()); });",
+        "var left = []; requestIdleCallback((d) => { const first = d.timeRemaining(); left.push(first >= 0 && first <= 10);
+                                                    const end = Date.now() + 15; while (Date.now() < end) {} left.push(d.timeRemaining()); });",
     );
     w.call("__lily_pump", "10");
     assert_eq!(w.eval("left.join()"), "true,0");
@@ -868,4 +1034,243 @@ fn intersection_observers_take_their_root_margin_thresholds_and_scrolling_root_a
     w.scroll(&[("null", 0.0, 0.0)]);
     w.call("__lily_pump", "140");
     assert_eq!(w.eval("seen.splice(0).join('\\n') + '|' + inView.takeRecords().length"), "view in false 0 0 0 0 300|0");
+}
+
+#[test]
+fn get_random_values_and_random_uuid_come_from_the_systems_csprng() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    assert_eq!(w.eval("const a = new Uint8Array(32); crypto.getRandomValues(a) === a && a.some((x) => x !== 0)"), "true");
+    for t in ["Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "BigInt64Array", "BigUint64Array"] {
+        assert_eq!(w.eval(&format!("crypto.getRandomValues(new {t}(8)).length")), "8", "{t}");
+    }
+    let threw = |code: &str| w.eval(&format!("try {{ {code}; 'none' }} catch (e) {{ e.name + (e.code === undefined ? '' : ' ' + e.code) }}"));
+    // The quota: 65536 bytes at most.
+    assert_eq!(threw("crypto.getRandomValues(new Uint8Array(65536))"), "none");
+    assert_eq!(threw("crypto.getRandomValues(new Uint8Array(65537))"), "QuotaExceededError 22");
+    assert_eq!(threw("crypto.getRandomValues(new Uint32Array(16385))"), "QuotaExceededError 22");
+    // Integer typed arrays only.
+    for t in ["new Float32Array(4)", "new Float64Array(4)", "new DataView(new ArrayBuffer(4))"] {
+        assert_eq!(threw(&format!("crypto.getRandomValues({t})")), "TypeMismatchError 17", "{t}");
+    }
+    for t in ["new ArrayBuffer(4)", "4", "null", "[1, 2]", ""] {
+        assert_eq!(threw(&format!("crypto.getRandomValues({t})")), "TypeError", "{t}");
+    }
+    // A view over part of a buffer: its bytes only.
+    assert_eq!(
+        w.eval("const b = new Uint8Array(16); crypto.getRandomValues(new Uint8Array(b.buffer, 4, 8)); b.slice(0, 4).every((x) => x === 0) && b.slice(12).every((x) => x === 0) && b.slice(4, 12).some((x) => x !== 0)"),
+        "true"
+    );
+    // Every byte value about as often: chi-square over the 256 values (255 degrees of freedom: about 255 +- 23 from a
+    // uniform source; 400 is beyond 6 sigma).
+    assert_eq!(
+        w.eval("const c = new Array(256).fill(0); for (const x of crypto.getRandomValues(new Uint8Array(65536))) c[x]++; c.reduce((s, n) => s + (n - 256) ** 2 / 256, 0) < 400 && c.every((n) => n > 0)"),
+        "true"
+    );
+    // UUIDs: version 4, variant 10, all different.
+    assert_eq!(
+        w.eval("const u = new Set(); for (let i = 0; i < 1000; i++) u.add(crypto.randomUUID()); [...u].every((s) => /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(s)) && u.size"),
+        "1000"
+    );
+}
+
+#[test]
+fn math_random_is_never_used_for_randomness() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    // Math.random replaced by a spy that throws: crypto still gives its bytes and UUIDs, as do blob: URLs and form
+    // boundaries, and the spy is never called. (This test's host, as every host, answers no 'random'.)
+    let calls = w.eval(
+        "let calls = 0; Math.random = () => { calls++; throw new Error('Math.random'); };
+         for (let i = 0; i < 50; i++) { crypto.getRandomValues(new Uint8Array(64)); crypto.getRandomValues(new BigUint64Array(4)); crypto.randomUUID(); }
+         URL.createObjectURL(new Blob(['x']));
+         new Response(Object.assign(new FormData(), {}));
+         calls",
+    );
+    assert_eq!(calls, "0");
+    // Nowhere in the DOM's script, and not the host's 'random' either.
+    assert!(!DOM_SOURCE.contains("Math.random"), "Math.random is used in the DOM's script");
+    assert!(!DOM_SOURCE.contains("hostCall('random'"));
+}
+
+/// Runs an async function's body, the event loop pumped until it settles: its result as JSON, or "ERR …".
+fn settle(w: &World, body: &str) -> String {
+    w.eval(&format!(
+        "globalThis.__done = undefined; (async () => {{ {body} \n}})().then((r) => {{ globalThis.__done = JSON.stringify(r); }}, (e) => {{ globalThis.__done = 'ERR ' + e; }});"
+    ));
+    for t in 1..20_000 {
+        let done = w.eval("globalThis.__done === undefined ? '' : 'x' + globalThis.__done");
+        if !done.is_empty() {
+            return done[1..].to_string();
+        }
+        w.call("__lily_pump", &t.to_string());
+    }
+    panic!("the script never settled");
+}
+
+/// The audit's probes (2026-11-25): a page replaces built-ins after a library took getRandomValues and randomUUID
+/// (as the uuid package does); they still give the system's bytes, keep the quota, and a version 4 UUID.
+#[test]
+fn a_page_that_replaces_built_ins_still_gets_the_systems_randomness() {
+    let probe = |setup: &str| {
+        let w = World::new();
+        w.call("__lily_load", PAGE);
+        w.eval(&format!(
+            "var g = crypto.getRandomValues.bind(crypto), u = crypto.randomUUID.bind(crypto), O = Uint8Array, TA = Object.getPrototypeOf(O.prototype);
+             var v4 = /^[0-9a-f]{{8}}-[0-9a-f]{{4}}-4[0-9a-f]{{3}}-[89ab][0-9a-f]{{3}}-[0-9a-f]{{12}}$/, test = RegExp.prototype.test;
+             var a = new O(32), big = new O(65537), f64 = new Float64Array(2);
+             {setup}
+             var r, q, v, t;
+             try {{ const b = g(a); let nonzero = false; for (let i = 0; i < 32; i++) if (a[i] !== 0) nonzero = true; r = b === a && nonzero ? 'random' : 'zeros'; }} catch (e) {{ r = 'threw ' + e.name; }}
+             try {{ g(big); q = 'no quota'; }} catch (e) {{ q = e.name; }}
+             try {{ v = test.call(v4, u()) ? 'v4' : 'bad'; }} catch (e) {{ v = 'threw ' + e.name; }}
+             try {{ g(f64); t = 'filled'; }} catch (e) {{ t = e.name; }}
+             r + ',' + q + ',' + v + ',' + t"
+        ))
+    };
+    let expected = "random,QuotaExceededError,v4,TypeMismatchError";
+    let setups = [
+        // P5: the typed arrays' getters (zeros, and the quota got round).
+        "Object.defineProperty(TA, 'byteLength', { get: () => 0, configurable: true });",
+        "Object.defineProperty(TA, 'byteOffset', { get: () => 1e9, configurable: true }); Object.defineProperty(TA, 'length', { get: () => 0, configurable: true });",
+        "Object.defineProperty(TA, 'buffer', { get: () => new ArrayBuffer(0), configurable: true });",
+        "Object.defineProperty(TA, Symbol.toStringTag, { get: () => 'Uint8Array', configurable: true });",
+        // P7, P8, P9, P12: globals and prototype methods.
+        "globalThis.Uint8Array = function () { return new O(0); };",
+        "TA.set = function () {};",
+        "String.fromCharCode = () => 'fixed';",
+        "Array.prototype.includes = () => true; String.prototype.indexOf = () => -1; String.prototype.slice = () => '';",
+        // P6: an accessor on Array.prototype[0] (the native result array is made with own properties).
+        "Object.defineProperty(Array.prototype, 0, { get() { return new ArrayBuffer(32); }, set() {}, configurable: true });",
+        // The crypto object's own methods replaced do not change what was taken before.
+        "crypto.getRandomValues = (x) => x; crypto.randomUUID = () => 'fixed';",
+        // (last: the joined probe replaces the globals after the prototypes)
+        "globalThis.String = () => '0';",
+        "Reflect.apply = () => undefined; Function.prototype.apply = () => undefined;",
+    ];
+    for setup in setups {
+        assert_eq!(probe(setup), expected, "{setup}");
+    }
+    assert_eq!(probe(&setups.join("\n")), expected, "all at once");
+}
+
+#[test]
+fn the_native_result_never_goes_through_a_pages_setter() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    // A setter on Array.prototype[0] that would see (and steal) the result, and call crypto back in the middle.
+    let r = w.eval(
+        "let seen = 0; Object.defineProperty(Array.prototype, 0, { set(v) { seen++; crypto.randomUUID(); }, get() { return undefined; }, configurable: true });
+         const a = crypto.getRandomValues(new Uint8Array(16)); const u = crypto.randomUUID();
+         delete Array.prototype[0];
+         seen + ',' + u.length + ',' + a.some((x) => x !== 0)",
+    );
+    assert_eq!(r, "0,36,true");
+}
+
+#[test]
+fn a_failing_system_generator_throws_an_operation_error_and_leaves_the_array_as_it_was() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    crate::crypto::FAIL_RANDOM.with(|f| f.set(true));
+    let r = w.eval(
+        "const a = new Uint8Array(16).fill(0xab); let e1, e2, e3;
+         try { crypto.getRandomValues(a); e1 = 'none'; } catch (e) { e1 = e.name; }
+         try { crypto.randomUUID(); e2 = 'none'; } catch (e) { e2 = e.name; }
+         try { URL.createObjectURL(new Blob(['x'])); e3 = 'none'; } catch (e) { e3 = e.name; }
+         [e1, e2, e3, a.every((x) => x === 0xab)].join()",
+    );
+    crate::crypto::FAIL_RANDOM.with(|f| f.set(false));
+    assert_eq!(r, "OperationError,OperationError,OperationError,true");
+    assert_eq!(w.eval("crypto.getRandomValues(new Uint8Array(16)).some((x) => x !== 0)"), "true");
+}
+
+#[test]
+fn a_shared_array_buffer_is_refused_and_blob_urls_and_form_boundaries_use_the_systems_uuid() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    assert_eq!(
+        w.eval("typeof SharedArrayBuffer !== 'function' ? 'TypeError' : (() => { try { crypto.getRandomValues(new Uint8Array(new SharedArrayBuffer(8))); return 'filled'; } catch (e) { return e.name; } })()"),
+        "TypeError"
+    );
+    // window.crypto replaced by the page: blob: URLs still get distinct UUIDs of the system's.
+    assert_eq!(
+        w.eval("crypto.randomUUID = () => 'fixed'; const a = URL.createObjectURL(new Blob(['a'])), b = URL.createObjectURL(new Blob(['b'])); a !== b && /\\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(a)"),
+        "true"
+    );
+}
+
+#[test]
+fn a_worker_and_an_iframe_get_the_systems_randomness() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    // A worker (its realm shares the page's crypto): its Math.random a spy that throws, its typed arrays' getters replaced.
+    let r = settle(
+        &w,
+        "const code = `Math.random = () => { throw new Error('Math.random'); };
+           Object.defineProperty(Object.getPrototypeOf(Uint8Array.prototype), 'byteLength', { get: () => 0 });
+           onmessage = () => { const a = crypto.getRandomValues(new Uint8Array(16)); let nonzero = false; for (let i = 0; i < 16; i++) if (a[i]) nonzero = true;
+             postMessage([nonzero, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(crypto.randomUUID()), a instanceof Uint8Array]); };`;
+         const worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+         return await new Promise((resolve) => { worker.onmessage = (e) => resolve(e.data); worker.postMessage(1); });",
+    );
+    assert_eq!(r, "[true,true,true]");
+    // An iframe, without and with a realm of its own (frameScripts): its crypto, its built-ins replaced.
+    for frame_scripts in [false, true] {
+        let w = World::new();
+        w.call("__lily_load", &PAGE.replace("\"name\":\"frame\"", &format!("\"name\":\"frame\",\"frameScripts\":{frame_scripts}")));
+        w.call("__lily_run", "");
+        let r = settle(
+            &w,
+            "const f = document.createElement('iframe'); f.srcdoc = '<p>x'; document.body.appendChild(f);
+             await new Promise((r) => setTimeout(r, 10));
+             const c = f.contentWindow;
+             c.Math.random = () => { throw new Error('Math.random'); };
+             c.Object.defineProperty(c.Object.getPrototypeOf(c.Uint8Array.prototype), 'byteLength', { get: () => 0, configurable: true });
+             const a = c.crypto.getRandomValues(new c.Uint8Array(16)); let nonzero = false; for (let i = 0; i < 16; i++) if (a[i]) nonzero = true;
+             return [c.crypto === crypto, nonzero, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(c.crypto.randomUUID())];",
+        );
+        assert_eq!(r, format!("[{},true,true]", !frame_scripts), "frameScripts {frame_scripts}");
+    }
+}
+
+/// The counter-check of the audit (C1): a view that tracks a resizable buffer's length is filled over its length as it
+/// is now (QuickJS's internal length is not kept up to date on a resize), its quota on that length.
+#[test]
+fn a_view_of_a_resizable_buffer_is_filled_over_its_length_as_it_is_now() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    let r = w.eval(
+        "const out = [];
+         const all = (a, from) => { for (let i = from; i < a.length; i++) if (a[i] !== 0 && i >= a.length - 8) return true; return false; };
+         const filled = (a) => { let zeros = 0; for (let i = 0; i < a.length; i++) if (a[i] === 0) zeros++; return zeros < a.length / 8 + 4; };
+         // Grown from 8 to 32 bytes: all 32 filled.
+         let rab = new ArrayBuffer(8, { maxByteLength: 100000 }); let v = new Uint8Array(rab); rab.resize(32);
+         crypto.getRandomValues(v); out.push(v.length, filled(v) && all(v, 0));
+         // Grown past the quota: QuotaExceededError.
+         rab.resize(70000); try { crypto.getRandomValues(v); out.push('filled'); } catch (e) { out.push(e.name); }
+         // Shrunk from 32 to 8: its 8 bytes filled, no error.
+         rab = new ArrayBuffer(32, { maxByteLength: 64 }); v = new Uint8Array(rab); rab.resize(8);
+         try { crypto.getRandomValues(v); out.push(v.length, filled(v)); } catch (e) { out.push(e.name); }
+         // A length-tracking view with an offset, grown: from its offset to the end, the bytes before it untouched.
+         rab = new ArrayBuffer(8, { maxByteLength: 64 }); v = new Uint32Array(rab, 4); rab.resize(40);
+         crypto.getRandomValues(v); const bytes = new Uint8Array(rab);
+         out.push(v.length, bytes[0] === 0 && bytes[1] === 0 && bytes[2] === 0 && bytes[3] === 0, filled(new Uint8Array(rab, 4)));
+         // Shrunk below its offset (out of bounds): nothing to fill, no error.
+         rab.resize(2); try { crypto.getRandomValues(v); out.push('none'); } catch (e) { out.push(e.name); }
+         out.join()",
+    );
+    assert_eq!(r, "32,true,QuotaExceededError,8,true,9,true,true,none");
+}
+
+#[test]
+fn a_form_boundary_throws_too_when_the_system_generator_fails() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    crate::crypto::FAIL_RANDOM.with(|f| f.set(true));
+    let r = w.eval("const fd = new FormData(); fd.append('a', 'b'); try { new Response(fd); 'made'; } catch (e) { e.name; }");
+    crate::crypto::FAIL_RANDOM.with(|f| f.set(false));
+    assert_eq!(r, "OperationError");
+    assert_eq!(w.eval("const f = new FormData(); f.append('a', 'b'); typeof new Response(f)"), "object");
 }

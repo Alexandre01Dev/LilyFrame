@@ -51,11 +51,22 @@ pub(crate) struct Frame {
     /// Its content box in the window, as last painted or loaded.
     pub content: Rect,
     scripts: Option<FrameScripts>,
+    /// Its page's share of the MathML assembly glyphs of the page around (security audit R1): its key, given back
+    /// when the frame goes.
+    budget: Option<(std::rc::Rc<lilyframe_compiler::compiler::MathBudget>, u64)>,
+}
+
+impl Drop for Frame {
+    fn drop(&mut self) {
+        if let Some((budget, key)) = &self.budget {
+            budget.release(*key);
+        }
+    }
 }
 
 impl Frame {
     pub(crate) fn new(iframe: Iframe) -> Frame {
-        Frame { iframe, painted_in: u64::MAX, started: false, view: None, error: None, content: Rect::default(), scripts: None }
+        Frame { iframe, painted_in: u64::MAX, started: false, view: None, error: None, content: Rect::default(), scripts: None, budget: None }
     }
 
     /// Its scripts' turn: the timers due by now, what they changed applied (the page compiled again when it must be).
@@ -176,6 +187,8 @@ impl View {
             return;
         };
         let (w, h) = (f.content.w as f64, f.content.h as f64);
+        // Its share of the page's MathML assembly glyphs, under the key it keeps.
+        let budget = f.budget.get_or_insert_with(|| (self.math_budget.clone(), self.math_budget.key())).clone();
         let iframe = &f.iframe;
         let live = crate::live::LiveSite::open_frame(
             &site.root,
@@ -185,6 +198,7 @@ impl View {
             iframe.no_scrolling,
             w,
             h,
+            Some(budget.clone()),
         );
         let mut live = match live {
             Ok(Some(live)) => live,
@@ -203,6 +217,7 @@ impl View {
                 view.doc.fonts.share_loaded(&self.doc.fonts);
                 view.frame_site = Some(FrameSite { root: live.root().to_string(), directory: live.directory().to_string() });
                 view.worlds = self.worlds.clone();
+                (view.math_budget, view.math_budget_key) = budget;
                 f.error = None;
                 let world = match (&opened.dom, &self.worlds) {
                     (Some(dom), Some(worlds)) if f.iframe.scripts && dom.has_scripts() => worlds(),

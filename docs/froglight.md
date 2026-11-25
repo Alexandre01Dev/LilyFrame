@@ -183,6 +183,9 @@ More detail on the record-based sections:
   An image record (a picture, a background) is its address (a gradient's is `lily-gradient:` and its normalized text),
   whether it is a background, its size, position and repeat, its alpha, and since 13 a byte saying whether the layer
   under it follows, then it.
+  An element's box-shadow (BOX_SHADOW, 50) is a byte, how many shadows (255 at most), then each, the first on top: its
+  offsets x and y, its blur radius and its spread (doubles, CSS pixels), its colour (a u32, straight 0xRRGGBBAA,
+  currentcolor resolved) and a byte, 1 for an inset shadow; both writers write it after DATE_INPUT.
   A state whose only change is an element's animations has its delta too (the bundle writer goes by the nodes patched).
 - **Form controls** (format 6, as the C# host since lf-lily-desktop-host 46cc14d1): a list box's options are rows of
   boxes and texts in the records (a chosen one white on #767676); a click chooses one (Ctrl adds or takes one away in a
@@ -383,6 +386,18 @@ As the C# host since 4e8b440d, e9973449, 421d29ed, 1a33e6d0, 0693f6fb, f8936d9f 
   glyphs, opaque) goes into a layer whose filter is the text shadows (`FilterOpKind::TextShadow` steps: each the same
   picture's silhouette blurred, tinted and moved into the third target, the picture not laid over them); on a renderer
   that cannot blur (`Host::blurs_layers`), the sharp ones only.
+- **box-shadow** (the C# host's LilyShadowPainter, bundle prop BOX_SHADOW 50, both writers since `lily/host-paint`,
+  plan §2.3b H4.2): `lilyframe-host/src/shadow.rs`, the C# arithmetic in single precision in the same order, so both hosts
+  upload the same textures. An outer shadow (the last first, the first on top, under the box's background) is the
+  border box moved by its offsets and grown by its spread, its radius grown with it, blurred by a Gaussian of half its
+  blur radius: one white texture per size, corner, deviation and margin (`Textures::texture` keys `box-shadow:…`), no
+  larger than its corners need, laid in nine slices whose middle stretches; without a blur, the moved rectangle. An
+  inset shadow (over the background and images, under the border) is the padding box less a hole (moved by the offsets,
+  shrunk by the spread), blurred, cut to the padding box's rounded shape. Unlike the C# host, an outer shadow is left
+  out of its border box when the box's background colour is not opaque (transparent, translucent), as Blink decides it
+  (by the colour alone: an opaque background clipped to its padding keeps the shadow under a translucent border, as Edge
+  158 draws Bootstrap's menus): its slices cut around the box (`shadow::around`; a rounded corner's square
+  kept, a few pixels inside its curve). A box with shadows is culled 256 px out of the window, as the C# host's.
 - **mask-image** (the C# host's 188d523e, bundle prop MASK 41): a node with a mask (not a control, not text-clipped) is
   drawn in a mask layer: its mask's picture in white, its alpha the coverage (the image store's `|mask` keys: a raster,
   an SVG or a gradient whitened, cached apart), then its background (colour and images) multiplied by it
