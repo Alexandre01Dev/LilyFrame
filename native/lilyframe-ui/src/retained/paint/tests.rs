@@ -12363,14 +12363,15 @@ fn column_rules_are_painted_between_columns_with_content() {
             ..Multicol::default()
         });
         let mut operations = vec![insert(None, root), insert(Some(0), container)];
-        // "Four": two whole blocks of a background, 90 and 40 high, in two of the three columns (90 high).
+        // "Four": two whole blocks with an outline, 90 and 40 high, in two of the three columns (90 high).
         let (count, height) = if children == 4 { (2, 40.0) } else { (children, if children == 2 { 30.0 } else { 20.0 }) };
         for index in 0..count {
             let mut child = static_block(0.0, height);
             child.layout.width = Length::Auto;
             child.layout.margin.bottom = Length::Points(10.0);
             if children == 4 {
-                child.rgba = 0x8080_80ff;
+                // Outlined, so kept whole (step 2c splits a box with a background).
+                child.outline = true;
                 child.layout.height = Length::Points(if index == 0 { 90.0 } else { 40.0 });
             }
             operations.push(insert(Some(1), child));
@@ -12441,8 +12442,8 @@ fn column_rules_follow_the_columns_layout_filled() {
         for &(margin, left, height) in &children {
             let mut child = static_block(0.0, height);
             child.layout.width = Length::Auto;
-            // Painted, so kept whole: the columns would cut an empty block (step 2a).
-            child.rgba = 0x8080_80ff;
+            // Outlined, so kept whole: the columns would cut an empty block (step 2a), one with a background too (2c).
+            child.outline = true;
             child.layout.margin.left = Length::Points(margin);
             if left != 0.0 {
                 child.layout.position = Position::Relative;
@@ -12602,11 +12603,12 @@ fn blocks_are_split_between_columns_as_edge_splits_them() {
     }
 }
 
-/// Step 2a keeps whole a box that paints something of its own (its fragments would each need their background, step
-/// 2c), and lays the columns out again when it starts or stops: a block of three 30 high blocks, then one 30 high, in
-/// three columns is split while transparent (40 high), whole with a background (90 high), split again without.
+/// The columns keep whole a box with an outline (drawn once, not in each fragment; steps 2a and 2c) and lay out again
+/// when it gains or loses one: a block of three 30 high blocks, then one 30 high, in three columns is split while
+/// transparent (40 high), split with a background (drawn in each of its three fragments, step 2c), whole with an
+/// outline (90 high), split again without.
 #[test]
-fn a_painted_block_stays_whole_and_its_paint_lays_columns_out_again() {
+fn an_outlined_block_stays_whole_and_its_outline_lays_columns_out_again() {
     use crate::flex::Multicol;
     let (mut document, _) = document();
     let mut root = sized(1000.0, 600.0);
@@ -12628,16 +12630,33 @@ fn a_painted_block_stays_whole_and_its_paint_lays_columns_out_again() {
     operations.push(insert(Some(1), last));
     let ids = apply(&mut document, &operations, "");
     assert_eq!(rects_of(&document, &ids)[1].3, 40.0);
-    let style = |rgba: u32| Style { rgba, ..Style::default() };
-    for (rgba, height, outer_rect) in [
-        (0x3366_99ff, 90.0, (0.0, 0.0, 92.0, 90.0)),
-        (0x0000_0000, 40.0, (0.0, 0.0, 300.0, 40.0)),
-        (0x0000_0001, 90.0, (0.0, 0.0, 92.0, 90.0)),
+    // The background and the outline go under one mask.
+    let style = |rgba: u32, outline: bool| Style { rgba, outline, ..Style::default() };
+    for (rgba, outline, height, outer_rect) in [
+        (0x3366_99ff, false, 40.0, (0.0, 0.0, 300.0, 40.0)),
+        (0x0000_0000, true, 90.0, (0.0, 0.0, 92.0, 90.0)),
+        (0x0000_0000, false, 40.0, (0.0, 0.0, 300.0, 40.0)),
+        (0x3366_99ff, true, 90.0, (0.0, 0.0, 92.0, 90.0)),
     ] {
-        apply(&mut document, &[patch(ids[2], fields::RGBA, style(rgba))], "");
+        apply(&mut document, &[patch(ids[2], fields::RGBA, style(rgba, outline))], "");
         let rects = rects_of(&document, &ids);
-        assert_eq!(rects[1].3, height, "{rgba:#x}");
-        assert_eq!(rects[2], outer_rect, "{rgba:#x}");
+        assert_eq!(rects[1].3, height, "{rgba:#x} {outline}");
+        assert_eq!(rects[2], outer_rect, "{rgba:#x} {outline}");
+        let fills: Vec<(f64, f64, f64, f64)> = document
+            .display_list()
+            .commands
+            .iter()
+            .filter_map(|command| match *command {
+                PaintCommand::Fill { node, rect, .. } if node == ids[2] => Some((rect.x, rect.y, rect.width, rect.height)),
+                _ => None,
+            })
+            .collect();
+        let expected: &[(f64, f64, f64, f64)] = match (rgba != 0, outline) {
+            (false, _) => &[],
+            (true, false) => &[(0.0, 0.0, 92.0, 40.0), (104.0, 0.0, 92.0, 40.0), (208.0, 0.0, 92.0, 10.0)],
+            (true, true) => &[(0.0, 0.0, 92.0, 90.0)],
+        };
+        assert_eq!(fills, expected, "{rgba:#x} {outline}");
     }
 }
 
@@ -12974,6 +12993,478 @@ fn moved_lines_are_read_from_the_committed_layouts_era_only() {
     // A refused batch leaves the era as it was (its layout is undone with it): committed identities are never of an
     // older era than the workspace, which the filter guards should that change.
     assert_eq!(refused_eras, 0);
+}
+
+/// `column-span: all` (CSS Multi-column 1 §6) as Edge 158 lays it out (probed on 2026-11-25 with `getClientRects`): the
+/// content before and after a spanner makes rows of columns, each balanced on its own; a spanner goes below the row
+/// before it across the content box, its margins its own; `column-fill: auto` fills only the last row, in the height
+/// left. Five cases of three columns 92 wide 12 apart in 300: blocks 20 high (empty, so cut at the columns' ends).
+#[test]
+fn spanners_split_the_columns_into_rows_as_edge_does() {
+    use crate::flex::{Multicol, multicol_flags};
+    let h = |content: f64| (content / 3.0 * 64.0).ceil() / 64.0;
+    // A child: (height, a spanner's top and bottom margins when it is one).
+    #[allow(clippy::type_complexity)]
+    let cases: [(Vec<(f64, Option<(f64, f64)>)>, Option<f64>, f64, Vec<(f64, f64, f64, f64)>); 5] = [
+        // Six blocks, a spanner 30 high with margins of 10, three blocks: rows 40 and 20 high.
+        (
+            [vec![(20.0, None); 6], vec![(30.0, Some((10.0, 10.0)))], vec![(20.0, None); 3]].concat(),
+            None,
+            110.0,
+            vec![
+                (0.0, 0.0, 92.0, 20.0),
+                (0.0, 20.0, 92.0, 20.0),
+                (104.0, 0.0, 92.0, 20.0),
+                (104.0, 20.0, 92.0, 20.0),
+                (208.0, 0.0, 92.0, 20.0),
+                (208.0, 20.0, 92.0, 20.0),
+                (0.0, 50.0, 300.0, 30.0),
+                (0.0, 90.0, 92.0, 20.0),
+                (104.0, 90.0, 92.0, 20.0),
+                (208.0, 90.0, 92.0, 20.0),
+            ],
+        ),
+        // Four blocks, then a spanner last: one row, 80 in three columns.
+        (
+            [vec![(20.0, None); 4], vec![(30.0, Some((0.0, 0.0)))]].concat(),
+            None,
+            h(80.0) + 30.0,
+            vec![
+                (0.0, 0.0, 92.0, 20.0),
+                (0.0, 0.0, 196.0, h(80.0)),
+                (104.0, 0.0, 196.0, h(80.0)),
+                (208.0, 60.0 - 2.0 * h(80.0), 92.0, 20.0),
+                (0.0, h(80.0), 300.0, 30.0),
+            ],
+        ),
+        // A spanner first, then five blocks: one row of 100 below it.
+        (
+            [vec![(30.0, Some((0.0, 0.0)))], vec![(20.0, None); 5]].concat(),
+            None,
+            30.0 + h(100.0),
+            vec![
+                (0.0, 0.0, 300.0, 30.0),
+                (0.0, 30.0, 92.0, 20.0),
+                (0.0, 30.0, 196.0, h(100.0)),
+                (104.0, 30.0 + 40.0 - h(100.0), 92.0, 20.0),
+                (104.0, 30.0, 196.0, h(100.0)),
+                (208.0, 30.0 + 80.0 - 2.0 * h(100.0), 92.0, 20.0),
+            ],
+        ),
+        // `column-fill: auto` 200 high: the row before the spanner balanced, the last one filled in turn.
+        (
+            [vec![(20.0, None); 4], vec![(30.0, Some((0.0, 0.0)))], vec![(20.0, None); 4]].concat(),
+            Some(200.0),
+            200.0,
+            vec![
+                (0.0, 0.0, 92.0, 20.0),
+                (0.0, 0.0, 196.0, h(80.0)),
+                (104.0, 0.0, 196.0, h(80.0)),
+                (208.0, 60.0 - 2.0 * h(80.0), 92.0, 20.0),
+                (0.0, h(80.0), 300.0, 30.0),
+                (0.0, h(80.0) + 30.0, 92.0, 20.0),
+                (0.0, h(80.0) + 50.0, 92.0, 20.0),
+                (0.0, h(80.0) + 70.0, 92.0, 20.0),
+                (0.0, h(80.0) + 90.0, 92.0, 20.0),
+            ],
+        ),
+        // Two spanners in a row, margins 15 and 5 above them.
+        (
+            [vec![(20.0, None); 3], vec![(30.0, Some((15.0, 0.0))), (10.0, Some((5.0, 0.0)))], vec![(20.0, None); 3]]
+                .concat(),
+            None,
+            100.0,
+            vec![
+                (0.0, 0.0, 92.0, 20.0),
+                (104.0, 0.0, 92.0, 20.0),
+                (208.0, 0.0, 92.0, 20.0),
+                (0.0, 35.0, 300.0, 30.0),
+                (0.0, 70.0, 300.0, 10.0),
+                (0.0, 80.0, 92.0, 20.0),
+                (104.0, 80.0, 92.0, 20.0),
+                (208.0, 80.0, 92.0, 20.0),
+            ],
+        ),
+    ];
+    for (children, fill_height, height, expected) in cases {
+        let (mut document, _) = document();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = static_block(300.0, 0.0);
+        container.layout.height = fill_height.map_or(Length::Auto, Length::Points);
+        container.layout.column_gap = Length::Points(12.0);
+        container.multicol = Some(Multicol {
+            count: 3,
+            flags: if fill_height.is_some() { multicol_flags::FILL_AUTO } else { 0 },
+            ..Multicol::default()
+        });
+        let mut operations = vec![insert(None, root), insert(Some(0), container)];
+        for &(own, span) in &children {
+            let mut child = static_block(0.0, own);
+            child.layout.width = Length::Auto;
+            if let Some((top, bottom)) = span {
+                child.layout.margin.top = Length::Points(top);
+                child.layout.margin.bottom = Length::Points(bottom);
+                child.multicol = Some(Multicol { flags: multicol_flags::SPAN_ALL, ..Multicol::default() });
+            }
+            operations.push(insert(Some(1), child));
+        }
+        let ids = apply(&mut document, &operations, "");
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[1].3, height, "{children:?}");
+        assert_eq!(rects[2..], expected[..], "{children:?}");
+    }
+}
+
+/// With spanners, each row of columns draws its own rules, as tall as the row (Edge 158 paints no rule beside a
+/// spanner): the first case above with a rule 2 wide gives two rules 40 high at the top and two 20 high at 90.
+#[test]
+fn spanners_cut_the_column_rules_into_rows() {
+    use crate::flex::{Multicol, column_rule, multicol_flags};
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(300.0, 0.0);
+    container.layout.height = Length::Auto;
+    container.layout.column_gap = Length::Points(12.0);
+    container.multicol = Some(Multicol {
+        count: 3,
+        rule_width: 2.0,
+        rule_rgba: 0xff00_00ff,
+        rule_style: column_rule::SOLID,
+        ..Multicol::default()
+    });
+    let mut operations = vec![insert(None, root), insert(Some(0), container)];
+    for index in 0..10 {
+        let mut child = static_block(0.0, if index == 6 { 30.0 } else { 20.0 });
+        child.layout.width = Length::Auto;
+        if index == 6 {
+            child.layout.margin = EdgeLengths::all(Length::Points(10.0));
+            child.layout.margin.left = Length::Points(0.0);
+            child.layout.margin.right = Length::Points(0.0);
+            child.multicol = Some(Multicol { flags: multicol_flags::SPAN_ALL, ..Multicol::default() });
+        }
+        operations.push(insert(Some(1), child));
+    }
+    let ids = apply(&mut document, &operations, "");
+    let rules: Vec<(f64, f64, f64, f64)> = document
+        .display_list()
+        .commands
+        .iter()
+        .filter_map(|command| match *command {
+            PaintCommand::ColumnRule { node, rect, .. } if node == ids[1] => Some((rect.x, rect.y, rect.width, rect.height)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rules, [(97.0, 0.0, 2.0, 40.0), (201.0, 0.0, 2.0, 40.0), (97.0, 90.0, 2.0, 20.0), (201.0, 90.0, 2.0, 20.0)]);
+}
+
+/// Multicol step 2c: a box with a background, a border or padding is split between columns as Edge 158 splits it
+/// (probed 2026-11-25 with `getClientRects`, 300 wide, 12 apart), its border and padding sliced at the breaks: the
+/// block-start ones in its first fragment, the block-end ones in its last (`box-decoration-break: slice`), and the
+/// display list fills and borders each fragment. Six 20 px lines in a box with a border of 2 and padding of 3, three
+/// columns: 45 high, two lines in each, at 5 in the first and at the top of the others; four blocks 30 high in such a
+/// box: 43.34 high (130 / 3), the second and third cut; an empty block 90 high with a border of 5, two columns: 50 and
+/// 50; two blocks 40 high then padding of 30 below them, two columns: 55, the padding in the second; a box with a
+/// border of 4 around a block 20 high, a box with a border of 2 and padding of 3 around three blocks 25 high, and a
+/// block 20 high: each box in three fragments, the inner one 20.34, 44.34 and 20.31 high; two blocks 30 high in a box
+/// with a bottom border of 10, `column-fill: auto` 60 high: the second block goes on to the second column with the
+/// border (a break before it is a last resort); a box 10 below the top with a top border of 6 and padding of 4 around
+/// a block 8 below it: its first fragment from 10, 54 high.
+#[test]
+fn decorated_boxes_are_split_between_columns_as_edge_splits_them() {
+    use crate::flex::{Multicol, multicol_flags};
+    const GRAY: u32 = 0xcccc_ccff;
+    type Boxes = Vec<(f64, f64, f64, f64)>;
+    let fills_of = |document: &UiDocument, node: NodeId| -> Boxes {
+        document
+            .display_list()
+            .commands
+            .iter()
+            .filter_map(|command| match *command {
+                PaintCommand::Fill { node: of, rect, .. } if of == node => Some((rect.x, rect.y, rect.width, rect.height)),
+                _ => None,
+            })
+            .collect()
+    };
+    // Each border's top and bottom widths, and that it is drawn around its fill.
+    let borders_of = |document: &UiDocument, node: NodeId| -> Vec<(f64, f64)> {
+        let fills = fills_of(document, node);
+        document
+            .display_list()
+            .commands
+            .iter()
+            .filter_map(|command| match *command {
+                PaintCommand::Border { node: of, rect, widths, .. } if of == node => {
+                    assert!(fills.contains(&(rect.x, rect.y, rect.width, rect.height)), "{rect:?}");
+                    Some((widths.top, widths.bottom))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let root = || {
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        root
+    };
+    let container = |count: u32| {
+        let mut container = static_block(300.0, 0.0);
+        container.layout.height = Length::Auto;
+        container.layout.column_gap = Length::Points(12.0);
+        container.multicol = Some(Multicol { count, ..Multicol::default() });
+        container
+    };
+    let block = |height: Option<f64>| {
+        let mut block = static_block(0.0, height.unwrap_or(0.0));
+        block.layout.width = Length::Auto;
+        if height.is_none() {
+            block.layout.height = Length::Auto;
+        }
+        block
+    };
+    let decorated = |mut style: Style, border: Edges, padding: EdgeLengths| {
+        (style.layout.border, style.layout.padding) = (border, padding);
+        (style.rgba, style.border_rgba) = (GRAY, INK);
+        // Edge's, as probed.
+        style.layout.box_sizing = BoxSizing::ContentBox;
+        style
+    };
+    let none = padding(Length::Points(0.0));
+    let only = |top: f64, bottom: f64| Edges { top, bottom, ..Edges::default() };
+
+    // Lines.
+    let (mut page, font) = document();
+    let mut text = String::new();
+    let (paragraph, leaf) = column_paragraph(font, &mut text, 6);
+    let paragraph = decorated(paragraph, Edges::all(2.0), padding(Length::Points(3.0)));
+    let operations = [insert(None, root()), insert(Some(0), container(3)), insert(Some(1), paragraph), insert(Some(2), leaf)];
+    let ids = apply(&mut page, &operations, &text);
+    let rects = rects_of(&page, &ids);
+    assert_eq!((rects[1].3, rects[2]), (45.0, (0.0, 0.0, 300.0, 45.0)), "lines");
+    let lines = [(5.0, 5.0), (5.0, 25.0), (109.0, 0.0), (109.0, 20.0), (213.0, 0.0), (213.0, 20.0)];
+    assert_eq!(drawn_lines(&page, ids[3]), lines);
+    assert_eq!(fills_of(&page, ids[2]), [(0.0, 0.0, 92.0, 45.0), (104.0, 0.0, 92.0, 45.0), (208.0, 0.0, 92.0, 45.0)]);
+    assert_eq!(borders_of(&page, ids[2]), [(2.0, 0.0), (0.0, 0.0), (0.0, 2.0)]);
+
+    // Blocks.
+    let (mut page, _) = document();
+    let mut operations = vec![insert(None, root()), insert(Some(0), container(3))];
+    operations.push(insert(Some(1), decorated(block(None), Edges::all(2.0), padding(Length::Points(3.0)))));
+    operations.extend((0..4).map(|_| insert(Some(2), block(Some(30.0)))));
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    let height = 43.343_75;
+    assert_eq!((rects[1].3, rects[2]), (height, (0.0, 0.0, 300.0, height)), "blocks");
+    let children = [(5.0, 5.0, 82.0, 30.0), (5.0, 0.0, 186.0, height), (109.0, 0.0, 186.0, height), (213.0, 8.3125, 82.0, 30.0)];
+    assert_eq!(rects[3..], children);
+    assert_eq!(fills_of(&page, ids[2]), [(0.0, 0.0, 92.0, height), (104.0, 0.0, 92.0, height), (208.0, 0.0, 92.0, 43.3125)]);
+    assert_eq!(borders_of(&page, ids[2]), [(2.0, 0.0), (0.0, 0.0), (0.0, 2.0)]);
+
+    // An empty block.
+    let (mut page, _) = document();
+    let empty = decorated(block(Some(90.0)), Edges::all(5.0), none);
+    let ids = apply(&mut page, &[insert(None, root()), insert(Some(0), container(2)), insert(Some(1), empty)], "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!((rects[1].3, rects[2]), (50.0, (0.0, 0.0, 300.0, 50.0)), "empty");
+    assert_eq!(fills_of(&page, ids[2]), [(0.0, 0.0, 144.0, 50.0), (156.0, 0.0, 144.0, 50.0)]);
+    assert_eq!(borders_of(&page, ids[2]), [(5.0, 0.0), (0.0, 5.0)]);
+
+    // Padding below.
+    let (mut page, _) = document();
+    let below = EdgeLengths { bottom: Length::Points(30.0), ..none };
+    let mut operations = vec![insert(None, root()), insert(Some(0), container(2))];
+    operations.push(insert(Some(1), decorated(block(None), Edges::default(), below)));
+    operations.extend((0..2).map(|_| insert(Some(2), block(Some(40.0)))));
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!((rects[1].3, rects[2], rects[3]), (55.0, (0.0, 0.0, 300.0, 55.0), (0.0, 0.0, 144.0, 40.0)), "padding");
+    assert_eq!(fills_of(&page, ids[2]), [(0.0, 0.0, 144.0, 55.0), (156.0, 0.0, 144.0, 55.0)]);
+    assert!(borders_of(&page, ids[2]).is_empty());
+
+    // Nested boxes.
+    let (mut page, _) = document();
+    let mut operations = vec![insert(None, root()), insert(Some(0), container(3))];
+    operations.push(insert(Some(1), decorated(block(None), Edges::all(4.0), none)));
+    operations.push(insert(Some(2), block(Some(20.0))));
+    operations.push(insert(Some(2), decorated(block(None), Edges::all(2.0), padding(Length::Points(3.0)))));
+    operations.extend((0..3).map(|_| insert(Some(4), block(Some(25.0)))));
+    operations.push(insert(Some(2), block(Some(20.0))));
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    let height = 44.343_75;
+    assert_eq!((rects[1].3, rects[8]), (height, (212.0, 20.3125, 84.0, 20.0)), "nested");
+    assert_eq!(fills_of(&page, ids[2]), [(0.0, 0.0, 92.0, height), (104.0, 0.0, 92.0, height), (208.0, 0.0, 92.0, 44.3125)]);
+    assert_eq!(fills_of(&page, ids[4]), [(4.0, 24.0, 84.0, 20.343_75), (108.0, 0.0, 84.0, height), (212.0, 0.0, 84.0, 20.3125)]);
+    assert_eq!(borders_of(&page, ids[4]), [(2.0, 0.0), (0.0, 0.0), (0.0, 2.0)]);
+
+    // A bottom border that does not fit after the last block, `column-fill: auto`.
+    let (mut page, _) = document();
+    let mut auto = container(2);
+    auto.layout.height = Length::Points(60.0);
+    auto.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    let mut operations = vec![insert(None, root()), insert(Some(0), auto)];
+    operations.push(insert(Some(1), decorated(block(None), only(0.0, 10.0), none)));
+    operations.extend((0..2).map(|_| insert(Some(2), block(Some(30.0)))));
+    operations.push(insert(Some(1), block(Some(10.0))));
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!((rects[4], rects[5]), ((156.0, 0.0, 144.0, 30.0), (156.0, 40.0, 144.0, 10.0)), "bottom border");
+    assert_eq!(fills_of(&page, ids[2]), [(0.0, 0.0, 144.0, 60.0), (156.0, 0.0, 144.0, 40.0)]);
+    assert_eq!(borders_of(&page, ids[2]), [(0.0, 0.0), (0.0, 10.0)]);
+
+    // A top border and padding, under a margin.
+    let (mut page, _) = document();
+    let mut boxed = decorated(block(None), only(6.0, 0.0), EdgeLengths { top: Length::Points(4.0), ..none });
+    boxed.layout.margin.top = Length::Points(10.0);
+    let mut first = block(Some(50.0));
+    first.layout.margin.top = Length::Points(8.0);
+    let operations = [
+        insert(None, root()),
+        insert(Some(0), container(2)),
+        insert(Some(1), boxed),
+        insert(Some(2), first),
+        insert(Some(2), block(Some(50.0))),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!((rects[1].3, rects[4]), (64.0, (156.0, 14.0, 144.0, 50.0)), "top border");
+    assert_eq!(fills_of(&page, ids[2]), [(0.0, 10.0, 144.0, 54.0), (156.0, 0.0, 144.0, 64.0)]);
+    assert_eq!(borders_of(&page, ids[2]), [(6.0, 0.0), (0.0, 0.0)]);
+}
+
+/// The fills the display list draws for `node`.
+fn fills_of_node(document: &UiDocument, node: NodeId) -> Vec<(f64, f64, f64, f64)> {
+    document
+        .display_list()
+        .commands
+        .iter()
+        .filter_map(|command| match *command {
+            PaintCommand::Fill { node: of, rect, .. } if of == node => Some((rect.x, rect.y, rect.width, rect.height)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An empty block `height` high (an automatic one with `None`), auto wide, in flow.
+fn column_block(height: Option<f64>) -> Style {
+    let mut block = static_block(0.0, height.unwrap_or(0.0));
+    block.layout.width = Length::Auto;
+    if height.is_none() {
+        block.layout.height = Length::Auto;
+    }
+    block
+}
+
+/// A container 300 wide of `count` columns 12 apart, its height automatic.
+fn columns_of_count(count: u32) -> Style {
+    let mut container = static_block(300.0, 0.0);
+    container.layout.height = Length::Auto;
+    container.layout.column_gap = Length::Points(12.0);
+    container.multicol = Some(crate::flex::Multicol { count, ..crate::flex::Multicol::default() });
+    container
+}
+
+/// Audit of multicol step 2c, C2: a box is painted with its own fragments only. An empty record's layout identity
+/// starts where the list of children ends, and so did the next one the columns gave a cut box: a red block 10 high
+/// after an empty block cut in two was filled with that block's two fragments, outside the container. In two columns:
+/// that case, a split box with a border before the red block, and the case again after an incremental layout of the
+/// same era (the cut block made 4 high, so that the red one is cut instead). Each fails without the entry
+/// `place_pieces` puts first.
+#[test]
+fn fragments_belong_to_their_own_box_only() {
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let painted = |mut style: Style, rgba: u32| {
+        style.rgba = rgba;
+        style
+    };
+    // A cut empty block, then the red one.
+    let (mut page, _) = document();
+    let operations = [
+        insert(None, root),
+        insert(Some(0), columns_of_count(2)),
+        insert(Some(1), painted(column_block(Some(100.0)), 0xcccc_ccff)),
+        insert(Some(1), painted(column_block(Some(10.0)), 0xff00_00ff)),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!(fills_of_node(&page, ids[3]), [rects[3]], "after a cut block");
+    assert_eq!(fills_of_node(&page, ids[2]).len(), 2);
+    // The same era, laid out again: the first block whole, the red one cut.
+    let era = page.engine.era();
+    let mut shorter = painted(column_block(Some(4.0)), 0xcccc_ccff);
+    shorter.layout.height = Length::Points(4.0);
+    apply(&mut page, &[patch(ids[2], fields::HEIGHT, shorter)], "");
+    assert_eq!(page.engine.era(), era);
+    let rects = rects_of(&page, &ids);
+    assert_eq!(fills_of_node(&page, ids[2]), [rects[2]], "after an incremental layout");
+    // A split box with a border, then the red block.
+    let (mut page, _) = document();
+    let mut boxed = painted(column_block(None), 0xcccc_ccff);
+    (boxed.layout.border, boxed.border_rgba) = (Edges::all(2.0), INK);
+    let operations = [
+        insert(None, root),
+        insert(Some(0), columns_of_count(2)),
+        insert(Some(1), boxed),
+        insert(Some(2), column_block(Some(40.0))),
+        insert(Some(2), column_block(Some(40.0))),
+        insert(Some(1), painted(column_block(Some(10.0)), 0xff00_00ff)),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    assert_eq!(fills_of_node(&page, ids[5]), [rects[5]], "after a split box");
+}
+
+/// Audit of multicol step 2c, C3: past the display list's budget of fragments (four for each node and 256), a box is
+/// drawn once over the union of its fragments, not left out. A container of ten columns 10 high, filled in turn,
+/// holds 300 grey blocks 100 high, each cut into ten (3 000 fragments, past the budget of the 303 nodes), then a red
+/// block 100 high with a border of 3, cut into ten too: past the budget, it is filled and bordered once, over its box. A box with more fragments than the whole budget is drawn once too.
+#[test]
+fn past_the_fragment_budget_a_box_is_drawn_once_over_its_union() {
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut sequential = columns_of_count(10);
+    sequential.layout.height = Length::Points(10.0);
+    let multicol = crate::flex::Multicol { count: 10, flags: crate::flex::multicol_flags::FILL_AUTO, ..crate::flex::Multicol::default() };
+    sequential.multicol = Some(multicol);
+    let mut red = column_block(Some(100.0));
+    (red.rgba, red.border_rgba, red.layout.border) = (0xff00_00ff, INK, Edges::all(3.0));
+    let (mut page, _) = document();
+    let mut operations = vec![insert(None, root), insert(Some(0), sequential)];
+    for _ in 0..300 {
+        let mut grey = column_block(Some(100.0));
+        grey.rgba = 0xcccc_ccff;
+        operations.push(insert(Some(1), grey));
+    }
+    operations.push(insert(Some(1), red));
+    let ids = apply(&mut page, &operations, "");
+    let rects = rects_of(&page, &ids);
+    let budget = 4 * operations.len() + 256;
+    let grey: usize = ids[2..302].iter().map(|&id| fills_of_node(&page, id).len()).sum();
+    assert!(grey > budget && grey <= budget + 300, "{grey} grey fills, budget {budget}");
+    let red = ids[ids.len() - 1];
+    assert_eq!(fills_of_node(&page, red), [rects[rects.len() - 1]]);
+    let borders = page
+        .display_list()
+        .commands
+        .iter()
+        .filter(|command| {
+            matches!(command, PaintCommand::Border { node, widths, .. } if *node == red && widths.top == 3.0 && widths.bottom == 3.0)
+        })
+        .count();
+    assert_eq!(borders, 1);
+    // One block with more fragments than the budget: once.
+    let mut root = sized(1024.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut hostile = columns_of_count(crate::flex::Multicol::MAX_COUNT);
+    hostile.layout.width = Length::Points(1024.0);
+    hostile.layout.column_gap = Length::Points(0.0);
+    let mut grey = column_block(Some(1e4));
+    grey.rgba = 0xcccc_ccff;
+    let (mut page, _) = document();
+    let ids = apply(&mut page, &[insert(None, root), insert(Some(0), hostile), insert(Some(1), grey)], "");
+    assert_eq!(fills_of_node(&page, ids[2]), [rects_of(&page, &ids)[2]]);
 }
 
 /// To do 0j (Edge 158, WPT css-tables `col-definite-size-001`): an automatic table drops the columns past its last cell
@@ -13355,5 +13846,387 @@ fn z0_seeded_huge_sizes_end_in_bounded_time() {
             ),
         }
         assert!(started.elapsed().as_secs() < 30, "case {case}: {:?}", started.elapsed());
+    }
+}
+/// The column rules the display list draws for `node`: (x, y, width, height).
+fn rules_of(document: &UiDocument, node: NodeId) -> Vec<(f64, f64, f64, f64)> {
+    document
+        .display_list()
+        .commands
+        .iter()
+        .filter_map(|command| match *command {
+            PaintCommand::ColumnRule { node: of, rect, .. } if of == node => Some((rect.x, rect.y, rect.width, rect.height)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A container 300 wide of `count` columns 12 apart with rules 2 wide, its height automatic.
+fn ruled_columns(count: u32) -> Style {
+    use crate::flex::Multicol;
+    let mut container = static_block(300.0, 0.0);
+    container.layout.height = Length::Auto;
+    container.layout.column_gap = Length::Points(12.0);
+    container.multicol =
+        Some(Multicol { count, rule_width: 2.0, rule_rgba: 0xff00_00ff, rule_style: crate::flex::column_rule::SOLID, ..Multicol::default() });
+    container
+}
+
+/// A block `height` high, auto wide, in flow; a spanner (`column-span: all`) when `span` with margins of 10.
+fn flow_block(height: f64, span: bool) -> Style {
+    use crate::flex::{Multicol, multicol_flags};
+    let mut block = static_block(0.0, height);
+    block.layout.width = Length::Auto;
+    if span {
+        (block.layout.margin.top, block.layout.margin.bottom) = (Length::Points(10.0), Length::Points(10.0));
+        block.multicol = Some(Multicol { flags: multicol_flags::SPAN_ALL, ..Multicol::default() });
+    }
+    block
+}
+
+/// The probed rows (six blocks 20 high, a spanner 30 high with margins of 10, three blocks, in three columns: rows 40
+/// and 20 high at 0 and 90): their rules.
+const PROBED_RULES: [(f64, f64, f64, f64); 4] =
+    [(97.0, 0.0, 2.0, 40.0), (201.0, 0.0, 2.0, 40.0), (97.0, 90.0, 2.0, 20.0), (201.0, 90.0, 2.0, 20.0)];
+
+/// The probed container's operations under `parent` (operation indices from `at`): six blocks, a spanner, three blocks.
+fn probed_rows(parent: usize) -> Vec<Mutation> {
+    let mut operations = Vec::new();
+    for index in 0..10 {
+        operations.push(insert(Some(parent), flow_block(if index == 6 { 30.0 } else { 20.0 }, index == 6)));
+    }
+    operations
+}
+
+/// The verification of 939d3e4: a container's rows are its own. C1: an empty multi-column container last in a
+/// container with spanners took its record's children for its own (an empty record's), and drew the other's rules;
+/// after a refused batch, an empty root drew the rows of the refused layout. C2: an absolute container with spanners in
+/// a container with spanners put its rows into the other's entry, still open; a batch refused at `DepthLimit` left an
+/// entry open that every later container's rows went into. Each case draws its own rules only.
+#[test]
+fn column_rows_are_their_own_container_s_only() {
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    // An empty container with rules, last in one with spanners: no rule of its own.
+    let (mut page, _) = document();
+    let mut operations = vec![insert(None, root), insert(Some(0), ruled_columns(3))];
+    operations.extend(probed_rows(1));
+    operations.push(insert(Some(1), ruled_columns(2)));
+    let ids = apply(&mut page, &operations, "");
+    assert_eq!(rules_of(&page, ids[1]), PROBED_RULES, "with an empty container last");
+    assert!(rules_of(&page, ids[12]).is_empty(), "the empty container");
+    // An absolute container with spanners in one with spanners: two blocks, a spanner, two blocks, in two columns.
+    let (mut page, _) = document();
+    let mut outer = ruled_columns(3);
+    outer.layout.position = crate::flex::Position::Relative;
+    let mut operations = vec![insert(None, root), insert(Some(0), outer)];
+    operations.extend(probed_rows(1));
+    let mut absolute = ruled_columns(2);
+    absolute.layout.position = crate::flex::Position::Absolute;
+    let at = operations.len();
+    operations.push(insert(Some(1), absolute));
+    for index in 0..5 {
+        operations.push(insert(Some(at), flow_block(20.0, index == 2)));
+    }
+    let ids = apply(&mut page, &operations, "");
+    assert_eq!(rules_of(&page, ids[1]), PROBED_RULES, "the outer container");
+    let inner = rules_of(&page, ids[at]);
+    assert_eq!(inner.len(), 2, "{inner:?}");
+    assert!(inner.iter().all(|rule| rule.3 == 20.0), "{inner:?}");
+    // An empty root container with rules, then a refused batch that fills it with rows: no rule before or after.
+    let (mut page, _) = document();
+    let ids = apply(&mut page, &[insert(None, ruled_columns(3))], "");
+    let mut operations = probed_rows(0)
+        .into_iter()
+        .map(|operation| match operation {
+            Mutation::Insert { style, .. } => {
+                Mutation::Insert { parent: Some(NodeRef::Existing(ids[0])), before: None, style }
+            }
+            other => other,
+        })
+        .collect::<Vec<_>>();
+    let mut far = flow_block(20.0, false);
+    far.layout.position = crate::flex::Position::Relative;
+    far.layout.inset.left = Length::Points(2e9);
+    operations.push(Mutation::Insert { parent: Some(NodeRef::Existing(ids[0])), before: None, style: far });
+    let revision = page.document_revision();
+    assert!(page.apply_batch_text(revision, &operations, "", Some(&mut Host)).is_err());
+    assert!(rules_of(&page, ids[0]).is_empty(), "after a refused batch");
+    // A batch refused at `DepthLimit` (an absolute chain too deep in the container), then the container laid out again,
+    // and another container with spanners: each draws its rows' rules.
+    let (mut page, _) = document();
+    let mut outer = ruled_columns(3);
+    outer.layout.position = crate::flex::Position::Relative;
+    let mut operations = vec![insert(None, root), insert(Some(0), outer)];
+    operations.extend(probed_rows(1));
+    let ids = apply(&mut page, &operations, "");
+    assert_eq!(rules_of(&page, ids[1]), PROBED_RULES);
+    let mut deep = vec![Mutation::Insert {
+        parent: Some(NodeRef::Existing(ids[1])),
+        before: None,
+        style: {
+            let mut first = sized(10.0, 10.0);
+            first.layout.position = crate::flex::Position::Absolute;
+            first
+        },
+    }];
+    for level in 0..200 {
+        deep.push(insert(Some(level), sized(10.0, 10.0)));
+    }
+    let revision = page.document_revision();
+    assert!(page.apply_batch_text(revision, &deep, "", Some(&mut Host)).is_err());
+    let mut wider = ruled_columns(3);
+    wider.layout.position = crate::flex::Position::Relative;
+    apply(&mut page, &[patch(ids[1], fields::WIDTH, wider)], "");
+    assert_eq!(rules_of(&page, ids[1]), PROBED_RULES, "after a refused batch");
+    let mut operations = vec![Mutation::Insert { parent: Some(NodeRef::Existing(ids[0])), before: None, style: ruled_columns(3) }];
+    operations.extend(probed_rows(0));
+    let more = apply(&mut page, &operations, "");
+    let rules: Vec<_> = rules_of(&page, more[0]).iter().map(|rule| (rule.0, rule.3)).collect();
+    assert_eq!(rules, [(97.0, 40.0), (201.0, 40.0), (97.0, 20.0), (201.0, 20.0)], "another container");
+}
+
+/// The verification of 939d3e4, C3: a relative spanner moves alone (CSS 2.1 §9.4.3, as Edge does): `top: 1000px` left
+/// the spanner where the rows put it and moved the next row 1 000 px up; `top: -1e6` made it 333 353 px high. The
+/// probed rows, the spanner offset by 1 000 and by -1e6: the container 110 high, the next row at 90 all the same.
+#[test]
+fn a_relative_spanner_moves_alone() {
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    for offset in [0.0, 1000.0, -1e6] {
+        let (mut page, _) = document();
+        let mut operations = vec![insert(None, root), insert(Some(0), ruled_columns(3))];
+        operations.extend(probed_rows(1));
+        if let Mutation::Insert { style, .. } = &mut operations[8] {
+            style.layout.position = crate::flex::Position::Relative;
+            style.layout.inset.top = Length::Points(offset);
+        }
+        let ids = apply(&mut page, &operations, "");
+        let rects = rects_of(&page, &ids);
+        assert_eq!((rects[1].3, rects[8].1, rects[9].1), (110.0, 50.0 + offset, 90.0), "{offset}");
+        assert_eq!(rules_of(&page, ids[1]), PROBED_RULES, "{offset}");
+    }
+}
+
+/// The verification of 939d3e4, C4: only a container's in-flow block children span its columns. A spanner floated,
+/// absolute, not displayed, or a grandchild (an inline-block makes the content inline: one column), among six blocks 20 high in three columns: one row 40
+/// high, its two rules as tall; the spanner where it would be without the flag. Then a container that `column-fill:
+/// auto` makes 50 high, a spanner 40 high (with its margins, past the height): the last row 0 high, no rule taller
+/// than its row or negative.
+#[test]
+fn spanners_are_in_flow_block_children_only() {
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    for case in ["float", "absolute", "none", "grandchild"] {
+        let (mut page, _) = document();
+        let mut operations = vec![insert(None, root), insert(Some(0), ruled_columns(3))];
+        for _ in 0..6 {
+            operations.push(insert(Some(1), flow_block(20.0, false)));
+        }
+        let mut spanner = flow_block(30.0, true);
+        match case {
+            "float" => spanner.layout.float = crate::flex::Float::Left,
+            "absolute" => spanner.layout.position = crate::flex::Position::Absolute,
+            "inline-block" => (spanner.layout.display, spanner.layout.inline) = (Display::FlowRoot, true),
+            "none" => spanner.layout.display = Display::None,
+            _ => {}
+        }
+        if case == "grandchild" {
+            operations.push(insert(Some(2), spanner));
+        } else {
+            operations.push(insert(Some(1), spanner));
+        }
+        let ids = apply(&mut page, &operations, "");
+        let rules = rules_of(&page, ids[1]);
+        let height = rects_of(&page, &ids)[1].3;
+        assert!(!rules.is_empty() && rules.iter().all(|rule| rule.1 == 0.0 && rule.3 == height), "{case}: {rules:?}");
+        assert!(rects_of(&page, &ids)[8].2 < 300.0, "{case}");
+    }
+    // `column-fill: auto` past its height.
+    let (mut page, _) = document();
+    let mut auto = ruled_columns(3);
+    auto.layout.height = Length::Points(50.0);
+    if let Some(multicol) = auto.multicol.as_mut() {
+        multicol.flags = crate::flex::multicol_flags::FILL_AUTO;
+    }
+    let operations = [
+        insert(None, root),
+        insert(Some(0), auto),
+        insert(Some(1), flow_block(20.0, false)),
+        insert(Some(1), flow_block(20.0, false)),
+        insert(Some(1), flow_block(40.0, true)),
+        insert(Some(1), flow_block(20.0, false)),
+        insert(Some(1), flow_block(20.0, false)),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    let rules = rules_of(&page, ids[1]);
+    assert!(!rules.is_empty() && rules.iter().all(|rule| rule.3 >= 0.0 && rule.3.is_finite()), "{rules:?}");
+}
+
+/// The layout's era and the rows: the painter reads a container's rows from the era its layout identity is of. The
+/// probed rows in a container 300 then 240 wide, 200 times, each followed by a batch refused at placement after its
+/// layout ran (a box past the coordinate limit; eras end as the workspace's pools outgrow their base, also in a
+/// refused batch's layout, which leaves the committed identities of the era before: `PreviousEra`, tested on its own
+/// by `the_era_before_s_painter_tables_are_read_by_its_identities`): every paint draws the committed layout's rules.
+#[test]
+fn column_rows_are_read_from_the_committed_layouts_era_only() {
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let (mut page, _) = document();
+    let mut operations = vec![insert(None, root), insert(Some(0), ruled_columns(3))];
+    operations.extend(probed_rows(1));
+    let ids = apply(&mut page, &operations, "");
+    let style_at = |width: f64| {
+        let mut style = ruled_columns(3);
+        style.layout.width = Length::Points(width);
+        style
+    };
+    apply(&mut page, &[patch(ids[1], fields::WIDTH, style_at(240.0))], "");
+    let narrow = rules_of(&page, ids[1]);
+    assert_ne!(narrow, PROBED_RULES);
+    let first_era = page.engine.era();
+    for round in 0..200 {
+        let (width, rules) = if round % 2 == 0 { (300.0, PROBED_RULES.to_vec()) } else { (240.0, narrow.clone()) };
+        apply(&mut page, &[patch(ids[1], fields::WIDTH, style_at(width))], "");
+        assert_eq!(rules_of(&page, ids[1]), rules, "round {round}");
+        let mut far = flow_block(20.0, false);
+        far.layout.position = crate::flex::Position::Relative;
+        far.layout.inset.left = Length::Points(2e9);
+        let revision = page.document_revision();
+        let other = if round % 2 == 0 { 240.0 } else { 300.0 };
+        let refused = page.apply_batch_text(
+            revision,
+            &[patch(ids[1], fields::WIDTH, style_at(other)), patch(ids[2], fields::POSITION | fields::INSET, far)],
+            "",
+            Some(&mut Host),
+        );
+        assert!(refused.is_err());
+        assert_eq!(rules_of(&page, ids[1]), rules, "round {round}, refused");
+    }
+    assert!(page.engine.era() > first_era);
+}
+
+/// The verification of e7b8b37, R1: content past the core's coordinates in one column but not in its columns is laid
+/// out, as before Z0's guard (it searched no column for such content, and refused the batch). Two bordered blocks 6e8
+/// px high in two columns, three of 4e8 in three, 9 000 of 2e5 in 65 535, two of 5.1e8 in two, an empty block 1.5e9 high
+/// in two (cut: 7.5e8 a column) and one 1e10 high in 65 535: each laid out, its columns within the coordinates.
+#[test]
+fn content_past_the_coordinates_in_one_column_is_shared_out() {
+    use crate::flex::Multicol;
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    for (count, children, height, bordered) in [
+        (2u32, 2usize, 6e8, true),
+        (3, 3, 4e8, true),
+        (Multicol::MAX_COUNT, 9_000, 2e5, true),
+        (2, 2, 5.1e8, true),
+        (2, 1, 1.5e9, false),
+        (Multicol::MAX_COUNT, 1, 1e10, false),
+    ] {
+        let (mut document, _) = document();
+        let mut container = static_block(300.0, 0.0);
+        container.layout.height = Length::Auto;
+        container.layout.column_gap = Length::Points(0.0);
+        container.multicol = Some(Multicol { count, ..Multicol::default() });
+        let mut operations = vec![insert(None, root), insert(Some(0), container)];
+        for _ in 0..children {
+            let mut block = static_block(0.0, height);
+            block.layout.width = Length::Auto;
+            if bordered {
+                (block.layout.border, block.border_rgba) = (edges(1.0), INK);
+            }
+            operations.push(insert(Some(1), block));
+        }
+        let label = format!("{children} of {height} in {count}");
+        let revision = document.document_revision();
+        let result = document.apply_batch_text(revision, &operations, "", Some(&mut Host));
+        let ids: Vec<NodeId> = result.unwrap_or_else(|error| panic!("{label}: {error:?}")).inserted_ids.into_iter().flatten().collect();
+        let rects = rects_of(&document, &ids);
+        assert!(rects[1].3 <= crate::layout::MAX_COORDINATE, "{label}: {}", rects[1].3);
+        let expected = height * children as f64 / f64::from(count.min(children as u32).max(1));
+        if !bordered {
+            assert!((rects[1].3 - height / f64::from(count)).abs() < 1.0, "{label}: {}", rects[1].3);
+        } else {
+            // Since multicol 2c (core-fragments) a decorated block is sliced between columns as Edge does, so fewer blocks
+            // than columns share their height out: at least the whole content over the columns, never a block's whole.
+            let shared = height * children as f64 / f64::from(count.max(1));
+            assert!(rects[1].3 >= shared - 1.0 && rects[1].3 < expected + 64.0, "{label}: {}", rects[1].3);
+        }
+    }
+}
+
+/// The verification of e7b8b37, R2: a table's sums of 64ths saturate instead of overflowing (a panic in a debug build).
+/// A table 1e300 wide, and one 1e18 wide, of three cells 2e17 wide; one 1e300 high of two rows 2e17 high; one 5e17 wide
+/// of four cells of three inline-blocks 1e17 wide: each laid out with finite boxes or refused with `GeometryLimit`.
+#[test]
+fn a_table_s_sums_of_64ths_saturate() {
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let cell = |width: f64, height: f64| {
+        let mut cell = sized(width, height);
+        cell.layout.display = Display::TableCell;
+        cell
+    };
+    let row = |height: f64| {
+        let mut row = sized(0.0, height);
+        (row.layout.display, row.layout.width) = (Display::TableRow, Length::Auto);
+        if height == 0.0 {
+            row.layout.height = Length::Auto;
+        }
+        row
+    };
+    for case in ["1e300 wide", "1e18 wide", "1e300 high", "inline-blocks"] {
+        let (mut document, _) = document();
+        let mut table = static_block(0.0, 0.0);
+        table.layout.display = Display::Table;
+        (table.layout.width, table.layout.height) = (Length::Auto, Length::Auto);
+        let mut operations = vec![insert(None, root)];
+        match case {
+            "1e300 wide" | "1e18 wide" => {
+                table.layout.width = Length::Points(if case == "1e300 wide" { 1e300 } else { 1e18 });
+                operations.push(insert(Some(0), table));
+                operations.push(insert(Some(1), row(0.0)));
+                for _ in 0..3 {
+                    operations.push(insert(Some(2), cell(2e17, 10.0)));
+                }
+            }
+            "1e300 high" => {
+                table.layout.height = Length::Points(1e300);
+                operations.push(insert(Some(0), table));
+                for _ in 0..2 {
+                    let at = operations.len();
+                    operations.push(insert(Some(1), row(2e17)));
+                    operations.push(insert(Some(at), cell(10.0, 10.0)));
+                }
+            }
+            _ => {
+                table.layout.width = Length::Points(5e17);
+                operations.push(insert(Some(0), table));
+                operations.push(insert(Some(1), row(0.0)));
+                for _ in 0..4 {
+                    let at = operations.len();
+                    let mut auto = cell(0.0, 10.0);
+                    auto.layout.width = Length::Auto;
+                    operations.push(insert(Some(2), auto));
+                    for _ in 0..3 {
+                        let mut inline_block = sized(1e17, 10.0);
+                        (inline_block.layout.display, inline_block.layout.inline) = (Display::FlowRoot, true);
+                        operations.push(insert(Some(at), inline_block));
+                    }
+                }
+            }
+        }
+        let started = std::time::Instant::now();
+        let revision = document.document_revision();
+        let result = document.apply_batch_text(revision, &operations, "", Some(&mut Host));
+        assert!(started.elapsed().as_secs() < 5, "{case}: {:?}", started.elapsed());
+        match result {
+            Ok(result) => {
+                let ids: Vec<NodeId> = result.inserted_ids.into_iter().flatten().collect();
+                let rects = rects_of(&document, &ids);
+                assert!(rects.iter().all(|r| [r.0, r.1, r.2, r.3].iter().all(|value| value.is_finite())), "{case}");
+            }
+            Err(error) => assert_eq!(error, RetainedError::GeometryLimit, "{case}"),
+        }
     }
 }

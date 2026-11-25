@@ -484,12 +484,13 @@
     const h = N.hostId(id);
     const r = h === h ? hostJson('scroll', JSON.stringify([h, s.left, s.top])) : undefined;
     if (Array.isArray(r)) [s.left, s.top] = r;
-    boxScrolledTo(id, s.left, s.top, was);
+    boxScrolledTo(id, s.left, s.top, was, true);
   }
-  // A box is at (left, top): its state, and a scroll event on it at the next frame when it moved.
-  function boxScrolledTo(id, left, top, was = scrollState.get(id)) {
+  // A box is at (left, top): its state, and a scroll event on it at the next frame when it moved (then scrollend: at
+  // once for a script's scroll, once the host's has come to rest).
+  function boxScrolledTo(id, left, top, was = scrollState.get(id), byScript = false) {
     scrollState.set(id, { left, top });
-    if (!was || was.left !== left || was.top !== top) scrolled(wrap(id));
+    if (!was || was.left !== left || was.top !== top) scrolled(wrap(id), byScript);
   }
   // Whether an element's scrolling is the window's: its document's scrolling element (the root element, the body in
   // quirks mode), the main document's.
@@ -572,9 +573,15 @@
     throw fail('SyntaxError', `'${where}' is not a valid position.`);
   }
 
-  // The scripting flag of a parse into doc: on only for a document with a browsing context (the page's, a frame's).
+  // Documents shown without scripts: an iframe's page of another origin, kept in this realm without one of its own
+  // (086-frames.js). Nothing of theirs runs here: no inline handler (05-events.js), no javascript: link (07-window.js),
+  // and they parse with scripting off. Shared by the realms of the world (audit R2 of lily/indexeddb).
+  const scriptlessDocuments = shared.scriptlessDocuments || (shared.scriptlessDocuments = new Set());
+  const scriptless = (doc) => doc !== 0 && doc !== undefined && scriptlessDocuments.has(doc);
+  // The scripting flag of a parse into doc: on only for a document with a browsing context (the page's, a frame's),
+  // that may run scripts.
   let isFrameDocument = () => false;
-  const noScripting = (doc) => (doc === N.main() || isFrameDocument(doc) ? 0 : 1);
+  const noScripting = (doc) => (!scriptless(doc) && (doc === N.main() || isFrameDocument(doc)) ? 0 : 1);
   // The HTML fragment parsing algorithm (native), its scripts marked already started so they do not run.
   function parseHtmlFragment(context, html) {
     const owner = N.owner(context) || currentDocumentId();

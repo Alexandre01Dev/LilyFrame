@@ -141,6 +141,21 @@ LILYJS_API int lilyjs_calling_realm(lilyjs *js, int *kind)
     return js->in_host ? js->calling_realm : 0;
 }
 
+/* The kind of realm a context is (LILYJS_REALM_MAIN, _FRAME, _WORKER), known by the context a native call comes from:
+   IndexedDB is the page's realm's alone (dombind.c's idb). */
+int lilyjs_realm_kind_of(JSContext *ctx)
+{
+    lilyjs *js = (lilyjs *)JS_GetContextOpaque(ctx);
+    struct lilyjs_realm *r = realm_of(js, ctx, NULL);
+    return r ? r->kind : LILYJS_REALM_MAIN;
+}
+
+/* The world's native DOM (NULL for a world without it): its capabilities are kept there. */
+void *lilyjs_dom(lilyjs *js)
+{
+    return js->dom;
+}
+
 LILYJS_API void *lilyjs_user(lilyjs *js)
 {
     return js ? js->user : NULL;

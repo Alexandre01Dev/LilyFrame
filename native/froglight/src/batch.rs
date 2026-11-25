@@ -212,7 +212,7 @@ fn capture(
         renderer.draw(e, list, fb_w, fb_h, s * view.pinch_scale().0, 0xFFFFFFFF);
         let frames = view.frames;
         let idle = !view.frame_timers_due_within(soon) || started.elapsed().as_secs() >= 10;
-        if frames >= args.frames && (!view.settling() || frames >= args.frames + 600) && idle {
+        if frames >= args.frames && (!view.settling() || frames >= args.frames + 600) && !view.media_loading() && idle {
             let ok = unsafe { (e.engine_debug_capture_framebuffer)(c(scratch).as_ptr(), fb_w, fb_h) } == 0;
             unsafe { (e.render_swap_buffers)(window) };
             if !ok {

@@ -31,6 +31,8 @@ struct HostState {
     laid_out: std::collections::HashMap<&'static str, Laid>,
     /// Where the window (`null`) and each box are scrolled, as the host has them.
     scrolled: std::collections::HashMap<String, (f64, f64)>,
+    /// What the host was given to show in canvases ('canvas': host id, width, height, RGBA in base64).
+    canvases: Vec<String>,
 }
 
 /// An element of the page laid out: its border box in the document, the box around it that scrolls it, how far it
@@ -76,6 +78,10 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         "console" => {
             state.console.push(arg.to_string());
             None
+        }
+        "canvas" => {
+            state.canvases.push(arg.to_string());
+            Some("1".to_string())
         }
         "title" => {
             state.titles.push(arg.to_string());
@@ -145,10 +151,15 @@ pub(crate) fn test_code_cache() -> std::path::PathBuf {
 
 impl World {
     fn new() -> World {
+        World::with_memory(64 << 20)
+    }
+
+    /// A world of this memory limit (bytes).
+    fn with_memory(limit: usize) -> World {
         test_code_cache();
         let mut state = Box::new(HostState::default());
         let user = (&mut *state) as *mut HostState as *mut c_void;
-        let js = unsafe { lfjs_new(Some(host), user, 64 << 20, 1 << 20, LFJS_DOM) };
+        let js = unsafe { lfjs_new(Some(host), user, limit, 1 << 20, LFJS_DOM) };
         assert!(!js.is_null(), "the DOM did not start");
         unsafe { lfjs_set_budget(js, 2000) };
         World { js, host: state }
@@ -1140,6 +1151,45 @@ fn the_computed_zoom_is_one_as_the_page_is_drawn() {
 }
 
 #[test]
+fn scrollend_follows_a_scripts_scroll_at_once_and_the_hosts_when_it_has_come_to_rest() {
+    // As Edge 158 sends it: after the scroll event of the same frame for a script's (instant) scroll; for the host's
+    // (the user's wheel, which it may ease), at the first frame the target has not moved since. The document's bubbles
+    // to the window, a box's does not; nothing for a scroll to where it is.
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(
+        "var seen = [], box = document.getElementById('go');
+         document.addEventListener('scroll', (e) => { if (e.target === document) seen.push('scroll ' + scrollY); });
+         document.addEventListener('scrollend', (e) => seen.push('scrollend ' + (e.target === document ? scrollY : 'of box') + ' ' + e.bubbles + ' ' + e.cancelable));
+         window.onscrollend = () => seen.push('window');
+         box.addEventListener('scroll', () => seen.push('box scroll ' + box.scrollTop));
+         box.addEventListener('scrollend', () => seen.push('box scrollend ' + box.scrollTop));",
+    );
+    // The host eases the window over two frames: a scroll event each, then the end at the frame after.
+    w.call("__lily_scrolled", "[null,0,120]");
+    w.call("__lily_pump", "20");
+    w.call("__lily_scrolled", "[null,0,200]");
+    w.call("__lily_pump", "40");
+    assert_eq!(w.eval("seen.splice(0).join()"), "scroll 120,scroll 200");
+    w.call("__lily_pump", "60");
+    assert_eq!(w.eval("seen.splice(0).join()"), "scrollend 200 true false,window");
+    w.call("__lily_pump", "80");
+    assert_eq!(w.eval("seen.length"), "0");
+    // A script's scroll: both at its frame; to where it already is, neither.
+    w.eval("scrollTo(0, 500)");
+    w.call("__lily_pump", "100");
+    assert_eq!(w.eval("seen.splice(0).join()"), "scroll 500,scrollend 500 true false,window");
+    w.eval("scrollTo(0, 500); scrollBy(0, 0)");
+    w.call("__lily_pump", "120");
+    assert_eq!(w.eval("seen.length"), "0");
+    // A box a script scrolls: its own scroll and scrollend, neither reaching the document.
+    w.eval("box.scrollTop = 30");
+    w.call("__lily_pump", "140");
+    assert_eq!(w.eval("seen.splice(0).join()"), "box scroll 30,box scrollend 30");
+}
+
+#[test]
 fn the_root_scrolls_the_window_and_scroll_into_view_scrolls_the_boxes_around_then_the_window() {
     let mut w = World::new();
     // #outer (host id 7) a box 60 px tall at 300 in the document that scrolls 50 px, #go (8) 80 px into it (below its
@@ -1268,6 +1318,20 @@ fn intersection_observers_take_their_root_margin_thresholds_and_scrolling_root_a
     w.scroll(&[("null", 0.0, 0.0)]);
     w.call("__lily_pump", "140");
     assert_eq!(w.eval("seen.splice(0).join('\\n') + '|' + inView.takeRecords().length"), "view in false 0 0 0 0 300|0");
+
+    // The host lays the page out again on its own (a transition shrank what is above #s2, an image's size came; no
+    // change of the DOM): nothing until it says so (`__lily_relaid`), then the observers look again at the next frame,
+    // a resize observer's too.
+    w.eval("new ResizeObserver((es) => seen.push('size ' + es[0].contentRect.height)).observe(document.getElementById('s3'))");
+    w.call("__lily_pump", "160");
+    assert_eq!(w.eval("seen.splice(0).join('\\n')"), "size 200");
+    w.host.laid_out.insert("5", Laid { rect: [0.0, 50.0, 400.0, 200.0], around: None, scrolls: None });
+    w.host.laid_out.insert("6", Laid { rect: [0.0, 250.0, 400.0, 300.0], around: None, scrolls: None });
+    w.call("__lily_pump", "180");
+    assert_eq!(w.eval("seen.length"), "0");
+    w.call("__lily_relaid", "");
+    w.call("__lily_pump", "200");
+    assert_eq!(w.eval("seen.splice(0).join('\\n')"), format!("size 300\nspy s2 true {} 50 130 0 180", ratio(0.65)));
 }
 
 /// E2 (security audit of 2026-11-25): a page's script reads the clipboard only with the host's `clipboard-read` and
@@ -1924,7 +1988,8 @@ fn a_worker_and_an_iframe_get_the_systems_randomness() {
 /// is now (QuickJS's internal length is not kept up to date on a resize), its quota on that length.
 #[test]
 fn a_view_of_a_resizable_buffer_is_filled_over_its_length_as_it_is_now() {
-    let w = World::new();
+    // (V8 makes no resizable buffer in a world with a memory limit: it would reserve it outside the world's allocator)
+    let w = if cfg!(feature = "v8") { World::with_memory(0) } else { World::new() };
     w.call("__lily_load", PAGE);
     let r = w.eval(
         "const out = [];
@@ -1979,3 +2044,7 @@ fn an_iframes_realm_says_nothing_of_the_windows_title() {
     assert_eq!(r, "\"Bank login\"");
     assert_eq!(w.host.titles.len(), before, "{:?}", w.host.titles);
 }
+
+// Canvas (toDataURL, toBlob, ImageData, OffscreenCanvas, ImageBitmap, taint, bounds) and WebAssembly.
+#[path = "tests_media.rs"]
+mod media;
