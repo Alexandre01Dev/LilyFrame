@@ -2939,9 +2939,10 @@ impl UiDocument {
                             self.committed_style(slot).z_index.is_some(),
                             self.styles[slot as usize].z_index.is_some(),
                         );
-                        self.z_indexed = self.z_indexed + usize::from(new) - usize::from(old);
+                        // Saturating: a count that drifted stays a count (audit F4), `verify_consistency` recounts.
+                        self.z_indexed = (self.z_indexed + usize::from(new)).saturating_sub(usize::from(old));
                         let (old, new) = (self.committed_style(slot).outline, self.styles[slot as usize].outline);
-                        self.outlined = self.outlined + usize::from(new) - usize::from(old);
+                        self.outlined = (self.outlined + usize::from(new)).saturating_sub(usize::from(old));
                     }
                 }
                 // Room was reserved while staging: these copies allocate nothing.
@@ -3445,6 +3446,10 @@ impl UiDocument {
     #[cfg(test)]
     fn verify_consistency(&self) {
         assert_eq!(self.styles.len(), self.slots.len());
+        // The style table against its slots, and the counts the painter and hit-testing skip work by (audit E2, F4).
+        self.styles.verify();
+        assert_eq!(self.z_indexed, self.styles.iter().filter(|style| style.z_index.is_some()).count());
+        assert_eq!(self.outlined, self.styles.iter().filter(|style| style.outline).count());
         assert!(self.slot_journal.is_empty() && self.style_journal.is_empty());
         self.texts.verify(self.slots.len());
         self.labels.verify(self.slots.len());
