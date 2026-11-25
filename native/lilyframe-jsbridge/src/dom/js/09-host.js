@@ -84,11 +84,13 @@
     confirm: (m) => { hostCall('console', ['info', 'confirm: ' + (m === undefined ? '' : String(m))]); return false; },
     prompt: (m) => { hostCall('console', ['info', 'prompt: ' + (m === undefined ? '' : String(m))]); return null; },
     print() {}, stop() {}, focus() {}, blur() {}, close() {}, captureEvents() {}, releaseEvents() {},
-    // On a gesture only, as browsers block popups; the host decides what it opens (http, https, mailto: lilyframe-host's
-    // external::allowed).
+    // On a gesture only, as browsers block popups (or with the host's `open-external`); the host decides what it opens
+    // (http, https, mailto: lilyframe-host's external::allowed), and the bridge checks it natively too (trust.rs).
     open: (url, target) => {
       const href = url === undefined ? '' : new URL(String(url), documentBaseURL(mainDocument)).href;
-      if (consumeActivation()) hostCall('open', JSON.stringify({ url: href, target: target ?? '_blank' }));
+      if (hasCapability('open-external') || consumeActivation()) {
+        try { hostCall('open', JSON.stringify({ url: href, target: target ?? '_blank' })); } catch (e) { hostCall('console', ['warn', String(e && e.message || e)]); }
+      }
       return null;
     },
     scroll: (x, y) => scrollWindow(x, y, false), scrollTo: (x, y) => scrollWindow(x, y, false), scrollBy: (x, y) => scrollWindow(x, y, true),
@@ -144,6 +146,15 @@
   // VsCompiled's 'file' scheme uses them). Synchronous, as the host answers; an error has the code Node gives it
   // (ENOENT, EEXIST, ...). undefined when the host gives none.
   let lilyframeObject = null;
+  // Handed once (the counter-check of 2026-11-25, R5): the first script of the document that reads `lilyframe` takes
+  // it, and the global is gone (a script the page adds afterwards, injected HTML's, a library's find none); one nobody
+  // took is gone once the document has loaded. An application takes it in its first script and keeps it to itself
+  // (VsCompiled: workbench.html's module script). Each document the host loads is handed it again.
+  let lilyframeHanded = false;
+  const withdrawLilyframe = () => {
+    lilyframeHanded = true;
+    delete G.lilyframe;
+  };
   const ptyListeners = new Map(); // shell id -> { onData, onExit, decoder }
   // The host's batch of what the shells wrote: [[id, base64, exit|null], …].
   const deliverPty = (text) => {
@@ -167,59 +178,75 @@
       }
     }
   };
-  Object.defineProperty(G, 'lilyframe', {
-    get() {
-      if (lilyframeObject !== null) return lilyframeObject || undefined;
-      if (realmParent || hostCall('fs.available', '') !== '1') {
-        // (Asked before the host answers anything, while the page is being set up: asked again later.)
-        return undefined;
-      }
-      const answer = (op, arg, what) => {
-        const r = hostJson(op, arg);
-        if (r === undefined) { const e = new Error(`EIO: ${op} ${what}`); e.code = 'EIO'; throw e; }
-        if (r && typeof r === 'object' && !Array.isArray(r) && r.e) { const e = new Error(`${r.e}: ${op} ${what}`); e.code = r.e; throw e; }
-        return r;
-      };
-      const toBase64 = (bytes) => {
-        let s = '';
-        for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-        return btoaImpl(s);
-      };
-      const fromBase64 = (b) => { const s = atobImpl(b); const out = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i); return out; };
-      const fs = Object.freeze({
-        stat: (path) => answer('fs.stat', String(path), path),
-        readdir: (path) => answer('fs.readdir', String(path), path),
-        readFile: (path) => fromBase64(answer('fs.read', String(path), path).b),
-        writeFile: (path, bytes, options = {}) => { answer('fs.write', JSON.stringify([String(path), toBase64(bytes), options.create !== false, options.overwrite !== false]), path); },
-        mkdir: (path) => { answer('fs.mkdir', String(path), path); },
-        delete: (path, options = {}) => { answer('fs.delete', JSON.stringify([String(path), !!options.recursive]), path); },
-        rename: (from, to, options = {}) => { answer('fs.rename', JSON.stringify([String(from), String(to), !!options.overwrite]), from); },
-        copy: (from, to, options = {}) => { answer('fs.copy', JSON.stringify([String(from), String(to), !!options.overwrite]), from); },
-        home: () => hostCall('fs.home', '') || '',
-      });
-      // Shells on pseudo-terminals (an application's integrated terminal): spawn gives { id, pid }; what the shell
-      // writes comes to listen's onData as text (UTF-8 decoded across chunks), its end to onExit with its code.
-      const ptyInfo = hostJson('pty.available', '');
-      const pty = ptyInfo && ptyInfo.available ? Object.freeze({
-        info: () => ({ ...ptyInfo }),
-        environment: () => hostJson('pty.env', '') || {},
-        spawn: (options = {}) => answer('pty.spawn', JSON.stringify({
-          file: String(options.file || ''), args: Array.from(options.args || [], String), cwd: options.cwd ? String(options.cwd) : '',
-          cols: Math.max(1, options.cols | 0 || 80), rows: Math.max(1, options.rows | 0 || 24), env: options.env || null,
-        }), options.file),
-        write: (id, text) => { hostCall('pty.write', `${id | 0} ${toBase64(new TextEncoderImpl().encode(String(text)))}`); },
-        resize: (id, cols, rows) => { hostCall('pty.resize', `${id | 0} ${Math.max(1, cols | 0)} ${Math.max(1, rows | 0)}`); },
-        kill: (id) => { hostCall('pty.kill', String(id | 0)); },
-        listen: (id, onData, onExit) => {
-          ptyListeners.set(id | 0, { onData, onExit, decoder: new TextDecoderImpl('utf-8') });
-          return () => ptyListeners.delete(id | 0);
-        },
-      }) : undefined;
-      lilyframeObject = Object.freeze(pty ? { fs, pty } : { fs });
-      return lilyframeObject;
-    },
-    configurable: true,
-  });
+  // Only what the host granted the page (its `fs` and `pty` capabilities, caps.rs; audit 2026-11-25, C1): nothing
+  // because the page came from a folder of this computer, nothing in an iframe's realm or a worker (which read no
+  // capability), and an operation refused natively all the same (trust.rs) names the capability it lacks.
+  const makeLilyframe = () => {
+    if (lilyframeObject !== null) return lilyframeObject || undefined;
+    if (realmParent || workerOptions || !(hasCapability('fs') || hasCapability('pty'))) return undefined;
+    if (hasCapability('fs') && hostCall('fs.available', '') !== '1') {
+      // (Asked before the host answers anything, while the page is being set up: asked again later.)
+      return undefined;
+    }
+    const answer = (op, arg, what) => {
+      const r = hostJson(op, arg);
+      if (r === undefined) { const e = new Error(`EIO: ${op} ${what}`); e.code = 'EIO'; throw e; }
+      if (r && typeof r === 'object' && !Array.isArray(r) && r.e) { const e = new Error(`${r.e}: ${op} ${what}`); e.code = r.e; throw e; }
+      return r;
+    };
+    const toBase64 = (bytes) => {
+      let s = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      return btoaImpl(s);
+    };
+    const fromBase64 = (b) => { const s = atobImpl(b); const out = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i); return out; };
+    const fs = Object.freeze({
+      stat: (path) => answer('fs.stat', String(path), path),
+      readdir: (path) => answer('fs.readdir', String(path), path),
+      readFile: (path) => fromBase64(answer('fs.read', String(path), path).b),
+      writeFile: (path, bytes, options = {}) => { answer('fs.write', JSON.stringify([String(path), toBase64(bytes), options.create !== false, options.overwrite !== false]), path); },
+      mkdir: (path) => { answer('fs.mkdir', String(path), path); },
+      delete: (path, options = {}) => { answer('fs.delete', JSON.stringify([String(path), !!options.recursive]), path); },
+      rename: (from, to, options = {}) => { answer('fs.rename', JSON.stringify([String(from), String(to), !!options.overwrite]), from); },
+      copy: (from, to, options = {}) => { answer('fs.copy', JSON.stringify([String(from), String(to), !!options.overwrite]), from); },
+      home: () => hostCall('fs.home', '') || '',
+    });
+    // Shells on pseudo-terminals (an application's integrated terminal): spawn gives { id, pid }; what the shell
+    // writes comes to listen's onData as text (UTF-8 decoded across chunks), its end to onExit with its code.
+    const ptyInfo = hasCapability('pty') ? hostJson('pty.available', '') : undefined;
+    const pty = ptyInfo && ptyInfo.available ? Object.freeze({
+      info: () => ({ ...ptyInfo }),
+      environment: () => hostJson('pty.env', '') || {},
+      spawn: (options = {}) => answer('pty.spawn', JSON.stringify({
+        file: String(options.file || ''), args: Array.from(options.args || [], String), cwd: options.cwd ? String(options.cwd) : '',
+        cols: Math.max(1, options.cols | 0 || 80), rows: Math.max(1, options.rows | 0 || 24), env: options.env || null,
+      }), options.file),
+      write: (id, text) => { hostCall('pty.write', `${id | 0} ${toBase64(new TextEncoderImpl().encode(String(text)))}`); },
+      resize: (id, cols, rows) => { hostCall('pty.resize', `${id | 0} ${Math.max(1, cols | 0)} ${Math.max(1, rows | 0)}`); },
+      kill: (id) => { hostCall('pty.kill', String(id | 0)); },
+      listen: (id, onData, onExit) => {
+        ptyListeners.set(id | 0, { onData, onExit, decoder: new TextDecoderImpl('utf-8') });
+        return () => ptyListeners.delete(id | 0);
+      },
+    }) : undefined;
+    // (Each part only when granted: an application probing `lilyframe.fs` finds none without `fs`.)
+    lilyframeObject = Object.freeze(Object.assign({}, hasCapability('fs') ? { fs } : {}, pty ? { pty } : {}));
+    return lilyframeObject;
+  };
+  // (Its getter, taken before the first read, gives nothing once it is handed.)
+  const defineLilyframe = () => {
+    lilyframeHanded = false;
+    Object.defineProperty(G, 'lilyframe', {
+      get() {
+        if (lilyframeHanded) return undefined;
+        const o = makeLilyframe();
+        if (o) withdrawLilyframe();
+        return o;
+      },
+      configurable: true,
+    });
+  };
+  defineLilyframe();
   // Where the window is scrolled: what the host reports (the user's wheel, keys, scrollbar, a restored position) and
   // what the scripts' scroll(), scrollTo() and scrollBy() make it (the host answering where it got).
   const windowScroll = { x: 0, y: 0 };
@@ -852,6 +879,8 @@
   }
   // copy or cut: the event, then the selected text to the host's clipboard (or what a handler set, if it cancelled).
   function clipboardAction(id, type, selected, after) {
+    // The user's own copy or cut (their Ctrl+C), or a script's with `clipboard-write` during a gesture (07-window.js).
+    if (!clipboardWriteAllowed()) return false;
     const target = id ? wrap(id) : (documentObject.body || documentObject);
     const data = clipboardData(null);
     const ok = fireEvent(target, new G.ClipboardEvent(type, { bubbles: true, cancelable: true, composed: true, clipboardData: data }));
@@ -868,7 +897,8 @@
     return false;
   }
   function pasteAction(id, insert) {
-    // A paste reads the clipboard: the user's Ctrl+V (a gesture), never a script's execCommand('paste') alone.
+    // A paste reads the clipboard: the user's own Ctrl+V, or a script's execCommand('paste') with `clipboard-read` during a
+    // gesture; never a script's alone.
     if (!clipboardReadAllowed()) return false;
     const text = hostCall('clipboard.read') ?? '';
     const target = id ? wrap(id) : (documentObject.body || documentObject);
@@ -897,6 +927,8 @@
     }
     if (command === 'paste') return pasteAction(id, editable(id) ? (t) => { const el = wrap(id); editText(id, el.selectionStart, el.selectionEnd, t, 'insertFromPaste', t); } : null);
     if (command !== 'copy' && command !== 'cut') return false;
+    // (A script's copy: with `clipboard-write` during the user's gesture only, as browsers want an activation.)
+    if (!clipboardWriteAllowed()) return false;
     let selected = null, after = null;
     if (editable(id)) {
       const el = wrap(id);
@@ -1023,6 +1055,10 @@
       const url = m.href || 'about:blank';
       mainState().url = url;
       applySecureContext(m.secureContext);
+      // Lowered: its workers, in realms of their own, follow it down (0865-workers.js).
+      if (!pageSecureContext()) lowerWorkerRealms();
+      // The document the host loads is handed the page's powers once (its first script takes them).
+      defineLilyframe();
       sessionHistory.length = 0;
       sessionHistory.push({ url, state: null });
       historyIndex = 0;
@@ -1096,6 +1132,8 @@
       checkpoint();
       fireEvent(G, new Event('load'), true);
       checkpoint();
+      // The document loaded: the page's powers no script took are gone (a script added later finds none).
+      withdrawLilyframe();
       fireEvent(G, new PageTransitionEvent('pageshow', { persisted: false }), true);
       checkpoint();
     },
@@ -1104,6 +1142,15 @@
       // The user's gestures give the window its activation (HTML's activation-triggering input events).
       if ((m.class === 'pointer' && m.type === 'down') || (m.class === 'mouse' && (m.type === 'mousedown' || m.type === 'pointerdown'))
         || (m.class === 'keyboard' && m.type === 'keydown' && (m.init || {}).key !== 'Escape')) noteActivation();
+      // The user's own paste or copy (Ctrl+V, Shift+Insert; Ctrl+C, Ctrl+X, Ctrl+Insert, Shift+Delete), for this call only:
+      // the clipboard is theirs to give or take, with no capability (07-window.js; trust.rs checks the same natively).
+      const k = m.class === 'keyboard' && m.type === 'keydown' ? (m.init || {}) : null;
+      const keyName = k ? String(k.key || '') : '', lowerKey = keyName.toLowerCase(), command = !!(k && (k.ctrlKey || k.metaKey));
+      const clipboardKeyBefore = userClipboardKey;
+      userClipboardKey = !k ? null
+        : (command && lowerKey === 'v') || (k.shiftKey && keyName === 'Insert') ? 'paste'
+          : (command && (lowerKey === 'c' || lowerKey === 'x' || keyName === 'Insert')) || (k.shiftKey && keyName === 'Delete') ? 'copy' : null;
+      try {
       if (m.class === 'pointer' || m.class === 'text') {
         const r = m.class === 'pointer' ? pointerInput(m) : textInput(m);
         checkpoint();
@@ -1159,6 +1206,7 @@
       const handled = ok && m.class === 'keyboard' && m.type === 'keydown' && keyDefault(m, id || 0);
       checkpoint();
       return ok && !handled ? '' : 'prevented';
+      } finally { userClipboardKey = clipboardKeyBefore; }
     },
     __lily_pump(text) { return pump(+text || 0); },
     __lily_next() { return nextDue(); },
@@ -1200,5 +1248,13 @@
   hostFunctions.__lily_resolve = resolveModule;
   hostFunctions.__lily_module_source = moduleSources;
   hostFunctions.__lily_module_url = moduleURL;
-  for (const [name, fn] of Object.entries(hostFunctions))
+  // The resolver for a host that asks with one string (`[specifier, base]`): its tests.
+  hostFunctions.__lily_resolve_pair = (text) => { const [s, b] = JSON.parse(text); return resolveModule(s, b); };
+  // A worker's scope: the entries the realm that made it calls (0865-workers.js).
+  if (workerOptions) Object.assign(hostFunctions, workerEntries());
+  // Given to the engine, which calls them from there (lilyjs_call, the module loader): no global of theirs, so a page's
+  // script can neither call them (`__lily_load` with another address or capabilities, `__lily_event` as a forged user
+  // gesture) nor put its own in their place. (An engine without __lily_entries: the old read-only globals.)
+  if (typeof registerEntries === 'function') registerEntries(Object.freeze(Object.assign(Object.create(null), hostFunctions)));
+  else for (const [name, fn] of Object.entries(hostFunctions))
     Object.defineProperty(G, name, { value: fn, writable: false, configurable: false, enumerable: false });

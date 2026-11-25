@@ -63,11 +63,15 @@ Without them it draws on OpenGL. `--renderer opengl` and `--memory-profile off` 
 The options are LilyFrameDesktop's, so that one capture command runs on both hosts:
 
 - **Scripts**: the page's scripts run through the JS bridge (below); `--scripts off` shows the page as compiled.
-- **Network**: by default the page's scripts reach only its own site. The project's `froglet.fletproj` grants more with
-  `capability net <origin>…` lines (the bridge's capabilities: `native/lilyframe-jsbridge/src/caps.rs`), and
-  `--net` over it: `--net https://marketplace.visualstudio.com,https://*.vsassets.io` (those origins), `--net *` (every
-  origin but the local network), `--net off` (none, whatever the manifest says). `fetch`, `XMLHttpRequest` and
-  `WebSocket` then go over the system's HTTP stack, in the bridge (no code in FrogLight).
+- **What the page may do beyond the DOM (the trust model, "Trust" below)**: nothing by default, whatever path the page
+  came by. `--grant fs=<folder>[;<folder>…],fs-read=<folder>[;…],pty,clipboard-read,clipboard-write,trusted-bytecode,open-external` grants
+  what it names (`--allow-clipboard-read` is `--grant clipboard-read`); `--project <folder>` names an application's
+  project, whose `froglet.fletproj` may ask for capabilities, granted once the user approved them at its first start.
+- **Network**: by default the page's scripts reach only its own site. The project's `froglet.fletproj` asks for more with
+  `capability net <origin>…` lines (the bridge's capabilities: `native/lilyframe-jsbridge/src/caps.rs`), granted once
+  approved, and `--net` over it: `--net https://marketplace.visualstudio.com,https://*.vsassets.io` (those origins),
+  `--net *` (every origin but the local network), `--net off` (none, whatever the manifest says). `fetch`,
+  `XMLHttpRequest` and `WebSocket` then go over the system's HTTP stack, in the bridge (no code in FrogLight).
 - **Images**: `--images displayed` uploads a raster no larger than it is drawn (box-filtered down): far less texture
   memory for photos shown smaller than they are, pixels that differ slightly from the GPU's own minification (off by
   default).
@@ -813,3 +817,62 @@ The difference left is the text's rasterization.
   container, with what is under it, held by its top or bottom inset inside the window without leaving its parent's
   content box; drawn and hit there first; the C# host's b9d492c7); ABI 18 (`lf_ui_document_set_scroll`) and 19 would
   move them into the core.
+
+## Trust: refused by default, granted explicitly
+
+A page is content. Opening a folder (`--site`), a bundle, or a page someone else made must never run a program of
+theirs, nor read or change the user's files: before the security audit of 2026-11-25 it did (any `--site` had the whole
+disk and could start any program, its iframes and workers too, a manifest beside it chose the native library FrogLight
+loaded, its bytecode was run unchecked, it read the clipboard and opened the system's browser unasked).
+
+- **Capabilities** (lilyframe-host `grants.rs`, the JS bridge's `caps.rs`), all refused by default:
+
+  | Capability | What it grants |
+  |---|---|
+  | `fs` | `lilyframe.fs` and `fetch` of `file:` addresses, in the folders granted only: `..`, links, junctions and short names resolved, compared by component; never a share or a device path (no `stat` reaches the network) |
+  | `fs-read` | the same, read only (`--grant fs-read=<folder>[;<folder>…]`): an application's own code (VsCompiled's site) |
+  | `pty` | `lilyframe.pty`: programs on pseudo-terminals, the process's environment |
+  | `clipboard-read` | a script reads the clipboard during the user's gesture (the user's own Ctrl+V needs nothing) |
+  | `clipboard-write` | a script writes it during the user's gesture (the user's own Ctrl+C needs nothing) |
+  | `trusted-bytecode` | the content's QuickJS bytecode (a bundle's, the site's `.lily/bytecode`) is run; without it the sources are compiled. The bridge's own sealed code cache is unaffected |
+  | `open-external` | `location` and `window.open` hand a web or mail address to the system without a gesture (with a gesture none is needed; only http, https and mailto ever) |
+  | `net` | the bridge's own network (above) |
+
+- **Granted by the host only**, on a decision of the user's: `--grant` on the command line (an application's launcher
+  passes it), or the `capability` lines of the `froglet.fletproj` of the project named by `--project`, once the user
+  approved them in a dialog at the application's first start (kept in `%LOCALAPPDATA%\LilyFrame\approvals.txt` for that
+  folder and that exact request; a capture or a hidden run cannot ask and grants nothing). A manifest found beside the
+  content or above it is not read at all: neither its modules nor its capabilities.
+- **No inheritance**: an iframe's world (srcdoc, a file of the site, `sandbox` or not) is declared nothing; a `sandbox`
+  without `allow-scripts` runs no script; a bundle's own `site` is not taken (its iframes read the bundle's folder).
+- **Native libraries** (the JS bridge, the web view) come from beside froglight.exe, `FROG_JSBRIDGE` / `FROG_WEBVIEW`,
+  or the packages of the `--project` named, whose `native` lines must name a file inside the package (no absolute
+  path, `..`, share or junction leading out).
+- **Checked twice**: lilyframe-host answers each host operation by the world's grants (whatever the page's scripts did to
+  the bridge), and the bridge refuses the same operations natively for a world, an iframe's realm or a worker without
+  the capability, its error naming it.
+- **One rule of confinement** (lilyframe-compiler `site.rs`: `lexically_within`, `within_root`, `confine`), for the
+  site's own addresses (compiled images, fonts, iframes; `script.load`, `fetch`) and the granted folders: by component
+  (`site-secret` is not `site`), links, junctions and short names resolved; a link of the site leading out of it is
+  followed only into a granted folder (VsCompiled's site, whose `extensions` is a junction: its launcher grants it).
+  LilyFrame's own folders (`%LOCALAPPDATA%\LilyFrame`: the code cache and its key, the start-up snapshots, the user's
+  approvals) are in no grant, even a grant of a folder around them.
+- **Nothing that runs at the next start is changed** through `fs`, whatever the grant (`files::loaded_as_code`): the
+  site's own folder (the application's code), FrogLight's folder and those of `FROG_JSBRIDGE` / `FROG_WEBVIEW`, a
+  project's `.frog` packages and its `froglet.fletproj`, any native library (`.dll`, `.so`, `.dylib`); nor an `fs-read`
+  folder. They are read.
+- **The page's own powers**: the host's entry points (`__lily_load`, `__lily_event`...) are not the page's to call; a
+  worker runs in a realm of its own (its own DOM and copy of the bridge's script), messages and ports carried natively.
+  `lilyframe` is handed once a document: the first script that reads it takes it and the global is gone (a script
+  injected later, a timer's string, a same-origin frame find none); one nobody took is gone once the document has
+  loaded. An application takes it in its first script and keeps it to itself.
+- **Which realm asks**: the bridge tells the host (`lfjs_calling_realm`: the page's, an iframe's realm, a worker's) and
+  the host serves another realm than the page's nothing it was granted: a worker's `fetch` or `importScripts` of a
+  granted folder's file is not found, its site's files are (lilyframe-host's `with_calling_realm`).
+- **A bundle chooses no file off this machine and no root**: its `meta["site"]` is not one, a font it names on a share
+  is not read.
+- **VsCompiled**: its launcher (VsCompiled's `lilyframe/launch.ps1`) passes `--app --grant fs-read=<site>;
+  <site>\extensions;<site>\node_modules,fs=%USERPROFILE%\.vscompiled;<folder>,pty,clipboard-read,clipboard-write`;
+  VS Code's Workspace Trust decides whether the folder's settings choose the terminal's program, a program that is not
+  one of the shells found here starts once the user lets it, and an extension writes no setting that chooses one.
+- **Tests start no program**: lilyframe-host's `tests/trust.rs` notes the programs asked (`pty::record_spawns`).
