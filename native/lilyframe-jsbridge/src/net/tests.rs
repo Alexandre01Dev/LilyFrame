@@ -235,7 +235,7 @@ fn handle(mut s: TcpStream, port: u16) -> std::io::Result<()> {
                 j.push_str(&format!("{}{}:{}", if i > 0 { "," } else { "" }, crate::json::quote(k), crate::json::quote(v)));
             }
             let sum: u64 = req.body.iter().map(|&b| b as u64).sum();
-            j.push_str(&format!("}},\"length\":{},\"sum\":{sum},\"text\":{}}}", req.body.len(), crate::json::quote(&String::from_utf8_lossy(&req.body))));
+            j.push_str(&format!("}},\"length\":{},\"sum\":{sum},\"text\":{}}}", req.body.len(), crate::json::quote(&if req.body.len() < 65536 { String::from_utf8_lossy(&req.body).into_owned() } else { String::new() })));
             respond(&mut s, "200 OK", &[("Content-Type", "application/json".into())], j.as_bytes());
         }
         "/redirect" => {
@@ -883,12 +883,13 @@ fn security_workers_inherit_the_policy_without_widening_it() {
     let p = Page::new(Some(&allow(&s)), "file:///site/index.html");
     let other = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let r = p.run(&format!(
-        "const code = `onmessage = async (e) => {{ const out = []; for (const u of e.data) {{ try {{ out.push(await (await fetch(u)).text()); }} catch (x) {{ out.push(x.message.includes(\"'net' capability\") ? 'refused' : x.message); }} }} postMessage(out); }};`;
+        "const code = `onmessage = async (e) => {{ const out = []; for (const u of e.data) {{ try {{ out.push(await (await fetch(u)).text()); }} catch (x) {{ out.push(x.message.includes(\"'net' capability\") ? 'refused' : x.message); }} }} postMessage([...out, typeof __lily_host, typeof __lily_bytes, typeof __lily_new_worker_realm]); }};`;
          const w = new Worker(URL.createObjectURL(new Blob([code], {{ type: 'text/javascript' }})));
          return await new Promise((resolve) => {{ w.onmessage = (e) => resolve(e.data); w.postMessage(['http://127.0.0.1:{}/text', 'http://127.0.0.1:{other}/text']); }});",
         s.port
     ));
-    assert_eq!(r, r#"["hello","refused"]"#);
+    // (The worker's realm has no host of its own: its requests are the page's, checked the same.)
+    assert_eq!(r, r#"["hello","refused","undefined","undefined","undefined"]"#);
 }
 
 #[test]
@@ -1018,3 +1019,25 @@ fn an_abort_never_waits_for_the_system_call_it_interrupts() {
     thread::sleep(Duration::from_millis(3300));
     assert_eq!(raw.op("net.poll", "0").unwrap(), "");
 }
+
+#[test]
+fn a_large_body_arrives_whole_and_quickly() {
+    let s = server();
+    let p = Page::new(Some(&allow(&s)), "file:///site/index.html");
+    let t = Instant::now();
+    let r = p.run(&format!(
+        "const b = new Uint8Array(await (await fetch('http://127.0.0.1:{}/big?n=10000000')).arrayBuffer()); return [b.length, b[0], b[9999999]];",
+        s.port
+    ));
+    assert_eq!(r, "[10000000,120,120]");
+    // (2.9 s with a loop in script over each byte; the engine's native conversion: a fraction of that.)
+    eprintln!("10 MB fetched and read in {:?}", t.elapsed());
+    assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    // Bytes the other way: a 1 MB binary body, every byte value.
+    let r = p.run(&format!(
+        "const body = new Uint8Array(1 << 20); for (let i = 0; i < body.length; i++) body[i] = i * 7; const e = await (await fetch('http://127.0.0.1:{}/echo', {{ method: 'POST', body }})).json(); return [e.length, e.sum === body.reduce((a, b) => a + b, 0)];",
+        s.port
+    ));
+    assert_eq!(r, "[1048576,true]");
+}
+
