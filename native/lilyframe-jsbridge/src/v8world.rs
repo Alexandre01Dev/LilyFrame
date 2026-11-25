@@ -46,6 +46,8 @@ pub struct World {
 struct Uncached {
     code: UncachedCode,
     path: std::path::PathBuf,
+    /// What its seal names the source by (the source itself is not kept the seconds the cache waits).
+    id: crate::code_cache::SourceId,
     compiled: Instant,
 }
 
@@ -400,35 +402,42 @@ fn engine_tag() -> &'static str {
     TAG.get_or_init(|| format!("v8-{}", v8::V8::get_version()))
 }
 
-/// The code cache file of a source (its UTF-8 bytes when the caller has them), None when the cache is off or the source
-/// is too small for one.
-fn cache_file(scope: &v8::PinScope, code: v8::Local<v8::String>, bytes: Option<&[u8]>, module: bool) -> Option<std::path::PathBuf> {
+/// The code cache file of a source (its UTF-8 bytes when the caller has them) and what its seal names the source by;
+/// None when the cache is off or the source is too small for one.
+fn cache_file(scope: &v8::PinScope, code: v8::Local<v8::String>, bytes: Option<&[u8]>, module: bool) -> Option<(std::path::PathBuf, crate::code_cache::SourceId)> {
     // (A string of fewer UTF-16 units than a third of the threshold cannot have its bytes.)
     if crate::code_cache::dir().is_none() || code.length() * 3 < crate::code_cache::MIN_SOURCE {
         return None;
     }
-    match bytes {
-        Some(b) => crate::code_cache::path(engine_tag(), b, module),
-        None => crate::code_cache::path(engine_tag(), code.to_rust_string_lossy(scope).as_bytes(), module),
-    }
+    let owned;
+    let b = match bytes {
+        Some(b) => b,
+        None => {
+            owned = code.to_rust_string_lossy(scope);
+            owned.as_bytes()
+        }
+    };
+    let path = crate::code_cache::path(engine_tag(), b, module)?;
+    let id = crate::code_cache::source_id(&path, b)?;
+    Some((path, id))
 }
 
-/// After a compile through the cache: a refused cache file forgotten, and the code compiled from its source kept for its
-/// cache to be written (`write_code_caches`).
-fn after_compile(scope: &v8::PinScope, path: Option<std::path::PathBuf>, had: Option<usize>, used: bool, code: UncachedCode) {
-    let Some(path) = path else { return };
+/// After a compile through the cache: a cache file V8 refused forgotten, and the code compiled from its source kept for
+/// its cache to be written (`write_code_caches`).
+fn after_compile(scope: &v8::PinScope, file: Option<(std::path::PathBuf, crate::code_cache::SourceId)>, had: Option<usize>, used: bool, code: UncachedCode) {
+    let Some((path, id)) = file else { return };
     if used {
         crate::code_cache::trace("hit", &path, had.unwrap_or(0));
         world(scope).cache_hits += 1;
         return;
     }
     if had.is_some() {
-        crate::code_cache::trace("refused", &path, had.unwrap_or(0));
+        crate::code_cache::trace("refused by V8", &path, had.unwrap_or(0));
         crate::code_cache::forget(&path);
     } else {
         crate::code_cache::trace("miss", &path, 0);
     }
-    world(scope).uncached.push(Uncached { code, path, compiled: Instant::now() });
+    world(scope).uncached.push(Uncached { code, path, id, compiled: Instant::now() });
 }
 
 /// A classic script compiled, from its code cache when it has one V8 takes.
@@ -436,7 +445,7 @@ fn compile_script<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::
     use v8::script_compiler::{CachedData, CompileOptions, NoCacheReason, Source};
     let origin = origin(scope, name, false);
     let path = cache_file(scope, code, None, false);
-    let cached = path.as_deref().and_then(crate::code_cache::read);
+    let cached = path.as_ref().and_then(|(p, id)| crate::code_cache::load(p, engine_tag(), id));
     let had = cached.as_ref().map(Vec::len);
     let (script, used) = match &cached {
         Some(data) => {
@@ -459,7 +468,7 @@ fn compile_module<'s>(scope: &mut v8::PinScope<'s, '_>, code: v8::Local<'s, v8::
     use v8::script_compiler::{CachedData, CompileOptions, NoCacheReason, Source};
     let origin = origin(scope, name, true);
     let path = cache_file(scope, code, bytes, true);
-    let cached = path.as_deref().and_then(crate::code_cache::read);
+    let cached = path.as_ref().and_then(|(p, id)| crate::code_cache::load(p, engine_tag(), id));
     let had = cached.as_ref().map(Vec::len);
     let (m, used) = match &cached {
         Some(data) => {
@@ -496,11 +505,9 @@ fn write_code_caches(scope: &v8::PinScope, all: bool) {
         };
         let Some(data) = data else { continue };
         let bytes = data.to_vec();
-        let path = u.path;
+        let (path, id) = (u.path, u.id);
         let write = move || {
-            if crate::code_cache::write(&path, &bytes) {
-                crate::code_cache::trace("written", &path, bytes.len());
-            }
+            crate::code_cache::store(&path, engine_tag(), &id, &bytes);
         };
         if all {
             write();

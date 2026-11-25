@@ -201,6 +201,9 @@ typedef struct payload_block {
     int refs;
     void *view;
     size_t view_length;
+    /* A code cache file's handle (Windows), kept open without write sharing while its pages are read: no process can
+       open it to change it after its seal was checked. NULL otherwise. */
+    void *file;
     uint8_t data[];
 } payload_block;
 
@@ -216,6 +219,10 @@ static void payload_release(void *opaque)
         munmap(p->view, p->view_length);
 #endif
     }
+#if defined(_WIN32)
+    if (p->file)
+        CloseHandle((HANDLE)p->file);
+#endif
     free(p);
 }
 
@@ -301,27 +308,27 @@ static const struct bytecode *find_bytecode(lilyjs *js, const char *code, size_t
 /* A source's cache file: 0 when there is none to use or write (the cache off, a small source), 1 when the file is
    there, 2 when it is to be written; its UTF-8 path in `path`. */
 int lilyjs_cache_file(const char *code, size_t length, int module, char *path, size_t capacity);
-void lilyjs_cache_store(const char *path, const uint8_t *data, size_t length);
+/* A mapped cache file's envelope length when its seal holds for this QuickJS and this source; 0 otherwise. */
+size_t lilyjs_cache_check(const char *path, const char *code, size_t length, const uint8_t *data, size_t size);
+/* Writes an envelope to a cache file, sealed for this source. */
+void lilyjs_cache_store(const char *path, const uint8_t *data, size_t length, const char *code, size_t code_length);
 void lilyjs_cache_forget(const char *path);
-void lilyjs_cache_trace(const char *what, const char *path, size_t bytes);
+static int add_cached_file(lilyjs *js, const char *path, const char *code, size_t length);
 
-/* What the cache has for a source the host gave no bytecode of: its file mapped and given to the world
-   (lilyjs_add_bytecode_file, functions read on their first call), its bytecode found. NULL otherwise, `cache` then
-   saying whether the compile is to be written there (2), at `path`. A file this QuickJS refuses is forgotten. */
+/* What the cache has for a source the host gave no bytecode of: its file mapped, its seal checked, given to the world
+   (functions read on their first call), its bytecode found. NULL otherwise, `cache` then saying whether the compile is
+   to be written there (2), at `path`. A file refused (its seal, or this QuickJS) is forgotten and made again. */
 static const struct bytecode *from_cache(lilyjs *js, const char *code, size_t length, int module, int *cache, char *path,
                                          size_t capacity)
 {
     *cache = lilyjs_cache_file(code, length, module, path, capacity);
     if (*cache != 1)
         return NULL;
-    if (lilyjs_add_bytecode_file(js, path) == LILYJS_OK) {
+    if (add_cached_file(js, path, code, length) == LILYJS_OK) {
         const struct bytecode *b = find_bytecode(js, code, length, module);
-        if (b != NULL) {
-            lilyjs_cache_trace("hit", path, b->length);
+        if (b != NULL)
             return b;
-        }
     }
-    lilyjs_cache_trace("refused", path, 0);
     lilyjs_cache_forget(path);
     *cache = 2;
     return NULL;
@@ -338,7 +345,7 @@ static void to_cache(JSContext *ctx, const char *code, size_t length, JSValueCon
             JS_FreeValue(ctx, JS_GetException(ctx));
         return;
     }
-    lilyjs_cache_store(path, envelope, n);
+    lilyjs_cache_store(path, envelope, n, code, length);
     free(envelope);
 }
 
@@ -1139,27 +1146,31 @@ LILYJS_API int lilyjs_add_bytecode(lilyjs *js, const uint8_t *data, size_t lengt
     block->refs = 1;
     block->view = NULL;
     block->view_length = 0;
+    block->file = NULL;
     memcpy(block->data, payload, payload_length);
     return keep_bytecode(js, block, block->data, payload_length, flags, hash);
 }
 
-LILYJS_API int lilyjs_add_bytecode_file(lilyjs *js, const char *path)
+/* A file mapped (read only, its pages the system's) as a counted block; NULL when it cannot be. `keep_open`: its handle
+   kept with the mapping, without write sharing (Windows: no process can open it to change it meanwhile). */
+static payload_block *map_block(const char *path, int keep_open)
 {
     void *view = NULL;
     size_t length = 0;
+    void *kept = NULL;
 #if defined(_WIN32)
     int n = MultiByteToWideChar(CP_UTF8, 0, path, -1, NULL, 0);
     if (n <= 0)
-        return LILYJS_BAD_BYTECODE;
+        return NULL;
     wchar_t *wide = (wchar_t *)malloc(sizeof(wchar_t) * (size_t)n);
     if (wide == NULL)
-        return LILYJS_BAD_BYTECODE;
+        return NULL;
     MultiByteToWideChar(CP_UTF8, 0, path, -1, wide, n);
     HANDLE file = CreateFileW(wide, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
                               FILE_ATTRIBUTE_NORMAL, NULL);
     free(wide);
     if (file == INVALID_HANDLE_VALUE)
-        return LILYJS_BAD_BYTECODE;
+        return NULL;
     LARGE_INTEGER size;
     if (GetFileSizeEx(file, &size) && size.QuadPart >= ENVELOPE_HEADER && (unsigned long long)size.QuadPart < ((size_t)1 << 31)) {
         HANDLE mapping = CreateFileMappingW(file, NULL, PAGE_READONLY, 0, 0, NULL);
@@ -1169,11 +1180,15 @@ LILYJS_API int lilyjs_add_bytecode_file(lilyjs *js, const char *path)
             CloseHandle(mapping); /* the view keeps the mapping */
         }
     }
-    CloseHandle(file);
+    if (keep_open && view != NULL)
+        kept = (void *)file;
+    else
+        CloseHandle(file);
 #else
+    (void)keep_open;
     int fd = open(path, O_RDONLY);
     if (fd < 0)
-        return LILYJS_BAD_BYTECODE;
+        return NULL;
     struct stat st;
     if (fstat(fd, &st) == 0 && st.st_size >= ENVELOPE_HEADER && (unsigned long long)st.st_size < ((size_t)1 << 31)) {
         void *p = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
@@ -1185,28 +1200,60 @@ LILYJS_API int lilyjs_add_bytecode_file(lilyjs *js, const char *path)
     close(fd);
 #endif
     if (view == NULL)
-        return LILYJS_BAD_BYTECODE;
+        return NULL;
     payload_block *block = (payload_block *)malloc(sizeof(payload_block));
     if (block == NULL) {
 #if defined(_WIN32)
         UnmapViewOfFile(view);
+        if (kept)
+            CloseHandle((HANDLE)kept);
 #else
         munmap(view, length);
 #endif
-        return LILYJS_BAD_BYTECODE;
+        return NULL;
     }
     block->refs = 1;
     block->view = view;
     block->view_length = length;
+    block->file = kept;
+    return block;
+}
+
+/* Keeps the envelope at the start of a mapped block (`length` bytes of it) under its source's hash. */
+static int keep_mapped(lilyjs *js, payload_block *block, size_t length)
+{
     const uint8_t *payload;
     size_t payload_length;
     uint32_t flags;
     uint64_t hash;
-    if (!open_envelope((const uint8_t *)view, length, &payload, &payload_length, &flags, &hash)) {
+    if (!open_envelope((const uint8_t *)block->view, length, &payload, &payload_length, &flags, &hash)) {
         payload_release(block);
         return LILYJS_BAD_BYTECODE;
     }
     return keep_bytecode(js, block, payload, payload_length, flags, hash);
+}
+
+LILYJS_API int lilyjs_add_bytecode_file(lilyjs *js, const char *path)
+{
+    payload_block *block = map_block(path, 0);
+    if (block == NULL)
+        return LILYJS_BAD_BYTECODE;
+    return keep_mapped(js, block, block->view_length);
+}
+
+/* A code cache file (src/code_cache.rs) given to the world: mapped and kept open, its seal checked on the very pages the
+   world reads (for this QuickJS and this source), then its envelope kept as a host's bytecode. */
+static int add_cached_file(lilyjs *js, const char *path, const char *code, size_t length)
+{
+    payload_block *block = map_block(path, 1);
+    if (block == NULL)
+        return LILYJS_BAD_BYTECODE;
+    size_t sealed = lilyjs_cache_check(path, code, length, (const uint8_t *)block->view, block->view_length);
+    if (sealed == 0) {
+        payload_release(block);
+        return LILYJS_BAD_BYTECODE;
+    }
+    return keep_mapped(js, block, sealed);
 }
 
 LILYJS_API int lilyjs_run_bytecode(lilyjs *js, const uint8_t *data, size_t length)

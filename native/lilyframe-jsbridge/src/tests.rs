@@ -295,7 +295,25 @@ fn a_big_script_compiled_once_runs_from_the_code_cache_in_the_next_world() {
     assert_eq!(second.eval(&source), "720600");
     assert_eq!(unsafe { lfjs_bytecode_hits(second.js) }, before + 1, "the second world compiled it again");
     drop(second);
-    let _ = std::fs::remove_file(written[0].path());
+    // A damaged file (one byte of its compiled code changed): refused by its seal, the script compiled from its source
+    // and its file written again, which the next world reads.
+    let file = written[0].path();
+    let mut bytes = std::fs::read(&file).unwrap();
+    let middle = bytes.len() / 3;
+    bytes[middle] ^= 0x5a;
+    std::fs::write(&file, &bytes).unwrap();
+    let third = World::new();
+    let before = unsafe { lfjs_bytecode_hits(third.js) };
+    assert_eq!(third.eval(&source), "720600");
+    assert_eq!(unsafe { lfjs_bytecode_hits(third.js) }, before, "the damaged file was used");
+    drop(third);
+    assert!(std::fs::read(&file).is_ok_and(|b| b != bytes), "the file was not written again");
+    let fourth = World::new();
+    let before = unsafe { lfjs_bytecode_hits(fourth.js) };
+    assert_eq!(fourth.eval(&source), "720600");
+    assert_eq!(unsafe { lfjs_bytecode_hits(fourth.js) }, before + 1, "the file written again was not used");
+    drop(fourth);
+    let _ = std::fs::remove_file(file);
 }
 
 #[test]
