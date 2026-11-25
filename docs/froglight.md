@@ -64,7 +64,7 @@ The options are LilyFrameDesktop's, so that one capture command runs on both hos
 
 - **Scripts**: the page's scripts run through the JS bridge (below); `--scripts off` shows the page as compiled.
 - **What the page may do beyond the DOM (the trust model, "Trust" below)**: nothing by default, whatever path the page
-  came by. `--grant fs=<folder>[;<folder>…],pty,clipboard-read,clipboard-write,trusted-bytecode,open-external` grants
+  came by. `--grant fs=<folder>[;<folder>…],fs-read=<folder>[;…],pty,clipboard-read,clipboard-write,trusted-bytecode,open-external` grants
   what it names (`--allow-clipboard-read` is `--grant clipboard-read`); `--project <folder>` names an application's
   project, whose `froglet.fletproj` may ask for capabilities, granted once the user approved them at its first start.
 - **Network**: by default the page's scripts reach only its own site. The project's `froglet.fletproj` asks for more with
@@ -830,6 +830,7 @@ loaded, its bytecode was run unchecked, it read the clipboard and opened the sys
   | Capability | What it grants |
   |---|---|
   | `fs` | `lilyframe.fs` and `fetch` of `file:` addresses, in the folders granted only: `..`, links, junctions and short names resolved, compared by component; never a share or a device path (no `stat` reaches the network) |
+  | `fs-read` | the same, read only (`--grant fs-read=<folder>[;<folder>…]`): an application's own code (VsCompiled's site) |
   | `pty` | `lilyframe.pty`: programs on pseudo-terminals, the process's environment |
   | `clipboard-read` | a script reads the clipboard during the user's gesture (the user's own Ctrl+V needs nothing) |
   | `clipboard-write` | a script writes it during the user's gesture (the user's own Ctrl+C needs nothing) |
@@ -856,8 +857,22 @@ loaded, its bytecode was run unchecked, it read the clipboard and opened the sys
   followed only into a granted folder (VsCompiled's site, whose `extensions` is a junction: its launcher grants it).
   LilyFrame's own folders (`%LOCALAPPDATA%\LilyFrame`: the code cache and its key, the start-up snapshots, the user's
   approvals) are in no grant, even a grant of a folder around them.
+- **Nothing that runs at the next start is changed** through `fs`, whatever the grant (`files::loaded_as_code`): the
+  site's own folder (the application's code), FrogLight's folder and those of `FROG_JSBRIDGE` / `FROG_WEBVIEW`, a
+  project's `.frog` packages and its `froglet.fletproj`, any native library (`.dll`, `.so`, `.dylib`); nor an `fs-read`
+  folder. They are read.
 - **The page's own powers**: the host's entry points (`__lily_load`, `__lily_event`...) are not the page's to call; a
   worker runs in a realm of its own (its own DOM and copy of the bridge's script), messages and ports carried natively.
-- **VsCompiled**: its launcher (VsCompiled's `lilyframe/launch.ps1`) passes `--app --grant fs=<site>;<site>\extensions;
-  <site>\node_modules;%USERPROFILE%\.vscompiled;<folder>,pty,clipboard-read,clipboard-write`; VS Code's Workspace Trust
-  decides whether the folder's settings choose the terminal's program.
+  `lilyframe` is handed once a document: the first script that reads it takes it and the global is gone (a script
+  injected later, a timer's string, a same-origin frame find none); one nobody took is gone once the document has
+  loaded. An application takes it in its first script and keeps it to itself.
+- **Which realm asks**: the bridge tells the host (`lfjs_calling_realm`: the page's, an iframe's realm, a worker's) and
+  the host serves another realm than the page's nothing it was granted: a worker's `fetch` or `importScripts` of a
+  granted folder's file is not found, its site's files are (lilyframe-host's `with_calling_realm`).
+- **A bundle chooses no file off this machine and no root**: its `meta["site"]` is not one, a font it names on a share
+  is not read.
+- **VsCompiled**: its launcher (VsCompiled's `lilyframe/launch.ps1`) passes `--app --grant fs-read=<site>;
+  <site>\extensions;<site>\node_modules,fs=%USERPROFILE%\.vscompiled;<folder>,pty,clipboard-read,clipboard-write`;
+  VS Code's Workspace Trust decides whether the folder's settings choose the terminal's program, a program that is not
+  one of the shells found here starts once the user lets it, and an extension writes no setting that chooses one.
+- **Tests start no program**: lilyframe-host's `tests/trust.rs` notes the programs asked (`pty::record_spawns`).

@@ -102,6 +102,17 @@ pub(crate) fn calling_realm(js: *mut Lfjs) -> (i32, i32) {
     (id, kind)
 }
 
+/// For the host, during its callback: the kind of the realm whose script asks (0 the page's, 1 an iframe's realm, 2 a
+/// worker's; 0 outside a call). A host serves another realm nothing the page was granted (the counter-check of
+/// 2026-11-25, R1: a worker read the page's granted folders through `fetch('file:…')`).
+///
+/// # Safety
+/// `js` is a live world.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_calling_realm(js: *mut Lfjs) -> c_int {
+    calling_realm(js).1
+}
+
 pub const LFJS_BAD_BYTECODE: c_int = 4;
 pub const LFJS_BYTECODE_MODULE: u32 = 1;
 pub const LFJS_BYTECODE_STRIP: u32 = 2;

@@ -294,7 +294,7 @@ struct Args {
     /// `--net off|site|*|<origin>,…`: the network the page's scripts may reach (the bridge's `net` capability) over
     /// what the project's manifest grants (its `capability net …` lines); by default only the page's own site.
     net: Option<String>,
-    /// `--grant fs=<folder>[;<folder>…],pty,clipboard-read,clipboard-write,trusted-bytecode,open-external`: what the
+    /// `--grant fs=<folder>[;<folder>…],fs-read=<folder>[;…],pty,clipboard-read,clipboard-write,trusted-bytecode,open-external`: what the
     /// user grants the page (lilyframe-host's `grants.rs`); nothing by default, whatever the page's path.
     grant: lilyframe_host::grants::Grants,
     self_test: bool,
@@ -2344,6 +2344,23 @@ fn beside_froglight_webview() -> Option<std::path::PathBuf> {
 mod tests {
     /// The tests that point LILYFRAME_APPROVALS at a file of their own, one at a time.
     static APPROVALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// N1 (the video's counter-check, 2026-11-25): a bundle's own word on its site (`meta["site"]`: a share, a drive's
+    /// root) is never a root: its iframes' pages are read from the bundle's folder, and without --site nothing else is
+    /// the site (the bundle's page has none, and no grant comes from the bundle).
+    #[test]
+    fn a_bundles_site_is_never_its_own_word() {
+        let bundle = std::env::temp_dir().join(format!("froglight-bundle-{}", std::process::id())).join("page.lfb");
+        let folder = bundle.parent().unwrap().to_string_lossy().into_owned();
+        for claimed in [r"\\attacker.example\share", "D:\\", "C:/Windows/System32", "//attacker.example/share/x"] {
+            let meta = std::collections::HashMap::from([("site".to_string(), claimed.to_string())]);
+            let site = super::frame_site(None, "index.html", &bundle.to_string_lossy(), &meta).unwrap();
+            assert_eq!((site.root.as_str(), site.directory.as_str()), (folder.as_str(), folder.as_str()), "{claimed}");
+        }
+        // --site, the host's word, is the site.
+        let meta = std::collections::HashMap::from([("site".to_string(), r"\\attacker.example\share".to_string())]);
+        assert_eq!(super::frame_site(Some("C:/sites/app"), "index.html", &bundle.to_string_lossy(), &meta).unwrap().root, "C:/sites/app");
+    }
 
     #[test]
     fn the_network_is_the_approved_manifests_then_the_options() {

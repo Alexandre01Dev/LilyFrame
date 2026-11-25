@@ -146,6 +146,15 @@
   // VsCompiled's 'file' scheme uses them). Synchronous, as the host answers; an error has the code Node gives it
   // (ENOENT, EEXIST, ...). undefined when the host gives none.
   let lilyframeObject = null;
+  // Handed once (the counter-check of 2026-11-25, R5): the first script of the document that reads `lilyframe` takes
+  // it, and the global is gone (a script the page adds afterwards, injected HTML's, a library's find none); one nobody
+  // took is gone once the document has loaded. An application takes it in its first script and keeps it to itself
+  // (VsCompiled: workbench.html's module script). Each document the host loads is handed it again.
+  let lilyframeHanded = false;
+  const withdrawLilyframe = () => {
+    lilyframeHanded = true;
+    delete G.lilyframe;
+  };
   const ptyListeners = new Map(); // shell id -> { onData, onExit, decoder }
   // The host's batch of what the shells wrote: [[id, base64, exit|null], …].
   const deliverPty = (text) => {
@@ -172,61 +181,72 @@
   // Only what the host granted the page (its `fs` and `pty` capabilities, caps.rs; audit 2026-11-25, C1): nothing
   // because the page came from a folder of this computer, nothing in an iframe's realm or a worker (which read no
   // capability), and an operation refused natively all the same (trust.rs) names the capability it lacks.
-  Object.defineProperty(G, 'lilyframe', {
-    get() {
-      if (lilyframeObject !== null) return lilyframeObject || undefined;
-      if (realmParent || workerOptions || !(hasCapability('fs') || hasCapability('pty'))) return undefined;
-      if (hasCapability('fs') && hostCall('fs.available', '') !== '1') {
-        // (Asked before the host answers anything, while the page is being set up: asked again later.)
-        return undefined;
-      }
-      const answer = (op, arg, what) => {
-        const r = hostJson(op, arg);
-        if (r === undefined) { const e = new Error(`EIO: ${op} ${what}`); e.code = 'EIO'; throw e; }
-        if (r && typeof r === 'object' && !Array.isArray(r) && r.e) { const e = new Error(`${r.e}: ${op} ${what}`); e.code = r.e; throw e; }
-        return r;
-      };
-      const toBase64 = (bytes) => {
-        let s = '';
-        for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-        return btoaImpl(s);
-      };
-      const fromBase64 = (b) => { const s = atobImpl(b); const out = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i); return out; };
-      const fs = Object.freeze({
-        stat: (path) => answer('fs.stat', String(path), path),
-        readdir: (path) => answer('fs.readdir', String(path), path),
-        readFile: (path) => fromBase64(answer('fs.read', String(path), path).b),
-        writeFile: (path, bytes, options = {}) => { answer('fs.write', JSON.stringify([String(path), toBase64(bytes), options.create !== false, options.overwrite !== false]), path); },
-        mkdir: (path) => { answer('fs.mkdir', String(path), path); },
-        delete: (path, options = {}) => { answer('fs.delete', JSON.stringify([String(path), !!options.recursive]), path); },
-        rename: (from, to, options = {}) => { answer('fs.rename', JSON.stringify([String(from), String(to), !!options.overwrite]), from); },
-        copy: (from, to, options = {}) => { answer('fs.copy', JSON.stringify([String(from), String(to), !!options.overwrite]), from); },
-        home: () => hostCall('fs.home', '') || '',
-      });
-      // Shells on pseudo-terminals (an application's integrated terminal): spawn gives { id, pid }; what the shell
-      // writes comes to listen's onData as text (UTF-8 decoded across chunks), its end to onExit with its code.
-      const ptyInfo = hasCapability('pty') ? hostJson('pty.available', '') : undefined;
-      const pty = ptyInfo && ptyInfo.available ? Object.freeze({
-        info: () => ({ ...ptyInfo }),
-        environment: () => hostJson('pty.env', '') || {},
-        spawn: (options = {}) => answer('pty.spawn', JSON.stringify({
-          file: String(options.file || ''), args: Array.from(options.args || [], String), cwd: options.cwd ? String(options.cwd) : '',
-          cols: Math.max(1, options.cols | 0 || 80), rows: Math.max(1, options.rows | 0 || 24), env: options.env || null,
-        }), options.file),
-        write: (id, text) => { hostCall('pty.write', `${id | 0} ${toBase64(new TextEncoderImpl().encode(String(text)))}`); },
-        resize: (id, cols, rows) => { hostCall('pty.resize', `${id | 0} ${Math.max(1, cols | 0)} ${Math.max(1, rows | 0)}`); },
-        kill: (id) => { hostCall('pty.kill', String(id | 0)); },
-        listen: (id, onData, onExit) => {
-          ptyListeners.set(id | 0, { onData, onExit, decoder: new TextDecoderImpl('utf-8') });
-          return () => ptyListeners.delete(id | 0);
-        },
-      }) : undefined;
-      // (Each part only when granted: an application probing `lilyframe.fs` finds none without `fs`.)
-      lilyframeObject = Object.freeze(Object.assign({}, hasCapability('fs') ? { fs } : {}, pty ? { pty } : {}));
-      return lilyframeObject;
-    },
-    configurable: true,
-  });
+  const makeLilyframe = () => {
+    if (lilyframeObject !== null) return lilyframeObject || undefined;
+    if (realmParent || workerOptions || !(hasCapability('fs') || hasCapability('pty'))) return undefined;
+    if (hasCapability('fs') && hostCall('fs.available', '') !== '1') {
+      // (Asked before the host answers anything, while the page is being set up: asked again later.)
+      return undefined;
+    }
+    const answer = (op, arg, what) => {
+      const r = hostJson(op, arg);
+      if (r === undefined) { const e = new Error(`EIO: ${op} ${what}`); e.code = 'EIO'; throw e; }
+      if (r && typeof r === 'object' && !Array.isArray(r) && r.e) { const e = new Error(`${r.e}: ${op} ${what}`); e.code = r.e; throw e; }
+      return r;
+    };
+    const toBase64 = (bytes) => {
+      let s = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      return btoaImpl(s);
+    };
+    const fromBase64 = (b) => { const s = atobImpl(b); const out = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i); return out; };
+    const fs = Object.freeze({
+      stat: (path) => answer('fs.stat', String(path), path),
+      readdir: (path) => answer('fs.readdir', String(path), path),
+      readFile: (path) => fromBase64(answer('fs.read', String(path), path).b),
+      writeFile: (path, bytes, options = {}) => { answer('fs.write', JSON.stringify([String(path), toBase64(bytes), options.create !== false, options.overwrite !== false]), path); },
+      mkdir: (path) => { answer('fs.mkdir', String(path), path); },
+      delete: (path, options = {}) => { answer('fs.delete', JSON.stringify([String(path), !!options.recursive]), path); },
+      rename: (from, to, options = {}) => { answer('fs.rename', JSON.stringify([String(from), String(to), !!options.overwrite]), from); },
+      copy: (from, to, options = {}) => { answer('fs.copy', JSON.stringify([String(from), String(to), !!options.overwrite]), from); },
+      home: () => hostCall('fs.home', '') || '',
+    });
+    // Shells on pseudo-terminals (an application's integrated terminal): spawn gives { id, pid }; what the shell
+    // writes comes to listen's onData as text (UTF-8 decoded across chunks), its end to onExit with its code.
+    const ptyInfo = hasCapability('pty') ? hostJson('pty.available', '') : undefined;
+    const pty = ptyInfo && ptyInfo.available ? Object.freeze({
+      info: () => ({ ...ptyInfo }),
+      environment: () => hostJson('pty.env', '') || {},
+      spawn: (options = {}) => answer('pty.spawn', JSON.stringify({
+        file: String(options.file || ''), args: Array.from(options.args || [], String), cwd: options.cwd ? String(options.cwd) : '',
+        cols: Math.max(1, options.cols | 0 || 80), rows: Math.max(1, options.rows | 0 || 24), env: options.env || null,
+      }), options.file),
+      write: (id, text) => { hostCall('pty.write', `${id | 0} ${toBase64(new TextEncoderImpl().encode(String(text)))}`); },
+      resize: (id, cols, rows) => { hostCall('pty.resize', `${id | 0} ${Math.max(1, cols | 0)} ${Math.max(1, rows | 0)}`); },
+      kill: (id) => { hostCall('pty.kill', String(id | 0)); },
+      listen: (id, onData, onExit) => {
+        ptyListeners.set(id | 0, { onData, onExit, decoder: new TextDecoderImpl('utf-8') });
+        return () => ptyListeners.delete(id | 0);
+      },
+    }) : undefined;
+    // (Each part only when granted: an application probing `lilyframe.fs` finds none without `fs`.)
+    lilyframeObject = Object.freeze(Object.assign({}, hasCapability('fs') ? { fs } : {}, pty ? { pty } : {}));
+    return lilyframeObject;
+  };
+  // (Its getter, taken before the first read, gives nothing once it is handed.)
+  const defineLilyframe = () => {
+    lilyframeHanded = false;
+    Object.defineProperty(G, 'lilyframe', {
+      get() {
+        if (lilyframeHanded) return undefined;
+        const o = makeLilyframe();
+        if (o) withdrawLilyframe();
+        return o;
+      },
+      configurable: true,
+    });
+  };
+  defineLilyframe();
   // Where the window is scrolled: what the host reports (the user's wheel, keys, scrollbar, a restored position) and
   // what the scripts' scroll(), scrollTo() and scrollBy() make it (the host answering where it got).
   const windowScroll = { x: 0, y: 0 };
@@ -1037,6 +1057,8 @@
       applySecureContext(m.secureContext);
       // Lowered: its workers, in realms of their own, follow it down (0865-workers.js).
       if (!pageSecureContext()) lowerWorkerRealms();
+      // The document the host loads is handed the page's powers once (its first script takes them).
+      defineLilyframe();
       sessionHistory.length = 0;
       sessionHistory.push({ url, state: null });
       historyIndex = 0;
@@ -1110,6 +1132,8 @@
       checkpoint();
       fireEvent(G, new Event('load'), true);
       checkpoint();
+      // The document loaded: the page's powers no script took are gone (a script added later finds none).
+      withdrawLilyframe();
       fireEvent(G, new PageTransitionEvent('pageshow', { persisted: false }), true);
       checkpoint();
     },

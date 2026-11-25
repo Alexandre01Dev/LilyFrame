@@ -247,9 +247,66 @@ fn refused(code: &str) -> String {
     format!("{{\"e\":\"{code}\"}}")
 }
 
-/// A file operation (`fs.*`) in the granted folders `roots` (`in_scope`): its answer as JSON; a path outside them is
-/// `{"e":"EACCES"}`, before anything touches it.
+/// The folders FrogLight runs from and loads its libraries from (its executable's, `FROG_JSBRIDGE`'s and
+/// `FROG_WEBVIEW`'s), as the system names them: what a page changing them would run at the next start.
+pub fn program_folders() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+        out.push(dir);
+    }
+    for v in ["FROG_JSBRIDGE", "FROG_WEBVIEW"] {
+        if let Some(dir) = std::env::var_os(v).filter(|p| !p.is_empty()).and_then(|p| Path::new(&p).parent().map(Path::to_path_buf)) {
+            out.push(dir);
+        }
+    }
+    out.into_iter().map(|p| fs::canonicalize(&p).unwrap_or(p)).collect()
+}
+
+/// Whether a resolved path is loaded as code the next time the application starts, which no `fs` grant changes (the
+/// counter-check of 2026-11-25, R2 and R3: a page granted files only rewrote what would then run with more): the
+/// folders `code` (the application's site), FrogLight's own (`program_folders`), a project's packages (a `.frog`
+/// folder) and its manifest (`froglet.fletproj`), and any native library (`.dll`, `.so`, `.dylib`).
+pub fn loaded_as_code(path: &Path, code: &[PathBuf]) -> bool {
+    let lower = |s: &std::ffi::OsStr| s.to_string_lossy().to_ascii_lowercase();
+    if path.components().any(|c| lower(c.as_os_str()) == ".frog") {
+        return true;
+    }
+    if let Some(name) = path.file_name().map(lower) {
+        let library = [".dll", ".so", ".dylib"].iter().any(|e| name.ends_with(e)) || name.contains(".so.");
+        if library || name == "froglet.fletproj" {
+            return true;
+        }
+    }
+    code.iter().chain(program_folders().iter()).any(|f| lilyframe_compiler::site::components_within(f, path))
+}
+
+/// Where `fs.*` goes: the folders it reads (all those granted), those it changes (`fs`'s, not `fs-read`'s), and the
+/// folders of the application's code (`loaded_as_code`), read but never changed.
+pub struct FsScope<'a> {
+    pub read: &'a [PathBuf],
+    pub write: &'a [PathBuf],
+    pub code: &'a [PathBuf],
+}
+
+impl FsScope<'_> {
+    /// Whether a resolved path in the folders granted for changes may change: not in one granted read-only (one inside
+    /// a folder granted for changes stays read-only), not loaded as code.
+    fn may_change(&self, path: &Path) -> bool {
+        let read_only = self.read.iter().filter(|r| !self.write.iter().any(|w| same(w, r)));
+        !read_only.into_iter().any(|r| lilyframe_compiler::site::components_within(r, path)) && !loaded_as_code(path, self.code)
+    }
+}
+
+/// A file operation (`fs.*`) in the granted folders `roots` (`in_scope`), all of them read and changed: its answer as
+/// JSON; a path outside them is `{"e":"EACCES"}`, before anything touches it.
 pub fn operate(roots: &[PathBuf], op: &str, arg: &str) -> Option<String> {
+    operate_in(&FsScope { read: roots, write: roots, code: &[] }, op, arg)
+}
+
+/// A file operation (`fs.*`) in `scope`: what it reads in `scope.read`, what it changes in `scope.write` and never in a
+/// folder read-only or loaded as code (`EACCES`, before anything touches it).
+pub fn operate_in(scope: &FsScope, op: &str, arg: &str) -> Option<String> {
+    let roots = scope.read;
     let args = || crate::json::parse(arg);
     let text = |j: &crate::json::Json, i: usize| j.array().get(i).and_then(|v| v.str()).map(str::to_owned);
     let flag = |j: &crate::json::Json, i: usize| j.array().get(i).and_then(|v| v.boolean()).unwrap_or(false);
@@ -258,6 +315,16 @@ pub fn operate(roots: &[PathBuf], op: &str, arg: &str) -> Option<String> {
         ($text:expr, $follow:expr) => {
             match in_scope(roots, &$text, $follow) {
                 Ok(p) => p,
+                Err(code) => return Some(refused(code)),
+            }
+        };
+    }
+    // A path the operation changes.
+    macro_rules! changed {
+        ($text:expr, $follow:expr) => {
+            match in_scope(scope.write, &$text, $follow) {
+                Ok(p) if scope.may_change(&p) => p,
+                Ok(_) => return Some(refused("EACCES")),
                 Err(code) => return Some(refused(code)),
             }
         };
@@ -288,7 +355,7 @@ pub fn operate(roots: &[PathBuf], op: &str, arg: &str) -> Option<String> {
         "fs.write" => {
             // [path, base64, create, overwrite]
             let a = args()?;
-            let path = scoped!(text(&a, 0)?, true);
+            let path = changed!(text(&a, 0)?, true);
             let bytes = base64_decode(&text(&a, 1)?)?;
             let (create, overwrite) = (flag(&a, 2), flag(&a, 3));
             let exists = path.exists();
@@ -303,12 +370,12 @@ pub fn operate(roots: &[PathBuf], op: &str, arg: &str) -> Option<String> {
             }
             done(fs::write(&path, bytes))
         }
-        "fs.mkdir" => done(fs::create_dir(scoped!(arg, false))),
+        "fs.mkdir" => done(fs::create_dir(changed!(arg, false))),
         "fs.delete" => {
             // [path, recursive] (a granted folder itself is not deleted; a link is removed, never what it names:
             // remove_dir_all does not follow links)
             let a = args()?;
-            let path = scoped!(text(&a, 0)?, false);
+            let path = changed!(text(&a, 0)?, false);
             if roots.iter().any(|r| same(r, &path)) {
                 return Some(refused("EACCES"));
             }
@@ -324,7 +391,7 @@ pub fn operate(roots: &[PathBuf], op: &str, arg: &str) -> Option<String> {
         "fs.rename" => {
             // [from, to, overwrite]
             let a = args()?;
-            let (from, to) = (scoped!(text(&a, 0)?, false), scoped!(text(&a, 1)?, false));
+            let (from, to) = (changed!(text(&a, 0)?, false), changed!(text(&a, 1)?, false));
             if roots.iter().any(|r| same(r, &from)) {
                 return Some(refused("EACCES"));
             }
@@ -336,7 +403,7 @@ pub fn operate(roots: &[PathBuf], op: &str, arg: &str) -> Option<String> {
         "fs.copy" => {
             // [from, to, overwrite] (a file)
             let a = args()?;
-            let (from, to) = (scoped!(text(&a, 0)?, true), scoped!(text(&a, 1)?, true));
+            let (from, to) = (scoped!(text(&a, 0)?, true), changed!(text(&a, 1)?, true));
             if to.exists() && !flag(&a, 2) {
                 return Some("{\"e\":\"EEXIST\"}".into());
             }

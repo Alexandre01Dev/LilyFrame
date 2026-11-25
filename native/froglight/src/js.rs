@@ -23,6 +23,9 @@ struct Api {
     load_bytecode_file: Option<unsafe extern "C" fn(*mut c_void, *const c_char) -> i32>,
     /// `lfjs_set_capabilities`, in bridges since the capabilities (optional: an older bridge grants nothing anyway).
     set_capabilities: Option<unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> i32>,
+    /// `lfjs_calling_realm`, in bridges since the realms of their own (optional: an older bridge runs its workers in the
+    /// page's realm).
+    calling_realm: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
 }
 
 static API: OnceLock<Option<Api>> = OnceLock::new();
@@ -187,6 +190,7 @@ fn load() -> Option<Api> {
                 .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char) -> i32>(p)),
             set_capabilities: sym(b"lfjs_set_capabilities\0")
                 .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> i32>(p)),
+            calling_realm: sym(b"lfjs_calling_realm\0").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(p)),
         };
         eprintln!("scripts: the JS bridge from {}", path.display());
         (((api.abi_version)()) == 1).then_some(api)
@@ -223,6 +227,7 @@ fn load() -> Option<Api> {
                 .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char) -> i32>(p)),
             set_capabilities: sym(b"lfjs_set_capabilities\0")
                 .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> i32>(p)),
+            calling_realm: sym(b"lfjs_calling_realm\0").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(p)),
         };
         eprintln!("scripts: the JS bridge from {}", path.display());
         (((api.abi_version)()) == 1).then_some(api)
@@ -248,10 +253,13 @@ unsafe extern "C" fn host(
         String::from_utf8_lossy(std::slice::from_raw_parts(p.cast::<u8>(), n)).into_owned()
     };
     let (op, arg) = (text(op, op_len), if arg.is_null() { String::new() } else { text(arg, arg_len) });
-    let answer = match clipboard_op(&op, &arg) {
+    // The realm that asks (the page's, an iframe's, a worker's): what the page was granted is served to the page only.
+    // SAFETY: a live world, inside its host call.
+    let realm = api().and_then(|a| a.calling_realm).map_or(lilyframe_host::scripts::REALM_PAGE, |f| unsafe { f(js) });
+    let answer = lilyframe_host::scripts::with_calling_realm(realm, || match clipboard_op(&op, &arg) {
         Some(answer) => answer,
         None => std::panic::catch_unwind(|| lilyframe_host::scripts::host_op(&op, &arg)).ok().flatten(),
-    };
+    });
     // The envelopes the answer's markers name, given by file before the bridge reads the answer.
     if let Some(load_file) = api().and_then(|a| a.load_bytecode_file) {
         for path in lilyframe_host::scripts::take_bytecode_files() {

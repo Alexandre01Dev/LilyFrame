@@ -20,7 +20,7 @@ use crate::files::{base64_decode, base64_encode};
 use crate::json;
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 /// What a shell's threads leave for the host.
 #[derive(Default)]
@@ -41,6 +41,25 @@ struct Session {
 
 static SESSIONS: Mutex<Option<HashMap<u32, Session>>> = Mutex::new(None);
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+
+/// Once set (`record_spawns`), for the rest of the process `pty.spawn` starts nothing: it notes what it was asked.
+static RECORD_ONLY: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    static RECORDED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// For tests (a host never calls it): from now on in this process, `pty.spawn` starts no program, whatever asks and
+/// whatever a change to the checks lets through; it notes the request (`spawns_recorded`, on the thread that asked)
+/// and answers `{"id":0,"pid":0}`. The trust model's tests ask for programs and must never start one (the counter-check
+/// of 2026-11-25: under a mutation of the checks, a test had ConPTY run `cmd.exe /c echo pwned`).
+pub fn record_spawns() {
+    RECORD_ONLY.store(true, Ordering::SeqCst);
+}
+
+/// The `pty.spawn` requests this thread made since `record_spawns` (their JSON), taken.
+pub fn spawns_recorded() -> Vec<String> {
+    RECORDED.with(|r| std::mem::take(&mut *r.borrow_mut()))
+}
 
 fn with_sessions<T>(f: impl FnOnce(&mut HashMap<u32, Session>) -> T) -> T {
     let mut guard = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
@@ -88,6 +107,10 @@ pub fn operate(op: &str, arg: &str) -> Option<String> {
 }
 
 fn spawn(arg: &str) -> Result<String, String> {
+    if RECORD_ONLY.load(Ordering::SeqCst) {
+        RECORDED.with(|r| r.borrow_mut().push(arg.to_string()));
+        return Ok("{\"id\":0,\"pid\":0}".into());
+    }
     let a = json::parse(arg).ok_or("bad arguments")?;
     let file = a.get("file").and_then(|v| v.str()).ok_or("no file")?.to_owned();
     let args: Vec<String> = a.get("args").map(|v| v.array().iter().filter_map(|x| x.str().map(str::to_owned)).collect()).unwrap_or_default();

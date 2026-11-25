@@ -474,11 +474,11 @@ fn new_worker_realm_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArg
         return;
     }
     let options = args.get(0).to_rust_string_lossy(scope);
-    // A security token of its own, not the page's (an iframe's realm shares its parent's, as a same-origin frame): were
-    // an object of one to reach the other, V8's access checks would still keep each global from the other.
-    let token = v8::Object::new(scope);
+    // (The page's security token: the realm that makes the worker calls its entries, which V8's access checks would
+    // refuse under a token of its own. The isolation holds by what passes, strings only.)
+    let token = scope.get_current_context().get_security_token(scope);
     let realm = v8::Context::new(scope, Default::default());
-    realm.set_security_token(token.into());
+    realm.set_security_token(token);
     let dom_world = dom::lfdom_new();
     world(scope).realm_doms.push(dom_world);
     let id = tag_realm(scope, realm, crate::trust::REALM_WORKER, dom_world);

@@ -92,6 +92,12 @@ void lfjs_free(lfjs *js);
  * stack (WinHTTP; NSURLSession behind the net-apple feature, macOS refusing the network meanwhile), its TLS; the allow list stands in for CORS; no cookies.
  */
 int lfjs_set_capabilities(lfjs *js, const char *text, size_t length);
+/*
+ * During the host callback: the kind of the realm whose script asks: 0 the page's, 1 an iframe's realm, 2 a worker's
+ * (0 outside a call). The capabilities are the page's alone: a host serves another realm nothing they grant (a
+ * worker's fetch of a file: address in a granted folder, its importScripts there: the page's site only).
+ */
+int lfjs_calling_realm(lfjs *js);
 void lfjs_set_budget(lfjs *js, uint32_t milliseconds);
 int lfjs_eval(lfjs *js, const char *code, size_t length, const char *filename, int module);
 int lfjs_call(lfjs *js, const char *name, const char *arg, size_t length);

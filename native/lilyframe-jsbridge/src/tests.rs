@@ -18,6 +18,8 @@ struct HostState {
     opened: Vec<String>,
     /// Every operation the host was asked, and the navigations.
     ops: Vec<String>,
+    /// The realm each operation came from, as the bridge tells the host (`lfjs_calling_realm`).
+    realms: Vec<(String, i32)>,
     navigated: Vec<String>,
     /// A page laid out, by host id: `box` and `layout` answer where each element shows, the window's scroll and the
     /// scroll of the boxes around it counted, as the hosts do. Others get the fixed answers below.
@@ -54,7 +56,11 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
     let op = unsafe { std::str::from_utf8(std::slice::from_raw_parts(op as *const u8, op_length)).unwrap() };
     let arg = unsafe { std::str::from_utf8(std::slice::from_raw_parts(arg as *const u8, arg_length)).unwrap() };
     let answer = match op {
-        _ if { state.ops.push(op.to_string()); false } => None,
+        _ if {
+            state.ops.push(op.to_string());
+            state.realms.push((op.to_string(), unsafe { lfjs_calling_realm(js) }));
+            false
+        } => None,
         "navigate" => {
             state.navigated.push(arg.to_string());
             None
@@ -1309,14 +1315,78 @@ fn the_hosts_entries_and_the_worlds_state_are_not_the_pages() {
     w.eval("globalThis.__lily_pump = () => { globalThis.hijacked = true; return '1'; }; globalThis.__lily_resolve = () => 'file:///C:/Windows/win.ini';");
     w.call("__lily_pump", "50");
     assert_eq!(w.eval("String(globalThis.hijacked)"), "undefined");
-    // Its capabilities: what the host declared, sealed once read (a later declaration is refused), not the page's.
+    // Its capabilities: what the host declared, sealed once read (a later declaration is refused), not the page's (read
+    // in a document the host loads again: the powers are handed once a document).
+    w.call("__lily_load", PAGE);
     assert_eq!(w.eval("Object.keys(window.lilyframe || {}).join()"), "pty");
     assert_eq!(unsafe { lfjs_set_capabilities(w.js, c"capability fs".as_ptr(), 13) }, -2, "sealed once read");
     let w = World::new();
     w.call("__lily_load", PAGE);
-    w.call("__lily_run", "");
     assert_eq!(w.eval("typeof window.lilyframe"), "undefined", "no fs, no pty: no lilyframe");
+    w.call("__lily_run", "");
     assert!(!w.host.ops.iter().any(|o| o.starts_with("fs.") || o.starts_with("pty.")), "{:?}", w.host.ops);
+}
+
+/// R5 (the counter-check of 2026-11-25): the page's powers (`lilyframe`) are handed once a document: its first script
+/// that reads them takes them and the global is gone; a later script of the document, one the page adds after the
+/// start, a timer's, a same-origin frame's, the getter taken beforehand find none; a document no script took them from
+/// has none once loaded; each document the host loads is handed them again. What was taken still works.
+#[test]
+fn the_pages_powers_are_handed_once_to_its_first_script() {
+    let w = World::granted("capability fs\ncapability pty");
+    let load = |w: &World, body: &str| {
+        w.call("__lily_load", &format!(r#"{{"href":"file:///site/page.html","viewport":[400,300,1],"frameScripts":true,"html":{}}}"#, crate::json::quote(body)));
+        w.call("__lily_run", "");
+    };
+    load(
+        &w,
+        "<script>globalThis.getter = Object.getOwnPropertyDescriptor(window, 'lilyframe').get;
+           const lf = window.lilyframe;
+           globalThis.first = [typeof lf, Object.keys(lf || {}).join(), typeof window.lilyframe, 'lilyframe' in window].join();
+           globalThis.taken = () => lf;</script>
+         <script>globalThis.second = typeof lilyframe;</script>
+         <iframe srcdoc=\"<script>parent.fromFrame = typeof parent.lilyframe</script>\"></iframe>",
+    );
+    for t in 1..20 {
+        w.call("__lily_pump", &(t * 10).to_string());
+    }
+    assert_eq!(w.eval("first"), "object,fs,pty,undefined,false", "the first script takes them");
+    assert_eq!(w.eval("[second, String(globalThis.fromFrame), typeof getter.call(window)].join()"), "undefined,undefined,undefined");
+    // A script injected after the start (HTML the page writes, a library's), a timer's string: none.
+    w.eval("const s = document.createElement('script'); s.textContent = 'globalThis.injected = typeof lilyframe + \",\" + typeof window.lilyframe'; document.body.appendChild(s);
+            setTimeout('globalThis.timed = typeof lilyframe', 0);");
+    w.call("__lily_pump", "500");
+    assert_eq!(w.eval("[injected, timed].join()"), "undefined,undefined,undefined");
+    // What the first script took still works.
+    let before = w.host.ops.len();
+    w.eval("taken().fs.home()");
+    assert!(w.host.ops[before..].iter().any(|o| o == "fs.home"), "{:?}", &w.host.ops[before..]);
+    // A document no script took them from: none once it has loaded.
+    let w = World::granted("capability fs\ncapability pty");
+    load(&w, "<p>nothing here reads them</p>");
+    assert_eq!(w.eval("typeof lilyframe"), "undefined");
+    // Each document the host loads is handed them again.
+    load(&w, "<script>globalThis.again = Object.keys(lilyframe).join()</script>");
+    assert_eq!(w.eval("again"), "fs,pty");
+}
+
+/// R1 (the counter-check of 2026-11-25): the host is told which realm asks (`lfjs_calling_realm`: the page's, an
+/// iframe's realm, a worker's), so that it serves another realm nothing the page was granted (lilyframe-host's
+/// `with_calling_realm`: a worker's fetch of a granted folder's file is not found).
+#[test]
+fn the_host_is_told_which_realm_asks() {
+    let w = World::granted("capability fs");
+    let html = r#"<script>console.log('from the page')</script><iframe srcdoc="<script>console.log('from the frame')</script>"></iframe>
+      <script>new Worker(URL.createObjectURL(new Blob(["console.log('from the worker')"])));</script>"#;
+    w.call("__lily_load", &format!(r#"{{"href":"file:///site/page.html","viewport":[400,300,1],"frameScripts":true,"html":{}}}"#, crate::json::quote(html)));
+    w.call("__lily_run", "");
+    for t in 1..40 {
+        w.call("__lily_pump", &(t * 10).to_string());
+    }
+    let asked = |kind: i32| w.host.realms.iter().filter(|(op, k)| op == "console" && *k == kind).count();
+    assert!(asked(0) >= 1 && asked(1) >= 1 && asked(2) >= 1, "{:?}", w.host.realms);
+    assert!(w.host.realms.iter().all(|(_, k)| (0..=2).contains(k)), "{:?}", w.host.realms);
+    assert_eq!(unsafe { lfjs_calling_realm(w.js) }, 0, "outside a call: the host's own");
 }
 
 /// E1 (security audit of 2026-11-25): the content's bytecode (a bundle's, a site's `.lily/bytecode`) is refused unless
@@ -1365,8 +1435,8 @@ fn pump_until(w: &World, cond: &str) {
 fn a_worker_holds_nothing_of_the_page_nor_its_capabilities() {
     let w = World::granted("capability fs\ncapability pty\ncapability clipboard-read\ncapability open-external");
     w.call("__lily_load", PAGE);
-    w.call("__lily_run", "");
     assert_eq!(w.eval("Object.keys(window.lilyframe).join()"), "fs,pty", "the page itself has them");
+    w.call("__lily_run", "");
     let before = w.host.ops.len();
     w.eval(r#"
       globalThis.out = null;
