@@ -906,9 +906,15 @@ impl Renderer {
             } else {
                 item
             };
-            // (A shape's `texture` names its corners in the list's shapes, not a texture.)
-            let needs_texture = item.texture != 0 && item.kind != ItemKind::Shape;
-            let texture_break = needs_texture && texture != 0 && item.texture != texture;
+            // (A shape's `texture` names its corners in the list's shapes, not a texture: a cut shape's texture is its
+            // shape's `image`.)
+            let item_texture = if item.kind == ItemKind::Shape {
+                (item.texture as usize).checked_sub(1).and_then(|s| list.shapes.get(s)).map_or(0, |s| s.image)
+            } else {
+                item.texture
+            };
+            let needs_texture = item_texture != 0;
+            let texture_break = needs_texture && texture != 0 && item_texture != texture;
             let clip_break = item.clip != clip && clip != i32::MIN;
             // Drawn through another matrix: another projection, another run.
             let matrix_break = item.matrix != matrix;
@@ -921,7 +927,7 @@ impl Renderer {
                 clip = item.clip;
             }
             if needs_texture {
-                texture = item.texture;
+                texture = item_texture;
             }
             matrix = item.matrix;
             if item.kind == ItemKind::Shape {
@@ -1664,7 +1670,26 @@ fn write_shape(v: &mut Vec<f32>, item: &Item, shape: &Shape, scale: f32, band: O
     }
     let (lo, hi) = packed(item.rgba);
     let s = |a: [f32; 4]| a.map(|r| r * scale);
-    let (rx, ry, w, a) = (s(shape.rx), s(shape.ry), s(shape.widths), s(shape.arcs));
+    let (rx, ry) = (s(shape.rx), s(shape.ry));
+    if shape.is_cut() {
+        // Mode 12: the fill less an ellipse, its centre from the shape's and its radii where the widths go (device
+        // pixels); a texture's coordinates, `(u, v) = local · scale + offset`, where the lengths go, the radius slot 1.
+        let (cx, cy) = ((item.rect.x + item.rect.w * 0.5) * scale, (item.rect.y + item.rect.h * 0.5) * scale);
+        let c = [shape.cut[0] * scale - cx, shape.cut[1] * scale - cy, shape.cut[2] * scale, shape.cut[3] * scale];
+        let mut map = [0.0f32; 4];
+        if shape.image != 0 && shape.image_rect.w > 0.0 && shape.image_rect.h > 0.0 {
+            let (r, uv) = (&shape.image_rect, &shape.image_uv);
+            let (su, sv) = (uv.w / (r.w * scale), uv.h / (r.h * scale));
+            map = [su, sv, uv.x + (cx - r.x * scale) * su, uv.y + (cy - r.y * scale) * sv];
+        }
+        let textured = if shape.image != 0 { 1.0 } else { 0.0 };
+        v.extend_from_slice(&[
+            x0, y0, x1, y1, u0, v0, u1, v1, lo, hi, map[0], map[1], map[2], map[3], 0.0, 0.0, half_w, half_h, textured, 12.0,
+            c[0], c[1], c[2], c[3], rx[0], rx[1], rx[2], rx[3], ry[0], ry[1], ry[2], ry[3],
+        ]);
+        return;
+    }
+    let (w, a) = (s(shape.widths), s(shape.arcs));
     // Its one colour, then a dashed border's corners' lengths (raw floats) where the other corners' colours go.
     v.extend_from_slice(&[
         x0, y0, x1, y1, u0, v0, u1, v1, lo, hi, a[0], a[1], a[2], a[3], 0.0, 0.0, half_w, half_h, item.thickness, 11.0, w[0], w[1],
@@ -1679,6 +1704,16 @@ fn write_shape(v: &mut Vec<f32>, item: &Item, shape: &Shape, scale: f32, band: O
 fn shape_bands(item: &Item, list: &DrawList, scale: f32) -> Few4 {
     let whole = Few4 { items: [None; 4], count: 1 };
     let Some(shape) = (item.texture as usize).checked_sub(1).and_then(|s| list.shapes.get(s)) else { return whole };
+    // Drawn only within its part (a shadow's shape in a box's corner's square): that quad, not turned (the list draws
+    // parts only outside matrices).
+    if !shape.part.is_empty() && item.matrix == 0 {
+        let p = &shape.part;
+        let (x0, y0) = ((p.x.max(item.rect.x)) * scale, (p.y.max(item.rect.y)) * scale);
+        let (x1, y1) = ((p.right().min(item.rect.right())) * scale, (p.bottom().min(item.rect.bottom())) * scale);
+        // (Outside the shape: a quad of no size, one instance still, as the count before the writing expects.)
+        let (x1, y1) = (x1.max(x0), y1.max(y0));
+        return Few4 { items: [Some([x0, y0, x1, y1]), None, None, None], count: 1 };
+    }
     if item.matrix != 0 || shape.widths.iter().all(|&w| w <= 0.0) {
         return whole;
     }

@@ -286,6 +286,11 @@ impl Host for EngineHost<'_> {
             && self.e.optional.engine_ui_shader_modes.is_some_and(|modes| unsafe { modes() } >= 12)
     }
 
+    fn cut_shapes(&self) -> bool {
+        // A fill less an ellipse, a texture through it or not (mode 12: engine_ui_shader_modes 13 or more).
+        self.e.optional.engine_ui_shader_modes.is_some_and(|modes| unsafe { modes() } >= 13)
+    }
+
     fn blurs_layers(&self) -> bool {
         // The engine's UI shader blurs (mode 8: engine_ui_shader_modes 9 or more), as the renderer decides it.
         std::env::var("FROG_UI_FILTER_COMPOSITE").as_deref() != Ok("0")

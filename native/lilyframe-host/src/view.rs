@@ -92,6 +92,11 @@ pub trait Host: Textures {
     fn round_shapes(&self) -> bool {
         false
     }
+    /// Whether it draws cut shapes too (`Shape::is_cut`, mode 12: `engine_ui_shader_modes` 13 or more): a translucent
+    /// box's shadow is left out of the box's curve with no mask layer. Only with `round_shapes`; none by default.
+    fn cut_shapes(&self) -> bool {
+        false
+    }
     /// An image of the page (an address, or `address|WxH` for an SVG drawn at that size), uploaded; with `rounded`
     /// (shown width, height, corner radius) its corners cut round; `shown` is the size it is drawn at in physical pixels
     /// (a host may upload it no larger). Its width and height are always its natural ones. `None` when it is not there.
@@ -1949,6 +1954,7 @@ impl View {
     pub fn frame(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, pixel_scale: f32) -> Result<(), CoreError> {
         self.bounds = bounds;
         list.round_shapes = host.round_shapes();
+        list.cut_shapes = list.round_shapes && host.cut_shapes();
         // Magnified by a pinch: the part shown kept within a window that may have been resized since.
         self.pinch.fit(self.window_size());
         self.rasters_pending = false;
@@ -2807,14 +2813,14 @@ impl View {
             list.ring_corners(rect, c.rgba, left, radii, scale);
             return;
         }
-        // Sides of different widths around rounded corners: the ring rasterized, its corners cut between its sides, as
-        // borders of different colours are.
+        // Sides of different widths around rounded corners: one shape where the renderer draws them, its corners cut
+        // between its sides as borders of different colours are. Without shapes, the four bands below with square
+        // corners, as before: the ring rasterized had no budget (a box of 4,000 px took 14 s, one of 1e6 px never ended).
         if radii.iter().any(|&r| r > 0.0) {
             let side = crate::page::BorderSide { line: crate::page::BorderLine::Solid, rgba: c.rgba, inner_rgba: c.rgba };
-            if !border_shapes(list, rect, [top, right, bottom, left], radii, &[side; 4]) {
-                crate::rounded::rounded_border(list, rect, [top, right, bottom, left], radii, &[side; 4], scale);
+            if border_shapes(list, rect, [top, right, bottom, left], radii, &[side; 4]) {
+                return;
             }
-            return;
         }
         if top > 0.0 {
             list.rect(Rect::new(rect.x, rect.y, rect.w, top), c.rgba, 0.0, None);
@@ -4169,7 +4175,7 @@ fn border_shapes(list: &mut DrawList, rect: Rect, widths: [f32; 4], radii: Corne
     }
     let lines = (0..4).fold(0u32, |m, i| m | if widths[i] > 0.0 { line(i).unwrap_or(0) << (2 * i) } else { 0 });
     let r = crate::draw::fit_corners(radii, rect.w, rect.h);
-    let shape = crate::draw::Shape { rx: r, ry: r, widths, arcs: [0.0; 4] };
+    let shape = crate::draw::Shape { rx: r, ry: r, widths, ..crate::draw::Shape::default() };
     let present = (0..4).filter(|&i| widths[i] > 0.0).fold(0u32, |m, i| m | 1 << i);
     let mut done = 0u32;
     for i in 0..4 {
@@ -4215,4 +4221,23 @@ pub(crate) fn paint_column_rule(list: &mut DrawList, rgba: u32, style: u64, rect
         _ => return,
     };
     paint::border_sides(list, rect, [0.0, 0.0, 0.0, rect.w], &[left; 4], view);
+}
+
+#[cfg(test)]
+mod border_shape_tests {
+    use super::*;
+    use crate::page::{BorderLine, BorderSide};
+
+    #[test]
+    fn a_border_shapes_radii_are_fitted_whatever_it_is_given() {
+        // Radii the core or radii_in fitted already come through unchanged; others (150 and 10 on a side of 120) are
+        // scaled by 120 / 160 here (CSS Backgrounds 3 §5.5), never drawn past the box (the verification's S5).
+        let side = BorderSide { line: BorderLine::Solid, rgba: 0x1234_56FF, inner_rgba: 0x1234_56FF };
+        let mut list = DrawList::new();
+        assert!(!border_shapes(&mut list, Rect::new(0.0, 0.0, 200.0, 120.0), [4.0, 6.0, 4.0, 6.0], [150.0, 10.0, 10.0, 10.0], &[side; 4]));
+        list.round_shapes = true;
+        assert!(border_shapes(&mut list, Rect::new(0.0, 0.0, 200.0, 120.0), [4.0, 6.0, 4.0, 6.0], [150.0, 10.0, 10.0, 10.0], &[side; 4]));
+        assert_eq!(list.shapes.len(), 1);
+        assert_eq!((list.shapes[0].rx, list.shapes[0].ry), ([112.5, 7.5, 7.5, 7.5], [112.5, 7.5, 7.5, 7.5]));
+    }
 }

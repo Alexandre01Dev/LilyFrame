@@ -84,6 +84,25 @@ pub struct Shape {
     /// A dashed or dotted border's corners' lengths along its centre line, as Skia measures them
     /// (`rounded::centre_line_corners`): where its pattern falls. Zero otherwise.
     pub arcs: [f32; 4],
+    /// An ellipse a fill leaves out (UI shader mode 12, `DrawList::cut_shape`): its centre and radii, `[x, y, rx, ry]` in
+    /// the list's space, as a translucent box's shadow leaves the box's curve out of that box's corner's square. All zero:
+    /// none.
+    pub cut: [f32; 4],
+    /// A texture a cut fill shows through it (its texels times the item's colour), 0 for none: `image_rect` (the list's
+    /// space) lies at `image_uv` in it (a slice of a shadow's texture).
+    pub image: u32,
+    pub image_rect: Rect,
+    pub image_uv: Rect,
+    /// The part of the shape drawn (empty: all of it), in the list's space: a shadow's rounded shape drawn only in a
+    /// box's corner's square.
+    pub part: Rect,
+}
+
+impl Shape {
+    /// A fill with an ellipse left out or a texture (mode 12), not mode 11's rectangle or ring.
+    pub fn is_cut(&self) -> bool {
+        self.image != 0 || self.cut != [0.0; 4]
+    }
 }
 
 impl ItemKind {
@@ -156,8 +175,9 @@ pub struct DrawList {
     masking: bool,
     /// The layer about to be pushed reads what is under it (a blend): drawn outside the rounded clips' masks.
     unmasked: bool,
-    /// The rounded clips' masks opened since the list was cleared (`MAX_ROUNDED_MASKS` a frame).
-    masks_made: u32,
+    /// The masks the frame may still open, its rounded clips' and others' (`take_mask`): `MAX_ROUNDED_MASKS` when cleared.
+    /// An iframe's page drawn into the list is lent half of what is left (`frames`), as `dash_budget`.
+    pub mask_budget: u32,
     /// The kernel taps box-shadow textures may still cost this frame (`shadow::BLUR_WORK_PER_FRAME` when cleared).
     pub blur_budget: u64,
     /// The shadows' stand-ins this frame may still make (`shadow::STAND_INS_PER_FRAME` when cleared).
@@ -168,6 +188,9 @@ pub struct DrawList {
     /// then one item each, whatever their corners; without it, decomposed as before. Kept when the list is cleared (the
     /// view sets it from its host each frame).
     pub round_shapes: bool,
+    /// Whether the renderer draws cut shapes too (`Shape::is_cut`, the engine's UI shader mode 12): a translucent box's
+    /// shadow is then left out of the box's curve with no mask. Kept when the list is cleared, as `round_shapes`.
+    pub cut_shapes: bool,
 }
 
 /// The most rounded clips' masks a frame opens (each two layers, each a render target of the renderer's): past them,
@@ -213,11 +236,12 @@ impl DrawList {
             masks_open: 0,
             masking: false,
             unmasked: false,
-            masks_made: 0,
+            mask_budget: MAX_ROUNDED_MASKS,
             blur_budget: crate::shadow::BLUR_WORK_PER_FRAME,
             stand_ins: crate::shadow::STAND_INS_PER_FRAME,
             shapes: Vec::new(),
             round_shapes: false,
+            cut_shapes: false,
         }
     }
 
@@ -242,7 +266,7 @@ impl DrawList {
         self.masks_open = 0;
         self.masking = false;
         self.unmasked = false;
-        self.masks_made = 0;
+        self.mask_budget = MAX_ROUNDED_MASKS;
         self.blur_budget = crate::shadow::BLUR_WORK_PER_FRAME;
         self.stand_ins = crate::shadow::STAND_INS_PER_FRAME;
         self.shapes.clear();
@@ -567,7 +591,7 @@ impl DrawList {
         // One shape where the renderer draws them (its corners analytic, turned or not).
         if self.round_shapes && !(radii[0] == radii[1] && radii[3] == radii[2]) && !rect.is_empty() && rgba & 0xFF != 0 {
             let r = fit_corners(radii, rect.w, rect.h);
-            self.shape(rect, rgba, Shape { rx: r, ry: r, widths: [0.0; 4], arcs: [0.0; 4] }, 0);
+            self.shape(rect, rgba, Shape { rx: r, ry: r, ..Shape::default() }, 0);
             return;
         }
         if (radii[0] == radii[1] && radii[3] == radii[2]) || self.has_matrix() || rect.is_empty() || rgba & 0xFF == 0 {
@@ -612,7 +636,7 @@ impl DrawList {
         let (rx, ry, widths) = (shape.rx.map(clean), shape.ry.map(clean), shape.widths.map(clean));
         let lines = (sides >> 4) & 0xFF;
         let arcs = if lines != 0 { crate::rounded::centre_line_corners(widths, rx, ry) } else { [0.0; 4] };
-        let shape = Shape { rx, ry, widths, arcs };
+        let shape = Shape { rx, ry, widths, arcs, ..Shape::default() };
         if !self.round_shapes || !(rect.w.is_finite() && rect.h.is_finite() && rect.x.is_finite() && rect.y.is_finite()) {
             return;
         }
@@ -622,6 +646,43 @@ impl DrawList {
             item.thickness = (sides & 0xFFF) as f32;
             self.shapes.push(shape);
         }
+    }
+
+    /// A fill less an ellipse (`Shape::is_cut`, UI shader mode 12; only where `cut_shapes`): `rect` the fill, `radii` its
+    /// corners' (fitted to its sides already), `cut` the ellipse left out (`[x, y, rx, ry]`), drawn only within `part`
+    /// (empty: all of it); `image` a texture shown through it, `(texture, rect, uv)`: that rectangle at those coordinates
+    /// (none: its colour alone). Nothing for values that are not finite.
+    pub fn cut_shape(&mut self, rect: Rect, rgba: u32, radii: Corners, cut: [f32; 4], part: Rect, image: Option<(u32, Rect, Rect)>) {
+        let finite = |r: &Rect| r.x.is_finite() && r.y.is_finite() && r.w.is_finite() && r.h.is_finite();
+        let (texture, image_rect, image_uv) = image.unwrap_or((0, Rect::default(), Rect::default()));
+        if !self.cut_shapes
+            || !finite(&rect)
+            || !finite(&part)
+            || !finite(&image_rect)
+            || !finite(&image_uv)
+            || !cut.iter().all(|v| v.is_finite())
+            || (texture != 0 && image_rect.is_empty())
+        {
+            return;
+        }
+        let clean = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+        let r = radii.map(clean);
+        let cut = [cut[0], cut[1], cut[2].max(0.0), cut[3].max(0.0)];
+        let index = self.shapes.len() as u32 + 1;
+        if let Some(item) = self.push(ItemKind::Shape, rect, rgba) {
+            item.texture = index;
+            self.shapes.push(Shape { rx: r, ry: r, cut, image: texture, image_rect, image_uv, part, ..Shape::default() });
+        }
+    }
+
+    /// Takes one of the frame's masks (`MAX_ROUNDED_MASKS`, the rounded clips' too) for a mask layer of the caller's own:
+    /// false once they are spent.
+    pub fn take_mask(&mut self) -> bool {
+        if self.mask_budget == 0 {
+            return false;
+        }
+        self.mask_budget -= 1;
+        true
     }
 
     /// A ring `thickness` wide inside `rect`, each corner rounded by its own radius (top-left, top-right, bottom-right,
@@ -634,7 +695,7 @@ impl DrawList {
         }
         if self.round_shapes && !radii.iter().all(|&r| r == radii[0]) && !rect.is_empty() && rgba & 0xFF != 0 {
             let r = fit_corners(radii, rect.w, rect.h);
-            self.shape(rect, rgba, Shape { rx: r, ry: r, widths: [thickness; 4], arcs: [0.0; 4] }, 0);
+            self.shape(rect, rgba, Shape { rx: r, ry: r, widths: [thickness; 4], ..Shape::default() }, 0);
             return;
         }
         if radii.iter().all(|&r| r == radii[0]) || self.has_matrix() || rect.is_empty() || rgba & 0xFF == 0 {
@@ -734,10 +795,10 @@ impl DrawList {
     /// Opens a rounded clip's mask, in the clip and matrix it was pushed in: its rounded rectangle in white, then what
     /// follows one picture multiplied by it.
     fn open_mask(&mut self, level: usize) {
-        if self.masks_made >= MAX_ROUNDED_MASKS {
+        if self.mask_budget == 0 {
             return;
         }
-        self.masks_made += 1;
+        self.mask_budget -= 1;
         self.masking = true;
         let (clip, matrix) = (self.current, self.current_matrix);
         let l = self.rounded[level].clone();
@@ -1122,7 +1183,7 @@ mod tests {
         assert_eq!(list.items.len(), 2);
         assert!(list.items.iter().all(|i| i.kind == ItemKind::Shape && i.clip == -1));
         assert_eq!((list.items[0].texture, list.items[1].texture), (1, 2));
-        assert_eq!(list.shapes[0], Shape { rx: [0.0, 16.0, 16.0, 0.0], ry: [0.0, 16.0, 16.0, 0.0], widths: [0.0; 4], arcs: [0.0; 4] });
+        assert_eq!(list.shapes[0], Shape { rx: [0.0, 16.0, 16.0, 0.0], ry: [0.0, 16.0, 16.0, 0.0], ..Shape::default() });
         assert_eq!(list.shapes[1].rx, [35.0, 0.0, 0.0, 35.0], "fitted: 500 + 500 over 70");
         assert_eq!(list.shapes[1].widths, [2.0; 4]);
         // Turned: a shape all the same (its corners analytic in its own space).
@@ -1135,7 +1196,7 @@ mod tests {
         list.rect_corners(rect, 0xFF, [6.0, 6.0, 2.0, 2.0], 1.0);
         assert_eq!(list.items[3].kind, ItemKind::Rect);
         // A side mask, hostile numbers cleaned; nothing without shapes; the table cleared with the list, the switch kept.
-        list.shape(rect, 0xFF, Shape { rx: [f32::NAN, -1.0, f32::INFINITY, 4.0], ry: [1.0; 4], widths: [1.0; 4], arcs: [0.0; 4] }, 0x12);
+        list.shape(rect, 0xFF, Shape { rx: [f32::NAN, -1.0, f32::INFINITY, 4.0], ry: [1.0; 4], widths: [1.0; 4], ..Shape::default() }, 0x12);
         assert_eq!(list.items[4].thickness, 18.0, "side 2 and its line kept");
         assert!(list.shapes[3].arcs[3] > 0.0, "a dashed side: its corners measured");
         assert_eq!(list.shapes[3].rx, [0.0, 0.0, 0.0, 4.0]);
@@ -1145,6 +1206,59 @@ mod tests {
         list.shape(rect, 0xFF, Shape::default(), 0);
         list.rect_corners(rect, 0xFF, [0.0, 16.0, 16.0, 0.0], 1.0);
         assert!(list.items.iter().all(|i| i.kind != ItemKind::Shape) && list.shapes.is_empty());
+    }
+
+    #[test]
+    fn a_cut_shape_is_one_clean_item_only_where_the_renderer_draws_them() {
+        let (rect, part) = (Rect::new(10.0, 10.0, 100.0, 60.0), Rect::new(10.0, 10.0, 16.0, 16.0));
+        let curve = [26.0, 26.0, 16.0, 16.0];
+        let image = Some((7, part, Rect::new(0.0, 0.0, 0.25, 0.5)));
+        // Without mode 12, nothing (the caller draws a mask instead); with it, one item, its fill, cut, texture and part kept.
+        let mut list = DrawList::new();
+        list.round_shapes = true;
+        list.cut_shape(rect, 0x0000_0080, [8.0; 4], curve, part, image);
+        assert!(list.items.is_empty() && list.shapes.is_empty());
+        list.cut_shapes = true;
+        list.cut_shape(rect, 0x0000_0080, [8.0, f32::NAN, -3.0, 8.0], curve, part, image);
+        assert_eq!(list.items.len(), 1);
+        assert_eq!((list.items[0].kind, list.items[0].texture, list.items[0].rect), (ItemKind::Shape, 1, rect));
+        let s = list.shapes[0];
+        assert!(s.is_cut());
+        assert_eq!((s.rx, s.ry), ([8.0, 0.0, 0.0, 8.0], [8.0, 0.0, 0.0, 8.0]), "radii cleaned");
+        assert_eq!((s.cut, s.image, s.image_rect, s.image_uv, s.part), (curve, 7, part, Rect::new(0.0, 0.0, 0.25, 0.5), part));
+        assert_eq!((s.widths, s.arcs), ([0.0; 4], [0.0; 4]), "a fill");
+        // A negative radius of the cut is none; anything not finite draws nothing; nor does a texture with nowhere to lie.
+        list.cut_shape(rect, 0xFF, [0.0; 4], [1.0, 2.0, -5.0, 3.0], Rect::default(), None);
+        assert_eq!(list.shapes[1].cut, [1.0, 2.0, 0.0, 3.0]);
+        for (r, c, p) in [
+            (Rect::new(f32::NAN, 0.0, 1.0, 1.0), curve, part),
+            (rect, [f32::INFINITY, 0.0, 1.0, 1.0], part),
+            (rect, curve, Rect::new(0.0, 0.0, f32::NAN, 1.0)),
+        ] {
+            list.cut_shape(r, 0xFF, [0.0; 4], c, p, None);
+        }
+        list.cut_shape(rect, 0xFF, [0.0; 4], curve, part, Some((3, Rect::default(), Rect::default())));
+        list.cut_shape(rect, 0xFF, [0.0; 4], curve, part, Some((3, part, Rect::new(0.0, f32::NAN, 1.0, 1.0))));
+        assert_eq!(list.items.len(), 2);
+        // The switch is kept when the list is cleared, as round_shapes is.
+        list.clear();
+        assert!(list.cut_shapes && list.shapes.is_empty());
+    }
+
+    #[test]
+    fn masks_taken_by_others_count_in_the_rounded_clips_budget() {
+        let mut list = DrawList::new();
+        let taken = (0..100).filter(|_| list.take_mask()).count();
+        assert_eq!(taken, MAX_ROUNDED_MASKS as usize);
+        // The budget spent, a rounded clip draws what reaches its corners as it is: no mask layer.
+        let card = Rect::new(0.0, 0.0, 50.0, 50.0);
+        list.push_rounded_clip(card, [12.0; 4], 1.0);
+        list.rect(card, 0xFF, 0.0, None);
+        list.pop_rounded_clip(true);
+        assert!(list.items.iter().all(|i| !i.kind.is_layer_mark()));
+        // A new frame, a new budget.
+        list.clear();
+        assert!(list.take_mask());
     }
 
     #[test]

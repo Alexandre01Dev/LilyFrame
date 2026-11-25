@@ -263,8 +263,38 @@ fn outside_curve(list: &mut DrawList, hole: Rect, (r, corner): (f32, usize)) {
     list.push_isolated_layer(1.0, None);
 }
 
-/// A slice of a shadow's texture: whole, or only its parts in `keep` (its texture coordinates cut with it).
-fn slice(list: &mut DrawList, texture: u32, rect: Rect, uv: Rect, rgba: u32, keep: Option<&[Rect]>) {
+/// The box `hole`'s corner `corner` (top-left, top-right, bottom-right, bottom-left) rounded by `r` as the ellipse a cut
+/// shape leaves out (`DrawList::cut_shape`): `[x, y, rx, ry]`, its centre that corner moved in by the radius.
+fn curve(hole: Rect, (r, corner): (f32, usize)) -> [f32; 4] {
+    let x = if corner == 0 || corner == 3 { hole.x + r } else { hole.x + hole.w - r };
+    let y = if corner < 2 { hole.y + r } else { hole.y + hole.h - r };
+    [x, y, r, r]
+}
+
+/// How a translucent box's corner's square shows its shadow outside the box's curve: one cut shape a piece where the
+/// renderer draws them (no layer at all: a page of five thousand such boxes made ten thousand layers), else a mask of the
+/// frame's (`DrawList::take_mask`, the rounded clips' budget), else, past it, the square whole (the shadow under the
+/// box's corner too, as before the curve was left out).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Corner {
+    Cut([f32; 4]),
+    Masked,
+    Whole,
+}
+
+fn corner_way(list: &mut DrawList, hole: Rect, c: (f32, usize)) -> Corner {
+    if list.cut_shapes && !list.has_matrix() {
+        Corner::Cut(curve(hole, c))
+    } else if list.take_mask() {
+        Corner::Masked
+    } else {
+        Corner::Whole
+    }
+}
+
+/// A slice of a shadow's texture: whole, or only its parts in `keep` (its texture coordinates cut with it); each piece
+/// a cut shape leaving `cut` out when given.
+fn slice(list: &mut DrawList, texture: u32, rect: Rect, uv: Rect, rgba: u32, keep: Option<&[Rect]>, cut: Option<[f32; 4]>) {
     let Some(keep) = keep else {
         list.image(texture, rect, uv, rgba);
         return;
@@ -277,7 +307,11 @@ fn slice(list: &mut DrawList, texture: u32, rect: Rect, uv: Rect, rgba: u32, kee
         }
         let u = |x: f32| uv.x + (x - rect.x) / rect.w * uv.w;
         let v = |y: f32| uv.y + (y - rect.y) / rect.h * uv.h;
-        list.image(texture, Rect::new(x0, y0, x1 - x0, y1 - y0), Rect::new(u(x0), v(y0), u(x1) - u(x0), v(y1) - v(y0)), rgba);
+        let (piece, piece_uv) = (Rect::new(x0, y0, x1 - x0, y1 - y0), Rect::new(u(x0), v(y0), u(x1) - u(x0), v(y1) - v(y0)));
+        match cut {
+            Some(cut) => list.cut_shape(piece, rgba, [0.0; 4], cut, Rect::default(), Some((texture, piece, piece_uv))),
+            None => list.image(texture, piece, piece_uv, rgba),
+        }
     }
 }
 
@@ -331,12 +365,17 @@ pub fn paint_outer(
                 // The rounded shape kept whole, drawn through each part around the box (in a corner's square, outside its
                 // curve only).
                 for &(k, corner) in around_parts(rect, radii, shape).as_slice() {
+                    let way = corner.map_or(Corner::Whole, |c| corner_way(list, rect, c));
+                    if let Corner::Cut(cut) = way {
+                        list.cut_shape(shape, rgba, fit_corners(r, shape.w, shape.h), cut, k, None);
+                        continue;
+                    }
                     list.push_clip(k);
-                    if let Some(c) = corner {
+                    if let (Corner::Masked, Some(c)) = (way, corner) {
                         outside_curve(list, rect, c);
                     }
                     list.rect_corners(shape, rgba, r, scale);
-                    if corner.is_some() {
+                    if way == Corner::Masked {
                         list.pop_layer();
                         list.pop_layer();
                     }
@@ -369,7 +408,7 @@ pub fn paint_outer(
         let (x, y) = (shape.x - k.margin as f32 / d, shape.y - k.margin as f32 / d);
         let (target_width, target_height) = (p.tw + 2 * k.margin, p.th + 2 * k.margin);
         if !clip_out {
-            nine(list, &t, x, y, target_width, target_height, d, rgba, None);
+            nine(list, &t, x, y, target_width, target_height, d, rgba, None, None);
             continue;
         }
         // Around the box: the bands, then each rounded corner's square outside its curve.
@@ -381,15 +420,20 @@ pub fn paint_outer(
                 bands.count += 1;
             }
         }
-        nine(list, &t, x, y, target_width, target_height, d, rgba, Some(bands.as_slice()));
+        nine(list, &t, x, y, target_width, target_height, d, rgba, Some(bands.as_slice()), None);
         for &(part, corner) in parts.as_slice() {
-            if let Some(c) = corner {
-                list.push_clip(part);
-                outside_curve(list, rect, c);
-                nine(list, &t, x, y, target_width, target_height, d, rgba, Some(&[part]));
-                list.pop_layer();
-                list.pop_layer();
-                list.pop_clip();
+            let Some(c) = corner else { continue };
+            match corner_way(list, rect, c) {
+                Corner::Cut(cut) => nine(list, &t, x, y, target_width, target_height, d, rgba, Some(&[part]), Some(cut)),
+                Corner::Masked => {
+                    list.push_clip(part);
+                    outside_curve(list, rect, c);
+                    nine(list, &t, x, y, target_width, target_height, d, rgba, Some(&[part]), None);
+                    list.pop_layer();
+                    list.pop_layer();
+                    list.pop_clip();
+                }
+                Corner::Whole => nine(list, &t, x, y, target_width, target_height, d, rgba, Some(&[part]), None),
             }
         }
     }
@@ -834,7 +878,8 @@ fn make_inset(k: &InsetKey, sigma: f32, margin: i32) -> Vec<u8> {
 /// The texture over a target of target_width by target_height device pixels at (x, y): its two halves at the ends, its
 /// middle row and column stretched between them where the target is larger than the texture (the C# `Nine`).
 #[allow(clippy::too_many_arguments)]
-fn nine(list: &mut DrawList, t: &Outer, x: f32, y: f32, target_width: i32, target_height: i32, scale: f32, rgba: u32, keep: Option<&[Rect]>) {
+#[allow(clippy::too_many_arguments)]
+fn nine(list: &mut DrawList, t: &Outer, x: f32, y: f32, target_width: i32, target_height: i32, scale: f32, rgba: u32, keep: Option<&[Rect]>, cut: Option<[f32; 4]>) {
     let spans = |source: i32, target: i32, margin: i32, shape: i32| -> Spans {
         if target <= source {
             return whole(target);
@@ -864,7 +909,7 @@ fn nine(list: &mut DrawList, t: &Outer, x: f32, y: f32, target_width: i32, targe
                 (column.1 - column.0) as f32 / scale,
                 (row.1 - row.0) as f32 / scale,
             );
-            slice(list, t.id, r, Rect::new(column.2, row.2, column.3 - column.2, row.3 - row.2), rgba, keep);
+            slice(list, t.id, r, Rect::new(column.2, row.2, column.3 - column.2, row.3 - row.2), rgba, keep, cut);
         }
     }
 }
@@ -997,7 +1042,7 @@ mod tests {
         assert_eq!(area, 40.0 * 40.0 - 20.0 * 20.0 + 4.0 * 16.0, "all around the box and its corners, nothing twice");
         // A slice over the box: only its parts outside, its texture coordinates cut with them.
         let mut list = DrawList::new();
-        slice(&mut list, 5, Rect::new(0.0, 0.0, 40.0, 20.0), Rect::new(0.0, 0.0, 1.0, 0.5), 0xFF, Some(around(hole, [0.0; 4], Rect::new(0.0, 0.0, 40.0, 40.0)).as_slice()));
+        slice(&mut list, 5, Rect::new(0.0, 0.0, 40.0, 20.0), Rect::new(0.0, 0.0, 1.0, 0.5), 0xFF, Some(around(hole, [0.0; 4], Rect::new(0.0, 0.0, 40.0, 40.0)).as_slice()), None);
         let rects: Vec<(Rect, Rect)> = list.items.iter().map(|i| (i.rect, i.uv)).collect();
         assert_eq!(rects.len(), 3, "above, left and right of the box: {rects:?}");
         assert_eq!(rects[0], (Rect::new(0.0, 0.0, 40.0, 10.0), Rect::new(0.0, 0.0, 1.0, 0.25)));

@@ -3,7 +3,7 @@
 //! and a box with `overflow: hidden` clipping what it holds to its rounded corners (what reaches a corner through a mask,
 //! the rest as it is). Laid out by the real core; needs Windows' fonts (skipped elsewhere).
 
-use lilyframe_host::draw::{DrawList, Item, ItemKind, Rect};
+use lilyframe_host::draw::{DrawList, Item, ItemKind, Rect, Shape};
 use lilyframe_host::scrollbar::Textures;
 use lilyframe_host::view::{Glyph, Host, ImageTexture, View};
 
@@ -331,5 +331,203 @@ fn twenty_thousand_small_distinct_dotted_borders_stay_cheap_as_shapes() {
     if !cfg!(debug_assertions) {
         assert!(times[2] < 100.0, "{times:?}");
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A host whose renderer draws cut shapes too (mode 12: a fill less an ellipse, a texture through it).
+struct CutShapesHost;
+
+impl Textures for CutShapesHost {
+    fn texture(&mut self, a: &str, w: u32, h: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
+        ShapesHost.texture(a, w, h, make)
+    }
+}
+
+impl Host for CutShapesHost {
+    fn glyph(&mut self, a: &str, b: f32, c: u32) -> Option<Glyph> {
+        FakeHost.glyph(a, b, c)
+    }
+    fn round_shapes(&self) -> bool {
+        true
+    }
+    fn cut_shapes(&self) -> bool {
+        true
+    }
+    fn image(&mut self, _: &str, _: Option<(f32, f32, f32)>, _: (f32, f32)) -> Option<ImageTexture> {
+        None
+    }
+    fn image_size(&self, _: &str) -> Option<(u32, u32)> {
+        None
+    }
+    fn has_image(&self, _: &str) -> bool {
+        false
+    }
+    fn is_svg(&self, _: &str) -> bool {
+        false
+    }
+    fn clipboard_set(&mut self, _: &str) {}
+    fn clipboard_get(&mut self) -> Option<String> {
+        None
+    }
+}
+
+fn layer_begins(list: &DrawList) -> usize {
+    list.items.iter().filter(|i| i.kind == ItemKind::LayerBegin).count()
+}
+
+fn cut_shapes(list: &DrawList) -> Vec<(Item, Shape)> {
+    list.items
+        .iter()
+        .filter(|i| i.kind == ItemKind::Shape)
+        .map(|i| (*i, list.shapes[i.texture as usize - 1]))
+        .filter(|(_, s)| s.is_cut())
+        .collect()
+}
+
+/// Two translucent rounded boxes, one with a blurred shadow, one with a sharp one (a spread ring): Chromium leaves the
+/// box's own shape out of its shadow, so in each corner's square the shadow shows only outside the box's curve.
+const SHADOWED: &str = "<!doctype html><style>body{margin:0}div{position:absolute;top:40px;width:120px;height:80px;border-radius:16px}\
+.a{left:40px;background:rgba(255,255,255,.3);box-shadow:0 4px 12px rgba(0,0,0,.5)}\
+.b{left:300px;box-shadow:0 0 0 4px rgba(0,0,255,.5)}</style><div class=a></div><div class=b></div>";
+
+#[test]
+fn a_translucent_boxs_shadow_stays_outside_its_curve() {
+    if !fonts() {
+        return;
+    }
+    // Without shapes: each corner's square through a mask, a white ring whose inside is the box's curve (its centre the
+    // corner moved in by the radius, 16), the square's shadow multiplied by it.
+    let list = draw("shadow-curve", SHADOWED);
+    for (bx, by) in [(40.0, 40.0), (300.0, 40.0)] {
+        for (x, y) in [(bx, by), (bx + 120.0 - 32.0, by), (bx + 120.0 - 32.0, by + 80.0 - 32.0), (bx, by + 80.0 - 32.0)] {
+            let ring = list.items.iter().position(|i| {
+                i.kind == ItemKind::Ring && i.rgba == 0xFFFF_FFFF && i.rect == Rect::new(x - 16.0, y - 16.0, 64.0, 64.0) && i.thickness == 16.0 && i.radius == 32.0
+            });
+            let ring = ring.unwrap_or_else(|| panic!("the mask of the corner at ({x}, {y}): {:?}", list.items));
+            assert_eq!(list.items[ring - 1].kind, ItemKind::LayerBegin);
+            assert_eq!(list.items[ring + 1].kind, ItemKind::LayerMask);
+        }
+    }
+    // With cut shapes: no layer at all; each corner's square a shape (or a piece of one a slice of the texture) leaving
+    // that corner's curve out.
+    let list = draw_with("shadow-curve-cut", SHADOWED, &mut CutShapesHost);
+    assert_eq!(layer_begins(&list), 0, "{:?}", list.items);
+    let cuts = cut_shapes(&list);
+    for (bx, image) in [(40.0, true), (300.0, false)] {
+        for c in [[bx + 16.0, 56.0], [bx + 104.0, 56.0], [bx + 104.0, 104.0], [bx + 16.0, 104.0]] {
+            let at: Vec<&(Item, Shape)> = cuts.iter().filter(|(_, s)| s.cut == [c[0], c[1], 16.0, 16.0]).collect();
+            assert!(!at.is_empty(), "the corner about {c:?} left out: {cuts:?}");
+            assert!(at.iter().all(|(_, s)| (s.image != 0) == image), "a blurred shadow's texture, a sharp one's colour: {at:?}");
+        }
+    }
+    // The sharp shadow: its own rounded shape (the box grown by the spread, its radii too), drawn in each corner's
+    // square only.
+    let sharp: Vec<&(Item, Shape)> = cuts.iter().filter(|(_, s)| s.image == 0).collect();
+    assert_eq!(sharp.len(), 4);
+    for (item, s) in &sharp {
+        assert_eq!((item.rect, s.rx), (Rect::new(296.0, 36.0, 128.0, 88.0), [20.0; 4]));
+        assert_eq!((s.part.w, s.part.h), (16.0, 16.0));
+    }
+    // Nothing else of the blurred shadow reaches into a corner's square: outside the curve there (at 44, 44), only a cut
+    // piece; the plain slices stay on the bands.
+    let inside = |r: &Rect, x: f32, y: f32| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+    assert!(list.items.iter().all(|i| i.kind != ItemKind::Image || !inside(&i.rect, 44.0, 44.0)));
+    assert!(cuts.iter().any(|(i, s)| s.image != 0 && inside(&i.rect, 44.0, 44.0)));
+}
+
+#[test]
+fn five_thousand_translucent_shadowed_boxes_stay_within_the_frames_masks() {
+    if !fonts() {
+        return;
+    }
+    // The verification's E2: each corner of such a box's shadow made a mask of its own, past the frame's budget (5,000
+    // boxes, 10,560 layers). Now at most the budget's (two layers a mask) without mode 12, none with it.
+    let mut page = String::from("<!doctype html><style>body{margin:0}div{position:absolute;width:24px;height:16px;border-radius:6px;background:rgba(0,90,200,.2);box-shadow:0 1px 3px rgba(0,0,0,.4)}</style>");
+    for i in 0..5000 {
+        page.push_str(&format!("<div style=\"left:{}px;top:{}px\"></div>", (i * 37) % 640, (i * 17) % 200));
+    }
+    let bound = 2 * lilyframe_host::draw::MAX_ROUNDED_MASKS as usize;
+    for (name, host) in [("plain", &mut FakeHost as &mut dyn Host), ("shapes", &mut ShapesHost)] {
+        let list = draw_with(&format!("e2-{name}"), &page, host);
+        assert!(layer_begins(&list) <= bound, "{name}: {} layers", layer_begins(&list));
+        assert!(layer_begins(&list) > 0, "{name}: the first corners still masked");
+    }
+    let list = draw_with("e2-cut", &page, &mut CutShapesHost);
+    assert_eq!(layer_begins(&list), 0);
+    assert!(cut_shapes(&list).len() >= 4 * 5000, "every corner of every box: {}", cut_shapes(&list).len());
+}
+
+#[test]
+fn unequal_solid_border_widths_round_as_one_shape_or_stay_square_bands() {
+    if !fonts() {
+        return;
+    }
+    let page = "<!doctype html><style>body{margin:0}div{position:absolute;left:20px;top:20px;width:200px;height:100px;box-sizing:border-box;\
+border-style:solid;border-color:#123456;border-width:2px 4px 6px 8px;border-radius:12px}</style><div></div>";
+    // With shapes: one, its four widths and its corners.
+    let list = draw_with("unequal-shapes", page, &mut ShapesHost);
+    let shapes: Vec<Shape> = list.items.iter().filter(|i| i.kind == ItemKind::Shape).map(|i| list.shapes[i.texture as usize - 1]).collect();
+    assert_eq!(shapes.len(), 1, "{:?}", list.items);
+    assert_eq!((shapes[0].widths, shapes[0].rx), ([2.0, 4.0, 6.0, 8.0], [12.0; 4]));
+    // Without: the four bands it always was (square corners), not the ring rasterized without a budget (the
+    // verification's E1: 14 s for a box of 4,000 px).
+    let list = draw("unequal-plain", page);
+    let border: Vec<Rect> = list.items.iter().filter(|i| i.rgba == 0x1234_56FF).map(|i| i.rect).collect();
+    assert_eq!(
+        border,
+        [Rect::new(20.0, 20.0, 200.0, 2.0), Rect::new(20.0, 114.0, 200.0, 6.0), Rect::new(20.0, 22.0, 8.0, 92.0), Rect::new(216.0, 22.0, 4.0, 92.0)],
+        "{:?}",
+        list.items
+    );
+    assert!(list.items.iter().all(|i| i.kind != ItemKind::Image));
+}
+
+#[test]
+fn a_border_shapes_radii_are_fitted_to_its_box() {
+    if !fonts() {
+        return;
+    }
+    // 150 and 10 on a side of 120: CSS scales every radius by 120 / 160 (Backgrounds 3 §5.5).
+    let page = "<!doctype html><style>body{margin:0}div{position:absolute;left:20px;top:20px;width:200px;height:120px;box-sizing:border-box;\
+border-style:solid;border-color:#123456;border-width:4px 6px;border-radius:150px 10px 10px 10px}</style><div></div>";
+    let list = draw_with("fitted-border", page, &mut ShapesHost);
+    let shapes: Vec<Shape> = list.items.iter().filter(|i| i.kind == ItemKind::Shape).map(|i| list.shapes[i.texture as usize - 1]).collect();
+    assert_eq!(shapes.len(), 1, "{:?}", list.items);
+    assert_eq!((shapes[0].rx, shapes[0].ry), ([112.5, 7.5, 7.5, 7.5], [112.5, 7.5, 7.5, 7.5]));
+    assert_eq!(shapes[0].widths, [4.0, 6.0, 4.0, 6.0]);
+}
+
+#[test]
+fn an_iframe_spends_half_of_its_pages_masks_at_most() {
+    if !fonts() {
+        return;
+    }
+    // A frame of a hundred rounded boxes that clip what reaches their corners (each a mask), then the page's own such box
+    // drawn after it (positioned): the frame is lent half the masks left, the page's box keeps one (the verification's
+    // weak point: a frame could spend all of its page's).
+    let cards: String = (0..100).map(|_| "<div><p></p></div>").collect();
+    let page = format!(
+        "<!doctype html><html><body style=\"margin: 0\"><iframe style=\"width: 300px; height: 200px; border: 0\" srcdoc=\"<style>body{{margin:0}}div{{display:inline-block;width:20px;height:20px;border-radius:6px;overflow:hidden}}p{{margin:0;width:20px;height:20px;background:#0a0}}</style>{cards}\"></iframe>\
+<div style=\"position: absolute; left: 400px; top: 20px; width: 100px; height: 60px; border-radius: 12px; overflow: hidden\"><p style=\"margin: 0; width: 100px; height: 60px; background: #a00\"></p></div></body></html>"
+    );
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-corners-iframe-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), &page).unwrap();
+    let mut view: View = lilyframe_host::open_site(&dir.to_string_lossy(), "index.html", 680.0, 230.0, None).unwrap().view;
+    let site = dir.to_string_lossy().into_owned();
+    view.frame_site = Some(lilyframe_host::frames::FrameSite { root: site.clone(), directory: site });
+    let mut list = DrawList::new();
+    let (mut most, mut page_masked) = (0, false);
+    for _ in 0..6 {
+        list.clear();
+        view.frame(&mut FakeHost, &mut list, Rect::new(0.0, 0.0, 680.0, 230.0), 1.0).expect("a frame");
+        let masks: Vec<usize> = list.items.iter().enumerate().filter(|(_, i)| i.kind == ItemKind::LayerMask).map(|(k, _)| k).collect();
+        // A mask's white rounded rectangle just before its LayerMask: the frame's cards (left of 300) or the page's box.
+        let frame_masks = masks.iter().filter(|&&k| list.items[k - 1].rect.x < 300.0).count();
+        most = most.max(frame_masks);
+        page_masked |= masks.iter().any(|&k| list.items[k - 1].rect == Rect::new(400.0, 20.0, 100.0, 60.0) && list.items[k - 1].rgba == 0xFFFF_FFFF);
+    }
+    assert_eq!(most, lilyframe_host::draw::MAX_ROUNDED_MASKS as usize / 2, "the frame drew its half");
+    assert!(page_masked, "the page's own rounded box still masked after the frame");
     let _ = std::fs::remove_dir_all(&dir);
 }
