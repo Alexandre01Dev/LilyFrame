@@ -1,0 +1,117 @@
+//! A table's anonymous objects as Edge 158 makes them (CSS 2.1 §17.2.1, Blink's LayoutTable): a text of white space alone
+//! directly in a table, a row group or a row makes no box unless it follows a text; in a table or a row group, what is
+//! no part of a table goes into the anonymous row open before it (a figure's image beside its `table-caption`). Each
+//! case was measured in Edge (the C# host's TableAnonymousObjectsTests).
+use lilyframe_compiler::compiler::{compile, CompileOptions, CompiledPage};
+use lilyframe_compiler::node::NodeId;
+
+fn compiled(html: &str, width: f64) -> CompiledPage {
+    compile(html, CompileOptions { viewport_width: width, viewport_height: 800.0, states: true, best_effort: true, ..CompileOptions::default() })
+}
+
+fn page(body: &str) -> CompiledPage {
+    compiled(
+        &format!(
+            "<!DOCTYPE html><html><head><style>body {{ font: 32px Arial }} .r {{ display: table-row }} .p {{ white-space: pre }} \
+             .c {{ display: table-cell }} .t {{ display: table }} .g {{ display: table-row-group }} .cap {{ display: table-caption }}\
+             </style></head><body>{body}</body></html>"
+        ),
+        1000.0,
+    )
+}
+
+fn named(p: &CompiledPage, id: &str) -> NodeId {
+    p.tree.descendants_and_self(p.root.unwrap()).into_iter().find(|&n| p.tree[n].name.as_deref() == Some(id)).unwrap_or_else(|| panic!("no #{id}"))
+}
+
+/// A node's children, each as its text in quotes, or its name (an anonymous row with its own children in brackets).
+fn kids(p: &CompiledPage, n: NodeId) -> String {
+    p.tree[n]
+        .children
+        .iter()
+        .map(|&c| {
+            let node = &p.tree[c];
+            match (&node.text, node.name.as_deref()) {
+                (Some(t), _) => format!("{t:?}"),
+                (None, Some("#anonymous-row")) => format!("row[{}]", kids(p, c)),
+                (None, Some(name)) => name.to_string(),
+                (None, None) => "?".to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[test]
+fn white_space_alone_in_a_row_goes_unless_a_text_is_before_it() {
+    // CSS2 table-anonymous-objects-201: the first space follows a cell, the second "bc"; white-space: pre keeps neither
+    // of them for that (Edge: 78.3 wide, "a", "bc ", "d").
+    let p = page(r#"<span id="t" class="r p"><span id="a" class="c">a</span> <!-- -->bc<!-- --> <span id="d" class="c">d</span></span>"#);
+    assert_eq!(kids(&p, named(&p, "t")), r#"a "bc" " " d"#);
+    // Hidden elements in between change nothing (Edge: the same as with comments, scripts or display: none spans).
+    let p = page(r#"<span id="t" class="r p"><span id="a" class="c">a</span> <script>x</script>bc<script>y</script> <span id="d" class="c">d</span></span>"#);
+    assert_eq!(kids(&p, named(&p, "t")), r#"a script "bc" script " " d"#);
+    // At a row's start, after an element of the line, after a block: gone; after a line break kept where breaks are.
+    let p = page(r#"<span id="t" class="r p"> <!-- -->bc<!-- --> </span>"#);
+    assert_eq!(kids(&p, named(&p, "t")), r#""bc ""#);
+    let p = page(r#"<span id="t" class="r p"><span id="a" class="c">a</span><b id="b">x</b> <span id="d" class="c">d</span></span>"#);
+    assert_eq!(kids(&p, named(&p, "t")), "a b d");
+    let p = page(r#"<span id="t" class="r p">x<br id="br"> <span id="d" class="c">d</span></span>"#);
+    assert_eq!(kids(&p, named(&p, "t")), r#""x" br " " d"#);
+    let p = page(r#"<span id="t" class="r">x<br id="br"> <span id="d" class="c">d</span></span>"#);
+    assert_eq!(kids(&p, named(&p, "t")), r#""x" br d"#);
+    // Floats, absolutes and hidden boxes are passed over; display: contents gives its last box.
+    let p = page(r#"<span id="t" class="r p">x<span id="f" style="float: left">f</span> <span id="d" class="c">d</span></span>"#);
+    assert_eq!(kids(&p, named(&p, "t")), r#""x" f " " d"#);
+    let p = page(r#"<span id="t" class="r p">x<span id="k" style="display: contents">y</span> <span id="d" class="c">d</span></span>"#);
+    assert_eq!(kids(&p, named(&p, "t")), r#""x" k " " d"#);
+    // A tab is white space, a no-break space is not.
+    let p = page("<span id=\"t\" class=\"r p\"><span id=\"a\" class=\"c\">a</span>\t<span id=\"d\" class=\"c\">d</span></span>");
+    assert_eq!(kids(&p, named(&p, "t")), "a d");
+    let p = page("<span id=\"t\" class=\"r p\"><span id=\"a\" class=\"c\">a</span>\u{a0}<span id=\"d\" class=\"c\">d</span></span>");
+    assert_eq!(kids(&p, named(&p, "t")), r#"a "\u{a0}" d"#);
+}
+
+#[test]
+fn what_is_no_part_of_a_table_goes_into_the_anonymous_row_open_before_it() {
+    // A figure's image beside its caption (Wikipedia's thumbnails): one anonymous row around the link, the caption apart.
+    let p = page(r#"<figure id="f" class="t"><a id="l" href="x" style="display: block">i</a><figcaption id="cap" class="cap">c</figcaption></figure>"#);
+    assert_eq!(kids(&p, named(&p, "f")), "row[l] cap");
+    // Cells and what is between them share the open row; a row ends it, a caption too (Edge: e alone, then "y" and f).
+    let p = page(r#"<span id="t" class="t"><span id="a" class="c">a</span>x<span id="d" class="c">d</span><span id="e" class="r"><span class="c">e</span></span>y<span id="f" class="c">f</span></span>"#);
+    assert_eq!(kids(&p, named(&p, "t")), r#"row[a "x" d] e row["y" f]"#);
+    let p = page(r#"<span id="t" class="t p"><span id="a" class="c">a</span> <span id="cap" class="cap">cap</span> <span id="d" class="c">d</span></span>"#);
+    assert_eq!(kids(&p, named(&p, "t")), "row[a] cap row[d]");
+    // In a row group the same way.
+    let p = page(r#"<span id="g" class="g"><span id="a" class="c">a</span>x<span id="d" class="c">d</span><span id="e" class="r"><span class="c">e</span></span>y</span>"#);
+    assert_eq!(kids(&p, named(&p, "g")), r#"row[a "x" d] e row["y"]"#);
+    // Floats and blocks are content; a block after a row opens a new row.
+    let p = page(r#"<span id="t" class="t"><span id="a" class="c">a</span><span id="fl" style="float: left">f</span><span id="d" class="c">d</span></span>"#);
+    assert_eq!(kids(&p, named(&p, "t")), "row[a fl d]");
+    let p = page(r#"<span id="t" class="t"><span id="e" class="r"><span class="c">a</span></span><span id="b" style="display: block">blk</span></span>"#);
+    assert_eq!(kids(&p, named(&p, "t")), "e row[b]");
+}
+
+#[test]
+fn hidden_and_absolute_boxes_open_no_row_and_a_table_of_content_alone_keeps_it() {
+    let p = page(r#"<span id="t" class="t" style="position: relative"><span id="ab" style="position: absolute">f</span><span id="a" class="c">a</span><span id="h" class="c" style="display: none">h</span><span id="d" class="c">d</span><span id="z" style="display: none"></span></span>"#);
+    assert_eq!(kids(&p, named(&p, "t")), "ab row[a h d] z");
+    // No part of a table at all: the core gives the content one anonymous cell.
+    let p = page(r#"<div id="t" class="t"><p id="x">x</p>y</div>"#);
+    assert_eq!(kids(&p, named(&p, "t")), r#"x "y""#);
+}
+
+#[test]
+fn a_width_that_makes_a_cell_of_content_beside_a_caption_restyles_as_compiled_there() {
+    // Under 600 px the link turns into a cell: restructuring, the tree is the one compiled at each width.
+    const PAGE: &str = r##"<!DOCTYPE html><html><head><style>
+      body { margin: 0; font: 16px sans-serif } figure { display: table } figcaption { display: table-caption; caption-side: bottom }
+      @media (max-width: 599px) { figure > a { display: table-cell } }
+    </style></head><body><figure id="f"><a id="l" href="x">image</a> <span id="s">side</span><figcaption>cap</figcaption></figure></body></html>"##;
+    let mut p = compiled(PAGE, 1000.0);
+    p.set_restructures(true);
+    for width in [500.0, 1000.0, 500.0] {
+        p.resize(width, 800.0);
+        assert_eq!(kids(&p, named(&p, "f")), kids(&compiled(PAGE, width), named(&compiled(PAGE, width), "f")), "at {width}");
+    }
+}

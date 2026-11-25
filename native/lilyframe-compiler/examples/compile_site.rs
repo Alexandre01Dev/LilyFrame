@@ -173,8 +173,14 @@ fn main() {
         i += 1;
     }
     let site = site.expect("a site folder");
+    let options = desktop_options(width, height);
+    // Without the engine, no character a face lacks is drawn from a fallback font: every text the C# splits into runs
+    // (fx-media-queries' " ▾", in Cambria Math as in Edge) is one text here, and the records differ for that alone.
+    if options.font_fallback.is_none() && oracle.is_some() {
+        eprintln!("warning: no per-character font fallback (set FROG_ENGINE to an Engine.dll, LilyFrameDesktop's): texts the C# splits into runs differ");
+    }
     let clock = Instant::now();
-    let mut compiled = compile_site(&site, &page, desktop_options(width, height)).expect("the page");
+    let mut compiled = compile_site(&site, &page, options).expect("the page");
     let elapsed = clock.elapsed();
     if like_csharp {
         for node in &mut compiled.tree.nodes {

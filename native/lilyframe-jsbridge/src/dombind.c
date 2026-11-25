@@ -64,6 +64,11 @@ void lfdom_set_state(DomWorld *w, uint32_t id, uint32_t bits, uint32_t on);
 void lfdom_set_html_document(DomWorld *w, uint32_t doc, uint32_t html);
 void lfdom_set_shadow(DomWorld *w, uint32_t host, uint32_t root);
 const uint32_t *lfdom_elements(DomWorld *w, uint32_t root, uint32_t how, const char *arg, size_t n, size_t *length);
+/* Web Crypto (src/crypto/mod.rs): a call for its world, its outputs, their wiping once copied. */
+uint32_t lfcrypto_call(void *owner, const uint8_t *const *args, const size_t *lengths, size_t count, size_t *outputs);
+const uint8_t *lfcrypto_output(size_t index, size_t *length);
+void lfcrypto_done(void);
+uint32_t lfcrypto_fill(uint8_t *bytes, size_t length);
 
 #define W lilyjs_dom_of(ctx)
 #define FN(name) static JSValue js_##name(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
@@ -459,6 +464,185 @@ FN(set_state) { (void)this_val; lfdom_set_state(W, u(ctx, argc, argv, 0), u(ctx,
 FN(set_html_document) { (void)this_val; lfdom_set_html_document(W, u(ctx, argc, argv, 0), argc > 1 && JS_ToBool(ctx, argv[1])); return JS_UNDEFINED; }
 FN(set_shadow) { (void)this_val; lfdom_set_shadow(W, u(ctx, argc, argv, 0), u(ctx, argc, argv, 1)); return JS_UNDEFINED; }
 
+/*
+ * __dom.crypto(op, ...args): Web Crypto's native side for the world (its keys are the world's). An argument is a
+ * string (its UTF-8) or a typed array (its bytes, read in place from its internal slots); the result is an array of
+ * ArrayBuffers ("uuid": of one string), or the string "Name:message" of the DOMException to throw. The array is made
+ * with own properties (no setter of Array.prototype runs), and every output is copied before lfcrypto_done wipes
+ * them, so nothing of the page runs in between (no call can come back in meanwhile).
+ *
+ * "fill" (getRandomValues): the typed array's own memory filled by the system's CSPRNG: its type, offset and length as
+ * the surface read them with the intrinsic getters (taken at start-up), checked against its internal slots and its
+ * buffer as it is now; undefined, or "Name:message".
+ */
+static JSValue crypto_fill(JSContext *ctx, int argc, JSValueConst *argv)
+{
+    if (argc < 5 || !JS_IsString(argv[2]) || !JS_IsNumber(argv[3]) || !JS_IsNumber(argv[4]))
+        return JS_ThrowTypeError(ctx, "crypto: fill takes a typed array, its type, its offset and its length");
+    /* Its type first: the one the surface read with the intrinsic tag getter (checked below against the element size
+     * of the internal slots). */
+    static const struct { const char *name; size_t size; } types[] = {
+        {"Int8Array", 1}, {"Uint8Array", 1}, {"Uint8ClampedArray", 1}, {"Int16Array", 2}, {"Uint16Array", 2},
+        {"Int32Array", 4}, {"Uint32Array", 4}, {"BigInt64Array", 8}, {"BigUint64Array", 8},
+    };
+    size_t want = 0;
+    str tag;
+    if (sarg(ctx, argc, argv, 2, &tag))
+        return JS_EXCEPTION;
+    for (size_t i = 0; i < sizeof types / sizeof types[0]; i++)
+        if (tag.p && tag.n == strlen(types[i].name) && memcmp(tag.p, types[i].name, tag.n) == 0)
+            want = types[i].size;
+    sfree(ctx, &tag);
+    /* Its byte offset and length as the intrinsic getters read them (a view that tracks a resizable buffer's length:
+     * its internal length is not kept up to date by either QuickJS when the buffer is resized). */
+    double offset_given = 0, length_given = 0;
+    if (JS_ToFloat64(ctx, &offset_given, argv[3]) || JS_ToFloat64(ctx, &length_given, argv[4]))
+        return JS_EXCEPTION;
+    if (want == 0)
+        return JS_NewString(ctx, "TypeMismatchError:The array is not an integer typed array.");
+    /* Nothing to fill (empty, or out of bounds after a shrink, which QuickJS-ng's JS_GetTypedArrayBuffer refuses): as a
+     * browser, no error. */
+    if (length_given == 0)
+        return JS_UNDEFINED;
+    size_t offset = 0, internal_length = 0, per = 0, size = 0;
+    JSValue buffer = JS_GetTypedArrayBuffer(ctx, argv[1], &offset, &internal_length, &per);
+    if (JS_IsException(buffer))
+        return JS_EXCEPTION;
+    uint8_t *p = JS_GetArrayBuffer(ctx, &size, buffer);
+    JS_FreeValue(ctx, buffer);
+    if (p == NULL && JS_HasException(ctx))
+        return JS_EXCEPTION; /* detached: its TypeError */
+#ifndef LILYJS_BELLARD
+    int type = JS_GetTypedArrayType(argv[1]);
+    if (type < 0 || type == JS_TYPED_ARRAY_FLOAT16 || type == JS_TYPED_ARRAY_FLOAT32 || type == JS_TYPED_ARRAY_FLOAT64)
+        return JS_NewString(ctx, "TypeMismatchError:The array is not an integer typed array.");
+#endif
+    if (want == 0 || want != per)
+        return JS_NewString(ctx, "TypeMismatchError:The array is not an integer typed array.");
+    if (!(length_given >= 0) || !(offset_given >= 0) || length_given > (double)SIZE_MAX || offset_given > (double)SIZE_MAX)
+        return JS_NewString(ctx, "OperationError:The array's length is not its buffer's.");
+    size_t length = (size_t)length_given;
+    if ((double)length != length_given)
+        return JS_NewString(ctx, "OperationError:The array's length is not its buffer's.");
+    /* The given offset is the internal slot's, the length a whole number of elements within the buffer as it is now;
+     * the quota then applies to that length. */
+    if ((double)offset != offset_given || p == NULL || length % per != 0 || offset > size || length > size - offset)
+        return JS_NewString(ctx, "OperationError:The array's length is not its buffer's.");
+    if (lfcrypto_fill(p + offset, length) == 0)
+        return JS_UNDEFINED;
+    size_t n = 0;
+    const uint8_t *message = lfcrypto_output(0, &n);
+    JSValue failed = JS_NewStringLen(ctx, (const char *)message, n);
+    lfcrypto_done();
+    return failed;
+}
+
+FN(crypto)
+{
+    (void)this_val;
+    enum { MAX_ARGS = 8, MAX_OUTPUTS = 8 };
+    const uint8_t *ptrs[MAX_ARGS];
+    size_t lengths[MAX_ARGS];
+    const char *strings[MAX_ARGS];
+    int n = argc < MAX_ARGS ? argc : MAX_ARGS;
+    int i;
+    if (argc >= 1 && JS_IsString(argv[0])) {
+        size_t opn = 0;
+        const char *op = JS_ToCStringLen(ctx, &opn, argv[0]);
+        if (op == NULL)
+            return JS_EXCEPTION;
+        int fill = opn == 4 && memcmp(op, "fill", 4) == 0;
+        JS_FreeCString(ctx, op);
+        if (fill)
+            return crypto_fill(ctx, argc, argv);
+    }
+    for (i = 0; i < n; i++) {
+        ptrs[i] = NULL;
+        lengths[i] = 0;
+        strings[i] = NULL;
+    }
+    for (i = 0; i < n; i++) {
+        JSValueConst v = argv[i];
+        if (JS_IsUndefined(v) || JS_IsNull(v))
+            continue;
+        if (JS_IsObject(v)) {
+            size_t offset = 0, length = 0, per = 0, size = 0;
+            JSValue buffer = JS_GetTypedArrayBuffer(ctx, v, &offset, &length, &per);
+            if (JS_IsException(buffer))
+                goto fail;
+            uint8_t *p = JS_GetArrayBuffer(ctx, &size, buffer);
+            JS_FreeValue(ctx, buffer);
+            if (p == NULL || offset > size || length > size - offset) {
+                /* detached: no bytes (a pending exception is dropped) */
+                JS_FreeValue(ctx, JS_GetException(ctx));
+                continue;
+            }
+            ptrs[i] = p + offset;
+            lengths[i] = length;
+        } else if (JS_IsString(v) || JS_IsNumber(v) || JS_IsBool(v)) {
+            /* (a primitive: converting it runs nothing of the page) */
+            strings[i] = JS_ToCStringLen(ctx, &lengths[i], v);
+            if (strings[i] == NULL)
+                goto fail;
+            ptrs[i] = (const uint8_t *)strings[i];
+        } else {
+            JS_ThrowTypeError(ctx, "crypto: an argument is neither a string nor a typed array");
+            goto fail;
+        }
+    }
+    int uuid = n >= 1 && lengths[0] == 4 && strings[0] && memcmp(strings[0], "uuid", 4) == 0;
+    size_t outputs = 0;
+    uint32_t status = lfcrypto_call(JS_GetContextOpaque(ctx), ptrs, lengths, (size_t)n, &outputs);
+    for (i = 0; i < n; i++)
+        if (strings[i])
+            JS_FreeCString(ctx, strings[i]);
+    if (status != 0) {
+        size_t length = 0;
+        const uint8_t *p = lfcrypto_output(0, &length);
+        JSValue failed = JS_NewStringLen(ctx, (const char *)p, length);
+        lfcrypto_done();
+        return failed;
+    }
+    /* Every output copied first, then the outputs wiped: nothing of the page has run yet. */
+    JSValue values[MAX_OUTPUTS];
+    size_t made = 0;
+    int ok = outputs <= MAX_OUTPUTS;
+    for (size_t k = 0; ok && k < outputs; k++) {
+        size_t length = 0;
+        const uint8_t *p = lfcrypto_output(k, &length);
+        values[k] = uuid ? JS_NewStringLen(ctx, (const char *)p, length) : JS_NewArrayBufferCopy(ctx, p, length);
+        if (JS_IsException(values[k]))
+            ok = 0;
+        else
+            made++;
+    }
+    lfcrypto_done();
+    JSValue result = ok ? JS_NewArray(ctx) : JS_EXCEPTION;
+    if (JS_IsException(result))
+        ok = 0;
+    for (size_t k = 0; k < made; k++) {
+        if (ok) {
+            /* (an own property: JS_DefinePropertyValueUint32 takes the value, even when it fails) */
+            if (JS_DefinePropertyValueUint32(ctx, result, (uint32_t)k, values[k], JS_PROP_C_W_E) < 0)
+                ok = 0;
+        } else {
+            JS_FreeValue(ctx, values[k]);
+        }
+    }
+    if (!ok) {
+        JS_FreeValue(ctx, result);
+        if (outputs > MAX_OUTPUTS)
+            return JS_NewString(ctx, "OperationError:Too many outputs.");
+        return JS_EXCEPTION;
+    }
+    return result;
+fail:
+    for (i = 0; i < n; i++)
+        if (strings[i])
+            JS_FreeCString(ctx, strings[i]);
+    return JS_EXCEPTION;
+}
+
 static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("query", 3, js_query),
     JS_CFUNC_DEF("matches", 2, js_matches),
@@ -518,6 +702,7 @@ static const JSCFunctionListEntry dom_functions[] = {
     JS_CFUNC_DEF("takeRecords", 0, js_take_records),
     JS_CFUNC_DEF("version", 0, js_version),
     JS_CFUNC_DEF("elements", 3, js_elements),
+    JS_CFUNC_DEF("crypto", 1, js_crypto),
 };
 
 /* Puts __dom on the global object (the DOM's script takes it and deletes it). */

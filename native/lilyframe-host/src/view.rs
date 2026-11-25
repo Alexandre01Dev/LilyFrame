@@ -320,6 +320,8 @@ pub struct View {
     pub box_geometry: Vec<(usize, Geometry, Geometry, Rect)>,
     /// The clip-path coverage textures made, the oldest first (the last 48 kept).
     clip_textures: std::collections::VecDeque<String>,
+    /// The box-shadow textures asked of the host, by what they hold (found again without a string).
+    shadow_textures: crate::shadow::Cache,
     /// The right end of each line of the blocks that ellipsize (text-overflow), by block and baseline: their text runs'
     /// furthest right edge in this frame's commands.
     ellipsis_lines: HashMap<(usize, u32), f32>,
@@ -373,6 +375,10 @@ pub struct View {
     pub frame_site: Option<crate::frames::FrameSite>,
     /// What runs the scripts of the page's iframes (a JS world each): set by the host; None, they do not run.
     pub worlds: Option<crate::frames::Worlds>,
+    /// The MathML assembly glyphs the page and its frames share (security audit R1), and this page's key in it (0: its
+    /// page was not compiled here).
+    pub math_budget: std::rc::Rc<lilyframe_compiler::compiler::MathBudget>,
+    pub math_budget_key: u64,
     /// The page's iframes showing a page of ours, by node, once drawn or loaded; the nodes of those it has (found once).
     pub(crate) iframes: HashMap<usize, crate::frames::Frame>,
     pub(crate) iframe_nodes: Option<Vec<usize>>,
@@ -696,6 +702,7 @@ impl View {
             scrollports: HashMap::new(),
             box_geometry: Vec::new(),
             clip_textures: std::collections::VecDeque::new(),
+            shadow_textures: crate::shadow::Cache::default(),
             ellipsis_lines: HashMap::new(),
             box_drag: None,
             keys_scroll_from: None,
@@ -728,6 +735,8 @@ impl View {
             sticky_offsets: HashMap::new(),
             frame_site: None,
             worlds: None,
+            math_budget: lilyframe_compiler::compiler::MathBudget::new(),
+            math_budget_key: 0,
             iframes: HashMap::new(),
             iframe_nodes: None,
             pointer_frame: None,
@@ -2136,7 +2145,12 @@ impl View {
                 }
                 continue;
             }
-            let seen = if sideways != 0.0 && !fixed_here { Rect::new(rect.x - sideways, rect.y, rect.w, rect.h) } else { rect };
+            let mut seen = if sideways != 0.0 && !fixed_here { Rect::new(rect.x - sideways, rect.y, rect.w, rect.h) } else { rect };
+            // A box with shadows can show from further away (256 px, as the C# host's InView).
+            if c.kind == core::PAINT_FILL && owner.is_some_and(|n| self.page.nodes[n].shadows.is_some()) {
+                const SHADOW_REACH: f32 = 256.0 - CULL_MARGIN;
+                seen = Rect::new(seen.x - SHADOW_REACH, seen.y - SHADOW_REACH, seen.w + 2.0 * SHADOW_REACH, seen.h + 2.0 * SHADOW_REACH);
+            }
             match c.kind {
                 // Inside a transformation the rectangles are not where they are drawn: all of them are drawn.
                 core::PAINT_FILL | core::PAINT_BORDER | core::PAINT_TEXT if matrices == 0 && !shown(&seen) => {}
@@ -2394,6 +2408,15 @@ impl View {
         commands: &[core::PaintCommand],
     ) {
         let (top, bottom) = self.corners(c, owner, rect);
+        // Its outer shadows, under its background (box-shadow; the C# host's LilyShadowPainter.Paint), left out of the box
+        // when its background colour is not opaque, as Blink decides it (by the colour alone: a white menu whose
+        // background stops at its padding keeps the shadow under its translucent border, as Edge 158 shows it).
+        if let Some(n) = owner
+            && let Some(shadows) = self.page.nodes[n].shadows.as_deref()
+        {
+            let covered = c.rgba != FILL_MARKER && self.doc.fill_rgba(c) & 0xFF == 0xFF;
+            crate::shadow::paint_outer(&mut self.shadow_textures, host, list, rect, top, shadows, 0x0000_00FF, scale, !covered);
+        }
         let mut fill = if owner == Some(self.page.root()) && top == 0.0 && bottom == 0.0 {
             Rect::new(rect.x - 1.0, rect.y - 1.0, rect.w + 2.0, rect.h + 2.0)
         } else {
@@ -2459,6 +2482,21 @@ impl View {
         }
         if text_clip.is_some() || masked.is_some() {
             list.pop_layer();
+        }
+        // Its inset shadows, over its background and images, inside its padding box (its corners the outer radius less
+        // its widest top or left border, as the C# host rounds them).
+        if let Some(n) = owner
+            && let Some(shadows) = self.page.nodes[n].shadows.as_deref()
+            && shadows.iter().any(|s| s.inset)
+        {
+            let [left, border_top, right, border_bottom] = self.page.nodes[n].style.border();
+            let padding = Rect::new(
+                rect.x + left as f32,
+                rect.y + border_top as f32,
+                rect.w - (left + right) as f32,
+                rect.h - (border_top + border_bottom) as f32,
+            );
+            crate::shadow::paint_inset(&mut self.shadow_textures, host, list, padding, (top - left.max(border_top) as f32).max(0.0), shadows, scale);
         }
         // A canvas: what its page's scripts drew, in its content box (scaled to it, as a browser shows its bitmap).
         if let Some(n) = owner
