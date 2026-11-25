@@ -1081,6 +1081,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let manifest_folder = args.project.clone().or_else(|| args.site.clone()).or_else(|| {
         std::path::Path::new(bundle).parent().map(|p| p.to_string_lossy().into_owned()).filter(|p| !p.is_empty())
     });
+    // The scripts' storage (IndexedDB): the site's application data folder (the bridge makes it from the site's folder,
+    // as the C# host names it), each origin a folder in it; memory only for a capture. Set before any world (iframes'
+    // worlds are made later, with the same grants).
+    let app = args.site.clone().or_else(|| manifest_folder.clone());
+    js::set_capabilities(js::storage_capability(app.as_deref(), capture.is_some()));
     let modules = manifest_folder
         .map(|f| {
             lilyframe_host::project::load_project(

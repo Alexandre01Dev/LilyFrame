@@ -21,6 +21,25 @@ struct Api {
     load_bytecode: unsafe extern "C" fn(*mut c_void, *const u8, usize) -> i32,
     /// `lfjs_load_bytecode_file`, in bridges since the lazy function bodies (optional).
     load_bytecode_file: Option<unsafe extern "C" fn(*mut c_void, *const c_char) -> i32>,
+    /// `lfjs_set_capabilities`, in bridges since the capabilities (optional).
+    set_capabilities: Option<unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> i32>,
+}
+
+/// What every world is granted (the bridge's capabilities, JSON), set once before the first world.
+static CAPABILITIES: OnceLock<String> = OnceLock::new();
+
+/// Grants the scripts of every world made from now on what `text` says (`lfjs_set_capabilities`' JSON).
+pub fn set_capabilities(text: String) {
+    let _ = CAPABILITIES.set(text);
+}
+
+/// The application's storage (IndexedDB): its data folder, which the bridge makes from `app` (the project's or the
+/// site's folder, as the C# host gives it), or memory only for a capture (a test leaves the user's data alone).
+pub fn storage_capability(app: Option<&str>, memory_only: bool) -> String {
+    match app {
+        Some(app) if !memory_only => format!(r#"{{"storage":{{"app":{}}}}}"#, lilyframe_host::json::quote(app)),
+        _ => r#"{"storage":{"memory":true}}"#.to_string(),
+    }
 }
 
 static API: OnceLock<Option<Api>> = OnceLock::new();
@@ -168,6 +187,8 @@ fn load() -> Option<Api> {
             // optional: the bridges before the lazy function bodies do not have it
             load_bytecode_file: sym(b"lfjs_load_bytecode_file\0")
                 .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char) -> i32>(p)),
+            set_capabilities: sym(b"lfjs_set_capabilities\0")
+                .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> i32>(p)),
         };
         eprintln!("scripts: the JS bridge from {}", path.display());
         (((api.abi_version)()) == 1).then_some(api)
@@ -202,6 +223,8 @@ fn load() -> Option<Api> {
             load_bytecode: f!("lfjs_load_bytecode"),
             load_bytecode_file: sym(b"lfjs_load_bytecode_file\0")
                 .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char) -> i32>(p)),
+            set_capabilities: sym(b"lfjs_set_capabilities\0")
+                .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> i32>(p)),
         };
         eprintln!("scripts: the JS bridge from {}", path.display());
         (((api.abi_version)()) == 1).then_some(api)
@@ -262,6 +285,14 @@ impl JsBridge {
             return None;
         }
         unsafe { (api.set_budget)(js, 5000) };
+        // What the host grants beyond the DOM (the storage), before the page loads.
+        if let (Some(set), Some(text)) = (api.set_capabilities, CAPABILITIES.get()) {
+            // SAFETY: a live world; the text lives through the call.
+            let status = unsafe { set(js, text.as_ptr().cast(), text.len()) };
+            if status != 0 {
+                eprintln!("scripts: the bridge refused the capabilities ({status})");
+            }
+        }
         Some(JsBridge { js })
     }
 
