@@ -128,7 +128,7 @@ fn tables_are_checked_for_their_size_their_reserved_room_and_their_numbers() {
         short.size = 16;
         assert_eq!(lfh_view_frame(view, &short, 0.0, 0.0, 400.0, 300.0, 1.0, &mut items, &mut clips), LFH_INVALID_ARGUMENT);
         let mut reserved = LfhHost::new();
-        reserved.reserved[7] = 1 as *mut c_void;
+        reserved.reserved[LFH_HOST_RESERVED - 1] = 1 as *mut c_void;
         assert_eq!(lfh_view_frame(view, &reserved, 0.0, 0.0, 400.0, 300.0, 1.0, &mut items, &mut clips), LFH_INVALID_ARGUMENT);
         let host = LfhHost::new();
         assert_eq!(lfh_view_frame(view, &host, f32::NAN, 0.0, 400.0, 300.0, 1.0, &mut items, &mut clips), LFH_INVALID_ARGUMENT);
