@@ -199,6 +199,9 @@ typedef struct lfh_engine {
 /* lfh_site_options.flags */
 #define LFH_SITE_APP 1u           /* shown as an installed app: its manifest's display mode; with a Window Controls
                                      Overlay, compiled for the title bar area the window's buttons leave (part 2) */
+#define LFH_SITE_OVERLAY 2u       /* with LFH_SITE_APP: the host gives the window a title bar the page draws (it takes
+                                     the decorations away and hit-tests lfh_view_title_regions); without, an app asking
+                                     for the overlay is shown standalone, the system's title bar kept */
 
 /* ABI 3: a site's page to open. Strings NUL-terminated UTF-8. */
 typedef struct lfh_site_options {

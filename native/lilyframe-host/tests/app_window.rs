@@ -61,7 +61,7 @@ fn site(manifest: &str) -> (std::path::PathBuf, String) {
 #[test]
 fn an_app_with_a_window_controls_overlay_draws_its_title_bar_beside_the_buttons() {
     let (dir, folder) = site(r##"{"name":"App","display":"standalone","display_override":["window-controls-overlay"],"theme_color":"#ffffff"}"##);
-    let mut opened = lilyframe_host::open_app(&folder, "index.html", 800.0, 600.0, Some(ViewOptions::default())).unwrap();
+    let mut opened = lilyframe_host::open_app(&folder, "index.html", 800.0, 600.0, Some(ViewOptions::default()), true).unwrap();
     let view = &mut opened.view;
     let app = view.app_window.clone().expect("an app window");
     let controls = app.controls.expect("the overlay");
@@ -87,7 +87,7 @@ fn an_app_with_a_window_controls_overlay_draws_its_title_bar_beside_the_buttons(
 #[test]
 fn an_app_without_the_overlay_keeps_its_fallbacks_and_has_no_title_bar_regions() {
     let (dir, folder) = site(r#"{"name":"App","display":"standalone"}"#);
-    let mut opened = lilyframe_host::open_app(&folder, "index.html", 800.0, 600.0, Some(ViewOptions::default())).unwrap();
+    let mut opened = lilyframe_host::open_app(&folder, "index.html", 800.0, 600.0, Some(ViewOptions::default()), true).unwrap();
     let view = &mut opened.view;
     let app = view.app_window.clone().expect("an app window");
     assert_eq!((app.display_mode(), app.controls), ("standalone", None));
@@ -148,7 +148,7 @@ fn a_page_cannot_cover_the_windows_buttons() {
     )
     .unwrap();
     let folder = dir.to_string_lossy().into_owned();
-    let mut opened = lilyframe_host::open_app(&folder, "index.html", 800.0, 600.0, Some(ViewOptions::default())).unwrap();
+    let mut opened = lilyframe_host::open_app(&folder, "index.html", 800.0, 600.0, Some(ViewOptions::default()), true).unwrap();
     let view = &mut opened.view;
     let app = view.app_window.clone().expect("an app window");
     let list = draw(view);
@@ -171,7 +171,7 @@ fn a_page_with_too_many_regions_keeps_the_windows_buttons() {
     let boxes: String = (0..1000).map(|i| format!("<div style=\"position: absolute; left: {}px; top: 0; width: 1px; height: 10px; app-region: {}\"></div>", i % 600, if i % 2 == 0 { "drag" } else { "no-drag" })).collect();
     std::fs::write(dir.join("index.html"), format!("<!doctype html><html><head><link rel=\"manifest\" href=\"app.webmanifest\"></head><body style=\"margin: 0\">{boxes}</body></html>")).unwrap();
     let folder = dir.to_string_lossy().into_owned();
-    let mut opened = lilyframe_host::open_app(&folder, "index.html", 800.0, 600.0, Some(ViewOptions::default())).unwrap();
+    let mut opened = lilyframe_host::open_app(&folder, "index.html", 800.0, 600.0, Some(ViewOptions::default()), true).unwrap();
     let view = &mut opened.view;
     draw(view);
     assert_eq!(view.app_regions().len(), 1000);
@@ -179,5 +179,20 @@ fn a_page_with_too_many_regions_keeps_the_windows_buttons() {
     let regions = app.title_regions(view);
     assert_eq!(regions.len(), lilyframe_host::app_window::MAX_TITLE_REGIONS + 3);
     assert_eq!(regions[regions.len() - 3..].iter().map(|r| r.kind).collect::<Vec<_>>(), [2, 3, 4]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A host that cannot have the system hit-test the page's title bar (no such engine, not on Windows) shows an app asking
+/// for the overlay as a standalone one: no title bar area for the page, no buttons drawn, the window keeping its own.
+#[test]
+fn without_a_hit_tested_title_bar_an_app_is_a_standalone_one() {
+    let (dir, folder) = site(r##"{"name":"App","display":"standalone","display_override":["window-controls-overlay"]}"##);
+    let mut opened = lilyframe_host::open_app(&folder, "index.html", 800.0, 600.0, Some(ViewOptions::default()), false).unwrap();
+    let view = &mut opened.view;
+    let app = view.app_window.clone().expect("an app window");
+    assert_eq!((app.display_mode(), app.controls), ("standalone", None));
+    draw(view);
+    assert_eq!(view.app_regions()[0].rect.h, 35.0);
+    assert!(app.title_regions(view).is_empty() && app.buttons(800.0).is_empty());
     std::fs::remove_dir_all(&dir).ok();
 }

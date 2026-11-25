@@ -208,7 +208,10 @@ pub struct LfhEngine {
 /// `lfh_site_options.flags`: the page shown as an installed app (its manifest's display mode; with a Window Controls
 /// Overlay, the page compiled for the title bar area the window's buttons leave).
 pub const LFH_SITE_APP: u32 = 1;
-const LFH_SITE_FLAGS: u32 = LFH_SITE_APP;
+/// With `LFH_SITE_APP`: the host gives the window a title bar the page draws (it takes its decorations away and
+/// hit-tests `lfh_view_title_regions`); without, an app asking for a Window Controls Overlay is shown standalone.
+pub const LFH_SITE_OVERLAY: u32 = 2;
+const LFH_SITE_FLAGS: u32 = LFH_SITE_APP | LFH_SITE_OVERLAY;
 
 /// ABI 3: a site's page to open (`lfh_site_options`, 88 bytes). Strings NUL-terminated UTF-8.
 #[repr(C)]
@@ -874,11 +877,11 @@ pub unsafe extern "C" fn lfh_view_open_site(abi: u32, options: *const LfhSiteOpt
             return LFH_CAPABILITIES_REFUSED;
         }
     };
-    let app = o.flags & LFH_SITE_APP != 0;
+    let (app, overlay) = (o.flags & LFH_SITE_APP != 0, o.flags & LFH_SITE_OVERLAY != 0);
     let (width, height) = (o.width as f64, o.height as f64);
     catch_unwind(AssertUnwindSafe(|| {
         let opened = if app {
-            crate::open_app(folder, page, width, height, None)
+            crate::open_app(folder, page, width, height, None, overlay)
         } else {
             crate::open_site(folder, page, width, height, None)
         };

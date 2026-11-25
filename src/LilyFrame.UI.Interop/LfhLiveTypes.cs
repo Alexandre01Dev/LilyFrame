@@ -53,6 +53,9 @@ public enum LfhSiteFlags : uint
     None = 0,
     /// <summary>Shown as an installed app: its manifest's display mode, a Window Controls Overlay's title bar area.</summary>
     App = 1,
+    /// <summary>With <see cref="App"/>: the host gives the window a title bar the page draws (it hit-tests the title
+    /// regions); without, an app asking for the overlay is shown standalone.</summary>
+    Overlay = 2,
 }
 
 /// <summary>A site's page to open (<c>lfh_site_options</c>, 88 bytes on 64-bit, host ABI 3).</summary>

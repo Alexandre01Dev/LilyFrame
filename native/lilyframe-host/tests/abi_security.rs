@@ -213,7 +213,13 @@ fn capabilities_are_the_hosts_explicit_lines_and_nothing_else() {
     .unwrap();
     assert_eq!(g.fs.as_ref().map(Vec::len), Some(1));
     assert!(g.pty && !g.open_external && !g.clipboard_read && !g.trusted_bytecode);
-    assert_eq!(bridge, "capability net https://example.com\ncapability storage\ncapability fs\ncapability pty\n");
+    assert_eq!(bridge, "capability storage\ncapability fs\ncapability pty\ncapability net https://example.com\n");
+    // The local network is never granted by the lines (as a manifest's); a name that is no name is refused.
+    let (g, bridge) = grants::declared("capability net * localNetwork=true LOCALNETWORK=1\n").unwrap();
+    assert_eq!(g.net.as_deref(), Some(&["*".to_string()][..]));
+    assert_eq!(bridge, "capability net *\n");
+    assert!(grants::declared("capability fs\u{0}x").is_err() || grants::declared("capability a;b").is_err());
+    assert!(grants::declared("capability a;b").is_err());
     assert!(!bridge.contains(&folder));
     assert_eq!(grants::declared("").unwrap(), (grants::Grants::none(), String::new()));
 

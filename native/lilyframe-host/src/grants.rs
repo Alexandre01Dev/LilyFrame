@@ -48,6 +48,10 @@ pub struct Grants {
     pub clipboard_write: bool,
     pub trusted_bytecode: bool,
     pub open_external: bool,
+    /// The JS bridge's `net` (its own network, caps.rs) as an approved manifest asks for it: its words (origins,
+    /// `key=value` members), `localNetwork` never among them (a manifest never grants the local network; FrogLight's
+    /// `--net` does). None: not asked.
+    pub net: Option<Vec<String>>,
 }
 
 impl Grants {
@@ -93,7 +97,8 @@ impl Grants {
 
     /// A manifest's requests (`capability <name> [<folder>…]` lines, as the JS bridge reads them; `fs`'s folders relative
     /// to the manifest's folder `base`, words in double quotes when they hold a space). What the user is asked to
-    /// approve; granted only once approved. Lines of other capabilities (`net`) are left to the bridge.
+    /// approve; granted only once approved. `net`'s words are kept for the bridge but `localNetwork` (the audit of the network, 2026-11-25: a
+    /// manifest in Downloads gave a page localhost and the local network). Other names are ignored.
     pub fn requested_by_manifest(text: &str, base: &Path) -> Result<Grants, String> {
         let mut g = Grants::default();
         for raw in text.split('\n') {
@@ -125,6 +130,11 @@ impl Grants {
                 CLIPBOARD_WRITE => g.clipboard_write = !off,
                 TRUSTED_BYTECODE => g.trusted_bytecode = !off,
                 OPEN_EXTERNAL => g.open_external = !off,
+                "net" => {
+                    g.net = (!off).then(|| {
+                        words[2..].iter().filter(|w| !w.split('=').next().unwrap_or("").eq_ignore_ascii_case("localNetwork")).cloned().collect()
+                    });
+                }
                 _ => {}
             }
         }
@@ -146,6 +156,9 @@ impl Grants {
         self.clipboard_write |= other.clipboard_write;
         self.trusted_bytecode |= other.trusted_bytecode;
         self.open_external |= other.open_external;
+        if other.net.is_some() {
+            self.net = other.net.clone();
+        }
     }
 
     /// The names granted.
@@ -169,7 +182,18 @@ impl Grants {
     /// The JS bridge's declaration of these (its `capability` lines, `lfjs_set_capabilities`): the bridge checks the same
     /// names natively and its DOM shows only what is granted. (`fs`'s folders stay the host's: it does the operations.)
     pub fn bridge_lines(&self) -> String {
-        self.names().iter().map(|n| format!("capability {n}\n")).collect()
+        let mut out: String = self.names().iter().map(|n| format!("capability {n}\n")).collect();
+        // The network as the approved manifest asked for it (its words, never `localNetwork`): rebuilt here, the
+        // manifest's own text never passed to the bridge.
+        if let Some(words) = &self.net {
+            let words: Vec<String> = words
+                .iter()
+                .map(|w| w.replace([' ', '\t', '\r', '\n', '#', ';'], ""))
+                .filter(|w| !w.is_empty() && w != "off" && !w.split('=').next().unwrap_or("").eq_ignore_ascii_case("localNetwork"))
+                .collect();
+            out.push_str(&if words.is_empty() { "capability net\n".to_string() } else { format!("capability net {}\n", words.join(" ")) });
+        }
+        out
     }
 
     /// What each capability lets the page do, in words, for the user to approve.
@@ -194,6 +218,9 @@ impl Grants {
         if self.open_external {
             out.push("open web and mail addresses in other applications without asking".into());
         }
+        if let Some(words) = &self.net {
+            out.push(format!("reach the network: {}", if words.is_empty() { "any site (not this computer's network)".to_string() } else { words.join(", ") }));
+        }
         out
     }
 }
@@ -209,11 +236,13 @@ pub const MAX_DECLARATION: usize = 1 << 20;
 /// - This host's capabilities (`NAMES`) are granted and checked here: `fs` needs its folders, each absolute and an
 ///   existing folder (never a share or a device path: a page must not reach the network through a file's name); the
 ///   others take no word.
-/// - The bridge's own (`net`, `storage`, the next ones) go to it as written.
+/// - `net` is kept in the grants as a manifest's is (its words, `localNetwork` never) and declared by `bridge_lines`.
+/// - The bridge's other ones (`storage`, the next ones) go to it rebuilt from their words, cleaned as `net`'s are.
 ///
-/// Returns the grants and the bridge's declaration: its own lines, then `bridge_lines` (the names this host granted,
-/// without `fs`'s folders, which stay the host's). Err names what is wrong: nothing is granted then. JSON is not taken
-/// here (the bridge's other form): one form, whose every line this host reads.
+/// Returns the grants and the bridge's declaration: the other capabilities' lines, then `bridge_lines` (the names this
+/// host granted, without `fs`'s folders, which stay the host's, and the network). The host's own text never reaches the
+/// bridge. Err names what is wrong: nothing is granted then. JSON is not taken here (the bridge's other form): one form,
+/// whose every line this host reads.
 pub fn declared(text: &str) -> Result<(Grants, String), String> {
     if text.len() > MAX_DECLARATION {
         return Err(format!("capabilities: {} bytes (at most {MAX_DECLARATION})", text.len()));
@@ -268,9 +297,20 @@ pub fn declared(text: &str) -> Result<(Grants, String), String> {
             CLIPBOARD_WRITE => g.clipboard_write = flag(&words[2..])?,
             TRUSTED_BYTECODE => g.trusted_bytecode = flag(&words[2..])?,
             OPEN_EXTERNAL => g.open_external = flag(&words[2..])?,
-            _ => {
-                bridge.push_str(line);
-                bridge.push('\n');
+            "net" => {
+                g.net = if off {
+                    None
+                } else {
+                    Some(words[2..].iter().filter(|w| !w.split('=').next().unwrap_or("").eq_ignore_ascii_case("localNetwork")).cloned().collect())
+                };
+            }
+            other => {
+                if !other.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                    return Err(format!("capabilities: '{other}' is no capability's name"));
+                }
+                let clean: Vec<String> =
+                    words[2..].iter().map(|w| w.replace([' ', '\t', '\r', '\n', '#', ';'], "")).filter(|w| !w.is_empty()).collect();
+                bridge.push_str(&format!("capability {other}{}{}\n", if clean.is_empty() { "" } else { " " }, clean.join(" ")));
             }
         }
     }
@@ -285,6 +325,9 @@ fn root(path: &Path) -> Result<PathBuf, String> {
         return Err(format!("fs: {text}: a share or a device path is not granted"));
     }
     let resolved = std::fs::canonicalize(path).map_err(|e| format!("fs: {text}: {e}"))?;
+    if crate::files::protected(&resolved) {
+        return Err(format!("fs: {text}: LilyFrame's own folder (its code cache, its decisions) is never granted"));
+    }
     if !resolved.is_dir() {
         return Err(format!("fs: {text} is not a folder"));
     }
@@ -363,5 +406,19 @@ mod tests {
         assert_eq!(g.fs.as_ref().unwrap()[0], std::fs::canonicalize(base.join("data dir")).unwrap());
         assert!(!g.pty);
         assert_eq!(g.names(), vec![FS]);
+        assert_eq!(g.bridge_lines(), "capability fs\ncapability net *\n");
+    }
+
+    /// The network audit's C1 (2026-11-25): a manifest asking for the local network gets the network it names, never the
+    /// local network; and what the bridge is declared is rebuilt, never the manifest's text.
+    #[test]
+    fn a_manifest_never_grants_the_local_network() {
+        let base = folder("localnet");
+        let g = Grants::requested_by_manifest("capability net * localNetwork=true LOCALNETWORK=1 idleTimeoutMs=5000\n# capability pty\n", &base).unwrap();
+        assert_eq!(g.net.as_deref(), Some(&["*".to_string(), "idleTimeoutMs=5000".to_string()][..]));
+        assert_eq!(g.bridge_lines(), "capability net * idleTimeoutMs=5000\n");
+        assert!(!g.pty, "a comment asks nothing");
+        let g = Grants::requested_by_manifest("capability net https://a.test\ncapability net off\n", &base).unwrap();
+        assert_eq!(g.net, None);
     }
 }

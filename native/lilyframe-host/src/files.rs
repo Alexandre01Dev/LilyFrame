@@ -48,20 +48,37 @@ pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
 /// The file `path` names when it is in the site `root`'s folder or below: its `..` taken as written (the site's own
 /// links trusted, as its author laid them out), compared without case; None for any other (another folder, a folder
 /// whose name only starts like the site's, another drive, a share, a device path). Windows' form, as `full_path`.
+/// (The compiler's one rule of confinement, `site::within_root`: by component, and once links and junctions are resolved.)
 pub fn inside_site(root: &str, path: &str) -> Option<String> {
+    inside_site_granted(root, path, &[])
+}
+
+/// As `inside_site`, a link or a junction of the site that leads out of it followed only into a folder the host granted
+/// (`fs`, the user's decision: a site laid out with junctions, as VsCompiled's `extensions`), never elsewhere.
+pub fn inside_site_granted(root: &str, path: &str, granted: &[PathBuf]) -> Option<String> {
     let path = path.trim();
     if path.starts_with("\\\\") || path.starts_with("//") || path.is_empty() {
         return None;
     }
     let full = lilyframe_compiler::site::full_path(path);
     let root = lilyframe_compiler::site::full_path(root);
-    let (f, r) = (full.to_lowercase(), root.trim_end_matches('\\').to_lowercase());
-    (f.len() > r.len() && f.starts_with(&r) && f.as_bytes()[r.len()] == b'\\').then_some(full)
+    let below = full.trim_end_matches('\\').len() > root.trim_end_matches('\\').len();
+    if !below || !lilyframe_compiler::site::lexically_within(&root, &full) {
+        return None;
+    }
+    let resolved_inside = lilyframe_compiler::site::within_root(&root, &full)
+        || (!granted.is_empty() && lilyframe_compiler::site::confine(granted, &full, true).is_ok_and(|p| !protected(&p)));
+    resolved_inside.then_some(full)
 }
 
 /// The site's file a page's address names (`file:///C:/site/x.json`, or a path), as `inside_site`: None for any
 /// address outside the site `root`.
 pub fn within_site(root: &str, address: &str) -> Option<String> {
+    within_site_granted(root, address, &[])
+}
+
+/// As `within_site`, its links followed into the granted folders only (`inside_site_granted`).
+pub fn within_site_granted(root: &str, address: &str, granted: &[PathBuf]) -> Option<String> {
     let rest = match address.trim().strip_prefix("file:") {
         // file:///C:/x and file:/C:/x are this machine's; file://server/share is a share.
         Some(rest) => rest.strip_prefix("//").map_or(Some(rest), |r| r.strip_prefix('/').map(|p| p))?.to_owned(),
@@ -71,7 +88,7 @@ pub fn within_site(root: &str, address: &str) -> Option<String> {
     let rest = rest.split(['?', '#']).next().unwrap_or("");
     let path = lilyframe_compiler::site::unescape(rest);
     let path = path.strip_prefix('/').filter(|p| p.as_bytes().get(1) == Some(&b':')).unwrap_or(&path);
-    inside_site(root, path)
+    inside_site_granted(root, path, granted)
 }
 
 pub fn path_of(text: &str) -> PathBuf {
@@ -166,120 +183,64 @@ fn readdir(path: &Path) -> String {
     }
 }
 
-/// What a page's path names inside the granted folders `roots`, or why not (`EACCES`). The path is read as the system
-/// would read it, then resolved:
-/// - refused before anything touches the file system: a share or a device path (`\\server\share`, `//server`,
-///   `\\?\`, `\\.\`: a `stat` alone would send the user's credentials to that server), a relative or drive-relative path,
-///   an alternate data stream (`a.txt:stream`), a NUL, a name Windows would trim (ending with a dot or a space);
-/// - `.` and `..` taken as the system takes them (by the path's text), then the deepest part that exists resolved
-///   (`canonicalize`: links, junctions and short names), the rest appended;
-/// - inside a root when its components start with the root's (compared without case on Windows), never by a prefix of
-///   text (`C:\site-other` is not in `C:\site`).
-///
-/// `follow`: the operation reads or writes through a link (stat, read, write, readdir, copy): the link's target must be
-/// inside too. An operation on the entry itself (delete, rename, mkdir) needs its folder inside. The path returned is
-/// the resolved one, to operate on.
+/// What a page's path (a `file:` URL or a path) names inside the granted folders `roots`, or why not (`EACCES`): the
+/// compiler's one rule of confinement (`site::confine`, shared with the site's own addresses): shares and device paths
+/// refused before any access, `..` taken as the system takes it, links, junctions and short names resolved, compared
+/// by component. `follow`: the operation reads or writes through a link (its target must be inside too).
+/// Never inside a folder that is LilyFrame's own (`protected_folders`), whatever was granted around it.
 pub fn in_scope(roots: &[PathBuf], text: &str, follow: bool) -> Result<PathBuf, &'static str> {
-    let raw = path_of(text);
-    let s = raw.to_string_lossy().replace('\\', "/");
-    if s.starts_with("//") || s.contains('\0') || roots.is_empty() {
+    let path = lilyframe_compiler::site::confine(roots, &path_of(text).to_string_lossy(), follow)?;
+    if protected(&path) {
         return Err("EACCES");
     }
-    let (prefix, rest) = if cfg!(windows) {
-        let b = s.as_bytes();
-        if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'/' {
-            return Err("EACCES");
-        }
-        (format!("{}:\\", (b[0] as char).to_ascii_uppercase()), &s[3..])
-    } else {
-        match s.strip_prefix('/') {
-            Some(r) => ("/".to_string(), r),
-            None => return Err("EACCES"),
-        }
-    };
-    let mut parts: Vec<&str> = Vec::new();
-    for part in rest.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            p => {
-                if cfg!(windows) && (p.contains(':') || p.ends_with('.') || p.ends_with(' ')) {
-                    return Err("EACCES");
-                }
-                parts.push(p);
-            }
-        }
-    }
-    let mut full = PathBuf::from(&prefix);
-    for p in &parts {
-        full.push(p);
-    }
-    // The deepest folder that exists, resolved; the names below it appended as written.
-    let resolve = |path: &Path| -> Option<PathBuf> {
-        let mut existing = path.to_path_buf();
-        let mut tail: Vec<std::ffi::OsString> = Vec::new();
-        loop {
-            if let Ok(c) = fs::canonicalize(&existing) {
-                let mut out = c;
-                for t in tail.iter().rev() {
-                    out.push(t);
-                }
-                return Some(out);
-            }
-            tail.push(existing.file_name()?.to_os_string());
-            existing = existing.parent()?.to_path_buf();
-        }
-    };
-    let inside = |p: &Path| roots.iter().any(|r| within(r, p) || same(r, p));
-    // The entry itself: its folder resolved, its own name kept (a link is the link, not what it names).
-    let entry = match (full.parent(), full.file_name()) {
-        (Some(parent), Some(name)) => {
-            let mut e = resolve(parent).ok_or("EACCES")?;
-            e.push(name);
-            e
-        }
-        // A drive's or the file system's root.
-        _ => resolve(&full).ok_or("EACCES")?,
-    };
-    // What it names once resolved (a link followed), when it exists.
-    let target = fs::canonicalize(&full).ok();
-    match target {
-        Some(t) if follow => {
-            if inside(&t) {
-                Ok(t)
-            } else {
-                Err("EACCES")
-            }
-        }
-        // The granted folder itself, named through what leads to it.
-        Some(t) if roots.iter().any(|r| same(r, &t)) => Ok(t),
-        // A link that names nothing (yet): written through, it could make a file anywhere.
-        None if follow && fs::symlink_metadata(&entry).is_ok() => Err("EACCES"),
-        _ if inside(&entry) => Ok(entry),
-        _ => Err("EACCES"),
-    }
+    Ok(path)
 }
 
-/// Whether `path` is below `root` (both resolved), component by component.
-fn within(root: &Path, path: &Path) -> bool {
-    let (r, p): (Vec<_>, Vec<_>) = (root.components().collect(), path.components().collect());
-    p.len() > r.len() && r.iter().zip(&p).all(|(a, b)| component_eq(a, b))
+/// The folders of LilyFrame's own on this computer, which no grant reaches (a grant of the user's whole folder
+/// included): the JS bridge's private folder (its code cache and the key that seals it, FrogLight's start-up snapshots:
+/// the bridge's `private_dir.rs`, `code_cache::dir`'s rule, `LFJS_CODE_CACHE` and `LILYFRAME_CACHE` in its place) and
+/// the user's decisions on what applications may do (`approvals.rs`). A page that could write there would run code of
+/// its own at the next start, or grant itself capabilities.
+pub fn protected_folders() -> Vec<PathBuf> {
+    let variable = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
+    let mut out = Vec::new();
+    match variable("LILYFRAME_CACHE") {
+        Some(root) => out.push(PathBuf::from(root)),
+        None => {
+            if let Some(local) = variable("LOCALAPPDATA") {
+                out.push(Path::new(&local).join("LilyFrame"));
+            }
+            if let Some(home) = variable("HOME") {
+                out.push(Path::new(&home).join(".cache").join("lilyframe"));
+                out.push(Path::new(&home).join(".local").join("share").join("lilyframe"));
+            }
+        }
+    }
+    if let Some(v) = variable("LFJS_CODE_CACHE").filter(|v| v != "0" && v != "1") {
+        out.push(PathBuf::from(v));
+    }
+    if let Some(p) = variable("LILYFRAME_APPROVALS")
+        && let Some(dir) = Path::new(&p).parent()
+    {
+        out.push(dir.to_path_buf());
+    }
+    if let Some(data) = variable("XDG_DATA_HOME") {
+        out.push(Path::new(&data).join("lilyframe"));
+    }
+    // As the system names them (links resolved), when they are there.
+    out.into_iter().map(|p| fs::canonicalize(&p).unwrap_or(p)).collect()
 }
 
+/// Whether a resolved path is in one of LilyFrame's own folders (or is one).
+pub fn protected(path: &Path) -> bool {
+    protected_folders().iter().any(|f| lilyframe_compiler::site::components_within(f, path))
+}
+
+/// Whether `path` is one of the granted folders itself.
 fn same(root: &Path, path: &Path) -> bool {
-    let (r, p): (Vec<_>, Vec<_>) = (root.components().collect(), path.components().collect());
-    p.len() == r.len() && r.iter().zip(&p).all(|(a, b)| component_eq(a, b))
+    lilyframe_compiler::site::components_within(root, path) && root.components().count() == path.components().count()
 }
 
-fn component_eq(a: &std::path::Component, b: &std::path::Component) -> bool {
-    if cfg!(windows) {
-        a.as_os_str().to_string_lossy().to_lowercase() == b.as_os_str().to_string_lossy().to_lowercase()
-    } else {
-        a == b
-    }
-}
 
 /// The answer of an operation refused for its path.
 fn refused(code: &str) -> String {
@@ -391,11 +352,20 @@ pub fn fetch(url: &str) -> Option<String> {
     if !url.starts_with("file:") {
         return None;
     }
-    let path = path_of(url);
-    if path.to_string_lossy().replace('\\', "/").starts_with("//") {
-        return Some("{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into());
+    Some(fetch_path(&path_of(url).to_string_lossy()))
+}
+
+/// A fetch's answer for the file at `path` (its status, its type, its body in base64): a regular file's only (a
+/// folder, a device or a pipe is not found), never a share's (a read of it would send the user's credentials).
+pub fn fetch_path(path: &str) -> String {
+    if path.replace('\\', "/").starts_with("//") {
+        return "{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into();
     }
-    Some(match fs::read(&path) {
+    let path = Path::new(path);
+    if !fs::metadata(path).is_ok_and(|m| m.is_file()) {
+        return "{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into();
+    }
+    match fs::read(path) {
         Ok(bytes) => {
             let kind = match path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
                 Some("json") => "application/json",
@@ -410,7 +380,7 @@ pub fn fetch(url: &str) -> Option<String> {
             format!("{{\"status\":200,\"statusText\":\"OK\",\"headers\":{{\"content-type\":\"{kind}\"}},\"body64\":\"{}\"}}", base64_encode(&bytes))
         }
         Err(_) => "{\"status\":404,\"statusText\":\"Not Found\",\"headers\":{}}".into(),
-    })
+    }
 }
 
 #[cfg(test)]
@@ -534,6 +504,12 @@ mod tests {
                 assert_eq!(op("fs.read", &s(&junction.join("secret.txt"))), "{\"e\":\"EACCES\"}");
                 assert_eq!(op("fs.readdir", &s(&junction)), "{\"e\":\"EACCES\"}");
                 assert_eq!(op("fs.write", &format!("[{},\"aGk=\",true,true]", crate::json::quote(&s(&junction.join("planted.txt"))))), "{\"e\":\"EACCES\"}");
+                // A page's own site with that junction: its files through it are not the site's, unless the user granted
+                // the folder it leads to (a site laid out with junctions, as VsCompiled's).
+                let through = url(&junction.join("secret.txt"));
+                assert_eq!(within_site(&s(&scope), &through), None);
+                assert!(within_site_granted(&s(&scope), &through, &[fs::canonicalize(&base).unwrap()]).is_some());
+                assert_eq!(within_site_granted(&s(&scope), &through, &roots), None, "a grant elsewhere does not open it");
                 assert_eq!(op("fs.delete", &format!("[{},true]", crate::json::quote(&s(&junction)))), "{}");
                 assert!(base.join("secret.txt").exists(), "the junction's target is left");
                 assert!(!base.join("planted.txt").exists());
@@ -543,5 +519,32 @@ mod tests {
         }
         assert_eq!(op("fs.delete", &format!("[{},false]", crate::json::quote(&new))), "{}");
         let _ = fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod protected_tests {
+    use super::*;
+
+    /// The code cache's folder (its key), the start-up snapshots and the user's decisions are never in a grant, even the
+    /// grant of a folder around them (a page that wrote there would run code of its own at the next start).
+    #[test]
+    fn lilyframes_own_folders_are_never_granted() {
+        let home = std::env::temp_dir().join(format!("lf-protected-{}", std::process::id()));
+        let cache = home.join("AppData").join("Local").join("LilyFrame");
+        fs::create_dir_all(cache.join("js")).unwrap();
+        fs::write(cache.join("js").join("key"), b"0123456789abcdef0123456789abcdef").unwrap();
+        fs::write(home.join("notes.txt"), b"mine").unwrap();
+        // SAFETY (edition 2024): only this test reads LILYFRAME_CACHE.
+        unsafe { std::env::set_var("LILYFRAME_CACHE", &cache) };
+        let roots = vec![fs::canonicalize(&home).unwrap()];
+        let s = |p: &Path| p.to_string_lossy().into_owned();
+        assert!(operate(&roots, "fs.read", &s(&home.join("notes.txt"))).unwrap().contains("\"b\""));
+        assert_eq!(operate(&roots, "fs.read", &s(&cache.join("js").join("key"))).unwrap(), "{\"e\":\"EACCES\"}");
+        assert_eq!(operate(&roots, "fs.write", &format!("[{},\"aGk=\",true,true]", crate::json::quote(&s(&cache.join("js").join("planted"))))).unwrap(), "{\"e\":\"EACCES\"}");
+        assert_eq!(operate(&roots, "fs.delete", &format!("[{},true]", crate::json::quote(&s(&cache)))).unwrap(), "{\"e\":\"EACCES\"}");
+        assert!(crate::grants::Grants::parse_option(&format!("fs={}", cache.display())).is_err(), "not grantable itself");
+        unsafe { std::env::remove_var("LILYFRAME_CACHE") };
+        let _ = fs::remove_dir_all(&home);
     }
 }

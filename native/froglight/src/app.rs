@@ -56,16 +56,29 @@ impl AppChrome {
             }
         }
         let regions = app.title_regions(view);
+        let first = self.rects.is_empty() && self.kinds.is_empty();
         let mut rects = Vec::with_capacity(regions.len() * 4);
         for r in &regions {
             rects.extend([r.rect.x * scale, r.rect.y * scale, r.rect.w * scale, r.rect.h * scale]);
         }
         let kinds: Vec<i32> = regions.iter().map(|r| r.kind as i32).collect();
-        if (rects != self.rects || kinds != self.kinds)
+        if (first || rects != self.rects || kinds != self.kinds)
             && let Some(set) = e.optional.window_set_title_regions
         {
             self.system_hit_test = unsafe { set(window, rects.as_ptr(), kinds.as_ptr(), kinds.len() as i32) } != 0;
             (self.rects, self.kinds) = (rects, kinds);
+            // The engine does not hit-test them after all: a window without its frame could then be neither moved nor
+            // resized by the title bar. It takes its system title bar back, the overlay goes.
+            if !self.system_hit_test {
+                eprintln!("froglight: the engine does not hit-test the page's title bar; the window keeps the system's");
+                if let Some(decorate) = e.optional.window_set_decorated {
+                    unsafe { decorate(window, 1) };
+                }
+                if let Some(app) = view.app_window.as_mut() {
+                    app.controls = None;
+                }
+                return screen_changed;
+            }
         }
         let state = e.optional.window_title_button_state.map_or(0, |f| unsafe { f(window) });
         let maximized = e.optional.window_is_maximized.is_some_and(|f| unsafe { f(window) } != 0);

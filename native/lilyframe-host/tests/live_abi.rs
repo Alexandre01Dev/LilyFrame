@@ -164,7 +164,7 @@ fn an_apps_window_gives_the_host_its_title_bar() {
     );
     let host = LfhHost::new();
     let mut o = Options::new(&plain(&dir), "index.html", None, "");
-    o.options.flags = LFH_SITE_APP;
+    o.options.flags = LFH_SITE_APP | LFH_SITE_OVERLAY;
     o.options.width = 800.0;
     o.options.height = 600.0;
     let (status, view) = o.open();

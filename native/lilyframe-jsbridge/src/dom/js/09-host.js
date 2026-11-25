@@ -84,11 +84,13 @@
     confirm: (m) => { hostCall('console', ['info', 'confirm: ' + (m === undefined ? '' : String(m))]); return false; },
     prompt: (m) => { hostCall('console', ['info', 'prompt: ' + (m === undefined ? '' : String(m))]); return null; },
     print() {}, stop() {}, focus() {}, blur() {}, close() {}, captureEvents() {}, releaseEvents() {},
-    // On a gesture only, as browsers block popups; the host decides what it opens (http, https, mailto: lilyframe-host's
-    // external::allowed).
+    // On a gesture only, as browsers block popups (or with the host's `open-external`); the host decides what it opens
+    // (http, https, mailto: lilyframe-host's external::allowed), and the bridge checks it natively too (trust.rs).
     open: (url, target) => {
       const href = url === undefined ? '' : new URL(String(url), documentBaseURL(mainDocument)).href;
-      if (consumeActivation()) hostCall('open', JSON.stringify({ url: href, target: target ?? '_blank' }));
+      if (hasCapability('open-external') || consumeActivation()) {
+        try { hostCall('open', JSON.stringify({ url: href, target: target ?? '_blank' })); } catch (e) { hostCall('console', ['warn', String(e && e.message || e)]); }
+      }
       return null;
     },
     scroll: (x, y) => scrollWindow(x, y, false), scrollTo: (x, y) => scrollWindow(x, y, false), scrollBy: (x, y) => scrollWindow(x, y, true),
@@ -166,10 +168,14 @@
       }
     }
   };
+  // Only what the host granted the page (its `fs` and `pty` capabilities, caps.rs; audit 2026-11-25, C1): nothing
+  // because the page came from a folder of this computer, nothing in an iframe's realm or a worker (which read no
+  // capability), and an operation refused natively all the same (trust.rs) names the capability it lacks.
   Object.defineProperty(G, 'lilyframe', {
     get() {
       if (lilyframeObject !== null) return lilyframeObject || undefined;
-      if (realmParent || hostCall('fs.available', '') !== '1') {
+      if (realmParent || workerOptions || !(hasCapability('fs') || hasCapability('pty'))) return undefined;
+      if (hasCapability('fs') && hostCall('fs.available', '') !== '1') {
         // (Asked before the host answers anything, while the page is being set up: asked again later.)
         return undefined;
       }
@@ -198,7 +204,7 @@
       });
       // Shells on pseudo-terminals (an application's integrated terminal): spawn gives { id, pid }; what the shell
       // writes comes to listen's onData as text (UTF-8 decoded across chunks), its end to onExit with its code.
-      const ptyInfo = hostJson('pty.available', '');
+      const ptyInfo = hasCapability('pty') ? hostJson('pty.available', '') : undefined;
       const pty = ptyInfo && ptyInfo.available ? Object.freeze({
         info: () => ({ ...ptyInfo }),
         environment: () => hostJson('pty.env', '') || {},
@@ -214,7 +220,8 @@
           return () => ptyListeners.delete(id | 0);
         },
       }) : undefined;
-      lilyframeObject = Object.freeze(pty ? { fs, pty } : { fs });
+      // (Each part only when granted: an application probing `lilyframe.fs` finds none without `fs`.)
+      lilyframeObject = Object.freeze(Object.assign({}, hasCapability('fs') ? { fs } : {}, pty ? { pty } : {}));
       return lilyframeObject;
     },
     configurable: true,
@@ -851,6 +858,8 @@
   }
   // copy or cut: the event, then the selected text to the host's clipboard (or what a handler set, if it cancelled).
   function clipboardAction(id, type, selected, after) {
+    // The user's own copy or cut (their Ctrl+C), or a script's with `clipboard-write` during a gesture (07-window.js).
+    if (!clipboardWriteAllowed()) return false;
     const target = id ? wrap(id) : (documentObject.body || documentObject);
     const data = clipboardData(null);
     const ok = fireEvent(target, new G.ClipboardEvent(type, { bubbles: true, cancelable: true, composed: true, clipboardData: data }));
@@ -867,7 +876,8 @@
     return false;
   }
   function pasteAction(id, insert) {
-    // A paste reads the clipboard: the user's Ctrl+V (a gesture), never a script's execCommand('paste') alone.
+    // A paste reads the clipboard: the user's own Ctrl+V, or a script's execCommand('paste') with `clipboard-read` during a
+    // gesture; never a script's alone.
     if (!clipboardReadAllowed()) return false;
     const text = hostCall('clipboard.read') ?? '';
     const target = id ? wrap(id) : (documentObject.body || documentObject);
@@ -896,6 +906,8 @@
     }
     if (command === 'paste') return pasteAction(id, editable(id) ? (t) => { const el = wrap(id); editText(id, el.selectionStart, el.selectionEnd, t, 'insertFromPaste', t); } : null);
     if (command !== 'copy' && command !== 'cut') return false;
+    // (A script's copy: with `clipboard-write` during the user's gesture only, as browsers want an activation.)
+    if (!clipboardWriteAllowed()) return false;
     let selected = null, after = null;
     if (editable(id)) {
       const el = wrap(id);
@@ -1099,6 +1111,15 @@
       // The user's gestures give the window its activation (HTML's activation-triggering input events).
       if ((m.class === 'pointer' && m.type === 'down') || (m.class === 'mouse' && (m.type === 'mousedown' || m.type === 'pointerdown'))
         || (m.class === 'keyboard' && m.type === 'keydown' && (m.init || {}).key !== 'Escape')) noteActivation();
+      // The user's own paste or copy (Ctrl+V, Shift+Insert; Ctrl+C, Ctrl+X, Ctrl+Insert, Shift+Delete), for this call only:
+      // the clipboard is theirs to give or take, with no capability (07-window.js; trust.rs checks the same natively).
+      const k = m.class === 'keyboard' && m.type === 'keydown' ? (m.init || {}) : null;
+      const keyName = k ? String(k.key || '') : '', lowerKey = keyName.toLowerCase(), command = !!(k && (k.ctrlKey || k.metaKey));
+      const clipboardKeyBefore = userClipboardKey;
+      userClipboardKey = !k ? null
+        : (command && lowerKey === 'v') || (k.shiftKey && keyName === 'Insert') ? 'paste'
+          : (command && (lowerKey === 'c' || lowerKey === 'x' || keyName === 'Insert')) || (k.shiftKey && keyName === 'Delete') ? 'copy' : null;
+      try {
       if (m.class === 'pointer' || m.class === 'text') {
         const r = m.class === 'pointer' ? pointerInput(m) : textInput(m);
         checkpoint();
@@ -1154,6 +1175,7 @@
       const handled = ok && m.class === 'keyboard' && m.type === 'keydown' && keyDefault(m, id || 0);
       checkpoint();
       return ok && !handled ? '' : 'prevented';
+      } finally { userClipboardKey = clipboardKeyBefore; }
     },
     __lily_pump(text) { return pump(+text || 0); },
     __lily_next() { return nextDue(); },
@@ -1194,5 +1216,13 @@
   hostFunctions.__lily_resolve = resolveModule;
   hostFunctions.__lily_module_source = moduleSources;
   hostFunctions.__lily_module_url = moduleURL;
-  for (const [name, fn] of Object.entries(hostFunctions))
+  // The resolver for a host that asks with one string (`[specifier, base]`): its tests.
+  hostFunctions.__lily_resolve_pair = (text) => { const [s, b] = JSON.parse(text); return resolveModule(s, b); };
+  // A worker's scope: the entries the realm that made it calls (0865-workers.js).
+  if (workerOptions) Object.assign(hostFunctions, workerEntries());
+  // Given to the engine, which calls them from there (lilyjs_call, the module loader): no global of theirs, so a page's
+  // script can neither call them (`__lily_load` with another address or capabilities, `__lily_event` as a forged user
+  // gesture) nor put its own in their place. (An engine without __lily_entries: the old read-only globals.)
+  if (typeof registerEntries === 'function') registerEntries(Object.freeze(Object.assign(Object.create(null), hostFunctions)));
+  else for (const [name, fn] of Object.entries(hostFunctions))
     Object.defineProperty(G, name, { value: fn, writable: false, configurable: false, enumerable: false });

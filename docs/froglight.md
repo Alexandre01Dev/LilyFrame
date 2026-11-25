@@ -851,3 +851,14 @@ loaded, its bytecode was run unchecked, it read the clipboard and opened the sys
 - **Checked twice**: lilyframe-host answers each host operation by the world's grants (whatever the page's scripts did to
   the bridge), and the bridge refuses the same operations natively for a world, an iframe's realm or a worker without
   the capability, its error naming it.
+- **One rule of confinement** (lilyframe-compiler `site.rs`: `lexically_within`, `within_root`, `confine`), for the
+  site's own addresses (compiled images, fonts, iframes; `script.load`, `fetch`) and the granted folders: by component
+  (`site-secret` is not `site`), links, junctions and short names resolved; a link of the site leading out of it is
+  followed only into a granted folder (VsCompiled's site, whose `extensions` is a junction: its launcher grants it).
+  LilyFrame's own folders (`%LOCALAPPDATA%\LilyFrame`: the code cache and its key, the start-up snapshots, the user's
+  approvals) are in no grant, even a grant of a folder around them.
+- **The page's own powers**: the host's entry points (`__lily_load`, `__lily_event`...) are not the page's to call; a
+  worker runs in a realm of its own (its own DOM and copy of the bridge's script), messages and ports carried natively.
+- **VsCompiled**: its launcher (VsCompiled's `lilyframe/launch.ps1`) passes `--app --grant fs=<site>;<site>\extensions;
+  <site>\node_modules;%USERPROFILE%\.vscompiled;<folder>,pty,clipboard-read,clipboard-write`; VS Code's Workspace Trust
+  decides whether the folder's settings choose the terminal's program.

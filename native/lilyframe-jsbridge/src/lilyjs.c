@@ -73,19 +73,67 @@ struct lilyjs {
     /* The DOM's bytecode (an envelope the Rust side keeps for the process), for the realms of iframes. */
     const uint8_t *dom_bytecode;
     size_t dom_bytecode_length;
-    /* Other realms (contexts of this runtime): an iframe's window each; freed with the world. */
-    JSContext **realms;
+    /* Other realms (contexts of this runtime): an iframe's window or a worker's scope each; freed with the world. */
+    struct lilyjs_realm *realms;
     size_t realm_count, realm_capacity;
     /* Compiling (lilyjs_compile): a module's imports are placeholders, resolved for real when it runs. */
     int compiling;
+    /* The host's entry points the main realm's DOM registered (__lily_entries): what lilyjs_call calls by a __lily_
+       name, never the global object's property of that name, which a page's script could have made. */
+    JSValue entries;
+    /* The realm whose script is in the host call in progress (lilyjs_calling_realm): 0 the main one, else its index + 1,
+       and its kind. */
+    int calling_realm, calling_kind;
+};
+
+/*
+ * A realm of the world besides the main one (another context of its runtime): an iframe's window (frameScripts, kind
+ * LILYJS_REALM_FRAME), its DOM the world's; or a worker's global scope (LILYJS_REALM_WORKER), with a native DOM of its
+ * own (`dom`, freed with the world) and its own copy of the DOM's script, so that it holds no object of the realm that
+ * made it (C2, audit 2026-11-25: a worker given the page's functions reached the page's global through their
+ * constructor). The host entries its DOM registered (__lily_entries) are kept here.
+ */
+#define LILYJS_REALM_MAIN 0
+#define LILYJS_REALM_FRAME 1
+#define LILYJS_REALM_WORKER 2
+struct lilyjs_realm {
+    JSContext *ctx;
+    int kind;
+    void *dom;
+    JSValue entries;
 };
 
 void lfdom_free(void *w);
+void *lfdom_new(void);
 void dombind_install(JSContext *ctx);
+
+/* The realm a context is, with its id (0 the main one): NULL for the main one. */
+static struct lilyjs_realm *realm_of(lilyjs *js, JSContext *ctx, int *id)
+{
+    if (ctx != js->ctx)
+        for (size_t i = 0; i < js->realm_count; i++)
+            if (js->realms[i].ctx == ctx) {
+                if (id)
+                    *id = (int)i + 1;
+                return &js->realms[i];
+            }
+    if (id)
+        *id = 0;
+    return NULL;
+}
 
 void *lilyjs_dom_of(JSContext *ctx)
 {
-    return ((lilyjs *)JS_GetContextOpaque(ctx))->dom;
+    lilyjs *js = (lilyjs *)JS_GetContextOpaque(ctx);
+    struct lilyjs_realm *r = realm_of(js, ctx, NULL);
+    return r && r->dom ? r->dom : js->dom;
+}
+
+LILYJS_API int lilyjs_calling_realm(lilyjs *js, int *kind)
+{
+    if (kind)
+        *kind = js->in_host ? js->calling_kind : 0;
+    return js->in_host ? js->calling_realm : 0;
 }
 
 LILYJS_API void lilyjs_install_dom(lilyjs *js, void *dom)
@@ -555,9 +603,17 @@ static JSValue host_call(JSContext *ctx, JSValueConst this_val, int argc, JSValu
     }
     JSValue saved = js->result;
     js->result = JS_UNDEFINED;
+    /* Which realm asks (lilyjs_calling_realm): the bridge refuses a worker's or an iframe's realm what the host granted
+       the page only. Known by the context the call comes from, not by anything the script says. */
+    int saved_realm = js->calling_realm, saved_kind = js->calling_kind, realm_id;
+    struct lilyjs_realm *realm = realm_of(js, ctx, &realm_id);
+    js->calling_realm = realm_id;
+    js->calling_kind = realm ? realm->kind : LILYJS_REALM_MAIN;
     js->in_host++;
     int status = js->host(js->user, js, op, op_length, arg ? arg : "", arg_length);
     js->in_host--;
+    js->calling_realm = saved_realm;
+    js->calling_kind = saved_kind;
     JSValue result = js->result;
     js->result = saved;
     JS_FreeCString(ctx, op);
@@ -678,11 +734,21 @@ static JSValue microtasks_call(JSContext *ctx, JSValueConst this_val, int argc, 
 /* Not in quickjs.h, exported by the amalgam: a module's name. */
 JSAtom JS_GetModuleName(JSContext *ctx, JSModuleDef *m);
 
+/* A host entry of the realm (`__lily_resolve`...): from what its DOM registered (__lily_entries), else (a world
+   without the DOM) from its global object. */
 static JSValue global_function(JSContext *ctx, const char *name)
 {
-    JSValue global = JS_GetGlobalObject(ctx);
-    JSValue f = JS_GetPropertyStr(ctx, global, name);
-    JS_FreeValue(ctx, global);
+    lilyjs *js = (lilyjs *)JS_GetContextOpaque(ctx);
+    struct lilyjs_realm *r = realm_of(js, ctx, NULL);
+    JSValue entries = r ? r->entries : js->entries;
+    JSValue f;
+    if (!JS_IsUndefined(entries) && strncmp(name, "__lily_", 7) == 0) {
+        f = JS_GetPropertyStr(ctx, entries, name);
+    } else {
+        JSValue global = JS_GetGlobalObject(ctx);
+        f = JS_GetPropertyStr(ctx, global, name);
+        JS_FreeValue(ctx, global);
+    }
     if (!JS_IsFunction(ctx, f)) {
         JS_FreeValue(ctx, f);
         return JS_UNDEFINED;
@@ -887,12 +953,57 @@ static JSValue eval_call(JSContext *ctx, JSValueConst this_val, int argc, JSValu
     return value;
 }
 
-static void install_globals(lilyjs *js, JSContext *ctx);
+static void install_globals(lilyjs *js, JSContext *ctx, int kind);
 
 /*
- * __lily_new_realm(document, parent): an iframe's window. A new context of the world's runtime (its own globals and
- * intrinsics; objects pass between them), with the same native DOM, running the DOM's bytecode with document as its
- * main document and parent as its window's parent. Its global object is returned.
+ * __lily_entries(entries): the host's entry points of the realm whose DOM calls it (`__lily_load`, `__lily_pump`...), an
+ * object of functions, kept natively the first time (later calls change nothing). lilyjs_call calls them from here,
+ * never from the global object: a page's script can neither call them (the DOM deletes this function and defines no
+ * global of theirs) nor put its own in their place.
+ */
+static JSValue entries_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    (void)this_val;
+    lilyjs *js = (lilyjs *)JS_GetContextOpaque(ctx);
+    struct lilyjs_realm *r = realm_of(js, ctx, NULL);
+    JSValue *slot = r ? &r->entries : &js->entries;
+    if (argc > 0 && JS_IsObject(argv[0]) && JS_IsUndefined(*slot))
+        *slot = JS_DupValue(ctx, argv[0]);
+    return JS_UNDEFINED;
+}
+
+/* A new realm of the world's runtime, of `kind` (its slot kept, its globals installed): NULL when out of memory. */
+static struct lilyjs_realm *add_realm(lilyjs *js, int kind)
+{
+    if (js->realm_count == js->realm_capacity) {
+        size_t capacity = js->realm_capacity ? js->realm_capacity * 2 : 4;
+        struct lilyjs_realm *realms = (struct lilyjs_realm *)realloc(js->realms, capacity * sizeof *realms);
+        if (realms == NULL)
+            return NULL;
+        js->realms = realms;
+        js->realm_capacity = capacity;
+    }
+    JSContext *ctx = JS_NewContext(js->rt);
+    if (ctx == NULL)
+        return NULL;
+    struct lilyjs_realm *r = &js->realms[js->realm_count++];
+    r->ctx = ctx;
+    r->kind = kind;
+    r->dom = NULL;
+    r->entries = JS_UNDEFINED;
+    JS_SetContextOpaque(ctx, js);
+#ifndef LILYJS_BELLARD
+    JS_AddIntrinsicDOMException(ctx);
+#endif
+    install_globals(js, ctx, kind);
+    return r;
+}
+
+/*
+ * __lily_new_realm(document, parent, shared): an iframe's window. A new context of the world's runtime (its own globals
+ * and intrinsics; objects pass between them), with the same native DOM, running the DOM's bytecode with document as its
+ * main document, parent as its window's parent and `shared` the DOM's state of the world (given here, never through a
+ * global a page could read). [its global object, its host entries] is returned.
  */
 static JSValue new_realm_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
@@ -905,26 +1016,14 @@ static JSValue new_realm_call(JSContext *ctx, JSValueConst this_val, int argc, J
     if (js->dom == NULL || js->dom_bytecode == NULL
         || !open_envelope(js->dom_bytecode, js->dom_bytecode_length, &payload, &payload_length, &flags, &hash))
         return JS_ThrowTypeError(ctx, "this world has no DOM for a realm");
-    if (js->realm_count == js->realm_capacity) {
-        size_t capacity = js->realm_capacity ? js->realm_capacity * 2 : 4;
-        JSContext **realms = (JSContext **)realloc(js->realms, capacity * sizeof *realms);
-        if (realms == NULL)
-            return JS_ThrowOutOfMemory(ctx);
-        js->realms = realms;
-        js->realm_capacity = capacity;
-    }
-    JSContext *realm = JS_NewContext(js->rt);
-    if (realm == NULL)
+    struct lilyjs_realm *r = add_realm(js, LILYJS_REALM_FRAME);
+    if (r == NULL)
         return JS_ThrowOutOfMemory(ctx);
-    js->realms[js->realm_count++] = realm;
-    JS_SetContextOpaque(realm, js);
-#ifndef LILYJS_BELLARD
-    JS_AddIntrinsicDOMException(realm);
-#endif
-    install_globals(js, realm);
+    JSContext *realm = r->ctx;
     JSValue global = JS_GetGlobalObject(realm);
     JS_SetPropertyStr(realm, global, "__lily_realm_main", argc > 0 ? JS_DupValue(ctx, argv[0]) : JS_UNDEFINED);
     JS_SetPropertyStr(realm, global, "__lily_realm_parent", argc > 1 ? JS_DupValue(ctx, argv[1]) : JS_UNDEFINED);
+    JS_SetPropertyStr(realm, global, "__lily_realm_shared", argc > 2 ? JS_DupValue(ctx, argv[2]) : JS_UNDEFINED);
     dombind_install(realm);
     JSValue done = run_payload(realm, payload, payload_length, flags, NULL);
     if (JS_IsException(done)) {
@@ -932,49 +1031,76 @@ static JSValue new_realm_call(JSContext *ctx, JSValueConst this_val, int argc, J
         return JS_Throw(ctx, JS_GetException(realm));
     }
     JS_FreeValue(realm, done);
-    return global;
+    JSValue pair = JS_NewArray(ctx);
+    JS_SetPropertyUint32(ctx, pair, 0, global);
+    JS_SetPropertyUint32(ctx, pair, 1, JS_DupValue(realm, r->entries));
+    return pair;
 }
 
 /*
- * __lily_new_worker_realm(): a Worker's global scope. A new context of the world's runtime with the host's globals and
- * none of the DOM (the worker's scope is made by the DOM of the realm that made it). Its global object is returned.
+ * __lily_new_worker_realm(options): a Worker's global scope, isolated from the realm that makes it (C2, audit
+ * 2026-11-25): a new context with a native DOM of its own, its own copy of the DOM's script run in worker mode
+ * (`__lily_worker`: the options, a JSON string), so that every object it reaches is its own; it reaches the host through
+ * its own __lily_host, which the bridge knows as a worker's (lilyjs_calling_realm), and the realm that made it through
+ * strings only (the bridge's message ports, world.rs). Its host entries are returned (functions of its own, which the
+ * realm that made it calls with strings), never its global object.
  */
 static JSValue new_worker_realm_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
     (void)this_val;
-    (void)argc;
-    (void)argv;
     lilyjs *js = (lilyjs *)JS_GetContextOpaque(ctx);
-    if (js->realm_count == js->realm_capacity) {
-        size_t capacity = js->realm_capacity ? js->realm_capacity * 2 : 4;
-        JSContext **realms = (JSContext **)realloc(js->realms, capacity * sizeof *realms);
-        if (realms == NULL)
-            return JS_ThrowOutOfMemory(ctx);
-        js->realms = realms;
-        js->realm_capacity = capacity;
-    }
-    JSContext *realm = JS_NewContext(js->rt);
-    if (realm == NULL)
+    const uint8_t *payload;
+    size_t payload_length;
+    uint32_t flags;
+    uint64_t hash;
+    if (argc < 1 || !JS_IsString(argv[0]))
+        return JS_ThrowTypeError(ctx, "__lily_new_worker_realm(options): the options as a string");
+    if (js->dom_bytecode == NULL || !open_envelope(js->dom_bytecode, js->dom_bytecode_length, &payload, &payload_length, &flags, &hash))
+        return JS_ThrowTypeError(ctx, "this world has no DOM for a worker");
+    struct lilyjs_realm *r = add_realm(js, LILYJS_REALM_WORKER);
+    if (r == NULL)
         return JS_ThrowOutOfMemory(ctx);
-    js->realms[js->realm_count++] = realm;
-    JS_SetContextOpaque(realm, js);
-#ifndef LILYJS_BELLARD
-    JS_AddIntrinsicDOMException(realm);
-#endif
-    install_globals(js, realm);
-    return JS_GetGlobalObject(realm);
+    JSContext *realm = r->ctx;
+    r->dom = lfdom_new();
+    size_t length = 0;
+    const char *options = JS_ToCStringLen(ctx, &length, argv[0]);
+    if (options == NULL)
+        return JS_EXCEPTION;
+    JSValue global = JS_GetGlobalObject(realm);
+    JS_SetPropertyStr(realm, global, "__lily_worker", JS_NewStringLen(realm, options, length));
+    JS_FreeCString(ctx, options);
+    JS_FreeValue(realm, global);
+    dombind_install(realm);
+    JSValue done = run_payload(realm, payload, payload_length, flags, NULL);
+    if (JS_IsException(done)) {
+        /* Its error's message only, as a string of this realm: no object of the worker's passes. */
+        JSValue e = JS_GetException(realm);
+        const char *m = JS_ToCString(realm, e);
+        JSValue thrown = JS_ThrowTypeError(ctx, "the worker's scope could not be made: %s", m ? m : "?");
+        if (m)
+            JS_FreeCString(realm, m);
+        JS_FreeValue(realm, e);
+        return thrown;
+    }
+    JS_FreeValue(realm, done);
+    if (JS_IsUndefined(r->entries))
+        return JS_ThrowTypeError(ctx, "the worker's scope registered no entries");
+    return JS_DupValue(realm, r->entries);
 }
 
-/* The globals a realm's DOM takes (and deletes): the host, eval, the microtask checkpoint, new realms. */
-static void install_globals(lilyjs *js, JSContext *ctx)
+/* The globals a realm's DOM takes (and deletes): the host, eval, the microtask checkpoint, its host entries, new realms
+   (a worker's: nested workers only). */
+static void install_globals(lilyjs *js, JSContext *ctx, int kind)
 {
     (void)js;
     JSValue global = JS_GetGlobalObject(ctx);
     JS_SetPropertyStr(ctx, global, "__lily_host", JS_NewCFunction(ctx, host_call, "__lily_host", 2));
     JS_SetPropertyStr(ctx, global, "__lily_eval", JS_NewCFunction(ctx, eval_call, "__lily_eval", 3));
     JS_SetPropertyStr(ctx, global, "__lily_microtasks", JS_NewCFunction(ctx, microtasks_call, "__lily_microtasks", 0));
-    JS_SetPropertyStr(ctx, global, "__lily_new_realm", JS_NewCFunction(ctx, new_realm_call, "__lily_new_realm", 2));
-    JS_SetPropertyStr(ctx, global, "__lily_new_worker_realm", JS_NewCFunction(ctx, new_worker_realm_call, "__lily_new_worker_realm", 0));
+    JS_SetPropertyStr(ctx, global, "__lily_entries", JS_NewCFunction(ctx, entries_call, "__lily_entries", 1));
+    if (kind != LILYJS_REALM_WORKER)
+        JS_SetPropertyStr(ctx, global, "__lily_new_realm", JS_NewCFunction(ctx, new_realm_call, "__lily_new_realm", 3));
+    JS_SetPropertyStr(ctx, global, "__lily_new_worker_realm", JS_NewCFunction(ctx, new_worker_realm_call, "__lily_new_worker_realm", 1));
     JS_SetPropertyStr(ctx, global, "__lily_bytes", JS_NewCFunction(ctx, bytes_call, "__lily_bytes", 1));
     JS_SetPropertyStr(ctx, global, "__lily_binary", JS_NewCFunction(ctx, binary_call, "__lily_binary", 1));
     JS_FreeValue(ctx, global);
@@ -1016,7 +1142,8 @@ LILYJS_API lilyjs *lilyjs_new(lilyjs_host host, void *user, size_t memory_limit,
     /* The web's DOMException (QuickJS-ng has it, off by default). */
     JS_AddIntrinsicDOMException(js->ctx);
 #endif
-    install_globals(js, js->ctx);
+    js->entries = JS_UNDEFINED;
+    install_globals(js, js->ctx, LILYJS_REALM_MAIN);
     return js;
 }
 
@@ -1026,11 +1153,17 @@ LILYJS_API void lilyjs_free(lilyjs *js)
         return;
     JS_UpdateStackTop(js->rt);
     JS_FreeValue(js->ctx, js->result);
-    for (size_t i = 0; i < js->realm_count; i++)
-        JS_FreeContext(js->realms[i]);
-    free(js->realms);
+    JS_FreeValue(js->ctx, js->entries);
+    for (size_t i = 0; i < js->realm_count; i++) {
+        JS_FreeValue(js->realms[i].ctx, js->realms[i].entries);
+        JS_FreeContext(js->realms[i].ctx);
+    }
     JS_FreeContext(js->ctx);
     JS_FreeRuntime(js->rt);
+    for (size_t i = 0; i < js->realm_count; i++)
+        if (js->realms[i].dom)
+            lfdom_free(js->realms[i].dom);
+    free(js->realms);
     free(js->text);
     free(js->error);
     for (size_t i = 0; i < js->bytecode_count; i++)
@@ -1092,7 +1225,10 @@ LILYJS_API int lilyjs_call(lilyjs *js, const char *name, const char *arg, size_t
 {
     enter(js);
     JSValue global = JS_GetGlobalObject(js->ctx);
-    JSValue function = JS_GetPropertyStr(js->ctx, global, name);
+    /* A host entry (`__lily_…`) is the DOM's own, registered natively (__lily_entries): never a global of that name. */
+    JSValue function = !JS_IsUndefined(js->entries) && strncmp(name, "__lily_", 7) == 0
+        ? JS_GetPropertyStr(js->ctx, js->entries, name)
+        : JS_GetPropertyStr(js->ctx, global, name);
     int status;
     if (!JS_IsFunction(js->ctx, function)) {
         status = LILYJS_NO_FUNCTION;

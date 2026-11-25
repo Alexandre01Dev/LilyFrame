@@ -16,14 +16,20 @@ pub struct Policy {
     pub idle_timeout_ms: u32,
     pub max_response_bytes: u64,
     pub max_message_bytes: u64,
+    /// Requests and sockets of a world under way at once (their threads, those still ending after an abort included).
+    pub max_requests: usize,
+    /// Bytes waiting for the page in a world (its inbox; a request's thread waits beyond), and in a socket's send queue.
+    pub max_buffered_bytes: usize,
     /// `localNetwork: true`: the user's machine and local network for every allowed origin, not only those named.
     pub local_network: bool,
 }
 
 pub const DEFAULT_CONNECT_TIMEOUT_MS: u32 = 30_000;
 pub const DEFAULT_IDLE_TIMEOUT_MS: u32 = 120_000;
-pub const DEFAULT_MAX_RESPONSE_BYTES: u64 = 512 << 20;
+pub const DEFAULT_MAX_RESPONSE_BYTES: u64 = 64 << 20;
+pub const DEFAULT_MAX_BUFFERED_BYTES: usize = 64 << 20;
 pub const DEFAULT_MAX_MESSAGE_BYTES: u64 = 64 << 20;
+pub const DEFAULT_MAX_REQUESTS: usize = 256;
 
 impl Policy {
     /// None: the capability is not granted.
@@ -36,6 +42,8 @@ impl Policy {
             idle_timeout_ms: n("idleTimeoutMs", DEFAULT_IDLE_TIMEOUT_MS as f64, 3_600_000.0) as u32,
             max_response_bytes: n("maxResponseBytes", DEFAULT_MAX_RESPONSE_BYTES as f64, (16u64 << 30) as f64) as u64,
             max_message_bytes: n("maxMessageBytes", DEFAULT_MAX_MESSAGE_BYTES as f64, (1u64 << 30) as f64) as u64,
+            max_requests: n("maxRequests", DEFAULT_MAX_REQUESTS as f64, 1024.0) as usize,
+            max_buffered_bytes: n("maxBufferedBytes", DEFAULT_MAX_BUFFERED_BYTES as f64, (1u64 << 30) as f64) as usize,
             local_network: caps.get("net").and_then(|v| v.get("localNetwork")).and_then(|v| v.bool()) == Some(true),
         })
     }
@@ -59,6 +67,10 @@ impl Policy {
         if secure_page && !url.secure() {
             return Err(format!("NetworkError: {origin}: mixed content, an https page may not reach http or ws"));
         }
+        if self.caps.get("net").and_then(|v| v.get("allow")).is_none_or(|a| a.array().is_empty()) {
+            // (Audit M3: an allow list left out, or empty, grants no origin; "*" is written out.)
+            return Err(format!("NotAllowedError: {origin}: the 'net' capability lists no origin (write \"*\" for every one)"));
+        }
         if !self.caps.allows_origin("net", &url.scheme, &url.host.text(), url.port) {
             return Err(crate::caps::refusal("net", &origin));
         }
@@ -70,23 +82,51 @@ impl Policy {
         Ok(())
     }
 
-    /// A name's addresses, checked as its literal would be: a public name that resolves to the local network (DNS
-    /// rebinding, an internal name) is refused unless the policy names it. A name that does not resolve here passes (a
-    /// proxy may resolve it; the transport then fails or reaches what the proxy reaches).
+    /// Whether the policy reaches the local network for this URL: `localNetwork`, or an origin it names.
+    fn local_allowed(&self, url: &Url) -> bool {
+        self.local_network || self.names_host(url)
+    }
+
+    /// A name's addresses, checked as its literal would be: a public name that resolves to the local network (an internal
+    /// name, a DNS rebinding) is refused unless the policy names it, and so is a name that does not resolve here (audit
+    /// E3: the system would resolve it again as it connects). The address really connected to is checked again
+    /// (`check_connected`), before the page sees anything.
     pub fn check_resolved(&self, url: &Url) -> Result<(), String> {
         let Host::Domain(name) = &url.host else { return Ok(()) };
-        if self.local_network || self.names_host(url) {
+        if self.local_allowed(url) {
             return Ok(());
         }
-        if let Ok(addresses) = (name.as_str(), url.port).to_socket_addrs() {
-            for a in addresses {
-                if is_local_ip(a.ip()) {
-                    return Err(format!(
-                        "NotAllowedError: {}: its name resolves to the user's machine or local network, which the 'net' capability reaches only for an origin it names",
-                        url.origin()
-                    ));
-                }
-            }
+        #[cfg(test)]
+        let hooked = super::test_hooks::resolve(name);
+        #[cfg(not(test))]
+        let hooked: Option<Vec<std::net::IpAddr>> = None;
+        let addresses: Vec<std::net::IpAddr> = match hooked {
+            Some(a) => a,
+            None => match (name.as_str(), url.port).to_socket_addrs() {
+                Ok(a) => a.map(|a| a.ip()).collect(),
+                Err(_) => Vec::new(),
+            },
+        };
+        if addresses.is_empty() {
+            return Err(format!("NetworkError: {}: the name does not resolve", url.origin()));
+        }
+        if addresses.into_iter().any(is_local_ip) {
+            return Err(format!(
+                "NotAllowedError: {}: its name resolves to the user's machine or local network, which the 'net' capability reaches only for an origin it names",
+                url.origin()
+            ));
+        }
+        Ok(())
+    }
+
+    /// The address a connection really reached (the system's resolution, a proxy's address), checked as a literal one
+    /// would be (audit E3). Behind a proxy on the local network, a wildcard grant reaches nothing: name the origins.
+    pub fn check_connected(&self, url: &Url, ip: std::net::IpAddr) -> Result<(), String> {
+        if is_local_ip(ip) && !self.local_allowed(url) {
+            return Err(format!(
+                "NotAllowedError: {}: the connection reached the user's machine or local network, which the 'net' capability reaches only for an origin it names",
+                url.origin()
+            ));
         }
         Ok(())
     }
@@ -97,9 +137,10 @@ pub fn is_token(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
 }
 
-/// A header's value as HTTP allows it: no CR, LF or NUL (no other line can be smuggled in), no other control but tab.
+/// A header's value as HTTP and Fetch allow it: a byte string (no character above U+00FF: audit F1), no CR, LF or NUL
+/// (no other line can be smuggled in), no other control but tab.
 pub fn is_header_value(s: &str) -> bool {
-    s.bytes().all(|b| b == b'\t' || (b >= 0x20 && b != 0x7f))
+    s.chars().all(|c| c == '\t' || (c >= ' ' && c != '\u{7f}' && (c as u32) <= 0xFF))
 }
 
 /// Fetch's forbidden request headers: the transport's own, or the browser's to set. Dropped, as a browser's Headers
@@ -140,7 +181,7 @@ pub fn request_headers(headers: &[(String, String)]) -> Result<Vec<(String, Stri
         }
         let value = value.trim_matches([' ', '\t']);
         if !is_header_value(value) {
-            return Err(format!("TypeError: the header {name} has a character no header may have (CR, LF, NUL)"));
+            return Err(format!("TypeError: the header {name} has a character no header may have (CR, LF, NUL, or one above U+00FF)"));
         }
         if !forbidden_request_header(name, value) {
             out.push((name.to_string(), value.to_string()));
