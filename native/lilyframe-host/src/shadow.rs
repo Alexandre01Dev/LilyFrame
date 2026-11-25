@@ -17,6 +17,19 @@ use crate::scrollbar::Textures;
 use lilyframe_compiler::node::Shadow;
 use std::collections::HashMap;
 
+/// Skia's largest blur deviation (SkBlurMask's kMAX_BLUR_SIGMA, in device pixels): a larger one is drawn at it.
+const MAX_SIGMA: f32 = 532.0;
+/// The largest texture a shadow is made of, in pixels (its blurred corners and edges; its middle stretches): a shadow
+/// whose texture would be larger (absurd lengths, a hostile page, a huge rounded box) is drawn without its blur.
+const MAX_TEXTURE_PIXELS: i64 = 4096 * 4096;
+/// Offsets, blurs and spreads beyond a million CSS pixels, or not finite, are no page's: such a shadow is not drawn.
+const MAX_LENGTH: f64 = 1.0e6;
+
+/// Whether a shadow's lengths can be drawn (finite, within a million pixels).
+fn sane(s: &Shadow) -> bool {
+    [s.x, s.y, s.blur, s.spread].iter().all(|v| v.is_finite() && v.abs() <= MAX_LENGTH)
+}
+
 /// .NET's `Math.Round` of a single (promoted to a double): halves to even.
 fn round(v: f32) -> i32 {
     f64::from(v).round_ties_even() as i32
@@ -138,10 +151,11 @@ pub fn paint_outer(
     scale: f32,
     clip_out: bool,
 ) {
-    let scale = scale.max(1.0);
+    let scale = if scale.is_finite() { scale.clamp(1.0, 16.0) } else { 1.0 };
+    let radius = if radius.is_finite() { radius.max(0.0) } else { 0.0 };
     for shadow in shadows.iter().rev() {
         let rgba = shadow.rgba.unwrap_or(current);
-        if shadow.inset || rgba & 0xFF == 0 {
+        if shadow.inset || rgba & 0xFF == 0 || !sane(shadow) {
             continue;
         }
         let spread = shadow.spread as f32;
@@ -151,8 +165,14 @@ pub fn paint_outer(
         }
         // The radius grows with the spread (a square corner stays square).
         let r = if radius > 0.0 { (radius + spread).max(0.0) } else { 0.0 };
-        let sigma = shadow.blur as f32 / 2.0;
-        if sigma * scale < 0.1 {
+        let sigma = (shadow.blur as f32 / 2.0).min(MAX_SIGMA / scale);
+        let margin = (3.0 * sigma * scale).ceil() as i32;
+        let rd = (r.min(shape.w.min(shape.h) / 2.0) * scale).ceil() as i32;
+        let core = 2 * (i64::from(rd) + i64::from(margin)) + 2;
+        let (tw, th) = (round(shape.w * scale).max(1), round(shape.h * scale).max(1));
+        let (w, h) = (i64::from(tw).min(core), i64::from(th).min(core));
+        let too_large = (w + 2 * i64::from(margin)) * (h + 2 * i64::from(margin)) > MAX_TEXTURE_PIXELS;
+        if sigma * scale < 0.1 || too_large {
             if clip_out {
                 // The rounded shape kept whole, drawn through each part around the box.
                 for k in around(rect, radius, shape).as_slice() {
@@ -165,11 +185,7 @@ pub fn paint_outer(
             }
             continue;
         }
-        let margin = (3.0 * sigma * scale).ceil() as i32;
-        let rd = (r.min(shape.w.min(shape.h) / 2.0) * scale).ceil() as i32;
-        let core = 2 * (rd + margin) + 2;
-        let (tw, th) = (round(shape.w * scale).max(1), round(shape.h * scale).max(1));
-        let (w, h) = (tw.min(core), th.min(core));
+        let (w, h) = (w as i32, h as i32);
         let s = sigma * scale;
         let (bw, bh) = (w + 2 * margin, h + 2 * margin);
         let key = OuterKey { width: w, height: h, radius: rd, sigma: s.to_bits(), margin };
@@ -199,13 +215,14 @@ pub fn paint_outer(
 /// `radius`; a shadow without a colour is not drawn (as in the C# host).
 #[allow(clippy::too_many_arguments)]
 pub fn paint_inset(cache: &mut Cache, host: &mut dyn Textures, list: &mut DrawList, padding: Rect, radius: f32, shadows: &[Shadow], scale: f32) {
-    let scale = scale.max(1.0);
+    let scale = if scale.is_finite() { scale.clamp(1.0, 16.0) } else { 1.0 };
+    let radius = if radius.is_finite() { radius.max(0.0) } else { 0.0 };
     for shadow in shadows.iter().rev() {
         let Some(rgba) = shadow.rgba else { continue };
-        if !shadow.inset || rgba & 0xFF == 0 || padding.w <= 0.0 || padding.h <= 0.0 {
+        if !shadow.inset || rgba & 0xFF == 0 || !(padding.w > 0.0 && padding.h > 0.0) || !sane(shadow) {
             continue;
         }
-        let sigma = shadow.blur as f32 / 2.0 * scale;
+        let sigma = (shadow.blur as f32 / 2.0 * scale).min(MAX_SIGMA);
         let margin = (3.0 * sigma).ceil() as i32;
         // (Doubles times the scale, as the C# multiplies them.)
         let spread = (shadow.spread * f64::from(scale)).round_ties_even() as i32;
@@ -215,9 +232,19 @@ pub fn paint_inset(cache: &mut Cache, host: &mut dyn Textures, list: &mut DrawLi
         let hole_radius = (rd - spread).max(0);
         let (pw, ph) = (round(padding.w * scale).max(1), round(padding.h * scale).max(1));
         // Wide enough that the hole's middle is three deviations and a corner from everything that varies.
-        let core_x = 2 * (rd.max(hole_radius) + margin) + 2 + 2 * spread.abs() + 2 * dx.abs();
-        let core_y = 2 * (rd.max(hole_radius) + margin) + 2 + 2 * spread.abs() + 2 * dy.abs();
-        let (w, h) = (pw.min(core_x), ph.min(core_y));
+        let wide = |a: i32| i64::from(a);
+        let core_x = 2 * (wide(rd.max(hole_radius)) + wide(margin)) + 2 + 2 * wide(spread).abs() + 2 * wide(dx).abs();
+        let core_y = 2 * (wide(rd.max(hole_radius)) + wide(margin)) + 2 + 2 * wide(spread).abs() + 2 * wide(dy).abs();
+        let (w, h) = (wide(pw).min(core_x), wide(ph).min(core_y));
+        if (w + 2 * wide(margin)) * (h + 2 * wide(margin)) > MAX_TEXTURE_PIXELS {
+            // Too large a texture: a shadow without a hole (spread past the box) is the padding box filled; another is
+            // not drawn.
+            if 2 * wide(spread) >= w.min(h) {
+                list.rect(padding, rgba, radius.min(padding.w.min(padding.h) / 2.0), None);
+            }
+            continue;
+        }
+        let (w, h) = (w as i32, h as i32);
         let k = InsetKey {
             width: w,
             height: h,
@@ -335,8 +362,79 @@ fn alpha(sum: f32) -> u8 {
     round(sum * 255.0).clamp(0, 255) as u8
 }
 
+/// The most a texture's Gaussian may cost (its pixels times its kernel's width, both ways): within it, the C#'s exact
+/// arithmetic; beyond (a large blur over a large shape, a hostile page), three box blurs of the same deviation, whose
+/// cost does not grow with it (Kutskir's boxes for a Gaussian), so that no shadow takes more than a fraction of a second.
+const EXACT_WORK: i64 = 500_000_000;
+
+fn exact(pixels: i64, margin: i32) -> bool {
+    pixels.saturating_mul(2 * i64::from(margin) + 1).saturating_mul(2) <= EXACT_WORK
+}
+
+/// The widths of three box blurs whose succession is a Gaussian of deviation `sigma`.
+fn boxes(sigma: f32) -> [usize; 3] {
+    let s = f64::from(sigma.max(0.01));
+    let ideal = (12.0 * s * s / 3.0 + 1.0).sqrt();
+    let mut lower = ideal.floor() as i64;
+    if lower % 2 == 0 {
+        lower -= 1;
+    }
+    let lower = lower.max(1);
+    let upper = lower + 2;
+    let m = ((12.0 * s * s - 3.0 * (lower * lower) as f64 - 12.0 * lower as f64 - 9.0) / (-4.0 * lower as f64 - 4.0)).round() as i64;
+    [0, 1, 2].map(|i| (if i < m { lower } else { upper }) as usize)
+}
+
+/// One line blurred by a box `width` wide (odd), by its running sum: beyond the line, zero, or its end values (`clamp`).
+fn box_line(src: &[f32], dst: &mut [f32], width: usize, clamp: bool) {
+    let n = src.len() as i64;
+    let r = (width / 2) as i64;
+    let at = |i: i64| -> f32 {
+        if (0..n).contains(&i) {
+            src[i as usize]
+        } else if clamp {
+            src[i.clamp(0, n - 1) as usize]
+        } else {
+            0.0
+        }
+    };
+    let mut sum: f32 = (-r..=r).map(at).sum();
+    let scale = 1.0 / width as f32;
+    for i in 0..n {
+        dst[i as usize] = sum * scale;
+        sum += at(i + r + 1) - at(i - r);
+    }
+}
+
+/// A picture of w by h values blurred by three boxes along x, then along y.
+fn blur_boxes(values: &mut [f32], w: usize, h: usize, sigma: f32, clamp: bool) {
+    let widths = boxes(sigma);
+    let mut line = vec![0f32; w.max(h)];
+    let mut out = vec![0f32; w.max(h)];
+    for y in 0..h {
+        let row = &mut values[y * w..(y + 1) * w];
+        for &b in &widths {
+            line[..w].copy_from_slice(row);
+            box_line(&line[..w], &mut out[..w], b, clamp);
+            row.copy_from_slice(&out[..w]);
+        }
+    }
+    for x in 0..w {
+        for y in 0..h {
+            line[y] = values[y * w + x];
+        }
+        for &b in &widths {
+            box_line(&line[..h], &mut out[..h], b, clamp);
+            line[..h].copy_from_slice(&out[..h]);
+        }
+        for y in 0..h {
+            values[y * w + x] = line[y];
+        }
+    }
+}
+
 /// The blurred shape: a rounded rectangle of width by height device pixels in a margin of three deviations, its coverage
-/// blurred along x then y (the C# `Make`).
+/// blurred along x then y (the C# `Make`; three boxes when the Gaussian would cost too much).
 fn make_outer(width: i32, height: i32, radius: i32, sigma: f32, margin: i32) -> Vec<u8> {
     let (w, h) = ((width + 2 * margin) as usize, (height + 2 * margin) as usize);
     let m = margin as usize;
@@ -352,6 +450,10 @@ fn make_outer(width: i32, height: i32, radius: i32, sigma: f32, margin: i32) -> 
             let d = (dx * dx + dy * dy).sqrt() - r;
             coverage[(y as usize + m) * w + x as usize + m] = if radius == 0 { 1.0 } else { (0.5 - d).clamp(0.0, 1.0) };
         }
+    }
+    if !exact((w * h) as i64, margin) {
+        blur_boxes(&mut coverage, w, h, sigma, false);
+        return coverage.iter().flat_map(|&c| [255, 255, 255, alpha(c)]).collect();
     }
     let k = kernel(sigma, margin);
     let mut across = vec![0f32; w * h];
@@ -394,6 +496,18 @@ fn make_inset(k: &InsetKey, sigma: f32, margin: i32) -> Vec<u8> {
             value[(y * bw + x) as usize] =
                 1.0 - rounded_coverage(x - margin - k.hole_x, y - margin - k.hole_y, k.hole_width, k.hole_height, k.hole_radius);
         }
+    }
+    if !exact(i64::from(bw) * i64::from(bh), margin) {
+        blur_boxes(&mut value, bw as usize, bh as usize, sigma, true);
+        let mut rgba = vec![0u8; (k.width * k.height * 4) as usize];
+        for y in 0..k.height {
+            for x in 0..k.width {
+                let a = value[((y + margin) * bw + x + margin) as usize] * rounded_coverage(x, y, k.width, k.height, k.radius);
+                let i = ((y * k.width + x) * 4) as usize;
+                rgba[i..i + 4].copy_from_slice(&[255, 255, 255, alpha(a)]);
+            }
+        }
+        return rgba;
     }
     let kn = kernel(sigma.max(0.01), margin);
     let mut across = vec![0f32; (bw * bh) as usize];
@@ -480,6 +594,23 @@ mod tests {
         assert_eq!(at(16, 16), 255, "the middle covered");
         assert_eq!(at(0, 0), 0, "the corner of the margin empty");
         assert!(at(6, 16) > 100 && at(6, 16) < 160, "half at the shape's edge: {}", at(6, 16));
+    }
+
+    #[test]
+    fn three_boxes_come_close_to_the_gaussian() {
+        // A 40 × 40 square blurred with deviation 10 both ways: within 3 / 255 everywhere.
+        let (width, margin, sigma) = (40, 30, 10.0);
+        let exact_rgba = make_outer(width, width, 0, sigma, margin);
+        let w = (width + 2 * margin) as usize;
+        let mut coverage = vec![0f32; w * w];
+        for y in margin as usize..(margin + width) as usize {
+            for x in margin as usize..(margin + width) as usize {
+                coverage[y * w + x] = 1.0;
+            }
+        }
+        blur_boxes(&mut coverage, w, w, sigma, false);
+        let worst = coverage.iter().zip(exact_rgba.chunks_exact(4)).map(|(&c, p)| alpha(c).abs_diff(p[3])).max().unwrap();
+        assert!(worst <= 3, "{worst}");
     }
 
     #[test]
