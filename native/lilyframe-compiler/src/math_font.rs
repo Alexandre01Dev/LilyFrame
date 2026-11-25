@@ -155,6 +155,10 @@ impl MathFont {
         let head = table(b"head")?;
         let math = table(b"MATH")?;
         let units_per_em = r.u16(head + 18)? as i32;
+        // No scale from font units (security audit F2): not a math font.
+        if units_per_em == 0 {
+            return None;
+        }
         let mut x_height = 0;
         if let Some(os2) = table(b"OS/2")
             && r.u16(os2)? >= 2

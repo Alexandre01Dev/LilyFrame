@@ -325,6 +325,10 @@ fn char_of(c: u32) -> String {
 /// hundreds of ems first.
 const MAX_ASSEMBLY_GLYPHS: u32 = 1024;
 
+/// The most assembly glyphs a page has, all its operators together (security audit E1, 2026-11-25): past it an
+/// operator takes its largest variant, as when its font has no assembly. Each glyph is a node.
+pub(crate) const MAX_PAGE_ASSEMBLY_GLYPHS: u32 = 16384;
+
 /// A glyph stretched to a size (MathML Core §5.3, as Blink's StretchyOperatorShaper): its first glyph's text and its
 /// token (ink box, italic correction, top accent attachment, raise), whether it is not the character's own glyph, and
 /// an assembly's glyphs after its first, each a token of its own.
@@ -335,6 +339,8 @@ pub(crate) struct Stretched {
     pub parts: Vec<StretchedPart>,
     /// How wide its glyphs lay out (the first one as the core rounds a text; an inline assembly to its last).
     pub width: f64,
+    /// An assembly's glyphs (what it takes of the page's budget); 0 for a glyph or a variant.
+    pub assembly_glyphs: u32,
 }
 
 /// A glyph of an assembly after its first: its text (a glyph code point), its token (its ink box above and below the
@@ -353,7 +359,9 @@ pub(crate) struct StretchedPart {
 /// glyph's code point (U+100000 + glyph: the engine draws the glyph, the hosts measure it); its box its ink, centred on
 /// the math axis when it is symmetric (the glyph raised by the token's sixth parameter). As Blink: third_party/blink/renderer/platform/fonts/shaping/stretchy_operator_shaper.cc @158.0.8127.100.
 #[allow(clippy::too_many_arguments)]
-fn stretch(font: &MathFont, k: f64, codepoint: u32, target: f64, center: bool, axis: f64, kind: UiMathKind, inline: bool) -> Stretched {
+fn stretch(font: &MathFont, k: f64, codepoint: u32, target: f64, center: bool, axis: f64, kind: UiMathKind, inline: bool, budget: u32) -> Stretched {
+    // A size that is not a number stretches nothing (security audit F2: no NaN into the arithmetic below).
+    let target = if target.is_finite() { target } else { 0.0 };
     let own = font.glyph(codepoint);
     // Blink compares the ink of the glyph and of each variant (not their advance measurements) with the size.
     let extent = |glyph: u32| {
@@ -372,7 +380,7 @@ fn stretch(font: &MathFont, k: f64, codepoint: u32, target: f64, center: bool, a
     }
     if !reached
         && let Some(assembly) = font.assembly(own, inline)
-        && let Some(stretched) = assemble(font, k, &assembly, target, center, axis, kind, inline)
+        && let Some(stretched) = assemble(font, k, &assembly, target, center, axis, kind, inline, budget)
     {
         return stretched;
     }
@@ -390,7 +398,7 @@ fn stretch(font: &MathFont, k: f64, codepoint: u32, target: f64, center: bool, a
     }
     let italic = (font.italic_correction(glyph).unwrap_or(0) as i32 as f64 * k) as f32;
     let token = UiMath::new(kind, flags, &[ascent as f32, descent as f32, italic, top, 0.0, raise as f32]);
-    Stretched { text, token, stretched: glyph != own, parts: Vec::new(), width: snapped_width(font.advance(glyph), k) }
+    Stretched { text, token, stretched: glyph != own, parts: Vec::new(), width: snapped_width(font.advance(glyph), k), assembly_glyphs: 0 }
 }
 
 /// A glyph assembly at a size (MathML Core §5.3.1, in Blink's arithmetic: GetAssemblyParameters, in floats): the
@@ -400,7 +408,7 @@ fn stretch(font: &MathFont, k: f64, codepoint: u32, target: f64, center: bool, a
 /// assembly's. None for an assembly Blink refuses (no extender, connectors shorter than the least overlap). As Blink:
 /// third_party/blink/renderer/platform/fonts/shaping/stretchy_operator_shaper.cc @158.0.8127.100, GetAssemblyParameters.
 #[allow(clippy::too_many_arguments)]
-fn assemble(font: &MathFont, k: f64, assembly: &GlyphAssembly, target: f64, center: bool, axis: f64, kind: UiMathKind, inline: bool) -> Option<Stretched> {
+fn assemble(font: &MathFont, k: f64, assembly: &GlyphAssembly, target: f64, center: bool, axis: f64, kind: UiMathKind, inline: bool, budget: u32) -> Option<Stretched> {
     let px = |units: i32| (units as f64 * k) as f32;
     let min_overlap = px(font.min_connector_overlap());
     let mut max_overlap = f32::MAX;
@@ -426,11 +434,20 @@ fn assemble(font: &MathFont, k: f64, assembly: &GlyphAssembly, target: f64, cent
     if ext_count == 0 || max_overlap < min_overlap || ext_non_overlapping <= 0.0 {
         return None;
     }
+    // Not Blink's: an assembly of numbers that are not finite (a font size or a scale out of range), or of more
+    // non-extenders than an assembly may have glyphs, is refused (security audit E1, F2).
+    if !(non_sum.is_finite() && ext_sum.is_finite() && min_overlap.is_finite() && max_overlap.is_finite()) || non_count > MAX_ASSEMBLY_GLYPHS {
+        return None;
+    }
     let target = target as f32;
     // Blink's counts are unsigned: no non-extender would wrap (as there).
     let repetitions = ((target - non_sum + min_overlap * non_count.wrapping_sub(1) as f32) / ext_non_overlapping).ceil().max(0.0) as u32;
     let repetitions = repetitions.min(MAX_ASSEMBLY_GLYPHS.saturating_sub(non_count) / ext_count);
     let count = non_count + repetitions * ext_count;
+    // Past what is left of the page's budget: its largest variant instead (security audit E1).
+    if count > budget {
+        return None;
+    }
     let mut overlap = max_overlap;
     if count > 1 {
         let theoretical = (non_sum + repetitions as f32 * ext_sum - target) / (count - 1) as f32;
@@ -487,7 +504,7 @@ fn assemble(font: &MathFont, k: f64, assembly: &GlyphAssembly, target: f64, cent
         let ink = [(shift + b.y_max as f64 * k) as f32, (-(shift + b.y_min as f64 * k)) as f32, 0.0, 0.0, 0.0, shift as f32];
         parts.push(StretchedPart { text: char_of(0x100000 + glyph), token: UiMath::new(UiMathKind::Token, F::NONE, &ink), margin_left, margin_right });
     }
-    Some(Stretched { text: char_of(0x100000 + glyphs[0].0), token, stretched: true, parts, width })
+    Some(Stretched { text: char_of(0x100000 + glyphs[0].0), token, stretched: true, parts, width, assembly_glyphs: count })
 }
 
 /// A length in points; a percentage or auto counts nothing.
@@ -608,7 +625,8 @@ impl Compilation {
             {
                 let codepoint = ops::single_code_point(&text).unwrap();
                 let stretched =
-                    stretch(f, k, codepoint, f.get(M::DisplayOperatorMinHeight) as f64 * k, true, p(M::AxisHeight) as f64, UiMathKind::Token, false);
+                    stretch(f, k, codepoint, f.get(M::DisplayOperatorMinHeight) as f64 * k, true, p(M::AxisHeight) as f64, UiMathKind::Token, false, self.math_assembly_budget);
+                self.math_assembly_budget -= stretched.assembly_glyphs;
                 text = stretched.text;
                 large = Some(stretched.token);
                 parts = stretched.parts;
@@ -797,7 +815,8 @@ impl Compilation {
                 sign_width = self.text_width_of(&surd_text, c);
                 if let Some(f) = font.as_deref() {
                     let stretched =
-                        stretch(f, k, 0x221A, (math.get(1) + math.get(0)) as f64 + base_ascent + base_descent, false, 0.0, UiMathKind::Surd, false);
+                        stretch(f, k, 0x221A, (math.get(1) + math.get(0)) as f64 + base_ascent + base_descent, false, 0.0, UiMathKind::Surd, false, self.math_assembly_budget);
+                    self.math_assembly_budget -= stretched.assembly_glyphs;
                     (surd_text, surd, parts) = (stretched.text, stretched.token, stretched.parts);
                     // Unstretched, a radical's sign is as wide as its widest variant; stretched, as its variant (or its
                     // assembly).
@@ -969,7 +988,8 @@ impl Compilation {
             let core = self.math_built[&mo].clone();
             let Some(font) = core.font.as_deref() else { continue };
             let k = core.font_size / font.units_per_em as f64;
-            let stretched = stretch(font, k, codepoint, target, false, 0.0, UiMathKind::Token, true);
+            let stretched = stretch(font, k, codepoint, target, false, 0.0, UiMathKind::Token, true, self.math_assembly_budget);
+            self.math_assembly_budget -= stretched.assembly_glyphs;
             // Its node when this pass built it (a kept one's node is the page's, which the C# would change in place).
             let node = (core.node == built[index]).then_some(core.node);
             if let Some(node) = node
@@ -1314,7 +1334,8 @@ impl Compilation {
             let k = core.font_size / font.units_per_em as f64;
             let axis = font.get(M::AxisHeight) as f64 * k;
             let half = net_max(ink_ascent - axis, ink_descent + axis);
-            let stretched = stretch(font, k, codepoint, if others.is_empty() { 0.0 } else { 2.0 * half }, true, axis, UiMathKind::Token, false);
+            let stretched = stretch(font, k, codepoint, if others.is_empty() { 0.0 } else { 2.0 * half }, true, axis, UiMathKind::Token, false, self.math_assembly_budget);
+            self.math_assembly_budget -= stretched.assembly_glyphs;
             let (glyph, mut token) = (stretched.text, stretched.token);
             token.set(4, (font.preferred_width(font.glyph(codepoint)) as f64 * k) as f32);
             // Its node when this pass built it (a kept one's node is the page's, which the C# would change in place).

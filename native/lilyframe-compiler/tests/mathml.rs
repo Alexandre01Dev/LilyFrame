@@ -350,3 +350,109 @@ fn hostile_math_tables_do_not_break_the_compiler() {
         }
     }
 }
+
+/// Cambria Math's bytes with `patch` applied at the first place `pattern` is found (None without the font or the place).
+fn cambria_patched(pattern: &[u8], offset: isize, patch: &[u8]) -> Option<Vec<u8>> {
+    let mut data = std::fs::read(CAMBRIA).ok()?;
+    let at = data.windows(pattern.len()).position(|w| w == pattern)? as isize + offset;
+    data[at as usize..at as usize + patch.len()].copy_from_slice(patch);
+    Some(data)
+}
+
+/// Face 1's table `tag`: its offset in the collection.
+fn cambria_table(data: &[u8], tag: &[u8; 4]) -> usize {
+    let be32 = |at: usize| u32::from_be_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+    let face = be32(12 + 4);
+    let tables = u16::from_be_bytes([data[face + 4], data[face + 5]]) as usize;
+    let record = (0..tables).map(|i| face + 12 + 16 * i).find(|&r| &data[r..r + 4] == tag).expect("the table");
+    be32(record + 8)
+}
+
+/// The parenthesis assembly's first part record (glyph 1737, connectors 0 and 300, full advance 4733, not an extender).
+const PAREN_BOTTOM: [u8; 10] = [0x06, 0xC9, 0x00, 0x00, 0x01, 0x2C, 0x12, 0x7D, 0x00, 0x00];
+
+#[test]
+fn giant_targets_stay_within_the_page_budget() {
+    // Security audit E1: operators stretched to ten million pixels, with Cambria Math itself.
+    if !has_math_font() {
+        return;
+    }
+    let mut math = String::new();
+    for _ in 0..30 {
+        math += "<msqrt><mspace height=\"10000000px\" width=\"1px\"></mspace></msqrt>";
+        math += "<mrow><mo>(</mo><mspace height=\"10000000px\" width=\"1px\"></mspace><mo>)</mo></mrow>";
+        math += "<mover><mspace width=\"10000000px\" height=\"1px\"></mspace><mo>→</mo></mover>";
+    }
+    let start = std::time::Instant::now();
+    let page = compile(&formula(&math), with_math_font_and_widths());
+    let elapsed = start.elapsed();
+    let parts = page.tree.nodes.iter().filter(|n| n.name.as_deref() == Some("#part")).count();
+    assert!(parts > 1000 && parts <= 16384, "{parts} glyph boxes");
+    assert!(page.tree.nodes.len() < 40_000, "{} nodes", page.tree.nodes.len());
+    assert!(elapsed.as_secs() < 10, "{elapsed:?}");
+}
+
+#[test]
+fn forged_assemblies_stay_within_the_glyph_cap() {
+    // 65,535 parts claimed (the records past the three real ones are whatever follows them in the table).
+    if let Some(data) = cambria_patched(&PAREN_BOTTOM, -2, &[0xFF, 0xFF]) {
+        let page = compile(&fenced_column("(", ")", 8), with_font_data(data));
+        assert!(page.tree[id(&page, "open")].children.len() <= 1024);
+    }
+    // Extenders only, minConnectorOverlap 200: Blink's unsigned count wraps and repeats them to its cap at any size.
+    let mut extenders = PAREN_BOTTOM.to_vec();
+    extenders[9] = 1;
+    if let Some(mut data) = cambria_patched(&PAREN_BOTTOM, 0, &extenders) {
+        let top = [0x06, 0xC7, 0x01, 0x2C, 0x00, 0x00, 0x12, 0x7D, 0x00, 0x00];
+        let at = data.windows(10).position(|w| w == top).expect("the top part");
+        data[at + 9] = 1;
+        let page = compile(&fenced_column("(", ")", 2), with_font_data(data));
+        assert!(page.tree[id(&page, "open")].children.len() <= 1024);
+    }
+}
+
+#[test]
+fn forged_tables_read_nothing_rather_than_panic() {
+    let Ok(cambria) = std::fs::read(CAMBRIA) else { return };
+    // unitsPerEm 0: not a math font.
+    let mut zero = cambria.clone();
+    let head = cambria_table(&zero, b"head");
+    zero[head + 18..head + 20].copy_from_slice(&[0, 0]);
+    assert!(MathFont::from_data(zero, 1).is_none());
+    // MathVariants past the table: nothing stretches, the page compiles.
+    let mut far = cambria.clone();
+    let math = cambria_table(&far, b"MATH");
+    far[math + 8..math + 10].copy_from_slice(&[0xFF, 0xF0]);
+    let font = MathFont::from_data(far.clone(), 1).expect("its constants still read");
+    assert!(font.assembly(font.glyph('(' as u32), false).is_none() && font.construction(font.glyph('(' as u32), false).0.is_empty());
+    let page = compile(&fenced_column("(", ")", 8), with_font_data(far));
+    assert_eq!(page.tree[id(&page, "open")].children.len(), 1);
+}
+
+#[test]
+fn hostile_mathml_compiles() {
+    if !has_math_font() {
+        return;
+    }
+    // Deep nesting, on a stack as large as the C# host compiles on (OnLargeStack, 256 MB): compiler-rs recurses by
+    // element whatever the element (400 nested divs overflow a 1 MB main thread too; reported apart, not MathML's).
+    let deep = std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(|| {
+            let deep = format!("{}<mi>x</mi>{}", "<mrow>".repeat(400), "</mrow>".repeat(400));
+            compile(&formula(&deep), with_math_font_and_widths()).root.is_some()
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(deep);
+    // Extreme attributes.
+    let extreme = "<mspace width=\"1e308px\" height=\"-1e308px\" depth=\"1e400px\"></mspace>\
+        <mfrac linethickness=\"1e308px\"><mi>a</mi><mi>b</mi></mfrac><mstyle scriptlevel=\"2147483647\"><mi>c</mi></mstyle>\
+        <mpadded width=\"1e308px\" voffset=\"-1e308px\" lspace=\"1e308px\"><mi>d</mi></mpadded>\
+        <mrow><mo lspace=\"1e308em\" rspace=\"-1e308em\">(</mo><mspace height=\"1e308px\"></mspace><mo>)</mo></mrow>\
+        <mover><mspace width=\"1e308px\"></mspace><mo>→</mo></mover><mi mathsize=\"1e309%\">e</mi>";
+    let page = compile(&formula(extreme), with_math_font_and_widths());
+    let parts = page.tree.nodes.iter().filter(|n| n.name.as_deref() == Some("#part")).count();
+    assert!(parts <= 16384, "{parts}");
+}

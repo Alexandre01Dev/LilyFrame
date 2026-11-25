@@ -330,6 +330,8 @@ pub struct Compilation {
     /// The width each MathML element's box takes (its border box, when known here), for its under or over operators that
     /// stretch along the inline axis.
     pub(crate) math_widths: HashMap<ElementId, f64>,
+    /// The assembly glyphs the page may still have (mathml::MAX_PAGE_ASSEMBLY_GLYPHS at its start).
+    pub(crate) math_assembly_budget: u32,
 }
 
 impl Compilation {
@@ -383,6 +385,7 @@ impl Compilation {
             math_built: HashMap::new(),
             math_metrics: HashMap::new(),
             math_widths: HashMap::new(),
+            math_assembly_budget: mathml::MAX_PAGE_ASSEMBLY_GLYPHS,
         }
     }
 
