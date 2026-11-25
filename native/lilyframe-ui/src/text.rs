@@ -316,7 +316,8 @@ pub enum WordBreak {
     Normal,
     /// Lines may break between any two letters.
     BreakAll,
-    /// No break inside a word of CJK letters either (as `Normal` here: the core does not break between them).
+    /// No break between two letters, CJK ones included (`漢字漢字` stays whole); punctuation still breaks (`漢字、 |
+    /// 漢字`), as in Edge 158.
     KeepAll,
     /// Deprecated: `Normal` with `overflow-wrap: anywhere`, whatever `overflow-wrap` says (CSS Text 3 §5.2).
     BreakWord,
@@ -343,6 +344,11 @@ impl TextWrap {
     /// Lines break between any two letters, as at a zero-width space.
     pub(crate) fn breaks_all(self) -> bool {
         self.word_break == WordBreak::BreakAll
+    }
+
+    /// Lines do not break between two letters, CJK ones included.
+    pub(crate) fn keeps_all(self) -> bool {
+        self.word_break == WordBreak::KeepAll
     }
 }
 
@@ -780,6 +786,8 @@ impl<'t> Iterator for Words<'_, 't> {
             // A break inside the word, after `current`: the word ends with it.
             if let Some(next) = self.text[after..].chars().next()
                 && (matches!(current, '-' | '/') && breaks_after(current, next, starts_word)
+                    // Next to an ideograph (CJK text breaks between its letters).
+                    || breaks_ideographic(current, next, self.setter.style.wrap.keeps_all())
                     // `word-break: break-all`: after any letter another one follows.
                     || self.setter.style.wrap.breaks_all()
                         && !collapsible(next)
@@ -934,6 +942,100 @@ fn collapsible(character: char) -> bool {
 /// starts the word (LB20.1), so that it never makes a line of its own.
 fn breaks_after(character: char, next: char, starts_word: bool) -> bool {
     matches!(character, '-' | '/') && !starts_word && next.is_alphabetic()
+}
+
+/// The first character `ideographic` may answer for: below it, `breaks_ideographic` is false on both sides.
+const CJK_START: char = '\u{2E80}';
+
+/// Whether a line may break between `character` and `next` because one of them is an ideograph (UAX #14 class ID), as
+/// Chromium breaks CJK text with ICU's line rules. Edge 158 breaks alike for ja, zh, ko and no language with
+/// `line-break: auto`; measured with typo-cjk's characters (one span each, in a box three ideographs wide):
+/// - between ideographs, kana (small ones and ー too: CSS `normal` breaks before them), Hangul syllables, fullwidth
+///   letters and digits, halfwidth katakana, supplementary-plane emoji (`ああア | ーああ`, `가나다 | 라마바`, `ＡＢＣ | ＤＥＦ`);
+/// - between an ideograph and a Latin word, a number, a symbol or a bracket (`漢字 | Hello | 漢字`, `漢 | 100% | 漢`,
+///   `漢字 | (漢字) | 漢字`, `漢→漢 | →漢→`);
+/// - not before what may not start a line nor after what may not end one (`no_break_before`, `no_break_after`):
+///   `漢「漢 | 字」漢`, `漢字、 | 漢字。`, `漢々 | 漢々`, `漢"漢 | 字"漢'漢`, `漢⁠漢⁠漢` (word joiners) whole.
+///
+/// With `word-break: keep-all` (`keeps_all`) no break goes between two letters, CJK or not: `漢字漢字漢字` whole,
+/// `漢字、 | 漢字。 | 漢字漢字`. Symbols of the BMP are not ideographs here: Edge keeps `⭐⭐⭐` and `★★★` whole.
+///
+/// Within a text (`Words`), and between texts that touch, no white space between them: Edge breaks
+/// `が<a>水平線</a>が` before 水 and after 線 as it breaks `が水平線が` (the inline layout's `Cursor`).
+pub(crate) fn breaks_ideographic(character: char, next: char, keeps_all: bool) -> bool {
+    (character >= CJK_START || next >= CJK_START)
+        && (ideographic(character) || ideographic(next))
+        && !no_break_before(next)
+        && !no_break_after(character)
+        && !(keeps_all && letter(character) && letter(next))
+}
+
+/// A letter for `word-break: keep-all`: an ideograph, or a letter or digit of any script.
+fn letter(c: char) -> bool {
+    ideographic(c) || c.is_alphanumeric()
+}
+
+/// UAX #14's class ID (and H2, H3, CJ) as Edge breaks it, see `breaks_ideographic`: CJK radicals, ideographs and kana,
+/// bopomofo, Hangul syllables and compatibility jamo, Yi, fullwidth forms and halfwidth katakana (but their
+/// punctuation), and the emoji and ideographs of the supplementary planes (but the regional indicators, which pair
+/// into flags).
+fn ideographic(c: char) -> bool {
+    if no_break_before(c) || no_break_after(c) {
+        return false;
+    }
+    matches!(c as u32,
+        0x2E80..=0x2FFF
+            | 0x3003..=0x3004
+            | 0x3006..=0x3007
+            | 0x3012..=0x3013
+            | 0x3020..=0x3029
+            | 0x3030..=0x303A
+            | 0x3041..=0x30FF
+            | 0x3105..=0x312F
+            | 0x3131..=0x318E
+            | 0x3190..=0x31FF
+            | 0x3200..=0x33FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xA000..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFF01..=0xFF60
+            | 0xFF66..=0xFF9D
+            | 0x1F000..=0x1F1E5
+            | 0x1F200..=0x1FAFF
+            | 0x20000..=0x3FFFD)
+}
+
+/// What may not start a line next to an ideograph: closing punctuation and brackets (CL, CP), exclamations (EX),
+/// separators (IS, SY), the non-starters (NS: iteration marks, the middle dot, ゛゜, 〜), ellipses (IN), postfixes (PO),
+/// hyphens (BA), ASCII quotes and closing quotes (QU), and what holds to the character before it: default-ignorable
+/// characters (joiners, variation selectors, tags), combining marks, the keycap and skin tones (CM, ZWJ, WJ, EM).
+fn no_break_before(c: char) -> bool {
+    ignorable(c)
+        || matches!(c as u32,
+            0x21 | 0x22 | 0x25 | 0x27 | 0x29 | 0x2C | 0x2D | 0x2E | 0x2F | 0x3A | 0x3B | 0x3F | 0x5D | 0x7D | 0xB0 | 0xBB
+                | 0x0300..=0x036F
+                | 0x2010..=0x2014
+                | 0x2019 | 0x201D | 0x2025 | 0x2026 | 0x2030..=0x2033 | 0x203C | 0x2047..=0x2049 | 0x2103
+                | 0x20E3
+                | 0x3001 | 0x3002 | 0x3005 | 0x3009 | 0x300B | 0x300D | 0x300F | 0x3011 | 0x3015 | 0x3017 | 0x3019
+                | 0x301B | 0x301C | 0x301E | 0x301F | 0x303B
+                | 0x3099..=0x309E
+                | 0x30A0 | 0x30FB | 0x30FD | 0x30FE
+                | 0xFF01 | 0xFF05 | 0xFF09 | 0xFF0C | 0xFF0E | 0xFF1A | 0xFF1B | 0xFF1F | 0xFF3D | 0xFF5D | 0xFF60
+                | 0xFF61 | 0xFF63..=0xFF65 | 0xFF9E | 0xFF9F
+                | 0x1F3FB..=0x1F3FF)
+}
+
+/// What may not end a line before an ideograph: opening brackets and quotes (OP, QU), prefixes (PR), and the joiners
+/// (ZWJ, WJ, the zero-width no-break space).
+fn no_break_after(c: char) -> bool {
+    matches!(c as u32,
+        0x22 | 0x24 | 0x27 | 0x28 | 0x5B | 0x7B | 0xA3 | 0xA5 | 0xAB
+            | 0x2018 | 0x201C | 0x200D | 0x2060 | 0xFEFF | 0x20AC
+            | 0x3008 | 0x300A | 0x300C | 0x300E | 0x3010 | 0x3014 | 0x3016 | 0x3018 | 0x301A | 0x301D
+            | 0xFF04 | 0xFF08 | 0xFF3B | 0xFF5B | 0xFF5F | 0xFF62 | 0xFFE1 | 0xFFE5)
 }
 
 impl<'a> Setter<'a> {

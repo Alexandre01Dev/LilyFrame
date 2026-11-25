@@ -116,8 +116,13 @@ pub struct Style {
     pub pointer: u32,
     /// CSS `transform` (document ABI 37), with `transform-origin`, `translate`, `rotate` and `scale` folded in by the
     /// host; `None` is `none`. A transformed box is a stacking context; paint and hit-testing only (CSS Transforms 1
-    /// §3: it does not change layout).
+    /// §3: it does not change layout). The identity is a transformation too (document ABI 43: `transform: scale(1)`
+    /// makes a stacking context and contains absolute and fixed boxes, as Chromium).
     pub transform: Option<Transform>,
+    /// The box has an outline (document ABI 43, `LF_UI_PAINT_OUTLINE`): the display list gives an `Outline` command
+    /// where Chromium paints it, and the host draws the ring around the command's border box (its width, style,
+    /// colour and offset are the host's). Paint only.
+    pub outline: bool,
     /// A MathML box's layout (document ABI 42): its kind and parameters, for a `display: math` box; `None` for
     /// any other (a `display: math` box without one is a row).
     pub math: Option<flex::MathStyle>,
@@ -788,8 +793,10 @@ impl StylePatch {
             style.z_index = self.style.z_index;
             style.transform = self.style.transform;
         }
+        // The outline goes with the background (document ABI 43): paint only.
         if has(fields::RGBA) {
             style.rgba = self.style.rgba;
+            style.outline = self.style.outline;
         }
         if has(fields::CONTENT) {
             style.content = self.style.content;
@@ -1422,6 +1429,9 @@ pub struct UiDocument {
     /// Committed styles with a `z-index` (removed nodes' included): none, and the painter and hit-testing skip
     /// the layers other than 0.
     pub(crate) z_indexed: usize,
+    /// Committed styles with an outline (document ABI 43; removed nodes' included): none, and the painter skips its
+    /// outline walks.
+    pub(crate) outlined: usize,
     /// The arena: one copy, which a batch edits in place (`slot_journal` keeps what it changed).
     slots: Vec<Slot>,
     /// Each slot's style, beside the arena so that moving or re-placing a node copies a small node, not
@@ -1539,6 +1549,7 @@ impl UiDocument {
             root: None,
             live_count: 0,
             z_indexed: 0,
+            outlined: 0,
             slots: Vec::new(),
             styles: StyleTable::default(),
             free: Vec::new(),
@@ -2921,6 +2932,7 @@ impl UiDocument {
                     .iter_from(committed_len)
                     .filter(|style| style.z_index.is_some())
                     .count();
+                self.outlined += self.styles.iter_from(committed_len).filter(|style| style.outline).count();
                 for &slot in &self.restyled {
                     if (slot as usize) < committed_len {
                         let (old, new) = (
@@ -2928,6 +2940,8 @@ impl UiDocument {
                             self.styles[slot as usize].z_index.is_some(),
                         );
                         self.z_indexed = self.z_indexed + usize::from(new) - usize::from(old);
+                        let (old, new) = (self.committed_style(slot).outline, self.styles[slot as usize].outline);
+                        self.outlined = self.outlined + usize::from(new) - usize::from(old);
                     }
                 }
                 // Room was reserved while staging: these copies allocate nothing.

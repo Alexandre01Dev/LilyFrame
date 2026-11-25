@@ -1205,3 +1205,43 @@ sent with its strut: in the box's direction it opens for the bidi algorithm, fro
 RLE or LRE (`embed`), RLI or LRI (`isolate`; `plaintext` here), RLO or LRO (`bidi-override`) or both an isolate and
 an override (`isolate-override`) would (CSS Writing Modes 3 §2.4.2): `<bdo dir=rtl>abc</bdo> 123` in an `rtl` block
 puts 123 left of the box, as Edge 158. No structure changes. Document ABIs 1 to 40 are refused.
+
+Document ABI 42 is MathML Core (`lily/mathml`: `LF_UI_DISPLAY_MATH` and `_INLINE_MATH`, the operation's `extras` and
+its `lf_ui_math`); see `include/lilyframe_ui.h`.
+
+## Document ABI 43: the identity transformation, outlines
+
+**The identity is a transformation.** Until 42, a `transform` equal to the identity was none, as all zero is. CSS
+makes any `transform` but `none` a stacking context and the containing block of absolute and fixed descendants,
+`scale(1)` and `translate(0)` included (CSS Transforms 1 §2, §3; Edge 158 places a `position: fixed; top: 0; left: 0`
+child of a `transform: scale(1)` block at that block's padding box, WPT css-overflow
+`line-clamp/line-clamp-with-fixed-pos-005` to `-017`). Since 43 only all zero is none: a host sends all zero for
+`none` and the matrix it computed, the identity included, for any other value. The compilers (C# and compiler-rs)
+still fold an identity into none today, so nothing changes until they stop. C#: `UiTransform.IsNone` is the default
+only.
+
+**Outlines.** The style's word at 684 (reserved since ABI 16) is `paint_flags` (`LF_UI_PAINT_FLAG_*`, C#
+`UiPaintFlags`), under `LF_UI_FIELD_RGBA` with the background: paint only, a patch lays nothing out. A node with
+`LF_UI_PAINT_FLAG_OUTLINE` (CSS `outline-style` other than `none` with a width, or `auto`) gets an
+`LF_UI_PAINT_OUTLINE` command (9, C# `UiPaintKind.Outline`): `node`, and `rect` its border box where it is drawn; the
+host draws the ring around it with the outline's width, style, colour and offset, which stay the host's. The command
+comes where Chromium paints the outline (`PaintLayerPainter::PaintLayerContents`), not after everything as the hosts
+drew outlines until now:
+
+- a box painted atomically (a float, an atomic inline: inline-block, inline-flex, inline-grid, inline-table, a
+  measured leaf; a flex or grid item: CSS 2 Appendix E, Flexbox §5.4) gives the outlines of the in-flow boxes inside
+  it, then its own, right after what is painted inside it;
+- the other in-flow boxes' outlines come after all of their stacking context's (or positioned box's) in-flow boxes,
+  in tree order (`kDescendantOutlinesOnly`); then the context's own outline (`PaintSelfOutlineOnly`), or a positioned
+  box's after the in-flow boxes inside it; then the positioned boxes and the contexts of `z-index` 0 and above, which
+  therefore paint over them;
+- an outline is clipped by its ancestors' clips and drawn through their transformations, never clipped by its own
+  box's overflow: a context or a positioned box that clips has its `POP_CLIP` before its outline and its `PUSH_CLIP`
+  again after.
+
+A document holds a count of its outlined styles: without any, the painter makes no outline walk. An inline box's
+outline is its whole border box (the union of its fragments) for now, not one ring per line. Checked in core tests
+(`outlines_are_painted_where_chromium_paints_them`: an atomic flex item, an in-flow box and its child clipped by it,
+the context's own outline, a positioned box; patched without layout) and in C# (`OutlinesComeWhereChromiumPaintsThem`).
+Not yet compared with Edge's pixels: the hosts do not send the flag yet. No structure changes. Document ABIs 1 to 42
+are refused.

@@ -42,6 +42,8 @@
     if (hostRecords.length === 0) return;
     const out = '[' + hostRecords.join(',') + ']';
     const kept = hostRecords.splice(0);
+    // The page changed: the intersection observers look again at the next frame.
+    layoutChanged();
     if (hostCall('reflow', out) === undefined) {
       reflows = false;
       hostRecords.unshift(...kept);
@@ -65,7 +67,16 @@
     setInterval: (handler, delay, ...args) => addTimer(handler, delay, args, true),
     clearTimeout: clearTimer, clearInterval: clearTimer,
     requestAnimationFrame, cancelAnimationFrame,
-    requestIdleCallback: (cb, options) => addTimer(() => cb({ didTimeout: false, timeRemaining: () => 10 }), options && options.timeout ? Math.min(1, options.timeout) : 1, [], false),
+    // An idle period of 10 ms of real time from when the callback runs: a loop that works while time remains (VS Code's
+    // contributions instantiated "when idle") stops then and asks again, instead of running everything in one task.
+    requestIdleCallback: (cb, options) => {
+      const id = addTimer(() => {
+        const end = Date.now() + 10;
+        cb({ didTimeout: false, timeRemaining: () => Math.max(0, end - Date.now()) });
+      }, options && options.timeout ? Math.min(1, options.timeout) : 1, [], false);
+      timers.get(id).idle = true;
+      return id;
+    },
     cancelIdleCallback: clearTimer,
     structuredClone, postMessage, fetch, matchMedia, getComputedStyle, getSelection, reportError: (e) => reportException(e),
     atob: atobImpl, btoa: btoaImpl, Worker,
@@ -1135,6 +1146,7 @@
     __lily_mutations() {
       flushCanvases();
       flushNative();
+      if (hostRecords.length) layoutChanged();
       const out = '[' + hostRecords.join(',') + ']';
       hostRecords.length = 0;
       return out;
@@ -1153,6 +1165,7 @@
     __lily_viewport(text) {
       viewport = JSON.parse(text);
       mediaChanged();
+      layoutChanged();
       queueTask(() => fireEvent(G, new Event('resize')));
     },
     __lily_visibility(text) {

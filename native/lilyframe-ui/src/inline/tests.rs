@@ -4,14 +4,15 @@ use super::*;
 use crate::flex::VerticalAlign;
 use crate::text::{FontMetrics, LineHeight, WhiteSpace};
 
-/// The text tests' font at 16 px: letters 8, digits 7, space 4; ascent 12, descent -4, line gap 2, so `normal` lines
-/// are 18 tall with their baseline 13 below their top.
+/// The text tests' font at 16 px: letters 8, digits 7, space 4, a few CJK characters 16; ascent 12, descent -4, line
+/// gap 2, so `normal` lines are 18 tall with their baseline 13 below their top.
 fn font() -> &'static Font {
     static FONT: OnceLock<Font> = OnceLock::new();
     FONT.get_or_init(|| {
         let mut glyphs: Vec<(u32, f64)> = vec![(' ' as u32, 4.0)];
         glyphs.extend(('0'..='9').map(|digit| (digit as u32, 7.0)));
         glyphs.extend(('a'..='z').map(|letter| (letter as u32, 8.0)));
+        glyphs.extend("、が字平水漢線".chars().map(|c| (c as u32, 16.0)));
         let metrics = FontMetrics {
             pixel_size: 16.0,
             ascent: 12.0,
@@ -313,6 +314,49 @@ fn words_of_runs_that_touch_are_one_word() {
         rtl: false,
     };
     assert_eq!(breaker.widest_segment(), 96.0);
+}
+
+/// CJK text breaks between texts that touch as within one text (`text::breaks_ideographic`): Edge 158 breaks
+/// `漢字が<a>水平線</a>が漢字` before 水 and after 線, and keeps `字<b>、</b>` together; Latin words stay one word.
+#[test]
+fn cjk_text_breaks_between_runs_that_touch() {
+    let lines_of = |texts: &[&'static str], width: f64| {
+        let mut tree = Tree::new();
+        for &text in texts {
+            tree.add(0, Node::Text(text, STYLE));
+        }
+        let (_, collect) = lay_out(&tree, width, None, TextAlign::Start);
+        let mut lines: Vec<(f64, String)> = Vec::new();
+        for (_, text, _, baseline) in collect.words {
+            match lines.last_mut() {
+                Some((at, line)) if *at == baseline => line.push_str(&text),
+                _ => lines.push((baseline, text)),
+            }
+        }
+        lines.into_iter().map(|(_, line)| line).collect::<Vec<_>>()
+    };
+    assert_eq!(lines_of(&["漢字が", "水平線", "が漢字"], 48.0), ["漢字が", "水平線", "が漢字"]);
+    assert_eq!(lines_of(&["漢字", "、漢字"], 48.0), ["漢字、", "漢字"]);
+    // Min-content: one ideograph, across the runs too.
+    let mut tree = Tree::new();
+    let first = tree.add(0, Node::Text("漢字", STYLE));
+    tree.add(0, Node::Text("水平", STYLE));
+    let breaker = Breaker {
+        source: &tree,
+        run: Run {
+            container: 0,
+            first,
+            end: None,
+        },
+        width: 50.0,
+        shape: None,
+        strut: None,
+        align: TextAlign::Start,
+        em: Em::default(),
+        indent: 0.0,
+        rtl: false,
+    };
+    assert_eq!(breaker.widest_segment(), 16.0);
 }
 
 #[test]
