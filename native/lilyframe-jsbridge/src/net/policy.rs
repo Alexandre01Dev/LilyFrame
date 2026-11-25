@@ -16,6 +16,8 @@ pub struct Policy {
     pub idle_timeout_ms: u32,
     pub max_response_bytes: u64,
     pub max_message_bytes: u64,
+    /// Requests and sockets of a world under way at once (their threads, those still ending after an abort included).
+    pub max_requests: usize,
     /// `localNetwork: true`: the user's machine and local network for every allowed origin, not only those named.
     pub local_network: bool,
 }
@@ -24,6 +26,7 @@ pub const DEFAULT_CONNECT_TIMEOUT_MS: u32 = 30_000;
 pub const DEFAULT_IDLE_TIMEOUT_MS: u32 = 120_000;
 pub const DEFAULT_MAX_RESPONSE_BYTES: u64 = 512 << 20;
 pub const DEFAULT_MAX_MESSAGE_BYTES: u64 = 64 << 20;
+pub const DEFAULT_MAX_REQUESTS: usize = 256;
 
 impl Policy {
     /// None: the capability is not granted.
@@ -36,6 +39,7 @@ impl Policy {
             idle_timeout_ms: n("idleTimeoutMs", DEFAULT_IDLE_TIMEOUT_MS as f64, 3_600_000.0) as u32,
             max_response_bytes: n("maxResponseBytes", DEFAULT_MAX_RESPONSE_BYTES as f64, (16u64 << 30) as f64) as u64,
             max_message_bytes: n("maxMessageBytes", DEFAULT_MAX_MESSAGE_BYTES as f64, (1u64 << 30) as f64) as u64,
+            max_requests: n("maxRequests", DEFAULT_MAX_REQUESTS as f64, 1024.0) as usize,
             local_network: caps.get("net").and_then(|v| v.get("localNetwork")).and_then(|v| v.bool()) == Some(true),
         })
     }

@@ -12,6 +12,9 @@
 //! ```text
 //! {"net": {"allow": ["https://marketplace.visualstudio.com", "https://*.vsassets.io", "http://127.0.0.1:*"],
 //!          "connectTimeoutMs": 30000, "idleTimeoutMs": 120000}}
+//!   net's members, all optional: allow (origins; none: every origin), localNetwork (true: the user's machine and
+//!   network for every allowed origin, not only those named), connectTimeoutMs (30 000), idleTimeoutMs (120 000),
+//!   maxResponseBytes (512 MB, decompressed), maxMessageBytes (64 MB, a WebSocket message), maxRequests (256 at once, a refusal beyond)
 //! {"net": true}        granted whole (every origin); {"net": "*"} and {"net": ["*"]} too
 //! {"net": false}       not granted (as absent, or null)
 //!
