@@ -50,17 +50,16 @@ pub(crate) fn is_math_table(tag: &str, display: UiDisplay) -> bool {
 
 /// The text of an element's descendants, in order.
 fn text_content(dom: &Dom, element: ElementId) -> String {
+    // From a stack, in order (a tree scripts made may be deeper than any stack).
     let mut text = String::new();
-    fn walk(dom: &Dom, e: ElementId, text: &mut String) {
-        for &child in &dom[e].children {
-            if dom[child].is_text() {
-                text.push_str(dom[child].text.as_deref().unwrap_or(""));
-            } else {
-                walk(dom, child, text);
-            }
+    let mut stack: Vec<ElementId> = dom[element].children.iter().rev().copied().collect();
+    while let Some(e) = stack.pop() {
+        if dom[e].is_text() {
+            text.push_str(dom[e].text.as_deref().unwrap_or(""));
+        } else {
+            stack.extend(dom[e].children.iter().rev());
         }
     }
-    walk(dom, element, &mut text);
     text
 }
 
@@ -732,6 +731,25 @@ impl Compilation {
     /// A MathML box's children and its MathML layout: a token's text (math-auto applied), a container's children (an
     /// embellished operator spaced by its margins), the generated bars and sign, its kind and distances.
     pub(super) fn build_math(&mut self, element: ElementId, c: &Computed, node: NodeId, elements: &mut Vec<CompiledElement>, sink: &mut HashSet<String>) -> NodeId {
+        // Its own work before and after its children out of this frame (as Compilation::build): a page nested deep keeps
+        // a small frame a level.
+        let Some((kids, font)) = self.math_open(element, c, node) else { return node };
+        // Past the depth `build` goes to, no children (as Compilation::build).
+        let kids = if self.build_depth >= super::build::MAX_BUILD_DEPTH {
+            self.unsupported.insert(super::build::TOO_DEEP.to_string());
+            Vec::new()
+        } else {
+            kids
+        };
+        self.build_depth += 1;
+        let built: Vec<NodeId> = kids.iter().map(|&child| self.build(child, c, false, false, elements)).collect();
+        self.build_depth -= 1;
+        self.math_close(element, c, node, kids, built, font, sink)
+    }
+
+    /// A MathML box before its children (see `build_math`): a token done (None), else a container's element children and its font.
+    #[inline(never)]
+    fn math_open(&mut self, element: ElementId, c: &Computed, node: NodeId) -> Option<(Vec<ElementId>, Option<Arc<MathFont>>)> {
         let tag = self.dom[element].tag.clone();
         let font = self.math_font_of(c);
         let display = self.tree[node].style.display;
@@ -782,11 +800,21 @@ impl Compilation {
             if let Some(width) = large_width.or_else(|| self.text_width_of(&text, c)) {
                 self.math_widths.insert(element, net_max(width, token.get(4) as f64) + self.box_extra(node));
             }
-            return node;
+            return None;
         }
         // A container: its element children (white space and text between them are not rendered).
         let kids: Vec<ElementId> = self.dom[element].children.iter().copied().filter(|&ch| !self.dom[ch].is_text()).collect();
-        let built: Vec<NodeId> = kids.iter().map(|&child| self.build(child, c, false, false, elements)).collect();
+        Some((kids, font))
+    }
+
+    /// A MathML box once its children are built (see `build_math`): its MathML layout.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn math_close(&mut self, element: ElementId, c: &Computed, node: NodeId, kids: Vec<ElementId>, built: Vec<NodeId>, font: Option<Arc<MathFont>>, sink: &mut HashSet<String>) -> NodeId {
+        let tag = self.dom[element].tag.clone();
+        let display = self.tree[node].style.display;
+        let k = font.as_ref().map_or(0.0, |f| c.font_size / f.units_per_em as f64);
+        let p = |constant: M| -> f32 { font.as_ref().map_or(0.0, |f| (f.get(constant) as f64 * k) as f32) };
         self.tree.add(node, &built);
         let in_flow: Vec<usize> = (0..kids.len()).filter(|&i| self.tree[built[i]].style.display != UiDisplay::None).collect();
         let count = in_flow.len();
@@ -1378,16 +1406,24 @@ impl Compilation {
     }
 
     fn core_operator(&self, element: ElementId) -> Option<ElementId> {
+        self.core_operator_at(element, 0)
+    }
+
+    /// `core_operator` `depth` below where it was asked: none deeper than `build` goes (a tree scripts made).
+    fn core_operator_at(&self, element: ElementId, depth: usize) -> Option<ElementId> {
+        if depth > super::build::MAX_BUILD_DEPTH {
+            return None;
+        }
         let kids: Vec<ElementId> = self.dom[element].children.iter().copied().filter(|&ch| !self.dom[ch].is_text() && self.in_flow(ch)).collect();
         match self.dom[element].tag.as_str() {
             "mo" => Some(element),
             "msub" | "msup" | "msubsup" | "munder" | "mover" | "munderover" | "mmultiscripts" | "mfrac" => {
-                kids.first().and_then(|&first| self.core_operator(first))
+                kids.first().and_then(|&first| self.core_operator_at(first, depth + 1))
             }
             "mrow" | "mstyle" | "mphantom" | "mpadded" | "maction" | "semantics" => {
                 let mut only = None;
                 for kid in kids {
-                    if self.space_like(kid) {
+                    if self.space_like_at(kid, depth + 1) {
                         continue;
                     }
                     if only.is_some() {
@@ -1395,7 +1431,7 @@ impl Compilation {
                     }
                     only = Some(kid);
                 }
-                only.and_then(|o| self.core_operator(o))
+                only.and_then(|o| self.core_operator_at(o, depth + 1))
             }
             _ => None,
         }
@@ -1407,10 +1443,18 @@ impl Compilation {
 
     /// MathML Core §3.2.7: mtext, mspace, and grouping elements of only space-like children.
     fn space_like(&self, element: ElementId) -> bool {
+        self.space_like_at(element, 0)
+    }
+
+    /// `space_like` `depth` below where it was asked: nothing deeper than `build` goes is (a tree scripts made).
+    fn space_like_at(&self, element: ElementId, depth: usize) -> bool {
+        if depth > super::build::MAX_BUILD_DEPTH {
+            return false;
+        }
         match self.dom[element].tag.as_str() {
             "mtext" | "mspace" => true,
             "mrow" | "mstyle" | "mphantom" | "mpadded" | "maction" => {
-                self.dom[element].children.iter().filter(|&&ch| !self.dom[ch].is_text() && self.in_flow(ch)).all(|&ch| self.space_like(ch))
+                self.dom[element].children.iter().filter(|&&ch| !self.dom[ch].is_text() && self.in_flow(ch)).all(|&ch| self.space_like_at(ch, depth + 1))
             }
             _ => false,
         }

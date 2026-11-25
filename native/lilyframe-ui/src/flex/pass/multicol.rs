@@ -503,6 +503,12 @@ fn least_fitting(
 /// 1), with the gaps between them (a percentage of nothing); a `column-width` caps the min-content width and, with an
 /// automatic count, is the max-content width (`MulticolColumnWidthMaxContentClamp`).
 pub(crate) fn intrinsic_width(multicol: &Multicol, style: &Style, content: f64, minimum: bool) -> f64 {
+    // Within Chromium's layout unit, which saturates there (`LAYOUT_UNIT_MAX`): 65 535 columns 65 536 px apart are
+    // 4.3e9 px of gaps alone.
+    intrinsic_width_unclamped(multicol, style, content, minimum).min(crate::flex::style::LAYOUT_UNIT_MAX)
+}
+
+fn intrinsic_width_unclamped(multicol: &Multicol, style: &Style, content: f64, minimum: bool) -> f64 {
     let count = f64::from(multicol.count.max(1));
     let gap = layout_unit(style.column_gap.resolve(Some(0.0)).unwrap_or(0.0).max(0.0));
     let gaps = gap * (count - 1.0);
@@ -551,8 +557,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// them (`content_top` and `content_left` its content box's top and left, `available` its width): splits those the
     /// columns may split ([`Self::fragmentation`]), moves the records to their columns and returns the columns' height
     /// and how many columns hold content (at most `u16::MAX`, which the display list's rules use: audit of 2026-11-25,
-    /// A1). `definite` is the content box's definite height (then the columns are that tall when `column-fill: auto`,
-    /// at most that tall when balanced), `maximum` its maximum.
+    /// A1), and with spanners, its entry of rows (`Workspace::column_rows`), which its record completes. `definite` is
+    /// the content box's definite height (then the columns are that tall when `column-fill: auto`, at most that tall
+    /// when balanced), `maximum` its maximum.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn share_columns(
         &mut self,
@@ -564,7 +571,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         (content_top, content_left, available): (f64, f64, f64),
         definite: Option<f64>,
         maximum: Option<f64>,
-    ) -> Result<(f64, u16), PassError> {
+    ) -> Result<(f64, u16, Option<usize>), PassError> {
         let mut boxes: Vec<ColumnBox> = Vec::new();
         let mut items: Vec<ColumnItem> = Vec::new();
         // The spanners (`column-span: all`, CSS Multi-column 1 §6), children of the container or deeper in the blocks
@@ -592,7 +599,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let mut rows: Vec<RowPlan> = Vec::new();
         let mut tops: Vec<Tops> = Vec::new();
         let (mut row_top, mut flow_top, mut filled) = (0.0, 0.0, 0u16);
-        let rows_at = self.ws.column_rows.len();
+        // This container's own entry of rows, opened at its first row (verification of 939d3e4, C2: an absolute box
+        // with spanners laid out after its container's rows went into the container's entry, still open).
+        let mut entry: Option<usize> = None;
         let limit = definite.or(maximum);
         let remaining = |limit: Option<f64>, row_top: f64| limit.map(|limit| (limit - row_top).max(0.0));
         let mut start = 0usize;
@@ -602,7 +611,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let row = (row_top, flow_top, remaining(limit, row_top));
             let lists = (&mut items[..], &mut placement[..], &mut tops);
             let (plan, used) = self.share_row(node, lists, start..at, columns.count, row, None)?;
-            self.note_row(row_top, plan.height, used)?;
+            self.note_row(&mut entry, row_top, plan.height, used)?;
             filled = filled.max(used);
             rows.try_reserve(1).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
             rows.push(plan);
@@ -610,9 +619,13 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             // row's content as the single column put it, the margins and the block-start borders and padding of the
             // blocks it is in included (Edge 158: a spanner 4 below the top of a block 5 below the container's, first
             // in it, is 9 below the row before).
+            // A relative spanner moves alone, as Edge's: its offset is no part of the rows (verification of 939d3e4,
+            // C3: `top: 1000px` moved the next row 1 000 px up).
+            let laid = self.ws.records[boxes[spanner as usize].record as usize];
+            let shift = self.style(laid.node).relative_offset(Some(available), definite);
             let spanner = &mut boxes[spanner as usize];
-            let laid = self.ws.records[spanner.record as usize];
-            let single = spanner.y - content_top;
+            spanner.span_shift = shift;
+            let single = spanner.y - shift.1 - content_top;
             let gap = if spanner.parent == NONE {
                 laid.margins.top
             } else {
@@ -636,9 +649,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         rows.try_reserve(1).map_err(|_| self.fail(node, FlexError::AllocationFailed))?;
         rows.push(plan);
         if spanned {
-            self.note_row(row_top, plan.height, used)?;
-        } else {
-            self.ws.column_rows.truncate(rows_at);
+            self.note_row(&mut entry, row_top, plan.height, used)?;
         }
         let rtl = style.text_direction == Direction::Rtl;
         let placed = Placed { columns, rtl, available, content_top, content_left };
@@ -647,7 +658,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             Some(_) if !spanned => definite.unwrap_or(0.0).max(0.0),
             _ => row_top + plan.height,
         };
-        Ok((height, filled))
+        Ok((height, filled, entry))
     }
 
     /// Shares the pieces `range` of a row out between its columns (`row`: its top from the content box's top, where
@@ -715,20 +726,24 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     }
 
     /// Keeps a row of a container with spanners (`top` from its content box's top, `height` high, `filled`
-    /// columns): its rules go in its own gaps only (`Workspace::column_rows`, completed with the container's record).
-    fn note_row(&mut self, top: f64, height: f64, filled: u16) -> Result<(), PassError> {
+    /// columns) in its own `entry` of rows, opened at its first (`Workspace::column_rows`, completed with the
+    /// container's record): its rules go in its own gaps only. Its rows are contiguous: nothing else is laid out while
+    /// a container shares its columns out.
+    fn note_row(&mut self, entry: &mut Option<usize>, top: f64, height: f64, filled: u16) -> Result<(), PassError> {
         let ws = &mut *self.ws;
-        let open = ws.column_rows.last().is_some_and(|rows| rows.children == NONE);
-        if !open {
-            ws.column_rows.try_reserve(1).map_err(|_| allocation_failed())?;
-            let start = ws.row_boxes.len() as u32;
-            ws.column_rows.push(ColumnRows { children: NONE, start, count: 0 });
-        }
+        let index = match *entry {
+            Some(index) => index,
+            None => {
+                ws.column_rows.try_reserve(1).map_err(|_| allocation_failed())?;
+                let start = ws.row_boxes.len() as u32;
+                ws.column_rows.push(ColumnRows { children: NONE, child_count: 0, start, count: 0 });
+                *entry = Some(ws.column_rows.len() - 1);
+                ws.column_rows.len() - 1
+            }
+        };
         ws.row_boxes.try_reserve(1).map_err(|_| allocation_failed())?;
         ws.row_boxes.push([top, height, f64::from(filled)]);
-        if let Some(rows) = ws.column_rows.last_mut() {
-            rows.count += 1;
-        }
+        ws.column_rows[index].count += 1;
         Ok(())
     }
 
@@ -893,6 +908,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     height: laid.height,
                     spanner: true,
                     span_top: 0.0,
+                    span_shift: (0.0, 0.0),
                 });
                 before = 0;
                 return Ok(());
@@ -922,6 +938,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 height: laid.height,
                 spanner: false,
                 span_top: 0.0,
+                span_shift: (0.0, 0.0),
             });
             if let Fragmentation::Lines(set) = fragmentation {
                 let set = pass.ws.line_sets[set as usize];
@@ -1061,8 +1078,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             if laid_box.spanner {
                 runs.push((from, from));
                 rects.push(Rect {
-                    x: layout_unit(content_left + laid.margins.left),
-                    y: layout_unit(content_top + laid_box.span_top),
+                    x: layout_unit(content_left + laid.margins.left) + laid_box.span_shift.0,
+                    y: layout_unit(content_top + laid_box.span_top) + laid_box.span_shift.1,
                     width: laid.width,
                     height: laid.height,
                 });
@@ -1325,6 +1342,8 @@ struct ColumnBox {
     /// A spanner (`column-span: all`): across the content box, `span_top` from its top (`Pass::share_columns`).
     spanner: bool,
     span_top: f64,
+    /// A relative spanner's offset, after its place (verification of 939d3e4, C3).
+    span_shift: (f64, f64),
 }
 
 /// What `Pass::place_pieces` places the pieces with: the columns, the direction, and the container's content box's
@@ -1352,12 +1371,14 @@ struct RowPlan {
     delta: f64,
 }
 
-/// The rows of columns of a container with spanners (`Pass::note_row`): its record's children (its layout identity,
-/// [`NONE`] until the record is made) and its rows in `Workspace::row_boxes` (top from the content box's top, height,
-/// columns filled).
+/// The rows of columns of a container with spanners (`Pass::note_row`): its record's children and their count (its
+/// layout identity, [`NONE`] until the record is made; an empty record's `children` may be another's, never with
+/// children: verification of 939d3e4, C1) and its rows in `Workspace::row_boxes` (top from the content box's top,
+/// height, columns filled).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ColumnRows {
     pub children: u32,
+    pub child_count: u32,
     pub start: u32,
     pub count: u32,
 }
@@ -1365,6 +1386,49 @@ pub(crate) struct ColumnRows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The painter's tables of the era before (`PreviousEra`, the fragments of boxes among them): when an era ends,
+    /// what the painter reads by the identities of the era before stays readable by them, never by this era's, and
+    /// goes when the next era ends. A batch refused after its layout ended an era leaves the committed boxes with
+    /// identities of the era before.
+    #[test]
+    fn the_era_before_s_painter_tables_are_read_by_its_identities() {
+        let mut ws = Workspace::default();
+        ws.column_rows.push(ColumnRows { children: 4, child_count: 2, start: 0, count: 1 });
+        ws.row_boxes.push([0.0, 40.0, 3.0]);
+        ws.column_lines.push(ColumnLines { children: 7, frame: [0.0, 0.0, 92.0, 20.0], start: 0, count: 1 });
+        ws.column_shifts.push(LineShift { from: 2, dx: 104.0, dy: -40.0 });
+        let run = FragmentRun {
+            count: 2,
+            x: 0.0,
+            step: 104.0,
+            width: 92.0,
+            top: 0.0,
+            bottom: 20.0,
+            row_top: 0.0,
+            row_bottom: 40.0,
+        };
+        ws.fragment_runs.push(run);
+        ws.box_fragments.push(BoxFragments { children: 9, start: 0, count: 1 });
+        let fragments: &[FragmentRun] = &[run];
+        let rows: &[[f64; 3]] = &[[0.0, 40.0, 3.0]];
+        let era = ws.era();
+        for (when, at) in [("this era", era), ("the era before", era)] {
+            assert_eq!(ws.column_rows(at, 4, 2), Some(rows), "{when}");
+            assert_eq!(ws.column_rows(at, 4, 0), None, "{when}: an empty record");
+            assert_eq!(ws.column_lines(at, 7).map(|(_, shifts)| shifts.len()), Some(1), "{when}");
+            assert_eq!(ws.box_fragments(at, 9), Some(fragments), "{when}");
+            if when == "this era" {
+                ws.clear();
+                assert_ne!(ws.era(), era);
+            }
+        }
+        assert_eq!(ws.column_rows(ws.era(), 4, 2), None, "the new era's");
+        ws.clear();
+        assert_eq!(ws.column_rows(era, 4, 2), None, "two eras before");
+        assert_eq!(ws.column_lines(era, 7), None, "two eras before");
+        assert_eq!(ws.box_fragments(era, 9), None, "two eras before");
+    }
 
     fn item(top: f64, height: f64) -> ColumnItem {
         ColumnItem { top, height, margin_after: 0.0, flags: 0, sliceable: false, group: NONE, line: 0, lines: 0, tail: false }

@@ -72,10 +72,64 @@ fn sign(v: f64) -> f64 {
     }
 }
 
+/// How many colours nest in one another (color-mix(), the relative syntax's origin): a colour inside 99
+/// others is read, inside 100 it is not a colour. Blink has no bound of its own (ConsumeColor recurses: Edge 158 reads
+/// 3,000 nested color-mix() and its renderer dies at 10,000); this is its bound on math (`values::MAX_MATH_DEPTH`), past
+/// any page, so that a page nesting a million is read on a stack of 1 MiB (audit of 2026-11-25, C1).
+pub const MAX_COLOR_DEPTH: usize = crate::values::MAX_MATH_DEPTH;
+
+thread_local! {
+    /// The colours `try_parse` is reading on this thread, the outer one first.
+    static NESTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// One more colour being read (`NESTED`), until dropped; None past `MAX_COLOR_DEPTH`.
+struct Nested;
+
+impl Nested {
+    /// The colour entered and how many are being read with it (1 for the outer one).
+    fn enter() -> Option<(Nested, usize)> {
+        NESTED.with(|n| (n.get() < MAX_COLOR_DEPTH).then(|| {
+            n.set(n.get() + 1);
+            (Nested, n.get())
+        }))
+    }
+}
+
+/// Whether the parentheses of `value` nest deeper than `most`.
+fn nests_deeper(value: &str, most: usize) -> bool {
+    let mut depth = 0usize;
+    for b in value.bytes() {
+        if b == b'(' {
+            depth += 1;
+            if depth > most {
+                return true;
+            }
+        } else if b == b')' {
+            depth = depth.saturating_sub(1);
+        }
+    }
+    false
+}
+
+impl Drop for Nested {
+    fn drop(&mut self) {
+        NESTED.with(|n| n.set(n.get() - 1));
+    }
+}
+
 /// `value` (lower case) as sRGB; `named` resolves a named or system colour, hex and the keywords (straight
-/// 0xRRGGBBAA). None for what is not a colour or what needs the element (currentcolor inside a function).
+/// 0xRRGGBBAA). None for what is not a colour or what needs the element (currentcolor inside a function), or for one
+/// nested past `MAX_COLOR_DEPTH`.
 pub fn try_parse(value: &str, named: Named) -> Option<Rgb> {
+    let (_nested, depth) = Nested::enter()?;
     let value = value.trim_matches(is_white);
+    // The outer colour: parentheses deeper than any colour can nest them (MAX_COLOR_DEPTH colours, the math of a channel
+    // MAX_MATH_DEPTH deep) are no colour, found in one pass rather than after reading the text again at each of
+    // MAX_COLOR_DEPTH levels (a colour of 2 MB took 5 s).
+    if depth == 1 && nests_deeper(value, MAX_COLOR_DEPTH + crate::values::MAX_MATH_DEPTH) {
+        return None;
+    }
     if let Some(packed) = named(value) {
         return Some(unpack(packed));
     }
@@ -85,10 +139,10 @@ pub fn try_parse(value: &str, named: Named) -> Option<Rgb> {
     }
     let function = &value[..open];
     let inner = &value[open + 1..value.len() - 1];
-    let mut args = tokens(inner);
     if function == "color-mix" {
         return mix(inner, named);
     }
+    let mut args = tokens(inner);
     // The relative syntax: from <origin>, then the channels, in which the origin's channels are keywords.
     let mut bound: Option<Bound> = None;
     if args.len() > 1 && args[0] == "from" {
@@ -218,12 +272,28 @@ fn number(text: &str, bound: Option<&Bound>, scale: f64, angle: bool) -> Option<
     }
 }
 
-/// A number with its unit, or a calc(), min(), max() or clamp() of numbers of one unit and the origin's channels.
+/// A number with its unit, or a calc(), min(), max() or clamp() of numbers of one unit and the origin's channels; no
+/// deeper than Blink reads CSS math (`values::MAX_MATH_DEPTH`, the same parser in Blink for a channel as for a length).
 fn calc(text: &str, bound: Option<&Bound>) -> Option<(f64, String)> {
     let s: Vec<char> = text.chars().collect();
     let mut at = 0;
-    let (value, unit) = sum(&s, &mut at, bound)?;
+    let Term { value, unit, .. } = sum(&s, &mut at, bound, 0)?;
     (at == s.len() && value.is_finite()).then_some((value, unit))
+}
+
+/// A value of a channel's math, and whether Blink keeps it as an operation rather than one literal (an origin's channel,
+/// a min(), max() or clamp() of percentages, anything made from one): each step of a chain that gives one adds a level.
+struct Term {
+    value: f64,
+    unit: String,
+    operation: bool,
+}
+
+/// A chain's next step at `chain` levels: one more when it is kept as an operation, back to where the chain starts
+/// (`depth` + 1) when it is simplified; None past the bound (Blink's ParseAdditiveValueExpression).
+fn chained(term: Term, chain: &mut usize, depth: usize) -> Option<Term> {
+    *chain = if term.operation { *chain + 1 } else { depth + 1 };
+    (*chain <= crate::values::MAX_MATH_DEPTH).then_some(term)
 }
 
 fn skip(s: &[char], at: &mut usize) {
@@ -232,61 +302,64 @@ fn skip(s: &[char], at: &mut usize) {
     }
 }
 
-fn sum(s: &[char], at: &mut usize, bound: Option<&Bound>) -> Option<(f64, String)> {
-    let (mut value, mut unit) = product(s, at, bound)?;
+fn sum(s: &[char], at: &mut usize, bound: Option<&Bound>, depth: usize) -> Option<Term> {
+    let mut left = product(s, at, bound, depth)?;
+    let mut chain = depth + 1;
     loop {
         skip(s, at);
         if *at >= s.len() || !matches!(s[*at], '+' | '-') {
-            return Some((value, unit));
+            return Some(left);
         }
         let op = s[*at];
         *at += 1;
-        let (right, right_unit) = product(s, at, bound)?;
-        if unit != right_unit && !(value == 0.0 && unit.is_empty()) && !(right == 0.0 && right_unit.is_empty()) {
+        let right = product(s, at, bound, depth)?;
+        if left.unit != right.unit && !(left.value == 0.0 && left.unit.is_empty()) && !(right.value == 0.0 && right.unit.is_empty()) {
             return None;
         }
-        if unit.is_empty() {
-            unit = right_unit;
-        }
-        value = if op == '+' { value + right } else { value - right };
+        let unit = if left.unit.is_empty() { right.unit } else { left.unit };
+        let value = if op == '+' { left.value + right.value } else { left.value - right.value };
+        left = chained(Term { value, unit, operation: left.operation || right.operation }, &mut chain, depth)?;
     }
 }
 
-fn product(s: &[char], at: &mut usize, bound: Option<&Bound>) -> Option<(f64, String)> {
-    let (mut value, mut unit) = factor(s, at, bound)?;
+fn product(s: &[char], at: &mut usize, bound: Option<&Bound>, depth: usize) -> Option<Term> {
+    let mut left = factor(s, at, bound, depth)?;
+    let mut chain = depth + 1;
     loop {
         skip(s, at);
         if *at >= s.len() || !matches!(s[*at], '*' | '/') {
-            return Some((value, unit));
+            return Some(left);
         }
         let op = s[*at];
         *at += 1;
-        let (right, right_unit) = factor(s, at, bound)?;
-        if op == '*' {
-            if !unit.is_empty() && !right_unit.is_empty() {
+        let right = factor(s, at, bound, depth)?;
+        let operation = left.operation || right.operation;
+        let (value, unit) = if op == '*' {
+            if !left.unit.is_empty() && !right.unit.is_empty() {
                 return None;
             }
-            value *= right;
-            if unit.is_empty() {
-                unit = right_unit;
-            }
+            (left.value * right.value, if left.unit.is_empty() { right.unit } else { left.unit })
         } else {
-            if !right_unit.is_empty() || right == 0.0 {
+            if !right.unit.is_empty() || right.value == 0.0 {
                 return None;
             }
-            value /= right;
-        }
+            (left.value / right.value, left.unit)
+        };
+        left = chained(Term { value, unit, operation }, &mut chain, depth)?;
     }
 }
 
-fn factor(s: &[char], at: &mut usize, bound: Option<&Bound>) -> Option<(f64, String)> {
+fn factor(s: &[char], at: &mut usize, bound: Option<&Bound>, depth: usize) -> Option<Term> {
     skip(s, at);
     if *at >= s.len() {
         return None;
     }
     if s[*at] == '(' {
         *at += 1;
-        let r = sum(s, at, bound)?;
+        if depth + 1 > crate::values::MAX_MATH_DEPTH {
+            return None;
+        }
+        let r = sum(s, at, bound, depth + 1)?;
         skip(s, at);
         if *at >= s.len() || s[*at] != ')' {
             return None;
@@ -302,9 +375,12 @@ fn factor(s: &[char], at: &mut usize, bound: Option<&Bound>) -> Option<(f64, Str
     if !word.is_empty() {
         if *at < s.len() && s[*at] == '(' {
             *at += 1;
-            let mut items: Vec<(f64, String)> = Vec::new();
+            if depth + 1 > crate::values::MAX_MATH_DEPTH {
+                return None;
+            }
+            let mut items: Vec<Term> = Vec::new();
             loop {
-                let item = sum(s, at, bound)?;
+                let item = sum(s, at, bound, depth + 1)?;
                 items.push(item);
                 skip(s, at);
                 if *at < s.len() && s[*at] == ',' {
@@ -317,14 +393,16 @@ fn factor(s: &[char], at: &mut usize, bound: Option<&Bound>) -> Option<(f64, Str
                 }
                 return None;
             }
-            if items.iter().any(|i| i.1 != items[0].1) {
+            if items.iter().any(|i| i.unit != items[0].unit) {
                 return None;
             }
-            let unit = items[0].1.clone();
+            let unit = items[0].unit.clone();
+            // Blink simplifies a comparison of numbers or angles to its result, not one of percentages.
+            let operation = items.iter().any(|i| i.operation) || unit == "%";
             // Enumerable.Min and Max: NaN wins.
             let pick = |less: bool| {
-                let mut v = items[0].0;
-                for &(x, _) in &items[1..] {
+                let mut v = items[0].value;
+                for x in items[1..].iter().map(|i| i.value) {
                     if x.is_nan() || v.is_nan() {
                         v = f64::NAN;
                     } else if (less && x < v) || (!less && x > v) {
@@ -333,15 +411,17 @@ fn factor(s: &[char], at: &mut usize, bound: Option<&Bound>) -> Option<(f64, Str
                 }
                 v
             };
-            return match word.as_str() {
-                "calc" if items.len() == 1 => Some((items[0].0, unit)),
-                "min" => Some((pick(true), unit)),
-                "max" => Some((pick(false), unit)),
-                "clamp" if items.len() == 3 => Some((max(items[0].0, min(items[1].0, items[2].0)), unit)),
-                _ => None,
+            let value = match word.as_str() {
+                "calc" if items.len() == 1 => return items.pop(),
+                "min" => pick(true),
+                "max" => pick(false),
+                "clamp" if items.len() == 3 => max(items[0].value, min(items[1].value, items[2].value)),
+                _ => return None,
             };
+            return Some(Term { value, unit, operation });
         }
-        return bound.and_then(|b| b.get(word.as_str()).copied()).map(|v| (v, String::new()));
+        // An origin's channel: not known when Blink parses, so an operation.
+        return bound.and_then(|b| b.get(word.as_str()).copied()).map(|value| Term { value, unit: String::new(), operation: true });
     }
     // A number, its exponent, its unit.
     if *at < s.len() && matches!(s[*at], '+' | '-') {
@@ -363,7 +443,7 @@ fn factor(s: &[char], at: &mut usize, bound: Option<&Bound>) -> Option<(f64, Str
         *at += 1;
     }
     let unit: String = s[unit_start..*at].iter().collect();
-    matches!(unit.as_str(), "" | "%" | "deg" | "grad" | "rad" | "turn").then_some((value, unit))
+    matches!(unit.as_str(), "" | "%" | "deg" | "grad" | "rad" | "turn").then_some(Term { value, unit, operation: false })
 }
 
 /// The origin's channels as the relative syntax names them in a space (CSS Color 5 §4): numbers, alpha 0..1.

@@ -346,6 +346,12 @@
         }
         if (!own.some((d) => d[0] === 'display')) own.push(['display', defaultDisplay(id), false]);
         if (!own.some((d) => d[0] === 'visibility')) own.push(['visibility', 'visible', false]);
+        // Zoom: 1, Chromium's initial value, whatever the style says: the core applies none (the compiler leaves `zoom`
+        // out), so 1 is what the page is drawn at and what its boxes measure. VS Code multiplies a menu's anchor by every
+        // ancestor's zoom unless it reads '1' (getDomNodeZoomLevel): with '' its gear's menu opened at 0,0.
+        const zoomAt = own.findIndex((d) => d[0] === 'zoom');
+        if (zoomAt >= 0) own[zoomAt] = ['zoom', '1', false];
+        else own.push(['zoom', '1', false]);
         // Overflow as the element's style computes it, both axes (the core keeps one value): the host's `overflow`, known
         // before any layout (the core's number); from a host without it, the layout's: visible for a box that does not
         // scroll, auto for one that does. Bootstrap's ScrollSpy watches the viewport when its element's overflow-y is

@@ -49,8 +49,11 @@ const PAGE: &str = r##"<!doctype html><html><head><link rel="manifest" href="app
 <div id="menu" style="width: 100px; height: 20px; app-region: no-drag"></div></div>
 </body></html>"##;
 
+/// A folder of its own for each call (the tests run in parallel; the manifest's length alone told two of them apart).
 fn site(manifest: &str) -> (std::path::PathBuf, String) {
-    let dir = std::env::temp_dir().join(format!("lilyframe-host-app-window-{}-{}", std::process::id(), manifest.len()));
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-app-window-{}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("index.html"), PAGE).unwrap();
     std::fs::write(dir.join("app.webmanifest"), manifest).unwrap();

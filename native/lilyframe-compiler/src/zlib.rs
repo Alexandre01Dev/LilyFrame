@@ -117,9 +117,10 @@ const DIST_BASE: [u16; 30] = [
 ];
 const DIST_EXTRA: [u8; 30] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
 
-/// Decodes a raw DEFLATE stream; `size_hint` reserves the output.
-pub fn inflate(data: &[u8], size_hint: usize) -> Result<Vec<u8>, InflateError> {
-    let mut out = Vec::with_capacity(size_hint);
+/// Decodes a raw DEFLATE stream of at most `limit` bytes (Err past it: a stream of 194 KB inflated 200 MB before it was
+/// refused, audit of 2026-11-25 M11); at most 64 MiB reserved up front, whatever the limit.
+pub fn inflate(data: &[u8], limit: usize) -> Result<Vec<u8>, InflateError> {
+    let mut out = Vec::with_capacity(limit.min(64 << 20));
     let mut bits = Bits::new(data);
     loop {
         let last = bits.take(1)?;
@@ -134,6 +135,9 @@ pub fn inflate(data: &[u8], size_hint: usize) -> Result<Vec<u8>, InflateError> {
                 // The bit buffer is empty after aligning and two 16-bit reads.
                 let start = bits.at;
                 let end = start.checked_add(len).filter(|&e| e <= data.len()).ok_or(InflateError("truncated stored block"))?;
+                if out.len() + len > limit {
+                    return Err(InflateError("more than its size"));
+                }
                 out.extend_from_slice(&data[start..end]);
                 bits.at = end;
             }
@@ -145,7 +149,7 @@ pub fn inflate(data: &[u8], size_hint: usize) -> Result<Vec<u8>, InflateError> {
                 lengths[280..].fill(8);
                 let literal = Huffman::new(&lengths)?;
                 let distance = Huffman::new(&[5u8; 30])?;
-                block(&mut bits, &mut out, &literal, &distance)?;
+                block(&mut bits, &mut out, &literal, &distance, limit)?;
             }
             2 => {
                 let hlit = bits.take(5)? as usize + 257;
@@ -185,7 +189,7 @@ pub fn inflate(data: &[u8], size_hint: usize) -> Result<Vec<u8>, InflateError> {
                 }
                 let literal = Huffman::new(&lengths[..hlit])?;
                 let distance = Huffman::new(&lengths[hlit..])?;
-                block(&mut bits, &mut out, &literal, &distance)?;
+                block(&mut bits, &mut out, &literal, &distance, limit)?;
             }
             _ => return Err(InflateError("invalid block type")),
         }
@@ -195,10 +199,11 @@ pub fn inflate(data: &[u8], size_hint: usize) -> Result<Vec<u8>, InflateError> {
     }
 }
 
-fn block(bits: &mut Bits, out: &mut Vec<u8>, literal: &Huffman, distance: &Huffman) -> Result<(), InflateError> {
+fn block(bits: &mut Bits, out: &mut Vec<u8>, literal: &Huffman, distance: &Huffman, limit: usize) -> Result<(), InflateError> {
     loop {
         let symbol = literal.decode(bits)?;
         match symbol {
+            0..=255 if out.len() >= limit => return Err(InflateError("more than its size")),
             0..=255 => out.push(symbol as u8),
             256 => return Ok(()),
             257..=285 => {
@@ -211,6 +216,9 @@ fn block(bits: &mut Bits, out: &mut Vec<u8>, literal: &Huffman, distance: &Huffm
                 let dist = DIST_BASE[d] as usize + bits.take(DIST_EXTRA[d] as u32)? as usize;
                 if dist > out.len() {
                     return Err(InflateError("distance before the start"));
+                }
+                if out.len() + len > limit {
+                    return Err(InflateError("more than its size"));
                 }
                 let start = out.len() - dist;
                 if dist >= len {
@@ -227,8 +235,8 @@ fn block(bits: &mut Bits, out: &mut Vec<u8>, literal: &Huffman, distance: &Huffm
     }
 }
 
-/// Decodes a zlib stream (a 2-byte header, DEFLATE, an Adler-32 that is checked).
-pub fn zlib(data: &[u8], size_hint: usize) -> Result<Vec<u8>, InflateError> {
+/// Decodes a zlib stream (a 2-byte header, DEFLATE, an Adler-32 that is checked) of at most `limit` bytes (`inflate`).
+pub fn zlib(data: &[u8], limit: usize) -> Result<Vec<u8>, InflateError> {
     if data.len() < 6 {
         return Err(InflateError("truncated zlib stream"));
     }
@@ -236,7 +244,7 @@ pub fn zlib(data: &[u8], size_hint: usize) -> Result<Vec<u8>, InflateError> {
     if cmf & 0x0F != 8 || ((cmf as u16) << 8 | flg as u16) % 31 != 0 || flg & 0x20 != 0 {
         return Err(InflateError("not a zlib stream"));
     }
-    let out = inflate(&data[2..], size_hint)?;
+    let out = inflate(&data[2..], limit)?;
     let expected = u32::from_be_bytes(data[data.len() - 4..].try_into().unwrap());
     if adler32(&out) != expected {
         return Err(InflateError("Adler-32 mismatch"));
@@ -265,16 +273,18 @@ mod tests {
     fn stored_and_fixed_blocks() {
         // zlib of "hello hello hello" with fixed Huffman codes (zlib at level 9).
         let packed = [0x78, 0xDA, 0xCB, 0x48, 0xCD, 0xC9, 0xC9, 0x57, 0xC8, 0x40, 0x90, 0x00, 0x3A, 0x2E, 0x06, 0x7D];
-        assert_eq!(zlib(&packed, 0).unwrap(), b"hello hello hello");
+        assert_eq!(zlib(&packed, 64).unwrap(), b"hello hello hello");
         // A stored block.
         let stored = [0x78, 0x01, 0x01, 0x03, 0x00, 0xFC, 0xFF, b'a', b'b', b'c', 0x02, 0x4D, 0x01, 0x27];
-        assert_eq!(zlib(&stored, 0).unwrap(), b"abc");
+        assert_eq!(zlib(&stored, 3).unwrap(), b"abc");
+        // No more than its limit (audit of 2026-11-25, M11).
+        assert!(zlib(&stored, 2).is_err());
     }
 
     #[test]
     fn stored_round_trip() {
         for data in [&b""[..], b"abc", &vec![7u8; 200_000]] {
-            assert_eq!(zlib(&pack_stored(data), 0).unwrap(), data);
+            assert_eq!(zlib(&pack_stored(data), data.len()).unwrap(), data);
         }
     }
 
