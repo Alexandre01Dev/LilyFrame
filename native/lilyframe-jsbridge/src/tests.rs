@@ -1922,7 +1922,7 @@ fn an_iframes_realm_says_nothing_of_the_windows_title() {
 }
 
 /// How much of this thread's stack is left below here (Windows).
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "v8")))]
 #[inline(never)]
 fn thread_stack_left() -> usize {
     #[link(name = "kernel32")]
@@ -1938,7 +1938,7 @@ fn thread_stack_left() -> usize {
 }
 
 /// Uses this thread's stack down to `floor` bytes left, a frame of some 300 bytes at a time.
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "v8")))]
 #[inline(never)]
 fn burn_stack_to(floor: usize) -> u64 {
     let mut frame = [0u8; 256];
@@ -1947,7 +1947,7 @@ fn burn_stack_to(floor: usize) -> u64 {
     if thread_stack_left() <= floor { frame[0] as u64 } else { burn_stack_to(floor) + frame[1] as u64 }
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "v8")))]
 thread_local! {
     /// The least stack left seen in a host call, and how much each such call uses of it (bytes).
     static LEAST_LEFT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
@@ -1956,7 +1956,7 @@ thread_local! {
 
 /// A host that, asked anything, notes the stack left and uses `HOST_USES` of it, as a reflow under the script's frames
 /// does, when that much is left (an overflow would end the test process, which fails it).
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "v8")))]
 unsafe extern "C" fn deep_host(_: *mut c_void, _: *mut Lfjs, _: *const c_char, _: usize, _: *const c_char, _: usize) -> c_int {
     let left = thread_stack_left();
     LEAST_LEFT.with(|l| l.set(l.get().min(left)));
@@ -1967,7 +1967,7 @@ unsafe extern "C" fn deep_host(_: *mut c_void, _: *mut Lfjs, _: *const c_char, _
     0
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "v8")))]
 #[test]
 fn a_host_called_at_the_scripts_deepest_keeps_its_reserve_under_them() {
     // The audit's counter-check of 2026-11-25, C-1: FrogLight gives the world a stack size of 0 on its main thread of
@@ -2033,4 +2033,49 @@ fn a_selector_nested_past_the_bound_is_invalid_for_every_query_on_a_small_stack(
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+fn a_page_nested_deep_is_loaded_on_a_small_stack() {
+    // The audit's counter-check of 2026-11-25, C-1 (its mutant M8): the bridge built a page's tree by a call a level,
+    // 500 frames of the scripts' stack before any of them ran. From a stack of the lists being built, a page of 600
+    // nested divs loads on a thread of 1 MiB, the scripts given its 1 MiB as the C# host gives it.
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(|| {
+            let mut divs = String::new();
+            for i in 0..600 {
+                divs.push_str(&format!(r#"{{"i":{},"t":"div","a":{{}},"c":["#, 4 + i));
+            }
+            divs.push_str(r#"{"i":700,"x":"deep"}"#);
+            divs.push_str(&"]}".repeat(600));
+            let page = format!(
+                r##"{{"href":"file:///site/deep.html","name":"","viewport":[400,300,1],"document":{{"i":0,"t":"#document","c":[{{"i":1,"t":"html","a":{{}},"c":[{{"i":2,"t":"head","a":{{}},"c":[]}},{{"i":3,"t":"body","a":{{}},"c":[{divs}]}}]}}]}}}}"##
+            );
+            let w = World::new();
+            w.call("__lily_load", &page);
+            w.call("__lily_run", "");
+            assert_eq!(w.eval("document.querySelectorAll('div').length + ' ' + document.body.textContent"), "600 deep");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn a_long_native_query_stops_at_the_scripts_budget() {
+    // The audit's counter-check of 2026-11-25, C-2-bis: the scripts' budget did not stop the native operations (a list of
+    // 100,000 selectors through querySelectorAll on 3,000 elements took 293 s). They look at it now, and stop: the
+    // script is stopped as it goes on (World's budget: 2 s).
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval("for (let i = 0; i < 3000; i++) document.body.appendChild(document.createElement('div')); 1");
+    let code = "const list = []; for (let i = 0; i < 100000; i++) list.push('section.c' + i + ' div'); document.querySelectorAll(list.join(',')).length";
+    let t = std::time::Instant::now();
+    let status = unsafe { lfjs_eval(w.js, code.as_ptr().cast(), code.len(), c"long.js".as_ptr(), 0) };
+    assert_ne!(status, LFJS_OK, "{}", w.text());
+    assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
+    // The world goes on.
+    assert_eq!(w.eval("document.querySelectorAll('div').length > 3000"), "true");
 }

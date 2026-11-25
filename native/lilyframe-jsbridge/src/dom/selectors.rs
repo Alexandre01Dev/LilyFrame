@@ -733,7 +733,16 @@ impl Selector {
     }
 
     pub fn matches(&self, dom: &Dom, id: Id, scope: Id) -> bool {
-        self.list.iter().any(|c| matches_complex(dom, c, 0, id, scope))
+        for (n, c) in self.list.iter().enumerate() {
+            // Past the scripts' budget: none (the native operation then throws, dombind.c).
+            if n % 256 == 255 && super::past_budget() {
+                return false;
+            }
+            if matches_complex(dom, c, 0, id, scope) {
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -758,43 +767,81 @@ fn prev_element(dom: &Dom, id: Id) -> Id {
     at
 }
 
+/// How a compound and what is left of its selector after it matched an element: Blink's SelectorChecker::MatchStatus
+/// (selector_checker.cc, BSD).
+#[derive(Clone, Copy, PartialEq)]
+enum Status {
+    Matches,
+    /// Not this element; another might.
+    FailsLocally,
+    /// Neither this element nor any sibling before it: a walk among siblings stops.
+    FailsAllSiblings,
+    /// Nor any ancestor: a walk among ancestors stops.
+    FailsCompletely,
+}
+
+/// Whether `c`, from its part `k`, matches `id`, as Blink's SelectorChecker matches it: a walk among ancestors (or
+/// siblings) for the rest of the selector stops where the rest fails completely (or for all siblings), so a selector is
+/// matched in a time linear in its compounds and the element's ancestors. From a stack of the walks in progress, not a
+/// call a compound: `'div '.repeat(2999) + 'div'` on 3,000 nested divs overflowed a thread of 1 MiB, and `span` and 8
+/// `div`s by descendant combinators over 40 nested divs took 46.7 s, every ancestor tried again for each (the audit's
+/// counter-check of 2026-11-25, C-2-bis). Past the scripts' budget (`super::past_budget`), none.
 fn matches_complex(dom: &Dom, c: &Complex, k: usize, id: Id, scope: Id) -> bool {
-    let (compound, comb) = &c.parts[k];
-    if !matches_compound(dom, compound, id, scope) {
-        return false;
-    }
-    if k + 1 == c.parts.len() {
-        return true;
-    }
-    match comb {
-        None => true,
-        Some(Combinator::Child) => {
-            let p = parent_element(dom, id);
-            p != NONE && matches_complex(dom, c, k + 1, p, scope)
+    // Each walk: the part that matched, and the element its relation is trying for the next part.
+    let mut walks: Vec<(usize, Id)> = Vec::new();
+    let mut at = (k, id);
+    let mut steps = 0u32;
+    loop {
+        steps = steps.wrapping_add(1);
+        if steps % 4096 == 0 && super::past_budget() {
+            return false;
         }
-        Some(Combinator::Descendant) => {
-            let mut p = parent_element(dom, id);
-            while p != NONE {
-                if matches_complex(dom, c, k + 1, p, scope) {
-                    return true;
-                }
-                p = parent_element(dom, p);
+        // The part at.0 tried on at.1: a status, or a walk opened for the next part.
+        let (k, id) = at;
+        let (compound, comb) = &c.parts[k];
+        let mut status = if !matches_compound(dom, compound, id, scope) {
+            Status::FailsLocally
+        } else if k + 1 == c.parts.len() || comb.is_none() {
+            Status::Matches
+        } else {
+            let siblings = matches!(comb, Some(Combinator::Next | Combinator::Subsequent));
+            let first = if siblings { prev_element(dom, id) } else { parent_element(dom, id) };
+            if first == NONE {
+                if siblings { Status::FailsAllSiblings } else { Status::FailsCompletely }
+            } else {
+                walks.push((k, first));
+                at = (k + 1, first);
+                continue;
             }
-            false
-        }
-        Some(Combinator::Next) => {
-            let p = prev_element(dom, id);
-            p != NONE && matches_complex(dom, c, k + 1, p, scope)
-        }
-        Some(Combinator::Subsequent) => {
-            let mut p = prev_element(dom, id);
-            while p != NONE {
-                if matches_complex(dom, c, k + 1, p, scope) {
-                    return true;
+        };
+        // The status back through the walks, until one goes on to its next element.
+        loop {
+            let Some(&(k, tried)) = walks.last() else { return status == Status::Matches };
+            let next = match c.parts[k].1 {
+                Some(Combinator::Descendant) if !matches!(status, Status::Matches | Status::FailsCompletely) => {
+                    let p = parent_element(dom, tried);
+                    if p == NONE {
+                        status = Status::FailsCompletely;
+                    }
+                    p
                 }
-                p = prev_element(dom, p);
+                Some(Combinator::Subsequent) if !matches!(status, Status::Matches | Status::FailsAllSiblings | Status::FailsCompletely) => {
+                    let p = prev_element(dom, tried);
+                    if p == NONE {
+                        status = Status::FailsAllSiblings;
+                    }
+                    p
+                }
+                // A child or a next sibling: its one element's status is the relation's.
+                _ => NONE,
+            };
+            if next == NONE {
+                walks.pop();
+                continue;
             }
-            false
+            walks.last_mut().unwrap().1 = next;
+            at = (k + 1, next);
+            break;
         }
     }
 }
@@ -1046,7 +1093,11 @@ impl Dom {
     pub fn query(&mut self, root: Id, selector: &str, all: bool) -> Option<Vec<Id>> {
         let parsed = self.parsed_selector(selector)?;
         let mut out = Vec::new();
-        for id in self.descendants(root) {
+        for (n, id) in self.descendants(root).enumerate() {
+            // Past the scripts' budget: what was found (the script is stopped as it goes on).
+            if n % 256 == 255 && super::past_budget() {
+                break;
+            }
             if self.kind(id) == ELEMENT && parsed.matches(self, id, root) {
                 out.push(id);
                 if !all {
@@ -1147,7 +1198,46 @@ mod tests {
     }
 
     #[test]
+    fn a_selector_of_many_compounds_is_matched_on_a_small_stack_in_linear_time() {
+        // The audit's counter-check of 2026-11-25, C-2-bis: matching recursed a compound at a time ('div '.repeat(2999)
+        // + 'div' on 3,000 nested divs overflowed a thread of 1 MiB) and tried every ancestor again for each descendant
+        // combinator (span and 8 divs over 40 nested divs: 46.7 s). As Blink's SelectorChecker, from a stack, a walk
+        // stopping where the rest fails completely.
+        std::thread::Builder::new()
+            .stack_size(1 << 20)
+            .spawn(|| {
+                let deep = |n: usize| page(&format!("{}<p id=leaf>x</p>{}", "<div>".repeat(n), "</div>".repeat(n)));
+                // The audit's chain of 3,000 divs, all of them read by the selector.
+                let mut dom = deep(3000);
+                let leaf = dom.query(dom.main, "#leaf", false).unwrap()[0];
+                let all = format!("{}p", "div ".repeat(3000));
+                assert_eq!(dom.matches_selector(leaf, &all), Some(true));
+                assert_eq!(dom.matches_selector(leaf, &format!("{}p", "div ".repeat(3001))), Some(false));
+                assert_eq!(dom.matches_selector(leaf, &format!("{}p", "div > ".repeat(3000))), Some(true));
+                assert_eq!(ids(&mut dom, &all), ["leaf"]);
+                let t = std::time::Instant::now();
+                let mut dom = deep(40);
+                let leaf = dom.query(dom.main, "#leaf", false).unwrap()[0];
+                for _ in 0..100 {
+                    assert_eq!(dom.matches_selector(leaf, &format!("span {}p", "div ".repeat(8))), Some(false));
+                    assert_eq!(dom.matches_selector(leaf, &format!("span ~ {}p", "div ~ ".repeat(8))), Some(false));
+                }
+                assert!(t.elapsed() < std::time::Duration::from_secs(1), "{:?}", t.elapsed());
+                // Siblings: the next and the subsequent, and :is() inside.
+                let mut dom = page("<a id=a></a><b id=b></b><i id=c></i><i id=d></i>");
+                assert_eq!(ids(&mut dom, "a ~ b + i ~ i"), ["d"]);
+                assert_eq!(ids(&mut dom, ":is(a, b) + i"), ["c"]);
+                assert_eq!(ids(&mut dom, "b ~ a"), Vec::<String>::new());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
     fn selectors_nest_as_deep_as_the_compilers_and_no_deeper() {
+        // The bound itself, as the compiler's (a mutant at 65 passed the rest).
+        assert_eq!(super::MAX_NESTING, 64);
         // The audit's counter-check of 2026-11-25, C-2: the parser recursed without a bound (:is( 1,000 deep overflowed a
         // thread of 1 MiB). As the Rust compiler's selector::parse: 63 functional pseudo-classes nested read, 64 not (the
         // outermost list counted, 64 lists at most); :not(), :has() and An+B of S forgive nothing, a forgiving :is() or

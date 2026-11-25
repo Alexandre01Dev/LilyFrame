@@ -601,6 +601,19 @@ pub unsafe extern "C" fn lfdom_elements(w: *mut DomWorld, root: u32, how: u32, a
     out_ids(w, ids, length)
 }
 
+/// The scripts' budget left at an entry point, in milliseconds (0: none), for the native operations to stop on (lilyjs.c,
+/// enter and leave).
+#[unsafe(no_mangle)]
+pub extern "C" fn lfdom_set_native_budget(ms: u64) {
+    super::set_native_budget(ms);
+}
+
+/// 1 when the script being run on this thread is past its budget, as the native operations see it.
+#[unsafe(no_mangle)]
+pub extern "C" fn lfdom_past_budget() -> u32 {
+    super::past_budget() as u32
+}
+
 /// The elements under `root` matching `selector` (all, or the first); `error` set for an invalid selector.
 ///
 /// # Safety
