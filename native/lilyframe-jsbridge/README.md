@@ -24,7 +24,8 @@ What a host grants a world's scripts beyond the DOM is data it declares once, ri
 format). Nothing declared, nothing granted. The bridge enforces the grants natively and answers its own operations
 (`lily.*`, `net.*`: `src/world.rs`) before the host's callback is asked, so both hosts get the same rules without code
 of their own; an API whose capability is missing throws, or rejects with, a `NotAllowedError` that names it.
-`LFJS_CAPABILITIES` in the environment is merged over the host's declaration (a developer's override: `net` only).
+`LFJS_CAPABILITIES` in the environment may only narrow the host's declaration: it turns capabilities off, keeps the
+origins and limits both grant, never adds one (a developer's override).
 
 ```text
 {"net": {"allow": ["https://marketplace.visualstudio.com", "https://*.vsassets.io"], "idleTimeoutMs": 60000}}
@@ -47,7 +48,7 @@ capability net https://marketplace.visualstudio.com https://*.vsassets.io idleTi
 ## The network
 
 With the `net` capability, `fetch`, `XMLHttpRequest` and `WebSocket` reach other origins than the page's site over the
-system's HTTP stack (`src/net`: WinHTTP on Windows, by hand, `winhttp.dll`; NSURLSession on macOS next; refused
+system's HTTP stack (`src/net`: WinHTTP on Windows, by hand, `winhttp.dll`; NSURLSession on macOS, `apple.rs`, by the Objective-C runtime, written and type-checked on Windows but not yet run on a Mac: behind the `net-apple` feature, macOS refusing the network meanwhile; refused
 elsewhere), with the system's TLS, certificate validation and proxy. A same-origin request, and any request when `net`
 is not granted, stays the host's (its `fetch` operation, the site's files), as before. Requests run on threads of their
 own; their events wait in the world's inbox and enter the page as tasks at the next `__lily_pump` (while something is

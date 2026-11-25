@@ -291,12 +291,27 @@ pub fn is_local_ip(ip: IpAddr) -> bool {
             if let Some(v4) = a.to_ipv4_mapped() {
                 return is_local_ip(IpAddr::V4(v4));
             }
-            // ::a.b.c.d (IPv4-compatible) and 64:ff9b::/96 (NAT64) carry an IPv4 address.
-            if s[..6] == [0, 0, 0, 0, 0, 0] || s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
-                let v4 = Ipv4Addr::new((s[6] >> 8) as u8, s[6] as u8, (s[7] >> 8) as u8, s[7] as u8);
-                return s[..6] == [0, 0, 0, 0, 0, 0] || is_local_ip(IpAddr::V4(v4));
+            let v4 = |hi: u16, lo: u16| Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8);
+            // ::a.b.c.d (IPv4-compatible) and 64:ff9b::/96 (NAT64) carry an IPv4 address; so does ::ffff:0:a.b.c.d
+            // (IPv4-translated).
+            if s[..6] == [0, 0, 0, 0, 0, 0] || s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] || s[..6] == [0, 0, 0, 0, 0xffff, 0] {
+                return s[..6] == [0, 0, 0, 0, 0, 0] || is_local_ip(IpAddr::V4(v4(s[6], s[7])));
             }
-            (s[0] & 0xfe00) == 0xfc00 || (s[0] & 0xffc0) == 0xfe80 || (s[0] & 0xff00) == 0xff00
+            // 6to4 (2002::/16) carries one in its second and third groups; Teredo (2001::/32) its client's, inverted.
+            if s[0] == 0x2002 {
+                return is_local_ip(IpAddr::V4(v4(s[1], s[2])));
+            }
+            if s[0] == 0x2001 && s[1] == 0 {
+                return is_local_ip(IpAddr::V4(v4(!s[6], !s[7])));
+            }
+            // Unique local, link-local, site-local (deprecated), multicast, NAT64 for local use (64:ff9b:1::/48), discard
+            // (100::/64).
+            (s[0] & 0xfe00) == 0xfc00
+                || (s[0] & 0xffc0) == 0xfe80
+                || (s[0] & 0xffc0) == 0xfec0
+                || (s[0] & 0xff00) == 0xff00
+                || (s[0] == 0x64 && s[1] == 0xff9b && s[2] == 1)
+                || (s[0] == 0x100 && s[1..4] == [0, 0, 0])
         }
     }
 }
