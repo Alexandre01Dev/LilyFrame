@@ -124,6 +124,27 @@ struct FontEntry {
 #[derive(Debug, Clone)]
 pub struct CoreError(pub String);
 
+/// `buffer` made `len` long, or an error when that much memory cannot be had, instead of the abort `resize` gives: a
+/// display list too large to hold is a page this view cannot draw, not a reason to end the process (audit of
+/// 2026-11-25, A1: a display list of 640 million column rules asked for 83 GB).
+fn grow<T: Clone + Default>(buffer: &mut Vec<T>, len: usize, what: &str) -> Result<(), CoreError> {
+    buffer
+        .try_reserve(len.saturating_sub(buffer.len()))
+        .map_err(|_| CoreError(format!("reading the display list: no room for {len} {what}")))?;
+    buffer.resize(len, T::default());
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn a_buffer_too_large_to_hold_is_an_error() {
+    let mut buffer: Vec<core::PaintCommand> = Vec::new();
+    assert!(grow(&mut buffer, usize::MAX / 2, "paint commands").is_err());
+    assert!(buffer.is_empty());
+    grow(&mut buffer, 40, "paint commands").unwrap();
+    assert_eq!(buffer.len(), 40);
+}
+
 impl std::fmt::Display for CoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
@@ -706,6 +727,7 @@ impl Document {
                 // A MathML box's layout (bundle prop MATH, document ABI 42).
                 extras: page.nodes[n].math.as_ref().map_or(0, Op::extras_of),
                 math: page.nodes[n].math.unwrap_or_default(),
+                multicol: core::Multicol::default(),
             });
         }
         self.flush_build(page, &mut ops, &mut batch, &mut all_ids)?;
@@ -991,6 +1013,7 @@ impl Document {
                     semantics: 0,
                     extras: 0,
                     math: core::Math::default(),
+                    multicol: core::Multicol::default(),
                 });
             }
         }
@@ -1078,7 +1101,7 @@ impl Document {
             in_batch.insert(p, ops.len() as u32);
             batch.push(p);
             let math = page.nodes[p].math.unwrap_or_default();
-            ops.push(Op { kind: core::OP_INSERT, fields: field::ALL, target: core::NodeRef::default(), parent, before, style, semantics: semantic::ALL, extras: Op::extras_of(&math), math });
+            ops.push(Op { kind: core::OP_INSERT, fields: field::ALL, target: core::NodeRef::default(), parent, before, style, semantics: semantic::ALL, extras: Op::extras_of(&math), math, multicol: core::Multicol::default() });
         }
         self.flush_inserts(page, &mut ops, &mut batch)?;
         self.text.clear();
@@ -1213,6 +1236,7 @@ impl Document {
                 semantics: p.semantics,
                 extras: 0,
                 math: core::Math::default(),
+                multicol: core::Multicol::default(),
             });
         }
         let places: Vec<usize> = ops.iter().map(|op| self.nodes_by_id.get(&op.target.id).copied().unwrap_or(usize::MAX)).collect();
@@ -1268,8 +1292,8 @@ impl Document {
         if status == core::BUFFER_TOO_SMALL {
             // A quarter more than asked: a page laid out again at another width rarely needs a second read.
             let more = |n: u32| n as usize + n as usize / 4 + 16;
-            self.paint.resize(more(info.command_count), core::PaintCommand::default());
-            self.glyphs.resize(more(info.glyph_count), core::PaintGlyph::default());
+            grow(&mut self.paint, more(info.command_count), "paint commands")?;
+            grow(&mut self.glyphs, more(info.glyph_count), "glyphs")?;
             status = read(self, &mut info);
         }
         if status != core::OK {

@@ -37,5 +37,42 @@ node compare.mjs <conformance-data> fidelity         # report/fidelity/fidelity-
 node generate.mjs <conformance-data> fidelity ..\..\docs\fidelity.md runs\2026-11-24.json
 ```
 
+## The fast mode: FrogLight against Edge and the C# host in about 35 seconds
+
+Once Edge's references (`edgegpu-<i>.png`, `edgegpu.json`) and the C# host's captures (`native-<i>.png`) exist, a change
+to FrogLight's painting is measured on every page with [`fast.mjs`](fast.mjs) (plan §2.3b, H4.2): 211 pages (the corpus
+and `lily-tests`), 399 shots, in 33-35 s on this machine (16 cores, Radeon RX 7800 XT), where the slow way took an hour.
+
+- Bundles (`LilyFrameDesktop --bundle`, 2-10 s each) are kept in a cache, written again only where the page's files or the
+  C# writer changed (then on every core at once: 150 s for all of them).
+- `froglight --batch <plan>` captures a list of shots in one process (the engine, the hidden window and the faces made
+  once; each page opened afresh from its bundle and drawn until it has settled as `--capture` waits), and compares each
+  picture with Edge's and the C# host's on the spot (pixels within 8 on every channel), printing a line a shot. Its
+  pictures are those of `--capture`, pixel for pixel (`--keep` writes them as `flfast-<i>.bmp` to check).
+- `workers` FrogLights at once, the shots shared out by what each took the last time (`times.json` in the cache).
+- `--cs` takes the C# host's pictures again (another C# build or core: 16 hidden LilyFrameDesktops at once, about 9 min)
+  as `native-<i>.bmp` in each suite's `cs` folder.
+
+```powershell
+# config.json: { "desktop": "<LilyFrameDesktop folder>", "froglight": "<froglight.exe>", "cache": "<folder>", "workers": 16,
+#   "suites": [ { "name": "corpus", "sites": "<conformance-data>\\sites", "edge": "<conformance-data>\\report\\fidelity",
+#                 "cs": "<conformance-data>\\report\\<run with the C# host's native-<i>.png>" } ] }
+node fast.mjs config.json --out after.json --before before.json   # pages under the C# host by more than 0.1 point, pages moved
+node fast.mjs config.json --only bs5-blog,bs5-dropdowns --keep-pages bs5-blog
+```
+
 `walkdiff.mjs` finds where the compiler's elements and Edge's walk part when the bench says « documents differ ».
 `runs/<date>.json` names the commits measured and the causes found by looking at the pictures; keep one per run.
+
+### Proving a page's loss on the shadows alone
+
+When drawing box-shadow lowers a page's score, the audit asks for two proofs per page: with the shadows off
+(`LILYFRAME_NO_BOX_SHADOW=1`) FrogLight's score is back at its starting one, and a box that carries a shadow is laid out
+elsewhere than in Edge (the shadow, right, falls where Edge shows the background).
+
+```powershell
+node fast.mjs config.json --out on.json --boxes fl-boxes.json          # the boxes of FrogLight's nodes with a shadow
+$env:LILYFRAME_NO_BOX_SHADOW = "1"; node fast.mjs config.json --only <pages> --out off.json; Remove-Item Env:LILYFRAME_NO_BOX_SHADOW
+node edgeboxes.mjs <scratch> <conformance-data>\sites edge-boxes.json <pages>   # Edge's, by getBoundingClientRect
+node shadowproof.mjs start.json on.json off.json fl-boxes.json edge-boxes.json <pages>
+```

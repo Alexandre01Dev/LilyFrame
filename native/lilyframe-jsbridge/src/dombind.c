@@ -471,44 +471,64 @@ FN(set_shadow) { (void)this_val; lfdom_set_shadow(W, u(ctx, argc, argv, 0), u(ct
  * with own properties (no setter of Array.prototype runs), and every output is copied before lfcrypto_done wipes
  * them, so nothing of the page runs in between (no call can come back in meanwhile).
  *
- * "fill" (getRandomValues): the typed array's own memory filled by the system's CSPRNG, its length and type taken from
- * its internal slots, not from getters a page may replace; undefined, or "Name:message".
+ * "fill" (getRandomValues): the typed array's own memory filled by the system's CSPRNG: its type, offset and length as
+ * the surface read them with the intrinsic getters (taken at start-up), checked against its internal slots and its
+ * buffer as it is now; undefined, or "Name:message".
  */
 static JSValue crypto_fill(JSContext *ctx, int argc, JSValueConst *argv)
 {
-    size_t offset = 0, length = 0, per = 0, size = 0;
-    if (argc < 3)
-        return JS_ThrowTypeError(ctx, "crypto: fill takes a typed array and its type");
-    JSValue buffer = JS_GetTypedArrayBuffer(ctx, argv[1], &offset, &length, &per);
+    if (argc < 5 || !JS_IsString(argv[2]) || !JS_IsNumber(argv[3]) || !JS_IsNumber(argv[4]))
+        return JS_ThrowTypeError(ctx, "crypto: fill takes a typed array, its type, its offset and its length");
+    /* Its type first: the one the surface read with the intrinsic tag getter (checked below against the element size
+     * of the internal slots). */
+    static const struct { const char *name; size_t size; } types[] = {
+        {"Int8Array", 1}, {"Uint8Array", 1}, {"Uint8ClampedArray", 1}, {"Int16Array", 2}, {"Uint16Array", 2},
+        {"Int32Array", 4}, {"Uint32Array", 4}, {"BigInt64Array", 8}, {"BigUint64Array", 8},
+    };
+    size_t want = 0;
+    str tag;
+    if (sarg(ctx, argc, argv, 2, &tag))
+        return JS_EXCEPTION;
+    for (size_t i = 0; i < sizeof types / sizeof types[0]; i++)
+        if (tag.p && tag.n == strlen(types[i].name) && memcmp(tag.p, types[i].name, tag.n) == 0)
+            want = types[i].size;
+    sfree(ctx, &tag);
+    /* Its byte offset and length as the intrinsic getters read them (a view that tracks a resizable buffer's length:
+     * its internal length is not kept up to date by either QuickJS when the buffer is resized). */
+    double offset_given = 0, length_given = 0;
+    if (JS_ToFloat64(ctx, &offset_given, argv[3]) || JS_ToFloat64(ctx, &length_given, argv[4]))
+        return JS_EXCEPTION;
+    if (want == 0)
+        return JS_NewString(ctx, "TypeMismatchError:The array is not an integer typed array.");
+    /* Nothing to fill (empty, or out of bounds after a shrink, which QuickJS-ng's JS_GetTypedArrayBuffer refuses): as a
+     * browser, no error. */
+    if (length_given == 0)
+        return JS_UNDEFINED;
+    size_t offset = 0, internal_length = 0, per = 0, size = 0;
+    JSValue buffer = JS_GetTypedArrayBuffer(ctx, argv[1], &offset, &internal_length, &per);
     if (JS_IsException(buffer))
         return JS_EXCEPTION;
     uint8_t *p = JS_GetArrayBuffer(ctx, &size, buffer);
     JS_FreeValue(ctx, buffer);
     if (p == NULL && JS_HasException(ctx))
         return JS_EXCEPTION; /* detached: its TypeError */
-    if ((p == NULL && length != 0) || offset > size || length > size - offset)
-        return JS_NewString(ctx, "OperationError:The array's length is not its buffer's.");
 #ifndef LILYJS_BELLARD
     int type = JS_GetTypedArrayType(argv[1]);
     if (type < 0 || type == JS_TYPED_ARRAY_FLOAT16 || type == JS_TYPED_ARRAY_FLOAT32 || type == JS_TYPED_ARRAY_FLOAT64)
         return JS_NewString(ctx, "TypeMismatchError:The array is not an integer typed array.");
 #endif
-    /* The type the surface read with the intrinsic tag getter, against the element size of the internal slots. */
-    str tag;
-    if (sarg(ctx, argc, argv, 2, &tag))
-        return JS_EXCEPTION;
-    static const struct { const char *name; size_t size; } types[] = {
-        {"Int8Array", 1}, {"Uint8Array", 1}, {"Uint8ClampedArray", 1}, {"Int16Array", 2}, {"Uint16Array", 2},
-        {"Int32Array", 4}, {"Uint32Array", 4}, {"BigInt64Array", 8}, {"BigUint64Array", 8},
-    };
-    size_t want = 0;
-    for (size_t i = 0; i < sizeof types / sizeof types[0]; i++)
-        if (tag.p && tag.n == strlen(types[i].name) && memcmp(tag.p, types[i].name, tag.n) == 0)
-            want = types[i].size;
-    sfree(ctx, &tag);
     if (want == 0 || want != per)
         return JS_NewString(ctx, "TypeMismatchError:The array is not an integer typed array.");
-    if (lfcrypto_fill(p == NULL ? NULL : p + offset, length) == 0)
+    if (!(length_given >= 0) || !(offset_given >= 0) || length_given > (double)SIZE_MAX || offset_given > (double)SIZE_MAX)
+        return JS_NewString(ctx, "OperationError:The array's length is not its buffer's.");
+    size_t length = (size_t)length_given;
+    if ((double)length != length_given)
+        return JS_NewString(ctx, "OperationError:The array's length is not its buffer's.");
+    /* The given offset is the internal slot's, the length a whole number of elements within the buffer as it is now;
+     * the quota then applies to that length. */
+    if ((double)offset != offset_given || p == NULL || length % per != 0 || offset > size || length > size - offset)
+        return JS_NewString(ctx, "OperationError:The array's length is not its buffer's.");
+    if (lfcrypto_fill(p + offset, length) == 0)
         return JS_UNDEFINED;
     size_t n = 0;
     const uint8_t *message = lfcrypto_output(0, &n);

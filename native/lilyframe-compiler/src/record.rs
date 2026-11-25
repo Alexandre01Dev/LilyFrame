@@ -73,6 +73,8 @@ pub mod prop {
     pub const DATE_INPUT: u16 = 48;
     /// Format 13 too: a MathML box's layout (see the node's `math`), skipped by older readers (laid out as a flex box).
     pub const MATH: u16 = 49;
+    /// Format 13 too (50: 49 is MATH): an element's box-shadow, skipped by older readers (no shadow drawn).
+    pub const BOX_SHADOW: u16 = 50;
 }
 
 /// .NET's `BinaryWriter`, little-endian.
@@ -535,6 +537,24 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
                 for symbol in symbols {
                     b.str(Some(symbol));
                 }
+            }
+        });
+    }
+    // BOX_SHADOW (50), an element's box-shadow (CSS Backgrounds 3 §7.1): a byte, how many shadows (255 at most), then each,
+    // the first on top: its offsets x and y, its blur radius and its spread (doubles, CSS pixels), its colour (a u32,
+    // straight 0xRRGGBBAA, currentcolor resolved) and a byte, 1 for an inset shadow. Outer ones are drawn under the box's
+    // background, inset ones over it inside its padding box.
+    if let Some(shadows) = n.shadows.as_ref().filter(|s| !s.is_empty()) {
+        add(prop::BOX_SHADOW, &|b| {
+            let count = shadows.len().min(255);
+            b.u8(count as u8);
+            for s in &shadows[..count] {
+                b.f64(s.x);
+                b.f64(s.y);
+                b.f64(s.blur);
+                b.f64(s.spread);
+                b.u32(s.rgba.unwrap_or(0));
+                b.u8(s.inset as u8);
             }
         });
     }

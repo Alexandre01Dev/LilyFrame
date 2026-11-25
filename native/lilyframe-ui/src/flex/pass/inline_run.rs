@@ -1198,6 +1198,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                             last: NONE,
                             collapse: NONE,
                             flags: 0,
+                            columns: 0,
                         },
                         base,
                         count,
@@ -1225,6 +1226,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         last: NONE,
                         collapse: NONE,
                         flags: 0,
+                        columns: 0,
                     })?
                 }
             };

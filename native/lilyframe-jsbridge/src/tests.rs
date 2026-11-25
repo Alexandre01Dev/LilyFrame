@@ -1228,3 +1228,43 @@ fn full_screen_and_the_file_pickers_are_not_given() {
         ",undefined,undefined,undefined"
     );
 }
+
+/// The counter-check of the audit (C1): a view that tracks a resizable buffer's length is filled over its length as it
+/// is now (QuickJS's internal length is not kept up to date on a resize), its quota on that length.
+#[test]
+fn a_view_of_a_resizable_buffer_is_filled_over_its_length_as_it_is_now() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    let r = w.eval(
+        "const out = [];
+         const all = (a, from) => { for (let i = from; i < a.length; i++) if (a[i] !== 0 && i >= a.length - 8) return true; return false; };
+         const filled = (a) => { let zeros = 0; for (let i = 0; i < a.length; i++) if (a[i] === 0) zeros++; return zeros < a.length / 8 + 4; };
+         // Grown from 8 to 32 bytes: all 32 filled.
+         let rab = new ArrayBuffer(8, { maxByteLength: 100000 }); let v = new Uint8Array(rab); rab.resize(32);
+         crypto.getRandomValues(v); out.push(v.length, filled(v) && all(v, 0));
+         // Grown past the quota: QuotaExceededError.
+         rab.resize(70000); try { crypto.getRandomValues(v); out.push('filled'); } catch (e) { out.push(e.name); }
+         // Shrunk from 32 to 8: its 8 bytes filled, no error.
+         rab = new ArrayBuffer(32, { maxByteLength: 64 }); v = new Uint8Array(rab); rab.resize(8);
+         try { crypto.getRandomValues(v); out.push(v.length, filled(v)); } catch (e) { out.push(e.name); }
+         // A length-tracking view with an offset, grown: from its offset to the end, the bytes before it untouched.
+         rab = new ArrayBuffer(8, { maxByteLength: 64 }); v = new Uint32Array(rab, 4); rab.resize(40);
+         crypto.getRandomValues(v); const bytes = new Uint8Array(rab);
+         out.push(v.length, bytes[0] === 0 && bytes[1] === 0 && bytes[2] === 0 && bytes[3] === 0, filled(new Uint8Array(rab, 4)));
+         // Shrunk below its offset (out of bounds): nothing to fill, no error.
+         rab.resize(2); try { crypto.getRandomValues(v); out.push('none'); } catch (e) { out.push(e.name); }
+         out.join()",
+    );
+    assert_eq!(r, "32,true,QuotaExceededError,8,true,9,true,true,none");
+}
+
+#[test]
+fn a_form_boundary_throws_too_when_the_system_generator_fails() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    crate::crypto::FAIL_RANDOM.with(|f| f.set(true));
+    let r = w.eval("const fd = new FormData(); fd.append('a', 'b'); try { new Response(fd); 'made'; } catch (e) { e.name; }");
+    crate::crypto::FAIL_RANDOM.with(|f| f.set(false));
+    assert_eq!(r, "OperationError");
+    assert_eq!(w.eval("const f = new FormData(); f.append('a', 'b'); typeof new Response(f)"), "object");
+}

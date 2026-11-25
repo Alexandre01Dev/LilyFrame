@@ -41,6 +41,7 @@ pub mod scroll;
 pub mod scrollbar;
 pub mod selection;
 pub mod session;
+pub mod shadow;
 pub mod style;
 pub mod svg;
 pub mod text_lines;
