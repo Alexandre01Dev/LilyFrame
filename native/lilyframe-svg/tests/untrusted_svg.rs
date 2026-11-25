@@ -128,3 +128,56 @@ fn use_instances_stop_at_their_budget_in_bounded_time() {
         assert_eq!(painted, MAX_INSTANCED as usize);
     });
 }
+
+#[test]
+fn patterns_masks_and_clip_paths_take_from_the_same_budget_as_uses() {
+    // The audit's counter-check of 2026-11-25, E-1: the budget counted only in a <use>. Patterns whose tiles are filled
+    // with the next pattern (7 levels of 10, 3.7 KB) took 43.7 s, big tiles (2048 px, 3 levels of 4, 1 KB) 14 s, masks
+    // whose content is masked by the next (6 of 10) 135 s, clip paths whose children are clipped by the next (6 of 10)
+    // 45.8 s. Each is an instance now: what it draws and each tile, mask or layer it allocates (by its area) come out of
+    // the one MAX_INSTANCED of the drawing. And what does not fan out is drawn as before.
+    const HEAD: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>"#;
+    let fan = |kind: &str, n: usize, w: usize| -> String {
+        let mut s = String::from(HEAD);
+        for level in 0..n {
+            let next = level + 1 < n;
+            match kind {
+                "pattern" | "pattern_big" => {
+                    let fill = if next { format!("url(#p{})", level + 1) } else { "red".into() };
+                    let (size, scale) = if kind == "pattern" { (1, "") } else { (64, r#" patternTransform="scale(32)""#) };
+                    s.push_str(&format!(r#"<pattern id="p{level}" width="{size}" height="{size}" patternUnits="userSpaceOnUse"{scale}>{}</pattern>"#, format!(r#"<rect width="{size}" height="{size}" fill="{fill}"/>"#).repeat(w)));
+                }
+                "mask" => {
+                    let mask = if next { format!(r#" mask="url(#m{})""#, level + 1) } else { String::new() };
+                    s.push_str(&format!(r#"<mask id="m{level}">{}</mask>"#, format!(r#"<rect width="64" height="64" fill="white"{mask}/>"#).repeat(w)));
+                }
+                _ => {
+                    let clip = if next { format!(r#" clip-path="url(#c{})""#, level + 1) } else { String::new() };
+                    s.push_str(&format!(r#"<clipPath id="c{level}">{}</clipPath>"#, format!(r#"<rect width="64" height="64"{clip}/>"#).repeat(w)));
+                }
+            }
+        }
+        let (attr, value) = match kind {
+            "pattern" | "pattern_big" => ("fill", "url(#p0)"),
+            "mask" => ("mask", "url(#m0)"),
+            _ => ("clip-path", "url(#c0)"),
+        };
+        let fill = if attr == "fill" { String::new() } else { r#" fill="red""#.to_string() };
+        s.push_str(&format!(r#"</defs><rect width="64" height="64"{fill} {attr}="{value}"/></svg>"#));
+        s
+    };
+    on_small_stack(move || {
+        for (kind, n, w) in [("pattern", 7, 10), ("pattern_big", 3, 4), ("mask", 6, 10), ("clip", 6, 10)] {
+            let svg = fan(kind, n, w);
+            let t = Instant::now();
+            assert!(lilyframe_svg::render(&svg, 64, 64).is_some(), "{kind}");
+            eprintln!("{kind}: {:?}", t.elapsed());
+            assert!(t.elapsed() < Duration::from_secs(3), "{kind} ({} bytes): {:?}", svg.len(), t.elapsed());
+            // Two levels of two: no fan-out to stop, the shape drawn red where every level lets it through.
+            let small = fan(kind, 2, 2);
+            let rgba = lilyframe_svg::render(&small, 64, 64).expect("drawn");
+            let centre = &rgba[(32 * 64 + 32) * 4..(32 * 64 + 32) * 4 + 4];
+            assert!(centre[0] > 200 && centre[1] < 60 && centre[3] > 200, "{kind}: {centre:?}");
+        }
+    });
+}

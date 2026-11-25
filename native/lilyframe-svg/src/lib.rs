@@ -213,12 +213,19 @@ pub const MAX_DEPTH: usize = 2048;
 /// nested <g> overflowed a thread of 1 MiB). No SVG of the corpus nests past 12.
 pub const MAX_DRAWN_DEPTH: u32 = 256;
 
-/// How many elements one drawing takes from `<use>` instances (drawn, counted for a group's opacity, or measured for a
-/// box), each element of an instance once, nested instances' too: past it the instances stop there. A fan-out of uses
-/// grows as its width to the power of its depth: 7 levels of 10 (1.5 KB) took 62 s, about 6 µs an element; this is
-/// 0.6 s at most, and far past a page of icons (a few elements an instance). Ours: Blink's SVGUseElement is not in
-/// D:\ref (audit of 2026-11-25, N3).
+/// How many elements one drawing takes from instances (drawn, counted for a group's opacity, or measured for a box), each
+/// element of an instance once, nested instances' too: past it the instances stop there. An instance is what a `<use>`
+/// draws, a pattern's tile, a mask's content, a clip path's children: each referenced again where it is used, they fan
+/// out as their width to the power of their depth. 7 levels of 10 uses (1.5 KB) took 62 s, about 6 µs an element (audit
+/// of 2026-11-25, N3); patterns 43.7 s, masks 135 s and clip paths 45.8 s, the budget then counting only in a `<use>`
+/// (the audit's counter-check, E-1). This is 0.6 s at most, and far past a page of icons (a few elements an instance).
+/// Each tile, mask or layer an instance allocates takes its area too (`PIXELS_PER_INSTANCED`). Ours: Blink's
+/// SVGUseElement is not in D:\ref.
 pub const MAX_INSTANCED: u32 = 100_000;
+
+/// The pixels of a tile, a mask or a layer allocated in an instance that count as one element of `MAX_INSTANCED`: tiles
+/// of 2048 px a side, nested three deep four times (1 KB), took 14 s; each now takes 65,536 of the budget.
+pub const PIXELS_PER_INSTANCED: usize = 64;
 
 struct Reader<'a> {
     xml: &'a str,
@@ -972,7 +979,7 @@ pub fn render_in(svg: &str, width: u32, height: u32, viewport_width: f64, viewpo
         legacy_stroke,
         nesting: std::cell::Cell::new(0),
         drawn_depth: std::cell::Cell::new(0),
-        in_use: std::cell::Cell::new(0),
+        in_instance: std::cell::Cell::new(0),
         instanced: std::cell::Cell::new(0),
         root: &root,
         msaa,
@@ -995,9 +1002,10 @@ struct Context<'a> {
     nesting: std::cell::Cell<u32>,
     /// How deep in groups drawing is (`MAX_DRAWN_DEPTH`).
     drawn_depth: std::cell::Cell<u32>,
-    /// How many `<use>` instances the element being drawn, counted or measured is in (0: none).
-    in_use: std::cell::Cell<u32>,
-    /// How many elements `<use>` instances took so far (`MAX_INSTANCED`).
+    /// How many instances (a `<use>`'s, a pattern's tile, a mask's content, a clip path's children) the element being
+    /// drawn, counted or measured is in (0: none).
+    in_instance: std::cell::Cell<u32>,
+    /// How much instances took so far (`MAX_INSTANCED`).
     instanced: std::cell::Cell<u32>,
     /// data-lily-msaa="4" on the root: every layer drawn with Direct3D's four samples, as the canvas.
     msaa: bool,
@@ -1041,10 +1049,10 @@ impl Context<'_> {
         c
     }
 
-    /// One more element taken by a `<use>` instance (none counted outside one); false past `MAX_INSTANCED`, when the
-    /// instance stops there.
+    /// One more element taken by an instance (none counted outside one); false past `MAX_INSTANCED`, when the instance
+    /// stops there.
     fn instance(&self) -> bool {
-        if self.in_use.get() == 0 {
+        if self.in_instance.get() == 0 {
             return true;
         }
         let taken = self.instanced.get();
@@ -1055,11 +1063,28 @@ impl Context<'_> {
         true
     }
 
-    /// `f` in a `<use>` instance: what it draws, counts or measures is taken from `MAX_INSTANCED`.
-    fn within_use<T>(&self, f: impl FnOnce() -> T) -> T {
-        self.in_use.set(self.in_use.get() + 1);
+    /// A tile, a mask or a layer of `pixels` allocated, taken from `MAX_INSTANCED` in an instance (`PIXELS_PER_INSTANCED`
+    /// an element; none counted outside one); false past it, when nothing is allocated.
+    pub(crate) fn allocate(&self, pixels: usize) -> bool {
+        if self.in_instance.get() == 0 {
+            return true;
+        }
+        let cost = u32::try_from((pixels / PIXELS_PER_INSTANCED).max(1)).unwrap_or(u32::MAX);
+        let taken = self.instanced.get();
+        if taken.saturating_add(cost) > MAX_INSTANCED {
+            self.instanced.set(MAX_INSTANCED);
+            return false;
+        }
+        self.instanced.set(taken + cost);
+        true
+    }
+
+    /// `f` in an instance (a `<use>`'s, a pattern's tile, a mask's content, a clip path's children): what it draws,
+    /// counts, measures or allocates is taken from `MAX_INSTANCED`.
+    fn within_instance<T>(&self, f: impl FnOnce() -> T) -> T {
+        self.in_instance.set(self.in_instance.get() + 1);
         let result = f();
-        self.in_use.set(self.in_use.get() - 1);
+        self.in_instance.set(self.in_instance.get() - 1);
         result
     }
 
@@ -1107,6 +1132,9 @@ impl Context<'_> {
             }
         }
         if opacity < 1.0 && opacity > 0.0 && self.paints(e, &paint, depth) > 1 {
+            if !self.allocate(canvas.width * canvas.height()) {
+                return;
+            }
             let mut faded = paint.clone();
             faded.opacity = inherited.opacity;
             let mut layer = self.canvas(canvas.width, canvas.height());
@@ -1148,10 +1176,10 @@ impl Context<'_> {
             let href = e.attr("href").or_else(|| e.attr("xlink:href")).map(str::trim).unwrap_or("");
             let Some(&target) = href.strip_prefix('#').and_then(|h| self.ids.get(h)) else { return 0 };
             if target.name == "symbol" || target.name == "svg" {
-                return self.within_use(|| count_children(&target.children, &paint.with(&properties(target, self.rules))).min(2));
+                return self.within_instance(|| count_children(&target.children, &paint.with(&properties(target, self.rules))).min(2));
             }
             let p = properties(target, self.rules);
-            return self.within_use(|| self.paints(target, &paint.with(&p), depth + 1));
+            return self.within_instance(|| self.paints(target, &paint.with(&p), depth + 1));
         }
         if !paint.visible {
             return 0;
@@ -1364,9 +1392,44 @@ impl Context<'_> {
                 None => return Some(Mask::empty()),
             }
         }
-        // Each child's outline on the canvas, its winding rule and its own clip.
+        // Each child's outline on the canvas, its winding rule and its own clip: an instance (`MAX_INSTANCED`).
         let mut pieces: Vec<(Vec<Vec<V2>>, bool, Option<Mask>)> = Vec::new();
+        self.within_instance(|| self.clip_pieces(clip, &rule, &space, viewport, raster, depth, &mut pieces));
+        if !self.allocate(raster.width * raster.height) {
+            return Some(Mask::empty());
+        }
+        let mut mask = Mask::around(pieces.iter().flat_map(|p| p.0.iter().flatten()), raster.width, raster.height);
+        for (contours, even_odd, child_clip) in &pieces {
+            raster.rows(contours, *even_odd, |row, coverage| {
+                for (x, &covered) in coverage.iter().enumerate().take(mask.x1).skip(mask.x0) {
+                    let mut c = covered.min(1.0);
+                    if let Some(m) = child_clip {
+                        c *= m.at(x, row);
+                    }
+                    if c <= 0.0 {
+                        continue;
+                    }
+                    if let Some(v) = mask.get_mut(x, row) {
+                        *v = *v + c - *v * c;
+                    }
+                }
+            });
+        }
+        if let Some(nested) = self.clip_within(&cp, e, local, viewport, raster, None, depth + 1) {
+            mask = mask.intersect(&nested);
+        }
+        Some(mask)
+    }
+
+    /// A clip path's children, each its outline on the canvas, its winding rule and its own clip, until the instances
+    /// stop (`instance`).
+    #[allow(clippy::too_many_arguments)]
+    fn clip_pieces(&self, clip: &Element, rule: &Paint, space: &M, viewport: V2, raster: &mut Raster, depth: u32, pieces: &mut Vec<(Vec<Vec<V2>>, bool, Option<Mask>)>) {
+        let space = *space;
         for child in &clip.children {
+            if !self.instance() {
+                break;
+            }
             let p = properties(child, self.rules);
             if get(&p, "display") == Some("none") {
                 continue;
@@ -1403,27 +1466,6 @@ impl Context<'_> {
             let child_clip = self.clip_within(&p, target, &at, viewport, raster, None, depth + 1);
             pieces.push((contours, own.clip_even_odd, child_clip));
         }
-        let mut mask = Mask::around(pieces.iter().flat_map(|p| p.0.iter().flatten()), raster.width, raster.height);
-        for (contours, even_odd, child_clip) in &pieces {
-            raster.rows(contours, *even_odd, |row, coverage| {
-                for (x, &covered) in coverage.iter().enumerate().take(mask.x1).skip(mask.x0) {
-                    let mut c = covered.min(1.0);
-                    if let Some(m) = child_clip {
-                        c *= m.at(x, row);
-                    }
-                    if c <= 0.0 {
-                        continue;
-                    }
-                    if let Some(v) = mask.get_mut(x, row) {
-                        *v = *v + c - *v * c;
-                    }
-                }
-            });
-        }
-        if let Some(nested) = self.clip_within(&cp, e, local, viewport, raster, None, depth + 1) {
-            mask = mask.intersect(&nested);
-        }
-        Some(mask)
     }
 
     /// The bounding box of `e`'s geometry in its user space (SVG 2 §8.10: no stroke; a container's children's boxes in its
@@ -1444,7 +1486,7 @@ impl Context<'_> {
         if e.name == "use" {
             let href = e.attr("href").or_else(|| e.attr("xlink:href")).map(str::trim).unwrap_or("");
             let &target = href.strip_prefix('#').and_then(|h| self.ids.get(h))?;
-            return self.within_use(|| self.child_bbox(target, viewport, depth + 1));
+            return self.within_instance(|| self.child_bbox(target, viewport, depth + 1));
         }
         points_bbox(&shape(e, viewport)?)
     }
@@ -1502,14 +1544,17 @@ impl Context<'_> {
         }
         let opacity = number(get(&p, "opacity")).unwrap_or(1.0).clamp(0.0, 1.0);
         if opacity < 1.0 && opacity > 0.0 && self.paints(e, &paint, depth) > 1 {
+            if !self.allocate(canvas.width * canvas.height()) {
+                return;
+            }
             let mut faded = paint.clone();
             faded.opacity = inherited.opacity;
             let mut layer = self.canvas(canvas.width, canvas.height());
-            self.within_use(|| self.use_content(e, target, &faded, local, &mut layer, viewport, depth, None));
+            self.within_instance(|| self.use_content(e, target, &faded, local, &mut layer, viewport, depth, None));
             canvas.composite(&layer, opacity, clip);
             return;
         }
-        self.within_use(|| self.use_content(e, target, &paint, local, canvas, viewport, depth, clip));
+        self.within_instance(|| self.use_content(e, target, &paint, local, canvas, viewport, depth, clip));
     }
 
     /// A use's target drawn (a symbol or an svg as a viewport).
