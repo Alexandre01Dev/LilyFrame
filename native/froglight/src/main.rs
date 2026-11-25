@@ -11,8 +11,9 @@
 //!             [--edit name=text] [--type text] [--stats] [--project <folder>]
 //!   froglight --diff a.bmp b.png [--diff-out d.bmp] [--rows y0,y1]
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+// (The attribute below is cpuprof's: a module added above it must not take it, or FrogLight stops building elsewhere.)
 mod batch;
+#[cfg(all(windows, target_arch = "x86_64"))]
 mod cpuprof;
 mod diff;
 mod engine;
