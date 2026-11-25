@@ -20,6 +20,7 @@ pub use style::{
     Direction, GridLine, GridStyle, Justify, JustifyAlign, WritingMode, contain, margin_trim,
 };
 pub use style::{MATH_PARAMS, MathKind, MathStyle, math_flags};
+pub use style::{Multicol, column_rule, multicol_flags};
 
 /// Deepest tree accepted: the root is level 0 and level 128 is the last, as in L5.
 pub const MAX_FLEX_DEPTH: usize = 128;
@@ -172,6 +173,8 @@ struct TreeNode {
     contains_positioned: bool,
     /// Its grid strings (`pass::LayoutSource::grid_text`).
     grid: Option<String>,
+    /// Its columns, or its place among its parent's (`FlexTree::set_multicol`, document ABI 44).
+    multicol: Option<Multicol>,
 }
 
 /// The input tree: styles, children in document order, and which leaves have measured content.
@@ -192,6 +195,7 @@ impl FlexTree {
                 replaced: false,
                 contains_positioned: false,
                 grid: None,
+                multicol: None,
             }],
         }
     }
@@ -214,6 +218,16 @@ impl FlexTree {
             .get_mut(node.index())
             .ok_or(FlexError::InvalidTree)?;
         node.replaced = true;
+        Ok(())
+    }
+
+    /// Give a node its columns (a multi-column container) or its place among its parent's (document ABI 44).
+    pub fn set_multicol(&mut self, node: NodeId, multicol: Multicol) -> Result<(), FlexError> {
+        let node = self
+            .nodes
+            .get_mut(node.index())
+            .ok_or(FlexError::InvalidTree)?;
+        node.multicol = Some(multicol);
         Ok(())
     }
 
@@ -307,6 +321,7 @@ impl FlexTree {
             replaced: false,
             contains_positioned: false,
             grid: None,
+            multicol: None,
         });
         if let Some(&last) = self.nodes[parent_index].children.last() {
             self.nodes[last].next_sibling = Some(id);
@@ -402,6 +417,10 @@ impl pass::LayoutSource for FlexTree {
 
     fn grid_text(&self, node: u32) -> Option<&str> {
         self.nodes[node as usize].grid.as_deref()
+    }
+
+    fn multicol(&self, node: u32) -> Option<&Multicol> {
+        self.nodes[node as usize].multicol.as_ref()
     }
 
     fn writing_modes(&self) -> bool {

@@ -15,6 +15,7 @@ use super::text::UiTextFont;
 use super::{BUFFER_TOO_SMALL, INVALID_ARGUMENT, OK, PANIC, checked_range, overlaps};
 use crate::flex::Direction;
 use crate::flex::{MATH_PARAMS, MathKind, MathStyle, math_flags};
+use crate::flex::{Multicol, column_rule, multicol_flags};
 use crate::flex::{
     Align, AlignContent, BoxSizing, Clear, Display, EdgeLengths, Edges, FlexDirection, FlexWrap,
     Float, GridLine, GridStyle, Justify, JustifyAlign, JustifyContent, Length, MeasureAxis,
@@ -134,7 +135,11 @@ pub use pointer::{
 /// context and contains absolute and fixed boxes); only all zero is none. The style's word at 684 (reserved since
 /// version 16) is `paint_flags` (`LF_UI_PAINT_FLAG_*`), under `LF_UI_FIELD_RGBA`: `LF_UI_PAINT_FLAG_OUTLINE` gives the
 /// node an `LF_UI_PAINT_OUTLINE` command (9) at its place in the paint order. No structure changes.
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 43;
+/// Version 44: multi-column layout. `lf_ui_op` ends with an `lf_ui_multicol` (32 bytes at 1088, `lf_ui_op` 1120), set
+/// by an INSERT or a PATCH with `LF_UI_EXTRA_MULTICOL` (zero otherwise): a container's `column-count`, `column-width`,
+/// `column-fill` and rule, a child's `column-span`, `break-inside` and breaks (`flex::Multicol`); the display list
+/// gains `LF_UI_PAINT_COLUMN_RULE` (10). The style is unchanged (936 bytes).
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 44;
 
 /// `LF_UI_MATH_*`: a MathML box's layout (0 is none: only with `LF_UI_EXTRA_MATH` unset).
 const MATH_KINDS: [MathKind; 16] = [
@@ -182,16 +187,65 @@ fn decode_math(raw: &RawMath) -> Option<MathStyle> {
     })
 }
 
-/// An operation's fields beside its style: its math, when `extras` says it sets it (an all-zero record otherwise).
-fn decode_extras(raw: &RawOperation) -> Option<Option<MathStyle>> {
+/// `lf_ui_multicol` (document ABI 44): a multi-column container's columns, or a box's place among them; see
+/// [`crate::flex::Multicol`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RawMulticol {
+    /// `column-count`: 0 is auto, at most `Multicol::MAX_COUNT`.
+    pub column_count: u32,
+    /// `LF_UI_MULTICOL_*` (`flex::multicol_flags`).
+    pub flags: u32,
+    /// `column-width` in points, finite and not negative: 0 is auto.
+    pub column_width: f64,
+    /// `column-rule-width` in points, finite and not negative.
+    pub rule_width: f64,
+    pub rule_rgba: u32,
+    /// `LF_UI_RULE_*` (`flex::column_rule`).
+    pub rule_style: u32,
+}
+
+/// A box's columns from their raw record: a count within its limit, known flags and rule style, finite sizes not
+/// below zero.
+fn decode_multicol(raw: &RawMulticol) -> Option<Multicol> {
+    let size = |value: f64| (value.is_finite() && value >= 0.0).then_some(if value == 0.0 { 0.0 } else { value });
+    if raw.column_count > Multicol::MAX_COUNT
+        || raw.flags & !multicol_flags::ALL != 0
+        || raw.rule_style > column_rule::LAST
+    {
+        return None;
+    }
+    Some(Multicol {
+        count: raw.column_count,
+        width: size(raw.column_width)?,
+        flags: raw.flags,
+        rule_width: size(raw.rule_width)?,
+        rule_rgba: raw.rule_rgba,
+        rule_style: raw.rule_style,
+    })
+}
+
+/// An operation's fields beside its style: its math and its columns, each when `extras` says it sets it (an all-zero
+/// record otherwise).
+fn decode_extras(raw: &RawOperation) -> Option<(Option<MathStyle>, Option<Multicol>)> {
     if raw.extras & !extras::ALL != 0 {
         return None;
     }
-    if raw.extras & extras::MATH != 0 {
-        decode_math(&raw.math).map(Some)
+    let math = if raw.extras & extras::MATH != 0 {
+        Some(decode_math(&raw.math)?)
+    } else if raw.math == RawMath::default() {
+        None
     } else {
-        (raw.math == RawMath::default()).then_some(None)
-    }
+        return None;
+    };
+    let multicol = if raw.extras & extras::MULTICOL != 0 {
+        Some(decode_multicol(&raw.multicol)?)
+    } else if raw.multicol == RawMulticol::default() {
+        None
+    } else {
+        return None;
+    };
+    Some((math, multicol))
 }
 
 /// `LF_UI_FONT_KERNING_*`: CSS `font-kerning`.
@@ -345,6 +399,9 @@ const PAINT_PUSH_TRANSFORM: u32 = 7;
 const PAINT_POP_TRANSFORM: u32 = 8;
 /// Document ABI 43: a node's outline, where Chromium paints it; `rect` is its border box, the host draws the ring.
 const PAINT_OUTLINE: u32 = 9;
+/// Document ABI 44: a rule between two columns of a multi-column container (`node`): `rect` the rule, `rgba` its colour,
+/// `content` its `LF_UI_RULE_*` style.
+const PAINT_COLUMN_RULE: u32 = 10;
 /// `LF_UI_PAINT_FLAG_OUTLINE` (document ABI 43), in the style's `paint_flags`: the node has an outline.
 pub(crate) const PAINT_FLAG_OUTLINE: u32 = 1;
 
@@ -708,6 +765,8 @@ pub struct RawOperation {
     pub extras: u32,
     /// A MathML box's layout, with `LF_UI_EXTRA_MATH` (document ABI 42).
     pub math: RawMath,
+    /// A box's columns, with `LF_UI_EXTRA_MULTICOL` (document ABI 44).
+    pub multicol: RawMulticol,
 }
 
 /// `lf_ui_scene_command`: one display-list edit; unused fields are zero.
@@ -798,7 +857,11 @@ const _: () = {
     assert!(size_of::<RawMeasureRequest>() == 56);
     assert!(std::mem::offset_of!(RawMeasureRequest, width) == 24);
     assert!(size_of::<RawSize>() == 16);
-    assert!(size_of::<RawOperation>() == 1088);
+    assert!(size_of::<RawOperation>() == 1120);
+    assert!(std::mem::offset_of!(RawOperation, multicol) == 1088);
+    assert!(size_of::<RawMulticol>() == 32);
+    assert!(std::mem::offset_of!(RawMulticol, column_width) == 8);
+    assert!(std::mem::offset_of!(RawMulticol, rule_style) == 28);
     assert!(std::mem::offset_of!(RawOperation, semantics) == 1016);
     assert!(std::mem::offset_of!(RawOperation, extras) == 1020);
     assert!(std::mem::offset_of!(RawOperation, math) == 1024);
@@ -1457,6 +1520,19 @@ fn raw_paint(command: PaintCommand) -> RawPaintCommand {
             rect: rect(area),
             ..RawPaintCommand::default()
         },
+        PaintCommand::ColumnRule {
+            node,
+            rect: area,
+            rgba,
+            style,
+        } => RawPaintCommand {
+            kind: PAINT_COLUMN_RULE,
+            rgba,
+            node: raw_id(Some(node)),
+            rect: rect(area),
+            content: u64::from(style),
+            ..RawPaintCommand::default()
+        },
     }
 }
 
@@ -1680,7 +1756,7 @@ fn decode_operation(raw: &RawOperation) -> Option<Mutation> {
                 return None;
             }
             let mut style = decode_style(&raw.style, fields::ALL, semantic_fields::ALL)?;
-            style.math = decode_extras(raw)?;
+            (style.math, style.multicol) = decode_extras(raw)?;
             Some(Mutation::Insert {
                 parent: optional_ref(&raw.parent)?,
                 before: optional_ref(&raw.before)?,
@@ -1696,7 +1772,7 @@ fn decode_operation(raw: &RawOperation) -> Option<Mutation> {
                 return None;
             }
             let mut style = decode_style(&raw.style, raw.fields, raw.semantics)?;
-            style.math = decode_extras(raw)?;
+            (style.math, style.multicol) = decode_extras(raw)?;
             Some(Mutation::Patch {
                 target: required_ref(&raw.target)?,
                 fields: StylePatch {
@@ -1712,6 +1788,7 @@ fn decode_operation(raw: &RawOperation) -> Option<Mutation> {
                 || raw.semantics != 0
                 || raw.extras != 0
                 || raw.math != RawMath::default()
+                || raw.multicol != RawMulticol::default()
                 || decode_style(&raw.style, 0, 0).is_none()
             {
                 return None;
@@ -1727,6 +1804,7 @@ fn decode_operation(raw: &RawOperation) -> Option<Mutation> {
                 || raw.semantics != 0
                 || raw.extras != 0
                 || raw.math != RawMath::default()
+                || raw.multicol != RawMulticol::default()
                 || decode_style(&raw.style, 0, 0).is_none()
                 || !none_ref(&raw.parent)
                 || !none_ref(&raw.before)

@@ -126,6 +126,9 @@ pub struct Style {
     /// A MathML box's layout (document ABI 42): its kind and parameters, for a `display: math` box; `None` for
     /// any other (a `display: math` box without one is a row).
     pub math: Option<flex::MathStyle>,
+    /// A multi-column container's columns, or a box's place among them (document ABI 44, `LF_UI_EXTRA_MULTICOL`);
+    /// `None` for neither.
+    pub multicol: Option<flex::Multicol>,
 }
 
 /// A box's transformation (document ABI 37): a 2D affine map of the points of its border box, relative to the box's
@@ -672,13 +675,18 @@ pub struct StylePatch {
 pub mod extras {
     /// Its MathML layout ([`super::Style::math`]).
     pub const MATH: u32 = 1 << 0;
-    pub const ALL: u32 = MATH;
+    /// Its columns, or its place among its parent's (document ABI 44, [`super::Style::multicol`]).
+    pub const MULTICOL: u32 = 1 << 1;
+    pub const ALL: u32 = MATH | MULTICOL;
 }
 
 impl StylePatch {
     fn apply(self, style: &mut Style) {
         if self.extras & extras::MATH != 0 {
             style.math = self.style.math;
+        }
+        if self.extras & extras::MULTICOL != 0 {
+            style.multicol = self.style.multicol;
         }
         let has = |bit: u32| self.fields & bit != 0;
         let (from, to) = (&self.style.layout, &mut style.layout);
@@ -1393,6 +1401,15 @@ impl LayoutSource for StagedTree<'_> {
         let index = node as usize;
         if self.slots[index].node.is_some() {
             self.styles[index].math.as_ref()
+        } else {
+            None
+        }
+    }
+
+    fn multicol(&self, node: u32) -> Option<&flex::Multicol> {
+        let index = node as usize;
+        if self.slots[index].node.is_some() {
+            self.styles[index].multicol.as_ref()
         } else {
             None
         }
@@ -2149,6 +2166,7 @@ impl UiDocument {
                         || old.line_break != style.line_break
                         || old.grid != style.grid
                         || old.math != style.math
+                        || old.multicol != style.multicol
                     {
                         self.invalidate_ancestry(slot)?;
                     }
@@ -3544,6 +3562,9 @@ impl UiDocument {
                 && let Some(tree) = tree.as_mut()
             {
                 tree.set_contains_positioned(id).unwrap();
+            }
+            if let (Some(multicol), Some(tree)) = (style.multicol, tree.as_mut()) {
+                tree.set_multicol(id, multicol).unwrap();
             }
             assert_eq!(id.0 as usize, contents.len());
             contents.push(match (style.content, style.text) {

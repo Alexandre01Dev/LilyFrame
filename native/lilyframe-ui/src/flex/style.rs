@@ -242,6 +242,73 @@ pub enum MathKind {
 }
 
 /// [`MathStyle::flags`] bits.
+/// A multi-column container's columns, and a box's place among them (CSS Multi-column Layout 1, document ABI 44): what
+/// a host sends in an operation's `lf_ui_multicol`. A box is a multi-column container when its count or its width is
+/// set ([`Multicol::is_container`]); its children's [`multicol_flags`] say how they break between columns.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Multicol {
+    /// `column-count`: 0 is `auto`.
+    pub count: u32,
+    /// `column-width` in points: 0 is `auto`.
+    pub width: f64,
+    /// [`multicol_flags`] bits.
+    pub flags: u32,
+    /// `column-rule-width` in points (0: no rule), its colour (straight RGBA) and its style (a [`column_rule`] value,
+    /// drawn by the host).
+    pub rule_width: f64,
+    pub rule_rgba: u32,
+    pub rule_style: u32,
+}
+
+impl Multicol {
+    /// The most columns a container asks for (`column-count`); more is a malformed record.
+    pub const MAX_COUNT: u32 = 65_535;
+
+    /// A multi-column container: `column-count` or `column-width` is not `auto`.
+    pub fn is_container(&self) -> bool {
+        self.count > 0 || self.width > 0.0
+    }
+
+    /// Its columns are filled one after the other (`column-fill: auto`), not balanced.
+    pub fn fills_sequentially(&self) -> bool {
+        self.flags & multicol_flags::FILL_AUTO != 0
+    }
+
+    /// A rule is drawn between its columns: a positive width and a visible style.
+    pub fn has_rule(&self) -> bool {
+        self.rule_width > 0.0 && self.rule_style > column_rule::HIDDEN
+    }
+}
+
+/// [`Multicol::flags`] bits (`LF_UI_MULTICOL_*`).
+pub mod multicol_flags {
+    /// The container's `column-fill: auto` (else `balance`).
+    pub const FILL_AUTO: u32 = 1 << 0;
+    /// A child's `column-span: all`.
+    pub const SPAN_ALL: u32 = 1 << 1;
+    /// A child's `break-inside: avoid` or `avoid-column`.
+    pub const AVOID_BREAK_INSIDE: u32 = 1 << 2;
+    /// A child's `break-before: column` (or `page`, `always`), and its `break-after`.
+    pub const BREAK_BEFORE: u32 = 1 << 3;
+    pub const BREAK_AFTER: u32 = 1 << 4;
+    pub const ALL: u32 = FILL_AUTO | SPAN_ALL | AVOID_BREAK_INSIDE | BREAK_BEFORE | BREAK_AFTER;
+}
+
+/// [`Multicol::rule_style`] values (`LF_UI_RULE_*`, CSS `column-rule-style`), in CSS's order.
+pub mod column_rule {
+    pub const NONE: u32 = 0;
+    pub const HIDDEN: u32 = 1;
+    pub const DOTTED: u32 = 2;
+    pub const DASHED: u32 = 3;
+    pub const SOLID: u32 = 4;
+    pub const DOUBLE: u32 = 5;
+    pub const GROOVE: u32 = 6;
+    pub const RIDGE: u32 = 7;
+    pub const INSET: u32 = 8;
+    pub const OUTSET: u32 = 9;
+    pub const LAST: u32 = OUTSET;
+}
+
 pub mod math_flags {
     /// A fraction of no thickness: a stack (MathML Core §3.3.2.2).
     pub const STACK: u32 = 1 << 0;

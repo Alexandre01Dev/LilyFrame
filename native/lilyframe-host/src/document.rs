@@ -706,6 +706,7 @@ impl Document {
                 // A MathML box's layout (bundle prop MATH, document ABI 42).
                 extras: page.nodes[n].math.as_ref().map_or(0, Op::extras_of),
                 math: page.nodes[n].math.unwrap_or_default(),
+                multicol: core::Multicol::default(),
             });
         }
         self.flush_build(page, &mut ops, &mut batch, &mut all_ids)?;
@@ -991,6 +992,7 @@ impl Document {
                     semantics: 0,
                     extras: 0,
                     math: core::Math::default(),
+                    multicol: core::Multicol::default(),
                 });
             }
         }
@@ -1078,7 +1080,7 @@ impl Document {
             in_batch.insert(p, ops.len() as u32);
             batch.push(p);
             let math = page.nodes[p].math.unwrap_or_default();
-            ops.push(Op { kind: core::OP_INSERT, fields: field::ALL, target: core::NodeRef::default(), parent, before, style, semantics: semantic::ALL, extras: Op::extras_of(&math), math });
+            ops.push(Op { kind: core::OP_INSERT, fields: field::ALL, target: core::NodeRef::default(), parent, before, style, semantics: semantic::ALL, extras: Op::extras_of(&math), math, multicol: core::Multicol::default() });
         }
         self.flush_inserts(page, &mut ops, &mut batch)?;
         self.text.clear();
@@ -1213,6 +1215,7 @@ impl Document {
                 semantics: p.semantics,
                 extras: 0,
                 math: core::Math::default(),
+                multicol: core::Multicol::default(),
             });
         }
         let places: Vec<usize> = ops.iter().map(|op| self.nodes_by_id.get(&op.target.id).copied().unwrap_or(usize::MAX)).collect();

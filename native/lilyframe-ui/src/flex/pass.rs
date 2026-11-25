@@ -31,6 +31,7 @@ pub(crate) mod frame;
 mod grid;
 mod inline_run;
 mod math;
+pub(crate) mod multicol;
 mod table;
 
 use float::FloatSpace;
@@ -87,6 +88,10 @@ pub(crate) trait LayoutSource {
     /// A MathML box's layout (document ABI 42): its kind and parameters; `None` for any other box (a `display: math`
     /// box without one is a row).
     fn math(&self, _node: u32) -> Option<&crate::flex::MathStyle> {
+        None
+    }
+    /// A multi-column container's columns, or a box's place among them (document ABI 44); `None` for neither.
+    fn multicol(&self, _node: u32) -> Option<&crate::flex::Multicol> {
         None
     }
     /// Whether any node's writing mode is not `horizontal-tb` or its direction `ltr`: without, the pass reads every
@@ -2955,6 +2960,28 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         cb_height: Option<f64>,
         known_height: Option<f64>,
     ) -> Result<f64, PassError> {
+        let content =
+            self.intrinsic_content_of(node, depth, row, minimum, cb_width, cb_height, known_height)?;
+        Ok(match (row, self.multicol_of(node)) {
+            (true, Some(multicol)) => {
+                multicol::intrinsic_width(&multicol, &self.style(node), content, minimum)
+            }
+            _ => content,
+        })
+    }
+
+    /// [`Self::intrinsic_content`] of the box's content as one column.
+    #[allow(clippy::too_many_arguments)]
+    fn intrinsic_content_of(
+        &mut self,
+        node: u32,
+        depth: usize,
+        row: bool,
+        minimum: bool,
+        cb_width: Option<f64>,
+        cb_height: Option<f64>,
+        known_height: Option<f64>,
+    ) -> Result<f64, PassError> {
         let style = self.style(node);
         // Size containment: the content is as if there were none (or as `contain-intrinsic-size` says).
         if let Some(size) = contained(&style, row) {
@@ -4888,6 +4915,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             .filter(|_| !indefinite_height)
             .map(|height| (height - extra_height - gutter_height).max(0.0));
         let (child_base, child_count) = self.push_children(node)?;
+        // A multi-column container lays its children out at the width of a column, then shares them out between
+        // its columns (`multicol.rs`, document ABI 44).
+        let columns = self.columns_of(node, &style, inner_width, (child_base, child_count));
+        let available_width = inner_width;
+        let inner_width = columns.map_or(inner_width, |columns| columns.width);
         let result_base = self.ws.results.len();
         for _ in 0..child_count {
             push(&mut self.ws.results, NONE)?;
@@ -4917,7 +4949,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // with its first child's when no border or padding separates them, and its bottom margin with its last
         // child's when its height is also auto; a scroll container, or a block whose content is aligned, starts a
         // formatting context of its own.
-        let own = collapse && !independent_context(&style) && !style.position.out_of_flow();
+        let own = collapse
+            && !independent_context(&style)
+            && !style.position.out_of_flow()
+            && columns.is_none()
+            && self.multicol_of(node).is_none();
         let own_top = own && padding.top == 0.0 && style.border.top == 0.0;
         let own_bottom =
             own && padding.bottom == 0.0 && style.border.bottom == 0.0 && height.is_none();
@@ -5397,6 +5433,24 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         // Margins that collapsed through every child into this box's top margin are not counted again below; a
         // block-end margin-trim drops the last child's bottom margin and all that collapses with it.
+        if let Some(columns) = columns {
+            let multicol = self.multicol_of(node).unwrap_or_default();
+            let content_top = style.border.top + padding.top;
+            let maximum = dimension(style.max_height, cb_height, extra_height, &style)
+                .map(|maximum| (maximum - extra_height - gutter_height).max(0.0));
+            let columns_height = self.share_columns(
+                node,
+                &style,
+                multicol,
+                columns,
+                (child_base, child_count, result_base),
+                (content_top, available_width),
+                inner_height,
+                maximum,
+            )?;
+            committed = content_top + columns_height;
+            active = MarginSet::ZERO;
+        }
         let trailing = if (collapsing_first && own_top) || trim_end {
             MarginSet::ZERO
         } else {
@@ -5469,6 +5523,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             },
             through: all_through
                 && !independent_context(&style)
+                && self.multicol_of(node).is_none()
                 && !style.position.out_of_flow()
                 && !blocks_collapse_through(&style, padding, sizes.height, cb_height),
         };

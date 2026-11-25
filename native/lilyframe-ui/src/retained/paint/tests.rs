@@ -12161,3 +12161,183 @@ fn the_deepest_outlined_tree_paints_one_outline_per_box() {
         std::panic::resume_unwind(panic);
     }
 }
+
+/// A box of `width` by `height`, block-level and static.
+fn static_block(width: f64, height: f64) -> Style {
+    let mut style = sized(width, height);
+    style.layout.display = Display::Block;
+    style.layout.position = crate::flex::Position::Static;
+    style
+}
+
+/// A multi-column container (document ABI 44) lays its children out at the width of a column and shares them out,
+/// balanced, as Edge 158 does (probed, `column-count: 3; column-gap: 12px` 300 wide): six blocks 20 high with 10 below
+/// each make three columns 92 wide at 0, 104 and 208, two blocks in each, the container 60 high (180 / 3).
+#[test]
+fn a_multicol_container_balances_its_children() {
+    use crate::flex::Multicol;
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(300.0, 0.0);
+    container.layout.height = Length::Auto;
+    container.layout.column_gap = Length::Points(12.0);
+    container.multicol = Some(Multicol { count: 3, ..Multicol::default() });
+    let mut operations = vec![insert(None, root), insert(Some(0), container)];
+    for _ in 0..6 {
+        let mut child = static_block(0.0, 20.0);
+        child.layout.width = Length::Auto;
+        child.layout.margin.bottom = Length::Points(10.0);
+        operations.push(insert(Some(1), child));
+    }
+    let ids = apply(&mut document, &operations, "");
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[1], (0.0, 0.0, 300.0, 60.0));
+    let expected = [(0.0, 0.0), (0.0, 30.0), (104.0, 0.0), (104.0, 30.0), (208.0, 0.0), (208.0, 30.0)];
+    for (index, (x, y)) in expected.into_iter().enumerate() {
+        assert_eq!(rects[2 + index], (x, y, 92.0, 20.0), "child {index}");
+    }
+}
+
+/// A multi-column container's intrinsic widths (Blink's `ComputeMinMaxSizes`; Edge 158, probed with floats): two
+/// columns of an 80 wide content with a 16 gap are 176 wide; `column-width: 100px` alone is 100 wide however wide the
+/// content; three columns of at least 60 around a 90 wide child, 8 apart, are 286 wide, its columns 90 wide.
+#[test]
+fn a_multicol_container_s_intrinsic_widths_are_blink_s() {
+    use crate::flex::{Float, Multicol};
+    for (multicol, gap, widths, expected_width, second_x) in [
+        (Multicol { count: 2, ..Multicol::default() }, 16.0, (80.0, 30.0), 176.0, 96.0),
+        (Multicol { width: 100.0, ..Multicol::default() }, 10.0, (250.0, 30.0), 100.0, 0.0),
+        (Multicol { count: 3, width: 60.0, ..Multicol::default() }, 8.0, (20.0, 90.0), 286.0, 98.0),
+    ] {
+        let (mut document, _) = document();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = static_block(0.0, 0.0);
+        (container.layout.width, container.layout.height) = (Length::Auto, Length::Auto);
+        container.layout.float = Float::Left;
+        container.layout.column_gap = Length::Points(gap);
+        container.multicol = Some(multicol);
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, root),
+                insert(Some(0), container),
+                insert(Some(1), static_block(widths.0, 20.0)),
+                insert(Some(1), static_block(widths.1, 20.0)),
+            ],
+            "",
+        );
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[1].2, expected_width, "{multicol:?}");
+        assert_eq!(rects[3].0, second_x, "{multicol:?}");
+    }
+}
+
+/// `column-fill: auto` in a definite height fills one column after the other, more columns overflowing to the right
+/// (Edge 158, probed): 300 wide, 100 high, two columns 140 wide 20 apart, nine blocks 25 high are four, four and one,
+/// the last at 320. A multi-column container holds its first child's top margin (the root of a formatting context;
+/// Edge 158 puts a 15 margin under a 2 border and 4 padding at 21).
+#[test]
+fn column_fill_auto_fills_columns_in_turn_and_overflows() {
+    use crate::flex::{Multicol, multicol_flags};
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(300.0, 100.0);
+    container.layout.column_gap = Length::Points(20.0);
+    container.multicol = Some(Multicol { count: 2, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    let mut operations = vec![insert(None, root), insert(Some(0), container)];
+    for _ in 0..9 {
+        let mut child = static_block(0.0, 25.0);
+        child.layout.width = Length::Auto;
+        operations.push(insert(Some(1), child));
+    }
+    let ids = apply(&mut document, &operations, "");
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[1], (0.0, 0.0, 300.0, 100.0));
+    for index in 0..9 {
+        let (column, row) = (index / 4, index % 4);
+        assert_eq!(
+            rects[2 + index],
+            (f64::from(column as u32) * 160.0, f64::from(row as u32) * 25.0, 140.0, 25.0),
+            "child {index}"
+        );
+    }
+
+    // Its first child's top margin stays inside it, under its border and padding.
+    let (mut document, _) = self::document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(312.0, 0.0);
+    container.layout.height = Length::Auto;
+    container.layout.border = edges(2.0);
+    container.layout.padding = crate::flex::EdgeLengths::all(Length::Points(4.0));
+    container.multicol = Some(Multicol { count: 3, ..Multicol::default() });
+    let mut child = static_block(0.0, 40.0);
+    child.layout.width = Length::Auto;
+    child.layout.margin.top = Length::Points(15.0);
+    let ids = apply(&mut document, &[insert(None, root), insert(Some(0), container), insert(Some(1), child)], "");
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[2], (6.0, 21.0, 100.0, 40.0));
+}
+
+/// Column rules (document ABI 44) come after the container's background, one in the middle of each gap between two
+/// columns that hold content, as tall as its content box: three 92 wide columns 12 apart with content in all three
+/// give two rules 2 wide centred at 98 and 202 (mirrored in `rtl`); content in two columns gives one; a `none` rule
+/// none.
+#[test]
+fn column_rules_are_painted_between_columns_with_content() {
+    use crate::flex::{Direction, Multicol, column_rule};
+    for (children, rtl, style, expected) in [
+        (6, false, column_rule::DASHED, vec![98.0, 202.0]),
+        (6, true, column_rule::SOLID, vec![202.0, 98.0]),
+        (2, false, column_rule::SOLID, vec![98.0]),
+        (3, false, column_rule::SOLID, vec![98.0, 202.0]),
+        (6, false, column_rule::NONE, vec![]),
+    ] {
+        let (mut document, _) = document();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut container = static_block(300.0, 0.0);
+        container.layout.height = Length::Auto;
+        container.layout.column_gap = Length::Points(12.0);
+        container.rgba = 0x0000_ffff;
+        if rtl {
+            container.layout.text_direction = Direction::Rtl;
+        }
+        container.multicol = Some(Multicol {
+            count: 3,
+            rule_width: 2.0,
+            rule_rgba: 0xff00_00ff,
+            rule_style: style,
+            ..Multicol::default()
+        });
+        let mut operations = vec![insert(None, root), insert(Some(0), container)];
+        for _ in 0..children {
+            let mut child = static_block(0.0, if children == 2 { 30.0 } else { 20.0 });
+            child.layout.width = Length::Auto;
+            child.layout.margin.bottom = Length::Points(10.0);
+            operations.push(insert(Some(1), child));
+        }
+        let ids = apply(&mut document, &operations, "");
+        let list = document.display_list();
+        let rules: Vec<(f64, f64, f64, f64, u32, u32)> = list
+            .commands
+            .iter()
+            .filter_map(|command| match *command {
+                PaintCommand::ColumnRule { node, rect, rgba, style } if node == ids[1] => {
+                    Some((rect.x, rect.y, rect.width, rect.height, rgba, style))
+                }
+                _ => None,
+            })
+            .collect();
+        let height = rects_of(&document, &ids)[1].3;
+        let wanted: Vec<_> = expected.iter().map(|&middle| (middle - 1.0, 0.0, 2.0, height, 0xff00_00ff, style)).collect();
+        assert_eq!(rules, wanted, "{children} children, rtl {rtl}, style {style}");
+        // After the container's fill, before its children's.
+        if let Some(first) = list.commands.iter().position(|command| matches!(command, PaintCommand::ColumnRule { .. })) {
+            assert!(matches!(list.commands[first - 1], PaintCommand::Fill { node, .. } if node == ids[1]));
+        }
+    }
+}

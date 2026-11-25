@@ -66,6 +66,8 @@ public enum UiExtras : uint
     None = 0,
     /// <summary><see cref="UiOperation.Math"/>.</summary>
     Math = 1,
+    /// <summary><see cref="UiOperation.Multicol"/> (document ABI 44).</summary>
+    Multicol = 2,
 }
 
 /// <summary>
