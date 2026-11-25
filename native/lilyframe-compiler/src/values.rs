@@ -388,7 +388,7 @@ pub fn calc_length(value: &str) -> Option<UiLength> {
     if !["calc(", "min(", "max(", "clamp("].iter().any(|f| value.starts_with(f)) {
         return None;
     }
-    let v = MathParser { text: value, i: 0 }.parse()?;
+    let v = MathParser { text: value, i: 0, depth: 0 }.parse()?;
     if v.has_number {
         return None;
     }
