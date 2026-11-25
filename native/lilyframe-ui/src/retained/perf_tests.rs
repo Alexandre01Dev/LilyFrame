@@ -424,6 +424,7 @@ fn patch(target: NodeId, field: u32, value: f64) -> Mutation {
         fields: StylePatch {
             fields: field,
             semantics: 0,
+            extras: 0,
             style: boxed(layout),
         },
     }

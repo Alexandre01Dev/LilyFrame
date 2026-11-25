@@ -49,6 +49,9 @@ static SOURCE: OnceLock<Source> = OnceLock::new();
 /// clipboard of the window, given once the window exists.
 static CLIPBOARD: OnceLock<(unsafe extern "C" fn(i32) -> *const c_char, unsafe extern "C" fn(i32, *const c_char), i32)> = OnceLock::new();
 
+/// The host's grant to read the clipboard without a gesture (`--allow-clipboard-read`: an app the user trusts).
+pub static CLIPBOARD_READ_GRANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Gives the scripts the window's clipboard.
 pub fn set_clipboard(get: unsafe extern "C" fn(i32) -> *const c_char, set: unsafe extern "C" fn(i32, *const c_char), window: i32) {
     let _ = CLIPBOARD.set((get, set, window));
@@ -65,6 +68,11 @@ fn clipboard_op(op: &str, arg: &str) -> Option<Option<String>> {
             Some(None)
         }
         "clipboard.read" => {
+            // Only on the user's gesture (or the host's grant): a page never reads the clipboard on its own, whatever it
+            // made of the bridge's own check.
+            if !lilyframe_host::scripts::user_activation_fresh() && !CLIPBOARD_READ_GRANTED.load(std::sync::atomic::Ordering::Relaxed) {
+                return Some(None);
+            }
             // SAFETY: as above.
             let p = unsafe { get(window) };
             // SAFETY: GLFW owns the string until the next clipboard call; it is copied at once.

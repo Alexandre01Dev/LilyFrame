@@ -728,7 +728,7 @@ impl Compilation {
             // Upper and lower case are the text's own characters changed, which the leaf carries; a first line's
             // indent, the room after spaces (document ABI 38) and kerning off (39) are the core's text fields.
             let compiled = match property.as_str() {
-                "text-transform" => value == "uppercase" || value == "lowercase" || value == "capitalize",
+                "text-transform" => value == "uppercase" || value == "lowercase" || value == "capitalize" || value == "math-auto",
                 "text-indent" => super::build::text_indent_of(c).is_some(),
                 "word-spacing" => super::build::word_spacing_of(c).is_some(),
                 "font-kerning" => value == "none",
@@ -996,8 +996,8 @@ impl Compilation {
             }
             let d = &cascaded.declaration;
             let mut value = d.value.trim().to_string();
-            if value.to_ascii_lowercase().contains("var(") {
-                value = self.substitute(&value, &c.custom, 0).unwrap_or_default();
+            if super::apply::has_substitution(&value) {
+                value = self.substitute_static(&value, &c.custom, 0).unwrap_or_default();
             }
             let value = super::lower_invariant(&value);
             let current = c.color;
@@ -1023,8 +1023,8 @@ impl Compilation {
             }
             let d = &cascaded.declaration;
             let mut value = d.value.trim().to_string();
-            if value.to_ascii_lowercase().contains("var(") {
-                value = self.substitute(&value, custom, 0).unwrap_or_default();
+            if super::apply::has_substitution(&value) {
+                value = self.substitute_static(&value, custom, 0).unwrap_or_default();
             }
             let value = super::lower_invariant(&value);
             let color = if d.property == "background" || d.property == "background-color" {
@@ -1125,7 +1125,7 @@ pub(crate) fn expand(declarations: Vec<Declaration>, sink: &mut HashSet<String>,
             continue;
         }
         // With a var(), split once its values are known (when applied, in the cascade's order: font_longhands).
-        if d.value.to_ascii_lowercase().contains("var(") {
+        if super::apply::has_substitution(&d.value) {
             list.push(d);
             continue;
         }
@@ -1257,7 +1257,7 @@ fn is_inside(dom: &crate::html::Dom, e: ElementId, ancestor: ElementId) -> bool 
 /// A value with its `var()` replaced by the custom properties' values (unchanged when one is missing), as the C# InlineSvg's
 /// `Resolved`.
 fn resolved(value: &str, custom: &crate::computed::CustomProperties) -> String {
-    if value.to_ascii_lowercase().contains("var(") {
+    if super::apply::has_substitution(&value) {
         super::apply::substitute(value, custom, 0).unwrap_or_else(|| value.to_string())
     } else {
         value.to_string()

@@ -84,12 +84,13 @@ impl Compilation {
         } else {
             list
         };
-        // The writing mode before anything (the logical properties map in it), the family before the size, the size's
-        // change with the generic family, then the line height.
+        // The writing mode before anything (the logical properties map in it), MathML's math-style, math-shift and
+        // math-depth (font-size: math reads the depth), the family before the size, the size's change with the generic
+        // family, then the line height.
         for d in list.iter().filter(|d| d.property == "writing-mode" || d.property == "direction") {
             self.apply(c, parent, d, sink, not_drawn, is_root_element);
         }
-        for first in ["font-family", "font-size"] {
+        for first in ["math-style", "math-shift", "math-depth", "font-family", "font-size"] {
             for d in list.iter().filter(|d| d.property == first) {
                 self.apply(c, parent, d, sink, not_drawn, is_root_element);
             }
@@ -99,7 +100,11 @@ impl Compilation {
             self.apply(c, parent, d, sink, not_drawn, is_root_element);
         }
         for d in list.iter().filter(|d| {
-            !d.property.starts_with("--") && !matches!(d.property.as_str(), "font-family" | "font-size" | "line-height" | "content" | "writing-mode")
+            !d.property.starts_with("--")
+                && !matches!(
+                    d.property.as_str(),
+                    "font-family" | "font-size" | "line-height" | "content" | "writing-mode" | "math-style" | "math-shift" | "math-depth"
+                )
         }) {
             self.apply(c, parent, d, sink, not_drawn, is_root_element);
         }
@@ -118,6 +123,17 @@ impl Compilation {
         let property = crate::values::logical_to_physical_in(&d.property, &c.writing_mode, &c.direction);
         // pointer-events (inherited): none keeps the box from the pointer (its children still may be its targets); the
         // SVG keywords other than none are auto for a box.
+        // app-region (-webkit-app-region; not inherited): the boxes a press drags the window by, and those inside them it
+        // does not (Chromium's draggable regions, for an app drawing its own title bar).
+        if property == "app-region" || property == "-webkit-app-region" {
+            c.app_region = match lower_invariant(d.value.trim()).as_str() {
+                "drag" => crate::node::APP_REGION_DRAG,
+                "no-drag" => crate::node::APP_REGION_NO_DRAG,
+                "inherit" => parent.app_region,
+                _ => 0,
+            };
+            return;
+        }
         if property == "pointer-events" {
             c.pointer_none = match lower_invariant(d.value.trim()).as_str() {
                 "none" => true,
@@ -141,7 +157,7 @@ impl Compilation {
         }
         if matches!(property.as_str(), "counter-reset" | "counter-increment" | "counter-set") {
             let mut counter = d.value.trim().to_string();
-            if counter.to_ascii_lowercase().contains("var(") {
+            if has_substitution(&counter) {
                 counter = self.substitute(&counter, &c.custom, 0).unwrap_or_else(|| "none".into());
             }
             let kept = match lower_invariant(&counter).as_str() {
@@ -166,7 +182,7 @@ impl Compilation {
         }
         let mut value = d.value.trim().to_string();
         let mut substituted = false;
-        if value.to_ascii_lowercase().contains("var(") {
+        if has_substitution(&value) {
             match self.substitute(&value, &c.custom, 0) {
                 // Invalid at computed-value time: the property is unset.
                 None => value = "unset".into(),
@@ -229,9 +245,27 @@ impl Compilation {
         }
     }
 
-    /// Replaces every `var(--name, fallback)`; None when one cannot be (no value, no fallback, a cycle).
-    pub(crate) fn substitute(&self, value: &str, custom: &CustomProperties, depth: i32) -> Option<String> {
-        substitute(value, custom, depth)
+    /// Replaces every `var(--name, fallback)` and `env(name, fallback)`; None when one cannot be (no value, no
+    /// fallback, a cycle).
+    pub(crate) fn substitute(&mut self, value: &str, custom: &CustomProperties, depth: i32) -> Option<String> {
+        let (area, width) = (self.options.titlebar_area, self.viewport_width);
+        let mut sized = false;
+        let result = substitute_in(value, custom, depth, &mut |name| {
+            let value = environment(name, area, width);
+            sized |= value.is_some() && name.starts_with("titlebar-area-");
+            value
+        });
+        // The title bar area's width follows the viewport's: the element is restyled with it.
+        if sized {
+            self.uses_viewport = true;
+        }
+        result
+    }
+
+    /// `substitute` for what is not restyled with the viewport (a selection's colours, scrollbars' parts).
+    pub(crate) fn substitute_static(&self, value: &str, custom: &CustomProperties, depth: i32) -> Option<String> {
+        let (area, width) = (self.options.titlebar_area, self.viewport_width);
+        substitute_in(value, custom, depth, &mut |name| environment(name, area, width))
     }
 
     /// An element's custom properties: its own declarations over what it inherits, the same layer as before when they
@@ -270,6 +304,7 @@ impl Compilation {
         let (vw, vh) = (self.viewport_width, self.viewport_height);
         let face = std::cell::OnceCell::new();
         let metrics = self.options.font_metrics.clone();
+        let math_font = self.options.math_font.clone();
         let mut uses = false;
         let out = replace_unit_numbers(value, &mut |n, unit| {
             let n = parse_double(n)?;
@@ -278,6 +313,12 @@ impl Compilation {
                 "em" => Some(n * font_size),
                 "rem" => Some(n * rem_size),
                 "ex" if ahem => Some(n * font_size * 0.8),
+                // In a MathML box (the math font): its x-height (MathML Core's mtd padding is 0.5ex).
+                "ex" => math_font
+                    .as_ref()
+                    .and_then(|m| m(&face_of()))
+                    .filter(|m| m.x_height > 0)
+                    .map(|m| n * font_size * m.x_height as f64 / m.units_per_em as f64),
                 "ch" if ahem => Some(n * font_size),
                 "ch" => metrics.as_ref().and_then(|m| m(&face_of(), font_size)).map(|f| n * f.0),
                 "lh" if c.line_height_kind == LineHeightKind::Normal => {
@@ -366,6 +407,8 @@ impl Compilation {
                         | "table-header-group" | "table-footer-group" | "table-row" | "table-cell" | "table-caption"
                         | "table-column" | "table-column-group" | "grid" | "inline-grid" | "block grid" | "inline grid"
                         | "contents"
+                        // MathML Core §3.1 (document ABI 42).
+                        | "math" | "inline math" | "block math"
                 );
                 if !ok {
                     return false;
@@ -381,6 +424,8 @@ impl Compilation {
                     "inline flex" => "inline-flex",
                     "block flow-root" => "flow-root",
                     "list-item block" | "block list-item" => "list-item",
+                    "math" | "inline math" => "inline-math",
+                    "block math" => "block-math",
                     v => v,
                 }
                 .to_string();
@@ -641,7 +686,24 @@ impl Compilation {
                 c.scrollbar_keyword = value.to_string();
                 matches!(value, "auto" | "none" | "thin")
             }
+            // font-size: math (MathML Core §4.5): the parent's scaled by the change of math-depth.
+            "font-size" if value == "math" => {
+                c.font_size = parent.font_size * self.math_scale_between(parent, c);
+                true
+            }
             "font-size" => set!(c.font_size, font_size(value, parent.font_size)),
+            "math-depth" => super::mathml::math_depth_of(value, parent, c),
+            "math-style" | "math-shift" => {
+                if !matches!(value, "normal" | "compact") {
+                    return false;
+                }
+                if property == "math-style" {
+                    c.math_compact = value == "compact";
+                } else {
+                    c.math_shift_compact = value == "compact";
+                }
+                true
+            }
             "line-height" => {
                 if value == "normal" {
                     (c.line_height_kind, c.line_height) = (LineHeightKind::Normal, 0.0);
@@ -1097,8 +1159,56 @@ pub fn first_family(families: &str) -> String {
     lower_invariant(families.split(',').next().unwrap_or("").trim().trim_matches(['"', '\'']))
 }
 
-/// Replaces every `var(--name, fallback)`; None when one cannot be.
+/// Whether a value has a `var()` or an `env()` to substitute.
+pub fn has_substitution(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    lower.contains("var(") || lower.contains("env(")
+}
+
+/// An `env()` variable as a desktop browser defines it (CSS Environment Variables 1): no safe area or virtual keyboard
+/// (their insets 0px), and the Window Controls Overlay's title bar area when the window has one (`area`, its width
+/// from the viewport's); None for any other name (its fallback is used).
+pub fn environment(name: &str, area: Option<super::TitlebarArea>, viewport_width: f64) -> Option<String> {
+    match name {
+        "safe-area-inset-top" | "safe-area-inset-right" | "safe-area-inset-bottom" | "safe-area-inset-left" | "safe-area-max-inset-top"
+        | "safe-area-max-inset-right" | "safe-area-max-inset-bottom" | "safe-area-max-inset-left" | "keyboard-inset-top" | "keyboard-inset-right"
+        | "keyboard-inset-bottom" | "keyboard-inset-left" | "keyboard-inset-width" | "keyboard-inset-height" => Some("0px".into()),
+        "titlebar-area-x" | "titlebar-area-y" | "titlebar-area-width" | "titlebar-area-height" => {
+            let a = area?;
+            let px = match name {
+                "titlebar-area-x" => a.x,
+                "titlebar-area-y" => a.y,
+                "titlebar-area-width" => (viewport_width - a.x - a.right).max(0.0),
+                _ => a.height,
+            };
+            Some(format!("{px}px"))
+        }
+        _ => None,
+    }
+}
+
+/// Replaces every `var(--name, fallback)` and `env(name, fallback)` (the variables of a window with no title bar
+/// overlay); None when one cannot be.
 pub fn substitute(value: &str, custom: &CustomProperties, depth: i32) -> Option<String> {
+    substitute_in(value, custom, depth, &mut |name| environment(name, None, 0.0))
+}
+
+/// The first `name` (`var(`, `env(`) in `lower` from `from` that is a function's name, not the end of another's
+/// (`--my-env(` has no env()).
+fn function_at(lower: &str, name: &str, mut from: usize) -> Option<usize> {
+    let b = lower.as_bytes();
+    while let Some(p) = lower[from..].find(name) {
+        let at = from + p;
+        if at == 0 || !matches!(b[at - 1], b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_') {
+            return Some(at);
+        }
+        from = at + name.len();
+    }
+    None
+}
+
+/// `substitute`, the environment's variables from `env`.
+fn substitute_in(value: &str, custom: &CustomProperties, depth: i32, env: &mut dyn FnMut(&str) -> Option<String>) -> Option<String> {
     if depth > 32 {
         return None;
     }
@@ -1107,11 +1217,16 @@ pub fn substitute(value: &str, custom: &CustomProperties, depth: i32) -> Option<
     let mut result = String::new();
     let mut i = 0;
     while i < b.len() {
-        let Some(p) = lower[i..].find("var(") else {
+        let found = match (function_at(&lower, "var(", i), function_at(&lower, "env(", i)) {
+            (Some(v), Some(e)) => Some(if e < v { (e, true) } else { (v, false) }),
+            (Some(v), None) => Some((v, false)),
+            (None, Some(e)) => Some((e, true)),
+            (None, None) => None,
+        };
+        let Some((at, is_env)) = found else {
             result.push_str(&value[i..]);
             break;
         };
-        let at = i + p;
         result.push_str(&value[i..at]);
         let mut depth_count = 0;
         let mut end = at + 3;
@@ -1133,8 +1248,9 @@ pub fn substitute(value: &str, custom: &CustomProperties, depth: i32) -> Option<
         let comma = inside.find(',');
         let name = comma.map_or(inside, |k| &inside[..k]).trim();
         let fallback = comma.map(|k| inside[k + 1..].trim());
-        let replacement = custom.get(name).or(fallback)?;
-        let expanded = substitute(replacement, custom, depth + 1)?;
+        let defined = if is_env { env(&name.to_ascii_lowercase()) } else { None };
+        let replacement = if is_env { defined.as_deref().or(fallback)? } else { custom.get(name).or(fallback)? };
+        let expanded = substitute_in(replacement, custom, depth + 1, env)?;
         result.push_str(&expanded);
         i = end + 1;
     }

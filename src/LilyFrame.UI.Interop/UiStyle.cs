@@ -54,6 +54,10 @@ public enum UiDisplay : uint
     /// <summary>CSS <c>display: contents</c> (document ABI 22): no box of its own; its children are laid out and painted
     /// in its place, as its parent's. It stays in the tree (events, focus, accessibility) with an empty box.</summary>
     Contents = 19,
+    /// <summary><c>display: block math</c> (MathML Core, document ABI 42): laid out by its <see cref="UiMath"/>.</summary>
+    Math = 20,
+    /// <summary><c>display: inline math</c>: one unbreakable box in a line.</summary>
+    InlineMath = 21,
 }
 
 /// <summary>
@@ -709,7 +713,8 @@ public enum UiTextAlign : uint
 /// A box's transformation (<c>lf_ui_style.transform</c>, document ABI 37): the map of the points of its border box,
 /// relative to its top left corner, <c>x' = A x + C y + E + Ew w + Eh h</c>, <c>y' = B x + D y + F + Fw w + Fh h</c> for a
 /// border box <c>w</c> by <c>h</c> (percentages of <c>translate</c> and <c>transform-origin</c> are of it). All zero (the
-/// default) or <see cref="Identity"/> is none. The core draws and hit-tests a box through it when it only moves and
+/// default) is none; <see cref="Identity"/> is a transformation (document ABI 43: <c>transform: scale(1)</c> makes a
+/// stacking context and contains absolute and fixed boxes). The core draws and hit-tests a box through it when it only moves and
 /// scales along the axes (<see cref="AxisAligned"/>); others are drawn as none for now.
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
@@ -722,8 +727,8 @@ public struct UiTransform : IEquatable<UiTransform>
 
     public static UiTransform Identity => new(1, 0, 0, 1, 0, 0, 0, 0, 0, 0);
 
-    /// <summary>None: the default (all zero) or the identity.</summary>
-    public readonly bool IsNone => Equals(default) || Equals(Identity);
+    /// <summary>None: the default (all zero). The identity is a transformation (document ABI 43).</summary>
+    public readonly bool IsNone => Equals(default);
 
     /// <summary>It only moves and scales along the axes, without flipping: what the core draws transformed.</summary>
     public readonly bool AxisAligned => B == 0 && C == 0 && A > 0 && D > 0;
@@ -1214,7 +1219,11 @@ public record struct UiStyle
     public uint GridAutoRowsLength;
     /// <summary>A grid container's <c>grid-auto-flow</c>.</summary>
     public UiGridFlow GridAutoFlow;
-    private uint _gridReserved;
+    /// <summary>
+    /// What the display list draws besides the box (document ABI 43): <see cref="UiPaintFlags.Outline"/> gives the node
+    /// a <see cref="UiPaintKind.Outline"/> command. Patched with <see cref="UiStyleFields.Rgba"/>; paint only.
+    /// </summary>
+    public UiPaintFlags PaintFlags;
     /// <summary>A grid item's <c>grid-row-start</c>.</summary>
     public UiGridLine GridRowStart;
     /// <summary>Its <c>grid-row-end</c>.</summary>
@@ -1256,7 +1265,8 @@ public record struct UiStyle
     public UiLength ContainIntrinsicHeight;
     /// <summary>
     /// CSS <c>transform</c> (document ABI 37), with <c>transform-origin</c>, <c>translate</c>, <c>rotate</c> and
-    /// <c>scale</c> folded in: the default (all zero) or <see cref="UiTransform.Identity"/> for none. Patched with
+    /// <c>scale</c> folded in: the default (all zero) for none; <see cref="UiTransform.Identity"/> is a transformation
+    /// (document ABI 43). Patched with
     /// <see cref="UiStyleFields.Position"/>; paint and hit-testing only, the box a stacking context.
     /// </summary>
     public UiTransform Transform;
@@ -1453,7 +1463,11 @@ public record struct UiStyle
         }
         if ((fields & UiStyleFields.BoxSizing) != 0) masked.BoxSizing = BoxSizing;
         if ((fields & UiStyleFields.Order) != 0) masked.Order = Order;
-        if ((fields & UiStyleFields.Rgba) != 0) masked.Rgba = Rgba;
+        if ((fields & UiStyleFields.Rgba) != 0)
+        {
+            masked.Rgba = Rgba;
+            masked.PaintFlags = PaintFlags;
+        }
         if ((fields & UiStyleFields.Grow) != 0) masked.Grow = Grow;
         if ((fields & UiStyleFields.Shrink) != 0) masked.Shrink = Shrink;
         if ((fields & UiStyleFields.AspectRatio) != 0) masked.AspectRatio = AspectRatio;

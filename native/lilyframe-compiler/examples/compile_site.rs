@@ -2,12 +2,15 @@
 //! `MDIA` unpacked), with a C# bundle's.
 //!
 //! `cargo run --release --example compile_site -- <site folder> [--page index.html] [--size 1000x1000]
-//!  [--oracle page.lfb] [--out nodes.bin] [--show N] [--resize WxH] [--restructure]`
+//!  [--oracle page.lfb] [--out nodes.bin] [--show N] [--resize WxH] [--restructure] [--no-states] [--like-csharp]`
 //!
 //! `--resize`: the page compiled at `--size`, then resized (its media queries and viewport units restyled in place, as
 //! a window resized), against the page compiled at that size; with `--restructure`, the boxes the resize gives the
 //! elements added and those gone taken out of the tree (`CompiledPage::set_restructures`, as the C# host's live window),
 //! otherwise withdrawn and not added (as the bundle writer).
+//!
+//! `--like-csharp`: the outputs of `lily/unified` the C# writer does not have left out of the records (FLAGS bits 32,
+//! `no_pointer`, and 64, `page_look`), so that a page differs from the C# only by what the port does otherwise.
 
 use lilyframe_compiler::record::{node_section, prop};
 use lilyframe_compiler::site::{compile_site, desktop_options, viewport_root};
@@ -90,6 +93,25 @@ fn prop_name(tag: u16) -> &'static str {
         prop::NATURAL => "natural",
         prop::GAUGE => "gauge",
         prop::CHOICE => "choice",
+        prop::IFRAME => "iframe",
+        prop::RADIO => "radio",
+        prop::LABEL_FOR => "label for",
+        prop::TRANSITIONS => "transitions",
+        prop::ANIMATIONS => "animations",
+        prop::GROUP_OPACITY => "group opacity",
+        prop::FILTER => "filter",
+        prop::BACKGROUND_CLIP => "background clip",
+        prop::DECORATION_RGBA => "decoration rgba",
+        prop::FILTER_STEPS => "filter steps",
+        prop::MASK => "mask",
+        prop::TEXT_SHADOW => "text shadow",
+        prop::DECORATION_STYLE => "decoration style",
+        44 => "clip path",
+        45 => "backdrop",
+        46 => "blend",
+        47 => "text overflow",
+        48 => "date input",
+        prop::MATH => "math",
         _ => "?",
     }
 }
@@ -112,6 +134,7 @@ fn main() {
     let mut show = 12usize;
     let mut resize = None;
     let mut with_states = true;
+    let mut like_csharp = false;
     let mut restructure = false;
     let mut i = 0;
     while i < args.len() {
@@ -138,6 +161,7 @@ fn main() {
                 i += 1;
             }
             "--no-states" => with_states = false,
+            "--like-csharp" => like_csharp = true,
             "--restructure" => restructure = true,
             "--resize" => {
                 let (w, h) = args[i + 1].split_once('x').unwrap();
@@ -152,6 +176,11 @@ fn main() {
     let clock = Instant::now();
     let mut compiled = compile_site(&site, &page, desktop_options(width, height)).expect("the page");
     let elapsed = clock.elapsed();
+    if like_csharp {
+        for node in &mut compiled.tree.nodes {
+            (node.no_pointer, node.page_look) = (false, false);
+        }
+    }
     let Some(root) = viewport_root(&mut compiled) else {
         eprintln!("not compiled: {:?}", compiled.unsupported);
         std::process::exit(2);

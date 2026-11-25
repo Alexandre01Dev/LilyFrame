@@ -142,6 +142,16 @@ pub struct Optional {
     /// Present when the engine's UI shader composes a layer's target through a colour matrix (mode 7): only its being
     /// there is read.
     pub engine_ui_shader_modes: Option<unsafe extern "C" fn() -> u32>,
+    /// The window without the system's decoration, for an app drawing its own title bar.
+    pub window_set_decorated: Option<unsafe extern "C" fn(i32, i32)>,
+    pub window_is_maximized: Option<unsafe extern "C" fn(i32) -> i32>,
+    /// The title bar an app draws, hit-tested by the system: its regions (x, y, width, height each, client pixels) and
+    /// their kinds (0 no drag, 1 drag, 2-4 minimise, maximise, close), and the buttons' hover and pressed states
+    /// (FrogEngine-CPP lf-window-controls on).
+    pub window_set_title_regions: Option<unsafe extern "C" fn(i32, *const f32, *const i32, i32) -> i32>,
+    pub window_title_button_state: Option<unsafe extern "C" fn(i32) -> i32>,
+    /// The screen the window is on: the monitor's and its work area's x, y, width, height in desktop pixels.
+    pub window_get_screen: Option<unsafe extern "C" fn(i32, *mut i32, *mut i32) -> i32>,
 }
 
 /// A trackpad's pinch: (window, magnification, x, y, phase), the zoom growing by 1 + magnification.
@@ -225,6 +235,16 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn()>(p)),
                         engine_ui_shader_modes: find(b"engine_ui_shader_modes\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> u32>(p)),
+                        window_set_decorated: find(b"window_set_decorated\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, i32)>(p)),
+                        window_is_maximized: find(b"window_is_maximized\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32) -> i32>(p)),
+                        window_set_title_regions: find(b"window_set_title_regions\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, *const f32, *const i32, i32) -> i32>(p)),
+                        window_title_button_state: find(b"window_title_button_state\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32) -> i32>(p)),
+                        window_get_screen: find(b"window_get_screen\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, *mut i32, *mut i32) -> i32>(p)),
                     };
                     // Font fallback by character (FrogEngine-CPP lf-font-fallback on): the engine's choice, as Edge's on
                     // Windows, for the pages compiled in the process (the compiler's runs and "#text-runs" boxes).

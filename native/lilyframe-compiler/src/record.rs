@@ -71,6 +71,8 @@ pub mod prop {
     /// Format 13 too: a date or time input's fields as Chromium edits them (its type, read-only, value, then each field's
     /// kind, range, step, value, placeholder and symbols), skipped by older readers (not editable then).
     pub const DATE_INPUT: u16 = 48;
+    /// Format 13 too: a MathML box's layout (see the node's `math`), skipped by older readers (laid out as a flex box).
+    pub const MATH: u16 = 49;
 }
 
 /// .NET's `BinaryWriter`, little-endian.
@@ -119,6 +121,11 @@ const FLAG_LINE_HEIGHT_FIXED: u32 = 16;
 const FLAG_NO_POINTER: u32 = 32;
 /// A form control the page draws (`appearance: none`): its own frame, no arrow.
 const FLAG_PAGE_LOOK: u32 = 64;
+/// `app-region: drag`: a press on its box drags the window (an app drawing its own title bar); a reader without it
+/// ignores the bit.
+const FLAG_APP_REGION_DRAG: u32 = 128;
+/// `app-region: no-drag`: a press on its box does not, inside a drag region.
+const FLAG_APP_REGION_NO_DRAG: u32 = 256;
 
 /// The node's record; `index` gives a node's place in the bundle's list (for a field's leaf, a counter's label).
 pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> {
@@ -164,7 +171,9 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
         | if n.click { FLAG_CLICK } else { 0 }
         | if n.line_height_fixed { FLAG_LINE_HEIGHT_FIXED } else { 0 }
         | if n.no_pointer { FLAG_NO_POINTER } else { 0 }
-        | if n.page_look { FLAG_PAGE_LOOK } else { 0 };
+        | if n.page_look { FLAG_PAGE_LOOK } else { 0 }
+        | if n.app_region == crate::node::APP_REGION_DRAG { FLAG_APP_REGION_DRAG } else { 0 }
+        | if n.app_region == crate::node::APP_REGION_NO_DRAG { FLAG_APP_REGION_NO_DRAG } else { 0 };
     add(prop::FLAGS, &|b| b.u32(flags));
     if n.cursor.keyword != crate::node::CursorKind::Auto || !n.cursor.images.is_empty() {
         add(prop::CURSOR, &|b| {
@@ -436,6 +445,20 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
     // BLEND (46), an element's mix-blend-mode: a byte, 1 multiply … 15 luminosity (not written for normal).
     if n.blend != 0 {
         add(prop::BLEND, &|b| b.u8(n.blend));
+    }
+    // MATH (49; 48 is DATE_INPUT on the unified branches), a MathML box's layout (document ABI 42: display: math, or an
+    // mtable's inline table): a byte, its kind (LF_UI_MATH_*: 1 row, 2 token, 3 fraction, 4 sub, 5 sup, 6 subsup, 7 under,
+    // 8 over, 9 underover, 10 sqrt, 11 root, 12 space, 13 padded, 14 table, 15 bar, 16 surd), a u16, its flags
+    // (LF_UI_MATH_FLAG_*), then its fourteen parameters, floats in points. The C# writes it after BLEND (46), right
+    // before ANIMATIONS.
+    if let Some(math) = n.math.as_deref() {
+        add(prop::MATH, &|b| {
+            b.u8(math.kind.0 as u8);
+            b.u16(math.flags as u16);
+            for &p in math.parameters() {
+                b.f32(p);
+            }
+        });
     }
     if let Some(motion) = n.motion.as_deref()
         && let Some(animations) = motion.animations.as_ref().filter(|a| !a.is_empty())

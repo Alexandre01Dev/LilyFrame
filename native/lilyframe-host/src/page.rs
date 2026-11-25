@@ -228,6 +228,11 @@ pub struct GridLine {
     pub name: String,
 }
 
+/// `Node::app_region`: a press on the box drags the window (an app drawing its own title bar).
+pub const APP_REGION_DRAG: u8 = 1;
+/// `Node::app_region`: it does not, inside a drag region.
+pub const APP_REGION_NO_DRAG: u8 = 2;
+
 /// One node of the page.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Node {
@@ -246,6 +251,8 @@ pub struct Node {
     pub no_pointer: bool,
     /// A form control the page draws (`appearance: none`): its own frame, no arrow (FLAGS bit 32).
     pub page_look: bool,
+    /// CSS `app-region`: [`APP_REGION_DRAG`] (FLAGS bit 128), [`APP_REGION_NO_DRAG`] (bit 256) or 0.
+    pub app_region: u8,
     pub cursor: Cursor,
     pub field: Option<Box<FieldSpec>>,
     pub control: Control,
@@ -310,6 +317,9 @@ pub struct Node {
     pub text_overflow: bool,
     /// How far its background reaches (BACKGROUND_CLIP): 0 its border box, 1 inside its border, 2 inside its padding.
     pub background_clip: u8,
+    /// A MathML box's layout (MATH, document ABI 42): its kind, flags and parameters in points, which the core lays it
+    /// out by; None for any other node.
+    pub math: Option<crate::core::Math>,
     /// A text leaf whose line height is a length: it keeps its pixels while its size moves (bundle format 12).
     pub line_height_fixed: bool,
     /// A date or time input's fields as Chromium edits them (bundle prop DATE_INPUT 44), their boxes found when the page
@@ -386,6 +396,9 @@ pub mod prop {
     /// Format 13 too: a block whose lines end in an ellipsis (text-overflow: ellipsis), no payload.
     pub const TEXT_OVERFLOW: u16 = 47;
     pub const DATE_INPUT: u16 = 48;
+    /// A MathML box's layout (document ABI 42): a byte, its kind (LF_UI_MATH_*), a ushort, its flags, then its fourteen
+    /// float parameters in points (lf_ui_math).
+    pub const MATH: u16 = 49;
     pub const COUNT: usize = 28;
 }
 
@@ -534,6 +547,7 @@ impl Node {
                 self.line_height_fixed = flags & 16 != 0;
                 self.no_pointer = flags & 32 != 0;
                 self.page_look = flags & 64 != 0;
+                self.app_region = if flags & 128 != 0 { APP_REGION_DRAG } else if flags & 256 != 0 { APP_REGION_NO_DRAG } else { 0 };
             }
             prop::CURSOR => {
                 let keyword = r.u8()?;
@@ -736,6 +750,14 @@ impl Node {
             prop::BLEND => self.blend = r.u8()?,
             prop::TEXT_OVERFLOW => self.text_overflow = true,
             prop::BACKGROUND_CLIP => self.background_clip = r.u8()?,
+            prop::MATH => {
+                let (kind, flags) = (r.u8()? as u32, r.u16()? as u32);
+                let mut params = [0f32; 14];
+                for value in &mut params {
+                    *value = r.f32()?;
+                }
+                self.math = Some(crate::core::Math { kind, flags, params });
+            }
             // After TEXT_STYLE: its lines' colour, part of the text style (compared and copied with it).
             prop::DECORATION_RGBA => self.text_style.decoration_rgba = r.u32()?,
             prop::TEXT_SHADOW => {
@@ -928,6 +950,7 @@ impl Node {
             prop::GROUP_OPACITY => self.group_opacity = from.group_opacity,
             prop::FILTER | prop::FILTER_STEPS => self.filter = from.filter.clone(),
             prop::BACKGROUND_CLIP => self.background_clip = from.background_clip,
+            prop::MATH => self.math = from.math,
             _ => {}
         }
     }
@@ -992,6 +1015,7 @@ impl Node {
         check(prop::BACKDROP, self.backdrop == other.backdrop);
         check(prop::BLEND, self.blend == other.blend);
         check(prop::TEXT_OVERFLOW, self.text_overflow == other.text_overflow);
+        check(prop::MATH, self.math == other.math);
         out
     }
 
@@ -1234,6 +1258,13 @@ impl Page {
     pub fn resize(&mut self, width: f64, height: f64) -> Vec<Changed> {
         let Some(live) = self.live.as_mut() else { return Vec::new() };
         let restyled = live.resize(width, height);
+        self.take_restyled(restyled)
+    }
+
+    /// A page compiled in the process, for another colour scheme: what its `prefers-color-scheme` queries restyle.
+    pub fn set_dark(&mut self, dark: bool) -> Vec<Changed> {
+        let Some(live) = self.live.as_mut() else { return Vec::new() };
+        let restyled = live.set_dark(dark);
         self.take_restyled(restyled)
     }
 

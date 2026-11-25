@@ -346,6 +346,7 @@
         preInsert(t, head, 0);
       }
       wrap(t).textContent = v;
+      if (doc === N.main()) reportTitle();
     }
     get dir() { const h = documentElementOf(this[ID]); return h && isHtml(h, 'html') ? wrap(h).dir : ''; }
     set dir(v) { const h = documentElementOf(this[ID]); if (h && isHtml(h, 'html')) wrap(h).dir = v; }

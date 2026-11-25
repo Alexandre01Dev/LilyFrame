@@ -44,6 +44,35 @@ pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
 }
 
 /// A path from a page: a `file:` URL or a path of this computer's.
+/// The file `path` names when it is in the site `root`'s folder or below: its `..` taken as written (the site's own
+/// links trusted, as its author laid them out), compared without case; None for any other (another folder, a folder
+/// whose name only starts like the site's, another drive, a share, a device path). Windows' form, as `full_path`.
+pub fn inside_site(root: &str, path: &str) -> Option<String> {
+    let path = path.trim();
+    if path.starts_with("\\\\") || path.starts_with("//") || path.is_empty() {
+        return None;
+    }
+    let full = lilyframe_compiler::site::full_path(path);
+    let root = lilyframe_compiler::site::full_path(root);
+    let (f, r) = (full.to_lowercase(), root.trim_end_matches('\\').to_lowercase());
+    (f.len() > r.len() && f.starts_with(&r) && f.as_bytes()[r.len()] == b'\\').then_some(full)
+}
+
+/// The site's file a page's address names (`file:///C:/site/x.json`, or a path), as `inside_site`: None for any
+/// address outside the site `root`.
+pub fn within_site(root: &str, address: &str) -> Option<String> {
+    let rest = match address.trim().strip_prefix("file:") {
+        // file:///C:/x and file:/C:/x are this machine's; file://server/share is a share.
+        Some(rest) => rest.strip_prefix("//").map_or(Some(rest), |r| r.strip_prefix('/').map(|p| p))?.to_owned(),
+        None if address.contains("://") => return None,
+        None => address.to_owned(),
+    };
+    let rest = rest.split(['?', '#']).next().unwrap_or("");
+    let path = lilyframe_compiler::site::unescape(rest);
+    let path = path.strip_prefix('/').filter(|p| p.as_bytes().get(1) == Some(&b':')).unwrap_or(&path);
+    inside_site(root, path)
+}
+
 pub fn path_of(text: &str) -> PathBuf {
     let text = text.trim();
     let Some(rest) = text.strip_prefix("file://") else { return PathBuf::from(text) };
@@ -230,6 +259,37 @@ pub fn fetch(url: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A page's address names one of its site's files, or none: never a file above the site, in a folder whose name only
+    /// starts like it, on another drive or a share.
+    #[test]
+    fn a_pages_addresses_stay_in_its_site() {
+        let root = r"C:\Users\me\site";
+        let inside = |a: &str| within_site(root, a);
+        assert_eq!(inside("file:///C:/Users/me/site/out/nls.json").as_deref(), Some(r"C:\Users\me\site\out\nls.json"));
+        assert_eq!(inside("file:///c:/users/ME/site/a.js?x#y").as_deref(), Some(r"C:\users\ME\site\a.js"));
+        assert_eq!(inside("file:///C:/Users/me/site/out/../a.js").as_deref(), Some(r"C:\Users\me\site\a.js"));
+        for outside in [
+            "file:///C:/Users/me/site/../secret.txt",
+            "file:///C:/Users/me/site/out/../../secret.txt",
+            "file:///C:/Users/me/site/%2e%2e/secret.txt",
+            "file:///C:/Users/me/site/..%5Csecret.txt",
+            "file:///C:/Users/me/site-other/a.js",
+            "file:///C:/Users/me/sitex",
+            "file:///C:/Users/me/site",
+            "file:///D:/Users/me/site/a.js",
+            "file:///C:/Windows/System32/drivers/etc/hosts",
+            "file://server/share/site/a.js",
+            "file:////server/share/a.js",
+            "https://example.com/a.js",
+            r"\\?\C:\Users\me\site\a.js",
+            r"\\server\share\a.js",
+            "a.js",
+            "",
+        ] {
+            assert_eq!(inside(outside), None, "{outside}");
+        }
+    }
 
     #[test]
     fn base64_round_trip() {

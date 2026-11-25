@@ -12,6 +12,38 @@ struct World {
 #[derive(Default)]
 struct HostState {
     console: Vec<String>,
+    titles: Vec<String>,
+    /// How many times the page read the clipboard, and what it asked the host to open.
+    clipboard_reads: u32,
+    opened: Vec<String>,
+    /// A page laid out, by host id: `box` and `layout` answer where each element shows, the window's scroll and the
+    /// scroll of the boxes around it counted, as the hosts do. Others get the fixed answers below.
+    laid_out: std::collections::HashMap<&'static str, Laid>,
+    /// Where the window (`null`) and each box are scrolled, as the host has them.
+    scrolled: std::collections::HashMap<String, (f64, f64)>,
+}
+
+/// An element of the page laid out: its border box in the document, the box around it that scrolls it, how far it
+/// scrolls itself (None: it does not scroll).
+#[derive(Clone, Copy)]
+struct Laid {
+    rect: [f64; 4],
+    around: Option<&'static str>,
+    scrolls: Option<f64>,
+}
+
+impl HostState {
+    fn shown(&self, id: &str) -> Option<([f64; 4], Laid)> {
+        let laid = *self.laid_out.get(id)?;
+        let (mut dx, mut dy) = self.scrolled.get("null").copied().unwrap_or_default();
+        let mut around = laid.around;
+        while let Some(a) = around {
+            let (x, y) = self.scrolled.get(a).copied().unwrap_or_default();
+            (dx, dy) = (dx + x, dy + y);
+            around = self.laid_out[a].around;
+        }
+        Some(([laid.rect[0] - dx, laid.rect[1] - dy, laid.rect[2], laid.rect[3]], laid))
+    }
 }
 
 unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, op_length: usize, arg: *const c_char, arg_length: usize) -> c_int {
@@ -23,7 +55,42 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             state.console.push(arg.to_string());
             None
         }
-        "box" => Some("[10,20,30,40]".to_string()),
+        "title" => {
+            state.titles.push(arg.to_string());
+            None
+        }
+        "clipboard.read" => {
+            state.clipboard_reads += 1;
+            Some("secret".to_string())
+        }
+        "open" => {
+            state.opened.push(arg.to_string());
+            None
+        }
+        "box" if state.laid_out.contains_key(arg) => {
+            let ([x, y, w, h], _) = state.shown(arg).unwrap();
+            Some(format!("[{x},{y},{w},{h}]"))
+        }
+        // Its overflow as its style computes it (the core's number): auto for a box that scrolls, visible for the others.
+        "overflow" if state.laid_out.contains_key(arg) => Some(if state.laid_out[arg].scrolls.is_some() { "3" } else { "0" }.to_string()),
+        "layout" if state.laid_out.contains_key(arg) => {
+            let ([x, y, w, h], laid) = state.shown(arg).unwrap();
+            let (sx, sy) = state.scrolled.get(arg).copied().unwrap_or_default();
+            let max = laid.scrolls.unwrap_or(0.0);
+            Some(format!("[{x},{y},{w},{h},{},0,0,0,0,0,0,0,0,0,0,0,0,{w},{h},{w},{},{sx},{sy},-1,{},{}]", laid.scrolls.is_some() as u8, h + max, laid.rect[0], laid.rect[1]))
+        }
+        // #outer (host id 7) a box 60 px tall that scrolls, #go (8) below its bottom in the layout; others anywhere.
+        "box" => Some(match arg { "7" => "[0,100,200,60]", "8" => "[10,180,30,20]", _ => "[10,20,30,40]" }.to_string()),
+        "layout" => (arg == "7").then(|| "[0,100,200,60,1,0,0,0,0,0,0,0,0,0,0,0,0,200,60,200,300,0,0,-1,0,100]".to_string()),
+        // A scroll asked by a script: where it got, the window clamped at 1000, a box at how far it scrolls (50 for one
+        // not laid out); kept.
+        "scroll" => {
+            let v: Vec<&str> = arg.trim_matches(['[', ']']).split(',').collect();
+            let max = if v[0] == "null" { 1000.0 } else { state.laid_out.get(v[0]).and_then(|l| l.scrolls).unwrap_or(50.0) };
+            let (x, y) = (v[1].parse::<f64>().unwrap().clamp(0.0, max), v[2].parse::<f64>().unwrap().clamp(0.0, max));
+            state.scrolled.insert(v[0].to_string(), (x, y));
+            Some(format!("[{x},{y}]"))
+        }
         "script.load" => match arg {
             "lib.js" => Some("var fromFile = 'loaded';".to_string()),
             "countUp.umd.js" => Some(include_str!("../tests/npm/countup.js-2.10.1/countUp.umd.js").to_string()),
@@ -65,6 +132,15 @@ impl World {
         unsafe { lfjs_run_jobs(self.js) };
         assert_eq!(status, LFJS_OK, "{}", self.error());
         self.text()
+    }
+
+    /// The user scrolled the window (`null`) and boxes (by host id): the host has them there, and reports it.
+    fn scroll(&mut self, report: &[(&str, f64, f64)]) {
+        for &(id, x, y) in report {
+            self.host.scrolled.insert(id.to_string(), (x, y));
+        }
+        let list: Vec<String> = report.iter().map(|(id, x, y)| format!("[{id},{x},{y}]")).collect();
+        self.call("__lily_scrolled", &format!("[{}]", list.join(",")));
     }
 
     fn text(&self) -> String {
@@ -195,6 +271,30 @@ fn timers_run_on_the_hosts_clock_and_tree_changes_are_recorded() {
     assert!(changes.contains(r#"{"o":"insert","p":3,"b":null,"n":{"i":-"#), "{changes}");
     assert!(changes.contains(r#""t":"li","a":{"class":"new"},"c":[{"i":-"#), "{changes}");
     assert!(changes.contains(r#"{"o":"attr","i":-"#) && changes.contains(r#""n":"data-x","v":"1"}"#), "{changes}");
+}
+
+#[test]
+fn a_pump_gives_the_host_its_turn_after_its_slice_and_an_idle_callbacks_time_runs_out() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    // Three tasks of 30 ms each (window.postMessage: how VS Code yields to the browser): a pump stops after the second
+    // (60 ms, past its 50 ms slice) and says it is due again at once, so the host draws a frame; the next runs the third.
+    w.eval(
+        "var ran = []; addEventListener('message', (e) => { const end = Date.now() + 30; while (Date.now() < end) {} ran.push(e.data); });
+         postMessage(1, '*'); postMessage(2, '*'); postMessage(3, '*');",
+    );
+    assert_eq!(w.call("__lily_pump", "5"), "5");
+    assert_eq!(w.eval("ran.join()"), "1,2");
+    assert_eq!(w.call("__lily_pump", "5"), "");
+    assert_eq!(w.eval("ran.join()"), "1,2,3");
+    // An idle callback's time remaining falls as real time passes (a loop working while it lasts stops, and asks again).
+    w.eval(
+        "var left = []; requestIdleCallback((d) => { left.push(d.timeRemaining() > 0); const end = Date.now() + 15;
+                                                    while (Date.now() < end) {} left.push(d.timeRemaining()); });",
+    );
+    w.call("__lily_pump", "10");
+    assert_eq!(w.eval("left.join()"), "true,0");
 }
 
 #[test]
@@ -614,4 +714,312 @@ fn a_typed_character_fires_keypress_before_its_input_and_a_cancelled_keypress_in
     w.eval("typed.length = 0");
     w.call("__lily_event", r#"{"class":"text","init":{"data":"日本"}}"#);
     assert_eq!(w.eval("typed.join()"), "input 日本");
+}
+
+/// An installed app's window as the host says it (an app with a Window Controls Overlay, its display mode, the system's
+/// colour scheme): what navigator.windowControlsOverlay and media queries answer, and the events when it changes.
+#[test]
+fn an_apps_window_controls_overlay_display_mode_and_colour_scheme_are_the_hosts() {
+    let w = World::new();
+    let page = PAGE.replacen(
+        "\"viewport\":[400,300,1],",
+        "\"viewport\":[400,300,1],\"window\":{\"displayMode\":\"window-controls-overlay\",\"colorScheme\":\"dark\",\"wco\":{\"visible\":true,\"rect\":[0,0,262,33]}},",
+        1,
+    );
+    w.call("__lily_load", &page);
+    w.call("__lily_run", "");
+    assert_eq!(
+        w.eval("const o = navigator.windowControlsOverlay; const r = o.getTitlebarAreaRect();
+                [o.visible, r.x, r.y, r.width, r.height, String(o), o instanceof WindowControlsOverlay, r instanceof DOMRect].join()"),
+        "true,0,0,262,33,[object WindowControlsOverlay],true,true"
+    );
+    assert_eq!(
+        w.eval("['(display-mode: window-controls-overlay)', '(display-mode: browser)', '(prefers-color-scheme: dark)', '(forced-colors: none)',
+                 '(forced-colors)'].map((q) => matchMedia(q).matches).join()"),
+        "true,false,true,true,false"
+    );
+    // Later changes: geometrychange on the overlay (a task), the lists' change events; nothing when nothing changed.
+    w.eval("var heard = [];
+            navigator.windowControlsOverlay.ongeometrychange = (e) => heard.push(['geometry', e.visible, e.titlebarAreaRect.width,
+              e instanceof WindowControlsOverlayGeometryChangeEvent].join(' '));
+            matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (e) => heard.push('dark ' + e.matches));
+            matchMedia('(display-mode: standalone)').onchange = (e) => heard.push('standalone ' + e.matches);
+            matchMedia('(forced-colors: active)').onchange = (e) => heard.push('forced ' + e.matches);");
+    w.call("__lily_window", r#"{"wco":{"visible":true,"rect":[0,0,662,33]},"colorScheme":"light"}"#);
+    w.call("__lily_pump", "0");
+    w.call("__lily_window", r#"{"wco":{"visible":true,"rect":[0,0,662,33]},"colorScheme":"light","forcedColors":false}"#);
+    w.call("__lily_pump", "0");
+    w.call("__lily_window", r#"{"wco":{"visible":false},"displayMode":"standalone","forcedColors":true}"#);
+    w.call("__lily_pump", "0");
+    assert_eq!(w.eval("heard.join('; ')"), "dark false; geometry true 662 true; standalone true; forced true; geometry false 0 true");
+    assert_eq!(w.eval("[navigator.windowControlsOverlay.visible, navigator.windowControlsOverlay.getTitlebarAreaRect().width].join()"), "false,0");
+    // The screen the window is on, as the host says it (VS Code takes innerHeight === screen.height for a full screen).
+    assert_eq!(w.eval("[screen.width, screen.height, screen.availLeft, screen.availWidth, screen.availHeight].join()"), "400,300,0,400,300");
+    w.call("__lily_window", r#"{"screen":[1707,960,0,0,1707,912]}"#);
+    assert_eq!(w.eval("[screen.width, screen.height, screen.availTop, screen.availWidth, screen.availHeight, innerHeight === screen.height].join()"), "1707,960,0,1707,912,false");
+    // Only what a browser says of the screen: its size and work area; not where the window or the screen is on the desktop.
+    assert_eq!(w.eval("[screenX, screenY, screenLeft, screenTop, outerWidth === innerWidth, outerHeight === innerHeight, Object.keys(Object.getPrototypeOf(screen)).length >= 0].join()"), "0,0,0,0,true,true,true");
+    // A page loaded with nothing said of its window: a browser's tab, light, no overlay.
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    assert_eq!(
+        w.eval("[navigator.windowControlsOverlay.visible, matchMedia('(display-mode: browser)').matches, matchMedia('(prefers-color-scheme: light)').matches].join()"),
+        "false,true,true"
+    );
+}
+
+/// The window's title: the main document's, said to the host at the load and when a script sets another.
+#[test]
+fn the_documents_title_is_said_to_the_host_at_the_load_and_when_a_script_changes_it() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    assert_eq!(w.host.titles, [""]);
+    w.eval("document.title = '  main.rs  - site '; document.title = 'main.rs - site';");
+    assert_eq!(w.host.titles, ["", "main.rs - site"]);
+    // A document of its own (not the window's) says nothing.
+    w.eval("const d = document.implementation.createHTMLDocument('other'); d.title = 'elsewhere';");
+    assert_eq!(w.host.titles.len(), 2);
+    // What a title bar shows: no direction override, no control character, no title longer than Chromium's.
+    w.eval("document.title = 'photo\\u202Egpj.exe'; document.title = 'a\\u0007b\\u2067c\\u2069'; document.title = 'x'.repeat(100000);");
+    assert_eq!(w.host.titles[2..4], ["photogpj.exe", "a bc"]);
+    assert_eq!(w.host.titles[4].chars().count(), 4096);
+}
+
+#[test]
+fn the_users_scrolling_and_the_scripts_reach_scroll_y_and_one_scroll_event_a_frame() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval("var seen = []; document.addEventListener('scroll', e => seen.push('doc ' + scrollY + ' ' + e.bubbles));
+            window.onscroll = () => seen.push('win ' + pageYOffset); requestAnimationFrame(() => seen.push('frame'))");
+    // The host reports the user's scrolling: scrollY at once, the event at the next frame, once, before its animation
+    // frame callbacks.
+    w.call("__lily_scrolled", "[null,0,120]");
+    w.call("__lily_scrolled", "[null,0,240]");
+    assert_eq!(w.eval("scrollY + ' ' + pageYOffset + ' ' + seen.length"), "240 240 0");
+    w.call("__lily_pump", "20");
+    assert_eq!(w.eval("seen.join()"), "doc 240 true,win 240,frame");
+    // The same place again: nothing.
+    w.call("__lily_scrolled", "[null,0,240]");
+    w.call("__lily_pump", "40");
+    assert_eq!(w.eval("seen.length"), "3");
+    // A script's scrollTo: where the host got (clamped), at once; the event at the next frame.
+    w.eval("scrollTo(0, 5000)");
+    assert_eq!(w.eval("scrollY"), "1000");
+    w.eval("scrollBy({ top: -100 })");
+    assert_eq!(w.eval("scrollY"), "900");
+    w.call("__lily_pump", "60");
+    assert_eq!(w.eval("seen.slice(3).join()"), "doc 900 true,win 900");
+    // A box: its scrollTop from the host's report, a scroll event on it that does not bubble.
+    w.eval("var box = document.getElementById('go'); box.addEventListener('scroll', e => seen.push('box ' + box.scrollTop + ' ' + e.bubbles))");
+    w.call("__lily_scrolled", "[8,0,30]");
+    assert_eq!(w.eval("box.scrollTop"), "30");
+    w.call("__lily_pump", "80");
+    assert_eq!(w.eval("seen.slice(5).join()"), "box 30 false");
+    w.eval("box.scrollTop = 500");
+    assert_eq!(w.eval("box.scrollTop + ' ' + box.scrollLeft"), "50 0");
+    w.call("__lily_pump", "100");
+    assert_eq!(w.eval("seen.slice(6).join()"), "box 50 false");
+    // A host that does not say an element's overflow: the layout's (#outer scrolls, the body does not).
+    assert_eq!(w.eval("getComputedStyle(document.getElementById('outer')).overflowY + ' ' + getComputedStyle(document.body).overflowY"), "auto visible");
+}
+
+#[test]
+fn the_root_scrolls_the_window_and_scroll_into_view_scrolls_the_boxes_around_then_the_window() {
+    let mut w = World::new();
+    // #outer (host id 7) a box 60 px tall at 300 in the document that scrolls 50 px, #go (8) 80 px into it (below its
+    // bottom); the host's boxes are where they show (the window's scroll and #outer's counted).
+    w.host.laid_out.insert("7", Laid { rect: [0.0, 300.0, 200.0, 60.0], around: None, scrolls: Some(50.0) });
+    w.host.laid_out.insert("8", Laid { rect: [10.0, 380.0, 30.0, 20.0], around: Some("7"), scrolls: None });
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    // The scrolling element (the root element in standards mode) is the window's, read and set.
+    w.eval("document.documentElement.scrollTop = 300");
+    assert_eq!(w.eval("scrollY + ' ' + document.documentElement.scrollTop + ' ' + document.scrollingElement.scrollTop + ' ' + document.body.scrollTop"), "300 300 300 0");
+    // The host's report of what the user scrolled in a frame: the window and a box at once.
+    w.scroll(&[("null", 0.0, 200.0), ("7", 0.0, 10.0)]);
+    assert_eq!(w.eval("scrollY + ' ' + document.getElementById('outer').scrollTop"), "200 10");
+    assert_eq!(w.eval("['outer', 'go'].map((id) => document.getElementById(id).getBoundingClientRect().top).join()"), "100,170");
+    // #go (170 in the viewport) inside #outer (at 100): #outer scrolls it to its top as far as it goes (50 of 80), then
+    // the window brings what is left (170 - 40) to its top.
+    w.eval("document.getElementById('go').scrollIntoView()");
+    assert_eq!(w.eval("document.getElementById('outer').scrollTop + ' ' + scrollY"), "50 330");
+    assert_eq!(w.eval("document.getElementById('go').getBoundingClientRect().top"), "0");
+    // Already in view: 'nearest' leaves the boxes and the window where they are.
+    w.eval("document.getElementById('go').scrollIntoView({ block: 'nearest' })");
+    assert_eq!(w.eval("document.getElementById('outer').scrollTop + ' ' + scrollY"), "50 330");
+    // At the bottoms (false: 'end'): #outer's (its scrollport ends at 30, #go at 20: up 10, to 40), then the window's
+    // (#go's end, now 30, to 300: up 270).
+    w.eval("document.getElementById('go').scrollIntoView(false)");
+    assert_eq!(w.eval("document.getElementById('outer').scrollTop + ' ' + scrollY"), "40 60");
+    assert_eq!(w.eval("document.getElementById('go').getBoundingClientRect().bottom"), "300");
+}
+
+/// Sections a page scrolls through, as a scroll spy watches them, and a box that scrolls with an element in it.
+const SECTIONS: &str = r##"{"href":"file:///site/spy.html","viewport":[400,300,1],"document":{"i":0,"t":"#document","c":[
+ {"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[
+  {"i":4,"t":"section","a":{"id":"s1"},"c":[]},{"i":5,"t":"section","a":{"id":"s2"},"c":[]},{"i":6,"t":"section","a":{"id":"s3"},"c":[]},
+  {"i":7,"t":"div","a":{"id":"box"},"c":[{"i":8,"t":"div","a":{"id":"in"},"c":[]}]}]}]}]}}"##;
+
+#[test]
+fn intersection_observers_take_their_root_margin_thresholds_and_scrolling_root_as_edge_does() {
+    let mut w = World::new();
+    // Three sections 200 px tall from the top of a 300 px window; #box (100 px tall at 700, scrolling 200 px) with #in
+    // (50 px tall) 150 px into it, below its scrollport.
+    for (id, y) in [("4", 0.0), ("5", 200.0), ("6", 400.0)] {
+        w.host.laid_out.insert(id, Laid { rect: [0.0, y, 400.0, 200.0], around: None, scrolls: None });
+    }
+    w.host.laid_out.insert("7", Laid { rect: [0.0, 700.0, 200.0, 100.0], around: None, scrolls: Some(200.0) });
+    w.host.laid_out.insert("8", Laid { rect: [0.0, 850.0, 100.0, 50.0], around: Some("7"), scrolls: None });
+    w.call("__lily_load", SECTIONS);
+    w.call("__lily_run", "");
+    // Bootstrap's ScrollSpy (agency's root margin, its thresholds); an element box as the root, 10 px around it; the
+    // viewport.
+    w.eval(
+        "var seen = [];
+         const show = (name) => (es, o) => { for (const e of es) seen.push([name, e.target.id, e.isIntersecting, e.intersectionRatio, e.intersectionRect.y, e.intersectionRect.height, e.rootBounds.y, e.rootBounds.height].join(' ')); };
+         var spy = new IntersectionObserver(show('spy'), { rootMargin: '0px 0px -40%', threshold: [0.1, 0.5, 1] });
+         for (const id of ['s1', 's2', 's3']) spy.observe(document.getElementById(id));
+         var inBox = new IntersectionObserver(show('box'), { root: document.getElementById('box'), rootMargin: '10px', threshold: [0, 1] });
+         inBox.observe(document.getElementById('in'));
+         var inView = new IntersectionObserver(show('view'));
+         inView.observe(document.getElementById('in'));",
+    );
+    // The overflow ScrollSpy reads to choose its root: the host's (the style's, before any layout), the element's own
+    // style first; both axes of the core's one value.
+    assert_eq!(
+        w.eval(
+            "const ov = (id) => { const s = getComputedStyle(document.getElementById(id)); return [s.overflow, s.overflowX, s.overflowY].join('/'); };
+             document.getElementById('s3').style.overflow = 'hidden scroll';
+             [ov('box'), ov('s1'), ov('s3'), getComputedStyle(document.body).overflowY].join(' ')"
+        ),
+        "auto/auto/auto visible/visible/visible hidden scroll/hidden/scroll visible"
+    );
+    w.eval("document.getElementById('s3').removeAttribute('style')");
+    // What the options read back as, and what they refuse.
+    assert_eq!(
+        w.eval("[spy.rootMargin, spy.thresholds.join(), inBox.rootMargin, inView.rootMargin, inView.thresholds.join(), String(inView.root), inBox.root.id, spy.scrollMargin].join('|')"),
+        "0px 0px -40% 0px|0.10000000149011612,0.5,1|10px 10px 10px 10px|0px 0px 0px 0px|0|null|box|0px 0px 0px 0px"
+    );
+    assert_eq!(
+        w.eval(
+            "const fails = (o) => { try { new IntersectionObserver(() => {}, o); return 'ok'; } catch (e) { return e.name; } };
+             [fails({ rootMargin: '1em' }), fails({ rootMargin: '1px 2px 3px 4px 5px' }), fails({ threshold: 2 }), fails({ threshold: NaN }), fails({ root: 5 }),
+              new IntersectionObserver(() => {}, { rootMargin: '1.7px -2.5px 12.25%', threshold: [1, 0.5, 0.5] }).rootMargin,
+              new IntersectionObserver(() => {}, { threshold: [1, 0.5, 0.5] }).thresholds.join()].join('|')"
+        ),
+        "SyntaxError|SyntaxError|RangeError|TypeError|TypeError|1px -3px 12.25% -3px|0.5,0.5,1"
+    );
+    // The first frame: every target's first observation. #s1 shows 180 of its 200 px above the root margin (the
+    // bottom 40 % of the window, 120 px, taken off); #in is below #box's scrollport.
+    w.call("__lily_pump", "20");
+    let ratio = |v: f32| (v as f64).to_string();
+    assert_eq!(
+        w.eval("seen.splice(0).join('\\n')"),
+        [
+            format!("spy s1 true {} 0 180 0 180", ratio(0.9)),
+            "spy s2 false 0 0 0 0 180".to_string(),
+            "spy s3 false 0 0 0 0 180".to_string(),
+            "box in false 0 0 0 690 120".to_string(),
+            "view in false 0 0 0 0 300".to_string(),
+        ]
+        .join("\n")
+    );
+    // Scrolled 100: #s1 shows half of itself (its threshold index stays 2: no entry), #s2 40 %.
+    w.scroll(&[("null", 0.0, 100.0)]);
+    w.call("__lily_pump", "40");
+    assert_eq!(w.eval("seen.splice(0).join('\\n')"), format!("spy s2 true {} 100 80 0 180", ratio(0.4)));
+    // 150: #s1 under half, #s2 over.
+    w.scroll(&[("null", 0.0, 150.0)]);
+    w.call("__lily_pump", "60");
+    assert_eq!(w.eval("seen.splice(0).join('\\n')"), ["spy s1 true 0.25 0 50 0 180".to_string(), format!("spy s2 true {} 50 130 0 180", ratio(0.65))].join("\n"));
+    // 195: #s1 shows 5 px, under the lowest threshold: an entry that is not intersecting, with what shows of it.
+    w.scroll(&[("null", 0.0, 195.0)]);
+    w.call("__lily_pump", "80");
+    assert_eq!(w.eval("seen.splice(0).join('\\n')"), format!("spy s1 false {} 0 5 0 180", ratio(0.025)));
+    // 600: #s2 gone; #s3 only touches the window's top (no area: index 0, as before); #in is in the window but #box
+    // (100 to 200) clips it.
+    w.scroll(&[("null", 0.0, 600.0)]);
+    w.call("__lily_pump", "100");
+    assert_eq!(w.eval("seen.splice(0).join('\\n')"), "spy s2 false 0 0 0 0 180");
+    assert_eq!(w.eval("document.getElementById('in').getBoundingClientRect().top"), "250");
+    // #box scrolled 100: #in shows, to #box and to the window.
+    w.scroll(&[("7", 0.0, 100.0)]);
+    w.call("__lily_pump", "120");
+    assert_eq!(w.eval("seen.splice(0).join('\\n')"), "box in true 1 150 50 90 120\nview in true 1 150 50 0 300");
+    // Back at the top, #box still scrolled: #in leaves the window, not #box (index 2 still); a target observed again
+    // keeps its state, one unobserved (#s1, which would show) is not looked at.
+    w.eval("inView.observe(document.getElementById('in')); spy.unobserve(document.getElementById('s1'))");
+    w.scroll(&[("null", 0.0, 0.0)]);
+    w.call("__lily_pump", "140");
+    assert_eq!(w.eval("seen.splice(0).join('\\n') + '|' + inView.takeRecords().length"), "view in false 0 0 0 0 300|0");
+}
+
+/// What only the user's gesture may do (HTML's transient activation, 5 s): the page reads the clipboard after a key or a
+/// press (or with the host's grant), never on its own, and not after Escape; the activation lapses.
+#[test]
+fn the_clipboard_is_read_only_on_a_gesture_or_with_the_hosts_grant() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.call("__lily_pump", "1000");
+    let read = |w: &World| {
+        w.eval("var got = 'pending'; navigator.clipboard.readText().then((t) => got = 'read ' + t, (e) => got = e.name);");
+        w.eval("got")
+    };
+    assert_eq!(read(&w), "NotAllowedError");
+    assert_eq!(w.eval("navigator.clipboard.read().then(() => 'read', (e) => e.name)"), "[object Promise]");
+    assert_eq!(w.eval("[navigator.userActivation.isActive, navigator.userActivation.hasBeenActive, document.execCommand('paste')].join()"), "false,false,false");
+    // Escape is no gesture.
+    w.call("__lily_event", r#"{"target":"active","type":"keydown","class":"keyboard","init":{"key":"Escape"}}"#);
+    assert_eq!(read(&w), "NotAllowedError");
+    assert_eq!(w.host.clipboard_reads, 0);
+    // A key (no default action of its own here): the page reads it.
+    w.call("__lily_event", r#"{"target":"active","type":"keydown","class":"keyboard","init":{"key":"a"}}"#);
+    assert_eq!(read(&w), "read secret");
+    assert_eq!(w.eval("navigator.userActivation.isActive"), "true");
+    // 5 s on, the activation has lapsed.
+    w.call("__lily_pump", "6001");
+    assert_eq!(read(&w), "NotAllowedError");
+    assert_eq!(w.eval("[navigator.userActivation.isActive, navigator.userActivation.hasBeenActive].join()"), "false,true");
+    // A press is a gesture too.
+    w.call("__lily_event", r#"{"class":"pointer","type":"down","target":5,"init":{"x":5,"y":5,"button":0}}"#);
+    assert_eq!(read(&w), "read secret");
+    assert_eq!(w.host.clipboard_reads, 2);
+    // The host's grant (an app it trusts): without a gesture.
+    w.call("__lily_pump", "20000");
+    w.call("__lily_window", r#"{"permissions":{"clipboardRead":true}}"#);
+    assert_eq!(read(&w), "read secret");
+    assert_eq!(w.host.clipboard_reads, 3);
+}
+
+/// Opening another window (window.open, a link with a target): on a gesture only, one window a gesture, the host asked
+/// (which opens only web and mail addresses: lilyframe-host's external::allowed).
+#[test]
+fn window_open_asks_the_host_only_on_a_gesture_once() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.call("__lily_pump", "1000");
+    w.eval("open('https://example.com/a'); const a = document.createElement('a'); a.href = 'https://example.com/b'; a.target = '_blank'; document.body.appendChild(a); a.click();");
+    assert!(w.host.opened.is_empty(), "{:?}", w.host.opened);
+    w.call("__lily_event", r#"{"target":"active","type":"keydown","class":"keyboard","init":{"key":"Enter"}}"#);
+    w.eval("open('https://example.com/c'); open('https://example.com/d');");
+    assert_eq!(w.host.opened, [r#"{"url":"https://example.com/c","target":"_blank"}"#]);
+}
+
+/// What the bridge does not give a page at all: full screen, the file system's pickers.
+#[test]
+fn full_screen_and_the_file_pickers_are_not_given() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval("var fs = 'pending'; document.body.requestFullscreen().then(() => fs = 'granted', (e) => fs = e.name);");
+    assert_eq!(w.eval("fs"), "TypeError");
+    assert_eq!(
+        w.eval("[document.fullscreenElement, typeof showOpenFilePicker, typeof showDirectoryPicker, typeof showSaveFilePicker].join()"),
+        ",undefined,undefined,undefined"
+    );
 }

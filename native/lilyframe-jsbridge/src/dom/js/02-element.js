@@ -373,11 +373,26 @@
     get clientLeft() { const l = layoutOf(this[ID]); return l && !(l.flags & 4) ? Math.round(l.border[0]) : 0; }
     get scrollWidth() { const l = layoutOf(this[ID]); return l ? Math.round(l.scrollWidth) : this.clientWidth; }
     get scrollHeight() { const l = layoutOf(this[ID]); return l ? Math.round(l.scrollHeight) : this.clientHeight; }
-    // Where script scrolled it last, until the host has laid it out there; else where the layout has it.
-    get scrollTop() { const s = scrollState.get(this[ID]); if (s) return s.top; const l = layoutOf(this[ID]); return l ? l.scrollY : 0; }
-    set scrollTop(v) { scrollTo(this[ID], undefined, +v || 0); }
-    get scrollLeft() { const s = scrollState.get(this[ID]); if (s) return s.left; const l = layoutOf(this[ID]); return l ? l.scrollX : 0; }
-    set scrollLeft(v) { scrollTo(this[ID], +v || 0, undefined); }
+    // Where a script or the user scrolled it last (the host answers and reports both); else where the layout has it.
+    // The scrolling element (the root element, the body in quirks mode) gives the window's (CSSOM View).
+    get scrollTop() {
+      const id = this[ID];
+      if (scrollsViewport(id)) return windowScroll.y;
+      const s = scrollState.get(id);
+      if (s) return s.top;
+      const l = layoutOf(id);
+      return l ? l.scrollY : 0;
+    }
+    set scrollTop(v) { scrollTo(this[ID], undefined, finite(v)); }
+    get scrollLeft() {
+      const id = this[ID];
+      if (scrollsViewport(id)) return windowScroll.x;
+      const s = scrollState.get(id);
+      if (s) return s.left;
+      const l = layoutOf(id);
+      return l ? l.scrollX : 0;
+    }
+    set scrollLeft(v) { scrollTo(this[ID], finite(v), undefined); }
     scroll(x, y) { scrollTo(this[ID], typeof x === 'object' && x ? x.left : x, typeof x === 'object' && x ? x.top : y); }
     scrollTo(x, y) { this.scroll(x, y); }
     scrollBy(x, y) {
@@ -385,7 +400,10 @@
       const top = typeof x === 'object' && x ? x.top || 0 : +y || 0;
       scrollTo(this[ID], this.scrollLeft + left, this.scrollTop + top);
     }
-    scrollIntoView() { hostCall('scroll.into', String(N.hostId(this[ID]))); }
+    scrollIntoView(arg) {
+      const o = arg === false ? { block: 'end' } : arg !== null && typeof arg === 'object' ? arg : {};
+      scrollIntoViewOf(this[ID], o.block || 'start', o.inline || 'nearest');
+    }
     get assignedSlot() { return assignedSlotOf(this[ID]); }
     requestFullscreen() { return Promise.reject(new TypeError('Fullscreen is not available.')); }
     requestPointerLock() {}
@@ -453,13 +471,64 @@
   mixin(DocumentType, ChildNodeMixin);
   mixin(DocumentFragment, ParentNodeMixin);
 
+  // Where each box the scripts or the host scrolled is (the host's layout answers for the others).
   const scrollState = new Map();
+  const finite = (v) => (Number.isFinite(+v) ? +v : 0);
   function scrollTo(id, left, top) {
-    const s = scrollState.get(id) || { left: 0, top: 0 };
-    if (left !== undefined) s.left = Math.max(0, +left || 0);
-    if (top !== undefined) s.top = Math.max(0, +top || 0);
-    scrollState.set(id, s);
-    hostCall('scroll', JSON.stringify([N.hostId(id), s.left, s.top]));
+    if (scrollsViewport(id)) { scrollWindow(left, top, false); return; }
+    // How far it scrolls is the layout's: what the page changed is laid out first.
+    forceLayout();
+    const was = scrollState.get(id) || (() => { const l = layoutOf(id); return { left: l ? l.scrollX : 0, top: l ? l.scrollY : 0 }; })();
+    const s = { left: left === undefined ? was.left : Math.max(0, finite(left)), top: top === undefined ? was.top : Math.max(0, finite(top)) };
+    // The host scrolls the box and answers where it is (clamped to how far it scrolls).
+    const h = N.hostId(id);
+    const r = h === h ? hostJson('scroll', JSON.stringify([h, s.left, s.top])) : undefined;
+    if (Array.isArray(r)) [s.left, s.top] = r;
+    boxScrolledTo(id, s.left, s.top, was);
+  }
+  // A box is at (left, top): its state, and a scroll event on it at the next frame when it moved.
+  function boxScrolledTo(id, left, top, was = scrollState.get(id)) {
+    scrollState.set(id, { left, top });
+    if (!was || was.left !== left || was.top !== top) scrolled(wrap(id));
+  }
+  // Whether an element's scrolling is the window's: its document's scrolling element (the root element, the body in
+  // quirks mode), the main document's.
+  function scrollsViewport(id) {
+    const d = N.main();
+    if (N.owner(id) !== d || documents.get(d)?.kind === 'xml') return false;
+    return id === (N.quirks(d) === 1 ? bodyOf(d) : documentElementOf(d));
+  }
+  // Element.scrollIntoView (CSSOM View, "scroll an element into view"): each box that scrolls around the element,
+  // innermost first, then the window, scrolled so that it shows it as block and inline ask ('start', 'center', 'end',
+  // 'nearest'). The host's boxes are where they show, the window's and the boxes' scroll counted (as `box` and `layout`
+  // answer): the element followed as each box around it scrolls.
+  function scrollIntoViewOf(id, block, inline) {
+    const delta = (start, size, portStart, portSize, how) => {
+      const end = start + size, portEnd = portStart + portSize;
+      if (how === 'start') return start - portStart;
+      if (how === 'end') return end - portEnd;
+      if (how === 'center') return start + size / 2 - (portStart + portSize / 2);
+      // 'nearest': nothing when it is in view or covers it; else the nearer edge (the far one for a larger element).
+      if ((start >= portStart && end <= portEnd) || (start <= portStart && end >= portEnd)) return 0;
+      return (start < portStart) === (size > portSize) ? end - portEnd : start - portStart;
+    };
+    if (N.kind(id) !== 1 || !isConnected(id)) return;
+    const e = boxOf(id);
+    let [x, y] = [e.x, e.y];
+    for (let p = N.parent(id); p && N.kind(p) === 1 && !scrollsViewport(p); p = N.parent(p)) {
+      const l = layoutOf(p);
+      if (!l || !(l.flags & 1)) continue;
+      const s = scrollState.get(p) || { left: l.scrollX, top: l.scrollY };
+      // Its scrollport: its padding box less its scrollbars.
+      const dx = delta(x, e.width, l.x + l.border[0], l.clientWidth, inline);
+      const dy = delta(y, e.height, l.y + l.border[1], l.clientHeight, block);
+      if (dx || dy) scrollTo(p, s.left + dx, s.top + dy);
+      const now = scrollState.get(p) || s;
+      x -= now.left - s.left;
+      y -= now.top - s.top;
+    }
+    const dx = delta(x, e.width, 0, viewport[0], inline), dy = delta(y, e.height, 0, viewport[1], block);
+    if (dx || dy) scrollWindow(windowScroll.x + dx, windowScroll.y + dy, false);
   }
 
   function setAttributeNode(element, attr) {

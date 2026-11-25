@@ -545,6 +545,11 @@ pub fn ui_language() -> &'static str {
     })
 }
 
+/// The MATH table of a platform face (what `CompileOptions::math_font` takes): None for a face without one.
+pub fn platform_math_font(face: &str) -> Option<std::sync::Arc<crate::math_font::MathFont>> {
+    platform_faces().get(face).and_then(|path| crate::math_font::MathFont::load(path))
+}
+
 /// A face's ascent at a size, read from its file (what `CompileOptions::font_ascent` takes).
 pub fn font_ascent(face: &str, size: f64) -> Option<f64> {
     let path = face_file(face)?;
@@ -559,6 +564,8 @@ pub fn text_width(face: &str, size: f64, text: &str) -> Option<f64> {
     let font = loaded_font(&path)?;
     let units: Vec<u32> = text.encode_utf16().map(u32::from).collect();
     let mut width = 0.0;
+    // By code point: an emoji, a Han character of plane 2 or a mathematical italic letter is one glyph, and a glyph
+    // code point (U+100000 + n, a MathML glyph variant) names its glyph.
     for c in text.chars() {
         width += font.advance(c as u32, size).unwrap_or(0.0);
     }
@@ -721,8 +728,9 @@ fn read_faces() -> HashMap<String, String> {
                 let extension = file.rfind('.').map(|i| file[i..].lower_invariant()).unwrap_or_default();
                 let rooted = file.starts_with('\\') || (file.len() >= 2 && file.as_bytes()[1] == b':');
                 let path = if rooted { file.clone() } else { format!("{system}\\{file}") };
-                // A collection (msyh.ttc, msgothic.ttc, cambria.ttc: the CJK fonts Edge falls back to): each face as its
-                // file names it, as "path#index" (the engine's and TrueType's way of naming a face in one).
+                // A collection (msyh.ttc, msgothic.ttc, cambria.ttc: the CJK fonts Edge falls back to, Cambria Math):
+                // each face as its file names it, as "path#index" (the engine's and TrueType's way of naming a face in
+                // one).
                 if extension == ".ttc" || extension == ".otc" {
                     for (collected, index) in collection_faces(&path) {
                         faces.entry(collected).or_insert(format!("{path}#{index}"));
@@ -901,6 +909,8 @@ pub fn page_options(root: &str, directory: &str, options: CompileOptions) -> Com
         font_metrics: options.font_metrics.clone().or_else(|| Some(Rc::new(font_metrics))),
         text_width: options.text_width.clone().or_else(|| Some(Rc::new(text_width))),
         font_ascent: options.font_ascent.clone().or_else(|| Some(Rc::new(font_ascent))),
+        // MathML boxes read their distances from the math face's OpenType MATH table (Cambria Math on Windows).
+        math_font: options.math_font.clone().or_else(|| Some(Rc::new(platform_math_font))),
         resolve_image: Some(Rc::new(move |src: &str| image_address(&r3, &d3, src))),
         site: Some((root, directory)),
         ..options
@@ -938,8 +948,31 @@ pub fn platform_dark() -> bool {
         2 => return true,
         _ => {}
     }
-    static DARK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *DARK.get_or_init(|| {
+    match PLATFORM_DARK.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => platform_dark_now(),
+    }
+}
+
+/// The platform's colour scheme as last read (0 not yet, 1 light, 2 dark).
+static PLATFORM_DARK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// `platform_dark` read again from the system now (a host following the system's theme while a page runs, as Edge
+/// does), and kept for the pages compiled from then on.
+pub fn platform_dark_now() -> bool {
+    match COLOR_SCHEME.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
+    let dark = read_platform_dark();
+    PLATFORM_DARK.store(if dark { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+    dark
+}
+
+fn read_platform_dark() -> bool {
+    {
         #[cfg(windows)]
         {
             #[link(name = "advapi32")]
@@ -959,7 +992,7 @@ pub fn platform_dark() -> bool {
         }
         #[cfg(not(windows))]
         false
-    })
+    }
 }
 
 /// The platforms a desktop page is compiled for (MOSS's `@windows`, `@windows11`, `@macos`, `@linux` blocks): the

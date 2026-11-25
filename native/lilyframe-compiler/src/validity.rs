@@ -89,6 +89,8 @@ const OTHER_PROPERTIES: &[&str] = &[
     "-webkit-box-orient",
     // Size containment's sizes (document ABI 29).
     "contain-intrinsic-size", "contain-intrinsic-width", "contain-intrinsic-height",
+    // MathML Core §4: math-depth, math-style, math-shift (MathML boxes, document ABI 42).
+    "math-depth", "math-style", "math-shift",
 ];
 
 /// The properties a box's size is: fit-content() and stretch() are not theirs in Edge 158.

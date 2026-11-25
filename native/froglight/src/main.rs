@@ -12,6 +12,7 @@
 //!   froglight --diff a.bmp b.png [--diff-out d.bmp] [--rows y0,y1]
 
 #[cfg(all(windows, target_arch = "x86_64"))]
+mod app;
 mod cpuprof;
 mod diff;
 mod engine;
@@ -240,6 +241,9 @@ struct Args {
     capture: Option<String>,
     /// `--site <folder>`: the page compiled in the process by the Rust compiler (no bundle, no .NET).
     site: Option<String>,
+    /// `--app`: the site shown as an installed app (`lilyframe_host::open_app`): its manifest's display mode, and with a
+    /// Window Controls Overlay its own title bar beside the window's buttons (`app::AppChrome`).
+    app: bool,
     /// `--project <folder>`: where the project's `froglet.fletproj` is looked for (at or above), for the optional
     /// modules it turns on (`frog add lilyframe_jsbridge`); by default the site's folder, or the bundle's.
     project: Option<String>,
@@ -369,6 +373,7 @@ fn parse() -> Result<Args, String> {
         scroll: None,
         capture: None,
         site: None,
+        app: false,
         project: None,
         page: "index.html".into(),
         eval: None,
@@ -434,6 +439,9 @@ fn parse() -> Result<Args, String> {
             }
             "--capture" => a.capture = Some(value(&mut i)?),
             "--site" => a.site = Some(value(&mut i)?),
+            "--app" => a.app = true,
+            // The page may read the clipboard without a gesture (an app the user trusts).
+            "--allow-clipboard-read" => js::CLIPBOARD_READ_GRANTED.store(true, std::sync::atomic::Ordering::Relaxed),
             "--project" => a.project = Some(value(&mut i)?),
             "--page" => a.page = value(&mut i)?,
             "--eval" => a.eval = Some(value(&mut i)?),
@@ -815,8 +823,12 @@ fn scripted_move(world: &mut World, scripts: &mut PageScripts, view: &mut lilyfr
 /// same again) opens in its place, FrogLight started again on it with the same arguments; a web address opens in the
 /// system's browser. (In the same process later: the page and its scripts replaced in the window.)
 fn navigate(url: &str, site_root: Option<&str>) {
-    if url.starts_with("http://") || url.starts_with("https://") {
-        let _ = std::process::Command::new("explorer").arg(url).spawn();
+    // Another site or a mail: the system's browser or mail client, a web or mail address only (external::open).
+    let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase();
+    if matches!(scheme.as_str(), "http" | "https" | "mailto") {
+        if let Err(e) = lilyframe_host::external::open(url) {
+            eprintln!("navigate: {e}");
+        }
         return;
     }
     let Some(root) = site_root else {
@@ -978,7 +990,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         Some(site) => {
             let (w, h) = args.size.unwrap_or((1000, 1000));
             let clock = Instant::now();
-            let opened = lilyframe_host::open_site(site, &args.page, w as f64, h as f64, Some(options))?;
+            let opened = if args.app {
+                lilyframe_host::open_app(site, &args.page, w as f64, h as f64, Some(options))?
+            } else {
+                lilyframe_host::open_site(site, &args.page, w as f64, h as f64, Some(options))?
+            };
             println!("{site}: compiled in the process in {:.1} ms ({} nodes)", clock.elapsed().as_secs_f64() * 1000.0, opened.view.page.nodes.len());
             opened
         }
@@ -1266,7 +1282,13 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let (mut drawn, mut skipped) = (0u64, 0u64);
     let mut stats_at = Instant::now();
     let mut first_error: Option<String> = None;
+    let mut app_chrome = app::AppChrome::default();
+    view.clipboard_read_granted = js::CLIPBOARD_READ_GRANTED.load(std::sync::atomic::Ordering::Relaxed);
+    let mut theme = lilyframe_host::app_window::ThemeWatch::default();
     let mut test = SelfTest::default();
+    // FROGLIGHT_TRACE_TIMES=1: where each frame's time went, since the previous frame (see FrameTimes).
+    let trace_times = std::env::var_os("FROGLIGHT_TRACE_TIMES").is_some();
+    let mut times = FrameTimes::default();
     loop {
         if args.exit_after.is_some_and(|s| started.elapsed().as_secs_f64() >= s) {
             let (ws, private) = sys::memory();
@@ -1378,6 +1400,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         let events: Vec<Event> = EVENTS.with(|q| std::mem::take(&mut *q.borrow_mut()));
         let dirty = !events.is_empty();
+        let input_started = Instant::now();
+        times.events += events.len();
         let traced: Vec<String> = if std::env::var_os("FROGLIGHT_TRACE_FRAMES").is_some() {
             events.iter().map(|e| format!("{e:?}")).collect()
         } else {
@@ -1512,6 +1536,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             trimmed = false;
         }
         let now = Instant::now();
+        times.input += ms_since(input_started, now);
         let script_wake = scripts.as_ref().and_then(|s| s.next_wake());
         // (A shell's output wakes the loop itself: its reading thread posts this thread a message.)
         let woken = view.wake_at().is_some_and(|t| now >= t)
@@ -1555,7 +1580,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             };
             let until = wake.map(|t| t.saturating_duration_since(now)).unwrap_or(Duration::from_millis(500));
             let until = until.min(Duration::from_millis(500).saturating_sub(now.duration_since(last_frame)));
+            let waiting = Instant::now();
             sys::wait_for_input(until.as_millis().clamp(1, 500) as u32);
+            times.waited += ms_since(waiting, Instant::now());
             continue;
         }
         settle = settle.saturating_sub(1);
@@ -1628,6 +1655,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 }
             }
         }
+        let steps_started = Instant::now();
         // Captures' scripted input, as LilyFrameDesktop runs it: from the second frame, one step every other frame.
         if capture.is_some() || !args.steps.is_empty() {
             if tabs > 0 && frames >= 1 {
@@ -1671,6 +1699,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             {
                 let step = args.steps[steps_done].clone();
                 last_step_at = Instant::now();
+                if trace_times {
+                    eprintln!("times: step {steps_done} {step:?} at {:.3}s", started.elapsed().as_secs_f64());
+                }
                 steps_done += 1;
                 // Each step goes as the user's input would: to the page's DOM first, then to the view.
                 match step {
@@ -1777,6 +1808,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 }
             }
         }
+        times.steps += ms_since(steps_started, Instant::now());
         if args.self_test {
             self_test(&mut test, &view, &title, view.frames);
         }
@@ -1784,8 +1816,22 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             let root = scripts.as_ref().and_then(|s| s.site_root());
             navigate(&url, root.as_deref());
         }
+        // Another window the page opened on a gesture (window.open, a link with a target): a web or mail address, to the
+        // system's browser or mail client (lilyframe-host's external::open checks it again).
+        for url in scripts.as_mut().map(|s| s.take_opened()).unwrap_or_default() {
+            if let Err(e) = lilyframe_host::external::open(&url) {
+                eprintln!("open: {e}");
+            }
+        }
         list.clear();
         let frame_started = Instant::now();
+        // The system's theme changed: the page restyled for its prefers-color-scheme queries, its scripts told.
+        if let Some(dark) = theme.changed() {
+            view.set_color_scheme(dark);
+            if let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) {
+                s.color_scheme(w, &mut view, dark);
+            }
+        }
         // The CSS animations' and transitions' events of the last frame, to the page's scripts (kept until they start;
         // dropped without any).
         if world.is_none() {
@@ -1843,6 +1889,14 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         host.scale = scale * view.pinch_raster_scale();
         // The snapshot and the page both drawn: neither gives back the other's faces.
         host.keep_fonts = splash.is_some();
+        // An app's title bar and the window's: regions, buttons' states, title.
+        if app_chrome.sync(e, window, &mut view, scale)
+            && let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut())
+        {
+            s.window_changed(w, &mut view);
+        }
+        let view_started = Instant::now();
+        times.scripts += ms_since(frame_started, view_started);
         if let Err(err) = view.frame(&mut host, &mut list, bounds, scale) {
             if first_error.is_none() {
                 eprintln!("froglight: {err}");
@@ -1854,6 +1908,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 std::process::exit(4);
             }
         }
+        times.view += ms_since(view_started, Instant::now());
         let nodes = view.page.nodes.len();
         if nodes != structure.0 {
             structure = (nodes, Instant::now());
@@ -1920,6 +1975,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         if hidden_window {
             last_frame = Instant::now();
             skipped += 1;
+            if trace_times {
+                times.report(view.frames, started, None);
+            }
             continue;
         }
         if heartbeat_only && target.is_none() && shown == Some(picture) {
@@ -1937,7 +1995,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 }
             }
         }
+        let draw_started = Instant::now();
         renderer.draw(e, &list, fb_w, fb_h, draw_scale, 0xFFFFFFFF);
+        times.draw += ms_since(draw_started, Instant::now());
         if let Some(b) = bench.as_mut()
             && b.started
         {
@@ -2039,7 +2099,11 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             }
         }
         // Presented even while capturing off screen: a frame never presented leaves its buffers queued in the driver.
+        let present_started = Instant::now();
         unsafe { (e.render_swap_buffers)(window) };
+        if trace_times {
+            times.report(view.frames, started, Some(ms_since(present_started, Instant::now())));
+        }
         shown = Some(picture);
         if let Some(t) = shown_at.take() {
             println!("froglight: window shown again, its first frame in {:.1} ms (--resident)", t.elapsed().as_secs_f64() * 1000.0);
@@ -2062,6 +2126,46 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     }
     unsafe { (e.window_destroy)(window) };
     Ok(())
+}
+
+/// FROGLIGHT_TRACE_TIMES: where the time went since the previous frame, in milliseconds: waiting for input or a timer,
+/// handling the window's input (its events given to the page's scripts and to the view), scripted steps, the scripts'
+/// frame (their timers and tasks, and the page compiled again for what they changed), the view's frame (restyled, laid
+/// out, its draw list made), drawing it, presenting it.
+#[derive(Default)]
+struct FrameTimes {
+    waited: f64,
+    input: f64,
+    events: usize,
+    steps: f64,
+    scripts: f64,
+    view: f64,
+    draw: f64,
+}
+
+impl FrameTimes {
+    /// One line on the error output, then counted from zero again (`present`: None for a frame not drawn).
+    fn report(&mut self, frame: u64, started: Instant, present: Option<f64>) {
+        let drawn = match present {
+            Some(p) => format!("draw {:.1}, present {p:.1}", self.draw),
+            None => "not drawn".to_string(),
+        };
+        eprintln!(
+            "times: frame {frame} at {:.3}s: waited {:.1}, input {:.1} ({} events), steps {:.1}, scripts {:.1}, view {:.1}, {drawn} ms",
+            started.elapsed().as_secs_f64(),
+            self.waited,
+            self.input,
+            self.events,
+            self.steps,
+            self.scripts,
+            self.view
+        );
+        *self = FrameTimes::default();
+    }
+}
+
+fn ms_since(from: Instant, to: Instant) -> f64 {
+    to.saturating_duration_since(from).as_secs_f64() * 1000.0
 }
 
 /// What a frame shows, as one number: its draw list's items and clips (plain `repr(C)` data, hashed as bytes, FNV-1a)

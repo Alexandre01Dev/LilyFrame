@@ -169,7 +169,6 @@ impl Compilation {
         }
         let replaced_tags = [
             "img", "input", "select", "textarea", "video", "audio", "canvas", "iframe", "svg", "object", "embed", "progress", "meter",
-            "math",
         ];
         if !inside
             && field.is_none()
@@ -285,6 +284,7 @@ impl Compilation {
             node.tab_index = if inside { None } else { tab_index_of(&self.dom, element) };
             node.cursor = c.cursor.clone().unwrap_or_default();
             node.no_pointer = c.pointer_none || !c.visible;
+            node.app_region = c.app_region;
             node.outline = if inside { None } else { outline_of(&c, &style).map(Box::new) };
             node.natural = if inside { None } else { self.natural.map(Box::new) };
         }
@@ -435,6 +435,11 @@ impl Compilation {
         // An svg's content is its picture, not boxes of the page's layout.
         if tag == "svg" {
             return node;
+        }
+        // A MathML box (MathML Core): its children laid out by its MathML layout, a token's text its own.
+        let display = self.tree[node].style.display;
+        if !inside && (display == UiDisplay::Math || display == UiDisplay::InlineMath || super::mathml::is_math_table(&tag, display)) {
+            return self.build_math(element, &c, node, elements, &mut own);
         }
         // A template's content is a fragment of its own, not its children in the DOM (nor rendered); a declarative shadow
         // root is its parent's shadow tree, which the compiler does not build yet.
@@ -1079,7 +1084,7 @@ impl Compilation {
                 continue;
             }
             let mut value = cascaded.declaration.value.trim().to_string();
-            if value.to_ascii_lowercase().contains("var(") {
+            if super::apply::has_substitution(&value) {
                 value = self.substitute(&value, &c.custom, 0).unwrap_or_default();
             }
             if let Some(read) = self.try_color(&value.lower_invariant()) {
@@ -1240,7 +1245,7 @@ pub fn is_replaced(dom: &crate::html::Dom, element: ElementId) -> bool {
     if tag == "object" {
         return dom[element].has_attr("data");
     }
-    matches!(tag, "img" | "svg" | "video" | "audio" | "canvas" | "iframe" | "embed" | "progress" | "meter" | "math" | "select")
+    matches!(tag, "img" | "svg" | "video" | "audio" | "canvas" | "iframe" | "embed" | "progress" | "meter" | "select")
 }
 
 /// An input's type, lower case ("" for none); None for another element.

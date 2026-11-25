@@ -260,6 +260,16 @@ pub struct View {
     /// A page compiled in the process that a resize could not restyle in place (it adds or removes boxes): to be
     /// compiled again for the window's size.
     pub recompile_wanted: bool,
+    /// The window of a site shown as an installed app (`open_app`): its display mode, and with a Window Controls
+    /// Overlay the buttons drawn over the page and the title bar regions the host gives the window.
+    pub app_window: Option<crate::app_window::AppWindow>,
+    /// The main document's title as its scripts say it (the JS bridge's `title`), for the window's title.
+    pub document_title: Option<String>,
+    /// The screen the window is on, for the page's `screen`: width, height, then the work area's left, top, width and
+    /// height, in CSS pixels; None: the viewport stands for it.
+    pub screen: Option<[f32; 6]>,
+    /// The host lets the page read the clipboard without the user's gesture (an app the user trusts): said to the bridge.
+    pub clipboard_read_granted: bool,
     /// The node to focus once the page is laid out (the element that had the focus before the page was compiled
     /// again), and whether visibly.
     pub refocus: Option<(usize, bool)>,
@@ -297,6 +307,8 @@ pub struct View {
     pub(crate) reveal_caret: bool,
     pub(crate) field_scroll: HashMap<usize, f32>,
     pub(crate) field_scroll_y: HashMap<usize, f32>,
+    /// The boxes the page's scripts scrolled before it was first laid out (node, x, y): scrolled at the first frame.
+    pub(crate) script_box_scrolls: Vec<(usize, f64, f64)>,
     /// The scroller the current precise gesture is latched to (see `precise_scroll`).
     pub(crate) scroll_latch: Option<crate::input::ScrollLatch>,
     /// Boxes of the page that scroll (overflow auto, scroll; the C# host's 90a02fdd): each one's bars (the window's style,
@@ -451,9 +463,11 @@ impl View {
         let doc = Document::new(fonts, page.nodes.len()).map_err(|e| e.0)?;
         let (bounds, scroll, pointer, serial) = (self.bounds, self.scroll_y, self.states_at, self.page_serial);
         let (site, worlds, nested) = (self.frame_site.take(), self.worlds.take(), self.nested);
+        let (app_window, title, screen) = (self.app_window.take(), self.document_title.take(), self.screen);
         let options = self.options.clone();
         let mut old = std::mem::replace(self, View::new(page, doc, options));
         (self.frame_site, self.worlds, self.nested) = (site, worlds, nested);
+        (self.app_window, self.document_title, self.screen) = (app_window, title, screen);
         // The same clock (its frames, a capture's virtual one), and what ran on the previous page until `adopt` matches it.
         (self.frames, self.motion_epoch, self.motion_virtual_clock, self.motion_clock) =
             (old.frames, old.motion_epoch, old.motion_virtual_clock, old.motion_clock);
@@ -647,6 +661,10 @@ impl View {
             states_width: -1.0,
             states_height: -1.0,
             recompile_wanted: false,
+            app_window: None,
+            document_title: None,
+            screen: None,
+            clipboard_read_granted: false,
             refocus: None,
             page_serial: 0,
             selecting: false,
@@ -672,6 +690,7 @@ impl View {
             reveal_caret: false,
             field_scroll: HashMap::new(),
             field_scroll_y: HashMap::new(),
+            script_box_scrolls: Vec::new(),
             scroll_latch: None,
             box_bars: HashMap::new(),
             scrollports: HashMap::new(),
@@ -1587,6 +1606,16 @@ impl View {
     /// A live page whose last restyle added or took out boxes (a state or a width giving an element other boxes, the C#
     /// host's restyle exact): its new tree shown (`rebase`); if that cannot be done, the page compiled again. Whether it
     /// was.
+    /// The system's theme changed (`site::platform_dark_now`): a page compiled in the process restyled for its
+    /// `prefers-color-scheme` queries, as Edge restyles a page then.
+    pub fn set_color_scheme(&mut self, dark: bool) {
+        if self.page.is_live() {
+            let changes = self.page.set_dark(dark);
+            self.restyled(changes);
+            self.restructured();
+        }
+    }
+
     fn restructured(&mut self) -> bool {
         let Some(change) = self.page.take_tree_change() else { return false };
         if change.was.is_empty() {
@@ -1940,6 +1969,11 @@ impl View {
         }
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y());
         self.scroll_x = self.scroll_x.clamp(0.0, self.max_scroll_x());
+        // The boxes the page's scripts scrolled before it was laid out: scrolled now, said to them at their next frame
+        // (Document::scroll keeps them for take_scrolled).
+        for (n, x, y) in std::mem::take(&mut self.script_box_scrolls) {
+            self.doc.scroll(n, x, y);
+        }
         self.place_sticky();
         self.select_step();
 
@@ -2222,6 +2256,12 @@ impl View {
                     (clip.x, clip.y) = (clip.x - tx, clip.y - ty);
                 }
             }
+        }
+        // An app's window buttons on its Window Controls Overlay, over everything the page drew (not magnified).
+        if let Some(app) = self.app_window.as_ref().filter(|_| !self.nested) {
+            list.push_matrix([1.0, 0.0, 0.0, 1.0, bounds.x, bounds.y]);
+            app.draw(list, bounds.w);
+            list.pop_matrix();
         }
         // The iframes not drawn: loaded as Edge loads them; the fonts their pages draw with reported with the page's.
         if self.iframe_nodes.as_ref().is_none_or(|n| !n.is_empty()) {

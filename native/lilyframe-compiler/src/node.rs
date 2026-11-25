@@ -541,6 +541,9 @@ pub struct Node {
     /// Never the pointer's target (`pointer-events: none`, `visibility: hidden`): hit-testing passes through it to
     /// what is under it (its children may still be targets).
     pub no_pointer: bool,
+    /// `app-region`: `APP_REGION_DRAG` (a press there drags the window), `APP_REGION_NO_DRAG` (it does not, inside a
+    /// drag region), or 0.
+    pub app_region: u8,
     /// A form control the page draws (`appearance: none`): its own border and background, no arrow; it still acts as
     /// the control.
     pub page_look: bool,
@@ -584,6 +587,9 @@ pub struct Node {
     pub background_clip: u8,
     /// A text leaf whose line height is a length: it keeps its pixels while a transition moves its size.
     pub line_height_fixed: bool,
+    /// A MathML box's layout (MathML Core, document ABI 42): its kind and distances in points, which the core lays it
+    /// out by (a `display: math` box, or an `mtable`'s inline table); None for any other node (the C# `MathLayout`).
+    pub math: Option<Box<crate::ui::UiMath>>,
     pub children: Vec<NodeId>,
     pub parent: Option<NodeId>,
 }
@@ -641,6 +647,7 @@ impl Node {
             fixed: false,
             selectable: true,
             no_pointer: false,
+            app_region: 0,
             page_look: false,
             selection_rgba: 0,
             selection_text_rgba: 0,
@@ -659,6 +666,7 @@ impl Node {
             text_overflow: false,
             background_clip: BACKGROUND_CLIP_BORDER_BOX,
             line_height_fixed: false,
+            math: None,
             children: Vec::new(),
             parent: None,
         }
@@ -691,6 +699,11 @@ impl Node {
 }
 
 /// background-clip: border-box (the initial value), padding-box, content-box (the C# `LilyBackgroundClip`).
+/// `app-region: drag` (`Node::app_region`).
+pub const APP_REGION_DRAG: u8 = 1;
+/// `app-region: no-drag`.
+pub const APP_REGION_NO_DRAG: u8 = 2;
+
 pub const BACKGROUND_CLIP_BORDER_BOX: u8 = 0;
 pub const BACKGROUND_CLIP_PADDING_BOX: u8 = 1;
 pub const BACKGROUND_CLIP_CONTENT_BOX: u8 = 2;
