@@ -24,7 +24,7 @@ _Static_assert(sizeof(lfh_engine) == 8 + 7 * sizeof(void *), "engine");
 _Static_assert(offsetof(lfh_site_options, width) == 8 + 2 * sizeof(void *), "site.width");
 _Static_assert(offsetof(lfh_site_options, capabilities_length) == 16 + 4 * sizeof(void *), "site.capabilities_length");
 _Static_assert(sizeof(lfh_site_options) == 24 + 8 * sizeof(void *), "site");
-_Static_assert(sizeof(lfh_view_info) == 24, "view_info");
+_Static_assert(sizeof(lfh_info) == 24, "info");
 _Static_assert(sizeof(lfh_app_info) == 40, "app_info");
 _Static_assert(offsetof(lfh_app_info, controls_right) == 36, "app_info.controls_right");
 _Static_assert(sizeof(lfh_title_region) == 20, "title_region");
