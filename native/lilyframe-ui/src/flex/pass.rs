@@ -792,11 +792,18 @@ impl Workspace {
         Some((lines.frame, shifts))
     }
 
-    /// The rows of columns of a multi-column container with spanners, by its record's children (its layout identity):
-    /// each row's top from the content box's top, its height and how many columns it fills.
-    pub(crate) fn column_rows(&self, children: u32) -> Option<&[[f64; 3]]> {
+    /// The rows of columns of a multi-column container with spanners, by its record's children and their count (its
+    /// layout identity; a container with spanners has children, and two records of an era with children never start
+    /// them at the same place): each row's top from the content box's top, its height and how many columns it fills.
+    pub(crate) fn column_rows(&self, children: u32, child_count: u32) -> Option<&[[f64; 3]]> {
+        if child_count == 0 {
+            return None;
+        }
         let at = self.column_rows.partition_point(|rows| rows.children < children);
-        let rows = self.column_rows.get(at).filter(|rows| rows.children == children)?;
+        let rows = self
+            .column_rows
+            .get(at)
+            .filter(|rows| rows.children == children && rows.child_count == child_count)?;
         self.row_boxes.get(rows.start as usize..(rows.start + rows.count) as usize)
     }
 
@@ -875,6 +882,12 @@ impl Workspace {
             columns_depth: 0,
         }
         .run(root, available);
+        // A failed pass leaves the entries of rows it opened uncompleted: out, so that the list stays in order and
+        // none is taken up (verification of 939d3e4, C2: a batch refused at `DepthLimit` left one open, and every
+        // later container's rows went into it until the era ended).
+        if result.is_err() {
+            self.column_rows.retain(|rows| rows.children != NONE);
+        }
         // Scratch is empty after a successful pass; an error leaves whatever the failed call had pushed.
         self.items.clear();
         self.lines.clear();
@@ -4991,7 +5004,6 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let floats_at_entry = self.ws.exclusions.len();
         let lines_at_entry = self.ws.float_lines.len();
         let sets_at_entry = self.ws.line_sets.len();
-        let rows_at_entry = self.ws.column_rows.len();
         self.floats = space;
         let content_left = style.border.left + padding.left;
         // Margin collapsing (CSS 2.1 §8.3.1). A block box in its parent's formatting context shares its top margin
@@ -5490,12 +5502,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // Margins that collapsed through every child into this box's top margin are not counted again below; a
         // block-end margin-trim drops the last child's bottom margin and all that collapses with it.
         let mut columns_filled = 0u16;
+        let mut rows_entry: Option<usize> = None;
         if let Some(columns) = columns {
             let multicol = self.multicol_of(node).unwrap_or_default();
             let content_top = style.border.top + padding.top;
             let maximum = dimension(style.max_height, cb_height, extra_height, &style)
                 .map(|maximum| (maximum - extra_height - gutter_height).max(0.0));
-            let (columns_height, filled) = self.share_columns(
+            let (columns_height, filled, entry) = self.share_columns(
                 node,
                 &style,
                 multicol,
@@ -5508,6 +5521,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             committed = content_top + columns_height;
             active = MarginSet::ZERO;
             columns_filled = filled;
+            rows_entry = entry;
         }
         let trailing = if (collapsing_first && own_top) || trim_end {
             MarginSet::ZERO
@@ -5693,10 +5707,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 set.children = children;
             }
         }
-        for rows in &mut self.ws.column_rows[rows_at_entry..] {
-            if rows.children == NONE {
-                rows.children = children;
-            }
+        // Its own entry of rows (`multicol::share_columns`), completed and moved to the end of the list: its children
+        // start past every completed entry's (they were taken last), and the entries after it, of boxes laid out in it
+        // since, were completed before it (verification of 939d3e4, C2).
+        if let Some(index) = rows_entry {
+            let child_count = self.ws.records[record as usize].child_count;
+            let rows = &mut self.ws.column_rows[index];
+            (rows.children, rows.child_count) = (children, child_count);
+            self.ws.column_rows[index..].rotate_left(1);
         }
         self.columns_depth -= u32::from(columns.is_some());
         self.set_last_baseline(record, last_baseline)?;

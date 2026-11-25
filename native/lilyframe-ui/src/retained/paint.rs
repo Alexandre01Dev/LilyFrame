@@ -802,7 +802,7 @@ impl UiDocument {
             .node
             .and_then(|node| node.layout)
             .filter(|identity| identity.era == self.engine.era())
-            .and_then(|identity| self.engine.column_rows(identity.children));
+            .and_then(|identity| self.engine.column_rows(identity.children, identity.child_count));
         let whole = [[0.0, content.height, f64::from(used)]];
         for &[top, height, filled] in rows.unwrap_or(&whole) {
             // Within the list's budget (`Counting::rules`): past it, a container draws its first rules only.

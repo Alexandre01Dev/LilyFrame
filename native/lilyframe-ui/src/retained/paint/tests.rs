@@ -13312,3 +13312,218 @@ fn saturated_lengths_lay_out_instead_of_refusing_the_batch() {
     assert!(rects.iter().all(|rect| [rect.0, rect.1, rect.2, rect.3].iter().all(|value| value.is_finite())));
     assert_eq!(rects[4].2, crate::flex::LAYOUT_UNIT_MAX);
 }
+
+/// The column rules the display list draws for `node`: (x, y, width, height).
+fn rules_of(document: &UiDocument, node: NodeId) -> Vec<(f64, f64, f64, f64)> {
+    document
+        .display_list()
+        .commands
+        .iter()
+        .filter_map(|command| match *command {
+            PaintCommand::ColumnRule { node: of, rect, .. } if of == node => Some((rect.x, rect.y, rect.width, rect.height)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A container 300 wide of `count` columns 12 apart with rules 2 wide, its height automatic.
+fn ruled_columns(count: u32) -> Style {
+    use crate::flex::Multicol;
+    let mut container = static_block(300.0, 0.0);
+    container.layout.height = Length::Auto;
+    container.layout.column_gap = Length::Points(12.0);
+    container.multicol =
+        Some(Multicol { count, rule_width: 2.0, rule_rgba: 0xff00_00ff, rule_style: crate::flex::column_rule::SOLID, ..Multicol::default() });
+    container
+}
+
+/// A block `height` high, auto wide, in flow; a spanner (`column-span: all`) when `span` with margins of 10.
+fn flow_block(height: f64, span: bool) -> Style {
+    use crate::flex::{Multicol, multicol_flags};
+    let mut block = static_block(0.0, height);
+    block.layout.width = Length::Auto;
+    if span {
+        (block.layout.margin.top, block.layout.margin.bottom) = (Length::Points(10.0), Length::Points(10.0));
+        block.multicol = Some(Multicol { flags: multicol_flags::SPAN_ALL, ..Multicol::default() });
+    }
+    block
+}
+
+/// The probed rows (six blocks 20 high, a spanner 30 high with margins of 10, three blocks, in three columns: rows 40
+/// and 20 high at 0 and 90): their rules.
+const PROBED_RULES: [(f64, f64, f64, f64); 4] =
+    [(97.0, 0.0, 2.0, 40.0), (201.0, 0.0, 2.0, 40.0), (97.0, 90.0, 2.0, 20.0), (201.0, 90.0, 2.0, 20.0)];
+
+/// The probed container's operations under `parent` (operation indices from `at`): six blocks, a spanner, three blocks.
+fn probed_rows(parent: usize) -> Vec<Mutation> {
+    let mut operations = Vec::new();
+    for index in 0..10 {
+        operations.push(insert(Some(parent), flow_block(if index == 6 { 30.0 } else { 20.0 }, index == 6)));
+    }
+    operations
+}
+
+/// The verification of 939d3e4: a container's rows are its own. C1: an empty multi-column container last in a
+/// container with spanners took its record's children for its own (an empty record's), and drew the other's rules;
+/// after a refused batch, an empty root drew the rows of the refused layout. C2: an absolute container with spanners in
+/// a container with spanners put its rows into the other's entry, still open; a batch refused at `DepthLimit` left an
+/// entry open that every later container's rows went into. Each case draws its own rules only.
+#[test]
+fn column_rows_are_their_own_container_s_only() {
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    // An empty container with rules, last in one with spanners: no rule of its own.
+    let (mut page, _) = document();
+    let mut operations = vec![insert(None, root), insert(Some(0), ruled_columns(3))];
+    operations.extend(probed_rows(1));
+    operations.push(insert(Some(1), ruled_columns(2)));
+    let ids = apply(&mut page, &operations, "");
+    assert_eq!(rules_of(&page, ids[1]), PROBED_RULES, "with an empty container last");
+    assert!(rules_of(&page, ids[12]).is_empty(), "the empty container");
+    // An absolute container with spanners in one with spanners: two blocks, a spanner, two blocks, in two columns.
+    let (mut page, _) = document();
+    let mut outer = ruled_columns(3);
+    outer.layout.position = crate::flex::Position::Relative;
+    let mut operations = vec![insert(None, root), insert(Some(0), outer)];
+    operations.extend(probed_rows(1));
+    let mut absolute = ruled_columns(2);
+    absolute.layout.position = crate::flex::Position::Absolute;
+    let at = operations.len();
+    operations.push(insert(Some(1), absolute));
+    for index in 0..5 {
+        operations.push(insert(Some(at), flow_block(20.0, index == 2)));
+    }
+    let ids = apply(&mut page, &operations, "");
+    assert_eq!(rules_of(&page, ids[1]), PROBED_RULES, "the outer container");
+    let inner = rules_of(&page, ids[at]);
+    assert_eq!(inner.len(), 2, "{inner:?}");
+    assert!(inner.iter().all(|rule| rule.3 == 20.0), "{inner:?}");
+    // An empty root container with rules, then a refused batch that fills it with rows: no rule before or after.
+    let (mut page, _) = document();
+    let ids = apply(&mut page, &[insert(None, ruled_columns(3))], "");
+    let mut operations = probed_rows(0)
+        .into_iter()
+        .map(|operation| match operation {
+            Mutation::Insert { style, .. } => {
+                Mutation::Insert { parent: Some(NodeRef::Existing(ids[0])), before: None, style }
+            }
+            other => other,
+        })
+        .collect::<Vec<_>>();
+    let mut far = flow_block(20.0, false);
+    far.layout.position = crate::flex::Position::Relative;
+    far.layout.inset.left = Length::Points(2e9);
+    operations.push(Mutation::Insert { parent: Some(NodeRef::Existing(ids[0])), before: None, style: far });
+    let revision = page.document_revision();
+    assert!(page.apply_batch_text(revision, &operations, "", Some(&mut Host)).is_err());
+    assert!(rules_of(&page, ids[0]).is_empty(), "after a refused batch");
+    // A batch refused at `DepthLimit` (an absolute chain too deep in the container), then the container laid out again,
+    // and another container with spanners: each draws its rows' rules.
+    let (mut page, _) = document();
+    let mut outer = ruled_columns(3);
+    outer.layout.position = crate::flex::Position::Relative;
+    let mut operations = vec![insert(None, root), insert(Some(0), outer)];
+    operations.extend(probed_rows(1));
+    let ids = apply(&mut page, &operations, "");
+    assert_eq!(rules_of(&page, ids[1]), PROBED_RULES);
+    let mut deep = vec![Mutation::Insert {
+        parent: Some(NodeRef::Existing(ids[1])),
+        before: None,
+        style: {
+            let mut first = sized(10.0, 10.0);
+            first.layout.position = crate::flex::Position::Absolute;
+            first
+        },
+    }];
+    for level in 0..200 {
+        deep.push(insert(Some(level), sized(10.0, 10.0)));
+    }
+    let revision = page.document_revision();
+    assert!(page.apply_batch_text(revision, &deep, "", Some(&mut Host)).is_err());
+    let mut wider = ruled_columns(3);
+    wider.layout.position = crate::flex::Position::Relative;
+    apply(&mut page, &[patch(ids[1], fields::WIDTH, wider)], "");
+    assert_eq!(rules_of(&page, ids[1]), PROBED_RULES, "after a refused batch");
+    let mut operations = vec![Mutation::Insert { parent: Some(NodeRef::Existing(ids[0])), before: None, style: ruled_columns(3) }];
+    operations.extend(probed_rows(0));
+    let more = apply(&mut page, &operations, "");
+    let rules: Vec<_> = rules_of(&page, more[0]).iter().map(|rule| (rule.0, rule.3)).collect();
+    assert_eq!(rules, [(97.0, 40.0), (201.0, 40.0), (97.0, 20.0), (201.0, 20.0)], "another container");
+}
+
+/// The verification of 939d3e4, C3: a relative spanner moves alone (CSS 2.1 §9.4.3, as Edge does): `top: 1000px` left
+/// the spanner where the rows put it and moved the next row 1 000 px up; `top: -1e6` made it 333 353 px high. The
+/// probed rows, the spanner offset by 1 000 and by -1e6: the container 110 high, the next row at 90 all the same.
+#[test]
+fn a_relative_spanner_moves_alone() {
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    for offset in [0.0, 1000.0, -1e6] {
+        let (mut page, _) = document();
+        let mut operations = vec![insert(None, root), insert(Some(0), ruled_columns(3))];
+        operations.extend(probed_rows(1));
+        if let Mutation::Insert { style, .. } = &mut operations[8] {
+            style.layout.position = crate::flex::Position::Relative;
+            style.layout.inset.top = Length::Points(offset);
+        }
+        let ids = apply(&mut page, &operations, "");
+        let rects = rects_of(&page, &ids);
+        assert_eq!((rects[1].3, rects[8].1, rects[9].1), (110.0, 50.0 + offset, 90.0), "{offset}");
+        assert_eq!(rules_of(&page, ids[1]), PROBED_RULES, "{offset}");
+    }
+}
+
+/// The verification of 939d3e4, C4: only a container's in-flow block children span its columns. A spanner floated,
+/// absolute, not displayed, or a grandchild (an inline-block makes the content inline: one column), among six blocks 20 high in three columns: one row 40
+/// high, its two rules as tall; the spanner where it would be without the flag. Then a container that `column-fill:
+/// auto` makes 50 high, a spanner 40 high (with its margins, past the height): the last row 0 high, no rule taller
+/// than its row or negative.
+#[test]
+fn spanners_are_in_flow_block_children_only() {
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    for case in ["float", "absolute", "none", "grandchild"] {
+        let (mut page, _) = document();
+        let mut operations = vec![insert(None, root), insert(Some(0), ruled_columns(3))];
+        for _ in 0..6 {
+            operations.push(insert(Some(1), flow_block(20.0, false)));
+        }
+        let mut spanner = flow_block(30.0, true);
+        match case {
+            "float" => spanner.layout.float = crate::flex::Float::Left,
+            "absolute" => spanner.layout.position = crate::flex::Position::Absolute,
+            "inline-block" => (spanner.layout.display, spanner.layout.inline) = (Display::FlowRoot, true),
+            "none" => spanner.layout.display = Display::None,
+            _ => {}
+        }
+        if case == "grandchild" {
+            operations.push(insert(Some(2), spanner));
+        } else {
+            operations.push(insert(Some(1), spanner));
+        }
+        let ids = apply(&mut page, &operations, "");
+        let rules = rules_of(&page, ids[1]);
+        let height = rects_of(&page, &ids)[1].3;
+        assert!(!rules.is_empty() && rules.iter().all(|rule| rule.1 == 0.0 && rule.3 == height), "{case}: {rules:?}");
+        assert!(rects_of(&page, &ids)[8].2 < 300.0, "{case}");
+    }
+    // `column-fill: auto` past its height.
+    let (mut page, _) = document();
+    let mut auto = ruled_columns(3);
+    auto.layout.height = Length::Points(50.0);
+    if let Some(multicol) = auto.multicol.as_mut() {
+        multicol.flags = crate::flex::multicol_flags::FILL_AUTO;
+    }
+    let operations = [
+        insert(None, root),
+        insert(Some(0), auto),
+        insert(Some(1), flow_block(20.0, false)),
+        insert(Some(1), flow_block(20.0, false)),
+        insert(Some(1), flow_block(40.0, true)),
+        insert(Some(1), flow_block(20.0, false)),
+        insert(Some(1), flow_block(20.0, false)),
+    ];
+    let ids = apply(&mut page, &operations, "");
+    let rules = rules_of(&page, ids[1]);
+    assert!(!rules.is_empty() && rules.iter().all(|rule| rule.3 >= 0.0 && rule.3.is_finite()), "{rules:?}");
+}
