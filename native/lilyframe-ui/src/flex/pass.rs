@@ -5366,20 +5366,38 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let mut band = 0.0;
             // Each try lays the box out with the lines the clamp had left before it.
             let clamp_before = self.clamp;
+            // Each try resolves the automatic margins in its own room.
+            let given_margin = child_margin;
             loop {
                 tries += 1;
                 self.clamp = clamp_before;
+                child_margin = given_margin;
                 let mut fill_width = fill;
                 let mut room = inner_width;
+                // The room the floats leave at this try (context coordinates), and whether one narrows it.
+                let mut opportunity = (left_edge, right_edge, false);
                 if avoids {
+                    // Chromium 158 `block_layout_algorithm.cc`, `LayoutNewFormattingContext`: where no float narrows
+                    // the room, the margins are the box's own, negative ones too; where one does, on either side,
+                    // the border box stays in the room and after its own positive margins, and an automatic width
+                    // is the room plus the margins (not below 0) less the margins (WPT CSS2
+                    // `floats-wrap-bfc-with-margin-006`: 25 of room and a -50 margin make 50, which does not fit).
                     let (from, to, _) =
                         self.opening(space.y + attempt, band, left_edge, right_edge);
-                    let (start, end, _) =
-                        avoiding_span(from, to, (left_edge, right_edge), child_margin);
+                    let beside = from > left_edge + 1e-9 || to < right_edge - 1e-9;
+                    let (start, end) = if beside {
+                        (
+                            from.max(left_edge + child_margin.left.max(0.0)),
+                            to.min(right_edge - child_margin.right.max(0.0)),
+                        )
+                    } else {
+                        (left_edge + child_margin.left, right_edge - child_margin.right)
+                    };
+                    opportunity = (from, to, beside);
                     shift = start - (left_edge + child_margin.left);
-                    room = (end - start).max(0.0) + child_margin.horizontal();
+                    room = ((end - start).max(0.0) + child_margin.horizontal()).max(0.0);
                     if fill.is_some() {
-                        fill_width = Some((end - start).max(0.0));
+                        fill_width = Some((room - child_margin.horizontal()).max(0.0));
                     }
                 }
                 if shares {
@@ -5467,29 +5485,36 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     child_top = floor;
                     offset = child_top - committed;
                 }
-                if avoids && tries <= self.exclusions().len() + 1 {
+                if avoids && tries <= 2 * self.exclusions().len() + 2 {
+                    // Chromium 158 `block_layout_algorithm.cc`, `LayoutNewFormattingContext` goes through the
+                    // layout opportunities (`exclusion_space.cc`, `AllLayoutOpportunities`) from the top: at one
+                    // height the widest first, then the narrower ones that go further down, and only then the ones
+                    // lower. A box taller than its opportunity takes the next (as Edge 158 lays out WPT CSS2
+                    // `floats-bfc-003`, `floats-wrap-top-below-bfc-001l`): laid out again in the room the floats
+                    // leave over its whole height.
                     let (from, to, next) =
                         self.opening(space.y + child_top, laid_out.height, left_edge, right_edge);
-                    // It fits when its border box does (WPT CSS2 `new-fc-beside-float-with-margin`: a right margin
-                    // past the containing block's edge leaves it beside the float).
-                    let (start, end, fit_end) =
-                        avoiding_span(from, to, (left_edge, right_edge), child_margin);
+                    if band < laid_out.height
+                        && (from > opportunity.0 + 1e-9 || to < opportunity.1 - 1e-9)
+                    {
+                        band = laid_out.height;
+                        continue;
+                    }
+                    // It must not reach into a float on a side one is on, nor be wider than the opportunity when
+                    // one narrows it (WPT CSS2 `new-fc-beside-float-with-margin`: a right margin past the
+                    // containing block's edge leaves it beside the float): else it goes down to where the room
+                    // changes.
+                    let (from, to, beside) = opportunity;
+                    let x = left_edge + child_margin.left + justified + shift;
+                    let outside = (from > left_edge + 1e-9 && x < from - 1e-9)
+                        || (to < right_edge - 1e-9 && x + laid_out.width > to + 1e-9)
+                        || (beside && laid_out.width > to - from + 1e-9);
                     if let Some(next) = next
-                        && start + laid_out.width > fit_end + 1e-9
+                        && outside
                         && next > space.y + child_top
                     {
                         attempt = next - space.y;
                         band = 0.0;
-                        continue;
-                    }
-                    // Beside the floats over its whole height, which may leave it less room than its top's band (as
-                    // Edge 158 lays out WPT CSS2 `floats-wrap-top-below-bfc-001l`): laid out again in that room.
-                    let used = left_edge + child_margin.left + shift;
-                    if band < laid_out.height
-                        && (start > used + 1e-9
-                            || (fill.is_some() && used + laid_out.width > end + 1e-9))
-                    {
-                        band = laid_out.height;
                         continue;
                     }
                 }
@@ -6583,27 +6608,6 @@ fn static_position(
     } else {
         start
     }
-}
-
-/// Where the border box of a box that avoids floats goes in the opening `from` to `to` they leave in the containing
-/// block's `edges`: its start, the end of an automatic width, and the end it must not pass (CSS 2.1 §9.5, as Edge 158
-/// lays out WPT CSS2 `float-avoids-float-with-margin-012`, `zero-width-floats`, `floats-wrap-bfc-with-margin-009` and
-/// css-flexbox `flexbox_fbfc2`). On a side where a float reaches into the containing block, the border box stays off
-/// it, a positive margin overlapping it (it starts after its own margin when that is further than the float's edge);
-/// on a side where none does, the margin is the box's own, a negative one too.
-fn avoiding_span(from: f64, to: f64, (left, right): (f64, f64), margins: Edges) -> (f64, f64, f64) {
-    const EPSILON: f64 = 1e-9;
-    let start = if from > left + EPSILON {
-        from.max(left + margins.left)
-    } else {
-        left + margins.left
-    };
-    let (end, fit_end) = if to < right - EPSILON {
-        (to.min(right - margins.right), to)
-    } else {
-        (right - margins.right, right - margins.right.min(0.0))
-    };
-    (start, end, fit_end)
 }
 
 /// Whether an absolute box's static position in `horizontal` (or the block axis) is centered in its static position

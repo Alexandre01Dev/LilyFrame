@@ -6387,6 +6387,74 @@ fn a_float_with_a_negative_margin_box_is_placed_with_it() {
     assert_eq!(rects[2], (170.0, 0.0, 30.0, 100.0));
 }
 
+/// A box that avoids floats takes the layout opportunities in Chromium 158's order and with its rules for margins
+/// (`block_layout_algorithm.cc`, `LayoutNewFormattingContext`), as Edge 158 lays out WPT CSS2 `new-fc-relayout`,
+/// `floats-wrap-bfc-with-margin-006.tentative`, `zero-width-floats-positioning.tentative` and
+/// `floats-wrap-top-below-bfc-001r`:
+/// - beside a 50 × 50 right float with a 75 × 50 one under it in 100, a flow root 60 high does not go below the
+///   first float: it stays at the top, 25 wide (the narrower opportunity at the same height comes before a lower one);
+/// - a flow root with a -50 left margin beside a 25 wide right float in a 50 wide block (50 in) has 25 of room and
+///   would be 50 wide: it goes below the float, where its margin is its own (100 wide from 0);
+/// - a float of no width narrows nothing: the root with the -50 margin stays at the top, but the right float lower
+///   down narrows its opportunity, so its negative margin no longer widens it (100 wide from 0);
+/// - an automatic left margin is resolved in the opportunity the box ends in: 200 wide in 400 beside right floats of
+///   50 then 100, the second root ends at 300.
+#[test]
+fn a_box_that_avoids_floats_takes_the_opportunities_in_chromium_s_order() {
+    use crate::flex::{Clear, Float};
+    let float = |side: Float, clear: Clear, width: f64, height: f64| {
+        let mut style = float_block(Some(width), Some(height), [0.0; 4]);
+        style.layout.float = side;
+        style.layout.clear = clear;
+        style
+    };
+    let root = |width: Option<f64>, height: f64, left: Length| {
+        let mut style = float_block(width, Some(height), [0.0; 4]);
+        style.layout.display = Display::FlowRoot;
+        style.layout.margin.left = left;
+        style
+    };
+    let (left, right) = (Float::Left, Float::Right);
+    let rects = float_tree(&[
+        (0, float_block(Some(100.0), None, [0.0; 4])),
+        (1, float(right, Clear::None, 50.0, 50.0)),
+        (1, float(right, Clear::None, 75.0, 50.0)),
+        (1, root(None, 60.0, Length::Points(0.0))),
+    ]);
+    assert_eq!((rects[3], rects[4]), ((25.0, 50.0, 75.0, 50.0), (0.0, 0.0, 25.0, 60.0)));
+    let rects = float_tree(&[
+        (0, float_block(Some(50.0), None, [0.0, 0.0, 0.0, 50.0])),
+        (1, float(right, Clear::Right, 25.0, 50.0)),
+        (1, root(None, 50.0, Length::Points(-50.0))),
+        (1, float(right, Clear::Right, 25.0, 50.0)),
+        (1, root(Some(75.0), 50.0, Length::Points(-50.0))),
+    ]);
+    assert_eq!(
+        &rects[2..],
+        &[
+            (75.0, 0.0, 25.0, 50.0),
+            (0.0, 50.0, 100.0, 50.0),
+            (75.0, 100.0, 25.0, 50.0),
+            (0.0, 150.0, 75.0, 50.0),
+        ]
+    );
+    let rects = float_tree(&[
+        (0, float_block(Some(125.0), None, [0.0; 4])),
+        (1, float(left, Clear::None, 0.0, 50.0)),
+        (1, float(right, Clear::Left, 25.0, 50.0)),
+        (1, root(None, 100.0, Length::Points(-50.0))),
+    ]);
+    assert_eq!((rects[3], rects[4]), ((100.0, 50.0, 25.0, 50.0), (0.0, 0.0, 100.0, 100.0)));
+    let rects = float_tree(&[
+        (0, float_block(Some(400.0), None, [0.0; 4])),
+        (1, float(right, Clear::Right, 50.0, 75.0)),
+        (1, float(right, Clear::Right, 100.0, 75.0)),
+        (1, root(Some(200.0), 50.0, Length::Auto)),
+        (1, root(Some(200.0), 50.0, Length::Auto)),
+    ]);
+    assert_eq!((rects[4], rects[5]), ((150.0, 0.0, 200.0, 50.0), (100.0, 50.0, 200.0, 50.0)));
+}
+
 /// `clear` applies to block-level boxes only (CSS 2.1 §9.5.2): a table caption no table holds, laid out among a
 /// block's children, stays beside the float before it whatever its `clear` (Edge 158, WPT CSS2
 /// `clear-applies-to-015`: 96 × 96 beside a 320 wide left float).
