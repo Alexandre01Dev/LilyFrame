@@ -231,8 +231,9 @@ impl Compilation {
             }
         }
         // What a rule can reach from them: themselves, their subtrees (descendant and child combinators, inheritance,
-        // :nth-child and the like for children), their next siblings' (+ and ~). :has() never matches here. (An element
-        // whose children alone changed reaches less: `reach_of_children`, below.)
+        // :nth-child and the like for children), their next siblings' (+ and ~); and the elements above or before them
+        // whose :has() looks at them (`has_reach`, below). (An element whose children alone changed reaches less:
+        // `reach_of_children`.)
         let mut region: HashSet<ElementId> = HashSet::new();
         let tracing = std::env::var_os("LF_TRACE_REGION").is_some();
         let describe = |c: &Compilation, e: ElementId| format!("<{}{}>", c.dom[e].tag, c.dom[e].attr("class").map(|k| format!(" class={k:?}")).unwrap_or_default());
@@ -297,6 +298,7 @@ impl Compilation {
                 eprintln!("trace: region: tops {after_tops}, children changed {}, attributes and rules {}", after_parents - after_tops, region.len() - after_parents);
             }
         }
+        self.has_reach(changes, &mut region);
         self.elements_by_id = None;
         for &e in &region {
             self.state_rules.remove(&e);
@@ -304,6 +306,10 @@ impl Compilation {
             self.cascade.forget(e);
         }
         let restyled: HashSet<ElementId> = region.into_iter().filter(|e| self.node_of.contains_key(e)).collect();
+        // (Built again, they say again what their :has() looks at.)
+        for e in &restyled {
+            self.has_asked.remove(e);
+        }
         let verify = std::env::var_os("LF_VERIFY_RESTYLE").is_some();
         if restyled.is_empty() && !verify {
             return Ok(Restructured::default());
@@ -326,6 +332,68 @@ impl Compilation {
             self.verify_restyle(&restyled)?;
         }
         Ok(r)
+    }
+
+    /// The elements whose `:has()` looks at what changed, added to the region built again (the audit of 2026-11-25,
+    /// N-5: they kept their style, `.secret:has(~ .flag) { display: none }` stayed shown when a script added `.flag`):
+    /// those `:has()` was asked of when they were last built (`has_asked`) that are above a change, for what they ask
+    /// of what is under them, or before it or before an element above it, for what they ask of their later siblings.
+    /// Asked from its rule's subject, the element alone (what inherits from it follows, `Compilation::kept`);
+    /// from another compound, what that rule can reach from it too: what is under it, and its next siblings'. One that
+    /// is not drawn (its `:has()` took it out) is built from its nearest element that is.
+    fn has_reach(&self, changes: &DomChanges, region: &mut HashSet<ElementId>) {
+        use crate::selector::{HAS_AFTER, HAS_BELOW, HAS_WIDE};
+        if self.has_asked.is_empty() {
+            return;
+        }
+        // Where the changes are: each changed element and what is above it.
+        let mut chain: HashSet<ElementId> = HashSet::new();
+        for &e in changes.parents.iter().chain(&changes.attributes) {
+            let mut at = Some(e);
+            while let Some(x) = at {
+                if x >= self.dom.nodes.len() || !chain.insert(x) {
+                    break;
+                }
+                at = self.dom[x].parent;
+            }
+        }
+        // For each parent the changes are under: the place of the last of its children a change is at or under (the
+        // children before it look at it through `+` and `~`); all of them when its own children changed.
+        let mut last_changed: HashMap<ElementId, usize> = HashMap::new();
+        for &q in &chain {
+            let children = &self.dom[q].children;
+            if changes.parents.contains(&q) {
+                last_changed.insert(q, children.len());
+            } else if let Some(i) = children.iter().rposition(|c| chain.contains(c)) {
+                last_changed.insert(q, i);
+            }
+        }
+        let mut found: Vec<(ElementId, bool)> = Vec::new();
+        for (&a, &how) in &self.has_asked {
+            if a >= self.dom.nodes.len() || !self.in_document(a) {
+                continue;
+            }
+            let below = how & HAS_BELOW != 0 && chain.contains(&a);
+            let after = how & HAS_AFTER != 0
+                && self.dom[a].parent.is_some_and(|q| {
+                    last_changed.get(&q).is_some_and(|&last| self.dom[q].children[..last.min(self.dom[q].children.len())].contains(&a))
+                });
+            if below || after {
+                found.push((a, how & HAS_WIDE != 0));
+            }
+        }
+        for (a, wide) in found {
+            let drawn = self.node_of.contains_key(&a);
+            let Some(top) = self.with_node(a) else { continue };
+            if drawn && !wide {
+                region.insert(a);
+                continue;
+            }
+            region.extend(self.dom.descendants_and_self(top));
+            for sibling in self.dom.next_elements(top) {
+                region.extend(self.dom.descendants_and_self(sibling));
+            }
+        }
     }
 
     /// What a change of a drawn element's children (some inserted, removed, or moved in or out) restyles: the element
@@ -710,16 +778,30 @@ impl Compilation {
     }
 }
 
+/// What `CompiledPage::restructure` says of a refused page (`CompiledPage::refused` gives the reason).
+pub const REFUSED: &str = "the page is refused: its selectors' matching went past its budget";
+
 impl CompiledPage {
     /// Compiles the changes scripts made to the page's DOM (`self.dom`, changed already) into its tree, in place: the
     /// nodes whose content changed, and each old node's new id when the tree was compacted. Err (why) when it cannot
     /// (no compilation kept, the root element replaced, the viewport's overflow or background changed…): the page must
-    /// then be compiled again, and its tree may be half changed.
+    /// then be compiled again, and its tree may be half changed. A pass of the matching's budget, as a restyle is (the
+    /// audit of 2026-11-25, N-1: it was not, and the thread's count went on): past it, or once the page is refused, Err
+    /// (`REFUSED`), and `refused` says why.
     pub fn restructure(&mut self, changes: &DomChanges) -> Result<Restructured, &'static str> {
         let c = self.compilation.as_mut().ok_or("no compilation kept (a page without states)")?;
+        if c.refused().is_some() {
+            return Err(REFUSED);
+        }
         std::mem::swap(&mut c.dom, &mut self.dom);
         std::mem::swap(&mut c.tree, &mut self.tree);
-        let out = c.restructure(changes);
+        let pass = c.match_pass("DOM changes");
+        let mut out = c.restructure(changes);
+        c.note_has_asked(&pass);
+        if pass.refused().is_some() {
+            out = Err(REFUSED);
+        }
+        drop(pass);
         std::mem::swap(&mut c.dom, &mut self.dom);
         std::mem::swap(&mut c.tree, &mut self.tree);
         if let Ok(r) = &out

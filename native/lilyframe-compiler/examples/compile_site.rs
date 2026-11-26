@@ -14,7 +14,7 @@
 
 use lilyframe_compiler::record::{node_section, prop};
 use lilyframe_compiler::site::{compile_site, desktop_options, viewport_root};
-use lilyframe_compiler::states::{state_sections, StateSections};
+use lilyframe_compiler::states::{state_sections, state_sections_offline, StateSections};
 use lilyframe_compiler::ui::STYLE_FIELDS;
 use std::time::Instant;
 
@@ -134,6 +134,8 @@ fn main() {
     let mut show = 12usize;
     let mut resize = None;
     let mut with_states = true;
+    // --state-budget <steps>|unlimited: more matching for the state sections than a host gives (this tool is offline).
+    let mut state_budget: Option<Option<u64>> = None;
     let mut like_csharp = false;
     let mut restructure = false;
     let mut i = 0;
@@ -161,6 +163,13 @@ fn main() {
                 i += 1;
             }
             "--no-states" => with_states = false,
+            "--state-budget" => {
+                state_budget = Some(match args[i + 1].as_str() {
+                    "unlimited" => None,
+                    steps => Some(steps.replace('_', "").parse().expect("--state-budget <steps>|unlimited")),
+                });
+                i += 1;
+            }
             "--like-csharp" => like_csharp = true,
             "--restructure" => restructure = true,
             "--resize" => {
@@ -200,7 +209,17 @@ fn main() {
     let breaks = compiled.media_breaks(height, 200.0, 3840.0);
     println!("media breaks: {} in {:.1} ms", breaks.len(), clock.elapsed().as_secs_f64() * 1000.0);
     let clock = Instant::now();
-    let states = if with_states { state_sections(&mut compiled, root, width, height) } else { StateSections::default() };
+    let states = match (with_states, state_budget) {
+        (false, _) => StateSections::default(),
+        (true, None) => state_sections(&mut compiled, root, width, height),
+        (true, Some(budget)) => {
+            println!("states: --state-budget {}", budget.map_or("unlimited".to_string(), |b| b.to_string()));
+            state_sections_offline(&mut compiled, root, width, height, budget)
+        }
+    };
+    if let Some(why) = &states.refusal {
+        println!("states: refused: {why}");
+    }
     let states_time = clock.elapsed();
     println!(
         "states: {} deltas, {} media ranges in {:.1} ms ({} unapplied)",

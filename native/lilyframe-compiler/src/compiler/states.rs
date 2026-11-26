@@ -295,7 +295,6 @@ impl Compilation {
         let ordered = self.document_order(&restyled);
         self.pass = Some(RestylePass { restyled, ..Default::default() });
         self.start_math_pass(!self.restructures);
-        crate::selector::start_has_budget(&mut self.has_window);
         // The nodes built for the pass go after the page's, and are dropped once it is patched.
         let arena = self.tree.nodes.len();
         let mut count = 0;
@@ -333,7 +332,6 @@ impl Compilation {
             self.tree.nodes.truncate(arena);
         }
         self.settle_math_budget(true);
-        crate::selector::end_has_budget(&mut self.has_window);
         count
     }
 
@@ -979,11 +977,19 @@ impl CompiledPage {
         self.compilation.is_some()
     }
 
-    fn with_compilation<T>(&mut self, f: impl FnOnce(&mut Compilation) -> T) -> Option<T> {
+    /// `f` on the page's compilation, in a pass of the matching's budget (`kind` naming it); None without one, or when
+    /// the page is refused (`refused`: it restyles no more).
+    fn with_compilation<T>(&mut self, kind: &'static str, f: impl FnOnce(&mut Compilation) -> T) -> Option<T> {
         let c = self.compilation.as_mut()?;
+        if c.refused().is_some() {
+            return None;
+        }
         std::mem::swap(&mut c.dom, &mut self.dom);
         std::mem::swap(&mut c.tree, &mut self.tree);
+        let pass = c.match_pass(kind);
         let out = f(c);
+        c.note_has_asked(&pass);
+        drop(pass);
         std::mem::swap(&mut c.dom, &mut self.dom);
         std::mem::swap(&mut c.tree, &mut self.tree);
         Some(out)
@@ -994,7 +1000,7 @@ impl CompiledPage {
     /// which.
     pub fn apply_states(&mut self, hovered: Option<NodeId>, active: Option<NodeId>, focused: Option<NodeId>, focus_visible: bool) -> (usize, HashSet<NodeId>) {
         let mut patched = HashSet::new();
-        let count = self.with_compilation(|c| c.apply_states(hovered, active, focused, focus_visible, &mut patched)).unwrap_or(0);
+        let count = self.with_compilation("states", |c| c.apply_states(hovered, active, focused, focus_visible, &mut patched)).unwrap_or(0);
         (count, patched)
     }
 
@@ -1023,32 +1029,54 @@ impl CompiledPage {
         Some((r.count, r.patched))
     }
 
-    /// The page's current second of `:has()` work as if `used` steps were spent in it already (the tests of
-    /// `selector::MAX_HAS_STEPS_PER_SECOND`).
+    /// The page's current second of matching as if `used` steps were spent in it already (the tests of
+    /// `selector::MAX_MATCH_STEPS_PER_SECOND`).
     #[doc(hidden)]
-    pub fn spend_has_second(&mut self, used: u32) {
+    pub fn spend_match_second(&mut self, used: u64) {
         if let Some(c) = self.compilation.as_mut() {
-            c.has_window = crate::selector::HasWindow { since: Some(std::time::Instant::now()), used };
+            let mut w = c.match_window.borrow_mut();
+            (w.since, w.used) = (Some(std::time::Instant::now()), used);
         }
+    }
+
+    /// The page's passes from here are the compiler's own (a bundle's state sections: one for each state, each width),
+    /// not its scripts' nor its user's: counted together, `budget` steps in all, not by the second. The budget is set
+    /// each time (what a caller put in the window before does not stand); the count begins when the passes begin to be
+    /// counted together.
+    pub(crate) fn count_passes_together(&mut self, budget: u64) {
+        if let Some(c) = self.compilation.as_mut() {
+            let mut w = c.match_window.borrow_mut();
+            if w.together.is_none() {
+                (w.since, w.used) = (None, 0);
+            }
+            w.together = Some(budget);
+        }
+    }
+
+    /// Why the page is refused after it was compiled: a restyle of it, or a compilation of its scripts' changes, went past
+    /// the matching's budget (`selector::MAX_MATCH_STEPS`). Its host then draws nothing of it, and shows the reason (the
+    /// audit of 2026-11-25, N-4); it restyles no more. A page refused when compiled has no root instead.
+    pub fn refused(&self) -> Option<String> {
+        self.compilation.as_ref().and_then(|c| c.refused())
     }
 
     /// The page for a viewport of this size: how many nodes changed, and which.
     pub fn resize(&mut self, width: f64, height: f64) -> (usize, HashSet<NodeId>) {
         let mut patched = HashSet::new();
-        let count = self.with_compilation(|c| c.resize(width, height, &mut patched)).unwrap_or(0);
+        let count = self.with_compilation("resize", |c| c.resize(width, height, &mut patched)).unwrap_or(0);
         (count, patched)
     }
 
     /// The page for another colour scheme (the system's theme changed): how many nodes changed, and which.
     pub fn set_dark(&mut self, dark: bool) -> (usize, HashSet<NodeId>) {
         let mut patched = HashSet::new();
-        let count = self.with_compilation(|c| c.set_dark(dark, &mut patched)).unwrap_or(0);
+        let count = self.with_compilation("colour scheme", |c| c.set_dark(dark, &mut patched)).unwrap_or(0);
         (count, patched)
     }
 
     /// The window widths from `from` to `to` where a media condition answers otherwise than one pixel narrower.
     pub fn media_breaks(&mut self, height: f64, from: f64, to: f64) -> Vec<f64> {
-        self.with_compilation(|c| c.media_breaks(height, from, to)).unwrap_or_default()
+        self.with_compilation("media breaks", |c| c.media_breaks(height, from, to)).unwrap_or_default()
     }
 
     /// Whether some box is sized in viewport units (a resize restyles it at every size).

@@ -1940,6 +1940,19 @@ impl View {
         }
     }
 
+    /// A page compiled in the process refused after it was shown (its selectors' matching past its budget in a restyle or
+    /// a compilation of its scripts' changes, `Page::refused`): nothing of it drawn, the reason given as the core's
+    /// refusals are (the audit of 2026-11-25, N-4).
+    fn refused(&self, list: &mut DrawList) -> Result<(), CoreError> {
+        match self.page.refused() {
+            Some(why) => {
+                list.clear();
+                Err(CoreError(format!("The page is refused: {why}.")))
+            }
+            None => Ok(()),
+        }
+    }
+
     pub fn frame(&mut self, host: &mut dyn Host, list: &mut DrawList, bounds: Rect, pixel_scale: f32) -> Result<(), CoreError> {
         self.bounds = bounds;
         // Magnified by a pinch: the part shown kept within a window that may have been resized since.
@@ -1965,6 +1978,7 @@ impl View {
                 self.restyle(state);
             }
         }
+        self.refused(list)?;
         self.advance_motion();
         self.update_videos(host);
         self.doc.layout(&self.page, bounds.w as f64, bounds.h as f64)?;
@@ -1972,6 +1986,7 @@ impl View {
             self.doc.focus(&self.page, Some(n), visible);
         }
         if self.options.states && self.page.has_states && self.apply_states() {
+            self.refused(list)?;
             self.doc.layout(&self.page, bounds.w as f64, bounds.h as f64)?;
         }
         // The first frame of a page compiled again, its states applied: what the previous page had running carried on.
