@@ -82,7 +82,10 @@ struct Request {
 
 #[derive(Default)]
 struct Reply {
-    answer: Mutex<Option<(c_int, String)>>,
+    /// The host's status and what it answered: None when it answered nothing (a file it does not give), which the
+    /// worker sees as the page does (no result: `importScripts` a NetworkError, a nested Worker an error event), not
+    /// as an empty script (the second-pass audit of worker-threads 03e9308, W11).
+    answer: Mutex<Option<(c_int, Option<String>)>>,
     ready: Condvar,
 }
 
@@ -494,8 +497,10 @@ unsafe extern "C" fn worker_host(user: *mut c_void, js: *mut Lfjs, op: *const c_
     let mut answer = reply.answer.lock().unwrap_or_else(|e| e.into_inner());
     loop {
         if let Some((status, text)) = answer.take() {
-            // SAFETY: inside this world's host call; the text is copied.
-            unsafe { crate::lfjs_result(js, text.as_ptr().cast(), text.len()) };
+            if let Some(text) = text {
+                // SAFETY: inside this world's host call; the text is copied.
+                unsafe { crate::lfjs_result(js, text.as_ptr().cast(), text.len()) };
+            }
             return status;
         }
         if link.stopped() {
@@ -544,11 +549,11 @@ pub fn serve(world: &World, js: *mut Lfjs) {
     }
 }
 
-fn serve_one(world: &World, js: *mut Lfjs, op: &str, arg: &[u8]) -> (c_int, String) {
+fn serve_one(world: &World, js: *mut Lfjs, op: &str, arg: &[u8]) -> (c_int, Option<String>) {
     // (Checked again here, as a worker's, whatever its own bridge did.)
     match crate::trust::check(world, crate::trust::REALM_WORKER, op, arg) {
-        Err(refused) => return (1, refused),
-        Ok(false) => return (0, String::new()),
+        Err(refused) => return (1, Some(refused)),
+        Ok(false) => return (0, Some(String::new())),
         Ok(true) => {}
     }
     // (What the world was serving before is put back after: a host that enters the world again while it serves a
@@ -557,7 +562,7 @@ fn serve_one(world: &World, js: *mut Lfjs, op: &str, arg: &[u8]) -> (c_int, Stri
     let outer = world.served.borrow_mut().take();
     let status = world.call_host(js, op, arg);
     world.serving.set(before);
-    let text = std::mem::replace(&mut *world.served.borrow_mut(), outer).unwrap_or_default();
+    let text = std::mem::replace(&mut *world.served.borrow_mut(), outer);
     (status, text)
 }
 
@@ -579,7 +584,7 @@ pub fn release(world: &World) {
     // Requests still waiting: answered with nothing (their workers are stopped).
     for r in workers.requests.take_all() {
         if let Some(reply) = r.reply {
-            *reply.answer.lock().unwrap_or_else(|e| e.into_inner()) = Some((0, String::new()));
+            *reply.answer.lock().unwrap_or_else(|e| e.into_inner()) = Some((0, None));
             reply.ready.notify_all();
         }
     }
@@ -593,7 +598,8 @@ pub(crate) fn serve_forged(world: &World, js: *mut Lfjs, op: &str, arg: &str) ->
     let reply = Arc::new(Reply::default());
     world.slot::<Workers>().requests.push(Request { op: op.to_string(), arg: arg.as_bytes().to_vec(), reply: Some(reply.clone()), from: None }, &|| false);
     serve(world, js);
-    reply.answer.lock().unwrap().take().expect("the request served")
+    let (status, text) = reply.answer.lock().unwrap().take().expect("the request served");
+    (status, text.unwrap_or_default())
 }
 
 #[cfg(test)]
