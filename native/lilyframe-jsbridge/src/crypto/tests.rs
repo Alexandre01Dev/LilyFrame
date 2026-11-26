@@ -414,6 +414,10 @@ impl World {
                 return done[1..].to_string();
             }
             self.call("__lily_pump", &t.to_string());
+            // (A worker runs on a thread of its own: real time passes now and then.)
+            if t % 64 == 0 {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
         }
         panic!("the script never settled");
     }

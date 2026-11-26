@@ -19,6 +19,7 @@ mod world;
 pub mod crypto;
 mod ports;
 mod trust;
+mod workers;
 
 use std::ffi::{c_char, c_int, c_void};
 
@@ -72,6 +73,8 @@ pub static DOM_SOURCE: &str = concat!(
 
 // The engine's side: lilyjs.c (QuickJS) or v8world.rs (V8), the same functions.
 #[cfg(feature = "v8")]
+mod jsprof;
+#[cfg(feature = "v8")]
 mod v8world;
 #[cfg(feature = "v8")]
 use v8world::*;
@@ -100,14 +103,25 @@ unsafe extern "C" {
     fn lilyjs_install_dom(js: *mut Lfjs, dom: *mut c_void);
     fn lilyjs_dom(js: *mut Lfjs) -> *mut c_void;
     fn lilyjs_calling_realm(js: *mut Lfjs, kind: *mut c_int) -> c_int;
+    fn lilyjs_interrupt(js: *mut Lfjs);
+    fn lilyjs_set_main_kind(js: *mut Lfjs, kind: c_int);
 }
 
 /// The realm whose script is in the host call in progress, as the engine knows it (the context the call comes from):
 /// its id (0 the page's) and its kind (trust.rs: REALM_MAIN, REALM_FRAME, REALM_WORKER).
 pub(crate) fn calling_realm(js: *mut Lfjs) -> (i32, i32) {
+    let world = world::World::of(js);
+    // A worker's request served by this world's thread (workers.rs): a worker asks.
+    if let Some(serving) = world.and_then(|w| w.serving.get()) {
+        return serving;
+    }
     let mut kind: c_int = 0;
     // SAFETY: a live world (the shim is called by its engine, inside a host call).
     let id = unsafe { lilyjs_calling_realm(js, &mut kind) };
+    // A worker's world (workers.rs): its main realm is a worker's scope.
+    if kind == trust::REALM_MAIN && world.is_some_and(|w| w.is_worker()) {
+        return (id, trust::REALM_WORKER);
+    }
     (id, kind)
 }
 
@@ -146,16 +160,40 @@ pub extern "C" fn lfjs_engine_version() -> *const c_char {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize, stack_size: usize, flags: u32) -> *mut Lfjs {
     let memory_limit = env_number("LFJS_MEMORY_MB").map_or(memory_limit, |mb| mb << 20);
+    // SAFETY: as the caller promises.
+    unsafe { new_world(host, user, memory_limit, stack_size, flags, &|_| {}, None) }
+}
+
+/// A new world (`lfjs_new`'s): `setup` given the bridge's World before its engine runs anything, `prelude` run before
+/// the DOM's script (a worker's options: workers.rs).
+///
+/// # Safety
+/// `host` must stay callable, with `user`, for the world's life.
+pub(crate) unsafe fn new_world(
+    host: LfjsHost,
+    user: *mut c_void,
+    memory_limit: usize,
+    stack_size: usize,
+    flags: u32,
+    setup: &dyn Fn(&world::World),
+    prelude: Option<&std::ffi::CStr>,
+) -> *mut Lfjs {
     unsafe {
         // The engine calls the bridge's shim, which answers the bridge's own operations (capabilities, the network) and
         // passes the rest to the host's callback (world.rs).
         let world = world::World::new(host, user);
+        (*world).limits.set((memory_limit, stack_size));
+        setup(&*world);
         let js = lilyjs_new(Some(world::shim), world.cast(), memory_limit, stack_size);
         if js.is_null() {
             world::World::discard(world);
             return js;
         }
         world::World::register(world, js);
+        // A worker's world: its main realm is a worker's scope for every check by realm (trust.rs, IndexedDB's).
+        if (*world).is_worker() {
+            lilyjs_set_main_kind(js, trust::REALM_WORKER);
+        }
         if flags & LFJS_DOM == 0 {
             return js;
         }
@@ -165,6 +203,12 @@ pub unsafe extern "C" fn lfjs_new(host: LfjsHost, user: *mut c_void, memory_limi
         lilyjs_install_dom(js, dom_world as *mut c_void);
         if let Some(options) = pump_options() {
             lilyjs_eval(js, options.as_ptr(), options.to_bytes().len(), c"lily-pump-options.js".as_ptr(), 0);
+        }
+        if let Some(prelude) = prelude
+            && lilyjs_eval(js, prelude.as_ptr(), prelude.to_bytes().len(), c"lily-worker-options.js".as_ptr(), 0) != LFJS_OK
+        {
+            lfjs_free(js);
+            return std::ptr::null_mut();
         }
         let name = c"lily-dom.js";
         let bytecode = DOM_BYTECODE.get_or_init(|| {
@@ -221,8 +265,24 @@ pub unsafe extern "C" fn lfjs_free(js: *mut Lfjs) {
     // integration's F3-e). The World itself goes last: the engine's host calls, while its world goes, still reach it.
     let world = world::World::take(js);
     if let Some(w) = unsafe { world.as_ref() } {
-        // Its Web Crypto keys wiped, its jobs dropped.
+        // Its workers stopped, on their threads (workers.rs), and its own ports closed.
+        workers::release(w);
+        if let Some(ports) = w.slot_if_made::<ports::Ports>() {
+            ports.hub.forget_world(w.id);
+        }
+        // Its Web Crypto keys wiped, its jobs dropped; a page's keys in transit to its workers too.
         crypto::release_world(w.id as usize);
+        let page_hub = (!w.is_worker()).then(|| w.slot_if_made::<ports::Ports>().map(|p| p.hub.id)).flatten();
+        if let Some(hub) = page_hub {
+            crypto::release_world(hub as usize);
+        }
+        // (V8: a page's Modules in transit between its worlds, and what was owed to this world for those it parked. A
+        // worker's own ports were closed just above: the Modules of the messages dropped with them are forgotten at
+        // the next entry of a world of its page, v8world.rs's forget_parked.)
+        #[cfg(feature = "v8")]
+        if let Some(hub) = w.slot_if_made::<ports::Ports>().map(|p| p.hub.id) {
+            v8world::release_wasm_transit(hub, w.id, !w.is_worker());
+        }
     }
     unsafe { lilyjs_free(js) };
     world::World::release(world);
@@ -297,10 +357,30 @@ pub unsafe extern "C" fn lfjs_call(js: *mut Lfjs, name: *const c_char, arg: *con
         (Some(w), Some(g)) => Some(w.begin_gesture(g)),
         _ => None,
     };
-    let status = unsafe { lilyjs_call(js, name, arg, length) };
+    let status = entered(js, || unsafe { lilyjs_call(js, name, arg, length) });
     if let (Some(w), Some(b)) = (world, before) {
         w.end_gesture(b);
     }
+    status
+}
+
+/// An entry from the host into the world: at the outermost, what its workers asked of the host served first and after
+/// (workers.rs), on this thread, outside any host call.
+fn entered(js: *mut Lfjs, f: impl FnOnce() -> c_int) -> c_int {
+    let Some(w) = world::World::of(js) else { return f() };
+    // (Counted as entered before its workers are served: a host that enters the world again while it answers one of
+    // their requests is inside an entry, and serves no other request there. The security audit of 2026-11-25, W5 and
+    // its mutant X1.)
+    let outermost = w.entries.get() == 0;
+    w.entries.set(w.entries.get() + 1);
+    if outermost {
+        workers::serve(w, js);
+    }
+    let status = f();
+    if outermost {
+        workers::serve(w, js);
+    }
+    w.entries.set(w.entries.get() - 1);
     status
 }
 
@@ -308,7 +388,38 @@ pub unsafe extern "C" fn lfjs_call(js: *mut Lfjs, name: *const c_char, arg: *con
 /// `js` is a live world.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfjs_run_jobs(js: *mut Lfjs) -> c_int {
-    unsafe { lilyjs_run_jobs(js) }
+    entered(js, || unsafe { lilyjs_run_jobs(js) })
+}
+
+/// How the host's loop is woken from another thread: a worker's message for the page, or a worker's request of the host
+/// (workers.rs). `wake` is called on any thread with `user`; it must only make the host's loop come back to the world
+/// (`lfjs_pending` then says whether it has news), never call into it. None: the host finds news when it pumps.
+///
+/// # Safety
+/// `js` is a live world; `wake` stays callable, with `user`, from any thread, for the world's life.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_set_wake(js: *mut Lfjs, wake: Option<unsafe extern "C" fn(*mut c_void)>, user: *mut c_void) {
+    let Some(w) = world::World::of(js) else { return };
+    let user = user as usize;
+    let waker: Option<ports::Waker> = wake.map(|f| -> ports::Waker {
+        // SAFETY: as the host promises.
+        std::sync::Arc::new(move || unsafe { f(user as *mut c_void) })
+    });
+    w.slot::<ports::Ports>().hub.set_waker(w.id, waker.clone());
+    w.slot::<workers::Workers>().requests.set_waker(waker);
+}
+
+/// Whether the world has news from its workers: messages for its realms, or requests of the host (served at its next
+/// entry). The host's loop asks it when woken (`lfjs_set_wake`).
+///
+/// # Safety
+/// `js` is a live world.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lfjs_pending(js: *mut Lfjs) -> c_int {
+    let Some(w) = world::World::of(js) else { return 0 };
+    let messages = w.slot_if_made::<ports::Ports>().map_or(0, |p| p.hub.pending_for(w.id));
+    let requests = w.slot_if_made::<workers::Workers>().map_or(0, |r| r.requests.pending());
+    (messages + requests).min(c_int::MAX as usize) as c_int
 }
 
 /// # Safety
@@ -329,6 +440,14 @@ pub unsafe extern "C" fn lfjs_error(js: *mut Lfjs, length: *mut usize) -> *const
 /// `js` is a live world inside a host call; `text` has `length` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfjs_result(js: *mut Lfjs, text: *const c_char, length: usize) {
+    // A worker's request served (workers.rs): the answer is the worker's.
+    if let Some(w) = world::World::of(js)
+        && w.serving.get().is_some()
+    {
+        let bytes = if text.is_null() || length == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(text as *const u8, length) } };
+        *w.served.borrow_mut() = Some(String::from_utf8_lossy(bytes).into_owned());
+        return;
+    }
     unsafe { lilyjs_result(js, text, length) }
 }
 
@@ -372,7 +491,9 @@ pub unsafe extern "C" fn lfjs_compile_to_bytecode(js: *mut Lfjs, code: *const c_
 /// envelope as code, not as a hostile input (E1, audit 2026-11-25: a bundle's or a site's forged bytecode corrupted the
 /// host's memory). The bridge's own sealed code cache does not come this way.
 fn bytecode_trusted(js: *mut Lfjs) -> bool {
-    world::World::of(js).is_some_and(|w| w.caps().granted("trusted-bytecode"))
+    // (Not while a worker's request is served, workers.rs: the envelope would go to this world, not the worker's, and
+    // a host answering its marker would give the worker a script it cannot run; refused, the host answers the text.)
+    world::World::of(js).is_some_and(|w| w.serving.get().is_none() && w.caps().granted("trusted-bytecode"))
 }
 
 /// Gives the world a script's bytecode (the content's: a bundle's or a site's, never the network's) when the host
@@ -445,6 +566,11 @@ pub unsafe extern "C" fn lfjs_cache_script(js: *mut Lfjs, code: *const c_char, l
 /// `js` is a live world; `code` has `length` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lfjs_give_cached_script(js: *mut Lfjs, code: *const c_char, length: usize, module: c_int) -> c_int {
+    // (Not while a worker's request is served, workers.rs: the bytecode would go to this world, not the worker's; not
+    // given, the host answers the source.)
+    if world::World::of(js).is_some_and(|w| w.serving.get().is_some()) {
+        return 0;
+    }
     #[cfg(not(feature = "v8"))]
     {
         unsafe { lilyjs_give_cached(js, code, length, module) }

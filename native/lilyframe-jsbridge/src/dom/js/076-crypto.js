@@ -329,6 +329,7 @@
       const p = record();
       p.store = from.store;
       p.into = systemUUID();
+      p.transit = 'into'; // (the page's: its workers run in worlds of their own)
       p.key = R(wmGet, from.keys, [key]).h;
       const d = jsonParse(native('clone', toJson(p))[0]);
       return { __proto__: null, s: p.into, h: own(d, 'h') };
@@ -337,10 +338,12 @@
       const p = record();
       p.store = StringOf(transit);
       p.into = main.store;
+      p.transit = 'store';
       p.key = StringOf(h);
       const key = main.keysOf(native('clone', toJson(p))[0]);
       const r = record();
       r.store = p.store;
+      r.transit = 'store';
       r.key = p.key;
       try { R(cryptoNative, N, ['release', toJson(r)]); } catch { /* already gone */ }
       return key;

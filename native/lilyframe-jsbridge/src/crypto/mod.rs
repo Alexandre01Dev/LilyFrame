@@ -610,16 +610,36 @@ impl Reply {
 
 /// The entry point, as the tests use it: `args[0]` names the operation; the outputs, or the DOMException.
 pub fn call(world: usize, list: &[&[u8]]) -> Result<Vec<Secret>> {
-    Ok(match dispatch(world, list)? {
+    Ok(match dispatch(world, world, list)? {
         Reply::Bytes(v) => v,
         Reply::Text(t) => vec![t],
     })
 }
 
-fn dispatch(world: usize, list: &[&[u8]]) -> Result<Reply> {
+/// `transit`: where keys in transit between the worlds of one page wait (its hub's id: ports.rs), a key posted to a
+/// worker, which runs in a world of its own (workers.rs).
+fn dispatch(world: usize, transit: usize, list: &[&[u8]]) -> Result<Reply> {
     let a = Args { list };
     let op = std::str::from_utf8(a.bytes(0)).unwrap_or("");
     match op {
+        // A key into transit (parkCryptoKey: "into"), out of it (claimCryptoKey: "store"), or its transit copy
+        // released: that side's store is the hub's, the other the calling world's.
+        "clone" | "release" if a.json(1).ok().is_some_and(|p| p.get("transit").and_then(Value::as_str).is_some()) => {
+            let p = a.json(1)?;
+            let side = p.get("transit").and_then(Value::as_str).unwrap_or("");
+            let at = |s: &str| if side == s && transit != 0 { transit } else { world };
+            let from = Place { world: at("store"), store: p.get("store").and_then(Value::as_str).unwrap_or("").to_string() };
+            if op == "release" {
+                if let Some(h) = handle_number(&p, "key") {
+                    store_remove(&from, h);
+                }
+                return Ok(Reply::Bytes(Vec::new()));
+            }
+            let key = handle(&from, &p, "key")?;
+            let into = Place { world: at("into"), store: member_str(&p, "into")?.to_string() };
+            let h = store_put(&into, (*key).clone())?;
+            Ok(Reply::text(key.describe(h)))
+        }
         "random" => {
             let n: usize = a.text(1).parse().map_err(|_| type_error("The length is not a number."))?;
             if n > RANDOM_QUOTA {
@@ -1915,7 +1935,7 @@ pub unsafe extern "C" fn lfcrypto_call(owner: *mut std::ffi::c_void, args: *cons
             if p.is_null() || n == 0 { &[][..] } else { std::slice::from_raw_parts(p, n) }
         })
         .collect();
-    let (status, out) = run(world_id(owner as usize), &list);
+    let (status, out) = run_in(world_id(owner as usize), transit_id(owner as usize), &list);
     let n = out.len();
     OUTPUTS.with(|o| *o.borrow_mut() = out);
     if !outputs.is_null() {
@@ -1927,16 +1947,27 @@ pub unsafe extern "C" fn lfcrypto_call(owner: *mut std::ffi::c_void, args: *cons
 /// The world whose engine pointer is `owner` (the glue's, either engine's), by its id (`world::World::id`): what
 /// every store and job here is keyed by, never the address, which a world made later may get (the integration's
 /// F3-e). 0 for none (refused by `run`).
+/// Where the keys in transit between the worlds of `owner`'s page wait: its ports' hub, which its workers' worlds
+/// share (ports.rs, workers.rs). 0 for none.
+pub fn transit_id(owner: usize) -> usize {
+    crate::world::World::of(owner as *mut crate::Lfjs).map_or(0, |w| w.slot::<crate::ports::Ports>().hub.id as usize)
+}
+
 pub fn world_id(owner: usize) -> usize {
     crate::world::World::of(owner as *mut crate::Lfjs).map_or(0, |w| w.id as usize)
 }
 
 /// A call's outputs, panics caught: (0, outputs with their kinds) or (1, ["Name:message"]). `world`: its id.
 pub fn run(world: usize, list: &[&[u8]]) -> (u32, Vec<(Secret, bool)>) {
+    run_in(world, world, list)
+}
+
+/// `run`, with the place of the keys in transit between the page's worlds (`transit_id`).
+pub fn run_in(world: usize, transit: usize, list: &[&[u8]]) -> (u32, Vec<(Secret, bool)>) {
     if world == 0 {
         return (1, vec![(Secret(b"OperationError:The world is gone.".to_vec()), true)]);
     }
-    match std::panic::catch_unwind(|| dispatch(world, list)) {
+    match std::panic::catch_unwind(|| dispatch(world, transit, list)) {
         Ok(Ok(Reply::Bytes(v))) => (0, v.into_iter().map(|b| (b, false)).collect()),
         Ok(Ok(Reply::Text(t))) => (0, vec![(t, true)]),
         Ok(Err((name, message))) => (1, vec![(Secret(format!("{name}:{message}").into_bytes()), true)]),

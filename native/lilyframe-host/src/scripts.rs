@@ -20,6 +20,20 @@ use crate::bytecode::Bytecode;
 /// whatever the page's scripts made of the bridge: HTML's transient activation, 5 s as Chromium's.
 static ACTIVATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// News of a worker on a thread of its own for the page that made it (the JS bridge's wake, `lfjs_set_wake`, called on
+/// the worker's thread): a message, or a request of the host. Counted, so that each page (an iframe's world among them:
+/// VS Code's extension host is a worker of an iframe) pumps once for it (`Scripts::io_pending`, `Scripts::frame`).
+static WORKER_NEWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A worker's news (from any thread): the host's loop, woken by its caller, pumps its pages.
+pub fn note_worker_news() {
+    WORKER_NEWS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn worker_news() -> u64 {
+    WORKER_NEWS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 fn process_ms() -> u64 {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
@@ -290,7 +304,13 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // the offset parent's id (-1 for none), offset x and y]; [] for an element without a box. x and y are where
             // it shows, as `box` gives them.
             let Some(&node) = arg.trim().parse::<i32>().ok().and_then(|id| data.element_node.get(&id)) else { return Some("[]".into()) };
-            let Some((b, parent)) = view.doc.read_box(node) else { return Some("[]".into()) };
+            let asked = Instant::now();
+            let read = view.doc.read_box(node);
+            // FROG_TRACE_LAYOUT=1: each question over 2 ms (the core laying the page out first, when it changed).
+            if std::env::var_os("FROG_TRACE_LAYOUT").is_some() && asked.elapsed().as_secs_f64() > 0.002 {
+                eprintln!("trace: layout of node {node} answered in {:.1} ms ({} nodes)", asked.elapsed().as_secs_f64() * 1000.0, view.page.nodes.len());
+            }
+            let Some((b, parent)) = read else { return Some("[]".into()) };
             let dy = view.shift(Some(node)) as f64;
             // The root as an offset parent: the window's box around the page has no element; its html element (which the DOM
             // reads as body) stands for it.
@@ -345,7 +365,9 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let root = data.site_root.clone()?;
             let file = crate::files::within_site_granted(&root, src, &granted_fs)?;
             // With an envelope from the site's build: its marker, the envelope given by file, the text never read.
+            // (Not for a worker: it runs in a world of its own, which the envelope given to this one would not reach.)
             if data.markers
+                && CALLER.with(|c| c.get()) != REALM_WORKER
                 && let Some((marker, envelope)) = bytecode_of_file(&root, &file)
             {
                 data.bytecode_files.push(envelope);
@@ -624,6 +646,8 @@ pub struct Scripts {
     styles: std::collections::HashSet<i32>,
     started: Instant,
     next_due: Option<f64>,
+    /// The workers' news this page has pumped for (`WORKER_NEWS`).
+    seen_news: std::cell::Cell<u64>,
     /// Records the page could not take without the compiler (structure, restyling attributes, style sheets).
     pub needs_compile: u32,
     pub texts_in_place: u32,
@@ -742,6 +766,7 @@ impl Scripts {
             styles,
             started: Instant::now(),
             next_due: None,
+            seen_news: std::cell::Cell::new(0),
             needs_compile: 0,
             texts_in_place: 0,
             structures_in_place: 0,
@@ -843,7 +868,10 @@ impl Scripts {
         self.report_scroll(world, view);
         self.report_layout(world, view);
         let now = self.clock(view);
-        if self.next_due.is_some_and(|due| due > now) {
+        // A worker's news (a message, a request of the host, served as the page is entered): pumped now.
+        let news = worker_news();
+        let woken = news != self.seen_news.replace(news);
+        if !woken && self.next_due.is_some_and(|due| due > now) {
             return;
         }
         let next = self.call(world, view, "__lily_pump", &format!("{now:.3}"));
@@ -893,7 +921,7 @@ impl Scripts {
 
     /// Whether something waits for the page other than its timers (a shell's output): the host draws a frame for it.
     pub fn io_pending(&self) -> bool {
-        crate::pty::pending()
+        crate::pty::pending() || worker_news() != self.seen_news.get()
     }
 
     /// The window resized while the user drags its border (the system's resize loop, where the host's own loop does not

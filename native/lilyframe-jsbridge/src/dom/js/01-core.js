@@ -12,7 +12,6 @@
   const newRealm = globalThis.__lily_new_realm;
   // A worker's scope, isolated (its own realm, native DOM and copy of this script: 0865-workers.js): this realm is one
   // when the engine gave it its options (JSON: href, name, type, port).
-  const newWorkerRealm = globalThis.__lily_new_worker_realm;
   const workerOptions = typeof globalThis.__lily_worker === 'string' ? JSON.parse(globalThis.__lily_worker) : null;
   const N = realmMain ? Object.create(globalThis.__dom, { main: { value: () => realmMain } }) : globalThis.__dom;
   const host = globalThis.__lily_host;
@@ -29,7 +28,7 @@
   // is not a module, by its internal slots), `claim(token)` makes it a Module of the realm that claims it, once.
   const wasmClone = typeof N.wasm === 'function' ? N.wasm() : undefined;
   for (const k of ['__dom', '__lily_host', '__lily_eval', '__lily_realm_main', '__lily_realm_parent', '__lily_realm_shared', '__lily_new_realm',
-    '__lily_new_worker_realm', '__lily_worker', '__lily_entries', '__lily_bytes', '__lily_binary']) delete globalThis[k];
+    '__lily_worker', '__lily_entries', '__lily_bytes', '__lily_binary']) delete globalThis[k];
   // A worker's scope keeps the engine's own globals and a worker's (0865-workers.js): those the engine had, noted now.
   const engineGlobals = workerOptions ? new Set(Object.getOwnPropertyNames(globalThis)) : null;
   const G = globalThis;

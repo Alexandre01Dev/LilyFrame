@@ -97,7 +97,14 @@ pub struct Api {
     /// `lfjs_calling_realm`, in bridges since the realms of their own (optional: an older bridge runs its workers in the
     /// page's realm, and is served no grant).
     calling_realm: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
+    /// `lfjs_set_wake`, in bridges since workers on threads of their own (optional: an older bridge pumps its workers
+    /// with the page, which needs no wake).
+    set_wake: Option<WakeSetter>,
 }
+
+/// A wake the bridge calls from a worker's thread when it has news for the page (`lfjs_set_wake`).
+pub type WakeFn = unsafe extern "C" fn(*mut c_void);
+type WakeSetter = unsafe extern "C" fn(*mut c_void, Option<WakeFn>, *mut c_void);
 
 /// The libraries tried, each with its functions or why it could not be used (tried once: a path that failed fails again
 /// without being loaded again).
@@ -221,6 +228,7 @@ fn open(path: &Path) -> Result<Api, String> {
         set_capabilities: sym(b"lfjs_set_capabilities\0")
             .map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> i32>(p) }),
         calling_realm: sym(b"lfjs_calling_realm\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(p) }),
+        set_wake: sym(b"lfjs_set_wake\0").map(|p| unsafe { std::mem::transmute::<*mut c_void, WakeSetter>(p) }),
     };
     if api.calling_realm.is_none() {
         eprintln!("scripts: {} does not say which realm asks (no lfjs_calling_realm): the page is served none of what it was granted", path.display());
@@ -349,6 +357,19 @@ impl World {
         // SAFETY: a live world.
         unsafe { (api.set_budget)(js, 5000) };
         Some(World { api, js, _context: context, capabilities_refused })
+    }
+
+    /// Gives the bridge the wake its workers call from their threads with news for the page (a function of the
+    /// program, callable from any thread); false when the bridge has none (an older one pumps its workers with the page).
+    pub fn set_wake(&self, wake: WakeFn) -> bool {
+        match self.api.set_wake {
+            Some(set) if !self.js.is_null() => {
+                // SAFETY: a live world; the wake lives for the program.
+                unsafe { set(self.js, Some(wake), std::ptr::null_mut()) };
+                true
+            }
+            _ => false,
+        }
     }
 
     /// How long a call may run, in milliseconds.
