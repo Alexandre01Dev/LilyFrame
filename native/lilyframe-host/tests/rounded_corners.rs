@@ -758,6 +758,40 @@ fn a_percentage_radius_makes_an_ellipse_of_a_box_that_is_not_square() {
 }
 
 #[test]
+fn a_round_buttons_label_is_drawn_without_a_mask() {
+    if !fonts() {
+        return;
+    }
+    // A round button as Material Design Lite's (56 by 56, border-radius: 50%, overflow: hidden), its label in its
+    // middle. Since a percentage radius clips (`a_round_box_clips_by_its_percentages`), everything in the button is in a
+    // corner's square of its circle, and the label went through the clip's mask: its subpixel text came out with the
+    // fringes of a transparent target (the fidelity bench: 255 pixels of the label away from Edge on mdl-text-only, none
+    // before). The label is inside the circle: no mask. A child that fills the box (the button's ripple) is cut by the
+    // circle: masked, and the label drawn as it is all the same (a positioned child is painted after its text).
+    let page = "<!doctype html><style>body{margin:0}.fab{position:absolute;top:40px;width:56px;height:56px;border-radius:50%;overflow:hidden;\
+background:#ff4081;color:#fff;font:14px/56px Arial;text-align:center}.fab i{position:absolute;left:0;top:0;width:56px;height:56px;background:rgba(255,255,255,.3)}</style>\
+<div class=fab style=\"left:100px\">add</div><div class=fab style=\"left:300px\"><i></i>add</div>";
+    for (name, host) in [("plain", &mut FakeHost as &mut dyn Host), ("shapes", &mut ShapesHost)] {
+        let list = draw_with(&format!("fab-{name}"), page, host);
+        let glyphs: Vec<usize> = list.items.iter().enumerate().filter(|(_, i)| i.kind == ItemKind::Glyph).map(|(k, _)| k).collect();
+        assert_eq!(glyphs.len(), 6, "{name}: {:?}", list.items);
+        // One mask in all (two layers): the second button's ripple. No glyph is inside it: each is drawn after a layer
+        // has ended or before any has begun.
+        assert_eq!(layer_begins(&list), 2, "{name}: {:?}", list.items);
+        let begin = list.items.iter().position(|i| i.kind == ItemKind::LayerBegin).unwrap();
+        let end = list.items.iter().rposition(|i| i.kind == ItemKind::LayerEnd).unwrap();
+        assert!(glyphs.iter().all(|&g| g < begin || g > end), "{name}: a label inside the mask: {glyphs:?}, the mask {begin}..{end}");
+        // The labels are inside their circles (what the clip no longer needs a mask for).
+        for (k, &g) in glyphs.iter().enumerate() {
+            let (r, cx) = (list.items[g].rect, if k < 3 { 128.0 } else { 328.0 });
+            for (x, y) in [(r.x, r.y), (r.x + r.w, r.y), (r.x, r.y + r.h), (r.x + r.w, r.y + r.h)] {
+                assert!(((x - cx) * (x - cx) + (y - 68.0) * (y - 68.0)).sqrt() < 27.0, "{name}: the glyph {r:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn radii_in_percentages_are_fitted_on_both_axes_together() {
     if !fonts() {
         return;

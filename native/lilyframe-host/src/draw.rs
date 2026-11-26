@@ -229,6 +229,48 @@ struct Rounded {
     open: bool,
 }
 
+impl Rounded {
+    /// Whether `b` (in the space the clip was pushed in), cut to the clip's rectangle, lies wholly inside its rounded
+    /// shape, a device pixel clear of its curves: the curves cut nothing of it, and it needs no mask. A rectangle is
+    /// inside a convex shape when its four corners are. (A label in the middle of a round button, `border-radius: 50%`
+    /// and `overflow: hidden`: it is in every corner's square, and inside the circle. Through a mask its subpixel
+    /// text came out with the fringes of a transparent target.)
+    fn holds(&self, b: &Rect) -> bool {
+        let (left, top, right, bottom) = (self.rect.x, self.rect.y, self.rect.right(), self.rect.bottom());
+        let (x0, y0, x1, y1) = (b.x.max(left), b.y.max(top), b.right().min(right), b.bottom().min(bottom));
+        if !(x1 > x0 && y1 > y0) {
+            // (Nothing of it in the clip, or no rectangle at all: the corners' squares decide, as they did.)
+            return false;
+        }
+        let (rx, ry) = match self.radii_y {
+            Some(ry) => (self.radii, ry),
+            None => {
+                let r = fit_corners(self.radii, self.rect.w, self.rect.h);
+                (r, r)
+            }
+        };
+        let margin = 1.0 / if self.scale.is_finite() { self.scale.max(1.0) } else { 1.0 };
+        for (px, py) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)] {
+            for corner in 0..4 {
+                let (a, c) = (rx[corner], ry[corner]);
+                if !(a > 0.0 && c > 0.0) {
+                    continue;
+                }
+                // How far the point is past the ellipse's centre towards this corner, each way.
+                let dx = if corner == 0 || corner == 3 { left + a - px } else { px - (right - a) };
+                let dy = if corner < 2 { top + c - py } else { py - (bottom - c) };
+                if dx > 0.0 && dy > 0.0 {
+                    let (ex, ey) = ((dx + margin) / a, (dy + margin) / c);
+                    if ex * ex + ey * ey > 1.0 {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+}
+
 impl DrawList {
     pub fn new() -> Self {
         Self {
@@ -850,11 +892,16 @@ impl DrawList {
     /// Before drawing over `bounds` (on screen; None: not known, a layer's), the masks of the rounded clips whose corners'
     /// squares it meets opened, and those on top it does not need closed (a mask of a clip popped already among them).
     /// Masks close only from the top: one under a layer still open stays open (it only masks more than needed).
+    /// What lies wholly inside a clip's curves needs no mask of it though it is in a corner's square (`Rounded::holds`),
+    /// where no matrix turns the clip or what is drawn (the screen is then the clip's own space).
     fn reach(&mut self, bounds: Option<Rect>) {
         if self.masking {
             return;
         }
-        let needs = |l: &Rounded| bounds.is_none_or(|b| l.squares.iter().any(|s| s.w > 0.0 && s.h > 0.0 && overlaps(s, &b)));
+        let straight = self.current_matrix < 0;
+        let needs = |l: &Rounded| {
+            bounds.is_none_or(|b| l.squares.iter().any(|s| s.w > 0.0 && s.h > 0.0 && overlaps(s, &b)) && !(straight && l.matrix < 0 && l.holds(&b)))
+        };
         while let Some(&Some(id)) = self.open.last() {
             if self.rounded.iter().find(|l| l.id == id).is_some_and(|l| needs(l)) {
                 break;
@@ -1182,6 +1229,60 @@ mod tests {
                 _ => 'd',
             })
             .collect()
+    }
+
+    #[test]
+    fn a_rounded_clip_masks_only_what_its_curves_cut() {
+        // A round button (56 by 56, a circle): each corner's square is a quarter of it, so everything in it is in a
+        // corner's square. Its label in the middle is inside the circle: no mask (its subpixel text drawn as it is). A
+        // ripple that fills the box is cut by the circle: masked.
+        let button = Rect::new(100.0, 100.0, 56.0, 56.0);
+        let glyph = |list: &mut DrawList, x: f32, y: f32| list.glyph(7, Rect::new(x, y, 6.0, 9.0), Rect::new(0.0, 0.0, 1.0, 1.0), 0xFF);
+        let mut list = DrawList::new();
+        assert!(list.push_rounded_clip(button, [28.0; 4], 1.0));
+        for x in [111.0, 119.0, 127.0, 135.0] {
+            glyph(&mut list, x, 120.0);
+        }
+        assert_eq!(marks(&list), "dddd");
+        list.rect(button, 0xFFFF_FF40, 0.0, None);
+        glyph(&mut list, 125.0, 124.0);
+        list.pop_rounded_clip(true);
+        assert_eq!(marks(&list), "ddddBdMIdEEd");
+        // On the curve or within a device pixel of it: masked. The circle's edge at 45 degrees is 8.2 px in from the
+        // corner each way: a glyph whose corner is at 108.2 is cut, at 110 is clear.
+        for (at, masked) in [(104.0, true), (108.5, true), (110.0, false)] {
+            let mut list = DrawList::new();
+            list.push_rounded_clip(button, [28.0; 4], 1.0);
+            glyph(&mut list, at, at);
+            assert_eq!(marks(&list).contains('B'), masked, "a glyph at {at}");
+        }
+        // What reaches past the clip's rectangle is cut to it first: a band wider than the button meets its curves.
+        let mut list = DrawList::new();
+        list.push_rounded_clip(button, [28.0; 4], 1.0);
+        list.rect(Rect::new(0.0, 120.0, 400.0, 10.0), 0xFF, 0.0, None);
+        assert!(marks(&list).contains('B'));
+        // An ellipse (a pill of 130 by 80 at 50%): its middle is clear, its corner squares' outsides are not.
+        let pill = Rect::new(0.0, 0.0, 130.0, 80.0);
+        for (r, masked) in [(Rect::new(40.0, 25.0, 50.0, 30.0), false), (Rect::new(10.0, 8.0, 20.0, 10.0), true), (Rect::new(100.0, 60.0, 20.0, 12.0), true)] {
+            let mut list = DrawList::new();
+            list.round_shapes = true;
+            assert!(list.push_rounded_clip_xy(pill, [65.0; 4], [40.0; 4], 1.0));
+            list.rect(r, 0xFF, 0.0, None);
+            assert_eq!(marks(&list).contains('B'), masked, "{r:?}");
+        }
+        // Under a matrix the screen is not the clip's space: the corners' squares alone decide, as before.
+        let mut list = DrawList::new();
+        list.push_matrix([0.8, 0.6, -0.6, 0.8, 0.0, 0.0]);
+        list.push_rounded_clip(button, [28.0; 4], 1.0);
+        glyph(&mut list, 125.0, 124.0);
+        assert!(marks(&list).contains('B'));
+        // A matrix that only moves: what is at a corner in the clip's space is in its middle on screen, and is cut all the
+        // same (the screen is not compared with the clip's own rectangle).
+        let mut list = DrawList::new();
+        list.push_matrix([1.0, 0.0, 0.0, 1.0, 20.0, 20.0]);
+        list.push_rounded_clip(button, [28.0; 4], 1.0);
+        glyph(&mut list, 104.0, 104.0);
+        assert!(marks(&list).contains('B'));
     }
 
     #[test]
