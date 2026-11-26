@@ -1578,7 +1578,15 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     }
                 }
                 Event::Precise(dx, dy, phase, momentum) => {
-                    view.precise_scroll(&mut host, pointer.0, pointer.1, dx as f32, dy as f32, phase, momentum);
+                    // A trackpad's scroll is the page's wheel event too, in pixels as a browser gives it (deltaMode 0,
+                    // positive down): the view alone was told, so an application that scrolls itself (VS Code's editors
+                    // and lists, any page with a wheel handler) never moved under a trackpad, while the wheel's notches
+                    // below did reach it. A page that cancels it does not scroll the view, as with the notches; the view
+                    // is told of the gesture all the same (0 px down), so its phases and its momentum keep their count.
+                    let cancelled = dy != 0.0
+                        && script_input(&mut world, &mut scripts, &mut view, Input::Wheel(pointer, dy, held_mods));
+                    let down = if cancelled { 0.0 } else { dy };
+                    view.precise_scroll(&mut host, pointer.0, pointer.1, dx as f32, down as f32, phase, momentum);
                 }
                 Event::Pinch(magnification, x, y, phase) => {
                     use lilyframe_host::pinch_phase::{BEGAN, CHANGED, ENDED};
