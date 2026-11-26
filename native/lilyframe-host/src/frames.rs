@@ -364,10 +364,12 @@ impl View {
         self.scrolls() && if notches > 0.0 { self.scroll_y < self.max_scroll_y() - 0.5 } else { notches < 0.0 && self.scroll_y > 0.5 }
     }
 
-    /// The pointer left the view (it showed an iframe's page): nothing in it is hovered any more.
+    /// The pointer left the view (it left the window, or the view showed an iframe's page): nothing in it is hovered
+    /// any more and the cursor is the arrow again.
     pub fn pointer_left(&mut self) {
         self.states_at = None;
         self.hover(None);
+        self.cursor = crate::view::CursorShape::Default;
         for f in self.iframes.values_mut() {
             if let Some(v) = f.view.as_mut() {
                 v.pointer_left();
