@@ -354,6 +354,11 @@ public enum UiTableLayout : uint
     Auto = 0,
     /// <summary>Columns sized by the first row and the table's width.</summary>
     Fixed = 1,
+    /// <summary>
+    /// Or-ed in (document ABI 48, <c>LF_UI_TABLE_TRACK_COLLAPSED</c>): a table row, row group, column or column group
+    /// whose computed <c>visibility</c> is <c>collapse</c> (refused on any other display).
+    /// </summary>
+    TrackCollapsed = 0x100,
 }
 
 /// <summary>A table's CSS <c>border-collapse</c> (<c>LF_UI_BORDER_*</c>, document ABI 15).</summary>
@@ -446,6 +451,14 @@ public enum UiJustifyContent : uint
     /// <summary>A grid's auto tracks share the free room: its <c>normal</c> (document ABI 16); in a flex container, as
     /// <see cref="FlexStart"/>.</summary>
     Stretch = 6,
+    /// <summary>CSS <c>baseline</c> content alignment (document ABI 48, <c>LF_UI_JUSTIFY_BASELINE</c>). Edge 158 refuses
+    /// it on <c>justify-content</c>: no compiler writes it.</summary>
+    Baseline = 7,
+    /// <summary>CSS <c>last baseline</c> (document ABI 48, <c>LF_UI_JUSTIFY_LAST_BASELINE</c>); not written either.</summary>
+    LastBaseline = 8,
+    /// <summary>CSS <c>safe</c> (document ABI 48, <c>LF_UI_ALIGN_SAFE</c>), or-ed into the value: a content that
+    /// overflows its container is aligned to the start.</summary>
+    Safe = 0x100,
 }
 
 /// <summary>Cross-axis alignment of items (<c>LF_UI_ALIGN_*</c>).</summary>
@@ -469,6 +482,9 @@ public enum UiAlign : uint
     /// <summary>CSS <c>last baseline</c> (document ABI 28): on the line's or row's shared last baseline, the group at
     /// the end; in a flex column, at the end.</summary>
     LastBaseline = 7,
+    /// <summary>CSS <c>safe</c> (document ABI 48, <c>LF_UI_ALIGN_SAFE</c>), or-ed into <see cref="UiStyle.AlignItems"/>
+    /// or <see cref="UiStyle.AlignSelf"/>: a box that overflows its area is aligned to the start.</summary>
+    Safe = 0x100,
 }
 
 /// <summary>Cross-axis distribution of flex lines (<c>LF_UI_ALIGN_CONTENT_*</c>).</summary>
@@ -488,6 +504,13 @@ public enum UiAlignContent : uint
     SpaceAround = 5,
     /// <summary>Equal spaces, edges included.</summary>
     SpaceEvenly = 6,
+    /// <summary>CSS <c>baseline</c> and <c>first baseline</c> (document ABI 48, <c>LF_UI_ALIGN_CONTENT_BASELINE</c>).</summary>
+    Baseline = 7,
+    /// <summary>CSS <c>last baseline</c> (document ABI 48, <c>LF_UI_ALIGN_CONTENT_LAST_BASELINE</c>). Edge 158 refuses it
+    /// on <c>align-content</c> (only <c>first</c> is taken there): no compiler writes it.</summary>
+    LastBaseline = 8,
+    /// <summary>CSS <c>safe</c> (document ABI 48, <c>LF_UI_ALIGN_SAFE</c>), or-ed into the value.</summary>
+    Safe = 0x100,
 }
 
 /// <summary>CSS <c>float</c> (<c>LF_UI_FLOAT_*</c>, document ABI 21), patched with <see cref="UiStyleFields.Position"/>:
@@ -667,6 +690,26 @@ public enum UiFontKerning : uint
     Normal = 1,
     /// <summary>No pairs.</summary>
     None = 2,
+}
+
+/// <summary>
+/// Where an inline-level box finds its baseline in its line (<c>LF_UI_BASELINE_*</c>, document ABI 45): Blink's
+/// <c>ShouldIgnoreOverflowPropertyForInlineBlockBaseline</c> and <c>InlineBlockBaselineEdge</c>.
+/// <see cref="IgnoresOverflow"/> or-ed with one edge; zero for every box but the form controls.
+/// </summary>
+[Flags]
+public enum UiBaselineFlags : uint
+{
+    /// <summary>The margin edge (CSS 2.1's inline-block whose overflow is not visible), and overflow taken into account.</summary>
+    None = 0,
+    /// <summary>Its own baseline (its last line box's) whatever its overflow.</summary>
+    IgnoresOverflow = 1,
+    /// <summary>With no line box: the margin edge (zero).</summary>
+    EdgeMargin = 0,
+    /// <summary>With no line box: the border edge (a checkbox, a radio, a range input).</summary>
+    EdgeBorder = 2,
+    /// <summary>With no line box: the content edge (a button).</summary>
+    EdgeContent = 4,
 }
 
 /// <summary>
@@ -1302,6 +1345,27 @@ public record struct UiStyle
     /// with <see cref="UiStyleFields.Content"/>.
     /// </summary>
     public UiTextFlags TextFlags;
+    /// <summary>
+    /// CSS <c>orphans</c> of a block container (document ABI 45): the fewest lines of it a column break may leave
+    /// before it, inherited, from 1 (clamped to 65 535); 0 is the initial 2. Patched with <see cref="UiStyleFields.Display"/>.
+    /// </summary>
+    public ushort Orphans;
+    /// <summary>
+    /// CSS <c>widows</c> of a block container (document ABI 45): the fewest lines of it a column break may leave after
+    /// it, as <see cref="Orphans"/>. Patched with <see cref="UiStyleFields.Display"/>.
+    /// </summary>
+    public ushort Widows;
+    /// <summary>
+    /// Where an inline-level box finds its baseline in its line (document ABI 45), from Blink's user agent style of the
+    /// form controls, not settable by authors. Patched with <see cref="UiStyleFields.Display"/>.
+    /// </summary>
+    public UiBaselineFlags BaselineFlags;
+    /// <summary>
+    /// The corners' vertical radii (document ABI 45), <see cref="Radii"/> keeping the horizontal ones: CSS
+    /// <c>border-radius: 10px / 20px</c>, the longhands' two values, a percentage of the box's height. A corner's 0 takes
+    /// its horizontal radius (a circular corner, as before). Patched with <see cref="UiStyleFields.Radii"/>.
+    /// </summary>
+    public UiCorners RadiiY;
 
     /// <summary>
     /// Sets a grid container's strings, ranges of the batch's text (from <see cref="UiBatchText.Append(string)"/>; an
@@ -1421,6 +1485,9 @@ public record struct UiStyle
             masked.WritingMode = WritingMode;
             masked.TextDirection = TextDirection;
             masked.Contain = Contain;
+            masked.Orphans = Orphans;
+            masked.Widows = Widows;
+            masked.BaselineFlags = BaselineFlags;
             masked.ContainIntrinsicWidth = ContainIntrinsicWidth;
             masked.ContainIntrinsicHeight = ContainIntrinsicHeight;
             masked.TableLayout = TableLayout;
@@ -1518,7 +1585,11 @@ public record struct UiStyle
             masked.LineHeightUnit = LineHeightUnit;
         }
         if ((fields & UiStyleFields.BorderRgba) != 0) masked.BorderRgba = BorderRgba;
-        if ((fields & UiStyleFields.Radii) != 0) masked.Radii = Radii;
+        if ((fields & UiStyleFields.Radii) != 0)
+        {
+            masked.Radii = Radii;
+            masked.RadiiY = RadiiY;
+        }
         if ((fields & UiStyleFields.TextRgba) != 0) masked.TextRgba = TextRgba;
         if ((semantics & UiSemanticFields.Focus) != 0)
         {

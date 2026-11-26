@@ -386,8 +386,24 @@ impl Style {
     pub fn clear_text_indent(&mut self) {
         self.set_length(904, Length::Auto);
     }
+    /// `overflow-x` (`LF_UI_OVERFLOW_*`): the word's low byte (document ABI 48: its bits 8 to 11 are `overflow-y`).
     pub fn overflow(&self) -> u32 {
-        self.u32_at(32)
+        self.u32_at(32) & 0xff
+    }
+    /// `overflow-y` (document ABI 48): the word's bits 8 to 11 less one, or `overflow-x` when they are 0.
+    pub fn overflow_y(&self) -> u32 {
+        match self.u32_at(32) >> 8 & 0xf {
+            0 => self.overflow(),
+            y => y - 1,
+        }
+    }
+    /// Whether either axis is not visible: the box clips (and may scroll).
+    pub fn clips(&self) -> bool {
+        self.overflow() != OVERFLOW_VISIBLE || self.overflow_y() != OVERFLOW_VISIBLE
+    }
+    /// Whether the reader scrolls it on either axis (auto or scroll).
+    pub fn user_scrolls(&self) -> bool {
+        matches!(self.overflow(), OVERFLOW_AUTO | OVERFLOW_SCROLL) || matches!(self.overflow_y(), OVERFLOW_AUTO | OVERFLOW_SCROLL)
     }
     pub fn rgba(&self) -> u32 {
         self.u32_at(44)
@@ -416,8 +432,10 @@ impl Style {
     pub fn text_direction_rtl(&self) -> bool {
         self.u32_at(636) == 1
     }
+    /// `LF_UI_FLOAT_*`: `float_side`'s low byte (document ABI 48: its bits 8 to 31 are a `::first-letter`'s
+    /// `initial-letter`).
     pub fn float(&self) -> u32 {
-        self.u32_at(776)
+        self.u32_at(776) & 0xff
     }
     /// Padding left, top, right, bottom.
     pub fn padding(&self) -> [Length; 4] {

@@ -270,6 +270,11 @@ pub struct Node {
     pub image: Option<Box<Image>>,
     pub background: Option<Box<Image>>,
     pub radii_percent: [f64; 4],
+    /// The corners' vertical radii's percentages of the border box's height (document ABI 45, RADII_Y_PERCENT, bundle
+    /// format 14): written beside RADII_PERCENT whenever the box has a percentage on either axis, absent otherwise (and
+    /// in older bundles). A corner's vertical radius is `radii_y`'s px, or its horizontal px when `radii_y` is 0 and its
+    /// vertical percentage is its horizontal one (a circular corner), plus this percentage of the height.
+    pub radii_y_percent: Option<[f64; 4]>,
     pub hover_rgba: u32,
     pub pressed_rgba: u32,
     pub counter: Option<Box<Counter>>,
@@ -385,6 +390,8 @@ pub mod prop {
     pub const IMAGE: u16 = 15;
     pub const BACKGROUND: u16 = 16;
     pub const RADII_PERCENT: u16 = 17;
+    /// The corners' vertical radii's percentages (document ABI 45; format 14): four doubles.
+    pub const RADII_Y_PERCENT: u16 = 52;
     pub const HOVER: u16 = 18;
     pub const PRESSED: u16 = 19;
     pub const COUNTER: u16 = 20;
@@ -688,6 +695,7 @@ impl Node {
             prop::IMAGE => self.image = Some(Box::new(image(&mut r)?)),
             prop::BACKGROUND => self.background = Some(Box::new(image(&mut r)?)),
             prop::RADII_PERCENT => self.radii_percent = [r.f64()?, r.f64()?, r.f64()?, r.f64()?],
+            prop::RADII_Y_PERCENT => self.radii_y_percent = Some([r.f64()?, r.f64()?, r.f64()?, r.f64()?]),
             prop::HOVER => self.hover_rgba = r.u32()?,
             prop::PRESSED => self.pressed_rgba = r.u32()?,
             prop::COUNTER => {
@@ -1004,6 +1012,7 @@ impl Node {
             prop::BLEND => self.blend = from.blend,
             prop::TEXT_OVERFLOW => self.text_overflow = from.text_overflow,
             prop::RADII_PERCENT => self.radii_percent = from.radii_percent,
+            prop::RADII_Y_PERCENT => self.radii_y_percent = from.radii_y_percent,
             prop::HOVER => self.hover_rgba = from.hover_rgba,
             prop::PRESSED => self.pressed_rgba = from.pressed_rgba,
             prop::COUNTER => self.counter = from.counter.clone(),
@@ -1066,6 +1075,7 @@ impl Node {
         check(prop::BACKGROUND, self.background == other.background);
         check(prop::MASK, self.mask == other.mask);
         check(prop::RADII_PERCENT, self.radii_percent == other.radii_percent);
+        check(prop::RADII_Y_PERCENT, self.radii_y_percent == other.radii_y_percent);
         check(prop::HOVER, self.hover_rgba == other.hover_rgba);
         check(prop::PRESSED, self.pressed_rgba == other.pressed_rgba);
         check(prop::COUNTER, self.counter == other.counter);

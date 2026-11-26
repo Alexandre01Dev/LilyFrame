@@ -120,6 +120,31 @@ pub struct ComputedMotion {
     pub transition_delays: Option<Vec<String>>,
 }
 
+/// `Computed::context_reasons`: what makes a box a stacking context that the core does not see (document ABI 45,
+/// `LF_UI_PAINT_FLAG_STACKING_CONTEXT`) and that no other computed value keeps. Blink 158's
+/// `ComputedStyle::CalculateIsStackingContextWithoutContainment` and `LayoutObject::IsStackingContext`
+/// (computed_style.cc, layout_object.h @158.0.8127.100; read, not copied).
+pub mod context {
+    /// isolation: isolate.
+    pub const ISOLATION: u16 = 1;
+    /// clip-path other than none, whether it is drawn or reported (url(), shape()).
+    pub const CLIP_PATH: u16 = 1 << 1;
+    /// perspective other than none.
+    pub const PERSPECTIVE: u16 = 1 << 2;
+    /// transform-style: preserve-3d (Blink forces a context for it even where it flattens).
+    pub const PRESERVE_3D: u16 = 1 << 3;
+    /// view-transition-name other than none.
+    pub const VIEW_TRANSITION: u16 = 1 << 4;
+    /// will-change naming a property that makes one (opacity, transform, filter, isolation...).
+    pub const WILL_CHANGE: u16 = 1 << 5;
+    /// will-change naming z-index: a context where z-index applies (a positioned box, a flex or grid item).
+    pub const WILL_CHANGE_Z_INDEX: u16 = 1 << 6;
+    /// contain: layout (content, strict), or paint (paint_contained): on a box eligible for it.
+    pub const CONTAIN_LAYOUT: u16 = 1 << 7;
+    /// content-visibility other than visible (layout and paint containment): on a box eligible for it.
+    pub const CONTENT_VISIBILITY: u16 = 1 << 8;
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Computed {
     /// Shared with the element's node and the elements of the same style once a page kept for its states is interned.
@@ -177,6 +202,10 @@ pub struct Computed {
     pub border_color_left: Option<u32>,
     pub radii: UiCorners,
     pub radii_percent: UiCorners,
+    /// The corners' vertical radii (document ABI 45), px and percentages of the border box's height, as written: equal to
+    /// the horizontal ones for a circular corner; a corner zero on either axis is zero on both.
+    pub radii_y: UiCorners,
+    pub radii_y_percent: UiCorners,
     pub underline_own: bool,
     pub underline_inherited: bool,
     /// Overline and line-through, as underline: the element's own, and its ancestors' (they propagate to its text).
@@ -216,6 +245,24 @@ pub struct Computed {
     pub is_fixed: bool,
     /// contain: paint (or content, strict): its content clipped to its padding box (see finish).
     pub paint_contained: bool,
+    /// The reasons for a stacking context the core does not see that nothing else here keeps (document ABI 45,
+    /// `CONTEXT_*`; not inherited): isolation, a clip-path of any value, perspective, transform-style: preserve-3d,
+    /// view-transition-name, will-change, contain: layout, content-visibility.
+    pub context_reasons: u16,
+    /// orphans and widows (inherited; 0 is their initial 2): the fewest lines of a block a column break leaves before
+    /// and after it (document ABI 45).
+    pub orphans: u16,
+    pub widows: u16,
+    /// `visibility: collapse` (inherited, with `visible` false): a table track takes no room (document ABI 48,
+    /// `LF_UI_TABLE_TRACK_COLLAPSED`); on any other box it is `hidden`.
+    pub collapsed: bool,
+    /// CSS `safe` on `align-items`, `align-self`, `align-content`, `justify-content` (not inherited; `SAFE_*`, document
+    /// ABI 48 `LF_UI_ALIGN_SAFE`).
+    pub safe: u8,
+    /// `flex-line-count` (not inherited; 0 is its initial 1, and 1 is written so; document ABI 48).
+    pub flex_line_count: u16,
+    /// `initial-letter` (not inherited): its size in 64ths of a line and its sink, None for `normal` (document ABI 48).
+    pub initial_letter: Option<(u16, u8)>,
     /// display: -webkit-box or -webkit-inline-box, -webkit-box-orient: vertical, -webkit-line-clamp: N (not inherited):
     /// with all three, Edge 158 lays the box out as a block flow root whose lines stop after the Nth (document ABI 32).
     pub webkit_box: Option<String>,
@@ -312,6 +359,12 @@ pub const LOGICAL_ITEMS: i32 = 2;
 pub const LOGICAL_SELF: i32 = 4;
 pub const LOGICAL_CONTENT: i32 = 8;
 
+/// `Computed::safe` bits: which alignment has CSS `safe`.
+pub const SAFE_ITEMS: u8 = 1;
+pub const SAFE_SELF: u8 = 2;
+pub const SAFE_CONTENT: u8 = 4;
+pub const SAFE_JUSTIFY: u8 = 8;
+
 impl Computed {
     /// The element's opacity with its ancestors'.
     pub fn group_opacity(&self) -> f64 {
@@ -388,6 +441,8 @@ impl Computed {
             border_color_left: None,
             radii: UiCorners::default(),
             radii_percent: UiCorners::default(),
+            radii_y: UiCorners::default(),
+            radii_y_percent: UiCorners::default(),
             underline_own: false,
             underline_inherited: false,
             overline_own: false,
@@ -418,6 +473,13 @@ impl Computed {
             scrollbar: None,
             is_fixed: false,
             paint_contained: false,
+            context_reasons: 0,
+            orphans: 0,
+            widows: 0,
+            collapsed: false,
+            safe: 0,
+            flex_line_count: 0,
+            initial_letter: None,
             webkit_box: None,
             box_vertical: false,
             line_clamp: 0,
@@ -520,6 +582,7 @@ impl Computed {
         c.custom = parent.custom.clone();
         c.color = parent.color;
         c.visible = parent.visible;
+        c.collapsed = parent.collapsed;
         c.pointer_none = parent.pointer_none;
         c.list_markers = parent.list_markers;
         c.list_style_type = parent.list_style_type.clone();
@@ -553,6 +616,7 @@ impl Computed {
         c.border_spacing_x = parent.border_spacing_x;
         c.border_spacing_y = parent.border_spacing_y;
         c.caption_bottom = parent.caption_bottom;
+        (c.orphans, c.widows) = (parent.orphans, parent.widows);
         c
     }
 }

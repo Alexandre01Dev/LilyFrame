@@ -94,7 +94,7 @@ public sealed class RustUiPaintTests
     [Fact]
     public void PaintStructuresMatchTheCHeaderLayout()
     {
-        Assert.Equal(104, Unsafe.SizeOf<UiPaintCommand>());
+        Assert.Equal(120, Unsafe.SizeOf<UiPaintCommand>());
         Assert.Equal(8, Unsafe.SizeOf<UiPaintGlyph>());
         Assert.Equal(32, Unsafe.SizeOf<UiPaintInfo>());
         Assert.Equal(16, Unsafe.SizeOf<UiPaintRect>());
@@ -107,6 +107,7 @@ public sealed class RustUiPaintTests
             (nameof(UiPaintCommand.Content), 72), (nameof(UiPaintCommand.Font), 80),
             (nameof(UiPaintCommand.FirstGlyph), 84), (nameof(UiPaintCommand.GlyphCount), 88),
             (nameof(UiPaintCommand.FontSize), 92), (nameof(UiPaintCommand.Baseline), 96), ("_reserved", 100),
+            (nameof(UiPaintCommand.RadiiY), 104),
         ];
         foreach ((string name, int offset) in fields)
         {

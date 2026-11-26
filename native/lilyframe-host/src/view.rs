@@ -16,7 +16,7 @@ use crate::paint_order;
 use crate::scroll::{ScrollAnimation, ScrollBehavior};
 use crate::scrollbar::{Geometry, Scrollbar, ScrollbarStyle, Textures};
 use crate::selection::{SelectionStyle, TextSelection};
-use crate::style::{OVERFLOW_AUTO, OVERFLOW_SCROLL, OVERFLOW_VISIBLE};
+
 
 /// A glyph as the host rasterized it, in logical pixels: its atlas, size, bearings and UVs.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1143,7 +1143,7 @@ impl View {
     }
 
     pub(crate) fn scrolls(&self) -> bool {
-        matches!(self.page.nodes[self.page.root()].style.overflow(), OVERFLOW_AUTO | OVERFLOW_SCROLL)
+        self.page.nodes[self.page.root()].style.user_scrolls()
     }
 
     /// A precise scroll (a trackpad, a Magic Mouse) as macOS gives it (the engine's window_scroll_event): `dy` pixels,
@@ -1530,7 +1530,7 @@ impl View {
     /// C# host's 49435a85).
     fn vertical_gutter(&self) -> f32 {
         let root = &self.page.nodes[self.page.root()].style;
-        if root.overflow() == crate::style::OVERFLOW_SCROLL || self.content_height > self.bounds.h {
+        if root.overflow_y() == crate::style::OVERFLOW_SCROLL || self.content_height > self.bounds.h {
             root.scrollbar_width() as f32
         } else {
             0.0
@@ -1640,7 +1640,7 @@ impl View {
                 break;
             }
             let node = &self.page.nodes[p];
-            if !(node.style.overflow() == OVERFLOW_VISIBLE && node.field.is_none())
+            if (node.style.clips() || node.field.is_some())
                 && let Some(b) = self.doc.box_of(p)
                 && (x < b.x || y < b.y || x >= b.x + b.width || y >= b.y + b.height)
             {
@@ -2221,7 +2221,7 @@ impl View {
         if self.clipped.is_none() {
             let root = self.page.root();
             self.clipped = Some(self.subtrees(
-                |n| n != root && (self.page.nodes[n].style.overflow() != OVERFLOW_VISIBLE || self.page.nodes[n].field.is_some()),
+                |n| n != root && (self.page.nodes[n].style.clips() || self.page.nodes[n].field.is_some()),
                 true,
             ));
         }
@@ -3791,7 +3791,7 @@ impl View {
     /// window's).
     pub(crate) fn user_scrolls(&self, n: usize) -> bool {
         n != self.page.root()
-            && self.page.nodes.get(n).is_some_and(|node| node.text.is_none() && matches!(node.style.overflow(), OVERFLOW_AUTO | OVERFLOW_SCROLL))
+            && self.page.nodes.get(n).is_some_and(|node| node.text.is_none() && node.style.user_scrolls())
     }
 
     /// A scrolling box's bars in its scrollport `port`, over what it drew and under what comes after it: the vertical one

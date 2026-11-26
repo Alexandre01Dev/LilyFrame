@@ -208,6 +208,37 @@ pub mod multicol_flags {
     pub const CHILD: u32 = SPAN_ALL | AVOID_BREAK_INSIDE | BREAK_BEFORE | BREAK_AFTER;
 }
 
+/// Document ABI 48 (the core's lot of fields, `lilyframe_ui.h`): values in free bits of existing words, 0 keeping the
+/// meaning they had before (the C# `Lot48`).
+pub mod lot48 {
+    use super::UiOverflow;
+
+    /// `text_align`'s bits 8 to 11: CSS `text-align-last` (`LF_UI_TEXT_ALIGN_LAST_*`: 0 auto, 1 start, 2 end, 3 center,
+    /// 4 justify).
+    pub const TEXT_ALIGN_LAST_SHIFT: u32 = 8;
+    /// `overflow`'s bits 8 to 11: `overflow-y` plus one, 0 when it is `overflow-x` (`LF_UI_OVERFLOW_Y_SHIFT`).
+    pub const OVERFLOW_Y_SHIFT: u32 = 8;
+    /// `wrap`'s bits 16 to 31: `flex-line-count` (0 as 1; `LF_UI_FLEX_LINE_COUNT_SHIFT`).
+    pub const FLEX_LINE_COUNT_SHIFT: u32 = 16;
+    /// `float_side`'s bits 8 to 23 and 24 to 31: `initial-letter`'s size in 64ths of a line and its sink.
+    pub const INITIAL_LETTER_SIZE_SHIFT: u32 = 8;
+    pub const INITIAL_LETTER_SINK_SHIFT: u32 = 24;
+
+    /// The overflow word of a computed pair: `overflow-x` in the low byte, `overflow-y` plus one above when it differs.
+    pub fn overflow_word(x: UiOverflow, y: UiOverflow) -> UiOverflow {
+        if x == y { x } else { UiOverflow(x.0 | (y.0 + 1) << OVERFLOW_Y_SHIFT) }
+    }
+
+    /// The two axes of an overflow word.
+    pub fn overflow_axes(word: UiOverflow) -> (UiOverflow, UiOverflow) {
+        let x = UiOverflow(word.0 & 0xff);
+        match word.0 >> OVERFLOW_Y_SHIFT {
+            0 => (x, x),
+            y => (x, UiOverflow(y - 1)),
+        }
+    }
+}
+
 /// `lf_ui_multicol` (document ABI 44; the C# interop's `UiMulticol`, 32 bytes): a multi-column container's
 /// `column-count` (0 auto, at most `MAX_COUNT`), flags, `column-width` in points (0 auto) and rule (its width in points,
 /// colour and `LF_UI_RULE_*` style); a child's flags. Sent with `LF_UI_EXTRA_MULTICOL`, written as bundle prop MULTICOL.
@@ -428,10 +459,16 @@ impl UiStyle {
         self.letter_spacing = style.letter_spacing;
     }
 
+    /// Whether the box floats: `float_side`'s low byte (its bits above are a `::first-letter`'s `initial-letter`,
+    /// document ABI 48).
+    pub fn floats(&self) -> bool {
+        self.float.0 & 0xff != 0
+    }
+
     /// The record's bytes, as the core and the bundle take them.
     pub fn as_bytes(&self) -> &[u8] {
         // SAFETY: UiStyle is repr(C), Copy, made only of integers, floats and repr(C) structs of them, with every
-        // padding spelled out as a field, so all its 784 bytes are initialised.
+        // padding spelled out as a field, so all its 976 bytes are initialised.
         unsafe { std::slice::from_raw_parts(self as *const UiStyle as *const u8, std::mem::size_of::<UiStyle>()) }
     }
 }

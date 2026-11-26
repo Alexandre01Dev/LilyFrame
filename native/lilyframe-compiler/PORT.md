@@ -41,34 +41,46 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyMathFont.cs` (OpenType MATH) | `math_font.rs` | ported |
 | `LilyMathOperators.cs`, `.Data.cs` | `math_operators.rs`, `math_operators_data.rs` (generated from the same measurements, `gen-operators.js`) | ported |
 
-## To write: document ABI 48 (the core's lot of fields, `lily/core-abi48`): `text-align-last`
+## Written: document ABI 48 (compiler-rs on `lily/compilers-abi48`, the C# on `lf-lily-compilers-abi48`; the core's `lily/core-abi48` 8f87d8c)
 
-The core reads CSS `text-align-last` in `text_align`'s bits 8 to 11 (`LF_UI_TEXT_ALIGN_LAST_*`: 0 `auto`, 1 `start`,
-2 `end`, 3 `center`, 4 `justify`; `left` and `right` as `start` and `end` in a left-to-right block, swapped in a
-right-to-left one, `match-parent` as `text-align` resolves it), beside `text-align` in the low byte, wherever
-`text_align` is written: a text leaf, a break, a container's strut. It is inherited; the initial value is `auto`
-(0: what every bundle holds today, so nothing changes until a compiler writes it). A value past 4 or a bit above
-bit 11 is refused. It takes its version number when the lot is rebased (after 47). Measured on
-`typo-text-features` (the colophon's `text-align: justify; text-align-last: center`): Edge centres the last line.
+No size changes: each field in free bits of an existing word, 0 keeping its meaning. Bundle format 15 (the host's
+reader `VERSION`, the C# `LilyBundle.Version`); the host still reads 6 to 14. Tests: `tests/abi48.rs`, the C#
+`Abi48Tests` (the same cases); the host's `tests/lot48.rs` (the real core takes every field, the view reads each axis).
 
-## To write: document ABI 48: `overflow-y` and collapsed table tracks
+- `text-align-last` (`text_align` bits 8 to 11, `LF_UI_TEXT_ALIGN_LAST_*`): inherited, one keyword of `auto start end
+  left right center justify` (`match-parent` is behind a flag that is off in Edge 158: invalid, ignored); `left` and
+  `right` resolved with the element's direction; written wherever `text_align` is (a container, its text leaves, a
+  button's content box, a pseudo-element): `build::text_align_of` / `TextAlignOf`.
+- `overflow-y` (`overflow` bits 8 to 11, plus one, 0 when it is `overflow-x`): the computed pair as Blink 158's
+  `StyleAdjuster::AdjustOverflow` with `SingleAxisScrollContainers` (stable): `overlay` is `auto`; `visible` beside
+  `hidden`, `scroll` or `auto` is `auto`; `clip` beside one STAYS `clip`; on a table (or inline table) with a
+  scrolling axis, only `hidden` stays, and a conflicting pair is `visible` on both (a table's `overflow: auto` is
+  visible now, as in Edge). No pair is refused any more. The viewport takes each axis of the html element (of the body
+  when the html element is visible on both), `visible` as `auto`, `clip` as `hidden`.
+- A collapsed track (`table_layout` bit 8, `LF_UI_TABLE_TRACK_COLLAPSED`): `visibility: collapse` is hidden (nothing
+  refused any more) and inherited; the bit goes on a box whose final display is `table-row`, a row group,
+  `table-column` or `table-column-group` (a row of a collapsed group inherits it; a row set back to `visible` has none;
+  a cell, a block or a blockified row none).
+- `safe` (`LF_UI_ALIGN_SAFE` 0x100 in `align_items`, `align_self`, `align_content`, `justify_content`), as Blink 158
+  parses them (`css_parsing_utils.cc`: `ConsumeSelfPositionOverflowPosition`, `ConsumeContentDistributionOverflowPosition`;
+  `validity::alignment_valid`): `safe` or `unsafe` only before a position (`safe` alone, before `stretch`, `normal`, a
+  distribution or `auto`, or `align-items: safe left`, is invalid and ignored); `unsafe` writes no bit. The place-*
+  shorthands take each value whole (`place-content: safe center` is both). Or-ed in after the logical alignment.
+- Content baselines: `align-content: baseline` and `first baseline` are `LF_UI_ALIGN_CONTENT_BASELINE` (7);
+  `align-content: last baseline` is INVALID in Blink 158 (`ConsumeFirstBaseline` takes `first` only) and every
+  baseline on `justify-content` (`JustifyContent::ParseSingleValue`): no compiler writes 8, nor 7 or 8 in
+  `justify_content`. `place-content: baseline` is align-content's baseline, justify-content `start`.
+- `flex-line-count` (`wrap` bits 16 to 31): not inherited, an integer from 1 (`+` taken, no fraction, no exponent; a
+  `uint16_t` in Blink, clamped to 65 535), 1 written as 0; `calc()` not taken here.
+- `initial-letter` (`float_side` bits 8 to 23 the size in 64ths of a line, 24 to 31 the sink): on a `::first-letter`
+  that does not float only (Blink's `LayoutBlockFlow::IsInitialLetterBox`; the core refuses it with a float), parsed
+  as `ConsumeInitialLetter`: a number from 1 and a sink, `drop` or omitted the size's whole lines, `raise` 1, or an
+  integer from 1; at most 65 535 and 255. Whatever tests whether a box floats reads the low byte (`UiStyle::floats`).
+- Not in 48 (the core's `wip/core-lot49-fields`, unfinished): `text-orientation`, `text-combine-upright`,
+  `column-height` / `column-wrap` (`lf_ui_multicol` 40 bytes), `scrollbar-gutter`, `overflow-clip-margin`, the
+  `hidden` border sides, the fonts' x-height: none is written, the core of 48 refusing their bits.
 
-- `overflow` (32): the low byte stays `overflow-x`; bits 8 to 11 are `overflow-y` plus one (1 `visible`, 2 `hidden`,
-  3 `scroll`, 4 `auto`, 5 `clip`), 0 when both axes have the same value. The COMPUTED pair, as Blink's
-  `StyleAdjuster::AdjustOverflow`: with one axis `hidden`, `scroll` or `auto`, `visible` on the other is `auto` and
-  `clip` stays `clip` (Chromium 158's `SingleAxisScrollContainers`: a container scrolling along one axis). The core
-  refuses `visible` beside a scrolling value.
-- `table_layout` (600): bit 8 (`LF_UI_TABLE_TRACK_COLLAPSED`) on a `table-row`, a row group, a `table-column` or a
-  column group whose computed `visibility` is `collapse`; refused on any other display.
-
-## To write: document ABI 48: `safe`, content baselines, `flex-line-count`
-
-- `LF_UI_ALIGN_SAFE` (0x100) or-ed into `align_items`, `align_self`, `align_content`, `justify_content` for CSS
-  `safe` (as `UiJustify.Safe` on `justify_self` / `justify_items`).
-- `justify_content` 7 and 8, `align_content` 7 and 8: `baseline` and `last baseline`.
-- `wrap`: bits 16 to 31 are `flex-line-count` (an integer from 1; 0 as 1), the low byte stays `flex-wrap`.
-
-## To write: document ABI 47 (the core's lot of 45 over scroll-geometry's 46, `lily/core-abi47`; it was numbered 45)
+## Written: document ABI 47 (compiler-rs on `lily/compilers-abi45`, the C# on `lf-lily-compilers-abi45`; the core's `lily/core-abi47`; it was numbered 45)
 
 The core reads four new members of `lf_ui_style` (976 bytes; `lf_ui_op` 1160: `semantics` 1056, `extras` 1060,
 `math` 1064, `multicol` 1128) and a new paint flag; see `lilyframe_ui.h`. Until a compiler writes them, the Rust host
@@ -116,6 +128,41 @@ whose style is 976 bytes; the host takes a 976-byte style as one whose compiler 
   `radii_y` at 104, `LF_UI_DOCUMENT_ABI_VERSION` 47 (45 before the renumbering); the Rust host takes them on `lily/core-abi45`, and its view
   still draws each corner's horizontal radius on both axes until its renderer reads `radii_y`: releve-h4-froglight's
   analytic shapes).
+
+### What the compilers write (written here first, then the C#)
+
+- Bundle format 14 (the host's reader `VERSION`, the C# `LilyBundle.Version`), the style 976 bytes. The C# interop
+  follows: `UiStyle` (`Orphans`, `Widows`, `BaselineFlags`, `RadiiY`), `UiPaintFlags.StackingContext`,
+  `UiPaintCommand.RadiiY`, `EXPECTED_DOCUMENT_ABI_VERSION` 45.
+- `orphans` and `widows`: `finish` / `Finish` writes the computed values on every element and pseudo-element (text
+  leaves 0), 2 as 0. 0, negatives and fractions are invalid. `calc()` is not taken here, though Blink takes it.
+- `baseline_flags`: `finish::baseline_flags_of` / `BaselineFlagsOf`, as listed above. A drop-down select is one
+  replaced box here, with no inner box: it takes `IGNORES_OVERFLOW` itself, which changes nothing for a leaf.
+- The marker: `finish::stacking_context` / `StackingContext`, with `Computed::context_reasons` for what no other
+  computed value keeps. It follows Blink 158 (`CalculateIsStackingContextWithoutContainment`, `IsStackingContext`;
+  read, not copied) where the list above differs:
+  - `container-type: size` and `inline-size` are style containment only in Blink 158 (`EffectiveContainment`), so no
+    context and no marker;
+  - `content-visibility: auto` applies layout and paint containment, so it is marked;
+  - containment counts on a box eligible for it only (not an inline box, a table row, row group, column or column
+    group);
+  - `will-change` takes Blink's longhands and what sets them (`position`, `translate`, `rotate`, `scale`,
+    `offset-path`, `offset-position`, `transform-style`, `view-transition-name` too), and `z-index` where z-index
+    applies (a positioned box, a flex or grid item);
+  - an animated opacity marks the box;
+  - `plus-lighter` and `plus-darker` (reported) do not.
+  `contain`'s wide keywords now reset it, and `-webkit-perspective` and `-webkit-transform-style` are aliases.
+- `radii_y`:
+  - from the slash and the longhands' second value (`paint::set_corner` / `SetCorner`); a corner zero on either axis
+    is square, zero on both;
+  - `radii_y` px is 0 for a circular corner;
+  - the vertical percentages go in bundle prop 52, `RADII_Y_PERCENT` (four doubles, written when one is not 0),
+    beside `RADII_PERCENT`;
+  - the hosts' `radii_xy_in` / `RadiiXyIn` resolve each axis against its own side: a vertical px 0 takes the
+    horizontal px when its percentage is the horizontal one's;
+  - `radii_in` / `RadiiIn` draw the smaller of the two until the renderers read both.
+- Not done: a transition of `border-radius` moves `radii` only (`radii_y` the end's); the C# host's renderer draws
+  circular corners.
 
 ## Checked (document ABI 44 sent, with the C# host's `lf-lily-hosts-abi44` f43e9f52)
 

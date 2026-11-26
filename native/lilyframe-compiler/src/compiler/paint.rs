@@ -27,6 +27,10 @@ pub const PAINT: &[&str] = &[
     "columns", "column-count", "column-width", "column-fill", "column-span", "column-rule", "column-rule-width",
     "column-rule-style", "column-rule-color", "break-before", "break-after", "break-inside", "page-break-before",
     "page-break-after", "page-break-inside",
+    // Document ABI 45: what makes a stacking context the core does not see (`context_reasons`), orphans and widows.
+    "isolation", "transform-style", "view-transition-name", "will-change", "orphans", "widows",
+    // Document ABI 48: integers and keywords the core keeps, applied here as orphans are.
+    "flex-line-count", "initial-letter",
 ];
 
 const BORDER_STYLE_WORDS: &[&str] = &["none", "hidden", "solid", "dashed", "dotted", "double", "groove", "ridge", "inset", "outset"];
@@ -227,6 +231,54 @@ impl Compilation {
                     }
                 }
             }
+            "isolation" | "transform-style" | "view-transition-name" | "will-change" => {
+                // What makes a stacking context the core does not see (document ABI 45; not inherited).
+                use crate::computed::context;
+                let bits = match property {
+                    "isolation" => context::ISOLATION,
+                    "transform-style" => context::PRESERVE_3D,
+                    "view-transition-name" => context::VIEW_TRANSITION,
+                    _ => context::WILL_CHANGE | context::WILL_CHANGE_Z_INDEX,
+                };
+                let set = if wide {
+                    if inherit { parent.context_reasons & bits } else { 0 }
+                } else {
+                    match stacking_reason(property, value) {
+                        Some(set) => set,
+                        None => {
+                            self.invalid(property, value);
+                            return;
+                        }
+                    }
+                };
+                // 3D is not drawn: its boxes are flattened.
+                if set & context::PRESERVE_3D != 0 {
+                    not_drawn.insert("transform-style: preserve-3d".into());
+                }
+                c.context_reasons = (c.context_reasons & !bits) | set;
+            }
+            "orphans" | "widows" => {
+                // Inherited, integers from 1 (CSS Fragmentation 3 §3.3), clamped to the core's 65 535; 0 is the initial 2
+                // and 2 is written so (document ABI 45).
+                let n = if matches!(value, "inherit" | "unset" | "revert" | "revert-layer") {
+                    if property == "orphans" { parent.orphans } else { parent.widows }
+                } else if value == "initial" {
+                    0
+                } else {
+                    match break_lines(value) {
+                        Some(n) => n,
+                        None => {
+                            self.invalid(property, value);
+                            return;
+                        }
+                    }
+                };
+                if property == "orphans" {
+                    c.orphans = n;
+                } else {
+                    c.widows = n;
+                }
+            }
             "scrollbar-color" => {
                 if value == "inherit" || value == "unset" {
                     (c.scrollbar_thumb, c.scrollbar_track) = (parent.scrollbar_thumb, parent.scrollbar_track);
@@ -335,51 +387,79 @@ impl Compilation {
                 if wide {
                     if inherit {
                         (c.radii, c.radii_percent) = (parent.radii, parent.radii_percent);
+                        (c.radii_y, c.radii_y_percent) = (parent.radii_y, parent.radii_y_percent);
                     } else {
                         (c.radii, c.radii_percent) = (UiCorners::default(), UiCorners::default());
+                        (c.radii_y, c.radii_y_percent) = (UiCorners::default(), UiCorners::default());
                     }
                     return;
                 }
+                // The horizontal radii, then after a slash the vertical ones (CSS Backgrounds 3 §5.1; document ABI 45),
+                // each half one to four values as the sides of a box.
                 let halves: Vec<&str> = value.split('/').collect();
-                if halves.len() > 1 {
-                    not_drawn.insert("elliptical border-radius (drawn circular)".into());
-                }
-                let mut radii: Vec<(f64, f64)> = Vec::new();
-                for token in tokens(halves[0]) {
-                    match self.radius(&token, c) {
-                        Some(r) => radii.push(r),
-                        None => {
-                            self.invalid(property, value);
-                            return;
-                        }
-                    }
-                }
-                if radii.is_empty() || radii.len() > 4 {
+                if halves.len() > 2 {
                     self.invalid(property, value);
                     return;
                 }
-                let tl = radii[0];
-                let tr = if radii.len() > 1 { radii[1] } else { tl };
-                let br = if radii.len() > 2 { radii[2] } else { tl };
-                let bl = if radii.len() > 3 { radii[3] } else { tr };
-                c.radii = UiCorners::new(tl.0, tr.0, br.0, bl.0);
-                c.radii_percent = UiCorners::new(tl.1, tr.1, br.1, bl.1);
+                let mut axes: Vec<[(f64, f64); 4]> = Vec::new();
+                for half in &halves {
+                    let mut radii: Vec<(f64, f64)> = Vec::new();
+                    for token in tokens(half) {
+                        match self.radius(&token, c) {
+                            Some(r) => radii.push(r),
+                            None => {
+                                self.invalid(property, value);
+                                return;
+                            }
+                        }
+                    }
+                    if radii.is_empty() || radii.len() > 4 {
+                        self.invalid(property, value);
+                        return;
+                    }
+                    let tl = radii[0];
+                    let tr = if radii.len() > 1 { radii[1] } else { tl };
+                    let br = if radii.len() > 2 { radii[2] } else { tl };
+                    let bl = if radii.len() > 3 { radii[3] } else { tr };
+                    axes.push([tl, tr, br, bl]);
+                }
+                let x = axes[0];
+                let y = if axes.len() > 1 { axes[1] } else { x };
+                for (i, corner) in ["border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius"].into_iter().enumerate() {
+                    set_corner(c, corner, x[i], y[i]);
+                }
             }
             "border-top-left-radius" | "border-top-right-radius" | "border-bottom-right-radius" | "border-bottom-left-radius" => {
-                let r = if wide {
-                    if inherit { (corner(&parent.radii, property), corner(&parent.radii_percent, property)) } else { (0.0, 0.0) }
-                } else {
-                    let first = tokens(value).into_iter().next();
-                    match first.and_then(|f| self.radius(&f, c)) {
-                        Some(read) => read,
+                if wide {
+                    let (x, y) = if inherit {
+                        (
+                            (corner(&parent.radii, property), corner(&parent.radii_percent, property)),
+                            (corner(&parent.radii_y, property), corner(&parent.radii_y_percent, property)),
+                        )
+                    } else {
+                        ((0.0, 0.0), (0.0, 0.0))
+                    };
+                    (c.radii, c.radii_percent) = (with_corner(c.radii, property, x.0), with_corner(c.radii_percent, property, x.1));
+                    (c.radii_y, c.radii_y_percent) = (with_corner(c.radii_y, property, y.0), with_corner(c.radii_y_percent, property, y.1));
+                    return;
+                }
+                // Its horizontal radius, then its vertical one (the horizontal one when left out; document ABI 45).
+                let words = tokens(value);
+                let mut read: Vec<(f64, f64)> = Vec::new();
+                for word in words.iter().take(3) {
+                    match self.radius(word, c) {
+                        Some(r) => read.push(r),
                         None => {
                             self.invalid(property, value);
                             return;
                         }
                     }
-                };
-                c.radii = with_corner(c.radii, property, r.0);
-                c.radii_percent = with_corner(c.radii_percent, property, r.1);
+                }
+                if read.is_empty() || read.len() > 2 {
+                    self.invalid(property, value);
+                    return;
+                }
+                set_corner(c, property, read[0], if read.len() > 1 { read[1] } else { read[0] });
             }
             "text-decoration" | "text-decoration-line" | "-webkit-text-decoration" | "-webkit-text-decoration-line" => {
                 if wide {
@@ -480,11 +560,48 @@ impl Compilation {
                 c.opacity = (if percent { o / 100.0 } else { o }).clamp(0.0, 1.0);
             }
             "visibility" => {
-                c.visible = match value {
-                    "hidden" => false,
-                    "visible" => true,
-                    "initial" => true,
-                    _ => parent.visible,
+                // collapse (document ABI 48): hidden, and a table track that takes no room (finish sets the bit on the
+                // track displays only, Blink's table_layout_utils.cc and table_layout_algorithm_types.cc).
+                (c.visible, c.collapsed) = match value {
+                    "hidden" => (false, false),
+                    "collapse" => (false, true),
+                    "visible" | "initial" => (true, false),
+                    _ => (parent.visible, parent.collapsed),
+                };
+            }
+            "flex-line-count" => {
+                // Not inherited, an integer from 1 (Blink 158: FlexLineCount::ParseSingleValue, a positive integer; a
+                // uint16_t), clamped to 65 535; 1, the initial value, as 0. calc() is not taken here.
+                c.flex_line_count = if value == "inherit" {
+                    parent.flex_line_count
+                } else if wide {
+                    0
+                } else {
+                    match positive_integer(value) {
+                        Some(n) if n == 1 => 0,
+                        Some(n) => n,
+                        None => {
+                            self.invalid(property, value);
+                            return;
+                        }
+                    }
+                };
+            }
+            "initial-letter" => {
+                // Not inherited; a ::first-letter's (written there, not floated: Blink's
+                // LayoutBlockFlow::IsInitialLetterBox).
+                c.initial_letter = if value == "inherit" {
+                    parent.initial_letter
+                } else if wide || value == "normal" {
+                    None
+                } else {
+                    match initial_letter(value) {
+                        Some(letter) => Some(letter),
+                        None => {
+                            self.invalid(property, value);
+                            return;
+                        }
+                    }
                 };
             }
             "list-style" | "list-style-type" | "list-style-position" => {
@@ -745,10 +862,14 @@ impl Compilation {
                 // path) is drawn: the element and all it holds as one picture through the shape's coverage, its lengths'
                 // units in pixels here and its percentages of the border box when drawn; url() and shape() are reported
                 // (the C# host's 9f49e900).
+                use crate::computed::context::CLIP_PATH;
                 if inherit {
                     (c.clip_path_empty, c.clip_path) = (parent.clip_path_empty, parent.clip_path.clone());
+                    c.context_reasons = (c.context_reasons & !CLIP_PATH) | (parent.context_reasons & CLIP_PATH);
                     return;
                 }
+                // Any value but none makes a stacking context, drawn or reported (document ABI 45).
+                c.context_reasons = (c.context_reasons & !CLIP_PATH) | if !wide && value != "none" { CLIP_PATH } else { 0 };
                 c.clip_path_empty = !wide && empty_clip_path(value);
                 c.clip_path = None;
                 if !wide && value != "none" && !c.clip_path_empty {
@@ -1148,6 +1269,7 @@ impl Compilation {
         };
         s.border_rgba = fade(border, alpha);
         s.radii = c.radii;
+        s.radii_y = radii_y_of(c);
     }
 
     /// The border styles of a border shorthand or of `border-style` and its sides.
@@ -1238,6 +1360,138 @@ pub fn unicode_bidi(value: &str) -> Option<UiTextFlags> {
         "plaintext" | "-webkit-plaintext" => UiTextFlags::UnicodeBidiPlaintext,
         _ => return None,
     })
+}
+
+/// One corner's radii (document ABI 45): its horizontal and its vertical one, each px and a percentage; a corner zero on
+/// either axis is square, zero on both.
+fn set_corner(c: &mut Computed, property: &str, x: (f64, f64), y: (f64, f64)) {
+    let square = x == (0.0, 0.0) || y == (0.0, 0.0);
+    let (x, y) = if square { ((0.0, 0.0), (0.0, 0.0)) } else { (x, y) };
+    (c.radii, c.radii_percent) = (with_corner(c.radii, property, x.0), with_corner(c.radii_percent, property, x.1));
+    (c.radii_y, c.radii_y_percent) = (with_corner(c.radii_y, property, y.0), with_corner(c.radii_y_percent, property, y.1));
+}
+
+/// The style's `radii_y` (document ABI 45): each corner's vertical radius in px, 0 for a circular corner (the same on
+/// both axes: the core takes the horizontal one) and for a square one. Its percentages travel apart (RADII_Y_PERCENT).
+pub(crate) fn radii_y_of(c: &Computed) -> UiCorners {
+    let one = |x: f64, xp: f64, y: f64, yp: f64| if (x, xp) == (y, yp) { 0.0 } else { y };
+    let (x, xp, y, yp) = (c.radii, c.radii_percent, c.radii_y, c.radii_y_percent);
+    UiCorners::new(
+        one(x.top_left, xp.top_left, y.top_left, yp.top_left),
+        one(x.top_right, xp.top_right, y.top_right, yp.top_right),
+        one(x.bottom_right, xp.bottom_right, y.bottom_right, yp.bottom_right),
+        one(x.bottom_left, xp.bottom_left, y.bottom_left, yp.bottom_left),
+    )
+}
+
+/// The properties `will-change` names that make a stacking context (Blink 158's
+/// `HasPropertyThatCreatesStackingContext`, computed_style.cc, its longhands; shorthands and aliases by what they set).
+const WILL_CHANGE_CONTEXTS: &[&str] = &[
+    "opacity", "transform", "-webkit-transform", "transform-style", "-webkit-transform-style", "perspective",
+    "-webkit-perspective", "translate", "rotate", "scale", "offset", "offset-path", "offset-position", "mask", "mask-image",
+    "-webkit-mask", "-webkit-mask-image", "-webkit-mask-box-image", "-webkit-mask-box-image-source", "clip-path",
+    "-webkit-clip-path", "-webkit-box-reflect", "filter", "-webkit-filter", "backdrop-filter", "-webkit-backdrop-filter",
+    "position", "mix-blend-mode", "isolation", "contain", "view-transition-name",
+];
+
+/// A CSS identifier (lower case): what `will-change` and `view-transition-name` take.
+fn is_ident(s: &str) -> bool {
+    let b = s.as_bytes();
+    let start = match b.first() {
+        Some(b'-') => b.get(1).is_some_and(|&n| !n.is_ascii_digit()),
+        Some(&f) => !f.is_ascii_digit(),
+        None => false,
+    };
+    start && s.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || !ch.is_ascii())
+}
+
+/// The context reasons a declaration of `isolation`, `transform-style`, `view-transition-name` or `will-change`
+/// (lower case, not a wide keyword) gives; None when it is invalid.
+fn stacking_reason(property: &str, value: &str) -> Option<u16> {
+    use crate::computed::context;
+    match property {
+        "isolation" => match value {
+            "auto" => Some(0),
+            "isolate" => Some(context::ISOLATION),
+            _ => None,
+        },
+        "transform-style" => match value {
+            "flat" => Some(0),
+            "preserve-3d" => Some(context::PRESERVE_3D),
+            _ => None,
+        },
+        "view-transition-name" => match value {
+            "none" => Some(0),
+            _ if is_ident(value) => Some(context::VIEW_TRANSITION),
+            _ => None,
+        },
+        _ => {
+            if value == "auto" {
+                return Some(0);
+            }
+            let mut set = 0;
+            for name in value.split(',').map(str::trim) {
+                if !is_ident(name) || matches!(name, "will-change" | "none" | "all" | "auto") {
+                    return None;
+                }
+                if WILL_CHANGE_CONTEXTS.contains(&name) {
+                    set |= context::WILL_CHANGE;
+                } else if name == "z-index" {
+                    set |= context::WILL_CHANGE_Z_INDEX;
+                }
+            }
+            Some(set)
+        }
+    }
+}
+
+/// A CSS integer from 1 (`+` allowed, no fraction or exponent), clamped to 65 535.
+fn positive_integer(value: &str) -> Option<u16> {
+    let digits = value.strip_prefix('+').unwrap_or(value);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let trimmed = digits.trim_start_matches('0');
+    let n: u32 = if trimmed.len() > 5 { 65_535 } else { trimmed.parse::<u32>().unwrap_or(0).min(65_535) };
+    (n >= 1).then_some(n as u16)
+}
+
+/// `initial-letter` other than normal (Blink 158: css_parsing_utils.cc ConsumeInitialLetter, style_initial_letter.cc):
+/// a size (a number from 1) and a sink, `drop` or omitted the size's whole lines, `raise` 1, or an integer from 1, in
+/// either order with the keyword. The size in 64ths of a line (from 64, at most 65 535), the sink at most 255.
+fn initial_letter(value: &str) -> Option<(u16, u8)> {
+    let number = |t: &str| -> Option<f64> {
+        let end = crate::validity::scan_number(t.as_bytes(), 0, true)?;
+        (end == t.len()).then(|| parse_double(t)).flatten().filter(|n| n.is_finite() && *n >= 1.0)
+    };
+    let words: Vec<&str> = value.split_whitespace().collect();
+    let (size, sink) = match words[..] {
+        [size] => (number(size)?, None),
+        [keyword @ ("drop" | "raise"), size] | [size, keyword @ ("drop" | "raise")] => (number(size)?, Some(keyword)),
+        [size, sink] => (number(size)?, Some(sink)),
+        _ => return None,
+    };
+    let sink = match sink {
+        None | Some("drop") => size.floor().min(255.0) as u8,
+        Some("raise") => 1,
+        Some(integer) => positive_integer(integer)?.min(255) as u8,
+    };
+    Some(((size * 64.0).round().min(65_535.0) as u16, sink))
+}
+
+/// An orphans or widows value (lower case): an integer from 1, clamped to 65 535; 2, the initial value, as 0.
+fn break_lines(value: &str) -> Option<u16> {
+    let digits = value.strip_prefix('+').unwrap_or(value);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let trimmed = digits.trim_start_matches('0');
+    let n: u32 = if trimmed.len() > 5 { 65_535 } else { trimmed.parse::<u32>().unwrap_or(0).min(65_535) };
+    match n {
+        0 => None,
+        2 => Some(0),
+        n => Some(n as u16),
+    }
 }
 
 fn with_corner(mut k: UiCorners, property: &str, value: f64) -> UiCorners {

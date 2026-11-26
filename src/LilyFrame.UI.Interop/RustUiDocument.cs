@@ -22,9 +22,7 @@ namespace LilyFrame.UI.Interop;
 public sealed unsafe class RustUiDocument : IDisposable
 {
     private const uint EXPECTED_ABI_VERSION = 1;
-    // 44 on purpose: this interop knows ABI 46's box (UiBox.DrawnX..) but not ABI 45's style (976 bytes), operation
-    // (1160) and paint command (120), so it refuses a core of 45 or 46 until the hosts' C# side of both is written.
-    private const uint EXPECTED_DOCUMENT_ABI_VERSION = 44;
+    private const uint EXPECTED_DOCUMENT_ABI_VERSION = 48;
     private const uint MAX_RESERVE = 1 << 20;
 
     // The measurer of the Apply running on this thread, for the trampoline (saved and restored, so a measurer may

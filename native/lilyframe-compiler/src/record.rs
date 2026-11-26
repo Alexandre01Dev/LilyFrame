@@ -23,6 +23,10 @@ pub mod prop {
     pub const IMAGE: u16 = 15;
     pub const BACKGROUND: u16 = 16;
     pub const RADII_PERCENT: u16 = 17;
+    /// The corners' vertical radii's percentages of the border box's height (document ABI 45; bundle format 14): four
+    /// doubles, top-left, top-right, bottom-right, bottom-left; written whenever the box has a percentage on either axis
+    /// (absent: none, so that a host can tell an older bundle's horizontal percentages, which it applies to both axes).
+    pub const RADII_Y_PERCENT: u16 = 52;
     pub const HOVER: u16 = 18;
     pub const PRESSED: u16 = 19;
     pub const COUNTER: u16 = 20;
@@ -279,6 +283,15 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
     if n.radii_percent != Default::default() {
         let pct = n.radii_percent;
         add(prop::RADII_PERCENT, &|b| {
+            b.f64(pct.top_left);
+            b.f64(pct.top_right);
+            b.f64(pct.bottom_right);
+            b.f64(pct.bottom_left);
+        });
+    }
+    if n.radii_y_percent != Default::default() || n.radii_percent != Default::default() {
+        let pct = n.radii_y_percent;
+        add(prop::RADII_Y_PERCENT, &|b| {
             b.f64(pct.top_left);
             b.f64(pct.top_right);
             b.f64(pct.bottom_right);

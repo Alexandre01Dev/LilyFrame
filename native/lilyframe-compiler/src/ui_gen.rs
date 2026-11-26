@@ -159,6 +159,7 @@ pub struct UiTableLayout(pub u32);
 impl UiTableLayout {
     pub const Auto: Self = Self(0);
     pub const Fixed: Self = Self(1);
+    pub const TrackCollapsed: Self = Self(0x100);
 }
 
 #[repr(transparent)]
@@ -223,6 +224,9 @@ impl UiJustifyContent {
     pub const SpaceAround: Self = Self(4);
     pub const SpaceEvenly: Self = Self(5);
     pub const Stretch: Self = Self(6);
+    pub const Baseline: Self = Self(7);
+    pub const LastBaseline: Self = Self(8);
+    pub const Safe: Self = Self(0x100);
 }
 
 #[repr(transparent)]
@@ -237,6 +241,7 @@ impl UiAlign {
     pub const Baseline: Self = Self(5);
     pub const Normal: Self = Self(6);
     pub const LastBaseline: Self = Self(7);
+    pub const Safe: Self = Self(0x100);
 }
 
 #[repr(transparent)]
@@ -250,6 +255,9 @@ impl UiAlignContent {
     pub const SpaceBetween: Self = Self(4);
     pub const SpaceAround: Self = Self(5);
     pub const SpaceEvenly: Self = Self(6);
+    pub const Baseline: Self = Self(7);
+    pub const LastBaseline: Self = Self(8);
+    pub const Safe: Self = Self(0x100);
 }
 
 #[repr(transparent)]
@@ -315,6 +323,20 @@ pub struct UiPaintFlags(pub u32);
 impl UiPaintFlags {
     pub const None: Self = Self(0);
     pub const Outline: Self = Self(1);
+    /// Document ABI 45: a stacking context for a reason the core does not see (isolation, opacity, a filter...).
+    pub const StackingContext: Self = Self(2);
+}
+
+/// Where an inline-level box finds its baseline in its line (`LF_UI_BASELINE_*`, document ABI 45).
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct UiBaselineFlags(pub u32);
+impl UiBaselineFlags {
+    pub const None: Self = Self(0);
+    pub const IgnoresOverflow: Self = Self(1);
+    pub const EdgeMargin: Self = Self(0);
+    pub const EdgeBorder: Self = Self(2);
+    pub const EdgeContent: Self = Self(4);
 }
 
 #[repr(transparent)]
@@ -506,7 +528,7 @@ impl UiLengthUnit {
     pub const Calc: Self = Self(7);
 }
 
-/// `lf_ui_style`, as the C# `UiStyle` lays it out (document ABI 43: 936 bytes).
+/// `lf_ui_style`, as the C# `UiStyle` lays it out (document ABI 45: 976 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct UiStyle {
@@ -606,8 +628,16 @@ pub struct UiStyle {
     pub word_spacing: f64,
     pub font_kerning: UiFontKerning,
     pub text_flags: UiTextFlags,
+    pub orphans: u16,
+    pub widows: u16,
+    pub baseline_flags: UiBaselineFlags,
+    pub radii_y: UiCorners,
 }
-const _: () = assert!(core::mem::size_of::<UiStyle>() == 936);
+const _: () = assert!(core::mem::size_of::<UiStyle>() == 976);
+const _: () = assert!(core::mem::offset_of!(UiStyle, orphans) == 936);
+const _: () = assert!(core::mem::offset_of!(UiStyle, widows) == 938);
+const _: () = assert!(core::mem::offset_of!(UiStyle, baseline_flags) == 940);
+const _: () = assert!(core::mem::offset_of!(UiStyle, radii_y) == 944);
 const _: () = assert!(core::mem::offset_of!(UiStyle, paint_flags) == 684);
 const _: () = assert!(core::mem::offset_of!(UiStyle, text_flags) == 932);
 const _: () = assert!(core::mem::offset_of!(UiStyle, transform) == 824);
@@ -633,6 +663,7 @@ impl UiStyle {
         self.inset.zeroes_positive();
         self.border.zeroes_positive();
         self.radii.zeroes_positive();
+        self.radii_y.zeroes_positive();
         if self.font_size == 0.0 { self.font_size = 0.0; }
         if self.line_height == 0.0 { self.line_height = 0.0; }
         if self.letter_spacing == 0.0 { self.letter_spacing = 0.0; }
@@ -746,4 +777,8 @@ pub const STYLE_FIELDS: &[(&str, usize)] = &[
     ("word_spacing", core::mem::offset_of!(UiStyle, word_spacing)),
     ("font_kerning", core::mem::offset_of!(UiStyle, font_kerning)),
     ("text_flags", core::mem::offset_of!(UiStyle, text_flags)),
+    ("orphans", core::mem::offset_of!(UiStyle, orphans)),
+    ("widows", core::mem::offset_of!(UiStyle, widows)),
+    ("baseline_flags", core::mem::offset_of!(UiStyle, baseline_flags)),
+    ("radii_y", core::mem::offset_of!(UiStyle, radii_y)),
 ];
