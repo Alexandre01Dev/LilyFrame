@@ -6387,6 +6387,26 @@ fn a_float_with_a_negative_margin_box_is_placed_with_it() {
     assert_eq!(rects[2], (170.0, 0.0, 30.0, 100.0));
 }
 
+/// `clear` applies to block-level boxes only (CSS 2.1 §9.5.2): a table caption no table holds, laid out among a
+/// block's children, stays beside the float before it whatever its `clear` (Edge 158, WPT CSS2
+/// `clear-applies-to-015`: 96 × 96 beside a 320 wide left float).
+#[test]
+fn clear_does_not_apply_to_a_table_part() {
+    use crate::flex::{Clear, Float};
+    let mut float = float_block(Some(320.0), Some(72.0), [0.0; 4]);
+    float.layout.float = Float::Left;
+    let mut caption = float_block(Some(96.0), Some(96.0), [0.0; 4]);
+    caption.layout.display = Display::TableCaption;
+    caption.layout.clear = Clear::Both;
+    let rects = float_tree(&[(0, float), (0, caption)]);
+    assert_eq!(rects[2], (320.0, 0.0, 96.0, 96.0));
+    // A block with the same `clear` goes below the float.
+    let mut block = caption;
+    block.layout.display = Display::Block;
+    let rects = float_tree(&[(0, float), (0, block)]);
+    assert_eq!(rects[2], (0.0, 72.0, 96.0, 96.0));
+}
+
 /// An empty inline box on no line is where an empty line would start beside the floats (Chromium 158 gives a line
 /// its layout opportunity's offset; Edge 158, WPT CSS2 `new-fc-separates-from-float-4` and
 /// `float-in-inline-anonymous-block-with-overflow-hidden`): after a 100 wide left float in a 300 wide block, 100 in.

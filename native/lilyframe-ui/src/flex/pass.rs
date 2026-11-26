@@ -5335,9 +5335,16 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // Floats (`float.rs`): `clear` puts the box below the floats it names; a box that avoids floats goes
             // beside them (lower where it does not fit), an auto width narrowed to the room; a block in this box's
             // flow lays its floats out in this context, told where it is, and again if it lands elsewhere.
-            let clear_line = self
-                .clearance_line(child_style.clear)
-                .map(|line| line - space.y);
+            // `clear` applies to block-level boxes (CSS 2.1 §9.5.2): a table part laid out here has none (Edge 158,
+            // WPT CSS2 `clear-applies-to-015`: a caption with `clear: both` stays beside the float).
+            let clear = if child_style.display.is_table_part()
+                || matches!(child_style.display, Display::TableCell | Display::TableCaption)
+            {
+                Clear::None
+            } else {
+                child_style.clear
+            };
+            let clear_line = self.clearance_line(clear).map(|line| line - space.y);
             let avoids = self.has_floats() && self.avoids_floats(child);
             let shares = child_style.display == Display::Block && !self.avoids_floats(child);
             let floats_before = self.ws.exclusions.len();
