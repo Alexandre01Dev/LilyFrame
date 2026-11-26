@@ -36,26 +36,45 @@ impl Step {
 fn positioned_as(page: &Page, n: usize, core_transformed: &HashMap<usize, bool>) -> bool {
     let node = &page.nodes[n];
     let transformed = core_transformed.get(&n).copied().unwrap_or_else(|| node.style.transformed());
-    // A box faded as a whole is painted as if positioned with z-index 0 (CSS Color 4 §4).
+    // A box faded as a whole is painted as if positioned with z-index 0 (CSS Color 4 §4); so is one its compiler marks
+    // as a stacking context (document ABI 45).
     node.fixed
         || matches!(node.style.position(), POSITION_ABSOLUTE | POSITION_RELATIVE | POSITION_STICKY)
         || transformed
         || node.is_layer()
+        || node.style.stacking_context()
 }
 
 fn z(page: &Page, n: usize) -> i32 {
     page.nodes[n].z_index.unwrap_or(0)
 }
 
-/// Whether a box painted as positioned is a stacking context of its own (CSS 2 §9.9.1): fixed, transformed, faded as a
-/// whole, or positioned with an integer z-index. A positioned box with z-index auto is painted as if it were one, but
-/// the contexts inside it belong to the context it is in (Appendix E, step 8): one of z-index 1 in it goes above a
-/// later sibling of z-index 0 (the diagnosis of VsCompiled's borders, cause 4a: the line under the active editor tab
-/// drawn over the tab's fill).
+/// Whether a box painted as positioned is a stacking context of its own (CSS 2 §9.9.1): fixed, sticky (CSS Positioned
+/// Layout 3 §3.4, as Chromium), transformed, faded as a whole, marked as one by its compiler (document ABI 45:
+/// `isolation`, `contain: paint`, `will-change`...), or positioned with an integer z-index. A positioned box with
+/// z-index auto is painted as if it were one, but the contexts inside it belong to the context it is in (Appendix E,
+/// step 8): one of z-index 1 in it goes above a later sibling of z-index 0 (the diagnosis of VsCompiled's borders,
+/// cause 4a: the line under the active editor tab drawn over the tab's fill).
 fn real_context(page: &Page, n: usize, core_transformed: &HashMap<usize, bool>) -> bool {
     let node = &page.nodes[n];
     let transformed = core_transformed.get(&n).copied().unwrap_or_else(|| node.style.transformed());
-    node.fixed || transformed || node.is_layer() || node.z_index.is_some()
+    node.fixed
+        || transformed
+        || node.is_layer()
+        || node.z_index.is_some()
+        || node.style.stacking_context()
+        || node.style.position() == POSITION_STICKY
+}
+
+/// Whether the context `r` in a positioned box with z-index auto `p` (none of its own) goes to the context `p` is in:
+/// one of a positive z-index always; one of a negative z-index (under `p`'s own background) when `p`'s compiler marks
+/// the stacking contexts the core does not see (document ABI 45), so that `p` without the marker is sure to be none.
+/// Older pages do not say which positioned boxes `isolation: isolate` (or `contain: paint`, `will-change`) makes
+/// contexts, and a negative one lifted out of such a box went under its background (fx-filters-shadows and
+/// fx-transforms: a hero's darkening layer, `z-index: -1` in an isolated hero, drawn under the hero's photo).
+fn belongs_outside(page: &Page, p: usize, r: usize) -> bool {
+    let z = z(page, r);
+    z > 0 || (z < 0 && page.nodes[p].contexts_marked)
 }
 
 /// The outermost stacking context below `ctx` that command `owner`'s node is in (itself included), when it is in `ctx`.
@@ -74,12 +93,9 @@ fn outer_real(page: &Page, owner: Option<usize>, ctx: usize, core_transformed: &
     None
 }
 
-/// The contexts of a positive z-index in `p`, a positioned box with z-index auto in `ctx`'s context, through such
-/// boxes only: they are `ctx`'s (`real_context`), deferred there with the clips open around them, `ctx`'s at `p`
-/// (`outer`) and those of `p`'s run before them. Not yet those of a negative z-index (to go under `p`'s own background):
-/// the pages do not say which positioned boxes `isolation: isolate` (or `mix-blend-mode`, `contain: paint`) makes
-/// contexts, and a negative one lifted out of such a box went under its background (fx-filters-shadows and
-/// fx-transforms: a hero's darkening layer, `z-index: -1` in an isolated hero, drawn under the hero's photo).
+/// The contexts in `p`, a positioned box with z-index auto in `ctx`'s context, that are `ctx`'s (`real_context`,
+/// `belongs_outside`), through such boxes only: deferred there with the clips open around them, `ctx`'s at `p`
+/// (`outer`) and those of `p`'s run before them.
 #[allow(clippy::too_many_arguments)]
 fn lift_from(
     page: &Page,
@@ -100,7 +116,7 @@ fn lift_from(
     while j <= last {
         if let Some(r) = outer_real(page, owners[j], ctx, core_transformed)
             && r != p
-            && z(page, r) > 0
+            && belongs_outside(page, p, r)
             && !hoisted.contains(&r)
             && let Some(span) = spans.get(&r)
         {
@@ -202,8 +218,8 @@ fn context(
     }
     let mut in_flow = Vec::new();
     let mut open: Vec<usize> = Vec::new();
-    // A positioned box with z-index auto: the contexts of a positive z-index in it are painted by the context it is in
-    // (`lift_from`), not here.
+    // A positioned box with z-index auto: the contexts in it that the context it is in paints (`belongs_outside`,
+    // `lift_from`) are not painted here.
     let pseudo = ctx != page.root() && !real_context(page, ctx, core_transformed);
     let mut i = first;
     while i <= last {
@@ -248,7 +264,7 @@ fn context(
         if pseudo
             && inside
             && let Some(r) = outer_real(page, owners[i], ctx, core_transformed)
-            && z(page, r) > 0
+            && belongs_outside(page, ctx, r)
             && let Some(span) = spans.get(&r)
             && span.last >= i
         {

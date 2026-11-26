@@ -594,8 +594,9 @@ fn abi43_hostile_paint_flags_are_refused_and_commit_nothing() {
     let mut child = raw_style(&sized(10.0, 10.0));
     child.rgba = 0xff00_00ff;
     let valid = raw_patch(root_id, fields::RGBA, RawStyle { rgba: 0x00ff_00ff, ..RawStyle::default() });
-    let mut hostile: Vec<u32> = (1..32).map(|bit| 1u32 << bit).collect();
-    hostile.extend([u32::MAX, u32::MAX - 1, 0x8000_0001, 3, PAINT_FLAG_OUTLINE | (1 << 7)]);
+    // Bit 1 is the stacking context's marker since document ABI 45.
+    let mut hostile: Vec<u32> = (2..32).map(|bit| 1u32 << bit).collect();
+    hostile.extend([u32::MAX, u32::MAX - 1, 0x8000_0001, 7, PAINT_FLAG_OUTLINE | (1 << 7)]);
     let mut cases = Vec::new();
     for &flags in &hostile {
         cases.push(insert_under(root_id, RawStyle { paint_flags: flags, ..child }));
@@ -1791,9 +1792,194 @@ fn abi44_split_lines_stay_within_bounds() {
     }
 }
 
+/// ABI 45 security (rule 6b): `orphans` and `widows` at their extremes (1, and 65 535: every break violates them, and
+/// the balancing stretches the columns, then searches the lattice for them) on the paragraphs of the ABI 44 bounds
+/// cases: 5 000 lines in 65 535 columns 15 px wide and of 1/64 px, 3 000 lines in two columns, 1 000 paragraphs of
+/// three lines in 65 535 columns. Each lays out in bounded time (test builds also hold each pass of the columns to its steps), its
+/// display list finite, every line drawn once.
+#[test]
+fn abi45_extreme_orphans_and_widows_stay_within_bounds() {
+    use crate::flex::Multicol;
+    let word = "aaaaaaaaaa ";
+    let cases: [(f64, u32, usize, usize); 4] = [
+        (1e6, Multicol::MAX_COUNT, 1, 5_000),
+        (1024.0, Multicol::MAX_COUNT, 1, 2_000),
+        (300.0, 2, 1, 3_000),
+        (1e6, Multicol::MAX_COUNT, 1_000, 3),
+    ];
+    for (orphans, widows) in [(1, 1), (u16::MAX, u16::MAX), (u16::MAX, 1), (1, u16::MAX), (3, 1_000)] {
+        for (width, count, paragraphs, words) in cases {
+            let label = format!(
+                "{width} wide, {count} columns, {paragraphs} paragraphs of {words} words, orphans {orphans}, widows {widows}"
+            );
+            let mut doc = Doc::new();
+            assert_eq!(doc.add_font(font()), (OK, 1));
+            doc.inserted.resize(10_000, RawNodeId::default());
+            doc.commands.resize(16_384, RawSceneCommand::default());
+            doc.paint.resize(80_000, RawPaintCommand::default());
+            doc.glyphs.resize(80_000, RawPaintGlyph::default());
+            let mut container = sized(width, 0.0);
+            container.layout.display = flex::Display::Block;
+            container.layout.height = Length::Auto;
+            container.layout.column_gap = Length::Points(0.0);
+            let mut operations = vec![insert(None, &container)];
+            operations[0].extras = extras::MULTICOL;
+            operations[0].multicol = RawMulticol { column_count: count, column_width: 0.0, ..columns_record() };
+            let text = word.repeat(words);
+            for _ in 0..paragraphs {
+                let at = operations.len() as u32;
+                let mut paragraph = paragraph_operations(0, at, 0, text.len() as u32 - 1);
+                (paragraph[0].style.orphans, paragraph[0].style.widows) = (orphans, widows);
+                operations.extend(paragraph);
+            }
+            let started = std::time::Instant::now();
+            let (status, result) = doc.apply(&operations, text.as_bytes());
+            assert_eq!(status, OK, "{label}: {result:?}");
+            let (lines, _) = check_columns_display_list(&mut doc, &label);
+            assert!(started.elapsed().as_secs() < 20, "{label}: {:?}", started.elapsed());
+            assert_eq!(lines, paragraphs * words, "{label}");
+        }
+    }
+}
+
+/// ABI 45 security (rule 6b): elliptical corners' `radii_y` that are not finite, negative or past the core's coordinates
+/// make the style invalid (`INVALID_STYLE`), in an insert as in a patch, and so does the horizontal radius beside them as
+/// before; set without the radii's mask, the operation is malformed. Each batch is refused, nothing commits, the display
+/// list reads as before. Valid elliptical radii, however large (scaled down to the box), reach the paint commands'
+/// `radii_y` (at 104) finite, through the C ABI's read.
+#[test]
+fn abi45_hostile_elliptical_radii_are_refused_and_commit_nothing() {
+    let mut doc = Doc::new();
+    let mut root = sized(100.0, 60.0);
+    root.rgba = 0x0000_ffff;
+    assert_eq!(doc.apply(&[insert(None, &root)], b"").0, OK);
+    let root_id = doc.inserted[0];
+    let (status, before) = doc.read_paint(256, 0);
+    assert_eq!(status, OK);
+    let listed: Vec<RawPaintCommand> = doc.paint[..before.command_count as usize].to_vec();
+    let revision = doc.document().document_revision();
+    let corners = |value: f64| RawCorners { top_left: value, top_right: 0.0, bottom_right: value, bottom_left: 0.0 };
+    let mut child = raw_style(&sized(10.0, 10.0));
+    child.rgba = 0xff00_00ff;
+    let valid = raw_patch(root_id, fields::RGBA, RawStyle { rgba: 0x00ff_00ff, ..RawStyle::default() });
+    let mut cases = Vec::new();
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0, -0.5, 1e300, crate::layout::MAX_COORDINATE * 2.0] {
+        cases.push((INVALID_STYLE, insert_under(root_id, RawStyle { radii_y: corners(value), ..child })));
+        cases.push((INVALID_STYLE, raw_patch(root_id, fields::RADII, RawStyle { radii_y: corners(value), ..RawStyle::default() })));
+    }
+    // Without the radii's mask: a patch of the background carrying them.
+    cases.push((
+        MALFORMED_OPERATION,
+        raw_patch(root_id, fields::RGBA, RawStyle { rgba: 1, radii_y: corners(4.0), ..RawStyle::default() }),
+    ));
+    for (expected, case) in cases {
+        let (status, result) = doc.apply(&[valid, case], b"");
+        assert_eq!(status, expected, "{case:?}");
+        // A malformed operation is named; an invalid style is the batch's (as a horizontal radius's was).
+        if expected == MALFORMED_OPERATION {
+            assert_eq!(result.error_operation, 1, "{case:?}");
+        }
+        assert_eq!(doc.document().document_revision(), revision);
+        let (status, after) = doc.read_paint(256, 0);
+        assert_eq!(status, OK);
+        assert_eq!(doc.paint[..after.command_count as usize], listed[..]);
+    }
+    // Valid and far too large: scaled to the box on both axes (each side holds one of the two corners: 100 / 1e9 on the
+    // width, 60 / 1e9 on the height, the tighter), read back finite.
+    let large = RawStyle { radii: corners(1e9), radii_y: corners(1e9), ..RawStyle::default() };
+    assert_eq!(doc.apply(&[raw_patch(root_id, fields::RADII, large)], b"").0, OK);
+    let (status, after) = doc.read_paint(256, 0);
+    assert_eq!(status, OK);
+    let fill = doc.paint[..after.command_count as usize].iter().find(|command| command.kind == PAINT_FILL).copied();
+    let fill = fill.expect("the root's fill");
+    assert_eq!((fill.radii.top_left, fill.radii_y.top_left, fill.radii.top_right, fill.radii_y.top_right), (60.0, 60.0, 0.0, 0.0));
+    let elliptical = RawStyle { radii: corners(50.0), radii_y: corners(30.0), ..RawStyle::default() };
+    assert_eq!(doc.apply(&[raw_patch(root_id, fields::RADII, elliptical)], b"").0, OK);
+    let (status, after) = doc.read_paint(256, 0);
+    assert_eq!(status, OK);
+    let fill = doc.paint[..after.command_count as usize].iter().find(|command| command.kind == PAINT_FILL).copied();
+    let fill = fill.expect("the root's fill");
+    assert_eq!((fill.radii.top_left, fill.radii_y.top_left, fill.radii.bottom_right, fill.radii_y.bottom_right), (50.0, 30.0, 50.0, 30.0));
+}
+
+/// ABI 45 security (rule 6b): `baseline_flags` with an unknown bit or both edges, or `orphans`, `widows` or
+/// `baseline_flags` set without the display's mask, make their operation malformed, in an insert as in a patch: the
+/// batch is refused at that operation (after a valid one), nothing commits, and the display list reads as before. A
+/// valid patch of them commits.
+#[test]
+fn abi45_hostile_orphans_widows_and_baselines_are_refused_and_commit_nothing() {
+    let mut doc = Doc::new();
+    let mut root = sized(100.0, 100.0);
+    root.rgba = 0x0000_ffff;
+    assert_eq!(doc.apply(&[insert(None, &root)], b"").0, OK);
+    let root_id = doc.inserted[0];
+    let (status, before) = doc.read_paint(256, 0);
+    assert_eq!(status, OK);
+    let listed: Vec<RawPaintCommand> = doc.paint[..before.command_count as usize].to_vec();
+    let revision = doc.document().document_revision();
+    let mut child = raw_style(&sized(10.0, 10.0));
+    child.rgba = 0xff00_00ff;
+    let valid = raw_patch(root_id, fields::RGBA, RawStyle { rgba: 0x00ff_00ff, ..RawStyle::default() });
+    // A patch of the display alone: every other member zero.
+    let display = RawStyle { display: raw_style(&root).display, ..RawStyle::default() };
+    let mut hostile: Vec<u32> = (3..32).map(|bit| 1u32 << bit).collect();
+    hostile.extend([u32::MAX, 6, 7, BASELINE_IGNORES_OVERFLOW | (1 << 9)]);
+    let mut cases = Vec::new();
+    for &flags in &hostile {
+        cases.push(insert_under(root_id, RawStyle { baseline_flags: flags, ..child }));
+        cases.push(raw_patch(root_id, fields::DISPLAY, RawStyle { baseline_flags: flags, ..display }));
+    }
+    // Set without the display's mask: a patch of the background alone carrying them.
+    for raw in [
+        RawStyle { rgba: 1, orphans: 3, ..RawStyle::default() },
+        RawStyle { rgba: 1, widows: u16::MAX, ..RawStyle::default() },
+        RawStyle { rgba: 1, baseline_flags: BASELINE_EDGE_CONTENT, ..RawStyle::default() },
+    ] {
+        cases.push(raw_patch(root_id, fields::RGBA, raw));
+    }
+    let node = NodeId::from_parts(root_id.document, root_id.slot, root_id.generation);
+    let kept = |doc: &mut Doc| {
+        doc.document()
+            .style_of(node)
+            .map(|style| (style.rgba, style.layout.orphans, style.layout.widows, style.layout.inline_baseline))
+    };
+    let before_style = kept(&mut doc);
+    assert_eq!(before_style, Some((0x0000_ffff, 2, 2, flex::InlineBaseline::default())));
+    for case in cases {
+        let (status, result) = doc.apply(&[valid, case], b"");
+        assert_eq!(status, MALFORMED_OPERATION, "{case:?}");
+        assert_eq!(result.error_operation, 1, "{case:?}");
+        assert_eq!(doc.document().document_revision(), revision);
+        assert_eq!(kept(&mut doc), before_style, "{case:?}");
+        let (status, after) = doc.read_paint(256, 0);
+        assert_eq!(status, OK);
+        assert_eq!(doc.paint[..after.command_count as usize], listed[..]);
+    }
+    // The same fields under the display's mask, valid: committed.
+    let patch = raw_patch(
+        root_id,
+        fields::DISPLAY,
+        RawStyle { orphans: 4, widows: 1, baseline_flags: BASELINE_IGNORES_OVERFLOW | BASELINE_EDGE_CONTENT, ..display },
+    );
+    assert_eq!(doc.apply(&[patch], b"").0, OK);
+    let button = flex::InlineBaseline { ignores_overflow: true, edge: flex::BaselineEdge::Content };
+    assert_eq!(kept(&mut doc), Some((0x0000_ffff, 4, 1, button)));
+    // The stacking context's marker goes with the background (document ABI 45), and comes off with it.
+    let marked = |doc: &mut Doc| doc.document().style_of(node).map(|style| (style.stacking_context, style.outline));
+    let marker = RawStyle { rgba: 0x0000_ffff, paint_flags: PAINT_FLAG_STACKING_CONTEXT, ..RawStyle::default() };
+    assert_eq!(doc.apply(&[raw_patch(root_id, fields::RGBA, marker)], b"").0, OK);
+    assert_eq!(marked(&mut doc), Some((true, false)));
+    let both = RawStyle { paint_flags: PAINT_FLAG_STACKING_CONTEXT | PAINT_FLAG_OUTLINE, ..marker };
+    assert_eq!(doc.apply(&[raw_patch(root_id, fields::RGBA, both)], b"").0, OK);
+    assert_eq!(marked(&mut doc), Some((true, true)));
+    let none = RawStyle { paint_flags: 0, ..marker };
+    assert_eq!(doc.apply(&[raw_patch(root_id, fields::RGBA, none)], b"").0, OK);
+    assert_eq!(marked(&mut doc), Some((false, false)));
+}
+
 /// ABI 44 step 2b security, seeded: random paragraphs (one to forty words of one to twelve letters), empty and
-/// painted blocks and nested blocks of paragraphs, forced breaks and \`break-inside: avoid\` on any, in random columns
-/// (counts up to 65 535, widths from 8 px, gaps, \`column-fill: auto\` in random heights) through the C ABI; then
+/// painted blocks and nested blocks of paragraphs, forced breaks and `break-inside: avoid` on any, in random columns
+/// (counts up to 65 535, widths from 8 px, gaps, `column-fill: auto` in random heights) through the C ABI; then
 /// batches that narrow or widen the container, paint and unpaint paragraphs and remove some. No status is PANIC; every
 /// display list reads in full, finite, with its clips balanced; the document's consistency check holds (test builds).
 #[test]

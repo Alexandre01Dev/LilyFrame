@@ -1,8 +1,9 @@
 //! The display list: what a renderer draws for the committed document, in painter order.
 //!
 //! Boxes are painted in CSS 2 Appendix E's stacking order, which hit-testing follows backwards. A stacking context is
-//! the root, or a positioned box (`position` other than static) or a flex item with an integer `z-index`. Within
-//! one, in this order:
+//! the root, a positioned box (`position` other than static) or a flex item with an integer `z-index`, or a fixed,
+//! sticky or transformed box, or one whose style marks it as a context (document ABI 45: `isolation`, opacity, a
+//! filter, as the host's compiler finds them), whatever its `z-index` (0 for auto). Within one, in this order:
 //!
 //! 1. its own box;
 //! 2. the stacking contexts it holds with a negative `z-index`, from the lowest, in tree order for equal ones;
@@ -34,14 +35,15 @@
 //! is painted). The scene (`last_scene_commands`) stays in tree order.
 //!
 //! A node with `display: none` paints nothing, nor does anything inside it; a clip with an empty padding box hides
-//! everything inside, which is then not emitted. Corner radii are those of the border box, scaled down together when
-//! adjacent radii overlap (CSS); a clip's radii are the inner ones, each radius less the wider adjacent border.
+//! everything inside, which is then not emitted. Corner radii are those of the border box, elliptical (document ABI 45),
+//! scaled down together when adjacent radii overlap (CSS); a clip's radii are the inner ones, each horizontal radius
+//! less its side's border, each vertical one less its top's or bottom's (CSS Backgrounds 3 §5.2).
 //!
 //! The renderer recomputes nothing: rectangles are absolute, text is broken into lines and each glyph placed. Reading
 //! the list allocates nothing; see [`UiDocument::paint`].
 #![forbid(unsafe_code)]
 
-use super::{Corners, NodeId, Rect, Slot, Style, UiDocument};
+use super::{Corners, NodeId, Radii, Rect, Slot, Style, UiDocument};
 use crate::flex::{Display, Edges, Overflow, Position};
 use crate::inline::{self, Breaker, Em, Item, Run, Sink};
 use crate::layout::MAX_DEPTH;
@@ -69,7 +71,7 @@ pub enum PaintCommand {
     Fill {
         node: NodeId,
         rect: PaintRect,
-        radii: Corners,
+        radii: Radii,
         rgba: u32,
     },
     /// Stroke the border of `rect` (a border box): the band between its edges and the edges moved in by `widths`,
@@ -77,7 +79,7 @@ pub enum PaintCommand {
     Border {
         node: NodeId,
         rect: PaintRect,
-        radii: Corners,
+        radii: Radii,
         widths: Edges,
         rgba: u32,
     },
@@ -104,7 +106,7 @@ pub enum PaintCommand {
     PushClip {
         node: NodeId,
         rect: PaintRect,
-        radii: Corners,
+        radii: Radii,
     },
     /// Draw what follows, until the matching `PopTransform`, through `matrix` (document ABI 37): `[a, b, c, d, e, f]`
     /// with `x' = a x + c y + e`, `y' = b x + d y + f`, from the commands' coordinates to where they are drawn (within
@@ -259,23 +261,15 @@ impl Map {
         }
     }
 
-    /// Its scale for a length along no one axis (a corner's radius, a font's size): the geometric mean of the two.
-    fn scale(self) -> f64 {
-        if self.sx == self.sy {
-            self.sx
-        } else {
-            (self.sx * self.sy).sqrt()
-        }
-    }
-
-    fn corners(self, radii: Corners) -> Corners {
-        let s = self.scale();
-        Corners {
-            top_left: radii.top_left * s,
-            top_right: radii.top_right * s,
-            bottom_right: radii.bottom_right * s,
-            bottom_left: radii.bottom_left * s,
-        }
+    /// Corners scaled with the box: each axis's radii by that axis's scale (elliptical corners, document ABI 45).
+    fn corners(self, radii: Radii) -> Radii {
+        let scale = |corners: Corners, s: f64| Corners {
+            top_left: corners.top_left * s,
+            top_right: corners.top_right * s,
+            bottom_right: corners.bottom_right * s,
+            bottom_left: corners.bottom_left * s,
+        };
+        Radii { x: scale(radii.x, self.sx), y: scale(radii.y, self.sy) }
     }
 
     fn edges(self, edges: Edges) -> Edges {
@@ -509,9 +503,10 @@ fn visible(rgba: u32) -> bool {
     rgba & 0xff != 0
 }
 
-/// CSS's corner overlap rule: when the radii on a side add up to more than the side, every radius is scaled by the
-/// smallest such ratio.
-pub(super) fn clamped(radii: Corners, rect: PaintRect) -> Corners {
+/// CSS's corner overlap rule (CSS Backgrounds 3 §5.5): when the radii on a side add up to more than the side (the
+/// horizontal ones along the top and the bottom, the vertical ones along the left and the right), every radius is
+/// scaled by the smallest such ratio.
+pub(super) fn clamped(radii: Radii, rect: PaintRect) -> Radii {
     let mut factor: f64 = 1.0;
     let mut limit = |length: f64, first: f64, second: f64| {
         let sum = first + second;
@@ -519,30 +514,42 @@ pub(super) fn clamped(radii: Corners, rect: PaintRect) -> Corners {
             factor = factor.min(length / sum);
         }
     };
-    limit(rect.width, radii.top_left, radii.top_right);
-    limit(rect.width, radii.bottom_left, radii.bottom_right);
-    limit(rect.height, radii.top_left, radii.bottom_left);
-    limit(rect.height, radii.top_right, radii.bottom_right);
+    let (x, y) = (radii.x, radii.y);
+    limit(rect.width, x.top_left, x.top_right);
+    limit(rect.width, x.bottom_left, x.bottom_right);
+    limit(rect.height, y.top_left, y.bottom_left);
+    limit(rect.height, y.top_right, y.bottom_right);
     if factor >= 1.0 {
         return radii;
     }
     let factor = factor.max(0.0);
-    Corners {
-        top_left: radii.top_left * factor,
-        top_right: radii.top_right * factor,
-        bottom_right: radii.bottom_right * factor,
-        bottom_left: radii.bottom_left * factor,
-    }
+    let scale = |corners: Corners| Corners {
+        top_left: corners.top_left * factor,
+        top_right: corners.top_right * factor,
+        bottom_right: corners.bottom_right * factor,
+        bottom_left: corners.bottom_left * factor,
+    };
+    Radii { x: scale(x), y: scale(y) }
 }
 
-/// The radii of the padding box: each corner less the wider of its two borders, never negative.
-pub(super) fn inner(radii: Corners, border: Edges) -> Corners {
-    let less = |radius: f64, first: f64, second: f64| (radius - first.max(second)).max(0.0);
-    Corners {
-        top_left: less(radii.top_left, border.left, border.top),
-        top_right: less(radii.top_right, border.right, border.top),
-        bottom_right: less(radii.bottom_right, border.right, border.bottom),
-        bottom_left: less(radii.bottom_left, border.left, border.bottom),
+/// The radii of the padding box (CSS Backgrounds 3 §5.2): each horizontal radius less its side's border, each vertical
+/// one less its top's or bottom's, never negative (a corner left with 0 on one axis is square).
+pub(super) fn inner(radii: Radii, border: Edges) -> Radii {
+    let less = |radius: f64, width: f64| (radius - width).max(0.0);
+    let (x, y) = (radii.x, radii.y);
+    Radii {
+        x: Corners {
+            top_left: less(x.top_left, border.left),
+            top_right: less(x.top_right, border.right),
+            bottom_right: less(x.bottom_right, border.right),
+            bottom_left: less(x.bottom_left, border.left),
+        },
+        y: Corners {
+            top_left: less(y.top_left, border.top),
+            top_right: less(y.top_right, border.top),
+            bottom_right: less(y.bottom_right, border.bottom),
+            bottom_left: less(y.bottom_left, border.bottom),
+        },
     }
 }
 
@@ -706,7 +713,7 @@ impl UiDocument {
             border_box,
             padding_box,
             content_box,
-            radii: clamped(style.radii, border_box),
+            radii: clamped(style.border_radii(), border_box),
             clips: style.layout.overflow != Overflow::Visible && has_inside,
         })
     }
@@ -895,7 +902,7 @@ impl UiDocument {
         slot: u32,
         fragments: &[crate::flex::pass::multicol::FragmentRun],
         border_box: PaintRect,
-        radii: Corners,
+        radii: Radii,
         (fills, borders): (bool, bool),
         out: &mut Counting<'_, S>,
     ) {
@@ -931,13 +938,7 @@ impl UiDocument {
             if rect.is_empty() {
                 return;
             }
-            let radii = Corners {
-                top_left: if first { radii.top_left } else { 0.0 },
-                top_right: if first { radii.top_right } else { 0.0 },
-                bottom_right: if last { radii.bottom_right } else { 0.0 },
-                bottom_left: if last { radii.bottom_left } else { 0.0 },
-            };
-            let radii = clamped(radii, rect);
+            let radii = clamped(radii.keep(first, first, last, last), rect);
             if fills {
                 out.command(PaintCommand::Fill { node, rect, radii, rgba: style.rgba });
             }
@@ -1315,7 +1316,7 @@ struct Geometry {
     border_box: PaintRect,
     padding_box: PaintRect,
     content_box: PaintRect,
-    radii: Corners,
+    radii: Radii,
     clips: bool,
 }
 
@@ -1349,11 +1350,16 @@ impl inline::Source for PaintSource<'_> {
             let rect = entry.rect.unwrap_or(Rect::EMPTY);
             let margins = layout.margin.resolve(Some(self.containing));
             let height = rect.height + margins.vertical();
-            let baseline = if entry.baseline.is_nan() || layout.overflow != Overflow::Visible {
-                height
-            } else {
-                margins.top + entry.baseline
-            };
+            // As the layout found it (`flex::InlineBaseline::baseline`): its own, or one of its edges.
+            let padding = layout.padding.resolve(Some(self.containing));
+            let bar = f64::from(entry.scroller[3]);
+            let baseline = layout.inline_baseline.baseline(
+                (!entry.baseline.is_nan()).then_some(entry.baseline),
+                layout.overflow,
+                rect.height,
+                (margins.top, margins.bottom),
+                (layout.border.top + padding.top, layout.border.bottom + padding.bottom + bar),
+            );
             Item::Atomic {
                 width: rect.width + margins.horizontal(),
                 height,
@@ -1645,30 +1651,8 @@ impl<S: PaintSink> FragmentPainter<'_, '_, '_, S> {
             return;
         }
         let node = document.id_of(fragment.node);
-        let corners = style.radii;
         let radii = clamped(
-            Corners {
-                top_left: if fragment.first {
-                    corners.top_left
-                } else {
-                    0.0
-                },
-                bottom_left: if fragment.first {
-                    corners.bottom_left
-                } else {
-                    0.0
-                },
-                top_right: if fragment.last {
-                    corners.top_right
-                } else {
-                    0.0
-                },
-                bottom_right: if fragment.last {
-                    corners.bottom_right
-                } else {
-                    0.0
-                },
-            },
+            style.border_radii().keep(fragment.first, fragment.last, fragment.last, fragment.first),
             rect,
         );
         if visible(style.rgba) {
@@ -1956,8 +1940,13 @@ impl UiDocument {
         if style.layout.display == Display::Contents {
             return Layer::Flow;
         }
-        // A fixed box always is a context (as Chromium); so is a transformed one (CSS Transforms 1 §3, document ABI 37).
-        if style.layout.position == Position::Fixed || style.transform.is_some() {
+        // A fixed box always is a context (as Chromium); so is a transformed one (CSS Transforms 1 §3, document ABI
+        // 37), a sticky one (CSS Positioned Layout 3 §3.4, as Chromium), and one the host marks (document ABI 45:
+        // `Style::stacking_context`).
+        if matches!(style.layout.position, Position::Fixed | Position::Sticky)
+            || style.transform.is_some()
+            || style.stacking_context
+        {
             return Layer::Context(style.z_index.unwrap_or(0));
         }
         let positioned = style.layout.position != Position::Static;

@@ -41,6 +41,49 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyMathFont.cs` (OpenType MATH) | `math_font.rs` | ported |
 | `LilyMathOperators.cs`, `.Data.cs` | `math_operators.rs`, `math_operators_data.rs` (generated from the same measurements, `gen-operators.js`) | ported |
 
+## To write: document ABI 45 (the core's `lily/core-abi45`)
+
+The core reads four new members of `lf_ui_style` (976 bytes; `lf_ui_op` 1160: `semantics` 1056, `extras` 1060,
+`math` 1064, `multicol` 1128) and a new paint flag; see `lilyframe_ui.h`. Until a compiler writes them, the Rust host
+reads the bundles' 936-byte styles zero-extended: the initial values, circular corners and no marker, as before. Each
+compiler (compiler-rs first, then its C# copy: `UiStyle.cs`, `HtmlCssCompiler`) writes them in a new bundle format
+whose style is 976 bytes; the host takes a 976-byte style as one whose compiler marks the stacking contexts
+(`Node::contexts_marked`), and only then lifts a `z-index` below 0 out of a positioned box with `z-index: auto`.
+
+- `orphans` (936, u16) and `widows` (938, u16), under `LF_UI_FIELD_DISPLAY`: the computed values, inherited
+  (integers from 1, clamped to 65 535; 0 is the initial 2, and 2 may be written as 0). The restyle's display patch
+  when they change.
+- `baseline_flags` (940, u32), under `LF_UI_FIELD_DISPLAY`, from Blink 158's user agent style (the form controls'
+  `AdjustStyle`), not settable by authors: `<button>` and `<input type=button|submit|reset>`:
+  `LF_UI_BASELINE_IGNORES_OVERFLOW | LF_UI_BASELINE_EDGE_CONTENT` (5; `html_button_element.cc:78`); a checkbox or a
+  radio with its native appearance: `IGNORES_OVERFLOW | EDGE_BORDER` (3; `layout_theme.cc`); `<input type=file>`, the
+  text inputs (text, search, url, tel, email, password, number) and the date and time inputs, a select's inner box:
+  `IGNORES_OVERFLOW` (1); `<input type=range>`: `EDGE_BORDER` (2); every other box 0.
+- `radii_y` (944, an `lf_ui_corners`: top-left, top-right, bottom-right, bottom-left, doubles), under
+  `LF_UI_FIELD_RADII` with `radii`: each corner's vertical radius, `radii` keeping the horizontal ones. From
+  `border-radius` with a slash (`10px / 20px`, `50% / 25%`) and the longhands' two values
+  (`border-top-left-radius: 10px 20px`); and every percentage on a box that is not square: a horizontal percentage is
+  of the border box's width, a vertical one of its height (CSS Backgrounds 3 §5.1), so that `border-radius: 50%` on a
+  rectangle is an ellipse, not the circle of its smaller side. A circular corner may write 0 (it takes the horizontal
+  radius) or the same value; a corner square on one axis is 0 in `radii` (both may be 0). Percentages travel as today
+  in bundle prop 17 (`RADII_PERCENT`, resolved by the host's view in `Node::radii_in` against the box's smaller side):
+  the vertical ones need a prop of their own, and `radii_in` resolving each axis against its own side (the host's
+  part). Nothing is scaled down by the compilers: the core scales overlapping radii (CSS Backgrounds 3 §5.5) on each
+  axis. A state or a transition that changes them patches RADII.
+- `paint_flags` bit 1, `LF_UI_PAINT_FLAG_STACKING_CONTEXT` (2), under `LF_UI_FIELD_RGBA` beside the outline (bit 0):
+  every box that is a stacking context for a reason the core does not see (it sees a positioned box or a flex item
+  with an integer `z-index`, a fixed, sticky or transformed box): `isolation: isolate`; a `mix-blend-mode` other than
+  `normal`; `opacity` below 1; a `filter` or a `backdrop-filter` other than `none`; a `clip-path`, a `mask` or a
+  `mask-image` other than `none`; `contain: paint`, `layout`, `strict` or `content`; `container-type: size` or
+  `inline-size`; a `perspective` other than `none`; `transform-style: preserve-3d`; a `view-transition-name`;
+  `will-change` naming any property that would make one (`opacity`, `transform`, `filter`, `isolation`,
+  `mix-blend-mode`, `clip-path`, `mask`, `backdrop-filter`, `perspective`, `contain`, and `z-index` on a positioned
+  box). A state that changes one of them (a hover's opacity) patches the background's field.
+- The hosts: the C# host's interop (`lf_ui_style` 976 bytes, `lf_ui_op` 1160, `lf_ui_paint_command` 120 with
+  `radii_y` at 104, `LF_UI_DOCUMENT_ABI_VERSION` 45; the Rust host takes them on `lily/core-abi45`, and its view
+  still draws each corner's horizontal radius on both axes until its renderer reads `radii_y`: releve-h4-froglight's
+  analytic shapes).
+
 ## Checked (document ABI 44 sent, with the C# host's `lf-lily-hosts-abi44` f43e9f52)
 
 - Written here first, then the C#: `paint::apply_multicol` / `ApplyMulticol` (columns, column-count, column-width,
