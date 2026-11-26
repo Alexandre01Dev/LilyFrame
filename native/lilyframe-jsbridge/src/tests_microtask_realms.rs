@@ -46,6 +46,25 @@ const WORKER_LISTENS: &str = "var workerMine = lilyGlobalOf(lilyGlobalOf), seen 
     e.preventDefault();
   });";
 
+/// As `settle`, a millisecond of real time with each millisecond of the page's clock: a worker runs on a thread of
+/// its own (lily/worker-threads), so a page that waits for its word by a timer must wait in real time (the second-pass
+/// audit of worker-threads 03e9308, W3-bis: these tests waited 40 ms of simulated time, a few of real time, and the
+/// worker had not answered).
+fn settle_real(w: &World, body: &str) -> String {
+    w.eval(&format!(
+        "globalThis.__done = undefined; (async () => {{ {body} \n}})().then((r) => {{ globalThis.__done = JSON.stringify(r); }}, (e) => {{ globalThis.__done = 'ERR ' + e; }});"
+    ));
+    for t in 1..20_000 {
+        let done = w.eval("globalThis.__done === undefined ? '' : 'x' + globalThis.__done");
+        if !done.is_empty() {
+            return done[1..].to_string();
+        }
+        w.call("__lily_pump", &t.to_string());
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    panic!("the script never settled");
+}
+
 fn app_world() -> World {
     let w = World::granted("capability fs\ncapability pty\ncapability clipboard-read");
     w.call("__lily_load", PAGE);
@@ -116,7 +135,6 @@ fn a_pages_microtask_error_never_reaches_the_worker_whose_checkpoint_runs_it() {
 /// checkpoint may be the one that runs it. The worker's object is reported to the worker; the page's error event never
 /// sees it.
 #[test]
-#[ignore = "waits for the worker in simulated time, but since lily/worker-threads a worker runs on its own thread: to be ported by its author"]
 fn a_workers_microtask_error_is_reported_to_the_worker_whichever_realm_runs_it() {
     let w = app_world();
     let code = format!(
@@ -141,11 +159,12 @@ fn a_workers_microtask_error_is_reported_to_the_worker_whichever_realm_runs_it()
              armed = true;
              return;
            }}
-           armed = false;
-           postMessage({{ queued: queued, seen: seen.join('|') }});
+           // (Reported in a task of its own: the microtasks its handler queued have run, and thrown, by then. On its
+           // thread, no other realm's checkpoint runs them before the report, as the page's did in simulated time.)
+           setTimeout(function () {{ armed = false; postMessage({{ queued: queued, seen: seen.join('|') }}); }}, 0);
          }};"
     );
-    let r = settle(
+    let r = settle_real(
         &w,
         &format!(
             "{APP}
@@ -153,7 +172,7 @@ fn a_workers_microtask_error_is_reported_to_the_worker_whichever_realm_runs_it()
              worker.postMessage('arm');
              // The page busy with tasks of its own meanwhile: its checkpoints run while the worker's jobs may wait.
              for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 1));
-             const told = await new Promise((r) => {{ worker.onmessage = (e) => r(e.data); worker.postMessage('report'); setTimeout(() => r({{ queued: -1, seen: 'no word' }}), 500); }});
+             const told = await new Promise((r) => {{ worker.onmessage = (e) => r(e.data); worker.postMessage('report'); setTimeout(() => r({{ queued: -1, seen: 'no word' }}), 10000); }});
              return [told.queued > 0, told.seen, pageGot.join('|'), typeof globalThis.reachedBy];",
             crate::json::quote(&code)
         ),
@@ -240,7 +259,6 @@ fn no_realm_is_handed_another_realms_rejection() {
 /// none. A function, an object holding one, a thenable and a getter's object sent by `postMessage` fail to clone in the
 /// worker (DataCloneError, its own); what reaches the page is plain data, nothing callable, nothing of the worker's realm.
 #[test]
-#[ignore = "waits for the worker in simulated time, but since lily/worker-threads a worker runs on its own thread: to be ported by its author"]
 fn a_worker_hands_the_page_no_function_for_its_timers_observers_or_promises() {
     let w = app_world();
     let code = format!(
@@ -256,7 +274,7 @@ fn a_worker_hands_the_page_no_function_for_its_timers_observers_or_promises() {
            postMessage(refused.join('|'));
          }};"
     );
-    let r = settle(
+    let r = settle_real(
         &w,
         &format!(
             "{APP}
@@ -264,6 +282,8 @@ fn a_worker_hands_the_page_no_function_for_its_timers_observers_or_promises() {
              const got = [];
              worker.onmessage = (e) => got.push(e.data);
              worker.postMessage('go');
+             // (Until the worker's report, the last thing it posts, or 10 s.)
+             for (let i = 0; i < 2000 && !got.some((v) => typeof v === 'string' && v.includes('DataCloneError')); i++) await new Promise((r) => setTimeout(r, 5));
              await new Promise((r) => setTimeout(r, 40));
              const callable = (v, depth) => typeof v === 'function' || (v && typeof v === 'object' && depth < 3 && Object.keys(v).some((k) => callable(v[k], depth + 1)));
              const foreign = got.filter((v) => {{ const g = lilyGlobalOf(v); return g && g !== pageMine; }}).length;

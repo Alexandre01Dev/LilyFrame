@@ -86,11 +86,15 @@ mod tests {
         assert_eq!(break_flags::FORCED | break_flags::AT_BLOCK_END | break_flags::BEFORE, 7);
     }
 
-    /// The types are small values: a token in a list of the pass, a fragmentainer in a field.
+    /// The types are small values: a token in a list of the pass, a fragmentainer in a field. The sizes are exact (audit
+    /// of lot 0, I4): a field added to a token shows here, not only once it pushes past a bound padding would hide.
     #[test]
     fn break_tokens_are_small_values() {
-        assert!(std::mem::size_of::<BreakToken>() <= 32);
-        assert!(std::mem::size_of::<Option<Fragmentainer>>() <= 32);
-        assert!(std::mem::size_of::<BreakInfo>() <= 24);
+        // consumed 8, slot, child and inner 12, flags 1, padded to 8.
+        assert_eq!(std::mem::size_of::<BreakToken>(), 24);
+        // height and offset 16, at_start 1 (its niche holds None), padded to 8.
+        assert_eq!(std::mem::size_of::<Option<Fragmentainer>>(), 24);
+        // shortage and tallest_unbreakable 16, appeal 1, padded to 8.
+        assert_eq!(std::mem::size_of::<BreakInfo>(), 24);
     }
 }
