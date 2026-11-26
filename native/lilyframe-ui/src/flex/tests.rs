@@ -4411,3 +4411,43 @@ fn a_stretch_cross_size_gives_the_automatic_minimum_through_the_ratio() {
     }
 }
 
+/// Beside a float, the `stretch` width, minimum and maximum of a box that avoids floats fill the room the float
+/// leaves (Chromium `BlockLayoutAlgorithm::LayoutNewFormattingContext`; Edge 158, WPT css-sizing
+/// `stretch/bfc-next-to-float-2`: beside a 100 x 75 float in 200, `width: 0; min-width: stretch` and `width: 1000px;
+/// max-width: stretch` flow roots are 100 wide, beside the float).
+#[test]
+fn stretch_width_limits_fill_the_room_beside_a_float() {
+    let mut tree = FlexTree::new(Style {
+        display: Display::Block,
+        width: p(200.0),
+        ..Style::default()
+    });
+    tree.add(
+        NodeId::ROOT,
+        block(Style {
+            float: Float::Left,
+            ..leaf(100.0, 75.0, Style::default())
+        }),
+    )
+    .unwrap();
+    let mut flow_root = |width: f64, min_width: Length, max_width: Length| {
+        tree.add(
+            NodeId::ROOT,
+            Style {
+                display: Display::FlowRoot,
+                min_width,
+                max_width,
+                ..leaf(width, 25.0, Style::default())
+            },
+        )
+        .unwrap()
+    };
+    let raised = flow_root(0.0, Length::Stretch, Length::Auto);
+    let capped = flow_root(1000.0, Length::Auto, Length::Stretch);
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    for (node, y) in [(raised, 0.0), (capped, 25.0)] {
+        let laid = bounds(&layout, node);
+        assert_eq!((laid.x, laid.y, laid.width), (100.0, y, 100.0));
+    }
+}
+

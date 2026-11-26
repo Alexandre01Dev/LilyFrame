@@ -6446,6 +6446,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     if fill.is_some() {
                         fill_width = Some((room - child_margin.horizontal()).max(0.0));
                     }
+                    // Its `stretch` width, minimum and maximum fill that room too (`Pass::room`; Chromium
+                    // `BlockLayoutAlgorithm::LayoutNewFormattingContext`; Edge 158, WPT css-sizing
+                    // `stretch/bfc-next-to-float-2`: `width: 0; min-width: stretch` beside a 100 px float in 200 is 100).
+                    if [child_style.width, child_style.min_width, child_style.max_width].contains(&Length::Stretch) {
+                        self.room = (child, Some((end - start).max(0.0)), None);
+                    }
                 }
                 if shares {
                     // What adjoins the child's top margin above it: this box's own when theirs adjoin, else what is
