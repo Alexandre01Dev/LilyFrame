@@ -83,12 +83,14 @@ fn has_matches_what_its_relative_selectors_reach() {
 use lilyframe_compiler::html::{self, DOCUMENT};
 use lilyframe_compiler::selector::{self, past_budget, Match, PageWindow, MAX_MATCH_STEPS, MAX_MATCH_STEPS_PER_MINUTE, MAX_MATCH_STEPS_PER_SECOND};
 
-/// A window whose current second has `left` steps left.
+/// A window whose current second has `left` steps left. The second starts an hour from now, so that a compilation slow
+/// under load does not begin it again before it ends (its steps then no longer added to `used`, `used - before`
+/// overflowed in debug); the C# test helper does the same.
 fn window_with(left: u64) -> PageWindow {
     let window = PageWindow::default();
     {
         let mut w = window.borrow_mut();
-        (w.since, w.used) = (Some(Instant::now()), MAX_MATCH_STEPS_PER_SECOND - left);
+        (w.since, w.used) = (Some(Instant::now() + Duration::from_secs(3600)), MAX_MATCH_STEPS_PER_SECOND - left);
     }
     window
 }
