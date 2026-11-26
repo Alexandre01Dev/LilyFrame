@@ -1250,14 +1250,25 @@ fn write_composite(v: &mut Vec<f32>, layer: &Layer) {
 /// A scissor of a clip (logical) on the surface drawn on (physical, top-left to GL's bottom-left; a layer's target from
 /// its origin).
 unsafe fn scissor(e: &Engine, r: &Rect, scale: f32, surface: &Surface) {
-    let px = (r.x * scale).floor() as i32 - surface.x;
-    let pw = (r.w * scale).ceil() as i32;
-    let ph = (r.h * scale).ceil() as i32;
-    let py = surface.h - ((r.y * scale).floor() as i32 - surface.y + ph);
+    let (px, py, pw, ph) = scissor_box(r, scale, surface);
     unsafe {
-        (e.engine_set_scissor_rt)(px, py, pw.max(0), ph.max(0));
+        (e.engine_set_scissor_rt)(px, py, pw, ph);
         (e.engine_scissor_enable_rt)(true);
     }
+}
+
+/// The scissor box of a clip on a surface: x and y from GL's bottom-left, width and height, in physical pixels,
+/// within the surface. Its edges are found wide (f64) and cut to the surface before they become `i32`: a clip that is
+/// endless on an axis (the core's band for `overflow-x: clip` beside `overflow-y: visible`, from -1e9 to 1e9) would
+/// otherwise saturate each `i32` on its own and give a box off the surface, which clips everything.
+fn scissor_box(r: &Rect, scale: f32, surface: &Surface) -> (i32, i32, i32, i32) {
+    let cut = |v: f64, limit: i32| v.min(f64::from(limit)).max(0.0);
+    let left = f64::from((r.x * scale).floor()) - f64::from(surface.x);
+    let top = f64::from((r.y * scale).floor()) - f64::from(surface.y);
+    let right = cut(left + f64::from((r.w * scale).ceil()), surface.w);
+    let bottom = cut(top + f64::from((r.h * scale).ceil()), surface.h);
+    let (left, top) = (cut(left, surface.w), cut(top, surface.h));
+    (left as i32, surface.h - bottom as i32, (right - left).max(0.0) as i32, (bottom - top).max(0.0) as i32)
 }
 
 /// A layer's target `k` (0 its own, 1 and 2 its filter's): fbo, colour, width, height.
@@ -1761,4 +1772,65 @@ fn mul4(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod scissor_tests {
+    use super::{Rect, Surface, scissor_box};
+
+    fn surface(x: i32, y: i32, w: i32, h: i32) -> Surface {
+        Surface { x, y, w, h, pipeline: 0 }
+    }
+
+    /// The core clips one axis alone (`overflow-x: clip` beside `overflow-y: visible`) with a band from -1e9 to 1e9 on
+    /// the other. At a scale of 3 its edges are past `i32`: the box is still the band on the surface, neither empty nor
+    /// off it (each edge saturated on its own gave y = height + 1 down, x = `i32::MIN` across: nothing drawn).
+    #[test]
+    fn a_clip_endless_on_an_axis_is_cut_to_the_surface() {
+        let far = 1.0e9;
+        let window = surface(0, 0, 1200, 900);
+        // Across 10 to 60, endless down: 30 to 180 on the whole height.
+        assert_eq!(scissor_box(&Rect::new(10.0, -far, 50.0, 2.0 * far), 3.0, &window), (30, 0, 150, 900));
+        // Down 10 to 60 (from the top: 720 to 870 from GL's bottom), endless across.
+        assert_eq!(scissor_box(&Rect::new(-far, 10.0, 2.0 * far, 50.0), 3.0, &window), (0, 720, 1200, 150));
+        // Endless both ways: the surface.
+        assert_eq!(scissor_box(&Rect::new(-far, -far, 2.0 * far, 2.0 * far), 3.0, &window), (0, 0, 1200, 900));
+        // On a layer's target, 400 x 300 at (300, 200) on the window: from the target's origin.
+        let layer = surface(300, 200, 400, 300);
+        assert_eq!(scissor_box(&Rect::new(110.0, -far, 50.0, 2.0 * far), 3.0, &layer), (30, 0, 150, 300));
+        assert_eq!(scissor_box(&Rect::new(-far, 70.0, 2.0 * far, 50.0), 3.0, &layer), (0, 140, 400, 150));
+        // A band beside the target: empty there.
+        let (_, _, w, _) = scissor_box(&Rect::new(10.0, -far, 50.0, 2.0 * far), 3.0, &layer);
+        assert_eq!(w, 0);
+    }
+
+    /// A clip within the surface gives the box it gave before; one that goes past it is cut to it (what GL drew of it).
+    #[test]
+    fn a_clip_on_the_surface_keeps_its_box() {
+        let window = surface(0, 0, 800, 600);
+        assert_eq!(scissor_box(&Rect::new(10.0, 20.0, 100.0, 50.0), 2.0, &window), (20, 460, 200, 100));
+        assert_eq!(scissor_box(&Rect::new(10.5, 20.25, 100.25, 50.5), 1.0, &window), (10, 529, 101, 51));
+        assert_eq!(scissor_box(&Rect::new(-10.0, -10.0, 50.0, 50.0), 2.0, &window), (0, 520, 80, 80));
+        assert_eq!(scissor_box(&Rect::new(390.0, 290.0, 50.0, 50.0), 2.0, &window), (780, 0, 20, 20));
+        // Nothing to clip to: no box.
+        let (_, _, w, h) = scissor_box(&Rect::new(10.0, 20.0, -5.0, 0.0), 2.0, &window);
+        assert_eq!((w, h), (0, 0));
+    }
+
+    /// No rectangle overflows or panics: the box is always within the surface.
+    #[test]
+    fn any_clip_gives_a_box_within_the_surface() {
+        let values = [f32::NEG_INFINITY, -3.0e38, -1.0e9, -1.0, 0.0, 0.5, 1.0e9, 3.0e38, f32::INFINITY, f32::NAN];
+        for target in [surface(0, 0, 1200, 900), surface(i32::MAX, i32::MIN, 400, 300), surface(5, 5, 0, 0)] {
+            for scale in [1.0, 3.0, 1.0e30] {
+                for x in values {
+                    for w in values {
+                        let (px, py, pw, ph) = scissor_box(&Rect::new(x, w, w, x), scale, &target);
+                        assert!(px >= 0 && pw >= 0 && px + pw <= target.w, "{x} {w} {scale}: {px} {pw}");
+                        assert!(py >= 0 && ph >= 0 && py + ph <= target.h, "{x} {w} {scale}: {py} {ph}");
+                    }
+                }
+            }
+        }
+    }
 }

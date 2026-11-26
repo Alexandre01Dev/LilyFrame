@@ -1162,6 +1162,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         style.display == Display::Block
             && !style.inline
             && style.overflow == Overflow::Visible
+            && style.overflow_y.is_none()
             && style.writing_mode == WritingMode::HorizontalTb
             && !independent_context(style)
             && flags & multicol_flags::AVOID_BREAK_INSIDE == 0

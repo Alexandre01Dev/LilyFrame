@@ -18535,3 +18535,6 @@ fn glyphs_past_the_budget_reach_no_sink() {
     assert_eq!((out.counts.commands, out.counts.glyphs), (2, 3));
     assert_eq!((list.commands.len(), list.glyphs.len()), (1, 2));
 }
+
+/// Overflow by axis (`overflow-x` beside another `overflow-y`, lot 48).
+mod overflow_axes;

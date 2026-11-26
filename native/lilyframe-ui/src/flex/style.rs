@@ -674,6 +674,26 @@ impl Style {
         self.overflow_y.unwrap_or(self.overflow)
     }
 
+    /// A scroll container (CSS Overflow 3 §3): either axis is `hidden`, `scroll` or `auto`. Blink's
+    /// `ComputedStyle::IsScrollContainer` (core/style/computed_style.h, @158.0.8127.100).
+    pub fn scroll_container(&self) -> bool {
+        self.overflow.scrollable() || self.overflow_y.is_some_and(Overflow::scrollable)
+    }
+
+    /// The axes (x, y) on which the box clips what is inside it: both for a scroll container, else each axis that is
+    /// not `visible` (`overflow-x: clip` beside `overflow-y: visible` clips x alone). Blink's
+    /// `LayoutBox::ComputeOverflowClipAxes` (core/layout/layout_box.cc, @158.0.8127.100).
+    pub fn clip_axes(&self) -> (bool, bool) {
+        match self.overflow_y {
+            None => {
+                let clips = self.overflow != Overflow::Visible;
+                (clips, clips)
+            }
+            Some(_) if self.scroll_container() => (true, true),
+            Some(y) => (self.overflow != Overflow::Visible, y != Overflow::Visible),
+        }
+    }
+
     /// How far a relatively positioned box moves (CSS 2 §9.4.3): `left`, else minus `right`, against `width`; `top`,
     /// else minus `bottom`, against `height` (percentages of an unknown size are 0). Nothing for any other position.
     pub fn relative_offset(&self, width: Option<f64>, height: Option<f64>) -> (f64, f64) {
@@ -702,6 +722,13 @@ pub enum Overflow {
     Scroll,
     Auto,
     Clip,
+}
+
+impl Overflow {
+    /// `hidden`, `scroll` or `auto`: the axis scrolls (Blink's `ComputedStyle::IsOverflowValueScrollable`).
+    pub const fn scrollable(self) -> bool {
+        matches!(self, Overflow::Hidden | Overflow::Scroll | Overflow::Auto)
+    }
 }
 
 /// [`Style::inline_baseline`]: where an inline-level box finds its baseline in its line (CSS 2.1 §10.8.1). By default
@@ -812,11 +839,11 @@ pub struct Style {
     /// `overflow-x`, and `overflow-y` too unless `overflow_y` says otherwise.
     pub overflow: Overflow,
     /// `overflow-y` when it is not `overflow-x`'s value (the computed pair: `visible` and `clip` only go with each
-    /// other, CSS Overflow 3 §3.1). Decoded and kept; the layout and the painter read `overflow` for both axes
-    /// until the per-axis layout lands (lot 48, wpt-flux-position).
+    /// other, CSS Overflow 3 §3.1). In a vertical frame's view of the style (`pass/frame.rs`) `overflow` is the
+    /// inline axis's value and this the block axis's.
     pub overflow_y: Option<Overflow>,
-    /// The width of the box's scrollbars: `overflow: scroll` reserves it on both axes (the vertical bar's from the
-    /// width, the horizontal bar's from the height), `overflow: auto` on an axis whose content overflows. Given sizes
+    /// The width of the box's scrollbars: `overflow-y: scroll` reserves the vertical bar's from the width,
+    /// `overflow-x: scroll` the horizontal bar's from the height, `auto` on an axis whose content overflows. Given sizes
     /// keep their size and the content box shrinks; automatic sizes grow by it.
     pub scrollbar_width: f64,
     /// Stable ascending order; results keep the original child order.

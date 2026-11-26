@@ -44,9 +44,11 @@
 #![forbid(unsafe_code)]
 
 use super::{Corners, NodeId, Radii, Rect, Slot, Style, UiDocument};
-use crate::flex::{Display, Edges, Overflow, Position};
+#[cfg(test)]
+use crate::flex::Overflow;
+use crate::flex::{Display, Edges, Position};
 use crate::inline::{self, Breaker, Em, Item, Run, Sink};
-use crate::layout::MAX_DEPTH;
+use crate::layout::{MAX_COORDINATE, MAX_DEPTH};
 use crate::text::{self, LineSink, TextAlign};
 
 /// An absolute rectangle, in points.
@@ -711,12 +713,34 @@ impl UiDocument {
         let has_inside = entry.node.is_some_and(|node| node.first_child.is_some())
             || style.text.is_some()
             || style.content.is_some();
+        let radii = clamped(style.border_radii(), border_box);
+        // The clip: the padding box with the border box's corners moved in; with one axis alone clipped
+        // (`overflow-x: clip` beside `overflow-y: visible`), a band of the padding box's extent on that axis, as far
+        // as coordinates go on the other, its corners square (Blink: `LayoutBox::OverflowClipRect` and
+        // `ApplyVisibleOverflowToClipRect`, core/layout/layout_box.cc; a rounded clip needs both axes,
+        // `NeedsInnerBorderRadiusClip`, core/paint/paint_property_tree_builder.cc).
+        let (clips_x, clips_y) = style.layout.clip_axes();
+        let (clip_box, clip_radii) = if clips_x == clips_y {
+            (padding_box, inner(radii, style.layout.border))
+        } else if clips_x {
+            (
+                PaintRect { y: -MAX_COORDINATE, height: 2.0 * MAX_COORDINATE, ..padding_box },
+                Radii::default(),
+            )
+        } else {
+            (
+                PaintRect { x: -MAX_COORDINATE, width: 2.0 * MAX_COORDINATE, ..padding_box },
+                Radii::default(),
+            )
+        };
         Some(Geometry {
             border_box,
             padding_box,
             content_box,
-            radii: clamped(style.border_radii(), border_box),
-            clips: style.layout.overflow != Overflow::Visible && has_inside,
+            radii,
+            clips: (clips_x || clips_y) && has_inside,
+            clip_box,
+            clip_radii,
         })
     }
 
@@ -771,6 +795,8 @@ impl UiDocument {
             content_box,
             radii,
             clips,
+            clip_box,
+            clip_radii,
         }) = geometry
         else {
             return (frame, false);
@@ -834,15 +860,15 @@ impl UiDocument {
             });
         }
         if clips {
-            if padding_box.is_empty() {
+            if clip_box.is_empty() {
                 // Everything inside is clipped away.
                 out.shift = caller;
                 return (frame, false);
             }
             out.command(PaintCommand::PushClip {
                 node,
-                rect: padding_box,
-                radii: inner(radii, border),
+                rect: clip_box,
+                radii: clip_radii,
             });
             frame.clipped = true;
         }
@@ -1321,6 +1347,9 @@ struct Geometry {
     content_box: PaintRect,
     radii: Radii,
     clips: bool,
+    /// What it clips to when it `clips`, and that clip's corners.
+    clip_box: PaintRect,
+    clip_radii: Radii,
 }
 
 /// A block container's runs as the committed boxes give them: atomic inlines' margin boxes and baselines from their
@@ -1358,7 +1387,8 @@ impl inline::Source for PaintSource<'_> {
             let bar = f64::from(entry.scroller[3]);
             let baseline = layout.inline_baseline.baseline(
                 (!entry.baseline.is_nan()).then_some(entry.baseline),
-                layout.overflow,
+                // The block axis's value, as the layout read it.
+                if layout.writing_mode.is_vertical() { layout.overflow } else { layout.overflow_y() },
                 rect.height,
                 (margins.top, margins.bottom),
                 (layout.border.top + padding.top, layout.border.bottom + padding.bottom + bar),
@@ -2123,12 +2153,11 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             if let Some((slot, shift)) = self.open_clip(at)
                 && let Some(geometry) = self.document.geometry(slot, None)
             {
-                let border = self.document.styles[slot as usize].layout.border;
                 self.out.shift = shift;
                 self.out.command(PaintCommand::PushClip {
                     node: self.document.id_of(slot),
-                    rect: geometry.padding_box,
-                    radii: inner(geometry.radii, border),
+                    rect: geometry.clip_box,
+                    radii: geometry.clip_radii,
                 });
             }
         }
@@ -2502,11 +2531,10 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             rect: geometry.border_box,
         });
         if reopen {
-            let border = self.document.styles[slot as usize].layout.border;
             self.out.command(PaintCommand::PushClip {
                 node,
-                rect: geometry.padding_box,
-                radii: inner(geometry.radii, border),
+                rect: geometry.clip_box,
+                radii: geometry.clip_radii,
             });
         }
     }
@@ -2556,7 +2584,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         }
         self.document
             .geometry(slot, None)
-            .is_some_and(|geometry| !geometry.clips || !geometry.padding_box.is_empty())
+            .is_some_and(|geometry| !geometry.clips || !geometry.clip_box.is_empty())
     }
 
     /// Enter `slot` (a child of the node at `depth`) without painting it: its frame, and its clip as pending.
@@ -2571,7 +2599,7 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         }
         let containing = self.containing(slot, Some(depth));
         let geometry = self.document.geometry(slot, containing)?;
-        if geometry.clips && geometry.padding_box.is_empty() {
+        if geometry.clips && geometry.clip_box.is_empty() {
             return None;
         }
         let mark = self.pending_len;
@@ -2612,12 +2640,11 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             }
             self.pending[index].1 = true;
             if let Some(geometry) = self.document.geometry(slot, None) {
-                let border = self.document.styles[slot as usize].layout.border;
                 self.out.shift = shift;
                 self.out.command(PaintCommand::PushClip {
                     node: self.document.id_of(slot),
-                    rect: geometry.padding_box,
-                    radii: inner(geometry.radii, border),
+                    rect: geometry.clip_box,
+                    radii: geometry.clip_radii,
                 });
             }
         }

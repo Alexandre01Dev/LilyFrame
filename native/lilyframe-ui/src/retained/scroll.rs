@@ -162,7 +162,8 @@ impl UiDocument {
         let Some(rect) = node.rect else {
             return (0.0, 0.0);
         };
-        if !scrolls(style.overflow) || style.display == Display::None {
+        let (scrolls_x, scrolls_y) = (scrolls(style.overflow), scrolls(style.overflow_y()));
+        if !(scrolls_x || scrolls_y) || style.display == Display::None {
             return (0.0, 0.0);
         }
         let [end_x, end_y, bar_x, bar_y] = node.scroller.map(f64::from);
@@ -204,7 +205,12 @@ impl UiDocument {
             let room = reach - edge;
             if room > ROOM_EPSILON { room } else { 0.0 }
         };
-        (room(right, port_right), room(bottom, port_bottom))
+        // An axis that does not scroll (`clip` beside a scrolling axis) has no room (Blink:
+        // `PaintLayerScrollableArea::ScrollableAxes`, paint/paint_layer_scrollable_area.cc).
+        (
+            if scrolls_x { room(right, port_right) } else { 0.0 },
+            if scrolls_y { room(bottom, port_bottom) } else { 0.0 },
+        )
     }
 
     /// The right and bottom edges of a box and of what its descendants reach while it does not clip them.
@@ -216,9 +222,12 @@ impl UiDocument {
             return (f64::NEG_INFINITY, f64::NEG_INFINITY);
         };
         let (mut right, mut bottom) = (rect.x + rect.width, rect.y + rect.height);
-        if depth < MAX_DEPTH as usize
-            && self.styles[slot as usize].layout.overflow == Overflow::Visible
-        {
+        // An axis it clips keeps its descendants within its own box on that axis only (`overflow-x: clip` beside
+        // `overflow-y: visible`; Blink: `ScrollableOverflowCalculator::ScrollableOverflowForPropagation`,
+        // core/layout/scrollable_overflow_calculator.cc).
+        let (clips_x, clips_y) = self.styles[slot as usize].layout.clip_axes();
+        let own = (right, bottom);
+        if depth < MAX_DEPTH as usize && !(clips_x && clips_y) {
             let mut child = node.first_child;
             let mut steps = self.live_count;
             while let Some(current) = child {
@@ -237,6 +246,12 @@ impl UiDocument {
                     .as_ref()
                     .and_then(|node| node.next_sibling);
             }
+        }
+        if clips_x {
+            right = own.0;
+        }
+        if clips_y {
+            bottom = own.1;
         }
         (right, bottom)
     }

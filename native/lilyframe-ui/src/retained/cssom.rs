@@ -79,7 +79,7 @@ impl UiDocument {
             return Some(NodeBoxes::default());
         }
         let mut flags = box_flags::LAID_OUT;
-        if super::scroll::scrolls(style.overflow) {
+        if style.scroll_container() {
             flags |= box_flags::SCROLLS;
         }
         if self.in_fixed(slot) {

@@ -2806,14 +2806,23 @@ impl UiDocument {
             return (0.0, 0.0);
         };
         let block = self.content_box(parent.slot, parent.rect);
-        let view = self
-            .placement
-            .iter()
-            .rev()
-            .filter(|placement| !placement.contents)
-            .find(|placement| scroll::scrolls(self.styles[placement.slot as usize].layout.overflow))
-            .map(|scroller| self.scrollport(scroller.slot, scroller.rect))
-            .unwrap_or_else(|| self.placement.first().map_or(rect, |root| root.rect));
+        // Each axis sticks to the nearest scroll container that scrolls on that axis (Blink:
+        // `LayoutObject::ContainingScrollContainerLayer(PhysicalAxis)`, core/layout/layout_object.cc, and
+        // `FragmentBuilder::PropagateStickyDescendants`: a single-axis scroller consumes its axis only).
+        let view_on = |vertical: bool| {
+            self.placement
+                .iter()
+                .rev()
+                .filter(|placement| !placement.contents)
+                .find(|placement| {
+                    let layout = &self.styles[placement.slot as usize].layout;
+                    if vertical { layout.overflow_y().scrollable() } else { layout.overflow.scrollable() }
+                })
+                .map(|scroller| self.scrollport(scroller.slot, scroller.rect))
+                .unwrap_or_else(|| self.placement.first().map_or(rect, |root| root.rect))
+        };
+        let (across, down) = (view_on(false), view_on(true));
+        let view = Rect { x: across.x, width: across.width, y: down.y, height: down.height };
         sticky_shift(
             &self.styles[slot as usize].layout,
             rect,
@@ -2955,7 +2964,7 @@ impl UiDocument {
             laid_out.baseline
         };
         // A scroll container keeps what its scrollable overflow needs: its end padding and its scrollbars.
-        let scroller = if scroll::scrolls(layout.overflow) {
+        let scroller = if layout.scroll_container() {
             let bar = |flag: u8| {
                 if laid_out.flags & flag != 0 {
                     layout.scrollbar_width as f32
@@ -3825,10 +3834,18 @@ impl UiDocument {
             {
                 let block = self.content_box(parent, absolute[parent as usize]);
                 let mut view = absolute[root as usize];
+                let (mut found_x, mut found_y) = (false, false);
                 let mut above = Some(parent);
                 while let Some(index) = above {
-                    if scroll::scrolls(self.styles[index as usize].layout.overflow) {
-                        view = self.scrollport(index, absolute[index as usize]);
+                    let layout = &self.styles[index as usize].layout;
+                    let port = self.scrollport(index, absolute[index as usize]);
+                    if !found_x && layout.overflow.scrollable() {
+                        (view.x, view.width, found_x) = (port.x, port.width, true);
+                    }
+                    if !found_y && layout.overflow_y().scrollable() {
+                        (view.y, view.height, found_y) = (port.y, port.height, true);
+                    }
+                    if found_x && found_y {
                         break;
                     }
                     above = self.boxes().parent(index);

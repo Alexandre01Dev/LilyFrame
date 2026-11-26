@@ -1859,7 +1859,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     .inline_content(NodeId(self.source_of(child)))
                     .is_some()
             });
-        if !matches!(style.overflow, Overflow::Visible | Overflow::Clip)
+        // The block axis's overflow counts (Blink: `PhysicalBoxFragment::ForceInlineBaselineSynthesis`,
+        // `IsOverflowValueScrollableBlock`).
+        if style.overflow_y().scrollable()
             && !style.inline_baseline.ignores_overflow
             && (!measured || text)
         {
@@ -2554,12 +2556,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         // Scrollbars (CSS Overflow 3 §3): `scroll` reserves both; `auto` lays the box out without them, then again
         // with a vertical bar when its content is taller than its content box, and a horizontal one when wider.
+        // Each axis by its own value (Blink: `PaintLayerScrollableArea::ComputeScrollbarExistence`,
+        // paint/paint_layer_scrollable_area.cc): the vertical bar, taken from the width, follows `overflow-y`, the
+        // horizontal one `overflow-x`; `hidden` never has one.
         let scrollbar = style.scrollbar_width;
-        let mut gutters = if style.overflow == Overflow::Scroll {
-            (scrollbar, scrollbar)
-        } else {
-            (0.0, 0.0)
-        };
+        let (across, along) = (style.overflow_y(), style.overflow);
+        let mut gutters = (
+            if across == Overflow::Scroll { scrollbar } else { 0.0 },
+            if along == Overflow::Scroll { scrollbar } else { 0.0 },
+        );
         let record = loop {
             let (gutter_width, gutter_height) = gutters;
             if node == self.root {
@@ -2604,13 +2609,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 limit_height,
                 collapse,
             )?;
-            if style.overflow != Overflow::Auto || scrollbar == 0.0 {
+            if (along != Overflow::Auto && across != Overflow::Auto) || scrollbar == 0.0 {
                 break record;
             }
             let (wider, taller) = self.overflows(record, &style, padding, gutters);
             let next = (
-                if taller { scrollbar } else { gutter_width },
-                if wider { scrollbar } else { gutter_height },
+                if taller && across == Overflow::Auto { scrollbar } else { gutter_width },
+                if wider && along == Overflow::Auto { scrollbar } else { gutter_height },
             );
             if next == gutters {
                 break record;
@@ -2766,50 +2771,60 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// box, and what its descendants reach when it does not clip them (`overflow: visible`).
     fn reach(&mut self, record: &BoxRecord, depth: usize, fixed_inside: bool) -> (f64, f64) {
         let (mut right, mut bottom) = (record.x + record.width, record.y + record.height);
-        if depth < MAX_FLEX_DEPTH
-            && self.source.style(self.source_of(record.node)).overflow == Overflow::Visible
-        {
-            let fixed_inside = fixed_inside || self.contains_fixed(record.node);
-            // A box in another frame holds its children in its own (`frame.rs`): what they reach there, turned into
-            // the frame the box is placed in.
-            let outer = self.frame;
-            let inner = if self.uniform {
-                outer
-            } else {
-                self.frame_of(record.node)
-            };
-            if inner != outer {
-                let turned = |(width, height): (f64, f64), frame: frame::Frame| {
-                    if frame.is_vertical() {
-                        (height, width)
-                    } else {
-                        (width, height)
-                    }
-                };
-                let physical = turned((record.width, record.height), outer);
-                let (mut inner_right, mut inner_bottom) = turned(physical, inner);
-                self.frame = inner;
-                for index in 0..record.child_count as usize {
-                    let child = self.ws.records
-                        [self.ws.record_children[record.children as usize + index] as usize];
-                    if self.fixed_to_view(&child, fixed_inside) {
-                        continue;
-                    }
-                    let (child_right, child_bottom) = self.reach(&child, depth + 1, fixed_inside);
-                    inner_right = f64::max(inner_right, child_right);
-                    inner_bottom = f64::max(inner_bottom, child_bottom);
+        if depth >= MAX_FLEX_DEPTH {
+            return (right, bottom);
+        }
+        // An axis the box clips keeps what is inside within its own box on that axis only (`overflow-x: clip` beside
+        // `overflow-y: visible`; Blink: `ScrollableOverflowCalculator::ScrollableOverflowForPropagation`,
+        // core/layout/scrollable_overflow_calculator.cc). The style is physical, the record in the frame being laid
+        // out.
+        let (clips_x, clips_y) = {
+            let (x, y) = self.source.style(self.source_of(record.node)).clip_axes();
+            if self.frame.is_vertical() { (y, x) } else { (x, y) }
+        };
+        if clips_x && clips_y {
+            return (right, bottom);
+        }
+        let (own_right, own_bottom) = (right, bottom);
+        let fixed_inside = fixed_inside || self.contains_fixed(record.node);
+        // A box in another frame holds its children in its own (`frame.rs`): what they reach there, turned into
+        // the frame the box is placed in.
+        let outer = self.frame;
+        let inner = if self.uniform {
+            outer
+        } else {
+            self.frame_of(record.node)
+        };
+        if inner != outer {
+            let turned = |(width, height): (f64, f64), frame: frame::Frame| {
+                if frame.is_vertical() {
+                    (height, width)
+                } else {
+                    (width, height)
                 }
-                self.frame = outer;
-                let (x, y, width, height) = frame::logical_rect(
-                    frame::physical_rect((0.0, 0.0, inner_right, inner_bottom), inner, physical),
-                    outer,
-                    physical,
-                );
-                return (
-                    f64::max(right, record.x + x + width),
-                    f64::max(bottom, record.y + y + height),
-                );
+            };
+            let physical = turned((record.width, record.height), outer);
+            let (mut inner_right, mut inner_bottom) = turned(physical, inner);
+            self.frame = inner;
+            for index in 0..record.child_count as usize {
+                let child = self.ws.records
+                    [self.ws.record_children[record.children as usize + index] as usize];
+                if self.fixed_to_view(&child, fixed_inside) {
+                    continue;
+                }
+                let (child_right, child_bottom) = self.reach(&child, depth + 1, fixed_inside);
+                inner_right = f64::max(inner_right, child_right);
+                inner_bottom = f64::max(inner_bottom, child_bottom);
             }
+            self.frame = outer;
+            let (x, y, width, height) = frame::logical_rect(
+                frame::physical_rect((0.0, 0.0, inner_right, inner_bottom), inner, physical),
+                outer,
+                physical,
+            );
+            right = f64::max(right, record.x + x + width);
+            bottom = f64::max(bottom, record.y + y + height);
+        } else {
             if record.child_count == 0 {
                 // Text that does not fit its box overflows it.
                 if let Some(reach) = self.overflow_reach(record) {
@@ -2826,6 +2841,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 right = f64::max(right, record.x + child_right);
                 bottom = f64::max(bottom, record.y + child_bottom);
             }
+        }
+        if clips_x {
+            right = own_right;
+        }
+        if clips_y {
+            bottom = own_bottom;
         }
         (right, bottom)
     }
@@ -3583,7 +3604,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let size = self
                     .intrinsic_content(node, depth, row, minimum, cb_width, cb_height, None)?
                     + extra
-                    + scroll_gutter(&style);
+                    + if row { scroll_gutter(&style) } else { scroll_gutter_block(&style) };
                 size + self.auto_bar(node, depth, &style, row, size, cb_width, cb_height)?
             }
         };
@@ -3648,7 +3669,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         cb_height: Option<f64>,
     ) -> Result<f64, PassError> {
         if !row
-            || style.overflow != Overflow::Auto
+            || style.overflow_y() != Overflow::Auto
             || style.scrollbar_width <= 0.0
             || self.cells > 0
         {
@@ -3796,7 +3817,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     f64::min(available, maximum.unwrap_or(INFINITY)).max(0.0)
                 })
             };
-            let across = axis(other, limit, extra_other + scroll_gutter(&style));
+            let across = axis(
+                other,
+                limit,
+                extra_other + if row { scroll_gutter_block(&style) } else { scroll_gutter(&style) },
+            );
             let request = if row {
                 MeasureRequest {
                     width: along,
@@ -3861,7 +3886,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             Some(known) if known.is_nan() => None,
             Some(known) => Some(known),
             None => dimension(style.height, cb_height, extra_height, &style)
-                .map(|height| (height - extra_height - scroll_gutter(&style)).max(0.0)),
+                .map(|height| (height - extra_height - scroll_gutter_block(&style)).max(0.0)),
         };
         if style.display == Display::Table {
             let value = self.table_content(node, depth, row, minimum, cb_width, cb_height)?;
@@ -3895,7 +3920,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         {
             // Its own height (not one its parent gave it), within its min and max heights; its maximum height when its
             // height is indefinite.
-            let gutter = scroll_gutter(&style);
+            let gutter = scroll_gutter_block(&style);
             let room = dimension(style.height, cb_height, extra_height, &style)
                 .or_else(|| dimension(style.max_height, cb_height, extra_height, &style))
                 .map(|height| {
@@ -4465,12 +4490,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         // Hidden/auto/scroll are scrollable computed overflow values; visible and clip keep the content-based
         // automatic minimum. This is intentionally not the same as every overflow other than visible.
-        if !minimum.is_auto()
-            || matches!(
-                style.overflow,
-                Overflow::Hidden | Overflow::Scroll | Overflow::Auto
-            )
-        {
+        if !minimum.is_auto() || style.scroll_container() {
             return Ok(extra.max(self.table_item_floor(child, depth, row, cb_width, cb_height)?));
         }
         // In the block axis its content is measured with its own height indefinite for its children's percentages
@@ -5367,7 +5387,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             result_base,
             child_count,
         )?;
-        if style.overflow != Overflow::Visible {
+        if style.overflow_y() != Overflow::Visible {
             // A scroll container's baseline does not leave its box (Chromium clamps it).
             container_baseline =
                 container_baseline.map(|baseline| f64::min(baseline, final_height));
@@ -7251,7 +7271,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 count: own.shifts.len() as u32,
             });
         }
-        if style.overflow != Overflow::Visible {
+        if style.overflow_y() != Overflow::Visible {
             // A scroll container's baseline does not leave its box (Chromium clamps it).
             first_baseline = first_baseline.map(|baseline| f64::min(baseline, height));
             last_baseline = last_baseline.map(|baseline| f64::min(baseline, height));
@@ -7266,7 +7286,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.ws.collapses.push(collapse)?;
             index as u32
         };
-        let (first_baseline, last_baseline) = if style.overflow != Overflow::Visible {
+        let (first_baseline, last_baseline) = if style.overflow_y() != Overflow::Visible {
             self.scroll_container_baselines(record, first_baseline, last_baseline)
         } else {
             (first_baseline, last_baseline)
@@ -8574,8 +8594,18 @@ fn justification(parent: &Style, child: &Style) -> JustifyAlign {
     }
 }
 
-/// The scrollbars' room a box always reserves (`overflow: scroll`; `auto` depends on its content).
+/// The room a box always reserves in its width for its vertical scrollbar (`overflow-y: scroll`; `auto` depends on
+/// its content).
 fn scroll_gutter(style: &Style) -> f64 {
+    if style.overflow_y() == Overflow::Scroll {
+        style.scrollbar_width
+    } else {
+        0.0
+    }
+}
+
+/// The room a box always reserves in its height for its horizontal scrollbar (`overflow-x: scroll`).
+fn scroll_gutter_block(style: &Style) -> f64 {
     if style.overflow == Overflow::Scroll {
         style.scrollbar_width
     } else {
@@ -8583,12 +8613,10 @@ fn scroll_gutter(style: &Style) -> f64 {
     }
 }
 
-/// Overflow other than visible or clip makes a scroll container, a formatting context of its own.
+/// Overflow other than visible or clip on either axis makes a scroll container, a formatting context of its own
+/// (Blink: `ComputedStyle::IsScrollContainer`).
 fn scroll_container(style: &Style) -> bool {
-    matches!(
-        style.overflow,
-        Overflow::Hidden | Overflow::Scroll | Overflow::Auto
-    )
+    style.scroll_container()
 }
 
 /// Styles that keep a block box's top and bottom margins apart: vertical padding or border, or a height or

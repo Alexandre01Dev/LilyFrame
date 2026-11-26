@@ -293,7 +293,7 @@ fn convert(style: &flex::Style) -> taffy::Style {
             flex::Align::LastBaseline => Some(AlignItems::BASELINE),
         }
     }
-    let overflow = match style.overflow {
+    let overflow = |axis: flex::Overflow| match axis {
         flex::Overflow::Visible => taffy::Overflow::Visible,
         flex::Overflow::Clip => taffy::Overflow::Clip,
         flex::Overflow::Hidden | flex::Overflow::Auto => taffy::Overflow::Hidden,
@@ -316,8 +316,8 @@ fn convert(style: &flex::Style) -> taffy::Style {
         flex::Position::Static => Position::Static,
     };
     converted.overflow = taffy::Point {
-        x: overflow,
-        y: overflow,
+        x: overflow(style.overflow),
+        y: overflow(style.overflow_y()),
     };
     converted.scrollbar_width = SCROLLBAR;
     converted.inset = edges_auto(&style.inset);

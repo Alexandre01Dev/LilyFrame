@@ -907,7 +907,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         let bar = if laid.flags & HORIZONTAL_BAR != 0 { style.scrollbar_width } else { 0.0 };
                         style.inline_baseline.baseline(
                             own,
-                            style.overflow,
+                            style.overflow_y(),
                             laid.height,
                             (margins.top, margins.bottom),
                             (

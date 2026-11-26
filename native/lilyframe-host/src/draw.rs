@@ -1547,4 +1547,43 @@ mod tests {
         assert!(list.items[1..mask].iter().all(|i| i.rgba == 0xFFFF_FFFF));
         assert_eq!(list.items[mask + 2].rgba, 0x00FF_00FF);
     }
+
+    /// The core clips one axis alone (`overflow-x: clip` beside `overflow-y: visible`) with a band from -1e9 to 1e9 on
+    /// the other axis. Snapped at a scale of 3 and resolved against the clips around it, the band keeps its own axis
+    /// exact and stays endless, finite and not empty on the other; inside another clip it takes that clip's extent.
+    #[test]
+    fn a_clip_endless_on_an_axis_stays_a_band() {
+        let far = 1.0e9;
+        for (band, inside) in [
+            (Rect::new(10.0, -far, 50.0, 2.0 * far), Rect::new(10.0, 0.0, 50.0, 600.0)),
+            (Rect::new(-far, 10.0, 2.0 * far, 50.0), Rect::new(0.0, 10.0, 800.0, 50.0)),
+        ] {
+            let snapped = snap(band, 3.0);
+            let across = band.w < far;
+            if across {
+                assert_eq!((snapped.x, snapped.w), (10.0, 50.0));
+                assert!(snapped.y <= -far && snapped.bottom() >= far && snapped.h.is_finite(), "{snapped:?}");
+            } else {
+                assert_eq!((snapped.y, snapped.h), (10.0, 50.0));
+                assert!(snapped.x <= -far && snapped.right() >= far && snapped.w.is_finite(), "{snapped:?}");
+            }
+            assert!(!snapped.is_empty());
+            // Alone: itself. It holds a point anywhere along its endless axis, none beside it.
+            let mut list = DrawList::new();
+            list.push_clip(snapped);
+            assert_eq!(list.current_clip(), Some(snapped));
+            let at = |along: f32, beside: f32| if across { snapped.contains(beside, along) } else { snapped.contains(along, beside) };
+            assert!(at(-1.0e6, 30.0) && at(0.0, 30.0) && at(1.0e6, 30.0));
+            assert!(!at(0.0, 5.0) && !at(0.0, 65.0));
+            list.pop_clip();
+            // Inside the window's clip: the window's extent on the endless axis.
+            list.push_clip(Rect::new(0.0, 0.0, 800.0, 600.0));
+            list.push_clip(snapped);
+            assert_eq!(list.current_clip(), Some(inside));
+            // And a clip pushed inside the band is cut by it on the band's axis only.
+            list.push_clip(Rect::new(0.0, 0.0, 30.0, 30.0));
+            let inner = if across { Rect::new(10.0, 0.0, 20.0, 30.0) } else { Rect::new(0.0, 10.0, 30.0, 20.0) };
+            assert_eq!(list.current_clip(), Some(inner));
+        }
+    }
 }
