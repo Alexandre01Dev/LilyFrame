@@ -6840,6 +6840,182 @@ fn writing_modes_lay_out_as_edge_does() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// A grid item whose writing mode is across its grid's (Chromium's `ContributionSizeForGridItem`): its block size is
+/// along the columns, so its column takes the block size it has at the inline size its rows give it, and its rows take
+/// its own min-content and max-content inline sizes. As Edge 158 sizes WPT css-grid
+/// `layout-algorithm/grid-relayout-orthogonal-items-same-result-001` (rows of one length), `grid-item-sizing-
+/// orthogonal-flows-001` (rows sized in the grid's height) and `grid-intrinsic-size-with-orthogonal-items` (an
+/// inline grid's own width).
+#[test]
+fn an_orthogonal_grid_item_sizes_its_column_from_its_rows() {
+    use crate::flex::{Position, WritingMode};
+    use crate::retained::grid_part;
+    let block = |width: Option<f64>, height: Option<f64>| {
+        let mut style = sized(0.0, 0.0);
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        style.layout.box_sizing = BoxSizing::ContentBox;
+        style.layout.shrink = 1.0;
+        style.layout.align_items = Align::Normal;
+        style.layout.width = width.map_or(Length::Auto, Length::Points);
+        style.layout.height = height.map_or(Length::Auto, Length::Points);
+        style
+    };
+    // A vertical item around `count` inline-blocks, each `across` wide and `along` high: a line of them is `across`
+    // wide, and they are `along` apart down it.
+    let lay_out = |grid: Style, text: &str, count: usize, (across, along): (f64, f64)| {
+        let (mut document, _) = document();
+        let mut item = block(None, None);
+        item.layout.writing_mode = WritingMode::VerticalLr;
+        let mut word = block(Some(across), Some(along));
+        word.layout.display = Display::FlowRoot;
+        let mut operations = vec![
+            insert(None, block(Some(1000.0), Some(600.0))),
+            insert(Some(0), grid),
+            insert(Some(1), item),
+        ];
+        for _ in 0..count {
+            operations.push(insert(Some(2), inline_level(word)));
+        }
+        let ids = apply(&mut document, &operations, text);
+        let rects = rects_of(&document, &ids);
+        (rects[1], rects[2])
+    };
+    let grid = |text: &mut String, width: Option<f64>, height: Option<f64>, columns: &str, rows: &str| {
+        let mut grid = block(width, height);
+        grid.layout.display = Display::Grid;
+        grid.layout.justify_content = flex::JustifyContent::FlexStart;
+        grid.grid = grid_text(
+            text,
+            &[
+                (grid_part::TEMPLATE_COLUMNS, columns),
+                (grid_part::TEMPLATE_ROWS, rows),
+            ],
+        );
+        grid
+    };
+    // Rows of one length: two 30 high words do not fit down a 50 high row, so two lines of 25 make the column 50.
+    let mut text = String::new();
+    let fixed = grid(&mut text, Some(300.0), None, "auto", "50px");
+    assert_eq!(
+        lay_out(fixed, &text, 2, (25.0, 30.0)).1,
+        (0.0, 0.0, 50.0, 50.0)
+    );
+    // A row between the item's min-content (30) and max-content (90) inline sizes takes the grid's 80, where the
+    // three words make two lines: the column is sized again once the row is.
+    let mut text = String::new();
+    let sizes = "minmax(min-content, max-content)";
+    let mut high = grid(&mut text, Some(300.0), Some(80.0), sizes, sizes);
+    high.layout.align_items = Align::FlexStart;
+    assert_eq!(
+        lay_out(high, &text, 3, (10.0, 30.0)).1,
+        (0.0, 0.0, 20.0, 80.0)
+    );
+    // An inline grid's own width: its rows are sized in its height (60) before its column is, two lines again.
+    let mut text = String::new();
+    let inline = inline_level(grid(&mut text, None, Some(60.0), "", ""));
+    let (grid, item) = lay_out(inline, &text, 3, (10.0, 30.0));
+    assert_eq!((grid.2, grid.3), (20.0, 60.0));
+    assert_eq!((item.2, item.3), (20.0, 60.0));
+}
+
+/// A vertical line's baseline is the central one (CSS Writing Modes 3 §4.2; Chromium's
+/// `LogicalBoxFragment::BaselineMetrics`): an inline-block without a baseline of its own is centred on it, so a line
+/// of 50 wide inline-blocks is 50 wide around its 18 wide strut, where a horizontal line is the box and the strut's
+/// descent high. As Edge 158 lays out WPT css-grid `grid-items/grid-size-with-orthogonal-child-002` (two lines, 100).
+#[test]
+fn a_vertical_line_centres_a_box_without_a_baseline() {
+    use crate::flex::{Position, WritingMode};
+    use crate::retained::Strut;
+    let lay_out = |mode: WritingMode| {
+        let (mut document, font) = document();
+        let block = |width: Option<f64>, height: Option<f64>| {
+            let mut style = sized(0.0, 0.0);
+            style.layout.display = Display::Block;
+            style.layout.position = Position::Static;
+            style.layout.box_sizing = BoxSizing::ContentBox;
+            style.layout.shrink = 1.0;
+            style.layout.align_items = Align::Normal;
+            style.layout.width = width.map_or(Length::Auto, Length::Points);
+            style.layout.height = height.map_or(Length::Auto, Length::Points);
+            style
+        };
+        let mut lines = block(None, None);
+        lines.layout.writing_mode = mode;
+        lines.strut = Some(Strut { font, style: SET });
+        let mut word = block(Some(50.0), Some(50.0));
+        word.layout.display = Display::FlowRoot;
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, block(Some(300.0), Some(200.0))),
+                insert(Some(0), lines),
+                insert(Some(1), inline_level(word)),
+            ],
+            "",
+        );
+        let rects = rects_of(&document, &ids);
+        (rects[1], rects[2])
+    };
+    let (lines, word) = lay_out(WritingMode::VerticalLr);
+    assert_eq!((lines.2, word.0, word.2), (50.0, 0.0, 50.0));
+    let (lines, word) = lay_out(WritingMode::VerticalRl);
+    assert_eq!((lines.2, word.0 - lines.0, word.2), (50.0, 0.0, 50.0));
+    // A horizontal line keeps its alphabetic baseline: the box on it, the strut's descent (5) below.
+    let (lines, word) = lay_out(WritingMode::HorizontalTb);
+    assert_eq!((lines.3, word.1, word.3), (55.0, 0.0, 50.0));
+}
+
+/// A replaced grid item keeps its natural size under `normal` in both axes, and fills its area in an axis with an
+/// explicit `stretch` (CSS Grid 2 §6.2; Chromium's `AxisEdgeFromItemPosition` in `grid_item.cc`: `normal` is
+/// fit-content for a replaced item). As Edge 158 lays out WPT css-grid
+/// `alignment/grid-item-no-aspect-ratio-stretch-1`: an `<svg>` in a 350 by 250 area is 300 by 150, 300 by 250 with
+/// `align-self: stretch`, 350 by 150 with `justify-self: stretch`.
+#[test]
+fn a_replaced_grid_item_is_stretched_by_stretch_only() {
+    use crate::flex::{Justify, JustifyAlign, Position};
+    use crate::retained::grid_part;
+    // Replaced content the host measures 15 wide and 13 tall.
+    let lay_out = |align: Align, justify: Justify| {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let mut grid = sized(350.0, 250.0);
+        grid.layout.display = Display::Grid;
+        grid.layout.align_items = Align::Normal;
+        grid.layout.justify_content = flex::JustifyContent::Stretch;
+        grid.grid = grid_text(
+            &mut text,
+            &[
+                (grid_part::TEMPLATE_COLUMNS, "100%"),
+                (grid_part::TEMPLATE_ROWS, "100%"),
+            ],
+        );
+        let mut image = Style {
+            content: Some(7),
+            ..Style::default()
+        };
+        image.layout.display = Display::Block;
+        image.layout.position = Position::Static;
+        image.layout.replaced = true;
+        image.layout.align_self = align;
+        image.layout.justify_self = JustifyAlign {
+            value: justify,
+            safe: false,
+        };
+        let ids = apply(
+            &mut document,
+            &[insert(None, grid), insert(Some(0), image)],
+            &text,
+        );
+        let rect = rects_of(&document, &ids)[1];
+        (rect.2, rect.3)
+    };
+    assert_eq!(lay_out(Align::Auto, Justify::Auto), (15.0, 13.0));
+    assert_eq!(lay_out(Align::Stretch, Justify::Auto), (15.0, 250.0));
+    assert_eq!(lay_out(Align::Auto, Justify::Stretch), (350.0, 13.0));
+    assert_eq!(lay_out(Align::Stretch, Justify::Stretch), (350.0, 250.0));
+}
+
 /// What an emulated DOM reads of the layout (document ABI 26): a box where it is drawn in a scrolled container, its
 /// offset parent and offsets as laid out, its client and scroll sizes, used auto margins, and nothing for a node
 /// without a box.
