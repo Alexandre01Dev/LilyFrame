@@ -2534,6 +2534,57 @@ fn content_keyword_limits_hold_between_an_absolute_box_s_insets() {
     assert_eq!(lay_out(50.0, Length::MaxContent, Length::Auto), 100.0);
 }
 
+/// Between both its insets, an absolute box fills the room they leave only when aligned `normal` (its `auto`) or
+/// `stretch` in that axis; otherwise it fits its content there and its alignment places it (Chromium 158
+/// `auto_size_behavior` and `ComputeInsets`; Edge 158, WPT css-grid `alignment/grid-baseline-align-001`). A 40 × 30
+/// child, `inset: 24px 0 0 0` in a 100 × 200 block: `auto` fills 100 × 176 at 24; `baseline` keeps 30 at 24, `center`
+/// puts it at 97, `flex-end` at 170; `justify-self: center` keeps 40 at 30. Too tall (150 in a 100 high block), `end`
+/// is moved back inside the block (at 0), `safe end` stays at the top inset (24).
+#[test]
+fn an_absolute_box_aligned_between_its_insets_fits_its_content() {
+    let lay_out = |height: f64, child_height: f64, align: Align, safe: bool, justify: Justify| {
+        let mut tree = FlexTree::new(Style {
+            display: Display::Block,
+            position: Position::Relative,
+            width: p(100.0),
+            height: p(height),
+            ..Style::default()
+        });
+        let absolute = tree
+            .add(
+                NodeId::ROOT,
+                block(Style {
+                    position: Position::Absolute,
+                    inset: EdgeLengths { top: p(24.0), ..EdgeLengths::all(p(0.0)) },
+                    align_self: align,
+                    align_self_safe: safe,
+                    justify_self: JustifyAlign { value: justify, safe: false },
+                    ..Style::default()
+                }),
+            )
+            .unwrap();
+        tree.add(
+            absolute,
+            block(Style {
+                width: p(40.0),
+                height: p(child_height),
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        let b = bounds(&layout, absolute);
+        (b.x, b.y, b.width, b.height)
+    };
+    assert_eq!(lay_out(200.0, 30.0, Align::Auto, false, Justify::Auto), (0.0, 24.0, 100.0, 176.0));
+    assert_eq!(lay_out(200.0, 30.0, Align::Baseline, false, Justify::Auto), (0.0, 24.0, 100.0, 30.0));
+    assert_eq!(lay_out(200.0, 30.0, Align::Center, false, Justify::Auto), (0.0, 97.0, 100.0, 30.0));
+    assert_eq!(lay_out(200.0, 30.0, Align::FlexEnd, false, Justify::Auto), (0.0, 170.0, 100.0, 30.0));
+    assert_eq!(lay_out(200.0, 30.0, Align::Stretch, false, Justify::Center), (30.0, 24.0, 40.0, 176.0));
+    assert_eq!(lay_out(100.0, 150.0, Align::FlexEnd, false, Justify::Auto).1, 0.0);
+    assert_eq!(lay_out(100.0, 150.0, Align::FlexEnd, true, Justify::Auto).1, 24.0);
+}
+
 /// A minimum or maximum height that changes a box's height drops its last child's bottom margin: it is not inside the
 /// box, nor after it (Edge 158, a 49 high child with a 10 bottom margin: `min-height` 50, 55 and 59 make the box that
 /// high with the next box right after it, `max-height: 30px` too; `min-height: 40px` changes nothing, the margin

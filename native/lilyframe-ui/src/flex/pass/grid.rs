@@ -816,6 +816,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             inner_width,
             gaps[0],
             Distribute::from_justify(style.justify_content),
+            style.justify_content_safe,
         );
         self.align_tracks(
             &frame,
@@ -823,6 +824,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             inner_height,
             gaps[1],
             Distribute::from_content(style.align_content),
+            style.align_content_safe,
         );
         // The baselines the items share once they are laid out in their areas (Chromium's
         // `GridLayoutAlgorithm::CompleteFinalBaselineAlignment`).
@@ -3082,7 +3084,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 track.base = (high - low).max(0.0);
                 track.limit = track.base;
             }
-            self.align_tracks(frame, axis, 0.0, gap, Distribute::Start);
+            self.align_tracks(frame, axis, 0.0, gap, Distribute::Start, false);
             return Ok(());
         }
         let container = self.style(frame.node);
@@ -3271,7 +3273,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         // Where the tracks are until they are aligned, for the subgrids laid out in them.
         let size = self.axis_size(frame, axis, gap);
-        self.align_tracks(frame, axis, size, gap, Distribute::Start);
+        self.align_tracks(frame, axis, size, gap, Distribute::Start, false);
         Ok(())
     }
 
@@ -4782,6 +4784,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         space: f64,
         gap: f64,
         alignment: Distribute,
+        safe: bool,
     ) {
         let (first, _) = frame.axis(axis);
         let (ranges, range_count) = frame.range_axis(axis);
@@ -4798,7 +4801,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
             return;
         }
+        // `safe` content alignment: tracks that overflow start where the content box does (Chromium 158,
+        // grid_track_sizing_algorithm.cc `ComputeFirstSetGeometry`: the free space clamped to zero).
         let free = space - self.axis_size(frame, axis, gap);
+        let free = if safe { free.max(0.0) } else { free };
         let live: u64 = self.ws.grid_ranges[ranges..ranges + range_count]
             .iter()
             .filter(|range| !range.collapsed)
@@ -5048,7 +5054,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 offset
             }
         });
+        // `safe`: an item too big for its area starts at its start (Chromium 158, layout_utils.cc `AlignmentOffset`).
         let dy = by_margins(style.margin.top, style.margin.bottom, free_y).unwrap_or_else(|| {
+            if free_y < 0.0 && safely_aligned(container, style) {
+                return 0.0;
+            }
             match alignment(container, style) {
                 Align::FlexEnd => free_y,
                 Align::Center => super::unit_div(free_y, 2),

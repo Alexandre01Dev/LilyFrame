@@ -150,6 +150,8 @@ pub struct Optional {
     /// Present when the engine's UI shader composes a layer's target through a colour matrix (mode 7): only its being
     /// there is read.
     pub engine_ui_shader_modes: Option<unsafe extern "C" fn() -> u32>,
+    /// Present (and 1) when the UI shader cuts a run's rounded clip, sent after the Frame block's matrices (160 bytes).
+    pub engine_ui_shader_rounded_clip: Option<unsafe extern "C" fn() -> i32>,
     /// The window without the system's decoration, for an app drawing its own title bar.
     pub window_set_decorated: Option<unsafe extern "C" fn(i32, i32)>,
     pub window_is_maximized: Option<unsafe extern "C" fn(i32) -> i32>,
@@ -252,6 +254,8 @@ macro_rules! engine {
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn()>(p)),
                         engine_ui_shader_modes: find(b"engine_ui_shader_modes\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> u32>(p)),
+                        engine_ui_shader_rounded_clip: find(b"engine_ui_shader_rounded_clip\0")
+                            .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(p)),
                         window_set_decorated: find(b"window_set_decorated\0")
                             .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i32, i32)>(p)),
                         window_is_maximized: find(b"window_is_maximized\0")

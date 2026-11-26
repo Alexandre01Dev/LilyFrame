@@ -4913,6 +4913,86 @@ fn grid_items_share_their_row_baseline() {
     );
 }
 
+/// `safe` in a grid (CSS Box Alignment 3 §4.4): tracks that overflow their container with `safe center` content
+/// alignment start at its content box (Chromium 158, grid_track_sizing_algorithm.cc `ComputeFirstSetGeometry`, the
+/// free space clamped to zero), and an item too big for its area with `safe center` self alignment starts at the
+/// area's start (layout_utils.cc `AlignmentOffset`). A 150 px track in a 100 px grid: -25 unsafe, 0 safe; a 150 × 150
+/// item in a 100 px area the same, across and along; one that fits (50) is centered either way.
+#[test]
+fn safe_grid_alignment_starts_what_overflows_at_the_start() {
+    use crate::flex::{AlignContent, GridLine, Justify, JustifyAlign, JustifyContent};
+    use crate::retained::grid_part;
+    let auto = (GridLine::Auto, GridLine::Auto);
+    for safe in [false, true] {
+        let edge = if safe { 0.0 } else { -25.0 };
+        // Content alignment of the tracks.
+        let (mut tracks, _) = document();
+        let mut text = String::new();
+        let mut grid = grid_container(
+            &mut text,
+            100.0,
+            (0.0, 0.0),
+            &[(grid_part::TEMPLATE_COLUMNS, "150px"), (grid_part::TEMPLATE_ROWS, "150px")],
+        );
+        grid.layout.height = Length::Points(100.0);
+        grid.layout.justify_content = JustifyContent::Center;
+        grid.layout.align_content = AlignContent::Center;
+        grid.layout.justify_content_safe = safe;
+        grid.layout.align_content_safe = safe;
+        let ids = apply(
+            &mut tracks,
+            &[insert(None, grid), insert(Some(0), grid_item(20.0, auto, auto))],
+            &text,
+        );
+        assert_eq!(rects_of(&tracks, &ids)[1], (edge, edge, 150.0, 20.0), "tracks, safe: {safe}");
+        // Self alignment of the items.
+        for size in [150.0, 50.0] {
+            let (mut items, _) = document();
+            let mut text = String::new();
+            let mut grid = grid_container(
+                &mut text,
+                100.0,
+                (0.0, 0.0),
+                &[(grid_part::TEMPLATE_COLUMNS, "100px"), (grid_part::TEMPLATE_ROWS, "100px")],
+            );
+            grid.layout.height = Length::Points(100.0);
+            let mut item = grid_item(size, auto, auto);
+            item.layout.width = Length::Points(size);
+            item.layout.align_self = Align::Center;
+            item.layout.align_self_safe = safe;
+            item.layout.justify_self = JustifyAlign { value: Justify::Center, safe };
+            let ids = apply(&mut items, &[insert(None, grid), insert(Some(0), item)], &text);
+            let at = if size > 100.0 { edge } else { 25.0 };
+            assert_eq!(rects_of(&items, &ids)[1], (at, at, size, size), "item {size}, safe: {safe}");
+        }
+        // An absolute child at its static position, its area the grid's 20 × 20 padding box (WPT css-grid
+        // `abspos/grid-abspos-staticpos-align-self-safe-001`, `-justify-self-safe-001`; Chromium 158,
+        // absolute_utils.cc `ComputeInsets`): a 30 box `safe end` or `safe center` starts at the start, -10 or -5
+        // without `safe`; a 10 box fits and is at the end (10) or centered (5).
+        for (size, value, align, unsafe_at, fits_at) in [
+            (30.0, Justify::End, Align::FlexEnd, -10.0, 10.0),
+            (30.0, Justify::Center, Align::Center, -5.0, 5.0),
+            (10.0, Justify::End, Align::FlexEnd, 10.0, 10.0),
+            (10.0, Justify::Center, Align::Center, 5.0, 5.0),
+        ] {
+            let (mut statics, _) = document();
+            let mut text = String::new();
+            let mut grid = grid_container(&mut text, 20.0, (0.0, 0.0), &[]);
+            grid.layout.height = Length::Points(20.0);
+            grid.layout.position = crate::flex::Position::Relative;
+            let mut item = grid_item(size, auto, auto);
+            item.layout.position = crate::flex::Position::Absolute;
+            item.layout.width = Length::Points(size);
+            item.layout.align_self = align;
+            item.layout.align_self_safe = safe;
+            item.layout.justify_self = JustifyAlign { value, safe };
+            let ids = apply(&mut statics, &[insert(None, grid), insert(Some(0), item)], &text);
+            let at = if size > 20.0 && safe { 0.0 } else if size > 20.0 { unsafe_at } else { fits_at };
+            assert_eq!(rects_of(&statics, &ids)[1], (at, at, size, size), "absolute {size} {value:?}, safe: {safe}");
+        }
+    }
+}
+
 /// Items whose widths follow their rows' height (a ratio and a percentage height) make the columns sized again once
 /// the rows are (CSS Grid 2 §12.1, as Chromium): `auto auto auto` holding a 10 × 100 item, one 50% high of ratio 1 and
 /// one 100% high of ratio 2 are 10, 50 and 200 wide, so the grid is 260 at its max-content width.
@@ -19241,4 +19321,41 @@ fn inline_boxes_after_the_last_break_of_a_run() {
     assert_eq!(rects[0], (0.0, 0.0, 300.0, 54.0), "three lines");
     assert_eq!(rects[2], (0.0, 1.0, 36.0, 52.0), "from the first line to the third");
     assert_eq!(rects[10], (0.0, 54.0, 0.0, 0.0), "below the last line");
+}
+
+/// A line holding nothing but an atomic inline still holds its container's strut (CSS 2.1 §10.8: the strut is on every
+/// line box; Edge 158, WPT css-writing-modes `range-input-appearance-native-horizontal`: a range input, its baseline
+/// on its border box's bottom, ends its line the strut's descent below that, not at its margin box). A box 16 high
+/// with margins of 2 above and below: its baseline 18 down the line (its margin and border box), the strut's 13 down
+/// in its 18; the line ends 5 below the baseline, 23 high, whatever the edge the box synthesizes its baseline from.
+#[test]
+fn a_line_with_only_an_atomic_inline_holds_its_strut() {
+    use crate::flex::{BaselineEdge, InlineBaseline};
+    use crate::retained::Strut;
+    for (edge, line) in [(BaselineEdge::Border, 23.0), (BaselineEdge::Margin, 20.0 + 5.0 - 0.0)] {
+        let (mut document, font) = document();
+        let mut block = sized(300.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style: SET });
+        let mut boxed = sized(100.0, 16.0);
+        boxed.layout.display = Display::FlowRoot;
+        boxed.layout.inline = true;
+        boxed.layout.margin = EdgeLengths {
+            top: Length::Points(2.0),
+            bottom: Length::Points(2.0),
+            ..padding(Length::Points(0.0))
+        };
+        boxed.layout.inline_baseline = InlineBaseline { ignores_overflow: true, edge };
+        // Its own font, as a form control has (the page's range input: 13.33 px): no line, so no baseline of its own.
+        boxed.strut = Some(Strut { font, style: SET });
+        let ids = apply(&mut document, &[insert(None, block), insert(Some(0), boxed)], "");
+        let rects = document.snapshot().rects.to_vec();
+        let rect_of = |id| {
+            let rect = rects.iter().find(|rect| rect.id == id).unwrap();
+            (rect.x, rect.y, rect.width, rect.height)
+        };
+        assert_eq!(rect_of(ids[1]).1, 2.0, "{edge:?}");
+        assert_eq!(rect_of(ids[0]).3, line, "{edge:?}: the line's height");
+    }
 }
