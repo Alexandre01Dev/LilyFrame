@@ -3676,12 +3676,28 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if let Some(explicit) = dimension(minimum, reference, extra, &style) {
             return Ok(explicit);
         }
+        // A replaced item its container stretches: its content size is what its ratio gives the stretched cross size,
+        // which can be less than its natural size (CSS Flexbox §9.8 and §4.5; Chromium measures the item in a space
+        // that stretches it, `FlexLayoutAlgorithm::BuildSpaceForLayout`, flex_layout_algorithm.cc; Edge 158, WPT
+        // css-flexbox `flex-aspect-ratio-img-row-013`: a 200 x 200 image in a row 0 wide and 100 high is 100 wide).
+        let stretched = match (style.aspect_ratio, cross) {
+            (Some(ratio), Some(cross)) if self.source.is_replaced(self.source_of(child)) => {
+                let other_extra = extra_of(&style, !row, cb_width);
+                let other_reference = if row { cb_height } else { cb_width };
+                let cross = clamp_dimension(cross, &style, !row, other_reference, other_extra);
+                Some(transfer(cross, other_extra, extra, ratio, !row, style.box_sizing))
+            }
+            _ => None,
+        };
         // A content keyword (CSS Sizing 3 §3.2): the item's min-content or max-content size in that axis, its content's
         // block size in the block axis (as Edge 158 since CSS WG issue 3973).
         if matches!(
             minimum,
             Length::MinContent | Length::MaxContent | Length::FitContent
         ) {
+            if let Some(stretched) = stretched {
+                return Ok(stretched);
+            }
             let least = minimum == Length::MinContent;
             return Ok(self
                 .intrinsic_content(child, depth, row, least, cb_width, cb_height, None)?
@@ -3701,9 +3717,23 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // (Chromium: a `height: 100%` child of an item `height: 200px; flex-basis: 100px` in a column makes no
         // minimum of 200, Taffy `blockflex_min_content_ignores_own_height_as_percentage_basis`, WPT css-flexbox
         // `flex-minimum-height-flex-items-012`).
-        let own = if row { None } else { OWN_HEIGHT_INDEFINITE };
-        let mut content =
-            self.intrinsic_content(child, depth, row, true, cb_width, cb_height, own)? + extra;
+        // In a row, the height its container stretches it to is definite for them (§9.8; Chromium,
+        // `FlexLayoutAlgorithm::BuildSpaceForIntrinsicInlineSize`; Edge 158, WPT css-flexbox
+        // `flex-item-percentage-height-img-001`: an item around a 400 x 400 canvas `height: 100%`, stretched to 190
+        // inside, has a minimum of 190).
+        let own = match cross {
+            Some(cross) if row && self.reads_percent_height(child) => {
+                let other_extra = extra_of(&style, false, cb_width);
+                let cross = clamp_dimension(cross, &style, false, cb_height, other_extra);
+                Some((cross - other_extra - scroll_gutter(&style)).max(0.0))
+            }
+            _ if row => None,
+            _ => OWN_HEIGHT_INDEFINITE,
+        };
+        let mut content = match stretched {
+            Some(stretched) => stretched,
+            None => self.intrinsic_content(child, depth, row, true, cb_width, cb_height, own)? + extra,
+        };
         let specified = dimension(
             if row { style.width } else { style.height },
             reference,
@@ -3934,6 +3964,26 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                             &child_style,
                         )
                         .is_some()));
+            // `flex-basis: content` (or a content keyword) on a replaced item its row stretches: the width its ratio
+            // gives the stretched height, not its natural width (§9.2 3.B; Chromium, `ConstructAndAppendFlexItems`
+            // measures in `BuildSpaceForLayout`'s stretching space; Edge 158, WPT css-flexbox
+            // `flexbox-flex-basis-content-001a`: a 20 x 150 canvas stretched to 46 inside is 6.125 wide inside).
+            let basis = match (basis, child_style.aspect_ratio, cross_force) {
+                (None, Some(ratio), Some(cross))
+                    if row
+                        && matches!(
+                            child_style.basis,
+                            Length::MinContent | Length::MaxContent | Length::FitContent
+                        )
+                        && self.source.is_replaced(self.source_of(child)) =>
+                {
+                    let cross_extra = extra_of(&child_style, false, inner_width);
+                    let cross =
+                        clamp_dimension(cross, &child_style, false, percent_height, cross_extra);
+                    Some(transfer(cross, cross_extra, child_extra, ratio, false, child_style.box_sizing))
+                }
+                _ => basis,
+            };
             // Flex base size ignores the item's main-axis min/max (§9.2). Using an already-clamped natural layout
             // here changes scaled shrink weights and produces incorrect redistribution.
             let basis = match basis {

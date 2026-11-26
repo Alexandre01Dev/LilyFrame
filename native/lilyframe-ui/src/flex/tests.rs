@@ -3716,3 +3716,116 @@ fn stretched_lines_share_the_free_space_in_64ths() {
     let widths: Vec<f64> = ids.iter().map(|&id| bounds(&layout, id).width).collect();
     assert_eq!(widths, [333.328125, 333.34375, 333.328125]);
 }
+
+/// A replaced leaf of one natural size, as a compiler's measurer answers for an image or a canvas: an axis given
+/// exactly as asked, the other through its ratio.
+struct Picture(f64, f64);
+
+impl ContentMeasurer for Picture {
+    fn measure(&mut self, _node: NodeId, request: MeasureRequest) -> Size {
+        let Picture(width, height) = *self;
+        let exact = |axis: MeasureAxis| (axis.mode == MeasureMode::Exactly).then_some(axis.size);
+        match (exact(request.width), exact(request.height)) {
+            (Some(across), Some(down)) => Size { width: across, height: down },
+            (Some(across), None) => Size { width: across, height: across * height / width },
+            (None, Some(down)) => Size { width: down * width / height, height: down },
+            (None, None) => Size { width, height },
+        }
+    }
+}
+
+/// A flex container around one replaced leaf (`Picture`); the leaf's bounds.
+fn picture_in(root: Style, item: Style, natural: (f64, f64)) -> Rect {
+    let mut tree = FlexTree::new(root);
+    let picture = tree.add_measured(NodeId::ROOT, item).unwrap();
+    tree.set_replaced(picture).unwrap();
+    let mut measurer = Picture(natural.0, natural.1);
+    let layout = compute_layout(&tree, Constraints::default(), Some(&mut measurer)).unwrap();
+    bounds(&layout, picture)
+}
+
+/// The automatic minimum of a replaced item its container stretches is the size its ratio gives the stretched cross
+/// size, not its natural size (Edge 158, WPT css-flexbox `flex-aspect-ratio-img-row-013`: a 200 x 200 image in a row
+/// 0 wide and 100 high is 100 x 100, and with `min-height: 100px` in a row 50 high too;
+/// `relayout-intrinsic-block-size`: so is a canvas in a wide row; `flex-minimum-width-flex-items-013`: a 300 x 150
+/// image `width: 999px` in a row 50 high is 100 wide).
+#[test]
+fn a_stretched_replaced_item_has_its_ratio_s_size_as_its_content_minimum() {
+    let square = Style {
+        aspect_ratio: Some(1.0),
+        ..Style::default()
+    };
+    for (width, height, item) in [
+        (0.0, 100.0, square),
+        (984.0, 100.0, square),
+        (0.0, 50.0, Style { min_height: p(100.0), ..square }),
+    ] {
+        let laid = picture_in(container(width, height), item, (200.0, 200.0));
+        assert_eq!((laid.width, laid.height), (100.0, 100.0), "{width} x {height}");
+    }
+    let wide = Style {
+        width: p(999.0),
+        aspect_ratio: Some(2.0),
+        ..Style::default()
+    };
+    assert_eq!(picture_in(container(0.0, 50.0), wide, (300.0, 150.0)).width, 100.0);
+}
+
+/// In a column too, and for a `min-height` content keyword (Edge 158, WPT css-flexbox
+/// `flex-minimum-height-flex-items-023`: a 300 x 150 image `height: 100px; min-height: min-content` in a column 100
+/// wide and 0 high is 50 high, the stretched width through its ratio).
+#[test]
+fn a_stretched_replaced_item_s_keyword_minimum_is_its_ratio_s_size() {
+    let root = Style {
+        direction: FlexDirection::Column,
+        ..container(100.0, 0.0)
+    };
+    let item = Style {
+        height: p(100.0),
+        min_height: Length::MinContent,
+        aspect_ratio: Some(2.0),
+        ..Style::default()
+    };
+    let laid = picture_in(root, item, (300.0, 150.0));
+    assert_eq!((laid.width, laid.height), (100.0, 50.0));
+}
+
+/// `flex-basis: content` on a stretched replaced item is the width its ratio gives the stretched height (Edge 158,
+/// WPT css-flexbox `flexbox-flex-basis-content-001a`: a 20 x 150 canvas stretched to 46 is 6.125 wide).
+#[test]
+fn a_content_flex_basis_of_a_stretched_replaced_item_is_its_ratio_s_width() {
+    let item = Style {
+        basis: Length::MaxContent,
+        shrink: 0.0,
+        min_width: p(0.0),
+        aspect_ratio: Some(20.0 / 150.0),
+        ..Style::default()
+    };
+    let laid = picture_in(container(200.0, 46.0), item, (20.0, 150.0));
+    assert_eq!((laid.width, laid.height), (6.125, 46.0));
+}
+
+/// An item's automatic minimum is measured with the height its row stretches it to as its children's percentage
+/// basis (Edge 158, WPT css-flexbox `flex-item-percentage-height-img-001`: an item `flex-basis: 0` around a 400 x 400
+/// canvas `height: 100%`, in a row 200 high, is 200 wide; `percentage-max-height-002`: around a 200 x 200 image
+/// `max-height: 100%`, in a row 100 high, 100 wide).
+#[test]
+fn an_item_s_content_minimum_reads_its_stretched_height() {
+    for (basis, child, natural, expected) in [
+        (p(0.0), Style { height: Length::Percent(100.0), ..Style::default() }, 400.0, 200.0),
+        (Length::Auto, Style { max_height: Length::Percent(100.0), ..Style::default() }, 200.0, 100.0),
+    ] {
+        let mut tree = FlexTree::new(container(984.0, expected));
+        let item = tree
+            .add(NodeId::ROOT, Style { display: Display::Block, basis, ..Style::default() })
+            .unwrap();
+        let picture = tree
+            .add_measured(item, Style { aspect_ratio: Some(1.0), ..child })
+            .unwrap();
+        tree.set_replaced(picture).unwrap();
+        let mut measurer = Picture(natural, natural);
+        let layout = compute_layout(&tree, Constraints::default(), Some(&mut measurer)).unwrap();
+        assert_eq!(bounds(&layout, item).width, expected, "{natural}");
+        assert_eq!(bounds(&layout, picture).height, expected, "{natural}");
+    }
+}
