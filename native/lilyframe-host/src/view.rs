@@ -2698,11 +2698,11 @@ impl View {
     /// A box's corners as ellipses, each corner's horizontal and vertical radius in its border box of `width` by
     /// `height` (`Node::radii_xy`): when its radii have percentages (which the host resolves: `border-radius: 50%` of a
     /// box that is not square is an ellipse, as Edge draws it), the renderer draws shapes (they alone take two radii a
-    /// corner), and they are not circles. None otherwise: `corners`, circular. A box with a shadow keeps its circles
-    /// too: its shadow's texture is made of circular corners, and would show beside an ellipse.
+    /// corner), and they are not circles. None otherwise: `corners`, circular. Its shadows take the same ellipses
+    /// (`shadow::paint_outer_xy`, `paint_inset_xy`).
     fn oval_corners(&self, list: &DrawList, owner: Option<usize>, width: f64, height: f64) -> Option<(Corners, Corners)> {
         let node = &self.page.nodes[owner?];
-        if !list.round_shapes || node.shadows.is_some() {
+        if !list.round_shapes {
             return None;
         }
         let (rx, ry) = node.radii_xy(width, height);
@@ -2712,13 +2712,13 @@ impl View {
     /// A FILL, BORDER or PUSH_CLIP command's corners as ellipses: its box's percentages, which the host resolves
     /// (`oval_corners`, in a box of `width` by `height`), when it has any; else the core's two radii a corner (document
     /// ABI 45: `radii` across and `radii_y` down, from `border-radius: 40px / 20px`, fitted to the box and scaled with it
-    /// already; a corner with a radius of zero either way is square). None for circles, without shapes, and for a box
-    /// with a shadow, as `oval_corners`.
+    /// already; a corner with a radius of zero either way is square). None for circles and without shapes, as
+    /// `oval_corners`.
     fn command_oval(&self, list: &DrawList, c: &core::PaintCommand, owner: Option<usize>, width: f64, height: f64) -> Option<(Corners, Corners)> {
         if owner.is_some_and(|n| self.page.nodes.get(n).is_some_and(|node| node.radii_percent != [0.0; 4])) {
             return self.oval_corners(list, owner, width, height);
         }
-        if !list.round_shapes || owner.is_some_and(|n| self.page.nodes.get(n).is_some_and(|node| node.shadows.is_some())) {
+        if !list.round_shapes {
             return None;
         }
         oval((c.radii, c.radii_y))
@@ -2790,7 +2790,9 @@ impl View {
         {
             let covered = c.rgba != FILL_MARKER && self.doc.fill_rgba(c) & 0xFF == 0xFF;
             // A shadow waiting for its texture (past the frame's budget): another frame wanted.
-            self.rasters_pending |= crate::shadow::paint_outer(&mut self.shadow_textures, host, list, rect, radii, shadows, 0x0000_00FF, scale, !covered);
+            // (Its corners as its background has them: ellipses when it has any.)
+            let (across, down) = oval.unwrap_or((radii, radii));
+            self.rasters_pending |= crate::shadow::paint_outer_xy(&mut self.shadow_textures, host, list, rect, across, down, shadows, 0x0000_00FF, scale, !covered);
         }
         let mut fill = if owner == Some(self.page.root()) && radii == [0.0; 4] {
             Rect::new(rect.x - 1.0, rect.y - 1.0, rect.w + 2.0, rect.h + 2.0)
@@ -2909,7 +2911,17 @@ impl View {
                 less(radii[2], right, border_bottom),
                 less(radii[3], left, border_bottom),
             ];
-            self.rasters_pending |= crate::shadow::paint_inset(&mut self.shadow_textures, host, list, padding, inner, shadows, scale);
+            // Elliptical corners: each radius less the border beside it (across) or above or below it (down), as the
+            // padding box's curve runs.
+            match oval {
+                Some((rx, ry)) => {
+                    let (l, t, r, b) = (left as f32, border_top as f32, right as f32, border_bottom as f32);
+                    let inner_x = [(rx[0] - l).max(0.0), (rx[1] - r).max(0.0), (rx[2] - r).max(0.0), (rx[3] - l).max(0.0)];
+                    let inner_y = [(ry[0] - t).max(0.0), (ry[1] - t).max(0.0), (ry[2] - b).max(0.0), (ry[3] - b).max(0.0)];
+                    self.rasters_pending |= crate::shadow::paint_inset_xy(&mut self.shadow_textures, host, list, padding, inner_x, inner_y, shadows, scale);
+                }
+                None => self.rasters_pending |= crate::shadow::paint_inset(&mut self.shadow_textures, host, list, padding, inner, shadows, scale),
+            }
         }
         // A video's picture and controls.
         if let Some(n) = owner
