@@ -359,6 +359,44 @@ fn cjk_text_breaks_between_runs_that_touch() {
     assert_eq!(breaker.widest_segment(), 16.0);
 }
 
+/// A line's words are resolved character by character up to `CHARACTER_UNITS` characters, word by word past it (a
+/// unit a character of a word of ten million took gigabytes): a word that starts with a Hebrew letter is cut in two
+/// runs at the limit, and is one right-to-left word one character past it.
+#[test]
+fn a_line_past_the_character_limit_is_resolved_word_by_word() {
+    for (letters, pieces) in [(CHARACTER_UNITS - 1, 2), (CHARACTER_UNITS, 1)] {
+        let word: &'static str = Box::leak(format!("\u{5D0}{}", "a".repeat(letters)).into_boxed_str());
+        let mut tree = Tree::new();
+        let text = tree.add(0, Node::Text(word, STYLE));
+        let (_, collect) = lay_out(&tree, 1.0e7, None, TextAlign::Start);
+        let of_text: Vec<&(u32, String, f64, f64)> = collect.words.iter().filter(|word| word.0 == text).collect();
+        assert_eq!(of_text.len(), pieces, "{letters} letters");
+        let drawn: usize = of_text.iter().map(|word| word.1.chars().count()).sum();
+        assert_eq!(drawn, letters + 1, "{letters} letters");
+    }
+}
+
+/// The least and greatest of a range of values, as the walk of the range gives them.
+#[test]
+fn extremes_over_ranges_are_the_ranges_least_and_greatest() {
+    let values: Vec<usize> = (0..37).map(|i| (i * 7919 + 13) % 101).collect();
+    let extremes = Extremes::of(&values).unwrap();
+    for from in 0..values.len() {
+        for to in from..=values.len() {
+            let expected = values[from..to].iter().fold((usize::MAX, 0), |(low, high), &v| (low.min(v), high.max(v)));
+            assert_eq!(extremes.over(from, to), expected, "{from}..{to}");
+        }
+    }
+    assert_eq!(Extremes::of(&[]).unwrap().over(0, 0), (usize::MAX, 0));
+}
+
+/// A word's last run is never less than nothing wide.
+#[test]
+fn a_words_last_run_is_never_narrower_than_nothing() {
+    assert_eq!(rest_width(40.0, 24.0), 16.0);
+    assert_eq!(rest_width(40.0, 41.5), 0.0);
+}
+
 #[test]
 fn atomic_inlines_sit_on_the_baseline_with_breaks_around_them() {
     let mut tree = Tree::new();

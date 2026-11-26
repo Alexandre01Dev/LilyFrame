@@ -266,9 +266,8 @@ impl Embeddings {
     }
 }
 
-/// A word's class: its first strong character's (L, R or AL), else EN or AN when it holds such a number, else N (the
-/// tests that resolve whole words; a line is resolved character by character, `char_class`).
-#[cfg(test)]
+/// A word's class: its first strong character's (L, R or AL), else EN or AN when it holds such a number, else N (a
+/// line too long to resolve character by character, `inline::CHARACTER_UNITS`, and the tests that resolve whole words).
 pub(crate) fn text_class(text: &str) -> Class {
     let mut number = Class::N;
     for c in text.chars() {
@@ -285,8 +284,12 @@ pub(crate) fn text_class(text: &str) -> Class {
 /// The levels of units of `classes` at the embedding levels `embedding` in a paragraph whose base level is
 /// `paragraph` (0: left to right, 1: right to left), into `levels`: each run of one embedding level is resolved
 /// between the directions of its sides (the higher of its level and its neighbour's, X10).
-pub(crate) fn resolve(classes: &[Class], embedding: &[u8], paragraph: u8, levels: &mut Vec<u8>) {
+/// False, `levels` to be left, when the memory for it is not there.
+pub(crate) fn resolve(classes: &[Class], embedding: &[u8], paragraph: u8, levels: &mut Vec<u8>) -> bool {
     levels.clear();
+    if levels.try_reserve(classes.len()).is_err() {
+        return false;
+    }
     let mut start = 0;
     while start < classes.len() {
         let level = embedding[start];
@@ -296,9 +299,12 @@ pub(crate) fn resolve(classes: &[Class], embedding: &[u8], paragraph: u8, levels
         }
         let before = if start == 0 { paragraph } else { embedding[start - 1] };
         let after = embedding.get(end).copied().unwrap_or(paragraph);
-        resolve_run(&classes[start..end], level, level.max(before), level.max(after), levels);
+        if !resolve_run(&classes[start..end], level, level.max(before), level.max(after), levels) {
+            return false;
+        }
         start = end;
     }
+    true
 }
 
 /// As `resolve`, with isolates: `isolates` is how many isolates each unit is in. What an isolate holds is resolved on
@@ -306,11 +312,21 @@ pub(crate) fn resolve(classes: &[Class], embedding: &[u8], paragraph: u8, levels
 /// it as one sequence (UAX #9 X10's isolating run sequences). Edge 158 orders `<a dir=ltr>English</a> · <a
 /// dir=ltr>Français</a> · עברית` in an `rtl` block right to left, English rightmost: as embeddings the two links
 /// would pull the dot between them into one left-to-right run. Two isolates with nothing between them are taken as one.
-pub(crate) fn resolve_isolated(classes: &[Class], embedding: &[u8], isolates: &[u8], paragraph: u8, levels: &mut Vec<u8>) {
+/// False, `levels` to be left, when the memory for it is not there.
+pub(crate) fn resolve_isolated(
+    classes: &[Class],
+    embedding: &[u8],
+    isolates: &[u8],
+    paragraph: u8,
+    levels: &mut Vec<u8>,
+) -> bool {
     levels.clear();
+    if levels.try_reserve(classes.len()).is_err() {
+        return false;
+    }
     levels.resize(classes.len(), paragraph);
     let depth = isolates.iter().copied().min().unwrap_or(0);
-    resolve_span(classes, embedding, isolates, 0, classes.len(), depth, paragraph, levels);
+    resolve_span(classes, embedding, isolates, 0, classes.len(), depth, paragraph, levels)
 }
 
 /// The units `from..to`, `depth` isolates deep, between sides at the level `outer`.
@@ -324,10 +340,13 @@ fn resolve_span(
     depth: u8,
     outer: u8,
     levels: &mut [u8],
-) {
+) -> bool {
     // The sequence at this depth: its own units, and one neutral for each isolate in it (`None`), at the level of
     // the unit before it (the side's at the start).
     let mut items: Vec<(Option<usize>, Class, u8)> = Vec::new();
+    if items.try_reserve(to - from).is_err() {
+        return false;
+    }
     let mut at = from;
     while at < to {
         if isolates[at] <= depth {
@@ -342,18 +361,30 @@ fn resolve_span(
         let level = items.last().map_or(outer, |item| item.2);
         items.push((None, Class::N, level));
         let inner = isolates[start..at].iter().copied().min().unwrap_or(depth + 1);
-        resolve_span(classes, embedding, isolates, start, at, inner, level, levels);
+        if !resolve_span(classes, embedding, isolates, start, at, inner, level, levels) {
+            return false;
+        }
     }
-    let item_classes: Vec<Class> = items.iter().map(|item| item.1).collect();
-    let item_levels: Vec<u8> = items.iter().map(|item| item.2).collect();
+    let (mut item_classes, mut item_levels): (Vec<Class>, Vec<u8>) = (Vec::new(), Vec::new());
+    if item_classes.try_reserve(items.len()).is_err() || item_levels.try_reserve(items.len()).is_err() {
+        return false;
+    }
+    item_classes.extend(items.iter().map(|item| item.1));
+    item_levels.extend(items.iter().map(|item| item.2));
     let mut resolved = Vec::new();
-    resolve(&item_classes, &item_levels, outer, &mut resolved);
+    if !resolve(&item_classes, &item_levels, outer, &mut resolved) {
+        return false;
+    }
     for (item, level) in items.iter().zip(resolved) {
         if let Some(unit) = item.0 {
             levels[unit] = level;
         }
     }
+    true
 }
+
+/// How many opening brackets wait for their closing one at most (UAX #9 BD16: past 63, pairing stops for the run).
+const BRACKET_STACK: usize = 63;
 
 fn direction(level: u8) -> Class {
     if level % 2 == 0 { Class::L } else { Class::R }
@@ -361,9 +392,13 @@ fn direction(level: u8) -> Class {
 
 /// A run of units at the embedding level `paragraph`, whose start and end sides are at the levels `start` and
 /// `end`: its levels, pushed onto `levels`.
-fn resolve_run(classes: &[Class], paragraph: u8, start: u8, end: u8, levels: &mut Vec<u8>) {
+fn resolve_run(classes: &[Class], paragraph: u8, start: u8, end: u8, levels: &mut Vec<u8>) -> bool {
     let (sos, eos) = (direction(start), direction(end));
-    let mut types: Vec<Class> = classes.to_vec();
+    let mut types: Vec<Class> = Vec::new();
+    if types.try_reserve(classes.len()).is_err() {
+        return false;
+    }
+    types.extend_from_slice(classes);
     // W1: a non-spacing mark takes the class of the character before it (the run's start direction at its start).
     let mut before = sos;
     for class in &mut types {
@@ -439,10 +474,14 @@ fn resolve_run(classes: &[Class], paragraph: u8, start: u8, end: u8, levels: &mu
     let embedding = direction(paragraph);
     let mut stack: Vec<(u8, usize)> = Vec::new();
     let mut pairs: Vec<(usize, usize)> = Vec::new();
+    let closes = types.iter().filter(|class| matches!(class, Class::Close(_))).count();
+    if stack.try_reserve(BRACKET_STACK).is_err() || pairs.try_reserve(closes).is_err() {
+        return false;
+    }
     for (at, class) in types.iter().enumerate() {
         match *class {
             Class::Open(kind) => {
-                if stack.len() == 63 {
+                if stack.len() == BRACKET_STACK {
                     break;
                 }
                 stack.push((kind, at));
@@ -521,6 +560,7 @@ fn resolve_run(classes: &[Class], paragraph: u8, start: u8, end: u8, levels: &mu
             }
         }
     }));
+    true
 }
 
 /// The units in visual order, left to right, as indices (L2: from the highest level down to the lowest odd one, each
@@ -724,6 +764,41 @@ mod tests {
         let (levels, order) = order(&line, 1);
         assert_eq!((levels.len(), order.len()), (1_000_000, 1_000_000));
         assert!(started.elapsed().as_secs() < 60, "took {:?}", started.elapsed());
+    }
+
+    /// The bounds hold exactly. Brackets nested 63 deep are paired, 64 deep none is (UAX #9 BD16: the stack holds 63,
+    /// then pairing stops for the run): in a left-to-right line, after a Hebrew letter, brackets around another one
+    /// take its direction when paired, and the closing ones stay left to right before the Latin letter that follows
+    /// them when not. A bracket closed leaves the stack: a second closing one finds no opening one. The embeddings
+    /// stop at level 125.
+    #[test]
+    fn bracket_and_embedding_bounds_are_exact() {
+        use Class::*;
+        let levels_of = |classes: &[Class]| {
+            let mut levels = Vec::new();
+            assert!(resolve(classes, &vec![0; classes.len()], 0, &mut levels));
+            levels
+        };
+        for (depth, paired) in [(1, true), (62, true), (63, true), (64, false), (65, false), (500, false)] {
+            let mut line = vec![R];
+            line.extend(vec![Open(0); depth]);
+            line.push(R);
+            line.extend(vec![Close(0); depth]);
+            line.push(L);
+            let levels = levels_of(&line);
+            let closing = &levels[depth + 2..2 * depth + 2];
+            assert!(closing.iter().all(|&level| level == u8::from(paired)), "{depth} deep: {closing:?}");
+        }
+        // R ( R ) L ): the pair is right to left; the second closing bracket pairs with nothing and stays with the L.
+        assert_eq!(levels_of(&[R, Open(0), R, Close(0), L, Close(0)]), [1, 1, 1, 1, 0, 0]);
+        // 200 embeddings, right to left and left to right in turn: the level stops at 125, and 200 pops close them.
+        let mut embeddings = Embeddings::default();
+        let (level, _) = embeddings.word(&("\u{202B}\u{202A}".repeat(100) + "x"), 0);
+        assert_eq!(level, MAX_DEPTH);
+        assert_eq!(MAX_DEPTH, 125);
+        assert_eq!(BRACKET_STACK, 63);
+        embeddings.word(&"\u{202C}".repeat(200), 0);
+        assert_eq!(embeddings.here(0), (0, None));
     }
 
     /// A line resolved character by character reads as Edge 158 draws it (one span per character, in a box wide enough,
