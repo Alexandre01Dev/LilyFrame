@@ -376,28 +376,35 @@ fn a_line_past_the_character_limit_is_resolved_word_by_word() {
     }
 }
 
-/// An inline box closed at the very start of a reordered line keeps its end edge, and so does a box around it closed
-/// right after (the place before a line's first piece exists: the audit's `<span>…<br></span>…`, where the span's end
-/// edge opens the second line). Empty boxes one in the other are given outer first, then closed inner first.
+/// The end edges of the boxes closed right after a `<br>` are on the `<br>`'s line, after what it holds, and the next
+/// line starts with its text (Edge 158, probed: in `<span>א<br></span>א`, with Latin text, in a right-to-left block and
+/// with a box around the span, the span has one rectangle, on the first line, its end border in it; the box around
+/// it ends on that line too, after the span's edge). Empty boxes one in the other are given outer first, then closed
+/// inner first.
 #[test]
-fn a_box_closed_at_a_reordered_lines_start_keeps_its_end_edge() {
+fn boxes_closed_after_a_forced_break_end_on_its_line() {
     assert_eq!(CHARACTER_UNITS, 16_384);
-    // <outer><span>אb<br></span></outer>cאd
-    let mut tree = Tree::new();
-    let outer = tree.add(0, Node::Boxed(0.0, 3.0));
-    let span = tree.add(outer, Node::Boxed(0.0, 2.0));
-    tree.add(span, Node::Text("אb", STYLE));
-    tree.add(span, Node::Break);
-    tree.add(0, Node::Text("cאd", STYLE));
-    let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
-    assert_eq!(collect.lines.len(), 2);
-    let second = collect.lines[1].2;
-    let closes: Vec<(u32, f64)> =
-        collect.edges.iter().filter(|edge| !edge.1 && edge.3 == second).map(|edge| (edge.0, edge.2)).collect();
-    // The span's end edge (2 wide) at the line's start, then the outer box's (3 wide); the text after both.
-    assert_eq!(closes, [(span, 0.0), (outer, 2.0)]);
-    let after: Vec<f64> = collect.words.iter().filter(|word| word.3 == second).map(|word| word.2).collect();
-    assert_eq!(after.iter().copied().fold(f64::INFINITY, f64::min), 5.0);
+    for text in ["אb", "ab"] {
+        // <outer><span>אb<br></span></outer>cאd
+        let mut tree = Tree::new();
+        let outer = tree.add(0, Node::Boxed(0.0, 3.0));
+        let span = tree.add(outer, Node::Boxed(0.0, 2.0));
+        tree.add(span, Node::Text(text, STYLE));
+        tree.add(span, Node::Break);
+        tree.add(0, Node::Text("cאd", STYLE));
+        let (lines, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+        assert_eq!(collect.lines.len(), 2);
+        let (first, second) = (collect.lines[0].2, collect.lines[1].2);
+        let closes: Vec<(u32, f64, bool)> =
+            collect.edges.iter().filter(|edge| !edge.1).map(|edge| (edge.0, edge.2, edge.3 == first)).collect();
+        // The span's end edge (2 wide) after the text, then the outer box's (3 wide), both on the first line.
+        let end = if text == "ab" { 16.0 } else { 8.0 };
+        assert_eq!(closes, [(span, end, true), (outer, end + 2.0, true)], "{text}");
+        // The first line holds both edges; the second, `cאd`, is 16 wide (the test font gives Hebrew no advance).
+        assert_eq!(lines.widest, (end + 5.0).max(16.0), "{text}");
+        let after: Vec<f64> = collect.words.iter().filter(|word| word.3 == second).map(|word| word.2).collect();
+        assert_eq!(after.iter().copied().fold(f64::INFINITY, f64::min), 0.0, "{text}");
+    }
     // <a><b></b></a> then a Hebrew word: one opening and one closing edge each, a outside b.
     let mut tree = Tree::new();
     let a = tree.add(0, Node::Boxed(1.0, 1.0));
@@ -406,6 +413,56 @@ fn a_box_closed_at_a_reordered_lines_start_keeps_its_end_edge() {
     let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
     let edges: Vec<(u32, bool)> = collect.edges.iter().map(|edge| (edge.0, edge.1)).collect();
     assert_eq!(edges, [(a, true), (b, true), (b, false), (a, false)]);
+}
+
+/// Without the memory to hold a piece of a line, the line is given as it was laid out, whole and once, whichever piece
+/// the memory fails at (what was held, then the rest as it comes), and the next line is reordered again. The refusal
+/// is a test's (`REFUSE_AT`): the piece of that rank is refused.
+#[test]
+fn a_line_whose_pieces_cannot_be_held_is_given_as_laid_out() {
+    let mut tree = Tree::new();
+    tree.add(0, Node::Text("אב cd גד", STYLE));
+    tree.add(0, Node::Break);
+    tree.add(0, Node::Text("הו ef זח", STYLE));
+    let lines_of = |refuse: usize| {
+        REFUSE_AT.with(|at| at.set(refuse));
+        let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+        let refused = refuse > 0 && REFUSE_AT.with(|at| at.replace(0)) == 0;
+        let mut lines: Vec<Vec<(String, f64)>> = Vec::new();
+        let mut baseline = f64::NAN;
+        for (_, text, x, at) in collect.words {
+            if at != baseline {
+                (baseline, _) = (at, lines.push(Vec::new()));
+            }
+            lines.last_mut().unwrap().push((text, x));
+        }
+        (lines, refused)
+    };
+    let texts = |line: &[(String, f64)]| line.iter().map(|word| word.0.clone()).collect::<Vec<_>>();
+    let (reordered, _) = lines_of(0);
+    assert_eq!(reordered.len(), 2);
+    // Reordered, a Hebrew word's letters are given in visual order.
+    assert_eq!(texts(&reordered[0]), ["בא", "cd", "דג"]);
+    assert_eq!(texts(&reordered[1]), ["וה", "ef", "חז"]);
+    let (mut first, mut second) = (0, 0);
+    for rank in 1.. {
+        let (lines, refused) = lines_of(rank);
+        if !refused {
+            break;
+        }
+        assert_eq!(lines.len(), 2, "rank {rank}");
+        if lines[0] != reordered[0] {
+            // The first line as laid out, each word once and as it is written; the second reordered again.
+            assert_eq!(texts(&lines[0]), ["אב", "cd", "גד"], "rank {rank}");
+            assert_eq!(lines[1], reordered[1], "rank {rank}");
+            first += 1;
+        } else {
+            assert_eq!(texts(&lines[1]), ["הו", "ef", "זח"], "rank {rank}");
+            second += 1;
+        }
+    }
+    // Every piece of both lines was refused in turn: three words and their breaks at least on each.
+    assert!(first >= 3 && second >= 3, "{first} {second}");
 }
 
 /// The least and greatest of a range of values, as the walk of the range gives them.

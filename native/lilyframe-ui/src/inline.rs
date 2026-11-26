@@ -438,6 +438,32 @@ fn rest_width(total: f64, used: f64) -> f64 {
     (total - used).max(0.0)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A test's refusal of memory: the reservation of this rank from now (1 the next one) on this thread fails as if
+    /// the memory were not there; 0 for none.
+    pub(crate) static REFUSE_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether a test refuses the memory a held piece asks for (`REFUSE_AT`): never outside the tests.
+#[inline]
+fn refused() -> bool {
+    #[cfg(test)]
+    {
+        REFUSE_AT.with(|at| match at.get() {
+            0 => false,
+            rank => {
+                at.set(rank - 1);
+                rank == 1
+            }
+        })
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
 /// A vector with room for `count` items, or `None` when the memory is not there (the line is then given as laid out).
 fn with_room<T>(count: usize) -> Option<Vec<T>> {
     let mut vector = Vec::new();
@@ -491,7 +517,7 @@ impl BidiSink<'_> {
     /// Holds a piece of the line. Without the memory for it, what is held is given as it was laid out, and the rest of
     /// the line as it comes (`passing`).
     fn hold(&mut self, piece: Held) {
-        if self.passing || self.held.try_reserve(1).is_err() {
+        if self.passing || refused() || self.held.try_reserve(1).is_err() {
             return self.pass(|inner| give_to(inner, &piece));
         }
         self.held.push(piece);
@@ -1999,6 +2025,20 @@ impl<'s, S: Source> Breaker<'s, S> {
                     }
                     if let Some(node) = node {
                         clear = self.source.clear(node);
+                        // The end edges of the boxes that close right after a `<br>` are on its line, after it, not at
+                        // the start of the next one (Edge 158, probed: in `<span>א<br></span>א` and its variants the
+                        // span has one rectangle, on the first line, its end border in it; the second line starts
+                        // with the text).
+                        let (count, edges, edges_extent, after) = self.closes(&cursor);
+                        if count > 0 {
+                            if let Some((sink, offset, share, line)) = place.as_mut() {
+                                let x = *offset + width + *share * spaces as f64;
+                                self.emit(&cursor, count, x, *line, &mut **sink, Snap::NONE);
+                            }
+                            width += edges;
+                            extent = extent.join(edges_extent);
+                            cursor = after;
+                        }
                     }
                     forced = true;
                     break;
