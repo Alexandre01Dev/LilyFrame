@@ -4301,7 +4301,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             style.min_height
         };
         if let Some(explicit) = dimension(minimum, reference, extra, &style) {
-            return Ok(explicit.max(self.table_floor(child, depth, row, cb_width, cb_height)?));
+            return Ok(explicit.max(self.table_item_floor(child, depth, row, cb_width, cb_height)?));
         }
         // A replaced item its container stretches: its content size is what its ratio gives the stretched cross size,
         // which can be less than its natural size (CSS Flexbox §9.8 and §4.5; Chromium measures the item in a space
@@ -4349,7 +4349,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 Overflow::Hidden | Overflow::Scroll | Overflow::Auto
             )
         {
-            return Ok(extra.max(self.table_floor(child, depth, row, cb_width, cb_height)?));
+            return Ok(extra.max(self.table_item_floor(child, depth, row, cb_width, cb_height)?));
         }
         // In the block axis its content is measured with its own height indefinite for its children's percentages
         // (Chromium: a `height: 100%` child of an item `height: 200px; flex-basis: 100px` in a column makes no
@@ -4447,7 +4447,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             extra,
             f64::min(f64::min(content, specified.unwrap_or(INFINITY)), maximum),
         )
-        .max(self.table_floor(child, depth, row, cb_width, cb_height)?))
+        .max(self.table_item_floor(child, depth, row, cb_width, cb_height)?))
     }
 
     /// A table item's min-content size, which no minimum lets it shrink below (Chromium, `ComputeMinMaxInlineSizes`
@@ -4457,7 +4457,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// height of its own: its content's measure counts that height, which Chromium's does not
     /// (`table-as-item-min-content-height-1.tentative`: `min-height: 0` around 50 of content keeps 50).
     #[inline(never)]
-    fn table_floor(
+    fn table_item_floor(
         &mut self,
         child: u32,
         depth: usize,
