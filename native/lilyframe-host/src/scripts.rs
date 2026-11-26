@@ -323,13 +323,11 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
         }
         "script.load" => {
             let src = arg.trim_matches('"');
-            let known = data
-                .sources
-                .get(src)
-                .or_else(|| data.sources.iter().find(|(k, _)| src.ends_with(k.as_str())).map(|(_, v)| v))
-                .cloned();
-            if known.is_some() {
-                return known;
+            // A `<script src>` of the page by its `src` as written: read when the page was compiled, the site's own
+            // files only (`live::read_site_file`), or the bundle's text. Nothing for another name that only ends like it
+            // (the audit of 2026-11-25, H2): any other file is found as the site's, by the same rule.
+            if let Some(known) = data.sources.get(src) {
+                return Some(known.clone());
             }
             let root = data.site_root.clone()?;
             let file = crate::files::within_site_granted(&root, src, &granted_fs)?;
@@ -782,7 +780,7 @@ impl Scripts {
         if name != "__lily_pump"
             && let Ok(next) = world.call("__lily_next", "")
         {
-            let due: Option<f64> = next.trim().parse().ok();
+            let due = due_time(&next, self.clock(view));
             self.next_due = match (self.next_due, due) {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
@@ -832,12 +830,18 @@ impl Scripts {
         }
         self.report_scroll(world, view);
         self.report_layout(world, view);
-        let now = view.script_clock().unwrap_or_else(|| self.started.elapsed().as_secs_f64() * 1000.0);
+        let now = self.clock(view);
         if self.next_due.is_some_and(|due| due > now) {
             return;
         }
         let next = self.call(world, view, "__lily_pump", &format!("{now:.3}"));
-        self.next_due = next.trim().parse().ok();
+        self.next_due = due_time(&next, now);
+    }
+
+    /// The page's clock now, in milliseconds: the view's virtual one (a capture's), else the time since the scripts
+    /// started.
+    fn clock(&self, view: &View) -> f64 {
+        view.script_clock().unwrap_or_else(|| self.started.elapsed().as_secs_f64() * 1000.0)
     }
 
     /// What the user scrolled since the bridge last heard (the window by the wheel, the keys, the bar, a restored or
@@ -890,7 +894,7 @@ impl Scripts {
         let now = self.started.elapsed().as_secs_f64() * 1000.0;
         self.call(world, view, "__lily_pump", &format!("{now:.3}"));
         let next = self.call(world, view, "__lily_pump", &format!("{:.3}", now + 17.0));
-        self.next_due = next.trim().parse().ok();
+        self.next_due = due_time(&next, now + 17.0);
     }
 
     /// Where the page asked to go since the last call (a `file:` address, a web address), for the host to open: None
@@ -912,7 +916,7 @@ impl Scripts {
 
     /// When the next timer is due, for the host to wake then.
     pub fn next_wake(&self) -> Option<Instant> {
-        self.next_due.map(|ms| self.started + std::time::Duration::from_secs_f64(ms.max(0.0) / 1000.0))
+        self.next_due.and_then(|ms| instant_after(self.started, ms))
     }
 
     /// Whether a timer is due within `within` from now. A capture waits for those only, as the C# host's
@@ -1401,6 +1405,29 @@ mod tests {
         assert!(!super::simple("two  spaces"));
         assert!(!super::simple("line\nbreak"));
     }
+}
+
+/// The longest a page's timer waits, as HTML's: a delay is a WebIDL `long`, 2^31−1 ms at most (24.8 days).
+pub const MAX_TIMER_DELAY_MS: f64 = 2_147_483_647.0;
+
+/// The time on the page's clock (ms) the page asks to be woken at (`__lily_next`, `__lily_pump`: its timers,
+/// animation frames, idle callbacks, scrollend, its iframes' and workers'), as the host keeps it, `now` being its clock:
+/// None for nothing asked (or no number); NaN as now; never before 0 nor further than `MAX_TIMER_DELAY_MS` after `now`
+/// (+∞, 1e300, `Number.MAX_VALUE` included). The security audit of 2026-11-25, H1: `setTimeout(f, 1e300)` in a page
+/// or one of its iframes was a due time no `Duration` holds, and `next_wake` panicked: through `lfh_view_animating`
+/// the host's whole process aborted, and FrogLight died too.
+pub fn due_time(text: &str, now: f64) -> Option<f64> {
+    let due: f64 = text.trim().parse().ok()?;
+    let now = if now.is_finite() { now.max(0.0) } else { 0.0 };
+    Some(if due.is_nan() { now } else { due.clamp(0.0, now + MAX_TIMER_DELAY_MS) })
+}
+
+/// The instant `ms` milliseconds after `origin` (a time of the page's clock on the system's): a negative or NaN time
+/// is `origin`; a time no `Duration` or `Instant` holds is None. Never a panic (`Duration::try_from_secs_f64`,
+/// `Instant::checked_add`), whatever a page asked (H1).
+pub fn instant_after(origin: Instant, ms: f64) -> Option<Instant> {
+    let ms = if ms.is_nan() { 0.0 } else { ms.max(0.0) };
+    origin.checked_add(std::time::Duration::try_from_secs_f64(ms / 1000.0).ok()?)
 }
 
 /// The marker a script file's script.load answers ("\0lfjsbc:" and its source's hash, lilyframe_jsbridge.h) and its
