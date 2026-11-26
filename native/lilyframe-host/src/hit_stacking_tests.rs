@@ -1,0 +1,238 @@
+//! What is found at a point over a fixed box of negative z-index (`View::over_fixed_behind`), against Chromium 158's
+//! order (`PaintLayer::HitTestLayer`, paint_layer.cc): the box under its stacking context's content, over what is
+//! outside that context and over the context's own background; `node_at` (a script's pointer events), `deepest_at`
+//! (hover, the iframe a pointer goes to) and `hit_at` (the cursor) alike; and its cost. The cases are the audit's of
+//! 7bcff26 (26/11, H1 to H9 and the cost). Needs Windows' fonts.
+
+use crate::draw::{DrawList, Rect};
+use crate::scrollbar::Textures;
+use crate::view::{Glyph, Host, ImageTexture, View, ViewOptions};
+
+#[derive(Default)]
+struct FakeHost;
+
+impl Textures for FakeHost {
+    fn texture(&mut self, _: &str, _: u32, _: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
+        make();
+        1
+    }
+}
+
+impl Host for FakeHost {
+    fn glyph(&mut self, _: &str, _: f32, codepoint: u32) -> Option<Glyph> {
+        (codepoint != ' ' as u32).then_some(Glyph { texture: 7, width: 8.0, height: 11.0, bearing_x: 0.0, bearing_y: 11.0, uv: Rect::new(0.0, 0.0, 1.0, 1.0) })
+    }
+    fn image(&mut self, _: &str, _: Option<(f32, f32, f32)>, _: (f32, f32)) -> Option<ImageTexture> {
+        None
+    }
+    fn image_size(&self, _: &str) -> Option<(u32, u32)> {
+        None
+    }
+    fn has_image(&self, _: &str) -> bool {
+        false
+    }
+    fn is_svg(&self, _: &str) -> bool {
+        false
+    }
+    fn clipboard_set(&mut self, _: &str) {}
+    fn clipboard_get(&mut self) -> Option<String> {
+        None
+    }
+}
+
+fn fonts() -> bool {
+    std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists()
+}
+
+/// The page with `body`, a fixed box `#block` as large as the window with z-index -1, in a 400 by 300 window, one frame
+/// drawn. The targets are links (block boxes), for `hit_at`, which finds what reacts to the pointer only.
+fn open(tag: &str, body: &str) -> crate::Opened {
+    let page = format!(
+        "<!doctype html><html><head><style>body {{ font: 16px Arial; margin: 0 }} #block {{ position: fixed; left: 0; top: 0; width: 100%; height: 100%; z-index: -1; background: rgba(0,0,255,0.5) }} .item {{ height: 24px }} a {{ display: block; color: black }}</style></head><body>{body}</body></html>"
+    );
+    let dir = std::env::temp_dir().join(format!("lf-hit-stacking-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.html"), page).unwrap();
+    let mut opened = crate::open_site(&dir.to_string_lossy(), "index.html", 400.0, 300.0, Some(ViewOptions::default())).unwrap();
+    let mut list = DrawList::new();
+    opened.view.frame(&mut FakeHost, &mut list, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).expect("a frame");
+    std::fs::remove_dir_all(&dir).ok();
+    opened
+}
+
+/// The id of the nearest element with one at or above `at`.
+fn name_of(view: &View, mut at: Option<usize>) -> String {
+    while let Some(n) = at {
+        if let Some(name) = view.page.nodes[n].name.as_deref().filter(|s| !s.starts_with('#')) {
+            return name.to_string();
+        }
+        at = view.page.nodes[n].parent;
+    }
+    "nothing".to_string()
+}
+
+/// What `node_at`, `deepest_at` and `hit_at` find at a point (the view at the window's origin), each named.
+fn found(view: &View, x: f32, y: f32) -> [String; 3] {
+    [name_of(view, view.node_at(x, y)), name_of(view, view.deepest_at(x, y)), name_of(view, view.hit_at(x, y))]
+}
+
+/// All three find `expected`.
+#[track_caller]
+fn all(view: &View, x: f32, y: f32, expected: &str) {
+    let got = found(view, x, y);
+    assert_eq!(got, [expected, expected, expected], "node_at, deepest_at, hit_at at ({x}, {y})");
+}
+
+/// A context of z-index 5 holding the box and a menu of two items (VS Code's), a sibling before it.
+const MENU: &str = "<p id=text style='margin:0;height:40px'>text of the page</p><div id=ctx style='position:absolute;z-index:5;left:50px;top:60px;width:0;height:0'><a href=#x id=block></a><div id=menu style='width:200px;background:white'><a href=#x class=item id=one>One</a><a href=#x class=item id=two>Two</a></div></div>";
+
+#[test]
+fn a_fixed_box_of_negative_z_index_is_under_its_contexts_content_for_every_hit_test() {
+    if !fonts() {
+        return;
+    }
+    let o = open("menu", MENU);
+    // The menu's items, painted over the box; beside the menu, the box (its context is over the rest of the page).
+    all(&o.view, 100.0, 72.0, "one");
+    all(&o.view, 100.0, 98.0, "two");
+    all(&o.view, 300.0, 200.0, "block");
+    all(&o.view, 20.0, 20.0, "block");
+}
+
+#[test]
+fn the_context_of_the_box_is_any_stacking_context_and_its_own_background_is_under_the_box() {
+    if !fonts() {
+        return;
+    }
+    // H1, H2: a context made by an opacity or a transformation: the text outside it, under the box.
+    let o = open("h1", "<p id=other style='height:100px;margin:0;background:#eee'>text</p><div id=ctx style='opacity:0.9'><a href=#x id=block></a></div>");
+    all(&o.view, 50.0, 50.0, "block");
+    // The same with the text after the context in tree order (found first from the scene's end): under the box too.
+    let o = open("h1b", "<div id=ctx style='opacity:0.9'><a href=#x id=block></a></div><p id=other style='height:100px;margin:0;background:#eee'>text</p>");
+    all(&o.view, 50.0, 50.0, "block");
+    // H3: the context's own background (painted, as large as the window) is under the box; its menu over it.
+    let o = open(
+        "h3",
+        "<div id=ctx style='position:absolute;z-index:5;left:0;top:0;width:400px;height:300px;background:#eee'><a href=#x id=block></a><div id=menu style='width:100px;background:white'><a href=#x class=item id=one>One</a></div></div>",
+    );
+    all(&o.view, 300.0, 200.0, "block");
+    all(&o.view, 20.0, 10.0, "one");
+}
+
+#[test]
+fn a_box_of_a_lower_z_index_in_the_context_is_under_the_box_and_one_of_the_same_before_it_too() {
+    if !fonts() {
+        return;
+    }
+    // H4: z-index -5, under the box's -1.
+    let o = open(
+        "h4",
+        "<div id=ctx style='position:absolute;z-index:5;left:0;top:0;width:0;height:0'><a href=#x id=block></a><a href=#x id=deeper style='position:absolute;z-index:-5;left:0;top:0;width:200px;height:200px;background:red'></a></div>",
+    );
+    all(&o.view, 50.0, 50.0, "block");
+    // The same z-index: the later in tree order is over the other.
+    let o = open(
+        "same",
+        "<div id=ctx style='position:absolute;z-index:5;left:0;top:0;width:0;height:0'><a href=#x id=before style='position:absolute;z-index:-1;left:0;top:0;width:200px;height:200px;background:red'></a><a href=#x id=block></a><a href=#x id=after style='position:absolute;z-index:-1;left:0;top:220px;width:200px;height:50px;background:green'></a></div>",
+    );
+    all(&o.view, 50.0, 50.0, "block");
+    all(&o.view, 50.0, 240.0, "after");
+    // A higher z-index (0): over the box.
+    let o = open(
+        "higher",
+        "<div id=ctx style='position:absolute;z-index:5;left:0;top:0;width:0;height:0'><a href=#x id=block></a><a href=#x id=higher style='position:absolute;z-index:0;left:0;top:0;width:200px;height:200px;background:red'></a></div>",
+    );
+    all(&o.view, 50.0, 50.0, "higher");
+}
+
+#[test]
+fn what_cannot_take_the_pointer_or_is_clipped_leaves_it_to_the_box() {
+    if !fonts() {
+        return;
+    }
+    let ctx = "<div id=ctx style='position:absolute;z-index:5;left:0;top:0;width:0;height:0'><a href=#x id=block></a>";
+    // H5, H6: pointer-events: none, visibility: hidden.
+    let o = open("h5", &format!("{ctx}<div id=menu style='width:100px;background:white;pointer-events:none'><a href=#x class=item id=one>One</a></div></div>"));
+    all(&o.view, 20.0, 10.0, "block");
+    let o = open("h6", &format!("{ctx}<div id=menu style='width:100px;background:white;visibility:hidden'><a href=#x class=item id=one>One</a></div></div>"));
+    all(&o.view, 20.0, 10.0, "block");
+    // H7: opacity 0 takes it.
+    let o = open("h7", &format!("{ctx}<div id=menu style='width:100px;background:white;opacity:0'><a href=#x class=item id=one>One</a></div></div>"));
+    all(&o.view, 20.0, 10.0, "one");
+    // H8: under a clip of 10 pixels: inside it, the item; below it, the box.
+    let o = open(
+        "h8",
+        &format!("{ctx}<div id=clip style='overflow:hidden;width:100px;height:10px'><div id=menu style='width:100px;background:white'><a href=#x class=item id=one>One</a><a href=#x class=item id=two>Two</a></div></div></div>"),
+    );
+    all(&o.view, 20.0, 5.0, "one");
+    all(&o.view, 20.0, 40.0, "block");
+}
+
+#[test]
+fn other_fixed_boxes_keep_their_place() {
+    if !fonts() {
+        return;
+    }
+    // A fixed box of z-index 0 over the page: found first, as before.
+    let o = open("zero", "<p id=text style='margin:0;height:100px'>text</p><a href=#x id=toast style='position:fixed;left:0;top:0;width:200px;height:200px;z-index:0;background:#333'></a>");
+    all(&o.view, 50.0, 50.0, "toast");
+    // A fixed submenu in the box's context, before the box in tree order: over the box.
+    let o = open(
+        "sub",
+        "<div id=ctx style='position:absolute;z-index:5;left:0;top:0;width:0;height:0'><div id=sub style='position:fixed;left:150px;top:0;width:100px;height:50px;background:white'><a href=#x class=item id=subitem>Sub</a></div><a href=#x id=block></a></div>",
+    );
+    all(&o.view, 200.0, 10.0, "subitem");
+    all(&o.view, 100.0, 100.0, "block");
+    // A fixed box over everything after the context: found first.
+    let o = open("toast", &format!("{MENU}<a href=#x id=toast style='position:fixed;right:0;bottom:0;width:120px;height:40px;background:#333;z-index:3000'></a>"));
+    all(&o.view, 380.0, 290.0, "toast");
+}
+
+#[test]
+fn on_a_scrolled_page_the_menu_is_found_where_the_scroll_leaves_it() {
+    if !fonts() {
+        return;
+    }
+    let mut o = open(
+        "scrolled",
+        "<div style='height:2000px'></div><div id=ctx style='position:absolute;z-index:5;left:50px;top:500px;width:0;height:0'><div id=sub style='position:fixed;left:250px;top:10px;width:100px;height:40px;background:white'><a href=#x class=item id=subitem>Sub</a></div><a href=#x id=block></a><div id=menu style='width:200px;background:white'><a href=#x class=item id=one>One</a></div></div>",
+    );
+    o.view.set_scroll_y(450.0);
+    let mut list = DrawList::new();
+    o.view.frame(&mut FakeHost, &mut list, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).expect("a frame");
+    // The item at page y 500 to 524: window y 50 to 74.
+    all(&o.view, 100.0, 60.0, "one");
+    all(&o.view, 100.0, 200.0, "block");
+    // A fixed submenu in the context, where the window has it (not where the scroll would leave it).
+    all(&o.view, 300.0, 20.0, "subitem");
+}
+
+#[test]
+fn many_nodes_in_the_box_cost_one_look_each() {
+    if !fonts() || cfg!(debug_assertions) {
+        return;
+    }
+    // The audit's F1: leaves at the bottom of a chain of positioned boxes in the box, the point beside the menu: 36 ms a
+    // node_at at depth 400 and 10,000 leaves (main 0.01 ms).
+    let (depth, leaves) = (400usize, 10000usize);
+    let mut body = String::from("<div id=ctx style='position:absolute;z-index:5;left:0;top:0;width:0;height:0'><a href=#x id=block>");
+    for _ in 0..depth {
+        body.push_str("<div style='position:absolute;left:0;top:0;width:400px;height:300px'>");
+    }
+    for _ in 0..leaves {
+        body.push_str("<i style='position:absolute;left:0;top:0;width:400px;height:300px;background:rgba(0,0,0,0.01)'></i>");
+    }
+    for _ in 0..depth {
+        body.push_str("</div>");
+    }
+    body.push_str("</a><div id=menu style='width:100px;background:white'><a href=#x class=item id=one>One</a></div></div>");
+    let o = open("cost", &body);
+    let start = std::time::Instant::now();
+    for _ in 0..5 {
+        // (A leaf of the box, the nearest with an id that reacts to the pointer being the box.)
+        assert_eq!(found(&o.view, 300.0, 200.0), ["i", "i", "block"]);
+    }
+    let each = start.elapsed().as_secs_f64() * 1000.0 / 15.0;
+    eprintln!("cost: depth {depth}, leaves {leaves}: {each:.2} ms a hit test");
+    assert!(each < 8.0, "{each:.2} ms a hit test");
+}

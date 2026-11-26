@@ -33,7 +33,7 @@ impl Step {
 
 /// Whether a node is painted as a positioned box (a stacking context of its own). `core_transformed`: for a node whose
 /// transformation the core does not have yet, whether the core has it transformed.
-fn positioned_as(page: &Page, n: usize, core_transformed: &HashMap<usize, bool>) -> bool {
+pub(crate) fn positioned_as(page: &Page, n: usize, core_transformed: &HashMap<usize, bool>) -> bool {
     let node = &page.nodes[n];
     let transformed = core_transformed.get(&n).copied().unwrap_or_else(|| node.style.transformed());
     // A box faded as a whole is painted as if positioned with z-index 0 (CSS Color 4 §4).
@@ -52,7 +52,7 @@ fn z(page: &Page, n: usize) -> i32 {
 /// the contexts inside it belong to the context it is in (Appendix E, step 8): one of z-index 1 in it goes above a
 /// later sibling of z-index 0 (the diagnosis of VsCompiled's borders, cause 4a: the line under the active editor tab
 /// drawn over the tab's fill).
-fn real_context(page: &Page, n: usize, core_transformed: &HashMap<usize, bool>) -> bool {
+pub(crate) fn real_context(page: &Page, n: usize, core_transformed: &HashMap<usize, bool>) -> bool {
     let node = &page.nodes[n];
     let transformed = core_transformed.get(&n).copied().unwrap_or_else(|| node.style.transformed());
     node.fixed || transformed || node.is_layer() || node.z_index.is_some()
