@@ -5097,3 +5097,52 @@ fn an_auto_scrollbar_needs_a_box_that_shows_its_content() {
         [[0.0, 0.0, 300.0, 0.0], [0.0, 0.0, 285.0, 0.0]]
     );
 }
+
+/// A block keeps the block formatting context its parent hands it while its size is measured: a `width:
+/// max-content` block around a float is not as high as the float, even when measuring its width lays a box out (an
+/// `overflow: auto` descendant, for its scrollbar). Edge 158, WPT css-overflow
+/// `max-content-with-float-scrollable-descendant`: the block is 25 wide (10 of content and the 15 px scrollbar of
+/// the 79 high scroller around 80 of content) and 0 high.
+#[test]
+fn a_block_measured_for_its_width_stays_in_its_parent_s_formatting_context() {
+    let mut tree = FlexTree::new(block(Style {
+        width: p(300.0),
+        ..Style::default()
+    }));
+    let outer = tree
+        .add(
+            NodeId::ROOT,
+            block(Style {
+                width: Length::MaxContent,
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+    let float = tree
+        .add(
+            outer,
+            block(Style {
+                float: Float::Left,
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+    let scroller = tree
+        .add(
+            float,
+            block(scrolling(
+                Overflow::Auto,
+                Style {
+                    height: p(79.0),
+                    ..Style::default()
+                },
+            )),
+        )
+        .unwrap();
+    tree.add(scroller, block(container(10.0, 80.0))).unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(
+        boxes(&layout, &[outer, float]),
+        [[0.0, 0.0, 25.0, 0.0], [0.0, 0.0, 25.0, 79.0]]
+    );
+}

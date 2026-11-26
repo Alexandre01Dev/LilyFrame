@@ -2326,6 +2326,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if style.display == Display::None {
             return self.hidden(node, depth);
         }
+        // The block formatting context its parent hands this box (`block`), kept for its layout: what its sizes
+        // measure first (a size keyword's content, an `overflow: auto` descendant laid out for its scrollbar) lays
+        // other boxes out, which hand theirs over in the same place.
+        let handed = self.shared.filter(|&(shared, _)| shared == node);
         let basis = self.edge_basis(node, cb_width);
         let padding = style.padding.resolve(basis);
         let margin = style.margin.resolve(basis);
@@ -2565,6 +2569,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             if across == Overflow::Scroll { scrollbar } else { 0.0 },
             if along == Overflow::Scroll { scrollbar } else { 0.0 },
         );
+        if handed.is_some() {
+            self.shared = handed;
+        }
         let record = loop {
             let (gutter_width, gutter_height) = gutters;
             if node == self.root {
