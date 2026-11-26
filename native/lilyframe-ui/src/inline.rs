@@ -898,6 +898,22 @@ impl<'s, S: Source> Cursor<'s, S> {
                 Some(Piece::Open { width, .. } | Piece::Close { width, .. }) if width == 0.0 => {}
                 // Where CJK text may break between the two texts: they kern all the same when the line goes on.
                 Some(Piece::Opportunity) => {}
+                // The next text starts with collapsible white space: the word kerns with it, as with a space of its
+                // own text (Chromium shapes an inline formatting context's text as one string,
+                // `inline/inline_items_builder.cc` and `inline/inline_node.cc` `InlineNode::ShapeText`; Edge 158, WPT
+                // CSS2 `line-height-125`: the L of `<span>FAIL</span> <span>` is 1.86 narrower at 50 px, Times New
+                // Roman's "L, space" pair).
+                Some(Piece::Space { node, kept: false, .. }) if last != ' ' && peek.context.place == place => {
+                    let Item::Text { font: next, style: next_style, .. } = self.source.item(node) else {
+                        return 0.0;
+                    };
+                    let same = std::ptr::eq(next, font)
+                        && next_style.font_size == style.font_size
+                        && next_style.letter_spacing == style.letter_spacing
+                        && next_style.word_spacing == style.word_spacing
+                        && next_style.kerning == style.kerning;
+                    return if same { text::kern(font, style, last, ' ') } else { 0.0 };
+                }
                 Some(Piece::Word {
                     text,
                     place: next_place,

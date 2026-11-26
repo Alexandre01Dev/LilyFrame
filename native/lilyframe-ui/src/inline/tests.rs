@@ -1096,6 +1096,39 @@ fn a_trailing_space_kerns_with_the_last_character() {
     assert_eq!(collect.atomics[0].1, 8.0 - 0.25 + 4.0);
 }
 
+/// A text's last word kerns with the collapsible space the next text starts with, when that text goes on right after
+/// it in the same font, the kerning in the word's advance (Edge 158, WPT CSS2 `line-height-125`: the L of
+/// `<span>FAIL</span> <span>` is narrower by Times New Roman's "L, space" pair): a span with "a" ends at 8 - 0.25
+/// before " A" or before a text of one space; another font keeps them apart.
+#[test]
+fn a_last_word_kerns_with_the_next_text_s_leading_space() {
+    let mut tree = Tree::new();
+    let span = tree.add(0, Node::Inline);
+    tree.add(span, Node::Kerned("a"));
+    let a = tree.add(0, Node::Kerned(" A"));
+    let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!(collect.edges[1], (span, false, 7.75, 13.0));
+    // The space a text starts with carries no kerning with its first word.
+    assert_eq!(collect.words[1], word(a, "A", 7.75 + 4.0, 13.0));
+    // A text of one space, then a span.
+    let mut tree = Tree::new();
+    let span = tree.add(0, Node::Inline);
+    tree.add(span, Node::Kerned("a"));
+    tree.add(0, Node::Kerned(" "));
+    let next = tree.add(0, Node::Inline);
+    let a = tree.add(next, Node::Kerned("A"));
+    let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!(collect.edges[1], (span, false, 7.75, 13.0));
+    assert_eq!(collect.words[1], word(a, "A", 7.75 + 4.0 - 0.5, 13.0));
+    // The space in another font.
+    let mut tree = Tree::new();
+    let span = tree.add(0, Node::Inline);
+    tree.add(span, Node::Kerned("a"));
+    tree.add(0, Node::Text(" b", STYLE));
+    let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!(collect.edges[1], (span, false, 8.0, 13.0));
+}
+
 /// The collapsible space at a text's end kerns with the next text's first character too, when that text goes on right
 /// after it in the same font (as one text's space between words does): "a " then a span with "A" puts the span's word
 /// at 8 - 0.25 + 4 - 0.5.
