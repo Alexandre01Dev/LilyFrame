@@ -46,7 +46,7 @@ impl Frame {
     }
 
     /// Blocks stack right to left.
-    fn block_reversed(self) -> bool {
+    pub(crate) fn block_reversed(self) -> bool {
         matches!(self.mode, WritingMode::VerticalRl | WritingMode::SidewaysRl)
     }
 
@@ -249,6 +249,33 @@ pub(crate) fn physical_rect(
     }
 }
 
+/// The inverse of [`physical_rect`]: a physical rectangle from a box's border-box origin (the box `parent` wide and
+/// high, physically) in `frame`'s terms.
+pub(crate) fn logical_rect(
+    (left, top, width, height): (f64, f64, f64, f64),
+    frame: Frame,
+    (parent_width, parent_height): (f64, f64),
+) -> (f64, f64, f64, f64) {
+    let reversed = frame.inline_reversed();
+    if frame.is_vertical() {
+        let y = if frame.block_reversed() {
+            parent_width - left - width
+        } else {
+            left
+        };
+        let x = if reversed {
+            parent_height - top - height
+        } else {
+            top
+        };
+        (x, y, height, width)
+    } else if reversed {
+        (parent_width - left - width, top, width, height)
+    } else {
+        (left, top, width, height)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -324,5 +351,21 @@ mod tests {
             physical_rect(rect, frame(WritingMode::VerticalLr, true), parent),
             (10.0, 100.0, 50.0, 100.0)
         );
+        // And back.
+        for mode in [
+            WritingMode::HorizontalTb,
+            WritingMode::VerticalRl,
+            WritingMode::VerticalLr,
+            WritingMode::SidewaysRl,
+            WritingMode::SidewaysLr,
+        ] {
+            for rtl in [false, true] {
+                let frame = frame(mode, rtl);
+                assert_eq!(
+                    logical_rect(physical_rect(rect, frame, parent), frame, parent),
+                    rect
+                );
+            }
+        }
     }
 }
