@@ -2295,6 +2295,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         let (mut right, mut bottom) = (0.0f64, 0.0f64);
         let (mut left, mut top) = (INFINITY, INFINITY);
+        // A box that contains its fixed descendants scrolls them; the root, the window, does not.
+        let fixed_inside = laid.node != self.root && self.contains_fixed(laid.node);
         for index in 0..laid.child_count as usize {
             let child =
                 self.ws.records[self.ws.record_children[laid.children as usize + index] as usize];
@@ -2311,7 +2313,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             } else {
                 (0.0, 0.0)
             };
-            let (reach_x, reach_y) = self.reach(&child, 0);
+            if self.fixed_to_view(&child, fixed_inside) {
+                continue;
+            }
+            let (reach_x, reach_y) = self.reach(&child, 0, fixed_inside);
             right = f64::max(right, f64::max(child.x + child.width + end_x, reach_x));
             bottom = f64::max(bottom, f64::max(child.y + child.height + end_y, reach_y));
             left = f64::min(left, child.x);
@@ -2338,11 +2343,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
 
     /// The right and bottom edges of a placed box's scrollable overflow, in its parent's coordinates: its border
     /// box, and what its descendants reach when it does not clip them (`overflow: visible`).
-    fn reach(&mut self, record: &BoxRecord, depth: usize) -> (f64, f64) {
+    fn reach(&mut self, record: &BoxRecord, depth: usize, fixed_inside: bool) -> (f64, f64) {
         let (mut right, mut bottom) = (record.x + record.width, record.y + record.height);
         if depth < MAX_FLEX_DEPTH
             && self.source.style(self.source_of(record.node)).overflow == Overflow::Visible
         {
+            let fixed_inside = fixed_inside || self.contains_fixed(record.node);
             if record.child_count == 0 {
                 // Text that does not fit its box overflows it.
                 if let Some(reach) = self.overflow_reach(record) {
@@ -2352,12 +2358,27 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             for index in 0..record.child_count as usize {
                 let child = self.ws.records
                     [self.ws.record_children[record.children as usize + index] as usize];
-                let (child_right, child_bottom) = self.reach(&child, depth + 1);
+                if self.fixed_to_view(&child, fixed_inside) {
+                    continue;
+                }
+                let (child_right, child_bottom) = self.reach(&child, depth + 1, fixed_inside);
                 right = f64::max(right, record.x + child_right);
                 bottom = f64::max(bottom, record.y + child_bottom);
             }
         }
         (right, bottom)
+    }
+
+    /// Whether the box of `record` is fixed to the window: a `position: fixed` box with no box that contains fixed
+    /// ones (a transformed one, `fixed_inside`) between it and the scroll container whose overflow is measured. It
+    /// does not scroll with anything, so it adds nothing to a scrollable overflow, the root's included (CSS Overflow
+    /// 3 §2.2 counts the boxes a scroll container is the containing block's ancestor of; Edge 158 shows no scrollbar
+    /// for WPT CSS2 `positioning/position-fixed-005`, a `height: 100%; top: 5em` fixed box, nor for css-position
+    /// `position-fixed-overflow-print`, one 100vw wide at `left: 50%`).
+    #[inline(never)]
+    fn fixed_to_view(&self, record: &BoxRecord, fixed_inside: bool) -> bool {
+        !fixed_inside
+            && self.source.style(self.source_of(record.node)).position == Position::Fixed
     }
 
     /// A measured leaf's record: its measurer's answer within its sizes and limits, its ratio, its baselines. Out of

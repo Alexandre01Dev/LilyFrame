@@ -2441,6 +2441,47 @@ fn an_auto_scrollbar_counts_in_the_inline_size_contribution() {
     assert_eq!(lay_out(Length::Auto), 10.0);
 }
 
+/// A box fixed to the window adds nothing to the root's scrollable overflow: no scrollbar appears for it (Edge 158,
+/// WPT CSS2 `positioning/position-fixed-005` and css-position `position-fixed-overflow-print`: the body keeps the
+/// window's 1000 where a scrollbar would leave 985). An absolute box does scroll with the root's content.
+#[test]
+fn a_fixed_box_does_not_give_the_root_a_scrollbar() {
+    let lay_out = |position: Position| {
+        let mut tree = FlexTree::new(Style {
+            display: Display::Block,
+            width: p(100.0),
+            height: p(100.0),
+            overflow: Overflow::Auto,
+            scrollbar_width: 15.0,
+            ..Style::default()
+        });
+        let in_flow = tree
+            .add(
+                NodeId::ROOT,
+                block(Style {
+                    height: p(10.0),
+                    ..Style::default()
+                }),
+            )
+            .unwrap();
+        let wrapper = tree.add(NodeId::ROOT, block(Style::default())).unwrap();
+        tree.add(
+            wrapper,
+            Style {
+                position,
+                width: p(300.0),
+                height: p(300.0),
+                ..Style::default()
+            },
+        )
+        .unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        bounds(&layout, in_flow).width
+    };
+    assert_eq!(lay_out(Position::Fixed), 100.0);
+    assert_eq!(lay_out(Position::Absolute), 85.0);
+}
+
 /// A content keyword limits an absolute box's height between its insets too (Edge 158, WPT css-position
 /// `position-absolute-fit-content`): `top: 0; bottom: 0` in a 200 high block around a 100 high child, `max-height:
 /// fit-content` makes it 100 high; in a 50 high block, `min-height: max-content` makes it 100.
