@@ -931,7 +931,7 @@ impl UiDocument {
         [x, y, width, height]: [f64; 4],
         (first, last): (bool, bool),
         border_box: PaintRect,
-        radii: Corners,
+        radii: Radii,
         (fills, borders): (bool, bool),
         out: &mut Counting<'_, S>,
     ) {
