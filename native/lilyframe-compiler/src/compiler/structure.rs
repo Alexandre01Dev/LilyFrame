@@ -627,12 +627,47 @@ impl Compilation {
         Err("verify: the change compiled in place missed nodes")
     }
 
+    /// After a change's top built again while counters' values are shown: why the change cannot stand, if it cannot (a
+    /// number it counted not known, or the counters after the top other than noted where a value is shown later).
+    fn counters_after(&mut self, top: ElementId) -> Option<&'static str> {
+        let pass = self.pass.as_ref()?;
+        if pass.counters_unknown {
+            return Some("a counter's value a change would show is not known");
+        }
+        // (Past an element kept, nothing after it was counted: the counters are those noted, unchanged.)
+        if pass.flow_broken {
+            return None;
+        }
+        let next = self.next_after(top)?;
+        let noted: Vec<super::pseudo::Counter> = match self.counters_at.get(&(next, false)) {
+            Some(n) => n.to_vec(),
+            None if self.counted_none(next) => Vec::new(),
+            None => return Some("the counters after a change are not known"),
+        };
+        let place = self.order_of.get(&next).copied();
+        self.counters_shifted(&noted, place).then_some("a change compiled in place changes a counter's value shown after it")
+    }
+
+    /// The first element after `top`'s subtree, in the document's order.
+    fn next_after(&self, top: ElementId) -> Option<ElementId> {
+        let mut at = top;
+        loop {
+            let p = self.dom[at].parent.filter(|&p| p != crate::html::DOCUMENT)?;
+            let kids = &self.dom[p].children;
+            let i = kids.iter().position(|&c| c == at).unwrap_or(kids.len());
+            if let Some(&n) = kids.iter().skip(i + 1).find(|&&c| !self.dom[c].is_text()) {
+                return Some(n);
+            }
+            at = p;
+        }
+    }
+
     /// Each element built again from the outermost, its fresh nodes reconciled with the tree's.
     fn rebuild_reconciling(&mut self, restyled: HashSet<ElementId>) -> Result<Restructured, &'static str> {
         set_states(self.page_state);
         let ordered = self.document_order(&restyled);
-        self.pass = Some(RestylePass { restyled, ..Default::default() });
         let counters_read = self.counters_read;
+        self.pass = Some(RestylePass { restyled, counting: counters_read, ..Default::default() });
         let math_held = self.start_math_pass(false);
         let arena = self.tree.nodes.len();
         let mut st = Reconcile::default();
@@ -666,10 +701,20 @@ impl Compilation {
                 break;
             };
             let hidden = self.hidden_elements.contains(&element);
+            let top_end = self.next_after(element).and_then(|n| self.order_of.get(&n)).map_or(u32::MAX, |&o| o.saturating_sub(1));
+            if let Some(pass) = self.pass.as_mut() {
+                (pass.top, pass.top_end, pass.flow_broken) = (Some(element), top_end, false);
+            }
             let fresh = self.build(element, &parent, is_root, hidden, &mut Vec::new());
             let old = self.node_of[&element];
             self.reconcile(old, fresh, &mut st);
             if st.failed.is_some() {
+                break;
+            }
+            // Counting: a number this change counted may be wrong, or the counters after it differ from those noted
+            // there where a value is shown after: the page is compiled again.
+            if counters_read && self.counters_used && let Some(why) = self.counters_after(element) {
+                st.failed = Some(why);
                 break;
             }
         }
