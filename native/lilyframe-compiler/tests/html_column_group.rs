@@ -67,6 +67,8 @@ const CASES: &[(&str, &str)] = &[
     ("<table><col></table><p>x", "table(colgroup(col))"),
     // A template stays in it, with what it holds.
     ("<table><colgroup><template><tr><td>x</template><col><tr>", "table(colgroup(template(tr(td('x'))) col) tbody(tr))"),
+    // A group or a row inside the template does not close it, nor the column group from inside it.
+    ("<table><colgroup><template><tbody><tr><td>x</template><col><tr>", "table(colgroup(template(tbody(tr(td('x')))) col) tbody(tr))"),
     // In the nearest table only.
     ("<table><tr><td><table><col><tr><td>i</table><td>o", "table(tbody(tr(td(table(colgroup(col) tbody(tr(td('i'))))) td('o'))))"),
 ];

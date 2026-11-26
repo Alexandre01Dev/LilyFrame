@@ -9930,6 +9930,286 @@ fn subgrids_lay_out_as_edge_does() {
     }
 }
 
+/// A subgrid in the other direction than its parent's (CSS Grid 2 §9; Edge 158, WPT css-grid
+/// `subgrid/line-names-005`, `subgrid/writing-directions-001`): an `rtl` column subgrid across the three columns of an
+/// `ltr` grid `[a] 50px [b] 50px [a] 50px [b]` takes them from the right, its first track is its parent's last, and the
+/// names it inherits are counted from its own start: its line 1 is its parent's line 4 (`b`), its line 2 its parent's
+/// line 3 (`a`). Its items `1`, `a` and `b` are at 100, 50 and 100.
+#[test]
+fn a_subgrid_in_the_other_direction_maps_its_lines() {
+    use crate::flex::{Direction, GridLine};
+    use crate::retained::grid_part;
+    let (mut document, _) = self::document();
+    let mut text = String::new();
+    let grid = grid_container(
+        &mut text,
+        300.0,
+        (0.0, 0.0),
+        &[(
+            grid_part::TEMPLATE_COLUMNS,
+            "[a] 50px [b] 50px [a] 50px [b]",
+        )],
+    );
+    let mut subgrid = grid_container(
+        &mut text,
+        0.0,
+        (0.0, 0.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "subgrid")],
+    );
+    subgrid.layout.width = Length::Auto;
+    subgrid.layout.align_self = Align::Auto;
+    subgrid.layout.text_direction = Direction::Rtl;
+    let line = |number| GridLine::Line {
+        number,
+        named: false,
+    };
+    (subgrid.layout.grid.column_start, subgrid.layout.grid.column_end) = (line(1), line(4));
+    let auto = (GridLine::Auto, GridLine::Auto);
+    let item = |text: &mut String, start: GridLine, name: &str| {
+        let mut item = grid_item(10.0, (start, GridLine::Auto), auto);
+        item.layout.text_direction = Direction::Rtl;
+        item.grid = grid_text(text, &[(grid_part::COLUMN_START, name)]);
+        item
+    };
+    let named = GridLine::Line {
+        number: 0,
+        named: true,
+    };
+    let first = item(&mut text, line(1), "");
+    let a = item(&mut text, named, "a");
+    let b = item(&mut text, named, "b");
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, grid),
+            insert(Some(0), subgrid),
+            insert(Some(1), first),
+            insert(Some(1), a),
+            insert(Some(1), b),
+        ],
+        &text,
+    );
+    assert_eq!(
+        rects_of(&document, &ids),
+        [
+            (0.0, 0.0, 300.0, 20.0),
+            (0.0, 0.0, 150.0, 20.0),
+            (100.0, 0.0, 50.0, 10.0),
+            (50.0, 0.0, 50.0, 10.0),
+            (100.0, 10.0, 50.0, 10.0),
+        ]
+    );
+}
+
+/// An area only partly over a subgrid is cut to it (CSS Grid 2 §9.2; Edge 158, WPT css-grid `subgrid/line-names-005`):
+/// `a a a .` over four columns of 50 and a subgrid on lines 2 to 5, `grid-column: a` there is its first two tracks
+/// (its `a-start` on its first line), at 50, 100 wide.
+#[test]
+fn a_subgrid_cuts_the_areas_it_is_partly_over() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let (mut document, _) = self::document();
+    let mut text = String::new();
+    let grid = grid_container(
+        &mut text,
+        200.0,
+        (0.0, 0.0),
+        &[
+            (grid_part::TEMPLATE_COLUMNS, "50px 50px 50px 50px"),
+            (grid_part::TEMPLATE_AREAS, "\"a a a .\""),
+        ],
+    );
+    let mut subgrid = grid_container(
+        &mut text,
+        0.0,
+        (0.0, 0.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "subgrid")],
+    );
+    subgrid.layout.width = Length::Auto;
+    subgrid.layout.align_self = Align::Auto;
+    let line = |number| GridLine::Line {
+        number,
+        named: false,
+    };
+    (subgrid.layout.grid.column_start, subgrid.layout.grid.column_end) = (line(2), line(5));
+    let named = GridLine::Line {
+        number: 0,
+        named: true,
+    };
+    let mut item = grid_item(10.0, (named, named), (GridLine::Auto, GridLine::Auto));
+    item.grid = grid_text(
+        &mut text,
+        &[(grid_part::COLUMN_START, "a"), (grid_part::COLUMN_END, "a")],
+    );
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, grid),
+            insert(Some(0), subgrid),
+            insert(Some(1), item),
+        ],
+        &text,
+    );
+    assert_eq!(rects_of(&document, &ids)[2], (50.0, 0.0, 100.0, 10.0));
+
+    // Its own areas end at its last line (`subgrid/line-names-006`): `. a a a` in a subgrid of two tracks puts its
+    // last `a-end` on its line 2, an item from there in its last track (at 100).
+    let (mut document, _) = self::document();
+    let mut text = String::new();
+    let grid = grid_container(
+        &mut text,
+        200.0,
+        (0.0, 0.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "50px 50px 50px 50px")],
+    );
+    let mut subgrid = grid_container(
+        &mut text,
+        0.0,
+        (0.0, 0.0),
+        &[
+            (grid_part::TEMPLATE_COLUMNS, "subgrid"),
+            (grid_part::TEMPLATE_AREAS, "\". a a a\""),
+        ],
+    );
+    subgrid.layout.width = Length::Auto;
+    subgrid.layout.align_self = Align::Auto;
+    (subgrid.layout.grid.column_start, subgrid.layout.grid.column_end) = (line(2), line(4));
+    let mut item = grid_item(
+        10.0,
+        (
+            GridLine::Line {
+                number: -1,
+                named: true,
+            },
+            GridLine::Auto,
+        ),
+        (GridLine::Auto, GridLine::Auto),
+    );
+    item.grid = grid_text(&mut text, &[(grid_part::COLUMN_START, "a-end")]);
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, grid),
+            insert(Some(0), subgrid),
+            insert(Some(1), item),
+        ],
+        &text,
+    );
+    assert_eq!(rects_of(&document, &ids)[2], (100.0, 0.0, 50.0, 10.0));
+}
+
+/// A subgrid nested in one of the other direction is turned back (Edge 158, WPT css-grid `subgrid/line-names-012`): in
+/// ten columns of 30, a right-to-left subgrid `[][][a]` on lines 2 to 7 and in it a left-to-right one `[a][][]` on its
+/// lines 2 to 4 (from 90 to 150), its `a` is its first line (at 90) and its last `a` its parent's (at 120).
+#[test]
+fn a_subgrid_in_a_subgrid_of_the_other_direction_keeps_its_own() {
+    use crate::flex::{Direction, GridLine};
+    use crate::retained::grid_part;
+    let (mut document, _) = self::document();
+    let mut text = String::new();
+    let grid = grid_container(
+        &mut text,
+        300.0,
+        (0.0, 0.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "repeat(10, 30px)")],
+    );
+    let line = |number| GridLine::Line {
+        number,
+        named: false,
+    };
+    let subgrid = |text: &mut String, list: &str, rtl: bool, (start, end): (i32, i32)| {
+        let mut subgrid = grid_container(text, 0.0, (0.0, 0.0), &[(grid_part::TEMPLATE_COLUMNS, list)]);
+        subgrid.layout.width = Length::Auto;
+        subgrid.layout.align_self = Align::Auto;
+        subgrid.layout.text_direction = if rtl { Direction::Rtl } else { Direction::Ltr };
+        (subgrid.layout.grid.column_start, subgrid.layout.grid.column_end) = (line(start), line(end));
+        subgrid
+    };
+    let outer = subgrid(&mut text, "subgrid [] [] [a]", true, (2, 7));
+    let inner = subgrid(&mut text, "subgrid [a] [] []", false, (2, 4));
+    let item = |text: &mut String, number: i32| {
+        let mut item = grid_item(
+            10.0,
+            (GridLine::Line { number, named: true }, GridLine::Auto),
+            (line(1), GridLine::Auto),
+        );
+        item.grid = grid_text(text, &[(grid_part::COLUMN_START, "a")]);
+        item
+    };
+    let first = item(&mut text, 1);
+    let last = item(&mut text, -1);
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, grid),
+            insert(Some(0), outer),
+            insert(Some(1), inner),
+            insert(Some(2), first),
+            insert(Some(2), last),
+        ],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[1], (30.0, 0.0, 150.0, 10.0));
+    assert_eq!(rects[2], (90.0, 0.0, 60.0, 10.0));
+    assert_eq!(rects[3], (90.0, 0.0, 30.0, 10.0));
+    assert_eq!(rects[4], (120.0, 0.0, 30.0, 10.0));
+}
+
+/// A vertical-rl subgrid in both axes of a horizontal grid lies across it (CSS Grid 2 §9; Edge 158, WPT css-grid
+/// `subgrid/orthogonal-writing-mode-003`): its columns are its parent's rows, its rows its parent's columns from the
+/// right. In columns `10px 40px` and rows `10px 20px`, its item on its row 1 and column 2 fills the second column and
+/// row; with `auto` tracks there, a 30 × 15 item makes them 30 and 15.
+#[test]
+fn an_orthogonal_subgrid_lies_across_its_parent() {
+    use crate::flex::{GridLine, WritingMode};
+    use crate::retained::grid_part;
+    let line = |number| GridLine::Line {
+        number,
+        named: false,
+    };
+    let lay_out = |columns: &str, rows: &str, width: f64, size: Option<(f64, f64)>| {
+        let (mut document, _) = self::document();
+        let mut text = String::new();
+        let grid = grid_container(
+            &mut text,
+            width,
+            (0.0, 0.0),
+            &[(grid_part::TEMPLATE_COLUMNS, columns), (grid_part::TEMPLATE_ROWS, rows)],
+        );
+        let mut subgrid = grid_container(
+            &mut text,
+            0.0,
+            (0.0, 0.0),
+            &[(grid_part::TEMPLATE_COLUMNS, "subgrid"), (grid_part::TEMPLATE_ROWS, "subgrid")],
+        );
+        subgrid.layout.width = Length::Auto;
+        subgrid.layout.align_self = Align::Auto;
+        subgrid.layout.writing_mode = WritingMode::VerticalRl;
+        (subgrid.layout.grid.column_start, subgrid.layout.grid.column_end) = (line(1), line(3));
+        (subgrid.layout.grid.row_start, subgrid.layout.grid.row_end) = (line(1), line(3));
+        let mut item = grid_item(0.0, (line(2), GridLine::Auto), (line(1), GridLine::Auto));
+        (item.layout.width, item.layout.height) = size.map_or((Length::Auto, Length::Auto), |(width, height)| {
+            (Length::Points(width), Length::Points(height))
+        });
+        let ids = apply(
+            &mut document,
+            &[insert(None, grid), insert(Some(0), subgrid), insert(Some(1), item)],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        (rects[1], rects[2])
+    };
+    assert_eq!(
+        lay_out("10px 40px", "10px 20px", 50.0, None),
+        ((0.0, 0.0, 50.0, 30.0), (10.0, 10.0, 40.0, 20.0))
+    );
+    assert_eq!(
+        lay_out("10px auto", "10px auto", 40.0, Some((30.0, 15.0))),
+        ((0.0, 0.0, 40.0, 25.0), (10.0, 10.0, 30.0, 15.0))
+    );
+}
+
 /// A box with a ratio stretched to its row sizes its automatic column from the row's height (as Edge 158): an empty
 /// 1/1 box beside a 10 × 100 one makes its column 100 wide; in a subgrid in both axes (WPT
 /// `subgrid-item-aspect-ratio-001`), it makes its subgrid and its parent's column 100 wide in a row of 100.
@@ -13409,13 +13689,16 @@ fn an_absolute_box_in_an_inline_box_has_its_static_position_after_its_line_conte
 
 /// The space that ends the text before an inline-level absolute box is before its static position when content
 /// follows on the line (Edge 158, WPT CSS2 `positioning/abspos-inline-001`: "PASSED" starts where "FAILED" does, a
-/// space after "The test has"): after "abc" and "de " the box is 48 in, where a nested span's "fg" starts; when that
-/// span opens with padding the gap is not a space, and the box stays where "de" ends.
+/// space after "The test has"): after "abc" and "de " the box is 44 in (the space is 4 wide), where a nested span's
+/// "fg" starts. When that span opens with padding, the padding comes after the space and the box stays at 44, where
+/// the text item before it ends (Chromium `inline/inline_layout_algorithm.cc`,
+/// `InlineLayoutAlgorithm::PlaceOutOfFlowObjects`: the out-of-flow item's own inline offset); after "de" with no space
+/// it is where "de" ends, 40, whatever the padding after it.
 #[test]
 fn an_inline_absolute_box_s_static_position_is_after_the_space_before_it() {
     use crate::flex::Position;
     use crate::retained::Strut;
-    for (padding, x) in [(0.0, 48.0), (6.0, 40.0)] {
+    for (before, padding, x) in [("de ", 0.0, 44.0), ("de ", 6.0, 44.0), ("de", 6.0, 40.0)] {
         let (mut document, font) = document();
         let mut text = String::new();
         let mut block = sized(400.0, 0.0);
@@ -13438,7 +13721,7 @@ fn an_inline_absolute_box_s_static_position_is_after_the_space_before_it() {
                 insert(None, block),
                 insert(Some(0), inline_level(text_leaf(Style::default(), font, &mut text, "abc"))),
                 insert(Some(0), span),
-                insert(Some(2), inline_level(text_leaf(Style::default(), font, &mut text, "de "))),
+                insert(Some(2), inline_level(text_leaf(Style::default(), font, &mut text, before))),
                 insert(Some(2), absolute),
                 insert(Some(2), nested),
                 insert(Some(5), inline_level(text_leaf(Style::default(), font, &mut text, "fg"))),
@@ -13446,7 +13729,7 @@ fn an_inline_absolute_box_s_static_position_is_after_the_space_before_it() {
             &text,
         );
         let rects = rects_of(&document, &ids);
-        assert_eq!(rects[4].0, x, "padding: {padding}");
+        assert_eq!(rects[4].0, x, "{before:?}, padding: {padding}");
     }
 }
 
@@ -14980,6 +15263,15 @@ fn a_container_of_lines_after_an_empty_block_keeps_its_own_identity() {
     assert_eq!(fills, [(0.0, 0.0, 1000.0, 10.0)]);
     let columns: Vec<f64> = drawn_lines(&document, ids[3]).iter().map(|line| line.0).collect();
     assert_eq!(columns, [0.0, 0.0, 0.0, 104.0, 104.0, 208.0, 208.0]);
+    // The painter finds moved lines by a record's identity: the container's only. Without the entry, the empty
+    // block's and the text leaf's (laid out between the two, with no children) are the container's too.
+    let finding = document
+        .slots
+        .iter()
+        .filter_map(|slot| slot.node.and_then(|node| node.layout))
+        .filter(|identity| document.engine.column_lines(identity.era, identity.children).is_some())
+        .count();
+    assert_eq!(finding, 1);
 }
 
 /// Step 2b with incremental layout: a paragraph split between its lines and laid out again (the column count patched
@@ -15484,6 +15776,30 @@ fn columns_of_count(count: u32) -> Style {
     container.layout.column_gap = Length::Points(12.0);
     container.multicol = Some(crate::flex::Multicol { count, ..crate::flex::Multicol::default() });
     container
+}
+
+/// `overflow: clip` makes no formatting context and is not monolithic (Blink 158, `LayoutBox::IsMonolithic`): a box
+/// with it around four blocks 30 high is split between two columns as a visible one is, 60 high in each (WPT css-break
+/// `overflow-clip-000`); with `overflow: hidden`, a scroll container, it stays whole, 120 high in the first column.
+#[test]
+fn a_clipping_box_is_split_between_columns() {
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    for (overflow, fills, last) in [
+        (Overflow::Clip, vec![(0.0, 0.0, 144.0, 60.0), (156.0, 0.0, 144.0, 60.0)], (156.0, 30.0, 144.0, 30.0)),
+        (Overflow::Visible, vec![(0.0, 0.0, 144.0, 60.0), (156.0, 0.0, 144.0, 60.0)], (156.0, 30.0, 144.0, 30.0)),
+        (Overflow::Hidden, vec![(0.0, 0.0, 144.0, 120.0)], (0.0, 90.0, 144.0, 30.0)),
+    ] {
+        let (mut page, _) = document();
+        let mut clipping = column_block(None);
+        clipping.layout.overflow = overflow;
+        clipping.rgba = 0xcccc_ccff;
+        let mut operations = vec![insert(None, root.clone()), insert(Some(0), columns_of_count(2)), insert(Some(1), clipping)];
+        operations.extend((0..4).map(|_| insert(Some(2), column_block(Some(30.0)))));
+        let ids = apply(&mut page, &operations, "");
+        assert_eq!(fills_of_node(&page, ids[2]), fills, "{overflow:?}");
+        assert_eq!(rects_of(&page, &ids)[6], last, "{overflow:?}");
+    }
 }
 
 /// Audit of multicol step 2c, C2: a box is painted with its own fragments only. An empty record's layout identity
@@ -17064,6 +17380,55 @@ fn baseline_justified_items_of_a_right_to_left_grid_share_their_left_edges() {
     assert_eq!((rects[1].0, rects[2].0), (170.0, 170.0));
 }
 
+/// An absolute child of a right-to-left grid whose containing block is outside it (CSS Grid 1 §9.2; Chromium
+/// `PlaceOutOfFlowItems`: the static position is in the grid's direction; Edge 158, WPT css-grid
+/// `abspos/grid-abspos-staticpos-justify-self-rtl-003` and `absolute-positioning-grid-container-parent-001`): a 20
+/// wide box at its static position is at the right of the static, 200 wide grid's content box (5 of border and 10 of
+/// padding each side: 165) with `justify-self: start`, at its left with `end` (15), `last baseline` falling back to
+/// the end; with `left: 7` it is 7 from its containing block's left edge.
+#[test]
+fn absolute_children_of_a_right_to_left_grid_start_at_its_right() {
+    use crate::flex::{Direction, GridLine, Justify, JustifyAlign, Position};
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let mut grid = grid_container(&mut text, 200.0, (0.0, 0.0), &[]);
+    grid.layout.text_direction = Direction::Rtl;
+    grid.layout.position = Position::Static;
+    grid.layout.border = edges(5.0);
+    grid.layout.padding = padding(Length::Points(10.0));
+    let auto = (GridLine::Auto, GridLine::Auto);
+    let absolute = |justify: Justify, left: Option<f64>| {
+        let mut style = grid_item(10.0, auto, auto);
+        style.layout.position = Position::Absolute;
+        style.layout.width = Length::Points(20.0);
+        style.layout.justify_self = JustifyAlign {
+            value: justify,
+            safe: false,
+        };
+        if let Some(left) = left {
+            style.layout.inset.left = Length::Points(left);
+        }
+        style
+    };
+    let ids = apply(
+        &mut document,
+        &[
+            insert(None, sized(400.0, 100.0)),
+            insert(Some(0), grid),
+            insert(Some(1), absolute(Justify::Start, None)),
+            insert(Some(1), absolute(Justify::End, None)),
+            insert(Some(1), absolute(Justify::LastBaseline, None)),
+            insert(Some(1), absolute(Justify::Start, Some(7.0))),
+        ],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(
+        (rects[2].0, rects[3].0, rects[4].0, rects[5].0),
+        (165.0, 15.0, 15.0, 7.0)
+    );
+}
+
 /// An empty cell of `tables`' `row` with `width`, `min-width` and a column span (0 is 1).
 fn sized_cell(tables: &mut Tables, row: usize, width: Length, min_width: Length, columns: u32) -> usize {
     let mut cell = Style::default();
@@ -17652,8 +18017,14 @@ fn vertical_lines_align_about_the_central_baseline() {
         block.layout.display = Display::Block;
         block.layout.width = Length::Auto;
         block.strut = Some(Strut { font, style: SET });
+        // Inline-blocks: an empty `display: inline` box takes no width or height (CSS 2.1 §10.2, §10.5).
+        let atomic = |width: f64, height: f64| {
+            let mut style = within(inline_level(sized(width, height)));
+            style.layout.display = Display::FlowRoot;
+            style
+        };
         let aligned = |align: VerticalAlign| {
-            let mut style = within(inline_level(sized(20.0, 10.0)));
+            let mut style = atomic(20.0, 10.0);
             style.layout.vertical_align = align;
             style
         };
@@ -17662,7 +18033,7 @@ fn vertical_lines_align_about_the_central_baseline() {
             &[
                 insert(None, root),
                 insert(Some(0), block),
-                insert(Some(1), within(inline_level(sized(50.0, 40.0)))),
+                insert(Some(1), atomic(50.0, 40.0)),
                 insert(Some(1), aligned(VerticalAlign::Top)),
                 insert(Some(1), aligned(VerticalAlign::Bottom)),
                 insert(Some(1), aligned(VerticalAlign::Length(5.0))),
@@ -17947,4 +18318,71 @@ fn glyphs_past_the_budget_reach_no_sink() {
     assert!(out.counts.over_budget);
     assert_eq!((out.counts.commands, out.counts.glyphs), (2, 3));
     assert_eq!((list.commands.len(), list.glyphs.len()), (1, 2));
+}
+
+/// A column flex item in a perpendicular writing mode: its main size is its inline size, its base size and its
+/// content-based minimum its own intrinsic inline sizes, a percentage inline size inside it unresolved where the
+/// container's height is indefinite, not the fallback room an orthogonal box is laid out in (Chromium 158,
+/// `flex_layout_algorithm.cc` `ConstructAndAppendFlexItems`; Edge 158, WPT css-flexbox
+/// `flex-minimum-height-flex-items-025`, `percentage-heights-003`).
+#[test]
+fn a_perpendicular_column_item_takes_its_own_intrinsic_inline_size() {
+    use crate::flex::{Position, WritingMode};
+    let length = |value: Option<f64>| value.map_or(Length::Auto, Length::Points);
+    let block = |width: Option<f64>, height: Option<f64>| {
+        let mut style = sized(0.0, 0.0);
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        style.layout.box_sizing = BoxSizing::ContentBox;
+        style.layout.shrink = 1.0;
+        style.layout.align_items = Align::Normal;
+        style.layout.width = length(width);
+        style.layout.height = length(height);
+        style
+    };
+    let vertical = |mut style: Style| {
+        style.layout.writing_mode = WritingMode::VerticalRl;
+        style
+    };
+    let column = |width: Option<f64>| {
+        let mut style = block(width, None);
+        style.layout.display = Display::Flex;
+        style.layout.direction = FlexDirection::Column;
+        style.layout.align_items = Align::Stretch;
+        style
+    };
+    let mut full = block(None, None);
+    full.layout.height = Length::Percent(100.0);
+    let full = vertical(full);
+    let lay_out = |nodes: &[(Option<usize>, Style)]| -> Vec<[f64; 4]> {
+        let (mut document, _) = document();
+        let mut operations = vec![insert(None, block(Some(1000.0), Some(600.0)))];
+        for &(parent, style) in nodes {
+            operations.push(insert(Some(parent.map_or(0, |parent| parent + 1)), style));
+        }
+        let ids = apply(&mut document, &operations, "");
+        rects_of(&document, &ids)[1..]
+            .iter()
+            .map(|rect| [rect.0, rect.1, rect.2, rect.3])
+            .collect()
+    };
+    // `flex-basis: 100px; height: 200px` around `height: 100%`: the item's height does not raise its minimum.
+    let mut item = vertical(block(Some(100.0), Some(200.0)));
+    item.layout.basis = Length::Points(100.0);
+    let rects = lay_out(&[(None, column(Some(100.0))), (Some(0), item), (Some(1), full)]);
+    assert_eq!(rects[1][3], 100.0, "the item flexed to its basis: {rects:?}");
+    assert_eq!(rects[2][3], 100.0, "{rects:?}");
+    // An indefinite column at least 100 high: the item's base size is its content's (none), then it grows to 100.
+    let mut container = column(None);
+    container.layout.min_height = Length::Percent(100.0);
+    let mut item = vertical(block(None, None));
+    item.layout.grow = 1.0;
+    let rects = lay_out(&[
+        (None, block(None, Some(100.0))),
+        (Some(0), container),
+        (Some(1), item),
+        (Some(2), full),
+    ]);
+    assert_eq!(rects[1][3], 100.0, "not the initial containing block's 600: {rects:?}");
+    assert_eq!(rects[2][3], 100.0, "{rects:?}");
 }

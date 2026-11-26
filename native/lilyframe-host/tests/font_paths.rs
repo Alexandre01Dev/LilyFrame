@@ -104,3 +104,52 @@ fn a_name_said_on_stderr_forges_no_line_and_no_escape() {
     let long = "x".repeat(1 << 20);
     assert!(printable(&long).chars().count() <= 301);
 }
+
+/// H3 of the check of main after the merge of 26/11 (a mutant that survived: a network drive accepted): only a drive
+/// letter of no root was tested. The system's drive types: a remote one (a network drive mapped to a letter) is a share.
+#[test]
+fn a_network_drive_is_no_local_disk() {
+    use lilyframe_host::files::local_drive_type;
+    for local in [2, 3, 5, 6] {
+        assert!(local_drive_type(local), "type {local}");
+    }
+    for refused in [0, 1, 4, 7, u32::MAX] {
+        assert!(!local_drive_type(refused), "type {refused}");
+    }
+}
+
+/// F-1 of the check of main after the merge of 26/11: TrueType::load read a font file whole, without a bound. A real
+/// font made longer than MAX_FONT_FILE (its tables untouched, zeros after them): not loaded, nothing of it read; the
+/// same font at its own length is.
+#[test]
+fn a_font_file_past_256_mb_is_not_read() {
+    use lilyframe_host::truetype::{MAX_FONT_FILE, TrueType};
+    let font = std::path::Path::new("C:/Windows/Fonts/arial.ttf");
+    if !font.exists() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-big-font-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let copy = dir.join("big.ttf");
+    std::fs::copy(font, &copy).unwrap();
+    let name = copy.to_string_lossy().into_owned();
+    assert!(TrueType::load(&name).is_some(), "the font at its own length");
+    // A sparse file: its 256 MB of zeros take no room on the disk (fsutil marks it; without it, not run).
+    let sparse = std::process::Command::new("fsutil").args(["sparse", "setflag"]).arg(&copy).output().is_ok_and(|o| o.status.success());
+    if !sparse {
+        eprintln!("(the file could not be made sparse: not run)");
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    // (Removed however the test ends.)
+    struct Gone(std::path::PathBuf);
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _gone = Gone(dir.clone());
+    std::fs::OpenOptions::new().write(true).open(&copy).unwrap().set_len(MAX_FONT_FILE + 1).unwrap();
+    assert!(TrueType::load(&name).is_none(), "a font file past 256 MB loaded");
+    assert!(TrueType::load(&format!("{name}#0")).is_none());
+}

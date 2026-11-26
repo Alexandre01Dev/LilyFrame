@@ -39,8 +39,9 @@
 //! reaches nothing (an origin named does); the poll and the mixed-content check read the realm and the page's scheme
 //! from the DOM's JavaScript (a page could read its iframe's responses: one world, one trust; it can only lower its own
 //! mixed-content protection); a WinHTTP call cancelled in the instant between its check and its entry (50 ms of grace:
-//! a thread preempted longer) could still reach a reused handle, as only WinHTTP's asynchronous mode would close (audit
-//! E2, not done); an aborted or timed-out
+//! a thread preempted longer) reaches its closed handle's value late: that value is quarantined until the call returns,
+//! and a handle WinHTTP gives with it meanwhile is held unused (a request never sent, a socket shut down), so the late
+//! call fails there or at most sends that held request's line and headers (winhttp.rs, audit E2); an aborted or timed-out
 //! request's thread may wait for the server (or WinHTTP's own timeouts) before it ends, its results dropped, and counts
 //! against `maxRequests` meanwhile; revocation is not checked (WinHTTP would fail closed where a CRL server cannot be
 //! reached). Nothing is logged: no URL, header or body; errors name only the origin, and a refused redirection hop not

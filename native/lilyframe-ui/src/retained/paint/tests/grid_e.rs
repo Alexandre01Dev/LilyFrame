@@ -276,3 +276,36 @@ fn a_min_content_grid_ignores_items_across_flexible_tracks() {
     let rects = rects_of(&document, &ids);
     assert_eq!(rects[1], (0.0, 0.0, 30.0, 50.0));
 }
+
+/// A grid under size containment with a `contain-intrinsic-size` height sizes its rows in that height, as if it were
+/// its own (CSS Contain 2 §3.1; Chromium's `GridLayoutAlgorithm` constructor and
+/// `ComputeIntrinsicBlockSizeIgnoringChildren`): `1fr 2fr` rows with a gap of 5 in a height of 80 are 25 and 50, the
+/// items at `height: 100%` with them (WPT css-sizing `contain-intrinsic-size/contain-intrinsic-size-023`).
+#[test]
+fn a_size_contained_grid_sizes_its_rows_in_its_intrinsic_height() {
+    use crate::flex::contain;
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let mut grid = grid_container(
+        &mut text,
+        100.0,
+        (0.0, 5.0),
+        &[
+            (grid_part::TEMPLATE_COLUMNS, "100px"),
+            (grid_part::TEMPLATE_ROWS, "1fr 2fr"),
+        ],
+    );
+    grid.layout.contain = contain::SIZE;
+    grid.layout.contain_intrinsic_height = Length::Points(80.0);
+    let mut item = stretched();
+    item.layout.height = Length::Percent(100.0);
+    let ids = apply(
+        &mut document,
+        &[insert(None, grid), insert(Some(0), item), insert(Some(0), item)],
+        &text,
+    );
+    assert_eq!(
+        rects_of(&document, &ids),
+        [(0.0, 0.0, 100.0, 80.0), (0.0, 0.0, 100.0, 25.0), (0.0, 30.0, 100.0, 50.0)]
+    );
+}

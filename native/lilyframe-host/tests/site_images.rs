@@ -572,6 +572,8 @@ fn a_large_image_resized_gives_back_the_sizes_it_is_drawn_at_no_more() {
     for step in 0..300u32 {
         let width = 200.0 + 2.0 * step as f32;
         loop {
+            // (Each draw a frame of the host's, as FrogLight begins one.)
+            store.begin_frame();
             let shown = store.image(&address, None, (width, width), &mut |_, w, h, _| {
                 uploads.push((w, h));
                 uploads.len() as u32
@@ -603,6 +605,7 @@ fn a_large_image_resized_gives_back_the_sizes_it_is_drawn_at_no_more() {
     two.set_site(Some(dir.to_string_lossy().into_owned()));
     let (mut made, mut gone) = (0u32, 0usize);
     for _ in 0..4000 {
+        two.begin_frame();
         let mut shown = 0;
         for width in [100.0f32, 500.0] {
             shown += usize::from(two.image(&address, None, (width, width), &mut |_, _, _, _| { made += 1; made }).is_some());
@@ -614,6 +617,7 @@ fn a_large_image_resized_gives_back_the_sizes_it_is_drawn_at_no_more() {
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
     for _ in 0..50 {
+        two.begin_frame();
         for width in [100.0f32, 500.0] {
             assert!(two.image(&address, None, (width, width), &mut |_, _, _, _| { made += 1; made }).is_some());
             gone += two.take_dropped().len();
@@ -743,4 +747,213 @@ fn two_decodes_at_once_the_others_wait_and_a_slow_one_is_given_up() {
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Draws `address` at `width` until it is shown (each call a frame of the host's), the textures given back collected.
+fn shown_at(store: &mut ImageStore, address: &str, width: f32, made: &mut u32, dropped: &mut Vec<u32>) -> u32 {
+    let started = std::time::Instant::now();
+    loop {
+        store.begin_frame();
+        let shown = store.image(address, None, (width, width), &mut |_, _, _, _| {
+            *made += 1;
+            *made
+        });
+        dropped.extend(store.take_dropped());
+        if let Some(t) = shown {
+            return t.texture;
+        }
+        assert!(store.pending(address), "at {width} px: neither shown nor coming");
+        assert!(started.elapsed().as_secs() < 120);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+/// N5 of the check of 2a70c60: a texture drawn in the frame being made is never given back in it. The probe's
+/// sequence: an image shown at 300 px; a decode at 500 px started, then ended; in one frame, 300 px drawn (its texture
+/// found), then 700 px asked for the first time (the ended decode's pixels given to it in that call, its `asked` now).
+/// The 300 px texture, drawn earlier in that frame, was given back and FrogLight deleted it before drawing the list.
+#[test]
+fn a_texture_drawn_in_the_frame_being_made_is_never_given_back() {
+    if !windows() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("lilyframe-site-images-midframe-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("big.png"), large_png(2304)).unwrap();
+    let address = dir.join("big.png").to_string_lossy().into_owned();
+    // The sequence needs the 500 px decode to have ended when 700 px is first asked for. The decodes' places are the
+    // process's (the other tests of this file decode at once), so it is played again on a fresh store until it happens,
+    // and the test fails if it never does (a test that saw nothing proves nothing).
+    let mut reproduced = 0;
+    for _ in 0..30 {
+        let mut store = ImageStore::new(Default::default());
+        store.set_site(Some(dir.to_string_lossy().into_owned()));
+        let (mut made, mut dropped) = (0u32, Vec::new());
+        let small = shown_at(&mut store, &address, 300.0, &mut made, &mut dropped);
+        // A decode at 500 px started (a place free first), and let end.
+        let started = std::time::Instant::now();
+        while ImageStore::decodes_running() > 0 {
+            assert!(started.elapsed().as_secs() < 60);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        store.begin_frame();
+        assert!(store.image(&address, None, (500.0, 500.0), &mut |_, _, _, _| unreachable!("not decoded yet")).is_none());
+        while ImageStore::decodes_running() > 0 {
+            assert!(started.elapsed().as_secs() < 60);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        // One frame: 300 px drawn (found), then 700 px asked for the first time.
+        store.begin_frame();
+        let drawn = store.image(&address, None, (300.0, 300.0), &mut |_, _, _, _| unreachable!("found")).expect("300 px shown");
+        assert_eq!(drawn.texture, small);
+        let large = store.image(&address, None, (700.0, 700.0), &mut |_, _, _, _| {
+            made += 1;
+            made
+        });
+        let given_back = store.take_dropped();
+        let Some(large) = large else { continue };
+        reproduced += 1;
+        assert!(!given_back.contains(&small), "the 300 px texture of this frame's list given back in it: {given_back:?}");
+        assert!(!given_back.contains(&large.texture));
+        // A later frame that draws only the large size lets the small one go (N2's bound kept).
+        store.begin_frame();
+        let _ = store.image(&address, None, (700.0, 700.0), &mut |_, _, _, _| unreachable!("found"));
+        store.begin_frame();
+        let _ = shown_at(&mut store, &address, 1200.0, &mut made, &mut dropped);
+        assert!(dropped.contains(&small) || store.take_dropped().contains(&small), "the small size never let go: {dropped:?}");
+        if reproduced >= 2 {
+            break;
+        }
+    }
+    assert!(reproduced >= 1, "the sequence never happened in 30 tries: nothing was tested");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// N6 of the check of 2a70c60: the worker asks the site's rule again right before it reads. A site's file drawn once,
+/// then its folder replaced by a junction to a folder out of the site: the image asked at another size (another
+/// decode) is not read through the junction.
+#[test]
+fn a_file_replaced_by_a_link_out_of_the_site_is_not_read() {
+    if !windows() {
+        return;
+    }
+    let base = std::env::temp_dir().join(format!("lilyframe-site-images-relink-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (site, outside) = (base.join("site"), base.join("outside"));
+    std::fs::create_dir_all(site.join("pics")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(site.join("pics").join("big.png"), large_png(2304)).unwrap();
+    std::fs::write(outside.join("big.png"), large_png(2304)).unwrap();
+    let address = site.join("pics").join("big.png").to_string_lossy().into_owned();
+    let mut store = ImageStore::new(Default::default());
+    store.set_site(Some(site.to_string_lossy().into_owned()));
+    let (mut made, mut dropped) = (0u32, Vec::new());
+    shown_at(&mut store, &address, 300.0, &mut made, &mut dropped);
+    // The site's folder replaced by a junction out of it (made without privileges).
+    std::fs::remove_dir_all(site.join("pics")).unwrap();
+    let junction = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(site.join("pics")).arg(&outside).output();
+    if !junction.is_ok_and(|o| o.status.success()) {
+        eprintln!("(no junction made: not run)");
+        std::fs::remove_dir_all(&base).ok();
+        return;
+    }
+    assert!(std::fs::read(site.join("pics").join("big.png")).is_ok(), "the junction leads out");
+    // Another size: another decode, which the worker no longer reads.
+    let before = made;
+    let started = std::time::Instant::now();
+    loop {
+        store.begin_frame();
+        let shown = store.image(&address, None, (700.0, 700.0), &mut |_, _, _, _| {
+            made += 1;
+            made
+        });
+        assert!(shown.is_none(), "drawn from a file out of the site");
+        if !store.pending(&address) {
+            break;
+        }
+        assert!(started.elapsed().as_secs() < 60);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(made, before, "nothing uploaded");
+    std::fs::remove_dir(site.join("pics")).unwrap();
+    std::fs::remove_dir_all(&base).ok();
+}
+
+/// V4 of the check of 2a70c60 (a mutant that survived): a store given another site forgets where the previous site's
+/// addresses could be read from. An address of the first site is read; under a second site it is out, and refused.
+#[test]
+fn another_site_forgets_the_previous_sites_verdicts() {
+    if !windows() {
+        return;
+    }
+    let base = std::env::temp_dir().join(format!("lilyframe-site-images-resite-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (first, second) = (base.join("first"), base.join("second"));
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::create_dir_all(&second).unwrap();
+    std::fs::write(first.join("red.png"), png([255, 0, 0, 255])).unwrap();
+    let address = first.join("red.png").to_string_lossy().into_owned();
+    let mut store = ImageStore::new(Default::default());
+    store.set_site(Some(first.to_string_lossy().into_owned()));
+    let (mut made, mut dropped) = (0u32, Vec::new());
+    shown_at(&mut store, &address, 10.0, &mut made, &mut dropped);
+    store.set_site(Some(second.to_string_lossy().into_owned()));
+    // Not even its header read: the address is out of this site (a verdict kept from the first site read it).
+    assert_eq!(store.size(&address), None, "the previous site's file read under the new one");
+    let before = made;
+    let started = std::time::Instant::now();
+    loop {
+        assert!(started.elapsed().as_secs() < 60, "still pending after 60 s");
+        store.begin_frame();
+        let shown = store.image(&address, Some((9.0, 9.0, 2.0)), (9.0, 9.0), &mut |_, _, _, _| {
+            made += 1;
+            made
+        });
+        assert!(shown.is_none(), "an address of the previous site drawn under the new one");
+        if !store.pending(&address) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(made, before);
+    std::fs::remove_dir_all(&base).ok();
+}
+
+/// H5 of the check of main after the merge of 26/11 (a mutant that survived): set_site forgets the previous site's
+/// refusals too. An image whose decode was given up (too slow: the store allowed it no time) is refused for good; the
+/// site given again (a host opening it anew), it is decoded and shown.
+#[test]
+fn another_site_forgets_the_previous_sites_refusals() {
+    if !windows() {
+        return;
+    }
+    let base = std::env::temp_dir().join(format!("lilyframe-site-images-unrefuse-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    std::fs::write(base.join("red.png"), png([255, 0, 0, 255])).unwrap();
+    let address = base.join("red.png").to_string_lossy().into_owned();
+    let mut store = ImageStore::new(Default::default());
+    store.set_site(Some(base.to_string_lossy().into_owned()));
+    let allowed = store.decode_time;
+    store.decode_time = std::time::Duration::ZERO;
+    let started = std::time::Instant::now();
+    loop {
+        store.begin_frame();
+        assert!(store.image(&address, None, (10.0, 10.0), &mut |_, _, _, _| 1).is_none(), "a decode given up shown");
+        if !store.pending(&address) {
+            break;
+        }
+        assert!(started.elapsed().as_secs() < 60);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    // Refused for good while the site stands.
+    store.begin_frame();
+    assert!(store.image(&address, None, (10.0, 10.0), &mut |_, _, _, _| 1).is_none() && !store.pending(&address));
+    store.decode_time = allowed;
+    store.set_site(Some(base.to_string_lossy().into_owned()));
+    let (mut made, mut dropped) = (0u32, Vec::new());
+    assert!(shown_at(&mut store, &address, 10.0, &mut made, &mut dropped) > 0);
+    std::fs::remove_dir_all(&base).ok();
 }

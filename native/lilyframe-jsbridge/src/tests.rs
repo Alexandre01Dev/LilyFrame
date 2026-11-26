@@ -92,6 +92,17 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
                 // native walk then does with it is seen alone.
                 dom::set_native_budget(1);
                 std::thread::sleep(std::time::Duration::from_millis(5));
+            } else if arg.contains("visit-the-other-world") {
+                // Another world of this thread entered from this host call, and back at once: the native operations'
+                // deadline the thread has then noted (that of the world around it), and the time past this world's
+                // budget waited for when asked (its native operations then due to stop).
+                let other = OTHER_WORLD.with(|o| o.get());
+                let code = "1 + 1";
+                unsafe { lfjs_eval(other, code.as_ptr().cast(), code.len(), c"other.js".as_ptr(), 0) };
+                OTHER_LEFT.with(|d| d.set(Some(dom::native_deadline())));
+                if arg.contains("then-wait-past-the-budget") {
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                }
             } else if arg.contains("enter-the-other-world") {
                 // Another world of this thread entered from this host call, as a host may.
                 let other = OTHER_WORLD.with(|o| o.get());
@@ -2023,9 +2034,34 @@ fn a_worker_terminated_before_it_starts_leaves_nothing_waiting_for_it() {
          for (let i = 0; i < {n}; i++) {{ const k = new Worker(url); k.onerror = () => errs++; k.postMessage(big); keep.push(k); }}"
     ));
     pump_until(&w, "errs === 4");
+    // (Before any terminate(), which takes back a port too: what was posted to the refused ones is dropped already,
+    // what was posted to the others taken by them. The second-pass audit's mutant Y3.)
+    wait_for(5, "the refused workers' messages dropped", || hub.others_and_bytes(world.id).1 == 0);
     w.eval("for (const k of keep) k.terminate()");
     wait_for(10, "the workers ended", || live_workers(&w) == 0);
     wait_for(5, "nothing waits in the hub", || hub.others_and_bytes(world.id) == (0, 0));
+}
+
+/// The second-pass audit of worker-threads 03e9308, W11: in a worker, a script the host does not give (it answers
+/// nothing: a file outside the site in FrogLight) is not an empty script: importScripts throws a NetworkError, a
+/// nested Worker of that address fires error, as from the page.
+#[test]
+fn a_script_the_host_does_not_give_a_worker_is_not_an_empty_one() {
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(
+        r#"globalThis.got = [];
+        const body = "try { importScripts('file:///site/never-answered.js'); postMessage('imported'); } catch (e) { postMessage(e.name); }"
+          + "const k = new Worker('file:///site/never-answered-either.js'); k.onerror = () => postMessage('nested error'); k.onmessage = () => postMessage('nested ran');";
+        globalThis.k = new Worker(URL.createObjectURL(new Blob([body])));
+        k.onmessage = (e) => got.push(e.data);"#,
+    );
+    pump_until(&w, "got.length === 2");
+    assert_eq!(w.eval("got[0]"), "NetworkError");
+    assert_eq!(w.eval("got[1]"), "nested error");
+    w.eval("k.terminate()");
+    wait_for(10, "the worker ended", || live_workers(&w) == 0);
 }
 
 /// W6: a worker is named by the realm that made it only, by an id no one guesses: another realm of the same world
@@ -2960,6 +2996,8 @@ thread_local! {
     /// The world a host call enters from another one's script (`enter-the-other-world`), and how that went.
     static OTHER_WORLD: std::cell::Cell<*mut Lfjs> = const { std::cell::Cell::new(std::ptr::null_mut()) };
     static OTHER_RAN: std::cell::Cell<Option<(c_int, std::time::Duration)>> = const { std::cell::Cell::new(None) };
+    /// The native operations' deadline the thread had once the other world was left (`visit-the-other-world`).
+    static OTHER_LEFT: std::cell::Cell<Option<Option<std::time::Instant>>> = const { std::cell::Cell::new(None) };
 }
 
 /// A host that answers nothing (a world without a page).
@@ -3062,6 +3100,39 @@ fn a_world_entered_from_another_runs_no_longer_than_the_one_around_it() {
         assert_eq!(outer.eval("1 + 1"), "2");
     }
     OTHER_WORLD.with(|o| o.set(std::ptr::null_mut()));
+}
+
+#[cfg(not(feature = "v8"))]
+#[test]
+fn a_world_left_puts_back_the_deadline_of_the_world_around_it() {
+    // The main-fusion audit of 2026-11-26, depth-bounds' mutant J1 (lilyjs.c, leave: no deadline put back, where the one
+    // of the world around it is): it was killed only by a test that fails now and then. A world A of a budget of 300 ms
+    // enters a world B from a host call (B's own budget 20 s); B comes back at once. The thread's native deadline is
+    // A's again (not none), so when A's budget has gone by meanwhile (the host call waits past it), A's long
+    // querySelectorAll is not answered whole. Deterministic: the deadline is read when B is left, and the walk runs
+    // after A's budget, whatever the machine's load. (QuickJS: V8 aborts entering another isolate from a callback.)
+    let outer = World::new();
+    let inner = World::new();
+    outer.call("__lily_load", PAGE);
+    outer.call("__lily_run", "");
+    outer.eval("globalThis.big = document.createElement('div'); big.innerHTML = '<p>x</p>'.repeat(20000); document.body.append(big); 1");
+    unsafe { lfjs_set_budget(inner.js, 20_000) };
+    unsafe { lfjs_set_budget(outer.js, 300) };
+    OTHER_WORLD.with(|o| o.set(inner.js));
+    OTHER_LEFT.with(|d| d.set(None));
+    let started = std::time::Instant::now();
+    let code = "console.log('visit-the-other-world then-wait-past-the-budget'); let r; try { r = 'answered ' + big.querySelectorAll('p').length } catch (e) { r = 'stopped' } r";
+    let status = unsafe { lfjs_eval(outer.js, code.as_ptr().cast(), code.len(), c"outer.js".as_ptr(), 0) };
+    let left = OTHER_LEFT.with(|d| d.get()).expect("the other world was entered");
+    OTHER_WORLD.with(|o| o.set(std::ptr::null_mut()));
+    let deadline = left.expect("the deadline of the world around it put back when the other world was left");
+    // (A's: about 300 ms after its entry, not B's 20 s.)
+    assert!(deadline <= started + std::time::Duration::from_millis(1000), "{:?} after the entry", deadline - started);
+    assert!(status != LFJS_OK || outer.text() == "stopped", "{status}: {}", outer.text());
+    // Each world's own budget again after.
+    assert_eq!(dom::native_deadline(), None);
+    unsafe { lfjs_set_budget(outer.js, 5000) };
+    assert_eq!(outer.eval("String(big.querySelectorAll('p').length)"), "20000");
 }
 
 #[test]

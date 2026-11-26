@@ -436,6 +436,53 @@ fn floats(s: &str) -> Vec<f32> {
     s.split(',').filter_map(|v| v.trim().parse().ok()).collect()
 }
 
+/// How long a capture waits for the page's media (a video's first picture, raster images being decoded) at most.
+pub const MEDIA_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Whether a capture still waits for the page's media (`View::media_loading`): no longer once `MEDIA_WAIT` has passed
+/// since `started`, said once on stderr. N7 of the check of site-images 2a70c60: a page of 10,000 small images showed
+/// 2,808 after 600 s, and `--capture` and `--batch` (so the bench, fast.mjs) waited for it without end.
+pub fn media_waits(view: &lilyframe_host::view::View, started: std::time::Instant) -> bool {
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    waits_for_media(view.media_loading(), started.elapsed(), &SAID)
+}
+
+/// `media_waits`'s rule: wait while the media load, for `MEDIA_WAIT` at most; past it, `said` set and the giving up
+/// said on stderr once.
+fn waits_for_media(loading: bool, elapsed: std::time::Duration, said: &std::sync::atomic::AtomicBool) -> bool {
+    if !loading {
+        return false;
+    }
+    if elapsed < MEDIA_WAIT {
+        return true;
+    }
+    if !said.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        eprintln!("froglight: the page's media still loading after {} s: captured without them", MEDIA_WAIT.as_secs());
+    }
+    false
+}
+
+#[cfg(test)]
+mod media_wait_tests {
+    use super::{MEDIA_WAIT, waits_for_media};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    /// N7 of the check of site-images 2a70c60: a capture waits for media still loading, never more than MEDIA_WAIT.
+    #[test]
+    fn a_capture_waits_for_media_a_bounded_time() {
+        let said = AtomicBool::new(false);
+        assert!(!waits_for_media(false, Duration::ZERO, &said), "nothing loading: no wait");
+        assert!(waits_for_media(true, Duration::ZERO, &said));
+        assert!(waits_for_media(true, MEDIA_WAIT - Duration::from_millis(1), &said));
+        assert!(!said.load(Ordering::Relaxed));
+        assert!(!waits_for_media(true, MEDIA_WAIT, &said), "past the bound: captured");
+        assert!(said.load(Ordering::Relaxed), "said");
+        assert!(!waits_for_media(true, Duration::from_secs(600), &said));
+        assert!(MEDIA_WAIT <= Duration::from_secs(60), "a bound the bench can live with");
+    }
+}
+
 /// A `--site` folder as typed (`.`, `demo`), made whole here, once: absolute from the folder the program runs in, its
 /// links not followed. A site's root is an absolute folder (`files::site_root`); the host's paths take a relative one
 /// from the drive's root, which no site function takes for a site (the host-live check's N1).
@@ -1426,6 +1473,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                     }
                 }
                 list.clear();
+                host.images.begin_frame();
                 if view.frame(&mut host, &mut list, bounds, scale).is_err() {
                     return;
                 }
@@ -2008,6 +2056,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
         }
         let view_started = Instant::now();
         times.scripts += ms_since(frame_started, view_started);
+        // (A frame of the host's begins: the raster images' textures drawn in it are kept, N5.)
+        host.images.begin_frame();
         if let Err(err) = view.frame(&mut host, &mut list, bounds, scale) {
             if first_error.is_none() {
                 eprintln!("froglight: {err}");
@@ -2042,6 +2092,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
                 snapshot_done = Some((sp.page.nodes.len(), resized));
             } else {
                 list.clear();
+                host.images.begin_frame();
                 let _ = sp.frame(&mut host, &mut list, bounds, scale);
             }
         }
@@ -2184,7 +2235,7 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             // A web view still repainting after a step (or its page): up to 3 s, whatever the frames.
             let web_settling = host.webviews.as_ref().is_some_and(|w| w.animating()) && last_step_at.elapsed() < Duration::from_secs(3);
             let web_first = host.webviews.as_ref().is_some_and(|w| w.pending());
-            if frames >= args.frames && !web_first && !web_settling && steps_done >= args.steps.len() && (!view.settling() || frames >= args.frames + 600) && !view.media_loading() && scripts_idle {
+            if frames >= args.frames && !web_first && !web_settling && steps_done >= args.steps.len() && (!view.settling() || frames >= args.frames + 600) && !media_waits(&view, started) && scripts_idle {
                 if args.memory && trimmed_at.is_none() {
                     report_memory("before the trim", Some(&host));
                     if args.trim {
