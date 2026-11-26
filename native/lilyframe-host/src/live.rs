@@ -267,14 +267,29 @@ pub fn file_href(file: &str) -> String {
     format!("file://{}{path}", if path.starts_with('/') { "" } else { "/" })
 }
 
+/// A file the content names (a page, an iframe's page, a `<script src>`) read from the site in `root`: only when it is
+/// inside it by `site::within_root`, the one rule of confinement (by component, links and junctions resolved, no
+/// alternate stream nor trimmed name). Any failure, outside the site or missing or unreadable, is the same error: what
+/// is outside is never touched, and a page cannot tell it from what is not there. The security audit of 2026-11-25:
+/// H2, `<script src="../outside/secret.js">` (and a junction of the site's) ran a file of anywhere; V1, a bundle's
+/// iframe read any file its record named.
+pub fn read_site_file(root: &str, file: &str) -> std::io::Result<Vec<u8>> {
+    let missing = || std::io::Error::new(std::io::ErrorKind::NotFound, "not a file of the site");
+    if !lilyframe_compiler::site::within_root(root, file) {
+        return Err(missing());
+    }
+    std::fs::read(&*lilyframe_compiler::site::os_path(file)).map_err(|_| missing())
+}
+
 impl LiveSite {
     /// Reads the page `page` of the site in `folder` for a window of `width` by `height`.
     pub fn open(folder: &str, page: &str, width: f64, height: f64) -> Result<LiveSite, String> {
         // A page with a query or a fragment (`workbench.html?folder=...`): its file, and its address with them.
         let (page, rest) = page.find(['?', '#']).map_or((page, ""), |i| page.split_at(i));
         let (options, file) = site_options(folder, page, desktop_options(width, height));
-        let bytes = std::fs::read(&*lilyframe_compiler::site::os_path(&file)).map_err(|e| format!("{file}: {e}"))?;
         let root = lilyframe_compiler::site::full_path(folder);
+        // (The page a page navigated to among them: of the site only.)
+        let bytes = read_site_file(&root, &file).map_err(|e| format!("{file}: {e}"))?;
         let directory = file.rsplit_once('\\').map_or("", |d| d.0).to_string();
         let href = format!("{}{rest}", file_href(&file));
         Ok(LiveSite::from_html(options, root, directory, href, &decode_text(&bytes), None, width, height))
@@ -303,7 +318,8 @@ impl LiveSite {
         }
         let Some(file) = file else { return Ok(None) };
         let file = lilyframe_compiler::site::full_path(file);
-        let bytes = std::fs::read(&*lilyframe_compiler::site::os_path(&file)).map_err(|e| format!("{file}: {e}"))?;
+        // A file of the site only: the one a bundle's record names is the bundle's word (V1 of the audit of 2026-11-25).
+        let bytes = read_site_file(&root, &file).map_err(|e| format!("{file}: {e}"))?;
         let directory = file.rsplit_once('\\').map_or("", |d| d.0).to_string();
         // An XHTML file is read as XML; a srcdoc is HTML, whatever the page around it (the C# LilyIframePages, a7577b4c).
         let xhtml = lilyframe_compiler::site::is_xhtml(&file);
@@ -480,11 +496,12 @@ impl LiveSite {
         for n in nodes_and_self(dom, DOCUMENT) {
             let e = &dom[n];
             if e.tag == "script" {
-                if let Some(src) = e.attr("src").filter(|s| !s.contains("://") && !s.starts_with("//")) {
-                    let path = lilyframe_compiler::site::full_path(&format!("{directory}\\{}", lilyframe_compiler::site::unescape(src.split(['?', '#']).next().unwrap_or(""))));
-                    if let Ok(text) = std::fs::read(&*lilyframe_compiler::site::os_path(&path)) {
-                        sources.insert(src.to_string(), decode_text(&text));
-                    }
+                // The site's own files only, found as its style sheets and images are (`site::resolve`: from its root or
+                // the page's folder, inside it by `within_root`); one outside it is not read, as one missing is not.
+                if let Some(src) = e.attr("src")
+                    && let Some(text) = lilyframe_compiler::site::resolve(&self.root, directory, src).and_then(|path| read_site_file(&self.root, &path).ok())
+                {
+                    sources.insert(src.to_string(), decode_text(&text));
                 }
             }
         }

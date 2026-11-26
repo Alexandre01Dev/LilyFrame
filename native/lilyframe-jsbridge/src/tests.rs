@@ -339,6 +339,60 @@ fn timers_run_on_the_hosts_clock_and_tree_changes_are_recorded() {
     assert!(changes.contains(r#"{"o":"attr","i":-"#) && changes.contains(r#""n":"data-x","v":"1"}"#), "{changes}");
 }
 
+/// H1 (the security audit of 2026-11-25): a timer's delay is HTML's `long`, as Edge 158 takes it (probed headless:
+/// "1e300 inf -inf nan -1 max 2^53 2^31 3e9 at once, 2^32+5 at 5 ms, '7' at 7, 2^31-1 and 5e9 later, 1n a TypeError,
+/// an interval of 1e300 one of 0, AbortSignal.timeout(2^32-1) waiting"). NaN, the infinities and a negative delay are
+/// 0; a delay of 2^31 ms or more wraps (ToInt32). In an iframe's realm the same; the engine's own waits
+/// (AbortSignal.timeout) at most 2^31 - 1 ms. What the host is told to wake for is never further: a delay of 1e300 was
+/// handed to the hosts as it was, and they could make no time of it (the host's process aborted).
+#[test]
+fn a_timers_delay_is_a_long_as_edge_takes_it_and_never_more_than_the_host_can_wait() {
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.call("__lily_mutations", "");
+    w.eval(
+        "var fired = [];
+         for (const [name, delay] of [['1e300', 1e300], ['inf', Infinity], ['-inf', -Infinity], ['nan', NaN], ['-1', -1],
+                                      ['max', Number.MAX_VALUE], ['2^53', 2 ** 53], ['2^31', 2 ** 31], ['longest', 2 ** 31 - 1],
+                                      ['2^32+5', 2 ** 32 + 5], ['text 7', '7'], ['3e9', 3e9], ['5e9', 5e9]])
+           setTimeout(() => fired.push(name), delay);
+         var ticks = 0; var every = setInterval(() => { if (++ticks === 2) clearInterval(every); }, 1e300);
+         var signal = AbortSignal.timeout(2 ** 32 - 1);
+         var big = (() => { try { setTimeout(() => {}, 1n); return 'no error'; } catch (e) { return e.constructor.name; } })();",
+    );
+    assert_eq!(w.call("__lily_next", ""), "0");
+    assert_eq!(w.call("__lily_pump", "0"), "1", "the interval of 1e300 is one of 1 ms here, the next due then");
+    assert_eq!(w.eval("fired.join()"), "1e300,inf,-inf,nan,-1,max,2^53,2^31,3e9");
+    assert_eq!(w.call("__lily_pump", "1"), "5");
+    assert_eq!(w.eval("ticks"), "2");
+    // 5e9 wraps to 705032704 ms.
+    assert_eq!(w.call("__lily_pump", "7"), "705032704");
+    assert_eq!(w.eval("fired.join()"), "1e300,inf,-inf,nan,-1,max,2^53,2^31,3e9,2^32+5,text 7");
+    assert_eq!(w.eval("String(signal.aborted) + ' ' + big"), "false TypeError");
+    assert_eq!(w.call("__lily_pump", "705032704"), "2147483647", "AbortSignal.timeout waits, at most 2^31 - 1 ms");
+    w.call("__lily_pump", "2147483647");
+    assert_eq!(w.eval("fired.slice(-2) + ' ' + signal.aborted"), "5e9,longest true");
+    // An iframe's realm (frameScripts): its timers are its own, the same delays, and what the page's pump says it is due
+    // at, theirs included, is never further than the longest delay.
+    drop(w);
+    let w = World::new();
+    w.call("__lily_load", r##"{"href":"http://site.test/index.html","frameScripts":true,"document":{"i":0,"t":"#document","c":[{"i":1,"t":"html","a":{},"c":[{"i":2,"t":"body","a":{},"c":[]}]}]}}"##);
+    w.call("__lily_run", "");
+    w.eval(
+        "globalThis.inFrame = [];
+         const frame = document.createElement('iframe');
+         frame.srcdoc = '<script>setTimeout(() => parent.inFrame.push(\"1e300\"), 1e300); setTimeout(() => parent.inFrame.push(\"max\"), Number.MAX_VALUE); setTimeout(() => parent.inFrame.push(\"longest\"), 2 ** 31 - 1);</script>';
+         document.body.append(frame);",
+    );
+    for t in 0..5 {
+        let now = 1000.0 + t as f64 * 20.0;
+        let next = w.call("__lily_pump", &format!("{now}"));
+        assert!(next.parse::<f64>().is_ok_and(|due| due <= now + 2147483647.0), "at {now}: {next}");
+    }
+    assert_eq!(w.eval("inFrame.join()"), "1e300,max");
+}
+
 #[test]
 fn a_big_script_compiled_once_runs_from_the_code_cache_in_the_next_world() {
     // A script past the cache's threshold: a function per line, their sum.

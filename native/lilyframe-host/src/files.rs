@@ -104,6 +104,17 @@ pub fn within_site_granted(root: &str, address: &str, granted: &[PathBuf]) -> Op
     inside_site_granted(root, path, granted)
 }
 
+/// The page of the site `root` an address names (`file:///C:/site/sub/b.html`), as a host opens a page of it: relative
+/// to its folder (`sub/b.html`), when it is the site's by `within_site` (`..` however it is written, a junction leading
+/// out, an alternate stream: refused); None for any other. Where a page navigates to (FrogLight opens it in its place):
+/// the audit of 2026-11-25 found `..%2f` and a junction passing a prefix of text there.
+pub fn site_page(root: &str, address: &str) -> Option<String> {
+    let file = within_site(root, address)?;
+    let root = lilyframe_compiler::site::full_path(root);
+    let page = file.get(root.trim_end_matches('\\').len()..)?.trim_start_matches('\\');
+    (!page.is_empty()).then(|| page.replace('\\', "/"))
+}
+
 pub fn path_of(text: &str) -> PathBuf {
     let text = text.trim();
     let Some(rest) = text.strip_prefix("file://") else { return PathBuf::from(text) };

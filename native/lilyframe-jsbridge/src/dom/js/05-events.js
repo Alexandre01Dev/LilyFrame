@@ -727,7 +727,9 @@
     }
     static timeout(ms) {
       const s = newSignal();
-      G.setTimeout(() => signalAbort(s, fail('TimeoutError', 'signal timed out')), Number(ms) >>> 0);
+      // (The engine's own timer: a page's setTimeout wraps 2^31 ms and more, AbortSignal.timeout waits, at most 2^31 - 1
+      // ms, as the host can; nor is the page's setTimeout, which it may replace, asked.)
+      addInternalTimer(() => signalAbort(s, fail('TimeoutError', 'signal timed out')), Number(ms) >>> 0);
       return s;
     }
     static any(signals) {
