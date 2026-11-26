@@ -250,11 +250,20 @@ impl Compilation {
         if !self.counters_used {
             return;
         }
-        let pass = self.pass.as_mut().unwrap();
-        if pass.counting && (after || pass.top != Some(element)) && !pass.flow_broken {
-            self.counters_at.insert((element, after), std::rc::Rc::from(self.counters.clone()));
+        let goes_on = {
+            let pass = self.pass.as_ref().unwrap();
+            pass.counting && (after || pass.top != Some(element)) && !pass.flow_broken
+        };
+        if goes_on {
+            // Noted as the first build notes them (main's CountersNoted, shared with the note before when unchanged).
+            if self.last_counters[..] != self.counters[..] {
+                self.last_note = Rc::new(CountersNoted::after(&self.last_note, &self.last_counters, &self.counters));
+                self.last_counters.clone_from(&self.counters);
+            }
+            self.counters_at.insert((element, after), self.last_note.clone());
             return;
         }
+        let pass = self.pass.as_mut().unwrap();
         if pass.counting {
             pass.flow_broken = false;
         }
