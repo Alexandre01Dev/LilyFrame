@@ -246,6 +246,9 @@ impl Fingerprint {
             contain_intrinsic_height,
             line_clamp,
             replaced,
+            orphans,
+            widows,
+            inline_baseline,
         } = layout;
         self.variant(display);
         self.variant(direction);
@@ -308,6 +311,10 @@ impl Fingerprint {
         self.length(contain_intrinsic_width);
         self.length(contain_intrinsic_height);
         self.word((*line_clamp).into());
+        self.word(u64::from(*orphans) | u64::from(*widows) << 16);
+        let flex::InlineBaseline { ignores_overflow, edge } = inline_baseline;
+        self.word(u64::from(*ignores_overflow));
+        self.variant(edge);
     }
 
     fn style(&mut self, style: &Style) {
@@ -335,6 +342,8 @@ impl Fingerprint {
             outline,
             math,
             multicol,
+            radii_y,
+            stacking_context,
         } = style;
         self.layout(layout);
         self.word(u64::from(*rgba) << 32 | u64::from(*border_rgba));
@@ -344,6 +353,11 @@ impl Fingerprint {
         for radius in [top_left, top_right, bottom_right, bottom_left] {
             self.number(radius);
         }
+        let Corners { top_left, top_right, bottom_right, bottom_left } = *radii_y;
+        for radius in [top_left, top_right, bottom_right, bottom_left] {
+            self.number(radius);
+        }
+        self.word(u64::from(*stacking_context));
         self.optional(z_index, |print, z| print.word(i64::from(*z) as u64));
         self.optional(text, |print, text| {
             let Text { font, style, start, length } = text;

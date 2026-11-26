@@ -1309,6 +1309,16 @@ fn chain(levels: usize, style: &Style) -> (FlexTree, NodeId) {
 
 #[test]
 fn the_deepest_accepted_tree_lays_out_and_one_level_more_is_refused() {
+    // Deep trees: on a stack of the size the depth limit is held to, 1 MiB in release (the hosts' bound) and
+    // 4 MiB in debug, whose frames went past a test thread's 2 MiB on main 3fdc464.
+    let size = if cfg!(debug_assertions) { 4 << 20 } else { 1 << 20 };
+    let worker = std::thread::Builder::new().stack_size(size).spawn(deep_the_deepest_accepted_tree_lays_out_and_one_level_more_is_refused).unwrap();
+    if let Err(panic) = worker.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+fn deep_the_deepest_accepted_tree_lays_out_and_one_level_more_is_refused() {
     let fixed = Style {
         width: p(10.0),
         height: p(10.0),
@@ -1328,10 +1338,11 @@ fn the_deepest_accepted_tree_lays_out_and_one_level_more_is_refused() {
 fn the_deepest_auto_sized_tree_lays_out_on_a_two_mebibyte_stack() {
     // The engine recurses once per tree level, as L5 does. Measured on Windows x64 (2026-11-21), the deepest
     // auto-sized row tree used about 11 KB per level in a debug build (1.4 MB in all) and 3.8 KB in release
-    // (0.5 MB). Auto sizes take every path: base-size variants, intrinsic sizes, stretch. Two MiB is the default
-    // stack of a Rust test thread; it is set here so the bound does not depend on the harness.
+    // (0.5 MB). Auto sizes take every path: base-size variants, intrinsic sizes, stretch. On main 3fdc464 (2026-11-26)
+    // a debug build went past two MiB, the default stack of a Rust test thread: the bound held here is the one the
+    // hosts depend on, 1 MiB in release; a debug build is given 4 MiB.
     let worker = std::thread::Builder::new()
-        .stack_size(2 << 20)
+        .stack_size(if cfg!(debug_assertions) { 4 << 20 } else { 1 << 20 })
         .spawn(|| {
             let padded = Style {
                 padding: EdgeLengths::all(p(1.0)),

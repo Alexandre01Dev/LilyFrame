@@ -8657,6 +8657,16 @@ fn transformed_boxes_read_where_they_are_drawn() {
 /// the border box stays as laid out.
 #[test]
 fn hostile_transformations_keep_the_drawn_box_finite() {
+    // Deep trees: on a stack of the size the depth limit is held to, 1 MiB in release (the hosts' bound) and
+    // 4 MiB in debug, whose frames went past a test thread's 2 MiB on main 3fdc464.
+    let size = if cfg!(debug_assertions) { 4 << 20 } else { 1 << 20 };
+    let worker = std::thread::Builder::new().stack_size(size).spawn(deep_hostile_transformations_keep_the_drawn_box_finite).unwrap();
+    if let Err(panic) = worker.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+fn deep_hostile_transformations_keep_the_drawn_box_finite() {
     use crate::flex::Position;
     use crate::retained::{DRAWN_LIMIT, Transform};
     let block = |transform: Option<Transform>| {
@@ -16713,6 +16723,16 @@ fn probed_rows(parent: usize) -> Vec<Mutation> {
 /// entry open that every later container's rows went into. Each case draws its own rules only.
 #[test]
 fn column_rows_are_their_own_container_s_only() {
+    // Deep trees: on a stack of the size the depth limit is held to, 1 MiB in release (the hosts' bound) and
+    // 4 MiB in debug, whose frames went past a test thread's 2 MiB on main 3fdc464.
+    let size = if cfg!(debug_assertions) { 4 << 20 } else { 1 << 20 };
+    let worker = std::thread::Builder::new().stack_size(size).spawn(deep_column_rows_are_their_own_container_s_only).unwrap();
+    if let Err(panic) = worker.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+fn deep_column_rows_are_their_own_container_s_only() {
     let mut root = sized(1000.0, 600.0);
     root.layout.display = Display::Block;
     // An empty container with rules, last in one with spanners: no rule of its own.
@@ -17225,6 +17245,16 @@ fn a_commit_without_layout_keeps_the_committed_era_s_tables() {
 /// its spanner, and S's committed ones too.
 #[test]
 fn rows_left_open_by_a_failed_pass_are_dropped() {
+    // Deep trees: on a stack of the size the depth limit is held to, 1 MiB in release (the hosts' bound) and
+    // 4 MiB in debug, whose frames went past a test thread's 2 MiB on main 3fdc464.
+    let size = if cfg!(debug_assertions) { 4 << 20 } else { 1 << 20 };
+    let worker = std::thread::Builder::new().stack_size(size).spawn(deep_rows_left_open_by_a_failed_pass_are_dropped).unwrap();
+    if let Err(panic) = worker.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+fn deep_rows_left_open_by_a_failed_pass_are_dropped() {
     let mut root = sized(1000.0, 600.0);
     root.layout.display = Display::Block;
     let (mut page, _) = document();
@@ -18403,6 +18433,16 @@ fn an_inline_level_absolute_box_on_an_empty_right_to_left_line_ignores_the_align
 /// z-indices, ask for 400 000 commands: refused with the text as without it.
 #[test]
 fn hidden_text_buys_no_commands_of_other_kinds() {
+    // Deep trees: on a stack of the size the depth limit is held to, 1 MiB in release (the hosts' bound) and
+    // 4 MiB in debug, whose frames went past a test thread's 2 MiB on main 3fdc464.
+    let size = if cfg!(debug_assertions) { 4 << 20 } else { 1 << 20 };
+    let worker = std::thread::Builder::new().stack_size(size).spawn(deep_hidden_text_buys_no_commands_of_other_kinds).unwrap();
+    if let Err(panic) = worker.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+fn deep_hidden_text_buys_no_commands_of_other_kinds() {
     use crate::flex::Position;
     for hidden_text in [false, true] {
         let (mut document, font) = document();

@@ -753,6 +753,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             group: if lines > 0 { 0 } else { NONE },
             line,
             lines,
+            // A container's own lines keep its `orphans` and `widows` (Blink's anonymous block of them inherits
+            // them).
+            orphans: style.orphans,
+            widows: style.widows,
             tail: false,
         };
         if breaks && count >= 2 {

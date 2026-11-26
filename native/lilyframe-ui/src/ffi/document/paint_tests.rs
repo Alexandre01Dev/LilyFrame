@@ -2486,6 +2486,16 @@ fn abi44_columns_searched_past_2_47_px_end() {
 /// opens them again around itself, 900 000 commands: refused, in bounded time.
 #[test]
 fn a_display_list_past_the_command_budget_is_refused_whole() {
+    // Deep trees: on a stack of the size the depth limit is held to, 1 MiB in release (the hosts' bound) and
+    // 4 MiB in debug, whose frames went past a test thread's 2 MiB on main 3fdc464.
+    let size = if cfg!(debug_assertions) { 4 << 20 } else { 1 << 20 };
+    let worker = std::thread::Builder::new().stack_size(size).spawn(deep_a_display_list_past_the_command_budget_is_refused_whole).unwrap();
+    if let Err(panic) = worker.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+fn deep_a_display_list_past_the_command_budget_is_refused_whole() {
     use crate::flex::Position;
     const WRAPPERS: u32 = 100;
     const CONTEXTS: u32 = 9_000;
