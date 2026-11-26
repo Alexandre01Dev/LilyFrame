@@ -14657,3 +14657,25 @@ fn a_line_s_max_content_width_is_at_least_its_min_content_width() {
     );
     assert_eq!(rects_of(&document, &ids)[1].2, 100.0);
 }
+
+/// A size-contained flex row that its content sizes is as wide as its `contain-intrinsic-size`, not as its items
+/// (Edge 158, WPT css-sizing `contain-intrinsic-size/contain-intrinsic-size-015`: an inline-flex box with `contain:
+/// size; contain-intrinsic-size: 111px 222px` around a word is 111 x 222 inside its border).
+#[test]
+fn a_size_contained_flex_row_is_as_wide_as_its_contained_size() {
+    use crate::flex::{Float, contain};
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut row = sized(0.0, 0.0);
+    row.layout.position = crate::flex::Position::Static;
+    row.layout.width = Length::Auto;
+    row.layout.height = Length::Auto;
+    row.layout.float = Float::Left;
+    row.layout.contain = contain::SIZE;
+    row.layout.contain_intrinsic_width = Length::Points(111.0);
+    row.layout.contain_intrinsic_height = Length::Points(222.0);
+    let ids = apply(&mut document, &[insert(None, root), insert(Some(0), row), insert(Some(1), sized(30.0, 10.0))], "");
+    let rect = rects_of(&document, &ids)[1];
+    assert_eq!((rect.2, rect.3), (111.0, 222.0));
+}

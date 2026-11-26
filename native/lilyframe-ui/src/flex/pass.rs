@@ -4273,6 +4273,15 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             natural_main = Some(natural_main.map_or(value, |best| f64::max(best, value)));
         }
         let natural_main = natural_main.unwrap_or(0.0);
+        // A size-contained row's content width is its `contain-intrinsic-size`, whatever its items are (Chromium
+        // `FlexLayoutAlgorithm::ComputeMinMaxSizes`, `layout/flex/flex_layout_algorithm.cc`:
+        // `CalculateMinMaxSizesIgnoringChildren` first; Edge 158, WPT css-sizing
+        // `contain-intrinsic-size/contain-intrinsic-size-015`: an inline-flex box with `contain: size;
+        // contain-intrinsic-size: 111px 222px` around a word is 111 wide).
+        let natural_main = match contained(&style, true) {
+            Some(size) if row => size,
+            _ => natural_main,
+        };
         self.drop_lines(line_base);
         // A height its ratio gives has the content's as its automatic minimum, within its maximum (CSS Sizing 4
         // §5.1; Edge 158: a 100 wide `aspect-ratio: 2 / 1` column around a 100 high item is 100 high, WPT css-sizing
