@@ -528,10 +528,12 @@ fn hit_testing_follows_the_stacking_order() {
 /// absolute at the root's corner, their corners rounded: a point in the corner is in the bounds of each and in none
 /// (a miss: the root is hit), at most 4 visits a box at 10 000 and at 40 000 (the walks of the context for each layer
 /// visited each n times, at every move of the pointer); a point in their middle hits the box of the highest z-index;
-/// and a second hit test allocates nothing.
+/// and a second hit test allocates nothing. The same with boxes the pointer passes through (`pointer-events: none`,
+/// the audit's H2 on main: 10 000 of them took 5 s a hit test, 20 000 20.7 s): every point misses them, within the
+/// same visits.
 #[test]
 fn a_hit_test_visits_each_stacking_context_a_bounded_number_of_times() {
-    for count in [10_000usize, 40_000] {
+    for (count, through) in [(10_000usize, false), (40_000, false), (10_000, true), (40_000, true)] {
         let mut root = sized(400.0, 400.0);
         root.layout.display = flex::Display::Block;
         let (mut document, ids) = build(&[insert(None, root)]);
@@ -545,6 +547,9 @@ fn a_hit_test_visits_each_stacking_context_a_bounded_number_of_times() {
                     boxed.layout.inset.top = Length::Points(0.0);
                     boxed.rgba = 0x2222_22ff;
                     boxed.radii = corners(20.0);
+                    if through {
+                        boxed.pointer = crate::retained::pointer_flags::NONE;
+                    }
                     boxed.z_index = Some(((index * 7_919) % count) as i32 - (count / 2) as i32);
                     Mutation::Insert { parent: Some(NodeRef::Existing(ids[0])), before: None, style: boxed }
                 })
@@ -561,7 +566,10 @@ fn a_hit_test_visits_each_stacking_context_a_bounded_number_of_times() {
         assert_eq!(document.hit_test(1.0, 1.0), Some(ids[0]), "{count}: the corner");
         let visits = HIT_LAYER_VISITS.with(|visits| visits.get());
         assert!(visits > 0 && visits <= 4 * count, "{count} contexts: {visits} visits");
-        assert_eq!(document.hit_test(20.0, 20.0), top, "{count}: the middle");
+        HIT_LAYER_VISITS.with(|visits| visits.set(0));
+        assert_eq!(document.hit_test(20.0, 20.0), if through { Some(ids[0]) } else { top }, "{count}: the middle");
+        let visits = HIT_LAYER_VISITS.with(|visits| visits.get());
+        assert!(visits > 0 && visits <= 4 * count, "{count} contexts, {through}, the middle: {visits} visits");
         let before = crate::test_alloc::allocations();
         assert_eq!(document.hit_test(1.0, 1.0), Some(ids[0]));
         assert_eq!(crate::test_alloc::allocations(), before, "{count}");
