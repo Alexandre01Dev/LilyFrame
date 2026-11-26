@@ -1717,11 +1717,11 @@ fn contexts_of_different_layers_share_their_ancestors_clips() {
     assert!((60..=120).contains(&pushed), "{pushed} clips");
     assert_eq!(count(|command| matches!(command, PaintCommand::Fill { .. })), 2_000);
     LAYERS_BY_WALKS.with(|walks| walks.set(true));
-    // A walk for each layer asks for 60 clips pushed and popped for each box: past the document's budget, refused.
+    // A walk for each layer asks for 60 clips pushed and popped for each box: refused, its walk stopped at the budget.
     let walked = document.paint(&mut DisplayList::default());
     LAYERS_BY_WALKS.with(|walks| walks.set(false));
-    assert!(walked.commands >= 2_000 * 121 && walked.over_budget, "{walked:?}");
-    assert!(list.commands.len() * 10 < document.command_budget());
+    assert!(walked.over_budget && walked.commands == document.command_budget().others + 1, "{walked:?}");
+    assert!(list.commands.len() * 10 < document.command_budget().others);
 }
 
 /// Documents that never say static, or always do, and set no z-index paint in tree order, as before.
@@ -14487,10 +14487,99 @@ fn a_long_text_leaf_is_within_the_command_budget() {
     let words = "ab ".repeat(6_000);
     let leaf = text_leaf(sized(20.0, 50.0), font, &mut text, &words);
     apply(&mut document, &[insert(None, root), insert(Some(0), leaf)], &text);
-    assert_eq!(document.command_budget(), 2 * 32 + words.len() + 4096);
+    assert_eq!(
+        document.command_budget(),
+        crate::retained::CommandBudget { others: 2 * 32 + 4096, text: words.len() }
+    );
     let mut list = DisplayList::default();
     let counts = document.paint(&mut list);
     let lines = list.commands.iter().filter(|command| matches!(command, PaintCommand::Text { .. })).count();
     assert!(!counts.over_budget && lines == 6_000, "{counts:?}, {lines} lines");
     assert!(counts.commands > 2 * 32 + 4096);
+}
+
+/// The audit of the command budget, finding 1: text that draws nothing (a megabyte under `display: none`) buys no
+/// clips, fills or borders. 100 nested clipping boxes over 4 000 boxes, every other one fixed and all of different
+/// z-indices, ask for 400 000 commands: refused with the text as without it.
+#[test]
+fn hidden_text_buys_no_commands_of_other_kinds() {
+    use crate::flex::Position;
+    for hidden_text in [false, true] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut root = sized(400.0, 400.0);
+        root.layout.display = Display::Block;
+        let mut operations = vec![insert(None, root)];
+        if hidden_text {
+            let mut hidden = text_leaf(sized(10.0, 10.0), font, &mut text, &"ab ".repeat(350_000));
+            hidden.layout.display = Display::None;
+            operations.push(insert(Some(0), hidden));
+        }
+        let first_wrapper = operations.len();
+        for depth in 0..100 {
+            let mut wrapper = sized(300.0, 300.0);
+            wrapper.layout.display = Display::Block;
+            wrapper.layout.overflow = Overflow::Hidden;
+            let parent = if depth == 0 { 0 } else { first_wrapper + depth - 1 };
+            operations.push(insert(Some(parent), wrapper));
+        }
+        for index in 0..4_000 {
+            let mut boxed = sized(10.0, 10.0);
+            boxed.rgba = 0x1000_00ff;
+            boxed.layout.position = if index % 2 == 1 { Position::Fixed } else { Position::Relative };
+            boxed.z_index = Some(index + 1);
+            operations.push(insert(Some(first_wrapper + 99), boxed));
+        }
+        apply(&mut document, &operations, &text);
+        let budget = document.command_budget();
+        assert_eq!(budget.text, if hidden_text { 1_050_000 } else { 0 });
+        let counts = document.paint(&mut DisplayList::default());
+        assert!(counts.over_budget, "hidden text: {hidden_text}, {counts:?}, {budget:?}");
+        assert_eq!(counts.commands, budget.others + 1);
+        // The walk stopped there: it went to every context before (the audit, finding 3), each one under the 100
+        // wrappers it is entered through (`layers_of`'s visits).
+        let visits = LAYER_VISITS.with(|visits| visits.get());
+        assert!(visits < 4_000 * 101 / 2, "{visits} visits: the walk went on past the budget");
+    }
+}
+
+/// The audit of the command budget, finding 2: a removed leaf's text leaves the budget with it.
+#[test]
+fn a_removed_text_leaf_leaves_the_command_budget() {
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let root = sized(200.0, 100.0);
+    let leaf = text_leaf(sized(20.0, 50.0), font, &mut text, &"ab ".repeat(1_000));
+    let ids = apply(&mut document, &[insert(None, root), insert(Some(0), leaf)], &text);
+    assert_eq!(document.command_budget().text, 3_000);
+    apply(&mut document, &[Mutation::RemoveSubtree { target: NodeRef::Existing(ids[1]) }], "");
+    assert_eq!(document.command_budget(), crate::retained::CommandBudget { others: 32 + 4096, text: 0 });
+}
+
+/// The audit of the command budget, mutant X3: once the list is past its budget, a glyph reaches no sink, whatever
+/// called for it.
+#[test]
+fn glyphs_past_the_budget_reach_no_sink() {
+    let mut list = DisplayList::default();
+    let mut out = Counting {
+        sink: &mut list,
+        counts: PaintCounts::default(),
+        clips: 0,
+        shift: Map::IDENTITY,
+        budget: crate::retained::CommandBudget { others: 1, text: 0 },
+        texts: 0,
+        rules: 0,
+        fragments: 0,
+    };
+    let glyph = PaintGlyph { character: 'a', x: 0.0 };
+    out.glyph(glyph);
+    let fill = |rgba: u32| PaintCommand::PopClip { node: NodeId { epoch: 1, slot: rgba, generation: 1 } };
+    out.clips = 2;
+    out.command(fill(1));
+    out.glyph(glyph);
+    out.command(fill(2));
+    out.glyph(glyph);
+    assert!(out.counts.over_budget);
+    assert_eq!((out.counts.commands, out.counts.glyphs), (2, 3));
+    assert_eq!((list.commands.len(), list.glyphs.len()), (1, 2));
 }

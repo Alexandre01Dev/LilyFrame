@@ -150,9 +150,19 @@ pub struct PaintCounts {
     /// The deepest clip nesting.
     pub clip_depth: usize,
     /// The list asks for more commands than the document's budget ([`UiDocument::command_budget`]): it is refused.
-    /// `commands` and `glyphs` are what it asked for; the sink was given the first commands only, and they are not
-    /// a display list.
+    /// The walk stops there: `commands` and `glyphs` are what it had asked for when it stopped (past the budget),
+    /// the sink was given the commands within it only, and they are not a display list.
     pub over_budget: bool,
+}
+
+/// What a display list may hold ([`UiDocument::command_budget`]): its `Text` commands against its text, every other
+/// command against its nodes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CommandBudget {
+    /// Every command but `Text`: [`COMMANDS_PER_NODE`] for each live node and [`COMMANDS_PAST_NODES`].
+    pub others: usize,
+    /// `Text` commands, a line each: a byte of the live text leaves for each (a line holds a byte at least).
+    pub text: usize,
 }
 
 /// The commands a display list may hold for each live node of its document ([`UiDocument::command_budget`]).
@@ -300,8 +310,9 @@ struct Counting<'a, S: PaintSink> {
     counts: PaintCounts,
     clips: usize,
     shift: Map,
-    /// The commands the list may hold ([`UiDocument::command_budget`]).
-    budget: usize,
+    /// The commands the list may hold ([`UiDocument::command_budget`]), and its `Text` commands so far.
+    budget: CommandBudget,
+    texts: usize,
     /// The column rules the display list may still draw: the document's live nodes and [`RULES_PAST_NODES`], for the
     /// whole list. A container's columns are as many as its content fills, and since step 2a an empty block cut into
     /// 65 535 columns fills them alone: without this, 5 000 containers of one such block would draw 3e8 rules. Within it
@@ -329,7 +340,15 @@ impl<S: PaintSink> Counting<'_, S> {
             PaintCommand::PopClip { .. } => self.clips -= 1,
             _ => {}
         }
+        // Refused already: nothing more is counted or given (the clips above are still followed, which the walk's
+        // end closes), so the count of a refused list is its budget and one.
+        if self.counts.over_budget {
+            return;
+        }
         self.counts.commands += 1;
+        if matches!(command, PaintCommand::Text { .. }) {
+            self.texts += 1;
+        }
         let shift = self.shift;
         let command = if shift == Map::IDENTITY {
             command
@@ -412,8 +431,13 @@ impl<S: PaintSink> Counting<'_, S> {
                 },
             }
         };
-        // Past the budget the list is refused (`PaintCounts::over_budget`): counted still, the sink given nothing more.
-        if self.counts.commands > self.budget {
+        // Past the budget the list is refused (`PaintCounts::over_budget`): the sink is given nothing more, and the
+        // painter's walks stop (`Painter::stopped`). Text lines are held to the text, the rest to the nodes: text that
+        // draws nothing (under `display: none`) buys no fills, clips or borders (the audit of the budget, finding 1).
+        if self.counts.over_budget
+            || self.texts > self.budget.text
+            || self.counts.commands - self.texts > self.budget.others
+        {
             self.counts.over_budget = true;
             return;
         }
@@ -533,6 +557,7 @@ impl UiDocument {
                 clips: 0,
                 shift: Map::IDENTITY,
                 budget: self.command_budget(),
+                texts: 0,
                 rules: self.live_count.saturating_add(RULES_PAST_NODES),
                 fragments: self
                     .live_count
@@ -576,12 +601,19 @@ impl UiDocument {
     /// its ancestors' clips closes and opens them around itself (a fixed box between clipped ones, 120 clips deep:
     /// 240 commands for one box). Past the budget the list is refused whole (`PaintCounts::over_budget`), never cut
     /// short: rule 6b, as the budgets of rules and fragments, which are counted in it.
-    pub fn command_budget(&self) -> usize {
-        let text = self.texts.committed_bytes();
-        self.live_count
-            .saturating_mul(COMMANDS_PER_NODE)
-            .saturating_add(text)
-            .saturating_add(COMMANDS_PAST_NODES)
+    ///
+    /// `Text` commands are held to the text of the live leaves; every other command to the nodes (the audit of the
+    /// budget: one counter let 1 MB of text under `display: none` buy 400 000 clips and fills; a removed node's text
+    /// stayed counted).
+    pub fn command_budget(&self) -> CommandBudget {
+        let text = (0..self.slots.len())
+            .filter(|&slot| self.slots[slot].node.is_some())
+            .map(|slot| self.texts[slot].len())
+            .fold(0, usize::saturating_add);
+        CommandBudget {
+            others: self.live_count.saturating_mul(COMMANDS_PER_NODE).saturating_add(COMMANDS_PAST_NODES),
+            text,
+        }
     }
 
     /// The whole display list in vectors: [`Self::paint`] into a [`DisplayList`]; empty when it is refused
@@ -2003,7 +2035,16 @@ impl<S: PaintSink> Painter<'_, '_, S> {
 
     /// A stacking context at `depth`: its own box, then its layers. A fixed box is drawn where it is laid out, out of
     /// every clip but the root's: the others open on the path are closed around it, and opened again after.
+    /// The list is past its budget: refused whatever follows, so the walks stop (the audit of the budget, finding 3:
+    /// a refused list took 525 ms to count to its end).
+    fn stopped(&self) -> bool {
+        self.out.counts.over_budget
+    }
+
     fn context(&mut self, slot: u32, depth: usize, parent: Option<usize>) {
+        if self.stopped() {
+            return;
+        }
         let fixed = parent.is_some()
             && self.document.styles[slot as usize].layout.position == Position::Fixed;
         let parent_depth = parent.unwrap_or(0);
@@ -2117,6 +2158,9 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         let mut child = self.first_child(slot);
         let mut steps = self.document.live_count;
         while let Some(current) = child {
+            if self.stopped() {
+                return;
+            }
             if self.document.layer(current) == Layer::Flow && self.transparent(current) {
                 self.frames[depth + 1] = self.through(current, depth);
                 if depth + 2 < DEPTH {
@@ -2152,6 +2196,9 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         let mut child = self.first_child(slot);
         let mut steps = self.document.live_count;
         while let Some(current) = child {
+            if self.stopped() {
+                return;
+            }
             match self.document.layer(current) {
                 Layer::Context(0) => {
                     self.flush_unless_fixed(current);
@@ -2212,6 +2259,9 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         // The boxes entered on the way to the last context painted: `chain[depth..depth + open]`.
         let mut open = 0;
         for index in base..self.gathered.len() {
+            if self.stopped() {
+                break;
+            }
             let (_, _, context) = self.gathered[index];
             // The boxes between `slot` and the context, the nearest to `slot` first: found from the context up.
             let mut between = 0;
@@ -2307,7 +2357,9 @@ impl<S: PaintSink> Painter<'_, '_, S> {
     /// `layers_of` by a walk of the context for each layer: what it falls back to.
     fn layers_by_walks(&mut self, slot: u32, depth: usize, sign: Sign) {
         let mut above = None;
-        while let Some(z) = self.next_layer(slot, depth, sign, above) {
+        while !self.stopped()
+            && let Some(z) = self.next_layer(slot, depth, sign, above)
+        {
             self.layer(slot, depth, z);
             above = Some(z);
         }
@@ -2381,6 +2433,9 @@ impl<S: PaintSink> Painter<'_, '_, S> {
     /// them, in tree order (Chromium's `kDescendantOutlinesOnly` phase); an atomic one gave its own and its boxes'
     /// when it was painted. Their ancestors' clips are pushed only when an outline is there to draw.
     fn outlines(&mut self, slot: u32, depth: usize) {
+        if self.stopped() {
+            return;
+        }
         if !self.outlines {
             return;
         }
