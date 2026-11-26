@@ -1459,6 +1459,18 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         Ok((self.ws.records[record as usize].height - extra).max(0.0))
     }
 
+    /// The least a table's border box contributes to its container's inline size, whatever its width and its maximum
+    /// width: its columns' minimums and its captions' (Blink's `ComputeMinAndMaxContentContributionInternal`,
+    /// `length_utils.cc` @158.0.8127.100, BSD: "Tables can't shrink below their min-intrinsic size"; Edge 158, WPT
+    /// css-tables `table-intrinsic-size-001`: a table `inline-size: 30px` around 60 px makes a `min-content` block
+    /// 100 wide with its borders and margins). `extra` is its style's border and padding.
+    pub(super) fn table_floor(&mut self, node: u32, depth: usize, extra: f64) -> Result<f64, PassError> {
+        let grid = self.table_grid(node, depth)?;
+        self.end_grid(grid);
+        let extra = grid.collapsed.map_or(extra, |border| border.horizontal());
+        Ok((grid.min + extra).max(grid.captions))
+    }
+
     /// Whether a box is a flex or a grid item: its parent is a flex or a grid container.
     fn flex_or_grid_item(&self, node: u32) -> bool {
         self.source

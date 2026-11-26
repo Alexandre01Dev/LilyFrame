@@ -2995,6 +2995,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 self.keyword_limits(node, depth, &style, (cb_width, cb_height), extra, None)?;
             result = within(result, limits);
         }
+        // A table's width or maximum width never brings its contribution under its columns' minimums.
+        if row && style.display == Display::Table && (specified.is_some() || !style.max_width.is_auto()) {
+            result = result.max(self.table_floor(node, depth, extra)?);
+        }
         self.store_intrinsic(node, flags, bits, present, result)?;
         Ok(result)
     }

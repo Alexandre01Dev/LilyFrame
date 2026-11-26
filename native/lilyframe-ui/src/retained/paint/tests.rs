@@ -14582,3 +14582,28 @@ fn a_fixed_table_s_columns_do_not_take_their_group_s_width() {
         assert_eq!([at(cells[0]).2, at(cells[1]).2], widths, "fixed {fixed}");
     }
 }
+
+/// wpt-tableaux, widths (Blink's `ComputeMinAndMaxContentContributionInternal`: "Tables can't shrink below their
+/// min-intrinsic size"; WPT css-tables `table-intrinsic-size-001`, `-002`,
+/// `table-min-max-width-intrinsic-contribution`): a table's width or maximum width under its columns' minimums does
+/// not bring its contribution to its container under them.
+#[test]
+fn a_table_contributes_at_least_its_columns_minimums() {
+    let (_, font) = document();
+    for (width, max_width) in [(Length::Points(30.0), Length::Auto), (Length::Auto, Length::Points(30.0))] {
+        let mut tables = Tables::new(font, 900.0);
+        let outer = tables.part(0, Display::Block);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[outer] {
+            style.layout.width = Length::MinContent;
+        }
+        let table = tables.table(outer, 0.0);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+            (style.layout.width, style.layout.max_width) = (width, max_width);
+        }
+        let row = tables.part(table, Display::TableRow);
+        sized_cell(&mut tables, row, Length::Auto, Length::Points(60.0), 0);
+        let (document, ids) = table_rects(&tables);
+        let at = |index| rect_in(&document, &ids, index);
+        assert_eq!((at(outer).2, at(table).2), (60.0, 60.0), "{width:?} {max_width:?}");
+    }
+}
