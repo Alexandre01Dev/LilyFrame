@@ -1568,6 +1568,28 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             ),
             None => (style.border, padding, extra_width, extra_height),
         };
+        // A collapsing table's own `content-box` width and height come with its collapsed border, not with its
+        // style's border and padding, which it has not (Blink sizes it with `TableBorders::TableBorder`, `ComputeBorders`
+        // in `length_utils.cc` @158.0.8127.100, BSD; Edge 158, WPT css-tables `tentative/td-box-sizing-002`: `width:
+        // 100px`, borders of 20 and 40 px, padding 10 px, is 130 wide). The sizes its style gave are told from those
+        // its container gave by their value.
+        let (width, height) = if grid.collapsed.is_some() && style.box_sizing == BoxSizing::ContentBox {
+            let own = |given: Option<f64>, length: Length, reference: Option<f64>, styled: f64, collapsed: f64| {
+                let from_style = dimension(length, reference, styled, &style);
+                given.map(|given| match from_style {
+                    Some(size) if (size - given).abs() < 1e-6 => given - styled + collapsed,
+                    _ => given,
+                })
+            };
+            let own_height = if given_height {
+                height
+            } else {
+                own(height, style.height, cb_height, sizes.extra_height, extra_height)
+            };
+            (own(width, style.width, cb_width, sizes.extra_width, extra_width), own_height)
+        } else {
+            (width, height)
+        };
         // Its width: its own, never narrower than its columns' minimum; else as wide as its content, within the
         // line it is in (fit-content).
         let outer_min = (grid.min + extra_width + gutter_width).max(grid.captions);

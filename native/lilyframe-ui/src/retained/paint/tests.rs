@@ -14636,3 +14636,28 @@ fn an_absolute_table_s_room_is_at_most_its_containing_block() {
         assert_eq!((at(table).0 - at(cb).0, at(table).2), (x, 100.0), "{left:?} {right:?}");
     }
 }
+
+/// wpt-tableaux, widths (WPT css-tables `tentative/td-box-sizing-002`; Blink sizes a collapsing table with its
+/// collapsed border): a collapsing table's `content-box` width and height come with half its border and no padding:
+/// `width: 100px; height: 100px`, borders of 20 and 40 px and a padding of 10 px make it 130 by 130; a `border-box`
+/// one stays 100 by 100.
+#[test]
+fn a_collapsing_table_s_content_box_sizes_count_its_collapsed_border() {
+    let (_, font) = document();
+    for (sizing, side) in [(BoxSizing::ContentBox, 130.0), (BoxSizing::BorderBox, 100.0)] {
+        let mut tables = Tables::new(font, 900.0);
+        let table = tables.table(0, 0.0);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+            style.layout.table.collapse = true;
+            style.layout.box_sizing = sizing;
+            style.layout.border = Edges { left: 20.0, top: 20.0, right: 40.0, bottom: 40.0 };
+            style.layout.padding = crate::flex::EdgeLengths::all(Length::Points(10.0));
+            (style.layout.width, style.layout.height) = (Length::Points(100.0), Length::Points(100.0));
+        }
+        let row = tables.part(table, Display::TableRow);
+        sized_cell(&mut tables, row, Length::Auto, Length::Auto, 0);
+        let (document, ids) = table_rects(&tables);
+        let at = |index| rect_in(&document, &ids, index);
+        assert_eq!((at(table).2, at(table).3), (side, side), "{sizing:?}");
+    }
+}
