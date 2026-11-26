@@ -151,3 +151,50 @@ fn a_grid_s_content_width_counts_row_repeats_in_its_height() {
     assert_eq!(rects[1], (0.0, 0.0, 100.0, 200.0));
     assert_eq!(rects[5], (50.0, 100.0, 50.0, 100.0));
 }
+
+/// A grid item's minimum contribution with a minimum width that is not automatic (Chromium's
+/// `CalculateIntrinsicMinimumContribution` resolves the minimum length: a content keyword with the item's content
+/// sizes, a percentage against nothing): `min-width: min-content` around 75 of content makes a `minmax(auto, 0px)`
+/// column 75 wide; `min-width: 50%` with 41 of padding and 24 of margins makes it 65, the item then 50% of that and
+/// its padding, 73.5 (WPT `grid-items/grid-item-min-width-margin-box-001`).
+#[test]
+fn a_grid_item_s_minimum_width_keyword_or_percentage_sizes_its_column() {
+    let cases = [
+        (Length::MinContent, 0.0, 75.0, 75.0),
+        (Length::Percent(50.0), 41.0, 65.0, 73.5),
+    ];
+    for (minimum, padding, column, width) in cases {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let grid = grid_container(
+            &mut text,
+            150.0,
+            (0.0, 0.0),
+            &[(grid_part::TEMPLATE_COLUMNS, "minmax(auto, 0px)")],
+        );
+        let mut item = stretched();
+        item.layout.box_sizing = BoxSizing::ContentBox;
+        item.layout.min_width = minimum;
+        item.layout.padding.left = Length::Points(padding);
+        if padding > 0.0 {
+            item.layout.margin.left = Length::Points(14.0);
+            item.layout.margin.right = Length::Points(10.0);
+        }
+        let mut below = grid_item(15.0, AUTO, (line(2), GridLine::Auto));
+        below.layout.display = Display::Block;
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, grid),
+                insert(Some(0), item),
+                insert(Some(1), sized(75.0, 50.0)),
+                insert(Some(0), below),
+            ],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[3].2, rects[1].2), (column, width), "{minimum:?}");
+    }
+}
+
+/

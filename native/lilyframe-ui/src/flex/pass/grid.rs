@@ -3501,9 +3501,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             } else {
                 margins.vertical()
             };
-            if !minimum.is_auto() {
+            if axis == 0 && matches!(minimum, Length::MinContent | Length::MaxContent | Length::FitContent) {
+                // A content keyword as minimum width: that contribution (Chromium resolves the minimum length with
+                // the item's content sizes; Edge 158, WPT css-grid `grid-items/grid-item-min-width-margin-box-001`:
+                // `min-width: min-content` around a 75 px word in `minmax(auto, 0px)` makes the column 75).
+                let kind = if minimum == Length::MinContent { 1 } else { 2 };
+                self.raw_contribution(frame, item, axis, kind, gaps, depth)?
+            } else if !minimum.is_auto() {
+                // A percentage has nothing to resolve against yet: none, the padding and border stay (same page:
+                // `min-width: 50%` with 41 of padding and border and 24 of margins makes the column 65).
                 let extra = extra_of(&style, axis == 0, reference);
-                dimension(minimum, None, extra, &style).unwrap_or(0.0) + outer
+                dimension(minimum, None, extra, &style).unwrap_or(extra) + outer
             } else if scroll_container(&style) {
                 outer
             } else {
