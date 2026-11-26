@@ -1005,6 +1005,7 @@ impl Workspace {
             clamp: None,
             measuring: NONE,
             flexed: NONE,
+            room: (NONE, None, None),
             cells: 0,
             columns_depth: 0,
             span_width: None,
@@ -1264,6 +1265,10 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     /// The flex item being laid out at its flexed main size: a size its ratio's transferred limits leave alone (none
     /// once a nested flex container laid its own out, by then past the check).
     flexed: u32,
+    /// The box being laid out whose `stretch` sizes, minimums and maximums fill another room than its containing
+    /// block's, and that room for its border box, as a width and as a height: a flex item's line, an absolute box's
+    /// containing block from its static position (none once the box read it).
+    room: (u32, Option<f64>, Option<f64>),
     /// How many tables are measuring their cells' min- and max-content widths: an `overflow: auto` box's scrollbar
     /// does not count in them (Edge 158, WPT css-overflow `table-max-content-with-scrollable-descendant`).
     cells: u32,
@@ -1999,6 +2004,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 && self.break_info == fragment::BreakInfo::default()
         );
         if !self.uniform && self.frame_of(node) != self.frame {
+            // A room for `stretch` sizes (`Pass::room`) is in this frame's axes: it does not go across.
+            self.room = (NONE, None, None);
             return self.across(
                 node,
                 depth,
@@ -2038,11 +2045,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // A subgrid lays out in its parent's tracks, which the key does not hold.
         // A box in a line clamp's formatting context ends where its lines run out, which the key does not hold.
         // So does a box whose content height its keyword height limit is measuring: laid out without those limits.
+        // So does a box whose `stretch` sizes fill a room of its own (`Pass::room`).
         let around = around
             || based
             || self.subgridded(node)
             || self.clamp.is_some_and(|left| left > 0)
-            || self.measuring == node;
+            || self.measuring == node
+            || self.room.0 == node;
         if !around && let Some(cached) = self.lookup_layout(node, bits, present) {
             return Ok(cached);
         }
@@ -2303,7 +2312,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         indefinite_height: bool,
     ) -> Result<u32, PassError> {
         self.note_computed(node);
-        let style = self.style(node);
+        let mut style = self.style(node);
         if style.display == Display::None {
             return self.hidden(node, depth);
         }
@@ -2312,6 +2321,42 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let margin = style.margin.resolve(basis);
         let extra_width = padding.horizontal() + style.border.horizontal();
         let extra_height = padding.vertical() + style.border.vertical();
+        // The room the box's `stretch` sizes fill: one of its own (`Pass::room`), or its containing block's. In the
+        // block axis that is a definite height less the box's margins (and an absolute box's insets, an auto one
+        // counting 0), where, in a block, a margin at an edge with no border or padding collapses through it and takes
+        // nothing (Chromium: `BlockLayoutAlgorithm::CreateConstraintSpaceForChild` sets `IgnoreMarginsForStretch` for
+        // a `stretch` height, minimum or maximum alike). Those sizes are that length from here on, a definite one:
+        // a ratio transfers it (CSS Sizing 4 §5.1; Edge 158, WPT css-sizing `stretch/aspect-ratio-1`: `height:
+        // stretch; aspect-ratio: 2 / 1` in a 100 high block is 200 wide).
+        let (roomed, room_width, room_height) = std::mem::replace(&mut self.room, (NONE, None, None));
+        let (room_width, room_height) = if roomed == node {
+            (room_width, room_height)
+        } else {
+            (None, None)
+        };
+        let room_height = room_height.or_else(|| {
+            let cb = cb_height.filter(|_| reads_room(&style, false))?;
+            let insets = if style.position.out_of_flow() {
+                style.inset.resolve_insets(cb_height).vertical()
+            } else {
+                0.0
+            };
+            let (top, bottom) = self.stretch_margins(node, margin);
+            Some(cb - insets - top - bottom)
+        });
+        if let Some(room) = room_height {
+            let inner = if style.box_sizing == BoxSizing::ContentBox {
+                extra_height
+            } else {
+                0.0
+            };
+            let style = style.to_mut();
+            for length in [&mut style.height, &mut style.min_height, &mut style.max_height] {
+                if *length == Length::Stretch {
+                    *length = Length::Points((room - inner).max(0.0));
+                }
+            }
+        }
         let mut width =
             forced_width.or_else(|| dimension(style.width, cb_width, extra_width, &style));
         // A box whose content height its keyword height limit is measuring has an automatic one.
@@ -2321,8 +2366,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             dimension(style.height, cb_height, extra_height, &style)
         };
         let mut height = forced_height.or(own_height);
-        // Size keywords (CSS Sizing 3 §3.2): the width from the content, within the room the box has; `stretch`
-        // heights fill a definite containing block.
+        // Size keywords (CSS Sizing 3 §3.2): the width from the content, within the room the box has.
         // An absolute box's room is its containing block less its insets (an auto one counts 0).
         let insets = if style.position.out_of_flow() {
             let inset = style.inset.resolve_insets(cb_width);
@@ -2334,6 +2378,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             (0.0, 0.0)
         };
         let room = cb_width.map(|cb| (cb - insets.0 - margin.horizontal()).max(0.0));
+        let room = room_width.or(room);
         if width.is_none() && style.width.is_keyword() {
             width = self.keyword_width(
                 node,
@@ -2374,12 +2419,6 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 cb_width,
                 (extra_width, extra_height),
             )?);
-        }
-        if height.is_none() && style.height == Length::Stretch {
-            // In a block, a margin at an edge with no border or padding collapses through it and takes nothing of
-            // the room (Chromium).
-            let (top, bottom) = self.stretch_margins(node, margin);
-            height = cb_height.map(|cb| (cb - insets.1 - top - bottom).max(extra_height));
         }
         let limits = if style.min_width.is_keyword() || style.max_width.is_keyword() {
             Some(self.keyword_limits(
@@ -2590,6 +2629,38 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     forced_height,
                     None,
                     limit_height,
+                    collapse,
+                    indefinite_height,
+                );
+            }
+        }
+        // A height the content gave, outside a `stretch` limit in the room found above (the box's own layout knows
+        // only its containing block's, margins and all): laid out again at the limit.
+        let limited = {
+            let own = self.style(node);
+            own.min_height == Length::Stretch || own.max_height == Length::Stretch
+        };
+        if limited
+            && height.is_none()
+            && room_height.is_some()
+            && style.display != Display::Table
+            && self.measuring != node
+        {
+            let laid = self.ws.records[record as usize].height;
+            let limited = clamp_dimension(laid, &style, false, cb_height, extra_height);
+            if limited != laid {
+                if roomed == node {
+                    self.room = (node, room_width, room_height);
+                }
+                return self.compute_core(
+                    node,
+                    depth,
+                    cb_width,
+                    cb_height,
+                    forced_width,
+                    Some(limited),
+                    limit_width,
+                    None,
                     collapse,
                     indefinite_height,
                 );
@@ -5612,7 +5683,42 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let mut item_cross = cross_of(&self.ws.records[record as usize], row);
             let mut cross_free = line_cross - item_cross - sum(item.margins, !row);
             let auto_cross = has_auto_margins(&style.margin, !row);
-            if align.stretches()
+            if let Some(room) = line_room(style, row, line_cross, item.margins) {
+                // A `stretch` cross size, minimum or maximum: laid out again in the room of its line. An automatic
+                // size its alignment stretches fills that room too.
+                let filled = (align.stretches() && !auto_cross).then_some(room);
+                let indefinite = frame.indefinite_main
+                    && !item.definite_basis
+                    && self.reads_percent_height(item.node);
+                let (width, height, limit) = if row {
+                    (Some(item.target), filled.filter(|_| style.height.is_auto()), None)
+                } else {
+                    (filled.filter(|_| style.width.is_auto()), Some(item.target), Some(room))
+                };
+                self.flexed = item.node;
+                self.room = if row {
+                    (item.node, None, Some(room))
+                } else {
+                    (item.node, Some(room), None)
+                };
+                let laid = self.compute(
+                    item.node,
+                    frame.depth,
+                    frame.cb_width,
+                    frame.cb_height,
+                    width,
+                    height,
+                    limit,
+                    None,
+                    false,
+                    !row && indefinite,
+                );
+                self.flexed = NONE;
+                self.room = (NONE, None, None);
+                record = laid?;
+                item_cross = cross_of(&self.ws.records[record as usize], row);
+                cross_free = line_cross - item_cross - sum(item.margins, !row);
+            } else if align.stretches()
                 && !auto_cross
                 && (if row { style.height } else { style.width }).is_auto()
             {
@@ -7684,6 +7790,23 @@ fn baseline_distance(record: &BoxRecord, margins: Edges, wrap_reverse: bool) -> 
     }
 }
 
+/// The room a flex item's `stretch` cross size, minimum or maximum fills once its line is known (none without such a
+/// keyword): the line's cross size less the item's margins, not the container's (CSS Sizing 4 §6.1 with CSS Flexbox
+/// §9.4). Chromium lays the item out again with the line as its available cross size, whatever its alignment
+/// (`FlexLayoutAlgorithm::BuildSpaceForLayout`: `available_size = *line_cross_size`; Edge 158, WPT css-sizing
+/// `stretch/flex-line-002`: a `height: stretch` item beside a 156 high one, in a wrapping row of automatic height,
+/// is 156 high).
+fn line_room(style: &Style, row: bool, line_cross: f64, margins: Edges) -> Option<f64> {
+    let lengths = if row {
+        [style.height, style.min_height, style.max_height]
+    } else {
+        [style.width, style.min_width, style.max_width]
+    };
+    lengths
+        .contains(&Length::Stretch)
+        .then(|| (line_cross - sum(margins, !row)).max(0.0))
+}
+
 fn initial_cross(
     parent: &Style,
     child: &Style,
@@ -7946,6 +8069,10 @@ fn blocks_collapse_through(
             .min_height
             .resolve(cb_height)
             .is_some_and(|minimum| minimum > 0.0)
+        // A `stretch` minimum in a containing block of definite height is one too (Edge 158, WPT css-sizing
+        // `stretch/block-height-009`: an empty `min-height: stretch; margin-bottom: 50px` block in a 100 high one
+        // keeps its bottom margin below it).
+        || style.min_height == Length::Stretch && cb_height.is_some_and(|cb| cb > 0.0)
 }
 
 fn axis(exact: Option<f64>, limit: Option<f64>, extra: f64) -> MeasureAxis {
