@@ -529,6 +529,9 @@ struct LayoutEntry {
     present: u16,
     record: u32,
     next: u32,
+    /// The stamp of the fallback room (`Workspace::room_stamp`) an orthogonal box below took its inline size from,
+    /// which the key does not hold; 0 when none did.
+    room: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -714,6 +717,10 @@ pub(crate) struct Workspace {
     committed: CommittedEra,
     /// The era of the last layout committed (`Workspace::note_committed`).
     committed_era: Option<u64>,
+    /// The room orthogonal boxes fall back on (the initial containing block's size, as bits) and its stamp, new
+    /// each time the room changes: a cached layout that read another room is not taken up (`LayoutEntry::room`).
+    room: [u64; 2],
+    room_stamp: u32,
     /// Containers whose children the last pass walked for a content size (test instrumentation).
     #[cfg(test)]
     content_walks: usize,
@@ -992,6 +999,8 @@ impl Workspace {
             frame: frame::Frame::HORIZONTAL,
             uniform: !source.writing_modes(),
             viewport: (available.width, available.height),
+            icb: (available.width, available.height),
+            fallbacks: 0,
             basis: None,
             clamp: None,
             measuring: NONE,
@@ -1239,6 +1248,11 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     /// The available size the pass was given (physical): an orthogonal box's room where its containing block gives
     /// none.
     viewport: (Option<f64>, Option<f64>),
+    /// The layout root's content box less its scrollbars (physical), once it is being laid out: the initial
+    /// containing block, an orthogonal box's room where neither its containing block nor `viewport` gives one.
+    icb: (Option<f64>, Option<f64>),
+    /// How many layouts so far read the fallback room (an orthogonal box's, or a cached one's that did).
+    fallbacks: u32,
     /// The orthogonal box being laid out in its own frame and the size its own percentage margins and padding resolve
     /// against: its containing block's inline size, in the containing block's writing mode (`across`).
     basis: Option<(u32, Option<f64>)>,
@@ -1342,20 +1356,29 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.basis = Some((node, cb_width));
         }
         let turn = |pair: (Option<f64>, Option<f64>)| if swap { (pair.1, pair.0) } else { pair };
-        let (cb_width, cb_height) = turn((cb_width, cb_height));
+        let (mut cb_width, cb_height) = turn((cb_width, cb_height));
         let (forced_width, forced_height) = turn((forced_width, forced_height));
         let (mut limit_width, limit_height) = turn((limit_width, limit_height));
-        // An orthogonal box's auto inline size fits its content within its containing block's block size, else the
-        // viewport's (§7.3).
-        if swap && forced_width.is_none() {
-            let viewport = if inner.is_vertical() {
-                self.viewport.1
-            } else {
-                self.viewport.0
-            };
-            limit_width = limit_width.or(cb_width).or(viewport);
-        }
         self.frame = inner;
+        // An orthogonal box's available inline size is its containing block's block size, else a fallback, the
+        // initial containing block's (CSS Writing Modes 3 §7.3.1): its percentage inline sizes resolve against it
+        // and its auto inline size fits its content within it less its own margins. Chromium 158:
+        // `constraint_space_builder.h` (`AdjustInlineSizeIfNeeded`: the fallback is taken when the available inline
+        // size is indefinite, and is the percentage resolution size too), `length_utils.cc`
+        // (`ComputeInlineSizeForFragment`: fit-content within the available size less the margins).
+        let mut fallback = false;
+        if swap && cb_width.is_none() {
+            cb_width = self.fallback_room(node, inner);
+            fallback = cb_width.is_some();
+        }
+        if swap
+            && forced_width.is_none()
+            && limit_width.is_none()
+            && let Some(room) = cb_width
+        {
+            let margin = self.style(node).margin.resolve(self.edge_basis(node, cb_width));
+            limit_width = Some((room - margin.horizontal()).max(0.0));
+        }
         let result = self.compute(
             node,
             depth,
@@ -1370,6 +1393,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         );
         self.frame = outer;
         self.basis = saved;
+        if fallback {
+            self.fallbacks = self.fallbacks.wrapping_add(1);
+        }
         let record = self.ws.records[result? as usize];
         let (width, height) = if swap {
             (record.height, record.width)
@@ -1414,6 +1440,56 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             flags,
             ..record
         })
+    }
+
+    /// The available inline size of an orthogonal box whose containing block's block size is indefinite: the initial
+    /// containing block's size along that axis, within the fixed block size, maximum and minimum of the box's parent
+    /// (its content box). Chromium 158: `space_utils.cc` (`SetOrthogonalFallbackInlineSize`).
+    fn fallback_room(&self, node: u32, inner: frame::Frame) -> Option<f64> {
+        let vertical = inner.is_vertical();
+        let icb = if vertical { self.icb.1 } else { self.icb.0 }?;
+        let Some(parent) = self.source.parent(self.source_of(node)) else {
+            return Some(icb);
+        };
+        // The parent's block axis is the box's inline axis: the physical vertical one for a vertical box.
+        let style = self.source.style(parent);
+        let (size, maximum, minimum, border, start, end) = if vertical {
+            (
+                style.height,
+                style.max_height,
+                style.min_height,
+                style.border.vertical(),
+                style.padding.top,
+                style.padding.bottom,
+            )
+        } else {
+            (
+                style.width,
+                style.max_width,
+                style.min_width,
+                style.border.horizontal(),
+                style.padding.left,
+                style.padding.right,
+            )
+        };
+        let mut room = INFINITY;
+        if let Length::Points(size) = size {
+            room = size;
+        }
+        if let Length::Points(maximum) = maximum {
+            room = room.min(maximum);
+        }
+        if let Length::Points(minimum) = minimum {
+            room = room.max(minimum);
+        }
+        if style.box_sizing == BoxSizing::BorderBox {
+            // Percentage padding cannot be resolved here: the initial containing block's size alone.
+            let (Length::Points(start), Length::Points(end)) = (start, end) else {
+                return Some(icb);
+            };
+            room = (room - border - start - end).max(0.0);
+        }
+        Some(icb.min(room))
     }
 
     fn is_measured(&self, node: u32) -> bool {
@@ -1750,6 +1826,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// a scroll container's bottom margin edge (a replaced leaf's excepted); a block container's or a text leaf's
     /// last baseline; a flex container's or a table's first.
     fn inline_block_part(&self, child: u32, placed: &BoxRecord) -> Option<f64> {
+        // A child in another writing mode has no bottom margin edge to force as the baseline: only the baseline its
+        // record has in this frame, none for an orthogonal one (CSS Box Alignment 3 §9.1). Chromium 158:
+        // `block_layout_algorithm.cc` (`PropagateBaselineFromBlockChild`: the forced synthesis asks for
+        // `IsWritingModeEqual`).
+        if !self.uniform && self.frame_of(child).mode != self.frame.mode {
+            return self.ws.last_baseline(placed);
+        }
         let style = self.style(child);
         let measured = self.is_measured(child);
         let text = measured
@@ -1864,12 +1947,19 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         Ok(())
     }
 
-    fn lookup_layout(&self, node: u32, key: [u64; 7], present: u16) -> Option<u32> {
+    fn lookup_layout(&mut self, node: u32, key: [u64; 7], present: u16) -> Option<u32> {
         let mut entry = self.heads(node).layout;
         while entry != NONE {
             let candidate = &self.ws.layout_entries[entry as usize];
-            if candidate.present == present && candidate.key == key {
-                return Some(candidate.record);
+            if candidate.present == present
+                && candidate.key == key
+                && (candidate.room == 0 || candidate.room == self.ws.room_stamp)
+            {
+                let record = candidate.record;
+                if candidate.room != 0 {
+                    self.fallbacks = self.fallbacks.wrapping_add(1);
+                }
+                return Some(record);
             }
             entry = candidate.next;
         }
@@ -1948,6 +2038,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if !around && let Some(cached) = self.lookup_layout(node, bits, present) {
             return Ok(cached);
         }
+        let fallbacks = self.fallbacks;
         let record = self.compute_core(
             node,
             depth,
@@ -1974,11 +2065,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if index >= NONE as usize {
             return Err(allocation_failed());
         }
+        let room = if self.fallbacks == fallbacks {
+            0
+        } else {
+            self.ws.room_stamp
+        };
         self.ws.layout_entries.push(LayoutEntry {
             key: bits,
             present,
             record,
             next,
+            room,
         })?;
         self.heads_mut(node).layout = index as u32;
         Ok(record)
@@ -2410,6 +2507,25 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         };
         let record = loop {
             let (gutter_width, gutter_height) = gutters;
+            if node == self.root {
+                let inner = (
+                    width.map(|width| (width - extra_width - gutter_width).max(0.0)),
+                    height.map(|height| (height - extra_height - gutter_height).max(0.0)),
+                );
+                let inner = if self.frame.is_vertical() {
+                    (inner.1, inner.0)
+                } else {
+                    inner
+                };
+                // The size the pass was given comes first (a caller without a sized root).
+                self.icb = (self.viewport.0.or(inner.0), self.viewport.1.or(inner.1));
+                let bits = |size: Option<f64>| size.map_or(u64::MAX, f64::to_bits);
+                let room = [bits(self.icb.0), bits(self.icb.1)];
+                if self.ws.room != room || self.ws.room_stamp == 0 {
+                    self.ws.room = room;
+                    self.ws.room_stamp = self.ws.room_stamp.wrapping_add(1).max(1);
+                }
+            }
             let record = self.lay_out_box(
                 node,
                 depth,
@@ -3265,7 +3381,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.frame = inner;
             let result = if inner.is_vertical() != outer.is_vertical() {
                 self.basis = Some((node, cb_width));
-                self.intrinsic(node, depth, !row, minimum, cb_height, cb_width)
+                // Its available inline size is the one it is laid out with (`across`).
+                let room = cb_height.or_else(|| self.fallback_room(node, inner));
+                self.intrinsic(node, depth, !row, minimum, room, cb_width)
             } else {
                 self.intrinsic(node, depth, row, minimum, cb_width, cb_height)
             };
