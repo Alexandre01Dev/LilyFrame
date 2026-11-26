@@ -987,6 +987,7 @@ impl Workspace {
             break_info: fragment::BreakInfo::default(),
             // An empty vector allocates nothing: a pass with no fragmented box keeps its steady state.
             fragment_tokens: Vec::new(),
+            turned: [f64::NAN; 2],
         }
         .run(root, available);
         // A failed pass leaves the entries of rows it opened uncompleted: out, so that the list stays in order and
@@ -1250,6 +1251,9 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     break_info: fragment::BreakInfo,
     /// The break tokens of the pass, chained by index (`BreakToken::inner`); empty in this lot.
     fragment_tokens: Vec<fragment::BreakToken>,
+    /// The first and last baselines, in its own writing mode (from its border box's block start; NaN for none), of
+    /// the last box `across` turned into another one: a grid aligns such an item on them (`grid.rs`).
+    turned: [f64; 2],
 }
 
 impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
@@ -1363,6 +1367,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 ..record
             });
         }
+        self.turned = [
+            record.baseline,
+            self.ws.last_baseline(&record).unwrap_or(f64::NAN),
+        ];
         let mut flags = record.flags & !(THROUGH | VERTICAL_BAR | HORIZONTAL_BAR);
         if swap {
             if record.flags & VERTICAL_BAR != 0 {
@@ -2204,6 +2212,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 cb_height,
                 extra_height,
             ));
+        }
+        // A subgrid fills its area in its subgridded axes whatever its own sizes and limits (CSS Grid 2 §9: it is
+        // always stretched there; Chromium's `GridLayoutAlgorithm::CreateConstraintSpace` fixes those sizes).
+        if style.display == Display::Grid && (forced_width.is_some() || forced_height.is_some()) {
+            let subgridded = self.subgridded_axes(node);
+            if subgridded[0] && forced_width.is_some() {
+                width = forced_width.map(|value| value.max(extra_width));
+            }
+            if subgridded[1] && forced_height.is_some() {
+                height = forced_height.map(|value| value.max(extra_height));
+            }
         }
         // A content keyword as the minimum or maximum height (`min-content`, `max-content`, `fit-content`): the block
         // size the box's content gives it, as an automatic height would (CSS Sizing 3 §3.2, as Edge 158 resolves CSS

@@ -3505,6 +3505,9 @@ fn grid_item(
     item
 }
 
+mod grid_a;
+mod grid_e;
+
 fn rects_of(document: &UiDocument, ids: &[NodeId]) -> Vec<(f64, f64, f64, f64)> {
     let rects = document.snapshot().rects.to_vec();
     ids.iter()
@@ -6902,6 +6905,135 @@ fn writing_modes_lay_out_as_edge_does() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// A grid item whose writing mode is across its grid's (Chromium's `ContributionSizeForGridItem`): its block size is
+/// along the columns, so its column takes the block size it has at the inline size its rows give it, and its rows take
+/// its own min-content and max-content inline sizes. As Edge 158 sizes WPT css-grid
+/// `layout-algorithm/grid-relayout-orthogonal-items-same-result-001` (rows of one length), `grid-item-sizing-
+/// orthogonal-flows-001` (rows sized in the grid's height) and `grid-intrinsic-size-with-orthogonal-items` (an
+/// inline grid's own width).
+#[test]
+fn an_orthogonal_grid_item_sizes_its_column_from_its_rows() {
+    use crate::flex::{Position, WritingMode};
+    use crate::retained::grid_part;
+    let block = |width: Option<f64>, height: Option<f64>| {
+        let mut style = sized(0.0, 0.0);
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        style.layout.box_sizing = BoxSizing::ContentBox;
+        style.layout.shrink = 1.0;
+        style.layout.align_items = Align::Normal;
+        style.layout.width = width.map_or(Length::Auto, Length::Points);
+        style.layout.height = height.map_or(Length::Auto, Length::Points);
+        style
+    };
+    // A vertical item around `count` inline-blocks, each `across` wide and `along` high: a line of them is `across`
+    // wide, and they are `along` apart down it.
+    let lay_out = |grid: Style, text: &str, count: usize, (across, along): (f64, f64)| {
+        let (mut document, _) = document();
+        let mut item = block(None, None);
+        item.layout.writing_mode = WritingMode::VerticalLr;
+        let mut word = block(Some(across), Some(along));
+        word.layout.display = Display::FlowRoot;
+        let mut operations = vec![
+            insert(None, block(Some(1000.0), Some(600.0))),
+            insert(Some(0), grid),
+            insert(Some(1), item),
+        ];
+        for _ in 0..count {
+            operations.push(insert(Some(2), inline_level(word)));
+        }
+        let ids = apply(&mut document, &operations, text);
+        let rects = rects_of(&document, &ids);
+        (rects[1], rects[2])
+    };
+    let grid = |text: &mut String, width: Option<f64>, height: Option<f64>, columns: &str, rows: &str| {
+        let mut grid = block(width, height);
+        grid.layout.display = Display::Grid;
+        grid.layout.justify_content = flex::JustifyContent::FlexStart;
+        grid.grid = grid_text(
+            text,
+            &[
+                (grid_part::TEMPLATE_COLUMNS, columns),
+                (grid_part::TEMPLATE_ROWS, rows),
+            ],
+        );
+        grid
+    };
+    // Rows of one length: two 30 high words do not fit down a 50 high row, so two lines of 25 make the column 50.
+    let mut text = String::new();
+    let fixed = grid(&mut text, Some(300.0), None, "auto", "50px");
+    assert_eq!(
+        lay_out(fixed, &text, 2, (25.0, 30.0)).1,
+        (0.0, 0.0, 50.0, 50.0)
+    );
+    // A row between the item's min-content (30) and max-content (90) inline sizes takes the grid's 80, where the
+    // three words make two lines: the column is sized again once the row is.
+    let mut text = String::new();
+    let sizes = "minmax(min-content, max-content)";
+    let mut high = grid(&mut text, Some(300.0), Some(80.0), sizes, sizes);
+    high.layout.align_items = Align::FlexStart;
+    assert_eq!(
+        lay_out(high, &text, 3, (10.0, 30.0)).1,
+        (0.0, 0.0, 20.0, 80.0)
+    );
+    // An inline grid's own width: its rows are sized in its height (60) before its column is, two lines again.
+    let mut text = String::new();
+    let inline = inline_level(grid(&mut text, None, Some(60.0), "", ""));
+    let (grid, item) = lay_out(inline, &text, 3, (10.0, 30.0));
+    assert_eq!((grid.2, grid.3), (20.0, 60.0));
+    assert_eq!((item.2, item.3), (20.0, 60.0));
+}
+
+/// A replaced grid item keeps its natural size under `normal` in both axes, and fills its area in an axis with an
+/// explicit `stretch` (CSS Grid 2 §6.2; Chromium's `AxisEdgeFromItemPosition` in `grid_item.cc`: `normal` is
+/// fit-content for a replaced item). As Edge 158 lays out WPT css-grid
+/// `alignment/grid-item-no-aspect-ratio-stretch-1`: an `<svg>` in a 350 by 250 area is 300 by 150, 300 by 250 with
+/// `align-self: stretch`, 350 by 150 with `justify-self: stretch`.
+#[test]
+fn a_replaced_grid_item_is_stretched_by_stretch_only() {
+    use crate::flex::{Justify, JustifyAlign, Position};
+    use crate::retained::grid_part;
+    // Replaced content the host measures 15 wide and 13 tall.
+    let lay_out = |align: Align, justify: Justify| {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let mut grid = sized(350.0, 250.0);
+        grid.layout.display = Display::Grid;
+        grid.layout.align_items = Align::Normal;
+        grid.layout.justify_content = flex::JustifyContent::Stretch;
+        grid.grid = grid_text(
+            &mut text,
+            &[
+                (grid_part::TEMPLATE_COLUMNS, "100%"),
+                (grid_part::TEMPLATE_ROWS, "100%"),
+            ],
+        );
+        let mut image = Style {
+            content: Some(7),
+            ..Style::default()
+        };
+        image.layout.display = Display::Block;
+        image.layout.position = Position::Static;
+        image.layout.replaced = true;
+        image.layout.align_self = align;
+        image.layout.justify_self = JustifyAlign {
+            value: justify,
+            safe: false,
+        };
+        let ids = apply(
+            &mut document,
+            &[insert(None, grid), insert(Some(0), image)],
+            &text,
+        );
+        let rect = rects_of(&document, &ids)[1];
+        (rect.2, rect.3)
+    };
+    assert_eq!(lay_out(Align::Auto, Justify::Auto), (15.0, 13.0));
+    assert_eq!(lay_out(Align::Stretch, Justify::Auto), (15.0, 250.0));
+    assert_eq!(lay_out(Align::Auto, Justify::Stretch), (350.0, 13.0));
+    assert_eq!(lay_out(Align::Stretch, Justify::Stretch), (350.0, 250.0));
+}
+
 /// What an emulated DOM reads of the layout (document ABI 26): a box where it is drawn in a scrolled container, its
 /// offset parent and offsets as laid out, its client and scroll sizes, used auto margins, and nothing for a node
 /// without a box.
@@ -9262,6 +9394,195 @@ fn a_subgrid_ratio_item_follows_only_fixed_rows() {
             (0.0, 0.0, 10.0, 100.0)
         ]
     );
+}
+
+/// A grid item whose lines run down its grid's rows (`writing-mode: vertical-lr` in a horizontal grid) is as wide as
+/// the lines its rows' height breaks its content into, so the columns are sized again once the rows are (CSS Grid 2
+/// §12.1; Edge 158, WPT css-grid `subgrid/standalone-axis-size-010` and
+/// `grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/column-subgrid-with-row-standalone-axis-size-001`,
+/// `-006`): four 25 × 25 inline boxes in a 25 high row make four lines, a column 100 wide. It gives its rows its
+/// min-content and max-content inline sizes: `repeat(4, 1fr)` rows in 100 are 25 each, not as high as its one line.
+/// The same for a column subgrid's item in rows of that subgrid's own.
+#[test]
+fn an_orthogonal_grid_item_s_column_follows_its_rows() {
+    use crate::flex::{GridLine, WritingMode};
+    use crate::retained::grid_part;
+    let auto = (GridLine::Auto, GridLine::Auto);
+    for (rows, height, nested) in [
+        ("25px", None, false),
+        ("repeat(4, 1fr)", Some(100.0), false),
+        ("25px", None, true),
+        ("repeat(4, 1fr)", Some(100.0), true),
+    ] {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let own: &[(usize, &str)] = &[(grid_part::TEMPLATE_ROWS, rows)];
+        let outer: &[(usize, &str)] = &[];
+        let mut grid = grid_container(&mut text, 0.0, (0.0, 0.0), if nested { outer } else { own });
+        grid.layout.width = Length::MinContent;
+        let inner: &[(usize, &str)] =
+            &[(grid_part::TEMPLATE_COLUMNS, "subgrid"), (grid_part::TEMPLATE_ROWS, rows)];
+        let mut subgrid = grid_container(&mut text, 0.0, (0.0, 0.0), inner);
+        subgrid.layout.width = Length::Auto;
+        subgrid.layout.align_self = Align::Auto;
+        if let Some(height) = height {
+            let sized = if nested { &mut subgrid } else { &mut grid };
+            sized.layout.height = Length::Points(height);
+        }
+        let mut item = grid_item(0.0, auto, auto);
+        item.layout.display = Display::Block;
+        item.layout.height = Length::Auto;
+        item.layout.writing_mode = WritingMode::VerticalLr;
+        let mut glyph = sized(25.0, 25.0);
+        glyph.layout.display = Display::FlowRoot;
+        glyph.layout.inline = true;
+        glyph.layout.writing_mode = WritingMode::VerticalLr;
+        let mut operations = vec![insert(None, root), insert(Some(0), grid)];
+        let parent = if nested {
+            operations.push(insert(Some(1), subgrid));
+            2
+        } else {
+            1
+        };
+        operations.push(insert(Some(parent), item));
+        for _ in 0..4 {
+            operations.push(insert(Some(parent + 1), glyph));
+        }
+        let ids = apply(&mut document, &operations, &text);
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[1].2, rects[1].3), (100.0, height.unwrap_or(25.0)), "{rows} {nested}");
+        assert_eq!(rects[parent + 1], (0.0, 0.0, 100.0, 25.0), "{rows} {nested}");
+    }
+}
+
+/// An empty subgrid's padding in a subgrid whose gap is narrower than its parent's: half the difference comes off it
+/// (CSS Grid 2 §9; Edge 158, WPT css-grid
+/// `grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/row-subgrid-extra-margin-009`). Rows `auto auto`
+/// 20 apart, a row subgrid across both with 10 of top padding and a gap of 15, in its first row an empty row subgrid
+/// with 13 of padding: the first row is 13 + 10 - 2.5 = 20.5 high, the grid 40.5.
+#[test]
+fn a_nested_empty_subgrid_s_edges_take_the_gutter_difference() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let mut grid = grid_container(&mut text, 100.0, (0.0, 20.0), &[(grid_part::TEMPLATE_ROWS, "auto auto")]);
+    grid.layout.align_content = flex::AlignContent::FlexStart;
+    let mut inner = grid_container(&mut text, 0.0, (0.0, 15.0), &[(grid_part::TEMPLATE_ROWS, "subgrid")]);
+    inner.layout.width = Length::Auto;
+    inner.layout.align_self = Align::Auto;
+    inner.layout.box_sizing = BoxSizing::ContentBox;
+    inner.layout.padding.top = Length::Points(10.0);
+    (inner.layout.grid.row_start, inner.layout.grid.row_end) =
+        (GridLine::Auto, GridLine::Span { count: 2, named: false });
+    let mut leaf = grid_container(&mut text, 0.0, (0.0, 0.0), &[(grid_part::TEMPLATE_ROWS, "subgrid")]);
+    leaf.layout.width = Length::Auto;
+    leaf.layout.align_self = Align::Auto;
+    leaf.layout.row_gap = Length::Auto;
+    leaf.layout.box_sizing = BoxSizing::ContentBox;
+    leaf.layout.padding.top = Length::Points(11.0);
+    leaf.layout.padding.bottom = Length::Points(2.0);
+    let ids = apply(
+        &mut document,
+        &[insert(None, grid), insert(Some(0), inner), insert(Some(1), leaf)],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!(rects[0].3, 40.5);
+    assert_eq!((rects[2].1, rects[2].3), (10.0, 13.0));
+}
+
+/// A subgrid's items on lines past its last row are placed where those lines put them, then clamped into it (Chromium's
+/// `GridPlacement::RunAutoPlacementAlgorithm`; Edge 158, WPT css-grid `subgrid/parent-repeat-auto-fit-002`): two items
+/// on rows 5 and 6 of a subgrid of two rows both end in its last row's first column, one over the other; two on row 5
+/// sit side by side.
+#[test]
+fn a_subgrid_s_items_are_clamped_after_they_are_placed() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let line = |number| GridLine::Line { number, named: false };
+    let span = GridLine::Span { count: 2, named: false };
+    for (second, x) in [(6, 0.0), (5, 20.0)] {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let grid = grid_container(
+            &mut text,
+            40.0,
+            (0.0, 0.0),
+            &[(grid_part::TEMPLATE_COLUMNS, "20px 20px"), (grid_part::TEMPLATE_ROWS, "10px 10px")],
+        );
+        let mut subgrid = grid_container(
+            &mut text,
+            0.0,
+            (0.0, 0.0),
+            &[(grid_part::TEMPLATE_COLUMNS, "subgrid"), (grid_part::TEMPLATE_ROWS, "subgrid")],
+        );
+        subgrid.layout.width = Length::Auto;
+        subgrid.layout.align_self = Align::Auto;
+        (subgrid.layout.grid.column_start, subgrid.layout.grid.column_end) = (line(1), span);
+        (subgrid.layout.grid.row_start, subgrid.layout.grid.row_end) = (line(1), span);
+        let item = |row| {
+            let mut item = grid_item(0.0, (GridLine::Auto, GridLine::Auto), (line(row), GridLine::Auto));
+            item.layout.height = Length::Auto;
+            item
+        };
+        let ids = apply(
+            &mut document,
+            &[insert(None, grid), insert(Some(0), subgrid), insert(Some(1), item(5)), insert(Some(1), item(second))],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        assert_eq!(rects[2], (0.0, 10.0, 20.0, 10.0), "{second}");
+        assert_eq!(rects[3], (x, 10.0, 20.0, 10.0), "{second}");
+    }
+}
+
+/// A subgrid fills its area in its subgridded axis whatever its own size and limits there (CSS Grid 2 §9: it is always
+/// stretched; Edge 158, WPT css-grid `subgrid/subgrid-stretch`): in a 100 px row or column, a subgrid with a size of
+/// 50 or 150, a maximum of 50 or a minimum of 150 is 100.
+#[test]
+fn a_subgrid_fills_its_area_whatever_its_limits() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let auto = (GridLine::Auto, GridLine::Auto);
+    for rows in [true, false] {
+        for case in 0..4 {
+            let (mut document, _) = document();
+            let mut text = String::new();
+            let mut grid = grid_container(
+                &mut text,
+                100.0,
+                (0.0, 0.0),
+                &[(grid_part::TEMPLATE_COLUMNS, "100px"), (grid_part::TEMPLATE_ROWS, "100px")],
+            );
+            grid.layout.align_items = Align::FlexStart;
+            let part = if rows { grid_part::TEMPLATE_ROWS } else { grid_part::TEMPLATE_COLUMNS };
+            let mut subgrid = grid_container(&mut text, 0.0, (0.0, 0.0), &[(part, "subgrid")]);
+            subgrid.layout.width = Length::Auto;
+            subgrid.layout.align_self = Align::Auto;
+            let (size, minimum, maximum) = if rows {
+                (&mut subgrid.layout.height, &mut subgrid.layout.min_height, &mut subgrid.layout.max_height)
+            } else {
+                (&mut subgrid.layout.width, &mut subgrid.layout.min_width, &mut subgrid.layout.max_width)
+            };
+            match case {
+                0 => *size = Length::Points(50.0),
+                1 => *size = Length::Points(150.0),
+                2 => *maximum = Length::Points(50.0),
+                _ => *minimum = Length::Points(150.0),
+            }
+            let ids = apply(
+                &mut document,
+                &[insert(None, grid), insert(Some(0), subgrid), insert(Some(1), grid_item(10.0, auto, auto))],
+                &text,
+            );
+            let rect = rects_of(&document, &ids)[1];
+            let filled = if rows { rect.3 } else { rect.2 };
+            assert_eq!(filled, 100.0, "rows {rows}, case {case}");
+        }
+    }
 }
 
 /// A block-level replaced box (measured content) with an automatic width takes its natural width, not its line
@@ -14996,4 +15317,105 @@ fn a_long_text_leaf_is_within_the_command_budget() {
     let lines = list.commands.iter().filter(|command| matches!(command, PaintCommand::Text { .. })).count();
     assert!(!counts.over_budget && lines == 6_000, "{counts:?}, {lines} lines");
     assert!(counts.commands > 2 * 32 + 4096);
+}
+
+/// Baseline sharing groups in a grid (CSS Box Alignment 3 §9.3, as Chromium's `GridItemData` and
+/// `GetTrackBaseline`): a `last baseline` item is in the group at its last row's end. In rows `50px 50px`, a 20 high
+/// item spanning both and a 30 high one in the second with a bottom margin of 5 share that row's last baseline, 5
+/// above its end: the first at 75, the second at 65 (grouped by its first row, the first stood alone at 80).
+#[test]
+fn last_baseline_grid_items_share_their_last_row_s_baseline() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let grid = grid_container(
+        &mut text,
+        100.0,
+        (0.0, 0.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "50px 50px"), (grid_part::TEMPLATE_ROWS, "50px 50px")],
+    );
+    let line = |number: i32| GridLine::Line { number, named: false };
+    let mut spanning = grid_item(20.0, (line(1), GridLine::Auto), (line(1), line(3)));
+    spanning.layout.align_self = Align::LastBaseline;
+    let mut second = grid_item(30.0, (line(2), GridLine::Auto), (line(2), GridLine::Auto));
+    second.layout.align_self = Align::LastBaseline;
+    second.layout.margin.bottom = Length::Points(5.0);
+    let ids = apply(
+        &mut document,
+        &[insert(None, grid), insert(Some(0), spanning), insert(Some(0), second)],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[1].1, rects[2].1), (75.0, 65.0));
+}
+
+/// An item whose baseline is synthesized and whose height is a percentage of an intrinsic row depends on the row
+/// its baseline would size: it takes no part in baseline alignment and goes to its group's edge (CSS Grid 2 §10.6;
+/// Chromium's `GridItemData::SetAlignmentFallback`). Beside a 20 high item with a top margin of 10 in an `auto`
+/// row, an item `height: 50%` stays at the row's start, 15 high in the 30 high row.
+#[test]
+fn a_grid_item_sized_by_its_intrinsic_row_shares_no_baseline() {
+    use crate::flex::GridLine;
+    use crate::retained::grid_part;
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let mut grid = grid_container(
+        &mut text,
+        100.0,
+        (0.0, 0.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "50px 50px")],
+    );
+    grid.layout.align_items = Align::Baseline;
+    let auto = (GridLine::Auto, GridLine::Auto);
+    let mut fixed = grid_item(20.0, auto, auto);
+    fixed.layout.margin.top = Length::Points(10.0);
+    let mut percent = grid_item(0.0, auto, auto);
+    percent.layout.height = Length::Percent(50.0);
+    let ids = apply(
+        &mut document,
+        &[insert(None, grid), insert(Some(0), fixed), insert(Some(0), percent)],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[1].1, rects[1].3), (10.0, 20.0));
+    assert_eq!((rects[2].1, rects[2].3), (0.0, 15.0));
+}
+
+/// `justify-items: baseline` in a right-to-left grid (Chromium's `DetermineBaselineWritingMode` and
+/// `DetermineBaselineGroup`): a box parallel to its grid has its baseline synthesized in `vertical-rl`, at its left
+/// edge, measured from its right margin edge, and the group is at the column's start, on the right. In a 100 wide
+/// column at the right of a 200 wide grid, a 20 wide item with a right margin of 3 and a 30 wide one share their
+/// left edges 30 from the column's start: both at 170.
+#[test]
+fn baseline_justified_items_of_a_right_to_left_grid_share_their_left_edges() {
+    use crate::flex::{Direction, GridLine, Justify, JustifyAlign};
+    use crate::retained::grid_part;
+    let (mut document, _) = document();
+    let mut text = String::new();
+    let mut grid = grid_container(
+        &mut text,
+        200.0,
+        (0.0, 0.0),
+        &[(grid_part::TEMPLATE_COLUMNS, "100px")],
+    );
+    grid.layout.text_direction = Direction::Rtl;
+    grid.layout.justify_content = flex::JustifyContent::FlexStart;
+    grid.layout.justify_items = JustifyAlign {
+        value: Justify::Baseline,
+        safe: false,
+    };
+    let auto = (GridLine::Auto, GridLine::Auto);
+    let mut narrow = grid_item(10.0, auto, auto);
+    narrow.layout.width = Length::Points(20.0);
+    narrow.layout.margin.right = Length::Points(3.0);
+    let mut wide = grid_item(10.0, auto, auto);
+    wide.layout.width = Length::Points(30.0);
+    let ids = apply(
+        &mut document,
+        &[insert(None, grid), insert(Some(0), narrow), insert(Some(0), wide)],
+        &text,
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[1].0, rects[2].0), (170.0, 170.0));
 }
