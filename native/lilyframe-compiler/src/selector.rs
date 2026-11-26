@@ -248,9 +248,10 @@ pub fn parse(text: &str, forgiving: bool) -> Result<SelectorList, ParseError> {
 /// Whether `selector` matches `element`; the reason when it cannot tell goes to `unknown`.
 /// What a selector requires of its subject's ancestors: the types, ids and classes of its compounds reached from the
 /// subject through descendant and child combinators only (left of a sibling combinator they are a sibling's ancestors:
-/// not collected). Kinds: 0 a type, 1 an id, 2 a class.
+/// not collected). Kinds: 0 a type, 1 an id, 2 a class. Each once (`div div … div` of 300 compounds asked for `div` 299
+/// times of every element it was tried on).
 pub fn ancestor_keys(selector: &Complex) -> Box<[(u8, Name)]> {
-    let mut keys = Vec::new();
+    let mut keys: Vec<(u8, Name)> = Vec::new();
     for i in (0..selector.compounds.len().saturating_sub(1)).rev() {
         // A compound joined by a descendant or child combinator is an ancestor of the subject, however many sibling
         // combinators come after it (A > B ~ C: A is C's parent too); one joined by a sibling combinator is not.
@@ -258,11 +259,14 @@ pub fn ancestor_keys(selector: &Complex) -> Box<[(u8, Name)]> {
             continue;
         }
         for part in selector.compounds[i].parts.iter() {
-            match part {
-                Simple::Type(n) if &**n != "*" => keys.push((0, n.clone())),
-                Simple::Id(n) => keys.push((1, n.clone())),
-                Simple::Class(n) => keys.push((2, n.clone())),
-                _ => {}
+            let key = match part {
+                Simple::Type(n) if &**n != "*" => (0, n.clone()),
+                Simple::Id(n) => (1, n.clone()),
+                Simple::Class(n) => (2, n.clone()),
+                _ => continue,
+            };
+            if !keys.contains(&key) {
+                keys.push(key);
             }
         }
     }
@@ -308,33 +312,146 @@ impl std::hash::Hasher for Fnv {
     }
 }
 
-pub fn matches(dom: &Dom, selector: &Complex, element: ElementId, unknown: &mut Option<String>) -> Match {
-    match_from(dom, selector, selector.compounds.len() - 1, element, unknown)
+/// How matching a selector from one of its compounds went, as Blink's `SelectorChecker::MatchStatus`
+/// (selector_checker.cc @158.0.8127.100; read, not copied): a failure says how far the elements it stands for may go.
+/// `FailsLocally`: another candidate may match; `FailsAllSiblings`: no earlier sibling of this element can;
+/// `FailsCompletely`: no ancestor either. Unknown compounds count as failing, `maybe` keeping whether a path through
+/// them could match: the pruning holds for those paths too (what a later candidate would try, the failure already tried).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Status {
+    Matches,
+    FailsLocally,
+    FailsAllSiblings,
+    FailsCompletely,
 }
 
-fn match_from(dom: &Dom, selector: &Complex, index: usize, element: ElementId, unknown: &mut Option<String>) -> Match {
-    let here = match_compound(dom, &selector.compounds[index], element, unknown);
-    if here == Match::No || index == 0 {
-        return here;
-    }
-    let candidates: Vec<ElementId> = match selector.combinators[index - 1] {
-        b' ' => ancestors(dom, element),
-        b'>' => parent_element(dom, element).into_iter().collect(),
-        b'+' => dom.previous_elements(element).into_iter().take(1).collect(),
-        _ => dom.previous_elements(element),
-    };
-    let mut rest = Match::No;
-    for candidate in candidates {
-        let m = match_from(dom, selector, index - 1, candidate, unknown);
-        if m == Match::Yes {
-            rest = Match::Yes;
-            break;
+/// One compound being matched, waiting for what its combinator's candidates give (`matches`).
+struct Walk {
+    /// The compound's index in the selector.
+    index: usize,
+    /// How the compound matched its element (Yes or Unknown).
+    here: Match,
+    /// The combinator before it.
+    combinator: u8,
+    /// The candidate being tried: an ancestor, or a sibling by its index in its parent's children.
+    at: ElementId,
+    sibling: usize,
+    /// Whether a candidate tried so far might match (an unknown compound on its path).
+    maybe: bool,
+}
+
+/// The element sibling before `children[from]` (text skipped), with its index.
+fn previous_element_at(dom: &Dom, children: &[ElementId], from: usize) -> Option<(ElementId, usize)> {
+    (0..from).rev().map(|i| (children[i], i)).find(|&(c, _)| !dom[c].is_text())
+}
+
+/// Whether `selector` matches `element`: its compounds from the last, each combinator's candidates tried in turn, as
+/// Blink's `SelectorChecker::MatchSelector` with its statuses (a failure that no later candidate can undo stops the
+/// candidates of every combinator it reaches), from a stack rather than one call per compound (the audit of
+/// 2026-11-25, P-1 and P-2: `i + i + … + i` overflowed a 1 MiB stack, `i ~ … ~ i` and `div div … div` took minutes).
+/// The same answer as before, Yes, Unknown or No; the C# `CssSelector.Matches`. Each compound matched is a step of the
+/// pass's budget (`MAX_MATCH_STEPS`), in the lists of `:is()`, `:not()`, `:has()` too: Unknown past it.
+pub fn matches(dom: &Dom, selector: &Complex, element: ElementId, unknown: &mut Option<String>) -> Match {
+    in_pass(|| match_steps(dom, selector, element, unknown))
+}
+
+fn match_steps(dom: &Dom, selector: &Complex, element: ElementId, unknown: &mut Option<String>) -> Match {
+    // Whether the selector is matched as its rule's subject (the rule's own, or a list's in its subject compound): its
+    // last compound then is, the others are not.
+    let subject = IN_SUBJECT.with(Cell::get);
+    let mut walks: Vec<Walk> = Vec::new();
+    // The compound to match next, its element, and that element's index among its siblings when known.
+    let mut enter = Some((selector.compounds.len() - 1, element, None::<usize>));
+    loop {
+        // Match a compound on its element, then try its combinator's first candidate.
+        let (mut status, mut maybe) = (Status::FailsLocally, false);
+        if let Some((index, element, known)) = enter.take() {
+            if !spend(1, unknown) {
+                return Match::Unknown;
+            }
+            IN_SUBJECT.with(|s| s.set(subject && index + 1 == selector.compounds.len()));
+            let here = match_compound(dom, &selector.compounds[index], element, unknown);
+            IN_SUBJECT.with(|s| s.set(subject));
+            if here == Match::No {
+                (status, maybe) = (Status::FailsLocally, false);
+            } else if index == 0 {
+                (status, maybe) = if here == Match::Yes { (Status::Matches, false) } else { (Status::FailsLocally, true) };
+            } else {
+                let combinator = selector.combinators[index - 1];
+                let first = if matches!(combinator, b' ' | b'>') {
+                    parent_element(dom, element).map(|p| (p, 0))
+                } else if let Some(p) = dom[element].parent {
+                    let children = &dom[p].children;
+                    // Its place, found once (a step for each sibling looked at) and carried along the walk after.
+                    let at = match known {
+                        Some(at) => at,
+                        None => match place(dom, element, unknown) {
+                            Some(place) => place.map_or(0, |p| p.index),
+                            None => return Match::Unknown,
+                        },
+                    };
+                    previous_element_at(dom, children, at)
+                } else {
+                    None
+                };
+                match first {
+                    Some((at, sibling)) => {
+                        walks.push(Walk { index, here, combinator, at, sibling, maybe: false });
+                        let known = (!matches!(combinator, b' ' | b'>')).then_some(sibling);
+                        enter = Some((index - 1, at, known));
+                        continue;
+                    }
+                    None => {
+                        status = if matches!(combinator, b' ' | b'>') { Status::FailsCompletely } else { Status::FailsAllSiblings };
+                    }
+                }
+                // No candidate: the failure is this compound's result, whatever its own match.
+            }
         }
-        if m == Match::Unknown {
-            rest = Match::Unknown;
+        // Give the result to the compounds waiting for it, the latest first.
+        loop {
+            let Some(walk) = walks.last_mut() else {
+                return match (status, maybe) {
+                    (Status::Matches, _) => Match::Yes,
+                    (_, true) => Match::Unknown,
+                    _ => Match::No,
+                };
+            };
+            walk.maybe |= maybe;
+            let decided = match walk.combinator {
+                // An ancestor: the next one unless it matched or no ancestor can.
+                b' ' => matches!(status, Status::Matches | Status::FailsCompletely),
+                // A sibling: the previous one unless it matched or no sibling can.
+                b'~' => matches!(status, Status::Matches | Status::FailsAllSiblings | Status::FailsCompletely),
+                // The parent or the sibling just before: the one candidate.
+                _ => true,
+            };
+            if !decided {
+                let next = if walk.combinator == b' ' {
+                    parent_element(dom, walk.at).map(|p| (p, 0))
+                } else {
+                    let children = &dom[dom[walk.at].parent.unwrap()].children;
+                    previous_element_at(dom, children, walk.sibling)
+                };
+                if let Some((at, sibling)) = next {
+                    (walk.at, walk.sibling) = (at, sibling);
+                    let known = (walk.combinator == b'~').then_some(sibling);
+                    enter = Some((walk.index - 1, at, known));
+                    break;
+                }
+                status = if walk.combinator == b' ' { Status::FailsCompletely } else { Status::FailsAllSiblings };
+            }
+            // The candidates' result through this compound's own match.
+            let walk = walks.pop().unwrap();
+            (status, maybe) = match status {
+                Status::Matches if walk.here == Match::Yes => (Status::Matches, false),
+                // Matched beyond an unknown compound: might match; another candidate may still.
+                Status::Matches => (Status::FailsLocally, true),
+                // Failed: might still match if a candidate tried might have.
+                failed => (failed, walk.maybe),
+            };
         }
     }
-    and(here, rest)
 }
 
 fn and(a: Match, b: Match) -> Match {
@@ -367,16 +484,6 @@ pub fn parent_element(dom: &Dom, element: ElementId) -> Option<ElementId> {
     dom[element].parent.filter(|&p| dom[p].tag != "#document")
 }
 
-fn ancestors(dom: &Dom, element: ElementId) -> Vec<ElementId> {
-    let mut out = Vec::new();
-    let mut p = parent_element(dom, element);
-    while let Some(x) = p {
-        out.push(x);
-        p = parent_element(dom, x);
-    }
-    out
-}
-
 fn match_compound(dom: &Dom, compound: &Compound, element: ElementId, unknown: &mut Option<String>) -> Match {
     let mut result = Match::Yes;
     for part in &compound.parts {
@@ -389,9 +496,13 @@ fn match_compound(dom: &Dom, compound: &Compound, element: ElementId, unknown: &
 }
 
 pub fn match_list(dom: &Dom, list: &SelectorList, element: ElementId, unknown: &mut Option<String>) -> Match {
+    in_pass(|| match_list_steps(dom, list, element, unknown))
+}
+
+fn match_list_steps(dom: &Dom, list: &SelectorList, element: ElementId, unknown: &mut Option<String>) -> Match {
     let mut result = Match::No;
     for selector in &list.selectors {
-        let m = matches(dom, selector, element, unknown);
+        let m = match_steps(dom, selector, element, unknown);
         if m == Match::Yes {
             return m;
         }
@@ -463,6 +574,444 @@ fn match_attribute(dom: &Dom, element: ElementId, name: &str, op: Option<&str>, 
 /// The pseudo-classes the pointer and the focus change.
 pub fn is_state(name: &str) -> bool {
     matches!(name, "hover" | "active" | "focus" | "focus-visible" | "focus-within")
+}
+
+/// The pseudo-class a relative selector of `:has()` starts with, matching only the element `:has()` is on (`HAS_ANCHOR`);
+/// no author's selector can name it.
+const HAS_ANCHOR_NAME: &str = "-lily-has-anchor";
+
+/// The work one compilation, or one restyling pass, may give the selectors' matching, in steps:
+/// - each rule tried on an element, and each name its ancestor filter asks for (`Cascade::cascade`);
+/// - each compound matched, in the lists of `:is()`, `:not()`, `:where()`, `:nth-child(… of S)` and `:has()` too;
+/// - each node `:has()` walks, each sibling `:nth-child(… of S)` walks, each child `:empty` looks at (text too);
+/// - each child of a parent the first time the place of one of them is asked in the pass (`place`).
+///
+/// The audit of 2026-11-25: only `:has()`'s work was counted (N-3: 10,000 rules of 300 compounds took 83.6 s, `x ~ i` on
+/// 100,000 siblings over 100 s), and of it not the lists inside it (N-2: `body:has(:is(:is(… .none *) *))` on 100 nested
+/// divs, 37.6 s). Past it the page is refused (N-4, `MatchPass::refused`): nothing drawn, the reason instead; those
+/// pages are refused after 0.6 to 1.5 s of matching. Measured with `LILYFRAME_MATCH_STATS` on 2026-11-26: VsCompiled's
+/// largest pass, its start and a minute of use, 1,362,324 steps (a fifteenth of this); the largest of the corpus's 180
+/// sites, 4,898,418 (big-wikipedia-earth's compilation: a quarter). The C# `CssSelectors.MaxMatchSteps`.
+pub const MAX_MATCH_STEPS: u64 = 20_000_000;
+
+/// The steps a page's passes may take in one second, all together: a script changing a class at each frame does not buy
+/// a new budget each time. VsCompiled's busiest second: 4,045,708 steps (a twelfth of this). The C#
+/// `CssSelectors.MaxMatchStepsPerSecond`.
+pub const MAX_MATCH_STEPS_PER_SECOND: u64 = 50_000_000;
+
+/// The steps a page's passes may take in one minute, all together: a page that stays just under the two caps above,
+/// pass after pass, does not keep a core busy for as long as it is open. VsCompiled's start and first minute of use:
+/// 79,701,453 steps (a tenth of this). The C# `CssSelectors.MaxMatchStepsPerMinute`.
+pub const MAX_MATCH_STEPS_PER_MINUTE: u64 = 800_000_000;
+
+/// The steps a bundle's state sections may take in all (`MatchWindow::together`): its passes are the compiler's own, one
+/// for each state and each width, as many a second as the machine runs, so they are counted together and not by the
+/// second (the corpus's busiest second there: 11,443,735 steps, tw2-nordic-store, and a faster machine does more).
+/// About ten seconds of matching at the worst (20 million steps took 0.65 to 2.1 s on the audit's hostile pages). Two
+/// sites of the corpus take more, big-mdn-grid 815,807,366 steps (28,558 passes) and big-bootstrap-docs-navbar
+/// 628,200,710; the others at most 113,220,043 (pico-html). Only an offline tool's explicit option gives more
+/// (`states::state_sections_offline`, `compile_site --state-budget`): never a host, the C ABI, the page or a file of
+/// its site (the audit's decision of 2026-11-26). The C# `CssSelectors.MaxMatchStepsABundle`.
+pub const MAX_MATCH_STEPS_A_BUNDLE: u64 = 250_000_000;
+
+/// Why a page whose state sections went past their budget has none (the C# `CssSelectors.PastBundleBudget`).
+pub fn past_bundle_budget(budget: u64) -> String {
+    format!("the selectors' matching past a bundle's budget for its state sections ({budget} steps; an offline tool raises it with --state-budget)")
+}
+
+/// Why a page whose matching went past its budget is refused (the C# `CssSelectors.PastBudget`).
+pub fn past_budget() -> String {
+    format!("the selectors' matching past its budget ({MAX_MATCH_STEPS} steps a pass, {MAX_MATCH_STEPS_PER_SECOND} a second, {MAX_MATCH_STEPS_PER_MINUTE} a minute)")
+}
+
+/// A page's matching over its passes, its compilations (the host compiling it again after its scripts changed it) and
+/// its restyles alike: the second and the minute it counts from, the steps its passes took in each, and why it is
+/// refused once one went past its budget. Shared by a page's compilations through `CompileOptions::match_window` (the C# `MatchWindow`).
+#[derive(Clone, Debug, Default)]
+pub struct MatchWindow {
+    pub since: Option<std::time::Instant>,
+    pub used: u64,
+    pub minute_since: Option<std::time::Instant>,
+    pub minute_used: u64,
+    pub refused: Option<String>,
+    /// Its passes counted together from here, whenever they come, not by the second nor the minute: the steps they may
+    /// take in all (`MAX_MATCH_STEPS_A_BUNDLE`, or what an offline tool was told).
+    pub together: Option<u64>,
+}
+
+/// A page's `MatchWindow`, held by its compilation and by the host that compiles it again.
+pub type PageWindow = std::rc::Rc<RefCell<MatchWindow>>;
+
+/// The matching of the pass being run on this thread.
+#[derive(Clone, Copy)]
+struct PassState {
+    active: bool,
+    steps: u64,
+    limit: u64,
+    exhausted: bool,
+}
+
+const NO_PASS: PassState = PassState { active: false, steps: 0, limit: MAX_MATCH_STEPS, exhausted: false };
+
+/// What `:has()` was asked of an element in a pass (`MatchPass::take_has_asked`): of what is under it (`HAS_BELOW`, a
+/// relative selector starting with a descendant or child combinator), of its later siblings and what is under them
+/// (`HAS_AFTER`), and from another compound than its rule's subject (`HAS_WIDE`: the rule's subject is then under it
+/// or after it). A change of the DOM builds again the elements whose `:has()` looks at it (`Compilation::has_reach`),
+/// as Blink marks them (AffectedBySubjectHas, AffectedByNonSubjectHas and AncestorsOrAncestorSiblingsAffectedByHas,
+/// core/dom/element.h and core/css/style_engine.cc @158.0.8127.100; read, not copied).
+pub const HAS_BELOW: u8 = 1;
+pub const HAS_AFTER: u8 = 2;
+pub const HAS_WIDE: u8 = 4;
+
+thread_local! {
+    /// The element the `:has()` being matched is on.
+    static HAS_ANCHOR: std::cell::Cell<Option<ElementId>> = const { std::cell::Cell::new(None) };
+    /// The elements `:has()` was asked of in the pass, and how (`HAS_BELOW`, `HAS_AFTER`, `HAS_WIDE`).
+    static HAS_ASKED: RefCell<std::collections::HashMap<ElementId, u8>> = RefCell::new(std::collections::HashMap::new());
+    /// Whether the compound being matched is its rule's subject (through the lists it is in).
+    static IN_SUBJECT: Cell<bool> = const { Cell::new(true) };
+    static PASS: Cell<PassState> = const { Cell::new(NO_PASS) };
+    /// The pass's `Places`, by parent: the DOM does not change during a pass.
+    static PLACES: RefCell<std::collections::HashMap<ElementId, std::rc::Rc<Places>>> = RefCell::new(std::collections::HashMap::new());
+    static STATS: bool = std::env::var_os("LILYFRAME_MATCH_STATS").is_some();
+}
+
+/// A pass's matching budget, from `start_match_pass` to its drop (a panic too): its steps are then counted in its page's
+/// second, the page refused if it went past its budget, and the thread's state of the pass it was inside put back (the
+/// audit's N-1: a restyle after a script's change was not framed, and the thread's count went on from page to page).
+pub struct MatchPass {
+    window: PageWindow,
+    outer: PassState,
+    outer_places: std::collections::HashMap<ElementId, std::rc::Rc<Places>>,
+    outer_asked: std::collections::HashMap<ElementId, u8>,
+    kind: &'static str,
+    started: std::time::Instant,
+}
+
+/// A compilation's or a restyling pass's matching budget: `MAX_MATCH_STEPS`, or what is left of
+/// `MAX_MATCH_STEPS_PER_SECOND` in the page's current second or of `MAX_MATCH_STEPS_PER_MINUTE` in its current minute
+/// (of `MAX_MATCH_STEPS_A_BUNDLE`, for a window whose passes are counted together); none when the page is refused
+/// already. `kind` names the
+/// pass in `LILYFRAME_MATCH_STATS`'s lines.
+pub fn start_match_pass(window: &PageWindow, kind: &'static str) -> MatchPass {
+    let started = std::time::Instant::now();
+    let (limit, refused) = {
+        let mut w = window.borrow_mut();
+        let over = |since: Option<std::time::Instant>, seconds: u64| since.is_none_or(|since| started.duration_since(since) >= std::time::Duration::from_secs(seconds));
+        let left = if let Some(budget) = w.together {
+            budget.saturating_sub(w.used)
+        } else {
+            if over(w.since, 1) {
+                (w.since, w.used) = (Some(started), 0);
+            }
+            if over(w.minute_since, 60) {
+                (w.minute_since, w.minute_used) = (Some(started), 0);
+            }
+            MAX_MATCH_STEPS_PER_SECOND.saturating_sub(w.used).min(MAX_MATCH_STEPS_PER_MINUTE.saturating_sub(w.minute_used))
+        };
+        (MAX_MATCH_STEPS.min(left), w.refused.is_some())
+    };
+    let pass = PassState { active: true, steps: 0, limit: if refused { 0 } else { limit }, exhausted: refused };
+    let outer = PASS.with(|p| p.replace(pass));
+    IN_SUBJECT.with(|s| s.set(true));
+    MatchPass { window: window.clone(), outer, outer_places: PLACES.with(|p| p.take()), outer_asked: HAS_ASKED.with(|a| a.take()), kind, started }
+}
+
+impl MatchPass {
+    /// The steps the pass took so far.
+    pub fn steps(&self) -> u64 {
+        PASS.with(Cell::get).steps
+    }
+
+    /// The elements `:has()` was asked of in the pass so far, and how (`HAS_BELOW`, `HAS_AFTER`, `HAS_WIDE`); the
+    /// pass goes on with none.
+    pub fn take_has_asked(&self) -> std::collections::HashMap<ElementId, u8> {
+        HAS_ASKED.with(|a| a.take())
+    }
+
+    /// Why the page is refused: this pass went past its budget, or an earlier one did.
+    pub fn refused(&self) -> Option<String> {
+        if PASS.with(Cell::get).exhausted {
+            return Some(self.window.borrow().refused.clone().unwrap_or_else(past_budget));
+        }
+        None
+    }
+}
+
+impl Drop for MatchPass {
+    fn drop(&mut self) {
+        let pass = PASS.with(|p| p.replace(self.outer));
+        PLACES.with(|p| p.replace(std::mem::take(&mut self.outer_places)));
+        HAS_ASKED.with(|a| a.replace(std::mem::take(&mut self.outer_asked)));
+        let used = {
+            let mut w = self.window.borrow_mut();
+            w.used = w.used.saturating_add(pass.steps);
+            w.minute_used = w.minute_used.saturating_add(pass.steps);
+            if pass.exhausted && w.refused.is_none() {
+                w.refused = Some(match w.together {
+                    Some(budget) if w.used > budget => past_bundle_budget(budget),
+                    _ => past_budget(),
+                });
+            }
+            w.used
+        };
+        if STATS.with(|s| *s) {
+            let ms = self.started.elapsed().as_secs_f64() * 1000.0;
+            eprintln!("lilyframe-match: {} {} steps in {ms:.1} ms, {used} in the page's second{}", self.kind, pass.steps, if pass.exhausted { ", past its budget" } else { "" });
+        }
+        // A pass inside another (a page compiled while another is): its steps are the outer one's too.
+        if self.outer.active {
+            let mut outer = self.outer;
+            outer.steps = outer.steps.saturating_add(pass.steps);
+            outer.exhausted |= outer.steps > outer.limit;
+            PASS.with(|p| p.set(outer));
+        }
+    }
+}
+
+/// Puts the thread's pass back (a matching outside any pass, which has one of its own, and its own `Places`).
+struct PutBack(PassState);
+
+impl Drop for PutBack {
+    fn drop(&mut self) {
+        PASS.with(|p| p.set(self.0));
+        PLACES.with(|p| p.borrow_mut().clear());
+        HAS_ASKED.with(|a| a.borrow_mut().clear());
+    }
+}
+
+/// `f` in the current pass, or outside any (a test, a tool) in a pass of its own: no matching is unbounded.
+fn in_pass<T>(f: impl FnOnce() -> T) -> T {
+    let state = PASS.with(Cell::get);
+    if state.active {
+        return f();
+    }
+    let _back = PutBack(PASS.with(|p| p.replace(PassState { active: true, ..NO_PASS })));
+    f()
+}
+
+/// `n` steps of the pass's matching; false past its budget (the reason noted): the page is then refused, and every
+/// matching after it fails at once.
+pub(crate) fn spend(n: u64, unknown: &mut Option<String>) -> bool {
+    let mut pass = PASS.with(Cell::get);
+    // Outside any pass (a cascade asked directly), counted only in `matches`'s pass of its own.
+    if !pass.active {
+        return true;
+    }
+    if !pass.exhausted {
+        pass.steps = pass.steps.saturating_add(n);
+        pass.exhausted = pass.steps > pass.limit;
+        PASS.with(|p| p.set(pass));
+        if !pass.exhausted {
+            return true;
+        }
+    }
+    if unknown.is_none() {
+        *unknown = Some(past_budget());
+    }
+    false
+}
+
+/// Where a parent's element children are among their siblings, listed once a pass for all of them (as Blink's
+/// `NthIndexCache`, core/dom/nth_index_cache.h @158.0.8127.100; read, not copied): looked up child by child, a row of
+/// 20,000 siblings asking `:nth-child(odd)` or the place a sibling combinator starts from was walked 20,000 times.
+#[derive(Default)]
+struct Places {
+    /// Each element child: its index among the children (text too), the element siblings before it, and those of its type.
+    of: std::collections::HashMap<ElementId, [u32; 3]>,
+    elements: u32,
+    types: std::collections::HashMap<String, u32>,
+}
+
+/// An element's place among its siblings: its index among its parent's children (text too), the element siblings
+/// before it and how many there are with it, and the same of its type.
+#[derive(Clone, Copy)]
+struct Place {
+    index: usize,
+    before: u32,
+    elements: u32,
+    before_of_type: u32,
+    of_type: u32,
+}
+
+/// `element`'s place among its siblings: Some(None) without a parent. The first asked of a parent in a pass lists its
+/// children, a step for each (text too); None past the budget. The C# `CssSelectors.PlaceOf`.
+fn place(dom: &Dom, element: ElementId, unknown: &mut Option<String>) -> Option<Option<Place>> {
+    let Some(parent) = dom[element].parent else { return Some(None) };
+    let known = PLACES.with(|p| p.borrow().get(&parent).cloned());
+    let places = match known {
+        Some(places) => places,
+        None => {
+            let children = &dom[parent].children;
+            if !spend(children.len() as u64, unknown) {
+                return None;
+            }
+            let mut places = Places::default();
+            for (i, &c) in children.iter().enumerate() {
+                if dom[c].is_text() {
+                    continue;
+                }
+                let of_type = places.types.entry(dom[c].tag.clone()).or_insert(0);
+                places.of.insert(c, [i as u32, places.elements, *of_type]);
+                *of_type += 1;
+                places.elements += 1;
+            }
+            let places = std::rc::Rc::new(places);
+            PLACES.with(|p| p.borrow_mut().insert(parent, places.clone()));
+            places
+        }
+    };
+    Some(places.of.get(&element).map(|&[index, before, before_of_type]| Place {
+        index: index as usize,
+        before,
+        elements: places.elements,
+        before_of_type,
+        of_type: places.types.get(&dom[element].tag).copied().unwrap_or(0),
+    }))
+}
+
+/// Walks `element`'s siblings on one side, nearest first: those before it, or with `after` those after it. Each node
+/// walked is a step (text too); `each` is given each element and says whether to go on. False past the budget. The C#
+/// `CssSelectors.WalkSiblings`.
+fn walk_siblings(dom: &Dom, element: ElementId, after: bool, unknown: &mut Option<String>, mut each: impl FnMut(ElementId, &mut Option<String>) -> bool) -> bool {
+    let Some(here) = place(dom, element, unknown) else { return false };
+    let (Some(here), Some(parent)) = (here, dom[element].parent) else { return true };
+    let children = &dom[parent].children;
+    let mut at = here.index;
+    loop {
+        let next = if after { (at + 1 < children.len()).then(|| at + 1) } else { at.checked_sub(1) };
+        let Some(i) = next else { return true };
+        at = i;
+        if !spend(1, unknown) {
+            return false;
+        }
+        if !dom[children[i]].is_text() && !each(children[i], unknown) {
+            return true;
+        }
+    }
+}
+
+/// What a relative selector of `:has()` on `element` can reach, in document order (text nodes too), walked as they
+/// are tried, not listed first (H-1: each `:has(~ …)` of 20,000 siblings listed the siblings after it and their
+/// subtrees): with a leading descendant or child combinator, its descendants; with a leading sibling one, the siblings
+/// after it and theirs. Only as far as the selector goes: without a descendant combinator, as many levels down as it has
+/// child combinators; without `~`, as many siblings along as it has `+` (`:has(+ i)` tries one sibling). The C#
+/// `CssSelectors.HasCandidates`.
+struct HasCandidates<'a> {
+    dom: &'a Dom,
+    depth_reach: usize,
+    /// The subtrees being walked: a node, the index of its next child, and that child's depth (its children taken one
+    /// at a time, none listed before it is tried).
+    stack: Vec<(ElementId, usize, usize)>,
+    /// The siblings still to walk: their parent, the next index, and how many more may be taken.
+    siblings: Option<(ElementId, usize, usize)>,
+}
+
+impl<'a> HasCandidates<'a> {
+    /// None past the budget (`place`: its parent's children listed once a pass).
+    fn new(dom: &'a Dom, element: ElementId, relative: &Complex, unknown: &mut Option<String>) -> Option<Self> {
+        let combinators = &relative.combinators;
+        let depth_reach = if combinators.contains(&b' ') { usize::MAX } else { combinators.iter().filter(|&&c| c == b'>').count() };
+        let mut walk = HasCandidates { dom, depth_reach, stack: Vec::new(), siblings: None };
+        if matches!(combinators[0], b' ' | b'>') {
+            walk.stack.push((element, 0, 1));
+        } else if let Some(parent) = dom[element].parent {
+            let reach = if combinators.contains(&b'~') { usize::MAX } else { combinators.iter().filter(|&&c| c == b'+').count() };
+            let at = place(dom, element, unknown)?.map_or(usize::MAX, |p| p.index + 1);
+            walk.siblings = Some((parent, at, reach));
+        }
+        Some(walk)
+    }
+}
+
+impl Iterator for HasCandidates<'_> {
+    type Item = ElementId;
+    fn next(&mut self) -> Option<ElementId> {
+        loop {
+            if let Some((node, next, depth)) = self.stack.last_mut() {
+                let (node, depth) = (*node, *depth);
+                let Some(&child) = self.dom[node].children.get(*next) else {
+                    self.stack.pop();
+                    continue;
+                };
+                *next += 1;
+                if depth < self.depth_reach {
+                    self.stack.push((child, 0, depth + 1));
+                }
+                return Some(child);
+            }
+            let (parent, at, reach) = self.siblings.as_mut()?;
+            let children = &self.dom[*parent].children;
+            if *at >= children.len() || *reach == 0 {
+                return None;
+            }
+            let sibling = children[*at];
+            *at += 1;
+            if !self.dom[sibling].is_text() {
+                *reach -= 1;
+            }
+            if self.depth_reach > 0 {
+                self.stack.push((sibling, 0, 1));
+            }
+            return Some(sibling);
+        }
+    }
+}
+
+/// `:has(list)` on `element` (Selectors 4 §4.5): some element its relative selectors reach from it matches; each tried
+/// as the selector anchored to `element`, among its descendants, or with a leading sibling combinator the siblings after
+/// it and theirs (`HasCandidates`). Unknown past the matching's budget, or for a list naming a state (kept empty).
+fn match_has(dom: &Dom, list: &SelectorList, element: ElementId, unknown: &mut Option<String>) -> Match {
+    if list.selectors.is_empty() {
+        if unknown.is_none() {
+            *unknown = Some(":has()".into());
+        }
+        return Match::Unknown;
+    }
+    // What it looks at, and from where in its rule: a change there asks it again (`HAS_ASKED`).
+    let mut asked = if IN_SUBJECT.with(Cell::get) { 0 } else { HAS_WIDE };
+    for complex in &list.selectors {
+        asked |= if matches!(complex.combinators[0], b' ' | b'>') { HAS_BELOW } else { HAS_AFTER };
+    }
+    HAS_ASKED.with(|a| *a.borrow_mut().entry(element).or_insert(0) |= asked);
+    let outer = HAS_ANCHOR.with(|a| a.replace(Some(element)));
+    let mut result = Match::No;
+    'all: for complex in &list.selectors {
+        let Some(candidates) = HasCandidates::new(dom, element, complex, unknown) else {
+            result = Match::Unknown;
+            break;
+        };
+        for candidate in candidates {
+            // Every node walked is a step, text too, as each compound matched.
+            if !spend(1, unknown) {
+                result = Match::Unknown;
+                break 'all;
+            }
+            if dom[candidate].is_text() {
+                continue;
+            }
+            match match_steps(dom, complex, candidate, unknown) {
+                Match::Yes => {
+                    result = Match::Yes;
+                    break 'all;
+                }
+                Match::Unknown => result = Match::Unknown,
+                Match::No => {}
+            }
+        }
+    }
+    HAS_ANCHOR.with(|a| a.set(outer));
+    result
+}
+
+/// Whether `selector` has a `:has()` anywhere (none may be in another).
+fn uses_has(selector: &Complex) -> bool {
+    selector.compounds.iter().any(|compound| {
+        compound.parts.iter().any(|part| match part {
+            Simple::Pseudo(p) => p.name == "has" || p.selectors.as_ref().is_some_and(|l| l.selectors.iter().any(uses_has)),
+            _ => false,
+        })
+    })
 }
 
 /// Whether `selector` names a state of the pointer or the focus anywhere, in `:is()` and `:not()` too.
@@ -542,60 +1091,89 @@ fn match_pseudo(dom: &Dom, pseudo: &PseudoClass, element: ElementId, unknown: &m
         });
     }
     let e = &dom[element];
-    // The element's siblings, only for the pseudo-classes that count them: made for every one (:is, :not, :dir…), a long
-    // list of siblings was scanned again for each of them (10,000 sibling divs: 3.4 s).
-    let before = || dom.previous_elements(element);
-    let after = || dom.next_elements(element);
     let control = FORM_CONTROLS.contains(&e.tag.as_str());
     let tag = e.tag.as_str();
+    // Its place among its siblings (`place`, its parent's children listed once a pass): alone without a parent.
+    macro_rules! placed {
+        () => {
+            match place(dom, element, unknown) {
+                Some(p) => p.unwrap_or(Place { index: 0, before: 0, elements: 1, before_of_type: 0, of_type: 1 }),
+                None => return Match::Unknown,
+            }
+        };
+    }
     match name {
         "root" | "scope" => of(parent_element(dom, element).is_none()),
-        "empty" => of(e.children.iter().all(|&c| dom[c].is_text() && dom[c].text.as_deref().is_none_or(str::is_empty))),
-        "first-child" => of(before().is_empty()),
-        "last-child" => of(after().is_empty()),
-        "only-child" => of(before().is_empty() && after().is_empty()),
-        "first-of-type" => of(before().iter().all(|&x| dom[x].tag != tag)),
-        "last-of-type" => of(after().iter().all(|&x| dom[x].tag != tag)),
-        "only-of-type" => of(before().iter().chain(after().iter()).all(|&x| dom[x].tag != tag)),
+        "empty" => {
+            // Each child looked at a step.
+            for &c in &e.children {
+                if !spend(1, unknown) {
+                    return Match::Unknown;
+                }
+                if !(dom[c].is_text() && dom[c].text.as_deref().is_none_or(str::is_empty)) {
+                    return Match::No;
+                }
+            }
+            Match::Yes
+        }
+        "first-child" => of(placed!().before == 0),
+        "last-child" => {
+            let p = placed!();
+            of(p.before + 1 == p.elements)
+        }
+        "only-child" => of(placed!().elements == 1),
+        "first-of-type" => of(placed!().before_of_type == 0),
+        "last-of-type" => {
+            let p = placed!();
+            of(p.before_of_type + 1 == p.of_type)
+        }
+        "only-of-type" => of(placed!().of_type == 1),
         "nth-child" | "nth-last-child" => {
-            let siblings = if name == "nth-child" { before() } else { after() };
+            let after = name == "nth-last-child";
             let nth = pseudo.nth.unwrap_or_default();
             if let Some(list) = &pseudo.selectors {
-                // An+B of S: the element must match S, and only siblings matching S count.
-                let own = match_list(dom, list, element, unknown);
+                // An+B of S: the element must match S, and only siblings matching S count (each walked and matched in
+                // the budget).
+                let own = match_list_steps(dom, list, element, unknown);
                 if own != Match::Yes {
                     return own;
                 }
-                let mut count = 0;
-                for &sibling in &siblings {
-                    let m = match_list(dom, list, sibling, unknown);
-                    if m == Match::Unknown {
-                        return Match::Unknown;
+                let (mut n, mut unsure) = (0, false);
+                // (The siblings matched against S are not the rule's subject: a :has() in S asked of them is wide.)
+                let was_subject = IN_SUBJECT.with(|s| s.replace(false));
+                let walked = walk_siblings(dom, element, after, unknown, |s, why| match match_list_steps(dom, list, s, why) {
+                    Match::Unknown => {
+                        unsure = true;
+                        false
                     }
-                    if m == Match::Yes {
-                        count += 1;
+                    Match::Yes => {
+                        n += 1;
+                        true
                     }
+                    Match::No => true,
+                });
+                IN_SUBJECT.with(|s| s.set(was_subject));
+                if !walked || unsure {
+                    return Match::Unknown;
                 }
-                return of(nth_matches(nth, count + 1));
+                return of(nth_matches(nth, n + 1));
             }
-            of(nth_matches(nth, siblings.len() as i32 + 1))
+            let p = placed!();
+            of(nth_matches(nth, if after { p.elements - p.before } else { p.before + 1 } as i32))
         }
-        "nth-of-type" => of(nth_matches(pseudo.nth.unwrap_or_default(), before().iter().filter(|&&x| dom[x].tag == tag).count() as i32 + 1)),
+        "nth-of-type" => of(nth_matches(pseudo.nth.unwrap_or_default(), placed!().before_of_type as i32 + 1)),
         "nth-last-of-type" => {
-            of(nth_matches(pseudo.nth.unwrap_or_default(), after().iter().filter(|&&x| dom[x].tag == tag).count() as i32 + 1))
+            let p = placed!();
+            of(nth_matches(pseudo.nth.unwrap_or_default(), (p.of_type - p.before_of_type) as i32))
         }
-        "not" => match match_list(dom, pseudo.selectors.as_ref().unwrap(), element, unknown) {
+        "not" => match match_list_steps(dom, pseudo.selectors.as_ref().unwrap(), element, unknown) {
             Match::Yes => Match::No,
             Match::No => Match::Yes,
             Match::Unknown => Match::Unknown,
         },
-        "is" | "where" | "matches" => match_list(dom, pseudo.selectors.as_ref().unwrap(), element, unknown),
-        "has" => {
-            if unknown.is_none() {
-                *unknown = Some(":has()".into());
-            }
-            Match::Unknown
-        }
+        "is" | "where" | "matches" => match_list_steps(dom, pseudo.selectors.as_ref().unwrap(), element, unknown),
+        "has" => match_has(dom, pseudo.selectors.as_ref().unwrap(), element, unknown),
+        HAS_ANCHOR_NAME => of(HAS_ANCHOR.with(|a| a.get()) == Some(element)),
         "link" | "any-link" | "-webkit-any-link" => of((tag == "a" || tag == "area") && e.has_attr("href")),
         "defined" => Match::Yes,
         "checked" => of((tag == "input" && e.has_attr("checked")) || (tag == "option" && e.has_attr("selected"))),
@@ -726,7 +1304,7 @@ fn compound_specificity(compound: &Compound) -> Specificity {
                 Simple::Type(n) if &**n == "*" => Specificity::default(),
                 Simple::Type(_) => Specificity::new(0, 0, 1),
                 Simple::Id(_) => Specificity::new(1, 0, 0),
-                Simple::Pseudo(p) if p.name == "where" => Specificity::default(),
+                Simple::Pseudo(p) if p.name == "where" || p.name == HAS_ANCHOR_NAME => Specificity::default(),
                 Simple::Pseudo(p) if matches!(p.name.as_str(), "not" | "is" | "matches" | "has") => {
                     max_of(p.selectors.as_ref().unwrap())
                 }
@@ -857,8 +1435,45 @@ fn parse_pseudo_class(name: &str, argument: Option<String>) -> Result<PseudoClas
         return invalid(format!("unknown pseudo-class :{name}()"));
     }
     match name {
-        // Relative selectors, not evaluated yet: whatever depends on them is unknown.
-        "has" => Ok(pc(Some(SelectorList::default()), None, argument)),
+        // Relative selectors (Selectors 4 §4.5): each its leading combinator (a descendant's when none) and the rest,
+        // anchored to the element :has() is on (HAS_ANCHOR_NAME). Unforgiving; no :has() in another and no pseudo-element
+        // in it (invalid in Blink). One naming a state of the pointer or the focus stays unknown, as all were: a state's
+        // restyle does not look above the element it changes.
+        "has" => {
+            let mut list = SelectorList::default();
+            let mut states = false;
+            for part in split_top_level(&argument, b',') {
+                let part = part.trim();
+                let (lead, rest) = match part.as_bytes().first() {
+                    Some(&c @ (b'>' | b'+' | b'~')) => (c, part[1..].trim_start()),
+                    _ => (b' ', part),
+                };
+                let inner = match parse(rest, false) {
+                    Ok(inner) => inner,
+                    Err(ParseError::Invalid(why)) => return invalid(format!(":has({argument}): {why}")),
+                    Err(other) => return Err(other),
+                };
+                for complex in inner.selectors {
+                    if uses_has(&complex) || complex.pseudo_element().is_some() {
+                        return invalid(format!(":has({argument}): a :has() or a pseudo-element in it"));
+                    }
+                    states |= uses_state(&complex);
+                    let anchor = Compound {
+                        parts: vec![Simple::Pseudo(Box::new(PseudoClass { name: HAS_ANCHOR_NAME.to_string(), selectors: None, nth: None, argument: String::new() }))].into_boxed_slice(),
+                        pseudo_element: None,
+                    };
+                    list.selectors.push(Complex {
+                        compounds: std::iter::once(anchor).chain(complex.compounds.iter().cloned()).collect(),
+                        combinators: std::iter::once(lead).chain(complex.combinators.iter().copied()).collect(),
+                        specificity: complex.specificity,
+                    });
+                }
+            }
+            if list.selectors.is_empty() {
+                return invalid(":has() without a selector");
+            }
+            Ok(pc(Some(if states { SelectorList::default() } else { list }), None, argument))
+        }
         "not" | "is" | "where" | "matches" => {
             let forgiving = name != "not";
             let list = match parse(&argument, forgiving) {
@@ -1199,11 +1814,102 @@ mod tests {
         assert_eq!(matches_on(html, ":lang(fr)", "b"), Match::Yes);
         assert_eq!(matches_on(html, "[data-k=va i]:last-child", "c"), Match::Yes);
         assert_eq!(matches_on(html, "li:not(.x) ~ li", "c"), Match::Yes);
-        assert_eq!(matches_on(html, "li:has(b)", "c"), Match::Unknown);
+        // :has() is evaluated (the audit's diagnosis of VsCompiled's edges): none under #c, a later sibling of #a.
+        assert_eq!(matches_on(html, "li:has(b)", "c"), Match::No);
+        assert_eq!(matches_on(html, "li:has(~ [lang])", "a"), Match::Yes);
+        assert_eq!(matches_on(html, "li:has(:hover)", "a"), Match::Unknown);
         assert_eq!(matches_on(html, "li:nth-last-child(-n+2)", "a"), Match::No);
         assert_eq!(an_plus_b(" -2n + 3 "), Some((-2, 3)));
         assert_eq!(an_plus_b("n- 1"), Some((1, -1)));
         assert!(parse("a > ", false).is_err());
         assert!(matches!(parse("svg|a", false), Err(ParseError::Unsupported(_))));
+    }
+
+    /// The matcher before the audit's P-1, one call per compound and every candidate tried: what `matches` must answer.
+    fn recursive(dom: &Dom, selector: &Complex, index: usize, element: ElementId, unknown: &mut Option<String>) -> Match {
+        let here = match_compound(dom, &selector.compounds[index], element, unknown);
+        if here == Match::No || index == 0 {
+            return here;
+        }
+        let candidates: Vec<ElementId> = match selector.combinators[index - 1] {
+            b' ' => {
+                let mut out = Vec::new();
+                let mut p = parent_element(dom, element);
+                while let Some(x) = p {
+                    out.push(x);
+                    p = parent_element(dom, x);
+                }
+                out
+            }
+            b'>' => parent_element(dom, element).into_iter().collect(),
+            b'+' => dom.previous_elements(element).into_iter().take(1).collect(),
+            _ => dom.previous_elements(element),
+        };
+        let mut rest = Match::No;
+        for candidate in candidates {
+            match recursive(dom, selector, index - 1, candidate, unknown) {
+                Match::Yes => {
+                    rest = Match::Yes;
+                    break;
+                }
+                Match::Unknown => rest = Match::Unknown,
+                Match::No => {}
+            }
+        }
+        and(here, rest)
+    }
+
+    /// The iterative matcher with Blink's statuses answers as the recursive one, Yes, Unknown (a state at rest) or No, on
+    /// random pages and selectors of every combinator.
+    #[test]
+    fn the_iterative_matcher_answers_as_the_recursive_one() {
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = |n: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        };
+        let tags = ["q-a", "q-b", "q-c"];
+        let compounds = ["q-a", "q-b", "q-c", "*", ".x", "q-a.x", ":hover", "q-b:hover", ":not(.x)", "q-c:first-child", ":is(q-a, :hover)"];
+        let combinators = [" ", " > ", " + ", " ~ "];
+        let mut seen = [0usize; 3];
+        for _ in 0..80 {
+            let mut html = String::from("<body>");
+            let mut open: Vec<&str> = Vec::new();
+            for _ in 0..48 {
+                let tag = tags[next(3) as usize];
+                let class = if next(3) == 0 { " class=x" } else { "" };
+                match next(4) {
+                    0 | 1 if open.len() < 7 => {
+                        html += &format!("<{tag}{class}>");
+                        open.push(tag);
+                    }
+                    2 if !open.is_empty() => html += &format!("</{}>", open.pop().unwrap()),
+                    _ => html += &format!("<{tag}{class}></{tag}>"),
+                }
+            }
+            let dom = parse_html(&html, false);
+            let elements: Vec<ElementId> = dom.descendants_and_self(DOCUMENT).into_iter().filter(|&e| tags.contains(&dom[e].tag.as_str())).collect();
+            // States unknown (a page kept for its states: Unknown), or one element hovered.
+            let hovered = elements.get(next(elements.len().max(1) as u64) as usize).copied();
+            set_state(MatchState { focused: None, focus_visible: false, hovered, active: None, any_state: next(2) == 0 });
+            for _ in 0..40 {
+                let mut text = String::from(compounds[next(compounds.len() as u64) as usize]);
+                for _ in 0..next(6) {
+                    text += combinators[next(4) as usize];
+                    text += compounds[next(compounds.len() as u64) as usize];
+                }
+                let list = parse(&text, false).unwrap();
+                let selector = &list.selectors[0];
+                for &e in &elements {
+                    let (mut a, mut b) = (None, None);
+                    let expected = recursive(&dom, selector, selector.compounds.len() - 1, e, &mut a);
+                    assert_eq!(matches(&dom, selector, e, &mut b), expected, "{text} on {html}");
+                    seen[expected as usize] += 1;
+                }
+            }
+        }
+        set_state(MatchState { focused: None, focus_visible: false, hovered: None, active: None, any_state: false });
+        // Every answer among them, often.
+        assert!(seen.iter().all(|&n| n > 1000), "{seen:?}");
     }
 }

@@ -26,7 +26,7 @@ use std::sync::{Arc, Condvar, Mutex, Once};
 use std::time::{Duration, Instant};
 
 use crate::dom::ffi::{self as dom, DomWorld};
-use crate::{LFJS_BAD_BYTECODE, LFJS_EXCEPTION, LFJS_INTERRUPTED, LFJS_NO_FUNCTION, LFJS_OK, Lfjs, LfjsHost};
+use crate::{LFJS_BAD_BYTECODE, LFJS_EXCEPTION, LFJS_INTERRUPTED, LFJS_NO_FUNCTION, LFJS_OK, Lfjs, LfjsHost, stack_left, too_little_stack};
 
 /// A world (returned to the host as its `Lfjs`).
 pub struct World {
@@ -38,6 +38,8 @@ pub struct World {
     realms: Vec<v8::Global<v8::Context>>,
     /// What each realm of `realms` is (its kind, its own DOM).
     realm_tags: Vec<RealmTag>,
+    /// What the main realm is (0 the page's; a worker's world: REALM_WORKER, workers.rs).
+    main_kind: i32,
     /// The host entries each realm's DOM registered (`__lily_entries`), by realm id (0 the main one): what lilyjs_call
     /// and the module loader call, never a global of that name (lilyjs.c's).
     entries: Vec<Option<v8::Global<v8::Object>>>,
@@ -54,6 +56,8 @@ pub struct World {
     in_host: u32,
     depth: u32,
     budget: u32,
+    /// The stack the host asked its scripts to have (0: DEFAULT_STACK), within what it keeps (`limit_stack`).
+    stack_size: usize,
     /// The world's memory limit in bytes (0: none), what a WebAssembly module may weigh, and whether the running script
     /// was stopped for passing the limit.
     memory_limit: usize,
@@ -70,14 +74,12 @@ pub struct World {
     wasm_tracked: HashMap<u64, usize>,
     wasm_reserved: usize,
     wasm_next: u64,
-    /// Modules in transit between two realms (a structured clone: postMessage to a worker, structuredClone): their
-    /// compiled code by the random token the message carries, what each is counted for in `wasm_reserved` until a realm
-    /// claims it (src/wasm.js's park and claim), and when it was parked (forget_parked).
-    wasm_parked: HashMap<String, (v8::CompiledWasmModule, usize, Instant)>,
     /// What src/wasm.js gives each realm's DOM to clone modules with (`__dom.wasm()`), by realm id (0 the main one).
     wasm_clone: Vec<Option<v8::Global<v8::Object>>>,
     watchdog_handle: v8::IsolateHandle,
     watchdog: Arc<Watchdog>,
+    /// LFJS_JS_PROFILE (jsprof.rs): the world's JavaScript sampled, printed when it ends.
+    profile: Option<Arc<crate::jsprof::Profile>>,
     text: Vec<u8>,
     error: Vec<u8>,
     dom: *mut DomWorld,
@@ -122,11 +124,11 @@ struct RealmTag {
 fn current_realm(scope: &v8::PinScope) -> (i32, i32, *mut DomWorld) {
     let w = world(scope);
     if w.realms.is_empty() {
-        return (0, 0, std::ptr::null_mut());
+        return (0, w.main_kind, std::ptr::null_mut());
     }
     let current = scope.get_current_context();
     if w.context.as_ref().is_some_and(|c| v8::Local::new(scope, c) == current) {
-        return (0, 0, std::ptr::null_mut());
+        return (0, w.main_kind, std::ptr::null_mut());
     }
     for (i, r) in w.realms.iter().enumerate() {
         if v8::Local::new(scope, r) == current {
@@ -134,7 +136,7 @@ fn current_realm(scope: &v8::PinScope) -> (i32, i32, *mut DomWorld) {
             return (i as i32 + 1, t.kind, t.dom);
         }
     }
-    (0, 0, std::ptr::null_mut())
+    (0, w.main_kind, std::ptr::null_mut())
 }
 
 /// Stops a script that runs past its entry's deadline (`lilyjs_set_budget`): a thread waits for the deadline and asks
@@ -142,6 +144,9 @@ fn current_realm(scope: &v8::PinScope) -> (i32, i32, *mut DomWorld) {
 struct Watchdog {
     state: Mutex<WatchState>,
     wake: Condvar,
+    /// Told to stop from another thread (`lilyjs_interrupt`: a worker terminated): its scripts stay terminated.
+    stop: std::sync::atomic::AtomicBool,
+    handle: v8::IsolateHandle,
 }
 
 struct WatchState {
@@ -149,6 +154,9 @@ struct WatchState {
     deadline: Option<Instant>,
     fired: bool,
     quit: bool,
+    /// The native operations' deadline when the world was entered (another world's around it on this thread), put back
+    /// when it is left.
+    outer_native: Option<Instant>,
     /// The world whose memory is checked while a script runs (a world with a limit), and when next.
     memory: Option<usize>,
     next_check: Instant,
@@ -159,8 +167,13 @@ const MEMORY_CHECK: Duration = Duration::from_millis(20);
 
 impl Watchdog {
     fn start(handle: v8::IsolateHandle) -> Arc<Watchdog> {
-        let state = WatchState { armed: false, deadline: None, fired: false, quit: false, memory: None, next_check: Instant::now() };
-        let dog = Arc::new(Watchdog { state: Mutex::new(state), wake: Condvar::new() });
+        let state = WatchState { armed: false, deadline: None, fired: false, quit: false, outer_native: None, memory: None, next_check: Instant::now() };
+        let dog = Arc::new(Watchdog {
+            state: Mutex::new(state),
+            wake: Condvar::new(),
+            stop: std::sync::atomic::AtomicBool::new(false),
+            handle: handle.clone(),
+        });
         let d = dog.clone();
         std::thread::spawn(move || {
             let mut s = d.state.lock().unwrap();
@@ -204,8 +217,13 @@ impl Watchdog {
         let mut s = self.state.lock().unwrap();
         s.armed = true;
         s.fired = false;
-        s.deadline = (budget > 0).then(|| Instant::now() + Duration::from_millis(budget as u64));
+        // No later than a world entered around this one on this thread (lilyjs.c's enter does the same; the audit's
+        // counter-check of 2026-11-26, a weak point: the innermost world's budget replaced the outer one's).
+        let outer = crate::dom::native_deadline();
+        s.deadline = crate::dom::earliest((budget > 0).then(|| Instant::now() + Duration::from_millis(budget as u64)), outer);
+        s.outer_native = outer;
         s.next_check = Instant::now() + MEMORY_CHECK;
+        crate::dom::set_native_deadline(s.deadline);
         self.wake.notify_one();
     }
 
@@ -219,11 +237,22 @@ impl Watchdog {
         let mut s = self.state.lock().unwrap();
         s.armed = false;
         s.deadline = None;
+        crate::dom::set_native_deadline(s.outer_native.take());
         std::mem::take(&mut s.fired)
     }
 
     fn fired(&self) -> bool {
         self.state.lock().unwrap().fired
+    }
+
+    /// From any thread: the script running ends, and every one after.
+    fn interrupt(&self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.handle.terminate_execution();
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -371,6 +400,9 @@ static BUDGET_ALLOCATOR: v8::RustAllocatorVtable<Budget> = v8::RustAllocatorVtab
 
 impl Drop for World {
     fn drop(&mut self) {
+        if let Some(p) = self.profile.take() {
+            crate::jsprof::report(&p, &format!("world at {:p}", self as *const World));
+        }
         {
             let mut s = self.watchdog.state.lock().unwrap();
             s.quit = true;
@@ -379,7 +411,6 @@ impl Drop for World {
         // Handles go under the lock, then the lock, then the isolate.
         let locker = self.locker.take().unwrap_or_else(|| unsafe { std::mem::transmute(self.isolate.lock()) });
         self.wasm_tracked.clear();
-        self.wasm_parked.clear();
         self.wasm_clone.clear();
         self.modules.clear();
         self.entries.clear();
@@ -422,6 +453,11 @@ fn isolate_of(w: &mut World) -> &'static mut v8::Isolate {
 fn enter(w: &mut World) {
     if w.depth == 0 {
         w.watchdog.arm(w.budget);
+        if let Some(p) = &w.profile {
+            p.running(true);
+        }
+        let stack_size = w.stack_size;
+        limit_stack(isolate_of(w), stack_size);
     }
     w.depth += 1;
 }
@@ -432,6 +468,9 @@ fn leave(w: &mut World) -> (bool, bool) {
     w.depth -= 1;
     if w.depth > 0 {
         return (w.watchdog.fired(), false);
+    }
+    if let Some(p) = &w.profile {
+        p.running(false);
     }
     let fired = w.watchdog.disarm();
     let out_of_memory = std::mem::take(&mut w.out_of_memory);
@@ -446,7 +485,8 @@ fn leave(w: &mut World) -> (bool, bool) {
     let data = w as *mut World as *mut c_void;
     let limit = w.memory_limit;
     if let Some(locker) = w.locker.as_mut() {
-        if fired || out_of_memory {
+        // (Stopped from another thread: it stays terminated.)
+        if (fired || out_of_memory) && !w.watchdog.stopped() {
             locker.cancel_terminate_execution();
         }
         if heap_raised && !out_of_memory {
@@ -473,6 +513,19 @@ fn throw_error(scope: &v8::PinScope, message: &str) {
     let m = utf8(scope, message.as_bytes());
     let e = v8::Exception::error(scope, m);
     scope.throw_exception(e);
+}
+
+/// After a long native operation (a query, a match, a serialisation, a copy, a parse, a tree's elements): past the
+/// scripts' budget it stopped there, and the script is stopped with it, an exception thrown, as dombind.c's
+/// STOPPED_AT_BUDGET does under QuickJS. Without it a native walk that stopped at the deadline came back before the
+/// watchdog's thread stopped the isolate, and the script went on as if it had finished (the audit of 2026-11-25, E-3:
+/// the matcher now stops at once).
+fn stopped_at_budget(scope: &v8::PinScope) -> bool {
+    if crate::dom::past_budget() {
+        throw_error(scope, "interrupted: the script ran past its time budget");
+        return true;
+    }
+    false
 }
 
 /// A host entry of the current realm (`__lily_…`) from what its DOM registered (`__lily_entries`); any other name, or a
@@ -697,58 +750,12 @@ fn new_realm_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments,
     rv.set(pair.into());
 }
 
-/// `__lily_new_worker_realm(options)`: a Worker's global scope, isolated from the realm that makes it (lilyjs.c's: C2,
-/// audit 2026-11-25): a context with a native DOM of its own and its own copy of the DOM's script in worker mode
-/// (`__lily_worker`: the options), reaching the realm that made it through strings only. Its host entries are returned,
-/// never its global object.
-fn new_worker_realm_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
-    if !args.get(0).is_string() {
-        throw_error(scope, "__lily_new_worker_realm(options): the options as a string");
-        return;
-    }
-    let options = args.get(0).to_rust_string_lossy(scope);
-    // (The page's security token: the realm that makes the worker calls its entries, which V8's access checks would
-    // refuse under a token of its own. The isolation holds by what passes, strings only.)
-    let token = scope.get_current_context().get_security_token(scope);
-    let realm = v8::Context::new(scope, Default::default());
-    realm.set_security_token(token);
-    let dom_world = dom::lfdom_new();
-    world(scope).realm_doms.push(dom_world);
-    let id = tag_realm(scope, realm, crate::trust::REALM_WORKER, dom_world);
-    let failed: Option<String> = {
-        let scope = &mut v8::ContextScope::new(scope, realm);
-        v8::tc_scope!(let tc, scope);
-        install_globals(tc, true);
-        install_dom(tc);
-        let g = realm.global(tc);
-        let k = utf8(tc, b"__lily_worker");
-        let v = utf8(tc, options.as_bytes());
-        g.set(tc, k.into(), v.into());
-        let source = utf8(tc, &crate::DOM_SOURCE.as_bytes()[..crate::DOM_SOURCE.len() - 1]);
-        if evaluate(tc, source, "lily-dom.js", false).is_none() {
-            // Its error's message only, a string: no object of the worker's passes.
-            Some(tc.exception().map(|e| e.to_rust_string_lossy(tc)).unwrap_or_default())
-        } else {
-            None
-        }
-    };
-    if let Some(m) = failed {
-        throw_error(scope, &format!("the worker's scope could not be made: {m}"));
-        return;
-    }
-    let entries = entries_of(scope, id);
-    if entries.is_undefined() {
-        throw_error(scope, "the worker's scope registered no entries");
-        return;
-    }
-    rv.set(entries);
-}
-
-/// The globals a realm's DOM takes (and deletes); a worker's realm makes nested workers only.
+/// The globals a realm's DOM takes (and deletes). (A worker is a world of its own on a thread of its own, made by the
+/// bridge: workers.rs; no realm of this world is ever a worker's scope.)
 fn install_globals(scope: &mut v8::PinScope, worker: bool) {
     let global = scope.get_current_context().global(scope);
     put_functions!(scope, global, "__lily_host" => host_call, "__lily_eval" => eval_call, "__lily_microtasks" => microtasks_call,
-        "__lily_entries" => entries_call, "__lily_new_worker_realm" => new_worker_realm_call,
+        "__lily_entries" => entries_call,
         "__lily_bytes" => bytes_call, "__lily_binary" => binary_call);
     if !worker {
         put_functions!(scope, global, "__lily_new_realm" => new_realm_call);
@@ -972,7 +979,8 @@ fn wasm_uncount(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _
 // token, which is all the message between two realms carries, and claimed once by the realm that receives it. The two
 // realms share no object: the receiving one makes a Module of its own of the same code (V8 shares the compiled code). ----
 
-/// How many modules may wait in a world to be claimed at once.
+/// How many modules may wait in a page's worlds to be claimed at once (a message posted to a port that is gone never
+/// claims its own).
 const MAX_PARKED: usize = 4096;
 
 /// How long a parked module waits for the realm its message goes to (the check of lily/wasm-canvas, N3). A message is
@@ -982,7 +990,7 @@ const PARK_LIFETIME: Duration = Duration::from_secs(120);
 
 #[cfg(test)]
 thread_local! {
-    /// A test's own lifetime of parked modules (the world runs on the test's thread).
+    /// A test's own lifetime of parked modules (looked at on the thread of the world that forgets them: the test's).
     pub(crate) static PARK_LIFETIME_FOR_TESTS: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
 }
 
@@ -994,45 +1002,106 @@ fn park_lifetime() -> Duration {
     PARK_LIFETIME
 }
 
-/// A parked module forgotten, and what it was counted for given back.
-fn unpark(w: &mut World, token: &str) -> Option<(v8::CompiledWasmModule, usize)> {
-    let (compiled, cost, _) = w.wasm_parked.remove(token)?;
-    w.wasm_reserved = w.wasm_reserved.saturating_sub(cost);
+/// A module in transit: its compiled code, what it counts for in the world that parked it, that world's id, and when it
+/// was parked.
+struct Parked {
+    compiled: v8::CompiledWasmModule,
+    cost: usize,
+    parker: u64,
+    at: Instant,
+}
+
+// SAFETY: V8's CompiledWasmModule is a shared handle to compiled code made to be shared between the isolates of a process
+// (WasmModuleObject::FromCompiledModule in another isolate); nothing else is in it.
+unsafe impl Send for Parked {}
+
+/// Modules in transit between the realms of a page's worlds (a structured clone: postMessage to a worker, which runs in a
+/// world of its own on its own thread, workers.rs; structuredClone): by the page's hub (ports.rs) and the random token the
+/// message carries. Their cost counts in the world that parked them until a realm claims them or they are forgotten
+/// (`forget_parked`); when that happens in another world, it is given back to the parker by `TRANSIT_RELEASED` (by hub
+/// and world), settled at its next entry, park or claim.
+static TRANSIT: std::sync::LazyLock<Mutex<HashMap<(u64, String), Parked>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+static TRANSIT_RELEASED: std::sync::LazyLock<Mutex<HashMap<(u64, u64), usize>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The bridge's ids of this V8 world: its own (World::id) and its page's hub's (ports.rs).
+fn transit_ids(w: &mut World) -> (u64, u64) {
+    crate::world::World::of(w as *mut World as *mut Lfjs).map_or((0, 0), |b| (b.id, b.slot::<crate::ports::Ports>().hub.id))
+}
+
+/// What claims and forgettings in other worlds gave back to this one.
+fn settle_released(w: &mut World, id: u64, hub: u64) {
+    if let Some(back) = TRANSIT_RELEASED.lock().unwrap_or_else(|e| e.into_inner()).remove(&(hub, id)) {
+        w.wasm_reserved = w.wasm_reserved.saturating_sub(back);
+    }
+}
+
+/// A module in transit taken out of it, and what it was counted for given back to the world that parked it (this one:
+/// now; another: when it next settles).
+fn unpark(w: &mut World, id: u64, hub: u64, token: &str) -> Option<(v8::CompiledWasmModule, usize)> {
+    let Parked { compiled, cost, parker, .. } = TRANSIT.lock().unwrap_or_else(|e| e.into_inner()).remove(&(hub, token.to_string()))?;
+    if parker == id {
+        w.wasm_reserved = w.wasm_reserved.saturating_sub(cost);
+    } else {
+        *TRANSIT_RELEASED.lock().unwrap_or_else(|e| e.into_inner()).entry((hub, parker)).or_default() += cost;
+    }
     Some((compiled, cost))
 }
 
 /// The parked modules no realm will claim forgotten (N3): those of the messages ports.rs dropped (posted to a port whose
-/// peer was closed, or waiting for a port that was closed: a worker terminated closes its own), and those that waited
-/// past their lifetime. At each entry of the host's, and before a module is parked.
+/// peer was closed, or waiting for a port that was closed: a worker's world that ends closes its own, a Worker
+/// terminated has its page's end closed), and those of the page's worlds that waited past their lifetime. At each entry
+/// of the host's in any world of the page, and before a module is parked. (The security audit of 2026-11-25, W2: the
+/// modules a terminated worker had posted stayed in transit, counted nowhere, until the page was freed.)
 fn forget_parked(w: &mut World) {
+    let (id, hub) = transit_ids(w);
+    if hub == 0 {
+        return;
+    }
+    settle_released(w, id, hub);
     let js = w as *mut World as *mut Lfjs;
     if let Some(bridge) = crate::world::World::of(js) {
         for token in crate::ports::take_released(bridge.slot::<crate::ports::Ports>()) {
-            unpark(w, &token);
+            unpark(w, id, hub, &token);
         }
     }
-    if w.wasm_parked.is_empty() {
-        return;
-    }
     let (now, lifetime) = (Instant::now(), park_lifetime());
-    let expired: Vec<String> = w.wasm_parked.iter().filter(|(_, (_, _, at))| now.duration_since(*at) >= lifetime).map(|(t, _)| t.clone()).collect();
+    let expired: Vec<String> = {
+        let transit = TRANSIT.lock().unwrap_or_else(|e| e.into_inner());
+        if transit.is_empty() {
+            return;
+        }
+        transit.iter().filter(|((h, _), p)| *h == hub && now.duration_since(p.at) >= lifetime).map(|((_, t), _)| t.clone()).collect()
+    };
     for token in expired {
-        unpark(w, &token);
+        unpark(w, id, hub, &token);
     }
 }
 
-/// How many modules wait to be claimed in a world, and what they are counted for (tests).
+/// A world freed: what was owed to it forgotten; a page's (`page`), the modules still in transit between its worlds
+/// and what was owed to any of them too.
+pub fn release_wasm_transit(hub: u64, world: u64, page: bool) {
+    if page {
+        TRANSIT.lock().unwrap_or_else(|e| e.into_inner()).retain(|(h, _), _| *h != hub);
+        TRANSIT_RELEASED.lock().unwrap_or_else(|e| e.into_inner()).retain(|(h, _), _| *h != hub);
+    } else {
+        TRANSIT_RELEASED.lock().unwrap_or_else(|e| e.into_inner()).remove(&(hub, world));
+    }
+}
+
+/// How many modules wait to be claimed between the worlds of this world's page, and what they are counted for (tests).
 #[cfg(test)]
 pub(crate) fn parked_modules(js: *mut Lfjs) -> (usize, usize) {
-    let w = unsafe { &*(js as *mut World) };
-    (w.wasm_parked.len(), w.wasm_parked.values().map(|(_, cost, _)| *cost).sum())
+    let (_, hub) = transit_ids(unsafe { &mut *(js as *mut World) });
+    let transit = TRANSIT.lock().unwrap();
+    let mine = transit.iter().filter(|((h, _), _)| *h == hub);
+    (mine.clone().count(), mine.map(|(_, p)| p.cost).sum())
 }
 
 /// The tokens of the modules waiting to be claimed (tests).
 #[cfg(test)]
 pub(crate) fn parked_tokens(js: *mut Lfjs) -> Vec<String> {
-    let w = unsafe { &*(js as *mut World) };
-    w.wasm_parked.keys().cloned().collect()
+    let (_, hub) = transit_ids(unsafe { &mut *(js as *mut World) });
+    TRANSIT.lock().unwrap().keys().filter(|(h, _)| *h == hub).map(|(_, t)| t.clone()).collect()
 }
 
 /// A token no realm can guess: 128 bits of the system's randomness, in hex (the process's random hasher keys and the
@@ -1059,19 +1128,22 @@ fn wasm_park(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut 
     let compiled = module.get_compiled_module();
     let w = world(scope);
     forget_parked(w);
+    let (id, hub) = transit_ids(w);
     let cost = if w.memory_limit > 0 { compiled.get_wire_bytes_ref().len().saturating_mul(MODULE_WEIGHT) } else { 0 };
-    if w.wasm_parked.len() >= MAX_PARKED || room_of(scope, w).is_some_and(|room| cost > room) {
+    let mut transit = TRANSIT.lock().unwrap_or_else(|e| e.into_inner());
+    if transit.keys().filter(|(h, _)| *h == hub).count() >= MAX_PARKED || room_of(scope, w).is_some_and(|room| cost > room) {
         rv.set_null();
         return;
     }
     let token = loop {
         let t = fresh_token();
-        if !w.wasm_parked.contains_key(&t) {
+        if !transit.contains_key(&(hub, t.clone())) {
             break t;
         }
     };
     w.wasm_reserved = w.wasm_reserved.saturating_add(cost);
-    w.wasm_parked.insert(token.clone(), (compiled, cost, Instant::now()));
+    transit.insert((hub, token.clone()), Parked { compiled, cost, parker: id, at: Instant::now() });
+    drop(transit);
     rv.set(utf8(scope, token.as_bytes()).into());
 }
 
@@ -1085,7 +1157,9 @@ fn wasm_claim(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut
     }
     let token = token.to_rust_string_lossy(scope);
     let w = world(scope);
-    let Some((compiled, cost)) = unpark(w, &token) else { return };
+    let (id, hub) = transit_ids(w);
+    settle_released(w, id, hub);
+    let Some((compiled, cost)) = unpark(w, id, hub, &token) else { return };
     let Some(copy) = v8::WasmModuleObject::from_compiled_module(scope, &compiled) else { return };
     let c = v8::Number::new(scope, cost as f64);
     rv.set(v8::Array::new_with_elements(scope, &[copy.into(), c.into()]).into());
@@ -1097,7 +1171,9 @@ fn wasm_release(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _
     let token = args.get(0);
     if token.is_string() {
         let token = token.to_rust_string_lossy(scope);
-        unpark(world(scope), &token);
+        let w = world(scope);
+        let (id, hub) = transit_ids(w);
+        unpark(w, id, hub, &token);
     }
 }
 
@@ -1591,6 +1667,10 @@ fn string(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv:
     let (id, which) = (u(scope, &args, 0), u(scope, &args, 1));
     let mut n = 0usize;
     let p = unsafe { dom::lfdom_string(dom_of(scope), id, which, &mut n) };
+    // A tree's text and serialisations walk it.
+    if (4..=6).contains(&which) && stopped_at_budget(scope) {
+        return;
+    }
     rv.set(string_of(scope, p, n).into());
 }
 
@@ -1721,7 +1801,11 @@ fn remove(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::
 
 fn clone(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
     let (id, deep, owner) = (u(scope, &args, 0), u(scope, &args, 1), u(scope, &args, 2));
-    rv.set_uint32(unsafe { dom::lfdom_clone(dom_of(scope), id, deep, owner) });
+    let copy = unsafe { dom::lfdom_clone(dom_of(scope), id, deep, owner) };
+    if stopped_at_budget(scope) {
+        return;
+    }
+    rv.set_uint32(copy);
 }
 
 fn adopt(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
@@ -1733,7 +1817,11 @@ fn parse_fragment(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments,
     let Ok(html) = s(scope, &args, 2) else { return };
     let (context, owner, no_scripting) = (u(scope, &args, 0), u(scope, &args, 1), u(scope, &args, 3));
     let (h, hn) = pn(&html);
-    rv.set_uint32(unsafe { dom::lfdom_parse_fragment(dom_of(scope), context, owner, h, hn, no_scripting) });
+    let id = unsafe { dom::lfdom_parse_fragment(dom_of(scope), context, owner, h, hn, no_scripting) };
+    if stopped_at_budget(scope) {
+        return;
+    }
+    rv.set_uint32(id);
 }
 
 fn stream_open(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue<v8::Value>) {
@@ -1748,6 +1836,10 @@ fn stream_write(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, m
     let (c, cn) = pn(&chunk);
     let mut n = 0usize;
     let out = unsafe { dom::lfdom_stream_write(dom_of(scope), handle, c, cn, last, &mut n) };
+    // A parse the budget stopped (status 4) is not answered as wanting more input: the script is stopped.
+    if stopped_at_budget(scope) {
+        return;
+    }
     rv.set(array_of(scope, out, n).into());
 }
 
@@ -1772,7 +1864,11 @@ fn parse_document(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments,
     let Ok(html) = s(scope, &args, 1) else { return };
     let (doc, no_scripting) = (u(scope, &args, 0), u(scope, &args, 2));
     let (h, hn) = pn(&html);
-    rv.set_uint32(unsafe { dom::lfdom_parse_document(dom_of(scope), doc, h, hn, no_scripting) });
+    let id = unsafe { dom::lfdom_parse_document(dom_of(scope), doc, h, hn, no_scripting) };
+    if stopped_at_budget(scope) {
+        return;
+    }
+    rv.set_uint32(id);
 }
 
 fn set_quirks(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue<v8::Value>) {
@@ -1816,6 +1912,9 @@ fn elements(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut r
     let (a, an) = pn(&arg);
     let mut n = 0usize;
     let ids = unsafe { dom::lfdom_elements(dom_of(scope), root, how, a, an, &mut n) };
+    if stopped_at_budget(scope) {
+        return;
+    }
     rv.set(array_of(scope, ids, n).into());
 }
 
@@ -1826,6 +1925,9 @@ fn query(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: 
     let (p, n0) = pn(&sel);
     let (mut error, mut n) = (0u32, 0usize);
     let ids = unsafe { dom::lfdom_query(dom_of(scope), root, p, n0, all as u32, &mut error, &mut n) };
+    if stopped_at_budget(scope) {
+        return;
+    }
     if error != 0 { rv.set_null() } else { rv.set(array_of(scope, ids, n).into()) }
 }
 
@@ -1834,6 +1936,9 @@ fn matches(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv
     let id = u(scope, &args, 0);
     let (p, n) = pn(&sel);
     let r = unsafe { dom::lfdom_matches(dom_of(scope), id, p, n) };
+    if stopped_at_budget(scope) {
+        return;
+    }
     if r == 2 { rv.set_null() } else { rv.set_bool(r != 0) }
 }
 
@@ -1843,6 +1948,9 @@ fn closest(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv
     let (p, n) = pn(&sel);
     let mut error = 0u32;
     let r = unsafe { dom::lfdom_closest(dom_of(scope), id, p, n, &mut error) };
+    if stopped_at_budget(scope) {
+        return;
+    }
     if error != 0 { rv.set_null() } else { rv.set_uint32(r) }
 }
 
@@ -1921,7 +2029,7 @@ fn crypto_call(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mu
     }
     let list: Vec<&[u8]> = owned.iter().map(|b| &b[..]).collect();
     let owner = world(scope) as *mut World as usize;
-    let (status, out) = crate::crypto::run(crate::crypto::world_id(owner), &list);
+    let (status, out) = crate::crypto::run_in(crate::crypto::world_id(owner), crate::crypto::transit_id(owner), &list);
     if status != 0 {
         rv.set(utf8(scope, &out[0].0).into());
         return;
@@ -2022,7 +2130,47 @@ pub unsafe fn lilyjs_engine_version() -> *const c_char {
     VERSION.get_or_init(|| std::ffi::CString::new(format!("v8 {}", v8::V8::get_version())).unwrap()).as_ptr()
 }
 
-pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize, _stack_size: usize) -> *mut Lfjs {
+/// What the host keeps of the stack left when scripts are entered, under their frames, and what they may use when the host
+/// gives no size: lilyjs.c's HOST_RESERVE and DEFAULT_STACK (half of what is left, 4 MiB once that is more than 8; 1 MiB),
+/// set at each outermost entry (`enter`). V8 left the host 79 KiB at the scripts' deepest on a thread of 1 MiB, and
+/// ignored the size asked (the audit's counter-check of 2026-11-25).
+const HOST_RESERVE: usize = 4 << 20;
+const DEFAULT_STACK: usize = 1 << 20;
+
+// v8::Isolate::SetStackLimit, which the crate does not bind (its CreateParams' limit, given when the isolate is made, is
+// overwritten when V8 sets up the thread's stack guard): a member function, `this` first (the x64 conventions).
+#[cfg(all(windows, target_env = "msvc", target_arch = "x86_64"))]
+unsafe extern "C" {
+    #[link_name = "?SetStackLimit@Isolate@v8@@QEAAX_K@Z"]
+    fn v8_isolate_set_stack_limit(isolate: *mut c_void, limit: usize);
+}
+#[cfg(not(all(windows, target_env = "msvc", target_arch = "x86_64")))]
+unsafe extern "C" {
+    #[link_name = "_ZN2v87Isolate13SetStackLimitEm"]
+    fn v8_isolate_set_stack_limit(isolate: *mut c_void, limit: usize);
+}
+
+/// The scripts' stack limit from here: what the host asked (`stack_size`, DEFAULT_STACK for 0), no more than the thread
+/// has left less what the host keeps (HOST_RESERVE). Nothing when what is left is not known.
+#[inline(never)]
+fn limit_stack(isolate: &mut v8::Isolate, stack_size: usize) {
+    let left = stack_left();
+    if left == 0 {
+        return;
+    }
+    let here = 0u8;
+    let at = std::hint::black_box(&here) as *const u8 as usize;
+    let reserve = (left / 2).min(HOST_RESERVE);
+    let room = (if stack_size == 0 { DEFAULT_STACK } else { stack_size }).min(left - reserve);
+    // SAFETY: a live isolate, locked and run on this thread (its C++ object: the crate's Isolate holds a pointer to it,
+    // UnsafeRawIsolatePtr is that pointer, transparent); an address on this thread's stack, below here.
+    unsafe {
+        let real = std::mem::transmute::<v8::UnsafeRawIsolatePtr, *mut c_void>(isolate.as_raw_isolate_ptr());
+        v8_isolate_set_stack_limit(real, at - room);
+    }
+}
+
+pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize, stack_size: usize) -> *mut Lfjs {
     if host.is_none() {
         return std::ptr::null_mut();
     }
@@ -2042,6 +2190,7 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
     isolate.set_host_import_module_dynamically_callback(dynamic_import);
     let Ok(shared) = isolate.try_into_shared() else { return std::ptr::null_mut() };
     let watchdog = Watchdog::start(shared.thread_safe_handle());
+    let profile = crate::jsprof::enabled().then(|| crate::jsprof::start(shared.thread_safe_handle()));
     let watchdog_handle = shared.thread_safe_handle();
     let w = Box::into_raw(Box::new(World {
         host,
@@ -2050,6 +2199,7 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
         context: None,
         realms: Vec::new(),
         realm_tags: Vec::new(),
+        main_kind: 0,
         entries: Vec::new(),
         realm_doms: Vec::new(),
         calling: (0, 0),
@@ -2059,6 +2209,7 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
         in_host: 0,
         depth: 0,
         budget: 0,
+        stack_size,
         memory_limit,
         wasm_module_bound: wasm_module_bound(memory_limit),
         out_of_memory: false,
@@ -2068,10 +2219,10 @@ pub unsafe fn lilyjs_new(host: LfjsHost, user: *mut c_void, memory_limit: usize,
         wasm_tracked: HashMap::new(),
         wasm_reserved: 0,
         wasm_next: 1,
-        wasm_parked: HashMap::new(),
         wasm_clone: Vec::new(),
         watchdog_handle,
         watchdog,
+        profile,
         text: vec![0],
         error: vec![0],
         dom: std::ptr::null_mut(),
@@ -2130,6 +2281,12 @@ pub unsafe fn lilyjs_set_budget(js: *mut Lfjs, milliseconds: u32) {
 /// Runs `f` in the world's main context under a TryCatch, as an entry point from the host.
 fn entry(js: *mut Lfjs, f: impl FnOnce(&mut World, &mut v8::PinnedRef<'_, v8::TryCatch<v8::HandleScope>>) -> c_int) -> c_int {
     let w = unsafe { &mut *(js as *mut World) };
+    // An outermost entry from a thread with too little stack left for V8's own C++ under the scripts (lib.rs,
+    // MIN_STACK): refused, where it overflowed the thread (the audit's counter-check of 2026-11-26).
+    if w.depth == 0 && too_little_stack() {
+        set_text(&mut w.error, b"too little stack left on this thread to run scripts");
+        return LFJS_EXCEPTION;
+    }
     enter(w);
     let status = 'run: {
         if w.dead {
@@ -2290,6 +2447,17 @@ pub unsafe fn lilyjs_run_bytecode(_js: *mut Lfjs, _data: *const u8, _length: usi
 /// The scripts and modules compiled from their code cache (V8's counterpart of QuickJS's bytecode run).
 pub unsafe fn lilyjs_bytecode_hits(js: *mut Lfjs) -> u32 {
     unsafe { (*(js as *mut World)).cache_hits }
+}
+
+/// The main realm's kind (a worker's world is a worker's scope), set before its scripts run.
+pub unsafe fn lilyjs_set_main_kind(js: *mut Lfjs, kind: i32) {
+    unsafe { (*(js as *mut World)).main_kind = kind };
+}
+
+/// From any thread, the world alive: its scripts stopped now and from now on (a worker terminated, workers.rs).
+pub unsafe fn lilyjs_interrupt(js: *mut Lfjs) {
+    // SAFETY: a live world; its watchdog is set when it is made and never changes.
+    unsafe { (*(js as *const World)).watchdog.interrupt() };
 }
 
 /// The user pointer given to lilyjs_new (the bridge's World), as lilyjs.c's.

@@ -9,7 +9,7 @@ use crate::number::parse_double;
 use crate::ui::*;
 use crate::validity::{is_valid, WIDE_KEYWORDS};
 use crate::values::*;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 /// `int.TryParse(value, NumberStyles.AllowLeadingSign)`: a sign and digits, nothing else.
@@ -190,6 +190,10 @@ impl Compilation {
             match self.substitute(&value, &c.custom, 0) {
                 // Invalid at computed-value time: the property is unset.
                 None => value = "unset".into(),
+                // A CSS-wide keyword is a value alone: beside others (`var(--absent, unset) solid 1px`) invalid at
+                // computed-value time too, the property unset whatever it is, a paint one as well (VsCompiled's panel
+                // tabs drew a 1 px outline in currentColor that Edge does not draw).
+                Some(result) if wide_keyword_among_others(&result) => value = "unset".into(),
                 Some(result) => {
                     value = result;
                     substituted = true;
@@ -1198,8 +1202,51 @@ pub fn environment(name: &str, area: Option<super::TitlebarArea>, viewport_width
     }
 }
 
+/// Whether `value` holds a CSS-wide keyword (inherit, initial, unset, revert, revert-layer) beside other tokens: as a
+/// value substituted, invalid at computed-value time (CSS Variables 1 §3, CSS Cascade 5 §7.3: a CSS-wide keyword is a
+/// whole value). The C# HtmlCssCompiler.WideKeywordAmongOthers.
+pub(crate) fn wide_keyword_among_others(value: &str) -> bool {
+    let lower = lower_invariant(value);
+    let tokens: Vec<&str> = lower.split(|c: char| c.is_whitespace() || c == ',' || c == '/').filter(|t| !t.is_empty()).collect();
+    tokens.len() > 1 && tokens.iter().any(|t| crate::validity::WIDE_KEYWORDS.contains(t))
+}
+
+/// The longest a value is once its `var()` are substituted, Blink's `kMaxVariableBytes` (css_variable_data.h, BSD: 2 MiB,
+/// as Firefox): past it the value is invalid at computed-value time (CSS Values 5, long substitutions). Variables that
+/// double at each level made 811 bytes of CSS take 9.8 s and 516 MB (audit of 2026-11-25, N2). The C#
+/// HtmlCssCompiler.MaxVariableBytes.
+pub const MAX_VARIABLE_BYTES: usize = 2 << 20;
+
+/// How many bytes one compilation, or one restyling pass, substitutes for `var()` in all: past it a `var()` is invalid at
+/// computed-value time. Each use expands its variables again (Blink computes a custom property once and shares it): a
+/// variable of 1 MiB read by 1,000 sibling divs (12.6 KB of page) took 22 s, 1,000 declarations of one element 30 s (the
+/// audit's counter-check of 2026-11-25, E-2). Counted in UTF-8 bytes as each level of an expansion produces them, a
+/// value refused included: only what was given back was counted, so a value just past MAX_VARIABLE_BYTES expanded in
+/// full at each use (13.5 s on 1,000 siblings), and 64 MiB of a shorthand's garbage parsed took 12.2 s (E-2-bis). 8 MiB,
+/// far past what a page substitutes. The C# HtmlCssCompiler.MaxSubstitutedBytes.
+pub const MAX_SUBSTITUTED_BYTES: usize = 8 << 20;
+
+thread_local! {
+    /// What the current compilation or restyling pass has substituted so far (`MAX_SUBSTITUTED_BYTES`).
+    static SUBSTITUTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A compilation's or a restyling pass's start: its own `MAX_SUBSTITUTED_BYTES`.
+pub(crate) fn start_substitutions() {
+    SUBSTITUTED.with(|s| s.set(0));
+}
+
+/// `bytes` more produced by an expansion; true once the pass is past `MAX_SUBSTITUTED_BYTES`.
+fn spend(bytes: usize) -> bool {
+    SUBSTITUTED.with(|s| {
+        let total = s.get().saturating_add(bytes);
+        s.set(total);
+        total > MAX_SUBSTITUTED_BYTES
+    })
+}
+
 /// Replaces every `var(--name, fallback)` and `env(name, fallback)` (the variables of a window with no title bar
-/// overlay); None when one cannot be.
+/// overlay); None when one cannot be (no value, no fallback, a cycle, longer than `MAX_VARIABLE_BYTES`).
 pub fn substitute(value: &str, custom: &CustomProperties, depth: i32) -> Option<String> {
     substitute_in(value, custom, depth, &mut |name| environment(name, None, 0.0))
 }
@@ -1218,8 +1265,24 @@ fn function_at(lower: &str, name: &str, mut from: usize) -> Option<usize> {
     None
 }
 
-/// `substitute`, the environment's variables from `env`.
+/// `substitute`, the environment's variables from `env`; None past `MAX_SUBSTITUTED_BYTES`.
 fn substitute_in(value: &str, custom: &CustomProperties, depth: i32, env: &mut dyn FnMut(&str) -> Option<String>) -> Option<String> {
+    if SUBSTITUTED.with(|s| s.get()) >= MAX_SUBSTITUTED_BYTES {
+        return None;
+    }
+    // Counted as it is produced, at each level (`expand`).
+    expand(value, custom, depth, env, &mut HashMap::new())
+}
+
+/// `substitute_in`, each custom property expanded once at each depth (`expanded`, by name and depth: the same text then,
+/// as each depth is), not once per reference: `--b: var(--c) var(--c)` over 32 levels was expanded 2^32 times.
+fn expand(
+    value: &str,
+    custom: &CustomProperties,
+    depth: i32,
+    env: &mut dyn FnMut(&str) -> Option<String>,
+    expanded: &mut HashMap<(String, i32), Option<Rc<str>>>,
+) -> Option<String> {
     if depth > 32 {
         return None;
     }
@@ -1245,9 +1308,15 @@ fn substitute_in(value: &str, custom: &CustomProperties, depth: i32, env: &mut d
         };
         let Some((at, is_env)) = found else {
             result.push_str(&value[i..]);
+            if spend(value.len() - i) {
+                return None;
+            }
             break;
         };
         result.push_str(&value[i..at]);
+        if spend(at - i) {
+            return None;
+        }
         let mut depth_count = 0;
         let mut end = at + 3;
         while end < b.len() {
@@ -1268,13 +1337,28 @@ fn substitute_in(value: &str, custom: &CustomProperties, depth: i32, env: &mut d
         let comma = inside.find(',');
         let name = comma.map_or(inside, |k| &inside[..k]).trim();
         let fallback = comma.map(|k| inside[k + 1..].trim());
-        let defined = if is_env { env(&name.to_ascii_lowercase()) } else { None };
-        let replacement = if is_env { defined.as_deref().or(fallback)? } else { custom.get(name).or(fallback)? };
-        let expanded = substitute_in(replacement, custom, depth + 1, env)?;
-        result.push_str(&expanded);
+        let piece: Rc<str> = if is_env {
+            let defined = env(&name.to_ascii_lowercase());
+            Rc::from(expand(defined.as_deref().or(fallback)?, custom, depth + 1, env, expanded)?)
+        } else if let Some(own) = custom.get(name) {
+            let key = (name.to_string(), depth + 1);
+            if let Some(done) = expanded.get(&key) {
+                done.clone()?
+            } else {
+                let done: Option<Rc<str>> = expand(own, custom, depth + 1, env, expanded).map(Rc::from);
+                expanded.insert(key, done.clone());
+                done?
+            }
+        } else {
+            Rc::from(expand(fallback?, custom, depth + 1, env, expanded)?)
+        };
+        result.push_str(&piece);
+        if spend(piece.len()) || result.len() > MAX_VARIABLE_BYTES {
+            return None;
+        }
         i = end + 1;
     }
-    Some(result.trim().to_string())
+    (result.len() <= MAX_VARIABLE_BYTES).then(|| result.trim().to_string())
 }
 
 /// justify-items' and justify-self's physical keyword, when the value ends with one.

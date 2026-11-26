@@ -2216,6 +2216,37 @@ fn every_shared_fixture_lays_out_in_the_document_whole_or_node_by_node() {
     }
 }
 
+/// The layout cache's entries the shared fixtures leave, laid out whole and node by node: measured on main
+/// 6ff451b. A lot that must change no layout and no cache (lot 0 of the break tokens, then any layout of a box in
+/// no column) keeps them; a change of this number is a change of what the cache holds, to explain.
+#[test]
+fn the_shared_fixtures_leave_as_many_layout_cache_entries_as_on_main() {
+    let mut total = 0usize;
+    for case in crate::flex::tests::fixture_cases() {
+        let style = |index: usize| Style {
+            layout: case.nodes[index].2,
+            ..Style::default()
+        };
+        let mut whole = UiDocument::new().unwrap();
+        let operations: Vec<Mutation> = (0..case.nodes.len())
+            .map(|index| insert(case.nodes[index].0.map(NodeRef::Inserted), None, style(index)))
+            .collect();
+        apply(&mut whole, &operations);
+        let mut incremental = UiDocument::new().unwrap();
+        let mut ids: Vec<NodeId> = Vec::new();
+        for index in 0..case.nodes.len() {
+            let parent = case.nodes[index].0.map(|parent| NodeRef::Existing(ids[parent]));
+            ids.push(only_id(&apply(&mut incremental, &[insert(parent, None, style(index))])));
+        }
+        total += whole.engine.layout_entry_count() + incremental.engine.layout_entry_count();
+    }
+    println!("layout cache entries: {total}");
+    assert_eq!(total, LAYOUT_ENTRIES_ON_MAIN);
+}
+
+/// `the_shared_fixtures_leave_as_many_layout_cache_entries_as_on_main`'s count on main 6ff451b.
+const LAYOUT_ENTRIES_ON_MAIN: usize = 322;
+
 #[test]
 fn a_slot_does_not_carry_its_style() {
     // Moving or re-placing a node copies its slot at commit; the style, the largest part of a node, sits

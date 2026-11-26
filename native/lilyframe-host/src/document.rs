@@ -59,7 +59,11 @@ impl FontFiles {
         let file = self.file_of(face).to_owned();
         let font = self.loaded.entry(file.clone()).or_insert_with(|| TrueType::load(&file).map(std::rc::Rc::new)).clone();
         if font.is_none() && !face.is_empty() && file != self.default_file {
-            eprintln!("froglight: the font file of '{face}' ({file}) cannot be read; its texts are set in the page's font");
+            eprintln!(
+                "froglight: the font file of '{}' ({}) cannot be read; its texts are set in the page's font",
+                crate::files::printable(face),
+                crate::files::printable(&file)
+            );
             self.faces.insert(face.to_string(), String::new());
             return self.metrics(face);
         }
@@ -185,6 +189,9 @@ pub struct Document {
     pub paint_reads: u64,
     // The display list, read again when the document changed.
     paint_revision: u64,
+    // The revision whose display list the core refused (its command budget): not read again until the document
+    // changes or a box scrolls, so a refused page is not walked in the core every frame.
+    paint_refused: u64,
     pub paint: Vec<core::PaintCommand>,
     pub glyphs: Vec<core::PaintGlyph>,
     scene_revision: u64,
@@ -300,6 +307,7 @@ impl Document {
             batches: 0,
             paint_reads: 0,
             paint_revision: u64::MAX,
+            paint_refused: u64::MAX,
             paint: Vec::new(),
             glyphs: Vec::new(),
             scene_revision: u64::MAX,
@@ -1277,6 +1285,9 @@ impl Document {
         if !scrolled && self.paint_revision == self.revision {
             return Ok(());
         }
+        if !scrolled && self.paint_refused == self.revision {
+            return Err(CoreError("reading the display list: refused by the core at this revision".to_string()));
+        }
         // Only colours changed since the list was read (a hover's), and nothing else in the core: the list stands, drawn
         // with them. Reading a big page's list again walked its whole document in the core, all of it back in memory.
         if !scrolled && self.recolour_current && self.core_revision() == self.revision {
@@ -1308,6 +1319,7 @@ impl Document {
         if status == core::BUFFER_TOO_SMALL {
             // A count past what any page draws (the C# UiDisplayList's bounds) is refused, never allocated.
             if info.command_count > MAX_PAINT_COMMANDS || info.glyph_count > MAX_PAINT_GLYPHS {
+                self.forget_paint();
                 return Err(CoreError(format!("reading the display list: {} commands and {} glyphs asked", info.command_count, info.glyph_count)));
             }
             // A quarter more than asked: a page laid out again at another width rarely needs a second read.
@@ -1317,6 +1329,7 @@ impl Document {
             status = read(self, &mut info);
         }
         if status != core::OK {
+            self.forget_paint();
             return Err(CoreError(format!("reading the display list: status {status}")));
         }
         self.paint.truncate(info.command_count as usize);
@@ -1324,6 +1337,18 @@ impl Document {
         self.paint_revision = self.revision;
         self.paint_reads += 1;
         Ok(())
+    }
+
+    /// A list the core refused, or one past what a page draws: nothing of it is kept, neither the commands it wrote
+    /// nor the list before it (the audit of the command budget, finding 4: the buffers held a mix of both, which the
+    /// colours-only path of `refresh_paint` could draw), and it is not read again at this revision.
+    fn forget_paint(&mut self) {
+        self.paint.clear();
+        self.glyphs.clear();
+        self.paint_revision = u64::MAX;
+        self.recolour_current = false;
+        self.recoloured.clear();
+        self.paint_refused = self.revision;
     }
 
     /// How many times the display list was read: what the view's plan and the text's lines were made from (the list

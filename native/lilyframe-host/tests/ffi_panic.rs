@@ -47,9 +47,16 @@ fn a_panic_in_any_exports_work_stays_inside_it() {
         // SAFETY: the caller's.
         unsafe { lfh_view_title(view, buffer, capacity, length) }
     }
+    let (folder, page) = (CString::new(plain(&dir)).unwrap(), CString::new("index.html").unwrap());
     // Every export on a view: a status is LFH_PANIC.
     type Status = Box<dyn Fn(*mut LfhView, &LfhHost) -> u32>;
     let statuses: Vec<(&str, Status)> = vec![
+        // (H4.4's: the frame in one call, the batch of input, and what a host sets on its view.)
+        ("lfh_view_render", Box::new(|v, h| unsafe { lfh_view_render(v, h, 0.0, 0.0, 400.0, 300.0, 1.0, &mut LfhFrame::default()) })),
+        ("lfh_view_events", Box::new(|v, h| unsafe { lfh_view_events(v, h, std::ptr::null(), 0, std::ptr::null_mut()) })),
+        ("lfh_view_forget_glyphs", Box::new(|v, _| unsafe { lfh_view_forget_glyphs(v) })),
+        ("lfh_view_set_virtual_clock", Box::new(|v, _| unsafe { lfh_view_set_virtual_clock(v, 1) })),
+        ("lfh_view_set_site", Box::new(move |v, _| unsafe { lfh_view_set_site(v, folder.as_ptr(), page.as_ptr()) })),
         ("lfh_view_info", Box::new(|v, _| unsafe { lfh_view_info(v, &mut LfhViewInfo::default()) })),
         ("lfh_view_frame", Box::new(|v, h| unsafe { lfh_view_frame(v, h, 0.0, 0.0, 400.0, 300.0, 1.0, &mut 0, &mut 0) })),
         ("lfh_view_frame_info", Box::new(|v, _| unsafe { lfh_view_frame_info(v, &mut LfhFrameInfo::default()) })),

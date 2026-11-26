@@ -53,6 +53,8 @@ enum Node {
     Atomic(f64, f64, f64),
     Break,
     Inline,
+    /// An inline box with `unicode-bidi: bidi-override` and `direction: rtl`.
+    Overridden,
     /// An inline box with start and end edges.
     Boxed(f64, f64),
     Skip,
@@ -124,7 +126,7 @@ impl Source for Tree {
                 strut: Some(text::line_metrics(font(), &STYLE)),
                 em: Some(EM),
             },
-            Node::Inline => Item::Inline {
+            Node::Inline | Node::Overridden => Item::Inline {
                 start: 0.0,
                 end: 0.0,
                 strut: None,
@@ -155,6 +157,11 @@ impl Source for Tree {
 
     fn vertical_align(&self, node: u32) -> VerticalAlign {
         self.aligns[node as usize]
+    }
+
+    fn embedding(&self, node: u32) -> Option<(crate::text::UnicodeBidi, bool)> {
+        matches!(self.nodes[node as usize].0, Node::Overridden)
+            .then_some((crate::text::UnicodeBidi::BidiOverride, true))
     }
 }
 
@@ -376,28 +383,35 @@ fn a_line_past_the_character_limit_is_resolved_word_by_word() {
     }
 }
 
-/// An inline box closed at the very start of a reordered line keeps its end edge, and so does a box around it closed
-/// right after (the place before a line's first piece exists: the audit's `<span>…<br></span>…`, where the span's end
-/// edge opens the second line). Empty boxes one in the other are given outer first, then closed inner first.
+/// The end edges of the boxes closed right after a `<br>` are on the `<br>`'s line, after what it holds, and the next
+/// line starts with its text (Edge 158, probed: in `<span>א<br></span>א`, with Latin text, in a right-to-left block and
+/// with a box around the span, the span has one rectangle, on the first line, its end border in it; the box around
+/// it ends on that line too, after the span's edge). Empty boxes one in the other are given outer first, then closed
+/// inner first.
 #[test]
-fn a_box_closed_at_a_reordered_lines_start_keeps_its_end_edge() {
+fn boxes_closed_after_a_forced_break_end_on_its_line() {
     assert_eq!(CHARACTER_UNITS, 16_384);
-    // <outer><span>אb<br></span></outer>cאd
-    let mut tree = Tree::new();
-    let outer = tree.add(0, Node::Boxed(0.0, 3.0));
-    let span = tree.add(outer, Node::Boxed(0.0, 2.0));
-    tree.add(span, Node::Text("אb", STYLE));
-    tree.add(span, Node::Break);
-    tree.add(0, Node::Text("cאd", STYLE));
-    let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
-    assert_eq!(collect.lines.len(), 2);
-    let second = collect.lines[1].2;
-    let closes: Vec<(u32, f64)> =
-        collect.edges.iter().filter(|edge| !edge.1 && edge.3 == second).map(|edge| (edge.0, edge.2)).collect();
-    // The span's end edge (2 wide) at the line's start, then the outer box's (3 wide); the text after both.
-    assert_eq!(closes, [(span, 0.0), (outer, 2.0)]);
-    let after: Vec<f64> = collect.words.iter().filter(|word| word.3 == second).map(|word| word.2).collect();
-    assert_eq!(after.iter().copied().fold(f64::INFINITY, f64::min), 5.0);
+    for text in ["אb", "ab"] {
+        // <outer><span>אb<br></span></outer>cאd
+        let mut tree = Tree::new();
+        let outer = tree.add(0, Node::Boxed(0.0, 3.0));
+        let span = tree.add(outer, Node::Boxed(0.0, 2.0));
+        tree.add(span, Node::Text(text, STYLE));
+        tree.add(span, Node::Break);
+        tree.add(0, Node::Text("cאd", STYLE));
+        let (lines, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+        assert_eq!(collect.lines.len(), 2);
+        let (first, second) = (collect.lines[0].2, collect.lines[1].2);
+        let closes: Vec<(u32, f64, bool)> =
+            collect.edges.iter().filter(|edge| !edge.1).map(|edge| (edge.0, edge.2, edge.3 == first)).collect();
+        // The span's end edge (2 wide) after the text, then the outer box's (3 wide), both on the first line.
+        let end = if text == "ab" { 16.0 } else { 8.0 };
+        assert_eq!(closes, [(span, end, true), (outer, end + 2.0, true)], "{text}");
+        // The first line holds both edges; the second, `cאd`, is 16 wide (the test font gives Hebrew no advance).
+        assert_eq!(lines.widest, (end + 5.0).max(16.0), "{text}");
+        let after: Vec<f64> = collect.words.iter().filter(|word| word.3 == second).map(|word| word.2).collect();
+        assert_eq!(after.iter().copied().fold(f64::INFINITY, f64::min), 0.0, "{text}");
+    }
     // <a><b></b></a> then a Hebrew word: one opening and one closing edge each, a outside b.
     let mut tree = Tree::new();
     let a = tree.add(0, Node::Boxed(1.0, 1.0));
@@ -406,6 +420,56 @@ fn a_box_closed_at_a_reordered_lines_start_keeps_its_end_edge() {
     let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
     let edges: Vec<(u32, bool)> = collect.edges.iter().map(|edge| (edge.0, edge.1)).collect();
     assert_eq!(edges, [(a, true), (b, true), (b, false), (a, false)]);
+}
+
+/// Without the memory to hold a piece of a line, the line is given as it was laid out, whole and once, whichever piece
+/// the memory fails at (what was held, then the rest as it comes), and the next line is reordered again. The refusal
+/// is a test's (`REFUSE_AT`): the piece of that rank is refused.
+#[test]
+fn a_line_whose_pieces_cannot_be_held_is_given_as_laid_out() {
+    let mut tree = Tree::new();
+    tree.add(0, Node::Text("אב cd גד", STYLE));
+    tree.add(0, Node::Break);
+    tree.add(0, Node::Text("הו ef זח", STYLE));
+    let lines_of = |refuse: usize| {
+        REFUSE_AT.with(|at| at.set(refuse));
+        let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+        let refused = refuse > 0 && REFUSE_AT.with(|at| at.replace(0)) == 0;
+        let mut lines: Vec<Vec<(String, f64)>> = Vec::new();
+        let mut baseline = f64::NAN;
+        for (_, text, x, at) in collect.words {
+            if at != baseline {
+                (baseline, _) = (at, lines.push(Vec::new()));
+            }
+            lines.last_mut().unwrap().push((text, x));
+        }
+        (lines, refused)
+    };
+    let texts = |line: &[(String, f64)]| line.iter().map(|word| word.0.clone()).collect::<Vec<_>>();
+    let (reordered, _) = lines_of(0);
+    assert_eq!(reordered.len(), 2);
+    // Reordered, a Hebrew word's letters are given in visual order.
+    assert_eq!(texts(&reordered[0]), ["בא", "cd", "דג"]);
+    assert_eq!(texts(&reordered[1]), ["וה", "ef", "חז"]);
+    let (mut first, mut second) = (0, 0);
+    for rank in 1.. {
+        let (lines, refused) = lines_of(rank);
+        if !refused {
+            break;
+        }
+        assert_eq!(lines.len(), 2, "rank {rank}");
+        if lines[0] != reordered[0] {
+            // The first line as laid out, each word once and as it is written; the second reordered again.
+            assert_eq!(texts(&lines[0]), ["אב", "cd", "גד"], "rank {rank}");
+            assert_eq!(lines[1], reordered[1], "rank {rank}");
+            first += 1;
+        } else {
+            assert_eq!(texts(&lines[1]), ["הו", "ef", "זח"], "rank {rank}");
+            second += 1;
+        }
+    }
+    // Every piece of both lines was refused in turn: three words and their breaks at least on each.
+    assert!(first >= 3 && second >= 3, "{first} {second}");
 }
 
 /// The least and greatest of a range of values, as the walk of the range gives them.
@@ -804,6 +868,33 @@ fn top_and_bottom_aligned_boxes_grow_the_line() {
     assert_eq!(collect.words[0].3, 35.0);
 }
 
+/// The whole subtree of a box aligned to the line's top or bottom is aligned, not the box alone (CSS 2.1 §10.8.1;
+/// Chromium's `ApplyBaselineShift` aligns the box's metrics united with its descendants'; Edge 158, WPT CSS2
+/// `anonymous-inline-inherit-001`). A box aligned to the top that holds a 40 high atomic inline on its baseline and
+/// "ab": the atomic inline's top is the line's, the box's baseline 40 down, the line 45 high. A box aligned to the
+/// bottom that holds an atomic inline hanging 40 below its baseline: that one's bottom is the line's, 53 high.
+#[test]
+fn a_top_or_bottom_aligned_box_s_subtree_is_aligned() {
+    let mut tree = Tree::new();
+    let boxed = tree.aligned(0, Node::Inline, VerticalAlign::Top);
+    tree.fonts[boxed as usize] = true;
+    let tall = tree.add(boxed, Node::Atomic(20.0, 40.0, 40.0));
+    let ab = tree.add(boxed, Node::Text("ab", STYLE));
+    let (lines, collect) = lay_out_in(&tree, 1000.0, EM);
+    assert_eq!(lines.height, 45.0);
+    assert_eq!(collect.atomics, [(tall, 0.0, 0.0)]);
+    assert_eq!(collect.words, [word(ab, "ab", 20.0, 40.0)]);
+    assert_eq!(collect.edges, [(boxed, true, 0.0, 40.0), (boxed, false, 36.0, 40.0)]);
+
+    let mut tree = Tree::new();
+    let boxed = tree.aligned(0, Node::Inline, VerticalAlign::Bottom);
+    tree.fonts[boxed as usize] = true;
+    let low = tree.add(boxed, Node::Atomic(20.0, 40.0, 0.0));
+    let (lines, collect) = lay_out_in(&tree, 1000.0, EM);
+    assert_eq!(lines.height, 53.0);
+    assert_eq!(collect.atomics, [(low, 0.0, 13.0)]);
+}
+
 /// An inline box's `vertical-align` moves what it holds: a superscript box's text sits 16 / 3 in 64ths, truncated, and
 /// 1 above the line's baseline, its edges with it; text after the box is back on the baseline.
 #[test]
@@ -1023,6 +1114,20 @@ fn text_kerns_across_inline_boxes_that_take_no_room() {
     }
 }
 
+/// Text under a right-to-left override kerns in the order it is drawn (Edge 158, WPT CSS2
+/// `inline-formatting-context-023`: "txeT relliF" is narrower by Times New Roman's "T, e" pair): "AP" is drawn "PA" and
+/// kerns as it, 14.5 wide; "PA" is drawn "AP", which no pair kerns, 16 wide.
+#[test]
+fn text_under_a_right_to_left_override_kerns_as_it_is_drawn() {
+    for (text, width) in [("AP", 14.5), ("PA", 16.0)] {
+        let mut tree = Tree::new();
+        let span = tree.add(0, Node::Overridden);
+        tree.add(span, Node::Kerned(text));
+        let (lines, _) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+        assert_eq!(lines.widest, width, "{text}");
+    }
+}
+
 /// A run's collapsed space carries the font's kerning with the characters around it.
 #[test]
 fn a_run_kerns_across_its_spaces() {
@@ -1164,6 +1269,39 @@ fn a_trailing_space_kerns_with_the_last_character() {
     let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
     assert_eq!(collect.atomics[0].0, atomic);
     assert_eq!(collect.atomics[0].1, 8.0 - 0.25 + 4.0);
+}
+
+/// A text's last word kerns with the collapsible space the next text starts with, when that text goes on right after
+/// it in the same font, the kerning in the word's advance (Edge 158, WPT CSS2 `line-height-125`: the L of
+/// `<span>FAIL</span> <span>` is narrower by Times New Roman's "L, space" pair): a span with "a" ends at 8 - 0.25
+/// before " A" or before a text of one space; another font keeps them apart.
+#[test]
+fn a_last_word_kerns_with_the_next_text_s_leading_space() {
+    let mut tree = Tree::new();
+    let span = tree.add(0, Node::Inline);
+    tree.add(span, Node::Kerned("a"));
+    let a = tree.add(0, Node::Kerned(" A"));
+    let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!(collect.edges[1], (span, false, 7.75, 13.0));
+    // The space a text starts with carries no kerning with its first word.
+    assert_eq!(collect.words[1], word(a, "A", 7.75 + 4.0, 13.0));
+    // A text of one space, then a span.
+    let mut tree = Tree::new();
+    let span = tree.add(0, Node::Inline);
+    tree.add(span, Node::Kerned("a"));
+    tree.add(0, Node::Kerned(" "));
+    let next = tree.add(0, Node::Inline);
+    let a = tree.add(next, Node::Kerned("A"));
+    let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!(collect.edges[1], (span, false, 7.75, 13.0));
+    assert_eq!(collect.words[1], word(a, "A", 7.75 + 4.0 - 0.5, 13.0));
+    // The space in another font.
+    let mut tree = Tree::new();
+    let span = tree.add(0, Node::Inline);
+    tree.add(span, Node::Kerned("a"));
+    tree.add(0, Node::Text(" b", STYLE));
+    let (_, collect) = lay_out(&tree, 1000.0, None, TextAlign::Start);
+    assert_eq!(collect.edges[1], (span, false, 8.0, 13.0));
 }
 
 /// The collapsible space at a text's end kerns with the next text's first character too, when that text goes on right

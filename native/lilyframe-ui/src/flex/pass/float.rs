@@ -24,6 +24,9 @@ use crate::flex::{Clear, Float};
 /// Pieces of the context closer than this are the same place.
 const EPSILON: f64 = 1e-9;
 
+/// How many times the lines of one run are broken again to anchor a float after the floats before it (`block`).
+pub(super) const ANCHOR_REFRESHES: u32 = 8;
+
 /// In a run's float anchors, a float inside an inline box: this bit or-ed with its node (a container's child has its
 /// index there instead).
 pub(super) const NESTED_FLOAT: u32 = 1 << 31;
@@ -51,6 +54,20 @@ pub(super) struct FloatSpace {
     pub base: usize,
     pub x: f64,
     pub y: f64,
+}
+
+/// What adjoins a block's top margin above it, for the blocks in it whose top margins adjoin its own (CSS 2.1
+/// §8.3.1): whether one of them needs clearance depends on where its border edge would be with all those margins
+/// collapsed, which only the box that holds the first of them knows (Chromium 158 `block_layout_algorithm.cc`: the
+/// margin strut and the BFC offset estimate a child's constraint space carries).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Above {
+    /// Where the margins start, in the context.
+    pub edge: f64,
+    /// The margins that adjoin, the block's own top margin with them.
+    pub margins: MarginSet,
+    /// Where the floats placed among those margins start in `Workspace::exclusions`.
+    pub floats: usize,
 }
 
 /// The floats a band of a context's height overlaps: the room they leave of `left..right`, and the highest of their
@@ -296,7 +313,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     }
 
     /// Place a float's margin box (`width` × `height`) at `top` or lower, within `left..right` (context
-    /// coordinates), and add it to the context: where its margin box goes.
+    /// coordinates), and add it to the context: where its margin box goes. A negative margin can make the margin box
+    /// narrower than nothing: it then fits wherever it comes, a right float ends that margin box (not a box of no
+    /// width) at the room's end, and only the exclusion is never narrower than nothing (Chromium 158
+    /// `floats_utils.cc`: `FindLayoutOpportunityForFloat` asks for the fragment's width plus its margins,
+    /// `PositionFloat` takes that same sum from the opportunity's end, `CreateExclusionArea` clamps the area; WPT
+    /// CSS2 `floats-150` to `-153`, `negative-margin-float-positioning`).
     fn place_float(
         &mut self,
         right_side: bool,
@@ -325,7 +347,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             &mut self.ws.exclusions,
             Exclusion {
                 left: x,
-                right: x + width,
+                right: x + width.max(0.0),
                 top,
                 bottom: top + height,
                 right_side,
@@ -376,7 +398,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         )?;
         let laid = self.ws.records[record as usize];
         let space = self.floats;
-        let width = (laid.width + margins.horizontal()).max(0.0);
+        let width = laid.width + margins.horizontal();
         let (left, right) = (space.x + content_left, space.x + content_left + inner_width);
         // The line it goes on beside content before it, which keeps its place (`Exclusion::pinned`).
         let mut beside = None;
@@ -389,7 +411,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     left,
                     right,
                 );
-                if used + width <= to - from + EPSILON {
+                if used + width.max(0.0) <= to - from + EPSILON {
                     if used > EPSILON {
                         beside = Some(space.y + top + line_top);
                     }

@@ -3,7 +3,9 @@
 //! until it has settled exactly as `--capture` does, then compares the picture with Edge's and the C# host's on the
 //! spot: no process started per shot (3 s of start-up each), no PNG written and read again.
 //!
-//! The plan: one shot a line, tab-separated: name, shot number, bundle, scroll, Edge's picture, the C# host's picture
+//! The plan: one shot a line, tab-separated: name, shot number, bundle (or a picture another host took, .bmp or .png:
+//! compared in place of FrogLight's; or a site's folder: its index.html compiled in the process, as `--site` shows
+//! it), scroll, Edge's picture, the C# host's picture
 //! (PNG or BMP; `-` for none), where to keep FrogLight's picture (`-`: not kept), and optionally the page's site folder (its iframes' pages,
 //! as `--site`; never the folder the bundle names). Each shot prints a line:
 //! `RESULT name shot fl_vs_edge cs_vs_edge fl_vs_cs ms frames` (the share of pixels within 8 on every channel, in %), or
@@ -137,7 +139,12 @@ pub fn run(args: Args, plan_path: &str) -> Result<(), String> {
     let scratch = scratch.to_string_lossy().into_owned();
     for shot in &shots {
         let clock = Instant::now();
-        let result = capture(e, window, fbo, (fb_w, fb_h), scale, &args, &options, &mut host, &mut renderer, &mut list, shot, &scratch);
+        let picture = [".bmp", ".png"].iter().any(|x| shot.bundle.to_ascii_lowercase().ends_with(x));
+        let result = if picture {
+            diff::read(&shot.bundle).map(|p| (p, 0))
+        } else {
+            capture(e, window, fbo, (fb_w, fb_h), scale, &args, &options, &mut host, &mut renderer, &mut list, shot, &scratch)
+        };
         // What the page uploaded, let go of.
         for t in host.textures.drain().map(|(_, t)| t).chain(host.images.take_textures()) {
             unsafe { (e.texture_delete)(t, window) };
@@ -192,9 +199,15 @@ fn capture(
             let (w, h) = args.size.unwrap_or((1000, 1000));
             lilyframe_host::open_site(folder, page, w as f64, h as f64, Some(options.clone()))?
         }
+        // A site's folder: its page compiled in the process (FrogLight --site's way), its images read from the folder.
+        None if std::path::Path::new(&shot.bundle).is_dir() => {
+            let (w, h) = args.size.unwrap_or((1000, 1000));
+            lilyframe_host::open_site(&shot.bundle, "index.html", f64::from(w), f64::from(h), Some(options.clone()))?
+        }
         None => lilyframe_host::open(std::path::Path::new(&shot.bundle), Some(options.clone()))?,
     };
     host.images = ImageStore::new(std::mem::take(&mut opened.images));
+    host.images.set_site(opened.site.clone());
     host.images.displayed = args.images_displayed;
     let mut view = opened.view;
     if let Some(bar) = args.scrollbar.clone() {

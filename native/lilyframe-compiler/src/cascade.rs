@@ -67,8 +67,11 @@ pub struct SheetInput {
 #[derive(Clone)]
 struct SheetState {
     entries: usize,
-    layers: HashMap<String, Rc<[i32]>>,
-    child_count: HashMap<String, i32>,
+    /// Each layer's id by its parent's (0: the top) and its own segment of the name: the names' prefixes kept whole as
+    /// keys cost 50 to 70 times a name (audit of 2026-11-25, N1-bis).
+    layer_ids: HashMap<(u32, String), u32>,
+    /// Each layer's path and how many layers it holds, by its id (0: the top, an empty path).
+    layer_paths: Vec<(Rc<[i32]>, i32)>,
     anonymous: i32,
     order: i32,
     unsupported: HashSet<String>,
@@ -94,6 +97,38 @@ pub struct CascadeSeed {
     pub reused: u32,
 }
 
+/// What a seed says of the cascade last made from it (`CascadeSeed::snapshot`), kept with that cascade when a
+/// compilation sets it aside for another (`Compilation::reload_sheets`): given back to the seed when the cascade is
+/// taken again, so that the next one made from the seed shares its rules.
+pub struct SeedSnapshot {
+    inputs: Vec<SheetInput>,
+    states: Vec<SheetState>,
+    entries: Vec<Rc<Entry>>,
+    font_faces: Vec<(String, Vec<String>)>,
+}
+
+impl SeedSnapshot {
+    /// Whether the cascade was made from these very stylesheets.
+    pub fn is_of(&self, inputs: &[SheetInput]) -> bool {
+        self.inputs == inputs
+    }
+}
+
+impl CascadeSeed {
+    pub fn snapshot(&self) -> SeedSnapshot {
+        SeedSnapshot { inputs: self.inputs.clone(), states: self.states.clone(), entries: self.entries.clone(), font_faces: self.font_faces.clone() }
+    }
+
+    /// The seed as it was when `cascade`, taken again, was last made from it; its rule indexes the cascade's own.
+    pub fn restore(&mut self, snapshot: &SeedSnapshot, cascade: &Cascade) {
+        self.inputs = snapshot.inputs.clone();
+        self.states = snapshot.states.clone();
+        self.entries = snapshot.entries.clone();
+        self.font_faces = snapshot.font_faces.clone();
+        (self.index, self.stateful, self.conditional) = (cascade.index.clone(), cascade.stateful.clone(), cascade.conditional.clone());
+    }
+}
+
 pub struct Cascade {
     conditions: Rc<[String]>,
     index: Option<Rc<RuleIndex>>,
@@ -101,8 +136,11 @@ pub struct Cascade {
     viewport: Media,
     load: Option<Loader>,
     entries: Vec<Rc<Entry>>,
-    layers: HashMap<String, Rc<[i32]>>,
-    child_count: HashMap<String, i32>,
+    /// Each layer's id by its parent's (0: the top) and its own segment of the name: the names' prefixes kept whole as
+    /// keys cost 50 to 70 times a name (audit of 2026-11-25, N1-bis).
+    layer_ids: HashMap<(u32, String), u32>,
+    /// Each layer's path and how many layers it holds, by its id (0: the top, an empty path).
+    layer_paths: Vec<(Rc<[i32]>, i32)>,
     anonymous: i32,
     order: i32,
     stateful: Option<Rc<RuleIndex>>,
@@ -156,6 +194,85 @@ pub struct Invalidation {
     pub under_tags: HashSet<selector::Name>,
     pub under_ids: HashSet<selector::Name>,
     pub under_classes: HashSet<selector::Name>,
+    /// By what an ancestor must be: the elements under it that may be restyled, for the rules whose subject names its
+    /// type alone under a compound that names more (`.xterm-rows span`, in the sheet VS Code's terminal adds: every
+    /// span and div of the page was restyled; `Cascade::changed_since`). `may_match` does not look at these: who reads
+    /// them knows the element's ancestors (`compiler::structure`).
+    pub scoped: ByKey<Invalidation>,
+}
+
+/// Values by the one name (a type, an id, a class, or being the root) an element must have to match a compound, as
+/// `keys_of` gives it.
+#[derive(Debug, Clone)]
+pub struct ByKey<T> {
+    tags: HashMap<selector::Name, T>,
+    ids: HashMap<selector::Name, T>,
+    classes: HashMap<selector::Name, T>,
+    root: Option<Box<T>>,
+}
+
+impl<T> Default for ByKey<T> {
+    fn default() -> Self {
+        ByKey { tags: HashMap::new(), ids: HashMap::new(), classes: HashMap::new(), root: None }
+    }
+}
+
+impl<T: Default> ByKey<T> {
+    pub fn is_empty(&self) -> bool {
+        self.tags.is_empty() && self.ids.is_empty() && self.classes.is_empty() && self.root.is_none()
+    }
+
+    /// The value for a compound's key (`keys`: what `keys_of` gave for it, naming something).
+    fn at(&mut self, keys: &Invalidation) -> &mut T {
+        if let Some(n) = keys.ids.iter().next() {
+            self.ids.entry(n.clone()).or_default()
+        } else if let Some(n) = keys.classes.iter().next() {
+            self.classes.entry(n.clone()).or_default()
+        } else if let Some(n) = keys.tags.iter().next() {
+            self.tags.entry(n.clone()).or_default()
+        } else {
+            self.root.get_or_insert_with(Default::default)
+        }
+    }
+
+    /// The values of the keys `element` has (a type in capitals, an SVG one, is not compared: every type's).
+    pub fn of<'a>(&'a self, element: &crate::html::Element, out: &mut Vec<&'a T>) {
+        if !self.tags.is_empty() {
+            if element.tag.bytes().any(|b| b.is_ascii_uppercase()) {
+                out.extend(self.tags.values());
+            } else if let Some(v) = self.tags.get(element.local_name()) {
+                out.push(v);
+            }
+        }
+        if !self.ids.is_empty()
+            && let Some(v) = element.id().and_then(|i| self.ids.get(i))
+        {
+            out.push(v);
+        }
+        if !self.classes.is_empty()
+            && let Some(c) = element.attr("class")
+        {
+            out.extend(crate::html::class_words(c).filter_map(|w| self.classes.get(w)));
+        }
+        if let Some(v) = &self.root
+            && element.parent == Some(crate::html::DOCUMENT)
+        {
+            out.push(v);
+        }
+    }
+}
+
+impl ByKey<Invalidation> {
+    fn add(&mut self, other: &ByKey<Invalidation>) {
+        for (mine, theirs) in [(&mut self.tags, &other.tags), (&mut self.ids, &other.ids), (&mut self.classes, &other.classes)] {
+            for (name, reach) in theirs {
+                mine.entry(name.clone()).or_default().add(reach);
+            }
+        }
+        if let Some(reach) = &other.root {
+            self.root.get_or_insert_with(Default::default).add(reach);
+        }
+    }
 }
 
 impl Invalidation {
@@ -170,6 +287,7 @@ impl Invalidation {
             && self.under_tags.is_empty()
             && self.under_ids.is_empty()
             && self.under_classes.is_empty()
+            && self.scoped.is_empty()
     }
 
     fn add(&mut self, other: &Invalidation) {
@@ -180,8 +298,10 @@ impl Invalidation {
             self.all = true;
             (self.tags, self.ids, self.classes) = Default::default();
             (self.under_tags, self.under_ids, self.under_classes) = Default::default();
+            self.scoped = Default::default();
             return;
         }
+        self.scoped.add(&other.scoped);
         self.tags.extend(other.tags.iter().cloned());
         self.ids.extend(other.ids.iter().cloned());
         self.classes.extend(other.classes.iter().cloned());
@@ -215,9 +335,14 @@ impl Invalidation {
 /// around it, besides the element itself and what is new under it (`Cascade::positional_reach`): the children and
 /// next siblings `element` may be, and those `subtree` may be with what is under them; every child of an element
 /// `children_of` may be, and every child's subtree of one `subtrees_of` may be (a rule whose positional compound names
-/// nothing, under a parent that does: `math mfrac > :nth-child(2)`).
+/// nothing, under a parent that does: `math mfrac > :nth-child(2)`). `scoped`: the rules whose positional compound is
+/// under a compound that names what it is (`.history .list div:nth-of-type(3) > p`): (what one of the element's ancestors
+/// must be, what the element may be, whether with what is under it). Without the ancestor, such a rule of VS Code's,
+/// about one hover's third div, had every div's subtree restyled whenever any element got or lost a child. They are
+/// kept by the ancestor's key: (what the element may be, what it may be with what is under it).
 #[derive(Default, Debug)]
 pub struct Positional {
+    pub scoped: ByKey<(Invalidation, Invalidation)>,
     pub element: Invalidation,
     pub subtree: Invalidation,
     pub children_of: Invalidation,
@@ -234,11 +359,16 @@ const POSITIONAL: &[&str] = &[
 /// one-compound selector list inside one of its pseudo-classes: `:not(:first-child)`), and whether a longer list
 /// inside it matches by places or siblings (`:is(.a + .b)`, `:not(.a :first-child)`: anything around may be reached).
 /// A longer list without either (`:is(.list .row.action) .title`, in VS Code's workbench) matches by ancestors only.
+/// Not `:has()`'s list: what it looks at is built again from the elements it was asked of (`Compilation::has_reach`),
+/// and its places and siblings are those of what is under or after its element, not its element's.
 fn positional_of(compound: &selector::Compound) -> (bool, bool) {
     let (mut positional, mut unbounded) = (false, false);
     for part in compound.parts.iter() {
         if let Simple::Pseudo(p) = part {
             positional |= POSITIONAL.contains(&p.name.as_str());
+            if p.name == "has" {
+                continue;
+            }
             if let Some(list) = &p.selectors {
                 for complex in &list.selectors {
                     let mut inner = false;
@@ -291,6 +421,17 @@ fn subject_of(selector: &Complex) -> Invalidation {
 fn reach_of_rule(selector: &Complex) -> Invalidation {
     let subject = subject_of(selector);
     if !subject.all {
+        // Named by its type alone: the elements of that type under the nearest ancestor a compound names
+        // (`Invalidation::scoped`), not every one of the page.
+        if subject.ids.is_empty()
+            && subject.classes.is_empty()
+            && !subject.root
+            && let Some(ancestor) = named_ancestor(selector, selector.compounds.len() - 1)
+        {
+            let mut out = Invalidation::default();
+            out.scoped.at(&ancestor).add(&subject);
+            return out;
+        }
         return subject;
     }
     for c in (0..selector.compounds.len() - 1).rev() {
@@ -305,24 +446,36 @@ fn reach_of_rule(selector: &Complex) -> Invalidation {
     subject
 }
 
-/// A compound's types, ids and classes, and `:root`; every element when it names none of them.
+/// The nearest compound before compound `i` that names what it is and is an ancestor of the elements compound `i`
+/// matches: one before a descendant or child combinator (an ancestor of the next compound's element, so of that one's
+/// siblings and of what is under them).
+fn named_ancestor(selector: &Complex, i: usize) -> Option<Invalidation> {
+    (0..i).rev().filter(|&j| matches!(selector.combinators[j], b' ' | b'>')).map(|j| keys_of(&selector.compounds[j])).find(|k| !k.all)
+}
+
+/// The one name an element must have to match a compound, the narrowest it gives: being the root (`:root`), else an
+/// id, else a class (its last), else its type; every element when it names none. (One is enough, each being needed:
+/// `span.xterm-bold` is told by its class, not by being a span as every span would then be.)
 fn keys_of(compound: &selector::Compound) -> Invalidation {
     let mut subject = Invalidation::default();
+    let (mut tag, mut id, mut class) = (None, None, None);
     for part in compound.parts.iter() {
         match part {
-            Simple::Type(n) if &**n != "*" => {
-                subject.tags.insert(n.clone());
-            }
-            Simple::Id(n) => {
-                subject.ids.insert(n.clone());
-            }
-            Simple::Class(n) => {
-                subject.classes.insert(n.clone());
-            }
+            Simple::Type(n) if &**n != "*" => tag = Some(n),
+            Simple::Id(n) => id = Some(n),
+            Simple::Class(n) => class = Some(n),
             // (`:root { --x: … }`, a theme's colours: the root element, and what inherits from it as it changes.)
             Simple::Pseudo(p) if p.name == "root" => subject.root = true,
             _ => {}
         }
+    }
+    if subject.root {
+    } else if let Some(n) = id {
+        subject.ids.insert(n.clone());
+    } else if let Some(n) = class {
+        subject.classes.insert(n.clone());
+    } else if let Some(n) = tag {
+        subject.tags.insert(n.clone());
     }
     subject.all = subject.is_empty();
     subject
@@ -347,13 +500,15 @@ fn content_hash(entry: &Entry) -> u64 {
 
 /// The ids, classes and attributes' names a compound names (`compiler::structure`'s kinds 1, 2 and 3), those of the
 /// selector lists inside its pseudo-classes included; `unbounded` when one of those lists has a combinator or counts
-/// siblings (what it names may then be anywhere around the element).
+/// siblings (what it names may then be anywhere around the element). Not what `:has()`'s list names: a change of it
+/// is seen from the elements `:has()` was asked of, above or before it (`Compilation::has_reach`), not around it.
 fn compound_features(compound: &selector::Compound, out: &mut Vec<(u8, selector::Name)>, unbounded: &mut bool) {
     for part in compound.parts.iter() {
         match part {
             Simple::Id(n) => out.push((1, n.clone())),
             Simple::Class(n) => out.push((2, n.clone())),
             Simple::Attribute(a) => out.push((3, selector::intern(&a.name.to_ascii_lowercase()))),
+            Simple::Pseudo(p) if p.name == "has" => {}
             Simple::Pseudo(p) => {
                 if let Some(list) = &p.selectors {
                     for complex in &list.selectors {
@@ -416,8 +571,8 @@ impl Cascade {
             viewport: media,
             load,
             entries: Vec::new(),
-            layers: HashMap::new(),
-            child_count: HashMap::new(),
+            layer_ids: HashMap::new(),
+            layer_paths: vec![(Rc::from(Vec::new()), 0)],
             anonymous: 0,
             order: 0,
             stateful: None,
@@ -452,8 +607,8 @@ impl Cascade {
         if common > 0 {
             let at = &seed.states[common - 1];
             self.entries = seed.entries[..at.entries].to_vec();
-            self.layers = at.layers.clone();
-            self.child_count = at.child_count.clone();
+            self.layer_ids = at.layer_ids.clone();
+            self.layer_paths = at.layer_paths.clone();
             self.anonymous = at.anonymous;
             self.order = at.order;
             self.unsupported = at.unsupported.clone();
@@ -470,8 +625,8 @@ impl Cascade {
             self.add(&i.css, i.origin, &i.source, i.media.as_deref(), None);
             states.push(SheetState {
                 entries: self.entries.len(),
-                layers: self.layers.clone(),
-                child_count: self.child_count.clone(),
+                layer_ids: self.layer_ids.clone(),
+                layer_paths: self.layer_paths.clone(),
                 anonymous: self.anonymous,
                 order: self.order,
                 unsupported: self.unsupported.clone(),
@@ -784,7 +939,13 @@ impl Cascade {
         // The ancestor filter: the element's ancestors' keys once, each rule needing one they lack passed over.
         let mut ancestors = None;
         for candidate in candidates {
+            // Each rule tried is a step of the matching's budget, and each name its ancestor filter asks for, whether the
+            // filters pass it over or not (the audit of 2026-11-25, N-3): past it the page is refused, and nothing more is
+            // tried.
             let keys = &self.entries[candidate].ancestor_keys;
+            if !selector::spend(1 + keys.len() as u64, &mut None) {
+                break;
+            }
             if !keys.is_empty() {
                 let set = ancestors.get_or_insert_with(|| selector::ancestors_of(dom, element));
                 if keys.iter().any(|(kind, name)| !set.contains(&(*kind, &**name))) {
@@ -861,31 +1022,31 @@ impl Cascade {
     // own rules come after its sublayers; rules outside any layer come last.
 
     /// A layer's path, each layer it is in (each prefix of `a.b.c`) registered before it, from the outermost; None for a
-    /// name of more than `MAX_LAYER_SEGMENTS` segments, whose rule is then dropped.
+    /// name of more than `MAX_LAYER_SEGMENTS` segments, with an empty one (`a..b`: no layer name, as Edge drops its rule)
+    /// or with white space in it (`a. b`, `a .b`: Blink's ConsumeCascadeLayerName wants an identifier right after each dot;
+    /// the audit's counter-check of 2026-11-25), whose rule is then dropped. Each layer is found by its parent's id and its
+    /// segment (`layer_ids`).
     fn register(&mut self, name: &str) -> Option<Rc<[i32]>> {
-        if let Some(existing) = self.layers.get(name) {
-            return Some(existing.clone());
-        }
-        if name.split('.').count() > MAX_LAYER_SEGMENTS {
+        if name.split('.').count() > MAX_LAYER_SEGMENTS || name.split('.').any(str::is_empty) || name.chars().any(char::is_whitespace) {
             return None;
         }
-        let mut path: Vec<i32> = Vec::new();
-        let (mut parent, mut from) = ("", 0);
-        loop {
-            let dot = name[from..].find('.').map(|d| from + d);
-            let prefix = &name[..dot.unwrap_or(name.len())];
-            if let Some(existing) = self.layers.get(prefix) {
-                path = existing.to_vec();
-            } else {
-                let index = *self.child_count.get(parent).unwrap_or(&0);
-                self.child_count.insert(parent.to_string(), index + 1);
-                path.push(index);
-                self.layers.insert(prefix.to_string(), Rc::from(path.as_slice()));
-            }
-            let Some(dot) = dot else { break };
-            (parent, from) = (prefix, dot + 1);
+        let mut id = 0u32;
+        for segment in name.split('.') {
+            id = match self.layer_ids.get(&(id, segment.to_string())) {
+                Some(&known) => known,
+                None => {
+                    let parent = &mut self.layer_paths[id as usize];
+                    let index = parent.1;
+                    parent.1 += 1;
+                    let path: Rc<[i32]> = parent.0.iter().copied().chain(std::iter::once(index)).collect();
+                    let new = self.layer_paths.len() as u32;
+                    self.layer_paths.push((path, 0));
+                    self.layer_ids.insert((id, segment.to_string()), new);
+                    new
+                }
+            };
         }
-        Some(Rc::from(path))
+        Some(self.layer_paths[id as usize].0.clone())
     }
 
     // Media queries (Media Queries level 4, the parts a static screen answers): true, false, or None when unknown.
@@ -1118,8 +1279,26 @@ impl Cascade {
         }
     }
 
-    /// A length in a media query: em and rem are the initial font size, 16 px.
+    /// A length in a media query: em and rem are the initial font size, 16 px. A math function is evaluated once its
+    /// lengths are pixels (MDN: `@media (width < calc(1rem * 2 + (15rem + 2rem) * 2 + 31rem))`, 1072 px: taken for
+    /// unknown, the query was false and a window of 1000 px got the layout of a wider one).
     fn media_length(&self, value: &str) -> Option<f64> {
+        // A length of math (calc(), min(), max(), clamp()), as Edge reads `(max-width: calc(1120px - 1px))` (Wikipedia's
+        // Vector 2022 skin; never matched before): its lengths in pixels as a query has them, then reduced to one length
+        // (values::resolve_math, no deeper than MAX_MATH_DEPTH). The C# MediaLength.
+        if value.contains('(') {
+            // A percentage is no length of a query (Edge: `calc(1119px + 0%)` matches nothing), nor is a number.
+            if value.contains('%') {
+                return None;
+            }
+            let pixels = crate::values::replace_unit_numbers(value, &mut |number, unit| {
+                let px = self.media_unit(parse_double(number)?, unit)?;
+                Some(format!("{}px", crate::values::format(px)))
+            });
+            let reduced = crate::values::resolve_math(&pixels);
+            let reduced = reduced.trim();
+            return if reduced.ends_with("px") && !reduced.contains('(') { self.media_length(reduced) } else { None };
+        }
         let b = value.as_bytes();
         let end = validity::scan_number(b, 0, true);
         let unit_ok = end.is_some_and(|e| e < b.len() && b[e..].iter().all(|c| c.is_ascii_lowercase()));
@@ -1127,10 +1306,14 @@ impl Cascade {
             return if value == "0" { Some(0.0) } else { None };
         }
         let e = end.unwrap();
-        let number = parse_double(&value[..e])?;
+        self.media_unit(parse_double(&value[..e])?, &value[e..])
+    }
+
+    /// `number` of `unit` in pixels as a media query has it: em and rem the initial font's 16 px, the viewport's units.
+    fn media_unit(&self, number: f64, unit: &str) -> Option<f64> {
         let vw = self.viewport.width;
         let vh = self.viewport.height;
-        match &value[e..] {
+        match unit {
             "px" => Some(number),
             "em" | "rem" => Some(number * 16.0),
             "vw" => Some(number * vw / 100.0),
@@ -1215,6 +1398,12 @@ impl Cascade {
     /// Forgets what was found about `element` for its states (its attributes changed: what it matches may have).
     pub fn forget(&mut self, element: ElementId) {
         self.state_reach.remove(&element);
+    }
+
+    /// The cascade set aside and taken again for the same stylesheets (`Compilation::reload_sheets`): what it remembers
+    /// of the elements, which changed meanwhile, forgotten; its rules, their indexes and invalidation sets kept.
+    pub fn taken_again(&mut self) {
+        self.state_reach.clear();
     }
 
     /// Whether a change of `element`'s state (hovered, pressed, focused, or no longer) can restyle what is under it (a rule
@@ -1336,10 +1525,24 @@ impl Cascade {
                             continue;
                         }
                     }
+                }
+                // Under a compound that names what it is: only the elements with such an ancestor. (A compound before a
+                // descendant or child combinator is an ancestor of every element the compounds after it match: of the
+                // next one's, and of that one's siblings and what is under them.)
+                if let Some(ancestor) = named_ancestor(s, i) {
+                    let reach = p.scoped.at(&ancestor);
+                    if subject { reach.0.add(&keys) } else { reach.1.add(&keys) }
+                    continue;
+                }
+                if keys.all {
                     // LF_TRACE_POSITIONAL=1: the rules that reach every child (or subtree) of any element.
                     if std::env::var_os("LF_TRACE_POSITIONAL").is_some() {
                         eprintln!("positional: every {} from {}", if subject { "child" } else { "subtree" }, entry.source);
                     }
+                }
+                // LF_TRACE_POSITIONAL=1: the rules that reach the subtree of every element of a type.
+                if !subject && !keys.tags.is_empty() && std::env::var_os("LF_TRACE_POSITIONAL").is_some() {
+                    eprintln!("positional: the subtrees of {:?} from {}", keys.tags, entry.source);
                 }
                 if subject { p.element.add(&keys) } else { p.subtree.add(&keys) }
                 // (A sibling combinator after it: the sibling it reaches is the compound past that combinator, itself
@@ -1444,7 +1647,14 @@ impl Cascade {
             }
         }
         let (new, old) = (&self.entries, &before.entries);
-        let same = |a: &Rc<Entry>, b: &Rc<Entry>| Rc::ptr_eq(a, b) || content_hash(a) == content_hash(b);
+        let compared = std::time::Instant::now();
+        let hashed = std::cell::Cell::new(0usize);
+        let same = |a: &Rc<Entry>, b: &Rc<Entry>| {
+            Rc::ptr_eq(a, b) || {
+                hashed.set(hashed.get() + 1);
+                content_hash(a) == content_hash(b)
+            }
+        };
         let mut first = 0;
         while first < new.len() && first < old.len() && same(&new[first], &old[first]) {
             first += 1;
@@ -1452,6 +1662,17 @@ impl Cascade {
         let mut last = 0;
         while last < new.len() - first && last < old.len() - first && same(&new[new.len() - 1 - last], &old[old.len() - 1 - last]) {
             last += 1;
+        }
+        // LF_TRACE_SHEETS=1: what the comparison of the two cascades' rules took.
+        if std::env::var_os("LF_TRACE_SHEETS").is_some() {
+            eprintln!(
+                "trace: sheets: {} @keyframes changed; rules {} then, {} now, alike {first} from the start and {last} from the end ({} pairs compared by content) in {:.1} ms",
+                changed.len(),
+                old.len(),
+                new.len(),
+                hashed.get(),
+                compared.elapsed().as_secs_f64() * 1000.0
+            );
         }
         if std::env::var_os("LF_TRACE_RULES").is_some() {
             for e in new[first..new.len() - last].iter() {
@@ -1986,6 +2207,10 @@ impl RuleIndex {
                 if let Some(bucket) = bucket {
                     for &i in bucket {
                         let entry = &entries[self.rules[i]];
+                        // A step for the rule and for each name its filter asks for, as in `Cascade::cascade`.
+                        if !selector::spend(1 + entry.ancestor_keys.len() as u64, &mut None) {
+                            break;
+                        }
                         if !entry.ancestor_keys.is_empty() {
                             let set = ancestors.get_or_insert_with(|| selector::ancestors_of(dom, element));
                             if entry.ancestor_keys.iter().any(|(kind, name)| !set.contains(&(*kind, &**name))) {
@@ -2033,6 +2258,42 @@ mod tests {
         assert_eq!(c.evaluate("not all and (monochrome)"), Some(true));
         assert!(supports("(display: grid) and (not (display: inline-grid))") == false);
         assert!(supports("selector(:is(a))"));
+    }
+
+    /// A media length may be a math function (MDN's layout: `(width < calc(1rem * 2 + (15rem + 2rem) * 2 + 31rem))`,
+    /// 1072 px): evaluated with a media query's units (em and rem 16 px, vw and vh the window's), in a range, in
+    /// min-/max- forms and in `or`; one that cannot be evaluated makes its feature false, as any length this does not
+    /// read, and a nesting past the math parser's bound does not overflow.
+    #[test]
+    fn a_media_length_may_be_a_math_function() {
+        let at = |width: f64| Cascade::new(Media { width, height: 600.0, dark: false, scripting: true }, None);
+        let mdn = "(width < calc(1rem * 2 + (15rem + 2rem) * 2 + 31rem))";
+        assert_eq!(at(1000.0).evaluate(mdn), Some(true), "1000 px is under 1072 px");
+        assert_eq!(at(1071.0).evaluate(mdn), Some(true));
+        assert_eq!(at(1072.0).evaluate(mdn), Some(false));
+        assert_eq!(at(1200.0).evaluate(mdn), Some(false));
+        assert_eq!(at(1200.0).evaluate("(width >= calc(1rem * 2 + (15rem + 2rem) * 2 + 31rem))"), Some(true));
+        assert_eq!(at(1000.0).evaluate("(width <= 769px) or (width < calc(1rem * 2 + 15rem + 2rem + 31rem))"), Some(false), "800 px");
+        assert_eq!(at(790.0).evaluate("(width <= 769px) or (width < calc(1rem * 2 + 15rem + 2rem + 31rem))"), Some(true));
+        assert_eq!(at(500.0).evaluate("(min-width: calc(20em + 10vw))"), Some(true), "320 + 50 px");
+        assert_eq!(at(350.0).evaluate("(min-width: calc(20em + 10vw))"), Some(false), "320 + 35 px");
+        assert_eq!(at(500.0).evaluate("(max-width: min(600px, 40rem))"), Some(true));
+        assert_eq!(at(700.0).evaluate("(width <= max(600px, 50em))"), Some(true), "up to 800 px");
+        assert_eq!(at(900.0).evaluate("(width <= max(600px, 50em))"), Some(false));
+        assert_eq!(at(700.0).evaluate("(300px <= width <= calc(50em))"), Some(true), "300 to 800 px");
+        assert_eq!(at(900.0).evaluate("(300px <= width <= calc(50em))"), Some(false));
+        // (Not read: a function as the first thing of a feature, `(calc(10px * 30) <= width)`: its parenthesis is taken
+        // for a nested condition's. False, as before.)
+        assert_eq!(at(700.0).evaluate("(calc(10px * 30) <= width)"), Some(false));
+        // Not a length: false, as before.
+        for bad in ["(width < calc(1rem * ))", "(width < calc(10px + 5%))", "(width < calc(3))", "(width < calc(1furlong * 2))", "(width < calc(1px / 0))"] {
+            assert_eq!(at(1000.0).evaluate(bad), Some(false), "{bad}");
+        }
+        // (A unit that is none is not a pixel: the query that would be true with it taken for one is false.)
+        assert_eq!(at(1000.0).evaluate("(width > calc(1furlong * 2))"), Some(false));
+        assert_eq!(at(1000.0).evaluate("(min-width: calc(1furlong * 2))"), Some(false));
+        let deep = format!("(width < calc({}1px{}))", "(".repeat(100_000), ")".repeat(100_000));
+        assert_eq!(at(1000.0).evaluate(&deep), Some(false), "nested past any bound: false, no overflow");
     }
 
     #[test]

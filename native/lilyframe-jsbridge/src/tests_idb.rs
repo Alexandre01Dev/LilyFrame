@@ -128,7 +128,11 @@ impl Page {
     }
 
     fn settle(&mut self) -> String {
-        for _ in 0..200_000 {
+        for i in 0..200_000 {
+            // (A worker runs on a thread of its own: real time passes now and then.)
+            if i % 8 == 7 {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
             let next = self.call("__lily_pump", &self.clock.to_string());
             if self.eval("__done") == "true" {
                 return self.eval("__out");
@@ -1947,7 +1951,7 @@ fn a_worker_and_a_same_origin_iframe_get_none_of_the_pages_storage() {
     let mut files = HashMap::new();
     files.insert(
         "/worker.js".to_string(),
-        r#"let r; try { r = typeof indexedDB === 'undefined' ? 'undefined' : (indexedDB.open('w'), 'opened'); } catch (e) { r = e.name; }
+        r#"let r; try { r = typeof indexedDB === 'undefined' ? 'undefined' : (indexedDB.open('w'), 'opened'); } catch (e) { r = e.name + ': ' + e.message; }
         postMessage(r);"#
             .to_string(),
     );
@@ -1968,8 +1972,10 @@ fn a_worker_and_a_same_origin_iframe_get_none_of_the_pages_storage() {
         let fromWorker;
         w.onmessage = (e) => { fromWorker = e.data; };
         w.onerror = (e) => { fromWorker = 'error ' + (e && e.message); };
-        for (let i = 0; i < 100 && fromWorker === undefined; i++) await tick();
-        ok(fromWorker === 'undefined' || fromWorker === 'SecurityError', 'a worker has no storage: ' + fromWorker);
+        for (let i = 0; i < 20000 && fromWorker === undefined; i++) await tick();
+        // (Refused as a worker's, by the kind of its realm, whatever its world was or was not granted: a worker's world
+        // is a worker's scope to the engine too, lilyjs_set_main_kind.)
+        ok(fromWorker === 'undefined' || /^SecurityError: .*worker's realm has no storage/.test(fromWorker), 'a worker has no storage: ' + fromWorker);
         document.body.innerHTML = '<iframe src="https://a.example/same.html"></iframe>';
         for (let i = 0; i < 100 && window.__frame === undefined; i++) await tick();
         eq(window.__frame, 'SecurityError', 'an iframe of the page\'s origin, its scripts run: no storage');

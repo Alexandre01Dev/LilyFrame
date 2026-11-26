@@ -2,6 +2,7 @@
 //! core's node tree. Each C# partial is a module here, each adding to `Compilation`'s `impl`.
 
 mod apply;
+pub use apply::{MAX_SUBSTITUTED_BYTES, MAX_VARIABLE_BYTES};
 mod build;
 mod compute;
 mod counter_styles;
@@ -15,7 +16,7 @@ pub(crate) mod pseudo;
 mod states;
 mod structure;
 
-pub use structure::DomChanges;
+pub use structure::{DomChanges, REFUSED};
 pub mod transform;
 
 /// A CSS colour as straight 0xRRGGBBAA (the C# `HtmlCssCompiler.ParseColor`): what an SVG image's paints are read with.
@@ -129,6 +130,9 @@ pub struct CompileOptions {
     /// The compilation kept with the page even without states (a page whose scripts change it: its DOM's changes are
     /// compiled into its tree, `CompiledPage::restructure`).
     pub keep_compilation: bool,
+    /// The page's matching over its compilations and restyles (`selector::MatchWindow`): a live page compiled again
+    /// after its scripts changed it goes on in its second, and stays refused once refused. None: the compilation's own.
+    pub match_window: Option<crate::selector::PageWindow>,
 }
 
 impl Default for CompileOptions {
@@ -164,6 +168,7 @@ impl Default for CompileOptions {
             weight_matching: if cfg!(windows) { WeightMatching::DirectWrite } else { WeightMatching::Css },
             cascade_seed: None,
             keep_compilation: false,
+            match_window: None,
         }
     }
 }
@@ -201,6 +206,17 @@ pub struct CompiledPage {
     pub built: HashMap<ElementId, NodeId>,
     /// What the page's states (`:hover`, `:focus`, media queries…) restyle from: None when it has none.
     pub(crate) compilation: Option<Box<Compilation>>,
+}
+
+impl CompiledPage {
+    /// The page refused (the matching past its budget, `selector::MAX_MATCH_STEPS`): nothing of it drawn, its reason
+    /// first among what it could not compile, in place of the rules the matching gave up on past it.
+    pub(crate) fn refuse(&mut self, why: String) {
+        self.root = None;
+        let past = crate::selector::past_budget();
+        self.unsupported.retain(|u| !u.starts_with(&past));
+        self.unsupported.insert(0, why);
+    }
 }
 
 /// Properties that do not move a box: paint, interaction, and what only other layout modes read.
@@ -333,9 +349,16 @@ pub struct Compilation {
     pub(crate) restructured: u32,
     /// The counters where the page's build met each element (true: its ::after), once it uses counters (the C#
     /// countersAt): a change builds an element again from its own.
-    pub(crate) counters_at: HashMap<(ElementId, bool), Rc<[pseudo::Counter]>>,
-    pub(crate) last_counters: Rc<[pseudo::Counter]>,
+    pub(crate) counters_at: HashMap<(ElementId, bool), Rc<pseudo::CountersNoted>>,
+    /// The counters last noted, and as they were (`pseudo::CountersNoted::after` compares with them).
+    pub(crate) last_note: Rc<pseudo::CountersNoted>,
+    pub(crate) last_counters: Vec<pseudo::Counter>,
     pub(crate) counters_used: bool,
+    /// Whether the page's picture shows a counter's value: a `counter()` or `counters()` in a `content`, a marker that
+    /// writes its item's number (`pseudo.rs`: `counter_read`). Until one does, where an element is among the others
+    /// changes no number that is seen, and a change of children restyles what it reaches only (`structure.rs`). A list
+    /// alone does not count: each `ul` has its list-item counter (VS Code's action bars, whose items show no number).
+    pub(crate) counters_read: bool,
     pub(crate) viewport_width: f64,
     pub(crate) viewport_height: f64,
     pub(crate) viewport_elements: HashSet<ElementId>,
@@ -350,6 +373,11 @@ pub struct Compilation {
     pub(crate) custom_layers: HashMap<u64, Vec<Rc<crate::computed::CustomProperties>>>,
     /// What each MathML element built: its node, its computed values, its display and layout (for its parent's).
     pub(crate) math_built: HashMap<ElementId, mathml::MathBuilt>,
+    /// What `mathml`'s core_operator found for each MathML element it was asked of, once its subtree was built (the
+    /// audit's counter-check of 2026-11-25, N5); an element built again forgets its own and its ancestors' (`math_forget`).
+    pub(crate) math_core: RefCell<HashMap<ElementId, Option<ElementId>>>,
+    /// Likewise what `mathml`'s space_like found.
+    pub(crate) math_space_like: RefCell<HashMap<ElementId, bool>>,
     /// The vertical extent each MathML element's box takes (its ascent and descent), for its parent's stretchy operators.
     pub(crate) math_metrics: HashMap<ElementId, (f64, f64)>,
     /// The width each MathML element's box takes (its border box, when known here), for its under or over operators that
@@ -366,19 +394,45 @@ pub struct Compilation {
     /// (their parts still in the tree).
     pub(crate) math_glyphs_kept: HashMap<ElementId, u32>,
     pub(crate) math_pass_keeps_boxes: bool,
+    /// The cascades the page had before its style sheets last changed, the latest last (at most `KEPT_CASCADES`), each
+    /// with what its seed said of it: a change back to the same sheets takes one again with its rule indexes and
+    /// invalidation sets (`reload_sheets`). VS Code adds a style sheet with each submenu and takes it out with it.
+    pub(crate) set_aside: Vec<(crate::cascade::SeedSnapshot, Cascade)>,
+    /// What the seed said of the page's own cascade when that one was made from it (None without a seed): what is
+    /// kept with the cascade when it is set aside. The seed itself may say something else by then, another compilation
+    /// having started from it.
+    pub(crate) seed_then: Option<crate::cascade::SeedSnapshot>,
+    /// How many times one was taken again.
+    pub(crate) taken_again: u32,
+    /// The linked style sheets the document has, read, by address: each read once while a link to it stays in the
+    /// document, as a browser fetches them (one whose last link left is forgotten, and read again if linked again).
+    pub(crate) linked_sheets: HashMap<String, Rc<str>>,
+    /// The page's matching over its passes (`selector::MAX_MATCH_STEPS_PER_SECOND`), shared with the host that compiles
+    /// it again (`CompileOptions::match_window`).
+    pub(crate) match_window: crate::selector::PageWindow,
+    /// The elements `:has()` was asked of when they were last built, and how (`selector::HAS_BELOW`, `HAS_AFTER`,
+    /// `HAS_WIDE`): a change of the DOM they look at builds them again (`has_reach`).
+    pub(crate) has_asked: HashMap<ElementId, u8>,
 }
+
+/// How many cascades a compilation keeps beside its own (`Compilation::set_aside`).
+pub(crate) const KEPT_CASCADES: usize = 4;
 
 impl Compilation {
     pub fn new(options: CompileOptions, dom: Dom) -> Compilation {
+        apply::start_substitutions();
         let mut options = options;
         let dark = options.color_scheme_dark.unwrap_or_else(crate::site::platform_dark);
         let media = Media { width: options.viewport_width, height: options.viewport_height, dark, scripting: options.scripting };
         let mut cascade = Cascade::new(media, options.load_stylesheet.clone());
-        let (inputs, unsupported) = sheet_inputs(&options, &dom);
+        let mut linked_sheets = HashMap::new();
+        let (inputs, unsupported) = sheet_inputs(&options, &dom, &mut linked_sheets);
         cascade.add_all(inputs, options.cascade_seed.as_deref());
+        let seed_then = options.cascade_seed.as_ref().map(|s| s.borrow().snapshot());
         add_site_faces(&mut options, &cascade);
         // What the document may take of the assembly glyphs: its own budget, or what its page and frames leave it.
         let start = options.math_budget.as_ref().map_or(mathml::MAX_PAGE_ASSEMBLY_GLYPHS, |(budget, key)| budget.left(*key));
+        let options_window = options.match_window.clone().unwrap_or_default();
         Compilation {
             viewport_width: options.viewport_width,
             viewport_height: options.viewport_height,
@@ -410,8 +464,10 @@ impl Compilation {
             restructures: false,
             restructured: 0,
             counters_at: HashMap::new(),
-            last_counters: Rc::from(Vec::new()),
+            last_note: Rc::new(pseudo::CountersNoted::empty()),
+            last_counters: Vec::new(),
             counters_used: false,
+            counters_read: false,
             viewport_elements: HashSet::new(),
             counters: Vec::new(),
             elements_by_id: None,
@@ -420,6 +476,8 @@ impl Compilation {
             built: HashMap::new(),
             custom_layers: HashMap::new(),
             math_built: HashMap::new(),
+            math_core: RefCell::new(HashMap::new()),
+            math_space_like: RefCell::new(HashMap::new()),
             math_metrics: HashMap::new(),
             math_widths: HashMap::new(),
             math_budget_limit: start,
@@ -427,10 +485,45 @@ impl Compilation {
             math_glyphs_total: 0,
             math_glyphs_kept: HashMap::new(),
             math_pass_keeps_boxes: false,
+            set_aside: Vec::new(),
+            seed_then,
+            taken_again: 0,
+            linked_sheets,
+            match_window: options_window,
+            has_asked: HashMap::new(),
         }
     }
 
     pub fn run(&mut self, root: ElementId) -> CompiledPage {
+        // The matching's budget for the compilation, counted in the page's second: past it, the page is refused (the
+        // audit of 2026-11-25, N-4), whatever `best_effort` says.
+        let pass = self.match_pass("compile");
+        let mut page = self.run_page(root);
+        self.note_has_asked(&pass);
+        if let Some(why) = pass.refused() {
+            page.refuse(why);
+        }
+        page
+    }
+
+    /// The matching's budget of a pass (a compilation, a restyle), from the page's window: held to its end.
+    pub(crate) fn match_pass(&self, kind: &'static str) -> crate::selector::MatchPass {
+        crate::selector::start_match_pass(&self.match_window, kind)
+    }
+
+    /// Keeps the elements `:has()` was asked of in the pass, with those of the passes before.
+    pub(crate) fn note_has_asked(&mut self, pass: &crate::selector::MatchPass) {
+        for (element, how) in pass.take_has_asked() {
+            *self.has_asked.entry(element).or_insert(0) |= how;
+        }
+    }
+
+    /// Why the page is refused: a pass of it went past the matching's budget.
+    pub(crate) fn refused(&self) -> Option<String> {
+        self.match_window.borrow().refused.clone()
+    }
+
+    fn run_page(&mut self, root: ElementId) -> CompiledPage {
         // Every ancestor's computed values first: the root inherits from them, and is placed by them.
         let mut chain = Vec::new();
         let mut e = self.dom[root].parent;
@@ -503,7 +596,10 @@ impl Compilation {
 
 /// The stylesheets a compilation adds, in order: the user agent's, the options', the page's (`<style>`, `<link
 /// rel=stylesheet>`) in document order; and the links it cannot load.
-pub(crate) fn sheet_inputs(options: &CompileOptions, dom: &Dom) -> (Vec<SheetInput>, HashSet<String>) {
+/// `linked`: the linked sheets already read, by address (those read now are added; those the document links no more
+/// are forgotten: a script linking `a.css?1`, `a.css?2`… in turn kept a copy of each for the page's life).
+pub(crate) fn sheet_inputs(options: &CompileOptions, dom: &Dom, linked: &mut HashMap<String, Rc<str>>) -> (Vec<SheetInput>, HashSet<String>) {
+    let mut still_linked: HashSet<String> = HashSet::new();
     let input = |css: &str, origin: Origin, source: &str, media: Option<String>| SheetInput { css: Rc::from(css), origin, source: source.to_string(), media };
     let mut inputs = vec![input(crate::ua::CSS, Origin::UserAgent, "the browser's defaults", None)];
     // A browser running scripts renders no noscript (Chromium's sheet for scripting).
@@ -529,14 +625,26 @@ pub(crate) fn sheet_inputs(options: &CompileOptions, dom: &Dom) -> (Vec<SheetInp
                 continue;
             }
             let Some(href) = e.attr("href").map(str::to_string) else { continue };
-            match options.load_stylesheet.as_ref().and_then(|load| load(&href)) {
-                Some(css) => inputs.push(input(&css, Origin::Author, &href, e.attr("media").map(str::to_string))),
+            let css = match linked.get(&href) {
+                Some(css) => Some(css.clone()),
+                None => options.load_stylesheet.as_ref().and_then(|load| load(&href)).map(|css| {
+                    let css: Rc<str> = Rc::from(css.as_str());
+                    linked.insert(href.clone(), css.clone());
+                    css
+                }),
+            };
+            match css {
+                Some(css) => {
+                    inputs.push(SheetInput { css, origin: Origin::Author, source: href.clone(), media: e.attr("media").map(str::to_string) });
+                    still_linked.insert(href);
+                }
                 None => {
                     unsupported.insert(format!("a stylesheet the compiler cannot load ({href})"));
                 }
             }
         }
     }
+    linked.retain(|href, _| still_linked.contains(href));
     (inputs, unsupported)
 }
 

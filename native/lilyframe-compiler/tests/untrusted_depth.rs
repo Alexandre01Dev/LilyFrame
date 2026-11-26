@@ -445,3 +445,307 @@ fn layer_names_stop_at_their_segments_on_a_small_stack() {
         assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
     });
 }
+
+#[test]
+fn variables_expand_once_and_stop_at_blinks_two_mebibytes() {
+    // The audit of 2026-11-25, N2: variables that double at each level expanded 2^n times (811 bytes of CSS: 9.8 s,
+    // 516 MB). Each custom property is now expanded once at each depth, and a value longer than Blink's
+    // kMaxVariableBytes (2 MiB) once substituted is invalid at computed-value time (its ::before has no content).
+    use lilyframe_compiler::compiler::MAX_VARIABLE_BYTES;
+    assert_eq!(MAX_VARIABLE_BYTES, 2 << 20);
+    on_small_stack(|| {
+        // The variables on the element (its ::before inherits them), the content on its ::before.
+        let before = |css: String| {
+            let (vars, content) = css.rsplit_once("content:").expect("a content");
+            let p = compiled(format!(r#"<!DOCTYPE html><style>#a {{ {vars} }} #a::before {{ content:{content} }}</style><body><div id="a">x</div>"#));
+            p.tree.nodes.iter().filter_map(|n| n.text.as_deref()).find(|t| *t != "x").map(str::len)
+        };
+        let doubling = |leaf: &str, levels: usize| {
+            let mut css = format!("--v0: {leaf}; ");
+            for k in 1..=levels {
+                css.push_str(&format!("--v{k}: var(--v{0}) var(--v{0}); ", k - 1));
+            }
+            css
+        };
+        let t = Instant::now();
+        // 2^30 copies: past 2 MiB, refused as soon as it is; 2^18 copies, a quarter of it, kept (an empty custom property
+        // is none here: a chain of them stops at its first).
+        assert_eq!(before(format!("{} content: 'ok' var(--v30)", doubling("'a'", 30))), None);
+        assert_eq!(before(format!("{} content: 'ok' var(--v18)", doubling("'a'", 18))), Some(2 + (1 << 18)));
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        // Exactly 2 MiB once substituted: kept; one byte more: not.
+        let string = |n: usize| format!("--s: '{}'; content: var(--s)", "x".repeat(n - 2));
+        assert_eq!(before(string(MAX_VARIABLE_BYTES)), Some(MAX_VARIABLE_BYTES - 2));
+        assert_eq!(before(string(MAX_VARIABLE_BYTES + 1)), None);
+    });
+}
+
+#[test]
+fn layers_are_kept_by_segment_and_an_empty_segment_drops_the_rule() {
+    // The audit of 2026-11-25, N1-bis: each prefix of a name kept whole as a key cost 50 to 70 times the name (64
+    // segments of 64 KB: 285 MB). Layers are now found by their parent and their segment. A name with an empty segment
+    // is none: Edge 158 drops `@layer a..b` and `@layer .c` (probed), as here.
+    use lilyframe_compiler::ui::UiLength;
+    on_small_stack(|| {
+        let width = |css: String| {
+            let p = compiled(format!(r#"<!DOCTYPE html><style>{css}</style><body><div id="a">x</div>"#));
+            p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("a")).expect("#a").style.width
+        };
+        let ten = UiLength::Points(10.0);
+        assert_ne!(width("@layer a..b { #a { width: 10px } }".into()), ten);
+        assert_ne!(width("@layer .c { #a { width: 10px } }".into()), ten);
+        // White space around a dot: no layer name either (Blink's ConsumeCascadeLayerName).
+        assert_ne!(width("@layer a. b { #a { width: 10px } }".into()), ten);
+        assert_ne!(width("@layer a .b { #a { width: 10px } }".into()), ten);
+        assert_eq!(width("@layer d.e { #a { width: 10px } }".into()), ten);
+        let long = vec!["a".repeat(64 << 10); 64].join(".");
+        let t = Instant::now();
+        assert_eq!(width(format!("@layer {long}; @layer {long} {{ #a {{ width: 10px }} }}")), ten);
+        assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+    });
+}
+
+#[test]
+fn a_colours_prescan_and_its_channels_math_are_each_bounded_on_their_own() {
+    // The audit of 2026-11-25, N7 (mutants M4, M6, M7 survived): each bound its own test, not masked by another. The
+    // pre-scan: a million nested color-mix() refused at once (without it, each of 100 levels read the 26 MB again). A
+    // channel's math, in one colour (its parentheses far under the pre-scan's 200): calc( and 99 parentheses read, 100
+    // not; a chain of 99 terms with an origin's channel read, 100 not (Edge 158, probed). The C# test of the same name.
+    use lilyframe_compiler::css_color::try_parse;
+    on_small_stack(|| {
+        let named = |s: &str| if s == "red" { Some(0xFF0000FF) } else { None };
+        let around = |open: &str, inner: &str, close: &str, n: usize| format!("{}{inner}{}", open.repeat(n), close.repeat(n));
+        let t = Instant::now();
+        assert!(try_parse(&around("color-mix(in srgb, ", "red", ", red)", 1_000_000), &named).is_none());
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        let channel = |parens: usize| format!("rgb(calc({}) 0 0)", around("(", "10", ")", parens));
+        assert!(try_parse(&channel(99), &named).is_some());
+        assert!(try_parse(&channel(100), &named).is_none());
+        let chain = |terms: usize| format!("rgb(from red r g calc(b{}))", " + 1".repeat(terms - 1));
+        assert!(try_parse(&chain(99), &named).is_some());
+        assert!(try_parse(&chain(100), &named).is_none());
+    });
+}
+
+#[test]
+fn a_resize_restyling_many_deep_elements_orders_them_in_one_walk() {
+    // The audit of 2026-11-25, N7 (mutant M9 survived) and D4: a resize restyling 50,000 elements 500 deep ordered them
+    // by each one's path from the top (500 steps each, then a sort of those paths); one walk of the document orders them
+    // now. Each span is rebuilt alone (cheap), so the order is most of the resize: no slower than 1.5 times the compile
+    // (about 0.7 with one walk, 2.2 by the paths).
+    let mut html = String::from("<!DOCTYPE html><style>@media (max-width: 500px) { span { color: red } }</style><body>");
+    html.push_str(&"<div>".repeat(500));
+    html.push_str(&"<span>x</span>".repeat(50_000));
+    let t = Instant::now();
+    let mut p = compiled(html);
+    let compile = t.elapsed();
+    let t = Instant::now();
+    p.resize(400.0, 600.0);
+    let resize = t.elapsed();
+    assert!(resize * 2 < compile * 3, "resized in {resize:?}, compiled in {compile:?}");
+}
+
+/// A tree as compared, from its root: each node's name, text, style, text style and children (tests/changing_boxes.rs).
+fn shape(p: &CompiledPage) -> String {
+    let mut out = String::new();
+    let mut stack = vec![(p.root.unwrap(), 0usize)];
+    while let Some((n, depth)) = stack.pop() {
+        let node = &p.tree[n];
+        let text_style = if node.text.is_some() { format!("{:?}", node.text_style) } else { String::new() };
+        out += &format!("{}{:?}|{:?}|{:?}|{}\n", " ".repeat(depth), node.name, node.text, *node.style, text_style);
+        for &c in node.children.iter().rev() {
+            stack.push((c, depth + 1));
+        }
+    }
+    out
+}
+
+#[test]
+fn nested_math_rows_compile_in_a_time_linear_in_them() {
+    // The audit's counter-check of 2026-11-25, N5: 2,000 nested mrow compiled in 9.7 s. Each row asked whether each of
+    // its children was space-like and what its embellished operator was, each question walking again all that was below:
+    // cubic in the 510 rows the parser nests, times the rows it puts beside the deepest. Each element's answer is kept
+    // now: 2,000 rows compile about as fast as 2,000 divs (1.3 times; 100 times before). The C# test of the same name.
+    let rows = format!("<!DOCTYPE html><body><math>{}<mi>x</mi>{}</math>", "<mrow>".repeat(2000), "</mrow>".repeat(2000));
+    let divs = format!("<!DOCTYPE html><body>{}x{}", "<div>".repeat(2000), "</div>".repeat(2000));
+    let (math, div) = on_small_stack(move || {
+        let t = Instant::now();
+        compiled(rows);
+        let math = t.elapsed();
+        let t = Instant::now();
+        compiled(divs);
+        (math, t.elapsed())
+    });
+    assert!(math < div * 10 + Duration::from_millis(200), "rows in {math:?}, divs in {div:?}");
+}
+
+#[test]
+fn nested_lists_compile_in_a_time_linear_in_them() {
+    // N5: 10,000 nested lists compiled in 9.5 s and held 508 MB. Each element walked up to each list's counter to know
+    // which were still in scope (256 counters, 512 levels), and each place noted its own copy of the 256. The elements
+    // around one are found once now, and a place shares with the one noted before it what did not change: 10,000 lists
+    // compile in under four times the time of 10,000 pairs of divs (1.8 times; 5.6 before), 170 MB. The C# test of the
+    // same name.
+    let lists = format!("<!DOCTYPE html><body>{}x{}", "<ul><li>".repeat(10_000), "</li></ul>".repeat(10_000));
+    let divs = format!("<!DOCTYPE html><body>{}x{}", "<div><div>".repeat(10_000), "</div></div>".repeat(10_000));
+    // The fastest of three compiles of each, one of each in turn: the other tests run beside this one, and finish.
+    let (list, div) = on_small_stack(move || {
+        let time = |html: &str| {
+            let t = Instant::now();
+            compiled(html.to_string());
+            t.elapsed()
+        };
+        let (mut list, mut div) = (Duration::MAX, Duration::MAX);
+        for _ in 0..3 {
+            list = list.min(time(&lists));
+            div = div.min(time(&divs));
+        }
+        (list, div)
+    });
+    assert!(list < div * 4, "lists in {list:?}, divs in {div:?}");
+}
+
+#[test]
+fn what_a_resize_builds_again_starts_from_the_counters_and_rows_of_its_place() {
+    // N5's notes, read back: what a resize builds again starts from the counters noted at its place (each sharing with
+    // the one before it what did not change, read through at most 16 notes), and the rows' kept answers (what their
+    // embellished operator is, whether they are space-like) are what a page compiled at that width finds. Restyled at
+    // 400 px, the tree is the one compiled at 400 px: 40 items of lists in lists, each showing all its counters, some
+    // setting or resetting one of their own; and rows built again (the math restyled), a child of one gone. A resize that
+    // builds that child alone again leaves its row's spaces as they were, with or without what is kept: a gap of its own.
+    // The C# test of the same name.
+    let mut html = String::from(
+        "<!DOCTYPE html><style>li::before { content: counters(list-item, '.') ' ' counter(x) ' ' } .s { counter-set: x 7 } \
+         .r { counter-reset: x 3 } @media (max-width: 500px) { li { padding-left: 1px } math { color: #c00 } .h { display: none } }</style><body><ol>",
+    );
+    for i in 0..40 {
+        let class = if i % 3 == 0 { "s" } else { "" };
+        html += &format!("<li class={class}>a<ol start={i}><li>b</li><li class=r>c<ol><li>d</li></ol></li></ol></li>");
+    }
+    html += "</ol><math><mrow><mrow><mo>+</mo><mi class=h>z</mi></mrow><mi>w</mi></mrow></math>";
+    let at = |width: f64| {
+        compile(&html, CompileOptions { viewport_width: width, viewport_height: 600.0, best_effort: true, states: true, ..CompileOptions::default() })
+    };
+    let mut p = at(800.0);
+    p.set_restructures(true);
+    for width in [400.0, 800.0, 400.0] {
+        p.resize(width, 600.0);
+        let (got, want) = (shape(&p), shape(&at(width)));
+        let differs = got.lines().zip(want.lines()).position(|(a, b)| a != b);
+        assert!(differs.is_none() && got.lines().count() == want.lines().count(), "at {width}, line {differs:?}: {:?} for {:?}", differs.map(|i| got.lines().nth(i).unwrap().chars().take(300).collect::<String>()), differs.map(|i| want.lines().nth(i).unwrap().chars().take(300).collect::<String>()));
+    }
+}
+
+#[test]
+fn a_documents_var_substitutions_stop_at_their_budget() {
+    // The audit's counter-check of 2026-11-25, E-2: N2 bounded what one value expands to, not how often. A string of
+    // 1 MiB read by 1,000 sibling divs (12.6 KB of page) took 22 s here, 53 s in C#, each use expanding it again. A
+    // compilation (or a restyling pass) substitutes MAX_SUBSTITUTED_BYTES in all; past it a var() is invalid at
+    // computed-value time: #first, before them, is 10 px wide, #last, after them, as wide as if it had no width. The
+    // C# test of the same name.
+    use lilyframe_compiler::compiler::MAX_SUBSTITUTED_BYTES;
+    use lilyframe_compiler::ui::UiLength;
+    assert_eq!(MAX_SUBSTITUTED_BYTES, 8 << 20);
+    on_small_stack(|| {
+        let big = format!("'{}'", "a".repeat((1 << 20) - 2));
+        let html = format!(
+            "<!DOCTYPE html><style>body {{ --big: {big}; --w: 10px }} #first, #last {{ width: var(--w) }} .d {{ margin-left: var(--big) }}</style><body><div id=first>x</div>{}<div id=last>x</div>",
+            "<div class=d></div>".repeat(1000)
+        );
+        let t = Instant::now();
+        let p = compiled(html);
+        let took = t.elapsed();
+        let width = |id: &str| p.tree.nodes.iter().find(|n| n.name.as_deref() == Some(id)).expect(id).style.width;
+        assert_eq!(width("first"), UiLength::Points(10.0));
+        assert_ne!(width("last"), UiLength::Points(10.0));
+        assert!(took < Duration::from_secs(8), "{took:?}");
+    });
+}
+
+/// Variables doubling at each level from one letter: `--v19` is 1 MiB, `--v21` 4 MiB.
+fn doubling(levels: usize) -> String {
+    let mut css = String::from("--v0: a;");
+    for k in 1..=levels {
+        css += &format!(" --v{k}: var(--v{}) var(--v{});", k - 1, k - 1);
+    }
+    css
+}
+
+#[test]
+fn refused_and_shorthand_expansions_count_in_the_budget() {
+    // The audit of 2026-11-25, E-2-bis: only what a substitution gave back was counted. --v21 (4 MiB, past
+    // MAX_VARIABLE_BYTES) was expanded in full at each use and refused, counting nothing: 13.5 s on 1,000 siblings (9.1 s
+    // in C#); border: var(--v19) on 1,000 parsed 64 MiB of garbage, 12.2 s. Every level's bytes count now, refused ones
+    // too, toward 8 MiB a pass. The C# test of the same name.
+    on_small_stack(|| {
+        for (property, levels) in [("margin-left", 21), ("border", 19)] {
+            let html = format!(
+                "<!DOCTYPE html><style>body {{ {} }} .d {{ {property}: var(--v{levels}) }}</style><body>{}",
+                doubling(21),
+                "<div class=d></div>".repeat(1000)
+            );
+            let t = Instant::now();
+            let p = compiled(html);
+            let took = t.elapsed();
+            assert!(p.tree.nodes.len() > 1000);
+            assert!(took < Duration::from_secs(2), "{property}: {took:?}");
+        }
+    });
+}
+
+#[test]
+fn each_pass_has_its_own_substitution_budget() {
+    // E-2-bis, the audit's mutant W5: a pass that kept the total of the pass before ran out where a fresh compilation
+    // does not. Ten elements substituting a 300 KB value each (600 KB counted: its own level and the declaration's),
+    // about 6 MB a pass, then #last's var(--w): five passes in a row, each restyling them all, give it its 10 px. The C#
+    // test of the same name.
+    use lilyframe_compiler::ui::UiLength;
+    on_small_stack(|| {
+        let big = format!("'{}'", "a".repeat(300_000));
+        let html = format!(
+            "<!DOCTYPE html><style>:root {{ --big: {big}; --w: 10px }} .d {{ margin-left: var(--big) }} #last {{ width: var(--w) }} @media (max-width: 600px) {{ .d, #last {{ color: red }} }}</style><body>{}<div id=last>x</div>",
+            "<div class=d></div>".repeat(10)
+        );
+        let mut p = compiled(html);
+        let width = |p: &CompiledPage| p.tree.nodes.iter().find(|n| n.name.as_deref() == Some("last")).unwrap().style.width;
+        assert_eq!(width(&p), UiLength::Points(10.0));
+        for w in [500.0, 800.0, 500.0, 800.0] {
+            p.resize(w, 600.0);
+            assert_eq!(width(&p), UiLength::Points(10.0), "at {w}");
+        }
+    });
+}
+
+#[test]
+fn a_state_or_a_width_past_the_cores_depth_hides_what_flattening_put_beside_it_or_refuses() {
+    // The audit's counter-check of 2026-11-25, M-1: N6 held at load only. A :hover or a width giving display: none to an
+    // element past the core's depth patched it alone, what flattening put beside it still drawn; and one giving it an
+    // effect flattening loses (opacity: 0) was not refused. Now a delta carries what flattening put beside the patched
+    // element, hidden with it, and such an effect refuses the page's states. The C# test of the same name.
+    use lilyframe_compiler::states::state_sections;
+    let page = |style: &str| {
+        let mut html = format!("<!DOCTYPE html><style>#x:hover {{ {style} }} @media (max-width: 300px) {{ #x {{ {style} }} }}</style><body>");
+        for k in 1..=200 {
+            html.push_str(if k == 150 { "<div id=x>" } else { "<div>" });
+        }
+        html.push_str("SECRET");
+        html.push_str(&"</div>".repeat(200));
+        compiled(html)
+    };
+    let count = |delta: &[u8]| i32::from_le_bytes(delta[0..4].try_into().unwrap());
+    let mut p = page("display: none");
+    let root = p.root.unwrap();
+    let x = p.tree.descendants_and_self(root).iter().position(|&n| p.tree[n].name.as_deref() == Some("x")).unwrap();
+    let s = state_sections(&mut p, root, 800.0, 600.0);
+    assert!(s.refusal.is_none(), "{:?}", s.refusal);
+    assert!(s.hover[x] >= 0);
+    assert!(count(&s.deltas[s.hover[x] as usize]) > 1, "the hover patched #x alone");
+    assert!(s.media.iter().any(|(_, _, d)| count(d) > 1), "the width patched #x alone");
+    let mut p = page("opacity: 0");
+    let root = p.root.unwrap();
+    assert!(state_sections(&mut p, root, 800.0, 600.0).refusal.is_some_and(|why| why.contains("opacity")));
+    // An effect flattening keeps (a colour) is no refusal.
+    let mut p = page("color: red");
+    let root = p.root.unwrap();
+    assert!(state_sections(&mut p, root, 800.0, 600.0).refusal.is_none());
+}

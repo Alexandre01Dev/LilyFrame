@@ -1149,13 +1149,12 @@ fn trim<T>(vec: &mut Vec<T>, needed: usize) {
     }
 }
 
-/// Replaced content: what the host measures, or a box without children or text that has a ratio of its own (how a
-/// host sends an image or a canvas whose natural size it knows).
-fn replaced(style: &Style, node: &Node) -> bool {
+/// Replaced content: what the host measures. Not an empty box with a ratio: an ordinary block with `aspect-ratio`
+/// is no replaced element, it breaks across columns and its percentage width is not compressed (Chromium
+/// `LayoutBox::IsMonolithic`, `layout/layout_box.cc`; Edge 158, WPT css-sizing `aspect-ratio/block-aspect-ratio-054`:
+/// a 25 x 400 empty block with `aspect-ratio: 1/16` fills four 100 high columns).
+fn replaced(style: &Style, _node: &Node) -> bool {
     style.content.is_some()
-        || (style.text.is_none()
-            && node.first_child.is_none()
-            && style.layout.aspect_ratio.is_some())
 }
 
 /// Styles are stored canonically (every zero is +0), so equal styles are equal field by field.
@@ -4033,6 +4032,16 @@ fn sticky_shift(
     block: Rect,
     view: Rect,
 ) -> (f64, f64) {
+    // The margins that keep the box off its containing block's edges are the specified ones, an automatic one
+    // counting for nothing though it is used (Chromium `LayoutBoxModelObject::ComputeStickyPositionConstraints`
+    // contracts the sticky container's rectangle by the style's margin lengths, where `auto` is 0; Edge 158, WPT
+    // css-position `sticky/position-sticky-margins-003`: a `margin-left: auto; right: 0` box 400 in comes back to 0).
+    let margins = flex::Edges {
+        left: if style.margin.left.is_auto() { 0.0 } else { margins.left },
+        top: if style.margin.top.is_auto() { 0.0 } else { margins.top },
+        right: if style.margin.right.is_auto() { 0.0 } else { margins.right },
+        bottom: if style.margin.bottom.is_auto() { 0.0 } else { margins.bottom },
+    };
     let axis = |start: Option<f64>,
                 end: Option<f64>,
                 (low, length): (f64, f64),
@@ -4149,12 +4158,13 @@ mod paint;
 mod perf_tests;
 #[cfg(feature = "taffy")]
 mod taffy_layout;
-pub use paint::{DisplayList, PaintCommand, PaintCounts, PaintGlyph, PaintRect, PaintSink};
+pub use paint::{CommandBudget, DisplayList, PaintCommand, PaintCounts, PaintGlyph, PaintRect, PaintSink};
 
 mod strings;
 
 mod styles;
 use styles::StyleTable;
+pub use styles::chain_steps as style_chain_steps;
 
 mod accessibility;
 pub use accessibility::{AccessCounts, AccessNode, AccessSink, AccessTree, access_states};

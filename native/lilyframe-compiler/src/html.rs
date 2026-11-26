@@ -228,6 +228,70 @@ pub(crate) fn parent_for(dom: &Dom, top: ElementId) -> ElementId {
     }
 }
 
+/// How deep `e` is as the parser counts it (`parent_for`): html at 1, an <html> and a <body> left implied counted.
+fn depth_of(dom: &Dom, e: ElementId) -> usize {
+    let (mut depth, mut html, mut body) = (0usize, false, false);
+    let mut at = Some(e);
+    while let Some(x) = at {
+        if x == DOCUMENT {
+            break;
+        }
+        depth += 1;
+        html |= dom[x].tag == "html";
+        body |= dom[x].tag == "body";
+        at = dom[x].parent;
+    }
+    depth + usize::from(!html) + usize::from(!body)
+}
+
+/// Where a script inserts `child` under `parent` before `before`, the parser's depth kept (`MAX_DEPTH`): there, or past
+/// it beside `parent` (after it, under its parent), as the parser adds an element (audit of 2026-11-25, N4: the DOM's
+/// methods are not bounded by the parser, a script nested thousands deep). Then `cap_depth` on what it holds.
+pub fn insert_capped(dom: &mut Dom, parent: ElementId, child: ElementId, before: Option<ElementId>) {
+    match dom[parent].parent {
+        Some(grand) if depth_of(dom, parent) >= MAX_DEPTH + 2 => {
+            let next = dom[grand].children.iter().position(|&c| c == parent).and_then(|i| dom[grand].children.get(i + 1).copied());
+            dom.insert_before(grand, child, next);
+        }
+        _ => dom.insert_before(parent, child, before),
+    }
+    cap_depth(dom, child);
+}
+
+/// What `top` holds past the parser's depth (`MAX_DEPTH`: an element at `MAX_DEPTH` + 2 holds nothing) moved beside
+/// the deepest, as the parser puts it: the nodes under one at that depth go after it, under its parent, in document
+/// order. The C# HtmlReader.CapDepth.
+pub fn cap_depth(dom: &mut Dom, top: ElementId) {
+    let deepest = MAX_DEPTH + 2;
+    let mut at_limit = Vec::new();
+    let mut stack = vec![(top, depth_of(dom, top))];
+    while let Some((e, depth)) = stack.pop() {
+        if depth >= deepest {
+            if !dom[e].children.is_empty() {
+                at_limit.push(e);
+            }
+            continue;
+        }
+        stack.extend(dom[e].children.iter().rev().map(|&c| (c, depth + 1)));
+    }
+    for p in at_limit {
+        let Some(parent) = dom[p].parent else { continue };
+        let mut moved = Vec::new();
+        let mut stack: Vec<ElementId> = dom[p].children.iter().rev().copied().collect();
+        while let Some(e) = stack.pop() {
+            moved.push(e);
+            stack.extend(dom[e].children.iter().rev());
+        }
+        for &e in moved.iter().rev() {
+            dom.detach(e);
+        }
+        let next = dom[parent].children.iter().position(|&c| c == p).and_then(|i| dom[parent].children.get(i + 1).copied());
+        for e in moved {
+            dom.insert_before(parent, e, next);
+        }
+    }
+}
+
 /// Reads a page. `xml`: an XHTML page served as XML, read as XML (`crate::xhtml`).
 pub fn parse(html: &str, xml: bool) -> Dom {
     parse_with(html, xml, false)
@@ -248,7 +312,22 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
         () => {
             if !text.is_empty() {
                 let s = String::from_utf8(std::mem::take(&mut text)).unwrap_or_default();
-                let t = dom.text_node(decode(&s));
+                let mut s = decode(&s);
+                // In a column group only white space stays: other text ends the group, the white space before it
+                // staying, and is the table's.
+                if in_column_group(&dom, &open) {
+                    let lead = s.len() - s.trim_start_matches(is_html_space).len();
+                    if lead < s.len() {
+                        if lead > 0 {
+                            let space = dom.text_node(s[..lead].to_string());
+                            let top = *open.last().unwrap();
+                            dom.add(top, space);
+                        }
+                        open.pop();
+                        s = s[lead..].to_string();
+                    }
+                }
+                let t = dom.text_node(s);
                 let top = *open.last().unwrap();
                 dom.add(top, t);
             }
@@ -280,6 +359,10 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
         }
         if let Some(rest) = tag.strip_prefix('/') {
             let name = rest.trim().lower_invariant();
+            // A column group ends at any end tag but a </col> (ignored) or a </template>; its own closes it below.
+            if !matches!(name.as_str(), "colgroup" | "col" | "template") && in_column_group(&dom, &open) {
+                open.pop();
+            }
             // What follows </body> or </html> still belongs to the body (HTML's "after body" insertion modes).
             if name == "body" || name == "html" {
                 continue;
@@ -299,6 +382,11 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
             tag = &tag[..tag.len() - 1];
         }
         let (element, name) = parse_tag(tag, false);
+        // A column group ends at any start tag but a <col> or a <template> (and an <html>, which only adds its
+        // attributes): the tag is then read as in the table, a row getting its implied <tbody> there.
+        if !matches!(name.as_str(), "col" | "template" | "html") && in_column_group(&dom, &open) {
+            open.pop();
+        }
         // A second <html> or <body> start tag adds its attributes to the one already there (those it does not have), a
         // second <head> is ignored: no element of its own (HTML's "in body" rules).
         if matches!(name.as_str(), "html" | "body" | "head") {
@@ -370,14 +458,33 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
     dom
 }
 
-/// A table's parts as HTML's parser places them (see the C# `TableParts`).
+/// HTML's "in column group" insertion mode: the current node is a table's `<colgroup>`, written or implied around a
+/// `<col>`. Only `<col>`s, `<template>`s, white space and comments stay in it: any other start tag, end tag or text ends
+/// it first and is then read as in the table (https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-incolgroup;
+/// as Blink: third_party/blink/renderer/core/html/parser/html_tree_builder.cc, kInColumnGroupMode in ProcessStartTag,
+/// ProcessEndTag and ProcessCharacterBuffer, and ProcessColgroupEndTagForInColumnGroup, @158.0.8127.100). The C#
+/// HtmlReader's InColumnGroup.
+fn in_column_group(dom: &Dom, open: &[ElementId]) -> bool {
+    dom[*open.last().unwrap()].tag == "colgroup" && open.iter().any(|&e| dom[e].tag == "table")
+}
+
+/// HTML's white space (tab, line feed, form feed, carriage return, space): what stays in a column group.
+fn is_html_space(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\x0c' | '\r' | ' ')
+}
+
+/// A table's parts as HTML's parser places them (see the C# `TableParts`). An open column group has ended before a row,
+/// a cell or a group comes here (`in_column_group`).
 fn table_parts(dom: &mut Dom, open: &mut Vec<ElementId>, name: &str) {
     if !open.iter().rev().any(|&e| dom[e].tag == "table") {
         return;
     }
+    // A row or a cell also ends the column group a column opened: HTML's "in column group" insertion mode pops it and
+    // takes the tag again "in table", where a row gets an implied tbody, a cell a tbody and a tr (WPT's css-tables
+    // fixed-layout-calc-width-001 and auto-layout-calc-width-001 had their row in the anonymous colgroup).
     let closes: &[&str] = match name {
-        "td" | "th" => &["td", "th"],
-        "tr" => &["td", "th", "tr"],
+        "td" | "th" => &["td", "th", "colgroup"],
+        "tr" => &["td", "th", "tr", "colgroup"],
         "col" => &["td", "th", "tr", "tbody", "thead", "tfoot", "caption"],
         _ => &["td", "th", "tr", "tbody", "thead", "tfoot", "caption", "colgroup"],
     };
@@ -811,6 +918,35 @@ mod tests {
         let tags: Vec<&str> = dom.elements(body).map(|e| dom[e].tag.as_str()).collect();
         assert_eq!(tags, ["p", "div"]);
         assert!(!is_quirks_mode(&dom));
+    }
+
+    /// An element as compared: its tag and its children, a text quoted.
+    fn shape(dom: &Dom, e: ElementId) -> String {
+        if dom[e].is_text() {
+            return format!("'{}'", dom[e].text.as_deref().unwrap_or(""));
+        }
+        let kids: Vec<String> = dom[e].children.iter().map(|&c| shape(dom, c)).collect();
+        if kids.is_empty() { dom[e].tag.clone() } else { format!("{}({})", dom[e].tag, kids.join(" ")) }
+    }
+
+    #[test]
+    fn a_row_or_a_cell_after_a_column_leaves_its_column_group() {
+        // HTML's "in column group" insertion mode: a row or a cell pops the column group a column opened (implied or
+        // not) and is taken again "in table": a row in an implied tbody, a cell in an implied tbody and tr (Edge 158
+        // builds these trees; WPT's fixed-layout-calc-width-001 and auto-layout-calc-width-001 had their row in the
+        // colgroup). The C# TablePartsTests, case for case.
+        for (html, want) in [
+            ("<table><col><tr><td>a</table>", "table(colgroup(col) tbody(tr(td('a'))))"),
+            ("<table><colgroup><col><col><tr><td>a<td>b</table>", "table(colgroup(col col) tbody(tr(td('a') td('b'))))"),
+            ("<table><col><td>a</table>", "table(colgroup(col) tbody(tr(td('a'))))"),
+            ("<table><col><th>a</table>", "table(colgroup(col) tbody(tr(th('a'))))"),
+            ("<table><col><tbody><tr><td>a</table>", "table(colgroup(col) tbody(tr(td('a'))))"),
+            ("<table><col><caption>c</caption><tr><td>a</table>", "table(colgroup(col) caption('c') tbody(tr(td('a'))))"),
+            ("<table><tr><td>a<table><col><tr><td>b</table></table>", "table(tbody(tr(td('a' table(colgroup(col) tbody(tr(td('b'))))))))"),
+        ] {
+            let dom = parse(html, false);
+            assert_eq!(shape(&dom, dom.find(DOCUMENT, "table").unwrap()), want, "{html}");
+        }
     }
 
     #[test]

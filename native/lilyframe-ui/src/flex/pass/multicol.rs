@@ -138,6 +138,54 @@ impl FragmentRun {
     }
 }
 
+/// A multi-column container's own lines in its columns (`Pass::share_own_lines`): its first column from its content
+/// box (x, y, width, height: the frame its lines are broken in again), and how its later lines moved. Its record
+/// keeps them as [`ColumnLines`] once it is made.
+#[derive(Clone, Debug)]
+pub(crate) struct OwnLines {
+    pub frame: [f64; 4],
+    pub shifts: Vec<LineShift>,
+}
+
+impl OwnLines {
+    /// The container's baselines once its lines are in their columns, from the single column's (`first` its first
+    /// line's, `last` its last line's, from the content box's top; `lines` as given to `share_own_lines`): the highest
+    /// of the columns' first baselines and the lowest of their last ones, as Blink keeps the least first and the
+    /// greatest last baseline of its column fragments (`box_fragment_builder.cc` `PropagateBaselineFromChild`
+    /// @158.0.8127.100; WPT css-multicol `multicol-rule-color-inherit-002`: three inline-block containers of eighteen
+    /// lines in three columns sit on a line 120 high, not 360). Each column's first and last lines are taken to hold
+    /// their baseline where the run's first and last lines hold theirs.
+    pub(crate) fn baselines(&self, lines: &[[f64; 2]], first: Option<f64>, last: Option<f64>) -> (Option<f64>, Option<f64>) {
+        let (Some(head), Some(tail)) = (lines.first(), lines.last()) else {
+            return (first, last);
+        };
+        if self.shifts.is_empty() {
+            return (first, last);
+        }
+        let (mut high, mut low) = (first, None::<f64>);
+        let within_first = first.map(|first| first - head[0]);
+        let within_last = last.map(|last| last - tail[0]);
+        let (mut start, mut dy) = (0usize, 0.0);
+        for at in 0..=self.shifts.len() {
+            let end = self.shifts.get(at).map_or(lines.len(), |shift| (shift.from as usize).min(lines.len()));
+            if end > start {
+                if let Some(within) = within_first {
+                    let baseline = lines[start][0] + dy + within;
+                    high = Some(high.map_or(baseline, |high| high.min(baseline)));
+                }
+                if let Some(within) = within_last {
+                    let baseline = lines[end - 1][0] + dy + within;
+                    low = Some(low.map_or(baseline, |low| low.max(baseline)));
+                }
+            }
+            if let Some(shift) = self.shifts.get(at) {
+                (start, dy) = (end.max(start), shift.dy);
+            }
+        }
+        (high, low.or(last))
+    }
+}
+
 /// From line `from` on, a block's lines are `dx` and `dy` from where its first fragment's frame puts them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LineShift {
@@ -573,22 +621,288 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     }
 
     /// A multi-column container's used columns in its content width `available`, when its children can be shared
-    /// out whole: none of its in-flow children is inline-level (content in lines stays one column for now).
+    /// out: none of its in-flow children is inline-level, or all of them are and none floats (its content is then one
+    /// run of lines, Blink's anonymous block in the columns, shared out line by line: `share_own_lines`; the second of
+    /// the pair). Block-level and inline-level children together stay one column for now.
     pub(super) fn columns_of(
         &self,
         node: u32,
         style: &Style,
         available: f64,
         (child_base, child_count): (usize, usize),
-    ) -> Option<Columns> {
+    ) -> Option<(Columns, bool)> {
         let multicol = self.multicol_of(node)?;
+        let (mut blocks, mut inlines, mut floats) = (false, false, false);
         for index in child_base..child_base + child_count {
             let child = self.ws.children[index];
-            if self.in_flow(child) && !self.floating(child) && self.inline_level(child) {
-                return None;
+            if !self.in_flow(child) {
+                continue;
+            }
+            if self.floating(child) {
+                floats = true;
+            } else if self.inline_level(child) {
+                inlines = true;
+            } else {
+                blocks = true;
             }
         }
-        Some(columns_for(&multicol, style, available))
+        if inlines && (blocks || floats) {
+            return None;
+        }
+        Some((columns_for(&multicol, style, available), inlines))
+    }
+
+    /// Whether the columns may break a run between its lines: every box of it (`placed`, the records of the run's
+    /// children, and the boxes below them) is a text run or an inline box, as `lines_of` asks of a block's run (an atomic
+    /// inline is painted from its own box, which would have to move with its line; an absolute box would stay where the
+    /// single column put it).
+    pub(super) fn run_breaks_between_lines(&self, placed: &[u32]) -> bool {
+        let mut stack: Vec<u32> = Vec::new();
+        if stack.try_reserve(placed.len()).is_err() {
+            return false;
+        }
+        stack.extend(placed.iter().copied().filter(|&record| record != NONE));
+        let mut seen = 0usize;
+        while let Some(child) = stack.pop() {
+            seen += 1;
+            if seen > self.ws.records.len() {
+                return false;
+            }
+            let child = &self.ws.records[child as usize];
+            if child.flags & PENDING != 0
+                || child.node & VARIANT != 0
+                || !matches!(self.inline_kind(child.node), super::inline_run::InlineKind::Text | super::inline_run::InlineKind::Box)
+            {
+                return false;
+            }
+            let range = child.children as usize..child.children as usize + child.child_count as usize;
+            if stack.try_reserve(range.len()).is_err() {
+                return false;
+            }
+            stack.extend_from_slice(&self.ws.record_children[range]);
+        }
+        true
+    }
+
+    /// Shares a multi-column container's own lines out between its columns: its content is one run of inline-level
+    /// boxes, laid out in a column's width (`lines`: each line's top from the content box's top, and its height), which
+    /// Blink holds in an anonymous block and breaks between its lines as any block's (`column_layout_algorithm.cc`,
+    /// `block_layout_algorithm.cc` @158.0.8127.100). A piece a line when `breaks` (`run_breaks_between_lines`), else
+    /// the run whole; filled and balanced as blocks' pieces are (`share_row`: the same passes and bounds), `orphans`
+    /// and `widows` kept. Returns the columns' height, how many hold content, and what the painter breaks and moves the
+    /// lines with (`OwnLines`).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn share_own_lines(
+        &mut self,
+        node: u32,
+        style: &Style,
+        multicol: Multicol,
+        columns: Columns,
+        lines: &[[f64; 2]],
+        breaks: bool,
+        available: f64,
+        definite: Option<f64>,
+        maximum: Option<f64>,
+    ) -> Result<(f64, u16, OwnLines), PassError> {
+        let failed = |pass: &Self| pass.fail(node, FlexError::AllocationFailed);
+        let count = u32::try_from(lines.len()).map_err(|_| failed(self))?;
+        let mut items: Vec<ColumnItem> = Vec::new();
+        let piece = |top: f64, height: f64, line: u32, lines: u32| ColumnItem {
+            top,
+            height,
+            margin_after: 0.0,
+            flags: 0,
+            sliceable: false,
+            group: if lines > 0 { 0 } else { NONE },
+            line,
+            lines,
+            tail: false,
+        };
+        if breaks && count >= 2 {
+            items.try_reserve(lines.len()).map_err(|_| failed(self))?;
+            for (line, &[top, height]) in lines.iter().enumerate() {
+                items.push(piece(top, height, line as u32, count));
+            }
+        } else if let (Some(first), Some(last)) = (lines.first(), lines.last()) {
+            items.try_reserve(1).map_err(|_| failed(self))?;
+            items.push(piece(first[0], (last[0] + last[1] - first[0]).max(0.0), 0, 0));
+        }
+        let mut placement = Vec::new();
+        placement.try_reserve(items.len()).map_err(|_| failed(self))?;
+        placement.resize(items.len(), (0u32, 0u32));
+        let mut tops: Vec<Tops> = Vec::new();
+        let limit = definite.or(maximum).map(|limit| limit.max(0.0));
+        // `column-fill: auto` fills the columns one after the other: in a definite height, that high; in an automatic
+        // one, as high as the lines (within the maximum), all of them in the first column, as Blink's `LayoutLine`
+        // gives without `balance_columns` (column_layout_algorithm.cc @158.0.8127.100). Before 4aab748 such a
+        // container was one column, so this is what it gave (WPT css-break `widows-orphans-017`, lost while its lines
+        // were balanced). Only for the container's own lines: blocks in such a container are still balanced, until
+        // `column-height` comes (abi-champs-demandes.md, batch 48; `column-height-001` passes by that balancing).
+        let content = lines.last().map_or(0.0, |last| (last[0] + last[1]).max(0.0));
+        let sequential = multicol.fills_sequentially().then(|| match definite {
+            Some(definite) => definite.max(0.0),
+            None => maximum.map_or(content, |maximum| content.min(maximum.max(0.0))),
+        });
+        let end = items.len();
+        let lists = (&mut items[..], &mut placement[..], &mut tops);
+        let (plan, filled) = self.share_row(node, lists, 0..end, columns.count, (0.0, 0.0, limit), sequential)?;
+        let height = match sequential {
+            Some(definite) => definite,
+            None => plan.height,
+        };
+        let pitch = columns.width + columns.gap;
+        let rtl = style.text_direction == Direction::Rtl;
+        let shift = |column: u32| {
+            if rtl {
+                (available - columns.width) - f64::from(column) * pitch
+            } else {
+                f64::from(column) * pitch
+            }
+        };
+        // Each line moves to its column, from where the first column has it: a shift where the column changes.
+        let mut shifts: Vec<LineShift> = Vec::new();
+        if items.len() == lines.len() {
+            let mut previous = 0u32;
+            for (line, &(column, _)) in placement.iter().enumerate() {
+                if column != previous {
+                    shifts.try_reserve(1).map_err(|_| failed(self))?;
+                    shifts.push(LineShift {
+                        from: line as u32,
+                        dx: shift(column) - shift(0),
+                        dy: -top_of(&tops, column),
+                    });
+                    previous = column;
+                }
+            }
+        }
+        let bottom = lines.last().map_or(0.0, |last| last[0] + last[1]);
+        Ok((height, filled, OwnLines { frame: [shift(0), 0.0, columns.width, bottom.max(0.0)], shifts }))
+    }
+
+    /// Moves the boxes of a container's own run (`placed`, its children's records, where the single column put them)
+    /// to the columns their lines went to (`own.shifts`; `lines` as given to `share_own_lines`, `content_top` the
+    /// content box's top): a box on one line moves with it; a box on several is the union of what each column holds of
+    /// it, as Edge's `getBoundingClientRect` (its width on every line taken as its whole width). The boxes inside a box
+    /// on several lines stay where that box's origin puts them (not yet: each on its own line).
+    ///
+    /// Cost: the lines of a box are those of its content area (its border box less its block-start and block-end
+    /// borders and padding, which do not make its lines taller); the run's children follow each other on them, so the
+    /// columns walked add up to the columns and the children. Past that budget a box's union is computed from its
+    /// first and last columns and the tallest column, without walking (audit of 9c75922, W1: spans with `padding:
+    /// 1e6px 0` covered every line, every column, 32 000 of them in 5.9 s, and their boxes were all the columns).
+    pub(super) fn move_run_boxes(&mut self, placed: std::ops::Range<usize>, lines: &[[f64; 2]], own: &OwnLines, content_top: f64) {
+        // The first column is `base` from the content box's left (a right-to-left container's is its last on the left).
+        let base = own.frame[0];
+        if (own.shifts.is_empty() && base == 0.0) || lines.is_empty() {
+            return;
+        }
+        let line_at = |y: f64| lines.partition_point(|line| line[0] <= y).saturating_sub(1);
+        let shift_at = |line: usize| own.shifts.partition_point(|shift| shift.from as usize <= line);
+        let moved =
+            |at: usize| at.checked_sub(1).map_or((base, 0.0), |at| (base + own.shifts[at].dx, own.shifts[at].dy));
+        // The tallest column's lines, from its top: what a column between a box's first and last holds of it at most.
+        let mut tallest = 0.0f64;
+        let mut start = 0usize;
+        for at in 0..=own.shifts.len() {
+            let end = own.shifts.get(at).map_or(lines.len(), |shift| (shift.from as usize).min(lines.len()));
+            if end > start {
+                tallest = tallest.max(lines[end - 1][0] + lines[end - 1][1] - lines[start][0]);
+            }
+            start = end.max(start);
+        }
+        let mut walk_left = 2 * (own.shifts.len() + placed.len()) + 2;
+        for index in placed {
+            let record = self.ws.results[index];
+            if record == NONE {
+                continue;
+            }
+            let laid = self.ws.records[record as usize];
+            if laid.flags & PENDING != 0 {
+                continue;
+            }
+            let (top, bottom) = (laid.y - content_top, laid.y - content_top + laid.height.max(0.0));
+            // Its content area: an inline box's block-start and block-end borders and padding are around it on every
+            // line, outside the lines' heights.
+            let (inner_top, inner_bottom) = {
+                let style = self.own_style(laid.node);
+                let padding = style.padding.resolve(Some(own.frame[2]));
+                let above = (style.border.top + padding.top).max(0.0);
+                let below = (style.border.bottom + padding.bottom).max(0.0);
+                if top + above <= bottom - below {
+                    (top + above, bottom - below)
+                } else {
+                    let middle = (top + bottom) / 2.0;
+                    (middle, middle)
+                }
+            };
+            // The lines it is on: the one its middle is on when its content area is no taller than a line and a half,
+            // else from a quarter of a line inside its top to a quarter of a line inside its bottom (its content area
+            // may pass its line's edges).
+            let middle = line_at((inner_top + inner_bottom) / 2.0);
+            let (first, last) = if inner_bottom - inner_top <= lines[middle][1] * 1.5 {
+                (middle, middle)
+            } else {
+                let first = line_at(inner_top + lines[line_at(inner_top)][1] / 4.0);
+                let last = line_at(inner_bottom - lines[line_at(inner_bottom)][1] / 4.0);
+                (first, last.max(first))
+            };
+            let (from, to) = (shift_at(first), shift_at(last));
+            let target = &mut self.ws.records[record as usize];
+            if from == to {
+                let (dx, dy) = moved(from);
+                target.x = layout_unit(target.x + dx);
+                target.y = layout_unit(target.y + dy);
+                continue;
+            }
+            // Over several columns: each column's lines of it, from where its part starts to where it ends, as far
+            // inside its lines there as it is inside its first and its last (its content area in the line box; the
+            // painter sets the run from its first text's box, which stays where its first line is).
+            let (inset_top, inset_bottom) = (top - lines[first][0], lines[last][0] + lines[last][1] - bottom);
+            // What column `at` holds of it: its left and top, its right and bottom (from the content box).
+            let part = |at: usize| -> Option<[f64; 4]> {
+                let (dx, dy) = moved(at);
+                let start = at.checked_sub(1).map_or(0, |at| own.shifts[at].from as usize).max(first);
+                let end = own.shifts.get(at).map_or(lines.len(), |next| next.from as usize).min(last + 1);
+                (start < end).then(|| {
+                    [
+                        laid.x + dx,
+                        lines[start][0] + inset_top + dy,
+                        laid.x + laid.width + dx,
+                        lines[end - 1][0] + lines[end - 1][1] - inset_bottom + dy,
+                    ]
+                })
+            };
+            let (mut left, mut right, mut high, mut low) = (INFINITY, -INFINITY, INFINITY, -INFINITY);
+            let mut unite = |[x0, y0, x1, y1]: [f64; 4]| {
+                (left, high, right, low) = (left.min(x0), high.min(y0), right.max(x1), low.max(y1));
+            };
+            if to - from < walk_left {
+                walk_left -= to - from + 1;
+                for at in from..=to {
+                    if let Some(rect) = part(at) {
+                        unite(rect);
+                    }
+                }
+            } else {
+                // Past the budget: its first and last columns as they are, and the ones between whole, each from its
+                // top (where its first line is, `inset_top` above or below it) to the tallest column's end at most. The
+                // columns move one way, so the first and last are the extreme ones.
+                for rect in [part(from), part(to)].into_iter().flatten() {
+                    unite(rect);
+                }
+                if to > from + 1 {
+                    let (dx, _) = moved(from + 1);
+                    let (far, _) = moved(to - 1);
+                    unite([laid.x + dx.min(far), inset_top, laid.x + laid.width + dx.max(far), tallest - inset_bottom]);
+                }
+            }
+            if left <= right && high <= low {
+                target.x = layout_unit(left);
+                target.y = layout_unit(content_top + high);
+                target.width = right - left;
+                target.height = low - high;
+            }
+        }
     }
 
     /// Share a multi-column container's in-flow children out between its columns, from where the single column put

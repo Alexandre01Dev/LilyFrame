@@ -397,6 +397,10 @@ impl Style {
     pub fn inset(&self) -> [Length; 4] {
         [self.length_at(344), self.length_at(360), self.length_at(376), self.length_at(392)]
     }
+    /// Whether its direction is right to left (CSS direction, the word at offset 636, document ABI 27).
+    pub fn text_direction_rtl(&self) -> bool {
+        self.u32_at(636) == 1
+    }
     pub fn float(&self) -> u32 {
         self.u32_at(776)
     }
