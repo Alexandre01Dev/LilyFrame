@@ -535,6 +535,10 @@ pub enum JustifyContent {
     SpaceEvenly,
     /// `stretch`: a grid's auto tracks share the free room (its `normal`); in a flex container, as `FlexStart`.
     Stretch,
+    /// `baseline` and `last baseline` (CSS Align 3 §5.3, lot 48): decoded and kept; until a layout shares the
+    /// baselines, their fallback alignments, the start and the end.
+    Baseline,
+    LastBaseline,
 }
 
 /// `align-items` / `align-self`. `Auto` is only meaningful for `align-self`.
@@ -569,6 +573,10 @@ pub enum AlignContent {
     SpaceBetween,
     SpaceAround,
     SpaceEvenly,
+    /// `baseline` and `last baseline` (CSS Align 3 §5.3, lot 48): decoded and kept; until a layout shares the
+    /// baselines, their fallback alignments, the start and the end.
+    Baseline,
+    LastBaseline,
 }
 
 /// CSS `float` (CSS 2.1 §9.5): a child of a block container out of the flow, at its left or right, the line boxes
@@ -751,6 +759,16 @@ pub struct Style {
     pub align_items: Align,
     pub align_self: Align,
     pub align_content: AlignContent,
+    /// `safe` on `align-items`, `align-self`, `align-content` and `justify-content` (CSS Align 3 §4.4: a box or a
+    /// content that overflows its container is aligned to the start instead). Decoded and kept; no layout reads
+    /// them yet (lot 48: wpt-grilles, wpt-flex-sizing).
+    pub align_items_safe: bool,
+    pub align_self_safe: bool,
+    pub align_content_safe: bool,
+    pub justify_content_safe: bool,
+    /// `flex-line-count`: the fewest lines of a `flex-wrap: balance` container; 0 as 1. Decoded and kept (lot 48,
+    /// wpt-flex-sizing).
+    pub flex_line_count: u16,
     /// How a block container places its children in the inline axis (their `justify-self: auto`).
     pub justify_items: JustifyAlign,
     /// How a block-level box is placed in its block container's inline axis.
@@ -900,6 +918,11 @@ impl Style {
         align_items: Align::Stretch,
         align_self: Align::Auto,
         align_content: AlignContent::Stretch,
+        align_items_safe: false,
+        align_self_safe: false,
+        align_content_safe: false,
+        justify_content_safe: false,
+        flex_line_count: 0,
         justify_items: JustifyAlign {
             value: Justify::Auto,
             safe: false,

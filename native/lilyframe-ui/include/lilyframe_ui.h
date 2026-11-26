@@ -689,6 +689,17 @@ void lf_ui_context_destroy(lf_ui_context *context);
 #define LF_UI_WRAP_WRAP 1u
 #define LF_UI_WRAP_WRAP_REVERSE 2u
 #define LF_UI_WRAP_BALANCE 3u      /* flex-wrap: balance (ABI 33) */
+/* Lot 48. LF_UI_ALIGN_SAFE, or-ed into align_items, align_self, align_content and justify_content: CSS safe (a box or
+ * a content that overflows is aligned to the start). LF_UI_JUSTIFY_BASELINE / _LAST_BASELINE for justify_content and
+ * LF_UI_ALIGN_CONTENT_BASELINE / _LAST_BASELINE for align_content: CSS baseline and last baseline content alignment.
+ * wrap's bits 16 to 31 are flex-line-count (0 as 1; bits 8 to 15 are zero). All decoded and kept: the layouts read
+ * the fallback alignments (start, end) and no line count until theirs land. */
+#define LF_UI_ALIGN_SAFE 0x100u
+#define LF_UI_JUSTIFY_BASELINE 7u
+#define LF_UI_JUSTIFY_LAST_BASELINE 8u
+#define LF_UI_ALIGN_CONTENT_BASELINE 7u
+#define LF_UI_ALIGN_CONTENT_LAST_BASELINE 8u
+#define LF_UI_FLEX_LINE_COUNT_SHIFT 16u
 #define LF_UI_JUSTIFY_FLEX_START 0u
 #define LF_UI_JUSTIFY_FLEX_END 1u
 #define LF_UI_JUSTIFY_CENTER 2u

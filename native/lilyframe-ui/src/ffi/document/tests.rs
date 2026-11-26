@@ -610,7 +610,7 @@ fn malformed_operations_are_rejected_with_their_index_and_change_nothing() {
             ..child.style
         }),
         with_style(RawStyle {
-            justify_content: 7,
+            justify_content: 9,
             ..child.style
         }),
         with_style(RawStyle {
@@ -622,7 +622,7 @@ fn malformed_operations_are_rejected_with_their_index_and_change_nothing() {
             ..child.style
         }),
         with_style(RawStyle {
-            align_content: 7,
+            align_content: 9,
             ..child.style
         }),
         with_style(RawStyle {
@@ -2560,4 +2560,51 @@ fn overflow_takes_a_second_axis_and_table_tracks_a_collapsed_flag() {
     assert_eq!(tracks, 6);
     let unknown = RawStyle { display: 7, table_layout: 1 << 9, ..base };
     assert!(decode_style(&unknown, FIELD_ALL, semantic_fields::ALL).is_none());
+}
+
+/// Lot 48: `LF_UI_ALIGN_SAFE` (0x100) on `align_items`, `align_self`, `align_content` and `justify_content`;
+/// `baseline` and `last baseline` (7 and 8) on the last two; `flex-line-count` in `wrap`'s high half. Each decodes
+/// and encodes back; a value past the list, another bit, or bits 8 to 15 of `wrap` are malformed.
+#[test]
+fn alignments_take_safe_content_baselines_and_wrap_a_line_count() {
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    let decode = |raw: &RawStyle| decode_style(raw, FIELD_ALL, semantic_fields::ALL);
+    for safe in [0u32, 0x100] {
+        for value in 0..8u32 {
+            let raw = RawStyle { align_items: value | safe, align_self: value | safe, ..base };
+            let style = decode(&raw).unwrap();
+            assert_eq!((style.layout.align_items_safe, style.layout.align_self_safe), (safe != 0, safe != 0));
+            let back = raw_style(&style);
+            assert_eq!((back.align_items, back.align_self), (value | safe, value | safe));
+        }
+        for value in 0..9u32 {
+            let raw = RawStyle { align_content: value | safe, justify_content: value | safe, ..base };
+            let style = decode(&raw).unwrap();
+            assert_eq!((style.layout.align_content_safe, style.layout.justify_content_safe), (safe != 0, safe != 0));
+            let back = raw_style(&style);
+            assert_eq!((back.align_content, back.justify_content), (value | safe, value | safe));
+        }
+    }
+    let baselines = decode(&RawStyle { align_content: 7, justify_content: 8, ..base }).unwrap();
+    assert_eq!(
+        (baselines.layout.align_content, baselines.layout.justify_content),
+        (AlignContent::Baseline, JustifyContent::LastBaseline)
+    );
+    for malformed in [8u32, 0x200, 0x108, 1 << 31] {
+        assert!(decode(&RawStyle { align_items: malformed, ..base }).is_none(), "align_items {malformed:#x}");
+        assert!(decode(&RawStyle { align_self: malformed, ..base }).is_none(), "align_self {malformed:#x}");
+    }
+    for malformed in [9u32, 0x200, 0x109, 1 << 31] {
+        assert!(decode(&RawStyle { align_content: malformed, ..base }).is_none(), "align_content {malformed:#x}");
+        assert!(decode(&RawStyle { justify_content: malformed, ..base }).is_none(), "justify_content {malformed:#x}");
+    }
+    // `wrap`: 3 is `balance`.
+    for (word, count) in [(3u32, 0u16), (3 | 1 << 16, 1), (3 | 7 << 16, 7), (0xffff << 16, 0xffff), (1 | 2 << 16, 2)] {
+        let style = decode(&RawStyle { wrap: word, ..base }).unwrap();
+        assert_eq!(style.layout.flex_line_count, count);
+        assert_eq!(raw_style(&style).wrap, word);
+    }
+    for malformed in [4u32, 0x100, 0x8003, 4 | 1 << 16] {
+        assert!(decode(&RawStyle { wrap: malformed, ..base }).is_none(), "wrap {malformed:#x}");
+    }
 }

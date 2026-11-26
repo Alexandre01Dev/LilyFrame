@@ -5682,7 +5682,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
         self.ws.run_statics.truncate(run_statics);
         let shift = match style.align_content {
-            AlignContent::FlexEnd => slack,
+            AlignContent::FlexEnd | AlignContent::LastBaseline => slack,
             AlignContent::Center | AlignContent::SpaceAround | AlignContent::SpaceEvenly => {
                 unit_div(slack, 2)
             }
@@ -6301,8 +6301,8 @@ enum Distribute {
 impl Distribute {
     fn from_justify(justify: JustifyContent) -> Distribute {
         match justify {
-            JustifyContent::FlexStart | JustifyContent::Stretch => Distribute::Start,
-            JustifyContent::FlexEnd => Distribute::End,
+            JustifyContent::FlexStart | JustifyContent::Stretch | JustifyContent::Baseline => Distribute::Start,
+            JustifyContent::FlexEnd | JustifyContent::LastBaseline => Distribute::End,
             JustifyContent::Center => Distribute::Center,
             JustifyContent::SpaceBetween => Distribute::Between,
             JustifyContent::SpaceAround => Distribute::Around,
@@ -6312,8 +6312,8 @@ impl Distribute {
 
     fn from_content(content: AlignContent) -> Distribute {
         match content {
-            AlignContent::FlexStart | AlignContent::Stretch => Distribute::Start,
-            AlignContent::FlexEnd => Distribute::End,
+            AlignContent::FlexStart | AlignContent::Stretch | AlignContent::Baseline => Distribute::Start,
+            AlignContent::FlexEnd | AlignContent::LastBaseline => Distribute::End,
             AlignContent::Center => Distribute::Center,
             AlignContent::SpaceBetween => Distribute::Between,
             AlignContent::SpaceAround => Distribute::Around,

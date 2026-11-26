@@ -60,6 +60,13 @@ bit 11 is refused. It takes its version number when the lot is rebased (after 47
 - `table_layout` (600): bit 8 (`LF_UI_TABLE_TRACK_COLLAPSED`) on a `table-row`, a row group, a `table-column` or a
   column group whose computed `visibility` is `collapse`; refused on any other display.
 
+## To write: `safe`, content baselines, `flex-line-count` (same lot)
+
+- `LF_UI_ALIGN_SAFE` (0x100) or-ed into `align_items`, `align_self`, `align_content`, `justify_content` for CSS
+  `safe` (as `UiJustify.Safe` on `justify_self` / `justify_items`).
+- `justify_content` 7 and 8, `align_content` 7 and 8: `baseline` and `last baseline`.
+- `wrap`: bits 16 to 31 are `flex-line-count` (an integer from 1; 0 as 1), the low byte stays `flex-wrap`.
+
 ## To write: document ABI 45 (the core's `lily/core-abi45`)
 
 The core reads four new members of `lf_ui_style` (976 bytes; `lf_ui_op` 1160: `semantics` 1056, `extras` 1060,

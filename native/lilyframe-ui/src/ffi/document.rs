@@ -1968,16 +1968,28 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
         layout.direction = direction(raw.direction)?,
         raw.direction == 0
     );
-    field!(fields::WRAP, layout.wrap = wrap(raw.wrap)?, raw.wrap == 0);
+    field!(
+        fields::WRAP,
+        {
+            // The low byte is `flex-wrap`; bits 16 to 31, `flex-line-count` (0 as 1); bits 8 to 15 are zero.
+            layout.wrap = wrap(raw.wrap & 0xffff)?;
+            layout.flex_line_count = (raw.wrap >> 16) as u16;
+        },
+        raw.wrap == 0
+    );
     field!(
         fields::JUSTIFY_CONTENT,
-        layout.justify_content = justify(raw.justify_content)?,
+        {
+            layout.justify_content = justify(raw.justify_content & !ALIGN_SAFE)?;
+            layout.justify_content_safe = raw.justify_content & ALIGN_SAFE != 0;
+        },
         raw.justify_content == 0
     );
     field!(
         fields::ALIGN_ITEMS,
         {
-            layout.align_items = align(raw.align_items)?;
+            layout.align_items = align(raw.align_items & !ALIGN_SAFE)?;
+            layout.align_items_safe = raw.align_items & ALIGN_SAFE != 0;
             layout.justify_items = justification(raw.justify_items)?;
         },
         raw.align_items == 0 && raw.justify_items == 0
@@ -1985,7 +1997,8 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
     field!(
         fields::ALIGN_SELF,
         {
-            layout.align_self = align(raw.align_self)?;
+            layout.align_self = align(raw.align_self & !ALIGN_SAFE)?;
+            layout.align_self_safe = raw.align_self & ALIGN_SAFE != 0;
             layout.justify_self = justification(raw.justify_self)?;
             layout.vertical_align = vertical_align(raw.vertical_align, raw.vertical_align_value)?;
         },
@@ -1996,7 +2009,10 @@ pub(crate) fn decode_style(raw: &RawStyle, mask: u32, semantics: u32) -> Option<
     );
     field!(
         fields::ALIGN_CONTENT,
-        layout.align_content = align_content(raw.align_content)?,
+        {
+            layout.align_content = align_content(raw.align_content & !ALIGN_SAFE)?;
+            layout.align_content_safe = raw.align_content & ALIGN_SAFE != 0;
+        },
         raw.align_content == 0
     );
     field!(
@@ -2581,19 +2597,36 @@ fn wrap(value: u32) -> Option<FlexWrap> {
     )
 }
 
+/// `LF_UI_ALIGN_SAFE`: or-ed into `align_items`, `align_self`, `align_content` and `justify_content` (lot 48), the
+/// bit of `LF_UI_JUSTIFY_SELF_SAFE`.
+const ALIGN_SAFE: u32 = 0x100;
+
+const JUSTIFY_CONTENTS: [JustifyContent; 9] = [
+    JustifyContent::FlexStart,
+    JustifyContent::FlexEnd,
+    JustifyContent::Center,
+    JustifyContent::SpaceBetween,
+    JustifyContent::SpaceAround,
+    JustifyContent::SpaceEvenly,
+    JustifyContent::Stretch,
+    JustifyContent::Baseline,
+    JustifyContent::LastBaseline,
+];
+
+const ALIGN_CONTENTS: [AlignContent; 9] = [
+    AlignContent::FlexStart,
+    AlignContent::FlexEnd,
+    AlignContent::Center,
+    AlignContent::Stretch,
+    AlignContent::SpaceBetween,
+    AlignContent::SpaceAround,
+    AlignContent::SpaceEvenly,
+    AlignContent::Baseline,
+    AlignContent::LastBaseline,
+];
+
 fn justify(value: u32) -> Option<JustifyContent> {
-    tag(
-        value,
-        &[
-            JustifyContent::FlexStart,
-            JustifyContent::FlexEnd,
-            JustifyContent::Center,
-            JustifyContent::SpaceBetween,
-            JustifyContent::SpaceAround,
-            JustifyContent::SpaceEvenly,
-            JustifyContent::Stretch,
-        ],
-    )
+    tag(value, &JUSTIFY_CONTENTS)
 }
 
 fn align(value: u32) -> Option<Align> {
@@ -2613,18 +2646,7 @@ fn align(value: u32) -> Option<Align> {
 }
 
 fn align_content(value: u32) -> Option<AlignContent> {
-    tag(
-        value,
-        &[
-            AlignContent::FlexStart,
-            AlignContent::FlexEnd,
-            AlignContent::Center,
-            AlignContent::Stretch,
-            AlignContent::SpaceBetween,
-            AlignContent::SpaceAround,
-            AlignContent::SpaceEvenly,
-        ],
-    )
+    tag(value, &ALIGN_CONTENTS)
 }
 
 fn position(value: u32) -> Option<Position> {
@@ -2921,19 +2943,8 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
                 FlexWrap::WrapReverse,
                 FlexWrap::Balance,
             ],
-        ),
-        justify_content: index(
-            layout.justify_content,
-            &[
-                JustifyContent::FlexStart,
-                JustifyContent::FlexEnd,
-                JustifyContent::Center,
-                JustifyContent::SpaceBetween,
-                JustifyContent::SpaceAround,
-                JustifyContent::SpaceEvenly,
-                JustifyContent::Stretch,
-            ],
-        ),
+        ) | u32::from(layout.flex_line_count) << 16,
+        justify_content: index(layout.justify_content, &JUSTIFY_CONTENTS) | if layout.justify_content_safe { ALIGN_SAFE } else { 0 },
         align_items: index(
             layout.align_items,
             &[
@@ -2944,8 +2955,9 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
                 Align::Stretch,
                 Align::Baseline,
                 Align::Normal,
+                Align::LastBaseline,
             ],
-        ),
+        ) | if layout.align_items_safe { ALIGN_SAFE } else { 0 },
         align_self: index(
             layout.align_self,
             &[
@@ -2956,20 +2968,10 @@ pub(crate) fn raw_style(style: &Style) -> RawStyle {
                 Align::Stretch,
                 Align::Baseline,
                 Align::Normal,
+                Align::LastBaseline,
             ],
-        ),
-        align_content: index(
-            layout.align_content,
-            &[
-                AlignContent::FlexStart,
-                AlignContent::FlexEnd,
-                AlignContent::Center,
-                AlignContent::Stretch,
-                AlignContent::SpaceBetween,
-                AlignContent::SpaceAround,
-                AlignContent::SpaceEvenly,
-            ],
-        ),
+        ) | if layout.align_self_safe { ALIGN_SAFE } else { 0 },
+        align_content: index(layout.align_content, &ALIGN_CONTENTS) | if layout.align_content_safe { ALIGN_SAFE } else { 0 },
         position: index(
             layout.position,
             &[
