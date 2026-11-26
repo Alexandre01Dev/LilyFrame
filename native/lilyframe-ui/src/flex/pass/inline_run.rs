@@ -67,6 +67,12 @@ pub(super) struct InlineExtent {
     line_end: f64,
     /// The first line it is on (an inline box's: where it opens).
     first_line: u32,
+    /// An inline box's first and last lines where it holds something that takes room (a word, an atomic inline, an
+    /// edge with a margin, a border or padding), and where its start and end edges are (NaN before them).
+    solid_first: u32,
+    solid_last: u32,
+    open: f64,
+    close: f64,
 }
 
 impl InlineExtent {
@@ -80,7 +86,41 @@ impl InlineExtent {
         line: NONE,
         line_end: 0.0,
         first_line: NONE,
+        solid_first: NONE,
+        solid_last: NONE,
+        open: f64::NAN,
+        close: f64::NAN,
     };
+
+    /// An inline box's pieces that are not empty: the first one's baseline, the lowest and highest baselines and the
+    /// sides they span, from its edges. The box has a piece on each line from the one it opens on to the one it closes
+    /// on; one on a line where it holds nothing that takes room is empty, and the box's bounds leave it out as long as
+    /// another is not (Chromium gives an inline box a fragment a line, `inline/inline_box_state.cc`
+    /// `InlineLayoutStateStack::AddBoxData`, and bounds it by those that are not empty; Edge 158, WPT CSS2
+    /// `iframe-in-wrapped-span`: `<span><br><iframe></iframe></span>` is the 17 high piece on the iframe's line).
+    /// The box's baseline is as far from its line's on each line (`baselines`), but for a box aligned to its line's
+    /// top or bottom, taken as such here.
+    fn solid_pieces(&self, baselines: &[f64]) -> (f64, f64, f64, f64, f64) {
+        let whole = (self.first, self.low, self.high, self.left.min(self.right), self.left.max(self.right));
+        let at = |line: u32| baselines.get(line as usize).copied();
+        let (Some(opened), Some(first), Some(last)) = (at(self.first_line), at(self.solid_first), at(self.solid_last))
+        else {
+            return whole;
+        };
+        let (starts, ends) = (self.solid_first > self.first_line, self.solid_last < self.line);
+        if !starts && !ends {
+            return whole;
+        }
+        let shift = self.first - opened;
+        let (first, low) = if starts { (first + shift, first + shift) } else { (self.first, self.low) };
+        let high = if ends { last + shift } else { self.high };
+        // The edges on the lines that are left: none is no side at all (what the box holds bounds it).
+        let sides = [(starts, self.open), (ends, self.close)];
+        let kept = sides.iter().filter(|(dropped, side)| !dropped && !side.is_nan()).map(|&(_, side)| side);
+        let from = kept.clone().fold(INFINITY, f64::min);
+        let to = kept.fold(-INFINITY, f64::max);
+        (first, low, high, from, to)
+    }
 
     /// On line `line`, it reaches `end`.
     fn reach(&mut self, line: u32, end: f64) {
@@ -178,6 +218,7 @@ struct RunSink<'a> {
     /// Where the current line's content starts (its first piece, after its alignment's offset).
     line_start: f64,
     lines: &'a mut Vec<[f64; 3]>,
+    baselines: &'a mut Vec<f64>,
     /// Whether the current line holds an atomic inline inside a split inline box: a piece of the box there, on the
     /// line's baseline once the line ends.
     split_atomics: bool,
@@ -208,6 +249,24 @@ impl RunSink<'_> {
 
     fn entry(&self, node: u32) -> Option<&InlineEntry> {
         self.entries.get(*self.slot.get(node as usize)? as usize)
+    }
+
+    /// The inline boxes from the entry `parent` up hold something that takes room on the current line (those above
+    /// one that already does are marked).
+    fn solid(&mut self, mut parent: u32) {
+        let line = self.line;
+        while let (Some(entry), Some(extent)) =
+            (self.entries.get(parent as usize), self.extents.get_mut(parent as usize))
+        {
+            if extent.solid_last == line {
+                break;
+            }
+            if extent.solid_first == NONE {
+                extent.solid_first = line;
+            }
+            extent.solid_last = line;
+            parent = entry.parent;
+        }
     }
 
     /// An edge of a split inline box that takes no room: no piece of the box there (Chromium gives a box that a block
@@ -287,6 +346,9 @@ impl inline::Sink for RunSink<'_> {
         if let Some(&entry) = self.entry(node)
             && entry.parent != NONE
         {
+            if width > 0.0 {
+                self.solid(entry.parent);
+            }
             self.in_split_boxes(entry, x, x + width, baseline);
         }
     }
@@ -300,6 +362,11 @@ impl inline::Sink for RunSink<'_> {
             extent.left = x;
             extent.first = top;
             extent.reach(line, x + width);
+        }
+        if width > 0.0
+            && let Some(parent) = self.entry(node).map(|entry| entry.parent)
+        {
+            self.solid(parent);
         }
         if let Some(&entry) = self.entry(node)
             && entry.kind == InlineKind::Atomic
@@ -321,6 +388,9 @@ impl inline::Sink for RunSink<'_> {
         if self.lines.try_reserve(1).is_ok() {
             self.lines.push([top, height, self.line_start]);
         }
+        if self.baselines.try_reserve(1).is_ok() {
+            self.baselines.push(baseline);
+        }
         self.line += 1;
         self.line_start = INFINITY;
     }
@@ -339,6 +409,12 @@ impl inline::Sink for RunSink<'_> {
             return;
         }
         self.edge(node, x + margin, baseline);
+        if let Some(extent) = self.extent(node) {
+            extent.open = x + margin;
+        }
+        if margin != 0.0 || entry.inset.left != 0.0 {
+            self.solid(self.slot.get(node as usize).copied().unwrap_or(NONE));
+        }
         // A split box's piece on a line where it holds nothing is its edge's borders and padding (Edge 158: 10 wide
         // for `padding-left: 10px`).
         if entry.split
@@ -358,6 +434,12 @@ impl inline::Sink for RunSink<'_> {
             return;
         }
         self.edge(node, x + inset, baseline);
+        if let Some(extent) = self.extent(node) {
+            extent.close = x + inset;
+        }
+        if inset != 0.0 || entry.margins.right != 0.0 {
+            self.solid(self.slot.get(node as usize).copied().unwrap_or(NONE));
+        }
         if entry.split
             && let Some(extent) = self.extent(node)
         {
@@ -750,6 +832,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         };
         let len = ws.inline_entries.len();
         ws.run_lines.clear();
+        ws.run_baselines.clear();
         let mut sink = RunSink {
             slot: &ws.inline_slot,
             entries: &ws.inline_entries,
@@ -757,6 +840,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             line: 0,
             line_start: INFINITY,
             lines: &mut ws.run_lines,
+            baselines: &mut ws.run_baselines,
             split_atomics: false,
         };
         let lines = breaker.lay_out(&mut sink);
@@ -1019,16 +1103,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     // a font of its own, what it holds bounds it both ways.
                     let own: Option<Rect4> = extent.placed.then(|| {
                         let (ascent, descent) = entry.area;
-                        let y = top + extent.low - ascent - entry.inset.top;
-                        let bottom = top + extent.high + descent + entry.inset.bottom;
-                        let (from, to) =
-                            (extent.left.min(extent.right), extent.left.max(extent.right));
+                        let (first, low, high, from, to) = extent.solid_pieces(&self.ws.run_baselines);
+                        let y = top + low - ascent - entry.inset.top;
+                        let bottom = top + high + descent + entry.inset.bottom;
                         Rect4 {
                             x: left + from,
                             y,
                             width: to - from,
                             height: bottom - y,
-                            baseline: top + extent.first - y,
+                            baseline: top + first - y,
                             placed: true,
                         }
                     });
@@ -1044,6 +1127,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         }
                         child = self.ws.inline_entries[child].end as usize;
                     }
+                    // Without an edge on a line where it holds something: across what it holds.
+                    let own = own.map(|own| match content {
+                        _ if own.width.is_finite() => own,
+                        Some(content) => Rect4 { x: content.x, width: content.width, ..own },
+                        None => Rect4 { x: left + empty_line, width: 0.0, ..own },
+                    });
                     match (own, content) {
                         (Some(own), Some(content)) if entry.strut.is_some() => {
                             let x = own.x.min(content.x);

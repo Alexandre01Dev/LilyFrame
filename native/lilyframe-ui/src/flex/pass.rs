@@ -660,6 +660,8 @@ pub(crate) struct Workspace {
     /// container's coordinates), for the run's next layout.
     nested_floats: Vec<(u32, u32)>,
     run_lines: Vec<[f64; 3]>,
+    /// Each of those lines' baseline, from the run's top.
+    run_baselines: Vec<f64>,
     /// What a run's last layout left at its ends of its blocks' margins (`note_block_margins`): a block's on its first
     /// line, its top margin and all that collapses with it; a block's on its last line, its bottom margin and all that
     /// collapses with it.
@@ -988,6 +990,7 @@ impl Workspace {
         self.static_xs.clear();
         self.nested_floats.clear();
         self.run_lines.clear();
+        self.run_baselines.clear();
         self.balance_costs.clear();
         self.balance_breaks.clear();
         if !self.inline_entries.is_empty() {
