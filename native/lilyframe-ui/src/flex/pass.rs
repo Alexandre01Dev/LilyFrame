@@ -1693,6 +1693,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// a scroll container's bottom margin edge (a replaced leaf's excepted); a block container's or a text leaf's
     /// last baseline; a flex container's or a table's first.
     fn inline_block_part(&self, child: u32, placed: &BoxRecord) -> Option<f64> {
+        // A child in another writing mode has no bottom margin edge to force as the baseline: only the baseline its
+        // record has in this frame, none for an orthogonal one (CSS Box Alignment 3 §9.1). Chromium 158:
+        // `block_layout_algorithm.cc` (`PropagateBaselineFromBlockChild`: the forced synthesis asks for
+        // `IsWritingModeEqual`).
+        if !self.uniform && self.frame_of(child).mode != self.frame.mode {
+            return self.ws.last_baseline(placed);
+        }
         let style = self.style(child);
         let measured = self.is_measured(child);
         let text = measured

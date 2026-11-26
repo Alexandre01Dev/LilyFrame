@@ -6955,6 +6955,28 @@ fn an_orthogonal_box_fits_the_room_edge_gives_it() {
     nodes.extend(words(5, 200.0));
     let rects = lay_out(&nodes);
     assert_eq!((rects[0][2], rects[1][3]), (rects[1][2], 600.0), "{rects:?}");
+    // An inline-block's baseline is its last line's, not the bottom margin edge of an orthogonal scroll container
+    // after it (WPT `baseline-with-orthogonal-flow-001`): the word beside it sits on that line.
+    let horizontal_word = || {
+        let mut style = block(Some(10.0), Some(10.0));
+        style.layout.display = Display::FlowRoot;
+        style.layout.inline = true;
+        style
+    };
+    let mut inline_block = block(None, None);
+    inline_block.layout.display = Display::FlowRoot;
+    inline_block.layout.inline = true;
+    let mut clipped = mode(block(Some(18.0), Some(24.0)), WritingMode::VerticalRl);
+    clipped.layout.overflow = Overflow::Hidden;
+    let rects = lay_out(&[
+        (None, block(Some(300.0), None)),
+        (c, inline_block),
+        (Some(1), horizontal_word()),
+        (Some(1), clipped),
+        (c, horizontal_word()),
+    ]);
+    assert_eq!((rects[1][1], rects[4][1]), (0.0, 0.0), "{rects:?}");
+    assert_eq!(rects[1][3], 34.0, "{rects:?}");
 }
 
 /// What an emulated DOM reads of the layout (document ABI 26): a box where it is drawn in a scrolled container, its
