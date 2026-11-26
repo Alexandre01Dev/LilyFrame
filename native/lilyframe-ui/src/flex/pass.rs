@@ -1663,8 +1663,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if measured {
             return self.ws.last_baseline(placed);
         }
+        // A table gives an inline-block no baseline (as Blink: `BlockLayoutAlgorithm::PropagateBaselineFromBlockChild`,
+        // block_layout_algorithm.cc @158.0.8127.100, "table's don't contribute any baselines"; Edge 158, WPT
+        // css-position `position-relative-table-tr-top`: an inline-block of a table sits on its bottom edge).
         match style.display {
-            Display::Flex | Display::Table | Display::Grid => placed.first_baseline(),
+            Display::Table => None,
+            Display::Flex | Display::Grid => placed.first_baseline(),
             _ => self.ws.last_baseline(placed),
         }
     }

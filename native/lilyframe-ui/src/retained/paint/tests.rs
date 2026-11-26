@@ -3250,6 +3250,27 @@ fn block_text(font: u32, text: &mut String, string: &str) -> Style {
     style
 }
 
+/// A table in an inline-block gives it no baseline (Blink's `PropagateBaselineFromBlockChild`): an inline-block whose
+/// only child is a table of one cell of "cd" (one 18 px line, its baseline 13 down) sits on its bottom edge, 18 down,
+/// so "ab" beside it is 6 down (its content area from 12 above its baseline), not 1.
+#[test]
+fn a_table_gives_an_inline_block_no_baseline() {
+    let plain = |_: u32, _: &mut String| Style::default();
+    let (ab, boxed) = beside_ab(plain, |operations, at, font, text| {
+        let mut table = Style::default();
+        table.layout.display = Display::Table;
+        operations.push(insert(Some(at), table));
+        let table_at = operations.len() - 1;
+        let mut cell = Style::default();
+        cell.layout.display = Display::TableCell;
+        operations.push(insert(Some(table_at), cell));
+        let cell_at = operations.len() - 1;
+        operations.push(insert(Some(cell_at), block_text(font, text, "cd")));
+    });
+    assert_eq!(ab, (0.0, 6.0, 16.0, 16.0));
+    assert_eq!((boxed.1, boxed.3), (0.0, 18.0));
+}
+
 /// An inline-block's baseline is its last line box's in the normal flow (CSS 2.1 §10.8.1, as Chromium takes it):
 /// its last line of text, a scroll container child's bottom margin edge, a flex child's first baseline, a nested
 /// flex container's last line's endmost item's; a text leaf that is an inline-block, its last line's. The text sits
