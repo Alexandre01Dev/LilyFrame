@@ -3735,7 +3735,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             style.min_height
         };
         if let Some(explicit) = dimension(minimum, reference, extra, &style) {
-            return Ok(explicit);
+            return Ok(explicit.max(self.table_floor(child, depth, row, cb_width, cb_height)?));
         }
         // A replaced item its container stretches: its content size is what its ratio gives the stretched cross size,
         // which can be less than its natural size (CSS Flexbox §9.8 and §4.5; Chromium measures the item in a space
@@ -3772,7 +3772,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 Overflow::Hidden | Overflow::Scroll | Overflow::Auto
             )
         {
-            return Ok(extra);
+            return Ok(extra.max(self.table_floor(child, depth, row, cb_width, cb_height)?));
         }
         // In the block axis its content is measured with its own height indefinite for its children's percentages
         // (Chromium: a `height: 100%` child of an item `height: 200px; flex-basis: 100px` in a column makes no
@@ -3861,7 +3861,36 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         Ok(f64::max(
             extra,
             f64::min(f64::min(content, specified.unwrap_or(INFINITY)), maximum),
-        ))
+        )
+        .max(self.table_floor(child, depth, row, cb_width, cb_height)?))
+    }
+
+    /// A table item's min-content size, which no minimum lets it shrink below (Chromium, `ComputeMinMaxInlineSizes`
+    /// and `ComputeMinMaxBlockSizes`, length_utils.cc: a table's minimum encompasses its min-intrinsic size; Edge
+    /// 158, WPT css-flexbox `table-as-item-fixed-min-width-3`: `min-width: 50px` around 100 of content keeps 100 in
+    /// a row of 100 shared with an item of 100); 0 for any other item. In the block axis, only for a table without a
+    /// height of its own: its content's measure counts that height, which Chromium's does not
+    /// (`table-as-item-min-content-height-1.tentative`: `min-height: 0` around 50 of content keeps 50).
+    #[inline(never)]
+    fn table_floor(
+        &mut self,
+        child: u32,
+        depth: usize,
+        row: bool,
+        cb_width: Option<f64>,
+        cb_height: Option<f64>,
+    ) -> Result<f64, PassError> {
+        let style = self.style(child);
+        if style.display != Display::Table {
+            return Ok(0.0);
+        }
+        let extra = extra_of(&style, row, cb_width);
+        if !row && dimension(style.height, cb_height, extra, &style).is_some_and(|own| own > extra) {
+            return Ok(0.0);
+        }
+        Ok(self.intrinsic_content(child, depth, row, true, cb_width, cb_height, None)? + extra)
+    }
+
     }
 
     // ───────────────────────────── flex layout (FlexLayout.cs) ─────────────────────────────

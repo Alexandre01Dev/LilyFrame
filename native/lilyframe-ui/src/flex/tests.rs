@@ -3904,3 +3904,56 @@ fn a_flex_item_s_keyword_minimum_wins_over_its_maximum() {
         assert_eq!(bounds(&layout, item).height, 20.0, "{min_height:?}");
     }
 }
+
+/// A table: `style` around one cell that holds a block `width` x `height`; the table's id.
+fn table_item(tree: &mut FlexTree, style: Style, (width, height): (Length, Length)) -> NodeId {
+    let table = tree
+        .add(NodeId::ROOT, Style { display: Display::Table, ..style })
+        .unwrap();
+    let cell = tree
+        .add(table, Style { display: Display::TableCell, ..Style::default() })
+        .unwrap();
+    tree.add(cell, block(Style { width, height, ..Style::default() })).unwrap();
+    table
+}
+
+/// A table item never shrinks below its min-content size, whatever its minimum (Edge 158, WPT css-flexbox
+/// `table-as-item-fixed-min-width-3`: in a row of 100, a table `min-width: 50px` around 100 of content stays 100
+/// wide and the item `flex-basis: 100px; min-width: 0` after it is 0 wide;
+/// `table-as-item-min-content-height-1.tentative` and `-2`: in a column 0 high, a table `min-height: 0` or
+/// `height: 0` around 50 of content stays 50 high, the item after it at 50).
+#[test]
+fn a_table_item_keeps_its_min_content_size() {
+    let mut tree = FlexTree::new(Style { width: p(100.0), ..Style::default() });
+    let table = table_item(
+        &mut tree,
+        Style { min_width: p(50.0), ..Style::default() },
+        (p(100.0), p(100.0)),
+    );
+    let next = tree
+        .add(
+            NodeId::ROOT,
+            Style { height: p(100.0), basis: p(100.0), min_width: p(0.0), ..Style::default() },
+        )
+        .unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(bounds(&layout, table).width, 100.0);
+    assert_eq!((bounds(&layout, next).x, bounds(&layout, next).width), (100.0, 0.0));
+
+    for own in [
+        Style { min_height: p(0.0), ..Style::default() },
+        Style { height: p(0.0), ..Style::default() },
+    ] {
+        let mut tree = FlexTree::new(Style {
+            direction: FlexDirection::Column,
+            ..container(100.0, 0.0)
+        });
+        let table = table_item(&mut tree, Style { width: p(100.0), ..own }, (Length::Auto, p(50.0)));
+        let next = tree
+            .add(NodeId::ROOT, Style { basis: p(50.0), grow: 0.0, shrink: 0.0, ..Style::default() })
+            .unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!(bounds(&layout, table).height, 50.0);
+        assert_eq!(bounds(&layout, next).y, 50.0);
+    }
+}
