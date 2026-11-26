@@ -336,6 +336,11 @@ pub struct Compilation {
     pub(crate) counters_at: HashMap<(ElementId, bool), Rc<[pseudo::Counter]>>,
     pub(crate) last_counters: Rc<[pseudo::Counter]>,
     pub(crate) counters_used: bool,
+    /// Whether the page's picture shows a counter's value: a `counter()` or `counters()` in a `content`, a marker that
+    /// writes its item's number (`pseudo.rs`: `counter_read`). Until one does, where an element is among the others
+    /// changes no number that is seen, and a change of children restyles what it reaches only (`structure.rs`). A list
+    /// alone does not count: each `ul` has its list-item counter (VS Code's action bars, whose items show no number).
+    pub(crate) counters_read: bool,
     pub(crate) viewport_width: f64,
     pub(crate) viewport_height: f64,
     pub(crate) viewport_elements: HashSet<ElementId>,
@@ -366,7 +371,23 @@ pub struct Compilation {
     /// (their parts still in the tree).
     pub(crate) math_glyphs_kept: HashMap<ElementId, u32>,
     pub(crate) math_pass_keeps_boxes: bool,
+    /// The cascades the page had before its style sheets last changed, the latest last (at most `KEPT_CASCADES`), each
+    /// with what its seed said of it: a change back to the same sheets takes one again with its rule indexes and
+    /// invalidation sets (`reload_sheets`). VS Code adds a style sheet with each submenu and takes it out with it.
+    pub(crate) set_aside: Vec<(crate::cascade::SeedSnapshot, Cascade)>,
+    /// What the seed said of the page's own cascade when that one was made from it (None without a seed): what is
+    /// kept with the cascade when it is set aside. The seed itself may say something else by then, another compilation
+    /// having started from it.
+    pub(crate) seed_then: Option<crate::cascade::SeedSnapshot>,
+    /// How many times one was taken again.
+    pub(crate) taken_again: u32,
+    /// The linked style sheets the document has, read, by address: each read once while a link to it stays in the
+    /// document, as a browser fetches them (one whose last link left is forgotten, and read again if linked again).
+    pub(crate) linked_sheets: HashMap<String, Rc<str>>,
 }
+
+/// How many cascades a compilation keeps beside its own (`Compilation::set_aside`).
+pub(crate) const KEPT_CASCADES: usize = 4;
 
 impl Compilation {
     pub fn new(options: CompileOptions, dom: Dom) -> Compilation {
@@ -374,8 +395,10 @@ impl Compilation {
         let dark = options.color_scheme_dark.unwrap_or_else(crate::site::platform_dark);
         let media = Media { width: options.viewport_width, height: options.viewport_height, dark, scripting: options.scripting };
         let mut cascade = Cascade::new(media, options.load_stylesheet.clone());
-        let (inputs, unsupported) = sheet_inputs(&options, &dom);
+        let mut linked_sheets = HashMap::new();
+        let (inputs, unsupported) = sheet_inputs(&options, &dom, &mut linked_sheets);
         cascade.add_all(inputs, options.cascade_seed.as_deref());
+        let seed_then = options.cascade_seed.as_ref().map(|s| s.borrow().snapshot());
         add_site_faces(&mut options, &cascade);
         // What the document may take of the assembly glyphs: its own budget, or what its page and frames leave it.
         let start = options.math_budget.as_ref().map_or(mathml::MAX_PAGE_ASSEMBLY_GLYPHS, |(budget, key)| budget.left(*key));
@@ -412,6 +435,7 @@ impl Compilation {
             counters_at: HashMap::new(),
             last_counters: Rc::from(Vec::new()),
             counters_used: false,
+            counters_read: false,
             viewport_elements: HashSet::new(),
             counters: Vec::new(),
             elements_by_id: None,
@@ -427,6 +451,10 @@ impl Compilation {
             math_glyphs_total: 0,
             math_glyphs_kept: HashMap::new(),
             math_pass_keeps_boxes: false,
+            set_aside: Vec::new(),
+            seed_then,
+            taken_again: 0,
+            linked_sheets,
         }
     }
 
@@ -503,7 +531,10 @@ impl Compilation {
 
 /// The stylesheets a compilation adds, in order: the user agent's, the options', the page's (`<style>`, `<link
 /// rel=stylesheet>`) in document order; and the links it cannot load.
-pub(crate) fn sheet_inputs(options: &CompileOptions, dom: &Dom) -> (Vec<SheetInput>, HashSet<String>) {
+/// `linked`: the linked sheets already read, by address (those read now are added; those the document links no more
+/// are forgotten: a script linking `a.css?1`, `a.css?2`… in turn kept a copy of each for the page's life).
+pub(crate) fn sheet_inputs(options: &CompileOptions, dom: &Dom, linked: &mut HashMap<String, Rc<str>>) -> (Vec<SheetInput>, HashSet<String>) {
+    let mut still_linked: HashSet<String> = HashSet::new();
     let input = |css: &str, origin: Origin, source: &str, media: Option<String>| SheetInput { css: Rc::from(css), origin, source: source.to_string(), media };
     let mut inputs = vec![input(crate::ua::CSS, Origin::UserAgent, "the browser's defaults", None)];
     // A browser running scripts renders no noscript (Chromium's sheet for scripting).
@@ -529,14 +560,26 @@ pub(crate) fn sheet_inputs(options: &CompileOptions, dom: &Dom) -> (Vec<SheetInp
                 continue;
             }
             let Some(href) = e.attr("href").map(str::to_string) else { continue };
-            match options.load_stylesheet.as_ref().and_then(|load| load(&href)) {
-                Some(css) => inputs.push(input(&css, Origin::Author, &href, e.attr("media").map(str::to_string))),
+            let css = match linked.get(&href) {
+                Some(css) => Some(css.clone()),
+                None => options.load_stylesheet.as_ref().and_then(|load| load(&href)).map(|css| {
+                    let css: Rc<str> = Rc::from(css.as_str());
+                    linked.insert(href.clone(), css.clone());
+                    css
+                }),
+            };
+            match css {
+                Some(css) => {
+                    inputs.push(SheetInput { css, origin: Origin::Author, source: href.clone(), media: e.attr("media").map(str::to_string) });
+                    still_linked.insert(href);
+                }
                 None => {
                     unsupported.insert(format!("a stylesheet the compiler cannot load ({href})"));
                 }
             }
         }
     }
+    linked.retain(|href, _| still_linked.contains(href));
     (inputs, unsupported)
 }
 

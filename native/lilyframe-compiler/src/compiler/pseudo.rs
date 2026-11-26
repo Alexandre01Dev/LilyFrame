@@ -180,6 +180,25 @@ impl Compilation {
         };
     }
 
+    /// A counter's value goes into the picture (a `counter()` in a content, a marker's number): from now on an element's
+    /// place among the others sets numbers that are seen (`counters_read`). LF_TRACE_REGION=1 says which element was the
+    /// first.
+    pub(crate) fn counter_read(&mut self, element: ElementId) {
+        if self.counters_read {
+            return;
+        }
+        self.counters_read = true;
+        if std::env::var_os("LF_TRACE_REGION").is_some() {
+            let e = &self.dom[element];
+            eprintln!(
+                "trace: a counter's value is shown from now on (first by <{}{}>{}): changes of children restyle from their top",
+                e.tag,
+                e.attr("class").map(|k| format!(" class={k:?}")).unwrap_or_default(),
+                if self.pass.is_some() { ", in a change compiled in place" } else { "" }
+            );
+        }
+    }
+
     /// Drops the counters whose scope ended before `at`.
     pub(crate) fn prune_counters(&mut self, at: ElementId) {
         let dom = &self.dom;
@@ -378,7 +397,10 @@ impl Compilation {
             None if ty.len() > 1 && ty.starts_with(['"', '\'']) => Some(unquoted(&ty)),
             // A counter style's representation inside its prefix and suffix (". " for the predefined ones, a page's
             // @counter-style its own).
-            None => self.represent(number, &ty, 0).map(|counted| counted.prefix + &counted.text + &counted.suffix),
+            None => {
+                self.counter_read(element);
+                self.represent(number, &ty, 0).map(|counted| counted.prefix + &counted.text + &counted.suffix)
+            }
         };
         let Some(text) = text else {
             sink.insert(format!("list-style-type: {ty}"));
@@ -706,6 +728,7 @@ impl Compilation {
                 text.push_str(self.dom[element].attr(&name).unwrap_or(""));
             } else if (lower.starts_with("counter(") || lower.starts_with("counters(")) && lower.ends_with(')') && self.counter_function(token).is_some() {
                 text.push_str(&self.counter_function(token).unwrap());
+                self.counter_read(element);
             } else if let Some(images) = images.as_deref_mut()
                 && lower.starts_with("url(")
                 && lower.ends_with(')')

@@ -130,12 +130,58 @@ impl Compilation {
     /// The cascade made again from the DOM's style sheets as they are now (the seed parses only what changed); what
     /// the rules that changed can restyle (`Cascade::changed_since`).
     fn reload_sheets(&mut self) -> Invalidation {
-        let mut cascade = Cascade::new(self.cascade.media(), self.options.load_stylesheet.clone());
-        let (inputs, unsupported) = super::sheet_inputs(&self.options, &self.dom);
-        cascade.add_all(inputs, self.options.cascade_seed.as_deref());
-        super::add_site_faces(&mut self.options, &cascade);
+        let t0 = std::time::Instant::now();
+        let (inputs, unsupported) = super::sheet_inputs(&self.options, &self.dom, &mut self.linked_sheets);
+        let t1 = std::time::Instant::now();
+        let seed = self.options.cascade_seed.clone();
+        // What the seed said of the cascade the page has now when that one was made, to keep with it. (Not what the
+        // seed says now: another compilation may have started from it since, a page compiled beside this one, and its
+        // rules would be kept with this cascade's indexes, then given back to the seed with them: styles of the other
+        // page, and an index past the rules' end.)
+        let current = self.seed_then.take();
+        // A cascade the page had for these very sheets, at this viewport (a menu's sheet added again, or taken out):
+        // taken again, with its rule indexes and invalidation sets (building them again for VS Code's 15 000 rules took
+        // some 20 ms of each submenu's opening and closing).
+        let media = self.cascade.media();
+        self.set_aside.retain(|(_, c)| c.media() == media);
+        let again = self.set_aside.iter().position(|(s, _)| s.is_of(&inputs));
+        let reused = again.is_some();
+        let mut cascade = match (again, &seed) {
+            (Some(at), Some(seed)) => {
+                let (snapshot, mut cascade) = self.set_aside.remove(at);
+                seed.borrow_mut().restore(&snapshot, &cascade);
+                cascade.taken_again();
+                self.taken_again += 1;
+                self.seed_then = Some(snapshot);
+                cascade
+            }
+            _ => {
+                let mut cascade = Cascade::new(media, self.options.load_stylesheet.clone());
+                cascade.add_all(inputs, seed.as_deref());
+                self.seed_then = seed.as_ref().map(|s| s.borrow().snapshot());
+                cascade
+            }
+        };
+        let t2 = std::time::Instant::now();
+        // (A cascade taken again: its @font-face fonts are the site's faces already.)
+        if !reused {
+            super::add_site_faces(&mut self.options, &cascade);
+        }
         self.unsupported.extend(unsupported);
+        let t3 = std::time::Instant::now();
         let reach = cascade.changed_since(&self.cascade);
+        // LF_TRACE_SHEETS=1: how long each part of a style sheet change took.
+        if std::env::var_os("LF_TRACE_SHEETS").is_some() {
+            let ms = |a: std::time::Instant, b: std::time::Instant| (b - a).as_secs_f64() * 1000.0;
+            eprintln!(
+                "trace: sheets: read in {:.1} ms, {} in {:.1} ms, faces in {:.1} ms, compared in {:.1} ms",
+                ms(t0, t1),
+                if reused { "taken again" } else { "added" },
+                ms(t1, t2),
+                ms(t2, t3),
+                t3.elapsed().as_secs_f64() * 1000.0
+            );
+        }
         // The elements' state rules kept, renumbered for the new cascade's state index (every first hover after a menu's
         // sheet matched each element's rules again), and their media conditions kept as they are (named by their
         // text): what the changed rules may reach forgets its own in `restructure`, found again when next needed.
@@ -147,7 +193,14 @@ impl Compilation {
                 *rules = kept;
             }
         }
-        self.cascade = cascade;
+        let before = std::mem::replace(&mut self.cascade, cascade);
+        // The cascade the page had, set aside with what the seed said of it (the oldest let go).
+        if let Some(snapshot) = current {
+            self.set_aside.push((snapshot, before));
+            if self.set_aside.len() > super::KEPT_CASCADES {
+                self.set_aside.remove(0);
+            }
+        }
         reach
     }
 
@@ -166,6 +219,14 @@ impl Compilation {
         let mut narrow: Vec<(ElementId, Vec<(u8, String)>)> = Vec::new();
         // Elements whose children alone changed, drawn: restyled with what is new under them (`reach_of_children`).
         let mut parents: Vec<ElementId> = Vec::new();
+        // The nearest drawn elements above the elements that changed (or that a changed rule may match) and are not
+        // drawn: one hidden until now, one made by a script with what is in it and put in the page in the same batch
+        // (a hover, a menu), one drawn by its parent's node. Each is built as its drawn ancestor's children that have
+        // no node are (`reach_of_children`: that ancestor itself, they and all that is under them, and the children
+        // that stay which a sibling combinator or a place may now match otherwise), not from that ancestor down:
+        // VS Code's context view is a child of the workbench, the whole of which was built again at each tooltip and
+        // each menu.
+        let mut undrawn_under: HashSet<ElementId> = HashSet::new();
         if sheets.as_ref().is_some_and(|s| s.all) {
             tops.insert(root);
         } else {
@@ -183,51 +244,72 @@ impl Compilation {
                     narrow.push((e, features));
                     continue;
                 }
-                // (With counters, an element's place sets the numbers of the elements after it: from its top, as before.)
-                if changes.parents.contains(&e) && !changes.attributes.contains(&e) && !self.counters_used && self.node_of.contains_key(&e) {
+                // (With a counter's value shown, an element's place sets the numbers of the elements after it: from its
+                // top, as before. Not with counters alone: every `ul` has one, and VS Code's action bars made each tooltip
+                // and each menu build the whole workbench again, 200 to 250 ms each.)
+                if changes.parents.contains(&e) && !changes.attributes.contains(&e) && !self.counters_read && self.node_of.contains_key(&e) {
                     parents.push(e);
                     continue;
                 }
-                if let Some(t) = self.with_node(e) {
-                    tops.insert(t);
+                if self.node_of.contains_key(&e) {
+                    tops.insert(e);
+                } else if let Some(q) = self.with_node(e) {
+                    undrawn_under.insert(q);
                 }
             }
             // Style sheets changed: the elements the changed rules' subjects may be (one not drawn: from its nearest
             // element that is), and the subtrees of those a rule whose subject names nothing is under.
             if let Some(reach) = &sheets {
+                // (Walked from the root down, with what the rules scoped by an ancestor reach under the elements above:
+                // `Invalidation::scoped`.)
+                let (mut matched, mut under) = (0, 0);
+                let mut scoped: Vec<&crate::cascade::Invalidation> = Vec::new();
+                let mut walk: Vec<(ElementId, Option<usize>)> = vec![(root, None)];
+                while let Some((e, leaving)) = walk.pop() {
+                    if let Some(above) = leaving {
+                        scoped.truncate(above);
+                        continue;
+                    }
+                    let element = &self.dom[e];
+                    if reach.may_match(element) || scoped.iter().any(|s| s.may_match(element)) {
+                        matched += 1;
+                        if self.node_of.contains_key(&e) {
+                            narrow.push((e, Vec::new()));
+                        } else if let Some(q) = self.with_node(e) {
+                            undrawn_under.insert(q);
+                        }
+                    } else if reach.restyles_under(element) {
+                        under += 1;
+                        if self.node_of.contains_key(&e) {
+                            tops.insert(e);
+                        } else if let Some(q) = self.with_node(e) {
+                            undrawn_under.insert(q);
+                        }
+                    }
+                    walk.push((e, Some(scoped.len())));
+                    reach.scoped.of(element, &mut scoped);
+                    walk.extend(element.children.iter().rev().filter(|&&c| !self.dom[c].is_text()).map(|&c| (c, None)));
+                }
                 if std::env::var_os("LF_TRACE_REGION").is_some() {
                     let sample = |set: &HashSet<crate::selector::Name>| {
                         let mut v: Vec<&str> = set.iter().map(|n| &**n).collect();
                         v.sort();
                         format!("{} {:?}", v.len(), v.iter().take(12).collect::<Vec<_>>())
                     };
-                    let (mut matched, mut under) = (0, 0);
-                    for e in self.dom.descendants_and_self(root) {
-                        if reach.may_match(&self.dom[e]) {
-                            matched += 1;
-                        } else if reach.restyles_under(&self.dom[e]) {
-                            under += 1;
-                        }
-                    }
                     eprintln!(
-                        "trace: sheet reach: {matched} elements matched, {under} with their subtrees; tags {}; classes {}; ids {}; under tags {}, classes {}, ids {}{}",
+                        "trace: sheet reach: {matched} elements matched, {under} with their subtrees; tags {}; classes {}; ids {}; under tags {}, classes {}, ids {}{}{}",
                         sample(&reach.tags), sample(&reach.classes), sample(&reach.ids), sample(&reach.under_tags), sample(&reach.under_classes), sample(&reach.under_ids),
-                        if reach.root { "; :root" } else { "" }
+                        if reach.root { "; :root" } else { "" },
+                        if reach.scoped.is_empty() { "" } else { "; some under a named ancestor only" }
                     );
                 }
-                for e in self.dom.descendants_and_self(root) {
-                    if reach.may_match(&self.dom[e]) {
-                        if self.node_of.contains_key(&e) {
-                            narrow.push((e, Vec::new()));
-                        } else if let Some(t) = self.with_node(e) {
-                            tops.insert(t);
-                        }
-                    } else if reach.restyles_under(&self.dom[e])
-                        && let Some(t) = self.with_node(e)
-                    {
-                        tops.insert(t);
-                    }
-                }
+            }
+            // (With a counter's value shown, an element's place sets the numbers of the elements after it: from its top,
+            // as before.)
+            if self.counters_read {
+                tops.extend(undrawn_under);
+            } else {
+                parents.extend(undrawn_under.into_iter().filter(|q| !changes.parents.contains(q) || changes.attributes.contains(q)));
             }
         }
         // What a rule can reach from them: themselves, their subtrees (descendant and child combinators, inheritance,
@@ -308,8 +390,18 @@ impl Compilation {
         if restyled.is_empty() && !verify {
             return Ok(Restructured::default());
         }
+        let rebuilding = std::time::Instant::now();
         let mut r = if restyled.is_empty() { Restructured::default() } else { self.rebuild_reconciling(restyled.clone())? };
         r.restyled = restyled.len();
+        if std::env::var_os("LF_TRACE_SHEETS").is_some() {
+            eprintln!(
+                "trace: restructure: {} elements found in {:.1} ms (style sheets {}), built again in {:.1} ms",
+                restyled.len(),
+                (rebuilding - started).as_secs_f64() * 1000.0,
+                sheets.is_some(),
+                rebuilding.elapsed().as_secs_f64() * 1000.0
+            );
+        }
         // LF_TRACE_REGION=1: what each change built again, and in how long (VS Code's start: 66 changes, 1.9 s).
         if std::env::var_os("LF_TRACE_REGION").is_some() {
             eprintln!(
@@ -360,14 +452,45 @@ impl Compilation {
             return None;
         }
         let positional = self.cascade.positional_reach();
-        let reach = |element: &crate::html::Element, parent: Option<&crate::html::Element>| -> (bool, bool) {
-            let subtree = positional.subtree.may_match(element) || parent.is_some_and(|q| positional.subtrees_of.may_match(q));
-            let itself = positional.element.may_match(element) || parent.is_some_and(|q| positional.children_of.may_match(q));
+        // The rules scoped by an ancestor (`Positional::scoped`) that one of the ancestors of the element's children
+        // (itself and those above it), or of its next siblings (those above it), is.
+        let scoped_under = |from: Option<ElementId>| -> Vec<&(crate::cascade::Invalidation, crate::cascade::Invalidation)> {
+            let mut found = Vec::new();
+            let mut at = from.filter(|&a| a != crate::html::DOCUMENT);
+            while let Some(a) = at {
+                positional.scoped.of(&self.dom[a], &mut found);
+                at = self.dom[a].parent.filter(|&q| q != crate::html::DOCUMENT);
+            }
+            found
+        };
+        let (for_children, for_siblings) = (scoped_under(Some(p)), scoped_under(self.dom[p].parent));
+        let reach = |element: &crate::html::Element, parent: Option<&crate::html::Element>, scoped: &[&(crate::cascade::Invalidation, crate::cascade::Invalidation)]| -> (bool, bool) {
+            let subtree = positional.subtree.may_match(element)
+                || parent.is_some_and(|q| positional.subtrees_of.may_match(q))
+                || scoped.iter().any(|s| s.1.may_match(element));
+            let itself = positional.element.may_match(element)
+                || parent.is_some_and(|q| positional.children_of.may_match(q))
+                || scoped.iter().any(|s| s.0.may_match(element));
             (subtree, itself)
         };
         let mut out = vec![p];
         for c in children {
-            let (subtree, itself) = reach(&self.dom[c], Some(&self.dom[p]));
+            let (subtree, itself) = reach(&self.dom[c], Some(&self.dom[p]), &for_children);
+            // LF_TRACE_POSITIONAL=1: why a child that stays is restyled with all that is under it.
+            if subtree && staying.contains(&c) && std::env::var_os("LF_TRACE_POSITIONAL").is_some() {
+                let e = &self.dom[c];
+                let classes: Vec<&str> = e.attr("class").map(|k| crate::html::class_words(k).filter(|w| positional.subtree.classes.contains(*w)).collect()).unwrap_or_default();
+                eprintln!(
+                    "positional: the subtree of <{} class={:?}> restyled: every subtree {}, its tag {}, its id {}, its classes {:?}, as a child of its parent {}",
+                    e.tag,
+                    e.attr("class"),
+                    positional.subtree.all,
+                    positional.subtree.tags.contains(e.local_name()),
+                    e.id().is_some_and(|i| positional.subtree.ids.contains(i)),
+                    classes,
+                    positional.subtrees_of.may_match(&self.dom[p])
+                );
+            }
             if !staying.contains(&c) || subtree {
                 out.extend(self.dom.descendants_and_self(c));
             } else if itself {
@@ -376,7 +499,7 @@ impl Compilation {
         }
         let grand = self.dom[p].parent.filter(|&q| q != crate::html::DOCUMENT);
         for sibling in self.dom.next_elements(p) {
-            let (subtree, itself) = reach(&self.dom[sibling], grand.map(|q| &self.dom[q]));
+            let (subtree, itself) = reach(&self.dom[sibling], grand.map(|q| &self.dom[q]), &for_siblings);
             if subtree {
                 out.extend(self.dom.descendants_and_self(sibling));
             } else if itself {
@@ -441,6 +564,7 @@ impl Compilation {
         set_states(self.page_state);
         let ordered = self.document_order(&restyled);
         self.pass = Some(RestylePass { restyled, ..Default::default() });
+        let counters_read = self.counters_read;
         let math_held = self.start_math_pass(false);
         let arena = self.tree.nodes.len();
         let mut st = Reconcile::default();
@@ -454,6 +578,22 @@ impl Compilation {
             } else if let Some(p) = self.dom[element].parent.and_then(|p| self.computed.get(&p)) {
                 p.clone()
             } else {
+                if std::env::var_os("LF_TRACE_REGION").is_some() {
+                    let describe = |e: ElementId| {
+                        let x = &self.dom[e];
+                        format!("<{}{}>", x.tag, x.attr("class").map(|k| format!(" class={k:?}")).unwrap_or_default())
+                    };
+                    let p = self.dom[element].parent;
+                    eprintln!(
+                        "trace: no values kept for the parent {} of {}: drawn {}, element children {}, hidden {}, in the document {}",
+                        p.map_or("(none)".into(), describe),
+                        describe(element),
+                        p.is_some_and(|p| self.node_of.contains_key(&p)),
+                        p.map_or(0, |p| self.dom[p].children.iter().filter(|&&c| !self.dom[c].is_text()).count()),
+                        p.is_some_and(|p| self.hidden_elements.contains(&p)),
+                        p.is_some_and(|p| self.in_document(p))
+                    );
+                }
                 st.failed = Some("an element whose parent's values are not kept");
                 break;
             };
@@ -464,6 +604,11 @@ impl Compilation {
             if st.failed.is_some() {
                 break;
             }
+        }
+        // The first counter's value shown comes with this change: the changes before it restyled what they reached
+        // without the numbers after them (nothing showed any), and this one found its elements as if none were shown.
+        if !counters_read && self.counters_read && st.failed.is_none() {
+            st.failed = Some("a counter's value shown for the first time");
         }
         let pass = self.pass.take().unwrap();
         set_states((None, None, None, false));
