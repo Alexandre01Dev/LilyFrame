@@ -23,13 +23,17 @@ pub enum Input {
     Move((f32, f32), i32),
     /// A button pressed or released there (GLFW's button: 0 left, 1 right, 2 middle).
     Button(PointerKind, (f32, f32), u32, i32),
-    /// The wheel there, in CSS pixels down.
-    Wheel((f32, f32), f64, i32),
+    /// The wheel there, in CSS pixels right and down (a trackpad's gesture has both; a wheel's notches, the second
+    /// alone, or the first on a wheel that tilts).
+    Wheel((f32, f32), (f64, f64), i32),
     /// A key (GLFW's key, action, modifiers), the character it types when it types one, and whether it is the keyboard's
     /// (on the user's layout; a scripted key is named by its US place).
     Key(i32, i32, i32, Option<char>, bool),
     /// A character typed.
     Text(u32),
+    /// The pointer left the window, from where it last was: what it was over is over no more (the DOM's pointerleave
+    /// and mouseleave, up the tree).
+    Leave((f32, f32), i32),
 }
 
 /// Gives the page's scripts the user's input, as a browser makes events of it (the DOM's pointer and text input,
@@ -51,12 +55,13 @@ pub fn script_input(w: &mut dyn JsWorld, s: &mut Scripts, view: &mut View, input
             let kind = if kind == PointerKind::Down { "down" } else { "up" };
             s.pointer_input(w, view, kind, node, at, button, mods, (0.0, 0.0))
         }
-        Input::Wheel(at, dy, mods) => {
+        Input::Wheel(at, (dx, dy), mods) => {
             let node = view.node_at(at.0, at.1);
-            // Shift turns the wheel sideways, as Chromium does.
-            let delta = if mods & keys::MOD_SHIFT != 0 { (dy, 0.0) } else { (0.0, dy) };
+            // Shift turns the wheel sideways, as Chromium does; a gesture that is sideways already keeps its own.
+            let delta = if dx == 0.0 && mods & keys::MOD_SHIFT != 0 { (dy, 0.0) } else { (dx, dy) };
             s.pointer_input(w, view, "wheel", node, at, 0, mods, delta)
         }
+        Input::Leave(at, mods) => s.pointer_input(w, view, "leave", None, at, 0, mods, (0.0, 0.0)),
         Input::Key(key, action, mods, typed, keyboard) => {
             let printable = keys::printable(key);
             let (key_code, on_layout) =
@@ -259,7 +264,7 @@ impl LiveScripts {
             PointerKind::Scroll => {
                 self.flush_move(view);
                 // A wheel the page cancelled (VS Code scrolls its lists and editors itself) does not scroll the view.
-                if !self.input(view, Input::Wheel(at, p.notches as f64 * WHEEL_PIXELS, mods)) {
+                if !self.input(view, Input::Wheel(at, (0.0, p.notches as f64 * WHEEL_PIXELS), mods)) {
                     view.pointer(host, p);
                 }
             }

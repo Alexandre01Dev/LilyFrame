@@ -613,7 +613,38 @@ impl View {
     }
 
     fn cursor_for(&self, over: Option<usize>, p: (f32, f32)) -> CursorShape {
-        let Some(n) = over else { return CursorShape::Default };
+        // The core resolves the cursor from every box, painted or not, and works `auto` out as a browser does: VS
+        // Code says `text` over the whole surface of its editor, not only over the glyphs, and the host has no node
+        // of its own for a box that paints nothing. Its answer wins whenever the page named a cursor (anything but
+        // `auto` and `default`); the rest is worked out below, as before.
+        let (dx, dy) = ((p.0 - self.bounds.x) as f64, (p.1 - self.bounds.y + self.scroll_y()) as f64);
+        let from_core = self.doc.cursor_at(dx, dy).unwrap_or(0);
+        static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *TRACE.get_or_init(|| std::env::var_os("FROG_TRACE_CURSOR").is_some()) {
+            let keyword = over.map(|n| self.page.nodes[n].cursor.keyword);
+            eprintln!(
+                "cursor_for: over {over:?} keyword {keyword:?} field {} selection {} over_text {} click {:?}",
+                self.field_node_of(over).is_some(),
+                self.options.selection.enabled,
+                self.over_text(p.0, p.1),
+                over.map(|n| self.page.nodes[n].click),
+            );
+            eprintln!("cursor_for: the core says {from_core}");
+        }
+        // The core numbers its keywords from 1 (`auto` 1, `default` 2, `text` 11, as the engine does); CursorShape
+        // numbers them from 0. Past `default` the page named a cursor of its own, and that one wins.
+        if from_core > 2 {
+            return CursorShape::Keyword((from_core - 1) as u8);
+        }
+        // Text with no node under the pointer (the host knows the boxes it tracks, not every leaf a scripted page
+        // makes: VS Code's code lines are such text) still asks for the I-beam, as it does under a node.
+        let Some(n) = over else {
+            return if self.options.selection.enabled && self.over_text(p.0, p.1) {
+                CursorShape::Keyword(CURSOR_TEXT)
+            } else {
+                CursorShape::Default
+            };
+        };
         let keyword = self.page.nodes[n].cursor.keyword;
         if keyword == 0 {
             if self.field_node_of(Some(n)).is_some()
