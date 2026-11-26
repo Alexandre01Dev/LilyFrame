@@ -370,9 +370,14 @@ pub struct Compilation {
     /// with what its seed said of it: a change back to the same sheets takes one again with its rule indexes and
     /// invalidation sets (`reload_sheets`). VS Code adds a style sheet with each submenu and takes it out with it.
     pub(crate) set_aside: Vec<(crate::cascade::SeedSnapshot, Cascade)>,
+    /// What the seed said of the page's own cascade when that one was made from it (None without a seed): what is
+    /// kept with the cascade when it is set aside. The seed itself may say something else by then, another compilation
+    /// having started from it.
+    pub(crate) seed_then: Option<crate::cascade::SeedSnapshot>,
     /// How many times one was taken again.
     pub(crate) taken_again: u32,
-    /// The linked style sheets read, by address: read once in the page's life, as a browser fetches them.
+    /// The linked style sheets the document has, read, by address: each read once while a link to it stays in the
+    /// document, as a browser fetches them (one whose last link left is forgotten, and read again if linked again).
     pub(crate) linked_sheets: HashMap<String, Rc<str>>,
 }
 
@@ -388,6 +393,7 @@ impl Compilation {
         let mut linked_sheets = HashMap::new();
         let (inputs, unsupported) = sheet_inputs(&options, &dom, &mut linked_sheets);
         cascade.add_all(inputs, options.cascade_seed.as_deref());
+        let seed_then = options.cascade_seed.as_ref().map(|s| s.borrow().snapshot());
         add_site_faces(&mut options, &cascade);
         // What the document may take of the assembly glyphs: its own budget, or what its page and frames leave it.
         let start = options.math_budget.as_ref().map_or(mathml::MAX_PAGE_ASSEMBLY_GLYPHS, |(budget, key)| budget.left(*key));
@@ -440,6 +446,7 @@ impl Compilation {
             math_glyphs_kept: HashMap::new(),
             math_pass_keeps_boxes: false,
             set_aside: Vec::new(),
+            seed_then,
             taken_again: 0,
             linked_sheets,
         }
@@ -518,8 +525,10 @@ impl Compilation {
 
 /// The stylesheets a compilation adds, in order: the user agent's, the options', the page's (`<style>`, `<link
 /// rel=stylesheet>`) in document order; and the links it cannot load.
-/// `linked`: the linked sheets already read, by address (read once; those read now are added).
+/// `linked`: the linked sheets already read, by address (those read now are added; those the document links no more
+/// are forgotten: a script linking `a.css?1`, `a.css?2`… in turn kept a copy of each for the page's life).
 pub(crate) fn sheet_inputs(options: &CompileOptions, dom: &Dom, linked: &mut HashMap<String, Rc<str>>) -> (Vec<SheetInput>, HashSet<String>) {
+    let mut still_linked: HashSet<String> = HashSet::new();
     let input = |css: &str, origin: Origin, source: &str, media: Option<String>| SheetInput { css: Rc::from(css), origin, source: source.to_string(), media };
     let mut inputs = vec![input(crate::ua::CSS, Origin::UserAgent, "the browser's defaults", None)];
     // A browser running scripts renders no noscript (Chromium's sheet for scripting).
@@ -554,13 +563,17 @@ pub(crate) fn sheet_inputs(options: &CompileOptions, dom: &Dom, linked: &mut Has
                 }),
             };
             match css {
-                Some(css) => inputs.push(SheetInput { css, origin: Origin::Author, source: href.clone(), media: e.attr("media").map(str::to_string) }),
+                Some(css) => {
+                    inputs.push(SheetInput { css, origin: Origin::Author, source: href.clone(), media: e.attr("media").map(str::to_string) });
+                    still_linked.insert(href);
+                }
                 None => {
                     unsupported.insert(format!("a stylesheet the compiler cannot load ({href})"));
                 }
             }
         }
     }
+    linked.retain(|href, _| still_linked.contains(href));
     (inputs, unsupported)
 }
 
