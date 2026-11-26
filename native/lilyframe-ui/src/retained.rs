@@ -4158,7 +4158,7 @@ mod paint;
 mod perf_tests;
 #[cfg(feature = "taffy")]
 mod taffy_layout;
-pub use paint::{DisplayList, PaintCommand, PaintCounts, PaintGlyph, PaintRect, PaintSink};
+pub use paint::{CommandBudget, DisplayList, PaintCommand, PaintCounts, PaintGlyph, PaintRect, PaintSink};
 
 mod strings;
 

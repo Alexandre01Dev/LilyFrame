@@ -2331,7 +2331,8 @@ fn a_display_list_past_the_command_budget_is_refused_whole() {
 
     let mut shared = build(false);
     let budget = shared.document().command_budget();
-    assert_eq!(budget, nodes * 32 + 4096);
+    assert_eq!(budget, crate::retained::CommandBudget { others: nodes * 32 + 4096, text: 0 });
+    let budget = budget.others;
     shared.paint.resize(budget, RawPaintCommand::default());
     let (status, info) = shared.read_paint(budget as u32, 0);
     assert_eq!(status, OK);
@@ -2340,18 +2341,24 @@ fn a_display_list_past_the_command_budget_is_refused_whole() {
     assert!(drawn * 10 < budget, "{drawn} commands, a budget of {budget}");
 
     let mut hostile = build(true);
-    assert_eq!(hostile.document().command_budget(), budget);
+    assert_eq!(hostile.document().command_budget().others, budget);
     hostile.paint.resize(budget + 64, RawPaintCommand::default());
     for command in &mut hostile.paint[budget..] {
         command.kind = 0xdead;
     }
     let started = std::time::Instant::now();
-    let (status, info) = hostile.read_paint((budget + 64) as u32, 0);
+    // Room for glyphs too, each marked: none may be written past the budget (the audit's mutant X3).
+    hostile.glyphs.resize(4_096, RawPaintGlyph::default());
+    for glyph in &mut hostile.glyphs {
+        glyph.codepoint = 0xdead;
+    }
+    let (status, info) = hostile.read_paint((budget + 64) as u32, 4_096);
     assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
     assert_eq!(status, GEOMETRY_LIMIT);
-    // What it asked for: each fixed box closes and opens the clips around it.
-    assert!(info.command_count as usize > budget * 2, "{} commands asked", info.command_count);
+    // The walk stops at the first command past the budget (it went on to count 900 000 before the audit).
+    assert_eq!(info.command_count as usize, budget + 1, "{} commands asked", info.command_count);
     assert!(hostile.paint[budget..].iter().all(|command| command.kind == 0xdead));
+    assert!(hostile.glyphs.iter().all(|glyph| glyph.codepoint == 0xdead));
     // Refused with no room too, not asked to grow: a host that grew its buffer would be refused again.
     let (status, _) = hostile.read_paint(0, 0);
     assert_eq!(status, GEOMETRY_LIMIT);
