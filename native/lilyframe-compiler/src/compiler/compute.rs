@@ -119,11 +119,10 @@ impl Compilation {
             if s.rgba & 0xFF == 0 {
                 s.rgba = FILL_MARKER;
             }
-            // Its baseline is its content box's bottom (Edge 158), not its margin box's.
-            if s.vertical_align == UiVerticalAlign::Baseline {
-                let below = super::build::points(s.margin.bottom) + s.border.bottom + super::build::points(s.padding.bottom);
-                s.set_vertical_align(UiVerticalAlign::Length, -below);
-            }
+            // Its baseline is its border box's bottom: baseline_flags' LF_UI_BASELINE_EDGE_BORDER (document ABI 47, Blink
+            // RangeInputType::AdjustStyle, kBorderBox). Before that flag, a vertical-align of minus its margin, border and
+            // padding below stood for it; with both, the slider sat 2 px low and its line came 2 px short
+            // (range-input-appearance-*-horizontal*, measured by the core session on 27/11).
             return None;
         }
         if tag == "progress" || tag == "meter" {
