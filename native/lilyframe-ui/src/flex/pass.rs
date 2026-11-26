@@ -3891,6 +3891,24 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         Ok(self.intrinsic_content(child, depth, row, true, cb_width, cb_height, None)? + extra)
     }
 
+    /// The block size of a laid-out table's captions, their margins with them: what a definite flex base size, the
+    /// table's grid box's, leaves out (Chromium, `ConstructAndAppendFlexItems`, flex_layout_algorithm.cc, adds
+    /// `TableNode::ComputeCaptionBlockSize` to a base size that is not content-based).
+    fn caption_heights(&self, record: u32) -> f64 {
+        let table = self.ws.records[record as usize];
+        let start = table.children as usize;
+        let mut total = 0.0;
+        for index in 0..table.child_count as usize {
+            let Some(&child) = self.ws.record_children.get(start + index) else {
+                break;
+            };
+            let laid = self.ws.records[child as usize];
+            let style = self.own_style(laid.node);
+            if style.display == Display::TableCaption {
+                total += laid.height + style.margin.resolve(Some(table.width)).vertical();
+            }
+        }
+        total
     }
 
     // ───────────────────────────── flex layout (FlexLayout.cs) ─────────────────────────────
@@ -4077,6 +4095,23 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             // Flex base size ignores the item's main-axis min/max (§9.2). Using an already-clamped natural layout
             // here changes scaled shrink weights and produces incorrect redistribution.
             let basis = match basis {
+                // A table's definite base size in a column is its grid box's: its captions come on top (Edge 158, WPT
+                // css-flexbox `table-as-item-stretch-cross-size-3`: `height: 90px` under a 10 high caption is 100 high).
+                Some(basis) if !row && child_style.display == Display::Table => {
+                    let laid = self.compute(
+                        child,
+                        depth + 1,
+                        inner_width,
+                        percent_height,
+                        cross_force,
+                        None,
+                        definite_cross.map(|room| (room - child_margins.horizontal()).max(0.0)),
+                        None,
+                        false,
+                        false,
+                    )?;
+                    basis + self.caption_heights(laid)
+                }
                 Some(basis) => basis,
                 None => {
                     let base = self.basis_node(child, row, !child_style.basis.is_auto())?;

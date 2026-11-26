@@ -3957,3 +3957,31 @@ fn a_table_item_keeps_its_min_content_size() {
         assert_eq!(bounds(&layout, next).y, 50.0);
     }
 }
+
+/// A table's definite flex base size in a column is its grid box's, its captions on top of it (Edge 158, WPT
+/// css-flexbox `table-as-item-stretch-cross-size-3`: `height: 90px` with a 10 high caption is 100 high;
+/// `table-as-item-inflexible-in-column-2`: `flex: 0 0 50px` with a 30 high caption is 80 high, plus its borders).
+#[test]
+fn a_table_item_s_definite_base_size_in_a_column_adds_its_captions() {
+    for (own, caption, expected) in [
+        (Style { height: p(90.0), ..Style::default() }, 10.0, 100.0),
+        (Style { basis: p(50.0), grow: 0.0, shrink: 0.0, ..Style::default() }, 30.0, 80.0),
+    ] {
+        let mut tree = FlexTree::new(Style {
+            direction: FlexDirection::Column,
+            width: p(100.0),
+            ..Style::default()
+        });
+        let table = tree
+            .add(NodeId::ROOT, Style { display: Display::Table, ..own })
+            .unwrap();
+        tree.add(
+            table,
+            Style { display: Display::TableCaption, height: p(caption), ..Style::default() },
+        )
+        .unwrap();
+        tree.add(table, Style { display: Display::TableCell, ..Style::default() }).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!(bounds(&layout, table).height, expected, "{caption}");
+    }
+}
