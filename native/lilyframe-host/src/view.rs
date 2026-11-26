@@ -919,15 +919,68 @@ impl View {
         let (lx, ly) = (x - self.bounds.x, y - self.bounds.y);
         let fixed = self.fixed.as_ref().is_some_and(|f| !f.is_empty());
         if fixed && let Some(n) = self.fixed_at(lx, ly) {
-            return Some(n);
+            return self.over_fixed_behind(Some(n), lx, ly);
         }
         if (self.scroll_y == 0.0 || !fixed)
             && let Some(n) = self.doc.hit_test(lx as f64, (ly + self.scroll_y) as f64)
             && n != self.page.root()
         {
-            return Some(n);
+            return self.over_fixed_behind(Some(n), lx, ly);
         }
         self.deepest_at(lx, ly)
+    }
+
+    /// The fixed box `n` is in when that box is painted under the other content of its stacking context (a negative
+    /// z-index), with that context: the nearest box above it with a z-index of its own (None: the page's).
+    fn fixed_behind(&self, n: usize) -> Option<(usize, Option<usize>)> {
+        let fixed = self.fixed.as_ref()?;
+        let mut root = None;
+        let mut at = Some(n);
+        while let Some(p) = at.filter(|p| fixed.contains(p)) {
+            if self.page.nodes[p].fixed {
+                root = Some(p);
+            }
+            at = self.page.nodes[p].parent;
+        }
+        let root = root.filter(|&r| self.page.nodes[r].z_index.is_some_and(|z| z < 0))?;
+        let mut context = self.page.nodes[root].parent;
+        while let Some(p) = context {
+            if self.page.nodes[p].z_index.is_some() {
+                break;
+            }
+            context = self.page.nodes[p].parent;
+        }
+        Some((root, context.filter(|&c| c != self.page.root())))
+    }
+
+    /// What is found at a point, when it is in a fixed box painted under its stacking context's other content
+    /// (`fixed_behind`): what that context holds there over the box, if anything. The box is over what is outside its
+    /// context, and under what is in it. VS Code puts such a box, as large as the window, in each of its menus' context
+    /// to keep the pointer from the rest of the window (`.context-view-block`: `position: fixed; z-index: -1`): it was
+    /// found before the menu's own items, which never saw the pointer (no highlight, no submenu).
+    fn over_fixed_behind(&self, found: Option<usize>, x: f32, y: f32) -> Option<usize> {
+        let n = found?;
+        let Some((_, context)) = self.fixed_behind(n) else { return found };
+        let within = |m: usize| match context {
+            None => true,
+            Some(c) => {
+                let mut at = Some(m);
+                while let Some(p) = at {
+                    if p == c {
+                        return true;
+                    }
+                    at = self.page.nodes[p].parent;
+                }
+                false
+            }
+        };
+        // (The topmost of the context's other nodes there: one in a fixed box where the window has it, the rest where
+        // the page's scroll leaves them.)
+        let fixed = self.fixed.as_ref();
+        let other = |m: usize| self.fixed_behind(m).is_none() && within(m);
+        self.hit_test_page(x, y, &|m| fixed.is_some_and(|f| f.contains(&m)) && other(m))
+            .or_else(|| self.hit_test_page(x + self.scroll_x, y + self.scroll_y, &|m| !fixed.is_some_and(|f| f.contains(&m)) && other(m)))
+            .or(found)
     }
 
     pub fn scroll_y(&self) -> f32 {
@@ -1536,7 +1589,7 @@ impl View {
         if let Some(fixed) = self.fixed.as_ref().filter(|f| !f.is_empty())
             && let Some(still) = self.hit_test_page(x, y, &|n| fixed.contains(&n))
         {
-            return Some(still);
+            return self.over_fixed_behind(Some(still), x, y);
         }
         if !self.sticky_boxes.is_empty()
             && let Some(held) = self.sticky_at(x, y, false)
@@ -1560,7 +1613,7 @@ impl View {
             None
         };
         if let Some(fixed) = self.fixed.as_ref().filter(|f| !f.is_empty())
-            && let Some(still) = interactive(self.hit_test_page(x, y, &|n| fixed.contains(&n)))
+            && let Some(still) = interactive(self.over_fixed_behind(self.hit_test_page(x, y, &|n| fixed.contains(&n)), x, y))
         {
             return Some(still);
         }
