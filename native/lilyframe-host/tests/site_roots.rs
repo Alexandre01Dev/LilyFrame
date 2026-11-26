@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use lilyframe_host::files::site_root;
+use lilyframe_host::files::{inside_site, page_of_site, site_page, site_root, within_site};
 use lilyframe_host::images::ImageStore;
 use lilyframe_host::live::{LiveSite, read_site_file};
 
@@ -127,6 +127,44 @@ fn a_bundles_svg_is_read_from_its_root_only() {
             std::fs::remove_dir(&link).unwrap();
         } else {
             eprintln!("(no junction made: that case not run)");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// N1 of the check of 9de4820: `within_site`, `site_page`, `page_of_site` and the compiler's `site::resolve` still took
+/// `.`, an empty root or `\` for a site (the drive's root to their paths): a file anywhere on the drive was "of the
+/// site". They ask `site_root` first now, as `read_site_file` and the image store do.
+#[cfg(windows)]
+#[test]
+fn every_site_function_refuses_a_root_that_is_no_sites_folder() {
+    use lilyframe_compiler::site::resolve;
+    let (base, site, _) = folders("n1");
+    let inside = plain(&site.join("frame.html"));
+    let url = format!("file:///{}", inside.replace('\\', "/"));
+    // The site's own root: its file, by every function.
+    let root = plain(&site);
+    assert_eq!(within_site(&root, &inside).as_deref(), Some(inside.as_str()));
+    assert!(within_site(&root, &url).is_some() && inside_site(&root, &inside).is_some());
+    assert_eq!(site_page(&root, &url).as_deref(), Some("frame.html"));
+    assert!(page_of_site(&root, "frame.html"));
+    assert_eq!(resolve(&root, &root, "frame.html").as_deref(), Some(inside.as_str()));
+    assert_eq!(resolve(&root, &root, "/frame.html").as_deref(), Some(inside.as_str()));
+    // The roots that are none: nothing, by any name of the file, the names that reached it from the drive's root too.
+    let drive = &root[..2];
+    let from_drive = without_drive(&site.join("frame.html"));
+    let roots = [".".to_string(), String::new(), " ".into(), "\\".into(), "/".into(), "..".into(), "site".into(), drive.to_string(), format!("{drive}\\"), format!("{drive}/"), without_drive(&site)];
+    for root in &roots {
+        for file in [inside.clone(), url.clone(), from_drive.clone(), "frame.html".to_string()] {
+            assert_eq!(within_site(root, &file), None, "within_site, root {root:?}, {file:?}");
+            assert_eq!(inside_site(root, &file), None, "inside_site, root {root:?}, {file:?}");
+            assert_eq!(site_page(root, &file), None, "site_page, root {root:?}, {file:?}");
+            assert_eq!(resolve(root, root, &file), None, "resolve, root {root:?}, {file:?}");
+            assert_eq!(resolve(root, &plain(&site), &file), None, "resolve from the page's folder, root {root:?}, {file:?}");
+        }
+        // (A page named from the drive's root, as `C:\` took it: `Users/…/site/frame.html`.)
+        for page in ["frame.html".to_string(), from_drive.trim_start_matches('\\').replace('\\', "/")] {
+            assert!(!page_of_site(root, &page), "page_of_site, root {root:?}, {page:?}");
         }
     }
     let _ = std::fs::remove_dir_all(&base);

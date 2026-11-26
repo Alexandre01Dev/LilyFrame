@@ -23,6 +23,59 @@ const LFJS_DOM: u32 = 1;
 /// A world's script memory at most (64 MB, as both hosts give it).
 const MEMORY_LIMIT: usize = 64 << 20;
 
+/// The most stack a world's scripts are given: QuickJS's own megabyte.
+const SCRIPT_STACK: usize = 1 << 20;
+/// The least a world is opened with: with less left for its scripts, the page runs none.
+const SCRIPT_STACK_LEAST: usize = 96 << 10;
+
+/// How much of the calling thread's stack is left below here; None where the system does not say.
+fn stack_left() -> Option<usize> {
+    let here = 0u8;
+    let at = std::ptr::addr_of!(here) as usize;
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentThreadStackLimits(low: *mut usize, high: *mut usize);
+        }
+        let (mut low, mut high) = (0usize, 0usize);
+        // SAFETY: two writable words; the call fails nowhere.
+        unsafe { GetCurrentThreadStackLimits(&mut low, &mut high) };
+        (low != 0 && at > low && at <= high).then(|| at - low)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn pthread_self() -> *mut c_void;
+            fn pthread_get_stackaddr_np(thread: *mut c_void) -> *mut c_void;
+            fn pthread_get_stacksize_np(thread: *mut c_void) -> usize;
+        }
+        // SAFETY: the calling thread's own handle; both calls only read it.
+        let (top, size) = unsafe { (pthread_get_stackaddr_np(pthread_self()) as usize, pthread_get_stacksize_np(pthread_self())) };
+        (top != 0 && size != 0 && at > top.saturating_sub(size) && at <= top).then(|| at - (top - size))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = at;
+        None
+    }
+}
+
+/// The stack a new world's scripts may use on the calling thread (a view is called from the thread that opened it): half
+/// of what the thread has left here, QuickJS's megabyte at most; `Some(0)` (the bridge's own) where the thread's stack
+/// is not known; None when too little is left to run a script at all.
+/// The host-live check's N2: the bridge was asked nothing, so QuickJS counted its megabyte from each entry, and on a
+/// thread of 1 MiB or less `function f() { return f() + 1 } f()` ran off the thread's stack and ended the process
+/// before QuickJS's own check said RangeError (a .NET host's main thread has 1.5 MiB, a pool's thread less). The other
+/// half stays the host's, under the scripts' frames (what a script asks of it runs there).
+pub fn script_stack() -> Option<usize> {
+    match stack_left() {
+        None => Some(0),
+        Some(left) if left / 2 < SCRIPT_STACK_LEAST => None,
+        Some(left) => Some((left / 2).min(SCRIPT_STACK)),
+    }
+}
+
 type HostFn = unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_char, usize, *const c_char, usize) -> i32;
 
 /// The bridge's functions, from one library (kept for the process: a world's callbacks point into it).
@@ -269,10 +322,15 @@ impl World {
     /// A world of the bridge `api`, declared `capabilities` (the bridge's JSON or manifest lines; "" for none, as an
     /// iframe's) before the page loads, with the host's clipboard. None when the bridge cannot make one.
     pub fn open(api: &'static Api, capabilities: &str, clipboard: Option<ClipboardOp>) -> Option<World> {
+        // (No more stack for its scripts than the thread has: `script_stack`.)
+        let Some(stack) = script_stack() else {
+            eprintln!("scripts: too little of the thread's stack is left to run any ({} KiB at least): the page runs none", 2 * SCRIPT_STACK_LEAST >> 10);
+            return None;
+        };
         let mut context = Box::new(Context { api, clipboard });
         let ctx = &mut *context as *mut Context as *mut c_void;
         // SAFETY: the callback and its context live as long as the world; 64 MB of script memory at most.
-        let js = unsafe { (api.new)(Some(host), ctx, MEMORY_LIMIT, 0, LFJS_DOM) };
+        let js = unsafe { (api.new)(Some(host), ctx, MEMORY_LIMIT, stack, LFJS_DOM) };
         if js.is_null() {
             return None;
         }

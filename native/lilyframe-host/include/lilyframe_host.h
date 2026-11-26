@@ -29,6 +29,11 @@
  * lfh_view_frame and the input calls): call from a thread with a large stack, 64 MB as FrogLight's main thread (the
  * compiler bounds its recursion; this is the safety net). The core refuses a tree deeper than 128 levels: the page
  * then fails to open (LFH_OPEN_FAILED) or to lay out (LFH_CORE_FAILED), nothing panics.
+ * The least: 1 MiB of stack on the calling thread (a .NET main thread's 1.5 MiB passes; tested at 512 KiB and at
+ * 1 MiB). A page's scripts are given half of what the thread has left when its world is made (lfh_view_open_site, an
+ * iframe's at its first frame), 1 MiB at most, so a script that recurses without end gets a RangeError and the host
+ * goes on; with less than 192 KiB left the page runs no script. Call a view from the same depth of the same thread:
+ * a call made with much less stack left than when the page was opened has only what is left.
  *
  * The parts. 1. The page (open, frame, draw list, input, scroll, scripts' requests): the shared host's.
  *            2. An app's window (lfh_view_app, lfh_view_title_regions, lfh_view_set_window): the window controls
