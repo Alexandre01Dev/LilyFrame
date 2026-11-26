@@ -18958,3 +18958,41 @@ fn a_perpendicular_column_item_takes_its_own_intrinsic_inline_size() {
     assert_eq!(rects[1][3], 100.0, "not the initial containing block's 600: {rects:?}");
     assert_eq!(rects[2][3], 100.0, "{rects:?}");
 }
+
+/// A line that does not fit beside a float goes below it only in a container that wraps its lines (Chromium 158
+/// `inline/inline_layout_algorithm.cc`, `InlineLayoutAlgorithm::Layout`: `Node().Style().ShouldWrapLine()`). Edge
+/// 158, WPT css-overflow `text-overflow-006`: in a `white-space: pre` block 100 wide, 80 of text beside a 40 wide
+/// right float stays on the float's line, and the block is one line high; a block that wraps puts it below.
+#[test]
+fn a_line_stays_beside_a_float_in_a_container_that_does_not_wrap() {
+    use crate::flex::{Float, Position};
+    use crate::retained::Strut;
+    use crate::text::WhiteSpace;
+    let lay_out = |white_space: WhiteSpace| {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let set = TextStyle { white_space, ..SET };
+        let mut block = sized(100.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.position = Position::Static;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style: set });
+        let mut float = sized(40.0, 18.0);
+        float.layout.display = Display::Block;
+        float.layout.float = Float::Right;
+        let mut leaf = inline_level(text_leaf(Style::default(), font, &mut text, "abcdefghij"));
+        if let Some(leaf) = leaf.text.as_mut() {
+            leaf.style = set;
+        }
+        let ids = apply(
+            &mut document,
+            &[insert(None, block), insert(Some(0), float), insert(Some(0), leaf)],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        // The block's height and the text's top (its 16 px content area, 1 below its 18 px line's top).
+        (rects[0].3, rects[2].1)
+    };
+    assert_eq!(lay_out(WhiteSpace::Pre), (18.0, 1.0));
+    assert_eq!(lay_out(WhiteSpace::Normal), (36.0, 19.0));
+}

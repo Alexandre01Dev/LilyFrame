@@ -2545,7 +2545,15 @@ impl<'s, S: Source> Breaker<'s, S> {
                 break (line, width, left, below);
             };
             match below {
-                Some(below) if line.width - line.hanging > width + FIT_EPSILON && below > *top => {
+                // A container that does not wrap its lines keeps the line where it is, overflowing beside the
+                // floats (Chromium 158 `inline/inline_layout_algorithm.cc`, `InlineLayoutAlgorithm::Layout`: the
+                // next layout opportunity is tried only when `Node().Style().ShouldWrapLine()`; Edge 158, WPT
+                // css-overflow `text-overflow-006`).
+                Some(below)
+                    if line.width - line.hanging > width + FIT_EPSILON
+                        && below > *top
+                        && Cursor::new(self.source, self.run, self.em).wraps_in(None) =>
+                {
                     *top = below
                 }
                 _ => return Some((line, left, width)),
