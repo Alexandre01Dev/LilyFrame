@@ -1222,6 +1222,16 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             return Err(allocation_failed());
         }
         let (area_rows, area_columns) = collect.size;
+        // A subgrid's own areas end at its last line in its subgridded axes (Chromium 158 `grid_line_resolver.cc`,
+        // `ClampSubgridAreas`).
+        for area in &mut self.ws.grid_areas[areas..] {
+            for axis in 0..2 {
+                if subgrid[axis] > 0 && area.axes & (1 << axis) != 0 {
+                    let (start, end) = area.lines[axis];
+                    area.lines[axis] = (start.min(subgrid[axis]), end.min(subgrid[axis]));
+                }
+            }
+        }
         if let Some(context) = context {
             self.inherit_areas(context)?;
         }
@@ -1975,15 +1985,29 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 continue;
             }
             let mut lines = [area.lines[context.turn.parent(0)], area.lines[context.turn.parent(1)]];
+            // The span of the subgrid in an own axis, among its parent's lines.
+            let range = |own: usize| {
+                let low = i64::from(context.start[context.turn.parent(own)]);
+                (low, low + i64::from(context.span[own]))
+            };
+            // An area only partly over the subgrid is cut to it (CSS Grid 2 §9.2 note; Chromium's
+            // `MergeAndClampGridAreasWithParent`); one over none of its subgridded tracks is left out.
+            let over = (0..2).any(|own| {
+                let (low, high) = range(own);
+                axes & (1 << own) != 0
+                    && i64::from(lines[own].0) < high
+                    && i64::from(lines[own].1) >= low
+            });
+            if !over {
+                continue;
+            }
             for (own, lines) in lines.iter_mut().enumerate() {
-                let axis = context.turn.parent(own);
-                let (low, high) = (
-                    i64::from(context.start[axis]),
-                    i64::from(context.start[axis]) + i64::from(context.span[own]),
-                );
+                let (low, high) = range(own);
                 let edge = |line: u32| {
                     let line = i64::from(line);
-                    if (low..=high).contains(&line) {
+                    if axes & (1 << own) != 0 {
+                        (line.clamp(low, high) - low) as u32
+                    } else if (low..=high).contains(&line) {
                         (line - low) as u32
                     } else {
                         u32::MAX
