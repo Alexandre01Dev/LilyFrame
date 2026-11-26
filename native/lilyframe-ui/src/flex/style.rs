@@ -579,6 +579,16 @@ pub enum AlignContent {
     LastBaseline,
 }
 
+/// CSS `initial-letter` (CSS Inline 3 §7; Blink 158: `StyleInitialLetter`, core/style/style_initial_letter.cc): a
+/// drop cap `size` lines tall (in 64ths of a line, from 64: one line) whose baseline is on the line number `size`,
+/// the text beside it starting `size - sink` lines lower (`sink` from 1: `drop` is the whole lines of `size`,
+/// `raise` is 1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InitialLetter {
+    pub size_64ths: u16,
+    pub sink: u8,
+}
+
 /// CSS `float` (CSS 2.1 §9.5): a child of a block container out of the flow, at its left or right, the line boxes
 /// beside it shortened. Ignored on a flex or grid item and on an absolute or fixed box.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -794,6 +804,9 @@ pub struct Style {
     pub position: Position,
     /// `float` and `clear`, which go with the position.
     pub float: Float,
+    /// CSS `initial-letter` on an inline-level box (a `::first-letter`'s): the lines it spans and the lines it sinks.
+    /// Decoded and kept; no layout reads it yet (lot 48, `coeur-initial-letter-conception.md`).
+    pub initial_letter: Option<InitialLetter>,
     pub clear: Clear,
     pub inset: EdgeLengths,
     /// `overflow-x`, and `overflow-y` too unless `overflow_y` says otherwise.
@@ -949,6 +962,7 @@ impl Style {
         aspect_ratio: None,
         position: Position::Relative,
         float: Float::None,
+        initial_letter: None,
         clear: Clear::None,
         inset: EdgeLengths::AUTO,
         overflow: Overflow::Visible,

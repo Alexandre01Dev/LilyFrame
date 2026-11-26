@@ -2608,3 +2608,26 @@ fn alignments_take_safe_content_baselines_and_wrap_a_line_count() {
         assert!(decode(&RawStyle { wrap: malformed, ..base }).is_none(), "wrap {malformed:#x}");
     }
 }
+
+/// Lot 48: `float_side` carries `initial-letter` above its low byte, the size in 64ths of a line in bits 8 to 23
+/// (from 64) and the sink in bits 24 to 31 (from 1). It decodes and encodes back; a size under a line, a size
+/// without a sink, a sink without a size, or a float beside them is malformed.
+#[test]
+fn float_side_carries_initial_letter() {
+    use crate::flex::InitialLetter;
+    let base = fixed_raw(10.0, 10.0, 0.0, 0.0, false, 0);
+    let decode = |float_side: u32| decode_style(&RawStyle { float_side, ..base }, FIELD_ALL, semantic_fields::ALL);
+    assert_eq!(decode(0).unwrap().layout.initial_letter, None);
+    assert_eq!(decode(1).unwrap().layout.initial_letter, None);
+    // `initial-letter: 3` (sink 3), `2 1`, `2.5 2`, the largest.
+    for (size_64ths, sink) in [(192u16, 3u8), (128, 1), (160, 2), (64, 1), (u16::MAX, u8::MAX), (64, 7)] {
+        let word = u32::from(size_64ths) << 8 | u32::from(sink) << 24;
+        let style = decode(word).unwrap();
+        assert_eq!(style.layout.initial_letter, Some(InitialLetter { size_64ths, sink }));
+        assert_eq!(style.layout.float, Float::None);
+        assert_eq!(raw_style(&style).float_side, word);
+    }
+    for malformed in [63u32 << 8 | 1 << 24, 192 << 8, 3 << 24, 1 | 192 << 8 | 3 << 24, 2 | 64 << 8 | 1 << 24, 3] {
+        assert!(decode(malformed).is_none(), "{malformed:#x}");
+    }
+}

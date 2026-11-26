@@ -20,7 +20,7 @@ pub use style::{
     Direction, GridLine, GridStyle, Justify, JustifyAlign, WritingMode, contain, margin_trim,
 };
 pub use style::{MATH_PARAMS, MathKind, MathStyle, math_flags};
-pub use style::{BaselineEdge, InlineBaseline};
+pub use style::{BaselineEdge, InitialLetter, InlineBaseline};
 pub use style::{Multicol, column_rule, multicol_flags};
 pub(crate) use style::LAYOUT_UNIT_MAX;
 
