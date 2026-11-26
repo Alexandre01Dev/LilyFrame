@@ -2309,6 +2309,7 @@ fn picture_key(list: &DrawList, width: i32, height: i32, scale: f32) -> u64 {
     };
     eat(bytes(&list.items));
     eat(bytes(&list.clips));
+    eat(bytes(&list.clip_rounds));
     eat(&width.to_le_bytes());
     eat(&height.to_le_bytes());
     eat(&scale.to_bits().to_le_bytes());

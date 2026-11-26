@@ -9,7 +9,7 @@
 //! premultiplied at its alpha (blend mode 4); when none overlaps another its alpha is folded into its items (the same
 //! picture); an empty or invisible one is not drawn. Without render targets every layer folds.
 
-use lilyframe_host::draw::{ColorMatrix, DrawList, FilterOpKind, Item, ItemKind, NodeFilter, Rect, Shape};
+use lilyframe_host::draw::{ClipRound, ColorMatrix, DrawList, FilterOpKind, Item, ItemKind, NodeFilter, Rect, Shape};
 
 use crate::engine::{Engine, VertexAttribute, c};
 
@@ -194,7 +194,7 @@ impl Renderer {
             (e.shader_set_int)(shader, c("uTexture").as_ptr(), 0, window);
             (e.shader_bind_uniform_block)(shader, c("Frame").as_ptr(), 0, window);
             (e.shader_bind_uniform_block)(shader, c("Draw").as_ptr(), 1, window);
-            let frame_ubo = (e.create_uniform_buffer)(128, 0, window);
+            let frame_ubo = (e.create_uniform_buffer)(FRAME_BYTES, 0, window);
             // The Draw block (model, tint, background) the engine's shaders share; the ui shader reads none of it.
             (e.create_uniform_buffer)(96, 1, window);
             // The corners as (right, bottom), and one quad's two triangles: (TL, TR, BR) and (TL, BR, BL).
@@ -993,10 +993,12 @@ impl Renderer {
             let mut surface = Surface { x: 0, y: 0, w: fb_w, h: fb_h, pipeline: self.pipeline };
             let mut surfaces: Vec<Surface> = Vec::new();
             let block = frame_block(&surface);
-            (e.update_uniform_buffer_rt)(self.frame_ubo, block.as_ptr().cast(), 128);
+            (e.update_uniform_buffer_rt)(self.frame_ubo, block.as_ptr().cast(), FRAME_BYTES);
             (e.buffer_update_rt)(self.vbo, 0, (self.vertices.len() * 4) as i32, self.vertices.as_ptr());
             (e.vertex_layout_bind_rt)(self.vao);
             let (mut bound, mut active, mut active_matrix) = (0u32, i32::MIN, 0u32);
+            // The rounded clip the Frame block holds (None: all zero). A block uploaded with none resets active_matrix.
+            let mut active_round: Option<ClipRound> = None;
             for batch in &batches {
                 match *batch {
                     Batch::Push(index) => {
@@ -1043,7 +1045,7 @@ impl Renderer {
                         }
                         self.rebind(e, surface.pipeline);
                         let block = frame_block(&surface);
-                        (e.update_uniform_buffer_rt)(self.frame_ubo, block.as_ptr().cast(), 128);
+                        (e.update_uniform_buffer_rt)(self.frame_ubo, block.as_ptr().cast(), FRAME_BYTES);
                         (active_matrix, active, bound) = (u32::MAX, i32::MIN, 0);
                     }
                     Batch::Pass { first, texture, layer, target, clear, multiply } => {
@@ -1058,7 +1060,7 @@ impl Renderer {
                         }
                         self.rebind(e, if multiply { self.mask_pipeline } else { self.composite_pipeline });
                         let block = frame_block(&Surface { x: l.x, y: l.y, w: tw, h: th, pipeline: 0 });
-                        (e.update_uniform_buffer_rt)(self.frame_ubo, block.as_ptr().cast(), 128);
+                        (e.update_uniform_buffer_rt)(self.frame_ubo, block.as_ptr().cast(), FRAME_BYTES);
                         (e.texture_bind_rt)(texture, 0);
                         (e.draw_elements_instanced_base_rt)(GL_TRIANGLES, INDICES_PER_QUAD as i32, GL_UNSIGNED_INT, 0, 1, first as u32);
                         if let Some(pop) = e.optional.render_target_pop_rt {
@@ -1085,8 +1087,15 @@ impl Renderer {
                             self.composite_pipeline
                         };
                         self.rebind(e, pipeline);
-                        let block = frame_block(&surface);
-                        (e.update_uniform_buffer_rt)(self.frame_ubo, block.as_ptr().cast(), 128);
+                        let mut block = frame_block(&surface);
+                        // Within that clip's rounded corners too, where the renderer cuts them: a filtered layer's items
+                        // are drawn without the clip it was opened in, and its blur reaches into the corners.
+                        if clip >= 0
+                            && let Some(round) = list.clip_rounds.get(clip as usize)
+                        {
+                            cut(&mut block, round, scale);
+                        }
+                        (e.update_uniform_buffer_rt)(self.frame_ubo, block.as_ptr().cast(), FRAME_BYTES);
                         (e.texture_bind_rt)(texture, 0);
                         (e.draw_elements_instanced_base_rt)(GL_TRIANGLES, INDICES_PER_QUAD as i32, GL_UNSIGNED_INT, 0, 1, first as u32);
                         self.rebind(e, surface.pipeline);
@@ -1096,9 +1105,15 @@ impl Renderer {
                         // A run drawn through a matrix (DrawList::push_matrix): the shader places its corners through the
                         // projection, so the projection carries the matrix (in physical pixels, scale⁻¹ · m · scale), and
                         // the quads keep their own space (their shape, texture and antialiasing turn with them).
-                        if matrix != active_matrix {
-                            active_matrix = matrix;
+                        // The rounded corners of its clip, cut by the shader (DrawList::clip_rounds): on screen, so not for a
+                        // run a matrix places (the list masks those).
+                        let round = if matrix == 0 && clip >= 0 { list.clip_rounds.get(clip as usize).copied().filter(ClipRound::is_round) } else { None };
+                        if matrix != active_matrix || round != active_round {
+                            (active_matrix, active_round) = (matrix, round);
                             let mut frame = frame_block(&surface);
+                            if let Some(round) = &round {
+                                cut(&mut frame, round, scale);
+                            }
                             if matrix > 0
                                 && let Some(m) = list.matrices.get(matrix as usize - 1)
                             {
@@ -1111,7 +1126,7 @@ impl Renderer {
                                 let mat = [m[0], m[1], 0.0, 0.0, m[2], m[3], 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, m[4], m[5], 0.0, 1.0];
                                 frame[16..32].copy_from_slice(&mul4(&mat, &projection));
                             }
-                            (e.update_uniform_buffer_rt)(self.frame_ubo, frame.as_ptr().cast(), 128);
+                            (e.update_uniform_buffer_rt)(self.frame_ubo, frame.as_ptr().cast(), FRAME_BYTES);
                         }
                         if clip != active {
                             active = clip;
@@ -1143,11 +1158,15 @@ impl Renderer {
     }
 }
 
+/// The Frame block's size: the two matrices, then the run's rounded clip (engine_ui_shader_rounded_clip). An engine
+/// without the clip reads the first 128 bytes; one with it reads all zero, no clip, wherever `cut` was not called.
+const FRAME_BYTES: u32 = 160;
+
 /// The Frame block: an identity view, then an orthographic projection of the surface with its origin at the top left
-/// (System.Numerics' layout: CreateOrthographicOffCenter(x, x + w, y + h, y, -1, 1)).
-fn frame_block(s: &Surface) -> [f32; 32] {
+/// (System.Numerics' layout: CreateOrthographicOffCenter(x, x + w, y + h, y, -1, 1)), then no rounded clip.
+fn frame_block(s: &Surface) -> [f32; 40] {
     let (x, y, w, h) = (s.x as f32, s.y as f32, s.w as f32, s.h as f32);
-    let mut block = [0f32; 32];
+    let mut block = [0f32; 40];
     block[0] = 1.0;
     block[5] = 1.0;
     block[10] = 1.0;
@@ -1161,6 +1180,18 @@ fn frame_block(s: &Surface) -> [f32; 32] {
     p[14] = 0.5;
     p[15] = 1.0;
     block
+}
+
+/// A Frame block's rounded clip: `round`'s rectangle as its centre and half size, then its radii, in the physical pixels
+/// a quad's coordinates are written in (the page's: the projection takes the surface's origin off). Radii of zero: none.
+fn cut(block: &mut [f32; 40], round: &ClipRound, scale: f32) {
+    if !round.is_round() {
+        return;
+    }
+    let r = round.rect;
+    let (hw, hh) = (r.w * 0.5 * scale, r.h * 0.5 * scale);
+    block[32..36].copy_from_slice(&[r.x * scale + hw, r.y * scale + hh, hw, hh]);
+    block[36..40].copy_from_slice(&round.radii.map(|v| v * scale));
 }
 
 /// A colour with its alpha multiplied (an item inside folded layers).
@@ -1778,4 +1809,30 @@ fn mul4(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_block_carries_the_runs_rounded_clip_in_physical_pixels() {
+        // No clip: the 32 floats an engine without the rounded clip reads, then zeros (ui.frag: no clip).
+        let surface = Surface { x: 40, y: 10, w: 800, h: 600, pipeline: 0 };
+        let plain = frame_block(&surface);
+        assert!(plain[32..].iter().all(|&v| v == 0.0));
+        // A card at (10, 20) of 200 by 120 logical pixels, at scale 2: its centre and half size, then its radii, in the
+        // page's physical pixels — the surface's origin is not taken off (the projection does that).
+        let round = ClipRound { rect: Rect::new(10.0, 20.0, 200.0, 120.0), radii: [12.0, 0.0, 6.0, 3.0] };
+        let mut block = frame_block(&surface);
+        cut(&mut block, &round, 2.0);
+        assert_eq!(block[..32], plain[..32]);
+        assert_eq!(block[32..], [220.0, 160.0, 200.0, 120.0, 24.0, 0.0, 12.0, 6.0]);
+        // A clip without corners leaves the block as it was.
+        let mut block = frame_block(&surface);
+        cut(&mut block, &ClipRound { rect: round.rect, radii: [0.0; 4] }, 2.0);
+        assert_eq!(block, plain);
+        // What the engine is sent: the whole block.
+        assert_eq!(FRAME_BYTES as usize, std::mem::size_of_val(&plain));
+    }
 }
