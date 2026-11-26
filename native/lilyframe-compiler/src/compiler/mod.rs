@@ -341,6 +341,20 @@ pub struct Compilation {
     /// changes no number that is seen, and a change of children restyles what it reaches only (`structure.rs`). A list
     /// alone does not count: each `ul` has its list-item counter (VS Code's action bars, whose items show no number).
     pub(crate) counters_read: bool,
+    /// Where the page's build met each element, counted in the order it builds them (the document's), once it uses
+    /// counters; and how far it had counted (`counters_at_place`).
+    pub(crate) order_of: HashMap<ElementId, u32>,
+    pub(crate) counter_seq: u32,
+    /// Where the page's build first had a counter (as `order_of`): the elements before had none.
+    pub(crate) counters_from: Option<u32>,
+    /// For each counter's name, the furthest place (as `order_of`) where its value is shown (u32::MAX: one a change
+    /// showed, or an ::after's after the elements in it, place unknown).
+    pub(crate) last_read: HashMap<String, u32>,
+    /// The counters a change left with other values than noted after some place (nothing then showed them there): from
+    /// that place on, showing one fails the change (the page compiled again).
+    pub(crate) counters_stale: HashMap<String, u32>,
+    /// While an ::after's content is made after the elements in it (its place: after theirs).
+    pub(crate) reading_late: bool,
     pub(crate) viewport_width: f64,
     pub(crate) viewport_height: f64,
     pub(crate) viewport_elements: HashSet<ElementId>,
@@ -436,6 +450,12 @@ impl Compilation {
             last_counters: Rc::from(Vec::new()),
             counters_used: false,
             counters_read: false,
+            order_of: HashMap::new(),
+            counter_seq: 0,
+            counters_from: None,
+            last_read: HashMap::new(),
+            counters_stale: HashMap::new(),
+            reading_late: false,
             viewport_elements: HashSet::new(),
             counters: Vec::new(),
             elements_by_id: None,

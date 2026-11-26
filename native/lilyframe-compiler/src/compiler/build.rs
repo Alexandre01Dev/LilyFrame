@@ -779,7 +779,9 @@ impl Compilation {
                 self.prune_counters(element);
                 self.apply_counters(element, &late_style);
                 if let Some(counted) = late_content {
+                    self.reading_late = true;
                     let text = self.content(element, &counted, &mut own, None).unwrap_or_default();
+                    self.reading_late = false;
                     self.add_generated_text(late_node, &text, &late_style, &mut own);
                 }
                 self.unsupported.extend(own.iter().cloned());

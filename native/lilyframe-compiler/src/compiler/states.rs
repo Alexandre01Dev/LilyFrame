@@ -29,6 +29,18 @@ pub struct RestylePass {
     pub(super) removed: Vec<NodeId>,
     /// The nodes the stand-ins stand for (none may leave the tree), once a change takes boxes out.
     pub(super) kept: Option<HashSet<NodeId>>,
+    /// Whether a counter's value was shown when the pass began: the elements of a change are then counted from its top
+    /// on (`counters_at_place`), each top's counters checked after it (`structure.rs`).
+    pub(super) counting: bool,
+    /// The element the pass builds again at its outermost (whose counters are those noted for it).
+    pub(super) top: Option<ElementId>,
+    /// The last place (as `order_of`) the top's subtree may hold: where a value shown in it by an element the page's
+    /// build did not meet, or by an ::after, is taken to be (u32::MAX: not known).
+    pub(super) top_end: u32,
+    /// An element kept as it is was passed (its counters not counted): the next one counted takes those noted for it.
+    pub(super) flow_broken: bool,
+    /// A number the pass would show may be wrong (counters not known, or left stale before): the page is compiled again.
+    pub(super) counters_unknown: bool,
 }
 
 /// A node the pass keeps as it is (it and what is under it): nothing changed for it.
@@ -53,6 +65,23 @@ impl Compilation {
                 pass.before.insert(element, before);
             }
             return None;
+        }
+        // (Counting: the element's counters are not counted; where they stand must be those noted for it, or none shown
+        // after it may differ.)
+        if pass.counting {
+            pass.flow_broken = true;
+            let noted: Vec<super::pseudo::Counter> = match self.counters_at.get(&(element, false)) {
+                Some(n) => n.to_vec(),
+                None if self.counted_none(element) => Vec::new(),
+                None => {
+                    self.pass.as_mut().unwrap().counters_unknown = true;
+                    Vec::new()
+                }
+            };
+            let at = self.order_of.get(&element).copied();
+            if self.counters_shifted(&noted, at) {
+                self.pass.as_mut().unwrap().counters_unknown = true;
+            }
         }
         let old = old.unwrap();
         // A stand-in that looks like the node to the build around it (a block, a line break…).

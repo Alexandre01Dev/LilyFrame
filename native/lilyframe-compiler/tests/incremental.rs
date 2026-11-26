@@ -1209,3 +1209,116 @@ fn the_first_number_shown_by_a_change_has_the_page_compiled_again() {
         parents(&[w])
     });
 }
+
+/// A page of its own style sheet (the shared CSS's rules left out: none uses counters) and a :hover rule, so that it
+/// keeps its compilation.
+fn counted_page(css: &str, body: &str) -> CompiledPage {
+    let text = format!("<!doctype html><html><head><style>p:hover {{ color: red }} {css}</style></head><body>{body}</body></html>");
+    compile_dom(html::parse_with(&text, false, true), options())
+}
+
+/// A change compiled in place, or the page compiled again whole when it cannot be (as the host does); then the page
+/// against the same DOM compiled whole, node for node. Returns why it was compiled whole, if it was.
+#[track_caller]
+fn counted_step(page: &mut CompiledPage, changes: &DomChanges, what: &str) -> Option<&'static str> {
+    let why = match page.restructure(changes) {
+        Ok(_) => None,
+        Err(why) => {
+            *page = compile_dom(page.dom.clone(), options());
+            Some(why)
+        }
+    };
+    let fresh = records(&compile_dom(page.dom.clone(), options()));
+    let here = records(page);
+    if here != fresh {
+        let a = lilyframe_compiler::record::node_section(&page.tree, page.root.unwrap());
+        let b = lilyframe_compiler::record::node_section(&compile_dom(page.dom.clone(), options()).tree, page.root.unwrap());
+        for line in lilyframe_compiler::record::describe_differences(&a, &b, 12) {
+            eprintln!("differs ({what}): {line}");
+        }
+    }
+    assert!(here == fresh, "{what}: in place ({why:?}) differs from compiled whole");
+    why
+}
+
+#[test]
+fn where_numbers_are_shown_a_change_counts_from_its_top_and_fails_when_a_number_after_it_moves() {
+    const SHIFTED: &str = "a change compiled in place changes a counter's value shown after it";
+    // An item put first in a numbered list: the others numbered again, in place (the counter is shown nowhere after).
+    let mut page = counted_page("", "<ol id=o><li>a</li><li>b</li></ol><p>after</p>");
+    let o = id(&page.dom, "o");
+    let first = page.dom[o].children[0];
+    let z = element(&mut page.dom, "li", &[], Some("z"));
+    page.dom.insert_before(o, z, Some(first));
+    assert_eq!(counted_step(&mut page, &parents(&[o]), "an item put first"), None);
+    // The same, the new item said changed too (not drawn yet: the list built from its top, not from its children).
+    let mut page = counted_page("", "<ol id=o><li>a</li><li>b</li></ol><p>after</p>");
+    let o = id(&page.dom, "o");
+    let first = page.dom[o].children[0];
+    let z = element(&mut page.dom, "li", &[("class", "x")], Some("z"));
+    page.dom.insert_before(o, z, Some(first));
+    let changes = DomChanges { parents: [o, z].into_iter().collect(), attributes: [z].into_iter().collect(), ..Default::default() };
+    assert_eq!(counted_step(&mut page, &changes, "an item put first, said changed"), None);
+    // A hidden item shown (the audit's S10): built again alone, the items after it not: compiled whole.
+    let mut page = counted_page(".h { display: none }", "<ol id=o><li>a</li><li class=h id=h>b</li><li>c</li></ol><p>after</p>");
+    let h = set(&mut page.dom, "h", "class", None);
+    assert_eq!(counted_step(&mut page, &attributes(&[h]), "a hidden item shown"), Some(SHIFTED));
+    // The list's counter shown after it: an item added moves that number: compiled whole.
+    let mut page = counted_page("#t::before { content: counter(list-item) '. ' }", "<ol id=o><li>a</li><li>b</li></ol><p id=t>t</p>");
+    let o = id(&page.dom, "o");
+    let c = element(&mut page.dom, "li", &[], Some("c"));
+    page.dom.add(o, c);
+    assert_eq!(counted_step(&mut page, &parents(&[o]), "a number after the list"), Some(SHIFTED));
+}
+
+#[test]
+fn where_numbers_are_shown_an_element_kept_as_it_is_is_counted_as_noted() {
+    // A counter set by a class on the section the items are in (they are kept: nothing they inherit changed): their
+    // numbers move, and they are not built again: compiled whole.
+    const ITEM: &str = "p { display: list-item; list-style-type: decimal; margin-left: 40px } .r { counter-reset: list-item 4 }";
+    let mut page = counted_page(ITEM, "<section id=o><p>a</p><p>b</p></section><footer>after</footer>");
+    let changes = noted(&mut page.dom, "o", "class", Some("r"));
+    assert_eq!(counted_step(&mut page, &changes, "the list's counter reset by a class"), Some("a counter's value a change would show is not known"));
+    // The list's outline changed and its second item's class: the first kept, the second built again, counted from
+    // where the first leaves it (as noted), not from the list's start.
+    let mut page = counted_page("", "<ol id=o><li>a</li><li id=b>b</li></ol><p>after</p>");
+    let mut changes = noted(&mut page.dom, "o", "style", Some("outline: 1px solid red"));
+    let more = noted(&mut page.dom, "b", "class", Some("z"));
+    changes.attributes.extend(more.attributes);
+    changes.previous.extend(more.previous);
+    assert_eq!(counted_step(&mut page, &changes, "an item built again after one kept"), None);
+}
+
+#[test]
+fn a_counter_left_stale_where_nothing_showed_it_fails_the_change_that_shows_it() {
+    const UNKNOWN: &str = "a counter's value a change would show is not known";
+    let css = ".show::before { content: counter(list-item) '. ' }";
+    let body = "<ol id=o><li>a</li><li>b</li></ol><p id=t>t</p><p id=u>u</p>";
+    // An item added: the list's counter moves after the list, where nothing shows it: in place.
+    let mut page = counted_page(css, body);
+    let o = id(&page.dom, "o");
+    let c = element(&mut page.dom, "li", &[], Some("c"));
+    page.dom.add(o, c);
+    assert_eq!(counted_step(&mut page, &parents(&[o]), "an item added"), None);
+    // Then a class shows it after the list: compiled whole (the number noted there is the old one).
+    let mut page2 = page;
+    let changes = noted(&mut page2.dom, "t", "class", Some("show"));
+    assert_eq!(counted_step(&mut page2, &changes, "the stale counter shown by a class"), Some(UNKNOWN));
+    // Or by a new element put there.
+    let mut page = counted_page(css, body);
+    let o = id(&page.dom, "o");
+    let c = element(&mut page.dom, "li", &[], Some("c"));
+    page.dom.add(o, c);
+    assert_eq!(counted_step(&mut page, &parents(&[o]), "an item added"), None);
+    let t = id(&page.dom, "t");
+    let span = element(&mut page.dom, "span", &[("class", "show")], Some("s"));
+    page.dom.add(t, span);
+    assert_eq!(counted_step(&mut page, &parents(&[t]), "the stale counter shown by a new element"), Some(UNKNOWN));
+    // Or by an element's ::after (made after the elements in it), a counter left stale inside it.
+    let css = "body { counter-reset: s t } .s { counter-increment: s } .off { counter-increment: none } .t1::after { content: counter(t) } .t2::after { content: counter(s) }";
+    let mut page = counted_page(css, "<div id=e class=t1><p class=s id=p1>1</p><p class=s id=p2>2</p></div><p id=after>after</p>");
+    let changes = noted(&mut page.dom, "p1", "class", Some("s off"));
+    assert_eq!(counted_step(&mut page, &changes, "a counted element no longer counted"), None);
+    let changes = noted(&mut page.dom, "e", "class", Some("t2"));
+    assert_eq!(counted_step(&mut page, &changes, "the stale counter shown by an ::after"), Some(UNKNOWN));
+}

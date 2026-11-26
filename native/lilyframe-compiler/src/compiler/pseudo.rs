@@ -156,12 +156,21 @@ impl Compilation {
     /// page is first built (places with the same counters sharing one copy), or put back as they were noted when a change
     /// builds it again. They went on from the end of the page: each restyle of a cite note's ::before or a list item
     /// counted it once more, and the page never came back to rest. The C# CountersAt.
+    ///
+    /// Once a counter's value is shown (`counters_read`), a change counts from the counters noted for its top only: the
+    /// elements in it go on from those before them (an item put first numbers the others again: the audit of acf1736,
+    /// C1), and what they count is noted for the next change; past an element kept as it is, the next takes its own.
     pub(crate) fn counters_at_place(&mut self, element: ElementId, after: bool) {
         if self.pass.is_none() {
+            if !after {
+                self.counter_seq += 1;
+                self.order_of.insert(element, self.counter_seq);
+            }
             self.counters_used |= !self.counters.is_empty();
             if !self.counters_used {
                 return;
             }
+            self.counters_from.get_or_insert(self.counter_seq);
             if self.last_counters[..] != self.counters[..] {
                 self.last_counters = std::rc::Rc::from(self.counters.clone());
             }
@@ -171,19 +180,71 @@ impl Compilation {
         if !self.counters_used {
             return;
         }
+        let pass = self.pass.as_mut().unwrap();
+        if pass.counting && (after || pass.top != Some(element)) && !pass.flow_broken {
+            self.counters_at.insert((element, after), std::rc::Rc::from(self.counters.clone()));
+            return;
+        }
+        if pass.counting {
+            pass.flow_broken = false;
+        }
         // An element the first build did not reach (it was hidden) keeps the counters as they are; one it reached before
         // the page used counters had none.
         self.counters = match self.counters_at.get(&(element, after)) {
             Some(noted) => noted.to_vec(),
-            None if self.built.contains_key(&element) => Vec::new(),
-            None => return,
+            None if !after && self.counted_none(element) => Vec::new(),
+            None => {
+                // (Counting: where its numbers start is not known.)
+                let pass = self.pass.as_mut().unwrap();
+                if pass.counting {
+                    pass.counters_unknown = true;
+                }
+                return;
+            }
         };
+    }
+
+    /// Whether the page's build met `element` before it had any counter (its counters: none).
+    pub(crate) fn counted_none(&self, element: ElementId) -> bool {
+        self.order_of.get(&element).is_some_and(|&at| self.counters_from.is_none_or(|from| at < from))
+    }
+
+    /// Whether `now`, where the counters were noted `noted` at place `at` (None: not known), has a counter of other value
+    /// whose value is shown there or after; the others that differ are noted stale from there (`counters_stale`).
+    pub(crate) fn counters_shifted(&mut self, noted: &[Counter], at: Option<u32>) -> bool {
+        if noted == &self.counters[..] {
+            return false;
+        }
+        let mut names: Vec<String> = noted.iter().filter(|k| !self.counters.contains(k)).map(|k| k.name.clone()).collect();
+        names.extend(self.counters.iter().filter(|k| !noted.contains(k)).map(|k| k.name.clone()));
+        let from = at.unwrap_or(0);
+        for name in names {
+            if self.last_read.get(&name).is_some_and(|&read| read >= from) {
+                return true;
+            }
+            let stale = self.counters_stale.entry(name).or_insert(from);
+            *stale = (*stale).min(from);
+        }
+        false
     }
 
     /// A counter's value goes into the picture (a `counter()` in a content, a marker's number): from now on an element's
     /// place among the others sets numbers that are seen (`counters_read`). LF_TRACE_REGION=1 says which element was the
     /// first.
-    pub(crate) fn counter_read(&mut self, element: ElementId) {
+    pub(crate) fn counter_read(&mut self, element: ElementId, name: &str) {
+        // Where: as far as the build has counted; in a change, the element's place (an ::after's, or a new element's:
+        // the end of the top's subtree, at the latest). A value shown where a change left the counter stale fails the change.
+        let at = if self.pass.is_none() {
+            self.counter_seq
+        } else {
+            let end = self.pass.as_ref().filter(|p| p.counting).map_or(u32::MAX, |p| p.top_end);
+            if self.reading_late { end } else { self.order_of.get(&element).copied().unwrap_or(end) }
+        };
+        let read = self.last_read.entry(name.to_string()).or_insert(at);
+        *read = (*read).max(at);
+        if self.pass.is_some() && self.counters_stale.get(name).is_some_and(|&stale| at >= stale) {
+            self.pass.as_mut().unwrap().counters_unknown = true;
+        }
         if self.counters_read {
             return;
         }
@@ -398,7 +459,7 @@ impl Compilation {
             // A counter style's representation inside its prefix and suffix (". " for the predefined ones, a page's
             // @counter-style its own).
             None => {
-                self.counter_read(element);
+                self.counter_read(element, "list-item");
                 self.represent(number, &ty, 0).map(|counted| counted.prefix + &counted.text + &counted.suffix)
             }
         };
@@ -728,7 +789,8 @@ impl Compilation {
                 text.push_str(self.dom[element].attr(&name).unwrap_or(""));
             } else if (lower.starts_with("counter(") || lower.starts_with("counters(")) && lower.ends_with(')') && self.counter_function(token).is_some() {
                 text.push_str(&self.counter_function(token).unwrap());
-                self.counter_read(element);
+                let name = token[token.find('(').map_or(0, |i| i + 1)..token.len() - 1].split(',').next().unwrap_or("").trim().to_string();
+                self.counter_read(element, &name);
             } else if let Some(images) = images.as_deref_mut()
                 && lower.starts_with("url(")
                 && lower.ends_with(')')
