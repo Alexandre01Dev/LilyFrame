@@ -112,6 +112,10 @@ const GRACE: std::time::Duration = std::time::Duration::from_millis(50);
 /// A request's or socket's handle shared with its cancellation (see the module's documentation).
 pub(super) struct Guarded {
     state: Mutex<GuardState>,
+    #[cfg(test)]
+    tag: String,
+    #[cfg(test)]
+    path: String,
 }
 
 struct GuardState {
@@ -122,7 +126,13 @@ struct GuardState {
 
 impl Guarded {
     fn new(handle: usize) -> Arc<Guarded> {
-        Arc::new(Guarded { state: Mutex::new(GuardState { handle, calls: 0, cancelled: false }) })
+        Arc::new(Guarded {
+            state: Mutex::new(GuardState { handle, calls: 0, cancelled: false }),
+            #[cfg(test)]
+            tag: TEST_TAG.with(|t| t.borrow().clone()),
+            #[cfg(test)]
+            path: TEST_PATH.with(|p| p.borrow().clone()),
+        })
     }
 
     /// Runs `f` on the handle, counted as a call under way; None once cancelled (the handle is not touched).
@@ -140,7 +150,13 @@ impl Guarded {
         let r = f(h as H);
         let mut s = self.state.lock().unwrap();
         s.calls -= 1;
+        #[cfg(test)]
+        if s.handle == 0 && s.calls == 0 {
+            test_late_returned(h, &self.tag);
+        }
         if s.cancelled && s.calls == 0 && s.handle != 0 {
+            #[cfg(test)]
+            test_note(&self.tag, "closed-by-call", s.handle);
             // SAFETY: the call that held it is over and no other starts: closed once, here.
             unsafe { WinHttpCloseHandle(std::mem::replace(&mut s.handle, 0) as H) };
         }
@@ -157,6 +173,8 @@ impl Guarded {
                 return;
             }
             if s.calls == 0 {
+                #[cfg(test)]
+                test_note(&self.tag, "closed", s.handle);
                 // SAFETY: nobody is in or about to enter a call on it (calls start under this lock).
                 unsafe { WinHttpCloseHandle(std::mem::replace(&mut s.handle, 0) as H) };
                 return;
@@ -165,6 +183,10 @@ impl Guarded {
         std::thread::sleep(GRACE);
         let mut s = self.state.lock().unwrap();
         if s.handle != 0 {
+            #[cfg(test)]
+            if s.calls > 0 {
+                test_closed_under_call(s.handle, &self.tag, &self.path);
+            }
             // SAFETY: interrupts the call under way (WinHTTP's documented cancellation); closed once.
             unsafe { WinHttpCloseHandle(std::mem::replace(&mut s.handle, 0) as H) };
         }
@@ -252,6 +274,8 @@ fn open(url: &Url, method: &str, connect_ms: u32, idle_ms: u32) -> Result<(Handl
         if connect.0 == 0 {
             return Err(error(GetLastError(), &origin, None));
         }
+        #[cfg(test)]
+        test_opened(connect.0, "connect");
         let verb = wide(method);
         let path = wide(&url.path);
         let flags = FLAG_ESCAPE_DISABLE | FLAG_ESCAPE_DISABLE_QUERY | if url.secure() { FLAG_SECURE } else { 0 };
@@ -259,6 +283,8 @@ fn open(url: &Url, method: &str, connect_ms: u32, idle_ms: u32) -> Result<(Handl
         if request.0 == 0 {
             return Err(error(GetLastError(), &origin, None));
         }
+        #[cfg(test)]
+        test_opened(request.0, "request");
         let r = request.0 as H;
         let ms = |v: u32| v.min(i32::MAX as u32) as i32;
         WinHttpSetTimeouts(r, ms(connect_ms), ms(connect_ms), ms(idle_ms), ms(idle_ms));
@@ -412,6 +438,8 @@ fn exchange(p: &Pending, req: &Request, progress: &mut dyn FnMut(u64, u64), conn
     p.cancel.arm(req.idle_timeout_ms);
     // SAFETY: as above.
     p.step(|r| unsafe { WinHttpReceiveResponse(r, std::ptr::null_mut()) })?;
+    #[cfg(test)]
+    test_note(&p.request.tag, "head", 0);
     let (status, status_text, raw, remote) = p
         .request
         .call(|r| (query_number(r, QUERY_STATUS_CODE).unwrap_or(0), query_text(r, QUERY_STATUS_TEXT).unwrap_or_default(), query_text(r, QUERY_RAW_HEADERS_CRLF).unwrap_or_default(), remote_address(r)))
@@ -434,12 +462,16 @@ impl BodyReader for Body {
         // SAFETY: a live request (the guard's).
         self.p.step(|r| unsafe { WinHttpQueryDataAvailable(r, &mut available) })?;
         if available == 0 {
+            #[cfg(test)]
+            test_note(&self.p.request.tag, "body-end", 0);
             return Ok(0);
         }
         let want = (available as usize).min(buf.len()) as u32;
         let mut read = 0u32;
         // SAFETY: as above; the buffer holds `want` bytes.
         self.p.step(|r| unsafe { WinHttpReadData(r, buf.as_mut_ptr().cast(), want, &mut read) })?;
+        #[cfg(test)]
+        test_note(&self.p.request.tag, "read", read as usize);
         Ok(read as usize)
     }
 }
@@ -452,6 +484,10 @@ pub fn send(
 ) -> Result<(Head, Box<dyn BodyReader>), NetError> {
     #[cfg(test)]
     TEST_TARGET.with(|t| t.set(req.url.path.contains("lily-pause")));
+    #[cfg(test)]
+    TEST_TAG.with(|t| *t.borrow_mut() = req.url.path.split_once("lily-trace=").map(|(_, tag)| tag.split('&').next().unwrap_or("").to_string()).unwrap_or_default());
+    #[cfg(test)]
+    TEST_PATH.with(|p| *p.borrow_mut() = req.url.path.clone());
     let origin = req.url.origin();
     let (connect, request) = open(&req.url, &req.method, req.connect_timeout_ms, req.idle_timeout_ms)?;
     let p = pending(connect, request, cancel, &origin)?;
@@ -467,6 +503,8 @@ pub fn connect_socket(
     connected: &dyn Fn(Option<IpAddr>) -> Result<(), NetError>,
 ) -> Result<(Arc<dyn Socket>, String, Option<IpAddr>), NetError> {
     let origin = url.origin();
+    #[cfg(test)]
+    TEST_PATH.with(|p| *p.borrow_mut() = format!("(socket) {}", url.path));
     let (connect, request) = open(url, "GET", policy.connect_timeout_ms, policy.idle_timeout_ms)?;
     // SAFETY: a live request, not sent, used by this thread alone so far.
     if unsafe { WinHttpSetOption(request.0 as H, OPTION_UPGRADE_TO_WEB_SOCKET, std::ptr::null(), 0) } == 0 {
@@ -488,6 +526,8 @@ pub fn connect_socket(
     if ws == 0 {
         return Err(error(unsafe { GetLastError() }, &origin, Some(cancel)));
     }
+    #[cfg(test)]
+    test_opened(ws, "ws");
     // A socket waits for the server as long as it is open (the idle timeout was the handshake's).
     let forever = 0u32;
     // SAFETY: a live socket handle, not yet shared.
@@ -649,6 +689,73 @@ pub(crate) static TEST_PAUSED: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::
 #[cfg(test)]
 thread_local! {
     static TEST_TARGET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The `lily-trace=<tag>` of the request this thread runs (P12's trace), empty for the others.
+    static TEST_TAG: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    /// The path of the request this thread runs (which request a late call came from, which one it may reach).
+    static TEST_PATH: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// Tests' trace of E2's handles (P12): for a request whose path carries `lily-trace=<tag>`, each value WinHTTP gave it
+/// and how each was closed, in order: (tag, event, value, when). Events: `connect`, `request`, `ws` (given), `exposed`
+/// (given a value closed under another request's call still under way), `head` (its response's head received), `read`
+/// (bytes of its body read: the value is their number), `body-end` (its body read to the end), `closed` (no call under
+/// way), `closed-by-call` (by the call under way, at its end), `closed-under-call` (after the grace, a call still
+/// counted: it may not have entered WinHTTP yet), `late-returned` (that call's end).
+#[cfg(test)]
+pub(crate) static TEST_TRACE: std::sync::Mutex<Vec<(String, &'static str, usize, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+/// Every request's: the values closed under a call still counted, until that call returns; handles given one of them
+/// (the residual's exposure), and closes under a counted call.
+#[cfg(test)]
+static TEST_LATE: std::sync::Mutex<Vec<(usize, String)>> = std::sync::Mutex::new(Vec::new());
+#[cfg(test)]
+pub(crate) static TEST_EXPOSED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// The first exposures: which request's late call, which request given its value.
+#[cfg(test)]
+pub(crate) static TEST_EXPOSURES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+#[cfg(test)]
+pub(crate) static TEST_CLOSED_UNDER_CALL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+fn test_note(tag: &str, event: &'static str, h: usize) {
+    if !tag.is_empty() {
+        TEST_TRACE.lock().unwrap().push((tag.to_string(), event, h, std::time::Instant::now()));
+    }
+}
+
+#[cfg(test)]
+fn test_opened(h: usize, what: &'static str) {
+    let tag = TEST_TAG.with(|t| t.borrow().clone());
+    let late = TEST_LATE.lock().unwrap().iter().find(|(v, _)| *v == h).map(|(_, p)| p.clone());
+    if let Some(late) = late {
+        TEST_EXPOSED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        test_note(&tag, "exposed", h);
+        let line = format!("the late call of {late} -> the {what} of {}", TEST_PATH.with(|p| p.borrow().clone()));
+        eprintln!("E2 exposed: {line}");
+        let mut list = TEST_EXPOSURES.lock().unwrap();
+        if list.len() < 64 {
+            list.push(line);
+        }
+    }
+    test_note(&tag, what, h);
+}
+
+#[cfg(test)]
+fn test_closed_under_call(h: usize, tag: &str, path: &str) {
+    TEST_CLOSED_UNDER_CALL.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    eprintln!("E2 closed under a call: {path} {h:#x}");
+    TEST_LATE.lock().unwrap().push((h, path.to_string()));
+    test_note(tag, "closed-under-call", h);
+}
+
+#[cfg(test)]
+fn test_late_returned(h: usize, tag: &str) {
+    let mut late = TEST_LATE.lock().unwrap();
+    if let Some(at) = late.iter().position(|(v, _)| *v == h) {
+        let (_, path) = late.remove(at);
+        drop(late);
+        eprintln!("E2 late call returned: {path} {h:#x}");
+        test_note(tag, "late-returned", h);
+    }
 }
 
 #[cfg(test)]
