@@ -105,13 +105,20 @@ pub(super) struct GridItem {
     automatic: [bool; 2],
     /// Its contributions, columns then rows, NaN until asked: minimum, min-content, max-content (margin box).
     contributions: [[f64; 3]; 2],
-    /// Baseline-aligned in its row: its baseline from its margin box's top (NaN when it is not), and the shim that puts
-    /// it on its row's shared baseline (CSS Grid 1 §11.5 step 1).
-    ascent: f64,
-    shim: f64,
-    /// Aligned on its row's last baseline: `ascent` is then its last baseline's distance from its margin box's bottom,
-    /// and the shim is below it.
-    last: bool,
+    /// Baseline alignment per axis (columns, rows; CSS Box Alignment 3 §9.3, CSS Grid 1 §10.6 and §11.5 step 1, as
+    /// Chromium's `GridItemData`). `group`: 0 when its self-alignment there is no baseline (or it has an automatic
+    /// margin, or the axis is subgridded), 1 for the group at its first track's start, 2 for the one at its last
+    /// track's end. `bits`: [`BASE_LAST`], [`BASE_OWN`], [`BASE_FLIPPED`]. `lead`: its margin (and its subgrids' edges)
+    /// on its baseline's side. `total`: its baseline from that margin's edge, NaN while it takes no part (not
+    /// measured, or fallen back to its group's edge). `delta`: how far its border box is from its area's edge on its
+    /// group's side once the baseline is shared (NaN when it is not aligned on one). `shim`: what that adds to its
+    /// contributions.
+    group: [u8; 2],
+    bits: [u8; 2],
+    lead: [f64; 2],
+    total: [f64; 2],
+    delta: [f64; 2],
+    shim: [f64; 2],
     /// Per axis, what clamps its automatic minimum (the fixed maximums it spans, at least its padding and border),
     /// NaN when nothing does: applied once the shim is added.
     clamp: [(f64, f64); 2],
@@ -126,11 +133,16 @@ pub(super) struct GridItem {
     carried: u32,
     /// A hypothetical empty item at a subgrid's edge no item of its touches, which carries its edge (CSS Grid 2 §9.3).
     empty: bool,
-    /// `justify-self: baseline` (1) or `last baseline` (2), 0 for neither, and how far right of its area's start its
-    /// margin box goes for its column's items to share their left border edges.
-    justified: u8,
-    shim_x: f64,
 }
+
+/// [`GridItem::bits`]: aligned on its last baseline; its baseline is its own, read once it is laid out (else it is
+/// synthesized from its size in the axis, which is its inline size); a synthesized one is at its start edge (the
+/// baseline's writing mode is `vertical-lr`, whose lines are flipped), not at its end edge; it fell back to its group's
+/// edge (`Pass::baseline_cycle`).
+const BASE_LAST: u8 = 1;
+const BASE_OWN: u8 = 2;
+const BASE_FLIPPED: u8 = 4;
+const BASE_FALLBACK: u8 = 8;
 
 /// A subgrid's item carried up into a grid (CSS Grid 2 §9.3): the index (from the frame's first item) of the grid's
 /// subgrid item it comes through and its index among that subgrid's entries, its parent box, what its subgrids'
@@ -245,6 +257,10 @@ pub(super) struct GridRange {
     position: f64,
     end: f64,
     step: f64,
+    /// The baselines its items share (NaN for none): the group's at its first track's start, from that start, and the
+    /// group's at its last track's end, from that end (Chromium's major and minor baselines of a set).
+    major: f64,
+    minor: f64,
 }
 
 /// A named template area: its name's byte range in the string of `node` (the container's, or a parent grid's for a
@@ -676,7 +692,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             limits,
             gaps,
         )?;
-        self.justify_shims(&frame);
+        self.baselines(&frame, 0, gaps, depth, false)?;
         self.size_axis(
             &frame,
             0,
@@ -690,7 +706,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         // across 200 by space-between wraps in 200).
         let justify = Distribute::from_justify(style.justify_content);
         let mut row_gaps = [self.distributed_gap(&frame, 0, inner_width, gaps[0], justify), gaps[1]];
-        self.baseline_shims(&frame, row_gaps, depth)?;
+        self.baselines(&frame, 1, row_gaps, depth, false)?;
         let row_space = inner_height.map_or(Space::MaxContent, Space::Definite);
         self.size_axis(&frame, 1, row_space, row_gaps, percent_height, depth)?;
         // Items whose widths follow their rows' height: the columns again, then the rows (CSS Grid 2 §12.1).
@@ -699,7 +715,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.size_axis(&frame, 0, space, gaps, Some(inner_width), depth)?;
             self.forget_rows(&frame);
             row_gaps[0] = self.distributed_gap(&frame, 0, inner_width, gaps[0], justify);
-            self.baseline_shims(&frame, row_gaps, depth)?;
+            self.baselines(&frame, 1, row_gaps, depth, false)?;
             self.size_axis(&frame, 1, row_space, row_gaps, percent_height, depth)?;
         }
         let rows_height = self.axis_size(&frame, 1, gaps[1]);
@@ -753,6 +769,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             gaps[1],
             Distribute::from_content(style.align_content),
         );
+        // The baselines the items share once they are laid out in their areas (Chromium's
+        // `GridLayoutAlgorithm::CompleteFinalBaselineAlignment`).
+        self.baselines(&frame, 0, row_gaps, depth, true)?;
+        self.baselines(&frame, 1, row_gaps, depth, true)?;
         // The items in their areas.
         let result_base = self.ws.results.len();
         for _ in 0..child_count {
@@ -764,7 +784,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         );
         let mut first: Option<(i32, f64)> = None;
         let mut last: Option<(i32, f64)> = None;
-        let mut aligned: Option<f64> = None;
+        let mut aligned: [Option<f64>; 4] = [None; 4];
         // The rows the baselines come from: the first and the last that hold items (CSS Grid 1 §10.8, as Edge 158).
         let own = || {
             self.ws.grid_items[frame.items.0..frame.items.0 + frame.items.1]
@@ -797,21 +817,21 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             );
             // A subgrid fills its area in its subgridded axes (CSS Grid 2 §9).
             let dx = if entry.subgrid & 1 != 0 { 0.0 } else { dx };
-            // Baseline-justified: on its column's shared left edge; a last baseline's group at the area's end.
-            let dx = match entry.justified {
-                1 => entry.shim_x,
-                2 => area_width - self.justify_extent(&frame, item, depth)? + entry.shim_x,
-                _ => dx,
-            };
             let dy = if entry.subgrid & 2 != 0 { 0.0 } else { dy };
-            let dy = if entry.ascent.is_nan() {
-                dy
-            } else if entry.last {
-                // At the area's end, the shim below it.
-                area_height - laid.height - margins.vertical() - entry.shim
-            } else {
-                entry.shim
+            // Baseline-aligned: its border box as far from its area's edge on its group's side as its baseline is from
+            // the shared one; one that fell back, at that edge (Chromium's `ComputeBaselineOffset`,
+            // `GridItemData::SetAlignmentFallback`).
+            let on_baseline = |axis: usize, area: f64, size: f64, start: f64, end: f64, other: f64| {
+                match (entry.group[axis], entry.delta[axis]) {
+                    (0, _) => other,
+                    (1, delta) if !delta.is_nan() => delta - start,
+                    (_, delta) if !delta.is_nan() => area - delta - size - start,
+                    (1, _) => 0.0,
+                    _ => area - size - start - end,
+                }
             };
+            let dx = on_baseline(0, area_width, laid.width, margins.left, margins.right, dx);
+            let dy = on_baseline(1, area_height, laid.height, margins.top, margins.bottom, dy);
             let top = content_top + y + margins.top + dy;
             let placed = self.place(
                 record,
@@ -829,8 +849,27 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             };
             // Baselines: the first row's first item's, the last row's last item's (synthesized from its border box).
             // A first row's baseline-aligned items give the grid's baseline before any other item.
-            if entry.lines[1].0 == first_row && !entry.ascent.is_nan() && aligned.is_none() {
-                aligned = Some(placed.y + placed.first_baseline().unwrap_or(placed.height));
+            // (Chromium's `GridBaselineAccumulator`: the first row's group at its start, else the one at its end; for
+            // the last baseline the last row's group at its end, else the one at its start.)
+            if !entry.delta[1].is_nan() {
+                let own = if entry.bits[1] & BASE_LAST != 0 {
+                    self.ws.last_baseline(&placed)
+                } else {
+                    placed.first_baseline()
+                };
+                let baseline = placed.y + own.unwrap_or(placed.height);
+                let major = entry.group[1] == 1;
+                let slots = [
+                    (major && entry.lines[1].0 == first_row, 0),
+                    (!major && entry.lines[1].1 - 1 == first_row, 1),
+                    (!major && entry.lines[1].1 == last_row, 2),
+                    (major && entry.lines[1].0 == last_row - 1, 3),
+                ];
+                for (fits, slot) in slots {
+                    if fits && aligned[slot].is_none() {
+                        aligned[slot] = Some(baseline);
+                    }
+                }
             }
             if entry.lines[1].0 == first_row
                 && first.is_none_or(|(column, _)| entry.lines[0].0 < column)
@@ -912,9 +951,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 baseline
             }
         };
-        let first = aligned.or(first.map(|(_, baseline)| baseline));
+        let first = aligned[0].or(aligned[1]).or(first.map(|(_, baseline)| baseline));
+        let last = aligned[2].or(aligned[3]).or(last.map(|(_, baseline)| baseline));
         self.ws.records[record as usize].baseline = first.map_or(f64::NAN, clip);
-        self.set_last_baseline(record, last.map(|(_, baseline)| clip(baseline)))?;
+        self.set_last_baseline(record, last.map(clip))?;
         self.ws.results.truncate(result_base);
         self.ws.children.truncate(child_base);
         Ok(record)
@@ -946,7 +986,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let limits = self.grid_limits(&style, cb_width, cb_height, extra_width, extra_height);
         let (child_base, child_count) = self.push_children(node)?;
         let frame = self.grid_frame(node, (child_base, child_count), [None, None], limits, gaps)?;
-        self.justify_shims(&frame);
+        self.baselines(&frame, 0, gaps, depth, false)?;
         let space = if minimum {
             Space::MinContent
         } else {
@@ -1516,17 +1556,18 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     spans: [(0, 0); 2],
                     automatic: [auto_columns, auto_rows],
                     contributions: [[f64::NAN; 3]; 2],
-                    ascent: f64::NAN,
-                    shim: 0.0,
-                    last: false,
+                    group: [0; 2],
+                    bits: [0; 2],
+                    lead: [0.0; 2],
+                    total: [f64::NAN; 2],
+                    delta: [f64::NAN; 2],
+                    shim: [0.0; 2],
                     clamp: [(f64::NAN, 0.0); 2],
                     row_height: f64::NAN,
                     axes: 0b11,
                     subgrid: 0,
                     carried: NONE,
                     empty: false,
-                    justified: 0,
-                    shim_x: 0.0,
                 },
             )?;
         }
@@ -1819,24 +1860,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// The first and last baselines a row of `frame` shares (the largest ascents of its baseline-aligned items that
     /// start there, from its start and from its end; NaN for none).
     fn shared_baselines(&self, frame: &GridFrame<'s>, row: i32) -> (f64, f64) {
-        let (items, count) = frame.items;
-        let mut shared = (f64::NAN, f64::NAN);
-        for entry in &self.ws.grid_items[items..items + count] {
-            if entry.lines[1].0 != row || entry.ascent.is_nan() {
-                continue;
-            }
-            let slot = if entry.last {
-                &mut shared.1
-            } else {
-                &mut shared.0
-            };
-            *slot = if slot.is_nan() {
-                entry.ascent
-            } else {
-                slot.max(entry.ascent)
-            };
-        }
-        shared
+        let (ranges, range_count) = frame.range_axis(1);
+        let axis_ranges = &self.ws.grid_ranges[ranges..ranges + range_count];
+        let at = axis_ranges.partition_point(|range| range.line <= row);
+        let Some(range) = at.checked_sub(1).and_then(|at| axis_ranges.get(at)) else {
+            return (f64::NAN, f64::NAN);
+        };
+        let last = i64::from(range.line) + i64::from(range.tracks) - 1;
+        (
+            if range.line == row { range.major } else { f64::NAN },
+            if last == i64::from(row) { range.minor } else { f64::NAN },
+        )
     }
 
     fn leave_subgrid(&mut self, mark: Option<(usize, usize)>) {
@@ -1951,9 +1985,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 carried.automatic = [false; 2];
                 carried.spans = [(0, 0); 2];
                 carried.contributions = [[f64::NAN; 3]; 2];
-                carried.ascent = f64::NAN;
-                carried.shim = 0.0;
-                carried.last = false;
+                carried.group = [0; 2];
+                carried.bits = [0; 2];
+                carried.lead = [0.0; 2];
+                carried.total = [f64::NAN; 2];
+                carried.delta = [f64::NAN; 2];
+                carried.shim = [0.0; 2];
                 carried.clamp = [(f64::NAN, 0.0); 2];
                 carried.row_height = f64::NAN;
                 self.ws.grid_items[kept] = carried;
@@ -2699,6 +2736,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     position: 0.0,
                     end: 0.0,
                     step: 0.0,
+                    major: f64::NAN,
+                    minor: f64::NAN,
                 };
                 push(&mut self.ws.grid_ranges, range)?;
             }
@@ -3416,13 +3455,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let value = self.raw_contribution(frame, item, axis, kind, gaps, depth)?;
         // A baseline-aligned item takes the room its shim moves it down by; an automatic minimum is clamped after.
         let entry = self.ws.grid_items[item];
-        let value = if axis == 1 {
-            value + entry.shim
-        } else {
-            value + entry.shim_x
-        };
+        let shim = self.baseline_shim(frame, &entry, axis, value);
+        let value = (value + shim).max(0.0);
         let (limit, floor) = entry.clamp[axis];
-        let shim = if axis == 1 { entry.shim } else { 0.0 };
         let value = if kind == 0 && !limit.is_nan() {
             value.min(limit.max(floor + shim))
         } else {
@@ -3845,8 +3880,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let (items, count) = frame.items;
         for entry in &mut self.ws.grid_items[items..items + count] {
             entry.contributions[1] = [f64::NAN; 3];
-            entry.ascent = f64::NAN;
-            entry.shim = 0.0;
+            entry.total[1] = f64::NAN;
+            entry.delta[1] = f64::NAN;
+            entry.shim[1] = 0.0;
             entry.clamp[1] = (f64::NAN, 0.0);
         }
         for index in items..items + count {
@@ -3857,160 +3893,405 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         }
     }
 
-    /// `justify-self: baseline` and `last baseline` (as Edge 158): a box parallel to its grid has no baseline in its
-    /// columns' axis but its border box's left edge, so the items of a column (by their first line) so justified share
-    /// it, each as far right as the largest left margin among them puts it; that shim widens their contributions.
-    fn justify_shims(&mut self, frame: &GridFrame<'s>) {
-        let container = self.style(frame.node);
-        let (items, count) = frame.items;
-        let mut any = false;
-        for item in items..items + count {
-            let entry = self.ws.grid_items[item];
-            if entry.carried != NONE || entry.subgrid & 1 != 0 {
-                continue;
+    /// How an item takes part in baseline alignment in an axis, when its self-alignment there is `baseline` or `last
+    /// baseline` (CSS Box Alignment 3 §9.3; Chromium's `GridItemData`, `DetermineBaselineWritingMode` and
+    /// `DetermineBaselineGroup` of `baseline_utils.h`): its bits and whether its group is the one at its last track's
+    /// end, then the baseline's writing mode. Its baseline is its own where that mode is its own writing mode: in
+    /// the rows for an item parallel to the grid, in the columns for an orthogonal one. Elsewhere it is synthesized
+    /// in the grid's writing mode (rows), or in the mode orthogonal to the item's (columns; `vertical-lr` for a
+    /// horizontal item in a left-to-right grid, `vertical-rl` in a right-to-left one). A first baseline's group is
+    /// at the start when that mode is the grid's (rows), or when it runs with the grid's direction (columns);
+    /// a last baseline's is the other one. None for an item with an automatic margin there (it wins), a subgrid in
+    /// its subgridded axis, and a subgrid's item outside the axes it is carried in.
+    fn baseline_group(
+        &self,
+        frame: &GridFrame<'s>,
+        entry: &GridItem,
+        axis: usize,
+    ) -> Option<(u8, bool, WritingMode)> {
+        if entry.empty || entry.subgrid & (1 << axis) != 0 {
+            return None;
+        }
+        let carried = self.carried_of(entry);
+        if carried.is_some() && (axis == 0 || entry.axes & 2 == 0) {
+            return None;
+        }
+        let style = self.style(entry.node);
+        let container = self.style(carried.map_or(frame.node, |carried| carried.container));
+        let last = if axis == 1 {
+            match alignment(&container, &style) {
+                Align::Baseline => false,
+                Align::LastBaseline => true,
+                _ => return None,
             }
+        } else {
+            match justification(&container, &style).value {
+                Justify::Baseline => false,
+                Justify::LastBaseline => true,
+                _ => return None,
+            }
+        };
+        if auto_count(&style.margin, axis == 0) > 0 {
+            return None;
+        }
+        let grid = self.frame;
+        let own = if self.uniform {
+            grid
+        } else {
+            self.frame_of(entry.node)
+        };
+        let parallel = grid.is_vertical() == own.is_vertical();
+        let mode = match (axis == 1, parallel) {
+            (true, true) | (false, false) => own.mode,
+            (true, false) => grid.mode,
+            (false, true) if own.mode != WritingMode::HorizontalTb => WritingMode::HorizontalTb,
+            (false, true) if grid.rtl => WritingMode::VerticalRl,
+            (false, true) => WritingMode::VerticalLr,
+        };
+        let start = if axis == 1 {
+            mode == grid.mode
+        } else {
+            matches!(mode, WritingMode::VerticalRl | WritingMode::SidewaysRl) == grid.rtl
+        };
+        let mut bits = 0;
+        if last {
+            bits |= BASE_LAST;
+        }
+        if mode == own.mode {
+            bits |= BASE_OWN;
+        }
+        if mode == WritingMode::VerticalLr {
+            bits |= BASE_FLIPPED;
+        }
+        Some((bits, start == last, mode))
+    }
+
+    /// A baseline synthesized from a box `size` long in the baseline's block axis, as far from the edge its
+    /// alignment measures from (the block start for a first baseline, the block end for a last one): the
+    /// alphabetic one, at the block end, or at the block start where lines are flipped (Chromium's
+    /// `LogicalBoxFragment::SynthesizedBaseline`; the central baseline of an upright vertical grid is not told to the
+    /// core).
+    fn synthesized_baseline(bits: u8, size: f64) -> f64 {
+        if (bits & BASE_FLIPPED != 0) == (bits & BASE_LAST != 0) {
+            size
+        } else {
+            0.0
+        }
+    }
+
+    /// A laid out item's baseline in an axis, from its border box's edge on the side its alignment measures from,
+    /// and whether it had to be synthesized (it has no first baseline in the baseline's writing mode; Chromium's
+    /// `GetLogicalBaseline`). `turned`: its own baselines when its writing mode is not the grid's (`Pass::turned`).
+    fn baseline_value(
+        &self,
+        entry: &GridItem,
+        axis: usize,
+        record: &BoxRecord,
+        turned: [f64; 2],
+    ) -> (f64, bool) {
+        let bits = entry.bits[axis];
+        let size = if axis == 1 {
+            record.height
+        } else {
+            record.width
+        };
+        let (mut first, mut last) = (None, None);
+        if bits & BASE_OWN != 0 {
             let style = self.style(entry.node);
-            let kind = match justification(&container, &style).value {
-                Justify::Baseline => 1,
-                Justify::LastBaseline => 2,
-                _ => 0,
+            let grid = self.frame;
+            let own = if self.uniform {
+                grid
+            } else {
+                self.frame_of(entry.node)
             };
-            if kind == 0 || auto_count(&style.margin, true) > 0 {
-                continue;
+            if own.mode == grid.mode {
+                first = record.first_baseline();
+                last = self.ws.last_baseline(record);
+            } else {
+                first = (!turned[0].is_nan()).then_some(turned[0]);
+                last = (!turned[1].is_nan()).then_some(turned[1]);
             }
-            self.ws.grid_items[item].justified = kind;
-            any = true;
-        }
-        if !any {
-            return;
-        }
-        let left = |pass: &Self, entry: &GridItem| pass.style(entry.node).margin.resolve(None).left;
-        for item in items..items + count {
-            let entry = self.ws.grid_items[item];
-            if entry.justified == 0 {
-                continue;
+            // Flipped lines: the pass lays a `vertical-lr` box's lines out as a `vertical-rl` one's, their over side
+            // towards the block start, where Chromium has it towards the block end. Its baselines from the block
+            // start are then its content's mirrored (exact for a box of lines alike).
+            if own.mode == WritingMode::VerticalLr {
+                let edges = frame::reframe(
+                    Edges {
+                        left: style.border.left + record.padding.left,
+                        top: style.border.top + record.padding.top,
+                        right: style.border.right + record.padding.right,
+                        bottom: style.border.bottom + record.padding.bottom,
+                    },
+                    grid,
+                    own,
+                );
+                let shift = edges.top - edges.bottom;
+                let (was_first, was_last) = (first, last);
+                first = was_last.map(|last| size - last + shift);
+                last = was_first.map(|first| size - first + shift);
             }
-            let shared = self.ws.grid_items[items..items + count]
-                .iter()
-                .filter(|other| {
-                    other.justified == entry.justified && other.lines[0].0 == entry.lines[0].0
-                })
-                .map(|other| left(self, other))
-                .fold(f64::NEG_INFINITY, f64::max);
-            self.ws.grid_items[item].shim_x = shared - left(self, &entry);
+            // A scroll container's baselines stay in its box (Chromium's `LogicalBoxFragment::FirstBaseline`).
+            if scroll_container(&style) {
+                first = first.map(|first| first.clamp(0.0, size.max(0.0)));
+                last = last.map(|last| last.clamp(0.0, size.max(0.0)));
+            }
         }
+        let value = if bits & BASE_LAST != 0 {
+            last.map_or_else(|| Self::synthesized_baseline(bits, size), |last| size - last)
+        } else {
+            first.unwrap_or_else(|| Self::synthesized_baseline(bits, size))
+        };
+        (value, first.is_none())
     }
 
-    /// How far a last-baseline-justified item's group reaches from its areas' start: the shared left edge and the
-    /// widest of its items' border boxes and right margins after it.
-    fn justify_extent(
-        &mut self,
-        frame: &GridFrame<'s>,
-        item: usize,
-        depth: usize,
-    ) -> Result<f64, PassError> {
-        let entry = self.ws.grid_items[item];
-        let shared = entry.shim_x + self.style(entry.node).margin.resolve(None).left;
-        let (items, count) = frame.items;
-        let mut extent = 0.0f64;
-        for other in items..items + count {
-            let member = self.ws.grid_items[other];
-            if member.justified != entry.justified || member.lines[0].0 != entry.lines[0].0 {
-                continue;
-            }
-            let (_, width) = self.area(frame, member, 0);
-            let (_, height) = self.area(frame, member, 1);
-            let record = self.item_record(frame, other, width, Some(height), depth)?;
-            let laid = self.ws.records[record as usize].width;
-            let right = self.style(member.node).margin.resolve(Some(width)).right;
-            extent = extent.max(shared + laid + right);
+    /// Whether an item whose baseline is synthesized cannot take part in baseline alignment in an axis: it spans an
+    /// intrinsic or flexible track there and its size, minimum or maximum in that axis is a percentage, so it
+    /// depends on the track its baseline would size (CSS Grid 2 §10.6; Chromium's
+    /// `GridItemData::SetAlignmentFallback`). It then goes to its group's edge.
+    fn baseline_cycle(&self, frame: &GridFrame<'s>, entry: &GridItem, axis: usize) -> bool {
+        let style = self.style(entry.node);
+        let sizes = if axis == 0 {
+            [style.width, style.min_width, style.max_width]
+        } else {
+            [style.height, style.min_height, style.max_height]
+        };
+        if !sizes.iter().any(|size| size.has_percent()) {
+            return false;
         }
-        Ok(extent)
+        let runs = self.runs_of(frame, axis, entry);
+        self.ws.grid_tracks[runs.0..runs.1].iter().any(|track| {
+            track.flex().is_some()
+                || track.intrinsic_max()
+                || matches!(track.min, Breadth::Auto | Breadth::MinContent | Breadth::MaxContent)
+        })
     }
 
-    /// Baseline alignment (CSS Grid 1 §10.6, §11.5 step 1): the items `align-self: baseline` aligns, laid out at
-    /// their columns' width, share their first row's baseline (the largest of their ascents: margin and first
-    /// baseline, else border box bottom); each one's shim is how far that is below its own.
-    fn baseline_shims(
+    /// Baseline alignment in an axis (CSS Box Alignment 3 §9.3, CSS Grid 1 §10.6 and §11.5 step 1; Chromium's
+    /// `GridLayoutAlgorithm::ComputeGridItemBaselines`, `StoreItemBaseline` and `ComputeBaselineOffset`): the items
+    /// whose self-alignment there is a baseline share one per group, the group at their first track's start or the
+    /// one at their last track's end, the largest distance among them from their margin edge on that side to their
+    /// baseline; each one's shim is how far that is past its own. Before the axis's tracks are sized (`placed`
+    /// false) the items are measured as their contributions are: in the rows at their columns' width; in the
+    /// columns, an orthogonal item with no room given, a parallel one (its baseline synthesized from its width)
+    /// only when its width needs no track (the others take the shared baseline in their contributions,
+    /// `baseline_shim`). Once both are sized, every item is laid out in its area.
+    fn baselines(
         &mut self,
         frame: &GridFrame<'s>,
+        axis: usize,
         gaps: [f64; 2],
         depth: usize,
+        placed: bool,
     ) -> Result<(), PassError> {
-        let container = self.style(frame.node);
         let (items, count) = frame.items;
+        let (ranges, range_count) = frame.range_axis(axis);
         let mut any = false;
         for item in items..items + count {
             let entry = self.ws.grid_items[item];
-            let style = self.style(entry.node);
-            // A subgrid's item aligns in its subgrid, on this grid's rows when it is in them (CSS Grid 2 §9).
-            let carried = self.carried_of(&entry);
-            let align = match carried {
-                Some(carried) => alignment(&self.style(carried.container), &style),
-                None => alignment(&container, &style),
-            };
-            if !matches!(align, Align::Baseline | Align::LastBaseline)
-                || auto_count(&style.margin, false) > 0
-                || (carried.is_some() && (entry.axes & 2 == 0 || entry.empty))
-                || entry.subgrid & 2 != 0
-            {
+            let Some((bits, minor, mode)) = self.baseline_group(frame, &entry, axis) else {
                 continue;
+            };
+            if !any {
+                for range in &mut self.ws.grid_ranges[ranges..ranges + range_count] {
+                    range.major = f64::NAN;
+                    range.minor = f64::NAN;
+                }
             }
             any = true;
-            let width = self.item_width(frame, item, gaps, depth)?;
-            let record = self.item_record(frame, item, width, None, depth)?;
-            let laid = self.ws.records[record as usize];
-            let margins = style.margin.resolve(Some(width));
-            let last = align == Align::LastBaseline;
-            // Its subgrids' edges and gutters before it in its row (after it, for a last baseline).
-            let (before, after) = carried.map_or((0.0, 0.0), |carried| {
-                (
-                    carried.extra[1].0 + carried.gutter[1].0,
-                    carried.extra[1].1 + carried.gutter[1].1,
-                )
-            });
-            self.ws.grid_items[item].last = last;
-            self.ws.grid_items[item].ascent = if last {
-                after + margins.bottom + laid.height
-                    - self.ws.last_baseline(&laid).unwrap_or(laid.height)
+            {
+                let slot = &mut self.ws.grid_items[item];
+                slot.group[axis] = if minor { 2 } else { 1 };
+                slot.bits[axis] = bits;
+                slot.total[axis] = f64::NAN;
+                slot.delta[axis] = f64::NAN;
+                slot.shim[axis] = 0.0;
+            }
+            let entry = self.ws.grid_items[item];
+            let style = self.style(entry.node);
+            let carried = self.carried_of(&entry);
+            // Its size and baseline in the axis.
+            self.turned = [f64::NAN; 2];
+            let (basis, measured) = if placed && carried.is_none() {
+                let (_, width) = self.area(frame, entry, 0);
+                let (_, height) = self.area(frame, entry, 1);
+                let record = self.item_record(frame, item, width, Some(height), depth)?;
+                (Some(width), Some(record))
+            } else if axis == 1 {
+                let width = self.item_width(frame, item, gaps, depth)?;
+                let record = self.item_record(frame, item, width, None, depth)?;
+                (Some(width), Some(record))
+            } else if bits & BASE_OWN != 0 {
+                // Orthogonal, its lines as long as its rows are high once they are known (as its contribution).
+                let height = (!entry.row_height.is_nan()).then_some(entry.row_height);
+                let record = self.compute(
+                    entry.node,
+                    depth + 1,
+                    None,
+                    height,
+                    None,
+                    None,
+                    None,
+                    None,
+                    false,
+                    false,
+                )?;
+                (None, Some(record))
             } else {
-                before + margins.top + laid.first_baseline().unwrap_or(laid.height)
+                (None, None)
             };
+            let turned = self.turned;
+            let margins = style.margin.resolve(basis);
+            // The margin on its baseline's side, in the baseline's writing mode, and its subgrids' edges and gutters on
+            // its group's side.
+            let sides = frame::reframe(margins, self.frame, frame::Frame { mode, rtl: false });
+            let margin = if bits & BASE_LAST != 0 {
+                sides.bottom
+            } else {
+                sides.top
+            };
+            let extra = carried.map_or(0.0, |carried| {
+                if minor {
+                    carried.extra[axis].1 + carried.gutter[axis].1
+                } else {
+                    carried.extra[axis].0 + carried.gutter[axis].0
+                }
+            });
+            self.ws.grid_items[item].lead[axis] = extra + margin;
+            let (value, synthesized) = match measured {
+                Some(record) => {
+                    let record = self.ws.records[record as usize];
+                    self.baseline_value(&entry, axis, &record, turned)
+                }
+                None => {
+                    // A width that needs no track: a length, or its content's (an automatic one, which no baseline
+                    // alignment stretches, fits its content with no room given: max-content). A percentage has none yet.
+                    let kind = match style.width {
+                        Length::MinContent => 1,
+                        width if width.has_percent() => continue,
+                        _ => 2,
+                    };
+                    let outer = self.raw_contribution(frame, item, 0, kind, gaps, depth)?;
+                    let size = (outer - margins.horizontal()).max(0.0);
+                    (Self::synthesized_baseline(bits, size), true)
+                }
+            };
+            if synthesized && self.baseline_cycle(frame, &entry, axis) {
+                // Out of the alignment: at its group's edge.
+                self.ws.grid_items[item].bits[axis] |= BASE_FALLBACK;
+                continue;
+            }
+            let total = extra + margin + value;
+            let slot = &mut self.ws.grid_items[item];
+            slot.total[axis] = total;
+            // Until it is shared: its own.
+            slot.delta[axis] = value;
+            let (start, end) = entry.spans[axis];
+            let range = if minor {
+                end.checked_sub(1).map(|end| end as usize)
+            } else {
+                Some(start as usize)
+            };
+            if let Some(range) = range.filter(|range| *range < range_count) {
+                let range = &mut self.ws.grid_ranges[ranges + range];
+                let shared = if minor {
+                    &mut range.minor
+                } else {
+                    &mut range.major
+                };
+                *shared = if shared.is_nan() {
+                    total
+                } else {
+                    shared.max(total)
+                };
+            }
         }
         if !any {
             return Ok(());
         }
         for item in items..items + count {
             let entry = self.ws.grid_items[item];
-            if entry.ascent.is_nan() {
+            if entry.group[axis] == 0 || entry.total[axis].is_nan() {
                 continue;
             }
-            let shared = self.ws.grid_items[items..items + count]
-                .iter()
-                .filter(|other| {
-                    other.lines[1].0 == entry.lines[1].0
-                        && !other.ascent.is_nan()
-                        && other.last == entry.last
-                })
-                .map(|other| other.ascent)
-                .fold(f64::NEG_INFINITY, f64::max);
-            // A subgrid's row shares its parent's baseline there.
-            let (lines, line_count) = frame.subgrid_lines[1];
-            let row = entry.lines[1].0 as usize;
-            let parent = if line_count > 0 && row < line_count as usize {
-                let line = self.ws.grid_subgrid_lines[lines as usize + row];
-                if entry.last { line.last } else { line.first }
-            } else {
-                f64::NAN
-            };
-            let shared = if parent.is_nan() {
-                shared
-            } else {
-                shared.max(parent)
-            };
-            self.ws.grid_items[item].shim = shared - entry.ascent;
+            let shared = self.shared_baseline(frame, &entry, axis);
+            if shared.is_nan() {
+                self.ws.grid_items[item].delta[axis] = f64::NAN;
+                continue;
+            }
+            let slot = &mut self.ws.grid_items[item];
+            // `delta` held its own baseline from its border box's edge.
+            slot.delta[axis] = shared - slot.delta[axis];
+            slot.shim[axis] = shared - entry.total[axis];
         }
         Ok(())
+    }
+
+    /// The baseline an item's group shares in an axis, from its area's edge on the group's side (NaN for none): its
+    /// range's, and in a subgrid's subgridded rows its parent's there.
+    fn shared_baseline(&self, frame: &GridFrame<'s>, entry: &GridItem, axis: usize) -> f64 {
+        let (ranges, range_count) = frame.range_axis(axis);
+        let minor = entry.group[axis] == 2;
+        let (start, end) = entry.spans[axis];
+        let range = if minor {
+            end.checked_sub(1).map(|end| end as usize)
+        } else {
+            Some(start as usize)
+        };
+        let shared = range
+            .filter(|range| *range < range_count)
+            .map_or(f64::NAN, |range| {
+                let range = &self.ws.grid_ranges[ranges + range];
+                if minor { range.minor } else { range.major }
+            });
+        if axis == 0 {
+            return shared;
+        }
+        // A subgrid's row shares its parent's baseline there.
+        let (lines, line_count) = frame.subgrid_lines[1];
+        let row = if minor {
+            i64::from(entry.lines[1].1) - 1
+        } else {
+            i64::from(entry.lines[1].0)
+        };
+        if line_count == 0 || row < 0 || row >= i64::from(line_count) {
+            return shared;
+        }
+        let line = self.ws.grid_subgrid_lines[lines as usize + row as usize];
+        let parent = if minor { line.last } else { line.first };
+        if parent.is_nan() {
+            shared
+        } else if shared.is_nan() {
+            parent
+        } else {
+            shared.max(parent)
+        }
+    }
+
+    /// What baseline alignment adds to an item's contribution `outer` (margin box) in an axis (Chromium's
+    /// `CalculateBaselineShim` in `GridLayoutAlgorithm::ContributionSizeForGridItem`): for an item laid out to be
+    /// measured, how far the shared baseline is past its own; for one whose baseline is synthesized from the size
+    /// it contributes (its inline size is in that axis), how far the shared baseline is past that size's.
+    fn baseline_shim(&self, frame: &GridFrame<'s>, entry: &GridItem, axis: usize, outer: f64) -> f64 {
+        let bits = entry.bits[axis];
+        if entry.group[axis] == 0 || bits & BASE_FALLBACK != 0 {
+            return 0.0;
+        }
+        if bits & BASE_OWN != 0 || entry.empty {
+            return entry.shim[axis];
+        }
+        let shared = self.shared_baseline(frame, entry, axis);
+        if shared.is_nan() {
+            return 0.0;
+        }
+        let style = self.style(entry.node);
+        let reference = (axis == 1).then(|| self.area_size(frame, *entry, 0, 0.0));
+        let margins = style.margin.resolve(reference);
+        let size = if axis == 0 {
+            outer - margins.horizontal()
+        } else {
+            outer - margins.vertical()
+        };
+        shared - Self::synthesized_baseline(bits, size.max(0.0)) - entry.lead[axis]
     }
 
     // ───────────────────────────── alignment and the items ─────────────────────────────

@@ -961,6 +961,7 @@ impl Workspace {
             flexed: NONE,
             cells: 0,
             columns_depth: 0,
+            turned: [f64::NAN; 2],
         }
         .run(root, available);
         // A failed pass leaves the entries of rows it opened uncompleted: out, so that the list stays in order and
@@ -1203,6 +1204,9 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     /// How many multi-column containers are laying their children out around the box being laid out: inside one,
     /// a block whose content is one run keeps its line boxes, which the columns break between (multicol step 2b).
     columns_depth: u32,
+    /// The first and last baselines, in its own writing mode (from its border box's block start; NaN for none), of
+    /// the last box `across` turned into another one: a grid aligns such an item on them (`grid.rs`).
+    turned: [f64; 2],
 }
 
 impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
@@ -1316,6 +1320,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 ..record
             });
         }
+        self.turned = [
+            record.baseline,
+            self.ws.last_baseline(&record).unwrap_or(f64::NAN),
+        ];
         let mut flags = record.flags & !(THROUGH | VERTICAL_BAR | HORIZONTAL_BAR);
         if swap {
             if record.flags & VERTICAL_BAR != 0 {
