@@ -5269,6 +5269,35 @@ fn margin_trim_drops_the_margins_at_a_block_container_s_edges() {
         insert(Some(0), block(100.0, Some(30.0), 0.0, 0.0)),
     ]);
     assert_eq!((rects[1].1, rects[1].3, rects[3].1), (70.0, 0.0, 70.0));
+    // block-end reaches the margins that adjoin the container's end through its last children's ends (Edge 158,
+    // WPT css-box `margin-trim/block-container-block-end-nested-last-child-with-border`, `-self-collapsing-children-
+    // offsets-nested-multiple-times`): the box collapsing through inside the last child's last child sits where
+    // the 10 box before it ends, without that box's 25 nor its own margins; the container is 60 high.
+    let rects = lay_out(&[
+        insert(None, block(1000.0, None, 0.0, 0.0)),
+        insert(Some(0), trimmed(block(1000.0, None, 0.0, 0.0), both)),
+        insert(Some(1), block(1000.0, None, 0.0, 0.0)),
+        insert(Some(2), block(50.0, Some(50.0), 0.0, 0.0)),
+        insert(Some(2), block(1000.0, None, 0.0, 300.0)),
+        insert(Some(4), block(50.0, Some(10.0), 0.0, 25.0)),
+        insert(Some(4), block(50.0, Some(0.0), 10.0, 10.0)),
+        insert(Some(1), block(50.0, Some(0.0), 40.0, 23.0)),
+    ]);
+    assert_eq!((rects[1].3, rects[4].1, rects[5].1), (60.0, 50.0, 50.0));
+    assert_eq!((rects[6].1, rects[7].1), (60.0, 60.0));
+    // A border under the last child's content ends the reach: the margins inside it stay (the box collapsing through
+    // 20 below the 10 box, its own 10 within those 20).
+    let mut bordered = block(1000.0, None, 0.0, 25.0);
+    bordered.layout.border.bottom = 10.0;
+    let rects = lay_out(&[
+        insert(None, block(1000.0, None, 0.0, 0.0)),
+        insert(Some(0), trimmed(block(1000.0, None, 0.0, 0.0), both)),
+        insert(Some(1), bordered),
+        insert(Some(2), block(50.0, Some(10.0), 0.0, 20.0)),
+        insert(Some(2), block(50.0, Some(0.0), 10.0, 10.0)),
+        insert(Some(1), block(50.0, Some(0.0), 10.0, 10.0)),
+    ]);
+    assert_eq!((rects[2].3, rects[4].1, rects[5].1), (40.0, 30.0, 40.0));
 }
 
 /// A patch of the margins carries `margin-trim` (document ABI 20) and lays out again.

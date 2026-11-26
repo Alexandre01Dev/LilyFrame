@@ -251,6 +251,9 @@ pub(crate) struct Collapse {
     pub top: MarginSet,
     pub bottom: MarginSet,
     pub through: bool,
+    /// The box's bottom margin adjoins its last in-flow child's (`bottom` holds both): a block-end `margin-trim`
+    /// of an ancestor reaches the margins inside it (`Pass::trim_nested_end`).
+    pub adjoins_end: bool,
 }
 
 /// A failed pass: the error and the source node being laid out, when there is one.
@@ -1525,6 +1528,66 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
         } else {
             self.ws.collapses[record.collapse as usize]
+        }
+    }
+
+    /// A block-end `margin-trim` below the trimming container's children. `placed` is the last child of the
+    /// container that does not collapse through: when its bottom margin adjoins its last child's, the boxes that
+    /// collapse through after its own last one that does not had their margins trimmed too, and sit where that
+    /// one ends; and so on down the last boxes. As Chromium 158 (`block_layout_algorithm.cc`: `FinishInflow` aborts
+    /// with `kMarginTrimEndDidNotApply` when a child told `ShouldForceMarginTrimEnd` ends with a margin strut, and
+    /// `RelayoutForMarginTrimEnd` lays it out again dropping every margin after `pending_margin_end_trim_child_`,
+    /// which is told the same in `CreateConstraintSpaceForChild`); here the sizes are already those of that second
+    /// layout (the margins were outside every box), so only those boxes move. One path down the tree: each level
+    /// reads its children once, and a box that trims its own end has done its part.
+    fn trim_nested_end(&mut self, mut placed: u32) {
+        for _ in 0..MAX_FLEX_DEPTH {
+            let record = self.ws.records[placed as usize];
+            if !self.collapse_of(&record).adjoins_end {
+                return;
+            }
+            let style = self.style(record.node);
+            if style.margin_trim & margin_trim::BLOCK_END != 0 {
+                return;
+            }
+            let inner_width =
+                (record.width - record.padding.horizontal() - style.border.horizontal()).max(0.0);
+            let shift_of = |pass: &Self, node: u32| {
+                pass.style(node)
+                    .relative_offset(Some(inner_width), None)
+                    .1
+            };
+            let (start, count) = (record.children as usize, record.child_count as usize);
+            let mut last = None;
+            for index in (0..count).rev() {
+                let child = self.ws.record_children[start + index];
+                let child_record = self.ws.records[child as usize];
+                if !self.in_flow(child_record.node) || self.floating(child_record.node) {
+                    continue;
+                }
+                if self.inline_level(child_record.node) {
+                    return;
+                }
+                if !self.collapse_of(&child_record).through {
+                    last = Some((index, child));
+                    break;
+                }
+            }
+            let Some((at, last)) = last else {
+                return;
+            };
+            let last_record = self.ws.records[last as usize];
+            let end = last_record.y - shift_of(self, last_record.node) + last_record.height;
+            for index in at + 1..count {
+                let child = self.ws.record_children[start + index];
+                let node = self.ws.records[child as usize].node;
+                if !self.in_flow(node) || self.floating(node) {
+                    continue;
+                }
+                // The placed copy was made by the box's own layout, for this place in the tree.
+                self.ws.records[child as usize].y = end + shift_of(self, node);
+            }
+            placed = last;
         }
     }
 
@@ -5572,6 +5635,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     break;
                 }
                 if !self.collapse_of(&self.ws.records[placed as usize]).through {
+                    // The last box that does not collapse through: the margins that adjoin this box's end through
+                    // that one's end are trimmed too.
+                    self.trim_nested_end(placed);
                     break;
                 }
                 let (_, shift) = source
@@ -5679,6 +5745,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 && self.multicol_of(node).is_none()
                 && !style.position.out_of_flow()
                 && !blocks_collapse_through(&style, padding, sizes.height, cb_height),
+            adjoins_end: own_bottom,
         };
         // align-content on a block container (CSS Box Alignment §5.4) moves the content as a whole within the free
         // space, never above the content box (safe); distributed values fall back to start or center.
