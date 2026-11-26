@@ -248,7 +248,22 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
         () => {
             if !text.is_empty() {
                 let s = String::from_utf8(std::mem::take(&mut text)).unwrap_or_default();
-                let t = dom.text_node(decode(&s));
+                let mut s = decode(&s);
+                // In a column group only white space stays: other text ends the group, the white space before it
+                // staying, and is the table's.
+                if in_column_group(&dom, &open) {
+                    let lead = s.len() - s.trim_start_matches(is_html_space).len();
+                    if lead < s.len() {
+                        if lead > 0 {
+                            let space = dom.text_node(s[..lead].to_string());
+                            let top = *open.last().unwrap();
+                            dom.add(top, space);
+                        }
+                        open.pop();
+                        s = s[lead..].to_string();
+                    }
+                }
+                let t = dom.text_node(s);
                 let top = *open.last().unwrap();
                 dom.add(top, t);
             }
@@ -280,6 +295,10 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
         }
         if let Some(rest) = tag.strip_prefix('/') {
             let name = rest.trim().lower_invariant();
+            // A column group ends at any end tag but a </col> (ignored) or a </template>; its own closes it below.
+            if !matches!(name.as_str(), "colgroup" | "col" | "template") && in_column_group(&dom, &open) {
+                open.pop();
+            }
             // What follows </body> or </html> still belongs to the body (HTML's "after body" insertion modes).
             if name == "body" || name == "html" {
                 continue;
@@ -299,6 +318,11 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
             tag = &tag[..tag.len() - 1];
         }
         let (element, name) = parse_tag(tag, false);
+        // A column group ends at any start tag but a <col> or a <template> (and an <html>, which only adds its
+        // attributes): the tag is then read as in the table, a row getting its implied <tbody> there.
+        if !matches!(name.as_str(), "col" | "template" | "html") && in_column_group(&dom, &open) {
+            open.pop();
+        }
         // A second <html> or <body> start tag adds its attributes to the one already there (those it does not have), a
         // second <head> is ignored: no element of its own (HTML's "in body" rules).
         if matches!(name.as_str(), "html" | "body" | "head") {
@@ -370,7 +394,23 @@ pub fn parse_with(html: &str, xml: bool, scripting: bool) -> Dom {
     dom
 }
 
-/// A table's parts as HTML's parser places them (see the C# `TableParts`).
+/// HTML's "in column group" insertion mode: the current node is a table's `<colgroup>`, written or implied around a
+/// `<col>`. Only `<col>`s, `<template>`s, white space and comments stay in it: any other start tag, end tag or text ends
+/// it first and is then read as in the table (https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-incolgroup;
+/// as Blink: third_party/blink/renderer/core/html/parser/html_tree_builder.cc, kInColumnGroupMode in ProcessStartTag,
+/// ProcessEndTag and ProcessCharacterBuffer, and ProcessColgroupEndTagForInColumnGroup, @158.0.8127.100). The C#
+/// HtmlReader's InColumnGroup.
+fn in_column_group(dom: &Dom, open: &[ElementId]) -> bool {
+    dom[*open.last().unwrap()].tag == "colgroup" && open.iter().any(|&e| dom[e].tag == "table")
+}
+
+/// HTML's white space (tab, line feed, form feed, carriage return, space): what stays in a column group.
+fn is_html_space(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\x0c' | '\r' | ' ')
+}
+
+/// A table's parts as HTML's parser places them (see the C# `TableParts`). An open column group has ended before a row,
+/// a cell or a group comes here (`in_column_group`).
 fn table_parts(dom: &mut Dom, open: &mut Vec<ElementId>, name: &str) {
     if !open.iter().rev().any(|&e| dom[e].tag == "table") {
         return;
