@@ -350,6 +350,11 @@ impl Host for EngineHost<'_> {
     fn image(&mut self, key: &str, rounded: Option<(f32, f32, f32)>, shown: (f32, f32)) -> Option<ImageTexture> {
         let mut images = std::mem::replace(&mut self.images, ImageStore::new(HashMap::new()));
         let result = images.image(key, rounded, shown, &mut |_, w, h, rgba| self.upload(w, h, rgba));
+        // The textures of raster images no longer drawn (another size of the image took their place).
+        for texture in images.take_dropped() {
+            // SAFETY: a texture this host uploaded, drawn from no more (last drawn at an earlier frame).
+            unsafe { (self.e.texture_delete)(texture, self.window) };
+        }
         self.images = images;
         result
     }

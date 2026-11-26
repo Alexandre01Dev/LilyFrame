@@ -3,7 +3,8 @@
 //! until it has settled exactly as `--capture` does, then compares the picture with Edge's and the C# host's on the
 //! spot: no process started per shot (3 s of start-up each), no PNG written and read again.
 //!
-//! The plan: one shot a line, tab-separated: name, shot number, bundle, scroll, Edge's picture, the C# host's picture
+//! The plan: one shot a line, tab-separated: name, shot number, bundle (or a site's folder: its index.html compiled in
+//! the process, as `--site` shows it), scroll, Edge's picture, the C# host's picture
 //! (PNG or BMP; `-` for none), where to keep FrogLight's picture (`-`: not kept), and optionally the page's site folder (its iframes' pages,
 //! as `--site`; never the folder the bundle names). Each shot prints a line:
 //! `RESULT name shot fl_vs_edge cs_vs_edge fl_vs_cs ms frames` (the share of pixels within 8 on every channel, in %), or
@@ -186,15 +187,21 @@ fn capture(
 ) -> Result<(diff::Picture, u64), String> {
     let started = Instant::now();
     // `site:<folder>|<page>` in place of a bundle: the page compiled in the process by the Rust compiler, as `--site`
-    // compiles it (the WPT bench's reftests: no C# writer, no bundle file).
+    // compiles it (the WPT bench's reftests: no C# writer, no bundle file); a site's folder alone: its index.html, its
+    // images read from the folder.
     let mut opened = match shot.bundle.strip_prefix("site:").and_then(|s| s.split_once('|')) {
         Some((folder, page)) => {
             let (w, h) = args.size.unwrap_or((1000, 1000));
             lilyframe_host::open_site(folder, page, w as f64, h as f64, Some(options.clone()))?
         }
+        None if std::path::Path::new(&shot.bundle).is_dir() => {
+            let (w, h) = args.size.unwrap_or((1000, 1000));
+            lilyframe_host::open_site(&shot.bundle, "index.html", f64::from(w), f64::from(h), Some(options.clone()))?
+        }
         None => lilyframe_host::open(std::path::Path::new(&shot.bundle), Some(options.clone()))?,
     };
     host.images = ImageStore::new(std::mem::take(&mut opened.images));
+    host.images.set_site(opened.site.clone());
     host.images.displayed = args.images_displayed;
     let mut view = opened.view;
     if let Some(bar) = args.scrollbar.clone() {
@@ -216,12 +223,13 @@ fn capture(
         list.clear();
         view.take_css_events();
         view.take_form_inputs();
+        host.images.begin_frame();
         view.frame(host, list, bounds, s).map_err(|err| format!("the core refused the page: {}", err.0))?;
         unsafe { (e.engine_bind_render_target)(fbo, fb_w, fb_h) };
         renderer.draw(e, list, fb_w, fb_h, s * view.pinch_scale().0, 0xFFFFFFFF);
         let frames = view.frames;
         let idle = !view.frame_timers_due_within(soon) || started.elapsed().as_secs() >= 10;
-        if frames >= args.frames && (!view.settling() || frames >= args.frames + 600) && !view.media_loading() && idle {
+        if frames >= args.frames && (!view.settling() || frames >= args.frames + 600) && !crate::media_waits(&view, started) && idle {
             let ok = unsafe { (e.engine_debug_capture_framebuffer)(c(scratch).as_ptr(), fb_w, fb_h) } == 0;
             unsafe { (e.render_swap_buffers)(window) };
             if !ok {

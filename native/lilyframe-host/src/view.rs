@@ -420,6 +420,8 @@ pub struct View {
     shown_rasters: HashMap<(usize, String), String>,
     twin_rasters: HashMap<(usize, String), String>,
     rasters_pending: bool,
+    /// A raster image drawn by the last frame is still being decoded by a worker (`media_loading`).
+    images_decoding: bool,
     /// An iframe's page: its parent's clock of this frame (an iframe's animations follow it, a capture's virtual one).
     pub(crate) motion_clock: Option<f64>,
     /// The page this one replaced (compiled again), until its elements are matched with this page's (`adopt`).
@@ -772,6 +774,7 @@ impl View {
             shown_rasters: HashMap::new(),
             twin_rasters: HashMap::new(),
             rasters_pending: false,
+            images_decoding: false,
             previous: None,
             adoption: None,
         }
@@ -1918,8 +1921,9 @@ impl View {
 
     /// Whether a video's first picture is still coming (for at most five seconds since it was opened): a capture waits
     /// for it in time, however many frames that takes (a frame count runs out sooner on a fast or a loaded machine).
+    /// A raster image a worker is decoding too (each within `decode::MAX_TIME`, the page within its budgets).
     pub fn media_loading(&self) -> bool {
-        self.videos.values().any(crate::video::Video::loading)
+        self.videos.values().any(crate::video::Video::loading) || self.images_decoding
     }
 
     /// When the next frame is wanted at the latest (a caret's next blink).
@@ -1970,6 +1974,7 @@ impl View {
         // Magnified by a pinch: the part shown kept within a window that may have been resized since.
         self.pinch.fit(self.window_size());
         self.rasters_pending = false;
+        self.images_decoding = false;
         self.wake = None;
         // A page compiled in the process follows the window's size (its media queries and viewport units restyled before
         // it is laid out, as LilyFrameView does); a bundle's, the width ranges it was compiled for.
@@ -2989,6 +2994,10 @@ impl View {
                 // Not made yet (a large gradient on a worker): its other size meanwhile, else nothing this frame.
                 self.rasters_pending = true;
                 texture = self.twin_rasters.get(&(n, tracked.clone())).cloned().and_then(|other| host.image(&other, None, shown));
+            } else if texture.is_none() && host.image_pending(&key) {
+                // A raster image a worker is decoding: nothing this frame, drawn at a later one.
+                self.rasters_pending = true;
+                self.images_decoding = true;
             } else if sized && texture.is_some() {
                 self.show_raster(host, n, &tracked, &key);
             }

@@ -1,6 +1,7 @@
 // The fidelity bench's fast mode: FrogLight against Edge 158 and the C# host, page by page, in well under a minute.
 // node fast.mjs <config.json> [--before results.json] [--out results.json] [--only page,page] [--keep] [--keep-pages page,page]
 //                              [--overlay folder [n]]
+//   [--site-mode]
 //
 // What makes the slow way slow is starting processes: a .NET LilyFrameDesktop per page to write its bundle (2-10 s) and
 // a FrogLight per shot (3 s before its first frame). Here:
@@ -15,6 +16,8 @@
 //   "suites": [ { "name": "corpus", "sites": <folder of sites>, "edge": <folder of site-<page>/edgegpu-<i>.png and
 //   edgegpu.json>, "cs": <folder of site-<page>/native-<i>.png> }, … ] }
 // Prints the pages where FrogLight is more than 0.1 point under the C# host and, with --before, every page that moved.
+// --site-mode: FrogLight opens each page's site folder (compiled in the process, as --site and lily-pages show it)
+// instead of its bundle; compare with a bundle run's --out to find the pages where the two ways differ.
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -153,7 +156,7 @@ for (const p of pages) {
     const keep = argv.includes('--keep') || keepPages?.includes(p.name) ? path.join(p.cs, `flfast-${i}.bmp`) : '-';
     const key = `${p.suite}/${p.name}`;
     const cost = times[`${key}#${i}`] ?? 300 + size / 2000;
-    shots.push({ key, index: i, line: [key, i, p.bundle, y, pic(p.edge, 'edgegpu'), pic(p.cs, 'native'), keep, p.site].join('\t'), cost });
+    shots.push({ key, index: i, line: [key, i, argv.includes('--site-mode') ? p.site : p.bundle, y, pic(p.edge, 'edgegpu'), pic(p.cs, 'native'), keep, p.site].join('\t'), cost });
   });
 }
 shots.sort((a, b) => b.cost - a.cost);
