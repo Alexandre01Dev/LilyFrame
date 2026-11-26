@@ -1633,6 +1633,9 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
             };
             unsafe {
                 let shape = if keyword == 0 { std::ptr::null_mut() } else { (e.frog_cursor_css)(keyword) };
+                if std::env::var_os("FROG_TRACE_POINTER").is_some() {
+                    eprintln!("cursor: {cursor_shown:?} -> engine keyword {keyword}, shape {}", if shape.is_null() { "none (the engine has no cursor for it)" } else { "set" });
+                }
                 (e.frog_cursor_set)(window, shape);
             }
         }

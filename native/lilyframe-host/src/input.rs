@@ -613,7 +613,26 @@ impl View {
     }
 
     fn cursor_for(&self, over: Option<usize>, p: (f32, f32)) -> CursorShape {
-        let Some(n) = over else { return CursorShape::Default };
+        static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *TRACE.get_or_init(|| std::env::var_os("FROG_TRACE_CURSOR").is_some()) {
+            let keyword = over.map(|n| self.page.nodes[n].cursor.keyword);
+            eprintln!(
+                "cursor_for: over {over:?} keyword {keyword:?} field {} selection {} over_text {} click {:?}",
+                self.field_node_of(over).is_some(),
+                self.options.selection.enabled,
+                self.over_text(p.0, p.1),
+                over.map(|n| self.page.nodes[n].click),
+            );
+        }
+        // Text with no node under the pointer (the host knows the boxes it tracks, not every leaf a scripted page
+        // makes: VS Code's code lines are such text) still asks for the I-beam, as it does under a node.
+        let Some(n) = over else {
+            return if self.options.selection.enabled && self.over_text(p.0, p.1) {
+                CursorShape::Keyword(CURSOR_TEXT)
+            } else {
+                CursorShape::Default
+            };
+        };
         let keyword = self.page.nodes[n].cursor.keyword;
         if keyword == 0 {
             if self.field_node_of(Some(n)).is_some()
