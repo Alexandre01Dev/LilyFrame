@@ -3192,6 +3192,42 @@ fn an_empty_row_group_is_where_the_next_would_start() {
     assert_eq!(at(after), (2.0, 20.0, 16.0, 0.0));
 }
 
+/// A float fits a collapsing table at the table's own width without its padding (Edge 158, WPT CSS2
+/// `collapsing-border-model-013`).
+#[test]
+fn a_float_fits_a_collapsing_table_without_its_padding() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let mut block = Style::default();
+    block.layout.display = Display::Block;
+    block.layout.float = crate::flex::Float::Left;
+    let block = tables.add(0, block);
+    let table = tables.table(block, 0.0);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+        style.layout.table.collapse = true;
+        style.layout.padding = padding(Length::Points(10.0));
+        style.layout.width = Length::Points(100.0);
+    }
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(block).2, 100.0);
+    assert_eq!(at(table).2, 100.0);
+}
+
+/// A table without columns has no spacing before its row groups (Edge 158, WPT css-tables
+/// `toggle-row-display-property-001`: a row group of hidden rows is at the table's corner).
+#[test]
+fn a_row_group_of_a_table_without_columns_has_no_spacing_before_it() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 2.0);
+    let body = tables.part(table, Display::TableRowGroup);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(table), (0.0, 0.0, 0.0, 0.0));
+    assert_eq!(at(body), (0.0, 0.0, 0.0, 0.0));
+}
+
 /// A box's x, y, width and height.
 type Rect4 = (f64, f64, f64, f64);
 

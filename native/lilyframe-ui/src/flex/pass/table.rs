@@ -1623,6 +1623,25 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         Ok((grid.min + extra).max(grid.captions))
     }
 
+    /// A collapsing table's own width as a border box: its `width` with its collapsed border and no padding (CSS 2.1
+    /// §17.6.2), where `size` is that width with its style's border and padding (Edge 158, WPT CSS2
+    /// `collapsing-border-model-013`: a float fits a table `width: 100px; padding: 100px` at 100).
+    pub(super) fn collapsing_table_width(
+        &mut self,
+        node: u32,
+        depth: usize,
+        size: f64,
+        basis: Option<f64>,
+    ) -> Result<f64, PassError> {
+        let grid = self.table_grid(node, depth)?;
+        self.end_grid(grid);
+        let style = self.style(node);
+        Ok(match grid.collapsed {
+            Some(border) => dimension(style.width, basis, border.horizontal(), &style).unwrap_or(size),
+            None => size,
+        })
+    }
+
     /// Whether a box is a flex or a grid item: its parent is a flex or a grid container.
     fn flex_or_grid_item(&self, node: u32) -> bool {
         self.source

@@ -2991,6 +2991,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             extra,
             &style,
         );
+        // A collapsing table's own width makes a border box with its collapsed border and no padding (`table.rs`).
+        let specified = match specified {
+            Some(size) if row && style.display == Display::Table && style.table.collapse => {
+                Some(self.collapsing_table_width(node, depth, size, reference)?)
+            }
+            other => other,
+        };
         // A definite size, or the size its ratio gives, is the contribution: the content's would be thrown away.
         let transferred = match (specified, style.aspect_ratio) {
             (None, Some(ratio)) => {
