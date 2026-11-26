@@ -327,7 +327,7 @@ fn visual_word(text: &str) -> String {
 
 /// A character that belongs to the cluster of the one before it: a combining mark (Latin, Hebrew, Arabic, Syriac,
 /// diacritics for symbols), a joiner, a variation selector.
-fn holds_to_previous(c: char) -> bool {
+pub(crate) fn holds_to_previous(c: char) -> bool {
     matches!(c as u32,
         0x0300..=0x036F
             | 0x0483..=0x0489
@@ -357,7 +357,7 @@ fn holds_to_previous(c: char) -> bool {
 }
 
 /// The mirror of a bidi-mirrored character (BidiMirroring.txt's common pairs), the character itself otherwise.
-fn mirrored(c: char) -> char {
+pub(crate) fn mirrored(c: char) -> char {
     match c {
         '(' => ')',
         ')' => '(',
@@ -430,7 +430,7 @@ struct BidiSink<'a> {
 /// each of the class of its first strong character. A unit costs about 150 bytes while the line is reordered, twice an
 /// image (layout and painting): a word of ten million characters took 1.8 GB so. A line of text a person reads holds
 /// a few hundred characters.
-const CHARACTER_UNITS: usize = 16_384;
+pub(crate) const CHARACTER_UNITS: usize = 16_384;
 
 /// What is left of a word `total` wide for its last run once the runs before it took `used`: never less than nothing
 /// (the runs are measured alone, the word with its kerning: a pair kerned in across two runs can leave less than none).
@@ -465,7 +465,7 @@ fn refused() -> bool {
 }
 
 /// A vector with room for `count` items, or `None` when the memory is not there (the line is then given as laid out).
-fn with_room<T>(count: usize) -> Option<Vec<T>> {
+pub(crate) fn with_room<T>(count: usize) -> Option<Vec<T>> {
     let mut vector = Vec::new();
     vector.try_reserve_exact(count).ok()?;
     Some(vector)
