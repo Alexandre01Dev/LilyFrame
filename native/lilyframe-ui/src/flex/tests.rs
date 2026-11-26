@@ -3716,3 +3716,389 @@ fn stretched_lines_share_the_free_space_in_64ths() {
     let widths: Vec<f64> = ids.iter().map(|&id| bounds(&layout, id).width).collect();
     assert_eq!(widths, [333.328125, 333.34375, 333.328125]);
 }
+
+/// A replaced leaf of one natural size, as a compiler's measurer answers for an image or a canvas: an axis given
+/// exactly as asked, the other through its ratio.
+struct Picture(f64, f64);
+
+impl ContentMeasurer for Picture {
+    fn measure(&mut self, _node: NodeId, request: MeasureRequest) -> Size {
+        let Picture(width, height) = *self;
+        let exact = |axis: MeasureAxis| (axis.mode == MeasureMode::Exactly).then_some(axis.size);
+        match (exact(request.width), exact(request.height)) {
+            (Some(across), Some(down)) => Size { width: across, height: down },
+            (Some(across), None) => Size { width: across, height: across * height / width },
+            (None, Some(down)) => Size { width: down * width / height, height: down },
+            (None, None) => Size { width, height },
+        }
+    }
+}
+
+/// A flex container around one replaced leaf (`Picture`); the leaf's bounds.
+fn picture_in(root: Style, item: Style, natural: (f64, f64)) -> Rect {
+    let mut tree = FlexTree::new(root);
+    let picture = tree.add_measured(NodeId::ROOT, item).unwrap();
+    tree.set_replaced(picture).unwrap();
+    let mut measurer = Picture(natural.0, natural.1);
+    let layout = compute_layout(&tree, Constraints::default(), Some(&mut measurer)).unwrap();
+    bounds(&layout, picture)
+}
+
+/// The automatic minimum of a replaced item its container stretches is the size its ratio gives the stretched cross
+/// size, not its natural size (Edge 158, WPT css-flexbox `flex-aspect-ratio-img-row-013`: a 200 x 200 image in a row
+/// 0 wide and 100 high is 100 x 100, and with `min-height: 100px` in a row 50 high too;
+/// `relayout-intrinsic-block-size`: so is a canvas in a wide row; `flex-minimum-width-flex-items-013`: a 300 x 150
+/// image `width: 999px` in a row 50 high is 100 wide).
+#[test]
+fn a_stretched_replaced_item_has_its_ratio_s_size_as_its_content_minimum() {
+    let square = Style {
+        aspect_ratio: Some(1.0),
+        ..Style::default()
+    };
+    for (width, height, item) in [
+        (0.0, 100.0, square),
+        (984.0, 100.0, square),
+        (0.0, 50.0, Style { min_height: p(100.0), ..square }),
+    ] {
+        let laid = picture_in(container(width, height), item, (200.0, 200.0));
+        assert_eq!((laid.width, laid.height), (100.0, 100.0), "{width} x {height}");
+    }
+    let wide = Style {
+        width: p(999.0),
+        aspect_ratio: Some(2.0),
+        ..Style::default()
+    };
+    assert_eq!(picture_in(container(0.0, 50.0), wide, (300.0, 150.0)).width, 100.0);
+}
+
+/// In a column too, and for a `min-height` content keyword (Edge 158, WPT css-flexbox
+/// `flex-minimum-height-flex-items-023`: a 300 x 150 image `height: 100px; min-height: min-content` in a column 100
+/// wide and 0 high is 50 high, the stretched width through its ratio).
+#[test]
+fn a_stretched_replaced_item_s_keyword_minimum_is_its_ratio_s_size() {
+    let root = Style {
+        direction: FlexDirection::Column,
+        ..container(100.0, 0.0)
+    };
+    let item = Style {
+        height: p(100.0),
+        min_height: Length::MinContent,
+        aspect_ratio: Some(2.0),
+        ..Style::default()
+    };
+    let laid = picture_in(root, item, (300.0, 150.0));
+    assert_eq!((laid.width, laid.height), (100.0, 50.0));
+}
+
+/// `flex-basis: content` on a stretched replaced item is the width its ratio gives the stretched height (Edge 158,
+/// WPT css-flexbox `flexbox-flex-basis-content-001a`: a 20 x 150 canvas stretched to 46 is 6.125 wide).
+#[test]
+fn a_content_flex_basis_of_a_stretched_replaced_item_is_its_ratio_s_width() {
+    let item = Style {
+        basis: Length::MaxContent,
+        shrink: 0.0,
+        min_width: p(0.0),
+        aspect_ratio: Some(20.0 / 150.0),
+        ..Style::default()
+    };
+    let laid = picture_in(container(200.0, 46.0), item, (20.0, 150.0));
+    assert_eq!((laid.width, laid.height), (6.125, 46.0));
+}
+
+/// An item's automatic minimum is measured with the height its row stretches it to as its children's percentage
+/// basis (Edge 158, WPT css-flexbox `flex-item-percentage-height-img-001`: an item `flex-basis: 0` around a 400 x 400
+/// canvas `height: 100%`, in a row 200 high, is 200 wide; `percentage-max-height-002`: around a 200 x 200 image
+/// `max-height: 100%`, in a row 100 high, 100 wide).
+#[test]
+fn an_item_s_content_minimum_reads_its_stretched_height() {
+    for (basis, child, natural, expected) in [
+        (p(0.0), Style { height: Length::Percent(100.0), ..Style::default() }, 400.0, 200.0),
+        (Length::Auto, Style { max_height: Length::Percent(100.0), ..Style::default() }, 200.0, 100.0),
+    ] {
+        let mut tree = FlexTree::new(container(984.0, expected));
+        let item = tree
+            .add(NodeId::ROOT, Style { display: Display::Block, basis, ..Style::default() })
+            .unwrap();
+        let picture = tree
+            .add_measured(item, Style { aspect_ratio: Some(1.0), ..child })
+            .unwrap();
+        tree.set_replaced(picture).unwrap();
+        let mut measurer = Picture(natural, natural);
+        let layout = compute_layout(&tree, Constraints::default(), Some(&mut measurer)).unwrap();
+        assert_eq!(bounds(&layout, item).width, expected, "{natural}");
+        assert_eq!(bounds(&layout, picture).height, expected, "{natural}");
+    }
+}
+
+/// An absolute flex container whose insets give its height is as wide as its content at that height (Edge 158, WPT
+/// css-flexbox `flex-abspos-inset-cross-size-001`: `top: 0; bottom: 0` in a 200 high block, around a 1 x 1 image, is
+/// 200 x 200, as the image is).
+#[test]
+fn an_absolute_flex_container_s_inset_height_sizes_its_width() {
+    let mut tree = FlexTree::new(block(container(300.0, 200.0)));
+    let flex = tree
+        .add(
+            NodeId::ROOT,
+            Style {
+                position: Position::Absolute,
+                inset: EdgeLengths {
+                    top: p(0.0),
+                    bottom: p(0.0),
+                    ..EdgeLengths::AUTO
+                },
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    let picture = tree
+        .add_measured(flex, Style { aspect_ratio: Some(1.0), ..Style::default() })
+        .unwrap();
+    tree.set_replaced(picture).unwrap();
+    let mut measurer = Picture(1.0, 1.0);
+    let layout = compute_layout(&tree, Constraints::default(), Some(&mut measurer)).unwrap();
+    for node in [flex, picture] {
+        let laid = bounds(&layout, node);
+        assert_eq!((laid.width, laid.height), (200.0, 200.0));
+    }
+}
+
+/// A keyword minimum wins over a maximum on a flex item, in both axes (Edge 158, WPT css-flexbox
+/// `flex-item-min-width-min-content-max-width`: `min-width: min-content; max-width: 50px` around a 100 wide child
+/// is 100 wide; `flex-item-min-block-size-intrinsic-max-block-size`: `max-height: 10px` around 20 of content, with
+/// `min-height: min-content`, `max-content` or `fit-content`, is 20 high in a column).
+#[test]
+fn a_flex_item_s_keyword_minimum_wins_over_its_maximum() {
+    let mut tree = FlexTree::new(container(200.0, 100.0));
+    let item = tree
+        .add(
+            NodeId::ROOT,
+            block(Style {
+                min_width: Length::MinContent,
+                max_width: p(50.0),
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+    tree.add(item, block(Style { width: p(100.0), ..Style::default() })).unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(bounds(&layout, item).width, 100.0);
+
+    for min_height in [Length::MinContent, Length::MaxContent, Length::FitContent] {
+        let mut tree = FlexTree::new(Style {
+            direction: FlexDirection::Column,
+            width: p(100.0),
+            ..Style::default()
+        });
+        let item = tree
+            .add(
+                NodeId::ROOT,
+                block(Style {
+                    min_height,
+                    max_height: p(10.0),
+                    ..Style::default()
+                }),
+            )
+            .unwrap();
+        tree.add(item, block(Style { height: p(20.0), ..Style::default() })).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!(bounds(&layout, item).height, 20.0, "{min_height:?}");
+    }
+}
+
+/// A table: `style` around one cell that holds a block `width` x `height`; the table's id.
+fn table_item(tree: &mut FlexTree, style: Style, (width, height): (Length, Length)) -> NodeId {
+    let table = tree
+        .add(NodeId::ROOT, Style { display: Display::Table, ..style })
+        .unwrap();
+    let cell = tree
+        .add(table, Style { display: Display::TableCell, ..Style::default() })
+        .unwrap();
+    tree.add(cell, block(Style { width, height, ..Style::default() })).unwrap();
+    table
+}
+
+/// A table item never shrinks below its min-content size, whatever its minimum (Edge 158, WPT css-flexbox
+/// `table-as-item-fixed-min-width-3`: in a row of 100, a table `min-width: 50px` around 100 of content stays 100
+/// wide and the item `flex-basis: 100px; min-width: 0` after it is 0 wide;
+/// `table-as-item-min-content-height-1.tentative` and `-2`: in a column 0 high, a table `min-height: 0` or
+/// `height: 0` around 50 of content stays 50 high, the item after it at 50).
+#[test]
+fn a_table_item_keeps_its_min_content_size() {
+    let mut tree = FlexTree::new(Style { width: p(100.0), ..Style::default() });
+    let table = table_item(
+        &mut tree,
+        Style { min_width: p(50.0), ..Style::default() },
+        (p(100.0), p(100.0)),
+    );
+    let next = tree
+        .add(
+            NodeId::ROOT,
+            Style { height: p(100.0), basis: p(100.0), min_width: p(0.0), ..Style::default() },
+        )
+        .unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(bounds(&layout, table).width, 100.0);
+    assert_eq!((bounds(&layout, next).x, bounds(&layout, next).width), (100.0, 0.0));
+
+    for own in [
+        Style { min_height: p(0.0), ..Style::default() },
+        Style { height: p(0.0), ..Style::default() },
+    ] {
+        let mut tree = FlexTree::new(Style {
+            direction: FlexDirection::Column,
+            ..container(100.0, 0.0)
+        });
+        let table = table_item(&mut tree, Style { width: p(100.0), ..own }, (Length::Auto, p(50.0)));
+        let next = tree
+            .add(NodeId::ROOT, Style { basis: p(50.0), grow: 0.0, shrink: 0.0, ..Style::default() })
+            .unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!(bounds(&layout, table).height, 50.0);
+        assert_eq!(bounds(&layout, next).y, 50.0);
+    }
+}
+
+/// A table's definite flex base size in a column is its grid box's, its captions on top of it (Edge 158, WPT
+/// css-flexbox `table-as-item-stretch-cross-size-3`: `height: 90px` with a 10 high caption is 100 high;
+/// `table-as-item-inflexible-in-column-2`: `flex: 0 0 50px` with a 30 high caption is 80 high, plus its borders).
+#[test]
+fn a_table_item_s_definite_base_size_in_a_column_adds_its_captions() {
+    for (own, caption, expected) in [
+        (Style { height: p(90.0), ..Style::default() }, 10.0, 100.0),
+        (Style { basis: p(50.0), grow: 0.0, shrink: 0.0, ..Style::default() }, 30.0, 80.0),
+    ] {
+        let mut tree = FlexTree::new(Style {
+            direction: FlexDirection::Column,
+            width: p(100.0),
+            ..Style::default()
+        });
+        let table = tree
+            .add(NodeId::ROOT, Style { display: Display::Table, ..own })
+            .unwrap();
+        tree.add(
+            table,
+            Style { display: Display::TableCaption, height: p(caption), ..Style::default() },
+        )
+        .unwrap();
+        tree.add(table, Style { display: Display::TableCell, ..Style::default() }).unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!(bounds(&layout, table).height, expected, "{caption}");
+    }
+}
+
+/// The content-based minimum of a column item that is not stretched is its fit-content layout's height (Edge 158,
+/// WPT css-flexbox `fit-content-item-001`: `align-self: start` around a block 100 x 50 and one with
+/// `padding-bottom: 50%`, in a column 984 wide, is 100 x 100).
+#[test]
+fn an_unstretched_column_item_s_content_minimum_is_its_fit_content_height() {
+    let mut tree = FlexTree::new(Style {
+        direction: FlexDirection::Column,
+        width: p(984.0),
+        ..Style::default()
+    });
+    let item = tree
+        .add(NodeId::ROOT, block(Style { align_self: Align::FlexStart, ..Style::default() }))
+        .unwrap();
+    tree.add(item, block(Style { width: p(100.0), height: p(50.0), ..Style::default() })).unwrap();
+    tree.add(
+        item,
+        block(Style {
+            padding: EdgeLengths { bottom: Length::Percent(50.0), ..EdgeLengths::ZERO },
+            ..Style::default()
+        }),
+    )
+    .unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    let laid = bounds(&layout, item);
+    assert_eq!((laid.width, laid.height), (100.0, 100.0));
+}
+
+/// The content-based minimum of a wrapping column is its items' heights together: with an indefinite height it is one
+/// line (Edge 158, WPT css-flexbox `flex-minimum-height-flex-items-029`: `flex: 1 0 0px; height: 500px` around two
+/// items 50 high, in a column of automatic height, is 100 high).
+#[test]
+fn a_wrapping_column_item_s_content_minimum_is_one_line() {
+    let mut tree = FlexTree::new(Style {
+        direction: FlexDirection::Column,
+        width: p(984.0),
+        ..Style::default()
+    });
+    let item = tree
+        .add(
+            NodeId::ROOT,
+            Style {
+                direction: FlexDirection::Column,
+                wrap: FlexWrap::Wrap,
+                grow: 1.0,
+                shrink: 0.0,
+                basis: p(0.0),
+                height: p(500.0),
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    for _ in 0..2 {
+        tree.add(item, Style { height: p(50.0), ..Style::default() }).unwrap();
+    }
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(bounds(&layout, item).height, 100.0);
+}
+
+/// A column item's base size from its ratio is not raised to its content's height (Edge 158, WPT css-flexbox
+/// `intrinsic-size/col-wrap-019`: `width: 10%` of 100, `aspect-ratio: 1 / 5`, `min-height: 0; flex: 0 0 auto`
+/// around 400 of content is 10 x 50).
+#[test]
+fn a_column_item_s_ratio_base_size_has_no_content_minimum() {
+    let mut tree = FlexTree::new(Style {
+        direction: FlexDirection::Column,
+        ..container(100.0, 100.0)
+    });
+    let item = tree
+        .add(
+            NodeId::ROOT,
+            block(Style {
+                width: Length::Percent(10.0),
+                aspect_ratio: Some(0.2),
+                min_height: p(0.0),
+                grow: 0.0,
+                shrink: 0.0,
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+    tree.add(item, block(Style { height: p(400.0), ..Style::default() })).unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    let laid = bounds(&layout, item);
+    assert_eq!((laid.width, laid.height), (10.0, 50.0));
+}
+
+/// A percentage gap along a row its content sizes counts 0 in that size and is then resolved against it (Edge 158,
+/// WPT css-flexbox `flexbox-column-row-gap-004`: a wrapping row around two items of 50 with `column-gap: 10%` is 100
+/// long, and its second item is on a second line).
+#[test]
+fn a_percentage_gap_of_a_content_sized_row_resolves_against_its_size() {
+    let mut tree = FlexTree::new(Style {
+        direction: FlexDirection::Column,
+        width: p(500.0),
+        ..Style::default()
+    });
+    let row = tree
+        .add(
+            NodeId::ROOT,
+            Style {
+                wrap: FlexWrap::Wrap,
+                align_self: Align::FlexStart,
+                column_gap: Length::Percent(10.0),
+                ..Style::default()
+            },
+        )
+        .unwrap();
+    let items: Vec<NodeId> = (0..2)
+        .map(|_| tree.add(row, leaf(50.0, 50.0, Style::default())).unwrap())
+        .collect();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    let laid = bounds(&layout, row);
+    assert_eq!((laid.width, laid.height), (100.0, 100.0));
+    let second = bounds(&layout, items[1]);
+    assert_eq!((second.x, second.y), (0.0, 50.0));
+}
