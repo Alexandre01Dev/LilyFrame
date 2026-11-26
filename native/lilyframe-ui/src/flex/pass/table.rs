@@ -110,6 +110,9 @@ pub(super) struct Column {
     /// Its column element (or group) gives it a width or a percentage above 0: not mergeable, as Blink names a column
     /// without (`TableTypes::CreateColumn`), which an automatic table drops past its last cell.
     definite: bool,
+    /// An automatic table's column that neither a width nor a cell of its own holds open (Blink's `is_mergeable`): it
+    /// is 0 wide and takes no spacing, and the cells that span it are in their other columns.
+    mergeable: bool,
 }
 
 impl Column {
@@ -126,15 +129,13 @@ impl Column {
         group: NONE,
         from_percent: false,
         definite: false,
+        mergeable: false,
     };
 
-    /// The width it takes when the table has room for everything: its fixed width, else its max-content width.
+    /// The width it takes when the table has room for everything: its max-content width (a fixed column's is its
+    /// width, at least its minimum and what the cells that span it gave it).
     fn widest(&self) -> f64 {
-        if self.fixed.is_nan() {
-            self.max
-        } else {
-            f64::max(self.fixed, self.min)
-        }
+        f64::max(self.max, self.min)
     }
 }
 
@@ -368,7 +369,6 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // Each cell's min- and max-content widths, as its content gives them and its own width raises them (CSS 2.1
         // §17.5.2.2); single-column cells size their columns first, then spanning ones spread what they need more
         // over their columns, the narrowest spans first.
-        let mut widest_span = 1u32;
         for cell in grid.cells..grid.cells + grid.cell_count {
             let node = self.ws.table_cells[cell].node;
             let cell_style = self.style(node);
@@ -393,35 +393,47 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 Length::Percent(percent) => (f64::NAN, percent),
                 _ => (f64::NAN, f64::NAN),
             };
-            // Its width within its `min-width` and `max-width`, its `min-width` a floor of what it contributes (Edge
-            // 158: an empty cell `min-width: 96px` makes a 96 wide column, `width: 288px; max-width: 96px` one too, in
-            // an automatic table layout as in a fixed one).
+            // As Blink's `TableTypes::CreateCellInlineConstraint` (`table_layout_algorithm_types.cc` @158.0.8127.100,
+            // BSD): its minimum is its content's and its `min-width`, never its width (Edge 158: a table `width: 50px`
+            // of one cell `width: 100px` around 20 px is 50 wide); its maximum is its width, else its content's; its
+            // `max-width` caps both (an empty cell `min-width: 96px` makes a 96 wide column, `width: 288px;
+            // max-width: 96px` one too, in an automatic table layout as in a fixed one).
             let limit = |length: Length| match length {
                 Length::Points(_) => dimension(length, None, extra, &cell_style),
                 _ => None,
             };
-            let (least, most) = (
-                limit(cell_style.min_width).unwrap_or(0.0),
-                limit(cell_style.max_width).unwrap_or(f64::INFINITY),
-            );
-            let fixed = if fixed.is_nan() { fixed } else { fixed.min(most).max(least) };
-            let (min, max) = (min.max(least), max.max(least));
-            let min = max_of(min, fixed);
-            let max = if fixed.is_nan() {
-                f64::max(max, min)
-            } else {
-                f64::max(fixed, min)
-            };
+            let least = limit(cell_style.min_width);
+            let most = limit(cell_style.max_width).map(|most| most.max(least.unwrap_or(most)));
+            let mut min = min.max(least.unwrap_or(0.0));
+            let mut widest = if fixed.is_nan() { max } else { fixed };
+            if let Some(most) = most {
+                widest = widest.min(most);
+                min = min.min(most);
+            }
+            let max = f64::max(min, widest);
+            let fixed = if fixed.is_nan() { fixed } else { max };
             let entry = &mut self.ws.table_cells[cell];
             (entry.min, entry.max, entry.fixed, entry.percent) = (min, max, fixed, percent);
-            widest_span = widest_span.max(entry.columns);
         }
+        // An automatic table's columns are mergeable until a width of their own, a cell of their own or a spanning
+        // cell's first column holds them open (Blink's `ApplyCellConstraintsToColumnConstraints` and
+        // `EnsureDistributableColumnExists`, `table_layout_utils.cc` @158.0.8127.100, BSD).
+        let automatic = !style.table.fixed;
+        if automatic {
+            for column in &mut self.ws.table_columns[grid.columns..grid.columns + grid.column_count] {
+                column.mergeable = !column.definite;
+            }
+        }
+        // The spanning cells' indices, at the end of the slots' scratch.
+        let spanning = self.ws.table_spans.len();
         for cell in grid.cells..grid.cells + grid.cell_count {
             let entry = self.ws.table_cells[cell];
+            let column = &mut self.ws.table_columns[grid.columns + entry.column as usize];
+            column.mergeable = false;
             if entry.columns != 1 {
+                push(&mut self.ws.table_spans, cell as u32)?;
                 continue;
             }
-            let column = &mut self.ws.table_columns[grid.columns + entry.column as usize];
             column.min = column.min.max(entry.min);
             column.max = column.max.max(entry.max);
             column.fixed = max_of(column.fixed, entry.fixed);
@@ -435,51 +447,71 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 column.max = f64::max(column.fixed, column.min);
             }
         }
-        for span in 2..=widest_span {
-            for cell in grid.cells..grid.cells + grid.cell_count {
-                let entry = self.ws.table_cells[cell];
-                if entry.columns != span {
-                    continue;
-                }
-                let first = grid.columns + entry.column as usize;
-                let range = first..first + span as usize;
-                let inside = spacing * f64::from(span - 1);
-                let (mut sum_min, mut sum_max) = (0.0, 0.0);
-                for column in range.clone() {
-                    sum_min += self.ws.table_columns[column].min;
-                    sum_max += self.ws.table_columns[column].max;
-                }
-                let spread = |columns: &mut [Column], extra: f64, minimum: bool, weight: f64| {
-                    let count = columns.len() as f64;
-                    for column in columns {
-                        let share = if weight > 0.0 {
-                            extra * column.max / weight
-                        } else {
-                            extra / count
-                        };
-                        if minimum {
-                            column.min += share;
-                            column.max = column.max.max(column.min);
-                        } else {
-                            column.max += share;
-                        }
+        // Spanning cells give their columns what they need more, the narrowest spans first, then by their first column
+        // (Blink sorts them so: `ApplyCellConstraintsToColumnConstraints`); sorted in place, the cell's index last so
+        // that equal cells keep their order.
+        {
+            let cells = &self.ws.table_cells;
+            self.ws.table_spans[spanning..].sort_unstable_by_key(|&cell| {
+                let entry = &cells[cell as usize];
+                (entry.columns, entry.column, cell)
+            });
+        }
+        for index in spanning..self.ws.table_spans.len() {
+            let entry = self.ws.table_cells[self.ws.table_spans[index] as usize];
+            let first = grid.columns + entry.column as usize;
+            let last = (first + entry.columns as usize).min(grid.columns + grid.column_count);
+            let columns = &mut self.ws.table_columns[first..last];
+            if automatic {
+                span_columns(columns, &entry, spacing);
+                continue;
+            }
+            // A fixed table's: what the cell needs more than its columns have, in proportion to their maximums.
+            let inside = spacing * f64::from(entry.columns - 1);
+            let (mut sum_min, mut sum_max) = (0.0, 0.0);
+            for column in columns.iter() {
+                sum_min += column.min;
+                sum_max += column.max;
+            }
+            let spread = |columns: &mut [Column], extra: f64, minimum: bool, weight: f64| {
+                let count = columns.len() as f64;
+                for column in columns {
+                    let share = if weight > 0.0 {
+                        extra * column.max / weight
+                    } else {
+                        extra / count
+                    };
+                    if minimum {
+                        column.min += share;
+                        column.max = column.max.max(column.min);
+                    } else {
+                        column.max += share;
                     }
-                };
-                let columns = &mut self.ws.table_columns[range];
-                if entry.min > sum_min + inside {
-                    spread(columns, entry.min - sum_min - inside, true, sum_max);
                 }
-                let sum_max: f64 = columns.iter().map(|column| column.max).sum();
-                if entry.max > sum_max + inside {
-                    spread(columns, entry.max - sum_max - inside, false, sum_max);
-                }
+            };
+            if entry.min > sum_min + inside {
+                spread(columns, entry.min - sum_min - inside, true, sum_max);
+            }
+            let sum_max: f64 = columns.iter().map(|column| column.max).sum();
+            if entry.max > sum_max + inside {
+                spread(columns, entry.max - sum_max - inside, false, sum_max);
             }
         }
-        let spacing_total = if grid.column_count > 0 {
-            spacing * (grid.column_count + 1) as f64
-        } else {
-            0.0
-        };
+        self.ws.table_spans.truncate(spanning);
+        let columns = &mut self.ws.table_columns[grid.columns..grid.columns + grid.column_count];
+        // An automatic table's percentages are at most 100% together: a column has what those before it leave (Blink's
+        // `ApplyCellConstraintsToColumnConstraints`; Edge 158: columns of 30%, 40% and 50% in 400 px beside a 10 px
+        // one are 117, 156 and 117 wide).
+        if automatic {
+            let mut total = 0.0f64;
+            for column in columns.iter_mut().filter(|column| !column.percent.is_nan()) {
+                if column.percent + total > 100.0 {
+                    column.percent = (100.0 - total).max(0.0);
+                }
+                total += column.percent;
+            }
+        }
+        let spacing_total = spacing_of(columns, spacing);
         let columns = &self.ws.table_columns[grid.columns..grid.columns + grid.column_count];
         grid.min = columns.iter().map(|column| column.min).sum::<f64>() + spacing_total;
         grid.max = columns.iter().map(Column::widest).sum::<f64>() + spacing_total;
@@ -1269,129 +1301,10 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         self.ws.table_columns.truncate(grid.columns);
     }
 
-    /// The columns' widths for `room` (their area less the spacing), in Chromium's stages: up to their minimums;
-    /// then percentage columns up to their percentage of the room; then fixed ones up to their widths; then auto ones
-    /// toward their maximums, in proportion to what they lack; past every maximum, the rest to the auto columns in
-    /// proportion to their maximums (else to the fixed ones, else the percentage ones, else evenly).
+    /// The columns' widths for `room` (their area less the spacing): `distribute`'s, a table's width being one its
+    /// fixed columns grow into.
     fn distribute_columns(&mut self, grid: Grid, room: f64) {
-        let columns = &mut self.ws.table_columns[grid.columns..grid.columns + grid.column_count];
-        if columns.is_empty() {
-            return;
-        }
-        let percent_target = |column: &Column| f64::max(column.min, column.percent / 100.0 * room);
-        let percent = |column: &Column| !column.percent.is_nan();
-        let fixed = |column: &Column| column.percent.is_nan() && !column.fixed.is_nan();
-        let auto = |column: &Column| column.percent.is_nan() && column.fixed.is_nan();
-        let min_sum: f64 = columns.iter().map(|column| column.min).sum();
-        let percent_sum: f64 = columns
-            .iter()
-            .map(|column| {
-                if percent(column) {
-                    percent_target(column)
-                } else {
-                    column.min
-                }
-            })
-            .sum();
-        let fixed_sum: f64 = columns
-            .iter()
-            .map(|column| {
-                if percent(column) {
-                    percent_target(column)
-                } else if fixed(column) {
-                    column.widest()
-                } else {
-                    column.min
-                }
-            })
-            .sum();
-        let max_sum: f64 = columns
-            .iter()
-            .map(|column| {
-                if percent(column) {
-                    percent_target(column)
-                } else {
-                    column.widest()
-                }
-            })
-            .sum();
-        // Between two guesses, the room past the lower one goes to the columns that grow from one to the other, in
-        // proportion to how much they grow, dealt in 64ths as Chromium deals it (Edge 158: WPT CSS2
-        // `tables/table-anonymous-objects-155`).
-        let grow = |columns: &mut [Column], low: f64, grows: &dyn Fn(&Column) -> Option<(f64, f64)>| {
-            let mut count = 0;
-            let mut weights = 0i64;
-            for column in columns.iter() {
-                if let Some((from, to)) = grows(column) {
-                    count += 1;
-                    weights = weights.saturating_add(units(to).saturating_sub(units(from)));
-                }
-            }
-            let mut dealer = Dealer::new(room - low, weights, count);
-            for column in columns.iter_mut() {
-                if let Some((from, to)) = grows(column) {
-                    column.width = from + dealer.share(units(to).saturating_sub(units(from)));
-                }
-            }
-        };
-        if room <= min_sum {
-            for column in columns.iter_mut() {
-                column.width = column.min;
-            }
-        } else if room <= percent_sum {
-            for column in columns.iter_mut() {
-                column.width = column.min;
-            }
-            grow(columns, min_sum, &|column| percent(column).then(|| (column.min, percent_target(column))));
-        } else if room <= fixed_sum {
-            for column in columns.iter_mut() {
-                column.width = if percent(column) {
-                    percent_target(column)
-                } else {
-                    column.min
-                };
-            }
-            grow(columns, percent_sum, &|column| fixed(column).then(|| (column.min, column.widest())));
-        } else if room <= max_sum {
-            for column in columns.iter_mut() {
-                column.width = if percent(column) {
-                    percent_target(column)
-                } else if fixed(column) {
-                    column.widest()
-                } else {
-                    column.min
-                };
-            }
-            grow(columns, fixed_sum, &|column| auto(column).then(|| (column.min, column.max)));
-        } else {
-            let excess = room - max_sum;
-            for column in columns.iter_mut() {
-                column.width = if percent(column) {
-                    percent_target(column)
-                } else {
-                    column.widest()
-                };
-            }
-            // The excess goes to the auto columns, else the fixed ones, else the percentage ones, else to all:
-            // in proportion to their widths, evenly when they have none, dealt in 64ths as Chromium deals it.
-            let kinds: [&dyn Fn(&Column) -> bool; 4] = [&auto, &fixed, &percent, &|_| true];
-            for kind in kinds {
-                let count = columns.iter().filter(|column| kind(column)).count();
-                if count == 0 {
-                    continue;
-                }
-                let weights: i64 = columns
-                    .iter()
-                    .filter(|column| kind(column))
-                    .map(|column| units(column.width))
-                    .fold(0i64, i64::saturating_add);
-                let mut dealer = Dealer::new(excess, weights, count);
-                for column in columns.iter_mut().filter(|column| kind(column)) {
-                    column.width += dealer.share(units(column.width));
-                }
-                break;
-            }
-        }
+        distribute(&mut self.ws.table_columns[grid.columns..grid.columns + grid.column_count], room, true);
     }
 
     /// The fixed table layout's columns for `room` (CSS 2.1 §17.5.2.1): a column's own width (a length, or a
@@ -1659,11 +1572,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         };
         let mut inner_width = (used_width - extra_width - gutter_width).max(0.0);
         let column_count = grid.column_count;
-        let spacing_total = if column_count > 0 {
-            spacing_x * (column_count + 1) as f64
-        } else {
-            0.0
-        };
+        let spacing_total =
+            spacing_of(&self.ws.table_columns[grid.columns..grid.columns + column_count], spacing_x);
         if fixed_layout {
             let total = self.fixed_columns(grid, (inner_width - spacing_total).max(0.0));
             if total + spacing_total > inner_width {
@@ -1674,13 +1584,27 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             self.distribute_columns(grid, (inner_width - spacing_total).max(0.0));
         }
         let content_left = border.left + padding.left;
+        // Each column after the spacing that follows the one before it; a mergeable column, 0 wide, is where the one
+        // before it ends and takes no spacing (Blink's `ComputeLocationsFromColumns`, `table_layout_algorithm.cc`
+        // @158.0.8127.100, BSD).
         let mut x = content_left + spacing_x;
+        let mut open = false;
         for column in grid.columns..grid.columns + column_count {
-            self.ws.table_columns[column].x = x;
-            x += self.ws.table_columns[column].width + spacing_x;
+            let column = &mut self.ws.table_columns[column];
+            if column.mergeable {
+                column.width = 0.0;
+                column.x = x;
+                continue;
+            }
+            if open {
+                x += spacing_x;
+            }
+            open = true;
+            column.x = x;
+            x += column.width;
         }
         let grid_width = if column_count > 0 {
-            x - content_left
+            x + spacing_x - content_left
         } else {
             0.0
         };
@@ -2039,11 +1963,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     fn span_width(&self, grid: Grid, cell: Cell, spacing: f64) -> f64 {
         let first = grid.columns + cell.column as usize;
         let last = (first + cell.columns as usize).min(grid.columns + grid.column_count);
-        let widths: f64 = self.ws.table_columns[first..last]
-            .iter()
-            .map(|column| column.width)
-            .sum();
-        widths + spacing * (last.saturating_sub(first + 1)) as f64
+        let columns = &self.ws.table_columns[first.min(last)..last];
+        let widths: f64 = columns.iter().map(|column| column.width).sum();
+        // No spacing around a mergeable column.
+        let open = columns.iter().filter(|column| !column.mergeable).count();
+        widths + spacing * open.saturating_sub(1) as f64
     }
 
     /// Give `rows` `extra` more height, in proportion to their heights (evenly when they have none), dealt in 64ths as
@@ -2387,6 +2311,188 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         self.ws.results.truncate(base);
         self.ws.children.truncate(child_base);
         self.place(record, left, top, Edges::default(), None, None)
+    }
+}
+
+/// The spacing a table's columns take from its width: one before each column that is not mergeable and one after the
+/// last (Blink's `ComputeUndistributableTableSpace`, `table_layout_algorithm.cc` @158.0.8127.100, BSD; Edge 158: a
+/// table of one cell spanning three columns, spacing 10 px around 100 px, is 120 wide); none without columns.
+fn spacing_of(columns: &[Column], spacing: f64) -> f64 {
+    if columns.is_empty() {
+        return 0.0;
+    }
+    let open = columns.iter().filter(|column| !column.mergeable).count();
+    spacing * (open.max(1) + 1) as f64
+}
+
+/// `target` over `columns`, into their `width`s, as Blink's `DistributeInlineSizeToComputedInlineSizeAuto`
+/// (`table_layout_utils.cc` @158.0.8127.100, BSD; CSS Tables 3 §3.9.3) deals it: four guesses (every column at its
+/// minimum; percentage columns at their percentage of the target; fixed columns at their widths too; auto columns at
+/// their maximums too), the target between two of them going to the columns that grow from one to the next, in
+/// proportion to how much they grow; past every maximum, the rest goes to the auto columns in proportion to their
+/// maximums, else to the fixed ones (when the target is `constrained`: a table's width, a spanning cell's minimum or
+/// its own width), else to the percentage ones in proportion to their percentages. Mergeable columns get nothing.
+/// Shares are dealt in 64ths as Chromium deals them, the last column of a kind taking what is left (Edge 158: WPT
+/// CSS2 `tables/table-anonymous-objects-155`). One pass over the columns for each step.
+fn distribute(columns: &mut [Column], target: f64, constrained: bool) {
+    let percent = |column: &Column| !column.mergeable && !column.percent.is_nan();
+    let fixed = |column: &Column| !column.mergeable && column.percent.is_nan() && !column.fixed.is_nan();
+    let auto = |column: &Column| !column.mergeable && column.percent.is_nan() && column.fixed.is_nan();
+    let percent_target = |column: &Column, target: f64| {
+        f64::max(column.min, crate::flex::style::layout_unit(column.percent * target / 100.0))
+    };
+    let (mut min_sum, mut percent_sum, mut fixed_sum, mut max_sum) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    let (mut percents, mut fixeds, mut autos) = (0usize, 0usize, 0usize);
+    for column in columns.iter().filter(|column| !column.mergeable) {
+        let widest = column.widest();
+        min_sum += column.min;
+        if percent(column) {
+            let size = percent_target(column, target);
+            percents += 1;
+            percent_sum += size;
+            fixed_sum += size;
+            max_sum += size;
+        } else if fixed(column) {
+            fixeds += 1;
+            percent_sum += column.min;
+            fixed_sum += widest;
+            max_sum += widest;
+        } else {
+            autos += 1;
+            percent_sum += column.min;
+            fixed_sum += column.min;
+            max_sum += widest;
+        }
+    }
+    // Never under the minimums.
+    let target = target.max(min_sum);
+    // Each column's width at a guess: 0 the minimums, 1 with the percentages, 2 with the fixed widths, 3 the maximums.
+    let at = |column: &Column, guess: u8| {
+        if column.mergeable {
+            0.0
+        } else if percent(column) {
+            if guess >= 1 { percent_target(column, target) } else { column.min }
+        } else if fixed(column) {
+            if guess >= 2 { column.widest() } else { column.min }
+        } else if guess >= 3 {
+            column.widest()
+        } else {
+            column.min
+        }
+    };
+    // From the guess `low` (its sum `low_sum`) toward the next: the columns `grows` picks share what is left.
+    let grow = |columns: &mut [Column], low: u8, low_sum: f64, grows: &dyn Fn(&Column) -> bool| {
+        let mut count = 0;
+        let mut weights = 0i64;
+        for column in columns.iter().filter(|column| grows(column)) {
+            count += 1;
+            weights = weights.saturating_add(units(at(column, low + 1)).saturating_sub(units(at(column, low))));
+        }
+        let mut dealer = Dealer::new(target - low_sum, weights, count);
+        for column in columns.iter_mut() {
+            column.width = at(column, low);
+            if grows(column) {
+                let weight = units(at(column, low + 1)).saturating_sub(units(column.width));
+                column.width += dealer.share(weight);
+            }
+        }
+    };
+    if target <= min_sum {
+        for column in columns.iter_mut() {
+            column.width = at(column, 0);
+        }
+    } else if target <= percent_sum {
+        grow(columns, 0, min_sum, &percent);
+    } else if target <= fixed_sum {
+        grow(columns, 1, percent_sum, &fixed);
+    } else if target <= max_sum {
+        grow(columns, 2, fixed_sum, &auto);
+    } else {
+        let excess = target - max_sum;
+        let kind: Option<&dyn Fn(&Column) -> bool> = if autos > 0 {
+            Some(&auto)
+        } else if fixeds > 0 && constrained {
+            Some(&fixed)
+        } else {
+            None
+        };
+        if let Some(kind) = kind {
+            let weights: i64 = columns
+                .iter()
+                .filter(|column| kind(column))
+                .map(|column| units(column.widest()))
+                .fold(0i64, i64::saturating_add);
+            let count = if autos > 0 { autos } else { fixeds };
+            let mut dealer = Dealer::new(excess, weights, count);
+            for column in columns.iter_mut() {
+                column.width = at(column, 3);
+                if kind(column) {
+                    column.width += dealer.share(units(column.width));
+                }
+            }
+        } else {
+            // Percentage columns alone grow, by their percentages; the others get nothing here (a spanning cell's
+            // maximum does not widen fixed columns unless it has a width).
+            let total: f64 = columns.iter().filter(|column| percent(column)).map(|column| column.percent).sum();
+            let mut left = excess;
+            let mut given = 0usize;
+            for column in columns.iter_mut() {
+                if !percent(column) {
+                    column.width = 0.0;
+                    continue;
+                }
+                given += 1;
+                let share = if given == percents {
+                    left
+                } else if total > 0.0 {
+                    crate::flex::style::layout_unit(excess * column.percent / total)
+                } else {
+                    crate::flex::style::layout_unit(excess / percents as f64)
+                };
+                left -= share;
+                column.width = at(column, 3) + share;
+            }
+        }
+    }
+}
+
+/// A spanning cell's part in its columns' widths, as Blink's `DistributeColspanCellToColumnsAuto`
+/// (`table_layout_utils.cc` @158.0.8127.100, BSD): the percentage it has more than its columns goes to those without
+/// one, in proportion to their maximums (evenly when they have none); then its minimum and its maximum, less the
+/// spacing between its columns, are each dealt over them as a table's width is (`distribute`), and a column keeps
+/// the larger of what it had and what it is dealt. Edge 158: over a 30 px column, one around 20 px and one of 20%, a
+/// cell around 300 px makes them 30, 210 and 60 wide.
+fn span_columns(columns: &mut [Column], cell: &Cell, spacing: f64) {
+    let open = columns.iter().filter(|column| !column.mergeable).count();
+    let inside = spacing * open.saturating_sub(1) as f64;
+    if !cell.percent.is_nan() {
+        let (mut have, mut others, mut others_max) = (0.0f64, 0usize, 0.0f64);
+        for column in columns.iter().filter(|column| !column.mergeable) {
+            if column.percent.is_nan() {
+                others += 1;
+                others_max += column.max;
+            } else {
+                have += column.percent;
+            }
+        }
+        let surplus = cell.percent - have;
+        if surplus > 0.0 && others > 0 {
+            for column in columns.iter_mut().filter(|column| !column.mergeable && column.percent.is_nan()) {
+                column.percent = if others_max > 0.0 {
+                    surplus * column.max / others_max
+                } else {
+                    surplus / others as f64
+                };
+            }
+        }
+    }
+    distribute(columns, (cell.min - inside).max(0.0), true);
+    for column in columns.iter_mut() {
+        column.min = column.min.max(column.width);
+    }
+    distribute(columns, (cell.max - inside).max(0.0), !cell.fixed.is_nan());
+    for column in columns.iter_mut() {
+        column.max = column.max.max(column.min).max(column.width);
     }
 }
 
