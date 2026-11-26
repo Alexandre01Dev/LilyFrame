@@ -532,7 +532,7 @@ pub fn serve(world: &World, js: *mut Lfjs) {
         // console included: once terminate() returns, nothing of it reaches the host (Blink runs nothing of a worker
         // whose shutdown is asked, WorkerThread::PrepareForShutdownOnWorkerThread). Its lines asked before arrived
         // after it under V8 (the microtask-realms-suite's F2 test, one run in three).
-        let answer = if r.from.as_ref().is_some_and(|l| l.stopped()) { (0, String::new()) } else { serve_one(world, js, &r.op, &r.arg) };
+        let answer = if r.from.as_ref().is_some_and(|l| l.stopped()) { (0, None) } else { serve_one(world, js, &r.op, &r.arg) };
         if let Some(reply) = r.reply {
             *reply.answer.lock().unwrap_or_else(|e| e.into_inner()) = Some(answer);
             reply.ready.notify_all();
