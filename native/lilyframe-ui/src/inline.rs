@@ -143,6 +143,11 @@ pub(crate) trait Source {
     fn vertical_align(&self, _node: u32) -> VerticalAlign {
         VerticalAlign::Baseline
     }
+    /// A text run's line box in its font: its height and where its baseline is. A vertical line's baseline is the
+    /// central one (`flex/pass/inline_run.rs`, `LineMode`).
+    fn text_metrics(&self, font: &Font, style: &TextStyle) -> LineMetrics {
+        text::line_metrics(font, style)
+    }
 }
 
 /// A font as an inline box's children align to it: its size and its content area (ascent above the baseline,
@@ -1564,7 +1569,7 @@ impl<'s, S: Source> Cursor<'s, S> {
                     let keeps = white_space.keeps_spaces();
                     // A text run with nothing but collapsible white space is one collapsible space.
                     let blank = !keeps && words.clone().next().is_none() && !text.is_empty();
-                    let metrics = text::line_metrics(font, style);
+                    let metrics = self.source.text_metrics(font, style);
                     let place = align(
                         self.context,
                         node,

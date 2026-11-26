@@ -24,6 +24,58 @@ pub(super) enum InlineKind {
     Other,
 }
 
+/// How a frame's lines hold what is on them (CSS Writing Modes 3 §4.2, §4.3), as Chromium does:
+/// - `central`: in `vertical-rl` and `vertical-lr` the dominant baseline is the central one, half the content area
+///   on each side and the odd pixel over it (`ComputedStyle::GetFontBaseline`, `FontMetrics::IntAscentInternal`); a
+///   box without a baseline is aligned by its middle (`LogicalBoxFragment::BaselineMetrics`). `sideways-rl` and
+///   `sideways-lr` keep the alphabetic baseline (so does `text-orientation: sideways`, which the style does not
+///   say).
+/// - `flipped`: in `vertical-lr` the line-over side is the block end (`IsFlippedLinesWritingMode`). The lines are
+///   broken and aligned over side first, as in every other mode, then each is turned over (`flip_lines`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct LineMode {
+    central: bool,
+    flipped: bool,
+}
+
+impl LineMode {
+    pub(super) fn of(frame: frame::Frame) -> LineMode {
+        use crate::flex::WritingMode;
+        LineMode {
+            central: matches!(frame.mode, WritingMode::VerticalRl | WritingMode::VerticalLr),
+            flipped: frame.mode == WritingMode::VerticalLr,
+        }
+    }
+
+    /// A font's content area (over its alphabetic baseline, under it) about the lines' baseline.
+    pub(super) fn area(self, (ascent, descent): (f64, f64)) -> (f64, f64) {
+        if !self.central {
+            return (ascent, descent);
+        }
+        let height = ascent + descent;
+        let under = (height / 2.0).floor();
+        if under.is_finite() { (height - under, under) } else { (ascent, descent) }
+    }
+
+    /// A font's line box about the lines' baseline; `area` is its content area about the alphabetic one.
+    fn metrics(self, metrics: LineMetrics, area: (f64, f64)) -> LineMetrics {
+        LineMetrics {
+            baseline: metrics.baseline + self.area(area).0 - area.0,
+            ..metrics
+        }
+    }
+
+    /// Where a box `size` tall with no baseline of its own has it, from its over edge: its under edge, or its middle
+    /// (Chromium's `SynthesizeMetrics`: `size - size / 2` over, in its layout unit of 1/64 px).
+    pub(super) fn synthesized(self, size: f64) -> f64 {
+        if !self.central {
+            return size;
+        }
+        let under = (size * 32.0).trunc() / 64.0;
+        if under.is_finite() { size - under } else { size }
+    }
+}
+
 /// A node of a run, in tree order.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct InlineEntry {
@@ -142,9 +194,19 @@ struct RunSource<'a, S: LayoutSource> {
     measurer: Option<&'a dyn ContentMeasurer>,
     entries: &'a [InlineEntry],
     slot: &'a [u32],
+    mode: LineMode,
 }
 
 impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
+    fn text_metrics(&self, font: &crate::text::Font, style: &crate::text::TextStyle) -> LineMetrics {
+        let metrics = crate::text::line_metrics(font, style);
+        if self.mode.central {
+            self.mode.metrics(metrics, crate::text::content_area(font, style))
+        } else {
+            metrics
+        }
+    }
+
     fn embedding(&self, node: u32) -> Option<(crate::text::UnicodeBidi, bool)> {
         let &index = self.slot.get(node as usize).filter(|&&index| index != NONE)?;
         self.entries.get(index as usize)?.embedding
@@ -659,6 +721,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         sizing: Sizing,
     ) -> Result<(usize, Run), PassError> {
         let start = self.ws.inline_entries.len();
+        let mode = LineMode::of(self.frame);
         for index in first..end {
             let child = self.ws.children[base + index];
             if self.inline_level(child) {
@@ -720,8 +783,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     right: border.right + padding.right,
                     bottom: border.bottom + padding.bottom,
                 };
-                entry.strut = strut.and_then(|strut| strut.metrics);
-                entry.area = strut.map_or((0.0, 0.0), |strut| strut.area);
+                entry.strut = strut
+                    .and_then(|strut| Some(mode.metrics(strut.metrics?, strut.area)));
+                entry.area = strut.map_or((0.0, 0.0), |strut| mode.area(strut.area));
                 entry.size = strut.map_or(0.0, |strut| strut.size);
                 entry.embedding = strut
                     .map(|strut| strut.bidi)
@@ -742,8 +806,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     })
                     .and_then(|measurer| measurer.strut(NodeId(entry.node)));
                 let entry = &mut self.ws.inline_entries[index];
-                entry.strut = strut.and_then(|strut| strut.metrics);
-                entry.area = strut.map_or((0.0, 0.0), |strut| strut.area);
+                entry.strut = strut
+                    .and_then(|strut| Some(mode.metrics(strut.metrics?, strut.area)));
+                entry.area = strut.map_or((0.0, 0.0), |strut| mode.area(strut.area));
                 continue;
             }
             if !matches!(entry.kind, InlineKind::Atomic | InlineKind::Block) {
@@ -808,11 +873,18 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     } else {
                         self.ws.last_baseline(&laid)
                     };
+                    // In a vertical line, its middle when it has none (`LineMode`); where the line-over side is
+                    // the block end, its own is that far from its other edge (Chromium's
+                    // `LogicalBoxFragment::BaselineMetrics`).
                     let baseline = match own {
                         Some(baseline) if style.overflow == Overflow::Visible => {
-                            margins.top + baseline
+                            if mode.flipped {
+                                margins.bottom + laid.height - baseline
+                            } else {
+                                margins.top + baseline
+                            }
                         }
-                        _ => height,
+                        _ => mode.synthesized(height),
                     };
                     // A block's line is the whole line, as tall as its margin box.
                     let width = if block {
@@ -859,11 +931,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let measurer = self.measurer.as_deref();
         let strut: Option<Strut> =
             measurer.and_then(|measurer| measurer.strut(NodeId(self.source_of(container))));
+        let mode = LineMode::of(self.frame);
         let (metrics, align): (Option<LineMetrics>, TextAlign) = strut
             .map_or((None, TextAlign::Start), |strut| {
-                (strut.metrics, strut.align)
+                (
+                    strut.metrics.map(|metrics| mode.metrics(metrics, strut.area)),
+                    strut.align,
+                )
             });
-        let em = em_of(strut);
+        let mut em = em_of(strut);
+        (em.ascent, em.descent) = mode.area((em.ascent, em.descent));
         // `text-indent`: the container's first line's, so only for the run its content starts with.
         let indent = match strut {
             Some(strut) if self.starts_content(container, run.first) => strut.indent.resolve(width),
@@ -876,6 +953,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             measurer,
             entries: &ws.inline_entries,
             slot: &ws.inline_slot,
+            mode,
         };
         let shape = floats.map(|(left, top)| super::float::RecordingShape {
             inner: super::float::FloatShape {
@@ -969,12 +1047,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 _ => 0.0,
             };
             let measurer = self.measurer.as_deref();
+            let mode = LineMode::of(self.frame);
             let ws = &*self.ws;
             let source = RunSource {
                 source: self.source,
                 measurer,
                 entries: &ws.inline_entries,
                 slot: &ws.inline_slot,
+                mode,
             };
             Breaker {
                 source: &source,
@@ -1115,11 +1195,17 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // A run laid out in a block formatting context with floats is broken around them.
         let floats =
             (place && self.has_floats()).then_some((self.floats.x + left, self.floats.y + top));
-        let lines = self.break_run(container, run, inner_width.unwrap_or(INFINITY), floats);
+        let mut lines = self.break_run(container, run, inner_width.unwrap_or(INFINITY), floats);
+        let mode = LineMode::of(self.frame);
+        if mode.flipped {
+            self.flip_lines(start, &mut lines);
+        }
         if !place {
             self.end_run(start);
             return Ok(lines);
         }
+        // A content area in the block's terms: over a baseline is above it, but where the lines are turned over.
+        let across = |(over, under): (f64, f64)| if mode.flipped { (under, over) } else { (over, under) };
         // Where an empty line would start (its alignment's offset): an empty inline box on no line is there.
         let align = self
             .measurer
@@ -1145,7 +1231,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let extent = self.ws.inline_extents[index];
             let rect = match entry.kind {
                 InlineKind::Text if extent.placed => {
-                    let (ascent, descent) = self.content_area(entry.node);
+                    let (ascent, descent) = across(mode.area(self.content_area(entry.node)));
                     let y = top + extent.low - ascent;
                     Rect4 {
                         x: left + extent.left,
@@ -1168,6 +1254,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     }
                 }
                 InlineKind::Box if entry.split => {
+                    let entry = InlineEntry { area: across(entry.area), ..entry };
                     self.split_box_rect(index, entry, extent, (left, top), inner_width)
                 }
                 InlineKind::Box => {
@@ -1176,7 +1263,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     // an inline box, what it holds widens it but does not make it taller (an image in a link); without
                     // a font of its own, what it holds bounds it both ways.
                     let own: Option<Rect4> = extent.placed.then(|| {
-                        let (ascent, descent) = entry.area;
+                        let (ascent, descent) = across(entry.area);
                         let (first, low, high, from, to) = extent.solid_pieces(&self.ws.run_baselines);
                         let y = top + low - ascent - entry.inset.top;
                         let bottom = top + high + descent + entry.inset.bottom;
@@ -1624,6 +1711,51 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let top = if trim { MarginSet::ZERO } else { top };
         let border_top = committed + if into_first { 0.0 } else { active.join(top).resolve() };
         Some(border_top - margin)
+    }
+
+    /// The lines of the run from `start` turned over, where the line-over side is the block end (`vertical-lr`,
+    /// Chromium's `IsFlippedLinesWritingMode`): what was this far below a line's top is as far above its bottom.
+    /// Baselines become distances from the block start, as Chromium keeps them
+    /// (`BlockLayoutAlgorithm::PropagateBaselineFromLineBox`: the line's descent). A text run or an inline box on
+    /// several lines keeps its lowest baseline on its first line and its highest on its last.
+    #[inline(never)]
+    fn flip_lines(&mut self, start: usize, lines: &mut inline::Lines) {
+        let ws = &mut *self.ws;
+        let run_lines = &ws.run_lines;
+        let turn = |line: u32| -> Option<f64> {
+            let [top, height, _] = *run_lines.get(line as usize)?;
+            Some(2.0 * top + height)
+        };
+        let len = ws.inline_entries.len().min(ws.inline_extents.len());
+        for index in start..len {
+            let entry = ws.inline_entries[index];
+            let extent = &mut ws.inline_extents[index];
+            if !extent.placed {
+                continue;
+            }
+            let (Some(first), Some(last)) = (turn(extent.first_line), turn(extent.line)) else {
+                continue;
+            };
+            match entry.kind {
+                InlineKind::Atomic | InlineKind::Block => {
+                    extent.first = last - extent.first - entry.height;
+                }
+                _ => {
+                    let (low, high) = (first - extent.low, last - extent.high);
+                    extent.first = first - extent.first;
+                    extent.low = low.min(high);
+                    extent.high = low.max(high);
+                }
+            }
+        }
+        if let (Some(baseline), Some(turned)) = (lines.first_baseline, turn(0)) {
+            lines.first_baseline = Some(turned - baseline);
+        }
+        if let (Some(baseline), Some(count)) = (lines.last_baseline, lines.count.checked_sub(1))
+            && let Some(turned) = u32::try_from(count).ok().and_then(turn)
+        {
+            lines.last_baseline = Some(turned - baseline);
+        }
     }
 
     /// A text run's content area above and below its baseline (its font's ascent and descent, scaled).

@@ -17487,3 +17487,64 @@ fn a_keyword_width_is_the_width_a_block_size_is_measured_at() {
     let rect = rects_of(&document, &ids)[2];
     assert_eq!((rect.2, rect.3), (150.0, 10.0));
 }
+
+/// Vertical lines as Edge 158 lays them out (CSS Writing Modes 3 §4.2, §4.3; Chromium's
+/// `ComputedStyle::GetFontBaseline`, `LogicalBoxFragment::BaselineMetrics`, `IsFlippedLinesWritingMode`): in
+/// `vertical-rl` and `vertical-lr` the baseline is central (a 50 px box and 16 px text make a line of 50, not of 54
+/// with the text's descent under the box), and the line-over side is the right in both (`top` goes right, `bottom`
+/// left, a positive length raises to the right). `sideways-rl` keeps the alphabetic baseline.
+#[test]
+fn vertical_lines_align_about_the_central_baseline() {
+    use crate::flex::{VerticalAlign, WritingMode};
+    use crate::retained::Strut;
+    let lay_out = |mode: WritingMode| -> Vec<(f64, f64, f64, f64)> {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let within = |mut style: Style| {
+            style.layout.writing_mode = mode;
+            style
+        };
+        let mut root = sized(1000.0, 600.0);
+        root.layout.display = Display::Block;
+        let mut block = within(sized(0.0, 200.0));
+        block.layout.display = Display::Block;
+        block.layout.width = Length::Auto;
+        block.strut = Some(Strut { font, style: SET });
+        let aligned = |align: VerticalAlign| {
+            let mut style = within(inline_level(sized(20.0, 10.0)));
+            style.layout.vertical_align = align;
+            style
+        };
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, root),
+                insert(Some(0), block),
+                insert(Some(1), within(inline_level(sized(50.0, 40.0)))),
+                insert(Some(1), aligned(VerticalAlign::Top)),
+                insert(Some(1), aligned(VerticalAlign::Bottom)),
+                insert(Some(1), aligned(VerticalAlign::Length(5.0))),
+                insert(
+                    Some(1),
+                    within(inline_level(text_leaf(Style::default(), font, &mut text, "ab"))),
+                ),
+            ],
+            &text,
+        );
+        rects_of(&document, &ids)[1..].to_vec()
+    };
+    let expected = vec![
+        (0.0, 0.0, 50.0, 200.0),
+        (0.0, 0.0, 50.0, 40.0),
+        (30.0, 40.0, 20.0, 10.0),
+        (0.0, 50.0, 20.0, 10.0),
+        (20.0, 60.0, 20.0, 10.0),
+        (17.0, 70.0, 16.0, 16.0),
+    ];
+    assert_eq!(lay_out(WritingMode::VerticalRl), expected);
+    assert_eq!(lay_out(WritingMode::VerticalLr), expected);
+    // Alphabetic: the box on the baseline, the strut's descent (5) under it, on the left.
+    let sideways = lay_out(WritingMode::SidewaysRl);
+    assert_eq!(sideways[0], (0.0, 0.0, 55.0, 200.0));
+    assert_eq!(sideways[1], (5.0, 0.0, 50.0, 40.0));
+}
