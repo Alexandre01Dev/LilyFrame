@@ -196,8 +196,48 @@ impl Font {
     }
 }
 
-/// A font file, read once.
+/// Whether a font file may be opened: an absolute path on a local disk, nothing else. On Windows a drive letter, a colon
+/// and a separator, no other colon (an alternate stream), no `..` part and no NUL, on a drive the system's table of
+/// drives says is fixed, removable, optical or a RAM disk (a network drive's letter is a share); elsewhere one `/`
+/// first, not two, and no `\`. Refused: shares (`\\server\share`, `//server`), the NT and device prefixes (`\??\`,
+/// `\\?\`, `\\.\`, `\Device\`), relative and drive-relative paths. Opening one of those would reach the network, and
+/// hand it the user's credentials, from a font name. The twin of lilyframe-host's `files::local_font_file` (the audit
+/// of cambria-collection's B4, lily/font-path-filter 945201c): this crate has no dependency, so the rule is written here
+/// again, and every font file this crate opens goes through it (its outlines here, its DirectWrite face in dwrite.rs).
+pub(crate) fn local_font_file(name: &str) -> bool {
+    // (A face's index, "#0", is no part of the file.)
+    let path = name.rsplit_once('#').filter(|(_, i)| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit())).map_or(name, |(p, _)| p);
+    if path.is_empty() || path.contains('\0') || path.split(['\\', '/']).any(|part| part == "..") {
+        return false;
+    }
+    let b = path.as_bytes();
+    let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/') && !path[2..].contains(':');
+    if cfg!(windows) { drive && local_drive(b[0]) } else { b[0] == b'/' && b.get(1) != Some(&b'/') && !path.contains('\\') }
+}
+
+/// Whether a drive letter is a local disk (fixed, removable, optical, RAM), as the system's table of drives says.
+#[cfg(windows)]
+fn local_drive(letter: u8) -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetDriveTypeW(root: *const u16) -> u32;
+    }
+    let root = [u16::from(letter.to_ascii_uppercase()), u16::from(b':'), u16::from(b'\\'), 0];
+    // SAFETY: a NUL-terminated root name, read for the call only.
+    // (2 removable, 3 fixed, 5 optical, 6 RAM; 0 unknown, 1 no such root, 4 remote: refused.)
+    matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3 | 5 | 6)
+}
+
+#[cfg(not(windows))]
+fn local_drive(_: u8) -> bool {
+    false
+}
+
+/// A font file, read once; None for a file that is not on a local disk (local_font_file) or cannot be read.
 pub(crate) fn font(path: &str) -> Option<Arc<Font>> {
+    if !local_font_file(path) {
+        return None;
+    }
     static FONTS: OnceLock<Mutex<HashMap<String, Option<Arc<Font>>>>> = OnceLock::new();
     let fonts = FONTS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut map = fonts.lock().ok()?;
@@ -211,8 +251,12 @@ fn registered() -> &'static Mutex<HashMap<String, String>> {
 }
 
 /// Registers a face (a font family's name, any case, with its weight and style words as the platform names faces:
-/// "Inter Bold Italic") and its file's full path.
+/// "Inter Bold Italic") and its file's full path. A file that is not on a local disk (local_font_file) is not
+/// registered: the face is then the platform's, or none.
 pub fn register_face(face: &str, file: &str) {
+    if !local_font_file(file) {
+        return;
+    }
     if let Ok(mut faces) = registered().lock() {
         faces.insert(face.trim().to_lowercase(), file.to_string());
     }
@@ -479,5 +523,64 @@ mod tests {
         // A composite glyph (é: e and an acute).
         let e = font.metrics.glyph('é' as u32).unwrap();
         assert!(font.outline(e).len() >= 2);
+    }
+
+    /// The names lilyframe-host's tests/font_paths.rs takes and refuses (B4), here for this crate's twin of the rule.
+    #[test]
+    #[cfg(windows)]
+    fn only_a_local_disks_font_file_is_opened() {
+        let windows = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
+        for ok in [format!("{windows}\\Fonts\\arial.ttf"), format!("{windows}/Fonts/arial.ttf"), format!("{windows}\\Fonts\\msyh.ttc#1")] {
+            assert!(local_font_file(&ok), "{ok} is a local disk's file");
+        }
+        for refused in [
+            "\\\\server\\share\\x.ttf",
+            "//server/share/x.ttf",
+            "\\\\?\\C:\\Windows\\Fonts\\arial.ttf",
+            "//?/C:/Windows/Fonts/arial.ttf",
+            "\\\\.\\C:\\Windows\\Fonts\\arial.ttf",
+            "\\??\\C:\\Windows\\win.ini",
+            "\\??\\UNC\\server\\share\\x.ttf",
+            "/??/UNC/server/share/x.ttf",
+            "\\Device\\HarddiskVolume1\\x.ttf",
+            "\\Windows\\Fonts\\arial.ttf",
+            "C:x.ttf",
+            "x.ttf",
+            "Fonts\\arial.ttf",
+            "C:\\Windows\\..\\Windows\\Fonts\\arial.ttf",
+            "C:\\Windows\\Fonts\\arial.ttf:stream",
+            "C:\\Windows\\Fonts\\ari\0al.ttf",
+            "",
+            "#0",
+        ] {
+            assert!(!local_font_file(refused), "{refused:?} is refused");
+        }
+        // A share at TEST-NET-1 (nothing answers there): refused before anything is opened, so at once, by the outline
+        // reader, the DirectWrite face (dwrite.rs) and a host's registration alike.
+        let share = "\\\\203.0.113.1\\share\\x.ttf";
+        let start = std::time::Instant::now();
+        assert!(font(share).is_none());
+        #[cfg(windows)]
+        assert!(crate::dwrite::glyph(share, 16.0, 36, 0, true, true).is_none());
+        register_face("lilyframe-svg test share face", share);
+        assert!(registered().lock().unwrap().get("lilyframe-svg test share face").is_none(), "a share's file is not registered");
+        assert!(start.elapsed() < std::time::Duration::from_secs(2), "refused without reaching the network: {:?}", start.elapsed());
+
+        // Names the rule refuses although they lead to a real, readable file (Arial): nothing of it is drawn, by its
+        // outlines or by DirectWrite (a filter left out of either would draw it).
+        let arial = format!("{windows}\\Fonts\\arial.ttf");
+        if std::fs::metadata(&arial).is_ok() {
+            for refused in [format!("\\\\?\\{arial}"), format!("{windows}\\Fonts\\..\\Fonts\\arial.ttf"), format!("{arial}::$DATA")] {
+                assert!(std::fs::metadata(&refused).is_ok(), "{refused} leads to Arial");
+                assert!(font(&refused).is_none(), "{refused}: no outlines");
+                #[cfg(windows)]
+                assert!(crate::dwrite::glyph(&refused, 16.0, 36, 0, true, true).is_none(), "{refused}: no DirectWrite face");
+            }
+        }
+        // A drive letter that is no drive here: not a local disk.
+        let none = (b'D'..=b'Z').rev().find(|&l| !std::path::Path::new(&format!("{}:\\", l as char)).exists());
+        if let Some(letter) = none {
+            assert!(!local_font_file(&format!("{}:\\Fonts\\x.ttf", letter as char)), "a letter that is no drive here");
+        }
     }
 }
