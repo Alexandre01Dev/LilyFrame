@@ -876,6 +876,13 @@ impl Compilation {
             let mut content = Node::new(UiStyle { display: UiDisplay::Block, text_align: align_of(&c.text_align, &c.direction), shrink: 0.0, ..UiStyle::initial() });
             content.name = Some("#button-content".into());
             content.strut = Some(Box::new(self.strut_of(&c)));
+            // An empty button has no line box: Blink's HTMLButtonElement::AdjustStyle puts its baseline at the bottom of
+            // its content box (InlineBlockBaselineEdge kContentBox). Its empty content fills that box, whose bottom is the
+            // baseline the flex box synthesizes from it.
+            let empty = children.iter().all(|&n| self.tree[n].text.as_ref().is_some_and(|t| is_collapsible(t)));
+            if empty {
+                content.style.grow = 1.0;
+            }
             let content = self.tree.add_node(content);
             self.tree.add(content, &children);
             self.tree.add(node, &[content]);

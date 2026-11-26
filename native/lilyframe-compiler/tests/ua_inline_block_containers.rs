@@ -51,3 +51,19 @@ fn a_button_in_a_flex_or_grid_container_is_its_item() {
         assert_eq!(node(&p, "b").style.display, UiDisplay::Flex, "in a {container} container");
     }
 }
+
+/// The content box of a button, the anonymous block the compiler puts its content in.
+fn content_of<'a>(p: &'a CompiledPage, id: &str) -> &'a Node {
+    let button = p.tree.nodes.iter().position(|n| n.name.as_deref() == Some(id)).unwrap_or_else(|| panic!("no #{id}"));
+    p.tree.nodes.iter().skip(button).find(|n| n.name.as_deref() == Some("#button-content")).expect("no #button-content")
+}
+
+#[test]
+fn an_empty_buttons_content_fills_it_for_its_baseline() {
+    // Blink's HTMLButtonElement::AdjustStyle: an empty button's baseline is its content box's bottom
+    // (css/css-sizing/stretch/stretch-inline-size-001.html, display-inline-on-block-container.html).
+    let p = page(&format!("<div><i></i><button id=\"b\" style=\"{BOX}\"> </button><i></i></div>"));
+    assert_eq!(content_of(&p, "b").style.grow, 1.0);
+    let p = page("<div><button id=\"b\">OK</button></div>");
+    assert_eq!(content_of(&p, "b").style.grow, 0.0);
+}
