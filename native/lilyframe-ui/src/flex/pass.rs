@@ -3515,8 +3515,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.frame = inner;
             let result = if inner.is_vertical() != outer.is_vertical() {
                 self.basis = Some((node, cb_width));
-                // Its available inline size is the one it is laid out with (`across`).
-                let room = cb_height.or_else(|| self.fallback_room(node, inner));
+                // Its contribution to the frame's inline size is its block size, laid out in the available inline size
+                // it is laid out with (`across`): the fallback room where its containing block gives none. Along its
+                // own inline axis (a column flex item's main size, a grid item's row contribution) it is its own
+                // intrinsic inline size, its percentages unresolved where the containing block's block size is
+                // indefinite (Edge 158, WPT css-flexbox `flex-minimum-height-flex-items-025`: `height: 100%` inside a
+                // vertical item does not resolve against its `height: 200px`; `percentage-heights-003`). Chromium 158:
+                // `block_node.cc` (`BlockNode::ComputeMinMaxSizes` lays an orthogonal root out only when asked in its
+                // container's writing mode), `flex_layout_algorithm.cc` (`ConstructAndAppendFlexItems` asks an item
+                // whose main axis is its inline axis in its own).
+                let room = if row {
+                    cb_height.or_else(|| self.fallback_room(node, inner))
+                } else {
+                    cb_height
+                };
                 self.intrinsic(node, depth, !row, minimum, room, cb_width)
             } else {
                 self.intrinsic(node, depth, row, minimum, cb_width, cb_height)

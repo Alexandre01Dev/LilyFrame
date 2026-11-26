@@ -2277,9 +2277,34 @@ fn a_worker_terminated_before_it_starts_leaves_nothing_waiting_for_it() {
          for (let i = 0; i < {n}; i++) {{ const k = new Worker(url); k.onerror = () => errs++; k.postMessage(big); keep.push(k); }}"
     ));
     pump_until(&w, "errs === 4");
+    // (Before any terminate(), which takes back a port too: what was posted to the refused ones is dropped already,
+    // what was posted to the others taken by them. The second-pass audit's mutant Y3.)
+    wait_for(5, "the refused workers' messages dropped", || hub.others_and_bytes(world.id).1 == 0);
     w.eval("for (const k of keep) k.terminate()");
     wait_for(10, "the workers ended", || live_workers(&w) == 0);
     wait_for(5, "nothing waits in the hub", || hub.others_and_bytes(world.id) == (0, 0));
+}
+
+/// The second-pass audit of worker-threads 03e9308, W11: in a worker, a script the host does not give (it answers
+/// nothing: a file outside the site in FrogLight) is not an empty script: importScripts throws a NetworkError, a
+/// nested Worker of that address fires error, as from the page.
+#[test]
+fn a_script_the_host_does_not_give_a_worker_is_not_an_empty_one() {
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(
+        r#"globalThis.got = [];
+        const body = "try { importScripts('file:///site/never-answered.js'); postMessage('imported'); } catch (e) { postMessage(e.name); }"
+          + "const k = new Worker('file:///site/never-answered-either.js'); k.onerror = () => postMessage('nested error'); k.onmessage = () => postMessage('nested ran');";
+        globalThis.k = new Worker(URL.createObjectURL(new Blob([body])));
+        k.onmessage = (e) => got.push(e.data);"#,
+    );
+    pump_until(&w, "got.length === 2");
+    assert_eq!(w.eval("got[0]"), "NetworkError");
+    assert_eq!(w.eval("got[1]"), "nested error");
+    w.eval("k.terminate()");
+    wait_for(10, "the worker ended", || live_workers(&w) == 0);
 }
 
 /// W6: a worker is named by the realm that made it only, by an id no one guesses: another realm of the same world

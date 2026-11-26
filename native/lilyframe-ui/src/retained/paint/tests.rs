@@ -16037,6 +16037,30 @@ fn columns_of_count(count: u32) -> Style {
     container
 }
 
+/// `overflow: clip` makes no formatting context and is not monolithic (Blink 158, `LayoutBox::IsMonolithic`): a box
+/// with it around four blocks 30 high is split between two columns as a visible one is, 60 high in each (WPT css-break
+/// `overflow-clip-000`); with `overflow: hidden`, a scroll container, it stays whole, 120 high in the first column.
+#[test]
+fn a_clipping_box_is_split_between_columns() {
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    for (overflow, fills, last) in [
+        (Overflow::Clip, vec![(0.0, 0.0, 144.0, 60.0), (156.0, 0.0, 144.0, 60.0)], (156.0, 30.0, 144.0, 30.0)),
+        (Overflow::Visible, vec![(0.0, 0.0, 144.0, 60.0), (156.0, 0.0, 144.0, 60.0)], (156.0, 30.0, 144.0, 30.0)),
+        (Overflow::Hidden, vec![(0.0, 0.0, 144.0, 120.0)], (0.0, 90.0, 144.0, 30.0)),
+    ] {
+        let (mut page, _) = document();
+        let mut clipping = column_block(None);
+        clipping.layout.overflow = overflow;
+        clipping.rgba = 0xcccc_ccff;
+        let mut operations = vec![insert(None, root.clone()), insert(Some(0), columns_of_count(2)), insert(Some(1), clipping)];
+        operations.extend((0..4).map(|_| insert(Some(2), column_block(Some(30.0)))));
+        let ids = apply(&mut page, &operations, "");
+        assert_eq!(fills_of_node(&page, ids[2]), fills, "{overflow:?}");
+        assert_eq!(rects_of(&page, &ids)[6], last, "{overflow:?}");
+    }
+}
+
 /// Audit of multicol step 2c, C2: a box is painted with its own fragments only. An empty record's layout identity
 /// starts where the list of children ends, and so did the next one the columns gave a cut box: a red block 10 high
 /// after an empty block cut in two was filled with that block's two fragments, outside the container. In two columns:
@@ -18538,3 +18562,70 @@ fn glyphs_past_the_budget_reach_no_sink() {
 
 /// Overflow by axis (`overflow-x` beside another `overflow-y`, lot 48).
 mod overflow_axes;
+
+/// A column flex item in a perpendicular writing mode: its main size is its inline size, its base size and its
+/// content-based minimum its own intrinsic inline sizes, a percentage inline size inside it unresolved where the
+/// container's height is indefinite, not the fallback room an orthogonal box is laid out in (Chromium 158,
+/// `flex_layout_algorithm.cc` `ConstructAndAppendFlexItems`; Edge 158, WPT css-flexbox
+/// `flex-minimum-height-flex-items-025`, `percentage-heights-003`).
+#[test]
+fn a_perpendicular_column_item_takes_its_own_intrinsic_inline_size() {
+    use crate::flex::{Position, WritingMode};
+    let length = |value: Option<f64>| value.map_or(Length::Auto, Length::Points);
+    let block = |width: Option<f64>, height: Option<f64>| {
+        let mut style = sized(0.0, 0.0);
+        style.layout.display = Display::Block;
+        style.layout.position = Position::Static;
+        style.layout.box_sizing = BoxSizing::ContentBox;
+        style.layout.shrink = 1.0;
+        style.layout.align_items = Align::Normal;
+        style.layout.width = length(width);
+        style.layout.height = length(height);
+        style
+    };
+    let vertical = |mut style: Style| {
+        style.layout.writing_mode = WritingMode::VerticalRl;
+        style
+    };
+    let column = |width: Option<f64>| {
+        let mut style = block(width, None);
+        style.layout.display = Display::Flex;
+        style.layout.direction = FlexDirection::Column;
+        style.layout.align_items = Align::Stretch;
+        style
+    };
+    let mut full = block(None, None);
+    full.layout.height = Length::Percent(100.0);
+    let full = vertical(full);
+    let lay_out = |nodes: &[(Option<usize>, Style)]| -> Vec<[f64; 4]> {
+        let (mut document, _) = document();
+        let mut operations = vec![insert(None, block(Some(1000.0), Some(600.0)))];
+        for &(parent, style) in nodes {
+            operations.push(insert(Some(parent.map_or(0, |parent| parent + 1)), style));
+        }
+        let ids = apply(&mut document, &operations, "");
+        rects_of(&document, &ids)[1..]
+            .iter()
+            .map(|rect| [rect.0, rect.1, rect.2, rect.3])
+            .collect()
+    };
+    // `flex-basis: 100px; height: 200px` around `height: 100%`: the item's height does not raise its minimum.
+    let mut item = vertical(block(Some(100.0), Some(200.0)));
+    item.layout.basis = Length::Points(100.0);
+    let rects = lay_out(&[(None, column(Some(100.0))), (Some(0), item), (Some(1), full)]);
+    assert_eq!(rects[1][3], 100.0, "the item flexed to its basis: {rects:?}");
+    assert_eq!(rects[2][3], 100.0, "{rects:?}");
+    // An indefinite column at least 100 high: the item's base size is its content's (none), then it grows to 100.
+    let mut container = column(None);
+    container.layout.min_height = Length::Percent(100.0);
+    let mut item = vertical(block(None, None));
+    item.layout.grow = 1.0;
+    let rects = lay_out(&[
+        (None, block(None, Some(100.0))),
+        (Some(0), container),
+        (Some(1), item),
+        (Some(2), full),
+    ]);
+    assert_eq!(rects[1][3], 100.0, "not the initial containing block's 600: {rects:?}");
+    assert_eq!(rects[2][3], 100.0, "{rects:?}");
+}

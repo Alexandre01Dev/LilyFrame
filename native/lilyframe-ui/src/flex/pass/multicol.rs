@@ -1154,15 +1154,17 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     }
 
     /// Whether the columns may split a box, by its style: a block in the block direction of the columns, with no
-    /// formatting context of its own, not to be kept whole (`break-inside: avoid`, an outline or a transformation),
+    /// formatting context of its own (`overflow: clip` makes none and is split: Blink 158's `LayoutBox::IsMonolithic`,
+    /// core/layout/layout_box.cc, keeps whole only `HasUnsplittableScrollingOverflow`, a scroll container), not to be
+    /// kept whole (`break-inside: avoid`, an outline or a transformation),
     /// not measured, replaced or a multi-column container.
     fn splits_by_style(&self, node: u32, style: &Style) -> bool {
         let source = self.source_of(node);
         let flags = self.source.multicol(source).map_or(0, |own| own.flags);
         style.display == Display::Block
             && !style.inline
-            && style.overflow == Overflow::Visible
-            && style.overflow_y.is_none()
+            && matches!(style.overflow, Overflow::Visible | Overflow::Clip)
+            && matches!(style.overflow_y(), Overflow::Visible | Overflow::Clip)
             && style.writing_mode == WritingMode::HorizontalTb
             && !independent_context(style)
             && flags & multicol_flags::AVOID_BREAK_INSIDE == 0
