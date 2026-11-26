@@ -722,3 +722,148 @@ fn a_style_sheet_added_taken_out_and_added_again_takes_its_cascade_again() {
     // The linked sheet: read by the first compilation, and never again by the eight changes.
     assert_eq!(reads.get(), 1, "the linked sheet read once");
 }
+
+/// The seed shared with another compilation (a page compiled beside this one, FrogLight's start-up snapshot): what
+/// it says by then is not what it said of this page's cascade. A cascade set aside with the other page's rules was
+/// taken again with them: styles of the other page, then an index past the rules' end (the audit of 2026-11-25, S1).
+#[test]
+fn a_cascade_set_aside_is_kept_with_what_the_seed_said_of_it_when_it_was_made() {
+    let seed = std::rc::Rc::new(std::cell::RefCell::new(Default::default()));
+    let seeded = || CompileOptions { cascade_seed: Some(seed.clone()), keep_compilation: true, ..options() };
+    let rules: String = (0..400).map(|i| format!(".r{i} {{ margin-left: {i}px }} ")).collect();
+    let body = "<p id=p class='x r3'>hover me</p><div id=d class='k r7'>under <em class=r9>em</em></div>";
+    let text = format!("<!doctype html><html><head>{CSS}<style>{rules}</style></head><body>{body}</body></html>");
+    let mut page = compile_dom(html::parse_with(&text, false, true), seeded());
+    // The other page, its sheets others, compiled from the same seed between this one's changes.
+    let beside = |n: usize| {
+        let other = format!("<!doctype html><html><head><style>.q{n} {{ color: red }} p:hover {{ color: blue }}</style></head><body><p class=q{n}>q</p></body></html>");
+        compile_dom(html::parse_with(&other, false, true), seeded());
+    };
+    let head = page.dom.find(DOCUMENT, "head").unwrap();
+    let style = element(&mut page.dom, "style", &[], None);
+    page.dom[style].text = Some(".x { letter-spacing: 2px } .r3 { color: teal } .k:hover em { color: olive }".into());
+    let changed = || DomChanges { sheets: true, parents: [head].into_iter().collect(), ..Default::default() };
+    for step in 0..8 {
+        beside(step);
+        match step % 4 {
+            0 | 2 => page.dom.add(head, style),
+            1 => page.dom.detach(style),
+            _ => {
+                page.dom.detach(style);
+                page.dom[style].text = Some(format!(".x {{ letter-spacing: {step}px }} .r7 {{ color: maroon }}"));
+            }
+        }
+        page.restructure(&changed()).unwrap_or_else(|why| panic!("step {step} not compiled in place: {why}"));
+        let mut fresh = compile_dom(page.dom.clone(), CompileOptions { keep_compilation: true, ..options() });
+        assert!(records(&page) == records(&fresh), "step {step}: as the same DOM compiled again");
+        for name in [Some("d"), Some("p"), None] {
+            let hover = |page: &mut CompiledPage| {
+                let n = name.map(|name| page.element_nodes().expect("a page kept for its states")[&id(&page.dom, name)]);
+                page.apply_states(n, None, None, false);
+            };
+            hover(&mut page);
+            hover(&mut fresh);
+            assert!(records(&page) == records(&fresh), "step {step}: hovering {name:?}");
+        }
+    }
+    assert!(page.cascades_taken_again() >= 2, "cascades taken again: {}", page.cascades_taken_again());
+}
+
+/// What a cascade set aside is taken again for: the same sheets with the same media attributes, at the same
+/// viewport; its elements' reach in states found again (the elements may be others by then); no more than a few kept;
+/// a linked sheet whose link left the document forgotten (the audit of 2026-11-25: its surviving mutants, S2, S3).
+#[test]
+fn a_cascade_is_taken_again_only_for_the_same_sheets_media_and_viewport() {
+    let seed = std::rc::Rc::new(std::cell::RefCell::new(Default::default()));
+    let reads = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counted = reads.clone();
+    let seeded = CompileOptions {
+        cascade_seed: Some(seed.clone()),
+        keep_compilation: true,
+        load_stylesheet: Some(std::rc::Rc::new(move |href: &str| {
+            counted.set(counted.get() + 1);
+            href.starts_with("linked.css").then(|| ".linked { margin-left: 7px }".to_string())
+        })),
+        ..options()
+    };
+    let unseeded = |width: f64| CompileOptions {
+        keep_compilation: true,
+        viewport_width: width,
+        load_stylesheet: Some(std::rc::Rc::new(|href: &str| href.starts_with("linked.css").then(|| ".linked { margin-left: 7px }".to_string()))),
+        ..options()
+    };
+    // (The section: no rule of the sheet is about it, so nothing but a hover asks what its state reaches.)
+    let body = "<p id=p class='x linked'>hover me</p><div id=d class=k>under <em>em</em></div><section id=s>in <em>em</em></section>";
+    let text = format!("<!doctype html><html><head>{CSS}<link id=link rel=stylesheet href=linked.css></head><body>{body}</body></html>");
+    let mut page = compile_dom(html::parse_with(&text, false, true), seeded);
+    let head = page.dom.find(DOCUMENT, "head").unwrap();
+    let changed = || DomChanges { sheets: true, parents: [head].into_iter().collect(), ..Default::default() };
+    let hover = |page: &mut CompiledPage, name: Option<&str>| {
+        let n = name.map(|name| page.element_nodes().expect("a page kept for its states")[&id(&page.dom, name)]);
+        page.apply_states(n, None, None, false);
+    };
+    let check = |page: &mut CompiledPage, width: f64, what: &str| {
+        let mut fresh = compile_dom(page.dom.clone(), unseeded(width));
+        assert!(records(page) == records(&fresh), "{what}: as the same DOM compiled again");
+        for name in [Some("s"), Some("d"), Some("p"), None] {
+            hover(page, name);
+            hover(&mut fresh, name);
+            assert!(records(page) == records(&fresh), "{what}: hovering {name:?}");
+        }
+    };
+    let style = element(&mut page.dom, "style", &[], None);
+    page.dom[style].text = Some(".x { letter-spacing: 2px } .m:hover em { color: olive } @media (max-width: 500px) { .k { padding-left: 9px } }".into());
+    // Its media attribute: the sheet added, taken out, added again for wider windows only.
+    page.dom.add(head, style);
+    page.restructure(&changed()).unwrap();
+    check(&mut page, 800.0, "added");
+    page.dom.detach(style);
+    page.restructure(&changed()).unwrap();
+    check(&mut page, 800.0, "taken out");
+    page.dom[style].set_attr("media", "(min-width: 5000px)".into());
+    page.dom.add(head, style);
+    page.restructure(&changed()).unwrap();
+    check(&mut page, 800.0, "added for wider windows only");
+    page.dom.detach(style);
+    page.dom[style].remove_attr("media");
+    page.restructure(&changed()).unwrap();
+    // The elements' reach in states: the section hovered with the sheet (reaching nothing), the sheet taken out, the
+    // section given the class the sheet's hover rule names, the sheet added again.
+    page.dom.add(head, style);
+    page.restructure(&changed()).unwrap();
+    check(&mut page, 800.0, "added again");
+    page.dom.detach(style);
+    page.restructure(&changed()).unwrap();
+    let s = set(&mut page.dom, "s", "class", Some("m"));
+    page.restructure(&attributes(&[s])).unwrap();
+    page.dom.add(head, style);
+    page.restructure(&changed()).unwrap();
+    check(&mut page, 800.0, "added again, the section of the class its hover rule names");
+    // The viewport: the sheet taken out, the window narrowed, the sheet added again.
+    page.dom.detach(style);
+    page.restructure(&changed()).unwrap();
+    page.resize(400.0, 600.0);
+    page.dom.add(head, style);
+    page.restructure(&changed()).unwrap();
+    check(&mut page, 400.0, "added again in a narrower window");
+    page.resize(800.0, 600.0);
+    check(&mut page, 800.0, "the window wide again");
+    // No more than a few cascades kept.
+    for n in 0..9 {
+        page.dom.detach(style);
+        page.dom[style].text = Some(format!(".x {{ letter-spacing: {n}px }}"));
+        page.restructure(&changed()).unwrap();
+        page.dom.add(head, style);
+        page.restructure(&changed()).unwrap();
+    }
+    check(&mut page, 800.0, "after nine other sheets");
+    assert!(page.cascades_set_aside() <= 4, "{} cascades kept", page.cascades_set_aside());
+    // The linked sheet under other addresses in turn, then the first again: read each time its link names it anew.
+    let before = reads.get();
+    for href in ["linked.css?1", "linked.css?2", "linked.css?1"] {
+        set(&mut page.dom, "link", "href", Some(href));
+        page.restructure(&DomChanges { sheets: true, ..Default::default() }).unwrap();
+        check(&mut page, 800.0, href);
+    }
+    assert_eq!(reads.get() - before, 3, "a linked sheet no longer linked is forgotten");
+}

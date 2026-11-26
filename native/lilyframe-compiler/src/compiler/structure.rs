@@ -134,8 +134,11 @@ impl Compilation {
         let (inputs, unsupported) = super::sheet_inputs(&self.options, &self.dom, &mut self.linked_sheets);
         let t1 = std::time::Instant::now();
         let seed = self.options.cascade_seed.clone();
-        // What the seed says of the cascade the page has now, to keep with it.
-        let current = seed.as_ref().map(|s| s.borrow().snapshot());
+        // What the seed said of the cascade the page has now when that one was made, to keep with it. (Not what the
+        // seed says now: another compilation may have started from it since, a page compiled beside this one, and its
+        // rules would be kept with this cascade's indexes, then given back to the seed with them: styles of the other
+        // page, and an index past the rules' end.)
+        let current = self.seed_then.take();
         // A cascade the page had for these very sheets, at this viewport (a menu's sheet added again, or taken out):
         // taken again, with its rule indexes and invalidation sets (building them again for VS Code's 15 000 rules took
         // some 20 ms of each submenu's opening and closing).
@@ -149,11 +152,13 @@ impl Compilation {
                 seed.borrow_mut().restore(&snapshot, &cascade);
                 cascade.taken_again();
                 self.taken_again += 1;
+                self.seed_then = Some(snapshot);
                 cascade
             }
             _ => {
                 let mut cascade = Cascade::new(media, self.options.load_stylesheet.clone());
                 cascade.add_all(inputs, seed.as_deref());
+                self.seed_then = seed.as_ref().map(|s| s.borrow().snapshot());
                 cascade
             }
         };
