@@ -1389,6 +1389,10 @@
   hostFunctions.__lily_resolve = resolveModule;
   hostFunctions.__lily_module_source = moduleSources;
   hostFunctions.__lily_module_url = moduleURL;
+  // An exception thrown by one of this realm's microtasks while another realm's checkpoint ran it (the engine keeps one
+  // queue of jobs for all the realms of a world): reported here, to this realm's error event, never to the realm that
+  // ran the checkpoint (lilyjs.c, microtasks_call).
+  hostFunctions.__lily_report_exception = (e) => { reportException(e); };
   // The resolver for a host that asks with one string (`[specifier, base]`): its tests.
   hostFunctions.__lily_resolve_pair = (text) => { const [s, b] = JSON.parse(text); return resolveModule(s, b); };
   // A worker's scope: the entries the realm that made it calls (0865-workers.js).
