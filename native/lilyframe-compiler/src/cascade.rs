@@ -188,6 +188,85 @@ pub struct Invalidation {
     pub under_tags: HashSet<selector::Name>,
     pub under_ids: HashSet<selector::Name>,
     pub under_classes: HashSet<selector::Name>,
+    /// By what an ancestor must be: the elements under it that may be restyled, for the rules whose subject names its
+    /// type alone under a compound that names more (`.xterm-rows span`, in the sheet VS Code's terminal adds: every
+    /// span and div of the page was restyled; `Cascade::changed_since`). `may_match` does not look at these: who reads
+    /// them knows the element's ancestors (`compiler::structure`).
+    pub scoped: ByKey<Invalidation>,
+}
+
+/// Values by the one name (a type, an id, a class, or being the root) an element must have to match a compound, as
+/// `keys_of` gives it.
+#[derive(Debug, Clone)]
+pub struct ByKey<T> {
+    tags: HashMap<selector::Name, T>,
+    ids: HashMap<selector::Name, T>,
+    classes: HashMap<selector::Name, T>,
+    root: Option<Box<T>>,
+}
+
+impl<T> Default for ByKey<T> {
+    fn default() -> Self {
+        ByKey { tags: HashMap::new(), ids: HashMap::new(), classes: HashMap::new(), root: None }
+    }
+}
+
+impl<T: Default> ByKey<T> {
+    pub fn is_empty(&self) -> bool {
+        self.tags.is_empty() && self.ids.is_empty() && self.classes.is_empty() && self.root.is_none()
+    }
+
+    /// The value for a compound's key (`keys`: what `keys_of` gave for it, naming something).
+    fn at(&mut self, keys: &Invalidation) -> &mut T {
+        if let Some(n) = keys.ids.iter().next() {
+            self.ids.entry(n.clone()).or_default()
+        } else if let Some(n) = keys.classes.iter().next() {
+            self.classes.entry(n.clone()).or_default()
+        } else if let Some(n) = keys.tags.iter().next() {
+            self.tags.entry(n.clone()).or_default()
+        } else {
+            self.root.get_or_insert_with(Default::default)
+        }
+    }
+
+    /// The values of the keys `element` has (a type in capitals, an SVG one, is not compared: every type's).
+    pub fn of<'a>(&'a self, element: &crate::html::Element, out: &mut Vec<&'a T>) {
+        if !self.tags.is_empty() {
+            if element.tag.bytes().any(|b| b.is_ascii_uppercase()) {
+                out.extend(self.tags.values());
+            } else if let Some(v) = self.tags.get(element.local_name()) {
+                out.push(v);
+            }
+        }
+        if !self.ids.is_empty()
+            && let Some(v) = element.id().and_then(|i| self.ids.get(i))
+        {
+            out.push(v);
+        }
+        if !self.classes.is_empty()
+            && let Some(c) = element.attr("class")
+        {
+            out.extend(crate::html::class_words(c).filter_map(|w| self.classes.get(w)));
+        }
+        if let Some(v) = &self.root
+            && element.parent == Some(crate::html::DOCUMENT)
+        {
+            out.push(v);
+        }
+    }
+}
+
+impl ByKey<Invalidation> {
+    fn add(&mut self, other: &ByKey<Invalidation>) {
+        for (mine, theirs) in [(&mut self.tags, &other.tags), (&mut self.ids, &other.ids), (&mut self.classes, &other.classes)] {
+            for (name, reach) in theirs {
+                mine.entry(name.clone()).or_default().add(reach);
+            }
+        }
+        if let Some(reach) = &other.root {
+            self.root.get_or_insert_with(Default::default).add(reach);
+        }
+    }
 }
 
 impl Invalidation {
@@ -202,6 +281,7 @@ impl Invalidation {
             && self.under_tags.is_empty()
             && self.under_ids.is_empty()
             && self.under_classes.is_empty()
+            && self.scoped.is_empty()
     }
 
     fn add(&mut self, other: &Invalidation) {
@@ -212,8 +292,10 @@ impl Invalidation {
             self.all = true;
             (self.tags, self.ids, self.classes) = Default::default();
             (self.under_tags, self.under_ids, self.under_classes) = Default::default();
+            self.scoped = Default::default();
             return;
         }
+        self.scoped.add(&other.scoped);
         self.tags.extend(other.tags.iter().cloned());
         self.ids.extend(other.ids.iter().cloned());
         self.classes.extend(other.classes.iter().cloned());
@@ -250,10 +332,11 @@ impl Invalidation {
 /// nothing, under a parent that does: `math mfrac > :nth-child(2)`). `scoped`: the rules whose positional compound is
 /// under a compound that names what it is (`.history .list div:nth-of-type(3) > p`): (what one of the element's ancestors
 /// must be, what the element may be, whether with what is under it). Without the ancestor, such a rule of VS Code's,
-/// about one hover's third div, had every div's subtree restyled whenever any element got or lost a child.
+/// about one hover's third div, had every div's subtree restyled whenever any element got or lost a child. They are
+/// kept by the ancestor's key: (what the element may be, what it may be with what is under it).
 #[derive(Default, Debug)]
 pub struct Positional {
-    pub scoped: Vec<(Invalidation, Invalidation, bool)>,
+    pub scoped: ByKey<(Invalidation, Invalidation)>,
     pub element: Invalidation,
     pub subtree: Invalidation,
     pub children_of: Invalidation,
@@ -327,6 +410,17 @@ fn subject_of(selector: &Complex) -> Invalidation {
 fn reach_of_rule(selector: &Complex) -> Invalidation {
     let subject = subject_of(selector);
     if !subject.all {
+        // Named by its type alone: the elements of that type under the nearest ancestor a compound names
+        // (`Invalidation::scoped`), not every one of the page.
+        if subject.ids.is_empty()
+            && subject.classes.is_empty()
+            && !subject.root
+            && let Some(ancestor) = named_ancestor(selector, selector.compounds.len() - 1)
+        {
+            let mut out = Invalidation::default();
+            out.scoped.at(&ancestor).add(&subject);
+            return out;
+        }
         return subject;
     }
     for c in (0..selector.compounds.len() - 1).rev() {
@@ -341,24 +435,36 @@ fn reach_of_rule(selector: &Complex) -> Invalidation {
     subject
 }
 
-/// A compound's types, ids and classes, and `:root`; every element when it names none of them.
+/// The nearest compound before compound `i` that names what it is and is an ancestor of the elements compound `i`
+/// matches: one before a descendant or child combinator (an ancestor of the next compound's element, so of that one's
+/// siblings and of what is under them).
+fn named_ancestor(selector: &Complex, i: usize) -> Option<Invalidation> {
+    (0..i).rev().filter(|&j| matches!(selector.combinators[j], b' ' | b'>')).map(|j| keys_of(&selector.compounds[j])).find(|k| !k.all)
+}
+
+/// The one name an element must have to match a compound, the narrowest it gives: being the root (`:root`), else an
+/// id, else a class (its last), else its type; every element when it names none. (One is enough, each being needed:
+/// `span.xterm-bold` is told by its class, not by being a span as every span would then be.)
 fn keys_of(compound: &selector::Compound) -> Invalidation {
     let mut subject = Invalidation::default();
+    let (mut tag, mut id, mut class) = (None, None, None);
     for part in compound.parts.iter() {
         match part {
-            Simple::Type(n) if &**n != "*" => {
-                subject.tags.insert(n.clone());
-            }
-            Simple::Id(n) => {
-                subject.ids.insert(n.clone());
-            }
-            Simple::Class(n) => {
-                subject.classes.insert(n.clone());
-            }
+            Simple::Type(n) if &**n != "*" => tag = Some(n),
+            Simple::Id(n) => id = Some(n),
+            Simple::Class(n) => class = Some(n),
             // (`:root { --x: … }`, a theme's colours: the root element, and what inherits from it as it changes.)
             Simple::Pseudo(p) if p.name == "root" => subject.root = true,
             _ => {}
         }
+    }
+    if subject.root {
+    } else if let Some(n) = id {
+        subject.ids.insert(n.clone());
+    } else if let Some(n) = class {
+        subject.classes.insert(n.clone());
+    } else if let Some(n) = tag {
+        subject.tags.insert(n.clone());
     }
     subject.all = subject.is_empty();
     subject
@@ -1382,9 +1488,9 @@ impl Cascade {
                 // Under a compound that names what it is: only the elements with such an ancestor. (A compound before a
                 // descendant or child combinator is an ancestor of every element the compounds after it match: of the
                 // next one's, and of that one's siblings and what is under them.)
-                let ancestor = (0..i).rev().filter(|&j| matches!(s.combinators[j], b' ' | b'>')).map(|j| keys_of(&s.compounds[j])).find(|k| !k.all);
-                if let Some(ancestor) = ancestor {
-                    p.scoped.push((ancestor, keys, !subject));
+                if let Some(ancestor) = named_ancestor(s, i) {
+                    let reach = p.scoped.at(&ancestor);
+                    if subject { reach.0.add(&keys) } else { reach.1.add(&keys) }
                     continue;
                 }
                 if keys.all {
@@ -1500,7 +1606,14 @@ impl Cascade {
             }
         }
         let (new, old) = (&self.entries, &before.entries);
-        let same = |a: &Rc<Entry>, b: &Rc<Entry>| Rc::ptr_eq(a, b) || content_hash(a) == content_hash(b);
+        let compared = std::time::Instant::now();
+        let hashed = std::cell::Cell::new(0usize);
+        let same = |a: &Rc<Entry>, b: &Rc<Entry>| {
+            Rc::ptr_eq(a, b) || {
+                hashed.set(hashed.get() + 1);
+                content_hash(a) == content_hash(b)
+            }
+        };
         let mut first = 0;
         while first < new.len() && first < old.len() && same(&new[first], &old[first]) {
             first += 1;
@@ -1508,6 +1621,17 @@ impl Cascade {
         let mut last = 0;
         while last < new.len() - first && last < old.len() - first && same(&new[new.len() - 1 - last], &old[old.len() - 1 - last]) {
             last += 1;
+        }
+        // LF_TRACE_SHEETS=1: what the comparison of the two cascades' rules took.
+        if std::env::var_os("LF_TRACE_SHEETS").is_some() {
+            eprintln!(
+                "trace: sheets: {} @keyframes changed; rules {} then, {} now, alike {first} from the start and {last} from the end ({} pairs compared by content) in {:.1} ms",
+                changed.len(),
+                old.len(),
+                new.len(),
+                hashed.get(),
+                compared.elapsed().as_secs_f64() * 1000.0
+            );
         }
         if std::env::var_os("LF_TRACE_RULES").is_some() {
             for e in new[first..new.len() - last].iter() {

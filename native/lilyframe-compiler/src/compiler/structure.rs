@@ -113,19 +113,6 @@ impl Compilation {
     }
 
     /// The nearest element at or above `e` that has a node; None when nothing of it is drawn (the head's elements).
-    /// Whether `e`, not drawn, is under (through elements not drawn either) a drawn element whose children changed:
-    /// that one's change builds every child of its that is not drawn as its child, with all that is under it.
-    fn built_with_its_parents_children(&self, e: ElementId, changes: &DomChanges) -> bool {
-        let mut at = e;
-        loop {
-            let Some(q) = self.dom[at].parent.filter(|&q| q != DOCUMENT) else { return false };
-            if self.node_of.contains_key(&q) {
-                return changes.parents.contains(&q);
-            }
-            at = q;
-        }
-    }
-
     pub(super) fn with_node(&self, e: ElementId) -> Option<ElementId> {
         let mut at = Some(e);
         while let Some(x) = at {
@@ -227,6 +214,14 @@ impl Compilation {
         let mut narrow: Vec<(ElementId, Vec<(u8, String)>)> = Vec::new();
         // Elements whose children alone changed, drawn: restyled with what is new under them (`reach_of_children`).
         let mut parents: Vec<ElementId> = Vec::new();
+        // The nearest drawn elements above the elements that changed (or that a changed rule may match) and are not
+        // drawn: one hidden until now, one made by a script with what is in it and put in the page in the same batch
+        // (a hover, a menu), one drawn by its parent's node. Each is built as its drawn ancestor's children that have
+        // no node are (`reach_of_children`: that ancestor itself, they and all that is under them, and the children
+        // that stay which a sibling combinator or a place may now match otherwise), not from that ancestor down:
+        // VS Code's context view is a child of the workbench, the whole of which was built again at each tooltip and
+        // each menu.
+        let mut undrawn_under: HashSet<ElementId> = HashSet::new();
         if sheets.as_ref().is_some_and(|s| s.all) {
             tops.insert(root);
         } else {
@@ -249,53 +244,64 @@ impl Compilation {
                     parents.push(e);
                     continue;
                 }
-                // An element not drawn (made by a script with what is in it and put in the page in the same batch: a
-                // hover, a menu) under a drawn element whose own children changed: built with that one's new children
-                // (`reach_of_children`, or its whole subtree), not from its nearest drawn ancestor down, which was the
-                // whole of VS Code's workbench at each tooltip.
-                if !self.node_of.contains_key(&e) && self.built_with_its_parents_children(e, changes) {
-                    continue;
-                }
-                if let Some(t) = self.with_node(e) {
-                    tops.insert(t);
+                if self.node_of.contains_key(&e) {
+                    tops.insert(e);
+                } else if let Some(q) = self.with_node(e) {
+                    undrawn_under.insert(q);
                 }
             }
             // Style sheets changed: the elements the changed rules' subjects may be (one not drawn: from its nearest
             // element that is), and the subtrees of those a rule whose subject names nothing is under.
             if let Some(reach) = &sheets {
+                // (Walked from the root down, with what the rules scoped by an ancestor reach under the elements above:
+                // `Invalidation::scoped`.)
+                let (mut matched, mut under) = (0, 0);
+                let mut scoped: Vec<&crate::cascade::Invalidation> = Vec::new();
+                let mut walk: Vec<(ElementId, Option<usize>)> = vec![(root, None)];
+                while let Some((e, leaving)) = walk.pop() {
+                    if let Some(above) = leaving {
+                        scoped.truncate(above);
+                        continue;
+                    }
+                    let element = &self.dom[e];
+                    if reach.may_match(element) || scoped.iter().any(|s| s.may_match(element)) {
+                        matched += 1;
+                        if self.node_of.contains_key(&e) {
+                            narrow.push((e, Vec::new()));
+                        } else if let Some(q) = self.with_node(e) {
+                            undrawn_under.insert(q);
+                        }
+                    } else if reach.restyles_under(element) {
+                        under += 1;
+                        if self.node_of.contains_key(&e) {
+                            tops.insert(e);
+                        } else if let Some(q) = self.with_node(e) {
+                            undrawn_under.insert(q);
+                        }
+                    }
+                    walk.push((e, Some(scoped.len())));
+                    reach.scoped.of(element, &mut scoped);
+                    walk.extend(element.children.iter().rev().filter(|&&c| !self.dom[c].is_text()).map(|&c| (c, None)));
+                }
                 if std::env::var_os("LF_TRACE_REGION").is_some() {
                     let sample = |set: &HashSet<crate::selector::Name>| {
                         let mut v: Vec<&str> = set.iter().map(|n| &**n).collect();
                         v.sort();
                         format!("{} {:?}", v.len(), v.iter().take(12).collect::<Vec<_>>())
                     };
-                    let (mut matched, mut under) = (0, 0);
-                    for e in self.dom.descendants_and_self(root) {
-                        if reach.may_match(&self.dom[e]) {
-                            matched += 1;
-                        } else if reach.restyles_under(&self.dom[e]) {
-                            under += 1;
-                        }
-                    }
                     eprintln!(
-                        "trace: sheet reach: {matched} elements matched, {under} with their subtrees; tags {}; classes {}; ids {}; under tags {}, classes {}, ids {}{}",
+                        "trace: sheet reach: {matched} elements matched, {under} with their subtrees; tags {}; classes {}; ids {}; under tags {}, classes {}, ids {}{}{}",
                         sample(&reach.tags), sample(&reach.classes), sample(&reach.ids), sample(&reach.under_tags), sample(&reach.under_classes), sample(&reach.under_ids),
-                        if reach.root { "; :root" } else { "" }
+                        if reach.root { "; :root" } else { "" },
+                        if reach.scoped.is_empty() { "" } else { "; some under a named ancestor only" }
                     );
                 }
-                for e in self.dom.descendants_and_self(root) {
-                    if reach.may_match(&self.dom[e]) {
-                        if self.node_of.contains_key(&e) {
-                            narrow.push((e, Vec::new()));
-                        } else if let Some(t) = self.with_node(e) {
-                            tops.insert(t);
-                        }
-                    } else if reach.restyles_under(&self.dom[e])
-                        && let Some(t) = self.with_node(e)
-                    {
-                        tops.insert(t);
-                    }
-                }
+            }
+            // (With counters, an element's place sets the numbers of the elements after it: from its top, as before.)
+            if self.counters_used {
+                tops.extend(undrawn_under);
+            } else {
+                parents.extend(undrawn_under.into_iter().filter(|q| !changes.parents.contains(q) || changes.attributes.contains(q)));
             }
         }
         // What a rule can reach from them: themselves, their subtrees (descendant and child combinators, inheritance,
@@ -440,23 +446,23 @@ impl Compilation {
         let positional = self.cascade.positional_reach();
         // The rules scoped by an ancestor (`Positional::scoped`) that one of the ancestors of the element's children
         // (itself and those above it), or of its next siblings (those above it), is.
-        let scoped_under = |from: Option<ElementId>| -> Vec<&(crate::cascade::Invalidation, crate::cascade::Invalidation, bool)> {
-            let mut chain = Vec::new();
+        let scoped_under = |from: Option<ElementId>| -> Vec<&(crate::cascade::Invalidation, crate::cascade::Invalidation)> {
+            let mut found = Vec::new();
             let mut at = from.filter(|&a| a != crate::html::DOCUMENT);
             while let Some(a) = at {
-                chain.push(a);
+                positional.scoped.of(&self.dom[a], &mut found);
                 at = self.dom[a].parent.filter(|&q| q != crate::html::DOCUMENT);
             }
-            positional.scoped.iter().filter(|s| chain.iter().any(|&a| s.0.may_match(&self.dom[a]))).collect()
+            found
         };
         let (for_children, for_siblings) = (scoped_under(Some(p)), scoped_under(self.dom[p].parent));
-        let reach = |element: &crate::html::Element, parent: Option<&crate::html::Element>, scoped: &[&(crate::cascade::Invalidation, crate::cascade::Invalidation, bool)]| -> (bool, bool) {
+        let reach = |element: &crate::html::Element, parent: Option<&crate::html::Element>, scoped: &[&(crate::cascade::Invalidation, crate::cascade::Invalidation)]| -> (bool, bool) {
             let subtree = positional.subtree.may_match(element)
                 || parent.is_some_and(|q| positional.subtrees_of.may_match(q))
-                || scoped.iter().any(|s| s.2 && s.1.may_match(element));
+                || scoped.iter().any(|s| s.1.may_match(element));
             let itself = positional.element.may_match(element)
                 || parent.is_some_and(|q| positional.children_of.may_match(q))
-                || scoped.iter().any(|s| !s.2 && s.1.may_match(element));
+                || scoped.iter().any(|s| s.0.may_match(element));
             (subtree, itself)
         };
         let mut out = vec![p];

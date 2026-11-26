@@ -803,3 +803,153 @@ fn an_element_made_and_put_in_the_page_in_one_batch_restyles_no_more_than_its_pa
         DomChanges { parents: [host, hover].into_iter().collect(), attributes: [hover].into_iter().collect(), ..Default::default() }
     });
 }
+
+/// An element not drawn until now, shown (VS Code's context view, a child of its workbench kept hidden between two
+/// menus): built as its parent's child, with the children after it a sibling combinator reaches, not with all that is
+/// drawn beside it.
+#[test]
+fn an_element_not_drawn_until_now_is_built_without_what_is_drawn_beside_it() {
+    // (No div: the page's own rules, above, reach every div after a `.sib`.)
+    let deep = "<section><article><p>a</p><p>b</p></article><span>c</span></section>".repeat(4);
+    let rule = "<style>.view { display: none } .view.shown { display: block } .view.shown + nav > p { color: purple } .view.shown ~ footer em { font-style: normal }</style>";
+    let body = format!("{rule}<main id=root>{deep}<aside id=view class=view><p id=inner>kept</p></aside><nav><p>after</p></nav><footer><em>e</em></footer></main>");
+    // Shown, and given children in the same batch: its parent, the nav and the footer after it with what is in them.
+    let restyled = same_restyled(&body, |dom| {
+        let view = set(dom, "view", "class", Some("view shown"));
+        let inner = element(dom, "nav", &[], None);
+        let text = element(dom, "span", &[], Some("menu"));
+        dom.add(inner, text);
+        dom.add(view, inner);
+        DomChanges { parents: [view, inner].into_iter().collect(), attributes: [view].into_iter().collect(), ..Default::default() }
+    });
+    assert!(restyled <= 6, "{restyled} elements restyled for a hidden element shown");
+    // Shown, nothing else.
+    let restyled = same_restyled(&body, |dom| attributes(&[set(dom, "view", "class", Some("view shown"))]));
+    assert!(restyled <= 6, "{restyled} elements restyled for a hidden element shown as it is");
+    // Something changed under it while it stays hidden: nothing of the page's sections.
+    let restyled = same_restyled(&body, |dom| attributes(&[set(dom, "inner", "class", Some("x"))]));
+    assert!(restyled <= 6, "{restyled} elements restyled for a change in what is not drawn");
+    let restyled = same_restyled(&body, |dom| {
+        let inner = id(dom, "inner");
+        let more = element(dom, "em", &[], Some("more"));
+        dom.add(inner, more);
+        parents(&[inner])
+    });
+    assert!(restyled <= 6, "{restyled} elements restyled for a child added in what is not drawn");
+    // Hidden again.
+    let shown = body.replace("class=view>", "class='view shown'>");
+    same(&shown, |dom| attributes(&[set(dom, "view", "class", Some("view"))]));
+    // The first of its parent's children, and the last; under an element drawn by nothing either.
+    for at in ["<main id=root><aside id=view class=view>v</aside><nav><p>after</p></nav><footer><em>e</em></footer></main>", "<main id=root><nav><p>before</p></nav><aside id=view class=view>v</aside></main>", "<main id=root><p>p</p><section class=view><aside id=view>v</aside></section><nav><p>after</p></nav></main>"] {
+        let body = format!("{rule}{at}");
+        same(&body, |dom| attributes(&[set(dom, "view", "class", Some("view shown"))]));
+        same(&body, |dom| {
+            let view = set(dom, "view", "class", Some("view shown"));
+            dom[view].set_attr("style", "color: teal".into());
+            let new = element(dom, "p", &[], Some("new"));
+            dom.add(view, new);
+            DomChanges { parents: [view].into_iter().collect(), attributes: [view].into_iter().collect(), ..Default::default() }
+        });
+    }
+}
+
+/// An element with no node of its own that its ancestor's node draws (a shape of an inline SVG, an option of a list
+/// box): a change of it, or of a rule about it, builds that ancestor again.
+#[test]
+fn an_element_drawn_by_its_ancestors_node_builds_that_one_again_when_it_changes() {
+    let add = |css: &'static str| {
+        move |dom: &mut Dom| {
+            let head = dom.find(DOCUMENT, "head").unwrap();
+            let style = element(dom, "style", &[], None);
+            dom[style].text = Some(css.into());
+            dom.add(head, style);
+            DomChanges { sheets: true, parents: [head].into_iter().collect(), ..Default::default() }
+        }
+    };
+    let body = "<p>before</p><svg width=40 height=20 viewBox='0 0 40 20'><g id=g><rect id=r class=shape x=2 y=2 width=10 height=10 fill=red /></g></svg>\
+        <select size=3><option id=o>one</option><option>two</option></select><p>after</p>";
+    same(body, |dom| attributes(&[set(dom, "r", "fill", Some("blue"))]));
+    same(body, |dom| attributes(&[set(dom, "r", "width", Some("30"))]));
+    same(body, |dom| attributes(&[set(dom, "g", "transform", Some("translate(5 0)"))]));
+    same(body, |dom| {
+        let g = id(dom, "g");
+        let more = element(dom, "circle", &[("cx", "30"), ("cy", "10"), ("r", "6"), ("fill", "green")], None);
+        dom.add(g, more);
+        parents(&[g])
+    });
+    same(body, |dom| attributes(&[set(dom, "o", "selected", Some(""))]));
+    same(body, |dom| {
+        let o = id(dom, "o");
+        let text = dom[o].children[0];
+        dom[text].text = Some("another".into());
+        parents(&[o])
+    });
+    same(body, add("rect { fill: teal }"));
+    same(body, add(".shape { fill: teal; stroke: black }"));
+    same(body, add("svg g rect { fill: teal }"));
+    same(body, add("option { color: maroon; font-style: italic }"));
+}
+
+/// A style sheet added whose rules name a type under a named ancestor (the sheet VS Code's terminal adds:
+/// `.xterm-rows span`): the elements of that type under such an ancestor, not every one of the page.
+#[test]
+fn a_rule_added_naming_a_type_under_a_named_ancestor_restyles_only_what_is_under_that_one() {
+    let add = |css: &'static str| {
+        move |dom: &mut Dom| {
+            let head = dom.find(DOCUMENT, "head").unwrap();
+            let style = element(dom, "style", &[], None);
+            dom[style].text = Some(css.into());
+            dom.add(head, style);
+            DomChanges { sheets: true, parents: [head].into_iter().collect(), ..Default::default() }
+        }
+    };
+    let spans = "<p><span>s</span> <em>e</em></p>".repeat(20);
+    // (Spans before the ancestor and after it.)
+    let body = format!("<section>{spans}</section><article class=term><p><span class=b>in</span> <em>e</em></p><nav id=rows><span>too</span><em>last</em></nav></article><section>{spans}</section>");
+    let restyled = same_restyled(&body, add(".term span { color: orange } .term > nav span:not(.x) { font-weight: bold }"));
+    assert!(restyled <= 5, "{restyled} elements restyled for a rule about the spans under one element");
+    // A subject named by its type and a class: the elements of that class, not all of that type.
+    let restyled = same_restyled(&body, add("span.b { color: orange }"));
+    assert!(restyled <= 3, "{restyled} elements restyled for a rule about the spans of a class");
+    // By an id, after a sibling of the ancestor's child, a child of the ancestor itself, the root.
+    for css in [
+        "#rows span { color: orange }",
+        ".term p ~ nav em { color: orange }",
+        ".term > p { margin-left: 3px }",
+        ":root em { letter-spacing: 1px }",
+        "article.term span.b { color: orange } nav#rows > em { color: teal }",
+        "section span { color: orange }",
+    ] {
+        same(&body, add(css));
+    }
+    // A sheet of such rules taken out.
+    let with = format!("<style id=extra>.term span {{ color: orange }} #rows em {{ color: teal }}</style>{body}");
+    let restyled = same_restyled(&with, |dom| {
+        let style = id(dom, "extra");
+        let parent = dom[style].parent.unwrap();
+        dom.detach(style);
+        DomChanges { sheets: true, parents: [parent].into_iter().collect(), ..Default::default() }
+    });
+    assert!(restyled <= 6, "{restyled} elements restyled for such a sheet taken out");
+}
+
+/// A style sheet added with the new elements its rules are about, in one batch (each menu of VS Code): those are built
+/// as their parent's new children, not the whole of what their nearest drawn ancestor holds.
+#[test]
+fn a_rule_added_with_the_new_elements_it_is_about_builds_no_more_than_those() {
+    let deep = "<section><article><p>a</p><p>b</p></article><span>c</span></section>".repeat(4);
+    let body = format!("<main id=root>{deep}</main>");
+    let restyled = same_restyled(&body, |dom| {
+        let head = dom.find(DOCUMENT, "head").unwrap();
+        let style = element(dom, "style", &[], None);
+        dom[style].text = Some(".menu-view { color: teal } .menu-view > .scroll { padding: 2px } .menu-view :focus { outline: 0 }".into());
+        dom.add(head, style);
+        let root = id(dom, "root");
+        let view = element(dom, "aside", &[("class", "menu-view")], None);
+        let scroll = element(dom, "nav", &[("class", "scroll")], Some("item"));
+        dom.add(view, scroll);
+        dom.add(root, view);
+        DomChanges { sheets: true, parents: [head, root, view].into_iter().collect(), ..Default::default() }
+    });
+    assert!(restyled <= 3, "{restyled} elements restyled for a menu and its sheet put in the page");
+}
