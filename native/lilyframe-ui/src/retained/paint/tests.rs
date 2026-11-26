@@ -14475,3 +14475,22 @@ fn a_table_s_sums_of_64ths_saturate() {
         }
     }
 }
+
+/// The command budget counts a command for each byte of text: one leaf of 6 000 words, a word a line, draws 6 000
+/// `Text` commands for two nodes, within its budget (two nodes alone would allow 4 160).
+#[test]
+fn a_long_text_leaf_is_within_the_command_budget() {
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let root = sized(200.0, 100.0);
+    // 20 wide: a word is 16, so each is a line.
+    let words = "ab ".repeat(6_000);
+    let leaf = text_leaf(sized(20.0, 50.0), font, &mut text, &words);
+    apply(&mut document, &[insert(None, root), insert(Some(0), leaf)], &text);
+    assert_eq!(document.command_budget(), 2 * 32 + words.len() + 4096);
+    let mut list = DisplayList::default();
+    let counts = document.paint(&mut list);
+    let lines = list.commands.iter().filter(|command| matches!(command, PaintCommand::Text { .. })).count();
+    assert!(!counts.over_budget && lines == 6_000, "{counts:?}, {lines} lines");
+    assert!(counts.commands > 2 * 32 + 4096);
+}
