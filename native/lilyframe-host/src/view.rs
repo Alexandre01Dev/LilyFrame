@@ -2255,8 +2255,6 @@ impl View {
             list.pop_layer();
         }
         list.close_masks();
-        // A rounded border left square cornered for want of this frame's budget: drawn again at the next.
-        self.rasters_pending |= list.rasters_wanted;
         self.doc.paint = commands;
         self.plan = Some(Plan { revision, order, owners, kinds, steps });
         self.paint_caret(list, scale);
@@ -2848,11 +2846,13 @@ impl View {
                 };
                 let oval = self.oval_corners(list, owner, rect.w as f64, rect.h as f64);
                 if radii != [0.0; 4] {
-                    // Shapes where the renderer draws them (a colour and a band of the ring each); else rasterized,
-                    // within its bounds; else its corners square, as a box without radii (both bounded: the step 2
-                    // verification's E4).
+                    // Shapes where the renderer draws them (a colour and a band of the ring each). Elsewhere its corners
+                    // square, as a box without radii: straight bands, dashes and dots within the frame's budget, nothing
+                    // rasterized, nothing kept, no other frame asked for (the counter-check of 345a2f2, É1 and M1: the
+                    // rasterizer this fell back on cost 0.1 to 0.9 s a frame once a page had more borders than its
+                    // cache, and asked for frames without end).
                     let widths = [top, right, bottom, left];
-                    if !border_shapes(list, rect, widths, radii, oval, sides, scale) && !crate::rounded::rounded_border(list, rect, widths, radii, sides, scale) {
+                    if !border_shapes(list, rect, widths, radii, oval, sides, scale) {
                         paint::border_sides(list, rect, widths, sides, view);
                     }
                 } else {

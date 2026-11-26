@@ -166,14 +166,13 @@ impl View {
         let masks_left = list.mask_budget;
         let masks_lent = masks_left / 2;
         list.mask_budget = masks_lent;
-        // And what it may measure of dashed corners and rasterize of rounded borders.
-        let (corners_left, rasters_left) = (list.corner_budget, list.raster_budget);
-        (list.corner_budget, list.raster_budget) = (corners_left / 2, rasters_left / 2);
+        // And what it may measure of dashed corners.
+        let corners_left = list.corner_budget;
+        list.corner_budget = corners_left / 2;
         let drawn = view.frame(host, list, content, scale);
         list.dash_budget = left - (lent - list.dash_budget.min(lent));
         list.mask_budget = masks_left - (masks_lent - list.mask_budget.min(masks_lent));
         list.corner_budget = corners_left - (corners_left / 2 - list.corner_budget.min(corners_left / 2));
-        list.raster_budget = rasters_left - (rasters_left / 2 - list.raster_budget.min(rasters_left / 2));
         list.pop_clip();
         match drawn {
             Err(e) => {

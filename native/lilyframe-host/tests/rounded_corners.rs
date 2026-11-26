@@ -593,84 +593,147 @@ fn double_groove_and_ridge_borders_round_as_bands_of_shapes() {
     assert_eq!(shapes.len(), 2 + 4 + 4);
 }
 
+/// The frames of a page drawn where the renderer draws no shapes: each frame's time, whether any asked for another,
+/// and the last frame's list.
+fn plain_frames(name: &str, page: &str, frames: usize) -> (Vec<std::time::Duration>, bool, DrawList) {
+    let (mut view, dir) = open_page(name, page);
+    let mut list = DrawList::new();
+    let (mut times, mut asked) = (Vec::new(), false);
+    for _ in 0..frames {
+        list.clear();
+        let start = std::time::Instant::now();
+        view.frame(&mut FakeHost, &mut list, Rect::new(0.0, 0.0, 680.0, 230.0), 1.0).expect("a frame");
+        times.push(start.elapsed());
+        asked |= view.animating();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    (times, asked, list)
+}
+
+/// The median of the frames after the first (which lays the page out).
+fn median(times: &[std::time::Duration]) -> std::time::Duration {
+    let mut rest = times[1..].to_vec();
+    rest.sort();
+    rest[rest.len() / 2]
+}
+
 #[test]
-fn rounded_borders_without_shapes_are_rasterized_small_and_square_cornered_large() {
+fn rounded_borders_without_shapes_are_square_bands() {
     if !fonts() {
         return;
     }
     let of_the_double = |list: &DrawList| list.items.iter().filter(|i| i.rgba >> 8 == 0x12_3456).map(|i| i.rect).collect::<Vec<Rect>>();
-    // A card's double border: rasterized, runs a pixel high.
-    let list = draw("lines-plain", LINES);
-    let runs = of_the_double(&list);
-    assert!(runs.len() > 100 && runs.iter().all(|r| r.h == 1.0), "{}", runs.len());
-    // A double circle of 4,000 px (15.6 s rasterized, the step 2 verification's E4): a box's bands, its corners square.
-    let large = "<!doctype html><style>body{margin:0}div{position:absolute;left:0;top:0;width:4000px;height:4000px;box-sizing:border-box;border:6px double #123456;border-radius:50%}</style><div></div>";
-    let start = std::time::Instant::now();
-    let list = draw("double-large", large);
-    let elapsed = start.elapsed();
+    // A card's double border where the renderer draws no shapes: a box's bands, its corners square (it was rasterized
+    // into runs a pixel high, hundreds of them). No texture, nothing kept, no other frame asked for.
+    let (_, asked, list) = plain_frames("lines-plain", LINES, 3);
     let bands = of_the_double(&list);
     assert!(!bands.is_empty() && bands.len() <= 16 && bands.iter().any(|r| r.h > 1.0), "{bands:?}");
-    // One of 1e6 px (no end), and 3,000 identical ones of 2,000 px (105 million rectangles a frame): as few.
+    assert!(!asked && list.shapes.is_empty());
+    // The same items at every frame.
+    let (_, _, again) = plain_frames("lines-plain-again", LINES, 1);
+    assert_eq!(again.items.len(), list.items.len());
+    // A double circle of 4,000 px, one of 1e6 px, and 3,000 identical ones of 2,000 px: as few bands each.
+    let large = "<!doctype html><style>body{margin:0}div{position:absolute;left:0;top:0;width:4000px;height:4000px;box-sizing:border-box;border:6px double #123456;border-radius:50%}</style><div></div>";
+    let bands = of_the_double(&draw("double-large", large));
+    assert!(!bands.is_empty() && bands.len() <= 16 && bands.iter().any(|r| r.h > 1.0), "{bands:?}");
     let huge = large.replace("4000px", "1000000px").replace("50%", "8px");
     assert!(of_the_double(&draw("double-huge", &huge)).len() <= 16);
     let mut many = String::from("<!doctype html><style>body{margin:0}div{position:absolute;left:0;top:0;width:2000px;height:2000px;box-sizing:border-box;border:6px double #123456;border-radius:50%}</style>");
     for _ in 0..3000 {
         many.push_str("<div></div>");
     }
-    let list = draw("double-many", &many);
-    assert!(list.items.len() <= 3000 * 16, "{}", list.items.len());
-    if !cfg!(debug_assertions) {
-        assert!(elapsed.as_millis() < 2000, "{elapsed:?}");
+    assert!(draw("double-many", &many).items.len() <= 3000 * 16);
+}
+
+#[test]
+fn pages_of_rounded_borders_without_shapes_cost_their_bands_and_ask_for_no_frame() {
+    if !fonts() {
+        return;
+    }
+    // The counter-check of 345a2f2, É1: where the renderer draws no shapes these pages were rasterized within a frame's
+    // work that cost ten times what it was counted for, at every frame, and a still page asked for frames without end.
+    // Now each is its straight bands (dots and dashes within the frame's budget of them), and no frame is asked for.
+    let boxes = |count: usize, style: &dyn Fn(usize) -> String| {
+        let mut page = String::from("<!doctype html><style>body{margin:0}div{position:absolute;box-sizing:border-box}</style>");
+        for k in 0..count {
+            page.push_str(&format!("<div style=\"left:{}px;top:{}px;{}\"></div>", (k * 37) % 600, (k * 17) % 180, style(k)));
+        }
+        page
+    };
+    let pages: [(&str, String); 4] = [
+        // 3,000 small dotted borders of sizes of their own (660 ms a frame, at every frame).
+        ("dotted-3000", boxes(3000, &|k| format!("width:{}px;height:{}px;border:{}px dotted #246;border-radius:{}px", 12 + k % 50, 10 + k / 50, 2 + k % 5, 3 + k % 7))),
+        // 300 double circles of 200 to 300 px, a still page (2,345 frames asked for in 200 s).
+        ("double-300", boxes(300, &|k| format!("width:{0}px;height:{0}px;border:6px double #123456;border-radius:50%", 200 + k % 100 + k / 100))),
+        // 5,000 borders, each its four lines, widths, colours and radii (89 ms a frame, frames without end).
+        (
+            "mixed-5000",
+            boxes(5000, &|k| {
+                let line = |n: usize| ["solid", "dashed", "dotted", "double", "groove", "ridge", "inset", "outset"][(k / 7 + n * 3) % 8];
+                format!(
+                    "width:{}px;height:{}px;border-style:{} {} {} {};border-width:{}px {}px {}px {}px;border-color:#{:06x};border-radius:{}px {}px",
+                    30 + k % 60,
+                    24 + k % 40,
+                    line(0),
+                    line(1),
+                    line(2),
+                    line(3),
+                    1 + k % 4,
+                    2 + k % 3,
+                    1 + k % 5,
+                    3 + k % 2,
+                    0x102030 + k * 37,
+                    2 + k % 12,
+                    4 + k % 9
+                )
+            }),
+        ),
+        // 60 dotted boxes, each its height (113 ms a frame while one of them moved).
+        ("dotted-60", boxes(60, &|k| format!("width:120px;height:{}px;border:3px dotted #135;border-radius:14px", 20 + k))),
+    ];
+    for (name, page) in &pages {
+        let (times, asked, list) = plain_frames(name, page, 12);
+        eprintln!("{name}: the first frame {:?}, then a median of {:?}, {} items", times[0], median(&times), list.items.len());
+        assert!(!asked, "{name}: a still page asked for another frame");
+        assert!(list.shapes.is_empty() && !list.items.is_empty(), "{name}");
+        // No more items than the frame's dashes and a box's bands (sixteen a box at most).
+        let boxes = page.matches("<div").count();
+        assert!(list.items.len() <= lilyframe_host::paint::DASHES_PER_FRAME as usize + 16 * boxes + 16, "{name}: {} items", list.items.len());
+        // The frame's time is its bands' (measured on a loaded machine: 20 ms would be ten times it).
+        if !cfg!(debug_assertions) {
+            assert!(median(&times).as_millis() < 20, "{name}: {times:?}");
+        }
     }
 }
 
 #[test]
-fn rounded_borders_past_a_frames_work_come_at_the_next_frames_and_the_page_settles() {
+fn an_iframes_rounded_border_without_shapes_asks_for_no_frame() {
     if !fonts() {
         return;
     }
-    // Forty double circles of sizes of their own, 100 to 139 px, where the renderer draws no shapes: more to rasterize
-    // than a frame's work.
-    let mut page = String::from("<!doctype html><style>body{margin:0}div{position:absolute;box-sizing:border-box;border:6px double #123456;border-radius:50%}</style>");
-    for k in 0..40 {
-        page.push_str(&format!("<div style=\"left:{}px;top:{}px;width:{}px;height:{}px\"></div>", (k % 4) * 150, (k / 4) * 20, 100 + k, 100 + k));
-    }
-    let (mut view, dir) = open_page("double-frames", &page);
+    // The counter-check's M1: in an iframe, a circle of 230 px cost more to rasterize than the half of a frame's work the
+    // iframe was lent: never rounded, and a frame asked for at every frame (3,000 of 3,000). Its bands now, and no frame.
+    let inner = "<style>body{margin:0}div{position:absolute;left:10px;top:10px;width:230px;height:230px;box-sizing:border-box;border:6px double #123456;border-radius:50%}</style><div></div>";
+    let page = format!("<!doctype html><html><body style=\"margin: 0\"><iframe style=\"width: 300px; height: 260px; border: 0\" srcdoc=\"{inner}\"></iframe>\
+<div style=\"position:absolute;left:320px;top:10px;width:250px;height:200px;box-sizing:border-box;border:4px dotted #654321;border-radius:50%\"></div></body></html>");
+    let (mut view, dir) = open_page("iframe-plain", &page);
+    let site = dir.to_string_lossy().into_owned();
+    view.frame_site = Some(lilyframe_host::frames::FrameSite { root: site.clone(), directory: site });
     let mut list = DrawList::new();
-    // A box drawn square cornered has bands more than a pixel high; one rasterized, runs of one pixel.
-    let square_bands = |list: &DrawList| list.items.iter().filter(|i| i.rgba >> 8 == 0x12_3456 && i.rect.h > 1.0).count();
-    view.frame(&mut FakeHost, &mut list, Rect::new(0.0, 0.0, 680.0, 230.0), 1.0).expect("a frame");
-    let first = square_bands(&list);
-    assert!(first > 0 && view.animating(), "the first frame leaves some square and asks for another: {first}");
-    let mut frames = 1;
-    while view.animating() && frames < 60 {
+    let mut asked_after = 0;
+    for frame in 0..40 {
         list.clear();
-        view.frame(&mut FakeHost, &mut list, Rect::new(0.0, 0.0, 680.0, 230.0), 1.0).expect("a frame");
-        frames += 1;
-        assert!(square_bands(&list) <= first);
-    }
-    assert!(!view.animating() && frames > 2 && frames < 30, "{frames} frames");
-    assert_eq!(square_bands(&list), 0, "every circle rasterized in the end");
-    let _ = std::fs::remove_dir_all(&dir);
-
-    // More borders of their own than are kept (1,024): the page settles all the same, the rest square cornered.
-    let mut page = String::from("<!doctype html><style>body{margin:0}div{position:absolute;left:0;top:0;box-sizing:border-box;border:6px double #123456;border-radius:6px}</style>");
-    for k in 0..1300 {
-        page.push_str(&format!("<div style=\"width:{}px;height:{}px\"></div>", 20 + k % 50, 20 + k / 50));
-    }
-    let (mut view, dir) = open_page("double-many-own", &page);
-    let mut frames = 0;
-    loop {
-        list.clear();
-        view.frame(&mut FakeHost, &mut list, Rect::new(0.0, 0.0, 680.0, 230.0), 1.0).expect("a frame");
-        frames += 1;
-        if !view.animating() || frames >= 200 {
-            break;
+        view.frame(&mut FakeHost, &mut list, Rect::new(0.0, 0.0, 680.0, 280.0), 1.0).expect("a frame");
+        // (The iframe's page is made at the first frames; then nothing moves.)
+        if frame >= 6 && view.animating() {
+            asked_after += 1;
         }
     }
-    assert!(!view.animating(), "settled ({frames} frames)");
-    assert!(square_bands(&list) > 0, "some stay square cornered");
     let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(asked_after, 0, "frames asked for by a still page");
+    // The iframe's circle and the page's are there, as bands.
+    assert!(list.items.iter().any(|i| i.rgba >> 8 == 0x12_3456 && i.rect.h > 50.0), "the iframe's circle: {:?}", list.items.len());
+    assert!(list.items.iter().any(|i| i.rgba >> 8 == 0x65_4321));
 }
 
 #[test]
@@ -806,10 +869,24 @@ fn radii_in_percentages_are_fitted_on_both_axes_together() {
     assert_eq!(shapes.len(), 2, "{shapes:?}");
     assert_eq!((shapes[0].1.rx, shapes[0].1.ry), ([100.0; 4], [50.0; 4]));
     assert_eq!((shapes[1].1.rx, shapes[1].1.ry), ([180.0, 0.0, 180.0, 0.0], [120.0, 0.0, 120.0, 0.0]));
+    // Radii the width holds and the height does not (60 px and 1% at every corner of 200 by 100: 62 across, twice in the
+    // width; 61 down, more than half the height): both scaled by the height's 100 / 122. One percentage both ways meets
+    // the width and the height alike, so the cases above passed a fit made on the width alone (the counter-check of
+    // 345a2f2, its mutant U37).
+    let (mut view, dir) = open_page("oval-fit-height", "<!doctype html><style>body{margin:0}div{width:200px;height:100px;border-radius:1%;background:#2a7}</style><div></div>");
+    let n = view.page.nodes.iter().position(|n| n.radii_percent == [1.0; 4]).expect("the box");
+    view.page.nodes[n].style.set_radii([60.0; 4]);
+    let (rx, ry) = view.page.nodes[n].radii_xy(200.0, 100.0);
+    let f = 100.0 / 122.0;
+    assert!(rx.iter().all(|r| (r - 62.0 * f).abs() < 1e-9) && ry.iter().all(|r| (r - 61.0 * f).abs() < 1e-9), "{rx:?} {ry:?}");
+    // And radii the height holds and the width does not: by the width's.
+    let (rx, ry) = view.page.nodes[n].radii_xy(100.0, 200.0);
+    assert!(rx.iter().all(|r| (r - 61.0 * f).abs() < 1e-9) && ry.iter().all(|r| (r - 62.0 * f).abs() < 1e-9), "{rx:?} {ry:?}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn an_iframe_is_lent_half_of_what_a_frame_may_measure_and_rasterize() {
+fn an_iframe_is_lent_half_of_what_a_frame_may_measure() {
     if !fonts() {
         return;
     }
@@ -843,17 +920,6 @@ fn an_iframe_is_lent_half_of_what_a_frame_may_measure_and_rasterize() {
     let full = lilyframe_host::rounded::CORNER_WORK_PER_FRAME;
     assert!((300..=520).contains(&measured), "{measured} circles measured in the frame's half of {full}");
     assert!(list.corner_budget >= full / 2 && list.corner_budget < full / 2 + 200, "{} left of {full}", list.corner_budget);
-    // 20 double circles of 100 to 119 px in a frame where the renderer draws no shapes (10,000 px and more each to
-    // rasterize): three fit the frame's half of a frame's work, the others are square cornered meanwhile (four upright
-    // bands each).
-    let circles: String = (0..20).map(|k| format!("<div style='width:{0}px;height:{0}px'></div>", 100 + k)).collect();
-    let inner = format!("<style>body{{margin:0}}div{{position:absolute;left:0;top:0;box-sizing:border-box;border:6px double #123456;border-radius:50%}}</style>{circles}");
-    let list = first_drawn("iframe-rasters", &inner, &mut FakeHost, &|list| list.items.iter().any(|i| i.rgba >> 8 == 0x12_3456));
-    let upright = list.items.iter().filter(|i| i.rgba >> 8 == 0x12_3456 && i.rect.h > 50.0).count();
-    assert_eq!(upright % 4, 0, "{upright}");
-    assert_eq!(20 - upright / 4, 3, "circles rasterized in the frame's half");
-    let full = lilyframe_host::rounded::RASTER_WORK_PER_FRAME;
-    assert!(list.raster_budget >= full / 2 && list.raster_budget < full, "{} left of {full}", list.raster_budget);
 }
 
 #[test]

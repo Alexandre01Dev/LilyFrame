@@ -166,15 +166,6 @@ pub struct DrawList {
     /// The chords the frame may still measure for dashed and dotted shapes' corners (`rounded::CORNER_WORK_PER_FRAME`
     /// when cleared; `rounded::centre_line_corners`).
     pub corner_budget: u32,
-    /// The device pixels the frame may still sample for rounded borders not rasterized yet
-    /// (`rounded::RASTER_WORK_PER_FRAME` when cleared; `rounded::rounded_border`, where the renderer draws no shapes).
-    pub raster_budget: u32,
-    /// `rounded_border`'s own: when the rasters' cache was first asked this frame (0: not yet), and whether a border not
-    /// rasterized for want of budget asks for another frame (`rasters_wanted`, read by the view) or no longer does (the
-    /// cache holds no more beside this frame's).
-    pub raster_epoch: u64,
-    pub rasters_wanted: bool,
-    pub rasters_given_up: bool,
     /// The rounded clips in force (`push_rounded_clip`), outermost first.
     rounded: Vec<Rounded>,
     /// The layers open, innermost last: a rounded clip's mask (the clip's number; two layers) or another (None).
@@ -290,10 +281,6 @@ impl DrawList {
             has_blends: false,
             dash_budget: crate::paint::DASHES_PER_FRAME,
             corner_budget: crate::rounded::CORNER_WORK_PER_FRAME,
-            raster_budget: crate::rounded::RASTER_WORK_PER_FRAME,
-            raster_epoch: 0,
-            rasters_wanted: false,
-            rasters_given_up: false,
             rounded: Vec::new(),
             open: Vec::new(),
             next_rounded: 0,
@@ -327,10 +314,6 @@ impl DrawList {
         self.has_blends = false;
         self.dash_budget = crate::paint::DASHES_PER_FRAME;
         self.corner_budget = crate::rounded::CORNER_WORK_PER_FRAME;
-        self.raster_budget = crate::rounded::RASTER_WORK_PER_FRAME;
-        self.raster_epoch = 0;
-        self.rasters_wanted = false;
-        self.rasters_given_up = false;
         self.rounded.clear();
         self.open.clear();
         self.masks_open = 0;
