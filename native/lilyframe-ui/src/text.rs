@@ -10,10 +10,10 @@
 //!   between them a paragraph of its own lines (a newline at the very end starts no line; an empty text is one empty
 //!   line); `pre` never wraps, the others wrap; kept spaces at the end of a line hang in `pre-wrap` (they take no
 //!   room) and take room in `pre` and `break-spaces`;
-//! - break opportunities are those spaces, zero-width spaces, and two of UAX #14's inside a word: after a hyphen or
-//!   a slash that does not start the word, before a letter (`well-known`, `and/or`, a URL's path), as browsers
-//!   break; no hyphenation, and no other break inside a word (a word wider than the line overflows it, as
-//!   `overflow-wrap: normal` does);
+//! - break opportunities are those spaces, zero-width spaces, and those Edge 158 takes inside a word (`breaks_after`):
+//!   after a hyphen before a letter or a digit (`well-known`, `2020-11-25`), after a question mark (`x?y=z`), and
+//!   after a slash before a letter that is not ASCII only (`and/or` and a URL's path stay whole); no hyphenation, and
+//!   no other break inside a word (a word wider than the line overflows it, as `overflow-wrap: normal` does);
 //! - a line is filled greedily, word after word, while it fits;
 //! - a character's advance is the font's advance scaled from the font's pixel size to the style's font size, plus the
 //!   letter spacing (after every character, spaces included, as browsers do; negative spacing narrows, and a width
@@ -782,10 +782,11 @@ impl<'t> Iterator for Words<'_, 't> {
         let mut width = self.setter.character(first);
         let mut end = self.text.len();
         let (mut current, mut after, mut starts_word) = (first, start + first.len_utf8(), true);
+        let mut previous: Option<char> = None;
         loop {
             // A break inside the word, after `current`: the word ends with it.
             if let Some(next) = self.text[after..].chars().next()
-                && (matches!(current, '-' | '/') && breaks_after(current, next, starts_word)
+                && (matches!(current, '-' | '/' | '?') && breaks_after(previous, current, next, starts_word)
                     // Next to an ideograph (CJK text breaks between its letters).
                     || breaks_ideographic(current, next, self.setter.style.wrap.keeps_all())
                     // `word-break: break-all`: after any letter another one follows.
@@ -812,6 +813,7 @@ impl<'t> Iterator for Words<'_, 't> {
                 width += self.setter.kern(current, character);
             }
             width += self.setter.character(character);
+            previous = Some(current);
             (current, after, starts_word) = (character, index + character.len_utf8(), false);
         }
         let last = self.last.replace(current);
@@ -937,11 +939,30 @@ fn collapsible(character: char) -> bool {
     matches!(character, ' ' | '\t' | '\n' | '\r' | '\x0C')
 }
 
-/// UAX #14 breaks after a hyphen (HY) or a solidus (SY) inside a word when a letter follows: not before a digit
-/// (LB25) nor before another hyphen or solidus (LB21 and LB13 forbid a break before them), and not after one that
-/// starts the word (LB20.1), so that it never makes a line of its own.
-fn breaks_after(character: char, next: char, starts_word: bool) -> bool {
-    matches!(character, '-' | '/') && !starts_word && next.is_alphabetic()
+/// The breaks inside a word after `character` (`previous` before it in the word, `next` after it), as Edge 158 takes
+/// them (probed 2026-11-25 in boxes 1 px wide; Blink's table for ASCII pairs, ICU's rules past it):
+/// - after a hyphen, wherever it is in the word: before a letter (`well-|known`, `e-|mail`, `a-|é`, `-|a`), before
+///   another hyphen (`a-|-|b`), before an opening bracket, a quote or a symbol (`a-|(b`, `a-|[b`, `a-|"b`, `a-|=b`,
+///   `a-|#b`: every ASCII character but those below), and before a digit when a letter or a digit comes before the
+///   hyphen (`a-|1`, `2020-|11-|25`; a minus sign keeps its number: `-1`, `a-|-1`); not before closing punctuation,
+///   a slash, a dollar sign or a backslash (`a-.b`, `a-,b`, `a-:b`, `a-;b`, `a-!b`, `a-?|b`, `a-)b`, `a-]b`, `a-}b`,
+///   `a-/b`, `a-$b`), nor past ASCII before what is not a letter;
+/// - after a question mark, before a letter or a digit (`a?|b`, `x?|y=z`, `9?|9`, `?|a`; not `a?)`, `a?!b`,
+///   `a?/b`);
+/// - after a slash, only before a letter past ASCII that is not Hebrew (`a/|è`, `漢/|字`, `1/|é`): `and/or`,
+///   `d/decade`, `km/h`, `a/b/c` and `http://example.com/path/file` stay whole (a justified column broke
+///   "(−6.8 d/decade)" after its slash: corpus layout-multicol), and so `è/a`, `a/1`, `a/ב`.
+fn breaks_after(previous: Option<char>, character: char, next: char, starts_word: bool) -> bool {
+    match character {
+        '-' if next.is_ascii_digit() => previous.is_some_and(|before| before.is_ascii_alphanumeric()),
+        '-' if next.is_ascii() => {
+            next.is_ascii_graphic() && !matches!(next, '.' | ',' | ':' | ';' | '!' | '?' | ')' | ']' | '}' | '/' | '$' | '\\')
+        }
+        '-' => next.is_alphabetic(),
+        '?' => next.is_alphanumeric(),
+        '/' => !starts_word && next.is_alphabetic() && !next.is_ascii() && !('\u{0590}'..='\u{05FF}').contains(&next),
+        _ => false,
+    }
 }
 
 /// The first character `ideographic` may answer for: below it, `breaks_ideographic` is false on both sides.
