@@ -2995,6 +2995,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 self.keyword_limits(node, depth, &style, (cb_width, cb_height), extra, None)?;
             result = within(result, limits);
         }
+        // A table's width or maximum width never brings its contribution under its columns' minimums.
+        if row && style.display == Display::Table && (specified.is_some() || !style.max_width.is_auto()) {
+            result = result.max(self.table_floor(node, depth, extra)?);
+        }
         self.store_intrinsic(node, flags, bits, present, result)?;
         Ok(result)
     }
@@ -5989,6 +5993,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 }
                 _ => cb_width - left.unwrap_or(0.0) - right.unwrap_or(0.0),
             };
+            // A table's room is never more than its containing block is wide, whatever its insets (Blink's
+            // `ComputeInsetModifiedContainingBlock`, `absolute_utils.cc` @158.0.8127.100, BSD: "Tables should not be
+            // larger than the container"; Edge 158, WPT css-tables `absolute-tables-008.tentative`: `left: -100px` in
+            // a 100 wide block leaves a table 100).
+            let room = if style.display == Display::Table { room.min(cb_width) } else { room };
             let available = (room - margins.horizontal()).max(0.0);
             let minimum = self.intrinsic(
                 child,

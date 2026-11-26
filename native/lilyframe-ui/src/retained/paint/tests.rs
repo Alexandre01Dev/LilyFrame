@@ -14887,3 +14887,274 @@ fn a_table_s_sums_of_64ths_saturate() {
         }
     }
 }
+
+/// An empty cell of `tables`' `row` with `width`, `min-width` and a column span (0 is 1).
+fn sized_cell(tables: &mut Tables, row: usize, width: Length, min_width: Length, columns: u32) -> usize {
+    let mut cell = Style::default();
+    cell.layout.display = Display::TableCell;
+    cell.layout.table.column_span = columns;
+    (cell.layout.width, cell.layout.min_width) = (width, min_width);
+    tables.add(row, cell)
+}
+
+/// wpt-tableaux, widths (Blink's `CreateCellInlineConstraint`, `DistributeColspanCellToColumnsAuto` and
+/// `DistributeInlineSizeToComputedInlineSizeAuto`; Edge 158, probed): a cell's width is no minimum (a 50 px table of
+/// a cell `width: 100px` around 16 px is 50 wide, two such cells in 150 px are 75 each); a spanning cell's minimum is
+/// dealt over its columns as a table's width is (over a 30 px column, one around 16 px and one of 20%, 300 px make
+/// them 30, 210 and 60); an automatic table's percentages are at most 100% together (30%, 40% and 50% in 400 px beside
+/// 10 px: 117, 156, 117); percentage columns alone share what is left by their percentages (10% at least 200 px and
+/// 30% in 400 px: 220 and 180).
+#[test]
+fn columns_share_widths_as_blink_deals_them() {
+    let (_, font) = document();
+    let px = Length::Points;
+    let widths = |tables: &Tables, cells: &[usize]| {
+        let (document, ids) = table_rects(tables);
+        cells.iter().map(|&cell| rect_in(&document, &ids, cell).2).collect::<Vec<f64>>()
+    };
+    let table_of = |width: Option<f64>, container: f64| {
+        let mut tables = Tables::new(font, container);
+        let table = tables.table(0, 0.0);
+        if let (Some(width), Mutation::Insert { style, .. }) = (width, &mut tables.operations[table]) {
+            style.layout.width = px(width);
+        }
+        let row = tables.part(table, Display::TableRow);
+        (tables, table, row)
+    };
+    // A width is no minimum.
+    let (mut tables, table, row) = table_of(Some(50.0), 400.0);
+    let cell = tables.cell(row, "ab", 0, 0);
+    if let Mutation::Insert { style, .. } = &mut tables.operations[cell] {
+        style.layout.width = px(100.0);
+    }
+    assert_eq!(widths(&tables, &[table, cell]), [50.0, 50.0]);
+    let (mut tables, table, row) = table_of(None, 150.0);
+    let cells = [tables.cell(row, "ab", 0, 0), tables.cell(row, "cd", 0, 0)];
+    for &cell in &cells {
+        if let Mutation::Insert { style, .. } = &mut tables.operations[cell] {
+            style.layout.width = px(100.0);
+        }
+    }
+    assert_eq!(widths(&tables, &[table, cells[0], cells[1]]), [150.0, 75.0, 75.0]);
+    // A spanning cell over a fixed, an auto and a percentage column.
+    let (mut tables, table, row) = table_of(None, 900.0);
+    let fixed = sized_cell(&mut tables, row, px(30.0), Length::Auto, 0);
+    let auto = tables.cell(row, "ab", 0, 0);
+    let percent = sized_cell(&mut tables, row, Length::Percent(20.0), Length::Auto, 0);
+    let second = tables.part(table, Display::TableRow);
+    let wide = sized_cell(&mut tables, second, Length::Auto, px(300.0), 3);
+    assert_eq!(widths(&tables, &[table, fixed, auto, percent, wide]), [300.0, 30.0, 210.0, 60.0, 300.0]);
+    // Two fixed columns under an automatic spanning cell grow by its minimum, in proportion to their widths.
+    let (mut tables, table, row) = table_of(None, 900.0);
+    let cells = [
+        sized_cell(&mut tables, row, px(30.0), Length::Auto, 0),
+        sized_cell(&mut tables, row, px(60.0), Length::Auto, 0),
+    ];
+    let second = tables.part(table, Display::TableRow);
+    sized_cell(&mut tables, second, Length::Auto, px(300.0), 2);
+    assert_eq!(widths(&tables, &[table, cells[0], cells[1]]), [300.0, 100.0, 200.0]);
+    // A spanning cell's percentage goes to its columns without one; its maximum does not widen fixed columns.
+    let (mut tables, table, row) = table_of(None, 900.0);
+    let cells = [
+        sized_cell(&mut tables, row, Length::Auto, px(30.0), 0),
+        sized_cell(&mut tables, row, Length::Auto, px(60.0), 0),
+        sized_cell(&mut tables, row, Length::Auto, px(10.0), 0),
+    ];
+    let second = tables.part(table, Display::TableRow);
+    sized_cell(&mut tables, second, Length::Percent(50.0), px(30.0), 2);
+    assert_eq!(widths(&tables, &[table, cells[0], cells[1], cells[2]]), [180.0, 30.0, 60.0, 90.0]);
+    // Percentages are at most 100% together.
+    let (mut tables, _, row) = table_of(Some(400.0), 900.0);
+    let cells = [
+        sized_cell(&mut tables, row, Length::Percent(30.0), Length::Auto, 0),
+        sized_cell(&mut tables, row, Length::Percent(40.0), Length::Auto, 0),
+        sized_cell(&mut tables, row, Length::Percent(50.0), Length::Auto, 0),
+        sized_cell(&mut tables, row, Length::Auto, px(10.0), 0),
+    ];
+    assert_eq!(widths(&tables, &cells), [117.0, 156.0, 117.0, 10.0]);
+    // Percentage columns alone: what is left by their percentages.
+    let (mut tables, _, row) = table_of(Some(400.0), 900.0);
+    let cells = [
+        sized_cell(&mut tables, row, Length::Percent(10.0), px(200.0), 0),
+        sized_cell(&mut tables, row, Length::Percent(30.0), Length::Auto, 0),
+    ];
+    assert_eq!(widths(&tables, &cells), [220.0, 180.0]);
+}
+
+/// wpt-tableaux, widths (Blink's `is_mergeable`, `ComputeUndistributableTableSpace`, `ComputeLocationsFromColumns`;
+/// Edge 158, probed): a column that only spanning cells cross is 0 wide and takes no spacing: with a spacing of 10, a
+/// cell of 100 px across three columns over a cell in the first makes a table 120 wide and that cell 100 wide; a cell
+/// in the third column too leaves the second column open between two spacings (40, 0 and 40 wide). `border-spacing`
+/// is whole pixels (Blink keeps a `short`; WPT CSS2 `border-spacing-036`: `1cm` is 37 px).
+#[test]
+fn mergeable_columns_take_no_room_and_spacing_is_whole_pixels() {
+    let (_, font) = document();
+    let px = Length::Points;
+    let mut tables = Tables::new(font, 900.0);
+    let table = tables.table(0, 10.0);
+    let first = tables.part(table, Display::TableRow);
+    let wide = sized_cell(&mut tables, first, Length::Auto, px(100.0), 3);
+    let second = tables.part(table, Display::TableRow);
+    let one = tables.cell(second, "a", 0, 0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!((at(table).0, at(table).2), (0.0, 120.0));
+    assert_eq!((at(wide).0, at(wide).2), (10.0, 100.0));
+    assert_eq!((at(one).0, at(one).2), (10.0, 100.0));
+
+    let mut tables = Tables::new(font, 900.0);
+    let table = tables.table(0, 10.0);
+    let first = tables.part(table, Display::TableRow);
+    sized_cell(&mut tables, first, Length::Auto, px(100.0), 3);
+    let second = tables.part(table, Display::TableRow);
+    let left = sized_cell(&mut tables, second, Length::Auto, px(10.0), 0);
+    let middle = sized_cell(&mut tables, second, Length::Auto, Length::Auto, 0);
+    let right = sized_cell(&mut tables, second, Length::Auto, px(10.0), 0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(table).2, 120.0);
+    assert_eq!((at(left).0, at(left).2), (10.0, 40.0));
+    assert_eq!((at(middle).0, at(middle).2), (60.0, 0.0));
+    assert_eq!((at(right).0, at(right).2), (70.0, 40.0));
+
+    let mut tables = Tables::new(font, 900.0);
+    let table = tables.table(0, 37.795);
+    let row = tables.part(table, Display::TableRow);
+    let cells = [tables.cell(row, "ab", 0, 0), tables.cell(row, "cd", 0, 0)];
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!((at(table).2, at(table).3), (3.0 * 37.0 + 32.0, 2.0 * 37.0 + 18.0));
+    assert_eq!((at(cells[0]).0, at(cells[0]).1, at(cells[1]).0), (37.0, 37.0, 37.0 + 16.0 + 37.0));
+}
+
+/// wpt-tableaux, widths (Blink's `ColumnConstraintsBuilder::VisitCol`; WPT CSS2 `fixed-table-layout-013`, `-015`): a
+/// column group's width is its columns' in an automatic table only; in a fixed one a column without a width shares
+/// what is left (two columns of a 200 px table are 100 each under a 50 px group).
+#[test]
+fn a_fixed_table_s_columns_do_not_take_their_group_s_width() {
+    let (_, font) = document();
+    for (fixed, widths) in [(true, [100.0, 100.0]), (false, [50.0, 150.0])] {
+        let mut tables = Tables::new(font, 900.0);
+        let table = tables.table(0, 0.0);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+            style.layout.table.fixed = fixed;
+            style.layout.width = Length::Points(200.0);
+        }
+        let group = tables.part(table, Display::TableColumnGroup);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[group] {
+            style.layout.width = Length::Points(50.0);
+        }
+        tables.part(group, Display::TableColumn);
+        let other = tables.part(table, Display::TableColumnGroup);
+        tables.part(other, Display::TableColumn);
+        let row = tables.part(table, Display::TableRow);
+        let cells = [tables.cell(row, "a", 0, 0), tables.cell(row, "b", 0, 0)];
+        let (document, ids) = table_rects(&tables);
+        let at = |index| rect_in(&document, &ids, index);
+        assert_eq!([at(cells[0]).2, at(cells[1]).2], widths, "fixed {fixed}");
+    }
+}
+
+/// wpt-tableaux, widths (Blink's `ComputeMinAndMaxContentContributionInternal`: "Tables can't shrink below their
+/// min-intrinsic size"; WPT css-tables `table-intrinsic-size-001`, `-002`,
+/// `table-min-max-width-intrinsic-contribution`): a table's width or maximum width under its columns' minimums does
+/// not bring its contribution to its container under them.
+#[test]
+fn a_table_contributes_at_least_its_columns_minimums() {
+    let (_, font) = document();
+    for (width, max_width) in [(Length::Points(30.0), Length::Auto), (Length::Auto, Length::Points(30.0))] {
+        let mut tables = Tables::new(font, 900.0);
+        let outer = tables.part(0, Display::Block);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[outer] {
+            style.layout.width = Length::MinContent;
+        }
+        let table = tables.table(outer, 0.0);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+            (style.layout.width, style.layout.max_width) = (width, max_width);
+        }
+        let row = tables.part(table, Display::TableRow);
+        sized_cell(&mut tables, row, Length::Auto, Length::Points(60.0), 0);
+        let (document, ids) = table_rects(&tables);
+        let at = |index| rect_in(&document, &ids, index);
+        assert_eq!((at(outer).2, at(table).2), (60.0, 60.0), "{width:?} {max_width:?}");
+    }
+}
+
+/// wpt-tableaux, widths (Blink's `ComputeInsetModifiedContainingBlock`: "Tables should not be larger than the
+/// container"; WPT css-tables `absolute-tables-008.tentative`, `-011.tentative`): an absolute table's room is never
+/// more than its containing block is wide: with `left: -100px` in a 100 wide block, a text of max-content 136 wraps in
+/// a table 100 wide; with `right: -100px` the table ends 100 past the block.
+#[test]
+fn an_absolute_table_s_room_is_at_most_its_containing_block() {
+    use crate::flex::Position;
+    let (_, font) = document();
+    for (left, right, x) in [(Length::Points(-100.0), Length::Auto, -100.0), (Length::Auto, Length::Points(-100.0), 100.0)] {
+        let mut tables = Tables::new(font, 900.0);
+        let cb = tables.part(0, Display::Block);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[cb] {
+            style.layout.position = Position::Relative;
+            style.layout.width = Length::Points(100.0);
+            style.layout.height = Length::Points(100.0);
+        }
+        let table = tables.table(cb, 0.0);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+            style.layout.position = Position::Absolute;
+            (style.layout.inset.left, style.layout.inset.right) = (left, right);
+        }
+        let row = tables.part(table, Display::TableRow);
+        tables.cell(row, "x x x x x x x x x", 0, 0);
+        let (document, ids) = table_rects(&tables);
+        let at = |index| rect_in(&document, &ids, index);
+        assert_eq!((at(table).0 - at(cb).0, at(table).2), (x, 100.0), "{left:?} {right:?}");
+    }
+}
+
+/// wpt-tableaux, widths (WPT css-tables `tentative/td-box-sizing-002`; Blink sizes a collapsing table with its
+/// collapsed border): a collapsing table's `content-box` width and height come with half its border and no padding:
+/// `width: 100px; height: 100px`, borders of 20 and 40 px and a padding of 10 px make it 130 by 130; a `border-box`
+/// one stays 100 by 100.
+#[test]
+fn a_collapsing_table_s_content_box_sizes_count_its_collapsed_border() {
+    let (_, font) = document();
+    for (sizing, side) in [(BoxSizing::ContentBox, 130.0), (BoxSizing::BorderBox, 100.0)] {
+        let mut tables = Tables::new(font, 900.0);
+        let table = tables.table(0, 0.0);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+            style.layout.table.collapse = true;
+            style.layout.box_sizing = sizing;
+            style.layout.border = Edges { left: 20.0, top: 20.0, right: 40.0, bottom: 40.0 };
+            style.layout.padding = crate::flex::EdgeLengths::all(Length::Points(10.0));
+            (style.layout.width, style.layout.height) = (Length::Points(100.0), Length::Points(100.0));
+        }
+        let row = tables.part(table, Display::TableRow);
+        sized_cell(&mut tables, row, Length::Auto, Length::Auto, 0);
+        let (document, ids) = table_rects(&tables);
+        let at = |index| rect_in(&document, &ids, index);
+        assert_eq!((at(table).2, at(table).3), (side, side), "{sizing:?}");
+    }
+}
+
+/// wpt-tableaux, widths (WPT CSS2 `separated-border-model-006`; Blink gives a column past the table's no geometry):
+/// a column group whose columns are all past an automatic table's cells is empty at the table's corner, its columns
+/// with it, not at the first column's.
+#[test]
+fn a_column_group_past_the_cells_is_at_the_table_s_corner() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 900.0);
+    let block = tables.part(0, Display::Block);
+    let table = tables.table(block, 25.0);
+    let first = tables.part(table, Display::TableColumnGroup);
+    tables.part(first, Display::TableColumn);
+    tables.part(first, Display::TableColumn);
+    let second = tables.part(table, Display::TableColumnGroup);
+    let dropped = [tables.part(second, Display::TableColumn), tables.part(second, Display::TableColumn)];
+    let row = tables.part(table, Display::TableRow);
+    tables.cell(row, "a", 0, 0);
+    tables.cell(row, "b", 0, 0);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(first), (25.0, 25.0, 8.0 + 25.0 + 8.0, 18.0));
+    for part in [second, dropped[0], dropped[1]] {
+        assert_eq!(at(part), (0.0, 0.0, 0.0, 0.0));
+    }
+}
