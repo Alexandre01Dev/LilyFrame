@@ -214,7 +214,7 @@ fn many_nodes_in_the_box_cost_one_look_each() {
     }
     // The audit's F1: leaves at the bottom of a chain of positioned boxes in the box, the point beside the menu: 36 ms a
     // node_at at depth 400 and 10,000 leaves (main 0.01 ms).
-    let (depth, leaves) = (400usize, 10000usize);
+    let (depth, leaves) = (120usize, 10000usize); // (main refuses more than 128 nested levels under a positioned box)
     let mut body = String::from("<div id=ctx style='position:absolute;z-index:5;left:0;top:0;width:0;height:0'><a href=#x id=block>");
     for _ in 0..depth {
         body.push_str("<div style='position:absolute;left:0;top:0;width:400px;height:300px'>");
