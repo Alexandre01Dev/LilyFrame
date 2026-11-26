@@ -942,3 +942,53 @@ fn the_frames_scale_reaches_the_list_for_a_dashed_borders_centre_line() {
     assert_eq!(one.widths, two.widths);
     assert!(one.arcs[0] > two.arcs[0], "{:?} {:?}", one.arcs, two.arcs);
 }
+
+#[test]
+fn the_cores_vertical_radii_make_elliptical_corners() {
+    if !fonts() {
+        return;
+    }
+    // border-radius: 40px / 20px as a compiler of document ABI 45 writes it: the style's radii 40 across, its radii_y
+    // (at 944) 20 down. The core gives each command both; the host draws them where its renderer draws shapes.
+    let page = "<!doctype html><style>body{margin:0}div{position:absolute;top:20px;width:160px;height:90px;box-sizing:border-box;border-radius:40px}\
+.a{left:20px;background:#2a7;border:5px solid #123456;overflow:hidden}.a p{margin:0;width:160px;height:90px;background:#a00}\
+.b{left:220px;background:#2a7;outline:2px solid #00f}\
+.c{left:420px;background:#2a7}</style><div class=a><p></p></div><div class=b></div><div class=c></div>";
+    let draw_as = |name: &str, host: &mut dyn Host| {
+        let (mut view, dir) = open_page(name, page);
+        let boxes: Vec<usize> = view.page.nodes.iter().enumerate().filter(|(_, n)| n.style.radii()[0] == 40.0).map(|(i, _)| i).collect();
+        assert_eq!(boxes.len(), 3);
+        // (The first two boxes; the third stays circular: it writes no vertical radius.)
+        for &n in &boxes[..2] {
+            for corner in 0..4 {
+                view.page.nodes[n].style.set_f64(944 + 8 * corner, 20.0);
+            }
+            assert_eq!(view.page.nodes[n].style.radii_y(), [20.0; 4]);
+        }
+        assert_eq!(view.page.nodes[boxes[2]].style.radii_y(), [40.0; 4]);
+        let mut list = DrawList::new();
+        view.frame(host, &mut list, Rect::new(0.0, 0.0, 680.0, 230.0), 1.0).expect("a frame");
+        let _ = std::fs::remove_dir_all(&dir);
+        list
+    };
+    let list = draw_as("abi45", &mut ShapesHost);
+    let shapes = shapes_of(&list);
+    let at = |rect: Rect, rgba: u32| shapes.iter().find(|(i, _)| i.rect == rect && i.rgba == rgba).unwrap_or_else(|| panic!("{rect:?} {rgba:#x}: {shapes:?}")).1;
+    let boxed = Rect::new(20.0, 20.0, 160.0, 90.0);
+    let fill = at(boxed, 0x22AA_77FF);
+    assert_eq!((fill.rx, fill.ry, fill.widths), ([40.0; 4], [20.0; 4], [0.0; 4]));
+    let ring = at(boxed, 0x1234_56FF);
+    assert_eq!((ring.rx, ring.ry, ring.widths), ([40.0; 4], [20.0; 4], [5.0; 4]));
+    // The clip of what it holds: the core's, each radius less the border beside it or above and below it.
+    let mask = at(Rect::new(25.0, 25.0, 150.0, 80.0), 0xFFFF_FFFF);
+    assert_eq!((mask.rx, mask.ry), ([35.0; 4], [15.0; 4]));
+    // The outline round the second box, 2 px outside: each radius 2 more.
+    let outline = at(Rect::new(218.0, 18.0, 164.0, 94.0), 0x0000_FFFF);
+    assert_eq!((outline.rx, outline.ry, outline.widths), ([42.0; 4], [22.0; 4], [2.0; 4]));
+    // The third box, circular: the item it always was.
+    assert!(list.items.iter().any(|i| i.kind == ItemKind::Rect && i.rect == Rect::new(420.0, 20.0, 160.0, 90.0) && i.radius == 40.0), "{:?}", list.items);
+    // Without shapes, circles of the horizontal radii, as before.
+    let list = draw_as("abi45-plain", &mut FakeHost);
+    assert!(list.shapes.is_empty());
+    assert!(list.items.iter().any(|i| i.kind == ItemKind::Rect && i.rect == boxed && i.rgba == 0x22AA_77FF && i.radius == 40.0));
+}

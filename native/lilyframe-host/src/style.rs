@@ -461,6 +461,15 @@ impl Style {
     pub fn radii(&self) -> [f64; 4] {
         [self.f64_at(464), self.f64_at(472), self.f64_at(480), self.f64_at(488)]
     }
+    /// The corners' vertical radii (document ABI 45, `radii_y` at 944): a corner that writes none takes its horizontal
+    /// one (a circle, as every corner of a style written before).
+    pub fn radii_y(&self) -> [f64; 4] {
+        let across = self.radii();
+        std::array::from_fn(|i| {
+            let down = self.f64_at(944 + 8 * i);
+            if down > 0.0 { down } else { across[i] }
+        })
+    }
     pub fn set_radii(&mut self, r: [f64; 4]) {
         for (i, v) in r.iter().enumerate() {
             self.set_f64(464 + 8 * i, *v);

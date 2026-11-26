@@ -1162,10 +1162,10 @@ impl Node {
     /// `border-radius: 50%` makes an ellipse of a box that is not square), scaled down together so that no two meet on a
     /// side (§5.5). `radii_in` is their circular stand-in, for what draws circles only.
     pub fn radii_xy(&self, width: f64, height: f64) -> ([f64; 4], [f64; 4]) {
-        let px = self.style.radii();
+        let (px, py) = (self.style.radii(), self.style.radii_y());
         let pct = self.radii_percent;
         let rx: [f64; 4] = std::array::from_fn(|i| px[i] + pct[i] / 100.0 * width);
-        let ry: [f64; 4] = std::array::from_fn(|i| px[i] + pct[i] / 100.0 * height);
+        let ry: [f64; 4] = std::array::from_fn(|i| py[i] + pct[i] / 100.0 * height);
         let mut f = 1.0f64;
         for (length, sum) in [(width, rx[0] + rx[1]), (width, rx[3] + rx[2]), (height, ry[0] + ry[3]), (height, ry[1] + ry[2])] {
             if sum > 0.0 {

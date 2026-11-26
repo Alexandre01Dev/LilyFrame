@@ -2702,13 +2702,26 @@ impl View {
     /// too: its shadow's texture is made of circular corners, and would show beside an ellipse.
     fn oval_corners(&self, list: &DrawList, owner: Option<usize>, width: f64, height: f64) -> Option<(Corners, Corners)> {
         let node = &self.page.nodes[owner?];
-        if !list.round_shapes || node.radii_percent == [0.0; 4] || node.shadows.is_some() {
+        if !list.round_shapes || node.shadows.is_some() {
             return None;
         }
         let (rx, ry) = node.radii_xy(width, height);
-        let (rx, ry) = (rx.map(|r| r as f32), ry.map(|r| r as f32));
-        let clean = rx.iter().chain(&ry).all(|v| v.is_finite() && *v >= 0.0);
-        (clean && (0..4).any(|c| (rx[c] - ry[c]).abs() > 0.01)).then_some((rx, ry))
+        oval((rx.map(|r| r as f32), ry.map(|r| r as f32)))
+    }
+
+    /// A FILL, BORDER or PUSH_CLIP command's corners as ellipses: its box's percentages, which the host resolves
+    /// (`oval_corners`, in a box of `width` by `height`), when it has any; else the core's two radii a corner (document
+    /// ABI 45: `radii` across and `radii_y` down, from `border-radius: 40px / 20px`, fitted to the box and scaled with it
+    /// already; a corner with a radius of zero either way is square). None for circles, without shapes, and for a box
+    /// with a shadow, as `oval_corners`.
+    fn command_oval(&self, list: &DrawList, c: &core::PaintCommand, owner: Option<usize>, width: f64, height: f64) -> Option<(Corners, Corners)> {
+        if owner.is_some_and(|n| self.page.nodes.get(n).is_some_and(|node| node.radii_percent != [0.0; 4])) {
+            return self.oval_corners(list, owner, width, height);
+        }
+        if !list.round_shapes || owner.is_some_and(|n| self.page.nodes.get(n).is_some_and(|node| node.shadows.is_some())) {
+            return None;
+        }
+        oval((c.radii, c.radii_y))
     }
 
     /// Pushes a clip command's clip (its padding box `rect`), its corners rounded when it has any (on whole device
@@ -2727,6 +2740,13 @@ impl View {
             if (0..4).any(|i| inner_x[i] > 0.0 && inner_y[i] > 0.0) {
                 return list.push_rounded_clip_xy(if straight { snap(rect, scale) } else { rect }, inner_x, inner_y, scale);
             }
+        }
+        // (No percentage: the core's clip radii, each axis its own, exact since document ABI 45: the border box's less
+        // the border beside, above or below. They may be longer than the clip's sides: the shape is the ellipse cut by
+        // the box.)
+        let percent = owner.is_some_and(|n| self.page.nodes.get(n).is_some_and(|node| node.radii_percent != [0.0; 4]));
+        if !percent && let Some((rx, ry)) = self.command_oval(list, c, owner, rect.w as f64, rect.h as f64) {
+            return list.push_rounded_clip_xy(if straight { snap(rect, scale) } else { rect }, rx, ry, scale);
         }
         let radii = self.clip_corners(c, owner);
         if !radii.iter().any(|&r| r > 0.0) {
@@ -2761,7 +2781,7 @@ impl View {
         commands: &[core::PaintCommand],
     ) {
         let radii = self.corners(c, owner, rect);
-        let oval = self.oval_corners(list, owner, rect.w as f64, rect.h as f64);
+        let oval = self.command_oval(list, c, owner, rect.w as f64, rect.h as f64);
         // Its outer shadows, under its background (box-shadow; the C# host's LilyShadowPainter.Paint), left out of the box
         // when its background colour is not opaque, as Blink decides it (by the colour alone: a white menu whose
         // background stops at its padding keeps the shadow under its translucent border, as Edge 158 shows it).
@@ -3077,7 +3097,7 @@ impl View {
                 } else {
                     c.radii
                 };
-                let oval = self.oval_corners(list, owner, rect.w as f64, rect.h as f64);
+                let oval = self.command_oval(list, c, owner, rect.w as f64, rect.h as f64);
                 if radii != [0.0; 4] {
                     // Shapes where the renderer draws them (a colour and a band of the ring each). Elsewhere its corners
                     // square, as a box without radii: straight bands, dashes and dots within the frame's budget, nothing
@@ -3095,7 +3115,7 @@ impl View {
             }
         }
         let radii = self.corners(c, owner, rect);
-        let oval = self.oval_corners(list, owner, rect.w as f64, rect.h as f64);
+        let oval = self.command_oval(list, c, owner, rect.w as f64, rect.h as f64);
         if left == top && left == right && left == bottom {
             match oval {
                 Some((rx, ry)) => list.ring_corners_xy(rect, c.rgba, left, rx, ry, scale),
@@ -4562,6 +4582,12 @@ fn border_shapes(
         band(list, half, std::array::from_fn(|i| widths[i] - half[i]), 0, &|i| (line(i) == BorderLine::TwoTone).then_some(sides[i].inner_rgba));
     }
     true
+}
+
+/// Corners as ellipses when a corner's two radii differ and all are numbers (None: circles of the first ones).
+fn oval((rx, ry): (Corners, Corners)) -> Option<(Corners, Corners)> {
+    let clean = rx.iter().chain(&ry).all(|v| v.is_finite() && *v >= 0.0);
+    (clean && (0..4).any(|c| (rx[c] - ry[c]).abs() > 0.01)).then_some((rx, ry))
 }
 
 /// Pops the clip pushed last (a rounded one's mask closed with it: `DrawList::pop_rounded_clip`).
