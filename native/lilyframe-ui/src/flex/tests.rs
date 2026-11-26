@@ -4209,3 +4209,245 @@ fn a_percentage_gap_of_a_content_sized_row_resolves_against_its_size() {
     let second = bounds(&layout, items[1]);
     assert_eq!((second.x, second.y), (0.0, 50.0));
 }
+
+/// A flex item's `stretch` cross size fills its line, not its container (Chromium
+/// `FlexLayoutAlgorithm::BuildSpaceForLayout`; Edge 158, WPT css-sizing `stretch/flex-line-005`: in a row of automatic
+/// height, a `height: stretch` item beside a 156 high one is 156 high; `stretch/flex-line-003`: in a 100 wide wrapping
+/// column, a `width: stretch` item on the line of a 156 wide one is 156 wide, and alone on its line 100 wide).
+#[test]
+fn a_stretch_cross_size_fills_the_flex_line() {
+    let root = Style {
+        width: p(100.0),
+        align_items: Align::FlexStart,
+        ..Style::default()
+    };
+    let stretched = Style {
+        width: p(40.0),
+        height: Length::Stretch,
+        margin: vertical(2.0, 3.0),
+        ..Style::default()
+    };
+    let (layout, ids) = flex(root, &[stretched, leaf(20.0, 150.0, Style::default())]);
+    assert_eq!(bounds(&layout, ids[0]).height, 145.0);
+
+    let root = Style {
+        direction: FlexDirection::Column,
+        wrap: FlexWrap::Wrap,
+        align_content: AlignContent::FlexStart,
+        align_items: Align::FlexStart,
+        ..container(100.0, 100.0)
+    };
+    let stretched = Style {
+        width: Length::Stretch,
+        height: p(75.0),
+        ..Style::default()
+    };
+    let (layout, ids) = flex(root, &[stretched, leaf(156.0, 6.0, Style::default()), stretched]);
+    let widths: Vec<f64> = ids.iter().map(|&id| bounds(&layout, id).width).collect();
+    assert_eq!(widths, [156.0, 156.0, 100.0]);
+}
+
+/// A flex item's `stretch` minimum and maximum cross sizes are its line's room too (Edge 158, WPT css-sizing
+/// `stretch/stretch-max-inline-size-001` and `-min-`: in a 50 wide wrapping column whose line a 60 wide item widens,
+/// an item with 5 of margins and `max-inline-size: stretch`, or `min-inline-size: stretch`, is 55 wide).
+#[test]
+fn stretch_cross_limits_fill_the_flex_line() {
+    let root = Style {
+        direction: FlexDirection::Column,
+        wrap: FlexWrap::Wrap,
+        align_items: Align::FlexStart,
+        ..container(50.0, 40.0)
+    };
+    let margin = EdgeLengths {
+        left: p(2.0),
+        right: p(3.0),
+        ..EdgeLengths::ZERO
+    };
+    let capped = Style {
+        max_width: Length::Stretch,
+        margin,
+        ..leaf(500.0, 20.0, Style::default())
+    };
+    let raised = Style {
+        min_width: Length::Stretch,
+        margin,
+        ..leaf(1.0, 20.0, Style::default())
+    };
+    for item in [capped, raised] {
+        let (layout, ids) = flex(root, &[item, leaf(60.0, 1.0, Style::default())]);
+        assert_eq!(bounds(&layout, ids[0]).width, 55.0);
+    }
+}
+
+/// A `stretch` maximum or minimum height ignores, as a `stretch` height does, the margin that collapses through an
+/// edge of its parent with no border or padding (Chromium `BlockLayoutAlgorithm::CreateConstraintSpaceForChild`; Edge
+/// 158, WPT css-sizing `stretch/block-height-010`: `height: 500px; max-height: stretch; margin-bottom: 50px` in a 100
+/// high block is 100 high).
+#[test]
+fn stretch_height_limits_ignore_the_margins_that_collapse_through() {
+    let mut tree = block_root();
+    let parent = tree.add(NodeId::ROOT, block(leaf(100.0, 100.0, Style::default()))).unwrap();
+    let capped = tree
+        .add(
+            parent,
+            block(Style {
+                height: p(500.0),
+                max_height: Length::Stretch,
+                margin: vertical(0.0, 50.0),
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(bounds(&layout, capped).height, 100.0);
+
+    // An empty block with a `stretch` minimum is not collapsed through: its bottom margin stays below it
+    // (`stretch/block-height-009`: the 100 high parent stays where it is, its child 100 high).
+    let mut tree = block_root();
+    tree.add(NodeId::ROOT, block(leaf(10.0, 10.0, Style::default()))).unwrap();
+    let parent = tree.add(NodeId::ROOT, block(leaf(100.0, 100.0, Style::default()))).unwrap();
+    let raised = tree
+        .add(
+            parent,
+            block(Style {
+                min_height: Length::Stretch,
+                margin: vertical(0.0, 50.0),
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(bounds(&layout, parent).y, 10.0);
+    assert_eq!(bounds(&layout, raised).height, 100.0);
+}
+/// An absolute box's `stretch` minimum and maximum, in an axis whose two insets are automatic, fill its containing
+/// block from its static position (Chromium `absolute_utils.cc`, `ComputeInsetModifiedContainingBlock`; Edge 158, WPT
+/// css-sizing `stretch/stretch-max-block-size-001`: `block-size: 55px; max-block-size: stretch`, 5 below the top of a
+/// 60 high padding box with 5 of margins, is 50 high; `stretch-min-block-size-001`: so is `min-block-size: stretch`).
+#[test]
+fn an_absolute_box_s_stretch_limits_start_at_its_static_position() {
+    for (height, min_height, max_height) in [
+        (p(55.0), Length::Auto, Length::Stretch),
+        (p(1.0), Length::Stretch, Length::Auto),
+    ] {
+        let mut tree = FlexTree::new(Style {
+            display: Display::Block,
+            position: Position::Relative,
+            ..container(60.0, 60.0)
+        });
+        tree.add(NodeId::ROOT, block(leaf(10.0, 5.0, Style::default()))).unwrap();
+        let absolute = tree
+            .add(
+                NodeId::ROOT,
+                Style {
+                    position: Position::Absolute,
+                    width: p(10.0),
+                    height,
+                    min_height,
+                    max_height,
+                    margin: vertical(2.0, 3.0),
+                    ..Style::default()
+                },
+            )
+            .unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        assert_eq!(bounds(&layout, absolute).y, 7.0);
+        assert_eq!(bounds(&layout, absolute).height, 50.0);
+    }
+}
+
+/// A `stretch` height in a definite one is definite: a ratio gives the width from it (CSS Sizing 4 §5.1; Edge 158,
+/// WPT css-sizing `stretch/aspect-ratio-1`: `height: stretch; aspect-ratio: 2 / 1` in a 100 high block is 200 wide,
+/// not the 984 of its line), and its intrinsic widths are that width (`stretch/aspect-ratio-2`: with `width: 1px;
+/// min-width: fit-content`, a 30 x 60 canvas with `height: stretch` in a 20 high block is 10 wide).
+#[test]
+fn a_stretch_height_goes_through_the_ratio() {
+    for (width, min_width) in [(Length::Auto, Length::Auto), (p(1.0), Length::FitContent)] {
+        let mut tree = FlexTree::new(Style {
+            display: Display::Block,
+            ..container(500.0, 100.0)
+        });
+        let child = tree
+            .add(
+                NodeId::ROOT,
+                block(Style {
+                    width,
+                    min_width,
+                    height: Length::Stretch,
+                    aspect_ratio: Some(2.0),
+                    ..Style::default()
+                }),
+            )
+            .unwrap();
+        let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+        let laid = bounds(&layout, child);
+        assert_eq!((laid.width, laid.height), (200.0, 100.0));
+    }
+}
+
+/// A flex item's `stretch` cross size in a definite container is definite for its automatic minimum: its ratio makes
+/// a main size of it (Chromium `FlexLayoutAlgorithm::ConstructAndAppendFlexItems`; Edge 158, WPT css-sizing
+/// `stretch/flexbox-auto-minimum-001`: a 100 x 100 canvas with `width: stretch; align-self: start; flex-basis: 0` in
+/// a 200 x 200 column is 200 x 200; `-002`: the same in a row with `height: stretch`).
+#[test]
+fn a_stretch_cross_size_gives_the_automatic_minimum_through_the_ratio() {
+    for direction in [FlexDirection::Column, FlexDirection::Row] {
+        let column = direction == FlexDirection::Column;
+        let root = Style {
+            direction,
+            ..container(200.0, 200.0)
+        };
+        let item = Style {
+            width: if column { Length::Stretch } else { Length::Auto },
+            height: if column { Length::Auto } else { Length::Stretch },
+            align_self: Align::FlexStart,
+            basis: p(0.0),
+            aspect_ratio: Some(1.0),
+            ..Style::default()
+        };
+        let (layout, ids) = flex(root, &[item]);
+        let laid = bounds(&layout, ids[0]);
+        assert_eq!((laid.width, laid.height), (200.0, 200.0), "{direction:?}");
+    }
+}
+
+/// Beside a float, the `stretch` width, minimum and maximum of a box that avoids floats fill the room the float
+/// leaves (Chromium `BlockLayoutAlgorithm::LayoutNewFormattingContext`; Edge 158, WPT css-sizing
+/// `stretch/bfc-next-to-float-2`: beside a 100 x 75 float in 200, `width: 0; min-width: stretch` and `width: 1000px;
+/// max-width: stretch` flow roots are 100 wide, beside the float).
+#[test]
+fn stretch_width_limits_fill_the_room_beside_a_float() {
+    let mut tree = FlexTree::new(Style {
+        display: Display::Block,
+        width: p(200.0),
+        ..Style::default()
+    });
+    tree.add(
+        NodeId::ROOT,
+        block(Style {
+            float: Float::Left,
+            ..leaf(100.0, 75.0, Style::default())
+        }),
+    )
+    .unwrap();
+    let mut flow_root = |width: f64, min_width: Length, max_width: Length| {
+        tree.add(
+            NodeId::ROOT,
+            Style {
+                display: Display::FlowRoot,
+                min_width,
+                max_width,
+                ..leaf(width, 25.0, Style::default())
+            },
+        )
+        .unwrap()
+    };
+    let raised = flow_root(0.0, Length::Stretch, Length::Auto);
+    let capped = flow_root(1000.0, Length::Auto, Length::Stretch);
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    for (node, y) in [(raised, 0.0), (capped, 25.0)] {
+        let laid = bounds(&layout, node);
+        assert_eq!((laid.x, laid.y, laid.width), (100.0, y, 100.0));
+    }
+}
+
