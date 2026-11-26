@@ -5691,7 +5691,7 @@ fn floats_add_up_in_a_shrink_to_fit_width() {
     );
 }
 
-/// A replaced box (a leaf with a ratio, as a host sends a canvas) with a percentage width or maximum width contributes
+/// A replaced box (measured content with a ratio, as a host sends a canvas) with a percentage width or maximum width contributes
 /// as if they resolved against zero to its container's min-content width (CSS Sizing 3 §5.2.2), as Edge 158 sizes WPT
 /// css-sizing `intrinsic-percent-replaced-028`: an inline-block around it in a block of no width is its borders alone.
 #[test]
@@ -5715,6 +5715,8 @@ fn percentage_widths_of_replaced_boxes_compress_to_nothing() {
         wrapper.layout.height = Length::Auto;
         wrapper.layout.border = edges(3.0);
         let mut canvas = sized(0.0, 0.0);
+        canvas.content = Some(7);
+        canvas.layout.replaced = true;
         canvas.layout.display = Display::FlowRoot;
         canvas.layout.inline = true;
         canvas.layout.box_sizing = BoxSizing::ContentBox;
@@ -12420,6 +12422,25 @@ fn column_fill_auto_fills_columns_in_turn_and_overflows() {
     let height = (55.0f64 / 3.0 * 64.0).ceil() / 64.0;
     assert_eq!(rects[1].3, 12.0 + height);
     assert_eq!(rects[2], (6.0, 6.0, 300.0, height));
+}
+
+/// An empty block with a ratio is no replaced element: the columns cut it as any empty block (Edge 158, WPT
+/// css-sizing `aspect-ratio/block-aspect-ratio-054`: `aspect-ratio: 1/16; width: 25px` in four columns 25 wide and
+/// 100 high, `column-fill: auto`, is four fragments of 25 x 100, their union 100 x 100; it was kept whole, 25 x 400).
+#[test]
+fn an_empty_block_with_a_ratio_breaks_across_columns() {
+    use crate::flex::{Multicol, multicol_flags};
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut container = static_block(100.0, 100.0);
+    container.layout.column_gap = Length::Points(0.0);
+    container.multicol = Some(Multicol { count: 4, flags: multicol_flags::FILL_AUTO, ..Multicol::default() });
+    let mut child = static_block(25.0, 0.0);
+    child.layout.height = Length::Auto;
+    child.layout.aspect_ratio = Some(1.0 / 16.0);
+    let ids = apply(&mut document, &[insert(None, root), insert(Some(0), container), insert(Some(1), child)], "");
+    assert_eq!(rects_of(&document, &ids)[2], (0.0, 0.0, 100.0, 100.0));
 }
 
 /// Column rules (document ABI 44) come after the container's background, one in the middle of each gap between two

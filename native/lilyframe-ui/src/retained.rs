@@ -1145,13 +1145,12 @@ fn trim<T>(vec: &mut Vec<T>, needed: usize) {
     }
 }
 
-/// Replaced content: what the host measures, or a box without children or text that has a ratio of its own (how a
-/// host sends an image or a canvas whose natural size it knows).
-fn replaced(style: &Style, node: &Node) -> bool {
+/// Replaced content: what the host measures. Not an empty box with a ratio: an ordinary block with `aspect-ratio`
+/// is no replaced element, it breaks across columns and its percentage width is not compressed (Chromium
+/// `LayoutBox::IsMonolithic`, `layout/layout_box.cc`; Edge 158, WPT css-sizing `aspect-ratio/block-aspect-ratio-054`:
+/// a 25 x 400 empty block with `aspect-ratio: 1/16` fills four 100 high columns).
+fn replaced(style: &Style, _node: &Node) -> bool {
     style.content.is_some()
-        || (style.text.is_none()
-            && node.first_child.is_none()
-            && style.layout.aspect_ratio.is_some())
 }
 
 /// Styles are stored canonically (every zero is +0), so equal styles are equal field by field.
