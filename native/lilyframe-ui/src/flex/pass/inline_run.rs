@@ -1279,7 +1279,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     // ends: at its top, below it when the box is block-level, and after a forced break on the next
                     // line (as Chromium; Edge 158 puts a block-level one after "Line 4" of a pre-formatted block
                     // at the top of the fifth line, WPT css-overflow `line-clamp-with-abspos-018`).
-                    // An inline-level one at the end of that content (left to right only for now).
+                    // An inline-level one at the end of that content.
                     let block_level = !self.own_style(child).inline;
                     let line = |line: u32| self.ws.run_lines.get(line as usize).copied();
                     let bottom = |at: u32| line(at).map(|[top, height, _]| top + height);
@@ -1304,13 +1304,11 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                             },
                         ),
                     };
-                    let x = if block_level
-                        || self.style(container).text_direction != crate::flex::Direction::Ltr
-                    {
-                        f64::NAN
-                    } else {
-                        x
-                    };
+                    // Right to left too: the run is laid out in its container's frame, where `x` runs from the
+                    // inline start, and the box's own inline-start edge goes there (CSS 2.1 §10.3.7: `right` is set
+                    // to the static position; Chromium `fragment_builder.cc`, `AddOutOfFlowInlineChildCandidate`
+                    // swaps the static position's inline edge in a right-to-left container).
+                    let x = if block_level { f64::NAN } else { x };
                     push(&mut self.ws.run_statics, (index as u32, y.unwrap_or(0.0), x))?;
                 }
                 continue;

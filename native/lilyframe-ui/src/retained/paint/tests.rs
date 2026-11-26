@@ -14461,4 +14461,11 @@ fn an_inline_level_absolute_box_after_the_last_content_stays_on_its_line() {
     assert_eq!(lay_out(WritingMode::HorizontalTb, false), [52.0, 0.0, 8.0, 18.0]);
     assert_eq!(lay_out(WritingMode::VerticalLr, false), [18.0, 16.0, 18.0, 8.0]);
     assert_eq!(lay_out(WritingMode::VerticalRl, false), [24.0, 16.0, 18.0, 8.0]);
+    // Right to left, lines start at the right (vertically, at the bottom) and the box's own start edge, its right
+    // (bottom) one, is where the content before it ends (CSS 2.1 §10.3.7: `right` is set to the static position;
+    // Edge 158, WPT css-writing-modes `abs-pos-non-replaced-vlr-009`, `-011`): the line of 52 ends 8 from the left;
+    // "ef" ends 24 from the top.
+    assert_eq!(lay_out(WritingMode::HorizontalTb, true), [0.0, 0.0, 8.0, 18.0]);
+    assert_eq!(lay_out(WritingMode::VerticalLr, true), [18.0, 16.0, 18.0, 8.0]);
+    assert_eq!(lay_out(WritingMode::VerticalRl, true), [24.0, 16.0, 18.0, 8.0]);
 }
