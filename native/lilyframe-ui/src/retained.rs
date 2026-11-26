@@ -1103,6 +1103,10 @@ struct Node {
     bounds: Rect,
     /// Depth including the root (1), valid whenever `rect` is.
     depth: u32,
+    /// Its record's place among the records of the box it is a child of (`LayoutIdentity::children`), as the layout
+    /// that placed it gave it: what its used margins and padding are read by (`cssom::used_edges`), without counting
+    /// its siblings.
+    record_index: u32,
     layout: Option<LayoutIdentity>,
     /// The baseline it sits on in a line, from the top of `rect` (NaN when the box has none): an inline-block's
     /// last (CSS 2.1 §10.8.1), any other box's first. The painter sets a line of inline boxes again from it.
@@ -2640,7 +2644,7 @@ impl UiDocument {
         self.placement.clear();
         if let Some(frame) = self.enter(
             root,
-            record,
+            (record, 0),
             (0.0, 0.0),
             flex::pass::frame::Frame::HORIZONTAL,
             (0.0, 0.0),
@@ -2671,7 +2675,7 @@ impl UiDocument {
                     self.placement[last].index += 1;
                     match self.enter(
                         child,
-                        child_record,
+                        (child_record, top.index),
                         (top.rect.x, top.rect.y),
                         top.frame,
                         (top.rect.width, top.rect.height),
@@ -2826,7 +2830,7 @@ impl UiDocument {
     fn enter(
         &mut self,
         slot: u32,
-        record: u32,
+        (record, record_index): (u32, u32),
         (origin_x, origin_y): (f64, f64),
         frame: flex::pass::frame::Frame,
         parent: (f64, f64),
@@ -2903,6 +2907,7 @@ impl UiDocument {
             && node.baseline.to_bits() == baseline.to_bits()
             && node.scroller == scroller
             && node.columns == laid_out.columns
+            && node.record_index == record_index
         {
             return Ok(None);
         }
@@ -2915,6 +2920,7 @@ impl UiDocument {
         staged.baseline = baseline;
         staged.scroller = scroller;
         staged.columns = laid_out.columns;
+        staged.record_index = record_index;
         Ok(Some(Placement {
             slot,
             record,
@@ -3245,6 +3251,7 @@ impl UiDocument {
             scroller: [0.0; 4],
             columns: 0,
             fixed_inside: false,
+            record_index: 0,
         };
         if self.staged_free.last().is_some() {
             self.free_low_water = self.free_low_water.min(self.staged_free.len() - 1);
