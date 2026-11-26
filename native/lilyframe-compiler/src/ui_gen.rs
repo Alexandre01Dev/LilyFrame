@@ -503,9 +503,10 @@ impl UiLengthUnit {
     pub const MaxContent: Self = Self(4);
     pub const FitContent: Self = Self(5);
     pub const Stretch: Self = Self(6);
+    pub const Calc: Self = Self(7);
 }
 
-/// `lf_ui_style`, as the C# `UiStyle` lays it out (document ABI 40: 936 bytes).
+/// `lf_ui_style`, as the C# `UiStyle` lays it out (document ABI 43: 936 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct UiStyle {
@@ -609,6 +610,7 @@ pub struct UiStyle {
 const _: () = assert!(core::mem::size_of::<UiStyle>() == 936);
 const _: () = assert!(core::mem::offset_of!(UiStyle, paint_flags) == 684);
 const _: () = assert!(core::mem::offset_of!(UiStyle, text_flags) == 932);
+const _: () = assert!(core::mem::offset_of!(UiStyle, transform) == 824);
 
 impl UiStyle {
     /// Its negative zeros made positive: .NET compares doubles so (-0.0 equals 0.0), and the C# compiler shares equal

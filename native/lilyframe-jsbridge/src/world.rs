@@ -16,12 +16,16 @@
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_int, c_void};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::caps::Capabilities;
 use crate::{Lfjs, LfjsHost};
 
 pub struct World {
+    /// What the world is known by in the bridge's tables (Web Crypto's keys and jobs): never reused, unlike its
+    /// engine's address, which a world made on another thread may get as soon as this one is freed (the integration's
+    /// F3-e: `lfjs_set_capabilities` gave -2 to such a world, which had found the freed one's World by its address).
+    pub id: u64,
     host: LfjsHost,
     user: *mut c_void,
     caps: RefCell<Capabilities>,
@@ -37,13 +41,13 @@ pub struct World {
     pub copy: Cell<bool>,
 }
 
-/// Worlds by their engine's pointer (`lfjs_set_capabilities`, `lfjs_free`).
-static WORLDS: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 impl World {
     pub fn new(host: LfjsHost, user: *mut c_void) -> *mut World {
         // Nothing until the host declares (the environment's override only narrows a declaration: `declare`).
         Box::into_raw(Box::new(World {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             host,
             user,
             caps: RefCell::new(Capabilities::default()),
@@ -56,40 +60,35 @@ impl World {
         }))
     }
 
-    /// Keeps the world for its engine's pointer.
+    /// Keeps its engine's pointer (the engine keeps the world as its user pointer: `of`).
     pub fn register(world: *mut World, js: *mut Lfjs) {
         // SAFETY: a live world made by `new`.
         unsafe { (*world).js.set(js) };
-        WORLDS.lock().unwrap().push((js as usize, world as usize));
     }
 
-    /// The world of an engine's pointer.
+    /// The world of an engine's pointer: the engine's own user pointer, the World `lfjs_new` gave it. No table by
+    /// address: a world made at the address of one just freed never meets the freed one's World.
     pub fn of(js: *mut Lfjs) -> Option<&'static World> {
-        let worlds = WORLDS.lock().unwrap();
-        let &(_, w) = worlds.iter().find(|(j, _)| *j == js as usize)?;
-        // SAFETY: registered worlds live until `free`, which the host calls once it no longer uses the engine's world.
-        Some(unsafe { &*(w as *const World) })
-    }
-
-    /// Frees the world of an engine's pointer (after the engine's own world).
-    pub fn free(js: *mut Lfjs) {
-        if let Some(w) = Self::take(js) {
-            Self::drop_taken(w);
+        if js.is_null() {
+            return None;
         }
+        // SAFETY: every engine world is made by lfjs_new with its World as the user pointer, which lives until
+        // lfjs_free has freed the engine's world (`take`, `release`); the host never uses `js` after.
+        let w = unsafe { crate::lilyjs_user(js) } as *const World;
+        (!w.is_null()).then(|| unsafe { &*w })
     }
 
-    /// Takes the world of an engine's pointer out of the registry (before the engine's world is freed: a world made
-    /// meanwhile at the same address is never taken for it); `drop_taken` frees it once the engine's world is gone.
-    pub fn take(js: *mut Lfjs) -> Option<usize> {
-        let mut worlds = WORLDS.lock().unwrap();
-        let i = worlds.iter().position(|(j, _)| *j == js as usize)?;
-        Some(worlds.swap_remove(i).1)
+    /// The world of an engine's pointer, taken before the engine's world is freed (`lfjs_free`), released after it.
+    pub fn take(js: *mut Lfjs) -> *mut World {
+        if js.is_null() { std::ptr::null_mut() } else { unsafe { crate::lilyjs_user(js) as *mut World } }
     }
 
-    /// Frees a world `take` gave.
-    pub fn drop_taken(w: usize) {
-        // SAFETY: made by `new`, taken out of the registry: no one else holds it.
-        drop(unsafe { Box::from_raw(w as *mut World) });
+    /// Drops a world taken (its engine's world freed: nothing calls back into it any more).
+    pub fn release(world: *mut World) {
+        if !world.is_null() {
+            // SAFETY: made by `new`; its engine is gone, so no one else holds it.
+            drop(unsafe { Box::from_raw(world) });
+        }
     }
 
     /// Drops a world that never got an engine.
@@ -225,6 +224,72 @@ fn restrict_by_override(declared: &mut Capabilities, env: Option<&str>) {
 mod tests {
     use super::*;
 
+    /// Worlds made and freed on four threads at once (the integration's F3-e: `lfjs_set_capabilities` gave -2 on a new
+    /// world under V8, in parallel), with the DOM and without. A new world's pointer may be the one another thread has
+    /// just freed: it must still take its own declaration, and see its own capabilities only (the engine's view of them,
+    /// and the bridge's), never those of the world that had its address before; and its id is its own.
+    #[test]
+    fn worlds_made_and_freed_on_four_threads_never_see_one_another() {
+        use crate::*;
+        static IDS: std::sync::Mutex<Vec<(u64, usize)>> = std::sync::Mutex::new(Vec::new());
+        fn round(flags: u32, per_thread: usize) -> Vec<String> {
+            let threads: Vec<_> = (0..4)
+                .map(|t| {
+                    std::thread::spawn(move || {
+                        let mut failures = Vec::new();
+                        for i in 0..per_thread {
+                            unsafe {
+                                let js = lfjs_new(None, std::ptr::null_mut(), 32 << 20, 0, flags);
+                                assert!(!js.is_null());
+                                let mine = format!("https://t{t}-w{i}-f{flags}.test");
+                                let text = format!("capability net {mine}");
+                                let status = lfjs_set_capabilities(js, text.as_ptr().cast(), text.len());
+                                if status != 0 {
+                                    failures.push(format!("thread {t}, world {i}, flags {flags}: its declaration gave {status}"));
+                                }
+                                let want = format!(r#"{{"net":{{"allow":["{mine}"]}}}}"#);
+                                let code = if flags & LFJS_DOM == 0 { c"__lily_host('lily.capabilities')" } else { c"1" };
+                                assert_eq!(lfjs_eval(js, code.as_ptr(), code.to_bytes().len(), c"race.js".as_ptr(), 0), LFJS_OK);
+                                if flags & LFJS_DOM == 0 {
+                                    let mut n = 0usize;
+                                    let p = lfjs_text(js, &mut n);
+                                    let seen = String::from_utf8_lossy(std::slice::from_raw_parts(p as *const u8, n)).into_owned();
+                                    if seen != want {
+                                        failures.push(format!("thread {t}, world {i}: its script saw {seen}"));
+                                    }
+                                }
+                                // (an id never reused, whatever the address)
+                                let id = crate::world::World::of(js).unwrap().id;
+                                IDS.lock().unwrap().push((id, js as usize));
+                                let native = crate::world::World::of(js).map(|w| w.caps().to_json());
+                                if native.as_deref() != Some(want.as_str()) {
+                                    failures.push(format!("thread {t}, world {i}, flags {flags}: the bridge has {native:?}"));
+                                }
+                                lfjs_free(js);
+                            }
+                        }
+                        failures
+                    })
+                })
+                .collect();
+            threads.into_iter().flat_map(|h| h.join().unwrap()).collect()
+        }
+        let mut failures = round(0, if cfg!(feature = "v8") { 300 } else { 3000 });
+        failures.extend(round(LFJS_DOM, if cfg!(feature = "v8") { 15 } else { 40 }));
+        let seen = IDS.lock().unwrap().clone();
+        let made = seen.len();
+        let mut ids: Vec<u64> = seen.iter().map(|s| s.0).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), made, "a world's id was given twice");
+        // (how often a world got the address of one freed before: what the ids are for)
+        let mut addresses: Vec<usize> = seen.iter().map(|s| s.1).collect();
+        addresses.sort_unstable();
+        addresses.dedup();
+        eprintln!("worlds: {made} made, {} of them at the address of an earlier one, each with an id of its own", made - addresses.len());
+        assert!(failures.is_empty(), "{} worlds: {:?}", failures.len(), &failures[..failures.len().min(8)]);
+    }
+
     /// Audit M1 and P9: the environment never widens, and a host's `off` stands.
     #[test]
     fn the_environments_override_narrows_and_never_widens() {
@@ -237,5 +302,37 @@ mod tests {
         let mut d = Capabilities::parse("capability net *").unwrap();
         restrict_by_override(&mut d, Some("capability net off"));
         assert_eq!(d.to_json(), "{}");
+    }
+
+    /// Storage: "memory": true is the narrower; the environment may keep a host's disk storage in memory, never write a
+    /// host's memory-only storage to the disk, nor move it elsewhere.
+    #[test]
+    fn the_environment_keeps_storage_in_memory_never_on_the_disk() {
+        let mut d = Capabilities::parse(r#"{"storage":{"memory":true,"app":"A"}}"#).unwrap();
+        restrict_by_override(&mut d, Some(r#"{"storage":{"memory":false,"dir":"C:/elsewhere"}}"#));
+        assert_eq!(d.to_json(), r#"{"storage":{"memory":true,"app":"A"}}"#);
+        let mut d = Capabilities::parse(r#"{"storage":{"app":"A","quota":1000}}"#).unwrap();
+        restrict_by_override(&mut d, Some(r#"{"storage":{"memory":true,"quota":10}}"#));
+        assert_eq!(d.to_json(), r#"{"storage":{"app":"A","quota":10,"memory":true}}"#);
+        let mut d = Capabilities::parse(r#"{"storage":{"app":"A"}}"#).unwrap();
+        restrict_by_override(&mut d, Some("capability storage off"));
+        assert_eq!(d.to_json(), "{}");
+    }
+
+    /// A host that declares no quota grants the default one (512 MB): the environment may lower it (the smaller of the
+    /// two, the counter-verification's remark), never raise it; a quota that does not read leaves no storage.
+    #[test]
+    fn the_environment_lowers_a_default_quota_never_raises_it() {
+        let quota = |host: &str, env: &str| {
+            let mut d = Capabilities::parse(host).unwrap();
+            restrict_by_override(&mut d, Some(env));
+            crate::idb::storage_from(d.get("storage").unwrap()).map(|s| s.quota)
+        };
+        assert_eq!(quota(r#"{"storage":{"app":"A"}}"#, r#"{"storage":{"quota":2}}"#), Ok(2));
+        assert_eq!(quota("capability storage", "capability storage quota=65536"), Ok(65536));
+        assert_eq!(quota(r#"{"storage":{"app":"A"}}"#, r#"{"storage":{"quota":1e18}}"#), Ok(crate::idb::DEFAULT_QUOTA));
+        assert_eq!(quota(r#"{"storage":{"app":"A","quota":1000}}"#, r#"{"storage":{"quota":1e18}}"#), Ok(1000));
+        assert_eq!(quota(r#"{"storage":{"memory":true}}"#, r#"{"storage":{"quota":"lots"}}"#), Err(()));
+        assert_eq!(quota(r#"{"storage":{"memory":true}}"#, r#"{"storage":{"memory":"no"}}"#), Ok(crate::idb::DEFAULT_QUOTA));
     }
 }

@@ -11,6 +11,13 @@
 //!
 //! At steady state nothing is allocated: the textures are found by plain keys (`Cache`), the slices and the parts around
 //! a box are fixed arrays.
+//!
+//! A frame makes new textures within a budget (`BLUR_WORK_PER_FRAME` kernel taps: a texture's pixels times its kernel's
+//! width, both ways): past it, a shadow not made yet is drawn from a small stand-in of the same blur (a few a frame,
+//! else not drawn) and its texture is made at a later frame, the view asking for one; a texture that alone would cost
+//! more than a frame's budget (a large blur over a large shape) is made at a lower density, stretched to its size (its
+//! blur is as smooth). A page of a thousand different shadows, or of twenty of the largest blur, no longer stops the
+//! host for seconds (250 to 280 ms each before).
 
 use crate::draw::{DrawList, Rect};
 use crate::scrollbar::Textures;
@@ -46,9 +53,102 @@ fn sane(s: &Shadow) -> bool {
     [s.x, s.y, s.blur, s.spread].iter().all(|v| v.is_finite() && v.abs() <= MAX_LENGTH) && s.blur >= 0.0
 }
 
+/// The kernel taps the shadows of a frame may spend on new textures (a texture's pixels times its Gaussian's width, both
+/// ways; `BOX_TAPS` a pixel for three box blurs): about 40 ms at the most (2.6 ns a tap measured in release), a dozen
+/// card shadows (0 10px 30px on a 300 px box: 7 million taps). `DrawList::blur_budget` holds what a frame has left.
+pub const BLUR_WORK_PER_FRAME: u64 = 16_000_000;
+/// A stand-in's most taps: the same blur at a lower density, drawn for a frame while the texture waits.
+const STAND_IN_WORK: u64 = 32_768;
+/// The stand-ins a frame may make (`DrawList::stand_ins`); past them, a shadow not made yet is not drawn that frame.
+pub const STAND_INS_PER_FRAME: u32 = 64;
+/// Taps a pixel of three box blurs, as they cost against the Gaussian's (26 ns a pixel measured).
+const BOX_TAPS: u64 = 10;
+/// What a pixel costs besides its kernel (its shape's coverage, its alpha written), in taps: a small blur's texture is
+/// not free.
+const PIXEL_TAPS: u64 = 10;
+/// The lowest density a texture is made at (a 64th of a device pixel: the largest blur over the largest shape).
+const MIN_DENSITY: f32 = 1.0 / 64.0;
+
+/// What a texture of `pixels` blurred within `margin` costs to make, in kernel taps.
+fn work(pixels: i64, margin: i32) -> u64 {
+    let pixels = pixels.max(0) as u64;
+    let taps = if exact(pixels as i64, margin) { (2 * margin.max(0) as u64 + 1) * 2 } else { BOX_TAPS };
+    pixels.saturating_mul(taps + PIXEL_TAPS)
+}
+
+/// The density, at most `density`, at which a texture's cost (`at`) is within `budget`: lowered by the square root of
+/// how far it is over (its cost grows as the density's square or cube), a few times at most.
+fn within<P: Copy>(density: f32, budget: u64, at: impl Fn(f32) -> (P, u64)) -> P {
+    let (mut plan, mut cost) = at(density);
+    let mut d = density;
+    for _ in 0..12 {
+        if cost <= budget || d <= MIN_DENSITY {
+            break;
+        }
+        d = (d * ((budget as f64 / cost as f64).sqrt() as f32) * 0.9).max(MIN_DENSITY);
+        (plan, cost) = at(d);
+    }
+    plan
+}
+
 /// .NET's `Math.Round` of a single (promoted to a double): halves to even.
 fn round(v: f32) -> i32 {
     f64::from(v).round_ties_even() as i32
+}
+
+/// An outer shadow's texture at a density (device pixels a CSS pixel, the screen's or lower): its key, its shape's whole
+/// size in those pixels, and what it costs.
+#[derive(Clone, Copy)]
+struct OuterPlan {
+    density: f32,
+    key: OuterKey,
+    /// The shape's size at the density (the texture's middle stretches to it).
+    tw: i32,
+    th: i32,
+    work: u64,
+}
+
+impl OuterPlan {
+    /// As `paint_outer` laid it out at the screen's scale, at `density` (the same arithmetic at the screen's).
+    fn at(shape: Rect, r: f32, sigma: f32, density: f32) -> (OuterPlan, u64) {
+        let margin = (3.0 * sigma * density).ceil() as i32;
+        let rd = (r.min(shape.w.min(shape.h) / 2.0) * density).ceil() as i32;
+        let core = 2 * (i64::from(rd) + i64::from(margin)) + 2;
+        let (tw, th) = (round(shape.w * density).max(1), round(shape.h * density).max(1));
+        let (w, h) = (i64::from(tw).min(core), i64::from(th).min(core));
+        let pixels = (w + 2 * i64::from(margin)).saturating_mul(h + 2 * i64::from(margin));
+        let s = sigma * density;
+        let key = OuterKey { width: w as i32, height: h as i32, radius: rd, sigma: s.to_bits(), margin };
+        let plan = OuterPlan { density, key, tw, th, work: work(pixels, margin) };
+        (plan, plan.work)
+    }
+}
+
+/// The texture of an outer shadow's plan: the cache's, else made within the frame's budget (`stand_in`: within its
+/// stand-ins); None when the frame has no room for it.
+fn outer_texture(cache: &mut Cache, host: &mut dyn Textures, list: &mut DrawList, p: &OuterPlan, stand_in: bool) -> Option<u32> {
+    if let Some(&t) = cache.outer.get(&p.key) {
+        return Some(t);
+    }
+    if stand_in {
+        if list.stand_ins == 0 {
+            return None;
+        }
+        list.stand_ins -= 1;
+    } else {
+        if p.work > list.blur_budget {
+            return None;
+        }
+        list.blur_budget -= p.work;
+    }
+    let k = p.key;
+    let (w, h, s) = (k.width, k.height, f32::from_bits(k.sigma));
+    let name = format!("box-shadow:{w}x{h}:{}:{:08x}:{}", k.radius, k.sigma, k.margin);
+    let t = host.texture(&name, (w + 2 * k.margin) as u32, (h + 2 * k.margin) as u32, &mut || make_outer(w, h, k.radius, s, k.margin));
+    if t != 0 {
+        cache.outer.insert(k, t);
+    }
+    Some(t)
 }
 
 /// An outer shadow's texture: its shape's size and corner in device pixels, its deviation (bit for bit) and margin.
@@ -166,15 +266,16 @@ pub fn paint_outer(
     current: u32,
     scale: f32,
     clip_out: bool,
-) {
+) -> bool {
     if disabled() {
-        return;
+        return false;
     }
     let scale = if scale.is_finite() { scale.clamp(1.0, 16.0) } else { 1.0 };
     let radius = if radius.is_finite() { radius.max(0.0) } else { 0.0 };
     if ![rect.x, rect.y, rect.w, rect.h].iter().all(|v| v.is_finite()) {
-        return;
+        return false;
     }
+    let mut pending = false;
     for shadow in shadows.iter().rev() {
         let rgba = shadow.rgba.unwrap_or(current);
         if shadow.inset || rgba & 0xFF == 0 || !sane(shadow) {
@@ -207,70 +308,134 @@ pub fn paint_outer(
             }
             continue;
         }
-        let (w, h) = (w as i32, h as i32);
-        let s = sigma * scale;
-        let (bw, bh) = (w + 2 * margin, h + 2 * margin);
-        let key = OuterKey { width: w, height: h, radius: rd, sigma: s.to_bits(), margin };
-        let texture = match cache.outer.get(&key) {
-            Some(&t) => t,
+        // At the screen's density, or lower for a texture that alone costs more than a frame's budget; not made yet
+        // and past this frame's budget: a stand-in for this frame, the view asked for another.
+        let plan = within(scale, BLUR_WORK_PER_FRAME, |d| OuterPlan::at(shape, r, sigma, d));
+        let (p, texture) = match outer_texture(cache, host, list, &plan, false) {
+            Some(t) => (plan, t),
             None => {
-                let name = format!("box-shadow:{w}x{h}:{rd}:{:08x}:{margin}", s.to_bits());
-                let t = host.texture(&name, bw as u32, bh as u32, &mut || make_outer(w, h, rd, s, margin));
-                if t != 0 {
-                    cache.outer.insert(key, t);
+                pending = true;
+                let small = within(scale, STAND_IN_WORK, |d| OuterPlan::at(shape, r, sigma, d));
+                match outer_texture(cache, host, list, &small, true) {
+                    Some(t) => (small, t),
+                    None => continue,
                 }
-                t
             }
         };
         if texture == 0 {
             continue;
         }
-        let t = Outer { id: texture, width: bw, height: bh, margin, shape_width: w, shape_height: h };
-        let (x, y) = (shape.x - margin as f32 / scale, shape.y - margin as f32 / scale);
-        let (target_width, target_height) = (tw + 2 * margin, th + 2 * margin);
-        let keep = clip_out.then(|| around(rect, radius, Rect::new(x, y, target_width as f32 / scale, target_height as f32 / scale)));
-        nine(list, &t, x, y, target_width, target_height, scale, rgba, keep.as_ref().map(Few::as_slice));
+        let (k, d) = (p.key, p.density);
+        let t = Outer { id: texture, width: k.width + 2 * k.margin, height: k.height + 2 * k.margin, margin: k.margin, shape_width: k.width, shape_height: k.height };
+        let (x, y) = (shape.x - k.margin as f32 / d, shape.y - k.margin as f32 / d);
+        let (target_width, target_height) = (p.tw + 2 * k.margin, p.th + 2 * k.margin);
+        let keep = clip_out.then(|| around(rect, radius, Rect::new(x, y, target_width as f32 / d, target_height as f32 / d)));
+        nine(list, &t, x, y, target_width, target_height, d, rgba, keep.as_ref().map(Few::as_slice));
     }
+    pending
 }
 
 /// A box's inset shadows over its background and images, inside its padding box `padding` whose corners are rounded by
 /// `radius`; a shadow without a colour is not drawn (as in the C# host).
 #[allow(clippy::too_many_arguments)]
-pub fn paint_inset(cache: &mut Cache, host: &mut dyn Textures, list: &mut DrawList, padding: Rect, radius: f32, shadows: &[Shadow], scale: f32) {
+/// Returns whether a shadow waits for its texture (drawn from a stand-in, or not at all, this frame).
+pub fn paint_inset(cache: &mut Cache, host: &mut dyn Textures, list: &mut DrawList, padding: Rect, radius: f32, shadows: &[Shadow], scale: f32) -> bool {
     if disabled() {
-        return;
+        return false;
     }
     let scale = if scale.is_finite() { scale.clamp(1.0, 16.0) } else { 1.0 };
     let radius = if radius.is_finite() { radius.max(0.0) } else { 0.0 };
+    let mut pending = false;
     for shadow in shadows.iter().rev() {
         let Some(rgba) = shadow.rgba else { continue };
         if !shadow.inset || rgba & 0xFF == 0 || !(padding.w > 0.0 && padding.h > 0.0) || !drawable(padding, scale) || !sane(shadow) {
             continue;
         }
-        let sigma = (shadow.blur as f32 / 2.0 * scale).min(MAX_SIGMA);
+        let (full, pixels) = InsetPlan::at(padding, radius, shadow, scale, scale);
+        if pixels > MAX_TEXTURE_PIXELS {
+            // Too large a texture: a shadow without a hole (spread past the box) is the padding box filled; another is
+            // not drawn.
+            if 2 * i64::from(full.spread) >= full.min_side {
+                list.rect(padding, rgba, radius.min(padding.w.min(padding.h) / 2.0), None);
+            }
+            continue;
+        }
+        let at = |d: f32| {
+            let (p, _) = InsetPlan::at(padding, radius, shadow, scale, d);
+            (p, p.work)
+        };
+        let plan = within(scale, BLUR_WORK_PER_FRAME, at);
+        let (p, texture) = match inset_texture(cache, host, list, &plan, false) {
+            Some(t) => (plan, t),
+            None => {
+                pending = true;
+                let small = within(scale, STAND_IN_WORK, at);
+                match inset_texture(cache, host, list, &small, true) {
+                    Some(t) => (small, t),
+                    None => continue,
+                }
+            }
+        };
+        if texture == 0 {
+            continue;
+        }
+        let (k, d) = (p.key, p.density);
+        let (split_x, split_y) = (middle(k.hole_x + k.hole_width / 2, k.width), middle(k.hole_y + k.hole_height / 2, k.height));
+        let (rows, columns) = (inset_spans(k.height, p.ph, split_y), inset_spans(k.width, p.pw, split_x));
+        for row in rows.as_slice() {
+            for column in columns.as_slice() {
+                if column.1 <= column.0 || row.1 <= row.0 {
+                    continue;
+                }
+                let r = Rect::new(
+                    padding.x + column.0 as f32 / d,
+                    padding.y + row.0 as f32 / d,
+                    (column.1 - column.0) as f32 / d,
+                    (row.1 - row.0) as f32 / d,
+                );
+                list.image(texture, r, Rect::new(column.2, row.2, column.3 - column.2, row.3 - row.2), rgba);
+            }
+        }
+    }
+    pending
+}
+
+/// An inset shadow's texture at a density: its key, the padding box's size at it, its spread, and what it costs.
+#[derive(Clone, Copy)]
+struct InsetPlan {
+    density: f32,
+    key: InsetKey,
+    pw: i32,
+    ph: i32,
+    spread: i32,
+    /// The texture's smaller side before it is bounded (a shadow past it has no hole).
+    min_side: i64,
+    work: u64,
+}
+
+impl InsetPlan {
+    /// As `paint_inset` laid it out at the screen's scale, at `density` (the same arithmetic at the screen's); the
+    /// texture's pixels with its margins.
+    fn at(padding: Rect, radius: f32, shadow: &Shadow, scale: f32, density: f32) -> (InsetPlan, i64) {
+        let deviation = shadow.blur as f32 / 2.0 * density;
+        let sigma = if density == scale { deviation.min(MAX_SIGMA) } else { deviation.min(MAX_SIGMA * density / scale) };
         let margin = (3.0 * sigma).ceil() as i32;
         // (Doubles times the scale, as the C# multiplies them.)
-        let spread = (shadow.spread * f64::from(scale)).round_ties_even() as i32;
-        let dx = (shadow.x * f64::from(scale)).round_ties_even() as i32;
-        let dy = (shadow.y * f64::from(scale)).round_ties_even() as i32;
-        let rd = (radius.min(padding.w.min(padding.h) / 2.0) * scale).ceil() as i32;
+        let spread = (shadow.spread * f64::from(density)).round_ties_even() as i32;
+        let dx = (shadow.x * f64::from(density)).round_ties_even() as i32;
+        let dy = (shadow.y * f64::from(density)).round_ties_even() as i32;
+        let rd = (radius.min(padding.w.min(padding.h) / 2.0) * density).ceil() as i32;
         let hole_radius = (rd - spread).max(0);
-        let (pw, ph) = (round(padding.w * scale).max(1), round(padding.h * scale).max(1));
+        let (pw, ph) = (round(padding.w * density).max(1), round(padding.h * density).max(1));
         // Wide enough that the hole's middle is three deviations and a corner from everything that varies.
         let wide = |a: i32| i64::from(a);
         let core_x = 2 * (wide(rd.max(hole_radius)) + wide(margin)) + 2 + 2 * wide(spread).abs() + 2 * wide(dx).abs();
         let core_y = 2 * (wide(rd.max(hole_radius)) + wide(margin)) + 2 + 2 * wide(spread).abs() + 2 * wide(dy).abs();
         let (w, h) = (wide(pw).min(core_x), wide(ph).min(core_y));
-        if (w + 2 * wide(margin)) * (h + 2 * wide(margin)) > MAX_TEXTURE_PIXELS {
-            // Too large a texture: a shadow without a hole (spread past the box) is the padding box filled; another is
-            // not drawn.
-            if 2 * wide(spread) >= w.min(h) {
-                list.rect(padding, rgba, radius.min(padding.w.min(padding.h) / 2.0), None);
-            }
-            continue;
-        }
-        let (w, h) = (w as i32, h as i32);
-        let k = InsetKey {
+        let pixels = (w + 2 * wide(margin)).saturating_mul(h + 2 * wide(margin));
+        let min_side = w.min(h);
+        let (w, h) = (w.min(i64::from(i32::MAX / 4)) as i32, h.min(i64::from(i32::MAX / 4)) as i32);
+        let key = InsetKey {
             width: w,
             height: h,
             radius: rd,
@@ -282,40 +447,37 @@ pub fn paint_inset(cache: &mut Cache, host: &mut dyn Textures, list: &mut DrawLi
             sigma: sigma.to_bits(),
             margin,
         };
-        let texture = match cache.inset.get(&k) {
-            Some(&t) => t,
-            None => {
-                let name = format!(
-                    "box-shadow-inset:{w}x{h}:{rd}:{:08x}:{margin}:{}:{}:{}:{}:{}",
-                    k.sigma, k.hole_x, k.hole_y, k.hole_width, k.hole_height, k.hole_radius
-                );
-                let t = host.texture(&name, w as u32, h as u32, &mut || make_inset(&k, sigma, margin));
-                if t != 0 {
-                    cache.inset.insert(k, t);
-                }
-                t
-            }
-        };
-        if texture == 0 {
-            continue;
-        }
-        let (split_x, split_y) = (middle(k.hole_x + k.hole_width / 2, k.width), middle(k.hole_y + k.hole_height / 2, k.height));
-        let (rows, columns) = (inset_spans(h, ph, split_y), inset_spans(w, pw, split_x));
-        for row in rows.as_slice() {
-            for column in columns.as_slice() {
-                if column.1 <= column.0 || row.1 <= row.0 {
-                    continue;
-                }
-                let r = Rect::new(
-                    padding.x + column.0 as f32 / scale,
-                    padding.y + row.0 as f32 / scale,
-                    (column.1 - column.0) as f32 / scale,
-                    (row.1 - row.0) as f32 / scale,
-                );
-                list.image(texture, r, Rect::new(column.2, row.2, column.3 - column.2, row.3 - row.2), rgba);
-            }
-        }
+        (InsetPlan { density, key, pw, ph, spread, min_side, work: work(pixels, margin) }, pixels)
     }
+}
+
+/// The texture of an inset shadow's plan, as `outer_texture` finds or makes one.
+fn inset_texture(cache: &mut Cache, host: &mut dyn Textures, list: &mut DrawList, p: &InsetPlan, stand_in: bool) -> Option<u32> {
+    if let Some(&t) = cache.inset.get(&p.key) {
+        return Some(t);
+    }
+    if stand_in {
+        if list.stand_ins == 0 {
+            return None;
+        }
+        list.stand_ins -= 1;
+    } else {
+        if p.work > list.blur_budget {
+            return None;
+        }
+        list.blur_budget -= p.work;
+    }
+    let k = p.key;
+    let name = format!(
+        "box-shadow-inset:{}x{}:{}:{:08x}:{}:{}:{}:{}:{}:{}",
+        k.width, k.height, k.radius, k.sigma, k.margin, k.hole_x, k.hole_y, k.hole_width, k.hole_height, k.hole_radius
+    );
+    let sigma = f32::from_bits(k.sigma);
+    let t = host.texture(&name, k.width as u32, k.height as u32, &mut || make_inset(&k, sigma, k.margin));
+    if t != 0 {
+        cache.inset.insert(k, t);
+    }
+    Some(t)
 }
 
 /// The row or column stretched: inside the edges when there is room (a texture under three pixels has none).
@@ -603,6 +765,83 @@ fn nine(list: &mut DrawList, t: &Outer, x: f32, y: f32, target_width: i32, targe
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A host that numbers the textures it is asked to make.
+    #[derive(Default)]
+    struct Count(u32);
+
+    impl Textures for Count {
+        fn texture(&mut self, _: &str, _: u32, _: u32, make: &mut dyn FnMut() -> Vec<u8>) -> u32 {
+            make();
+            self.0 += 1;
+            self.0
+        }
+    }
+
+    fn shadow(blur: f64) -> Shadow {
+        Shadow { x: 0.0, y: 0.0, blur, spread: 0.0, rgba: Some(0x0000_00FF), inset: false }
+    }
+
+    #[test]
+    fn a_textures_work_is_its_pixels_times_its_kernel_or_its_boxes() {
+        assert_eq!(work(100, 5), 100 * (11 * 2 + PIXEL_TAPS));
+        assert_eq!(work(10_252_804, 1596), 10_252_804 * (BOX_TAPS + PIXEL_TAPS));
+        assert_eq!(work(-4, 3), 0);
+    }
+
+    #[test]
+    fn a_plan_over_a_budget_is_lowered_within_it_and_one_within_kept() {
+        let shape = Rect::new(0.0, 0.0, 10.0, 10.0);
+        let (full, cost) = OuterPlan::at(shape, 0.0, 532.0, 1.0);
+        assert!(cost > BLUR_WORK_PER_FRAME);
+        let lowered = within(1.0, BLUR_WORK_PER_FRAME, |d| OuterPlan::at(shape, 0.0, 532.0, d));
+        assert!(lowered.work <= BLUR_WORK_PER_FRAME && lowered.density < 1.0, "{} taps at {}", lowered.work, lowered.density);
+        assert!(lowered.work > BLUR_WORK_PER_FRAME / 4, "not lowered further than it needs: {}", lowered.work);
+        let small = within(1.0, BLUR_WORK_PER_FRAME, |d| OuterPlan::at(shape, 0.0, 4.0, d));
+        assert!(small.density == 1.0 && small.key == OuterPlan::at(shape, 0.0, 4.0, 1.0).0.key);
+        assert!(full.key != lowered.key);
+    }
+
+    #[test]
+    fn a_frame_spends_its_budget_once_a_texture_and_then_draws_stand_ins() {
+        let (mut cache, mut host, mut list) = (Cache::default(), Count::default(), DrawList::new());
+        let box_ = |k: f32| Rect::new(0.0, 0.0, 40.0 + k, 30.0);
+        // A card shadow: made, its taps spent; the same again: from the cache, nothing spent.
+        assert!(!paint_outer(&mut cache, &mut host, &mut list, box_(0.0), 0.0, &[shadow(20.0)], 0xFF, 1.0, false));
+        let spent = BLUR_WORK_PER_FRAME - list.blur_budget;
+        let (plan, _) = OuterPlan::at(box_(0.0), 0.0, 10.0, 1.0);
+        assert_eq!(spent, plan.work);
+        assert!(!paint_outer(&mut cache, &mut host, &mut list, box_(0.0), 0.0, &[shadow(20.0)], 0xFF, 1.0, false));
+        assert_eq!(BLUR_WORK_PER_FRAME - list.blur_budget, spent);
+        assert_eq!(host.0, 1);
+        // Nothing left: a new shadow is a stand-in (pending), a stand-in fewer; none left: not drawn at all.
+        list.blur_budget = 0;
+        let items = list.items.len();
+        assert!(paint_outer(&mut cache, &mut host, &mut list, box_(1.0), 0.0, &[shadow(20.0)], 0xFF, 1.0, false));
+        assert_eq!(list.stand_ins, STAND_INS_PER_FRAME - 1);
+        assert!(list.items.len() > items, "drawn from its stand-in");
+        list.stand_ins = 0;
+        let items = list.items.len();
+        assert!(paint_outer(&mut cache, &mut host, &mut list, box_(2.0), 0.0, &[shadow(20.0)], 0xFF, 1.0, false));
+        assert_eq!(list.items.len(), items, "no stand-in left: not drawn this frame");
+        // A new frame: the budget and the stand-ins back; the waiting shadow made.
+        list.clear();
+        assert_eq!((list.blur_budget, list.stand_ins), (BLUR_WORK_PER_FRAME, STAND_INS_PER_FRAME));
+        assert!(!paint_outer(&mut cache, &mut host, &mut list, box_(2.0), 0.0, &[shadow(20.0)], 0xFF, 1.0, false));
+    }
+
+    #[test]
+    fn an_inset_shadow_spends_the_same_budget() {
+        let (mut cache, mut host, mut list) = (Cache::default(), Count::default(), DrawList::new());
+        let inset = Shadow { inset: true, ..shadow(16.0) };
+        let padding = Rect::new(0.0, 0.0, 60.0, 40.0);
+        assert!(!paint_inset(&mut cache, &mut host, &mut list, padding, 0.0, std::slice::from_ref(&inset), 1.0));
+        assert!(list.blur_budget < BLUR_WORK_PER_FRAME);
+        list.blur_budget = 0;
+        let other = Shadow { blur: 18.0, ..inset };
+        assert!(paint_inset(&mut cache, &mut host, &mut list, padding, 0.0, &[other], 1.0));
+        assert_eq!(list.stand_ins, STAND_INS_PER_FRAME - 1);
+    }
 
     #[test]
     fn a_kernel_sums_to_one_and_peaks_in_its_middle() {

@@ -250,9 +250,14 @@ unsafe extern "C" fn host(ctx: *mut c_void, js: *mut c_void, op: *const c_char, 
     0
 }
 
+/// What a bridge's world says when it passed its memory limit: it is finished, and freed at once (its memory back).
+const OUT_OF_MEMORY: &str = "out of memory";
+const LFJS_INTERRUPTED: i32 = 2;
+
 /// One isolated world of the bridge, with the emulated DOM.
 pub struct World {
     api: &'static Api,
+    /// Null once the world was freed for passing its memory limit.
     js: *mut c_void,
     /// Boxed: its address is the callback's context for the world's life.
     _context: Box<Context>,
@@ -290,8 +295,26 @@ impl World {
 
     /// How long a call may run, in milliseconds.
     pub fn set_budget(&mut self, ms: u32) {
+        if self.js.is_null() {
+            return;
+        }
         // SAFETY: a live world.
         unsafe { (self.api.set_budget)(self.js, ms) };
+    }
+
+    /// After an entry: a world that passed its memory limit runs nothing more, so it is freed now rather than when the
+    /// page goes (its scripts stop; the page stays as it is).
+    fn finished(&mut self, status: i32, error: &str) {
+        if status == LFJS_INTERRUPTED && error.starts_with(OUT_OF_MEMORY) && !self.js.is_null() {
+            eprintln!("scripts: the page's scripts were stopped and their world freed: {error}");
+            // SAFETY: a live world, not used again.
+            unsafe { (self.api.free)(self.js) };
+            self.js = std::ptr::null_mut();
+        }
+    }
+
+    fn gone() -> String {
+        format!("{OUT_OF_MEMORY}: the page's scripts were stopped (their world passed its memory limit)")
     }
 
     fn string(&self, f: unsafe extern "C" fn(*mut c_void, *mut usize) -> *const c_char) -> String {
@@ -304,6 +327,9 @@ impl World {
 
 impl Drop for World {
     fn drop(&mut self) {
+        if self.js.is_null() {
+            return;
+        }
         // SAFETY: the world is not used again; its context is freed after it.
         unsafe { (self.api.free)(self.js) };
     }
@@ -311,6 +337,9 @@ impl Drop for World {
 
 impl JsWorld for World {
     fn call(&mut self, name: &str, arg: &str) -> Result<String, String> {
+        if self.js.is_null() {
+            return Err(Self::gone());
+        }
         let name = CString::new(name).map_err(|e| e.to_string())?;
         // NUL-terminated: QuickJS reads one byte past what it is given.
         let mut buffer = Vec::with_capacity(arg.len() + 1);
@@ -318,15 +347,32 @@ impl JsWorld for World {
         buffer.push(0);
         // SAFETY: both strings live through the call.
         let status = unsafe { (self.api.call)(self.js, name.as_ptr(), buffer.as_ptr().cast(), arg.len()) };
-        if status == 0 { Ok(self.string(self.api.text)) } else { Err(self.string(self.api.error)) }
+        if status == 0 {
+            return Ok(self.string(self.api.text));
+        }
+        let error = self.string(self.api.error);
+        self.finished(status, &error);
+        Err(error)
     }
 
     fn run_jobs(&mut self) -> Result<(), String> {
+        if self.js.is_null() {
+            return Err(Self::gone());
+        }
         // SAFETY: a live world.
-        if unsafe { (self.api.run_jobs)(self.js) } < 0 { Err(self.string(self.api.error)) } else { Ok(()) }
+        let status = unsafe { (self.api.run_jobs)(self.js) };
+        if status == LFJS_INTERRUPTED {
+            let error = self.string(self.api.error);
+            self.finished(status, &error);
+            return if self.js.is_null() { Err(error) } else { Ok(()) };
+        }
+        if status < 0 { Err(self.string(self.api.error)) } else { Ok(()) }
     }
 
     fn load_bytecode(&mut self, envelope: &[u8]) -> bool {
+        if self.js.is_null() {
+            return false;
+        }
         // SAFETY: the envelope lives through the call; the bridge checks it (its version and checksum).
         unsafe { (self.api.load_bytecode)(self.js, envelope.as_ptr(), envelope.len()) == 0 }
     }

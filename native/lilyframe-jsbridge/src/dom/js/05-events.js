@@ -357,7 +357,8 @@
   function getTheParent(target, event, path) {
     if (target === G) return null;
     const id = idOf(target);
-    if (id === undefined) return null;
+    // (IndexedDB's: a request's parent is its transaction, a transaction's its connection)
+    if (id === undefined) return idbParent(target);
     const kind = N.kind(id);
     if (kind === 9) return state(event).type === 'load' || id !== N.main() ? null : G;
     if (shadowRoots.has(id)) {
@@ -392,7 +393,8 @@
       let parent = getTheParent(target, event, path);
       while (parent) {
         relatedTarget = s.relatedTarget ? retarget(s.relatedTarget, parent) : null;
-        if (parent === G || (idOf(parent) !== undefined && shadowIncludingInclusiveAncestor(rootOf(target), idOf(parent)))) {
+        // (A parent that is no node, IndexedDB's transaction or connection, keeps the target as browsers do.)
+        if (parent === G || idOf(parent) === undefined || shadowIncludingInclusiveAncestor(rootOf(target), idOf(parent))) {
           if (isActivation && s.bubbles && !activationTarget && parent !== G && activationOf(idOf(parent))) activationTarget = parent;
           appendToPath(event, parent, null, relatedTarget, false, path);
         } else if (parent === relatedTarget) parent = null;
@@ -664,6 +666,8 @@
     const id = idOf(element ?? target);
     const form = id !== undefined && N.kind(id) === 1 ? formOwner(id) : 0;
     const doc = id !== undefined ? (N.kind(id) === 9 ? id : N.owner(id)) : N.main();
+    // (a document shown without scripts: its handlers' text is never compiled, the IDL attribute reads null)
+    if (scriptless(doc)) return null;
     const args = target === G && type === 'error' ? 'event, source, lineno, colno, error' : N.ns(id ?? 0) === 2 ? 'evt' : 'event';
     try {
       const factory = Function('__document', '__form', '__element',
@@ -698,7 +702,7 @@
     if (ns !== null || !local.startsWith('on')) return;
     if (!handlersScanned.has(e)) { materializeHandlersOf(e); return; }
     const kindOk = N.ns(e) === 1 || N.ns(e) === 2 || N.ns(e) === 3;
-    if (!kindOk) return;
+    if (!kindOk || scriptless(N.owner(e))) return;
     const body = isHtml(e, 'body') || isHtml(e, 'frameset');
     if (!HANDLER_ATTRIBUTES.has(local) && !(body && WINDOW_HANDLER_ATTRIBUTES.has(local))) return;
     setHandler(wrap(e), HANDLER_TYPES[local.slice(2)] || local.slice(2), value === null ? null : value, value !== null, wrap(e));

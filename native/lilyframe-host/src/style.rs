@@ -1,4 +1,4 @@
-//! The core's style record (`lf_ui_style`, document ABI 40, 936 bytes) as raw bytes, the members each patch field
+//! The core's style record (`lf_ui_style`, document ABI 43, 936 bytes) as raw bytes, the members each patch field
 //! (`LF_UI_FIELD_*`) and semantic field (`LF_UI_SEMANTIC_*`) covers, and typed reads of what the host needs.
 
 pub const STYLE_SIZE: usize = 936;
@@ -90,7 +90,7 @@ const FIELD_RANGES: [&[(usize, usize)]; 32] = [
     &[(344, 408)],
     &[(408, 440)],
     // CONTENT: kind, key, font, text range, size, line height, letter spacing, white space, alignment, line height unit.
-    // Then text-indent and word-spacing (ABI 38), font-kerning and its reserved word (ABI 39).
+    // Then text-indent and word-spacing (ABI 38), font-kerning (ABI 39) and the text flags (ABI 41).
     &[(440, 444), (448, 456), (496, 508), (512, 536), (568, 580), (904, 936)],
     &[(456, 460)],
     &[(464, 496)],

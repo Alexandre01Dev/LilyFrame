@@ -85,7 +85,12 @@ pub fn fnv1a(bytes: &[u8]) -> u64 {
 /// The cache file of a source in `dir` for this engine (`engine`: a name without a path separator), or None when the
 /// source is too small to be worth one.
 pub fn path_in(dir: &Path, engine: &str, source: &[u8], module: bool) -> Option<PathBuf> {
-    (source.len() >= MIN_SOURCE).then(|| dir.join(format!("{engine}-{:016x}-{}-{}.bin", fnv1a(source), source.len(), if module { 'm' } else { 's' })))
+    (source.len() >= MIN_SOURCE).then(|| file_in(dir, engine, source, module))
+}
+
+/// The cache file of a source in `dir`, whatever its size.
+fn file_in(dir: &Path, engine: &str, source: &[u8], module: bool) -> PathBuf {
+    dir.join(format!("{engine}-{:016x}-{}-{}.bin", fnv1a(source), source.len(), if module { 'm' } else { 's' }))
 }
 
 /// The cache file of a source, in the cache's folder; None when the cache is off or the source too small.
@@ -702,6 +707,51 @@ pub unsafe extern "C" fn lilyjs_cache_store(path: *const std::ffi::c_char, data:
     }
 }
 
+/// For lilyjs.c, the cache file of a script a host's build gives (`lfjs_cache_script`, `lfjs_give_cached_script`): the
+/// automatic cache's folder and names, whatever the script's size or name (the host chose it: its site's). 0 when there
+/// is no cache (off, or its folder not the user's own: claimed first), 1 when the file is there, 2 when it is not; its
+/// UTF-8 path (NUL-ended) in `path`.
+///
+/// # Safety
+/// `code` has `length` bytes; `path` has room for `capacity` bytes.
+#[cfg(not(feature = "v8"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lilyjs_host_cache_file(code: *const std::ffi::c_char, length: usize, module: std::ffi::c_int, path: *mut std::ffi::c_char, capacity: usize) -> std::ffi::c_int {
+    let source = unsafe { std::slice::from_raw_parts(code.cast::<u8>(), length) };
+    let Some(dir) = dir() else { return 0 };
+    if key_of(&dir).is_none() {
+        return 0;
+    }
+    let p = file_in(&dir, quickjs_tag(), source, module != 0);
+    let text = p.to_string_lossy();
+    if text.len() + 1 > capacity || text.contains('\0') {
+        return 0;
+    }
+    // SAFETY: `capacity` bytes are there, and the path and its NUL fit.
+    unsafe {
+        std::ptr::copy_nonoverlapping(text.as_ptr(), path.cast::<u8>(), text.len());
+        *path.add(text.len()) = 0;
+    }
+    if p.is_file() { 1 } else { 2 }
+}
+
+/// For lilyjs.c, a source's digest keyed with the cache folder's key (what the seals name a source by): an envelope
+/// given from the host's cache is bound to it, so that another source with the same FNV-1a 64 is never given it. 1
+/// with the digest in `out` (16 bytes), 0 when there is no key.
+///
+/// # Safety
+/// `code` has `length` bytes; `out` has room for 16.
+#[cfg(not(feature = "v8"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lilyjs_source_digest(code: *const std::ffi::c_char, length: usize, out: *mut u8) -> std::ffi::c_int {
+    let source = unsafe { std::slice::from_raw_parts(code.cast::<u8>(), length) };
+    let Some(key) = dir().and_then(|d| key_of(&d)) else { return 0 };
+    let id = id_with(&key, source);
+    // SAFETY: 16 bytes are there.
+    unsafe { std::ptr::copy_nonoverlapping(id.digest.as_ptr(), out, 16) };
+    1
+}
+
 /// Forgets a cache file for lilyjs.c (its seal or its bytecode refused).
 ///
 /// # Safety
@@ -717,6 +767,12 @@ pub unsafe extern "C" fn lilyjs_cache_forget(path: *const std::ffi::c_char) {
 #[cfg(test)]
 pub mod testing {
     use super::*;
+
+    /// The host cache file of a source (lilyjs_host_cache_file's).
+    #[cfg(not(feature = "v8"))]
+    pub fn host_file(source: &[u8], module: bool) -> PathBuf {
+        file_in(&dir().expect("a cache folder"), quickjs_tag(), source, module)
+    }
 
     pub fn key(dir: &Path) -> [u8; 32] {
         key_of(dir).expect("the cache folder's key")

@@ -27,7 +27,11 @@
     if (!runMicrotasks) return;
     for (let guard = 0; guard < 1000; guard++) {
       const r = runMicrotasks();
-      if (r === undefined) return;
+      if (r === undefined) {
+        // HTML's "cleanup Indexed Database transactions" (0866-indexeddb.js)
+        idbCleanup();
+        return;
+      }
       reportException(r.error);
     }
   }
@@ -66,27 +70,44 @@
   // (the user's scrolling the host reports, or a script's), once however many times it moved; the document's event
   // bubbles (to the window: window.onscroll, body onscroll), an element's does not. Before the animation frame
   // callbacks, as Chromium dispatches them; the observers (IntersectionObserver) look again after.
+  // Then scrollend (CSSOM View), bubbling as scroll does, once the target is at rest, as Edge 158 sends it: a script's
+  // scroll (always instant here) ends at the same frame, right after its scroll event; what the host scrolled (the
+  // user's wheel, keys, bar, which the host may ease over several frames) ends at the first frame it has not moved since.
   const pendingScrolls = new Set();
-  function scrolled(target) {
+  const scriptScrolls = new Set();
+  const hostScrolling = new Set();
+  function scrolled(target, byScript = false) {
     pendingScrolls.add(target);
+    if (byScript) scriptScrolls.add(target);
+    else scriptScrolls.delete(target);
     queueRenderingStep();
   }
   function runScrollSteps() {
-    if (!pendingScrolls.size) return;
+    if (!pendingScrolls.size && !hostScrolling.size) return;
     const targets = [...pendingScrolls];
     pendingScrolls.clear();
-    for (const t of targets) runTask(() => fireEvent(t, new Event('scroll', { bubbles: t === documentObject })));
+    const ended = [];
+    for (const t of hostScrolling) if (!targets.includes(t)) { hostScrolling.delete(t); ended.push(t); }
+    for (const t of targets) {
+      runTask(() => fireEvent(t, new Event('scroll', { bubbles: t === documentObject })));
+      if (scriptScrolls.delete(t)) { hostScrolling.delete(t); ended.push(t); }
+      else hostScrolling.add(t);
+    }
+    for (const t of ended) runTask(() => fireEvent(t, new Event('scrollend', { bubbles: t === documentObject })));
+    // A frame more, to see whether what the host moves has come to rest.
+    if (hostScrolling.size) queueRenderingStep();
   }
   // Iframes' realms and workers' scopes (their host entries): their event loops run on this one's clock, after its own
   // tasks. (A worker's are called with strings and their answers read as strings: nothing of this realm passes to it.)
   // Their entries are kept where no page code reaches them, through functions taken now: a page may replace a
   // collection's methods or its iterators, and would be handed what they are called with.
   const childRealms = (() => {
-    const apply = Reflect.apply, mapSet = Map.prototype.set, mapDelete = Map.prototype.delete, mapForEach = Map.prototype.forEach;
+    const apply = Reflect.apply, mapSet = Map.prototype.set, mapGet = Map.prototype.get, mapDelete = Map.prototype.delete, mapForEach = Map.prototype.forEach;
     const all = new Map(); // a realm's key (an iframe's global, a worker's state) -> { entries, worker }
     return Object.freeze({
       add: (key, entries, worker) => { apply(mapSet, all, [key, { __proto__: null, entries, worker: !!worker }]); },
       delete: (key) => { apply(mapDelete, all, [key]); },
+      get: (key) => { const r = apply(mapGet, all, [key]); return r ? r.entries : undefined; },
       // Each realm's entries (one made during the walk included); `workers`: the workers' only.
       each: (fn, workers) => { apply(mapForEach, all, [(r) => { if (!workers || r.worker) fn(r.entries); }]); },
     });
@@ -261,6 +282,8 @@
       case '[object Map]': out = new Map(); memory.set(value, out); for (const [k, v] of value) out.set(structuredCloneValue(k, memory), structuredCloneValue(v, memory)); return out;
       case '[object Set]': out = new Set(); memory.set(value, out); for (const v of value) out.add(structuredCloneValue(v, memory)); return out;
       case '[object Error]': {
+        // (the emulated DOMException, where the engine has none, says Error: it stays a DOMException)
+        if (value instanceof DOMException) { out = new DOMException(value.message, value.name); break; }
         const C = { EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError }[value.name] || Error;
         out = new C(value.message);
         if (value.stack) out.stack = value.stack;
@@ -281,6 +304,19 @@
         if (value instanceof Blob) { out = value.slice(0, value.size, value.type); if (value instanceof File) out = new File([out], value.name, { type: value.type, lastModified: value.lastModified }); break; }
         if (value instanceof DOMException) { out = new DOMException(value.message, value.name); break; }
         if (isCryptoKey(value)) { out = cloneCryptoKey(value); break; }
+        if (imageDataSlots.has(value)) { const d = imageDataSlots.get(value); out = newImageData(d.width, d.height, 'structuredClone', d.data.slice()); break; }
+        if (bitmapSlots.has(value)) { out = cloneBitmap(value, false); break; }
+        if (offscreenSlots.has(value)) throw fail('DataCloneError', 'An OffscreenCanvas could not be cloned because it was not transferred.');
+        // A WebAssembly.Module (V8's bridge): the same compiled code as a new Module, recognised by its internal slots.
+        if (tag === '[object WebAssembly.Module]' && wasmClone) {
+          const token = wasmClone.park(value);
+          if (token === null) throw fail('DataCloneError', 'A WebAssembly.Module could not be cloned: too many wait to be received, or the world has no room left for it.');
+          if (token !== undefined) {
+            out = wasmClone.claim(token);
+            if (out === undefined) throw fail('DataCloneError', 'A WebAssembly.Module could not be cloned.');
+            break;
+          }
+        }
         if (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null && !(tag === '[object Object]')) throw fail('DataCloneError', `${tag} could not be cloned.`);
         if (tag !== '[object Object]') throw fail('DataCloneError', `${tag} could not be cloned.`);
         out = {};
@@ -305,7 +341,13 @@
     const list = transfer && typeof transfer === 'object' && !Array.isArray(transfer) && 'transfer' in transfer ? transfer.transfer : transfer;
     const memory = new Map();
     const ports = [];
-    for (const t of list || []) if (t instanceof MessagePort) { memory.set(t, t); ports.push(t); }
+    for (const t of list || []) {
+      if (t instanceof MessagePort) { memory.set(t, t); ports.push(t); }
+      // An ImageBitmap or an OffscreenCanvas moves (0864-canvas.js: the canvas element an OffscreenCanvas shows in goes
+      // on showing it).
+      else if (bitmapSlots.has(t)) memory.set(t, cloneBitmap(t, true));
+      else if (offscreenSlots.has(t)) memory.set(t, transferOffscreen(t));
+    }
     return { data: structuredCloneValue(message, memory), ports };
   };
   // A port is entangled with another of this realm (`other`), or is a native port (`native`: its id, ports.rs) whose
@@ -706,7 +748,14 @@
     }
     get origin() {
       const u = urlRecords.get(this);
-      if (u.scheme === 'blob:') { try { return new URL(typeof u.path === 'string' ? u.path : u.path.join('/')).origin; } catch { return 'null'; } }
+      // A blob: URL's is the origin of the URL it wraps, parsed once: a blob: inside a blob: has none (nothing unwound,
+      // as trustworthyURL in 076-crypto.js: a million nested blob: once exhausted the stack through this getter).
+      if (u.scheme === 'blob:') {
+        try {
+          const inner = new URL(typeof u.path === 'string' ? u.path : u.path.join('/'));
+          return urlRecords.get(inner).scheme === 'blob:' ? 'null' : inner.origin;
+        } catch { return 'null'; }
+      }
       if (['http:', 'https:', 'ws:', 'wss:', 'ftp:'].includes(u.scheme)) return u.scheme + '//' + u.host + (u.port !== null ? ':' + u.port : '');
       return 'null';
     }
@@ -1791,6 +1840,8 @@
       return;
     }
     if (/^javascript:/i.test(href.trim())) {
+      // (a link of a document shown without scripts runs nothing)
+      if (scriptless(N.owner(id))) return;
       try { evalScript(decodeURIComponent(href.trim().slice(11)), 'javascript: URL'); } catch (e) { reportException(e); }
       return;
     }
@@ -2482,7 +2533,7 @@
       write: clipboardWrite, read: clipboardRead,
     }),
     permissions: Object.freeze({ query: (d) => Promise.resolve({ name: d && d.name, state: 'prompt', onchange: null, addEventListener() {}, removeEventListener() {} }) }),
-    storage: Object.freeze({ estimate: () => Promise.resolve({ usage: 0, quota: 0 }), persist: () => Promise.resolve(false), persisted: () => Promise.resolve(false) }),
+    storage: Object.freeze({ estimate: () => idbEstimate(), persist: () => Promise.resolve(false), persisted: () => Promise.resolve(false) }),
     sendBeacon: () => false,
     javaEnabled: () => false,
     vibrate: () => false,

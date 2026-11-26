@@ -24,6 +24,10 @@
   // loop in script costs QuickJS some 200 ns a byte. Absent from an older engine's glue (the loops below stand in).
   const nativeBytes = globalThis.__lily_bytes;
   const nativeBinary = globalThis.__lily_binary;
+  // A WebAssembly.Module's structured clone (V8's bridge only; src/wasm.js gives it to this script through __dom, never
+  // through a global): `park(module)` keeps the module's compiled code natively under a random token (undefined for what
+  // is not a module, by its internal slots), `claim(token)` makes it a Module of the realm that claims it, once.
+  const wasmClone = typeof N.wasm === 'function' ? N.wasm() : undefined;
   for (const k of ['__dom', '__lily_host', '__lily_eval', '__lily_realm_main', '__lily_realm_parent', '__lily_realm_shared', '__lily_new_realm',
     '__lily_new_worker_realm', '__lily_worker', '__lily_entries', '__lily_bytes', '__lily_binary']) delete globalThis[k];
   // A worker's scope keeps the engine's own globals and a worker's (0865-workers.js): those the engine had, noted now.

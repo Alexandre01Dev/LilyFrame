@@ -159,6 +159,12 @@ struct Pending {
 }
 
 /// The core's document for a page.
+/// The most commands a display list read takes: 16 a node of the largest document (2^20 nodes), as the C#
+/// `UiDisplayList.MaxCommands`; a count past it is refused, never allocated.
+pub const MAX_PAINT_COMMANDS: u32 = 1 << 24;
+/// The most glyphs a read takes (the C# `UiDisplayList.MaxGlyphs`).
+pub const MAX_PAINT_GLYPHS: u32 = 1 << 27;
+
 pub struct Document {
     doc: *mut core::Document,
     pub fonts: FontFiles,
@@ -568,7 +574,7 @@ impl Document {
         {
             // A replaced element: a leaf the core measures by its natural size, its ratio the style's, and sizes as CSS
             // sizes replaced boxes (document ABI 35); it has no text fields (white space, alignment and line height are
-            // its lines', and it has none).
+            // its lines', and it has none; nor text flags, document ABI 41: the core refuses them on a measured leaf).
             let ratio = style.f64_at(64);
             let key = self.natural_key(width, height, ratio);
             style.set_u32(440, CONTENT_REPLACED);
@@ -577,6 +583,7 @@ impl Document {
             style.set_u32(568, 0);
             style.set_u32(572, 0);
             style.set_u32(576, 0);
+            style.set_u32(932, 0);
             style.clear_text_indent();
         } else if node.text.is_none()
             && let Some(strut) = node.strut.clone()
@@ -725,9 +732,10 @@ impl Document {
                 style,
                 semantics: semantic::ALL,
                 // A MathML box's layout (bundle prop MATH, document ABI 42).
-                extras: page.nodes[n].math.as_ref().map_or(0, Op::extras_of),
+                extras: page.nodes[n].math.as_ref().map_or(0, Op::extras_of) | core::Multicol::extras_of(page.nodes[n].multicol.as_ref()),
                 math: page.nodes[n].math.unwrap_or_default(),
-                multicol: core::Multicol::default(),
+                // Its columns (document ABI 44).
+                multicol: page.nodes[n].multicol.unwrap_or_default(),
             });
         }
         self.flush_build(page, &mut ops, &mut batch, &mut all_ids)?;
@@ -1101,7 +1109,9 @@ impl Document {
             in_batch.insert(p, ops.len() as u32);
             batch.push(p);
             let math = page.nodes[p].math.unwrap_or_default();
-            ops.push(Op { kind: core::OP_INSERT, fields: field::ALL, target: core::NodeRef::default(), parent, before, style, semantics: semantic::ALL, extras: Op::extras_of(&math), math, multicol: core::Multicol::default() });
+            let multicol = page.nodes[p].multicol;
+            let extras = Op::extras_of(&math) | core::Multicol::extras_of(multicol.as_ref());
+            ops.push(Op { kind: core::OP_INSERT, fields: field::ALL, target: core::NodeRef::default(), parent, before, style, semantics: semantic::ALL, extras, math, multicol: multicol.unwrap_or_default() });
         }
         self.flush_inserts(page, &mut ops, &mut batch)?;
         self.text.clear();
@@ -1234,9 +1244,10 @@ impl Document {
                 before: core::NodeRef::default(),
                 style: style.masked(p.fields, p.semantics),
                 semantics: p.semantics,
-                extras: 0,
+                // A display patch carries the box's columns (document ABI 44): its own, or none again.
+                extras: if p.fields & field::DISPLAY != 0 { core::EXTRA_MULTICOL } else { 0 },
                 math: core::Math::default(),
-                multicol: core::Multicol::default(),
+                multicol: if p.fields & field::DISPLAY != 0 { page.nodes[n].multicol.unwrap_or_default() } else { core::Multicol::default() },
             });
         }
         let places: Vec<usize> = ops.iter().map(|op| self.nodes_by_id.get(&op.target.id).copied().unwrap_or(usize::MAX)).collect();
@@ -1290,10 +1301,14 @@ impl Document {
         self.glyphs.resize(glyphs, core::PaintGlyph::default());
         let mut status = read(self, &mut info);
         if status == core::BUFFER_TOO_SMALL {
+            // A count past what any page draws (the C# UiDisplayList's bounds) is refused, never allocated.
+            if info.command_count > MAX_PAINT_COMMANDS || info.glyph_count > MAX_PAINT_GLYPHS {
+                return Err(CoreError(format!("reading the display list: {} commands and {} glyphs asked", info.command_count, info.glyph_count)));
+            }
             // A quarter more than asked: a page laid out again at another width rarely needs a second read.
-            let more = |n: u32| n as usize + n as usize / 4 + 16;
-            grow(&mut self.paint, more(info.command_count), "paint commands")?;
-            grow(&mut self.glyphs, more(info.glyph_count), "glyphs")?;
+            let more = |n: u32, max: u32| (n as usize + n as usize / 4 + 16).min(max as usize);
+            grow(&mut self.paint, more(info.command_count, MAX_PAINT_COMMANDS), "paint commands")?;
+            grow(&mut self.glyphs, more(info.glyph_count, MAX_PAINT_GLYPHS), "glyphs")?;
             status = read(self, &mut info);
         }
         if status != core::OK {

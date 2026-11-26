@@ -11,6 +11,26 @@ use lilyframe_host::scripts::JsWorld;
 
 static API: OnceLock<Option<&'static Api>> = OnceLock::new();
 
+/// The application's storage (IndexedDB) as one more capability line, the host's own: its data folder, which the
+/// bridge makes from `app` (the folder of the project the user named and approved, as a file URL: a line's words have
+/// no spaces; never the site's, nor anything its manifest says), kept in memory for a capture (a test leaves the user's
+/// data alone; the memory is the application's, not shared with another); without `app`, the world's own memory. The
+/// last line for a capability wins: this one, put last, over anything granted before it.
+pub fn storage_line(app: Option<&str>, memory_only: bool) -> String {
+    let Some(app) = app else { return "\ncapability storage\n".to_string() };
+    let full = std::fs::canonicalize(app).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| app.to_string());
+    let path = full.strip_prefix(r"\\?\").unwrap_or(&full).replace('\\', "/");
+    let mut url = String::from(if path.starts_with('/') { "file://" } else { "file:///" });
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || b"/:-._~".contains(&b) {
+            url.push(b as char);
+        } else {
+            url.push_str(&format!("%{b:02X}"));
+        }
+    }
+    if memory_only { format!("\ncapability storage memory=true app={url}\n") } else { format!("\ncapability storage app={url}\n") }
+}
+
 /// What the page's world is granted beyond the DOM (the bridge's capabilities: JSON or manifest lines), set once by
 /// main. An iframe's world is declared nothing (`JsBridge::with_capabilities("")`).
 static CAPABILITIES: OnceLock<String> = OnceLock::new();

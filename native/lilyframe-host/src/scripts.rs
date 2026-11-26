@@ -634,6 +634,8 @@ pub struct Scripts {
     pub structures_compiled: u32,
     pub bytecode_given: u32,
     reported: bool,
+    /// The document's geometry as the bridge last heard of it (`report_layout`).
+    laid_out: Option<u64>,
     /// The page compiled in the process: the records are applied to its DOM, which is compiled again when they may
     /// change what is drawn (FrogLight's `--site`). None for a bundle's page.
     pub live: Option<crate::live::LiveSite>,
@@ -748,6 +750,7 @@ impl Scripts {
             structures_compiled: 0,
             bytecode_given: 0,
             reported: false,
+            laid_out: None,
             live,
             compiles: 0,
         };
@@ -840,6 +843,7 @@ impl Scripts {
             self.call(world, view, "__lily_pty", &events);
         }
         self.report_scroll(world, view);
+        self.report_layout(world, view);
         let now = view.script_clock().unwrap_or_else(|| self.started.elapsed().as_secs_f64() * 1000.0);
         if self.next_due.is_some_and(|due| due > now) {
             return;
@@ -869,6 +873,17 @@ impl Scripts {
         }
         if !moved.is_empty() {
             self.call(world, view, "__lily_scrolled", &format!("[{}]", moved.join(",")));
+        }
+    }
+
+    /// The page laid out again since the bridge last heard (an image's size arrived, a transition or an animation moved a
+    /// box, the scripts' own changes): told in one call (`__lily_relaid`), its intersection and resize observers look
+    /// again at its next frame, as a browser's do at each rendering. Nothing while the geometry stands.
+    fn report_layout(&mut self, world: &mut dyn JsWorld, view: &mut View) {
+        let geometry = view.doc.geometry_revision();
+        if self.laid_out != Some(geometry) {
+            self.laid_out = Some(geometry);
+            self.call(world, view, "__lily_relaid", "");
         }
     }
 
@@ -1119,6 +1134,11 @@ impl Scripts {
         if let Some(live) = self.live.as_mut() {
             live.set_color_scheme(dark);
         }
+        // A theme colour chosen by its `media` (prefers-color-scheme) changes with the scheme, scripts or not.
+        if let (Some(app), Some(live)) = (view.app_window.as_mut(), self.live.as_ref()) {
+            let media = crate::app_window::viewport_media(view.bounds.w as f64, view.bounds.h as f64, dark);
+            app.theme_color = crate::app_window::theme_color_of(live.dom(), media);
+        }
         self.call(world, view, "__lily_window", &format!("{{\"colorScheme\":\"{}\"}}", if dark { "dark" } else { "light" }));
         self.next_due = None;
     }
@@ -1324,9 +1344,17 @@ impl Scripts {
         // What the records changed, compiled into the page's tree in place (as a browser restyles and lays out only what
         // changed); the whole page compiled again only when that cannot be done.
         let changes = self.live.as_mut().map(|l| l.take_changes()).unwrap_or_default();
+        // A style sheet changed, whatever record said it: the page restyled. `styles` knows only the sheets the page
+        // started with, and a `<style>` the scripts made then wrote (VS Code's theme: its variables, light from the
+        // system's scheme first, then the saved dark theme) changed nothing: the page kept the first text, and its
+        // changes left the batch with the records (an active tab stayed white in a dark theme).
+        if changes.sheets {
+            self.needs_compile += 1;
+        }
         // An app's title bar takes the page's theme colour as its scripts change it (VS Code sets it from its theme).
         if let (Some(app), Some(live)) = (view.app_window.as_mut(), self.live.as_ref()) {
-            app.theme_color = crate::app_window::theme_color_of(live.dom());
+            let media = crate::app_window::viewport_media(view.bounds.w as f64, view.bounds.h as f64, lilyframe_compiler::site::platform_dark());
+            app.theme_color = crate::app_window::theme_color_of(live.dom(), media);
         }
         if (self.needs_compile > before || props) && compile && !changes.is_empty() && self.restructure(view, &changes, &list) {
             return;
