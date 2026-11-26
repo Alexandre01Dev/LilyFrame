@@ -206,6 +206,43 @@ fn overflow_wrap_and_word_break_break_words() {
     assert_eq!(xs(&collect.0), [0.0, 8.0, 16.0, 0.0, 8.0, 16.0, 0.0]);
 }
 
+/// A text leaf set alone (a field's placeholder or value) with right-to-left text is placed where the bidi algorithm
+/// puts it: a Hebrew text reads right to left, its last letter leftmost, the space kept between its words; in a text
+/// that starts with Latin only the Hebrew word is reversed; brackets around right-to-left text are mirrored. Letters
+/// 8 wide, Hebrew ones 10, 11, 12 and 13, brackets 5, the space 4.
+#[test]
+fn a_lone_text_with_right_to_left_text_is_placed_in_visual_order() {
+    let mut glyphs: Vec<(u32, f64)> = vec![(' ' as u32, 4.0), ('(' as u32, 5.0), (')' as u32, 5.0)];
+    glyphs.extend(('a'..='z').map(|letter| (letter as u32, 8.0)));
+    glyphs.extend([(0x5D0, 10.0), (0x5D1, 11.0), (0x5D2, 12.0), (0x5D3, 13.0)]);
+    glyphs.sort_unstable_by_key(|&(codepoint, _)| codepoint);
+    let font = Font::new(METRICS, &glyphs).unwrap();
+    struct Collect(Vec<(char, f64)>);
+    impl LineSink for Collect {
+        fn glyph(&mut self, character: char, x: f64) {
+            self.0.push((character, x));
+        }
+        fn end_line(&mut self, _: f64, _: f64) {}
+    }
+    let placed = |text: &str| {
+        let mut collect = Collect(Vec::new());
+        assert_eq!(set(&font, text, &STYLE, 1000.0, &mut collect), 1);
+        collect.0
+    };
+    let (alef, bet, gimel, dalet) = ('א', 'ב', 'ג', 'ד');
+    // "אב גד": dalet, gimel, the space, bet, alef.
+    assert_eq!(placed("אב גד"), [(dalet, 0.0), (gimel, 13.0), (bet, 29.0), (alef, 40.0)]);
+    // "ab אב cd": the Latin words where they were, the Hebrew word reversed between them.
+    assert_eq!(
+        placed("ab אב cd"),
+        [('a', 0.0), ('b', 8.0), (bet, 20.0), (alef, 31.0), ('c', 45.0), ('d', 53.0)]
+    );
+    // "א(ב)": a right-to-left line, its brackets mirrored: bet's closing bracket is drawn "(" on its left.
+    assert_eq!(placed("א(ב)"), [('(', 0.0), (bet, 5.0), (')', 16.0), (alef, 21.0)]);
+    // Left-to-right text is placed as before.
+    assert_eq!(placed("ab cd"), [('a', 0.0), ('b', 8.0), ('c', 20.0), ('d', 28.0)]);
+}
+
 /// CJK text breaks between its letters as Edge 158 breaks it (`breaks_ideographic`): each case is what Edge sets in a
 /// box three ideographs wide, ideographs, kana, Hangul and emoji 16 wide here, letters 8, ASCII quotes 4.
 #[test]
@@ -843,19 +880,78 @@ fn lines_break_after_a_hyphen_or_a_slash_before_a_letter() {
         measured("well-known", MeasureMode::Undefined, 0.0),
         (72.0, 18.0)
     );
-    // The slash stays at the end of its line, nothing is added.
-    let (glyphs, lines) = set_lines("and/or", &STYLE, 30.0);
-    assert_eq!(glyphs.iter().map(|&(c, _)| c).collect::<String>(), "and/or");
+    // The hyphen stays at the end of its line, nothing is added.
+    let (glyphs, lines) = set_lines("and-or", &STYLE, 30.0);
+    assert_eq!(glyphs.iter().map(|&(c, _)| c).collect::<String>(), "and-or");
     assert_eq!(lines, [(0.0, 24.0), (0.0, 16.0)]);
-    // A URL breaks after the slashes that come before letters, never between two of them: "a://", "bc/", "de".
-    assert_eq!(
-        measured("a://bc/de", MeasureMode::MinContent, 0.0),
-        (16.0, 54.0)
-    );
-    // No break before a digit, after a hyphen that starts the word, or before another hyphen.
-    assert_eq!(measured("a-1", MeasureMode::MinContent, 0.0), (15.0, 18.0));
-    assert_eq!(measured("-abc", MeasureMode::MinContent, 0.0), (24.0, 18.0));
-    assert_eq!(measured("a--b", MeasureMode::MinContent, 0.0), (8.0, 36.0));
+    // As Edge 158 breaks each in a box 1 px wide (probed 2026-11-25): the lines it takes (18 px each).
+    let lines_of = |text: &str| measured(text, MeasureMode::MinContent, 0.0).1 / 18.0;
+    for (text, lines) in [
+        // After a slash, only before a letter past ASCII (not Hebrew): a URL and "and/or" stay whole.
+        ("and/or", 1.0),
+        ("d/decade", 1.0),
+        ("a://bc/de", 1.0),
+        ("a/b/c", 1.0),
+        ("a/1", 1.0),
+        ("1/2", 1.0),
+        // After a hyphen: before a letter, and before a digit after a letter or a digit (the hyphen takes no room in
+        // the test font: one that starts the word shares its line with what follows; the rule itself is below).
+        ("e-mail", 2.0),
+        ("a-1", 2.0),
+        ("1-2", 2.0),
+        // At the width of its widest part: "11-" "22-" "33"; "2020-", then "11-25" which fits in it.
+        ("11-22-33", 3.0),
+        ("2020-11-25", 2.0),
+        ("a-b-c", 3.0),
+        ("-1", 1.0),
+        ("-abc", 1.0),
+        ("a-", 1.0),
+        ("a--b", 2.0),
+        // After a question mark, before a letter or a digit.
+        ("a?b", 2.0),
+        ("a?1", 2.0),
+        ("9?9", 2.0),
+        ("x?y=z", 2.0),
+        ("a?)", 1.0),
+        ("a?!b", 1.0),
+        ("a?/b", 1.0),
+        ("a?", 1.0),
+    ] {
+        assert_eq!(lines_of(text), lines, "{text}");
+    }
+    // Letters the test font has no glyph for, on the rule itself: before, the character, after, and whether Edge
+    // breaks after the character.
+    for (before, character, next, breaks) in [
+        ('a', '/', '\u{e8}', true),
+        ('1', '/', '\u{e9}', true),
+        ('\u{6f22}', '/', '\u{5b57}', true),
+        ('\u{e8}', '/', 'a', false),
+        ('a', '/', '\u{5d1}', false),
+        ('a', '-', '\u{e9}', true),
+        ('\u{e9}', '-', 'a', true),
+        ('a', '?', '\u{e9}', true),
+    ] {
+        assert_eq!(super::breaks_after(Some(before), character, next, false), breaks, "{before}{character}{next}");
+    }
+    // At the start of a word: a question mark and a hyphen break before a letter ("?" then "a", "-" then "a" in
+    // Edge), a slash does not.
+    assert!(super::breaks_after(None, '?', 'a', true) && super::breaks_after(None, '-', 'a', true));
+    assert!(!super::breaks_after(None, '/', '\u{e8}', true));
+    // After a hyphen (57 strings probed 2026-11-26): Edge breaks before each of these, wherever the hyphen is...
+    for next in "ab-([{'\"#<=+*@&_~%>|^`".chars() {
+        assert!(super::breaks_after(Some('a'), '-', next, false), "a-{next}");
+        assert!(super::breaks_after(None, '-', next, true), "-{next}");
+    }
+    // ...and before none of these, nor before a space or past the text's ASCII before what is no letter (a digit of
+    // another script among them: U+0661, U+0967).
+    for next in ".,:;!?)]}/$\\ \t\u{a0}\u{2014}\u{661}\u{967}".chars() {
+        assert!(!super::breaks_after(Some('a'), '-', next, false), "a-{next}");
+    }
+    // Before a digit, only after a letter or a digit: "1--2" is "1-" "-2", "a--1" is "a-" "-1", "(-1" whole.
+    assert!(super::breaks_after(Some('1'), '-', '2', false) && super::breaks_after(Some('z'), '-', '0', false));
+    for before in [None, Some('-'), Some('('), Some('='), Some('\u{e9}')] {
+        assert!(!super::breaks_after(before, '-', '1', before.is_none()), "{before:?}-1");
+    }
     // nowrap still sets one line.
     let nowrap = TextStyle {
         white_space: WhiteSpace::NoWrap,

@@ -33,6 +33,11 @@ struct HostState {
     scrolled: std::collections::HashMap<String, (f64, f64)>,
     /// What the host was given to show in canvases ('canvas': host id, width, height, RGBA in base64).
     canvases: Vec<String>,
+    /// An envelope (and its script's source) the host tries to give the world inside each of its calls, as a host
+    /// answering script.load with a marker does; and what each try gave: (the realm that asked, lfjs_load_bytecode's
+    /// status, lfjs_give_cached_script's).
+    gives: Option<(Vec<u8>, String)>,
+    given: Vec<(i32, c_int, c_int)>,
 }
 
 /// An element of the page laid out: its border box in the document, the box around it that scrolls it, how far it
@@ -67,6 +72,12 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             state.ops.push(op.to_string());
             state.realms.push((op.to_string(), unsafe { lfjs_calling_realm(js) }));
             state.asked.push((op.to_string(), arg.to_string()));
+            if let Some((envelope, source)) = &state.gives {
+                let realm = unsafe { lfjs_calling_realm(js) };
+                let loaded = unsafe { lfjs_load_bytecode(js, envelope.as_ptr(), envelope.len()) };
+                let cached = unsafe { lfjs_give_cached_script(js, source.as_ptr().cast(), source.len(), 0) };
+                state.given.push((realm, loaded, cached));
+            }
             false
         } => None,
         "navigate" => {
@@ -76,6 +87,19 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
         "fs.available" => Some("1".to_string()),
         "pty.available" => Some("{\"available\":true}".to_string()),
         "console" => {
+            if arg.contains("spend-the-native-budget") {
+                // The native operations' budget spent, the script's own not (its deadline is the world's): what a
+                // native walk then does with it is seen alone.
+                dom::set_native_budget(1);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            } else if arg.contains("enter-the-other-world") {
+                // Another world of this thread entered from this host call, as a host may.
+                let other = OTHER_WORLD.with(|o| o.get());
+                let code = "(() => { const t = Date.now(); while (Date.now() - t < 8000) {} return 'ran to its end' })()";
+                let t = std::time::Instant::now();
+                let status = unsafe { lfjs_eval(other, code.as_ptr().cast(), code.len(), c"other.js".as_ptr(), 0) };
+                OTHER_RAN.with(|r| r.set(Some((status, t.elapsed()))));
+            }
             state.console.push(arg.to_string());
             None
         }
@@ -120,7 +144,8 @@ unsafe extern "C" fn host(user: *mut c_void, js: *mut Lfjs, op: *const c_char, o
             Some(format!("[{x},{y}]"))
         }
         "script.load" => match arg {
-            "lib.js" => Some("var fromFile = 'loaded';".to_string()),
+            // (By its whole address: as a worker made from a blob names a script of its page's site.)
+            "lib.js" | "file:///site/lib.js" => Some("var fromFile = 'loaded';".to_string()),
             "countUp.umd.js" => Some(include_str!("../tests/npm/countup.js-2.10.1/countUp.umd.js").to_string()),
             // A host that gave the world this script's envelope answers its marker instead of its source.
             "marked.js" => Some(format!("\0lfjsbc:{:016x}", unsafe { lfjs_source_hash(MARKED.as_ptr().cast(), MARKED.len()) })),
@@ -1611,10 +1636,15 @@ fn the_host_is_told_which_realm_asks() {
       <script>new Worker(URL.createObjectURL(new Blob(["console.log('from the worker')"])));</script>"#;
     w.call("__lily_load", &format!(r#"{{"href":"file:///site/page.html","viewport":[400,300,1],"frameScripts":true,"html":{}}}"#, crate::json::quote(html)));
     w.call("__lily_run", "");
-    for t in 1..40 {
-        w.call("__lily_pump", &(t * 10).to_string());
-    }
     let asked = |kind: i32| w.host.realms.iter().filter(|(op, k)| op == "console" && *k == kind).count();
+    // (The worker on a thread of its own: pumped until its console line has come through the page.)
+    for t in 1..1500 {
+        w.call("__lily_pump", &(t * 10).to_string());
+        if t >= 40 && asked(2) >= 1 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
     assert!(asked(0) >= 1 && asked(1) >= 1 && asked(2) >= 1, "{:?}", w.host.realms);
     assert!(w.host.realms.iter().all(|(_, k)| (0..=2).contains(k)), "{:?}", w.host.realms);
     assert_eq!(unsafe { lfjs_calling_realm(w.js) }, 0, "outside a call: the host's own");
@@ -1707,17 +1737,483 @@ fn the_contents_bytecode_is_refused_unless_the_host_trusts_it() {
     assert_eq!(unsafe { lfjs_load_bytecode(w.js, envelope.as_ptr(), envelope.len()) }, LFJS_OK);
 }
 
-/// Pumps a world until `cond` (a script's expression) is true, or panics.
+/// Pumps a world until `cond` (a script's expression) is true, or panics. Real time passes between pumps: a worker runs
+/// on a thread of its own (workers.rs).
 fn pump_until(w: &World, cond: &str) {
     let mut now = 1000.0;
-    for _ in 0..400 {
+    for _ in 0..1500 {
         if w.eval(cond) == "true" {
             return;
         }
         now += 10.0;
         w.call("__lily_pump", &format!("{now}"));
+        std::thread::sleep(std::time::Duration::from_millis(2));
     }
     panic!("never: {cond}; console {:?}", w.host.console);
+}
+
+/// The workers alive under a test world's page (workers.rs).
+fn live_workers(w: &World) -> usize {
+    crate::world::World::of(w.js).map_or(0, |x| x.slot::<crate::ports::Ports>().hub.live_workers.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+/// Waits (real time) until `cond` holds, or panics after `seconds`.
+fn wait_for(seconds: u64, what: &str, mut cond: impl FnMut() -> bool) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    while !cond() {
+        assert!(std::time::Instant::now() < until, "never: {what}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Workers on threads of their own (workers.rs): a worker that runs without end never holds the page's thread (the
+/// page's pumps return at once), and `terminate()` stops it all the same (its engine interrupted from the page's
+/// thread), its thread and its world ended.
+#[test]
+fn a_worker_runs_on_a_thread_of_its_own_and_terminate_stops_it_even_in_an_endless_loop() {
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(
+        r#"globalThis.got = [];
+        globalThis.wk = new Worker(URL.createObjectURL(new Blob([`onmessage = (e) => {
+          if (e.data === 'spin') { postMessage('spinning'); for (;;) {} }
+          postMessage('pong ' + e.data);
+        };`])));
+        wk.onmessage = (e) => got.push(e.data);
+        wk.postMessage('a');"#,
+    );
+    pump_until(&w, "got.length === 1");
+    assert_eq!(w.eval("got[0]"), "pong a");
+    assert_eq!(live_workers(&w), 1);
+    w.eval("wk.postMessage('spin')");
+    pump_until(&w, "got.length === 2");
+    // The worker spins on its own thread: the page goes on.
+    let started = std::time::Instant::now();
+    for i in 0..50 {
+        w.call("__lily_pump", &format!("{}", 20_000 + i * 10));
+    }
+    assert!(started.elapsed() < std::time::Duration::from_millis(1000), "the page waited for its worker: {:?}", started.elapsed());
+    assert_eq!(w.eval("1 + 1"), "2");
+    w.eval("wk.terminate()");
+    wait_for(5, "the spinning worker stopped", || live_workers(&w) == 0);
+}
+
+/// C2-ter's probe (the audit of 2026-11-25: under quickjs-ng a worker run while the page called it reached the page's
+/// global through Error.prepareStackTrace and CallSite.getFunction(), then spoke to the host as the page): a worker
+/// looks at its own stack as its script starts, in its message handler, in a timer, and in a loop the page ends with
+/// terminate(). On a thread and in a world of its own, every function there is its own: none whose constructor makes
+/// another global, none of the page's. (And the probe sees functions: it is not blind.)
+#[test]
+fn no_function_of_the_page_is_ever_on_a_workers_stack() {
+    let w = World::granted("capability fs\ncapability pty");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(
+        r#"globalThis.fromWorker = [];
+        const code = `
+          function probe(where) {
+            const kept = Error.prepareStackTrace;
+            let sites = [];
+            Error.prepareStackTrace = (e, s) => s;
+            try { sites = new Error('probe').stack; } finally { Error.prepareStackTrace = kept; }
+            let own = 0, foreign = 0, page = 0;
+            for (const s of Array.isArray(sites) ? sites : []) {
+              let f; try { f = s.getFunction(); } catch { f = undefined; }
+              if (typeof f !== 'function') continue;
+              let g = null; try { g = f.constructor('return globalThis')(); } catch { g = null; }
+              if (g === globalThis) own++; else foreign++;
+              if (g && g !== globalThis && (('document' in g) || ('lilyframe' in g))) page++;
+            }
+            console.log('probe ' + where + ': own ' + own + ' foreign ' + foreign + ' page ' + page);
+          }
+          probe('start');
+          let ticks = 0;
+          const timer = setInterval(function tick() { if (ticks++ < 3) probe('timer'); else clearInterval(timer); }, 1);
+          onmessage = function handler(e) {
+            probe('message');
+            if (e.data === 'spin') { postMessage('spinning'); for (let i = 0; ; i++) if (i % 2000000 === 0 && i < 20000000) probe('spin'); }
+          };`;
+        globalThis.wk = new Worker(URL.createObjectURL(new Blob([code])));
+        wk.onmessage = (e) => fromWorker.push(e.data);
+        wk.postMessage('first');"#,
+    );
+    let probes = |w: &World| -> Vec<String> { w.host.asked.iter().filter(|(op, arg)| op == "console" && arg.contains("probe ")).map(|(_, arg)| arg.clone()).collect() };
+    let has = |w: &World, what: &str| probes(w).iter().any(|p| p.contains(&format!("probe {what}:")));
+    for t in 1..3000 {
+        w.call("__lily_pump", &(10_000 + t * 10).to_string());
+        if has(&w, "start") && has(&w, "message") && has(&w, "timer") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    // The loop, ended by the page: probed while the page terminates it.
+    w.eval("wk.postMessage('spin')");
+    pump_until(&w, "fromWorker.length === 1");
+    for t in 1..40 {
+        w.call("__lily_pump", &(60_000 + t * 10).to_string());
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    w.eval("wk.terminate()");
+    wait_for(5, "the worker ended", || live_workers(&w) == 0);
+    for t in 1..20 {
+        w.call("__lily_pump", &(70_000 + t * 10).to_string());
+    }
+    let all = probes(&w);
+    for where_ in ["start", "message", "timer", "spin"] {
+        assert!(has(&w, where_), "no probe at {where_}: {all:?}");
+    }
+    assert!(all.iter().all(|p| p.contains("foreign 0 page 0")), "a function of another global on a worker's stack: {all:?}");
+    assert!(all.iter().any(|p| !p.contains("own 0 ")), "the probe saw no function at all: {all:?}");
+}
+
+/// The relay of a worker's requests (workers.rs) checks each as a worker's again, whatever the worker's own bridge did (a
+/// worker's world is another engine on another thread: its own check is not this world's): a request put straight in
+/// the queue for the host's files, programs, clipboard or opener never reaches the host, though the page was granted
+/// them all; one for anything a worker has no use for is answered with nothing; its console goes through, the host
+/// told a worker asks.
+#[test]
+fn a_request_forged_at_the_workers_relay_is_checked_again_as_a_workers() {
+    let w = World::granted("capability fs\ncapability pty\ncapability clipboard-read\ncapability clipboard-write\ncapability open-external");
+    w.call("__lily_load", PAGE);
+    let bridge = crate::world::World::of(w.js).unwrap();
+    let before = w.host.ops.len();
+    for (op, arg, refused) in [
+        ("fs.read", r#"{"path":"C:/Windows/win.ini"}"#, true),
+        ("fs.write", r#"{"path":"C:/x","data":""}"#, true),
+        ("pty.spawn", r#"{"file":"cmd.exe"}"#, true),
+        ("clipboard.read", "", true),
+        ("clipboard.write", "x", true),
+        ("open", r#"{"url":"https://example.test/"}"#, true),
+        ("navigate", r#"{"url":"https://example.test/"}"#, true),
+        ("layout", "1", false),
+        ("reflow", "[]", false),
+        ("title", "\"forged\"", false),
+        ("canvas", "1 1 1 AAAA", false),
+    ] {
+        let (status, text) = crate::workers::serve_forged(bridge, w.js, op, arg);
+        assert_eq!(status != 0, refused, "{op}: {status} {text}");
+        assert!(!refused || text.contains("NotAllowedError") || text.contains("capability"), "{op}: {text}");
+        assert!(w.host.ops[before..].iter().all(|o| o != op), "{op} reached the host: {:?}", &w.host.ops[before..]);
+    }
+    assert_eq!(w.host.ops.len(), before, "{:?}", &w.host.ops[before..]);
+    // Its console goes through, as a worker's.
+    crate::workers::serve_forged(bridge, w.js, "console", r#"["log","from the relay"]"#);
+    assert_eq!(w.host.realms.last(), Some(&("console".to_string(), 2)));
+    assert_eq!(unsafe { lfjs_calling_realm(w.js) }, 0, "after the relay: the host's own");
+}
+
+/// While the world serves a worker's request, the host can give it no bytecode (workers.rs): an envelope given then
+/// would be the page's world's, and a marker answered to the worker a script it cannot run; the same host gives the
+/// page its bytecode as before. (QuickJS's envelopes: V8 has none.)
+#[cfg(not(feature = "v8"))]
+#[test]
+fn no_bytecode_is_given_to_the_pages_world_while_it_serves_a_worker() {
+    let source = "var given = 6 * 7; String(given)";
+    let envelope = compile(source, 0);
+    let mut w = World::trusted();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    // (The host's own bytecode for that source too, in its sealed cache: lfjs_cache_script.)
+    assert_eq!(unsafe { lfjs_cache_script(w.js, source.as_ptr().cast(), source.len(), c"/lib.js".as_ptr(), 0) }, LFJS_OK, "{}", w.error());
+    w.host.gives = Some((envelope, source.to_string()));
+    // The page asks its host: the envelope is taken (0), and the host's own bytecode given (1).
+    w.eval("console.log('from the page')");
+    assert_eq!(w.host.given.last(), Some(&(0, LFJS_OK, 1)), "{:?}", w.host.given);
+    // A worker asks (its console, served by the page's world): neither is given.
+    w.host.given.clear();
+    w.eval("new Worker(URL.createObjectURL(new Blob([\"console.log('from the worker')\"])));");
+    for t in 1..2000 {
+        w.call("__lily_pump", &(10_000 + t * 10).to_string());
+        if w.host.given.iter().any(|g| g.0 == 2) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let from_worker: Vec<_> = w.host.given.iter().filter(|g| g.0 == 2).collect();
+    assert!(!from_worker.is_empty(), "the worker's console never came: {:?}", w.host.given);
+    assert!(from_worker.iter().all(|g| g.1 == -1 && g.2 == 0), "bytecode given while serving a worker: {from_worker:?}");
+}
+
+/// A page freed (`lfjs_free`) stops its workers and their own nested workers, even those that never yield, before it
+/// returns (within the wait it allows them).
+#[test]
+fn a_page_freed_stops_its_workers_and_theirs() {
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(
+        r#"globalThis.up = 0;
+        const inner = `for (;;) {}`;
+        const outer = `new Worker(URL.createObjectURL(new Blob([${JSON.stringify(inner)}]))); postMessage('up');`;
+        const k = new Worker(URL.createObjectURL(new Blob([outer])));
+        k.onmessage = () => up++;"#,
+    );
+    pump_until(&w, "up === 1");
+    wait_for(5, "both workers alive", || live_workers(&w) == 2);
+    let hub = crate::world::World::of(w.js).unwrap().slot::<crate::ports::Ports>().hub.clone();
+    let started = std::time::Instant::now();
+    drop(w);
+    assert!(started.elapsed() < std::time::Duration::from_secs(4), "freeing the page waited {:?}", started.elapsed());
+    wait_for(5, "every worker ended", || hub.live_workers.load(std::sync::atomic::Ordering::SeqCst) == 0);
+}
+
+/// At most MAX_WORKERS workers run under one page (each is a thread and an engine): one more is refused, with an error
+/// event on its Worker, and the page goes on.
+#[test]
+fn a_page_runs_at_most_so_many_workers_and_the_next_one_is_refused() {
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let n = crate::workers::MAX_WORKERS + 2;
+    w.eval(&format!(
+        r#"globalThis.errs = 0; globalThis.keep = [];
+        for (let i = 0; i < {n}; i++) {{
+          const k = new Worker(URL.createObjectURL(new Blob(['onmessage = () => postMessage(1)'])));
+          k.onerror = () => errs++;
+          keep.push(k);
+        }}"#
+    ));
+    pump_until(&w, "errs === 2");
+    assert_eq!(live_workers(&w), crate::workers::MAX_WORKERS);
+    w.eval("for (const k of keep) k.terminate()");
+    wait_for(5, "the workers ended", || live_workers(&w) == 0);
+}
+
+// ---- The security audit of 2026-11-25 of the workers on threads: W4, W6, and what its surviving mutants asked of the
+// tests (X2, X4, X6, X10, X13, X19). ----
+
+/// The world's page as the bridge knows it, and the hub of its ports.
+fn bridge_world(w: &World) -> (&'static crate::world::World, std::sync::Arc<crate::ports::Hub>) {
+    let world = crate::world::World::of(w.js).expect("the bridge's world");
+    (world, world.slot::<crate::ports::Ports>().hub.clone())
+}
+
+/// W4: a worker terminated before its scope started never adopts its end of its port: that end is closed, with what
+/// its page posted there (1 MiB a round stayed in the hub: DataCloneError at the 64th): by the realm that handed it
+/// when the Worker is terminated in the turn that makes it (no world was asked for), when its thread ends otherwise.
+/// One refused past the bound leaves nothing either.
+#[test]
+fn a_worker_terminated_before_it_starts_leaves_nothing_waiting_for_it() {
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let (world, hub) = bridge_world(&w);
+    w.eval("globalThis.big = 'x'.repeat(1 << 20); globalThis.url = URL.createObjectURL(new Blob(['onmessage = () => {}']));");
+    // Terminated in the turn that makes it.
+    for round in 0..80 {
+        let r = w.eval("(() => { const k = new Worker(url); try { k.postMessage(big); } catch (e) { return e.name + ' ' + e.message; } k.terminate(); return 'posted'; })()");
+        assert_eq!(r, "posted", "round {round}");
+    }
+    w.call("__lily_pump", "1010");
+    assert_eq!(hub.others_and_bytes(world.id), (0, 0));
+    // Terminated a turn later: its world asked for, its thread started, its scope perhaps not.
+    for round in 0..80 {
+        let r = w.eval("(() => { globalThis.k = new Worker(url); try { k.postMessage(big); } catch (e) { return e.name + ' ' + e.message; } return 'posted'; })()");
+        assert_eq!(r, "posted", "round {round}");
+        w.call("__lily_pump", &format!("{}", 1020 + round * 10));
+        w.eval("k.terminate()");
+        wait_for(10, "the worker ended", || live_workers(&w) == 0);
+    }
+    wait_for(5, "nothing waits in the hub", || hub.others_and_bytes(world.id) == (0, 0));
+    // Refused past the bound: its end closed at once, what is posted to it dropped.
+    let n = crate::workers::MAX_WORKERS + 4;
+    w.eval(&format!(
+        "globalThis.keep = []; globalThis.errs = 0;
+         for (let i = 0; i < {n}; i++) {{ const k = new Worker(url); k.onerror = () => errs++; k.postMessage(big); keep.push(k); }}"
+    ));
+    pump_until(&w, "errs === 4");
+    w.eval("for (const k of keep) k.terminate()");
+    wait_for(10, "the workers ended", || live_workers(&w) == 0);
+    wait_for(5, "nothing waits in the hub", || hub.others_and_bytes(world.id) == (0, 0));
+}
+
+/// W6: a worker is named by the realm that made it only, by an id no one guesses: another realm of the same world
+/// (an iframe's) naming it stops and lowers nothing.
+#[test]
+fn a_worker_is_named_only_by_the_realm_that_made_it() {
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(
+        r#"globalThis.got = [];
+        globalThis.k = new Worker(URL.createObjectURL(new Blob(['onmessage = () => postMessage(String(isSecureContext))'])));
+        k.onmessage = (e) => got.push(e.data);
+        k.postMessage('?');"#,
+    );
+    pump_until(&w, "got.length === 1");
+    let secure = w.eval("got[0]");
+    assert_eq!(secure, w.eval("String(isSecureContext)"));
+    let (world, _) = bridge_world(&w);
+    let kids = crate::workers::children_of(world);
+    assert_eq!(kids.len(), 1);
+    let (id, realm) = kids[0];
+    assert_eq!(realm, 0, "made by the page's realm");
+    assert!(id > 1 << 16, "an id that counts the process's workers: {id}");
+    for op in ["lily.worker.lower", "lily.worker.terminate"] {
+        crate::workers::op(world, 5, op, &id.to_string()).unwrap();
+        crate::workers::op(world, 0, op, &(id + 1).to_string()).unwrap();
+    }
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(live_workers(&w), 1, "another realm stopped the page's worker");
+    w.eval("k.postMessage('?')");
+    pump_until(&w, "got.length === 2");
+    assert_eq!(w.eval("got[1]"), secure, "another realm lowered the page's worker");
+    crate::workers::op(world, 0, "lily.worker.terminate", &id.to_string()).unwrap();
+    wait_for(5, "the worker ended, named by its own realm", || live_workers(&w) == 0);
+}
+
+/// X2: what the host answers a worker's request reaches the worker (kept for it while the world that made it serves the
+/// request): a script it imports runs in it.
+#[test]
+fn a_worker_receives_what_the_host_answers_its_request() {
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(
+        r#"globalThis.got = [];
+        // (A blob's address is no base for a relative one: the page's.)
+        const lib = JSON.stringify(new URL('lib.js', location.href).href);
+        const code = "try { importScripts(" + lib + "); postMessage(typeof fromFile === 'string' ? fromFile : 'nothing'); } catch (e) { postMessage('error ' + e.name + ' ' + e.message); }";
+        const k = new Worker(URL.createObjectURL(new Blob([code])));
+        k.onmessage = (e) => got.push(e.data);"#,
+    );
+    pump_until(&w, "got.length === 1");
+    assert_eq!(w.eval("got[0]"), "loaded", "host operations: {:?}", w.host.ops);
+}
+
+/// X4: a worker waiting for the world that made it to answer (that world's thread is not entered: nothing serves its
+/// request) looks at its stop while it waits: terminated, its thread ends.
+#[test]
+fn a_worker_waiting_for_an_answer_ends_when_it_is_terminated() {
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(
+        r#"const lib = JSON.stringify(new URL('lib.js', location.href).href);
+        globalThis.k = new Worker(URL.createObjectURL(new Blob(["importScripts(" + lib + "); postMessage('answered');"])));"#,
+    );
+    // (One turn of the page: its task asks for the worker's world. Its thread is not entered from there on.)
+    w.call("__lily_pump", "1010");
+    let (world, _) = bridge_world(&w);
+    let requests = world.slot::<crate::workers::Workers>().requests.clone();
+    wait_for(10, "the worker's request waits for the page", || requests.pending() >= 1);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(live_workers(&w), 1);
+    let (id, realm) = crate::workers::children_of(world)[0];
+    crate::workers::op(world, realm, "lily.worker.terminate", &id.to_string()).unwrap();
+    wait_for(5, "the worker that waited for an answer ended", || live_workers(&w) == 0);
+}
+
+/// X6: a worker's ports are forgotten when its world ends: its own end, the one it was given, those it made; nothing
+/// waits for a world that is gone.
+#[test]
+fn a_workers_ports_are_forgotten_when_its_world_ends() {
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(
+        r#"globalThis.got = [];
+        const code = "const own = new MessageChannel(); onmessage = (e) => { globalThis.kept = e.data; postMessage('has it'); };";
+        globalThis.k = new Worker(URL.createObjectURL(new Blob([code])));
+        globalThis.ch = new MessageChannel();
+        k.onmessage = (e) => got.push(e.data);
+        k.postMessage(ch.port2, [ch.port2]);"#,
+    );
+    pump_until(&w, "got.length === 1");
+    let (world, hub) = bridge_world(&w);
+    assert!(hub.others_and_bytes(world.id).0 >= 2, "the worker's end and the port it was given: {:?}", hub.others_and_bytes(world.id));
+    w.eval("k.terminate()");
+    wait_for(5, "the worker ended", || live_workers(&w) == 0);
+    wait_for(5, "its ports forgotten", || hub.others_and_bytes(world.id).0 == 0);
+    w.eval("ch.port1.postMessage('to no one')");
+    assert_eq!(hub.others_and_bytes(world.id), (0, 0));
+}
+
+/// X10: a worker is a secure context when the page that makes it is one, and only then.
+#[test]
+fn a_worker_is_a_secure_context_only_if_its_page_is() {
+    for (href, expected) in [("http://example.com/", "false,undefined"), ("https://example.com/", "true,object")] {
+        let w = World::granted("");
+        w.call("__lily_load", &format!(r#"{{"href":"{href}"}}"#));
+        w.call("__lily_run", "");
+        w.eval(
+            r#"globalThis.got = [];
+            const k = new Worker(URL.createObjectURL(new Blob(["postMessage([isSecureContext, typeof crypto.subtle].join())"])));
+            k.onmessage = (e) => got.push(e.data);"#,
+        );
+        pump_until(&w, "got.length === 1");
+        assert_eq!(w.eval("got[0]"), expected, "{href}");
+    }
+}
+
+/// X13: a worker that closes itself (close()) ends its thread and its world, as one terminated does.
+#[test]
+fn a_worker_that_closes_itself_ends_its_thread() {
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(
+        r#"globalThis.got = [];
+        const k = new Worker(URL.createObjectURL(new Blob(["onmessage = () => { postMessage('closing'); close(); };"])));
+        k.onmessage = (e) => got.push(e.data);
+        k.postMessage('go');"#,
+    );
+    pump_until(&w, "got.length === 1");
+    wait_for(5, "the worker that closed itself ended", || live_workers(&w) == 0);
+}
+
+/// X19: the bound on a page's workers counts those its workers make: a worker making more than the bound is refused
+/// the rest, and so is the page's own next one.
+#[test]
+fn the_workers_a_worker_makes_count_in_its_pages_bound() {
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let n = crate::workers::MAX_WORKERS + 3;
+    w.eval(&format!(
+        r#"globalThis.got = []; globalThis.errs = 0;
+        const outer = "let refused = 0; const keep = []; const u = URL.createObjectURL(new Blob(['onmessage = () => {{}}']));" +
+          "for (let i = 0; i < {n}; i++) {{ const k = new Worker(u); k.onerror = () => {{ refused++; }}; keep.push(k); }}" +
+          "setTimeout(() => postMessage(refused), 1200);";
+        globalThis.k = new Worker(URL.createObjectURL(new Blob([outer])));
+        k.onmessage = (e) => got.push(e.data);"#
+    ));
+    pump_until(&w, "got.length === 1");
+    // The outer worker and those it could make: the bound, no more; the others refused.
+    assert_eq!(live_workers(&w), crate::workers::MAX_WORKERS);
+    assert_eq!(w.eval("got[0]"), format!("{}", n + 1 - crate::workers::MAX_WORKERS));
+    w.eval("const more = new Worker(URL.createObjectURL(new Blob(['1']))); more.onerror = () => errs++;");
+    pump_until(&w, "errs === 1");
+    w.eval("k.terminate()");
+    wait_for(10, "the workers ended", || live_workers(&w) == 0);
+}
+
+/// X11b: a key in transit to a worker (posted, not yet taken: the worker is busy) waits in the store of the page's
+/// hub; the page freed, it is wiped with the page's own keys.
+#[test]
+fn a_key_in_transit_to_a_worker_is_wiped_when_its_page_is_freed() {
+    let w = World::granted("");
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval(
+        r#"globalThis.got = []; globalThis.key = null;
+        const code = "onmessage = (e) => { if (e.data === 'spin') { postMessage('spinning'); const t = Date.now(); while (Date.now() - t < 1500); } };";
+        globalThis.k = new Worker(URL.createObjectURL(new Blob([code])));
+        k.onmessage = (e) => got.push(e.data);
+        crypto.subtle.importKey('raw', new Uint8Array(16), 'AES-GCM', false, ['encrypt']).then((x) => { key = x; });
+        k.postMessage('spin');"#,
+    );
+    pump_until(&w, "key !== null && got.length === 1");
+    let (world, hub) = bridge_world(&w);
+    let (page, transit) = (world.id as usize, hub.id as usize);
+    assert_eq!(crate::crypto::stored_keys(transit), 0);
+    w.eval("k.postMessage(key)");
+    assert_eq!(crate::crypto::stored_keys(transit), 1, "the key waits in the hub's store");
+    assert!(crate::crypto::stored_keys(page) >= 1);
+    drop(w);
+    assert_eq!(crate::crypto::stored_keys(transit), 0, "a key in transit outlived its page");
+    assert_eq!(crate::crypto::stored_keys(page), 0);
 }
 
 /// C2 (security audit of 2026-11-25): a worker made from a blob, as VS Code's extension host is, holds nothing of the
@@ -1909,6 +2405,10 @@ fn settle(w: &World, body: &str) -> String {
             return done[1..].to_string();
         }
         w.call("__lily_pump", &t.to_string());
+        // (A worker runs on a thread of its own: real time passes now and then.)
+        if t % 16 == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
     panic!("the script never settled");
 }
@@ -2081,6 +2581,31 @@ fn a_form_boundary_throws_too_when_the_system_generator_fails() {
     assert_eq!(w.eval("const f = new FormData(); f.append('a', 'b'); typeof new Response(f)"), "object");
 }
 
+#[test]
+fn deep_subtrees_and_endless_recursion_never_overflow_a_small_stack() {
+    // The audit of 2026-11-25, N4: on a thread of 1 MiB, a subtree a script nests thousands deep overflowed the stack in
+    // the DOM's walks (inserting it, its record, its innerHTML), and a script recursing without end ended the host: the
+    // stack QuickJS may take now leaves the host its margin (lilyjs.c, enter), and those walks go from a stack.
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(|| {
+            let w = World::new();
+            w.call("__lily_load", PAGE);
+            w.call("__lily_run", "");
+            w.call("__lily_mutations", "");
+            w.eval("{ const top = document.createElement('div'); let at = top; for (let i = 1; i < 3000; i++) { const d = document.createElement('div'); at.appendChild(d); at = d; } at.textContent = 'deep'; document.body.appendChild(top); }");
+            let records = w.call("__lily_mutations", "");
+            assert!(records.contains("\"x\":\"deep\""), "{}", &records[..200.min(records.len())]);
+            assert_eq!(w.eval("String(document.body.innerHTML.length > 3000 * 11)"), "true");
+            assert_eq!(w.eval("let copy; try { copy = document.body.lastElementChild.cloneNode(true); 'cloned' } catch (e) { 'clone: ' + e }"), "cloned");
+            assert_eq!(w.eval("try { String(copy.querySelectorAll('div').length) } catch (e) { 'qsa: ' + e }"), "2999");
+            assert_eq!(w.eval("function f(n) { return f(n + 1) + 1 } let r; try { f(0) } catch (e) { r = e.constructor.name } r"), "RangeError");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 /// The window's title is the top realm's: an iframe whose scripts run in a realm of their own (frameScripts) sets its
 /// document's title, and the host hears nothing of it (the audit's N4).
 #[test]
@@ -2101,6 +2626,260 @@ fn an_iframes_realm_says_nothing_of_the_windows_title() {
     assert_eq!(w.host.titles.len(), before, "{:?}", w.host.titles);
 }
 
+/// How much of this thread's stack is left below here (Windows).
+#[cfg(windows)]
+#[inline(never)]
+fn thread_stack_left() -> usize {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThreadStackLimits(low: *mut usize, high: *mut usize);
+    }
+    let here = 0u8;
+    let at = std::hint::black_box(&here) as *const u8 as usize;
+    let (mut low, mut high) = (0usize, 0usize);
+    // SAFETY: two out-parameters.
+    unsafe { GetCurrentThreadStackLimits(&mut low, &mut high) };
+    at.saturating_sub(low)
+}
+
+/// Uses this thread's stack down to `floor` bytes left, a frame of some 300 bytes at a time.
+#[cfg(windows)]
+#[inline(never)]
+fn burn_stack_to(floor: usize) -> u64 {
+    let mut frame = [0u8; 256];
+    frame[floor & 0xff] = 1;
+    let frame = std::hint::black_box(frame);
+    if thread_stack_left() <= floor { frame[0] as u64 } else { burn_stack_to(floor) + frame[1] as u64 }
+}
+
+#[cfg(windows)]
+thread_local! {
+    /// The least stack left seen in a host call, and how much each such call uses of it (bytes).
+    static LEAST_LEFT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+    static HOST_USES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A host that, asked anything, notes the stack left and uses `HOST_USES` of it, as a reflow under the script's frames
+/// does, when that much is left (an overflow would end the test process, which fails it).
+#[cfg(windows)]
+unsafe extern "C" fn deep_host(_: *mut c_void, _: *mut Lfjs, _: *const c_char, _: usize, _: *const c_char, _: usize) -> c_int {
+    let left = thread_stack_left();
+    LEAST_LEFT.with(|l| l.set(l.get().min(left)));
+    let uses = HOST_USES.with(|u| u.get());
+    if uses > 0 && left > uses + (64 << 10) {
+        std::hint::black_box(burn_stack_to(left - uses));
+    }
+    0
+}
+
+#[cfg(windows)]
+#[test]
+fn a_host_called_at_the_scripts_deepest_keeps_its_reserve_under_them() {
+    // The audit's counter-check of 2026-11-25, C-1: FrogLight gives the world a stack size of 0 on its main thread of
+    // 64 MiB, which N4 took as all but 256 KiB; a script recursing to its limit then asking for a box had the host lay
+    // the page out in what was left, and a reflow of 500 levels takes 1 to 2 MiB: a 6 KB page ended FrogLight. 0 is
+    // QuickJS's 1 MiB again, and the host keeps half of the stack left, 4 MiB once that is more than 8 (lilyjs.c,
+    // HOST_RESERVE). Each case: the thread, the size the host gives, the least the host must have left in a call at the
+    // script's deepest, what it then uses (3 MiB as a reflow would; a third of a 1 MiB thread, the C# host's).
+    for (thread, size, least, uses) in [(64usize << 20, 0usize, 60usize << 20, 3usize << 20), (16 << 20, 15 << 20, 4 << 20, 3 << 20), (1 << 20, 1 << 20, 440 << 10, 340 << 10)] {
+        let (left, depth) = std::thread::Builder::new()
+            .stack_size(thread)
+            .spawn(move || {
+                HOST_USES.with(|u| u.set(uses));
+                let js = unsafe { lfjs_new(Some(deep_host), std::ptr::null_mut(), 64 << 20, size, LFJS_DOM) };
+                assert!(!js.is_null());
+                unsafe { lfjs_set_budget(js, 30_000) };
+                LEAST_LEFT.with(|l| l.set(usize::MAX));
+                let code = "let depth = 0; function f(n) { try { return f(n + 1) } catch (e) { depth = n; console.log('deepest'); return n } } f(0); String(depth)";
+                let status = unsafe { lfjs_eval(js, code.as_ptr().cast(), code.len(), c"deep.js".as_ptr(), 0) };
+                assert_eq!(status, LFJS_OK);
+                let mut length = 0usize;
+                let p = unsafe { lfjs_text(js, &mut length) };
+                let depth: usize = unsafe { std::str::from_utf8(std::slice::from_raw_parts(p as *const u8, length)) }.unwrap().parse().unwrap();
+                unsafe { lfjs_free(js) };
+                (LEAST_LEFT.with(|l| l.get()), depth)
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(left >= least, "thread {thread}, size {size}: {} KiB left to the host at depth {depth}", left >> 10);
+        assert!(depth > 50, "thread {thread}, size {size}: scripts recursed {depth} deep");
+    }
+}
+
+#[test]
+fn a_selector_nested_past_the_bound_is_invalid_for_every_query_on_a_small_stack() {
+    // The audit's counter-check of 2026-11-25, C-2: :is( nested 1,000 deep through querySelector overflowed a thread of
+    // 1 MiB (100,000 the C# host's), as did :not(, :has(, :where( and :nth-child(2n of. Nested past the compiler's
+    // bound, a forgiving :is() or :where() matches nothing there, the others are a SyntaxError, from every query.
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(|| {
+            let w = World::new();
+            w.call("__lily_load", PAGE);
+            w.call("__lily_run", "");
+            let answer = w.eval(
+                "document.body.innerHTML = '<p id=leaf>x</p>'; const leaf = document.getElementById('leaf');
+                 const nested = (open, n) => open.repeat(n) + 'p' + ')'.repeat(n);
+                 const what = (f) => { try { const r = f(); return r === null ? 'null' : typeof r === 'object' ? 'list ' + r.length : String(r) } catch (e) { return e.name } };
+                 [':is(', ':where(', ':not(', ':has(', ':nth-child(2n of '].map(open => [1000, 100000].map(n => {
+                   const s = nested(open, n);
+                   return [what(() => document.querySelector(s)), what(() => document.querySelectorAll(s)), what(() => leaf.matches(s)), what(() => leaf.closest(s))].join(' ');
+                 }).join(' / ')).join(' | ') + ' | ' + what(() => document.querySelector(nested(':is(', 63)).id)",
+            );
+            assert_eq!(
+                answer,
+                "null list 0 false null / null list 0 false null | null list 0 false null / null list 0 false null | \
+                 SyntaxError SyntaxError SyntaxError SyntaxError / SyntaxError SyntaxError SyntaxError SyntaxError | \
+                 SyntaxError SyntaxError SyntaxError SyntaxError / SyntaxError SyntaxError SyntaxError SyntaxError | \
+                 SyntaxError SyntaxError SyntaxError SyntaxError / SyntaxError SyntaxError SyntaxError SyntaxError | leaf"
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn a_page_nested_deep_is_loaded_on_a_small_stack() {
+    // The audit's counter-check of 2026-11-25, C-1 (its mutant M8): the bridge built a page's tree by a call a level,
+    // 500 frames of the scripts' stack before any of them ran. From a stack of the lists being built, a page of 600
+    // nested divs loads on a thread of 1 MiB, the scripts given its 1 MiB as the C# host gives it.
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(|| {
+            let mut divs = String::new();
+            for i in 0..600 {
+                divs.push_str(&format!(r#"{{"i":{},"t":"div","a":{{}},"c":["#, 4 + i));
+            }
+            divs.push_str(r#"{"i":700,"x":"deep"}"#);
+            divs.push_str(&"]}".repeat(600));
+            let page = format!(
+                r##"{{"href":"file:///site/deep.html","name":"","viewport":[400,300,1],"document":{{"i":0,"t":"#document","c":[{{"i":1,"t":"html","a":{{}},"c":[{{"i":2,"t":"head","a":{{}},"c":[]}},{{"i":3,"t":"body","a":{{}},"c":[{divs}]}}]}}]}}}}"##
+            );
+            let w = World::new();
+            w.call("__lily_load", &page);
+            w.call("__lily_run", "");
+            assert_eq!(w.eval("document.querySelectorAll('div').length + ' ' + document.body.textContent"), "600 deep");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn a_long_native_query_stops_at_the_scripts_budget() {
+    // The audit's counter-check of 2026-11-25, C-2-bis: the scripts' budget did not stop the native operations (a list of
+    // 100,000 selectors through querySelectorAll on 3,000 elements took 293 s). They look at it now, and stop: the
+    // script is stopped as it goes on (World's budget: 2 s).
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval("for (let i = 0; i < 3000; i++) document.body.appendChild(document.createElement('div')); 1");
+    let code = "const list = []; for (let i = 0; i < 100000; i++) list.push('section.c' + i + ' div'); document.querySelectorAll(list.join(',')).length";
+    let t = std::time::Instant::now();
+    let status = unsafe { lfjs_eval(w.js, code.as_ptr().cast(), code.len(), c"long.js".as_ptr(), 0) };
+    assert_ne!(status, LFJS_OK, "{}", w.text());
+    assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
+    // The world goes on.
+    assert_eq!(w.eval("document.querySelectorAll('div').length > 3000"), "true");
+}
+
+#[test]
+fn nested_pseudo_classes_stop_at_the_scripts_budget_too() {
+    // The audit of 2026-11-25, E-3: each nested match (:is, :not, :has, :nth-child of S) counted its steps from zero and
+    // never looked at the budget, nor did :has()'s walk and :nth-child's: `div:has(div:has(div:has(div:has(span))))` on
+    // 200 levels ran past 270 s against a budget of 5, the nested :nth-child on 2,000 siblings 38 s. One tally a thread
+    // now, every nested call in it: each stops near the budget (World's: 2 s), and the world goes on.
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let cases = [
+        ("{ let at = document.body; for (let i = 0; i < 200; i++) { const d = document.createElement('div'); at.appendChild(d); at = d; } }", "div:has(div:has(div:has(div:has(span))))"),
+        ("{ const s = document.createElement('section'); for (let i = 0; i < 2000; i++) s.appendChild(document.createElement('i')); document.body.appendChild(s); }", ":nth-child(2n of :nth-child(2n of :nth-child(2n of i)))"),
+        ("{ let at = document.body; for (let i = 0; i < 30; i++) { const d = document.createElement('div'); at.appendChild(d); at = d; } }", &format!("{}span div{} div", ":is(".repeat(10), ") div".repeat(10))),
+    ];
+    for (setup, selector) in cases {
+        w.eval("document.body.textContent = ''; 1");
+        w.eval(setup);
+        let code = format!("document.querySelectorAll('{selector}').length");
+        let t = std::time::Instant::now();
+        let status = unsafe { lfjs_eval(w.js, code.as_ptr().cast(), code.len(), c"nested.js".as_ptr(), 0) };
+        let elapsed = t.elapsed();
+        assert!(elapsed < std::time::Duration::from_secs(6), "{selector}: {elapsed:?}");
+        // Stopped (it throws), or done within the budget.
+        assert!(status != LFJS_OK || elapsed < std::time::Duration::from_secs(2), "{selector}: {status}, {elapsed:?}");
+    }
+    // The stop holds only until the budget is set again: the next script matches.
+    assert_eq!(w.eval("document.body.textContent = ''; document.body.appendChild(document.createElement('p')); document.querySelectorAll('p:not(:has(span))').length"), "1");
+}
+
+#[test]
+fn the_parser_nests_no_deeper_than_blinks_and_a_deep_insertion_comes_in_records_the_hosts_read() {
+    // The audit's counter-check of 2026-11-25, M-4. innerHTML, DOMParser, a template or insertAdjacentHTML built 20,000
+    // levels, where Blink's parser puts what is past 512 open elements beside the current one, as the compilers do. And
+    // a subtree a script inserted at once came as one record as deep as it: FrogLight's JSON reads 512 levels (some 254
+    // elements) and refused it whole, the C# host read 2,048 and capped it at 514. Now no record nests more than
+    // RECORD_DEPTH elements, what is under the deepest following in records of its own.
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(|| {
+            let w = World::new();
+            w.call("__lily_load", PAGE);
+            w.call("__lily_run", "");
+            // The deepest path follows the first children: what is past the bound goes beside, after them.
+            let depth = "(root) => { let n = 0; for (let at = root.firstElementChild; at; at = at.firstElementChild) n++; return n; }";
+            assert_eq!(
+                w.eval(&format!("const depth = {depth}; const d = document.createElement('div'); d.innerHTML = '<div>'.repeat(5000); [depth(d) <= 512, depth(d) >= 500, d.querySelectorAll('div').length].join(' ')")),
+                "true true 5000"
+            );
+            assert_eq!(
+                w.eval(&format!("{{ const depth = {depth}; const doc = new DOMParser().parseFromString('<div>'.repeat(5000), 'text/html'); depth(doc.body) <= 512 }}")),
+                "true"
+            );
+            // A subtree 1,000 deep put in at once.
+            w.call("__lily_mutations", "");
+            w.eval("{ const top = document.createElement('section'); let at = top; for (let i = 1; i < 1000; i++) { const d = document.createElement('div'); at.appendChild(d); at = d; } document.body.appendChild(top); }");
+            let records = w.call("__lily_mutations", "");
+            // Each record's deepest nesting of JSON, outside its strings.
+            let mut deepest = Vec::new();
+            let (mut level, mut most, mut in_string, mut escaped) = (0usize, 0usize, false, false);
+            for c in records.chars() {
+                if in_string {
+                    match c {
+                        _ if escaped => escaped = false,
+                        '\\' => escaped = true,
+                        '"' => in_string = false,
+                        _ => {}
+                    }
+                    continue;
+                }
+                match c {
+                    '"' => in_string = true,
+                    '{' | '[' => {
+                        level += 1;
+                        most = most.max(level);
+                    }
+                    '}' | ']' => {
+                        level -= 1;
+                        // A record closed (the array of records is level 1).
+                        if level == 1 {
+                            deepest.push(most);
+                            most = 0;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            assert!(deepest.len() >= 5, "{} records", deepest.len());
+            assert!(deepest.iter().all(|&d| d <= 2 * dom::RECORD_DEPTH + 4), "{deepest:?}");
+            assert_eq!(records.matches("\"t\":\"div\"").count() + records.matches("\"t\":\"section\"").count(), 1000);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 // Canvas (toDataURL, toBlob, ImageData, OffscreenCanvas, ImageBitmap, taint, bounds) and WebAssembly.
 #[path = "tests_media.rs"]
 mod media;
@@ -2112,3 +2891,248 @@ mod frames;
 // Whose error a microtask's exception is, when another realm's checkpoint runs it (the C2-ter audit's "Non vérifié").
 #[path = "tests_microtask_realms.rs"]
 mod microtask_realms;
+
+#[test]
+fn match_media_reads_math_as_the_compiler_does() {
+    // The audit's counter-check of 2026-11-25, a weak point: matchMedia read no calc() ((min-width: calc(1px)) was false)
+    // where the compiler applies it (f3bb883). As the compiler's media_length: px, em and rem at 16 px, vw and vh the
+    // viewport's (400 by 300 here), calc(), min(), max(), clamp(); a percentage is none, and so the query matches nothing,
+    // `not` or not; 99 levels of parentheses read, 100 not; a hundred thousand at once.
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    let queries = [
+        ("(min-width: calc(1px))", true),
+        ("(max-width: calc(399px + 1px))", true),
+        ("(max-width: calc(399px))", false),
+        ("(min-width: calc(50vw))", true),
+        ("(max-width: calc(100vw - 1px))", false),
+        ("(min-width: calc(2em * 12.5))", true),
+        ("(min-width: min(10px, 2em)) and (max-width: max(1px, 25em))", true),
+        ("(max-width: clamp(100px, 50vw, 300px))", false),
+        ("(min-width: calc(1px + 0%))", false),
+        ("not (min-width: calc(1%))", false),
+        ("(min-width: calc(1))", false),
+        ("(min-width: 25em)", true),
+        ("(min-width: 401px)", false),
+    ];
+    for (query, matches) in queries {
+        assert_eq!(w.eval(&format!("matchMedia('{query}').matches")), matches.to_string(), "{query}");
+    }
+    let nested = |n: usize| format!("{}1px{}", "calc(".repeat(n), ")".repeat(n));
+    assert_eq!(w.eval(&format!("matchMedia('(min-width: {})').matches", nested(99))), "true");
+    assert_eq!(w.eval(&format!("matchMedia('(min-width: {})').matches", nested(100))), "false");
+    assert_eq!(w.eval("const n = 100000; matchMedia('(min-width: ' + 'calc('.repeat(n) + '1px' + ')'.repeat(n) + ')').matches"), "false");
+}
+
+#[test]
+fn a_long_native_walk_stops_at_the_scripts_budget() {
+    // The audit's counter-check of 2026-11-25: of the native operations only the selector queries looked at the scripts'
+    // budget. A tree's text, its serialisations, a deep copy, its elements and a parse walk all of it: on a tree of a
+    // quarter of a million nodes each stops past the budget (1 ms here) and the script is stopped, instead of running on.
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    // A quarter of a million nodes, built by copies (each one native; 30 s for them).
+    unsafe { lfjs_set_budget(w.js, 30_000) };
+    w.eval("globalThis.big = document.createElement('div'); big.innerHTML = '<p>x</p>'; for (let i = 0; i < 17; i++) big.appendChild(big.cloneNode(true)); document.body.appendChild(big); big.getElementsByTagName('p').length");
+    let html = w.eval("big.innerHTML.length > 1000 ? 'ok' : 'small'");
+    assert_eq!(html, "ok");
+    unsafe { lfjs_set_budget(w.js, 1) };
+    for code in [
+        "big.textContent.length",
+        "big.innerHTML.length",
+        "big.outerHTML.length",
+        "big.cloneNode(true) ? 1 : 0",
+        "big.getElementsByTagName('p').length",
+        "document.createElement('div').innerHTML = '<b>x</b>'.repeat(2000000)",
+    ] {
+        let t = std::time::Instant::now();
+        let status = unsafe { lfjs_eval(w.js, code.as_ptr().cast(), code.len(), c"walk.js".as_ptr(), 0) };
+        assert_ne!(status, LFJS_OK, "{code}: ran to its end ({})", w.text());
+        assert!(t.elapsed() < std::time::Duration::from_secs(3), "{code}: {:?}", t.elapsed());
+    }
+    unsafe { lfjs_set_budget(w.js, 2000) };
+    assert_eq!(w.eval("1 + 1"), "2");
+}
+
+thread_local! {
+    /// The world a host call enters from another one's script (`enter-the-other-world`), and how that went.
+    static OTHER_WORLD: std::cell::Cell<*mut Lfjs> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+    static OTHER_RAN: std::cell::Cell<Option<(c_int, std::time::Duration)>> = const { std::cell::Cell::new(None) };
+}
+
+/// A host that answers nothing (a world without a page).
+unsafe extern "C" fn quiet_host(_: *mut c_void, _: *mut Lfjs, _: *const c_char, _: usize, _: *const c_char, _: usize) -> c_int {
+    0
+}
+
+#[test]
+fn each_long_native_walk_stops_at_the_budget_itself() {
+    // The audit's counter-check of 2026-11-26 (its mutants B10 to B13 survived): with the scripts' budget at 1 ms the
+    // engine stopped the script right after a walk, so no test saw whether the walk itself had stopped. Here the walks
+    // are run natively on 20,000 paragraphs, the budget spent: a tree's text, its serialisation, a deep copy, its
+    // elements and a streaming parse each stop part way (4,096 steps), and go to their end when there is no budget.
+    // A streaming parse the budget stopped says so (status 4), for good, where it answered "more input wanted" and,
+    // with `last`, the rest of its input was dropped as if parsed.
+    use dom::ffi::{lfdom_elements, lfdom_free, lfdom_new, lfdom_stream_open, lfdom_stream_write};
+    let n = 20_000;
+    let w = lfdom_new();
+    let body = unsafe {
+        let d = &mut (*w).dom;
+        let main = d.main;
+        dom::treebuilder::parse_document(d, main, &format!("<body>{}", "<p>x</p>".repeat(n)), true);
+        d.query(main, "body", false).unwrap()[0]
+    };
+    let chunk = "<i>y</i>".repeat(n);
+    // [text, serialisation, copy, elements, the stream's status, its next status]
+    let walks = || -> [usize; 6] {
+        let d = unsafe { &mut (*w).dom };
+        let text = d.text_content(body).len();
+        let html = d.serialize_outer(body).len();
+        let main = d.main;
+        let copy = d.clone_node(body, true, main);
+        let copied = d.descendants(copy).count();
+        let sink = d.create_element(main, dom::NS_HTML, "", "div");
+        let mut elements = 0usize;
+        unsafe { lfdom_elements(w, body, 0, c"".as_ptr(), 0, &mut elements) };
+        let stream = unsafe { lfdom_stream_open(w, sink, sink, 0, 1, 0, 0) };
+        let status = |last: u32, chunk: &str| unsafe {
+            let mut length = 0usize;
+            let out = lfdom_stream_write(w, stream, chunk.as_ptr().cast(), chunk.len(), last, &mut length);
+            *out.add(length - 2) as usize
+        };
+        let first = status(0, &chunk);
+        dom::set_native_budget(0);
+        let next = status(1, "");
+        [text, html, copied, elements, first, next]
+    };
+    dom::set_native_budget(0);
+    let whole = walks();
+    assert!(whole[0] == n && whole[1] > 8 * n && whole[2] >= 2 * n && whole[3] >= n && whole[4..] == [0, 3], "{whole:?}");
+    dom::set_native_budget(1);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let stopped = walks();
+    for (i, what) in ["the text", "the serialisation", "the copy", "the elements"].iter().enumerate() {
+        assert!(stopped[i] < whole[i] / 2, "{what} went on past the budget: {stopped:?}, {whole:?}");
+    }
+    assert_eq!(stopped[4..], [4, 4], "the stream stopped at the budget");
+    unsafe { lfdom_free(w) };
+}
+
+#[test]
+fn a_copy_stopped_at_the_budget_is_not_answered() {
+    // The audit's counter-check of 2026-11-26 (its mutant B16 survived): a deep copy the budget stopped part way was
+    // handed to the script as if whole when dombind.c did not look (the engine stopped the script soon after, so no test
+    // saw it). Here only the native budget is spent (by the host call before), the script's own holds: the copy throws.
+    let w = World::new();
+    w.call("__lily_load", PAGE);
+    w.call("__lily_run", "");
+    w.eval("globalThis.big = document.createElement('div'); big.innerHTML = '<p>x</p>'.repeat(20000); 1");
+    let code = "console.log('spend-the-native-budget'); let r; try { r = 'answered with ' + big.cloneNode(true).childNodes.length } catch (e) { r = 'stopped' } r";
+    let status = unsafe { lfjs_eval(w.js, code.as_ptr().cast(), code.len(), c"copy.js".as_ptr(), 0) };
+    assert!(status != LFJS_OK || w.text() == "stopped", "{status}: {}", w.text());
+    assert_eq!(w.eval("String(big.cloneNode(true).childNodes.length)"), "20000");
+}
+
+#[cfg(not(feature = "v8"))]
+#[test]
+fn a_world_entered_from_another_runs_no_longer_than_the_one_around_it() {
+    // The audit's counter-check of 2026-11-26, a weak point: the innermost world's budget replaced the outer one's, so an
+    // outer world of 3 s that entered an inner one of 60 s waited 60 s, and without an inner budget the inner script
+    // went to its end. The earlier of the two deadlines holds now (lilyjs.c, enter; V8 aborts entering another isolate
+    // from a callback, so QuickJS alone). The inner world here loops 8 s, the outer's budget is 300 ms.
+    let outer = World::new();
+    let inner = World::new();
+    for inner_budget in [20_000, 0] {
+        unsafe { lfjs_set_budget(inner.js, inner_budget) };
+        unsafe { lfjs_set_budget(outer.js, 300) };
+        OTHER_WORLD.with(|o| o.set(inner.js));
+        OTHER_RAN.with(|r| r.set(None));
+        let code = "console.log('enter-the-other-world'); 1";
+        unsafe { lfjs_eval(outer.js, code.as_ptr().cast(), code.len(), c"outer.js".as_ptr(), 0) };
+        let (status, took) = OTHER_RAN.with(|r| r.get()).expect("the inner world was entered");
+        assert_eq!(status, LFJS_INTERRUPTED, "inner budget {inner_budget}: took {took:?}");
+        assert!(took < std::time::Duration::from_secs(4), "inner budget {inner_budget}: {took:?}");
+        // Each world's own budget back after.
+        assert_eq!(dom::native_deadline(), None);
+        unsafe { lfjs_set_budget(outer.js, 2000) };
+        unsafe { lfjs_set_budget(inner.js, 2000) };
+        assert_eq!(inner.eval("(() => { const u = Date.now(); while (Date.now() - u < 500) {} return 'own budget' })()"), "own budget");
+        assert_eq!(outer.eval("1 + 1"), "2");
+    }
+    OTHER_WORLD.with(|o| o.set(std::ptr::null_mut()));
+}
+
+#[test]
+fn no_world_is_made_or_entered_on_a_thread_with_too_little_stack() {
+    // The audit's counter-check of 2026-11-26, a weak point: on a thread of 64 or 48 KiB V8 overflowed the thread making
+    // the world, ending the process. With less than MIN_STACK left (96 KiB) no world is made, under both engines; a
+    // thread of 256 KiB makes one and runs it.
+    let made = |kib: usize| {
+        std::thread::Builder::new()
+            .stack_size(kib << 10)
+            .spawn(|| {
+                let js = unsafe { lfjs_new(Some(quiet_host), std::ptr::null_mut(), 64 << 20, 0, LFJS_DOM) };
+                if js.is_null() {
+                    return None;
+                }
+                let code = "String(typeof document)";
+                let status = unsafe { lfjs_eval(js, code.as_ptr().cast(), code.len(), c"small.js".as_ptr(), 0) };
+                unsafe { lfjs_free(js) };
+                Some(status)
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    };
+    assert_eq!(made(64), None);
+    assert_eq!(made(256), Some(LFJS_OK));
+    // V8: a world made elsewhere is not entered from such a thread either (V8's own C++ would overflow it).
+    #[cfg(feature = "v8")]
+    {
+        let js = unsafe { lfjs_new(Some(quiet_host), std::ptr::null_mut(), 64 << 20, 0, 0) } as usize;
+        assert_ne!(js, 0);
+        let status = std::thread::Builder::new()
+            .stack_size(64 << 10)
+            .spawn(move || {
+                let code = "1 + 1";
+                unsafe { lfjs_eval(js as *mut Lfjs, code.as_ptr().cast(), code.len(), c"small.js".as_ptr(), 0) }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(status, LFJS_EXCEPTION);
+        let code = "1 + 1";
+        assert_eq!(unsafe { lfjs_eval(js as *mut Lfjs, code.as_ptr().cast(), code.len(), c"big.js".as_ptr(), 0) }, LFJS_OK);
+        unsafe { lfjs_free(js as *mut Lfjs) };
+    }
+}
+
+#[test]
+fn the_stack_the_host_asks_for_is_its_scripts() {
+    // The audit's counter-check of 2026-11-26 (its mutant V3 survived): no test asked for more than the 1 MiB given when
+    // the host asks for nothing, so V8 could ignore the size asked. On a thread of 32 MiB, scripts given 8 MiB recurse
+    // more than four times as deep as with the default.
+    let depths = std::thread::Builder::new()
+        .stack_size(32 << 20)
+        .spawn(|| {
+            [0usize, 8 << 20].map(|size| {
+                let js = unsafe { lfjs_new(Some(quiet_host), std::ptr::null_mut(), 256 << 20, size, 0) };
+                assert!(!js.is_null());
+                unsafe { lfjs_set_budget(js, 30_000) };
+                let code = "let depth = 0; function f(n) { try { return f(n + 1) } catch (e) { depth = n; return n } } f(0); String(depth)";
+                let status = unsafe { lfjs_eval(js, code.as_ptr().cast(), code.len(), c"deep.js".as_ptr(), 0) };
+                assert_eq!(status, LFJS_OK);
+                let mut length = 0usize;
+                let p = unsafe { lfjs_text(js, &mut length) };
+                let depth: usize = unsafe { std::str::from_utf8(std::slice::from_raw_parts(p as *const u8, length)) }.unwrap().parse().unwrap();
+                unsafe { lfjs_free(js) };
+                depth
+            })
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(depths[1] > 4 * depths[0], "{depths:?}");
+}

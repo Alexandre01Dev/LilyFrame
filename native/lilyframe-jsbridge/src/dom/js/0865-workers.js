@@ -459,20 +459,35 @@
   const workerJson = JSON.stringify; // on primitives only (taken at start-up)
   // A page lowered (a later load at an untrustworthy address): its workers follow it down, and theirs.
   function lowerWorkerRealms() {
-    childRealms.each((entries) => { try { entries.__lily_insecure(); } catch { /* a worker gone wrong */ } }, true);
+    for (const s of liveWorkers) { try { hostCall('lily.worker.lower', s.handle); } catch { /* ended */ } }
   }
+  // A worker is a world of its own on a thread of its own (the bridge's workers.rs), never a realm of this world: no
+  // function of it ever runs on this realm's stack, nor one of this realm's on its own (C2-ter: a worker called by the
+  // page reached the page's global through its stack's frames). Its messages pass through the native ports; its requests
+  // to the host are served by this realm's world.
+  const liveWorkers = new Set(); // the states of this realm's workers, for lowerWorkerRealms and the host's turn
+  // A host that gave the bridge no wake (lfjs_set_wake) learns of a worker's message only when it comes back to this
+  // world: while workers live, it is told to come back soon (asked once, at the first worker).
+  const WORKER_POLL_MS = 30;
+  let hostWoken = null;
+  workersDue = (now) => {
+    if (liveWorkers.size === 0) return Infinity;
+    if (hostWoken === null) {
+      try { hostWoken = hostCall('lily.worker.woken') === '1'; } catch { hostWoken = true; }
+    }
+    return hostWoken ? Infinity : now + WORKER_POLL_MS;
+  };
   const workerState = new WeakMap(); // Worker -> { port, closed, href }
   class Worker extends EventTarget {
     constructor(url, options = {}) {
       super();
       if (arguments.length === 0) throw new TypeError("Failed to construct 'Worker': 1 argument required, but only 0 present.");
-      if (!newWorkerRealm) throw fail('NotSupportedError', 'Workers are not available here.');
       const href = new URL(String(url), documentBaseURL(N.main())).href;
       const type = options && options.type === 'module' ? 'module' : 'classic';
       const name = options && options.name !== undefined ? String(options.name) : '';
       const [mine, theirs] = hostJson('lily.port.pair');
       hostCall('lily.port.give', theirs);
-      const state = { port: mine, closed: false, href };
+      const state = { port: mine, theirs, closed: false, href };
       workerState.set(this, state);
       nativePorts.set(mine, this);
       const worker = this;
@@ -492,16 +507,18 @@
       queueTask(() => {
         if (state.closed) return;
         const source = workerScriptText(href);
-        if (source === undefined) { failed(new Error(`${href} could not be loaded`)); return; }
+        // (No world is asked for: the end handed to it is taken back, with what was posted to it. ports.rs, W4.)
+        if (source === undefined) { closeNative(theirs); failed(new Error(`${href} could not be loaded`)); return; }
         try {
           // Its secure context the page's, as Web Crypto decided it (076-crypto.js). The options written here, of
           // primitives: no toJSON of the page's is asked of anything.
-          const entries = newWorkerRealm('{"href":' + workerJson('' + href) + ',"name":' + workerJson('' + name) + ',"type":' + workerJson('' + type) +
+          const options = '{"href":' + workerJson('' + href) + ',"name":' + workerJson('' + name) + ',"type":' + workerJson('' + type) +
             ',"port":' + workerJson('' + theirs) + ',"source":' + workerJson('' + source) + ',"viewport":[' + workerJson(+viewport[0]) + ',' +
-            workerJson(+viewport[1]) + ',' + workerJson(+viewport[2]) + '],"secure":' + workerJson(pageSecureContext() === true) + '}');
-          // Kept where no page code reaches them (07-window.js).
-          childRealms.add(state, entries, true);
-          entries.__lily_worker_start(String(clock));
+            workerJson(+viewport[1]) + ',' + workerJson(+viewport[2]) + '],"secure":' + workerJson(pageSecureContext() === true) +
+            ',"clock":' + workerJson(+clock) + '}';
+          // Its own world on its own thread: started there (`__lily_worker_start`), with this clock.
+          state.handle = hostCall('lily.worker.new', options);
+          liveWorkers.add(state);
         } catch (e) {
           // (A string only: nothing of the worker's realm is kept from it.)
           failed(new Error(String(e && e.message || e)));
@@ -517,11 +534,18 @@
       const s = workerState.get(this);
       if (s.closed) return;
       s.closed = true;
-      const entries = childRealms.get(s);
-      childRealms.delete(s);
+      // (Natively: its thread told to stop, its engine interrupted; nothing of it is called from here. Its own ports
+      // are closed when its world ends, ports.rs's forget_world: what still waited for them is dropped, its Modules
+      // given back, N3.)
+      if (s.handle) {
+        liveWorkers.delete(s);
+        try { hostCall('lily.worker.terminate', s.handle); } catch { /* ended */ }
+      } else {
+        // Terminated before its world was asked for (in the turn that made it): the end handed to it is taken back,
+        // with what was posted to it, which no realm will ever take (ports.rs, W4).
+        closeNative(s.theirs);
+      }
       closeNative(s.port);
-      // Its own ports closed too: what still waited for them is dropped, its Modules given back (ports.rs, N3).
-      if (entries) try { entries.__lily_close(); } catch { /* a worker gone wrong */ }
     }
     get onmessage() { return handlerOf(this, 'message'); }
     set onmessage(v) { setHandler(this, 'message', v); }
@@ -579,8 +603,11 @@
         own('self', G);
         own('name', o.name || '');
         own('location', location);
-        own('postMessage', (message, transfer) => { if (!closed) postNative(o.port, message, transfer); });
-        own('close', () => { closed = true; });
+        // (What its OffscreenCanvases drew before the message goes first: on a thread of its own, the page could take the
+        // message before the frames the worker sends at the end of its turn.)
+        own('postMessage', (message, transfer) => { if (!closed) { takeCanvases(); postNative(o.port, message, transfer); } });
+        // (Its thread ends after this turn.)
+        own('close', () => { closed = true; try { hostCall('lily.worker.close'); } catch { /* ending */ } });
         own('importScripts', (...urls) => {
           for (const x of urls) {
             const href = new URL(String(x), o.href).href;
@@ -595,11 +622,12 @@
         // Its uncaught errors are told to its Worker too (an error event there) once its own error event is dispatched,
         // unless a handler of its canceled it (05-events.js's reportException, as Blink's
         // WorkerGlobalScope::ExceptionThrown), at most WORKER_ERRORS_A_TURN of them a turn of its event loop (pumpTurns,
-        // 07-window.js); each is on its console. Blink tells them all, from the worker's thread to a page that runs none
-        // of the worker's jobs. Here a page's checkpoint runs them (one queue of jobs for a world's realms): each error
-        // told was a task of the page whose checkpoint ran up to a thousand more of the worker's jobs, so a worker whose
-        // microtasks threw without end left its page nothing else to run and its world out of memory (the audit of
-        // 2026-11-26 on microtask-realms, F1).
+        // 07-window.js); each is on its console. Blink tells them all; Edge 158 measured: a worker whose microtasks throw
+        // without end sends its page some 830 000 error events in 3.7 s, and the page's 10 ms timer runs 31 times instead
+        // of some 370. While a worker was a realm of its page's world, each error told was moreover a task of the page
+        // whose checkpoint ran up to a thousand more of the worker's jobs: the page ran nothing else and its world ran
+        // out of memory (the audit of 2026-11-26 on microtask-realms, F1). On a thread of its own a worker no longer
+        // feeds its page's checkpoints, and the bound keeps its errors from flooding the page's tasks.
         let toldTurn = -1, told = 0;
         unhandledError = (e) => {
           if (closed) return;
@@ -628,15 +656,9 @@
         takeCanvases();
         return next;
       },
-      // Its Worker terminated: its native ports closed (what waits for them dropped, their Modules given back), and
-      // its own workers terminated with it.
-      __lily_close() {
-        const ids = [];
-        nativePorts.forEach((target, id) => { ids[ids.length] = id; });
-        for (let k = 0; k < ids.length; k++) closeNative(ids[k]);
-        childRealms.each((entries) => { try { entries.__lily_close(); } catch { /* gone */ } }, true);
-        return '';
-      },
+      // (Its Worker terminated: nothing of this scope is called. Its thread is told to stop, its world freed, and its
+      // native ports closed with it, what waits for them dropped and their Modules given back: workers.rs, ports.rs's
+      // forget_world; its own workers are stopped by its world's release.)
       // Its page lowered to an untrustworthy address (076-crypto.js): so is this realm, and its own workers.
       __lily_insecure() {
         lowerSecureContext();

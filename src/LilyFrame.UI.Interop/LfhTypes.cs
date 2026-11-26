@@ -7,16 +7,28 @@ public enum LfhStatus : uint
 {
     /// <summary>Success.</summary>
     Ok = 0,
-    /// <summary>A null pointer or an unknown value (the binding never produces one).</summary>
+    /// <summary>A null pointer, a freed handle or an unknown value (the binding never produces one).</summary>
     InvalidArgument = 1,
+    /// <summary>ABI 3: the buffer is too small; the length needed is written, nothing is taken.</summary>
+    BufferTooSmall = 2,
     /// <summary>An unexpected Rust panic.</summary>
     Panic = 8,
+    /// <summary>ABI 3: a panic was caught in an earlier call: the view takes nothing but its destroy.</summary>
+    Poisoned = 9,
     /// <summary>The host ABI asked for is not the library's.</summary>
     AbiMismatch = 10,
-    /// <summary>The bundle could not be read, or the core refused its page.</summary>
+    /// <summary>ABI 3: the view is in a call already (a callback of the host's called it again).</summary>
+    Busy = 11,
+    /// <summary>ABI 3: the view belongs to the thread that opened it.</summary>
+    WrongThread = 12,
+    /// <summary>ABI 3: set once for the process, and set already.</summary>
+    AlreadySet = 13,
+    /// <summary>The bundle or the site could not be read, or the core refused its page.</summary>
     OpenFailed = 40,
     /// <summary>The core refused a batch while laying the page out.</summary>
     CoreFailed = 41,
+    /// <summary>ABI 3: the capabilities are malformed or name what cannot be granted: nothing opened.</summary>
+    CapabilitiesRefused = 42,
 }
 
 /// <summary>What an item of the host's draw list is (<c>LFH_ITEM_*</c>).</summary>

@@ -20,6 +20,20 @@ use crate::bytecode::Bytecode;
 /// whatever the page's scripts made of the bridge: HTML's transient activation, 5 s as Chromium's.
 static ACTIVATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// News of a worker on a thread of its own for the page that made it (the JS bridge's wake, `lfjs_set_wake`, called on
+/// the worker's thread): a message, or a request of the host. Counted, so that each page (an iframe's world among them:
+/// VS Code's extension host is a worker of an iframe) pumps once for it (`Scripts::io_pending`, `Scripts::frame`).
+static WORKER_NEWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A worker's news (from any thread): the host's loop, woken by its caller, pumps its pages.
+pub fn note_worker_news() {
+    WORKER_NEWS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn worker_news() -> u64 {
+    WORKER_NEWS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 fn process_ms() -> u64 {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
@@ -75,6 +89,8 @@ pub trait JsWorld {
     fn loads_bytecode_files(&self) -> bool {
         false
     }
+    /// `lfjs_set_budget`: how long a call may run, in milliseconds (a world that cannot say ignores it).
+    fn set_budget(&mut self, _ms: u32) {}
 }
 
 /// The page's DOM as the bundle carries it (`DOMS`).
@@ -129,6 +145,29 @@ struct HostData {
     /// Ctrl+Insert, Shift+Delete): during that call only, the clipboard is the user's to give or take.
     paste_gesture: bool,
     copy_gesture: bool,
+    /// When the user last gave this world's page a gesture (process milliseconds; 0 never): HTML's transient
+    /// activation is the page's own, not the process's (another view's gesture does not count).
+    activated: u64,
+}
+
+impl HostData {
+    /// Whether the user gave this page a gesture in the last 5 s.
+    fn activation_fresh(&self) -> bool {
+        self.activated != 0 && process_ms() - self.activated <= 5000
+    }
+
+    fn activate(&mut self) {
+        self.activated = process_ms();
+        note_user_activation();
+    }
+
+    /// This page's gesture, taken (fresh or not, it is spent): a page opens one window a gesture.
+    fn take_activation(&mut self) -> bool {
+        let fresh = self.activation_fresh();
+        self.activated = 0;
+        let _ = take_user_activation();
+        fresh
+    }
 }
 
 /// Whether the world being called may use the clipboard now (`clipboard.read` or `clipboard.write`), as the host that
@@ -145,9 +184,10 @@ pub fn clipboard_permitted(op: &str) -> bool {
         let Some((data, _, _)) = h.as_ref() else { return false };
         let d = data.borrow();
         match op {
-            // (The paste keys once: the gesture taken by the read, as lily/window-controls has it.)
-            "clipboard.read" => (d.paste_gesture && take_paste_gesture()) || (d.grants.clipboard_read && user_activation_fresh()),
-            "clipboard.write" => d.copy_gesture || (d.grants.clipboard_write && user_activation_fresh()),
+            // (The paste keys once: the gesture taken by the read, as lily/window-controls has it; another gesture only
+            // with the capability, and this page's own.)
+            "clipboard.read" => (d.paste_gesture && take_paste_gesture()) || (d.grants.clipboard_read && d.activation_fresh()),
+            "clipboard.write" => d.copy_gesture || (d.grants.clipboard_write && d.activation_fresh()),
             _ => false,
         }
     })
@@ -264,7 +304,13 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // the offset parent's id (-1 for none), offset x and y]; [] for an element without a box. x and y are where
             // it shows, as `box` gives them.
             let Some(&node) = arg.trim().parse::<i32>().ok().and_then(|id| data.element_node.get(&id)) else { return Some("[]".into()) };
-            let Some((b, parent)) = view.doc.read_box(node) else { return Some("[]".into()) };
+            let asked = Instant::now();
+            let read = view.doc.read_box(node);
+            // FROG_TRACE_LAYOUT=1: each question over 2 ms (the core laying the page out first, when it changed).
+            if std::env::var_os("FROG_TRACE_LAYOUT").is_some() && asked.elapsed().as_secs_f64() > 0.002 {
+                eprintln!("trace: layout of node {node} answered in {:.1} ms ({} nodes)", asked.elapsed().as_secs_f64() * 1000.0, view.page.nodes.len());
+            }
+            let Some((b, parent)) = read else { return Some("[]".into()) };
             let dy = view.shift(Some(node)) as f64;
             // The root as an offset parent: the window's box around the page has no element; its html element (which the DOM
             // reads as body) stands for it.
@@ -319,7 +365,9 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let root = data.site_root.clone()?;
             let file = crate::files::within_site_granted(&root, src, &granted_fs)?;
             // With an envelope from the site's build: its marker, the envelope given by file, the text never read.
+            // (Not for a worker: it runs in a world of its own, which the envelope given to this one would not reach.)
             if data.markers
+                && CALLER.with(|c| c.get()) != REALM_WORKER
                 && let Some((marker, envelope)) = bytecode_of_file(&root, &file)
             {
                 data.bytecode_files.push(envelope);
@@ -409,7 +457,7 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             let url = request.get("url").and_then(Json::str).map(str::to_owned)?;
             let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase();
             if matches!(scheme.as_str(), "http" | "https" | "mailto") {
-                if page && crate::external::allowed(&url).is_some() && (data.grants.open_external || take_user_activation()) {
+                if page && crate::external::allowed(&url).is_some() && (data.grants.open_external || data.take_activation()) {
                     data.opened.push(url);
                 } else {
                     eprintln!("navigate: {url} not opened: the user's gesture or the 'open-external' capability is needed");
@@ -445,8 +493,9 @@ pub fn host_op(op: &str, arg: &str) -> Option<String> {
             // Another window: outside the app, a web or mail address only, on the user's gesture or with the
             // `open-external` capability (the bridge asks for the same); the host hands it to the system.
             let url = json::parse(arg)?.get("url")?.str()?.to_owned();
-            // (One window a gesture, the gesture taken, as lily/window-controls has it; open-external opens without one.)
-            if page && crate::external::allowed(&url).is_some() && (data.grants.open_external || take_user_activation()) {
+            // (One window a gesture, this page's gesture taken, as lily/window-controls has it; open-external opens
+            // without one; only the page's realm opens one.)
+            if page && crate::external::allowed(&url).is_some() && (data.grants.open_external || data.take_activation()) {
                 data.opened.push(url);
             }
             None
@@ -597,6 +646,8 @@ pub struct Scripts {
     styles: std::collections::HashSet<i32>,
     started: Instant,
     next_due: Option<f64>,
+    /// The workers' news this page has pumped for (`WORKER_NEWS`).
+    seen_news: std::cell::Cell<u64>,
     /// Records the page could not take without the compiler (structure, restyling attributes, style sheets).
     pub needs_compile: u32,
     pub texts_in_place: u32,
@@ -709,11 +760,13 @@ impl Scripts {
                 grants,
                 paste_gesture: false,
                 copy_gesture: false,
+                activated: 0,
             })),
             text_parent,
             styles,
             started: Instant::now(),
             next_due: None,
+            seen_news: std::cell::Cell::new(0),
             needs_compile: 0,
             texts_in_place: 0,
             structures_in_place: 0,
@@ -815,7 +868,10 @@ impl Scripts {
         self.report_scroll(world, view);
         self.report_layout(world, view);
         let now = self.clock(view);
-        if self.next_due.is_some_and(|due| due > now) {
+        // A worker's news (a message, a request of the host, served as the page is entered): pumped now.
+        let news = worker_news();
+        let woken = news != self.seen_news.replace(news);
+        if !woken && self.next_due.is_some_and(|due| due > now) {
             return;
         }
         let next = self.call(world, view, "__lily_pump", &format!("{now:.3}"));
@@ -865,7 +921,7 @@ impl Scripts {
 
     /// Whether something waits for the page other than its timers (a shell's output): the host draws a frame for it.
     pub fn io_pending(&self) -> bool {
-        crate::pty::pending()
+        crate::pty::pending() || worker_news() != self.seen_news.get()
     }
 
     /// The window resized while the user drags its border (the system's resize loop, where the host's own loop does not
@@ -925,7 +981,7 @@ impl Scripts {
         };
         let Some(target) = target else { return false };
         if kind == "mousedown" || kind == "pointerdown" {
-            note_user_activation();
+            self.data.borrow_mut().activate();
         }
         let buttons = if kind == "mousedown" { 1 << button } else { 0 };
         let event = format!(
@@ -991,7 +1047,7 @@ impl Scripts {
     /// default action (typing in a text control, Tab…) took it: the host does nothing more with it.
     pub fn key_event(&mut self, world: &mut dyn JsWorld, view: &mut View, k: &KeyInput) -> bool {
         if k.kind == "keydown" && k.key != "Escape" {
-            note_user_activation();
+            self.data.borrow_mut().activate();
             // The paste keys: Ctrl+V (Cmd+V on macOS), Shift+Insert; V by its place too (KeyV), for a layout whose key
             // there types no Latin letter (Cyrillic, Greek...), as the system's paste shortcut follows it.
             let (shift, ctrl, meta) = (k.mods & 1 != 0, k.mods & 2 != 0, k.mods & 8 != 0);
@@ -1064,6 +1120,11 @@ impl Scripts {
         if kind != "move" && std::env::var_os("FROG_TRACE_POINTER").is_some() {
             let core = view.doc.hit_test((at.0 - view.bounds.x) as f64, (at.1 - view.bounds.y + view.scroll_y()) as f64);
             eprintln!("pointer {kind} at {at:?}: node {node:?} -> element {target:?}; core hit {core:?}; bounds {:?}", (view.bounds.x, view.bounds.y));
+        }
+        // A press is the user's gesture (HTML's activation-triggering input: a mouse or pen down), whatever the page does
+        // with it.
+        if kind == "down" {
+            self.data.borrow_mut().activate();
         }
         let target = target.map(|t| t.to_string()).unwrap_or_else(|| "\"none\"".into());
         let event = format!(
@@ -1170,17 +1231,23 @@ impl Scripts {
                 }
                 self.remap_canvases(view);
             }
-            Err(e) => eprintln!("scripts: {e}"),
+            // Not shown as the image before it (the audit's counter-check of 2026-11-25, M-1): shown no more, and why.
+            Err(e) => {
+                eprintln!("scripts: {e}");
+                view.page.refuse(e);
+            }
         }
     }
 
     /// The DOM's changes compiled into the page's tree and shown (`LiveStates::restructure`, `View::rebase`); false when
     /// that cannot be done (the page is then compiled again: the view may be half changed).
     fn restructure(&mut self, view: &mut View, changes: &lilyframe_compiler::compiler::DomChanges, list: &Json) -> bool {
+        // (Taken even when the page has no states: those it may have later copy its DOM whole.)
+        let Some(touched) = self.live.as_mut().map(crate::live::LiveSite::take_touched) else { return false };
         let Some(live) = self.live.as_ref() else { return false };
         let started = Instant::now();
         let Some(states) = view.page.live_mut() else { return false };
-        let change = match states.restructure(live.dom(), changes) {
+        let change = match states.restructure(live.dom(), &touched, changes) {
             Ok(c) => c,
             Err(why) => {
                 self.structures_compiled += 1;
@@ -1241,7 +1308,12 @@ impl Scripts {
     /// The records of a batch applied (`apply_records`), then what the page's scripts did to its text controls shown in
     /// the view's fields: a value set (typed in the page's DOM, or set by a script), a selection moved.
     fn apply(&mut self, view: &mut View, records: &str) {
-        let Some(list) = json::parse(records) else { return };
+        // Records the reader refuses (nested past json::MAX_DEPTH: a subtree a script nested over a thousand deep) are not
+        // applied, and said so as a script error (audit of 2026-11-25, N4).
+        let Some(list) = json::parse(records) else {
+            eprintln!("console.error: the page's changes were not applied: nested deeper than {} levels, or not JSON.", json::MAX_DEPTH);
+            return;
+        };
         let mut fields: Vec<(i32, Option<String>, Option<(usize, usize)>)> = Vec::new();
         for m in list.array() {
             let id = |k: &str| m.get(k).and_then(Json::int).map(|v| v as i32);

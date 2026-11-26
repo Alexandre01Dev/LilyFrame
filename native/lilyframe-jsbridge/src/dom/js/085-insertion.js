@@ -396,6 +396,13 @@
         const n = out.length;
         const status = out[n - 2];
         applyStreamLog(out, n - 2, s);
+        if (status === 4) {
+          // Stopped at the scripts' budget (dombind.c throws first while it lasts): not taken up again, never ended as
+          // if the rest had been parsed.
+          end();
+          deferred.length = 0;
+          throw new Error('interrupted: the parse was stopped at the time budget of a script');
+        }
         if (status === 2) {
           end();
           deferred.length = 0;

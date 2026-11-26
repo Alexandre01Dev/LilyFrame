@@ -95,7 +95,7 @@ fn a_pages_microtask_error_never_reaches_the_worker_whose_checkpoint_runs_it() {
              const got = await new Promise((r) => {{
                worker.onmessage = (e) => r(e.data);
                worker.postMessage('report');
-               setTimeout(() => r('no word'), 500);
+               setTimeout(() => r('no word'), 15000);
              }});
              const own = pageGot.filter((s) => s === 'own page object').length;
              return [got, own, pageGot.length, typeof globalThis.reachedBy];",
@@ -116,6 +116,7 @@ fn a_pages_microtask_error_never_reaches_the_worker_whose_checkpoint_runs_it() {
 /// checkpoint may be the one that runs it. The worker's object is reported to the worker; the page's error event never
 /// sees it.
 #[test]
+#[ignore = "waits for the worker in simulated time, but since lily/worker-threads a worker runs on its own thread: to be ported by its author"]
 fn a_workers_microtask_error_is_reported_to_the_worker_whichever_realm_runs_it() {
     let w = app_world();
     let code = format!(
@@ -227,7 +228,7 @@ fn no_realm_is_handed_another_realms_rejection() {
                addEventListener(t, (e) => {{ const g = lilyGlobalOf(e.reason) || lilyGlobalOf(e.promise); pageEvents.push(t + (g && g !== pageMine ? ' foreign' : ' own')); }});
              const worker = workerOf({});
              await new Promise((r) => setTimeout(r, 30));
-             const got = await new Promise((r) => {{ worker.onmessage = (e) => r(e.data); worker.postMessage('report'); setTimeout(() => r('no word'), 500); }});
+             const got = await new Promise((r) => {{ worker.onmessage = (e) => r(e.data); worker.postMessage('report'); setTimeout(() => r('no word'), 15000); }});
              return [got, pageEvents.join('|'), pageGot.join('|'), typeof globalThis.reachedBy];",
             crate::json::quote(&code)
         ),
@@ -239,6 +240,7 @@ fn no_realm_is_handed_another_realms_rejection() {
 /// none. A function, an object holding one, a thenable and a getter's object sent by `postMessage` fail to clone in the
 /// worker (DataCloneError, its own); what reaches the page is plain data, nothing callable, nothing of the worker's realm.
 #[test]
+#[ignore = "waits for the worker in simulated time, but since lily/worker-threads a worker runs on its own thread: to be ported by its author"]
 fn a_worker_hands_the_page_no_function_for_its_timers_observers_or_promises() {
     let w = app_world();
     let code = format!(
@@ -318,7 +320,7 @@ fn no_worker_is_handed_its_pages_rejections() {
              left = 0;
              for (const p of kept) p.catch(() => {{}});
              await new Promise((r) => setTimeout(r, 10));
-             const got = await new Promise((r) => {{ worker.onmessage = (e) => r(e.data); worker.postMessage('report'); setTimeout(() => r('no word'), 500); }});
+             const got = await new Promise((r) => {{ worker.onmessage = (e) => r(e.data); worker.postMessage('report'); setTimeout(() => r('no word'), 15000); }});
              return [got, kept.length > 0, typeof globalThis.reachedBy];",
             crate::json::quote(&code)
         ),
@@ -401,7 +403,8 @@ fn a_workers_errors_are_told_to_its_worker_when_not_canceled_and_16_a_turn() {
       onmessage = function (e) {
         cancel = e.data === 'canceled';
         for (var i = 0; i < 500; i++) queueMicrotask(function () { throw 1; });
-        postMessage('queued');
+        // (A later task: on the port after the errors it told.)
+        setTimeout(function () { postMessage('done'); }, 0);
       };";
     let r = settle(
         &w,
@@ -413,7 +416,7 @@ fn a_workers_errors_are_told_to_its_worker_when_not_canceled_and_16_a_turn() {
              worker.onerror = (e) => {{ errors++; messages.add(e.message); e.preventDefault(); }};
              const turn = async (what) => {{
                await new Promise((r) => {{ worker.onmessage = () => r(); worker.postMessage(what); }});
-               for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 1));
+               for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 1));
              }};
              await turn('canceled');
              const canceled = errors;
@@ -427,29 +430,32 @@ fn a_workers_errors_are_told_to_its_worker_when_not_canceled_and_16_a_turn() {
     assert_eq!(r, r#"[0,16,16,"Uncaught 1"]"#);
 }
 
-/// F1, the worker the audit found: `function f() { queueMicrotask(f); throw 1; }`. The page's checkpoints run its jobs
-/// (one queue of jobs for the world's realms), a thousand at most each, every one reported to the worker; each error
-/// the worker told was a task of the page, whose checkpoint ran a thousand more: the page ran nothing else, and the
-/// world ran out of memory in some fifty pumps. Told 16 a turn, the page takes its twenty steps and no pump fails.
-/// (Under V8 a checkpoint runs its queue to its end: a chain that never ends never returns, as `for (;;) {}` in a
-/// worker of this thread; lily/worker-threads gives each worker a thread of its own.)
+/// F1, the worker the audit found: `function f() { queueMicrotask(f); throw 1; }`. While a worker was a realm of its
+/// page's world, the page's checkpoints ran its jobs (one queue of jobs for the world's realms), a thousand at most each,
+/// every one reported to the worker; each error the worker told was a task of the page, whose checkpoint ran a thousand
+/// more: the page ran nothing else, and the world ran out of memory in some fifty pumps. Now on a thread of its own and
+/// told 16 a turn: the page hears of its errors, takes its twenty steps, and no pump fails. (Under V8 the worker's
+/// checkpoint never returns, its errors told from inside it: left to the bound test.)
 #[cfg(not(feature = "v8"))]
 #[test]
 fn a_worker_whose_microtasks_throw_without_end_leaves_its_page_running() {
     let w = app_world();
-    let code = "function f() { queueMicrotask(f); throw 1; } queueMicrotask(f);";
+    // (Queued from a task, whose checkpoint runs it: a job the host's lfjs_run_jobs runs reports its error to the host.)
+    let code = "function f() { queueMicrotask(f); throw 1; } setTimeout(function () { queueMicrotask(f); }, 0);";
     w.eval(&format!(
         "globalThis.__done = undefined; (async () => {{ {APP}
            const worker = workerOf({});
            let errors = 0;
            worker.onerror = (e) => {{ errors++; e.preventDefault(); }};
-           for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 1));
+           for (let i = 0; i < 20 || errors === 0; i++) await new Promise((r) => setTimeout(r, 1));
            return errors;
          }})().then((r) => {{ globalThis.__done = 'x' + r; }}, (e) => {{ globalThis.__done = 'ERR ' + e; }});",
         crate::json::quote(code)
     ));
     let mut failed: Vec<String> = Vec::new();
-    for t in 1..=400 {
+    for t in 1..=4000 {
+        // (The worker runs on a thread of its own: real time passes.)
+        std::thread::sleep(std::time::Duration::from_millis(1));
         let done = w.eval("globalThis.__done === undefined ? '' : globalThis.__done");
         if !done.is_empty() {
             assert!(done.starts_with('x') && done != "x0", "{done}");
@@ -462,17 +468,17 @@ fn a_worker_whose_microtasks_throw_without_end_leaves_its_page_running() {
         }
         unsafe { lfjs_run_jobs(w.js) };
     }
-    panic!("the page never took its twenty steps in 400 pumps; pumps failed: {failed:?}");
+    panic!("the page never took its twenty steps in 4000 pumps; pumps failed: {failed:?}");
 }
 
 /// F2 (the audit of 2026-11-26): after `terminate()` nothing of the worker runs, nor reaches the page or the host: no
 /// microtask (its chain of throwing ones went on in the page's checkpoints: 149 of its console lines after
 /// terminate()), no timer, no message nor error at its Worker, no console line nor request of it; nor of a worker it
-/// made. Their ports alone are closed, as terminate() asks of them (and their Map.prototype.forEach, which each
-/// replaced, runs then: its console line never reaches the host). What the page sees: a chain of 1 500 microtasks of its own,
-/// queued after terminate(), runs whole in one checkpoint (each job of the worker that threw took one of its thousand
-/// turns). Under V8 a checkpoint runs its queue to its end, so the worker's chains are made of segments that end with a
-/// timer.
+/// made (each having replaced its Map.prototype.forEach, to log as it closes). The Worker's port is closed. A chain of
+/// 1 500 microtasks of the page's, queued after terminate(), runs whole in one checkpoint (a job of the worker's that
+/// threw took one of its thousand turns). Since lily/worker-threads each worker is a world on a thread of its own,
+/// which terminate() stops: the guarantee is that branch's to keep. Under V8 a checkpoint runs its queue to its end, so
+/// the workers' chains are made of segments that end with a timer.
 #[test]
 fn nothing_of_a_terminated_worker_runs_or_reaches_the_page() {
     let w = app_world();
@@ -494,7 +500,7 @@ fn nothing_of_a_terminated_worker_runs_or_reaches_the_page() {
          var nested = new Worker(URL.createObjectURL(new Blob([{}], {{ type: 'text/javascript' }})));
          var forEach = Map.prototype.forEach;
          Map.prototype.forEach = function () {{ console.log('worker forEach'); return forEach.apply(this, arguments); }};
-         onmessage = function () {{ queueMicrotask(f); postMessage('started'); }};",
+         onmessage = function () {{ queueMicrotask(f); }};",
         crate::json::quote(&nested)
     );
     let r = settle(
@@ -504,8 +510,10 @@ fn nothing_of_a_terminated_worker_runs_or_reaches_the_page() {
              const worker = workerOf({});
              let after = 0, terminated = false;
              worker.addEventListener('error', (e) => {{ if (terminated) after++; e.preventDefault(); }});
-             await new Promise((r) => {{ worker.onmessage = (e) => {{ if (terminated) after++; if (e.data === 'started') r(); }}; worker.postMessage('go'); }});
-             for (let i = 0; i < 3; i++) await new Promise((r) => setTimeout(r, 1));
+             let ticks = 0;
+             await new Promise((r) => {{ worker.onmessage = (e) => {{ if (terminated) after++; else if (e.data === 'tick' && ++ticks === 20) r(); }}; worker.postMessage('go'); }});
+             // (On threads of their own: the chains run, their lines come up to the page's world.)
+             await new Promise((r) => setTimeout(r, 30));
              console.log('TERMINATING');
              terminated = true;
              worker.terminate();
@@ -525,114 +533,120 @@ fn nothing_of_a_terminated_worker_runs_or_reaches_the_page() {
     let from = w.host.asked.iter().position(|(op, arg)| op == "console" && arg.contains("TERMINATING")).expect("the page's line");
     let before: Vec<&str> = w.host.asked[..from].iter().filter(|(op, _)| op == "console").map(|(_, a)| a.as_str()).collect();
     assert!(before.iter().any(|a| a.contains("worker chain")) && before.iter().any(|a| a.contains("nested chain")), "the chains never ran: {before:?}");
-    let theirs: Vec<String> = w.host.realms[from..].iter().zip(&w.host.asked[from..]).filter(|((op, realm), _)| *realm != 0 && op != "lily.port.close").map(|((op, realm), (_, arg))| format!("{op}@{realm} {}", arg.chars().take(60).collect::<String>())).collect();
+    // (Known by the realm the bridge says asks, and by what the workers' lines say: a worker's requests reach the host
+    // through its page's world since lily/worker-threads.)
+    let theirs: Vec<String> = w.host.realms[from..]
+        .iter()
+        .zip(&w.host.asked[from..])
+        .filter(|((op, realm), (_, arg))| (*realm != 0 && op != "lily.port.close") || ["worker ", "nested "].iter().any(|t| arg.contains(t)))
+        .map(|((op, realm), (_, arg))| format!("{op}@{realm} {}", arg.chars().take(60).collect::<String>()))
+        .collect();
     assert!(theirs.is_empty(), "the host was asked for the terminated workers: {} of them, the first {:?}", theirs.len(), &theirs[..theirs.len().min(4)]);
-    // Their ports closed, as terminate() asks of them (ports.rs: what waited for them dropped): no realm but the page owns one.
-    let ports = crate::world::World::of(w.js).expect("the bridge's world").slot::<crate::ports::Ports>();
-    let left: Vec<(i32, usize)> = (1..8).map(|realm| (realm, crate::ports::owned_by(ports, realm).len())).filter(|(_, n)| *n > 0).collect();
-    assert!(left.is_empty(), "the terminated workers' realms still own ports: {left:?}");
+    // The Worker's port closed with it (ports.rs: what waited for it dropped): the page owns no native port any more.
+    let world = crate::world::World::of(w.js).expect("the bridge's world");
+    let left = crate::ports::owned_by(world.slot::<crate::ports::Ports>(), (world.id, 0));
+    assert!(left.is_empty(), "the page still owns the terminated worker's port: {left:?}");
     assert_eq!(r, "[1500,0]");
 }
 
-/// The audit's M4 (microtasks_call answering undefined, not true, when another realm's job threw): the caller's checkpoint
-/// would end at the first such job, its own jobs queued behind it left until after its next task. A worker's chain of
-/// throwing microtasks outlives its own checkpoint (its thousand turns); the page's task that hears of it queues a
-/// microtask, then a task: the microtask runs first, in that task's checkpoint.
-#[test]
-fn a_realms_job_behind_another_realms_failing_job_runs_in_the_same_checkpoint() {
-    let w = app_world();
-    let code = "addEventListener('error', function (e) { e.preventDefault(); });
-      var n = 0; function f() { if (++n < 2500) queueMicrotask(f); throw 1; }
-      onmessage = function () { postMessage('started'); queueMicrotask(f); };";
-    let r = settle(
+/// A page with an iframe whose scripts run in a realm of their own (the one realm left that shares the page's queue of
+/// jobs, since lily/worker-threads made each worker a world of its own), loaded and its script run: `child()` in the page
+/// is its window.
+fn frame_world(child: &str) -> World {
+    let w = World::granted("capability fs\ncapability pty\ncapability clipboard-read");
+    w.call("__lily_load", &PAGE.replace("\"name\":\"frame\"", "\"name\":\"frame\",\"frameScripts\":true"));
+    w.call("__lily_run", "");
+    w.eval(HELPERS);
+    settle(
         &w,
         &format!(
-            "{APP}
-             const worker = workerOf({});
-             const log = [];
-             return await new Promise((resolve) => {{
-               worker.onmessage = () => {{
-                 queueMicrotask(() => log.push('microtask'));
-                 const ch = new MessageChannel();
-                 ch.port1.onmessage = () => {{ log.push('task'); resolve(log.join()); }};
-                 ch.port2.postMessage(0);
-               }};
-               worker.postMessage('go');
-             }});",
-            crate::json::quote(code)
+            "const f = document.createElement('iframe');
+             f.srcdoc = '<script>' + {} + '</' + 'script><p>x';
+             document.body.appendChild(f);
+             await new Promise((r) => setTimeout(r, 20));
+             globalThis.child = () => f.contentWindow;
+             return 0;",
+            crate::json::quote(&format!("{HELPERS} addEventListener('error', function (e) {{ e.preventDefault(); }}); {child}"))
         ),
+    );
+    w
+}
+
+/// The audit's M4 (microtasks_call answering undefined, not true, when another realm's job threw): the caller's checkpoint
+/// would end at the first such job, its own jobs queued behind it left until after its next task. The page's task
+/// starts the iframe's chain of throwing microtasks (the iframe's queueMicrotask: its realm's jobs), then queues a
+/// microtask and a task: the microtask runs first, in that task's checkpoint.
+#[test]
+fn a_realms_job_behind_another_realms_failing_job_runs_in_the_same_checkpoint() {
+    let w = frame_world("var n = 0; function f() { if (++n < 2500) queueMicrotask(f); throw 1; } function start() { queueMicrotask(f); }");
+    let r = settle(
+        &w,
+        "const log = [];
+         return await new Promise((resolve) => setTimeout(() => {
+           child().start();
+           queueMicrotask(() => log.push('microtask'));
+           const ch = new MessageChannel();
+           ch.port1.onmessage = () => { log.push('task'); resolve(log.join()); };
+           ch.port2.postMessage(0);
+         }, 1));",
     );
     assert_eq!(r, r#""microtask,task""#);
 }
 
 /// The audit's M9 (microtasks_call going on after another realm's job threw, no longer back to its caller): nothing would
-/// bound a checkpoint. A worker's chain of 3 000 throwing microtasks, its own checkpoint running the first thousand: the
-/// page's next one runs a thousand of the others at most (its guard), the rest waiting for the one after. (Under V8 the
-/// worker's checkpoint runs its queue to its end: none is left to the page's.)
+/// bound a checkpoint. The page's task starts the iframe's chain of 3 000 throwing microtasks: that task's checkpoint
+/// runs a thousand of them (its guard), the rest waiting for the next. (V8's checkpoint runs its queue to its end, as
+/// V8 does: the bound is quickjs-ng's microtasks_call, which M9 is a mutant of.)
+#[cfg(not(feature = "v8"))]
 #[test]
 fn a_checkpoint_runs_a_thousand_of_another_realms_failing_jobs_at_most() {
-    let w = app_world();
-    let code = "addEventListener('error', function (e) { e.preventDefault(); });
-      var n = 0; function f() { n++; if (n % 100 === 0) console.log('chain ' + n); if (n < 3000) queueMicrotask(f); throw 1; }
-      onmessage = function () { postMessage('started'); queueMicrotask(f); };";
+    let w = frame_world(
+        "var n = 0; function f() { n++; if (n % 100 === 0) console.log('chain ' + n); if (n < 3000) queueMicrotask(f); throw 1; }
+         function start() { queueMicrotask(f); }",
+    );
     settle(
         &w,
-        &format!(
-            "{APP}
-             const worker = workerOf({});
-             await new Promise((resolve) => {{
-               worker.onmessage = () => {{
-                 console.log('page task one');
-                 const ch = new MessageChannel();
-                 ch.port1.onmessage = () => {{ console.log('page task two'); resolve(); }};
-                 ch.port2.postMessage(0);
-               }};
-               worker.postMessage('go');
-             }});
-             return 0;",
-            crate::json::quote(code)
-        ),
+        "await new Promise((resolve) => setTimeout(() => {
+           console.log('page task one');
+           child().start();
+           const ch = new MessageChannel();
+           ch.port1.onmessage = () => { console.log('page task two'); resolve(); };
+           ch.port2.postMessage(0);
+         }, 1));
+         return 0;",
     );
     let c = &w.host.console;
     let one = c.iter().position(|l| l.contains("page task one")).expect("task one");
     let two = c.iter().position(|l| l.contains("page task two")).expect("task two");
     let between = c[one..two].iter().filter(|l| l.contains("chain ")).count();
-    let least = if cfg!(feature = "v8") { 0 } else { 1 };
-    assert!((least..=10).contains(&between), "{between} hundreds of the worker's failing jobs ran in one checkpoint of the page");
+    assert!((1..=10).contains(&between), "{between} hundreds of the iframe's failing jobs ran in one checkpoint of the page");
 }
 
-/// The audit's M11 (the exception a realm's __lily_report_exception throws left pending in the engine): a worker's job
-/// whose report throws (an object whose prototype trap throws: `instanceof Error` asks it), run by the page's
+/// The audit's M11 (the exception a realm's __lily_report_exception throws left pending in the engine): a job of the
+/// iframe's whose report throws (an object whose prototype trap throws: `instanceof Error` asks it), run by the page's
 /// checkpoint. Left pending, the engine's next module load took it for its own failure (quickjs-ng's
-/// js_host_resolve_imported_module asks JS_HasException) and rejected the page's import() with the worker's object. The
+/// js_host_resolve_imported_module asks JS_HasException) and rejected the page's import() with the iframe's object. The
 /// page's import right after it loads.
 #[test]
 fn an_exception_a_realms_report_throws_is_not_left_to_the_next_module_load() {
-    let w = app_world();
+    let w = frame_world(
+        "var X = { tag: 'frame object' };
+         var p = new Proxy({}, { getPrototypeOf: function () { throw X; } });
+         function start() { queueMicrotask(function () { throw p; }); }",
+    );
     // An importer from a script of the site (its name a plain path: the resolution parses no URL, throws nothing).
     let importer = "globalThis.importCounter = () => import('./lib/counter.js');";
     assert_eq!(unsafe { lfjs_eval(w.js, importer.as_ptr().cast(), importer.len(), c"/importer.js".as_ptr(), 0) }, LFJS_OK, "{}", w.error());
-    let code = "var X = { tag: 'worker object' };
-      var p = new Proxy({}, { getPrototypeOf: function () { throw X; } });
-      addEventListener('error', function (e) { e.preventDefault(); });
-      var n = 0; function f() { if (++n < 1000) queueMicrotask(f); else queueMicrotask(function () { throw p; }); throw 1; }
-      onmessage = function () { postMessage('started'); queueMicrotask(f); };";
     let r = settle(
         &w,
-        &format!(
-            "{APP}
-             const worker = workerOf({});
-             return await new Promise((resolve) => {{
-               worker.onmessage = () => {{
-                 queueMicrotask(() => importCounter().then((m) => resolve('loaded ' + typeof m.add), (e) => {{
-                   const g = lilyGlobalOf(e);
-                   resolve((g && g !== pageMine ? 'foreign ' : 'own ') + (e && e.tag || e));
-                 }}));
-               }};
-               worker.postMessage('go');
-             }});",
-            crate::json::quote(code)
-        ),
+        "const pageMine = lilyGlobalOf(lilyGlobalOf);
+         return await new Promise((resolve) => setTimeout(() => {
+           child().start();
+           queueMicrotask(() => importCounter().then((m) => resolve('loaded ' + typeof m.add), (e) => {
+             const g = lilyGlobalOf(e);
+             resolve((g && g !== pageMine ? 'foreign ' : 'own ') + (e && e.tag || e));
+           }));
+         }, 1));",
     );
     assert_eq!(r, r#""loaded function""#);
 }

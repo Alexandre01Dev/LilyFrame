@@ -133,12 +133,18 @@ impl Context<'_> {
         };
         let to_tile = content.then(&M::scale(kx as f32, ky as f32));
         let owner = chain.iter().find(|g| !g.children.is_empty())?;
+        // The tile, and what it draws, taken from MAX_INSTANCED in an instance (the audit's counter-check, E-1).
+        if !self.allocate(tile_w * tile_h) {
+            return None;
+        }
         let mut tile = self.canvas(tile_w, tile_h);
         let paint = Paint::initial().with(&properties(owner, self.rules));
         self.nesting.set(self.nesting.get() + 1);
-        for child in &owner.children {
-            self.draw(child, &paint, &to_tile, &mut tile, v2(w as f32, h as f32), 1, None);
-        }
+        self.within_instance(|| {
+            for child in &owner.children {
+                self.draw(child, &paint, &to_tile, &mut tile, v2(w as f32, h as f32), 1, None);
+            }
+        });
         self.nesting.set(self.nesting.get() - 1);
         // The canvas's pixels to the tile's: back through the canvas map, then from the tile's corner.
         let to_tile_pixels = D6 { a: kx, b: 0.0, c: 0.0, d: ky, e: -x * kx, f: -y * ky };
@@ -172,12 +178,19 @@ impl Context<'_> {
             return Some(Mask::empty());
         }
         let content = if content_bbox { M::new(bb[2] as f32, 0.0, 0.0, bb[3] as f32, bb[0] as f32, bb[1] as f32).then(local) } else { *local };
+        // The layer, and what it draws, taken from MAX_INSTANCED in an instance (the audit's counter-check, E-1): past
+        // it the element is masked out.
+        if !self.allocate(width * height) {
+            return Some(Mask::empty());
+        }
         let mut layer = self.canvas(width, height);
         let paint = Paint::initial().with(&properties(m, self.rules));
         self.nesting.set(self.nesting.get() + 1);
-        for child in &m.children {
-            self.draw(child, &paint, &content, &mut layer, viewport, depth + 1, None);
-        }
+        self.within_instance(|| {
+            for child in &m.children {
+                self.draw(child, &paint, &content, &mut layer, viewport, depth + 1, None);
+            }
+        });
         self.nesting.set(self.nesting.get() - 1);
         let alpha_only = get(&properties(m, self.rules), "mask-type").map(str::trim) == Some("alpha");
         let mut mask = Mask::new(0, 0, width, height);
@@ -187,8 +200,8 @@ impl Context<'_> {
         let mut raster = Raster::new(width, height);
         raster.msaa = self.msaa;
         let pixels = &layer.rgba;
-        raster.rows(&region, false, |row, coverage| {
-            for (x, &covered) in coverage.iter().enumerate() {
+        raster.rows(&region, false, |row, left, coverage| {
+            for (x, &covered) in (left..).zip(coverage.iter()) {
                 let c = covered.min(1.0);
                 if c <= 0.0 {
                     continue;

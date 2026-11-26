@@ -324,14 +324,7 @@ fn the_c_abi_opens_draws_and_scrolls() {
         };
         1
     }
-    let host = LfhHost {
-        context: std::ptr::null_mut(),
-        glyph: Some(glyph),
-        texture: None,
-        clipboard_set: None,
-        clipboard_get: None,
-        texture_is_color: None,
-    };
+    let host = LfhHost { glyph: Some(glyph), ..LfhHost::new() };
     let c_path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
     let mut view = std::ptr::null_mut();
     unsafe {
@@ -380,19 +373,12 @@ fn the_c_abi_gives_the_whole_draw_list() {
         std::fs::write(std::path::Path::new(&dir).join("abi2.lfb"), &bytes).unwrap();
     }
     let path = write("abi2", &bytes);
-    let host = LfhHost {
-        context: std::ptr::null_mut(),
-        glyph: None,
-        texture: None,
-        clipboard_set: None,
-        clipboard_get: None,
-        texture_is_color: None,
-    };
+    let host = LfhHost::new();
     let c_path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
     let mut view = std::ptr::null_mut();
     unsafe {
-        assert_eq!(lfh_abi_version(), 2);
-        assert_eq!(lfh_view_open(1, c_path.as_ptr(), &mut view), LFH_ABI_MISMATCH, "ABI 1 hosts are refused");
+        assert_eq!(lfh_abi_version(), 3);
+        assert_eq!(lfh_view_open(2, c_path.as_ptr(), &mut view), LFH_ABI_MISMATCH, "ABI 2 hosts are refused");
         assert_eq!(lfh_view_open(HOST_ABI_VERSION, c_path.as_ptr(), &mut view), LFH_OK);
         let (mut items, mut clips) = (0u32, 0u32);
         assert_eq!(lfh_view_frame(view, &host, 0.0, 0.0, 400.0, 300.0, 1.0, &mut items, &mut clips), LFH_OK);
@@ -937,5 +923,183 @@ fn a_page_nested_deeper_than_the_core_lays_out_is_flattened_and_drawn() {
         // "deep" and "after": nine glyphs.
         assert_eq!(list.items.iter().filter(|i| i.kind == ItemKind::Glyph).count(), 9, "{n} divs");
         std::fs::remove_dir_all(&folder).ok();
+    }
+}
+
+#[test]
+fn flattening_hides_what_a_display_none_holds_and_refuses_what_it_would_unclip() {
+    // The audit of 2026-11-25's decision (N6): past the core's depth a node flattened beside an element display: none is
+    // not shown; one flattened beside an element whose clip, opacity, filter, transform or position it would lose makes
+    // the page refused, with why, instead of shown otherwise than Edge shows it.
+    if !std::path::Path::new(ARIAL).exists() {
+        return;
+    }
+    let open = |style: &str| {
+        let folder = std::env::temp_dir().join(format!("lilyframe-host-flat-{}-{}", std::process::id(), style.len()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut html = String::from("<!DOCTYPE html><body>");
+        for k in 1..=200 {
+            html.push_str(if k == 150 { "<div class=x>" } else { "<div>" });
+            if k == 140 {
+                html.push_str("seen");
+            }
+        }
+        html.push_str("SECRET");
+        html.push_str(&"</div>".repeat(200));
+        std::fs::write(folder.join("index.html"), format!("<style>.x {{ {style} }}</style>{html}")).unwrap();
+        let opened = lilyframe_host::open_site(folder.to_str().unwrap(), "index.html", 400.0, 300.0, Some(options()));
+        std::fs::remove_dir_all(&folder).ok();
+        opened
+    };
+    let glyphs = |mut opened: lilyframe_host::Opened| {
+        let mut list = DrawList::new();
+        opened.view.frame(&mut FakeHost::default(), &mut list, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0).unwrap();
+        list.items.iter().filter(|i| i.kind == ItemKind::Glyph).count()
+    };
+    // "seen" (4) and "SECRET" (6); under display: none only "seen".
+    assert_eq!(glyphs(open("color: black").unwrap()), 10);
+    assert_eq!(glyphs(open("display: none").unwrap()), 4);
+    // A relative element its insets do not move is no containing block the flattening loses (as the anonymous boxes).
+    assert_eq!(glyphs(open("position: relative").unwrap()), 10);
+    // A margin that does not move it off screen is none the flattening loses either.
+    assert_eq!(glyphs(open("margin-left: 10px").unwrap()), 10);
+    for style in [
+        "overflow: hidden; height: 0",
+        "opacity: 0",
+        "filter: opacity(0)",
+        "transform: translateX(-9999px)",
+        "position: relative; left: -9999px",
+        // The audit's counter-check, M-2: a negative margin, floated or not, and a negative indent.
+        "margin-left: -9999px",
+        "float: left; margin-left: -9999px",
+        "text-indent: -9999px",
+    ] {
+        let refused = open(style).err().unwrap_or_else(|| panic!("{style}: shown"));
+        assert!(refused.contains("deeper than the core lays out"), "{style}: {refused}");
+    }
+}
+
+#[test]
+fn a_restyle_past_the_cores_depth_hides_what_flattening_put_beside_and_a_lost_effect_shows_the_page_no_more() {
+    // The audit's counter-check of 2026-11-25, M-1: a :hover giving display: none to an element 150 deep re-sent it
+    // alone, what flattening put beside it still drawn (SECRET); one giving it opacity: 0 too, and a refusal left the
+    // image before shown. Now the restyle carries what flattening put beside it, and a lost effect is refused, after
+    // which the view draws nothing.
+    use lilyframe_host::live::{LiveStates, Restyled};
+    let states = |style: &str| {
+        let mut html = format!("<!DOCTYPE html><style>#x:hover {{ {style} }}</style><body>");
+        for k in 1..=200 {
+            html.push_str(if k == 150 { "<div id=x>" } else { "<div>" });
+        }
+        html.push_str("SECRET");
+        html.push_str(&"</div>".repeat(200));
+        let page = lilyframe_compiler::compiler::compile(
+            &html,
+            lilyframe_compiler::compiler::CompileOptions { viewport_width: 400.0, viewport_height: 300.0, best_effort: true, states: true, ..Default::default() },
+        );
+        let root = page.root.unwrap();
+        let order = page.tree.descendants_and_self(root);
+        let x = order.iter().position(|&n| page.tree[n].name.as_deref() == Some("x")).unwrap();
+        let index = order.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
+        (LiveStates::new(page, order, index, 0), x)
+    };
+    let (mut live, x) = states("display: none");
+    let sent = match live.apply(Some(x), None, None) {
+        Restyled::Records(records) => records.len(),
+        Restyled::Tree(change) => change.records.len(),
+        Restyled::Refused(why) => panic!("refused: {why}"),
+    };
+    assert!(sent > 1, "#x re-sent alone");
+    let (mut live, x) = states("opacity: 0");
+    assert!(matches!(live.apply(Some(x), None, None), Restyled::Refused(why) if why.contains("opacity")));
+    let (mut live, x) = states("color: red");
+    assert!(!matches!(live.apply(Some(x), None, None), Restyled::Refused(_)));
+    // Refused, the view draws nothing (not the image before).
+    if !std::path::Path::new(ARIAL).exists() {
+        return;
+    }
+    let Some(path) = page() else { return };
+    let mut opened = lilyframe_host::open(&path, Some(options())).unwrap();
+    let (mut host, mut list) = (FakeHost::default(), DrawList::new());
+    let bounds = Rect::new(0.0, 0.0, 400.0, 300.0);
+    opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    assert!(!list.items.is_empty());
+    opened.view.page.refuse("a test".into());
+    list.clear();
+    opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+    assert!(list.items.is_empty());
+    std::fs::remove_file(path).ok();
+}
+
+#[test]
+fn a_width_or_an_animation_past_the_cores_depth_is_refused_as_a_state_is() {
+    // The audit of 2026-11-25, M-1-bis: a resize reaching @media { opacity: 0 } on an element 150 deep drew what
+    // flattening put beside it (SECRET), where the same rule at load and a state were refused; and an animation the host
+    // plays (to opacity: 0, to a transform) did too. A width is refused as a state is; an element past the depth an
+    // animation moves is refused at load.
+    use lilyframe_host::live::{LiveStates, Restyled};
+    let live = |css: &str| {
+        let mut html = format!("<!DOCTYPE html><style>{css}</style><body>");
+        for k in 1..=200 {
+            html.push_str(if k == 150 { "<div id=x>" } else { "<div>" });
+        }
+        html.push_str("SECRET");
+        html.push_str(&"</div>".repeat(200));
+        let page = lilyframe_compiler::compiler::compile(
+            &html,
+            lilyframe_compiler::compiler::CompileOptions { viewport_width: 400.0, viewport_height: 300.0, best_effort: true, states: true, ..Default::default() },
+        );
+        let refusal = lilyframe_compiler::record::core_refusal(&page.tree, page.root.unwrap());
+        let root = page.root.unwrap();
+        let order = page.tree.descendants_and_self(root);
+        let index = order.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
+        (LiveStates::new(page, order, index, 0), refusal)
+    };
+    for effect in ["opacity: 0", "transform: translateX(-9999px)", "display: none"] {
+        let (mut states, refusal) = live(&format!("@media (max-width: 300px) {{ #x {{ {effect} }} }}"));
+        assert!(refusal.is_none(), "{effect}: refused at 400 px");
+        let resized = states.resize(250.0, 300.0);
+        if effect == "display: none" {
+            assert!(!matches!(resized, Restyled::Refused(_)), "{effect}");
+        } else {
+            assert!(matches!(resized, Restyled::Refused(_)), "{effect}: drawn past the core's depth");
+        }
+    }
+    // An animation moving it: refused at load.
+    for keyframes in ["to { opacity: 0 }", "to { transform: translateX(-9999px) }"] {
+        let (_, refusal) = live(&format!("@keyframes k {{ {keyframes} }} #x {{ animation: k 1s }}"));
+        assert!(refusal.is_some(), "{keyframes}");
+    }
+    let (_, refusal) = live("@keyframes k { to { color: red } } #x { animation: k 1s }");
+    assert!(refusal.is_none(), "a colour animation loses nothing");
+}
+
+#[test]
+fn a_hover_restyles_a_page_compiled_in_the_process() {
+    // A page FrogLight opens from its folder (--site, compiled in the process): its :hover restyles it as the pointer
+    // moves, at one level and at three (the audit's counter-check of 2026-11-25 saw a hover not applied in such a page).
+    if !std::path::Path::new(ARIAL).exists() {
+        return;
+    }
+    for (levels, at) in [(1usize, 50.0f32), (3, 50.0)] {
+        let folder = std::env::temp_dir().join(format!("lilyframe-host-site-hover-{}-{levels}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let html = format!(
+            "<!DOCTYPE html><style>body {{ margin: 0 }} div {{ height: 100px }} #x:hover {{ color: rgb(255, 0, 0) }}</style><body>{}<div id=x>SECRET</div>{}",
+            "<section>".repeat(levels - 1),
+            "</section>".repeat(levels - 1)
+        );
+        std::fs::write(folder.join("index.html"), html).unwrap();
+        let mut opened = lilyframe_host::open_site(folder.to_str().unwrap(), "index.html", 400.0, 300.0, Some(options())).unwrap();
+        std::fs::remove_dir_all(&folder).ok();
+        let (mut host, mut list) = (FakeHost::default(), DrawList::new());
+        let bounds = Rect::new(0.0, 0.0, 400.0, 300.0);
+        opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+        let red = |list: &DrawList| list.items.iter().filter(|i| i.kind == ItemKind::Glyph && i.rgba == 0xFF0000FF).count();
+        assert_eq!(red(&list), 0, "{levels}: red before the hover");
+        opened.view.pointer(&mut host, Pointer { kind: PointerKind::Move, x: 50.0, y: at, button: 0, notches: 0.0, shift: false });
+        list.clear();
+        opened.view.frame(&mut host, &mut list, bounds, 1.0).unwrap();
+        assert_eq!(red(&list), 6, "{levels}: not red under the pointer");
     }
 }

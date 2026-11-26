@@ -30,12 +30,14 @@ struct Engine {
 static ENGINE: OnceLock<Option<Engine>> = OnceLock::new();
 static SHAPES: OnceLock<Mutex<HashMap<(String, String), String>>> = OnceLock::new();
 
-/// The engine's exports (FrogLight, when it loads its Engine.dll); the first call counts.
-pub fn install(shape: Option<ShapeFn>, advance: Option<AdvanceFn>) {
-    let _ = ENGINE.set(match (shape, advance) {
-        (Some(shape), Some(advance)) => Some(Engine { shape, advance }),
-        _ => None,
-    });
+/// The engine's exports (FrogLight, when it loads its Engine.dll); the first call counts (true: this one).
+pub fn install(shape: Option<ShapeFn>, advance: Option<AdvanceFn>) -> bool {
+    ENGINE
+        .set(match (shape, advance) {
+            (Some(shape), Some(advance)) => Some(Engine { shape, advance }),
+            _ => None,
+        })
+        .is_ok()
 }
 
 fn engine() -> Option<&'static Engine> {

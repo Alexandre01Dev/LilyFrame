@@ -681,8 +681,14 @@
     return N.ns(e) === 2 ? SVG_NS : N.ns(e) === 3 ? MATHML_NS : HTML_NS;
   };
   // Puts the model's children into parent one by one, running each classic script as it is put in.
-  function buildChildren(model, parent, ns, later) {
-    for (const c of model.c || []) {
+  // In tree order from a stack of the lists being built, not a call a level: a page 500 levels deep took 500 frames of
+  // the scripts' stack before any of them ran (the audit's counter-check of 2026-11-25, C-1).
+  function buildChildren(model, root, rootNs, later) {
+    const lists = [[model.c || [], 0, root, rootNs]];
+    while (lists.length) {
+      const top = lists[lists.length - 1];
+      if (top[1] >= top[0].length) { lists.pop(); continue; }
+      const c = top[0][top[1]++], parent = top[2], ns = top[3];
       if (c.t === '#comment') continue;
       const id = buildNode(c, ns);
       N.setRecording(false);
@@ -712,13 +718,10 @@
         continue;
       }
       if (N.ns(id) === 1 && N.string(id, 0) === 'template') {
-        const content = N.templateContent(id);
-        buildChildren(c, content, HTML_NS, later);
+        lists.push([c.c || [], 0, N.templateContent(id), HTML_NS]);
         continue;
       }
-      buildChildren(c, id, childNs(id, N.ns(id) === 2 ? SVG_NS : N.ns(id) === 3 ? MATHML_NS : HTML_NS), later);
-      const s = ceStates.get(id);
-      if (s && s.state === 'custom' && s.definition.callbacks.connectedCallback) { /* connected when it was put in */ }
+      lists.push([c.c || [], 0, id, childNs(id, N.ns(id) === 2 ? SVG_NS : N.ns(id) === 3 ? MATHML_NS : HTML_NS)]);
     }
   }
   // The page as HTML source: the native parser builds it apart, then each node moves in as a parser would put it in
@@ -1395,28 +1398,8 @@
   hostFunctions.__lily_report_exception = (e) => { reportException(e); };
   // The resolver for a host that asks with one string (`[specifier, base]`): its tests.
   hostFunctions.__lily_resolve_pair = (text) => { const [s, b] = JSON.parse(text); return resolveModule(s, b); };
-  // A worker's scope: the entries the realm that made it calls (0865-workers.js). What they throw stays in this realm,
-  // reported to its own error event (a worker's exception is its own, told to its Worker as text), and they answer a
-  // string or nothing: the realm that calls them is never handed a value of this one, which its catch would give to its
-  // globals (the audit of 2026-11-26 on microtask-realms, S: a worker's pump threw an object of the worker's, which the
-  // page's pump gave to the page's String, replaced by the page).
-  if (workerOptions) {
-    Object.assign(hostFunctions, workerEntries());
-    for (const name of ['__lily_worker_start', '__lily_pump', '__lily_next', '__lily_close', '__lily_insecure']) {
-      const entry = hostFunctions[name];
-      if (typeof entry !== 'function') continue;
-      hostFunctions[name] = (text) => {
-        let r;
-        try {
-          r = entry(text);
-        } catch (e) {
-          try { reportException(e); } catch { /* reporting it threw too: nothing more of it */ }
-          return '';
-        }
-        return typeof r === 'string' ? r : '';
-      };
-    }
-  }
+  // A worker's scope: the entries the realm that made it calls (0865-workers.js).
+  if (workerOptions) Object.assign(hostFunctions, workerEntries());
   // Given to the engine, which calls them from there (lilyjs_call, the module loader): no global of theirs, so a page's
   // script can neither call them (`__lily_load` with another address or capabilities, `__lily_event` as a forged user
   // gesture) nor put its own in their place. (An engine without __lily_entries: the old read-only globals.)

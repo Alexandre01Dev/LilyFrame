@@ -1103,6 +1103,10 @@ struct Node {
     bounds: Rect,
     /// Depth including the root (1), valid whenever `rect` is.
     depth: u32,
+    /// Its record's place among the records of the box it is a child of (`LayoutIdentity::children`), as the layout
+    /// that placed it gave it: what its used margins and padding are read by (`cssom::used_edges`), without counting
+    /// its siblings.
+    record_index: u32,
     layout: Option<LayoutIdentity>,
     /// The baseline it sits on in a line, from the top of `rect` (NaN when the box has none): an inline-block's
     /// last (CSS 2.1 §10.8.1), any other box's first. The painter sets a line of inline boxes again from it.
@@ -1145,13 +1149,12 @@ fn trim<T>(vec: &mut Vec<T>, needed: usize) {
     }
 }
 
-/// Replaced content: what the host measures, or a box without children or text that has a ratio of its own (how a
-/// host sends an image or a canvas whose natural size it knows).
-fn replaced(style: &Style, node: &Node) -> bool {
+/// Replaced content: what the host measures. Not an empty box with a ratio: an ordinary block with `aspect-ratio`
+/// is no replaced element, it breaks across columns and its percentage width is not compressed (Chromium
+/// `LayoutBox::IsMonolithic`, `layout/layout_box.cc`; Edge 158, WPT css-sizing `aspect-ratio/block-aspect-ratio-054`:
+/// a 25 x 400 empty block with `aspect-ratio: 1/16` fills four 100 high columns).
+fn replaced(style: &Style, _node: &Node) -> bool {
     style.content.is_some()
-        || (style.text.is_none()
-            && node.first_child.is_none()
-            && style.layout.aspect_ratio.is_some())
 }
 
 /// Styles are stored canonically (every zero is +0), so equal styles are equal field by field.
@@ -1473,6 +1476,9 @@ pub struct UiDocument {
     /// The painter's list of the stacking contexts it gathers (`paint::Painter::gathered`), kept between paints so that
     /// a paint allocates nothing once it has grown.
     pub(crate) paint_layers: std::cell::RefCell<Vec<paint::Gathered>>,
+    /// Hit-testing's list of the stacking contexts it gathers (`pointer::Hit::layers_of`), kept between hit tests as
+    /// the painter's.
+    pub(crate) hit_layers: std::cell::RefCell<Vec<pointer::GatheredHit>>,
     /// Committed styles of multi-column containers (document ABI 44; removed nodes' included): none, and a box that
     /// starts or stops painting an outline or a transformation needs no layout (`paints_itself`).
     pub(crate) multicols: usize,
@@ -1595,6 +1601,7 @@ impl UiDocument {
             z_indexed: 0,
             outlined: 0,
             paint_layers: std::cell::RefCell::new(Vec::new()),
+            hit_layers: std::cell::RefCell::new(Vec::new()),
             multicols: 0,
             slots: Vec::new(),
             styles: StyleTable::default(),
@@ -2636,7 +2643,7 @@ impl UiDocument {
         self.placement.clear();
         if let Some(frame) = self.enter(
             root,
-            record,
+            (record, 0),
             (0.0, 0.0),
             flex::pass::frame::Frame::HORIZONTAL,
             (0.0, 0.0),
@@ -2667,7 +2674,7 @@ impl UiDocument {
                     self.placement[last].index += 1;
                     match self.enter(
                         child,
-                        child_record,
+                        (child_record, top.index),
                         (top.rect.x, top.rect.y),
                         top.frame,
                         (top.rect.width, top.rect.height),
@@ -2822,7 +2829,7 @@ impl UiDocument {
     fn enter(
         &mut self,
         slot: u32,
-        record: u32,
+        (record, record_index): (u32, u32),
         (origin_x, origin_y): (f64, f64),
         frame: flex::pass::frame::Frame,
         parent: (f64, f64),
@@ -2899,6 +2906,7 @@ impl UiDocument {
             && node.baseline.to_bits() == baseline.to_bits()
             && node.scroller == scroller
             && node.columns == laid_out.columns
+            && node.record_index == record_index
         {
             return Ok(None);
         }
@@ -2911,6 +2919,7 @@ impl UiDocument {
         staged.baseline = baseline;
         staged.scroller = scroller;
         staged.columns = laid_out.columns;
+        staged.record_index = record_index;
         Ok(Some(Placement {
             slot,
             record,
@@ -3241,6 +3250,7 @@ impl UiDocument {
             scroller: [0.0; 4],
             columns: 0,
             fixed_inside: false,
+            record_index: 0,
         };
         if self.staged_free.last().is_some() {
             self.free_low_water = self.free_low_water.min(self.staged_free.len() - 1);
@@ -4022,6 +4032,16 @@ fn sticky_shift(
     block: Rect,
     view: Rect,
 ) -> (f64, f64) {
+    // The margins that keep the box off its containing block's edges are the specified ones, an automatic one
+    // counting for nothing though it is used (Chromium `LayoutBoxModelObject::ComputeStickyPositionConstraints`
+    // contracts the sticky container's rectangle by the style's margin lengths, where `auto` is 0; Edge 158, WPT
+    // css-position `sticky/position-sticky-margins-003`: a `margin-left: auto; right: 0` box 400 in comes back to 0).
+    let margins = flex::Edges {
+        left: if style.margin.left.is_auto() { 0.0 } else { margins.left },
+        top: if style.margin.top.is_auto() { 0.0 } else { margins.top },
+        right: if style.margin.right.is_auto() { 0.0 } else { margins.right },
+        bottom: if style.margin.bottom.is_auto() { 0.0 } else { margins.bottom },
+    };
     let axis = |start: Option<f64>,
                 end: Option<f64>,
                 (low, length): (f64, f64),
@@ -4138,12 +4158,13 @@ mod paint;
 mod perf_tests;
 #[cfg(feature = "taffy")]
 mod taffy_layout;
-pub use paint::{DisplayList, PaintCommand, PaintCounts, PaintGlyph, PaintRect, PaintSink};
+pub use paint::{CommandBudget, DisplayList, PaintCommand, PaintCounts, PaintGlyph, PaintRect, PaintSink};
 
 mod strings;
 
 mod styles;
 use styles::StyleTable;
+pub use styles::chain_steps as style_chain_steps;
 
 mod accessibility;
 pub use accessibility::{AccessCounts, AccessNode, AccessSink, AccessTree, access_states};

@@ -149,7 +149,26 @@ pub struct PaintCounts {
     pub glyphs: usize,
     /// The deepest clip nesting.
     pub clip_depth: usize,
+    /// The list asks for more commands than the document's budget ([`UiDocument::command_budget`]): it is refused.
+    /// The walk stops there: `commands` and `glyphs` are what it had asked for when it stopped (past the budget),
+    /// the sink was given the commands within it only, and they are not a display list.
+    pub over_budget: bool,
 }
+
+/// What a display list may hold ([`UiDocument::command_budget`]): its `Text` commands against its text, every other
+/// command against its nodes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CommandBudget {
+    /// Every command but `Text`: [`COMMANDS_PER_NODE`] for each live node and [`COMMANDS_PAST_NODES`].
+    pub others: usize,
+    /// `Text` commands, a line each: a byte of the live text leaves for each (a line holds a byte at least).
+    pub text: usize,
+}
+
+/// The commands a display list may hold for each live node of its document ([`UiDocument::command_budget`]).
+pub const COMMANDS_PER_NODE: usize = 32;
+/// The commands a display list may hold past its nodes' and its text's.
+pub const COMMANDS_PAST_NODES: usize = 4096;
 
 /// A whole display list, for Rust callers and tests.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -291,6 +310,9 @@ struct Counting<'a, S: PaintSink> {
     counts: PaintCounts,
     clips: usize,
     shift: Map,
+    /// The commands the list may hold ([`UiDocument::command_budget`]), and its `Text` commands so far.
+    budget: CommandBudget,
+    texts: usize,
     /// The column rules the display list may still draw: the document's live nodes and [`RULES_PAST_NODES`], for the
     /// whole list. A container's columns are as many as its content fills, and since step 2a an empty block cut into
     /// 65 535 columns fills them alone: without this, 5 000 containers of one such block would draw 3e8 rules. Within it
@@ -318,7 +340,15 @@ impl<S: PaintSink> Counting<'_, S> {
             PaintCommand::PopClip { .. } => self.clips -= 1,
             _ => {}
         }
+        // Refused already: nothing more is counted or given (the clips above are still followed, which the walk's
+        // end closes), so the count of a refused list is its budget and one.
+        if self.counts.over_budget {
+            return;
+        }
         self.counts.commands += 1;
+        if matches!(command, PaintCommand::Text { .. }) {
+            self.texts += 1;
+        }
         let shift = self.shift;
         let command = if shift == Map::IDENTITY {
             command
@@ -401,11 +431,24 @@ impl<S: PaintSink> Counting<'_, S> {
                 },
             }
         };
+        // Past the budget the list is refused (`PaintCounts::over_budget`): the sink is given nothing more, and the
+        // painter's walks stop (`Painter::stopped`). Text lines are held to the text, the rest to the nodes: text that
+        // draws nothing (under `display: none`) buys no fills, clips or borders (the audit of the budget, finding 1).
+        if self.counts.over_budget
+            || self.texts > self.budget.text
+            || self.counts.commands - self.texts > self.budget.others
+        {
+            self.counts.over_budget = true;
+            return;
+        }
         self.sink.command(command);
     }
 
     fn glyph(&mut self, glyph: PaintGlyph) {
         self.counts.glyphs += 1;
+        if self.counts.over_budget {
+            return;
+        }
         self.sink.glyph(PaintGlyph {
             x: self.shift.x(glyph.x),
             ..glyph
@@ -513,6 +556,8 @@ impl UiDocument {
                 counts: PaintCounts::default(),
                 clips: 0,
                 shift: Map::IDENTITY,
+                budget: self.command_budget(),
+                texts: 0,
                 rules: self.live_count.saturating_add(RULES_PAST_NODES),
                 fragments: self
                     .live_count
@@ -549,10 +594,35 @@ impl UiDocument {
         painter.out.counts
     }
 
-    /// The whole display list in vectors: [`Self::paint`] into a [`DisplayList`].
+    /// The commands a display list of this document may hold: [`COMMANDS_PER_NODE`] for each live node, one for each
+    /// byte of its text leaves (a leaf draws a `Text` command a line, and a line holds a byte of it at least), and
+    /// [`COMMANDS_PAST_NODES`]. The corpus draws at most 2.4 commands a node (175 pages, median 0.6; the largest,
+    /// 27 676 nodes, 13 606 commands). What nests clips can ask for many times more: each stacking context out of
+    /// its ancestors' clips closes and opens them around itself (a fixed box between clipped ones, 120 clips deep:
+    /// 240 commands for one box). Past the budget the list is refused whole (`PaintCounts::over_budget`), never cut
+    /// short: rule 6b, as the budgets of rules and fragments, which are counted in it.
+    ///
+    /// `Text` commands are held to the text of the live leaves; every other command to the nodes (the audit of the
+    /// budget: one counter let 1 MB of text under `display: none` buy 400 000 clips and fills; a removed node's text
+    /// stayed counted).
+    pub fn command_budget(&self) -> CommandBudget {
+        let text = (0..self.slots.len())
+            .filter(|&slot| self.slots[slot].node.is_some())
+            .map(|slot| self.texts[slot].len())
+            .fold(0, usize::saturating_add);
+        CommandBudget {
+            others: self.live_count.saturating_mul(COMMANDS_PER_NODE).saturating_add(COMMANDS_PAST_NODES),
+            text,
+        }
+    }
+
+    /// The whole display list in vectors: [`Self::paint`] into a [`DisplayList`]; empty when it is refused
+    /// (`PaintCounts::over_budget`: [`Self::paint`] says so).
     pub fn display_list(&self) -> DisplayList {
         let mut list = DisplayList::default();
-        self.paint(&mut list);
+        if self.paint(&mut list).over_budget {
+            list = DisplayList::default();
+        }
         list
     }
 
@@ -717,12 +787,12 @@ impl UiDocument {
             .node
             .and_then(|node| node.layout)
             .and_then(|identity| self.engine.box_fragments(identity.era, identity.children))
-            .filter(|fragments| fragments.count as usize <= out.fragments);
+            .filter(|runs| runs.iter().fold(0usize, |all, run| all.saturating_add(run.count as usize)) <= out.fragments);
         if let Some(fragments) = fragments {
             let fills = visible(style.rgba);
             let borders = bordered && visible(style.border_rgba);
             if fills || borders {
-                self.paint_fragments(slot, &fragments, border_box, radii, (fills, borders), out);
+                self.paint_fragments(slot, fragments, border_box, radii, (fills, borders), out);
             }
         } else if visible(style.rgba) && !border_box.is_empty() {
             out.command(PaintCommand::Fill {
@@ -816,14 +886,14 @@ impl UiDocument {
     }
 
     /// The background and border of a box the columns placed over several columns (multicol step 2c), drawn in each
-    /// of its `fragments` from its border box `border_box` (the union of them), as Blink paints a fragmented box
-    /// with `box-decoration-break: slice` (`paint/box_fragment_painter.cc`, `NGPhysicalBoxFragment::SidesToInclude`
+    /// of its `fragments` (a run for each row of columns) from its border box `border_box` (the union of them), as
+    /// Blink paints a fragmented box with `box-decoration-break: slice` (`paint/box_fragment_painter.cc`, `NGPhysicalBoxFragment::SidesToInclude`
     /// @158.0.8127.100, BSD): its block-start border and corners in its first fragment only, its block-end ones in its
     /// last. Within the list's budget (`Counting::fragments`): past it, `paint_node` draws the box once, over the union.
     fn paint_fragments<S: PaintSink>(
         &self,
         slot: u32,
-        fragments: &crate::flex::pass::multicol::BoxFragments,
+        fragments: &[crate::flex::pass::multicol::FragmentRun],
         border_box: PaintRect,
         radii: Corners,
         (fills, borders): (bool, bool),
@@ -831,12 +901,35 @@ impl UiDocument {
     ) {
         let style = &self.styles[slot as usize];
         let node = self.id_of(slot);
-        out.fragments = out.fragments.saturating_sub(fragments.count as usize);
-        for index in 0..fragments.count {
-            let ([x, y, width, height], first, last) = fragments.fragment(index);
+        let last_run = fragments.len().saturating_sub(1);
+        for (at, run) in fragments.iter().enumerate() {
+            out.fragments = out.fragments.saturating_sub(run.count as usize);
+            for index in 0..run.count {
+                let [x, y, width, height] = run.fragment(index);
+                let first = at == 0 && index == 0;
+                let last = at == last_run && index + 1 == run.count;
+                self.paint_fragment(node, style, [x, y, width, height], (first, last), border_box, radii, (fills, borders), out);
+            }
+        }
+    }
+
+    /// One fragment of `paint_fragments`: its border box from the box's, whether it is the box's first and last.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_fragment<S: PaintSink>(
+        &self,
+        node: NodeId,
+        style: &Style,
+        [x, y, width, height]: [f64; 4],
+        (first, last): (bool, bool),
+        border_box: PaintRect,
+        radii: Corners,
+        (fills, borders): (bool, bool),
+        out: &mut Counting<'_, S>,
+    ) {
+        {
             let rect = PaintRect { x: border_box.x + x, y: border_box.y + y, width, height };
             if rect.is_empty() {
-                continue;
+                return;
             }
             let radii = Corners {
                 top_left: if first { radii.top_left } else { 0.0 },
@@ -1965,7 +2058,16 @@ impl<S: PaintSink> Painter<'_, '_, S> {
 
     /// A stacking context at `depth`: its own box, then its layers. A fixed box is drawn where it is laid out, out of
     /// every clip but the root's: the others open on the path are closed around it, and opened again after.
+    /// The list is past its budget: refused whatever follows, so the walks stop (the audit of the budget, finding 3:
+    /// a refused list took 525 ms to count to its end).
+    fn stopped(&self) -> bool {
+        self.out.counts.over_budget
+    }
+
     fn context(&mut self, slot: u32, depth: usize, parent: Option<usize>) {
+        if self.stopped() {
+            return;
+        }
         let fixed = parent.is_some()
             && self.document.styles[slot as usize].layout.position == Position::Fixed;
         let parent_depth = parent.unwrap_or(0);
@@ -2079,6 +2181,9 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         let mut child = self.first_child(slot);
         let mut steps = self.document.live_count;
         while let Some(current) = child {
+            if self.stopped() {
+                return;
+            }
             if self.document.layer(current) == Layer::Flow && self.transparent(current) {
                 self.frames[depth + 1] = self.through(current, depth);
                 if depth + 2 < DEPTH {
@@ -2114,6 +2219,9 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         let mut child = self.first_child(slot);
         let mut steps = self.document.live_count;
         while let Some(current) = child {
+            if self.stopped() {
+                return;
+            }
             match self.document.layer(current) {
                 Layer::Context(0) => {
                     self.flush_unless_fixed(current);
@@ -2154,9 +2262,9 @@ impl<S: PaintSink> Painter<'_, '_, S> {
 
     /// The contexts of one sign inside `slot`'s stacking context, layer by layer from the lowest (steps 2 and 5), in
     /// tree order within a layer. They are gathered in one walk and sorted, then each is painted inside the boxes
-    /// between `slot` and it, entered without being painted and shared with the context before it in its layer: the
-    /// commands are those of a walk of the whole context for each layer (`layers_by_walks`, which a list that cannot
-    /// grow falls back to), which cost the contexts times the layers (the audit of document ABI 45, H1: 10 000
+    /// between `slot` and it, entered without being painted and shared with the context before it: the commands are
+    /// those of a walk of the whole context for each layer (`layers_by_walks`, which a list that cannot grow falls
+    /// back to) less each clip popped and pushed again at once between two layers, which cost the contexts times the layers (the audit of document ABI 45, H1: 10 000
     /// positioned boxes of different z-indices took 3.5 s a paint, 40 000 took 54 s).
     fn layers_of(&mut self, slot: u32, depth: usize, sign: Sign) {
         let base = self.gathered.len();
@@ -2173,9 +2281,11 @@ impl<S: PaintSink> Painter<'_, '_, S> {
         self.gathered[base..].sort_unstable();
         // The boxes entered on the way to the last context painted: `chain[depth..depth + open]`.
         let mut open = 0;
-        let mut layer = None;
         for index in base..self.gathered.len() {
-            let (z, _, context) = self.gathered[index];
+            if self.stopped() {
+                break;
+            }
+            let (_, _, context) = self.gathered[index];
             // The boxes between `slot` and the context, the nearest to `slot` first: found from the context up.
             let mut between = 0;
             let mut at = self.document.slots[context as usize].node.and_then(|node| node.parent);
@@ -2191,12 +2301,15 @@ impl<S: PaintSink> Painter<'_, '_, S> {
             if at != Some(slot) || depth + between + 2 >= DEPTH {
                 continue;
             }
-            // How many of the open boxes this context is in too: none of another layer's (each layer's walk left them).
+            // How many of the open boxes this context is in too, whatever the layer of the context before it: a walk
+            // for each layer leaves them and enters them again with nothing painted between, clips popped and pushed
+            // back for each context (120 clipping ancestors over 10 000 contexts of as many z-indices: 2 400 000
+            // commands for 10 000 boxes; the audit of the layers, H1's display list).
             let mut shared = 0;
             let mut ancestor = self.document.slots[context as usize].node.and_then(|node| node.parent);
             for level in (0..between).rev() {
                 let Some(current) = ancestor else { break };
-                if level < open && layer == Some(z) && self.chain[depth + level].0 == current {
+                if level < open && self.chain[depth + level].0 == current {
                     shared = level + 1;
                     break;
                 }
@@ -2206,7 +2319,6 @@ impl<S: PaintSink> Painter<'_, '_, S> {
                 self.leave(self.chain[depth + shared].1);
                 open = shared;
             }
-            layer = Some(z);
             // Enter the others from the nearest to `slot`: their slots first, from the context up.
             let mut ancestor = self.document.slots[context as usize].node.and_then(|node| node.parent);
             for level in (shared..between).rev() {
@@ -2268,7 +2380,9 @@ impl<S: PaintSink> Painter<'_, '_, S> {
     /// `layers_of` by a walk of the context for each layer: what it falls back to.
     fn layers_by_walks(&mut self, slot: u32, depth: usize, sign: Sign) {
         let mut above = None;
-        while let Some(z) = self.next_layer(slot, depth, sign, above) {
+        while !self.stopped()
+            && let Some(z) = self.next_layer(slot, depth, sign, above)
+        {
             self.layer(slot, depth, z);
             above = Some(z);
         }
@@ -2342,6 +2456,9 @@ impl<S: PaintSink> Painter<'_, '_, S> {
     /// them, in tree order (Chromium's `kDescendantOutlinesOnly` phase); an atomic one gave its own and its boxes'
     /// when it was painted. Their ancestors' clips are pushed only when an outline is there to draw.
     fn outlines(&mut self, slot: u32, depth: usize) {
+        if self.stopped() {
+            return;
+        }
         if !self.outlines {
             return;
         }

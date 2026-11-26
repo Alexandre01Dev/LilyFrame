@@ -177,55 +177,18 @@ pub fn is_local_path(a: &str) -> bool {
 /// refuses it (N4 of the video audit's counter-check: `canonicalize` followed a site's link to `\\host\…` and
 /// touched it). A local link's target is walked in its turn the same way before the system is let through it (N4-bis of
 /// the short check: a link to a local link to a share was followed, 21 s against an address that does not answer),
-/// `MAX_LINKS` links at most, as the system's own limit.
+/// 40 links at most, as the system's own limit. The walk is the one every gate of a site's files takes
+/// (`lilyframe_compiler::site::no_link_off_the_drive`, where it went with within-root-unc: one walk, and its
+/// corrections, for all of them: a target from the root on the link's own drive, a volume by its name a local disk, the
+/// kernel's paths and a network drive refused).
 fn no_link_off_the_drive(path: &Path) -> Result<(), &'static str> {
-    let mut links = 0;
-    walk_links(path, &mut links)
+    lilyframe_compiler::site::no_link_off_the_drive(path)
 }
 
-/// The most links a path may go through (Windows' and Linux's own limit).
-const MAX_LINKS: usize = 40;
-
-fn walk_links(path: &Path, links: &mut usize) -> Result<(), &'static str> {
-    let mut here = PathBuf::new();
-    for (i, part) in path.components().enumerate() {
-        here.push(part);
-        if i == 0 || matches!(part, std::path::Component::RootDir) {
-            continue;
-        }
-        let Ok(meta) = std::fs::symlink_metadata(&here) else { return Ok(()) };
-        if !meta.file_type().is_symlink() {
-            continue;
-        }
-        *links += 1;
-        if *links > MAX_LINKS {
-            return Err("too many links");
-        }
-        let target = std::fs::read_link(&here).map_err(|_| "a link that cannot be read")?;
-        if leaves_the_drive(&target) {
-            return Err("a link to a share or a device");
-        }
-        // Its target read in its turn (a local link may lead to another, to a share), then the system let through it.
-        let text = target.to_string_lossy();
-        let target = match text.strip_prefix(r"\??\") {
-            Some(rest) => PathBuf::from(format!(r"\\?\{rest}")),
-            None => target.clone(),
-        };
-        let next = if target.has_root() || target.is_absolute() { target } else { here.parent().map_or(target.clone(), |p| p.join(&target)) };
-        walk_links(&next, links)?;
-    }
-    Ok(())
-}
-
-/// Whether a link's target is off the drive's files: a share (`\\host\…`, `//host/…`, `\\?\UNC\…`), a device
-/// or a volume by its name (`\\.\…`, `\\?\Volume{…}`). A drive's path, with or without `\\?\`, and a relative one are on it.
+/// Whether a link's target is off the machine's own disks (`lilyframe_compiler::site::leaves_the_drive`).
+#[cfg(test)]
 pub(crate) fn leaves_the_drive(target: &Path) -> bool {
-    let s = target.to_string_lossy().replace('/', "\\");
-    let rest = s.strip_prefix(r"\\?\").or_else(|| s.strip_prefix(r"\??\"));
-    match rest {
-        Some(r) => !(r.len() >= 2 && r.as_bytes()[0].is_ascii_alphabetic() && r.as_bytes()[1] == b':'),
-        None => s.starts_with(r"\\"),
-    }
+    lilyframe_compiler::site::leaves_the_drive(target)
 }
 
 /// A path the system resolved to a share (`\\?\UNC\…`, a mapped network drive's).
@@ -796,10 +759,11 @@ mod gate_tests {
     /// drive's path is not.
     #[test]
     fn a_link_to_a_share_is_never_followed() {
-        for off in [r"\\host\share", "//host/share", r"\\?\UNC\host\share", r"\??\UNC\host\share", r"\\.\C:", r"\\?\Volume{1}\x"] {
+        for off in [r"\\host\share", "//host/share", r"\\?\UNC\host\share", r"\??\UNC\host\share", r"\\.\C:", r"\Device\Mup\host\share"] {
             assert!(leaves_the_drive(Path::new(off)), "{off}");
         }
-        for on in [r"C:\x", r"\\?\C:\x", r"\??\D:\x", "x", r"..\x"] {
+        // (A volume by its name is a local disk: within-root-unc's check, N2.)
+        for on in [r"C:\x", r"\\?\C:\x", r"\??\D:\x", "x", r"..\x", r"\\?\Volume{1}\x"] {
             assert!(!leaves_the_drive(Path::new(on)), "{on}");
         }
         // A site's link to a share, when this machine lets a test make one: refused by the gate (its target read, not

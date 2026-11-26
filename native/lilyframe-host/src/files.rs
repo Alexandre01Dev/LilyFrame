@@ -61,7 +61,9 @@ pub fn inside_site_granted(root: &str, path: &str, granted: &[PathBuf]) -> Optio
         return None;
     }
     let full = lilyframe_compiler::site::full_path(path);
-    let root = lilyframe_compiler::site::full_path(root);
+    // (A root that is no site's folder holds nothing: `.`, empty or `\\` was the drive's root to what follows. The
+    // host-live check's N1: `within_site`, `site_page` and `page_of_site` come through here.)
+    let root = site_root(root)?;
     let below = full.trim_end_matches('\\').len() > root.trim_end_matches('\\').len();
     if !below || !lilyframe_compiler::site::lexically_within(&root, &full) {
         return None;
@@ -69,6 +71,80 @@ pub fn inside_site_granted(root: &str, path: &str, granted: &[PathBuf]) -> Optio
     let resolved_inside = lilyframe_compiler::site::within_root(&root, &full)
         || (!granted.is_empty() && lilyframe_compiler::site::confine(granted, &full, true).is_ok_and(|p| !protected(&p)));
     resolved_inside.then_some(full)
+}
+
+/// Whether a font file a bundle names (`C:\Windows\Fonts\cambria.ttc#0`; elsewhere `/System/Library/Fonts/x.ttc#0`) may
+/// be read on this machine: an absolute path on a local disk, closed by default. On Windows only a drive letter, a
+/// colon and a separator, then no other colon (an alternate stream), on a drive the system says is a fixed, removable,
+/// optical or RAM disk (a network drive mapped to a letter is a share: `GetDriveTypeW`, which reads the local table of
+/// drives and contacts no server). Elsewhere one `/` first, not two. Refused: a share (`\\server\share`, `//server`),
+/// the NT and device prefixes in every spelling (`\??\`, `\\?\`, `\\.\`, `\??\UNC\`, with `/` or `\`), a relative or
+/// drive-relative path (`fonts\x.ttf`, `C:x.ttf`), a NUL, a `..` part, an empty name. The audit of cambria-collection's
+/// B4: the filter refused only what began with `//`, and `\??\C:\Windows\win.ini` was read by `std::fs::read`; a
+/// `\??\UNC\server\share\x.ttf` from a bundle reached the network, as N1 of the video's counter-check meant to prevent.
+pub fn local_font_file(name: &str) -> bool {
+    // (Its face's index, "#0", is no part of the file.)
+    let path = name.rsplit_once('#').filter(|(_, i)| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit())).map_or(name, |(p, _)| p);
+    if path.is_empty() || path.contains('\0') || path.split(['\\', '/']).any(|part| part == "..") {
+        return false;
+    }
+    let b = path.as_bytes();
+    let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/') && !path[2..].contains(':');
+    if cfg!(windows) {
+        drive && local_drive(b[0])
+    } else {
+        b[0] == b'/' && b.get(1) != Some(&b'/') && !path.contains('\\')
+    }
+}
+
+/// Whether a drive letter is a local disk (fixed, removable, optical, RAM), as the system's table of drives says.
+#[cfg(windows)]
+fn local_drive(letter: u8) -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetDriveTypeW(root: *const u16) -> u32;
+    }
+    let root = [u16::from(letter.to_ascii_uppercase()), u16::from(b':'), u16::from(b'\\'), 0];
+    // SAFETY: a NUL-terminated root name, read for the call only.
+    // (2 removable, 3 fixed, 5 optical, 6 RAM; 0 unknown, 1 no such root, 4 remote: refused.)
+    matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3 | 5 | 6)
+}
+
+#[cfg(not(windows))]
+fn local_drive(_: u8) -> bool {
+    false
+}
+
+/// A name a page or a bundle gave, as said on the host's stderr: its control characters (a line break that would forge
+/// a line, a terminal's escape sequence) escaped, and no longer than 300 characters. The audit of cambria-collection's
+/// B2: a face named `a.ttc#1`, a line break, `ESC[2J` and a forged line came out as they were.
+pub fn printable(name: &str) -> String {
+    let mut out: String = name.chars().take(300).flat_map(|c| if c.is_control() { c.escape_debug().collect::<Vec<_>>() } else { vec![c] }).collect();
+    if name.chars().nth(300).is_some() {
+        out.push('…');
+    }
+    out
+}
+
+/// A site's folder as the root its files are confined to, whole (`full_path`): an absolute folder below a drive
+/// (`C:\\site`; elsewhere, below `/`). None for anything else: a relative folder (`.`, which `full_path` makes the
+/// drive's root: a bundle opened by its file name alone had the whole drive as its site, the host-live audit's R1), a
+/// folder without its drive (`\\site`), a drive alone or its root (`C:`, `C:\\`), a share or a device path.
+pub fn site_root(root: &str) -> Option<String> {
+    lilyframe_compiler::site::site_root(root)
+}
+
+/// Whether `page`, as a host names a site's page to open (`index.html`, `docs/a.html?x#y`), is a file of the site in
+/// `folder`: relative, without `..`, without a colon in a name (a drive, an alternate data stream), and inside the
+/// folder once links and junctions are resolved (`inside_site`). What `lfh_view_open_site` opens (the host-live audit's
+/// M1: `../x.html`, an absolute page, a stream or a junction of the site leading out of it opened what they named).
+pub fn page_of_site(folder: &str, page: &str) -> bool {
+    let path = page.split(['?', '#']).next().unwrap_or("");
+    if path.is_empty() || path.starts_with(['/', '\\']) || path.split(['/', '\\']).any(|p| p == ".." || p.contains(':')) {
+        return false;
+    }
+    let full = format!("{}/{}", folder.trim_end_matches(['/', '\\']), path);
+    inside_site(folder, &full).is_some()
 }
 
 /// The site's file a page's address names (`file:///C:/site/x.json`, or a path), as `inside_site`: None for any
@@ -473,31 +549,42 @@ mod tests {
     /// starts like it, on another drive or a share.
     #[test]
     fn a_pages_addresses_stay_in_its_site() {
-        let root = r"C:\Users\me\site";
-        let inside = |a: &str| within_site(root, a);
-        assert_eq!(inside("file:///C:/Users/me/site/out/nls.json").as_deref(), Some(r"C:\Users\me\site\out\nls.json"));
-        assert_eq!(inside("file:///c:/users/ME/site/a.js?x#y").as_deref(), Some(r"C:\users\ME\site\a.js"));
-        assert_eq!(inside("file:///C:/Users/me/site/out/../a.js").as_deref(), Some(r"C:\Users\me\site\a.js"));
+        // A site's folder is one that is there (a root the system does not resolve holds nothing: within-root-unc, R5).
+        let base = std::env::temp_dir().join(format!("lf-files-site-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("site").join("out")).unwrap();
+        let root = lilyframe_compiler::site::full_path(&base.join("site").to_string_lossy());
+        let url = format!("file:///{}", root.replace('\\', "/"));
+        let inside = |a: &str| within_site(&root, a);
+        assert_eq!(inside(&format!("{url}/out/nls.json")), Some(format!(r"{root}\out\nls.json")));
+        // Its drive in the other case, its folder's too; a query and a fragment cut.
+        let swapped = format!("file:///{}{}", root[..1].to_ascii_lowercase(), root[1..].replace('\\', "/").to_ascii_uppercase());
+        assert!(inside(&format!("{swapped}/a.js?x#y")).is_some_and(|p| p.to_ascii_lowercase() == format!(r"{root}\a.js").to_ascii_lowercase()));
+        assert_eq!(inside(&format!("{url}/out/../a.js")), Some(format!(r"{root}\a.js")));
+        let other_drive = if root.starts_with('C') { "D" } else { "C" };
         for outside in [
-            "file:///C:/Users/me/site/../secret.txt",
-            "file:///C:/Users/me/site/out/../../secret.txt",
-            "file:///C:/Users/me/site/%2e%2e/secret.txt",
-            "file:///C:/Users/me/site/..%5Csecret.txt",
-            "file:///C:/Users/me/site-other/a.js",
-            "file:///C:/Users/me/sitex",
-            "file:///C:/Users/me/site",
-            "file:///D:/Users/me/site/a.js",
-            "file:///C:/Windows/System32/drivers/etc/hosts",
-            "file://server/share/site/a.js",
-            "file:////server/share/a.js",
-            "https://example.com/a.js",
-            r"\\?\C:\Users\me\site\a.js",
-            r"\\server\share\a.js",
-            "a.js",
-            "",
+            format!("{url}/../secret.txt"),
+            format!("{url}/out/../../secret.txt"),
+            format!("{url}/%2e%2e/secret.txt"),
+            format!("{url}/..%5Csecret.txt"),
+            format!("{url}-other/a.js"),
+            format!("{url}x"),
+            url.clone(),
+            format!("file:///{other_drive}{}/a.js", &url[9..]),
+            "file:///C:/Windows/System32/drivers/etc/hosts".to_string(),
+            "file://server/share/site/a.js".to_string(),
+            "file:////server/share/a.js".to_string(),
+            "https://example.com/a.js".to_string(),
+            format!(r"\\?\{root}\a.js"),
+            r"\\server\share\a.js".to_string(),
+            "a.js".to_string(),
+            String::new(),
         ] {
-            assert_eq!(inside(outside), None, "{outside}");
+            assert_eq!(inside(&outside), None, "{outside}");
         }
+        // A site that is not there holds nothing.
+        assert_eq!(within_site(r"C:\Users\no-such-user\site", "file:///C:/Users/no-such-user/site/a.js"), None);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -652,5 +739,74 @@ mod protected_tests {
         assert_eq!(refused.unwrap(), "{\"e\":\"EACCES\"}", "the user's decisions, LILYFRAME_CACHE elsewhere");
         assert_eq!(fs::read(decisions.join("approvals.txt")).unwrap(), b"");
         let _ = fs::remove_dir_all(&home);
+    }
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::*;
+
+    /// The host-live audit's M1: the page a host opens (`lfh_view_open_site`) or a page's navigation names
+    /// (`page_in_site`) is a file of the site's folder, whatever its name says: never by its parents, an absolute path, a
+    /// drive, a stream, or a junction of the site leading out of it.
+    #[test]
+    fn a_sites_page_is_in_its_folder() {
+        let base = std::env::temp_dir().join(format!("lf-page-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let site = base.join("site");
+        fs::create_dir_all(site.join("docs")).unwrap();
+        fs::create_dir_all(base.join("outside")).unwrap();
+        fs::write(site.join("index.html"), b"<p>in").unwrap();
+        fs::write(site.join("docs").join("a.html"), b"<p>in").unwrap();
+        fs::write(base.join("outside").join("secret.html"), b"<title>OUTSIDE-PAGE-RAN</title>").unwrap();
+        let s = |p: &Path| p.to_string_lossy().into_owned();
+        let root = s(&site);
+        for page in ["index.html", "docs/a.html", "docs\\a.html", "docs/a.html?x=../../y#z", "missing.html"] {
+            assert!(page_of_site(&root, page), "{page}");
+        }
+        let absolute = s(&base.join("outside").join("secret.html"));
+        for page in [
+            // A parent named at all, even one that stays inside: refused as written, before any path is made of it.
+            "docs/../index.html",
+            "../outside/secret.html",
+            "docs/../../outside/secret.html",
+            "docs\\..\\..\\outside\\secret.html",
+            absolute.as_str(),
+            "/outside/secret.html",
+            "\\outside\\secret.html",
+            "C:secret.html",
+            "index.html:stream",
+            "index.html::$DATA",
+            "",
+            "?x",
+            "#y",
+        ] {
+            assert!(!page_of_site(&root, page), "{page}");
+        }
+        // A navigation inside: its page, its query kept; outside by its parents: none.
+        let url = |p: &Path| format!("file:///{}", s(p).replace('\\', "/"));
+        let inside = format!("{}?q=1", url(&site.join("docs").join("a.html")));
+        assert_eq!(crate::session::page_in_site(&inside, &root).as_deref(), Some("docs/a.html?q=1"));
+        assert_eq!(crate::session::page_in_site(&url(&base.join("outside").join("secret.html")), &root), None);
+        // A junction of the site leading out of it (made without privileges): neither opened nor navigated to.
+        #[cfg(windows)]
+        {
+            let junction = site.join("link");
+            let made = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J", &s(&junction), &s(&base.join("outside"))])
+                .output()
+                .is_ok_and(|o| o.status.success());
+            if made {
+                assert!(fs::read(junction.join("secret.html")).is_ok(), "the junction leads out");
+                assert!(!page_of_site(&root, "link/secret.html"));
+                assert_eq!(crate::session::page_in_site(&url(&junction.join("secret.html")), &root), None);
+                // The junction itself removed, not what it names.
+                fs::remove_dir(&junction).unwrap();
+                assert!(base.join("outside").join("secret.html").exists());
+            } else {
+                eprintln!("(no junction made: that case not run)");
+            }
+        }
+        let _ = fs::remove_dir_all(&base);
     }
 }

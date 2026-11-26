@@ -379,6 +379,15 @@ impl Context<'_> {
             let cell = [g.x as f32, (g.y - ascent) as f32, (g.x + g.advance) as f32, (g.y + descent) as f32];
             bbox = Some(bbox.map_or(cell, |b| [b[0].min(cell[0]), b[1].min(cell[1]), b[2].max(cell[2]), b[3].max(cell[3])]));
         }
+        // In an instance, the text's box on the canvas and an element a glyph taken from the budget before a glyph is drawn
+        // (the audit of 2026-11-26, E-1-ter: a text fanned out by uses took 27.7 s): past it nothing is drawn.
+        if let Some(b) = bbox {
+            let corners = [v2(b[0], b[1]), v2(b[2], b[1]), v2(b[2], b[3]), v2(b[0], b[3])];
+            let cells = [corners.iter().map(|&c| local.apply(c)).collect::<Vec<V2>>()];
+            if !self.paint_charge(&cells, canvas.width, canvas.height()) || !self.spend(placed.len().saturating_mul(crate::PIXELS_PER_INSTANCED)) {
+                return;
+            }
+        }
         // Each element's glyphs, filled then stroked.
         let scale = ((local.m11 * local.m22 - local.m12 * local.m21).abs() as f64).sqrt();
         let mut at = 0;
@@ -402,6 +411,9 @@ impl Context<'_> {
                             glyph_contours(g, local, &mut outlined);
                         }
                     }
+                    if !self.paint_charge(&outlined, canvas.width, canvas.height()) {
+                        return;
+                    }
                     canvas.paint(&outlined, false, &fill, p.fill_opacity * p.opacity, clip);
                 }
                 if p.stroke_width > 0.0
@@ -420,6 +432,9 @@ impl Context<'_> {
                         pixel: 1.0,
                     };
                     let outline = crate::stroke::outline(&shape, &style);
+                    if !self.paint_charge(&outline, canvas.width, canvas.height()) {
+                        return;
+                    }
                     canvas.paint(&outline, false, &stroke, p.stroke_opacity * p.opacity, clip);
                 }
             }

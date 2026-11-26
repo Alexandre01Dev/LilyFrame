@@ -755,6 +755,7 @@ impl Compilation {
         let display = self.tree[node].style.display;
         let computed = (tag == "mo").then(|| Arc::new(c.clone()));
         self.math_built.insert(element, MathBuilt { node, font_size: c.font_size, font: font.clone(), display, math: None, computed });
+        self.math_forget(element);
         let k = font.as_ref().map_or(0.0, |f| c.font_size / f.units_per_em as f64);
         let p = |constant: M| -> f32 { font.as_ref().map_or(0.0, |f| (f.get(constant) as f64 * k) as f32) };
         // A token: its text, white space collapsed and trimmed, a single letter of an mi in its italic form.
@@ -1409,11 +1410,45 @@ impl Compilation {
         self.core_operator_at(element, 0)
     }
 
-    /// `core_operator` `depth` below where it was asked: none deeper than `build` goes (a tree scripts made).
+    /// `core_operator` `depth` below where it was asked: none deeper than `build` goes (a tree scripts made). Each
+    /// element's is kept (`math_core`): a row asked it of its children, then its parent of it, each walking again all that
+    /// is below them, and `space_like` likewise: cubic for a chain of rows over many siblings (the audit's counter-check of
+    /// 2026-11-25, N5: 2,000 nested mrow compiled in 9.7 s). Asked once the element's subtree is built, it holds until an
+    /// element of it is built again (`math_forget`). The depth bound is never reached under a tree the parser or a script
+    /// made (at most 514 deep: html::MAX_DEPTH, html::insert_capped), so what is kept is what any depth would find.
     fn core_operator_at(&self, element: ElementId, depth: usize) -> Option<ElementId> {
         if depth > super::build::MAX_BUILD_DEPTH {
             return None;
         }
+        if let Some(&known) = self.math_core.borrow().get(&element) {
+            return known;
+        }
+        let found = self.find_core_operator(element, depth);
+        self.math_core.borrow_mut().insert(element, found);
+        found
+    }
+
+    /// An element built (again): what was kept about it and its ancestors (`core_operator_at`), which counted it in flow
+    /// or not, forgotten. It climbs while something is kept: an ancestor's was found through each element between.
+    fn math_forget(&self, element: ElementId) {
+        let mut core = self.math_core.borrow_mut();
+        let mut space = self.math_space_like.borrow_mut();
+        if core.is_empty() && space.is_empty() {
+            return;
+        }
+        core.remove(&element);
+        space.remove(&element);
+        let mut at = self.dom[element].parent;
+        while let Some(parent) = at {
+            let kept = core.remove(&parent).is_some() | space.remove(&parent).is_some();
+            if !kept {
+                break;
+            }
+            at = self.dom[parent].parent;
+        }
+    }
+
+    fn find_core_operator(&self, element: ElementId, depth: usize) -> Option<ElementId> {
         let kids: Vec<ElementId> = self.dom[element].children.iter().copied().filter(|&ch| !self.dom[ch].is_text() && self.in_flow(ch)).collect();
         match self.dom[element].tag.as_str() {
             "mo" => Some(element),
@@ -1446,18 +1481,24 @@ impl Compilation {
         self.space_like_at(element, 0)
     }
 
-    /// `space_like` `depth` below where it was asked: nothing deeper than `build` goes is (a tree scripts made).
+    /// `space_like` `depth` below where it was asked: nothing deeper than `build` goes is (a tree scripts made). Each
+    /// element's is kept (`math_space_like`), as `core_operator_at` says.
     fn space_like_at(&self, element: ElementId, depth: usize) -> bool {
         if depth > super::build::MAX_BUILD_DEPTH {
             return false;
         }
-        match self.dom[element].tag.as_str() {
+        if let Some(&known) = self.math_space_like.borrow().get(&element) {
+            return known;
+        }
+        let found = match self.dom[element].tag.as_str() {
             "mtext" | "mspace" => true,
             "mrow" | "mstyle" | "mphantom" | "mpadded" | "maction" => {
                 self.dom[element].children.iter().filter(|&&ch| !self.dom[ch].is_text() && self.in_flow(ch)).all(|&ch| self.space_like_at(ch, depth + 1))
             }
             _ => false,
-        }
+        };
+        self.math_space_like.borrow_mut().insert(element, found);
+        found
     }
 
     /// MathML Core §3.3.1.2: in a row, each embellished operator gets its lspace before it and its rspace after it (its

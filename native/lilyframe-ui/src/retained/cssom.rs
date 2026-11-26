@@ -8,6 +8,12 @@ use crate::flex::pass::frame;
 use crate::flex::{Display, Edges, Position};
 use crate::layout::MAX_DEPTH;
 
+#[cfg(test)]
+thread_local! {
+    /// The siblings `used_edges` counted to find a record whose kept index was not its node's (none after a placement).
+    static SIBLINGS_COUNTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// [`NodeBoxes::flags`] bits.
 pub mod box_flags {
     /// The node has a box: it is laid out, neither `display: none` (nor inside one) nor `display: contents`.
@@ -168,6 +174,11 @@ impl UiDocument {
         false
     }
 
+    #[cfg(test)]
+    pub(crate) fn siblings_counted() -> usize {
+        SIBLINGS_COUNTED.with(|counted| counted.replace(0))
+    }
+
     /// Used margins and padding, physical: from the box's record when the layout's are still there (its parent's
     /// layout identity is of this era), else resolved against the box's own width.
     fn used_edges(&self, slot: u32, width: f64) -> (Edges, Edges) {
@@ -190,20 +201,38 @@ impl UiDocument {
         if identity.era != self.engine.era() {
             return resolved;
         }
-        let mut index = 0u32;
-        let mut child = boxes.first_child(parent);
-        while let Some(current) = child {
-            if current == slot {
-                break;
+        // Its record, by the index its placement kept: counting the siblings before it at each read cost the siblings
+        // squared for a read of each (the audit of scroll-geometry, H1: 40 000 siblings 7.2 s a pass, 100 000 55 s).
+        // The record names its node: an index that is another node's (none is, after a placement) is counted again.
+        let kept = self.slots[slot as usize].node.as_ref().map_or(u32::MAX, |node| node.record_index);
+        let of_slot = |index: u32| {
+            (index < identity.child_count)
+                .then(|| self.engine.child_record(identity.children, index))
+                .flatten()
+                .filter(|record| self.engine.source_of(record.node) == slot)
+        };
+        let record = match of_slot(kept) {
+            Some(record) => record,
+            None => {
+                let mut index = 0u32;
+                let mut child = boxes.first_child(parent);
+                while let Some(current) = child {
+                    #[cfg(test)]
+                    SIBLINGS_COUNTED.with(|counted| counted.set(counted.get() + 1));
+                    if current == slot {
+                        break;
+                    }
+                    index += 1;
+                    child = boxes.next_sibling(current);
+                }
+                if child.is_none() || index >= identity.child_count {
+                    return resolved;
+                }
+                let Some(record) = self.engine.child_record(identity.children, index) else {
+                    return resolved;
+                };
+                record
             }
-            index += 1;
-            child = boxes.next_sibling(current);
-        }
-        if child.is_none() || index >= identity.child_count {
-            return resolved;
-        }
-        let Some(record) = self.engine.child_record(identity.children, index) else {
-            return resolved;
         };
         let parent_mode = frame::Frame::of(&self.styles[parent as usize].layout);
         (

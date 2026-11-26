@@ -54,6 +54,7 @@ impl SlotStrings {
         &self.committed
     }
 
+
     /// Every staged string, by slot.
     pub(super) fn staged_all(&self) -> &[String] {
         &self.staged

@@ -11,6 +11,7 @@ use crate::node::{Control, Node, NodeId};
 use crate::ui::*;
 use crate::values::{collapse, collapse_in_line, is_collapsible};
 use std::collections::HashSet;
+use std::rc::Rc;
 
 /// A counter (CSS Lists 3 §4): its name, its value, and the element whose end ends its scope.
 #[derive(Clone, Debug, PartialEq)]
@@ -20,6 +21,57 @@ pub struct Counter {
     pub value: i32,
     /// What a list item steps it by (a reversed list's list-item counter: -1).
     pub step: i32,
+}
+
+/// The counters noted at a place of the page (`counters_at_place`): the first `keep` of `base`'s, some of their values
+/// changed, then `own`. A place shares with the one noted before it what did not change at their start (under nested
+/// lists, the outer lists' counters, which an item's step leaves alone): each place of 10,000 nested lists copied its 256
+/// counters, 290 MB (the audit's counter-check of 2026-11-25, N5). A full copy every `MAX_NOTE_LINKS` notes keeps one
+/// short to read. The C# CountersNoted.
+pub struct CountersNoted {
+    base: Option<Rc<CountersNoted>>,
+    keep: usize,
+    values: Box<[(usize, i32)]>,
+    own: Box<[Counter]>,
+    links: usize,
+}
+
+/// How many notes a note's counters are read through at most (`CountersNoted`).
+const MAX_NOTE_LINKS: usize = 16;
+
+impl CountersNoted {
+    /// No counters.
+    pub fn empty() -> Self {
+        CountersNoted { base: None, keep: 0, values: Box::new([]), own: Box::new([]), links: 0 }
+    }
+
+    /// The counters it notes.
+    pub fn to_vec(&self) -> Vec<Counter> {
+        let mut counters = match &self.base {
+            Some(base) => {
+                let mut counters = base.to_vec();
+                counters.truncate(self.keep);
+                counters
+            }
+            None => Vec::new(),
+        };
+        for &(at, value) in self.values.iter() {
+            counters[at].value = value;
+        }
+        counters.extend_from_slice(&self.own);
+        counters
+    }
+
+    /// `counters` noted after `last`, which noted `was`: the counters they have at the start (the same name, scope and
+    /// step) kept from it with the values that changed, unless that is no shorter than a copy.
+    pub fn after(last: &Rc<CountersNoted>, was: &[Counter], counters: &[Counter]) -> CountersNoted {
+        let keep = was.iter().zip(counters).take_while(|(a, b)| a.name == b.name && a.scope_end == b.scope_end && a.step == b.step).count();
+        let values: Vec<(usize, i32)> = (0..keep).filter(|&i| was[i].value != counters[i].value).map(|i| (i, counters[i].value)).collect();
+        if last.links >= MAX_NOTE_LINKS || keep == 0 || values.len() * 2 > keep {
+            return CountersNoted { base: None, keep: 0, values: Box::new([]), own: counters.into(), links: 0 };
+        }
+        CountersNoted { base: Some(last.clone()), keep, values: values.into(), own: counters[keep..].into(), links: last.links + 1 }
+    }
 }
 
 /// `int.TryParse(s, NumberStyles.AllowLeadingSign)`.
@@ -75,6 +127,13 @@ impl Compilation {
         if empty_table {
             p.display = "flow-root".into();
         }
+        // Its opacity, and a filter's opacity(), as an element's (build.rs): one picture faded as a whole on its node, its
+        // colours compiled at opacity 1; each of them was faded apart, its text over its background showing through.
+        let filter_opacity = p.filter.as_ref().map_or(1.0, |f| f.opacity);
+        let mut group_opacity = None;
+        if p.opacity * filter_opacity < 1.0 {
+            (group_opacity, p.opacity) = (Some(p.opacity * filter_opacity), 1.0);
+        }
         let best_effort = self.options.best_effort;
         let mut style = self.finish(&mut p, c, false, &format!("::{which}"), &mut sink, best_effort);
         if empty_table && style.width.unit == UiLengthUnit::Auto {
@@ -101,6 +160,16 @@ impl Compilation {
         node.app_region = p.app_region;
         // Its mix-blend-mode, as an element's (a duotone's tint: ::after { background: ...; mix-blend-mode: multiply }).
         node.blend = p.mix_blend;
+        // Its clip-path, as an element's: VsCompiled's active tab draws its shoulder as an ::after whose shadow
+        // clip-path: inset(0) cuts (it spread square past it).
+        node.clip_path = p.clip_path.as_deref().cloned().map(Box::new);
+        // Its group opacity and its filter, as an element's (the audit's diagnosis of VsCompiled's edges).
+        node.group_opacity = group_opacity;
+        node.filter = match p.filter.as_deref() {
+            Some(f) if f.drawn => Some(f.to_filter(p.color).unwrap_or_default()),
+            Some(f) => f.to_filter(p.color),
+            None => None,
+        };
         let node = self.tree.add_node(node);
         // Its url() images among its text, each a box of its natural size on the baseline (Chromium's anonymous image;
         // the C# host's 72060ac9).
@@ -163,9 +232,10 @@ impl Compilation {
                 return;
             }
             if self.last_counters[..] != self.counters[..] {
-                self.last_counters = std::rc::Rc::from(self.counters.clone());
+                self.last_note = Rc::new(CountersNoted::after(&self.last_note, &self.last_counters, &self.counters));
+                self.last_counters.clone_from(&self.counters);
             }
-            self.counters_at.insert((element, after), self.last_counters.clone());
+            self.counters_at.insert((element, after), self.last_note.clone());
             return;
         }
         if !self.counters_used {
@@ -180,19 +250,40 @@ impl Compilation {
         };
     }
 
-    /// Drops the counters whose scope ended before `at`.
+    /// A counter's value goes into the picture (a `counter()` in a content, a marker's number): from now on an element's
+    /// place among the others sets numbers that are seen (`counters_read`). LF_TRACE_REGION=1 says which element was the
+    /// first.
+    pub(crate) fn counter_read(&mut self, element: ElementId) {
+        if self.counters_read {
+            return;
+        }
+        self.counters_read = true;
+        if std::env::var_os("LF_TRACE_REGION").is_some() {
+            let e = &self.dom[element];
+            eprintln!(
+                "trace: a counter's value is shown from now on (first by <{}{}>{}): changes of children restyle from their top",
+                e.tag,
+                e.attr("class").map(|k| format!(" class={k:?}")).unwrap_or_default(),
+                if self.pass.is_some() { ", in a change compiled in place" } else { "" }
+            );
+        }
+    }
+
+    /// Drops the counters whose scope ended before `at` (the element their creator is in is not around it). The elements
+    /// around it are found once, not again for each counter: under nested lists each element walked up to each list's
+    /// counter, 256 lists for 512 levels (the audit's counter-check of 2026-11-25, N5: 10,000 nested lists in 9.5 s).
     pub(crate) fn prune_counters(&mut self, at: ElementId) {
+        if self.counters.is_empty() {
+            return;
+        }
         let dom = &self.dom;
-        self.counters.retain(|counter| {
-            let mut e = Some(at);
-            while let Some(x) = e {
-                if x == counter.scope_end {
-                    return true;
-                }
-                e = dom[x].parent;
-            }
-            false
-        });
+        let mut around = HashSet::new();
+        let mut e = Some(at);
+        while let Some(x) = e {
+            around.insert(x);
+            e = dom[x].parent;
+        }
+        self.counters.retain(|counter| around.contains(&counter.scope_end));
     }
 
     /// An element's (or pseudo-element's) counter-reset, then counter-increment, then counter-set.
@@ -378,7 +469,10 @@ impl Compilation {
             None if ty.len() > 1 && ty.starts_with(['"', '\'']) => Some(unquoted(&ty)),
             // A counter style's representation inside its prefix and suffix (". " for the predefined ones, a page's
             // @counter-style its own).
-            None => self.represent(number, &ty, 0).map(|counted| counted.prefix + &counted.text + &counted.suffix),
+            None => {
+                self.counter_read(element);
+                self.represent(number, &ty, 0).map(|counted| counted.prefix + &counted.text + &counted.suffix)
+            }
         };
         let Some(text) = text else {
             sink.insert(format!("list-style-type: {ty}"));
@@ -706,6 +800,7 @@ impl Compilation {
                 text.push_str(self.dom[element].attr(&name).unwrap_or(""));
             } else if (lower.starts_with("counter(") || lower.starts_with("counters(")) && lower.ends_with(')') && self.counter_function(token).is_some() {
                 text.push_str(&self.counter_function(token).unwrap());
+                self.counter_read(element);
             } else if let Some(images) = images.as_deref_mut()
                 && lower.starts_with("url(")
                 && lower.ends_with(')')
@@ -864,4 +959,43 @@ pub fn read_string(value: &str, start: usize, text: &mut String) -> usize {
         }
     }
     i + 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_note_shares_what_did_not_change_and_reads_back_what_was_noted() {
+        // The audit's counter-check of 2026-11-25, N5: each place of 10,000 nested lists noted its own copy of their 256
+        // counters. A note keeps from the one before it the counters they start with, the values that changed, then its
+        // own: read back, each is what was noted, through chains of notes and the copies between them; 1,000 places each
+        // stepping the innermost of 256 counters hold about 1/16 of the copies.
+        let counter = |i: usize, value: i32| Counter { name: format!("c{}", i % 3), scope_end: i, value, step: 1 };
+        let mut counters: Vec<Counter> = (0..256).map(|i| counter(i, i as i32)).collect();
+        let mut last = Rc::new(CountersNoted::empty());
+        let mut was: Vec<Counter> = Vec::new();
+        let mut noted: Vec<(Rc<CountersNoted>, Vec<Counter>)> = Vec::new();
+        for step in 0..1000usize {
+            match step % 50 {
+                // A counter gone and another made (a list's end, the next one's start).
+                7 => {
+                    counters.pop();
+                    counters.push(Counter { name: "list-item".into(), scope_end: 9000 + step, value: 0, step: -1 });
+                }
+                // An outer counter set (counter-set on an element under all of them).
+                23 => counters[3].value = -(step as i32),
+                _ => counters.last_mut().unwrap().value += 1,
+            }
+            last = Rc::new(CountersNoted::after(&last, &was, &counters));
+            was.clone_from(&counters);
+            noted.push((last.clone(), counters.clone()));
+        }
+        for (i, (note, counters)) in noted.iter().enumerate() {
+            assert_eq!(&note.to_vec(), counters, "place {i}");
+            assert!(note.links <= MAX_NOTE_LINKS);
+        }
+        let held: usize = noted.iter().map(|(note, _)| note.own.len() + note.values.len()).sum();
+        assert!(held < 1000 * 256 / 10, "{held} counters held for 1,000 places of 256");
+    }
 }

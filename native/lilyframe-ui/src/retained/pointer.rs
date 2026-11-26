@@ -745,6 +745,27 @@ struct Spot {
     clipped: bool,
 }
 
+/// A stacking context gathered for its layer: its `z-index`, its place among those gathered with it (from the last in
+/// tree order, the first a hit test looks at), its slot, the depth of the box it is a child of, and where the walk
+/// stands at it.
+#[derive(Clone, Copy)]
+pub(crate) struct GatheredHit {
+    z: i32,
+    order: u32,
+    slot: u32,
+    depth: u32,
+    at: Spot,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The nodes the last hit test's layer walks visited: held to a count, as the painter's (`paint::LAYER_VISITS`).
+    pub(crate) static HIT_LAYER_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Hit tests take `layers_by_walks`, the walks of a context for each of its layers: what `layers_of` is checked
+    /// against.
+    pub(crate) static HIT_LAYERS_BY_WALKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Which stacking contexts a layer walk looks for.
 #[derive(Clone, Copy)]
 enum Sign {
@@ -978,8 +999,92 @@ impl Hit<'_> {
         None
     }
 
-    /// The layers of one sign of `slot`'s stacking context, from the highest.
+    /// The layers of one sign of `slot`'s stacking context, from the highest, each from its last context in tree
+    /// order. The contexts the point can reach are gathered in one walk, with where the walk stands at each, and
+    /// sorted: what the walks of the context for each layer found (`layers_by_walks`, the fallback of a list that
+    /// cannot grow), which cost the contexts times the layers when no layer holds the point's target (the audit of
+    /// document ABI 45, H1, for hit tests: one runs at every move of the pointer).
     fn layers_of(&self, slot: u32, depth: usize, sign: Sign, spot: Spot) -> Option<u32> {
+        #[cfg(test)]
+        if HIT_LAYERS_BY_WALKS.with(|walks| walks.get()) {
+            return self.layers_by_walks(slot, depth, sign, spot);
+        }
+        // A hit test inside a hit test finds the list borrowed: the walks.
+        let Ok(base) = self.document.hit_layers.try_borrow().map(|list| list.len()) else {
+            return self.layers_by_walks(slot, depth, sign, spot);
+        };
+        if !self.gather(slot, depth, sign, spot, base) {
+            if let Ok(mut list) = self.document.hit_layers.try_borrow_mut() {
+                list.truncate(base);
+            }
+            return self.layers_by_walks(slot, depth, sign, spot);
+        }
+        let end = {
+            // The list held elsewhere (it is not, between a hit test's own borrows): the walks, as above.
+            let Ok(mut list) = self.document.hit_layers.try_borrow_mut() else {
+                return self.layers_by_walks(slot, depth, sign, spot);
+            };
+            // From the highest layer, then from the last in tree order (the order they were gathered in).
+            list[base..].sort_unstable_by_key(|entry| (std::cmp::Reverse(entry.z), entry.order));
+            list.len()
+        };
+        let mut found = None;
+        for index in base..end {
+            // Copied out: the context's own layers use the list past `end`, and take them off.
+            let Some(entry) = self.document.hit_layers.try_borrow().ok().and_then(|list| list.get(index).copied()) else {
+                return self.layers_by_walks(slot, depth, sign, spot);
+            };
+            found = self.context(entry.slot, entry.depth as usize + 1, entry.at);
+            if found.is_some() {
+                break;
+            }
+        }
+        if let Ok(mut list) = self.document.hit_layers.try_borrow_mut() {
+            list.truncate(base);
+        }
+        found
+    }
+
+    /// Adds to the document's list the contexts of `sign` inside `slot` that are its stacking context's own and that
+    /// the point can reach, from the last in tree order (numbered from `base`); false when the list cannot grow.
+    fn gather(&self, slot: u32, depth: usize, sign: Sign, spot: Spot, base: usize) -> bool {
+        let mut steps = self.document.live_count;
+        let mut child = self.last_child(slot, depth);
+        while let Some(current) = child {
+            #[cfg(test)]
+            HIT_LAYER_VISITS.with(|visits| visits.set(visits.get() + 1));
+            if let Some(at) = self.visit(current, spot) {
+                match self.document.layer(current) {
+                    Layer::Context(z) => {
+                        let holds = match sign {
+                            Sign::Negative => z < 0,
+                            Sign::Positive => z > 0,
+                        };
+                        if holds {
+                            let Ok(mut list) = self.document.hit_layers.try_borrow_mut() else { return false };
+                            if list.try_reserve(1).is_err() {
+                                return false;
+                            }
+                            let order = (list.len() - base) as u32;
+                            list.push(GatheredHit { z, order, slot: current, depth: depth as u32, at });
+                        }
+                    }
+                    _ => {
+                        if let Some(within) = self.within(current, at)
+                            && !self.gather(current, depth + 1, sign, within, base)
+                        {
+                            return false;
+                        }
+                    }
+                }
+            }
+            child = self.previous(current, &mut steps);
+        }
+        true
+    }
+
+    /// `layers_of` by walks of the context for each layer: what it falls back to.
+    fn layers_by_walks(&self, slot: u32, depth: usize, sign: Sign, spot: Spot) -> Option<u32> {
         let mut below = None;
         while let Some(z) = self.next_layer(slot, depth, sign, below, spot) {
             if let Some(found) = self.layer(slot, depth, z, spot) {
@@ -1003,6 +1108,8 @@ impl Hit<'_> {
         let mut steps = self.document.live_count;
         let mut child = self.last_child(slot, depth);
         while let Some(current) = child {
+            #[cfg(test)]
+            HIT_LAYER_VISITS.with(|visits| visits.set(visits.get() + 1));
             if let Some(at) = self.visit(current, spot) {
                 let found = match self.document.layer(current) {
                     Layer::Context(z) => {

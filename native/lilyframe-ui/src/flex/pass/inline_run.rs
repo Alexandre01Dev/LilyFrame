@@ -24,6 +24,58 @@ pub(super) enum InlineKind {
     Other,
 }
 
+/// How a frame's lines hold what is on them (CSS Writing Modes 3 §4.2, §4.3), as Chromium does:
+/// - `central`: in `vertical-rl` and `vertical-lr` the dominant baseline is the central one, half the content area
+///   on each side and the odd pixel over it (`ComputedStyle::GetFontBaseline`, `FontMetrics::IntAscentInternal`); a
+///   box without a baseline is aligned by its middle (`LogicalBoxFragment::BaselineMetrics`). `sideways-rl` and
+///   `sideways-lr` keep the alphabetic baseline (so does `text-orientation: sideways`, which the style does not
+///   say).
+/// - `flipped`: in `vertical-lr` the line-over side is the block end (`IsFlippedLinesWritingMode`). The lines are
+///   broken and aligned over side first, as in every other mode, then each is turned over (`flip_lines`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct LineMode {
+    central: bool,
+    flipped: bool,
+}
+
+impl LineMode {
+    pub(super) fn of(frame: frame::Frame) -> LineMode {
+        use crate::flex::WritingMode;
+        LineMode {
+            central: matches!(frame.mode, WritingMode::VerticalRl | WritingMode::VerticalLr),
+            flipped: frame.mode == WritingMode::VerticalLr,
+        }
+    }
+
+    /// A font's content area (over its alphabetic baseline, under it) about the lines' baseline.
+    pub(super) fn area(self, (ascent, descent): (f64, f64)) -> (f64, f64) {
+        if !self.central {
+            return (ascent, descent);
+        }
+        let height = ascent + descent;
+        let under = (height / 2.0).floor();
+        if under.is_finite() { (height - under, under) } else { (ascent, descent) }
+    }
+
+    /// A font's line box about the lines' baseline; `area` is its content area about the alphabetic one.
+    fn metrics(self, metrics: LineMetrics, area: (f64, f64)) -> LineMetrics {
+        LineMetrics {
+            baseline: metrics.baseline + self.area(area).0 - area.0,
+            ..metrics
+        }
+    }
+
+    /// Where a box `size` tall with no baseline of its own has it, from its over edge: its under edge, or its middle
+    /// (Chromium's `SynthesizeMetrics`: `size - size / 2` over, in its layout unit of 1/64 px).
+    pub(super) fn synthesized(self, size: f64) -> f64 {
+        if !self.central {
+            return size;
+        }
+        let under = (size * 32.0).trunc() / 64.0;
+        if under.is_finite() { size - under } else { size }
+    }
+}
+
 /// A node of a run, in tree order.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct InlineEntry {
@@ -67,6 +119,12 @@ pub(super) struct InlineExtent {
     line_end: f64,
     /// The first line it is on (an inline box's: where it opens).
     first_line: u32,
+    /// An inline box's first and last lines where it holds something that takes room (a word, an atomic inline, an
+    /// edge with a margin, a border or padding), and where its start and end edges are (NaN before them).
+    solid_first: u32,
+    solid_last: u32,
+    open: f64,
+    close: f64,
 }
 
 impl InlineExtent {
@@ -80,7 +138,41 @@ impl InlineExtent {
         line: NONE,
         line_end: 0.0,
         first_line: NONE,
+        solid_first: NONE,
+        solid_last: NONE,
+        open: f64::NAN,
+        close: f64::NAN,
     };
+
+    /// An inline box's pieces that are not empty: the first one's baseline, the lowest and highest baselines and the
+    /// sides they span, from its edges. The box has a piece on each line from the one it opens on to the one it closes
+    /// on; one on a line where it holds nothing that takes room is empty, and the box's bounds leave it out as long as
+    /// another is not (Chromium gives an inline box a fragment a line, `inline/inline_box_state.cc`
+    /// `InlineLayoutStateStack::AddBoxData`, and bounds it by those that are not empty; Edge 158, WPT CSS2
+    /// `iframe-in-wrapped-span`: `<span><br><iframe></iframe></span>` is the 17 high piece on the iframe's line).
+    /// The box's baseline is as far from its line's on each line (`baselines`), but for a box aligned to its line's
+    /// top or bottom, taken as such here.
+    fn solid_pieces(&self, baselines: &[f64]) -> (f64, f64, f64, f64, f64) {
+        let whole = (self.first, self.low, self.high, self.left.min(self.right), self.left.max(self.right));
+        let at = |line: u32| baselines.get(line as usize).copied();
+        let (Some(opened), Some(first), Some(last)) = (at(self.first_line), at(self.solid_first), at(self.solid_last))
+        else {
+            return whole;
+        };
+        let (starts, ends) = (self.solid_first > self.first_line, self.solid_last < self.line);
+        if !starts && !ends {
+            return whole;
+        }
+        let shift = self.first - opened;
+        let (first, low) = if starts { (first + shift, first + shift) } else { (self.first, self.low) };
+        let high = if ends { last + shift } else { self.high };
+        // The edges on the lines that are left: none is no side at all (what the box holds bounds it).
+        let sides = [(starts, self.open), (ends, self.close)];
+        let kept = sides.iter().filter(|(dropped, side)| !dropped && !side.is_nan()).map(|&(_, side)| side);
+        let from = kept.clone().fold(INFINITY, f64::min);
+        let to = kept.fold(-INFINITY, f64::max);
+        (first, low, high, from, to)
+    }
 
     /// On line `line`, it reaches `end`.
     fn reach(&mut self, line: u32, end: f64) {
@@ -102,9 +194,19 @@ struct RunSource<'a, S: LayoutSource> {
     measurer: Option<&'a dyn ContentMeasurer>,
     entries: &'a [InlineEntry],
     slot: &'a [u32],
+    mode: LineMode,
 }
 
 impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
+    fn text_metrics(&self, font: &crate::text::Font, style: &crate::text::TextStyle) -> LineMetrics {
+        let metrics = crate::text::line_metrics(font, style);
+        if self.mode.central {
+            self.mode.metrics(metrics, crate::text::content_area(font, style))
+        } else {
+            metrics
+        }
+    }
+
     fn embedding(&self, node: u32) -> Option<(crate::text::UnicodeBidi, bool)> {
         let &index = self.slot.get(node as usize).filter(|&&index| index != NONE)?;
         self.entries.get(index as usize)?.embedding
@@ -138,7 +240,29 @@ impl<S: LayoutSource> inline::Source for RunSource<'_, S> {
                 width: entry.width,
                 height: entry.height,
                 baseline: entry.baseline,
-                line_height: entry.strut.map_or(0.0, |strut| strut.height),
+                line_height: match entry.strut {
+                    Some(strut) => strut.height,
+                    // A box given no font of its own (replaced content) and a percentage `vertical-align`, which
+                    // refers to its own line height (Chromium: `inline/inline_box_state.cc`,
+                    // `InlineLayoutStateStack::ApplyBaselineShift`, `kLength`): `line-height` is inherited, so its
+                    // parent's (Edge 158, WPT CSS2 `vertical-align-boxes-001`: an image at 50% in 60 px lines is 30 up).
+                    None if matches!(
+                        self.source.style(node).vertical_align,
+                        crate::flex::VerticalAlign::Percent(_)
+                    ) =>
+                    {
+                        let parent = match self.entries.get(entry.parent as usize) {
+                            Some(parent) => parent.strut,
+                            None => self
+                                .source
+                                .parent(node)
+                                .and_then(|parent| self.measurer?.strut(NodeId(parent)))
+                                .and_then(|strut| strut.metrics),
+                        };
+                        parent.map_or(0.0, |strut| strut.height)
+                    }
+                    None => 0.0,
+                },
             },
             InlineKind::Block => Item::Block {
                 width: entry.width,
@@ -178,6 +302,7 @@ struct RunSink<'a> {
     /// Where the current line's content starts (its first piece, after its alignment's offset).
     line_start: f64,
     lines: &'a mut Vec<[f64; 3]>,
+    baselines: &'a mut Vec<f64>,
     /// Whether the current line holds an atomic inline inside a split inline box: a piece of the box there, on the
     /// line's baseline once the line ends.
     split_atomics: bool,
@@ -208,6 +333,24 @@ impl RunSink<'_> {
 
     fn entry(&self, node: u32) -> Option<&InlineEntry> {
         self.entries.get(*self.slot.get(node as usize)? as usize)
+    }
+
+    /// The inline boxes from the entry `parent` up hold something that takes room on the current line (those above
+    /// one that already does are marked).
+    fn solid(&mut self, mut parent: u32) {
+        let line = self.line;
+        while let (Some(entry), Some(extent)) =
+            (self.entries.get(parent as usize), self.extents.get_mut(parent as usize))
+        {
+            if extent.solid_last == line {
+                break;
+            }
+            if extent.solid_first == NONE {
+                extent.solid_first = line;
+            }
+            extent.solid_last = line;
+            parent = entry.parent;
+        }
     }
 
     /// An edge of a split inline box that takes no room: no piece of the box there (Chromium gives a box that a block
@@ -287,6 +430,9 @@ impl inline::Sink for RunSink<'_> {
         if let Some(&entry) = self.entry(node)
             && entry.parent != NONE
         {
+            if width > 0.0 {
+                self.solid(entry.parent);
+            }
             self.in_split_boxes(entry, x, x + width, baseline);
         }
     }
@@ -300,6 +446,11 @@ impl inline::Sink for RunSink<'_> {
             extent.left = x;
             extent.first = top;
             extent.reach(line, x + width);
+        }
+        if width > 0.0
+            && let Some(parent) = self.entry(node).map(|entry| entry.parent)
+        {
+            self.solid(parent);
         }
         if let Some(&entry) = self.entry(node)
             && entry.kind == InlineKind::Atomic
@@ -321,6 +472,9 @@ impl inline::Sink for RunSink<'_> {
         if self.lines.try_reserve(1).is_ok() {
             self.lines.push([top, height, self.line_start]);
         }
+        if self.baselines.try_reserve(1).is_ok() {
+            self.baselines.push(baseline);
+        }
         self.line += 1;
         self.line_start = INFINITY;
     }
@@ -339,6 +493,12 @@ impl inline::Sink for RunSink<'_> {
             return;
         }
         self.edge(node, x + margin, baseline);
+        if let Some(extent) = self.extent(node) {
+            extent.open = x + margin;
+        }
+        if margin != 0.0 || entry.inset.left != 0.0 {
+            self.solid(self.slot.get(node as usize).copied().unwrap_or(NONE));
+        }
         // A split box's piece on a line where it holds nothing is its edge's borders and padding (Edge 158: 10 wide
         // for `padding-left: 10px`).
         if entry.split
@@ -358,6 +518,12 @@ impl inline::Sink for RunSink<'_> {
             return;
         }
         self.edge(node, x + inset, baseline);
+        if let Some(extent) = self.extent(node) {
+            extent.close = x + inset;
+        }
+        if inset != 0.0 || entry.margins.right != 0.0 {
+            self.solid(self.slot.get(node as usize).copied().unwrap_or(NONE));
+        }
         if entry.split
             && let Some(extent) = self.extent(node)
         {
@@ -405,6 +571,44 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         child.is_some() && child == run
     }
 
+    /// Where an inline-level absolute box (the entry `index` of a run that ends at `len`) has its static position on
+    /// line `line`, the content before it ending at `reach`: where the content after it starts when that is on the
+    /// same line, so after the space that separates them, which belongs to the text before the box (Chromium's line
+    /// breaker keeps a space that content follows on the line and `InlineLayoutAlgorithm` places the box at the
+    /// inline offset it reaches; Edge 158, WPT CSS2 `positioning/abspos-inline-001`: after "The test has " where
+    /// "FAILED" starts, one space past "has"). Only the next few entries are looked at.
+    fn static_after_space(&self, index: usize, len: usize, line: u32, reach: f64) -> f64 {
+        const LOOKAHEAD: usize = 16;
+        for next in index + 1..len.min(index + 1 + LOOKAHEAD) {
+            let entry = self.ws.inline_entries[next];
+            let extent = self.ws.inline_extents[next];
+            if entry.kind == InlineKind::Box {
+                // An inline box that opens between them with a margin, a border or padding: the gap is not a space.
+                let style = self.own_style(entry.node);
+                let zero = |length: Length| matches!(length, Length::Points(value) if value == 0.0);
+                if style.border.left != 0.0 || !zero(style.padding.left) || !zero(style.margin.left) {
+                    return reach;
+                }
+                continue;
+            }
+            if entry.kind != InlineKind::Text && extent.placed {
+                return reach;
+            }
+            if matches!(entry.kind, InlineKind::Text)
+                && extent.placed
+                && extent.line != NONE
+            {
+                // On that line only, and after the content before: its left edge is where it starts there.
+                return if extent.first_line == line && extent.line == line && extent.left > reach {
+                    extent.left
+                } else {
+                    reach
+                };
+            }
+        }
+        reach
+    }
+
     /// Whether a block container's child is laid out in line boxes.
     pub(super) fn inline_level(&self, node: u32) -> bool {
         let style = self.own_style(node);
@@ -446,11 +650,15 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         {
             return InlineKind::Text;
         }
-        if self.source.is_measured(node) || style.has_size() {
-            // Measured content, or a leaf with a size of its own (a replaced element): one unbreakable box.
+        if self.source.is_measured(node) {
+            // Measured content (a replaced element): one unbreakable box.
             InlineKind::Atomic
         } else {
-            // An empty inline box: its edges, where the line puts it.
+            // An empty inline box: its edges, where the line puts it. `width`, `height` and `aspect-ratio` do not
+            // apply to it (CSS 2.1 §10.2, §10.5: not to non-replaced inline elements; Chromium 158 sizes an inline
+            // box from its font alone, `inline/inline_box_state.cc` `InlineBoxState::ComputeTextMetrics`; Edge 158,
+            // WPT CSS2 `width-applies-to-008`: an empty `display: inline` div with a width and a height of 1in
+            // leaves no box).
             InlineKind::Box
         }
     }
@@ -513,6 +721,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         sizing: Sizing,
     ) -> Result<(usize, Run), PassError> {
         let start = self.ws.inline_entries.len();
+        let mode = LineMode::of(self.frame);
         for index in first..end {
             let child = self.ws.children[base + index];
             if self.inline_level(child) {
@@ -574,8 +783,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     right: border.right + padding.right,
                     bottom: border.bottom + padding.bottom,
                 };
-                entry.strut = strut.and_then(|strut| strut.metrics);
-                entry.area = strut.map_or((0.0, 0.0), |strut| strut.area);
+                entry.strut = strut
+                    .and_then(|strut| Some(mode.metrics(strut.metrics?, strut.area)));
+                entry.area = strut.map_or((0.0, 0.0), |strut| mode.area(strut.area));
                 entry.size = strut.map_or(0.0, |strut| strut.size);
                 entry.embedding = strut
                     .map(|strut| strut.bidi)
@@ -596,8 +806,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     })
                     .and_then(|measurer| measurer.strut(NodeId(entry.node)));
                 let entry = &mut self.ws.inline_entries[index];
-                entry.strut = strut.and_then(|strut| strut.metrics);
-                entry.area = strut.map_or((0.0, 0.0), |strut| strut.area);
+                entry.strut = strut
+                    .and_then(|strut| Some(mode.metrics(strut.metrics?, strut.area)));
+                entry.area = strut.map_or((0.0, 0.0), |strut| mode.area(strut.area));
                 continue;
             }
             if !matches!(entry.kind, InlineKind::Atomic | InlineKind::Block) {
@@ -629,6 +840,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     let line = inner_width.map(|width| (width - margins.horizontal()).max(0.0));
                     // A block in an inline box fills the line, as in its container's flow.
                     let fill = line.filter(|_| block && style.width.is_auto());
+                    // What is on a line spans no columns (`Pass::span_width`: a block in an inline box is not the columns' to
+                    // split, the short check of the nested spanners, R3).
+                    let outer_span = self.span_width.take();
                     let record = self.compute(
                         entry.node,
                         depth + 1,
@@ -643,6 +857,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         block,
                         false,
                     )?;
+                    self.span_width = outer_span;
                     let laid = self.ws.records[record as usize];
                     if block {
                         margins = self.collapsed_margins(&laid, margins);
@@ -658,11 +873,18 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     } else {
                         self.ws.last_baseline(&laid)
                     };
+                    // In a vertical line, its middle when it has none (`LineMode`); where the line-over side is
+                    // the block end, its own is that far from its other edge (Chromium's
+                    // `LogicalBoxFragment::BaselineMetrics`).
                     let baseline = match own {
                         Some(baseline) if style.overflow == Overflow::Visible => {
-                            margins.top + baseline
+                            if mode.flipped {
+                                margins.bottom + laid.height - baseline
+                            } else {
+                                margins.top + baseline
+                            }
                         }
-                        _ => height,
+                        _ => mode.synthesized(height),
                     };
                     // A block's line is the whole line, as tall as its margin box.
                     let width = if block {
@@ -709,11 +931,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let measurer = self.measurer.as_deref();
         let strut: Option<Strut> =
             measurer.and_then(|measurer| measurer.strut(NodeId(self.source_of(container))));
+        let mode = LineMode::of(self.frame);
         let (metrics, align): (Option<LineMetrics>, TextAlign) = strut
             .map_or((None, TextAlign::Start), |strut| {
-                (strut.metrics, strut.align)
+                (
+                    strut.metrics.map(|metrics| mode.metrics(metrics, strut.area)),
+                    strut.align,
+                )
             });
-        let em = em_of(strut);
+        let mut em = em_of(strut);
+        (em.ascent, em.descent) = mode.area((em.ascent, em.descent));
         // `text-indent`: the container's first line's, so only for the run its content starts with.
         let indent = match strut {
             Some(strut) if self.starts_content(container, run.first) => strut.indent.resolve(width),
@@ -726,6 +953,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             measurer,
             entries: &ws.inline_entries,
             slot: &ws.inline_slot,
+            mode,
         };
         let shape = floats.map(|(left, top)| super::float::RecordingShape {
             inner: super::float::FloatShape {
@@ -750,6 +978,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         };
         let len = ws.inline_entries.len();
         ws.run_lines.clear();
+        ws.run_baselines.clear();
         let mut sink = RunSink {
             slot: &ws.inline_slot,
             entries: &ws.inline_entries,
@@ -757,6 +986,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             line: 0,
             line_start: INFINITY,
             lines: &mut ws.run_lines,
+            baselines: &mut ws.run_baselines,
             split_atomics: false,
         };
         let lines = breaker.lay_out(&mut sink);
@@ -817,12 +1047,14 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 _ => 0.0,
             };
             let measurer = self.measurer.as_deref();
+            let mode = LineMode::of(self.frame);
             let ws = &*self.ws;
             let source = RunSource {
                 source: self.source,
                 measurer,
                 entries: &ws.inline_entries,
                 slot: &ws.inline_slot,
+                mode,
             };
             Breaker {
                 source: &source,
@@ -963,21 +1195,33 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         // A run laid out in a block formatting context with floats is broken around them.
         let floats =
             (place && self.has_floats()).then_some((self.floats.x + left, self.floats.y + top));
-        let lines = self.break_run(container, run, inner_width.unwrap_or(INFINITY), floats);
+        let mut lines = self.break_run(container, run, inner_width.unwrap_or(INFINITY), floats);
+        let mode = LineMode::of(self.frame);
+        if mode.flipped {
+            self.flip_lines(start, &mut lines);
+        }
         if !place {
             self.end_run(start);
             return Ok(lines);
         }
+        // A content area in the block's terms: over a baseline is above it, but where the lines are turned over.
+        let across = |(over, under): (f64, f64)| if mode.flipped { (under, over) } else { (over, under) };
         // Where an empty line would start (its alignment's offset): an empty inline box on no line is there.
         let align = self
             .measurer
             .as_deref()
             .and_then(|measurer| measurer.strut(NodeId(self.source_of(container))))
             .map_or(TextAlign::Start, |strut| strut.align);
-        let empty_line = match align {
-            TextAlign::Start | TextAlign::Justify => 0.0,
-            TextAlign::End => inner_width.unwrap_or(0.0),
-            TextAlign::Center => inner_width.unwrap_or(0.0) / 2.0,
+        // Beside floats, in the room they leave at the run's top (Chromium 158 gives a line, an empty one too, its
+        // layout opportunity's offset, `inline/inline_layout_algorithm.cc`; Edge 158, WPT CSS2
+        // `new-fc-separates-from-float-4`: an empty `<span>` beside a 200 wide left float is 200 in).
+        let empty_line = match (floats, inner_width) {
+            (Some(at), Some(width)) => self.empty_line_start(at, width, align),
+            _ => match align {
+                TextAlign::Start | TextAlign::Justify => 0.0,
+                TextAlign::End => inner_width.unwrap_or(0.0),
+                TextAlign::Center => inner_width.unwrap_or(0.0) / 2.0,
+            },
         };
         // Each node's box in the container's coordinates, from the last entry up (an inline box after what is
         // inside it): x, y, width, height and its first baseline from its top.
@@ -987,7 +1231,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             let extent = self.ws.inline_extents[index];
             let rect = match entry.kind {
                 InlineKind::Text if extent.placed => {
-                    let (ascent, descent) = self.content_area(entry.node);
+                    let (ascent, descent) = across(mode.area(self.content_area(entry.node)));
                     let y = top + extent.low - ascent;
                     Rect4 {
                         x: left + extent.left,
@@ -1010,6 +1254,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     }
                 }
                 InlineKind::Box if entry.split => {
+                    let entry = InlineEntry { area: across(entry.area), ..entry };
                     self.split_box_rect(index, entry, extent, (left, top), inner_width)
                 }
                 InlineKind::Box => {
@@ -1018,17 +1263,16 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     // an inline box, what it holds widens it but does not make it taller (an image in a link); without
                     // a font of its own, what it holds bounds it both ways.
                     let own: Option<Rect4> = extent.placed.then(|| {
-                        let (ascent, descent) = entry.area;
-                        let y = top + extent.low - ascent - entry.inset.top;
-                        let bottom = top + extent.high + descent + entry.inset.bottom;
-                        let (from, to) =
-                            (extent.left.min(extent.right), extent.left.max(extent.right));
+                        let (ascent, descent) = across(entry.area);
+                        let (first, low, high, from, to) = extent.solid_pieces(&self.ws.run_baselines);
+                        let y = top + low - ascent - entry.inset.top;
+                        let bottom = top + high + descent + entry.inset.bottom;
                         Rect4 {
                             x: left + from,
                             y,
                             width: to - from,
                             height: bottom - y,
-                            baseline: top + extent.first - y,
+                            baseline: top + first - y,
                             placed: true,
                         }
                     });
@@ -1044,6 +1288,12 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         }
                         child = self.ws.inline_entries[child].end as usize;
                     }
+                    // Without an edge on a line where it holds something: across what it holds.
+                    let own = own.map(|own| match content {
+                        _ if own.width.is_finite() => own,
+                        Some(content) => Rect4 { x: content.x, width: content.width, ..own },
+                        None => Rect4 { x: left + empty_line, width: 0.0, ..own },
+                    });
                     match (own, content) {
                         (Some(own), Some(content)) if entry.strut.is_some() => {
                             let x = own.x.min(content.x);
@@ -1107,7 +1357,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                                     };
                                     (start, line(at + 1).map_or(line_top + height, |[next, ..]| next))
                                 } else {
-                                    (reach, line_top)
+                                    (self.static_after_space(index, len, at, reach), line_top)
                                 }
                             }
                         };
@@ -1156,6 +1406,9 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     })?
                 }
                 InlineKind::Other => {
+                    // What is on a line spans no columns (`Pass::span_width`: a block in an inline box is not the columns' to
+                    // split, the short check of the nested spanners, R3).
+                    let outer_span = self.span_width.take();
                     let record = self.compute(
                         entry.node,
                         depth + 1,
@@ -1168,6 +1421,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         false,
                         false,
                     )?;
+                    self.span_width = outer_span;
                     self.place(record, x, y, Edges::default(), inner_width, inner_height)?
                 }
                 InlineKind::Box => {
@@ -1279,7 +1533,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     // ends: at its top, below it when the box is block-level, and after a forced break on the next
                     // line (as Chromium; Edge 158 puts a block-level one after "Line 4" of a pre-formatted block
                     // at the top of the fifth line, WPT css-overflow `line-clamp-with-abspos-018`).
-                    // An inline-level one at the end of that content (left to right only for now).
+                    // An inline-level one at the end of that content.
                     let block_level = !self.own_style(child).inline;
                     let line = |line: u32| self.ws.run_lines.get(line as usize).copied();
                     let bottom = |at: u32| line(at).map(|[top, height, _]| top + height);
@@ -1296,21 +1550,23 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                             Some(0.0),
                             match line(0) {
                                 Some([_, _, start]) => start,
+                                // Right to left, Edge 158 leaves the empty line's alignment out: the box is at
+                                // the line's start beside the floats whatever `text-align` says (WPT css-position
+                                // `static-position/inline-level-absolute-in-block-level-context-008` to `-010`:
+                                // centered, left and right, each at the right of the room the float leaves).
                                 None => self.empty_line_start(
                                     (self.floats.x + left, self.floats.y + top),
                                     inner_width.unwrap_or(0.0),
-                                    align,
+                                    if self.frame.rtl { TextAlign::Start } else { align },
                                 ),
                             },
                         ),
                     };
-                    let x = if block_level
-                        || self.style(container).text_direction != crate::flex::Direction::Ltr
-                    {
-                        f64::NAN
-                    } else {
-                        x
-                    };
+                    // Right to left too: the run is laid out in its container's frame, where `x` runs from the
+                    // inline start, and the box's own inline-start edge goes there (CSS 2.1 §10.3.7: `right` is set
+                    // to the static position; Chromium `fragment_builder.cc`, `AddOutOfFlowInlineChildCandidate`
+                    // swaps the static position's inline edge in a right-to-left container).
+                    let x = if block_level { f64::NAN } else { x };
                     push(&mut self.ws.run_statics, (index as u32, y.unwrap_or(0.0), x))?;
                 }
                 continue;
@@ -1457,6 +1713,51 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         let top = if trim { MarginSet::ZERO } else { top };
         let border_top = committed + if into_first { 0.0 } else { active.join(top).resolve() };
         Some(border_top - margin)
+    }
+
+    /// The lines of the run from `start` turned over, where the line-over side is the block end (`vertical-lr`,
+    /// Chromium's `IsFlippedLinesWritingMode`): what was this far below a line's top is as far above its bottom.
+    /// Baselines become distances from the block start, as Chromium keeps them
+    /// (`BlockLayoutAlgorithm::PropagateBaselineFromLineBox`: the line's descent). A text run or an inline box on
+    /// several lines keeps its lowest baseline on its first line and its highest on its last.
+    #[inline(never)]
+    fn flip_lines(&mut self, start: usize, lines: &mut inline::Lines) {
+        let ws = &mut *self.ws;
+        let run_lines = &ws.run_lines;
+        let turn = |line: u32| -> Option<f64> {
+            let [top, height, _] = *run_lines.get(line as usize)?;
+            Some(2.0 * top + height)
+        };
+        let len = ws.inline_entries.len().min(ws.inline_extents.len());
+        for index in start..len {
+            let entry = ws.inline_entries[index];
+            let extent = &mut ws.inline_extents[index];
+            if !extent.placed {
+                continue;
+            }
+            let (Some(first), Some(last)) = (turn(extent.first_line), turn(extent.line)) else {
+                continue;
+            };
+            match entry.kind {
+                InlineKind::Atomic | InlineKind::Block => {
+                    extent.first = last - extent.first - entry.height;
+                }
+                _ => {
+                    let (low, high) = (first - extent.low, last - extent.high);
+                    extent.first = first - extent.first;
+                    extent.low = low.min(high);
+                    extent.high = low.max(high);
+                }
+            }
+        }
+        if let (Some(baseline), Some(turned)) = (lines.first_baseline, turn(0)) {
+            lines.first_baseline = Some(turned - baseline);
+        }
+        if let (Some(baseline), Some(count)) = (lines.last_baseline, lines.count.checked_sub(1))
+            && let Some(turned) = u32::try_from(count).ok().and_then(turn)
+        {
+            lines.last_baseline = Some(turned - baseline);
+        }
     }
 
     /// A text run's content area above and below its baseline (its font's ascent and descent, scaled).

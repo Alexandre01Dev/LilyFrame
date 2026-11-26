@@ -43,6 +43,47 @@ static uint64_t now_ms(void)
 }
 #endif
 
+#if !defined(_WIN32)
+#  include <pthread.h>
+#endif
+
+/* How much of the calling thread's stack is left below here (0: not known). */
+static size_t stack_left(void)
+{
+    char here;
+#if defined(_WIN32)
+    ULONG_PTR low = 0, high = 0;
+    GetCurrentThreadStackLimits(&low, &high);
+    return low != 0 && (ULONG_PTR)&here > low ? (size_t)((ULONG_PTR)&here - low) : 0;
+#elif defined(__APPLE__)
+    pthread_t self = pthread_self();
+    char *top = (char *)pthread_get_stackaddr_np(self);
+    size_t size = pthread_get_stacksize_np(self);
+    return top != NULL && &here > top - size ? (size_t)(&here - (top - size)) : 0;
+#elif defined(__linux__)
+    pthread_attr_t attr;
+    void *low = NULL;
+    size_t size = 0;
+    if (pthread_getattr_np(pthread_self(), &attr) != 0)
+        return 0;
+    pthread_attr_getstack(&attr, &low, &size);
+    pthread_attr_destroy(&attr);
+    return low != NULL && &here > (char *)low ? (size_t)(&here - (char *)low) : 0;
+#else
+    return 0;
+#endif
+}
+
+/* The stack scripts may use when the host gives no size: QuickJS's own (JS_DEFAULT_STACK_SIZE), as before N4. */
+#define DEFAULT_STACK (1024u * 1024u)
+
+/* What the host keeps of the stack left when scripts are entered, under their frames: the deepest work a script can set
+   off runs there (a host call from a script lays a page out, compiles one, serialises one). Half of what is left, and
+   4 MiB once that is more than 8. FrogLight's reflow of a page 500 levels deep takes 1 to 2 MiB: with 256 KiB kept and
+   its size 0 taken as all but that, a 6 KB page whose script recursed to its limit and asked for a box ended it (the
+   audit's counter-check of 2026-11-25, C-1). */
+#define HOST_RESERVE (4u * 1024u * 1024u)
+
 struct lilyjs {
     JSRuntime *rt;
     JSContext *ctx;
@@ -52,8 +93,14 @@ struct lilyjs {
     int in_host;         /* host calls in progress */
     uint32_t budget;     /* milliseconds per entry point, 0 for none */
     uint64_t deadline;   /* when the current entry point runs out, 0 for never */
+    uint64_t outer_native_deadline; /* the native operations' deadline when this world was entered (another world's) */
     int interrupted;
+    /* Told to stop from another thread (lilyjs_interrupt: a worker terminated): every script it runs ends. */
+    volatile int stop_requested;
+    /* What the main realm is (LILYJS_REALM_MAIN; a worker's world: LILYJS_REALM_WORKER, workers.rs). */
+    int main_kind;
     int depth;           /* entry points in progress (a host call may call back in) */
+    size_t stack_size;   /* the stack scripts may use, as the host asked (0: QuickJS's own) */
     char *text;
     size_t text_length;
     char *error;
@@ -96,9 +143,7 @@ struct lilyjs {
  * LILYJS_REALM_FRAME), its DOM the world's; or a worker's global scope (LILYJS_REALM_WORKER), with a native DOM of its
  * own (`dom`, freed with the world) and its own copy of the DOM's script, so that it holds no object of the realm that
  * made it (C2, audit 2026-11-25: a worker given the page's functions reached the page's global through their
- * constructor). The host entries its DOM registered (__lily_entries) are kept here. A worker's realm has an owner, the
- * realm of its Worker (`owner`: its id, 0 the main one; -1 before __lily_realm_link), and ends when its Worker is
- * terminated (`ended`), and with its owner: see realm_ended.
+ * constructor). The host entries its DOM registered (__lily_entries) are kept here.
  */
 #define LILYJS_REALM_MAIN 0
 #define LILYJS_REALM_FRAME 1
@@ -108,8 +153,6 @@ struct lilyjs_realm {
     int kind;
     void *dom;
     JSValue entries;
-    int owner;
-    int ended;
 };
 
 void lfdom_free(void *w);
@@ -131,48 +174,26 @@ static struct lilyjs_realm *realm_of(lilyjs *js, JSContext *ctx, int *id)
     return NULL;
 }
 
-/* Whether ctx is a terminated worker's realm, or one of the workers it made (their owner's end is theirs: Blink's
-   WorkerThread terminates its child threads first). Such a realm runs nothing more: its pending jobs are dropped unrun
-   (run_pending_job) and the host is asked nothing on its behalf (host_call), as Blink runs no task nor microtask of a
-   worker whose shutdown is asked and drops the messages it sent once its Worker is terminated
-   (WorkerThread::PrepareForShutdownOnWorkerThread, DedicatedWorkerMessagingProxy::PostMessageToWorkerObject). */
-static int realm_ended(lilyjs *js, JSContext *ctx)
-{
-    struct lilyjs_realm *r = realm_of(js, ctx, NULL);
-    for (size_t hops = 0; r != NULL && hops <= js->realm_count; hops++) {
-        if (r->ended)
-            return 1;
-        if (r->owner <= 0 || (size_t)r->owner > js->realm_count)
-            return 0;
-        r = &js->realms[r->owner - 1];
-    }
-    return 0;
-}
-
-#ifndef LILYJS_BELLARD
-/* vendor/quickjs-ng's (LilyFrame): the pending jobs of one context dropped unrun. */
-int JS_LilyDropPendingJobs(JSRuntime *rt, JSContext *ctx);
-#endif
-
-/* JS_ExecutePendingJob, the jobs of an ended realm at the head of the queue dropped first (realm_ended). (Bellard's
-   QuickJS cannot take a job out of its queue: there an ended realm's jobs still run, with nothing asked of the host.) */
-static int run_pending_job(lilyjs *js, JSContext **pctx)
-{
-#ifndef LILYJS_BELLARD
-    if (js->realm_count > 0) {
-        JSContext *next;
-        while ((next = JS_GetPendingJobContext(js->rt)) != NULL && realm_ended(js, next) && JS_LilyDropPendingJobs(js->rt, next) > 0) {
-        }
-    }
-#endif
-    return JS_ExecutePendingJob(js->rt, pctx);
-}
+extern uint32_t lfdom_past_budget(void);
 
 void *lilyjs_dom_of(JSContext *ctx)
 {
     lilyjs *js = (lilyjs *)JS_GetContextOpaque(ctx);
     struct lilyjs_realm *r = realm_of(js, ctx, NULL);
     return r && r->dom ? r->dom : js->dom;
+}
+
+/* Whether the world ctx runs is past its budget, then interrupted: a long native operation (dombind.c's queries) that
+   stopped there throws instead of answering with what it found so far, and the script ends interrupted (the audit's
+   counter-check of 2026-11-25, C-2-bis). */
+int lilyjs_past_budget(JSContext *ctx)
+{
+    lilyjs *js = (lilyjs *)JS_GetContextOpaque(ctx);
+    /* The clock the native operations stopped on (dom/mod.rs, past_budget), not this one's 16 ms ticks. */
+    if (js == NULL || js->deadline == 0 || !lfdom_past_budget())
+        return 0;
+    js->interrupted = 1;
+    return 1;
 }
 
 LILYJS_API int lilyjs_calling_realm(lilyjs *js, int *kind)
@@ -182,13 +203,27 @@ LILYJS_API int lilyjs_calling_realm(lilyjs *js, int *kind)
     return js->in_host ? js->calling_realm : 0;
 }
 
+/* From any thread: the world's scripts are stopped at their next interrupt check, and every one after (a worker
+   terminated, workers.rs). */
+LILYJS_API void lilyjs_interrupt(lilyjs *js)
+{
+    js->stop_requested = 1;
+}
+
+/* The main realm's kind (a worker's world is a worker's scope: every check by realm sees it so), set before its
+   scripts run. */
+LILYJS_API void lilyjs_set_main_kind(lilyjs *js, int kind)
+{
+    js->main_kind = kind;
+}
+
 /* The kind of realm a context is (LILYJS_REALM_MAIN, _FRAME, _WORKER), known by the context a native call comes from:
    IndexedDB is the page's realm's alone (dombind.c's idb). */
 int lilyjs_realm_kind_of(JSContext *ctx)
 {
     lilyjs *js = (lilyjs *)JS_GetContextOpaque(ctx);
     struct lilyjs_realm *r = realm_of(js, ctx, NULL);
-    return r ? r->kind : LILYJS_REALM_MAIN;
+    return r ? r->kind : js->main_kind;
 }
 
 /* The world's native DOM (NULL for a world without it): its capabilities are kept there. */
@@ -664,6 +699,10 @@ static int interrupt_handler(JSContext *ctx, void *opaque)
 {
     lilyjs *js = (lilyjs *)opaque;
     (void)ctx;
+    if (js->stop_requested) {
+        js->interrupted = 1;
+        return 1;
+    }
     if (js->deadline != 0 && now_ms() > js->deadline) {
         js->interrupted = 1;
         return 1;
@@ -671,20 +710,60 @@ static int interrupt_handler(JSContext *ctx, void *opaque)
     return 0;
 }
 
+/* The native operations' view of the budget (dom/ffi.rs): the milliseconds left, 0 for none. */
+extern void lfdom_set_native_budget(uint64_t ms);
+
+#if defined(_MSC_VER)
+#  define LILYJS_THREAD __declspec(thread)
+#else
+#  define LILYJS_THREAD _Thread_local
+#endif
+/* The deadline the native operations see on this thread: the innermost world's being run (no later than those around
+   it), 0 for none. */
+static LILYJS_THREAD uint64_t native_deadline;
+
+static void tell_native_deadline(uint64_t deadline)
+{
+    uint64_t now = now_ms();
+    native_deadline = deadline;
+    lfdom_set_native_budget(deadline == 0 ? 0 : deadline > now ? deadline - now : 1);
+}
+
 /* Entering from the host: the stack's top here, and the budget from now (the outermost entry only). */
 static void enter(lilyjs *js)
 {
     if (js->depth++ == 0) {
         JS_UpdateStackTop(js->rt);
+        /* What the host asked (QuickJS's own for 0), but no more than the thread has left less what the host keeps
+           (HOST_RESERVE): QuickJS counts from here, so with the host's 1 MiB on a thread of 1 MiB a script recursing
+           without end overflowed the thread and ended the host, where it should have been a RangeError (audit of
+           2026-11-25, N4). */
+        size_t left = stack_left(), limit = js->stack_size ? js->stack_size : DEFAULT_STACK;
+        if (left > 0) {
+            size_t reserve = left / 2 < HOST_RESERVE ? left / 2 : HOST_RESERVE;
+            if (left - reserve < limit)
+                limit = left - reserve;
+        }
+        JS_SetMaxStackSize(js->rt, limit);
         js->interrupted = 0;
         js->deadline = js->budget ? now_ms() + js->budget : 0;
+        /* No later than the deadline of a world entered around this one on this thread (a host call of its script
+           entered this one): the innermost world's budget replaced the outer one's, an outer world of 3 s waited 60 s
+           for an inner one, and without an inner budget its query went to its end (the audit's counter-check of
+           2026-11-26, a weak point). */
+        if (native_deadline != 0 && (js->deadline == 0 || native_deadline < js->deadline))
+            js->deadline = native_deadline;
+        js->outer_native_deadline = native_deadline;
+        tell_native_deadline(js->deadline);
     }
 }
 
 static void leave(lilyjs *js)
 {
-    if (--js->depth == 0)
+    if (--js->depth == 0) {
         js->deadline = 0;
+        tell_native_deadline(js->outer_native_deadline);
+    }
 }
 
 /* The pending exception as text: its message and, for an Error, its stack. */
@@ -775,14 +854,6 @@ static JSValue host_call(JSContext *ctx, JSValueConst this_val, int argc, JSValu
             return JS_EXCEPTION;
         }
     }
-    /* A terminated worker's realm (realm_ended) asks the host nothing more, its console included; closing its ports
-       alone goes on (what its Worker's terminate() asks of it). An answer of nothing. */
-    if (js->realm_count > 0 && realm_ended(js, ctx) && !(op_length == 15 && memcmp(op, "lily.port.close", 15) == 0)) {
-        lilyjs_free_utf8(ctx, op, op_own);
-        if (arg)
-            lilyjs_free_utf8(ctx, arg, arg_own);
-        return JS_UNDEFINED;
-    }
     JSValue saved = js->result;
     js->result = JS_UNDEFINED;
     /* Which realm asks (lilyjs_calling_realm): the bridge refuses a worker's or an iframe's realm what the host granted
@@ -790,7 +861,7 @@ static JSValue host_call(JSContext *ctx, JSValueConst this_val, int argc, JSValu
     int saved_realm = js->calling_realm, saved_kind = js->calling_kind, realm_id;
     struct lilyjs_realm *realm = realm_of(js, ctx, &realm_id);
     js->calling_realm = realm_id;
-    js->calling_kind = realm ? realm->kind : LILYJS_REALM_MAIN;
+    js->calling_kind = realm ? realm->kind : js->main_kind;
     js->in_host++;
     int status = js->host(js->user, js, op, op_length, arg ? arg : "", arg_length);
     js->in_host--;
@@ -898,16 +969,15 @@ static JSValue global_function(JSContext *ctx, const char *name);
    every realm's DOM registers), never handed to the realm that ran the checkpoint (an object of the page given to a
    worker's error event gave the worker the page's global and its powers: the C2-ter audit's "Non vérifié",
    2026-11-25). A realm with no such entry has nothing to report it to: the exception is dropped, and nothing of it
-   reaches the caller. A terminated worker's jobs are dropped unrun (run_pending_job). */
+   reaches the caller. */
 static JSValue microtasks_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
     (void)this_val;
     (void)argc;
     (void)argv;
-    lilyjs *js = (lilyjs *)JS_GetContextOpaque(ctx);
     for (;;) {
         JSContext *job_ctx;
-        int ran = run_pending_job(js, &job_ctx);
+        int ran = JS_ExecutePendingJob(JS_GetRuntime(ctx), &job_ctx);
         if (ran == 0)
             return JS_UNDEFINED;
         if (ran < 0) {
@@ -1191,33 +1261,6 @@ static JSValue entries_call(JSContext *ctx, JSValueConst this_val, int argc, JSV
     return JS_UNDEFINED;
 }
 
-/* __lily_realm_link(entries, ended): the worker's realm whose host entries these are (what __lily_new_worker_realm
-   gave) is the calling realm's, its Worker's (07-window.js's childRealms): `ended` false as the calling realm keeps it
-   (its owner, set once), true as its Worker is terminated (by its owner only): from then on it and the workers it made
-   run nothing more (realm_ended; its jobs are dropped as they come to the head of the queue). Known by the identity of
-   the entries, which no script of either realm holds. */
-static JSValue realm_link_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
-{
-    (void)this_val;
-    lilyjs *js = (lilyjs *)JS_GetContextOpaque(ctx);
-    if (argc < 1 || !JS_IsObject(argv[0]))
-        return JS_UNDEFINED;
-    int caller;
-    realm_of(js, ctx, &caller);
-    int ended = argc > 1 && JS_ToBool(ctx, argv[1]) > 0;
-    for (size_t i = 0; i < js->realm_count; i++) {
-        struct lilyjs_realm *r = &js->realms[i];
-        if (r->kind != LILYJS_REALM_WORKER || !JS_IsObject(r->entries) || JS_VALUE_GET_PTR(r->entries) != JS_VALUE_GET_PTR(argv[0]))
-            continue;
-        if (r->owner < 0)
-            r->owner = caller;
-        if (ended && r->owner == caller)
-            r->ended = 1;
-        break;
-    }
-    return JS_UNDEFINED;
-}
-
 /* A new realm of the world's runtime, of `kind` (its slot kept, its globals installed): NULL when out of memory. */
 static struct lilyjs_realm *add_realm(lilyjs *js, int kind)
 {
@@ -1237,8 +1280,6 @@ static struct lilyjs_realm *add_realm(lilyjs *js, int kind)
     r->kind = kind;
     r->dom = NULL;
     r->entries = JS_UNDEFINED;
-    r->owner = -1;
-    r->ended = 0;
     JS_SetContextOpaque(ctx, js);
 #ifndef LILYJS_BELLARD
     JS_AddIntrinsicDOMException(ctx);
@@ -1289,56 +1330,8 @@ static JSValue new_realm_call(JSContext *ctx, JSValueConst this_val, int argc, J
     return pair;
 }
 
-/*
- * __lily_new_worker_realm(options): a Worker's global scope, isolated from the realm that makes it (C2, audit
- * 2026-11-25): a new context with a native DOM of its own, its own copy of the DOM's script run in worker mode
- * (`__lily_worker`: the options, a JSON string), so that every object it reaches is its own; it reaches the host through
- * its own __lily_host, which the bridge knows as a worker's (lilyjs_calling_realm), and the realm that made it through
- * strings only (the bridge's message ports, world.rs). Its host entries are returned (functions of its own, which the
- * realm that made it calls with strings), never its global object.
- */
-static JSValue new_worker_realm_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
-{
-    (void)this_val;
-    lilyjs *js = (lilyjs *)JS_GetContextOpaque(ctx);
-    const uint8_t *payload;
-    size_t payload_length;
-    uint32_t flags;
-    uint64_t hash;
-    if (argc < 1 || !JS_IsString(argv[0]))
-        return JS_ThrowTypeError(ctx, "__lily_new_worker_realm(options): the options as a string");
-    if (js->dom_bytecode == NULL || !open_envelope(js->dom_bytecode, js->dom_bytecode_length, &payload, &payload_length, &flags, &hash))
-        return JS_ThrowTypeError(ctx, "this world has no DOM for a worker");
-    struct lilyjs_realm *r = add_realm(js, LILYJS_REALM_WORKER);
-    if (r == NULL)
-        return JS_ThrowOutOfMemory(ctx);
-    JSContext *realm = r->ctx;
-    r->dom = lfdom_new();
-    size_t length = 0;
-    const char *options = JS_ToCStringLen(ctx, &length, argv[0]);
-    if (options == NULL)
-        return JS_EXCEPTION;
-    JSValue global = JS_GetGlobalObject(realm);
-    JS_SetPropertyStr(realm, global, "__lily_worker", JS_NewStringLen(realm, options, length));
-    JS_FreeCString(ctx, options);
-    JS_FreeValue(realm, global);
-    dombind_install(realm);
-    JSValue done = run_payload(realm, payload, payload_length, flags, NULL);
-    if (JS_IsException(done)) {
-        /* Its error's message only, as a string of this realm: no object of the worker's passes. */
-        JSValue e = JS_GetException(realm);
-        const char *m = JS_ToCString(realm, e);
-        JSValue thrown = JS_ThrowTypeError(ctx, "the worker's scope could not be made: %s", m ? m : "?");
-        if (m)
-            JS_FreeCString(realm, m);
-        JS_FreeValue(realm, e);
-        return thrown;
-    }
-    JS_FreeValue(realm, done);
-    if (JS_IsUndefined(r->entries))
-        return JS_ThrowTypeError(ctx, "the worker's scope registered no entries");
-    return JS_DupValue(realm, r->entries);
-}
+/* (A worker is a world of its own on a thread of its own, made by the bridge: workers.rs. No realm of this world is
+   ever a worker's scope.) */
 
 /* The globals a realm's DOM takes (and deletes): the host, eval, the microtask checkpoint, its host entries, new realms
    (a worker's: nested workers only). */
@@ -1349,11 +1342,9 @@ static void install_globals(lilyjs *js, JSContext *ctx, int kind)
     JS_SetPropertyStr(ctx, global, "__lily_host", JS_NewCFunction(ctx, host_call, "__lily_host", 2));
     JS_SetPropertyStr(ctx, global, "__lily_eval", JS_NewCFunction(ctx, eval_call, "__lily_eval", 3));
     JS_SetPropertyStr(ctx, global, "__lily_microtasks", JS_NewCFunction(ctx, microtasks_call, "__lily_microtasks", 0));
-    JS_SetPropertyStr(ctx, global, "__lily_realm_link", JS_NewCFunction(ctx, realm_link_call, "__lily_realm_link", 2));
     JS_SetPropertyStr(ctx, global, "__lily_entries", JS_NewCFunction(ctx, entries_call, "__lily_entries", 1));
     if (kind != LILYJS_REALM_WORKER)
         JS_SetPropertyStr(ctx, global, "__lily_new_realm", JS_NewCFunction(ctx, new_realm_call, "__lily_new_realm", 3));
-    JS_SetPropertyStr(ctx, global, "__lily_new_worker_realm", JS_NewCFunction(ctx, new_worker_realm_call, "__lily_new_worker_realm", 1));
     JS_SetPropertyStr(ctx, global, "__lily_bytes", JS_NewCFunction(ctx, bytes_call, "__lily_bytes", 1));
     JS_SetPropertyStr(ctx, global, "__lily_binary", JS_NewCFunction(ctx, binary_call, "__lily_binary", 1));
     JS_FreeValue(ctx, global);
@@ -1380,6 +1371,7 @@ LILYJS_API lilyjs *lilyjs_new(lilyjs_host host, void *user, size_t memory_limit,
     }
     if (memory_limit)
         JS_SetMemoryLimit(js->rt, memory_limit);
+    js->stack_size = stack_size;
     if (stack_size)
         JS_SetMaxStackSize(js->rt, stack_size);
     JS_SetInterruptHandler(js->rt, interrupt_handler, js);
@@ -1457,7 +1449,7 @@ static int finish(lilyjs *js, JSValue value, int module)
     if (module && !JS_IsException(value) && JS_IsPromise(value)) {
         /* A module evaluates to a promise (top-level await): its jobs run now, its rejection is the error. */
         JSContext *ctx;
-        while (run_pending_job(js, &ctx) > 0) { }
+        while (JS_ExecutePendingJob(js->rt, &ctx) > 0) { }
         if (JS_PromiseState(js->ctx, value) == JS_PROMISE_REJECTED) {
             JS_Throw(js->ctx, JS_PromiseResult(js->ctx, value));
             JS_FreeValue(js->ctx, value);
@@ -1504,7 +1496,7 @@ LILYJS_API int lilyjs_run_jobs(lilyjs *js)
     int count = 0;
     for (;;) {
         JSContext *ctx;
-        int ran = run_pending_job(js, &ctx);
+        int ran = JS_ExecutePendingJob(js->rt, &ctx);
         if (ran == 0)
             break;
         if (ran < 0) {

@@ -309,10 +309,12 @@ impl Field {
         self.value.is_empty()
     }
 
-    /// What the field shows: its placeholder when empty, a password's bullets, else its value.
+    /// What the field shows: its placeholder when empty, a password's bullets, else its value. A placeholder's Arabic
+    /// letters are in their contextual forms (`arabic::shape`, as any text leaf's: the core then places the leaf's
+    /// right-to-left text in visual order); a value is left as typed, the caret counts its characters.
     pub fn shown(&self) -> String {
         if self.value.is_empty() {
-            self.placeholder.clone()
+            crate::arabic::shape(&self.placeholder).into_owned()
         } else if self.kind == FieldKind::Password {
             "•".repeat(self.value.encode_utf16().count())
         } else {
@@ -388,6 +390,12 @@ pub struct Iframe {
     pub suspend_after: Option<f64>,
     pub unload_after: Option<f64>,
     pub keep_alive: bool,
+    /// Its `sandbox` attribute read (format 7's flag 32, `SANDBOX_KNOWN`): a compiler that writes `opaque_origin` sets
+    /// it always, so that a record without it (an older bundle) is told apart and read as unknown, so closed.
+    pub sandbox_known: bool,
+    /// A `sandbox` attribute without the `allow-same-origin` token (flag 64, `OPAQUE_ORIGIN`): its page's origin is
+    /// opaque, and it may learn nothing of the page around it (HTML §4.8.5, the sandboxed origin browsing context flag).
+    pub opaque_origin: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

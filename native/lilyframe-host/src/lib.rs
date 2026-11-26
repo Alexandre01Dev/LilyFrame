@@ -11,6 +11,7 @@ pub mod bundle;
 pub mod bytecode;
 pub mod clusters;
 pub mod core;
+mod decode;
 mod date_picker;
 mod dates;
 pub mod document;
@@ -25,6 +26,7 @@ pub mod images;
 pub mod inflate;
 mod input;
 pub mod json;
+pub mod jsbridge;
 pub mod live;
 pub mod motion;
 pub mod page;
@@ -39,6 +41,7 @@ pub mod scripts;
 pub mod scroll;
 pub mod scrollbar;
 pub mod selection;
+pub mod session;
 pub mod shadow;
 pub mod style;
 pub mod svg;
@@ -68,6 +71,9 @@ pub struct Opened {
     pub dom: Option<scripts::Dom>,
     /// The page compiled in the process (`open_site`), compiled again as its scripts change it.
     pub live: Option<live::LiveSite>,
+    /// The site's folder of a page compiled in the process (`open_site`, `open_app`): its raster images are read from it
+    /// (`ImageStore::set_site`). None for a bundle's page, whose images it carries.
+    pub site: Option<String>,
 }
 
 /// Reads a bundle and builds its page and document (not laid out yet: the first frame does).
@@ -89,6 +95,7 @@ pub fn open_site(folder: &str, page: &str, width: f64, height: f64, options: Opt
     let mut opened = open_bundle(bundle, options)?;
     (opened.view.math_budget, opened.view.math_budget_key) = (budget, key);
     opened.live = Some(live);
+    opened.site = Some(folder.to_owned());
     Ok(opened)
 }
 
@@ -116,6 +123,7 @@ pub fn open_app(folder: &str, page: &str, width: f64, height: f64, options: Opti
         opened.view.app_window = Some(app);
     }
     opened.live = Some(live);
+    opened.site = Some(folder.to_owned());
     Ok(opened)
 }
 
@@ -127,7 +135,9 @@ pub fn open_bundle(mut bundle: bundle::Bundle, options: Option<view::ViewOptions
     // The bundle's font files as it names them, but a share's or a device's: reading one would reach the network (and
     // hand it the user's credentials) as the page opens. A bundle chooses no file off this machine (N1, the video's
     // counter-check of 2026-11-25), as it chooses no root (`meta["site"]` is not one).
-    let local = |f: &String| !f.replace('\\', "/").starts_with("//");
+    // An absolute path on a local disk only, closed by default (files::local_font_file: not `\??\`, `\\?\`, `\\.\`, a
+    // network drive's letter, a relative path either: the audit of cambria-collection's B4).
+    let local = |f: &String| files::local_font_file(f);
     let default_file = bundle.faces.iter().find(|f| f.0.is_empty()).map(|f| f.1.clone()).filter(local).unwrap_or_default();
     let default_file = if default_file.is_empty() { "C:/Windows/Fonts/times.ttf".to_owned() } else { default_file };
     let faces: HashMap<String, String> = bundle.faces.iter().filter(|f| !f.0.is_empty() && local(&f.1)).cloned().collect();
@@ -159,5 +169,6 @@ pub fn open_bundle(mut bundle: bundle::Bundle, options: Option<view::ViewOptions
         scripts: std::mem::take(&mut bundle.scripts),
         dom: bundle.dom.take(),
         live: None,
+        site: None,
     })
 }

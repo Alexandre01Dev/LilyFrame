@@ -141,7 +141,14 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
         body(&mut w);
         props.push((tag, w.bytes));
     };
-    add(prop::STYLE, &|b| b.raw(n.style.as_bytes()));
+    // Past the core's depth, under an element display: none flattening goes beside: display: none too (`core_hidden`).
+    if core_hidden(tree, id) {
+        let mut hidden = *n.style;
+        hidden.display = crate::ui::UiDisplay::None;
+        add(prop::STYLE, &|b| b.raw(hidden.as_bytes()));
+    } else {
+        add(prop::STYLE, &|b| b.raw(n.style.as_bytes()));
+    }
     if let Some(text) = &n.text {
         add(prop::TEXT, &|b| b.raw(text.as_bytes()));
         add(prop::TEXT_STYLE, &|b| text_style(b, &n.text_style));
@@ -366,7 +373,17 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
             }
             present |= (f.suspend_after.is_some() as u8) << 6 | (f.unload_after.is_some() as u8) << 7;
             b.u8(present);
-            b.u8((f.scripts as u8) | (f.no_scrolling as u8) << 1 | (f.lazy as u8) << 2 | (f.webview as u8) << 3 | (f.keep_alive as u8) << 4);
+            // Flags: 1 scripts, 2 no scrolling, 4 lazy, 8 web view, 16 kept alive, 32 its sandbox read (always, from
+            // this compiler: a record without it is an older one, its origin unknown), 64 an opaque origin.
+            b.u8(
+                (f.scripts as u8)
+                    | (f.no_scrolling as u8) << 1
+                    | (f.lazy as u8) << 2
+                    | (f.webview as u8) << 3
+                    | (f.keep_alive as u8) << 4
+                    | (f.sandbox_known as u8) << 5
+                    | (f.opaque_origin as u8) << 6,
+            );
             for s in strings.into_iter().flatten() {
                 b.str(Some(s));
             }
@@ -686,17 +703,158 @@ const fn header_define(header: &str, name: &[u8]) -> usize {
 /// puts an element past 512 beside the deepest one. The pre-order is still one, so a node keeps its place (the states'
 /// patches name nodes by it). The C# LilyCoreTree.Parents.
 pub fn core_parents(tree: &Tree, nodes: &[NodeId], index: &HashMap<NodeId, i32>) -> Vec<i32> {
+    core_tree(tree, nodes, index).0
+}
+
+/// `core_parents`, and why the page cannot be handed to the core so (None: it can): a node flattened beside an element
+/// would no longer get what that element does to what it holds (`lost_by_flattening`), unless a display: none hides it
+/// anyway. The audit of 2026-11-25's decision (N6); the C# LilyCoreTree.Compute.
+pub fn core_tree(tree: &Tree, nodes: &[NodeId], index: &HashMap<NodeId, i32>) -> (Vec<i32>, Option<String>) {
     let mut parents: Vec<i32> = Vec::with_capacity(nodes.len());
     let mut depths: Vec<usize> = Vec::with_capacity(nodes.len());
+    // Whether a node is display: none or under one, in the compiled tree.
+    let mut none: Vec<bool> = Vec::with_capacity(nodes.len());
+    let mut refused = None;
     for &n in nodes {
-        let mut parent = tree[n].parent.and_then(|p| index.get(&p).copied()).unwrap_or(-1);
+        let own = tree[n].parent.and_then(|p| index.get(&p).copied()).unwrap_or(-1);
+        let mut parent = own;
         if parent >= 0 && depths[parent as usize] >= CORE_MAX_DEPTH {
+            if refused.is_none()
+                && !none[own as usize]
+                && let Some(what) = lost_by_flattening(&tree[nodes[own as usize]])
+            {
+                refused = Some(format!(
+                    "the page nests deeper than the core lays out ({CORE_MAX_DEPTH} levels) under an element whose {what} what is past that depth would lose"
+                ));
+            }
             parent = parents[parent as usize];
         }
         depths.push(if parent < 0 { 1 } else { depths[parent as usize] + 1 });
         parents.push(parent);
+        none.push((own >= 0 && none[own as usize]) || tree[n].style.display == crate::ui::UiDisplay::None);
     }
-    parents
+    (parents, refused)
+}
+
+/// Why the tree under `root` cannot be handed to the core flattened (`core_tree`); None when it can.
+pub fn core_refusal(tree: &Tree, root: NodeId) -> Option<String> {
+    let nodes = tree.descendants_and_self(root);
+    let index: HashMap<NodeId, i32> = nodes.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
+    core_tree(tree, &nodes, &index).1
+}
+
+/// What `node` does to what it holds that a node flattened beside it would no longer get: its clip (overflow other than
+/// visible; paint containment is compiled as one), its group opacity, its filter, its transform, its positioning
+/// (absolute, fixed or sticky; relative when its insets move it: the compiler's anonymous boxes are relative with none),
+/// a negative margin (floated or not) or text-indent, which keep content off screen; an animation that moves its
+/// transform, its opacity or a length, which the host plays on its node and no restyle checks (the audit of 2026-11-25,
+/// M-1-bis: an animation to opacity: 0 or translateX(-9999px) drew what flattening put beside it). The C#
+/// LilyCoreTree.Lost.
+pub fn lost_by_flattening(node: &crate::node::Node) -> Option<&'static str> {
+    use crate::ui::{UiEdgeLengths, UiLength, UiLengthUnit, UiOverflow, UiPosition};
+    let s = &node.style;
+    let negative = |l: &UiLength| l.unit != UiLengthUnit::Auto && l.value < 0.0;
+    if s.overflow != UiOverflow::Visible {
+        Some("overflow clip")
+    } else if node.group_opacity.is_some_and(|o| o < 1.0) {
+        Some("opacity")
+    } else if node.filter.is_some() {
+        Some("filter")
+    } else if !s.transform.is_none() {
+        Some("transform")
+    } else if matches!(s.position, UiPosition::Absolute | UiPosition::Fixed | UiPosition::Sticky)
+        || (s.position == UiPosition::Relative && s.inset != UiEdgeLengths::Auto)
+    {
+        Some("position")
+    } else if [&s.margin.left, &s.margin.top, &s.margin.right, &s.margin.bottom].into_iter().any(negative) {
+        // A drawer kept off screen by a negative margin, floated or not (the audit's counter-check, M-2).
+        Some("negative margin")
+    } else if negative(&s.text_indent) {
+        // Its first line pushed off screen (M-2).
+        Some("negative text-indent")
+    } else if node.motion.as_ref().and_then(|m| m.animations.as_ref()).is_some_and(|all| {
+        use crate::motion::field::{LENGTH, OPACITY, TRANSFORM};
+        all.iter().any(|a| a.fields & (TRANSFORM | OPACITY | LENGTH) != 0)
+    }) {
+        // M-1-bis: refused at load, as the effect it may reach would be.
+        Some("animation")
+    } else {
+        None
+    }
+}
+
+/// Whether the core is handed `id` hidden: past `CORE_MAX_DEPTH` (the tree's top at 1), under an element at that depth
+/// or deeper that is display: none, which flattening puts it beside: what a display: none holds is not shown (the
+/// audit of 2026-11-25's decision, N6). The C# LilyCoreTree.Hidden.
+pub fn core_hidden(tree: &Tree, id: NodeId) -> bool {
+    let mut depth: usize = 1;
+    let mut at = tree[id].parent;
+    while let Some(p) = at {
+        depth += 1;
+        at = tree[p].parent;
+    }
+    // The ancestors at CORE_MAX_DEPTH or deeper: the first depth - CORE_MAX_DEPTH up from it.
+    let mut ancestor = tree[id].parent;
+    for _ in 0..depth.saturating_sub(CORE_MAX_DEPTH) {
+        let Some(a) = ancestor else { break };
+        if tree[a].style.display == crate::ui::UiDisplay::None {
+            return true;
+        }
+        ancestor = tree[a].parent;
+    }
+    false
+}
+
+/// Whether flattening puts what `id` holds beside it: `id` is at the core's deepest level or past it, the tree's top at
+/// 1 (`core_parents`). The C# LilyCoreTree.FlattensChildren.
+pub fn flattens_children(tree: &Tree, id: NodeId) -> bool {
+    let mut depth: usize = 1;
+    let mut at = tree[id].parent;
+    while let Some(p) = at {
+        depth += 1;
+        if depth >= CORE_MAX_DEPTH {
+            return true;
+        }
+        at = tree[p].parent;
+    }
+    depth >= CORE_MAX_DEPTH
+}
+
+/// Whether `id` or one of its ancestors is display: none.
+fn under_none(tree: &Tree, id: NodeId) -> bool {
+    let mut at = Some(id);
+    while let Some(n) = at {
+        if tree[n].style.display == crate::ui::UiDisplay::None {
+            return true;
+        }
+        at = tree[n].parent;
+    }
+    false
+}
+
+/// What a restyle patched (`patched`), with what flattening puts beside a patched node: its descendants, which a style
+/// hiding it hides (`core_hidden`); and why the page cannot be shown so when the restyle gives such a node what
+/// flattening would lose (`lost_by_flattening`, the node not under a display: none). A state, a width or a script's
+/// change hid nothing past the core's depth, and could give an element there an effect the load refuses (the audit's
+/// counter-check of 2026-11-25, M-1). The C# LilyCoreTree.WithFlattened.
+pub fn with_flattened(tree: &Tree, patched: &std::collections::HashSet<NodeId>) -> (std::collections::HashSet<NodeId>, Option<String>) {
+    let mut all = patched.clone();
+    let mut refusal = None;
+    for &n in patched {
+        if tree[n].children.is_empty() || !flattens_children(tree, n) {
+            continue;
+        }
+        if refusal.is_none()
+            && !under_none(tree, n)
+            && let Some(what) = lost_by_flattening(&tree[n])
+        {
+            refusal = Some(format!(
+                "the page nests deeper than the core lays out ({CORE_MAX_DEPTH} levels) under an element whose {what} what is past that depth would lose"
+            ));
+        }
+        all.extend(tree.descendants_and_self(n));
+    }
+    (all, refusal)
 }
 
 /// The bundle's `NODE` section body: the count, then each node in pre-order with its parent's place (-1 for the
@@ -704,7 +862,7 @@ pub fn core_parents(tree: &Tree, nodes: &[NodeId], index: &HashMap<NodeId, i32>)
 pub fn node_section(tree: &Tree, root: NodeId) -> Vec<u8> {
     let nodes = tree.descendants_and_self(root);
     let index: HashMap<NodeId, i32> = nodes.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
-    let parents = core_parents(tree, &nodes, &index);
+    let (parents, _) = core_tree(tree, &nodes, &index);
     let mut w = Writer::default();
     w.i32(nodes.len() as i32);
     for (&n, &parent) in nodes.iter().zip(&parents) {

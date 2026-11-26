@@ -1,7 +1,9 @@
 //! The page's images as a host shows them: read from the bundle (packed until first shown), uploaded once through the
 //! host's texture call, their pixels let go once on the GPU, a rounded variant cut per shown size and radius. An SVG
 //! image the bundle does not carry (a page compiled in the process, an iframe's page) is read from its file or data:
-//! URL the first time it is asked for and drawn at each size it is shown at (`svg::render`, the C# LilySvg).
+//! URL the first time it is asked for and drawn at each size it is shown at (`svg::render`, the C# LilySvg). A raster
+//! image the bundle does not carry (a PNG, a JPEG… of a page compiled in the process) is read from the site's folder
+//! only (`set_site`; or a data: URL) and decoded by the system's codecs (`decode`) when it is first shown.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -23,9 +25,80 @@ pub struct ImageStore {
     /// SVG images read from their address (None: not there, or not SVG this draws), with their natural size (300×150
     /// for one with none).
     svg_texts: RefCell<HashMap<String, Option<(Rc<str>, (u32, u32))>>>,
+    /// The folder an SVG image named by its address is read from (`set_root`: the site's, or the bundle's): none, no
+    /// file is read.
+    root: Option<String>,
     /// The large gradient rasters being made on a worker, by key: drawn once made.
     rendering: HashMap<String, std::thread::JoinHandle<Vec<u8>>>,
+    /// The folder of the site a page compiled in the process comes from (`set_site`): its raster images are read from
+    /// it, and from nowhere else. None (a bundle's page): none is read.
+    site: Option<String>,
+    /// The raster images asked for so far, by address: their natural size, read from their header (None: not the
+    /// site's, not there, not one of the formats decoded, or past the bounds). Their pixels are decoded when first
+    /// drawn, and let go once uploaded.
+    rasters: RefCell<HashMap<String, Option<(u32, u32)>>>,
+    /// The raster images being decoded on a worker, by address (when it started), those waiting for a worker, and those
+    /// that failed (not decoded, too slow, past the page's budgets): not asked for again.
+    decoding: HashMap<String, (std::sync::mpsc::Receiver<Option<Decoded>>, std::time::Instant)>,
+    queued: HashSet<String>,
+    refused: HashSet<String>,
+    /// The page's budgets (the audit of site-images, E1): the pixels its raster images' textures hold, and all those
+    /// decoded for it so far.
+    pub raster_texture_pixels: u64,
+    pub raster_decoded_pixels: u64,
+    /// Where each address asked so far may be read from (`raster_address`'s answer, None: nowhere), found once: the
+    /// file system is asked for an address never seen only, not at every draw (É1 of the check of 61935a0: two
+    /// canonicalize a draw, 0.3 ms: a file named 10,000 times took 5.3 s a frame for ever). `address_checks` counts
+    /// the times it was asked.
+    addresses: RefCell<HashMap<String, Option<String>>>,
+    pub address_checks: std::cell::Cell<u64>,
+    /// The textures of each raster image, by address: one a size and rounding it is drawn at (`Variant`). When another
+    /// is uploaded, those not drawn since it was first asked for are let go (N2: a photo in `width: 100%` kept a
+    /// texture a window width, 98 of them, then was shown no more). `dropped` holds their textures for the host to
+    /// delete (`take_dropped`); `clock` counts the draws of raster images.
+    variants: HashMap<String, Vec<Variant>>,
+    asked: HashMap<String, u64>,
+    clock: u64,
+    dropped: Vec<u32>,
+    /// How long a decode is waited for (`decode::MAX_TIME`; a test sets less).
+    pub decode_time: std::time::Duration,
 }
+
+/// A texture of a raster image: its key among the uploaded ones, its pixels in the page's budget, when it was last
+/// drawn (the store's `clock`).
+struct Variant {
+    key: String,
+    pixels: u64,
+    used: u64,
+}
+
+/// A raster image decoded by a worker: its natural size, and its pixels at the size they are kept at (its own, or the
+/// smaller one it was asked at: `width`, `height`).
+struct Decoded {
+    natural: (u32, u32),
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+/// The most pixels the textures of a page's raster images may hold together (256 MB of RGBA): past it, an image is not
+/// shown. (A bundle's images are its writer's: not counted.)
+pub const PAGE_TEXTURE_PIXELS: u64 = 1 << 26;
+/// The most pixels decoded for a page in all (each image as often as it is decoded: a rounded variant, another size):
+/// a page cannot keep the workers decoding for ever.
+pub const PAGE_DECODED_PIXELS: u64 = 1 << 32;
+/// The raster images decoded at once: the others wait (each may hold `decode::MAX_PIXELS` of RGBA while it is decoded,
+/// and the system's codec as much again).
+pub const DECODES_AT_ONCE: usize = 2;
+/// An image of more pixels than this is uploaded no larger than it is drawn, whatever `displayed` says (a 10 px image
+/// of a file declaring 8,000 by 8,000 asked 256 MB of texture).
+pub const NATURAL_TEXTURE_PIXELS: u64 = 1 << 22;
+/// The step of the widths such an image is uploaded at, in pixels.
+pub const SIZE_STEP: f64 = 64.0;
+
+/// The decodes running in the process, those a store gave up on (`decode::MAX_TIME`) included until they end: no more
+/// than `DECODES_AT_ONCE` whatever the stores, so that slow decodes cannot pile up (F1).
+static DECODING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// A gradient raster this large is made on a worker: a page of large gradients scrolls without waiting for them (the C#
 /// host's LilyImagePainter.WorkerPixels).
@@ -48,12 +121,185 @@ impl ImageStore {
             textures: 0,
             texture_bytes: 0,
             svg_texts: RefCell::new(HashMap::new()),
+            root: None,
             rendering: HashMap::new(),
+            site: None,
+            rasters: RefCell::new(HashMap::new()),
+            decoding: HashMap::new(),
+            queued: HashSet::new(),
+            refused: HashSet::new(),
+            raster_texture_pixels: 0,
+            raster_decoded_pixels: 0,
+            addresses: RefCell::new(HashMap::new()),
+            address_checks: std::cell::Cell::new(0),
+            variants: HashMap::new(),
+            asked: HashMap::new(),
+            clock: 0,
+            dropped: Vec::new(),
+            decode_time: crate::decode::MAX_TIME,
         }
     }
 
+    /// The site's folder (for a bundle opened alone, its own): the only place an SVG image the bundle names by its
+    /// address is read from. A root that is no site's folder (`files::site_root`) is none.
+    pub fn set_root(&mut self, root: Option<&str>) {
+        self.root = root.and_then(crate::files::site_root);
+        self.svg_texts.borrow_mut().clear();
+    }
+
+    /// An SVG image's bytes by its address: a `data:` URL's own; a file's only inside the root (`files::within_site`:
+    /// a share or a device path refused before any access, links and junctions resolved), as every file the content
+    /// names (`live::read_site_file`). The host-live audit's R2: a bundle's address was read as written, an absolute path
+    /// or `\\\\server\\share\\x.svg` included (any local SVG drawn, a connection opened to a server of its choosing).
+    fn read_svg(&self, address: &str) -> Option<Vec<u8>> {
+        if address.trim_start().len() >= 5 && address.trim_start()[..5].eq_ignore_ascii_case("data:") {
+            return lilyframe_compiler::site::read_image(address.trim_start());
+        }
+        let file = crate::files::within_site(self.root.as_deref()?, address)?;
+        let bytes = std::fs::read(&*lilyframe_compiler::site::os_path(&file)).ok()?;
+        (bytes.len() <= 32 * 1024 * 1024).then_some(bytes)
+    }
+
+    /// The decodes running in the process now (`DECODES_AT_ONCE` at most).
+    pub fn decodes_running() -> usize {
+        DECODING.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The textures of raster images no longer drawn (another size of the image took their place), for the host to
+    /// delete: none of them is in the list being made (each was last drawn before its successor was first asked for,
+    /// at an earlier frame).
+    pub fn take_dropped(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.dropped)
+    }
+
+    /// The folder of the site the page is compiled from (`open_site`'s): its raster images are read from it, from
+    /// nowhere else (trust's `within_root`).
+    pub fn set_site(&mut self, folder: Option<String>) {
+        self.site = folder;
+        self.rasters.borrow_mut().clear();
+        self.addresses.borrow_mut().clear();
+        self.decoding.clear();
+        self.queued.clear();
+        self.refused.clear();
+    }
+
+    /// The file or data: URL a raster image's address may be read from, for a page compiled in the process only
+    /// (`set_site`): a data: URL, or a file of the site's folder. A bundle's page reads none: its images are its
+    /// writer's, decoded already, and a data: URL a forged bundle names is not given to the system's codecs (M2).
+    fn raster_address(&self, address: &str) -> Option<String> {
+        self.site.as_deref()?;
+        if let Some(known) = self.addresses.borrow().get(address) {
+            return known.clone();
+        }
+        let found = self.find_raster_address(address);
+        self.addresses.borrow_mut().insert(address.to_owned(), found.clone());
+        found
+    }
+
+    /// `raster_address` for an address never asked before: the file system is asked here, and nowhere else.
+    fn find_raster_address(&self, address: &str) -> Option<String> {
+        let site = self.site.as_deref()?;
+        if self.images.contains_key(address) || self.is_svg(address) || lilyframe_compiler::gradient::is_gradient(address) || address.contains('|') {
+            return None;
+        }
+        if address.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:")) {
+            return Some(address.to_owned());
+        }
+        self.address_checks.set(self.address_checks.get() + 1);
+        // The rule the site's files are read by (trust's within_root: by component, as the system resolves it, links
+        // and short names included; no share, no stream, no name the system trims).
+        if address.starts_with("\\\\") || address.starts_with("//") {
+            return None;
+        }
+        let full = lilyframe_compiler::site::full_path(address);
+        lilyframe_compiler::site::within_root(site, &full).then_some(full)
+    }
+
+    /// A raster image's natural size, read from its file's header the first time (`decode::size`: nothing is decoded
+    /// for it). Its first 64 KiB are read here, not the file (N3: twenty files of 31 MB held the first frame 0.6 s);
+    /// the worker that decodes it reads it whole.
+    fn raster_size(&self, address: &str) -> Option<(u32, u32)> {
+        if let Some(&known) = self.rasters.borrow().get(address) {
+            return known;
+        }
+        let from = self.raster_address(address)?;
+        let size = lilyframe_compiler::site::read_image_head(&from, crate::decode::HEAD_BYTES).and_then(|(head, length)| crate::decode::size_of_head(&head, length, &mut |at, count| {
+            lilyframe_compiler::site::read_image_part(&from, at, count)
+        }));
+        self.rasters.borrow_mut().insert(address.to_owned(), size);
+        size
+    }
+
+    /// A raster image's pixels once a worker has decoded them: None while it has not (`pending` says so: the view
+    /// draws it at a later frame), and for good when it cannot be (`refused`). The paint's thread reads and decodes
+    /// nothing: at most `DECODES_AT_ONCE` workers do, each image within `decode::MAX_TIME`, the page within
+    /// `PAGE_DECODED_PIXELS`.
+    fn raster_pixels(&mut self, address: &str, shrunk: Option<(u32, u32)>) -> Option<Decoded> {
+        use std::sync::atomic::Ordering;
+        if self.refused.contains(address) {
+            return None;
+        }
+        if let Some((receiver, started)) = self.decoding.get(address) {
+            let decoded = match receiver.try_recv() {
+                Ok(decoded) => decoded,
+                Err(std::sync::mpsc::TryRecvError::Empty) if started.elapsed() <= self.decode_time => return None,
+                // Too slow, or its worker gone: not shown (the worker ends on its own, its place kept until then).
+                Err(_) => None,
+            };
+            self.decoding.remove(address);
+            if decoded.is_none() {
+                self.refused.insert(address.to_owned());
+                self.rasters.borrow_mut().insert(address.to_owned(), None);
+            }
+            return decoded;
+        }
+        let Some((width, height)) = self.raster_size(address) else {
+            self.refused.insert(address.to_owned());
+            return None;
+        };
+        let pixels = u64::from(width) * u64::from(height);
+        if self.raster_decoded_pixels.saturating_add(pixels) > PAGE_DECODED_PIXELS {
+            self.queued.remove(address);
+            self.refused.insert(address.to_owned());
+            return None;
+        }
+        // A worker's place, taken here and given back by the worker when it ends.
+        let taken = DECODING.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < DECODES_AT_ONCE).then_some(n + 1)).is_ok();
+        if !taken {
+            self.queued.insert(address.to_owned());
+            return None;
+        }
+        self.queued.remove(address);
+        let from = self.raster_address(address);
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        let worker = std::thread::Builder::new().name("lilyframe-image".into()).spawn(move || {
+            struct Place;
+            impl Drop for Place {
+                fn drop(&mut self) {
+                    DECODING.fetch_sub(1, Ordering::SeqCst);
+                }
+            }
+            let _place = Place;
+            let decoded = from.and_then(|a| lilyframe_compiler::site::read_image(&a)).and_then(|bytes| crate::decode::decode_here(&bytes));
+            // Made smaller here, not by the paint's thread, when it is drawn smaller than it is.
+            let decoded = decoded.map(|(w, h, rgba)| match shrunk {
+                Some((tw, th)) if tw < w && th < h => Decoded { natural: (w, h), width: tw, height: th, rgba: downscale(&rgba, w as usize, h as usize, tw as usize, th as usize) },
+                _ => Decoded { natural: (w, h), width: w, height: h, rgba },
+            });
+            let _ = send.send(decoded);
+        });
+        if worker.is_err() {
+            DECODING.fetch_sub(1, Ordering::SeqCst);
+            self.refused.insert(address.to_owned());
+            return None;
+        }
+        self.raster_decoded_pixels += pixels;
+        self.decoding.insert(address.to_owned(), (receive, std::time::Instant::now()));
+        None
+    }
+
     pub fn has(&self, key: &str) -> bool {
-        self.images.get(key).is_some_and(|i| i.has_pixels()) || self.svg_of(key).is_some() || gradient_of(key).is_some()
+        self.images.get(key).is_some_and(|i| i.has_pixels()) || self.svg_of(key).is_some() || gradient_of(key).is_some() || self.raster_size(key).is_some()
     }
 
     pub fn is_svg(&self, address: &str) -> bool {
@@ -76,7 +322,7 @@ impl ImageStore {
             .borrow_mut()
             .entry(address.to_owned())
             .or_insert_with(|| {
-                let bytes = lilyframe_compiler::site::read_image(address)?;
+                let bytes = self.read_svg(address)?;
                 let text = lilyframe_compiler::site::decode_text(&bytes);
                 if !crate::svg::is_svg_text(&text) {
                     return None;
@@ -135,6 +381,9 @@ impl ImageStore {
             if lilyframe_compiler::gradient::is_gradient(key) {
                 return self.gradient_image(key, upload, suffix);
             }
+            if self.raster_address(key).is_some() {
+                return self.raster_image(key, rounded, shown, upload, suffix);
+            }
             return self.svg_image(key, rounded, upload, suffix);
         }
         let image = self.images.get(key)?;
@@ -170,6 +419,107 @@ impl ImageStore {
         if texture != 0 {
             self.textures += 1;
             self.texture_bytes += rgba.len();
+        }
+        self.uploaded.insert(cache_key, t);
+        Some(t)
+    }
+
+    /// A raster image the bundle does not carry (a page compiled in the process), decoded by a worker and uploaded as a
+    /// bundle's is: at its own size, or what it is drawn at when that is smaller (`displayed`, and always for an image of
+    /// more than `NATURAL_TEXTURE_PIXELS`), its corners rounded per shown size and radius. None until it is decoded
+    /// (`pending`), and for one the page's budgets refuse.
+    fn raster_image(
+        &mut self,
+        key: &str,
+        rounded: Option<(f32, f32, f32)>,
+        shown: (f32, f32),
+        upload: &mut dyn FnMut(&str, u32, u32, &[u8]) -> u32,
+        suffix: &str,
+    ) -> Option<ImageTexture> {
+        let (width, height) = self.raster_size(key)?;
+        self.clock += 1;
+        let large = u64::from(width) * u64::from(height) > NATURAL_TEXTURE_PIXELS;
+        // (Drawn at less than a pixel, it is a pixel's worth: a large one drawn at 0.4 px was uploaded at its capped
+        // size, 4 M pixels of the page's budget for nothing seen.)
+        let shown = if shown.0 > 0.0 && shown.1 > 0.0 { (shown.0.max(1.0), shown.1.max(1.0)) } else { shown };
+        let smaller = shown.0 >= 1.0 && shown.1 >= 1.0 && shown.0 < width as f32 && shown.1 < height as f32;
+        let (tw, th) = if large && smaller {
+            // A large one drawn smaller: at what it is drawn, by steps of `SIZE_STEP` px of its width (its ratio kept):
+            // a window resized pixel by pixel asks for a few sizes, not for one a width (each is a decode of the whole
+            // image; 300 widths spent the page's budget of decodes).
+            let scale = (f64::from(shown.0) / f64::from(width)).max(f64::from(shown.1) / f64::from(height));
+            let w = ((f64::from(width) * scale / SIZE_STEP).ceil() * SIZE_STEP).min(f64::from(width)).max(1.0);
+            (w as u32, ((f64::from(height) * w / f64::from(width)).ceil() as u32).clamp(1, height))
+        } else if self.displayed && smaller {
+            (shown.0.ceil() as u32, shown.1.ceil() as u32)
+        } else if large {
+            // Drawn larger than it is, or at no size yet: within what a texture kept at its own size may hold.
+            let ratio = (NATURAL_TEXTURE_PIXELS as f64 / (f64::from(width) * f64::from(height))).sqrt();
+            (((f64::from(width) * ratio) as u32).max(1), ((f64::from(height) * ratio) as u32).max(1))
+        } else {
+            (width, height)
+        };
+        let mut cache_key = match rounded {
+            Some((w, h, r)) => format!("{key}|{w:.0}x{h:.0}|{r:.1}"),
+            None => key.to_owned(),
+        };
+        if (tw, th) != (width, height) {
+            cache_key.push_str(&format!("@{tw}x{th}"));
+        }
+        let upload_key = cache_key.clone();
+        cache_key.push_str(suffix);
+        if let Some(t) = self.uploaded.get(&cache_key) {
+            if let Some(v) = self.variants.get_mut(key).and_then(|all| all.iter_mut().find(|v| v.key == cache_key)) {
+                v.used = self.clock;
+            }
+            return Some(*t);
+        }
+        // When this texture was first asked for: those of the image not drawn since are no longer shown.
+        let asked = *self.asked.entry(cache_key.clone()).or_insert(self.clock);
+        let decoded = self.raster_pixels(key, ((tw, th) != (width, height)).then_some((tw, th)));
+        let Some(decoded) = decoded else {
+            if self.refused.contains(key) {
+                self.asked.remove(&cache_key);
+            }
+            return None;
+        };
+        self.asked.remove(&cache_key);
+        // (Its pixels as the worker kept them: at the size asked when it started, which another draw may have changed
+        // since; and its natural size as the codec gave it, an icon's being its first image's.)
+        let (tw, th, mut rgba) = (decoded.width, decoded.height, decoded.rgba);
+        let (width, height) = decoded.natural;
+        self.rasters.borrow_mut().insert(key.to_owned(), Some(decoded.natural));
+        // The image's textures not drawn since this one was asked for (another size of it: a window resized) are let
+        // go, their pixels given back to the page's budget, before this one is counted.
+        if let Some(all) = self.variants.get_mut(key) {
+            let (kept, gone): (Vec<Variant>, Vec<Variant>) = std::mem::take(all).into_iter().partition(|v| v.used >= asked);
+            *all = kept;
+            for v in gone {
+                if let Some(t) = self.uploaded.remove(&v.key) {
+                    self.raster_texture_pixels = self.raster_texture_pixels.saturating_sub(v.pixels);
+                    self.textures = self.textures.saturating_sub(1);
+                    self.texture_bytes = self.texture_bytes.saturating_sub(v.pixels as usize * 4);
+                    if t.texture != 0 {
+                        self.dropped.push(t.texture);
+                    }
+                }
+            }
+        }
+        let pixels = u64::from(tw) * u64::from(th);
+        if self.raster_texture_pixels + pixels > PAGE_TEXTURE_PIXELS {
+            self.refused.insert(key.to_owned());
+            return None;
+        }
+        if let Some((bw, bh, r)) = rounded {
+            crate::paint::round_corners(&mut rgba, tw as usize, th as usize, bw, bh, r);
+        }
+        let texture = upload(&upload_key, tw, th, &rgba);
+        let t = ImageTexture { texture, width, height };
+        if texture != 0 {
+            self.textures += 1;
+            self.texture_bytes += rgba.len();
+            self.raster_texture_pixels += pixels;
+            self.variants.entry(key.to_owned()).or_default().push(Variant { key: cache_key.clone(), pixels, used: self.clock });
         }
         self.uploaded.insert(cache_key, t);
         Some(t)
@@ -266,12 +616,13 @@ impl ImageStore {
 
     /// Whether an image's raster is being made (a large gradient on a worker).
     pub fn pending(&self, key: &str) -> bool {
-        self.rendering.contains_key(key)
+        let key = key.strip_suffix("|mask").unwrap_or(key);
+        self.rendering.contains_key(key) || self.decoding.contains_key(key) || self.queued.contains(key)
     }
 
     /// How many rasters are being made.
     pub fn pending_count(&self) -> usize {
-        self.rendering.len()
+        self.rendering.len() + self.decoding.len() + self.queued.len()
     }
 
     /// Lets go of a raster (a sized SVG's or gradient's key) and its rounded variants (their keys are its own and a
@@ -302,7 +653,7 @@ impl ImageStore {
     pub fn size(&self, key: &str) -> Option<(u32, u32)> {
         match self.images.get(key) {
             Some(i) => Some((i.width, i.height)),
-            None => self.svg_of(key).map(|s| s.1),
+            None => self.svg_of(key).map(|s| s.1).or_else(|| self.raster_size(key)),
         }
     }
 }

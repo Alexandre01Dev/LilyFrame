@@ -32,10 +32,3 @@ functions, reached the page's global from one (`fn.constructor('return this')()`
 
 Not changed: a stack's text and its CallSites still name the other realm's frames (function name, file, line), as
 under V8. `Function.prototype.caller` and `arguments` are not supported by this engine (always `undefined`).
-
-## A terminated worker's jobs (microtask-realms-suite, security, 2026-11-26)
-
-`JS_LilyDropPendingJobs(rt, ctx)`, after `JS_ExecutePendingJob`: the pending jobs of one context removed from the
-runtime's queue unrun (their values freed), the others kept in order. Upstream has no way to take a job out of the
-queue but to run it. The bridge (`src/lilyjs.c`, `run_pending_job`) drops those of a terminated worker's realm, whose
-chain of microtasks went on in its page's checkpoints after `terminate()`. Tests: `src/tests_microtask_realms.rs`.
