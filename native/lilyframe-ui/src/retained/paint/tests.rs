@@ -13409,13 +13409,16 @@ fn an_absolute_box_in_an_inline_box_has_its_static_position_after_its_line_conte
 
 /// The space that ends the text before an inline-level absolute box is before its static position when content
 /// follows on the line (Edge 158, WPT CSS2 `positioning/abspos-inline-001`: "PASSED" starts where "FAILED" does, a
-/// space after "The test has"): after "abc" and "de " the box is 48 in, where a nested span's "fg" starts; when that
-/// span opens with padding the gap is not a space, and the box stays where "de" ends.
+/// space after "The test has"): after "abc" and "de " the box is 44 in (the space is 4 wide), where a nested span's
+/// "fg" starts. When that span opens with padding, the padding comes after the space and the box stays at 44, where
+/// the text item before it ends (Chromium `inline/inline_layout_algorithm.cc`,
+/// `InlineLayoutAlgorithm::PlaceOutOfFlowObjects`: the out-of-flow item's own inline offset); after "de" with no space
+/// it is where "de" ends, 40, whatever the padding after it.
 #[test]
 fn an_inline_absolute_box_s_static_position_is_after_the_space_before_it() {
     use crate::flex::Position;
     use crate::retained::Strut;
-    for (padding, x) in [(0.0, 48.0), (6.0, 40.0)] {
+    for (before, padding, x) in [("de ", 0.0, 44.0), ("de ", 6.0, 44.0), ("de", 6.0, 40.0)] {
         let (mut document, font) = document();
         let mut text = String::new();
         let mut block = sized(400.0, 0.0);
@@ -13438,7 +13441,7 @@ fn an_inline_absolute_box_s_static_position_is_after_the_space_before_it() {
                 insert(None, block),
                 insert(Some(0), inline_level(text_leaf(Style::default(), font, &mut text, "abc"))),
                 insert(Some(0), span),
-                insert(Some(2), inline_level(text_leaf(Style::default(), font, &mut text, "de "))),
+                insert(Some(2), inline_level(text_leaf(Style::default(), font, &mut text, before))),
                 insert(Some(2), absolute),
                 insert(Some(2), nested),
                 insert(Some(5), inline_level(text_leaf(Style::default(), font, &mut text, "fg"))),
@@ -13446,7 +13449,7 @@ fn an_inline_absolute_box_s_static_position_is_after_the_space_before_it() {
             &text,
         );
         let rects = rects_of(&document, &ids);
-        assert_eq!(rects[4].0, x, "padding: {padding}");
+        assert_eq!(rects[4].0, x, "{before:?}, padding: {padding}");
     }
 }
 
