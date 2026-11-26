@@ -23,6 +23,9 @@ pub struct ImageStore {
     /// SVG images read from their address (None: not there, or not SVG this draws), with their natural size (300×150
     /// for one with none).
     svg_texts: RefCell<HashMap<String, Option<(Rc<str>, (u32, u32))>>>,
+    /// The folder an SVG image named by its address is read from (`set_root`: the site's, or the bundle's): none, no
+    /// file is read.
+    root: Option<String>,
     /// The large gradient rasters being made on a worker, by key: drawn once made.
     rendering: HashMap<String, std::thread::JoinHandle<Vec<u8>>>,
 }
@@ -48,8 +51,29 @@ impl ImageStore {
             textures: 0,
             texture_bytes: 0,
             svg_texts: RefCell::new(HashMap::new()),
+            root: None,
             rendering: HashMap::new(),
         }
+    }
+
+    /// The site's folder (for a bundle opened alone, its own): the only place an SVG image the bundle names by its
+    /// address is read from. A root that is no site's folder (`files::site_root`) is none.
+    pub fn set_root(&mut self, root: Option<&str>) {
+        self.root = root.and_then(crate::files::site_root);
+        self.svg_texts.borrow_mut().clear();
+    }
+
+    /// An SVG image's bytes by its address: a `data:` URL's own; a file's only inside the root (`files::within_site`:
+    /// a share or a device path refused before any access, links and junctions resolved), as every file the content
+    /// names (`live::read_site_file`). The host-live audit's R2: a bundle's address was read as written, an absolute path
+    /// or `\\\\server\\share\\x.svg` included (any local SVG drawn, a connection opened to a server of its choosing).
+    fn read_svg(&self, address: &str) -> Option<Vec<u8>> {
+        if address.trim_start().len() >= 5 && address.trim_start()[..5].eq_ignore_ascii_case("data:") {
+            return lilyframe_compiler::site::read_image(address.trim_start());
+        }
+        let file = crate::files::within_site(self.root.as_deref()?, address)?;
+        let bytes = std::fs::read(&*lilyframe_compiler::site::os_path(&file)).ok()?;
+        (bytes.len() <= 32 * 1024 * 1024).then_some(bytes)
     }
 
     pub fn has(&self, key: &str) -> bool {
@@ -76,7 +100,7 @@ impl ImageStore {
             .borrow_mut()
             .entry(address.to_owned())
             .or_insert_with(|| {
-                let bytes = lilyframe_compiler::site::read_image(address)?;
+                let bytes = self.read_svg(address)?;
                 let text = lilyframe_compiler::site::decode_text(&bytes);
                 if !crate::svg::is_svg_text(&text) {
                     return None;

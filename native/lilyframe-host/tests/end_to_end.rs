@@ -324,14 +324,7 @@ fn the_c_abi_opens_draws_and_scrolls() {
         };
         1
     }
-    let host = LfhHost {
-        context: std::ptr::null_mut(),
-        glyph: Some(glyph),
-        texture: None,
-        clipboard_set: None,
-        clipboard_get: None,
-        texture_is_color: None,
-    };
+    let host = LfhHost { glyph: Some(glyph), ..LfhHost::new() };
     let c_path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
     let mut view = std::ptr::null_mut();
     unsafe {
@@ -380,19 +373,12 @@ fn the_c_abi_gives_the_whole_draw_list() {
         std::fs::write(std::path::Path::new(&dir).join("abi2.lfb"), &bytes).unwrap();
     }
     let path = write("abi2", &bytes);
-    let host = LfhHost {
-        context: std::ptr::null_mut(),
-        glyph: None,
-        texture: None,
-        clipboard_set: None,
-        clipboard_get: None,
-        texture_is_color: None,
-    };
+    let host = LfhHost::new();
     let c_path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
     let mut view = std::ptr::null_mut();
     unsafe {
-        assert_eq!(lfh_abi_version(), 2);
-        assert_eq!(lfh_view_open(1, c_path.as_ptr(), &mut view), LFH_ABI_MISMATCH, "ABI 1 hosts are refused");
+        assert_eq!(lfh_abi_version(), 3);
+        assert_eq!(lfh_view_open(2, c_path.as_ptr(), &mut view), LFH_ABI_MISMATCH, "ABI 2 hosts are refused");
         assert_eq!(lfh_view_open(HOST_ABI_VERSION, c_path.as_ptr(), &mut view), LFH_OK);
         let (mut items, mut clips) = (0u32, 0u32);
         assert_eq!(lfh_view_frame(view, &host, 0.0, 0.0, 400.0, 300.0, 1.0, &mut items, &mut clips), LFH_OK);

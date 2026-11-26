@@ -196,6 +196,7 @@ fn capture(
         view.set_scroll_y(shot.scroll);
     }
     view.frame_site = crate::frame_site(shot.site.as_deref(), "index.html", &shot.bundle, &opened.meta);
+    host.images.set_root(view.frame_site.as_ref().map(|s| s.root.as_str()));
     view.motion_virtual_clock = true;
     let soon = Duration::from_secs(1);
     loop {

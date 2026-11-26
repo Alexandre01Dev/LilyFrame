@@ -275,7 +275,9 @@ pub fn file_href(file: &str) -> String {
 /// iframe read any file its record named.
 pub fn read_site_file(root: &str, file: &str) -> std::io::Result<Vec<u8>> {
     let missing = || std::io::Error::new(std::io::ErrorKind::NotFound, "not a file of the site");
-    if !lilyframe_compiler::site::within_root(root, file) {
+    // (A root that is no site's folder, `.` above all, confines nothing: nothing is read. The host-live audit's R1.)
+    let Some(root) = crate::files::site_root(root) else { return Err(missing()) };
+    if !lilyframe_compiler::site::within_root(&root, file) {
         return Err(missing());
     }
     std::fs::read(&*lilyframe_compiler::site::os_path(file)).map_err(|_| missing())

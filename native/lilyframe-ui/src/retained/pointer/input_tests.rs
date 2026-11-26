@@ -522,3 +522,115 @@ fn hit_testing_follows_the_stacking_order() {
     assert_eq!(document.hit_test(50.0, 250.0), Some(under));
     assert_eq!(document.hit_test(50.0, 350.0), Some(body));
 }
+
+/// The audit of document ABI 45, H1, for hit tests: a hit test's layer walks visit each stacking context a bounded
+/// number of times, whatever the number of layers. n boxes of n different z-indices (half negative) over one another,
+/// absolute at the root's corner, their corners rounded: a point in the corner is in the bounds of each and in none
+/// (a miss: the root is hit), at most 4 visits a box at 10 000 and at 40 000 (the walks of the context for each layer
+/// visited each n times, at every move of the pointer); a point in their middle hits the box of the highest z-index;
+/// and a second hit test allocates nothing. The same with boxes the pointer passes through (`pointer-events: none`,
+/// the audit's H2 on main: 10 000 of them took 5 s a hit test, 20 000 20.7 s): every point misses them, within the
+/// same visits.
+#[test]
+fn a_hit_test_visits_each_stacking_context_a_bounded_number_of_times() {
+    for (count, through) in [(10_000usize, false), (40_000, false), (10_000, true), (40_000, true)] {
+        let mut root = sized(400.0, 400.0);
+        root.layout.display = flex::Display::Block;
+        let (mut document, ids) = build(&[insert(None, root)]);
+        let mut top = None;
+        for batch in 0..count / 5_000 {
+            let operations: Vec<Mutation> = (batch * 5_000..(batch + 1) * 5_000)
+                .map(|index| {
+                    let mut boxed = sized(40.0, 40.0);
+                    boxed.layout.position = flex::Position::Absolute;
+                    boxed.layout.inset.left = Length::Points(0.0);
+                    boxed.layout.inset.top = Length::Points(0.0);
+                    boxed.rgba = 0x2222_22ff;
+                    boxed.radii = corners(20.0);
+                    if through {
+                        boxed.pointer = crate::retained::pointer_flags::NONE;
+                    }
+                    boxed.z_index = Some(((index * 7_919) % count) as i32 - (count / 2) as i32);
+                    Mutation::Insert { parent: Some(NodeRef::Existing(ids[0])), before: None, style: boxed }
+                })
+                .collect();
+            let revision = document.document_revision();
+            let inserted = document.apply_batch(revision, &operations).unwrap().inserted_ids;
+            for (offset, id) in inserted.into_iter().enumerate() {
+                if ((batch * 5_000 + offset) * 7_919) % count == count - 1 {
+                    top = id;
+                }
+            }
+        }
+        HIT_LAYER_VISITS.with(|visits| visits.set(0));
+        assert_eq!(document.hit_test(1.0, 1.0), Some(ids[0]), "{count}: the corner");
+        let visits = HIT_LAYER_VISITS.with(|visits| visits.get());
+        assert!(visits > 0 && visits <= 4 * count, "{count} contexts: {visits} visits");
+        HIT_LAYER_VISITS.with(|visits| visits.set(0));
+        assert_eq!(document.hit_test(20.0, 20.0), if through { Some(ids[0]) } else { top }, "{count}: the middle");
+        let visits = HIT_LAYER_VISITS.with(|visits| visits.get());
+        assert!(visits > 0 && visits <= 4 * count, "{count} contexts, {through}, the middle: {visits} visits");
+        let before = crate::test_alloc::allocations();
+        assert_eq!(document.hit_test(1.0, 1.0), Some(ids[0]));
+        assert_eq!(crate::test_alloc::allocations(), before, "{count}");
+    }
+}
+
+/// `layers_of` (the contexts gathered once and sorted) finds what the walks of the context for each layer found
+/// (`layers_by_walks`): seeded trees of clipping, scrolled-through and plain wrappers, positioned or not, holding
+/// contexts of z-indices from -3 to 3 with rounded corners and boxes the pointer passes through, hit at every point of
+/// a grid.
+#[test]
+fn gathered_layers_are_hit_as_a_walk_for_each_layer() {
+    let mut random = Seeded(0x417_1a7e);
+    let (mut hits, mut differing_layers) = (0, 0);
+    for _ in 0..200 {
+        let mut root = sized(200.0, 200.0);
+        root.layout.display = flex::Display::Block;
+        let mut operations = vec![insert(None, root)];
+        let mut parents = vec![(0usize, 0u32)];
+        for _ in 0..random.next(4, 40) {
+            let (parent, depth) = parents[random.next(0, parents.len() as u64) as usize];
+            let mut boxed = sized(random.next(10, 120) as f64, random.next(10, 120) as f64);
+            boxed.rgba = 0x1000_00ff;
+            boxed.layout.position = match random.next(0, 6) {
+                0 => flex::Position::Relative,
+                1 | 2 => flex::Position::Absolute,
+                3 => flex::Position::Fixed,
+                _ => flex::Position::Static,
+            };
+            if boxed.layout.position.out_of_flow() {
+                boxed.layout.inset.left = Length::Points(random.next(0, 100) as f64);
+                boxed.layout.inset.top = Length::Points(random.next(0, 100) as f64);
+            }
+            if random.next(0, 3) == 0 {
+                boxed.layout.overflow = flex::Overflow::Hidden;
+            }
+            if random.next(0, 4) == 0 {
+                boxed.radii = corners(random.next(1, 30) as f64);
+            }
+            if random.next(0, 8) == 0 {
+                boxed.pointer = crate::retained::pointer_flags::NONE;
+            }
+            if random.next(0, 2) == 0 {
+                boxed.z_index = Some(random.next(0, 7) as i32 - 3);
+                differing_layers += 1;
+            }
+            operations.push(insert(Some(parent), boxed));
+            if depth < 4 {
+                parents.push((operations.len() - 1, depth + 1));
+            }
+        }
+        let (document, _) = build(&operations);
+        for step in 0..400 {
+            let (x, y) = (f64::from(step % 20) * 10.0 + 3.5, f64::from(step / 20) * 10.0 + 3.5);
+            let gathered = document.hit_test(x, y);
+            HIT_LAYERS_BY_WALKS.with(|walks| walks.set(true));
+            let walked = document.hit_test(x, y);
+            HIT_LAYERS_BY_WALKS.with(|walks| walks.set(false));
+            assert_eq!(gathered, walked, "({x}, {y})");
+            hits += usize::from(gathered.is_some());
+        }
+    }
+    assert!(hits > 10_000 && differing_layers > 1_000, "{hits} hits, {differing_layers} contexts");
+}
