@@ -231,6 +231,147 @@ fn max_of(value: f64, other: f64) -> f64 {
     }
 }
 
+/// A box of a collapsing table and its border, in the table's frame: its first row and column in the grid and its
+/// spans, as Blink's `TableBorders::MergeBorders` takes them.
+#[derive(Clone, Copy, Debug)]
+struct BorderSource {
+    row: usize,
+    column: usize,
+    rows: usize,
+    columns: usize,
+    border: Edges,
+    /// A cell: one that spans keeps the edges inside it from every other box.
+    cell: bool,
+}
+
+impl BorderSource {
+    fn spans(&self) -> bool {
+        self.cell && (self.rows > 1 || self.columns > 1)
+    }
+
+    /// The last row and column whose edges the box needs (`MergeBorders`: a box without a border needs none, one
+    /// with a border at its start only needs its first; a spanning cell needs all of its own); `None` for none.
+    fn fits(&self) -> Option<(usize, usize)> {
+        if self.rows == 0 || self.columns == 0 {
+            return None;
+        }
+        let (last_row, last_column) = (self.row + self.rows - 1, self.column + self.columns - 1);
+        if self.spans() {
+            return Some((last_row, last_column));
+        }
+        let Edges {
+            left,
+            top,
+            right,
+            bottom,
+        } = self.border;
+        let has = |width: f64| width > 0.0;
+        if !(has(left) || has(top) || has(right) || has(bottom)) {
+            return None;
+        }
+        Some((
+            if has(left) || has(right) || has(bottom) {
+                last_row
+            } else {
+                self.row
+            },
+            if has(right) || has(top) || has(bottom) {
+                last_column
+            } else {
+                self.column
+            },
+        ))
+    }
+
+    /// Put the box's border on the edges around it, where it is wider than what they have (`MergeRowAxisBorder`,
+    /// `MergeColumnAxisBorder`); a spanning cell then keeps the edges inside it that have nothing
+    /// (`MarkInnerBordersAsDoNotFill`). In a row of edges, a column's are the one before it, then the one above it.
+    fn merge(&self, edges: &mut [u32], per_row: usize) {
+        let mut raise = |index: usize, width: f64| {
+            if width > 0.0 && edge(edges, index).is_some_and(|have| width > have) {
+                set_edge(edges, index, width);
+            }
+        };
+        for column in self.column..self.column + self.columns {
+            raise(per_row * self.row + column * 2 + 1, self.border.top);
+            raise(per_row * (self.row + self.rows) + column * 2 + 1, self.border.bottom);
+        }
+        for row in self.row..self.row + self.rows {
+            raise(per_row * row + self.column * 2, self.border.left);
+            raise(per_row * row + (self.column + self.columns) * 2, self.border.right);
+        }
+        if !self.spans() {
+            return;
+        }
+        let mut keep = |index: usize| {
+            if edge(edges, index) == Some(0.0) {
+                set_edge(edges, index, f64::NAN);
+            }
+        };
+        for row in self.row..self.row + self.rows {
+            for column in self.column + 1..self.column + self.columns {
+                keep(per_row * row + column * 2);
+            }
+            if row > self.row {
+                for column in self.column..self.column + self.columns {
+                    keep(per_row * row + column * 2 + 1);
+                }
+            }
+        }
+    }
+}
+
+/// The width of the edge at `index` of a collapsing table's edges (two words each); `None` past their end. NaN is an
+/// edge inside a spanning cell.
+fn edge(edges: &[u32], index: usize) -> Option<f64> {
+    let words = edges.get(index.checked_mul(2)?..)?.get(..2)?;
+    Some(f64::from_bits(u64::from(words[0]) | u64::from(words[1]) << 32))
+}
+
+fn set_edge(edges: &mut [u32], index: usize, width: f64) {
+    let bits = width.to_bits();
+    edges[index * 2] = bits as u32;
+    edges[index * 2 + 1] = (bits >> 32) as u32;
+}
+
+/// The widest edges around the box at `(row, column)` that spans `(rows, columns)` in a collapsing table's edges, as
+/// Blink reads them (`TableBorders::GetCellBorders`): an index past a row's end is the next row's, one past the last
+/// row no edge; no edge at all for a box in a column the edges do not reach.
+fn cell_edges(
+    edges: &[u32],
+    per_row: usize,
+    (row, column): (usize, usize),
+    (rows, columns): (usize, usize),
+) -> Edges {
+    let mut around = Edges::default();
+    if per_row == 0 || column * 2 >= per_row || row >= edges.len() / 2 / per_row {
+        return around;
+    }
+    let width = |index: usize| match edge(edges, index) {
+        Some(width) if width > 0.0 => width,
+        _ => 0.0,
+    };
+    let first = row * per_row + column * 2;
+    for index in 0..rows {
+        let start = first + index * per_row;
+        around.left = around.left.max(width(start));
+        if start >= edges.len() / 2 {
+            break;
+        }
+        around.right = around.right.max(width(start + columns * 2));
+    }
+    for index in 0..columns {
+        let above = column * 2 + 1 + index * 2;
+        if above >= per_row {
+            break;
+        }
+        let start = row * per_row + above;
+        around.top = around.top.max(width(start));
+        around.bottom = around.bottom.max(width(start + rows * per_row));
+    }
+    around
+}
+
 impl<S: LayoutSource> Pass<'_, '_, '_, S> {
     /// Collect `node`'s grid and size its columns' min- and max-content widths.
     fn table_grid(&mut self, node: u32, depth: usize) -> Result<Grid, PassError> {
@@ -416,7 +557,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         }
         self.ws.children.truncate(child_base);
         if style.table.collapse {
-            grid.collapsed = Some(self.collapse_borders(&grid, style.border)?);
+            grid.collapsed = Some(self.collapse_borders(&grid, style.border, style.table.fixed)?);
         } else {
             for cell in grid.cells..grid.cells + grid.cell_count {
                 let node = self.ws.table_cells[cell].node;
@@ -549,129 +690,67 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
         Ok(grid)
     }
 
-    /// Collapse the grid's borders: each cell becomes a variant laid out with half of each of its edges (the widest
-    /// border on it: its own, its neighbours' across it, the table's on the outside); returns the table's own border,
-    /// half its widest outer edges (half its own when it has no cell).
-    fn collapse_borders(&mut self, grid: &Grid, table: Edges) -> Result<Edges, PassError> {
-        let (rows, columns) = (grid.row_count, grid.column_count);
-        let slots = self.ws.table_slots.len();
-        for _ in 0..rows * columns {
-            push(&mut self.ws.table_slots, NONE)?;
+    /// Collapse the grid's borders (CSS 2.1 §17.6.2.1) as Blink does (`TableBorders::ComputeTableBorders`,
+    /// third_party/blink/renderer/core/layout/table/table_borders.cc @158.0.8127.100): every box of the table (cells,
+    /// rows, row groups, columns, column groups, the table) puts its border on the edges of the grid around it, each
+    /// edge keeps the widest, a cell is laid out with half of the edges around it (a variant of it) and the table with
+    /// half of the widest edges around the grid; returns the table's border. Borders are read in the table's frame
+    /// (its inline start is the right in `rtl`).
+    ///
+    /// Blink keeps the edges in rows of `2 * (columns + 1)`, only as many as the boxes that have a border need
+    /// (`EnsureCellColumnFits`, `EnsureCellRowFits`), and reads an edge past its row's end in the next row
+    /// (`GetCellBorders`): the edges are kept and read the same way here, so that a table whose only border is its
+    /// first column's has that border after its second column too (Edge 158, WPT CSS2 `column-border-001`).
+    ///
+    /// Border styles do not reach the core: a `hidden` border is one without a width here, and loses where it wins in
+    /// Blink (`IsSourceMoreSpecificThanEdge`).
+    fn collapse_borders(&mut self, grid: &Grid, table: Edges, fixed: bool) -> Result<Edges, PassError> {
+        let rows = grid.row_count;
+        // Blink's column count for borders: an automatic table counts a spanning cell's first column only
+        // (`ComputeMaxColumn`), then the declared columns up to the last that is not mergeable.
+        let mut columns = 0usize;
+        for cell in &self.ws.table_cells[grid.cells..grid.cells + grid.cell_count] {
+            let span = if fixed { cell.columns.max(1) as usize } else { 1 };
+            columns = columns.max(cell.column as usize + span);
         }
-        for cell in grid.cells..grid.cells + grid.cell_count {
-            let entry = self.ws.table_cells[cell];
-            let row = entry.row as usize - grid.rows;
-            for r in row..(row + entry.rows as usize).min(rows) {
-                for c in entry.column as usize..(entry.column + entry.columns) as usize {
-                    if c < columns {
-                        self.ws.table_slots[slots + r * columns + c] = cell as u32;
-                    }
-                }
+        columns = columns.min(grid.column_count);
+        for column in (columns..grid.column_count).rev() {
+            if fixed || self.ws.table_columns[grid.columns + column].definite {
+                columns = column + 1;
+                break;
             }
         }
-        // A neighbour already made a variant has its own border in its source.
-        let border_of = |pass: &Self, cell: u32| {
-            let node = pass.source_of(pass.ws.table_cells[cell as usize].node);
-            pass.source.style(node).border
-        };
-        let mut outer = Edges {
-            left: f64::NAN,
-            top: f64::NAN,
-            right: f64::NAN,
-            bottom: f64::NAN,
-        };
+        // How many edges a row has and how many rows of edges there are: what the boxes with a border need.
+        let (mut per_row, mut edge_rows) = (0usize, 0usize);
+        self.collapse_sources(grid, table, columns, &mut |source: BorderSource| {
+            if let Some((last_row, last_column)) = source.fits() {
+                per_row = per_row.max((last_column + 2) * 2);
+                edge_rows = edge_rows.max(last_row + 2);
+            }
+        });
+        // Each edge's width, an `f64` in two words; NaN for an edge inside a spanning cell, which nothing fills.
+        let base = self.ws.table_slots.len();
+        for _ in 0..per_row * edge_rows * 2 {
+            push(&mut self.ws.table_slots, 0)?;
+        }
+        let mut slots = std::mem::take(&mut self.ws.table_slots);
+        self.collapse_sources(grid, table, columns, &mut |source: BorderSource| {
+            if source.fits().is_some() {
+                source.merge(&mut slots[base..], per_row);
+            }
+        });
+        self.ws.table_slots = slots;
         for cell in grid.cells..grid.cells + grid.cell_count {
             let entry = self.ws.table_cells[cell];
-            let own = if entry.index == ANONYMOUS {
-                Edges::default()
-            } else {
-                self.source.style(entry.node).border
-            };
             let (row, column) = (entry.row as usize - grid.rows, entry.column as usize);
-            let (last_row, last_column) = (
-                (row + entry.rows as usize).min(rows),
-                (column + entry.columns as usize).min(columns),
+            let row_span = (entry.rows.max(1) as usize).min(rows.saturating_sub(row));
+            let column_span = (entry.columns.max(1) as usize).min(columns.saturating_sub(column));
+            let edges = cell_edges(
+                &self.ws.table_slots[base..],
+                per_row,
+                (row, column),
+                (row_span, column_span),
             );
-            let slot =
-                |pass: &Self, r: usize, c: usize| pass.ws.table_slots[slots + r * columns + c];
-            let mut edges = own;
-            for c in column..last_column {
-                // Rows', row groups', columns' and column groups' borders on these edges (CSS 2.1 §17.6.2.1).
-                edges.top = edges.top.max(self.row_edge(grid, row, c));
-                edges.bottom = edges.bottom.max(self.row_edge(grid, last_row, c));
-            }
-            for r in row..last_row {
-                edges.left = edges.left.max(self.column_edge(grid, column, r));
-                edges.right = edges.right.max(self.column_edge(grid, last_column, r));
-            }
-            for c in column..last_column {
-                edges.top = f64::max(
-                    edges.top,
-                    if row == 0 {
-                        table.top
-                    } else {
-                        let above = slot(self, row - 1, c);
-                        if above == NONE {
-                            0.0
-                        } else {
-                            border_of(self, above).bottom
-                        }
-                    },
-                );
-                edges.bottom = f64::max(
-                    edges.bottom,
-                    if last_row == rows {
-                        table.bottom
-                    } else {
-                        let below = slot(self, last_row, c);
-                        if below == NONE {
-                            0.0
-                        } else {
-                            border_of(self, below).top
-                        }
-                    },
-                );
-            }
-            for r in row..last_row {
-                edges.left = f64::max(
-                    edges.left,
-                    if column == 0 {
-                        table.left
-                    } else {
-                        let before = slot(self, r, column - 1);
-                        if before == NONE {
-                            0.0
-                        } else {
-                            border_of(self, before).right
-                        }
-                    },
-                );
-                edges.right = f64::max(
-                    edges.right,
-                    if last_column == columns {
-                        table.right
-                    } else {
-                        let after = slot(self, r, last_column);
-                        if after == NONE {
-                            0.0
-                        } else {
-                            border_of(self, after).left
-                        }
-                    },
-                );
-            }
-            if row == 0 {
-                outer.top = max_of(outer.top, edges.top);
-            }
-            if last_row == rows {
-                outer.bottom = max_of(outer.bottom, edges.bottom);
-            }
-            if column == 0 {
-                outer.left = max_of(outer.left, edges.left);
-            }
-            if last_column == columns {
-                outer.right = max_of(outer.right, edges.right);
-            }
             let half = Edges {
                 left: edges.left / 2.0,
                 top: edges.top / 2.0,
@@ -686,105 +765,100 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             };
             self.ws.table_cells[cell].node = variant;
         }
-        self.ws.table_slots.truncate(slots);
-        let half = |value: f64, own: f64| {
-            if value.is_nan() {
-                own / 2.0
-            } else {
-                value / 2.0
-            }
-        };
+        // The table's border: half the widest edges around its grid (`UpdateTableBorder`); none without an edge.
+        let outer = cell_edges(&self.ws.table_slots[base..], per_row, (0, 0), (rows, columns));
+        self.ws.table_slots.truncate(base);
         Ok(Edges {
-            left: half(outer.left, table.left),
-            top: half(outer.top, table.top),
-            right: half(outer.right, table.right),
-            bottom: half(outer.bottom, table.bottom),
+            left: outer.left / 2.0,
+            top: outer.top / 2.0,
+            right: outer.right / 2.0,
+            bottom: outer.bottom / 2.0,
         })
     }
 
-    /// A table part's own border widths (none for an anonymous one).
+    /// The boxes of a collapsing table whose borders collapse, in Blink's order: cells, rows, row groups, columns
+    /// (each column a column element spans is a box of its own, `ColBordersMarker`), column groups, the table; with
+    /// their borders in the table's frame. `columns` is the column count for borders.
+    fn collapse_sources(
+        &self,
+        grid: &Grid,
+        table: Edges,
+        columns: usize,
+        visit: &mut dyn FnMut(BorderSource),
+    ) {
+        let rows = grid.row_count;
+        for entry in &self.ws.table_cells[grid.cells..grid.cells + grid.cell_count] {
+            let (row, column) = (entry.row as usize - grid.rows, entry.column as usize);
+            if row >= rows || column >= columns {
+                continue;
+            }
+            visit(BorderSource {
+                row,
+                column,
+                rows: (entry.rows.max(1) as usize).min(rows - row),
+                columns: (entry.columns.max(1) as usize).min(columns - column),
+                border: if entry.index == ANONYMOUS {
+                    Edges::default()
+                } else {
+                    self.style(self.source_of(entry.node)).border
+                },
+                cell: true,
+            });
+        }
+        if columns == 0 || rows == 0 {
+            return;
+        }
+        let part = |row: usize, column: usize, rows: usize, columns: usize, border: Edges| BorderSource {
+            row,
+            column,
+            rows,
+            columns,
+            border,
+            cell: false,
+        };
+        for row in 0..rows {
+            let border = self.part_border(self.ws.table_rows[grid.rows + row].node);
+            visit(part(row, 0, 1, columns, border));
+        }
+        for group in &self.ws.table_groups[grid.groups..grid.groups + grid.group_count] {
+            if group.row_count > 0 {
+                let first = group.first_row as usize - grid.rows;
+                let border = self.part_border(group.node);
+                visit(part(first, 0, group.row_count as usize, columns, border));
+            }
+        }
+        // A column's element, and its group: a column group without columns stands for its columns.
+        let declared = |column: usize| {
+            let entry = self.ws.table_columns[grid.columns + column];
+            if entry.element != NONE
+                && self.source.style(entry.element).display == Display::TableColumnGroup
+            {
+                (NONE, entry.element)
+            } else {
+                (entry.element, entry.group)
+            }
+        };
+        for column in 0..columns {
+            visit(part(0, column, rows, 1, self.part_border(declared(column).0)));
+        }
+        let mut first = 0usize;
+        for column in 1..=columns {
+            let group = declared(first).1;
+            if column == columns || declared(column).1 != group {
+                visit(part(0, first, rows, column - first, self.part_border(group)));
+                first = column;
+            }
+        }
+        visit(part(0, 0, rows, columns, table));
+    }
+
+    /// A table part's own border widths in the table's frame (none for an anonymous one).
     fn part_border(&self, node: u32) -> Edges {
         if node == NONE {
             Edges::default()
         } else {
-            self.source.style(node).border
+            self.style(node).border
         }
-    }
-
-    /// The widest border of a collapsing table's rows, row groups, columns and column groups on the horizontal edge
-    /// above its row `edge` (from its first; its row count for the bottom edge), at column `column`: a row's top
-    /// and bottom borders are on its edges, a group's on its first row's top and its last row's bottom, a column's
-    /// and a column group's top and bottom on the table's.
-    fn row_edge(&self, grid: &Grid, edge: usize, column: usize) -> f64 {
-        let mut widest = 0.0f64;
-        if edge < grid.row_count {
-            widest = widest.max(self.part_border(self.ws.table_rows[grid.rows + edge].node).top);
-        }
-        if edge > 0 {
-            let above = self.ws.table_rows[grid.rows + edge - 1].node;
-            widest = widest.max(self.part_border(above).bottom);
-        }
-        for group in &self.ws.table_groups[grid.groups..grid.groups + grid.group_count] {
-            if group.row_count == 0 {
-                continue;
-            }
-            let first = group.first_row as usize - grid.rows;
-            if first == edge {
-                widest = widest.max(self.part_border(group.node).top);
-            }
-            if first + group.row_count as usize == edge {
-                widest = widest.max(self.part_border(group.node).bottom);
-            }
-        }
-        if (edge == 0 || edge == grid.row_count) && column < grid.column_count {
-            let entry = self.ws.table_columns[grid.columns + column];
-            for part in [entry.element, entry.group] {
-                let border = self.part_border(part);
-                widest = widest.max(if edge == 0 { border.top } else { border.bottom });
-            }
-        }
-        widest
-    }
-
-    /// The same on the vertical edge before column `edge` (its column count for the right edge), at row `row`: a
-    /// column's (or a column group's) left and right borders on its first column's left and its last one's right, a
-    /// row's and a row group's on the table's.
-    fn column_edge(&self, grid: &Grid, edge: usize, row: usize) -> f64 {
-        let columns = &self.ws.table_columns[grid.columns..grid.columns + grid.column_count];
-        let mut widest = 0.0f64;
-        if let Some(after) = columns.get(edge) {
-            let before = edge.checked_sub(1).map(|index| columns[index]);
-            if before.is_none_or(|before| before.element != after.element) {
-                widest = widest.max(self.part_border(after.element).left);
-            }
-            if before.is_none_or(|before| before.group != after.group) {
-                widest = widest.max(self.part_border(after.group).left);
-            }
-        }
-        if let Some(before) = edge.checked_sub(1).and_then(|index| columns.get(index)) {
-            let after = columns.get(edge);
-            if after.is_none_or(|after| after.element != before.element) {
-                widest = widest.max(self.part_border(before.element).right);
-            }
-            if after.is_none_or(|after| after.group != before.group) {
-                widest = widest.max(self.part_border(before.group).right);
-            }
-        }
-        if (edge == 0 || edge == grid.column_count) && row < grid.row_count {
-            let absolute = grid.rows + row;
-            let group = self.ws.table_groups[grid.groups..grid.groups + grid.group_count]
-                .iter()
-                .find(|group| {
-                    (group.first_row as usize..(group.first_row + group.row_count) as usize)
-                        .contains(&absolute)
-                })
-                .map_or(NONE, |group| group.node);
-            for part in [self.ws.table_rows[absolute].node, group] {
-                let border = self.part_border(part);
-                widest = widest.max(if edge == 0 { border.left } else { border.right });
-            }
-        }
-        widest
     }
 
     /// A cell laid out with `border` (its collapsed border) in place of its own and without a height of its own (the
@@ -1720,6 +1794,28 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 border.vertical(),
             ),
             None => (style.border, padding, extra_width, extra_height),
+        };
+        // A collapsing table has no padding and its border is the collapsed one (CSS 2.1 §17.6.2): its own width and
+        // height, worked out with its style's border and padding, are worked out again with those (Edge 158, WPT CSS2
+        // `collapsing-border-model-011`: `width: 100px; padding: 100px` is 100 wide; one a limit or the parent changed
+        // is kept).
+        let (width, height) = if grid.collapsed.is_some() {
+            let own = |given: Option<f64>, length: Length, basis: Option<f64>, old: f64, new: f64| match given {
+                Some(size) if dimension(length, basis, old, &style) == Some(size) => {
+                    dimension(length, basis, new, &style)
+                }
+                _ => given,
+            };
+            (
+                own(width, style.width, cb_width, sizes.extra_width, extra_width),
+                if given_height {
+                    height
+                } else {
+                    own(height, style.height, cb_height, sizes.extra_height, extra_height)
+                },
+            )
+        } else {
+            (width, height)
         };
         // Its width: its own, never narrower than its columns' minimum; else as wide as its content, within the
         // line it is in (fit-content).
@@ -2732,7 +2828,25 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 let (first, last) = (self.ws.table_rows[first], self.ws.table_rows[last]);
                 (first.y, last.y + last.height)
             }
-            _ => (0.0, 0.0),
+            // A group without rows is where the next rows would start, without the spacing before them (as Blink,
+            // table_layout_algorithm.cc @158.0.8127.100: "There were no children inside. Omit the border-spacing"):
+            // below the rows before it, else at the grid's top.
+            _ => {
+                let before = entry.first_row as usize;
+                let top = if before > grid.rows {
+                    let above = self.ws.table_rows[before - 1];
+                    above.y + above.height
+                } else if grid.row_count > 0 {
+                    let spacing = match (grid.collapsed, self.source.parent(entry.node)) {
+                        (None, Some(table)) => self.style(table).table.spacing_y,
+                        _ => 0.0,
+                    };
+                    self.ws.table_rows[grid.rows].y - spacing
+                } else {
+                    0.0
+                };
+                (top, top)
+            }
         };
         let (child_base, child_count) = self.push_children(entry.node)?;
         let base = self.ws.results.len();

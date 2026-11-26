@@ -3082,6 +3082,116 @@ fn collapsed_borders_share_the_grid_lines() {
     assert_eq!(border_of(cells[0]), rect(0.0, 1.0, 19.0, 22.0));
 }
 
+/// A collapsing table of two rows of two cells ("ab": 16 by 18) whose `build` styles the table and its first cell,
+/// with a column element before the rows: the indices of the table, the column, the rows and the cells.
+fn collapsing_table(
+    build: impl FnOnce(&mut Style, &mut Style, &mut Style),
+) -> (Tables, usize, usize, [usize; 2], [usize; 4]) {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 2.0);
+    let column = tables.part(table, Display::TableColumn);
+    let first = tables.part(table, Display::TableRow);
+    let mut cells = [tables.cell(first, "ab", 0, 0), tables.cell(first, "ab", 0, 0), 0, 0];
+    let second = tables.part(table, Display::TableRow);
+    cells[2] = tables.cell(second, "ab", 0, 0);
+    cells[3] = tables.cell(second, "ab", 0, 0);
+    let mut styles = [table, column, cells[0]].map(|index| match &tables.operations[index] {
+        Mutation::Insert { style, .. } => style.clone(),
+        _ => unreachable!(),
+    });
+    styles[0].layout.table.collapse = true;
+    let [table_style, column_style, cell_style] = &mut styles;
+    build(table_style, column_style, cell_style);
+    for (index, new) in [table, column, cells[0]].into_iter().zip(styles) {
+        if let Mutation::Insert { style, .. } = &mut tables.operations[index] {
+            *style = new;
+        }
+    }
+    (tables, table, column, [first, second], cells)
+}
+
+/// A column's border collapses on the four edges of its column, and Blink keeps only the edges the boxes with a
+/// border need, reading past a row's end in the next row (`TableBorders::GetCellBorders`): a table whose only
+/// border is its first column's, 5 wide, has it after the second column of every row but the last, and half of it as
+/// its own right border (Edge 158, WPT CSS2 `column-border-001`).
+#[test]
+fn a_column_border_collapses_as_blink_keeps_its_edges() {
+    let (tables, table, _, rows, cells) = collapsing_table(|_, column, _| {
+        column.layout.border = edges(5.0);
+    });
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    // Both columns 16 + 2.5 + 2.5; the rows 18 + 2.5 (the column's top, then its bottom).
+    assert_eq!(at(table), (0.0, 0.0, 47.0, 46.0));
+    assert_eq!(at(rows[0]), (2.5, 2.5, 42.0, 20.5));
+    assert_eq!(at(cells[0]), (2.5, 2.5, 21.0, 20.5));
+    assert_eq!(at(cells[1]), (23.5, 2.5, 21.0, 20.5));
+    assert_eq!(at(cells[2]), (2.5, 23.0, 21.0, 20.5));
+    assert_eq!(at(cells[3]), (23.5, 23.0, 21.0, 20.5));
+    // "ab" in the second column: after the shared edge's half.
+    assert_eq!(at(cells[1] + 1).0, 26.0);
+}
+
+/// Collapsed borders are read in the table's direction: in `rtl` the first cell is the rightmost one, and its left
+/// border, 4 wide, is on the edge between the two columns, not on the table's.
+#[test]
+fn collapsed_borders_follow_the_table_direction() {
+    let (mut tables, table, _, _, cells) = collapsing_table(|_, _, cell| {
+        cell.layout.border.left = 4.0;
+    });
+    // The table's parts inherit its direction.
+    for operation in &mut tables.operations[table..] {
+        if let Mutation::Insert { style, .. } = operation {
+            style.layout.text_direction = crate::flex::Direction::Rtl;
+        }
+    }
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(table).2, 36.0);
+    assert_eq!(at(cells[0]), (18.0, 0.0, 18.0, 18.0));
+    assert_eq!(at(cells[1]), (0.0, 0.0, 18.0, 18.0));
+}
+
+/// A collapsing table has no padding, and its border is the collapsed one (CSS 2.1 §17.6.2): its `width` and
+/// `height`, of its content box, make a border box with half its outer edges only (Edge 158, WPT CSS2
+/// `collapsing-border-model-011`).
+#[test]
+fn a_collapsing_table_is_sized_without_its_padding() {
+    let (tables, table, _, _, cells) = collapsing_table(|table, _, cell| {
+        table.layout.padding = padding(Length::Points(10.0));
+        table.layout.border = edges(6.0);
+        table.layout.width = Length::Points(100.0);
+        table.layout.height = Length::Points(80.0);
+        cell.layout.border = edges(2.0);
+    });
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    // Its border is 3 on every side: 100 + 6 by 80 + 6.
+    assert_eq!(at(table), (0.0, 0.0, 106.0, 86.0));
+    assert_eq!((at(cells[0]).0, at(cells[0]).1), (3.0, 3.0));
+}
+
+/// A row group without rows is where the next rows would start, without the spacing before them (Edge 158, WPT CSS2
+/// `border-collapse-005`): at the grid's top before the first rows, below the rows before it after them.
+#[test]
+fn an_empty_row_group_is_where_the_next_would_start() {
+    let (_, font) = document();
+    let mut tables = Tables::new(font, 400.0);
+    let table = tables.table(0, 2.0);
+    let before = tables.part(table, Display::TableRowGroup);
+    let body = tables.part(table, Display::TableRowGroup);
+    let row = tables.part(body, Display::TableRow);
+    tables.cell(row, "ab", 0, 0);
+    let after = tables.part(table, Display::TableRowGroup);
+    let (document, ids) = table_rects(&tables);
+    let at = |index| rect_in(&document, &ids, index);
+    assert_eq!(at(table), (0.0, 0.0, 20.0, 22.0));
+    assert_eq!(at(body), (2.0, 2.0, 16.0, 18.0));
+    assert_eq!(at(before), (2.0, 0.0, 16.0, 0.0));
+    assert_eq!(at(after), (2.0, 20.0, 16.0, 0.0));
+}
+
 /// A box's x, y, width and height.
 type Rect4 = (f64, f64, f64, f64);
 
