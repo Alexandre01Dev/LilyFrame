@@ -470,6 +470,11 @@ impl Style {
             if down > 0.0 { down } else { across[i] }
         })
     }
+    /// The corners' vertical radii as the style has them (`radii_y` at 944): 0 for a corner written with one radius
+    /// (a circular corner, and every corner of a style written before), whatever its percentages.
+    pub fn radii_y_raw(&self) -> [f64; 4] {
+        std::array::from_fn(|i| self.f64_at(944 + 8 * i))
+    }
     pub fn set_radii(&mut self, r: [f64; 4]) {
         for (i, v) in r.iter().enumerate() {
             self.set_f64(464 + 8 * i, *v);

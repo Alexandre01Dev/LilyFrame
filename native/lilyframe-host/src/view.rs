@@ -2360,7 +2360,7 @@ impl View {
                     // rounded as its own; db85b9ba).
                     if let (Some(backdrop), Some(under)) = (backdrop, laid) {
                         let node = &self.page.nodes[faded];
-                        let k = if node.radii_percent != [0.0; 4] { node.radii_in(under.w as f64, under.h as f64) } else { node.style.radii() };
+                        let k = if node.radii_have_percent() { node.radii_in(under.w as f64, under.h as f64) } else { node.style.radii() };
                         let (top, bottom) = (k[0] as f32, k[3] as f32);
                         list.add_backdrop(under, &backdrop.filter, backdrop.opacity as f32, top, (bottom != top).then_some(bottom));
                     }
@@ -2688,7 +2688,7 @@ impl View {
     /// resolved with its pixels when it has any, else the core's.
     fn corners(&self, c: &core::PaintCommand, owner: Option<usize>, rect: Rect) -> Corners {
         match owner {
-            Some(n) if self.page.nodes[n].radii_percent != [0.0; 4] => {
+            Some(n) if self.page.nodes[n].radii_have_percent() => {
                 self.page.nodes[n].radii_in(rect.w as f64, rect.h as f64).map(|r| r as f32)
             }
             _ => c.radii,
@@ -2715,7 +2715,7 @@ impl View {
     /// already; a corner with a radius of zero either way is square). None for circles and without shapes, as
     /// `oval_corners`.
     fn command_oval(&self, list: &DrawList, c: &core::PaintCommand, owner: Option<usize>, width: f64, height: f64) -> Option<(Corners, Corners)> {
-        if owner.is_some_and(|n| self.page.nodes.get(n).is_some_and(|node| node.radii_percent != [0.0; 4])) {
+        if owner.is_some_and(|n| self.page.nodes.get(n).is_some_and(|node| node.radii_have_percent())) {
             return self.oval_corners(list, owner, width, height);
         }
         if !list.round_shapes {
@@ -2744,7 +2744,7 @@ impl View {
         // (No percentage: the core's clip radii, each axis its own, exact since document ABI 45: the border box's less
         // the border beside, above or below. They may be longer than the clip's sides: the shape is the ellipse cut by
         // the box.)
-        let percent = owner.is_some_and(|n| self.page.nodes.get(n).is_some_and(|node| node.radii_percent != [0.0; 4]));
+        let percent = owner.is_some_and(|n| self.page.nodes.get(n).is_some_and(|node| node.radii_have_percent()));
         if !percent && let Some((rx, ry)) = self.command_oval(list, c, owner, rect.w as f64, rect.h as f64) {
             return list.push_rounded_clip_xy(if straight { snap(rect, scale) } else { rect }, rx, ry, scale);
         }
@@ -2759,7 +2759,7 @@ impl View {
     /// A clip's corners: its padding box's, each radius less the wider border beside it, as the core gives them; those of
     /// a box whose radii have percentages (which the core does not see) resolved in its border box first.
     fn clip_corners(&self, c: &core::PaintCommand, owner: Option<usize>) -> Corners {
-        let Some(n) = owner.filter(|&n| self.page.nodes.get(n).is_some_and(|node| node.radii_percent != [0.0; 4])) else {
+        let Some(n) = owner.filter(|&n| self.page.nodes.get(n).is_some_and(|node| node.radii_have_percent())) else {
             return c.radii;
         };
         let Some(b) = self.doc.box_of(n) else { return c.radii };
@@ -3104,7 +3104,7 @@ impl View {
             if let Some(sides) = &self.page.nodes[n].border_sides {
                 // Rounded corners: the ring rasterized, its sides cut on the corners as Chromium cuts them.
                 let node = &self.page.nodes[n];
-                let radii = if node.radii_percent != [0.0; 4] {
+                let radii = if node.radii_have_percent() {
                     node.radii_in(rect.w as f64, rect.h as f64).map(|r| r as f32)
                 } else {
                     c.radii
@@ -3962,7 +3962,7 @@ impl View {
             return;
         }
         // Its corners follow the border box's, each grown by how far it lies outside (a square corner stays square).
-        let own = if node.radii_percent != [0.0; 4] { node.radii_in(border_box.w as f64, border_box.h as f64) } else { node.style.radii() };
+        let own = if node.radii_have_percent() { node.radii_in(border_box.w as f64, border_box.h as f64) } else { node.style.radii() };
         let radii = own.map(|r| node.corner_radius.max(r as f32));
         ring = snap(ring, scale);
         let width = width as f32;

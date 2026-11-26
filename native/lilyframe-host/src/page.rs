@@ -1142,6 +1142,12 @@ impl Node {
         matches!(self.control, Control::Checkbox | Control::Radio)
     }
 
+    /// Whether a corner's radius has a percentage, across (`radii_percent`) or down (`radii_y_percent`): the host
+    /// resolves such a box's corners in its border box (`radii_in`, `radii_xy`).
+    pub fn radii_have_percent(&self) -> bool {
+        self.radii_percent != [0.0; 4] || self.radii_y_percent.is_some_and(|p| p != [0.0; 4])
+    }
+
     /// The radii drawn in a border box of this size: its own and its percentages, scaled down together where they overlap.
     pub fn radii_in(&self, width: f64, height: f64) -> [f64; 4] {
         let side = width.min(height);
@@ -1161,11 +1167,23 @@ impl Node {
     /// percentage is of the box's width for a corner's horizontal radius and of its height for its vertical one, so that
     /// `border-radius: 50%` makes an ellipse of a box that is not square), scaled down together so that no two meet on a
     /// side (§5.5). `radii_in` is their circular stand-in, for what draws circles only.
+    ///
+    /// A corner's vertical radius (document ABI 45, bundle format 14): the style's `radii_y` px plus the bundle's
+    /// vertical percentage (`radii_y_percent`, prop 52) of the height. A `radii_y` of 0 with the same percentage both
+    /// ways is a corner written with one radius, whose vertical px is its horizontal one (`10px`, `calc(10px + 5%)`);
+    /// with another percentage it is none (`10px / 50%`: 10 across, half the height down). A bundle without prop 52
+    /// wrote one percentage a corner: it is taken both ways. A corner with no radius one way is square.
     pub fn radii_xy(&self, width: f64, height: f64) -> ([f64; 4], [f64; 4]) {
-        let (px, py) = (self.style.radii(), self.style.radii_y());
+        let (px, raw) = (self.style.radii(), self.style.radii_y_raw());
         let pct = self.radii_percent;
-        let rx: [f64; 4] = std::array::from_fn(|i| px[i] + pct[i] / 100.0 * width);
-        let ry: [f64; 4] = std::array::from_fn(|i| py[i] + pct[i] / 100.0 * height);
+        let pct_y = self.radii_y_percent.unwrap_or(pct);
+        let mut rx: [f64; 4] = std::array::from_fn(|i| px[i] + pct[i] / 100.0 * width);
+        let mut ry: [f64; 4] = std::array::from_fn(|i| (if raw[i] == 0.0 && pct_y[i] == pct[i] { px[i] } else { raw[i] }) + pct_y[i] / 100.0 * height);
+        for i in 0..4 {
+            if !(rx[i] > 0.0 && ry[i] > 0.0) {
+                (rx[i], ry[i]) = (0.0, 0.0);
+            }
+        }
         let mut f = 1.0f64;
         for (length, sum) in [(width, rx[0] + rx[1]), (width, rx[3] + rx[2]), (height, ry[0] + ry[3]), (height, ry[1] + ry[2])] {
             if sum > 0.0 {

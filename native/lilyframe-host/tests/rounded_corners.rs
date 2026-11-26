@@ -883,7 +883,7 @@ fn a_shadow_follows_its_boxs_elliptical_corners() {
     assert_eq!((fill.rx, fill.ry), ([65.0; 4], [40.0; 4]));
     // Its shadow's texture: the whole shape (its corners fill it both ways) in a margin of 9 (a deviation of 3), named
     // by both radii.
-    let (name, w, h, pixels) = host.made.iter().find(|t| t.0.starts_with("box-shadow:130x80:65/40:")).unwrap_or_else(|| panic!("{:?}", names()));
+    let (name, w, h, pixels) = host.made.iter().find(|t| t.0.starts_with("box-shadow#") && t.0.contains(":130x80:65/40:")).unwrap_or_else(|| panic!("{:?}", names()));
     assert!(name.ends_with(":9"), "{name}");
     assert_eq!((*w, *h), (148, 98));
     let alpha = |x: usize, y: usize| pixels[((y + 9) * 148 + x + 9) * 4 + 3];
@@ -909,7 +909,7 @@ fn a_shadow_follows_its_boxs_elliptical_corners() {
         assert_eq!((s.part.w, s.part.h), (65.0, 40.0));
     }
     // The inset shadow: its padding box's ellipse, and its hole's (a spread of 2 less each way).
-    let inset = host.made.iter().find(|t| t.0.starts_with("box-shadow-inset:")).unwrap_or_else(|| panic!("{:?}", names()));
+    let inset = host.made.iter().find(|t| t.0.starts_with("box-shadow-inset#")).unwrap_or_else(|| panic!("{:?}", names()));
     assert!(inset.0.contains(":65/40:") && inset.0.ends_with(":63/38"), "{}", inset.0);
     // Without cut shapes (the shader's mode 11 alone): each corner's rectangle through a mask, a ring as a shape whose
     // inside is the ellipse (twice the radii, as wide as them).
