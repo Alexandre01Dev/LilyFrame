@@ -722,3 +722,84 @@ fn a_style_sheet_added_taken_out_and_added_again_takes_its_cascade_again() {
     // The linked sheet: read by the first compilation, and never again by the eight changes.
     assert_eq!(reads.get(), 1, "the linked sheet read once");
 }
+
+/// A positional rule under a compound that names its ancestor (VS Code's `.monaco-hover.history-item-hover
+/// .history-item-hover-container div:nth-of-type(3):nth-last-of-type(2) > p`) reaches the elements with such an ancestor
+/// only: a child added elsewhere restyles none of its siblings' subtrees (every such element's, before: the whole workbench at
+/// each tooltip), and one added under that ancestor still restyles what the rule is about.
+#[test]
+fn a_positional_rule_under_a_named_ancestor_reaches_only_what_is_under_it() {
+    // (Description lists: the page's own rules, above, reach every div after a `.sib` and the list items by their place.)
+    let rule = "<style>.history .list dd:nth-of-type(3):nth-last-of-type(2) > p { color: purple } .scoped section:last-child { margin: 3px }</style>";
+    let deep = "<dd><p>a <b>b</b></p><p>c</p><em>d</em></dd>".repeat(3);
+    let body = format!("{rule}<dl id=elsewhere>{deep}</dl><section class=history><dl id=list class=list>{deep}</dl></section><article class=scoped><nav id=in><section>s</section></nav></article>");
+    // Elsewhere: the new child and its parent, not the three divs that stay with all that is under them.
+    let restyled = same_restyled(&body, |dom| {
+        let parent = id(dom, "elsewhere");
+        let new = element(dom, "dd", &[], Some("new"));
+        dom.add(parent, new);
+        parents(&[parent])
+    });
+    assert!(restyled <= 3, "{restyled} elements restyled for a child added away from the rule's ancestor");
+    // Under the ancestor: the divs the rule may now match otherwise, with their paragraphs.
+    for n in 0..3 {
+        same(&body, |dom| {
+            let parent = id(dom, "list");
+            for _ in 0..=n {
+                let new = element(dom, "dd", &[], None);
+                let p = element(dom, "p", &[], Some("in a new item"));
+                dom.add(new, p);
+                dom.add(parent, new);
+            }
+            parents(&[parent])
+        });
+        same(&body, |dom| {
+            let parent = id(dom, "list");
+            for _ in 0..=n {
+                let last = *dom[parent].children.last().unwrap();
+                dom.detach(last);
+            }
+            parents(&[parent])
+        });
+    }
+    // The subject itself positional, under a named ancestor.
+    same(&body, |dom| {
+        let parent = id(dom, "in");
+        let new = element(dom, "section", &[], Some("last now"));
+        dom.add(parent, new);
+        parents(&[parent])
+    });
+}
+
+/// An element a script made with what is in it and put in the page in one batch (a hover, a menu: its own children
+/// changed too, and it is not drawn yet) is built with its parent's new children: nothing else of the page is restyled.
+#[test]
+fn an_element_made_and_put_in_the_page_in_one_batch_restyles_no_more_than_its_parents_new_child() {
+    // (No div: the page's own rules, above, reach every div after a `.sib`.)
+    let deep = "<section><article><p>a</p><p>b</p></article><span>c</span></section>".repeat(4);
+    let body = format!("<main id=root>{deep}<nav id=host><p>stays</p></nav></main>");
+    // (Put under the element that holds everything, as VS Code appends its hovers to its workbench: from its nearest
+    // drawn ancestor down, the whole page was built again.)
+    let restyled = same_restyled(&body, |dom| {
+        let host = id(dom, "root");
+        let hover = element(dom, "aside", &[("class", "x")], None);
+        let inner = element(dom, "nav", &[], None);
+        let text = element(dom, "span", &[], Some("tooltip"));
+        dom.add(inner, text);
+        dom.add(hover, inner);
+        dom.add(host, hover);
+        // (As the bridge's records say it: the new elements' children changed too.)
+        parents(&[host, hover, inner])
+    });
+    assert!(restyled <= 2, "{restyled} elements restyled for a subtree put in the page");
+    // The same, the new subtree's root given a class in the batch too.
+    same(&body, |dom| {
+        let host = id(dom, "host");
+        let hover = element(dom, "aside", &[], None);
+        let inner = element(dom, "p", &[], Some("tooltip"));
+        dom.add(hover, inner);
+        dom.add(host, hover);
+        dom[hover].set_attr("class", "wide".into());
+        DomChanges { parents: [host, hover].into_iter().collect(), attributes: [hover].into_iter().collect(), ..Default::default() }
+    });
+}

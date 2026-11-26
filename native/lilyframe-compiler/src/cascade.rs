@@ -247,9 +247,13 @@ impl Invalidation {
 /// around it, besides the element itself and what is new under it (`Cascade::positional_reach`): the children and
 /// next siblings `element` may be, and those `subtree` may be with what is under them; every child of an element
 /// `children_of` may be, and every child's subtree of one `subtrees_of` may be (a rule whose positional compound names
-/// nothing, under a parent that does: `math mfrac > :nth-child(2)`).
+/// nothing, under a parent that does: `math mfrac > :nth-child(2)`). `scoped`: the rules whose positional compound is
+/// under a compound that names what it is (`.history .list div:nth-of-type(3) > p`): (what one of the element's ancestors
+/// must be, what the element may be, whether with what is under it). Without the ancestor, such a rule of VS Code's,
+/// about one hover's third div, had every div's subtree restyled whenever any element got or lost a child.
 #[derive(Default, Debug)]
 pub struct Positional {
+    pub scoped: Vec<(Invalidation, Invalidation, bool)>,
     pub element: Invalidation,
     pub subtree: Invalidation,
     pub children_of: Invalidation,
@@ -1374,10 +1378,24 @@ impl Cascade {
                             continue;
                         }
                     }
+                }
+                // Under a compound that names what it is: only the elements with such an ancestor. (A compound before a
+                // descendant or child combinator is an ancestor of every element the compounds after it match: of the
+                // next one's, and of that one's siblings and what is under them.)
+                let ancestor = (0..i).rev().filter(|&j| matches!(s.combinators[j], b' ' | b'>')).map(|j| keys_of(&s.compounds[j])).find(|k| !k.all);
+                if let Some(ancestor) = ancestor {
+                    p.scoped.push((ancestor, keys, !subject));
+                    continue;
+                }
+                if keys.all {
                     // LF_TRACE_POSITIONAL=1: the rules that reach every child (or subtree) of any element.
                     if std::env::var_os("LF_TRACE_POSITIONAL").is_some() {
                         eprintln!("positional: every {} from {}", if subject { "child" } else { "subtree" }, entry.source);
                     }
+                }
+                // LF_TRACE_POSITIONAL=1: the rules that reach the subtree of every element of a type.
+                if !subject && !keys.tags.is_empty() && std::env::var_os("LF_TRACE_POSITIONAL").is_some() {
+                    eprintln!("positional: the subtrees of {:?} from {}", keys.tags, entry.source);
                 }
                 if subject { p.element.add(&keys) } else { p.subtree.add(&keys) }
                 // (A sibling combinator after it: the sibling it reaches is the compound past that combinator, itself

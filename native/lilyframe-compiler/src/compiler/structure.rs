@@ -113,6 +113,19 @@ impl Compilation {
     }
 
     /// The nearest element at or above `e` that has a node; None when nothing of it is drawn (the head's elements).
+    /// Whether `e`, not drawn, is under (through elements not drawn either) a drawn element whose children changed:
+    /// that one's change builds every child of its that is not drawn as its child, with all that is under it.
+    fn built_with_its_parents_children(&self, e: ElementId, changes: &DomChanges) -> bool {
+        let mut at = e;
+        loop {
+            let Some(q) = self.dom[at].parent.filter(|&q| q != DOCUMENT) else { return false };
+            if self.node_of.contains_key(&q) {
+                return changes.parents.contains(&q);
+            }
+            at = q;
+        }
+    }
+
     pub(super) fn with_node(&self, e: ElementId) -> Option<ElementId> {
         let mut at = Some(e);
         while let Some(x) = at {
@@ -234,6 +247,13 @@ impl Compilation {
                 // (With counters, an element's place sets the numbers of the elements after it: from its top, as before.)
                 if changes.parents.contains(&e) && !changes.attributes.contains(&e) && !self.counters_used && self.node_of.contains_key(&e) {
                     parents.push(e);
+                    continue;
+                }
+                // An element not drawn (made by a script with what is in it and put in the page in the same batch: a
+                // hover, a menu) under a drawn element whose own children changed: built with that one's new children
+                // (`reach_of_children`, or its whole subtree), not from its nearest drawn ancestor down, which was the
+                // whole of VS Code's workbench at each tooltip.
+                if !self.node_of.contains_key(&e) && self.built_with_its_parents_children(e, changes) {
                     continue;
                 }
                 if let Some(t) = self.with_node(e) {
@@ -418,14 +438,45 @@ impl Compilation {
             return None;
         }
         let positional = self.cascade.positional_reach();
-        let reach = |element: &crate::html::Element, parent: Option<&crate::html::Element>| -> (bool, bool) {
-            let subtree = positional.subtree.may_match(element) || parent.is_some_and(|q| positional.subtrees_of.may_match(q));
-            let itself = positional.element.may_match(element) || parent.is_some_and(|q| positional.children_of.may_match(q));
+        // The rules scoped by an ancestor (`Positional::scoped`) that one of the ancestors of the element's children
+        // (itself and those above it), or of its next siblings (those above it), is.
+        let scoped_under = |from: Option<ElementId>| -> Vec<&(crate::cascade::Invalidation, crate::cascade::Invalidation, bool)> {
+            let mut chain = Vec::new();
+            let mut at = from.filter(|&a| a != crate::html::DOCUMENT);
+            while let Some(a) = at {
+                chain.push(a);
+                at = self.dom[a].parent.filter(|&q| q != crate::html::DOCUMENT);
+            }
+            positional.scoped.iter().filter(|s| chain.iter().any(|&a| s.0.may_match(&self.dom[a]))).collect()
+        };
+        let (for_children, for_siblings) = (scoped_under(Some(p)), scoped_under(self.dom[p].parent));
+        let reach = |element: &crate::html::Element, parent: Option<&crate::html::Element>, scoped: &[&(crate::cascade::Invalidation, crate::cascade::Invalidation, bool)]| -> (bool, bool) {
+            let subtree = positional.subtree.may_match(element)
+                || parent.is_some_and(|q| positional.subtrees_of.may_match(q))
+                || scoped.iter().any(|s| s.2 && s.1.may_match(element));
+            let itself = positional.element.may_match(element)
+                || parent.is_some_and(|q| positional.children_of.may_match(q))
+                || scoped.iter().any(|s| !s.2 && s.1.may_match(element));
             (subtree, itself)
         };
         let mut out = vec![p];
         for c in children {
-            let (subtree, itself) = reach(&self.dom[c], Some(&self.dom[p]));
+            let (subtree, itself) = reach(&self.dom[c], Some(&self.dom[p]), &for_children);
+            // LF_TRACE_POSITIONAL=1: why a child that stays is restyled with all that is under it.
+            if subtree && staying.contains(&c) && std::env::var_os("LF_TRACE_POSITIONAL").is_some() {
+                let e = &self.dom[c];
+                let classes: Vec<&str> = e.attr("class").map(|k| crate::html::class_words(k).filter(|w| positional.subtree.classes.contains(*w)).collect()).unwrap_or_default();
+                eprintln!(
+                    "positional: the subtree of <{} class={:?}> restyled: every subtree {}, its tag {}, its id {}, its classes {:?}, as a child of its parent {}",
+                    e.tag,
+                    e.attr("class"),
+                    positional.subtree.all,
+                    positional.subtree.tags.contains(e.local_name()),
+                    e.id().is_some_and(|i| positional.subtree.ids.contains(i)),
+                    classes,
+                    positional.subtrees_of.may_match(&self.dom[p])
+                );
+            }
             if !staying.contains(&c) || subtree {
                 out.extend(self.dom.descendants_and_self(c));
             } else if itself {
@@ -434,7 +485,7 @@ impl Compilation {
         }
         let grand = self.dom[p].parent.filter(|&q| q != crate::html::DOCUMENT);
         for sibling in self.dom.next_elements(p) {
-            let (subtree, itself) = reach(&self.dom[sibling], grand.map(|q| &self.dom[q]));
+            let (subtree, itself) = reach(&self.dom[sibling], grand.map(|q| &self.dom[q]), &for_siblings);
             if subtree {
                 out.extend(self.dom.descendants_and_self(sibling));
             } else if itself {
