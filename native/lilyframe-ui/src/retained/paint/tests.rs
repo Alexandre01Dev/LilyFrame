@@ -14607,3 +14607,32 @@ fn a_table_contributes_at_least_its_columns_minimums() {
         assert_eq!((at(outer).2, at(table).2), (60.0, 60.0), "{width:?} {max_width:?}");
     }
 }
+
+/// wpt-tableaux, widths (Blink's `ComputeInsetModifiedContainingBlock`: "Tables should not be larger than the
+/// container"; WPT css-tables `absolute-tables-008.tentative`, `-011.tentative`): an absolute table's room is never
+/// more than its containing block is wide: with `left: -100px` in a 100 wide block, a text of max-content 136 wraps in
+/// a table 100 wide; with `right: -100px` the table ends 100 past the block.
+#[test]
+fn an_absolute_table_s_room_is_at_most_its_containing_block() {
+    use crate::flex::Position;
+    let (_, font) = document();
+    for (left, right, x) in [(Length::Points(-100.0), Length::Auto, -100.0), (Length::Auto, Length::Points(-100.0), 100.0)] {
+        let mut tables = Tables::new(font, 900.0);
+        let cb = tables.part(0, Display::Block);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[cb] {
+            style.layout.position = Position::Relative;
+            style.layout.width = Length::Points(100.0);
+            style.layout.height = Length::Points(100.0);
+        }
+        let table = tables.table(cb, 0.0);
+        if let Mutation::Insert { style, .. } = &mut tables.operations[table] {
+            style.layout.position = Position::Absolute;
+            (style.layout.inset.left, style.layout.inset.right) = (left, right);
+        }
+        let row = tables.part(table, Display::TableRow);
+        tables.cell(row, "x x x x x x x x x", 0, 0);
+        let (document, ids) = table_rects(&tables);
+        let at = |index| rect_in(&document, &ids, index);
+        assert_eq!((at(table).0 - at(cb).0, at(table).2), (x, 100.0), "{left:?} {right:?}");
+    }
+}

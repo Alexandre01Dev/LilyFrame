@@ -5993,6 +5993,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 }
                 _ => cb_width - left.unwrap_or(0.0) - right.unwrap_or(0.0),
             };
+            // A table's room is never more than its containing block is wide, whatever its insets (Blink's
+            // `ComputeInsetModifiedContainingBlock`, `absolute_utils.cc` @158.0.8127.100, BSD: "Tables should not be
+            // larger than the container"; Edge 158, WPT css-tables `absolute-tables-008.tentative`: `left: -100px` in
+            // a 100 wide block leaves a table 100).
+            let room = if style.display == Display::Table { room.min(cb_width) } else { room };
             let available = (room - margins.horizontal()).max(0.0);
             let minimum = self.intrinsic(
                 child,
