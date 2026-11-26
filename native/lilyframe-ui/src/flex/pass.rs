@@ -56,12 +56,17 @@ const KNOWN_HEIGHT: u8 = 1 << 3;
 /// The `known_height` of a content size measured with the box's own height indefinite for its children's percentages,
 /// whatever its style says (NaN: no inner height; its own key).
 const OWN_HEIGHT_INDEFINITE: Option<f64> = Some(f64::NAN);
-/// Layout cache keys with this bit are for a block box whose vertical margins may collapse with its children's.
-const COLLAPSE: u16 = 1 << 6;
+/// Layout cache keys with this bit are for a block box whose vertical margins may collapse with its children's. The
+/// flags are above the byte of the key's lengths that are there (`key`, one bit a length): the seventh, the width
+/// spanners take, had this flag's bit, and a width of 0 the key of no spanners (the short check of the nested
+/// spanners, R1: in a container 0 wide, a block kept the layout it had with or without columns).
+const COLLAPSE: u16 = 1 << 8;
 /// Layout cache keys with this bit are for the layout root, the containing block of last resort.
-const ROOT: u16 = 1 << 7;
+const ROOT: u16 = 1 << 9;
 /// Layout cache keys with this bit are for a box whose given height is indefinite for its children's percentages.
-const INDEFINITE_HEIGHT: u16 = 1 << 8;
+const INDEFINITE_HEIGHT: u16 = 1 << 10;
+/// The flags of a layout cache key: none is a bit of its lengths' byte.
+const _: () = assert!((COLLAPSE | ROOT | INDEFINITE_HEIGHT) & 0xff == 0);
 
 /// The tree a pass lays out. Node identifiers are below `capacity()`.
 pub(crate) trait LayoutSource {
@@ -504,7 +509,7 @@ fn variant_style(original: &Style, row: bool, ignore_preferred: bool) -> Style {
 
 #[derive(Clone, Copy, Debug)]
 struct LayoutEntry {
-    key: [u64; 6],
+    key: [u64; 7],
     present: u16,
     record: u32,
     next: u32,
@@ -571,6 +576,7 @@ struct CommittedEra {
     column_rows: Vec<multicol::ColumnRows>,
     row_boxes: Vec<[f64; 3]>,
     box_fragments: Vec<multicol::BoxFragments>,
+    fragment_runs: Vec<multicol::FragmentRun>,
 }
 
 /// Everything a layout pass creates; see the module documentation.
@@ -679,9 +685,13 @@ pub(crate) struct Workspace {
     /// children, in their order): where the painter draws their rules.
     column_rows: Vec<multicol::ColumnRows>,
     row_boxes: Vec<[f64; 3]>,
-    /// The boxes the columns placed over several columns (`multicol::BoxFragments`, era-scoped, by their placed
-    /// record's children, in their order): where the painter draws each fragment's background and border (step 2c).
+    /// The boxes the columns placed in several fragments (`multicol::BoxFragments`, era-scoped, by their placed
+    /// record's children, in their order) and their fragments, a run for each row of columns (`fragment_runs`): where
+    /// the painter draws each fragment's background and border (step 2c).
     box_fragments: Vec<multicol::BoxFragments>,
+    fragment_runs: Vec<multicol::FragmentRun>,
+    /// The runs of fragments this pass may still keep (`multicol::run_budget`).
+    pub(crate) runs_left: usize,
     /// The painter's tables of the era of the committed layout once it ended (`CommittedEra`).
     committed: CommittedEra,
     /// The era of the last layout committed (`Workspace::note_committed`).
@@ -742,6 +752,7 @@ impl Workspace {
             std::mem::swap(&mut self.column_rows, &mut committed.column_rows);
             std::mem::swap(&mut self.row_boxes, &mut committed.row_boxes);
             std::mem::swap(&mut self.box_fragments, &mut committed.box_fragments);
+            std::mem::swap(&mut self.fragment_runs, &mut committed.fragment_runs);
         }
         self.float_lines.clear();
         self.float_rooms.clear();
@@ -752,6 +763,7 @@ impl Workspace {
         self.column_rows.clear();
         self.row_boxes.clear();
         self.box_fragments.clear();
+        self.fragment_runs.clear();
         let kept = self.compact_measures();
         for slots in &mut self.sources {
             let (measures, measure_count) = if kept {
@@ -853,19 +865,26 @@ impl Workspace {
         Some((lines.frame, shifts))
     }
 
-    /// The fragments of a box the columns placed over several columns (multicol step 2c), by its placed record's
-    /// children (its layout identity).
-    /// Of the layout identity's `era`: this one or the committed one (`CommittedEra`).
-    pub(crate) fn box_fragments(&self, era: u64, children: u32) -> Option<multicol::BoxFragments> {
-        let box_fragments = if era == self.era {
-            &self.box_fragments
+    /// The fragments of a box the columns placed in several (multicol step 2c), a run for each row of columns it is
+    /// in, by its placed record's children (its layout identity). Of the layout identity's `era`: this one or the
+    /// committed one (`CommittedEra`).
+    pub(crate) fn box_fragments(&self, era: u64, children: u32) -> Option<&[multicol::FragmentRun]> {
+        let (box_fragments, fragment_runs) = if era == self.era {
+            (&self.box_fragments, &self.fragment_runs)
         } else if self.committed.era == Some(era) {
-            &self.committed.box_fragments
+            (&self.committed.box_fragments, &self.committed.fragment_runs)
         } else {
             return None;
         };
         let at = box_fragments.partition_point(|fragments| fragments.children < children);
-        box_fragments.get(at).filter(|fragments| fragments.children == children).copied()
+        let fragments = box_fragments.get(at).filter(|fragments| fragments.children == children)?;
+        fragment_runs.get(fragments.start as usize..(fragments.start as usize).saturating_add(fragments.count as usize))
+    }
+
+    /// How many runs of fragments the era keeps (test instrumentation).
+    #[cfg(test)]
+    pub(crate) fn fragment_run_count(&self) -> usize {
+        self.fragment_runs.len()
     }
 
     /// The rows of columns of a multi-column container with spanners, by its record's children and their count (its
@@ -961,6 +980,7 @@ impl Workspace {
             flexed: NONE,
             cells: 0,
             columns_depth: 0,
+            span_width: None,
         }
         .run(root, available);
         // A failed pass leaves the entries of rows it opened uncompleted: out, so that the list stays in order and
@@ -1019,6 +1039,14 @@ impl Workspace {
     }
 
     fn prepare(&mut self, capacity: usize) -> Result<(), PassError> {
+        // The runs of fragments a pass may keep for the painter, which draws no more fragments than that
+        // (`paint::FRAGMENTS_PER_NODE`), and the most an era holds of them, the passes laid out again in it adding
+        // theirs: past it the era ends (the short check of the nested spanners, R2 and S3: 64 runs a box and a pass,
+        // about five passes an era and the committed era's copy kept 4.7 GB for 158 000 nodes, 30 KB a node).
+        self.runs_left = multicol::run_budget(capacity);
+        if self.fragment_runs.len() > multicol::RUN_PASSES_AN_ERA * multicol::run_budget(capacity) {
+            self.clear();
+        }
         if let Some(baseline) = self.baseline {
             let outgrown = |len: usize, base: usize| {
                 len > ERA_FACTOR * base + pool_slack(base, baseline.slack)
@@ -1203,6 +1231,10 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     /// How many multi-column containers are laying their children out around the box being laid out: inside one,
     /// a block whose content is one run keeps its line boxes, which the columns break between (multicol step 2b).
     columns_depth: u32,
+    /// The width a spanner (`column-span: all`) among the children of the box being laid out takes: its multi-column
+    /// container's content box's, while every box from there down lets spanners through
+    /// (`multicol::carries_spanners`); `None` elsewhere.
+    span_width: Option<f64>,
 }
 
 impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
@@ -1727,7 +1759,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         Ok(())
     }
 
-    fn lookup_layout(&self, node: u32, key: [u64; 6], present: u16) -> Option<u32> {
+    fn lookup_layout(&self, node: u32, key: [u64; 7], present: u16) -> Option<u32> {
         let mut entry = self.heads(node).layout;
         while entry != NONE {
             let candidate = &self.ws.layout_entries[entry as usize];
@@ -2010,8 +2042,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         (cb_width, cb_height): (Option<f64>, Option<f64>),
         (forced_width, forced_height): (Option<f64>, Option<f64>),
         (limit_width, limit_height): (Option<f64>, Option<f64>),
-    ) -> ([u64; 6], u8, bool) {
+    ) -> ([u64; 7], u8, bool) {
         let style = self.style(node);
+        // The width spanners below take (`span_width`), when the box lets them through: its layout holds them (the
+        // pre-audit of the nested spanners, S1: a container widened from 300 to 404 with columns still 92 wide left a
+        // spanner 300 wide, its block's layout taken from the cache).
+        let span_width = self.span_width.filter(|_| self.carries_spanners(node, &style));
         let (bits, present) = key([
             cb_width.filter(|_| percent_of_width(&style) || reads_room(&style, true)),
             cb_height.filter(|_| percent_of_height(&style) || reads_room(&style, false)),
@@ -2019,6 +2055,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             forced_height,
             limit_width,
             limit_height,
+            span_width,
         ]);
         let based = self.basis.is_some_and(|(root, _)| root == node)
             && (style
@@ -2509,6 +2546,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             gutter_height,
             ..
         } = sizes;
+        // Spanners inside columns go through the blocks the columns may split, no further (`span_width`).
+        let outer_span = self.span_width;
+        if outer_span.is_some() && !self.carries_spanners(node, style) {
+            self.span_width = None;
+        }
         let record = if self.is_measured(node) {
             self.lay_out_leaf(node, style, sizes, (limit_width, limit_height))?
         } else if style.display == Display::Table {
@@ -2565,6 +2607,8 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             self.clamp = outer;
             record?
         };
+        // (An error ends the pass: nothing reads it after.)
+        self.span_width = outer_span;
         let record_mut = &mut self.ws.records[record as usize];
         if gutter_width > 0.0 {
             record_mut.flags |= VERTICAL_BAR;
@@ -5061,6 +5105,10 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         self.columns_depth += u32::from(columns.is_some());
         let available_width = inner_width;
         let inner_width = columns.map_or(inner_width, |columns| columns.width);
+        // Its spanners, and those deeper in the blocks that let them through, take its content box's width.
+        if columns.is_some() {
+            self.span_width = Some(available_width);
+        }
         let result_base = self.ws.results.len();
         for _ in 0..child_count {
             push(&mut self.ws.results, NONE)?;
@@ -5286,8 +5334,12 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 }
                 continue;
             }
-            // A spanner (`column-span: all`) is laid out across the content box, not in a column.
-            let inner_width = if columns.is_some() && self.spanner(child) { available_width } else { inner_width };
+            // A spanner (`column-span: all`) is laid out across its multi-column container's content box, not in a
+            // column, also deeper than the container's children (`span_width`).
+            let inner_width = match self.span_width {
+                Some(width) if self.spanner(child) => width,
+                _ => inner_width,
+            };
             let child_style = self.style(child);
             let child_style = &*child_style;
             let mut child_margin = child_style.margin.resolve(Some(inner_width));
@@ -5442,8 +5494,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         bottom = MarginSet::ZERO;
                     }
                 }
-                // Margins that collapse with this box's own top margin are outside it.
-                let mut offset = if collapsing_first && own_top {
+                // Margins that collapse with this box's own top margin are outside it. A spanner deeper than its
+                // multi-column container's children keeps its own margins, apart from all others (Edge 158: one first
+                // in a block 5 below the container's top, its own top margin 4, is 9 below it).
+                let nested_spanner = columns.is_none() && self.span_width.is_some() && self.spanner(child);
+                let mut offset = if nested_spanner {
+                    (if collapsing_first && own_top { 0.0 } else { active.resolve() }) + child_margin.top
+                } else if collapsing_first && own_top {
                     0.0
                 } else {
                     active.join(top).resolve()
@@ -5528,7 +5585,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     last_baseline = Some(child_top + last);
                 }
                 if collapsing_first {
-                    if cleared {
+                    if cleared || nested_spanner {
                         collapsing_first = false;
                     } else {
                         first = first.join(top);
@@ -5539,7 +5596,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                         }
                     }
                 }
-                if through && !cleared {
+                if through && !cleared && !nested_spanner {
                     // Its top and bottom margins adjoin: they join the pending ones and nothing is committed.
                     active = active.join(top).join(bottom);
                     static_y = committed + laid_out.height + offset;
@@ -5595,7 +5652,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 multicol,
                 columns,
                 (child_base, child_count, result_base),
-                (content_top, available_width),
+                (content_top, content_left, available_width),
                 inner_height,
                 maximum,
             )?;
@@ -7096,6 +7153,30 @@ impl Workspace {
             ("collapses", self.collapses.heap_bytes()),
             ("last_baselines", self.last_baselines.heap_bytes()),
             ("measures", vec(&self.measures) + vec(&self.spare_measures)),
+            // The painter's tables of columns and floats, this era's and the one before's (the pre-audit of the nested
+            // spanners, S3).
+            (
+                "painter tables",
+                vec(&self.float_lines)
+                    + vec(&self.float_rooms)
+                    + vec(&self.column_lines)
+                    + vec(&self.column_shifts)
+                    + vec(&self.column_rows)
+                    + vec(&self.row_boxes)
+                    + vec(&self.box_fragments)
+                    + vec(&self.fragment_runs),
+            ),
+            (
+                "painter tables, committed era",
+                vec(&self.committed.float_lines)
+                    + vec(&self.committed.float_rooms)
+                    + vec(&self.committed.column_lines)
+                    + vec(&self.committed.column_shifts)
+                    + vec(&self.committed.column_rows)
+                    + vec(&self.committed.row_boxes)
+                    + vec(&self.committed.box_fragments)
+                    + vec(&self.committed.fragment_runs),
+            ),
             (
                 "scratch",
                 vec(&self.items)
