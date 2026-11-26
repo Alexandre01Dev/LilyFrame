@@ -479,19 +479,20 @@ fn table_parts(dom: &mut Dom, open: &mut Vec<ElementId>, name: &str) {
     if !open.iter().rev().any(|&e| dom[e].tag == "table") {
         return;
     }
-    // A row or a cell also ends the column group a column opened: HTML's "in column group" insertion mode pops it and
-    // takes the tag again "in table", where a row gets an implied tbody, a cell a tbody and a tr (WPT's css-tables
-    // fixed-layout-calc-width-001 and auto-layout-calc-width-001 had their row in the anonymous colgroup).
+    // (A column group that is the current node has ended already, `in_column_group`: what it still is on the stack is
+    // under a <template>, whose content is its own and is not closed from outside: the walk stops at a template as at
+    // the table. Two fixes of the same defect met at the merge, 6c72151 adding "colgroup" here and 70f56e3 the
+    // insertion mode; the second is HTML's rule, and `<colgroup><template><tbody>` closed the template with the first.)
     let closes: &[&str] = match name {
-        "td" | "th" => &["td", "th", "colgroup"],
-        "tr" => &["td", "th", "tr", "colgroup"],
+        "td" | "th" => &["td", "th"],
+        "tr" => &["td", "th", "tr"],
         "col" => &["td", "th", "tr", "tbody", "thead", "tfoot", "caption"],
         _ => &["td", "th", "tr", "tbody", "thead", "tfoot", "caption", "colgroup"],
     };
     loop {
         let mut closing = None;
         for &e in open.iter().rev() {
-            if dom[e].tag == "table" {
+            if dom[e].tag == "table" || dom[e].tag == "template" {
                 break;
             }
             if closes.contains(&dom[e].tag.as_str()) {
