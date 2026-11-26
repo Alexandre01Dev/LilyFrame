@@ -98,8 +98,42 @@ pub struct GlyphAssembly {
     pub parts: Vec<GlyphPart>,
 }
 
+/// One variant of a stretchy glyph: its glyph, its ink's extent in the construction's axis (font units, 0 without an
+/// outline), and the largest such extent of it and the variants before it (what a search for the first variant
+/// reaching a size bisects).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StretchVariant {
+    pub glyph: u32,
+    pub extent: i32,
+    pub reach: i32,
+}
+
+/// What stretching a glyph in an axis reads of the MATH table, read once per glyph and axis (security audit F1: a
+/// forged construction of 65,535 variants was read again, and each variant's outline box, for every operator).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Stretchy {
+    /// `construction`'s variants, smallest first.
+    pub variants: Vec<StretchVariant>,
+    /// `assembly`.
+    pub assembly: Option<GlyphAssembly>,
+    /// The largest advance of the glyph, its variants and its construction's parts (`preferred_width` in the block axis).
+    pub widest: i32,
+}
+
+/// The cached constructions of a font and how many variants and parts they hold together.
+#[derive(Default)]
+struct StretchyCache {
+    glyphs: HashMap<(u32, bool), Arc<Stretchy>>,
+    held: usize,
+}
+
+/// At most that many variants and parts cached per font (12 to 20 bytes each): a forged table can give thousands of
+/// glyphs constructions of 65,535 variants (overlapping records); past it a construction is read each time, as before.
+const STRETCHY_CACHE_LIMIT: usize = 1 << 20;
+
 /// A face's MATH table and the glyph data MathML layout reads (the C# `LilyMathFont`).
 pub struct MathFont {
+    stretchy: Mutex<StretchyCache>,
     data: Vec<u8>,
     loca: usize,
     glyf: usize,
@@ -199,6 +233,7 @@ impl MathFont {
         let top_accents = if r.u16(glyph_info + 2)? == 0 { 0 } else { glyph_info + r.u16(glyph_info + 2)? as usize };
         let variants = if r.u16(math + 8)? == 0 { 0 } else { math + r.u16(math + 8)? as usize };
         Some(MathFont {
+            stretchy: Mutex::new(StretchyCache::default()),
             data,
             loca,
             glyf,
@@ -476,14 +511,58 @@ impl MathFont {
     /// A block-stretchy glyph's preferred inline size (MathML Core §5.3.1): the largest advance of its variants and
     /// its assembly's parts (and its own), in font units; its own advance when it does not stretch.
     pub fn preferred_width(&self, glyph: u32) -> i32 {
-        let (variants, parts) = self.construction(glyph, false);
-        let mut width = self.advance(glyph);
-        for (variant, _) in variants {
-            width = width.max(self.advance(variant));
+        self.stretchy(glyph, false).widest
+    }
+
+    /// What stretching a glyph in the block axis or the inline one reads (its variants with their ink, its assembly, its
+    /// widest advance), read once and kept (within `STRETCHY_CACHE_LIMIT`).
+    pub fn stretchy(&self, glyph: u32, inline: bool) -> Arc<Stretchy> {
+        if let Some(found) = self.stretchy.lock().unwrap_or_else(|e| e.into_inner()).glyphs.get(&(glyph, inline)) {
+            return found.clone();
         }
-        for part in parts {
-            width = width.max(self.advance(part));
+        let (construction, parts) = self.construction(glyph, inline);
+        let mut widest = self.advance(glyph);
+        let mut reach = i32::MIN;
+        let mut variants = Vec::with_capacity(construction.len());
+        for (variant, _) in construction {
+            let extent = self
+                .bounds(variant)
+                .map_or(0, |b| if inline { b.x_max as i32 - b.x_min as i32 } else { b.y_max as i32 - b.y_min as i32 });
+            reach = reach.max(extent);
+            widest = widest.max(self.advance(variant));
+            variants.push(StretchVariant { glyph: variant, extent, reach });
         }
-        width
+        for &part in &parts {
+            widest = widest.max(self.advance(part));
+        }
+        let assembly = self.assembly(glyph, inline);
+        let size = variants.len() + parts.len() + assembly.as_ref().map_or(0, |a| a.parts.len()) + 1;
+        let stretchy = Arc::new(Stretchy { variants, assembly, widest });
+        let mut cache = self.stretchy.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.held + size <= STRETCHY_CACHE_LIMIT {
+            cache.held += size;
+            cache.glyphs.insert((glyph, inline), stretchy.clone());
+        }
+        stretchy
+    }
+
+    /// How many variants and parts the font's constructions cache holds (tests).
+    pub fn stretchy_cached(&self) -> usize {
+        self.stretchy.lock().unwrap_or_else(|e| e.into_inner()).held
+    }
+}
+
+impl Stretchy {
+    /// The first variant whose ink, at `k` pixels a font unit, reaches `target` (its index), None when none does: the
+    /// variants' running maximum bisected, as the scan of each variant in turn would find (an extent times a positive
+    /// `k` rises with the extent); scanned for any other `k`.
+    pub fn first_reaching(&self, k: f64, target: f64) -> Option<usize> {
+        let reaches = |extent: i32| extent as f64 * k >= target;
+        if k > 0.0 && k.is_finite() {
+            let at = self.variants.partition_point(|v| !reaches(v.reach));
+            (at < self.variants.len()).then_some(at)
+        } else {
+            self.variants.iter().position(|v| reaches(v.extent))
+        }
     }
 }

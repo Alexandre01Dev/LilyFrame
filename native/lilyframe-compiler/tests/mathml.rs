@@ -6,6 +6,7 @@ use lilyframe_compiler::node::NodeId;
 use lilyframe_compiler::ui::{UiDisplay, UiMathKind};
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::sync::Arc;
 
 const CAMBRIA: &str = "C:\\Windows\\Fonts\\cambria.ttc";
 
@@ -470,6 +471,69 @@ fn forged_tables_read_nothing_rather_than_panic() {
     assert!(font.assembly(font.glyph('(' as u32), false).is_none() && font.construction(font.glyph('(' as u32), false).0.is_empty());
     let page = compile(&fenced_column("(", ")", 8), with_font_data(far));
     assert_eq!(page.tree[id(&page, "open")].children.len(), 1);
+}
+
+/// The parenthesis's MathGlyphConstruction after its assembly offset: 8 variants, the first 4666 of 1898.
+const PAREN_CONSTRUCTION: [u8; 6] = [0x00, 0x08, 0x12, 0x3A, 0x07, 0x6A];
+
+/// Cambria Math, its parenthesis given 65,535 variants (the records past the real 8 are whatever follows them, zeros
+/// appended so that they are all in the data), and options that give the font to the page.
+fn paren_with_65535_variants() -> Option<(Arc<MathFont>, CompileOptions)> {
+    let mut data = cambria_patched(&PAREN_CONSTRUCTION, 0, &[0xFF, 0xFF])?;
+    data.resize(data.len() + 4 * 65536, 0);
+    let font = MathFont::from_data(data, 1).expect("the font loads");
+    let shared = font.clone();
+    let options = CompileOptions {
+        best_effort: true,
+        math_font: Some(Rc::new(move |face: &str| (face == "cambria math").then(|| shared.clone()))),
+        text_width: Some(Rc::new(|_: &str, size: f64, text: &str| Some(text.chars().count() as f64 * size / 2.0))),
+        ..CompileOptions::default()
+    };
+    Some((font, options))
+}
+
+#[test]
+fn a_construction_of_65535_variants_is_read_once_for_a_thousand_fences() {
+    // Security audit F1: each fence read its construction again, each variant's outline box, and its widest advance.
+    let Some((font, options)) = paren_with_65535_variants() else { return };
+    let paren = font.glyph('(' as u32);
+    assert_eq!(font.construction(paren, false).0.len(), 65535);
+    let math = format!("<mrow><mspace height=\"400px\" width=\"1px\"></mspace>{}</mrow>", "<mo>(</mo>".repeat(1000));
+    let start = std::time::Instant::now();
+    let page = compile(&formula(&math), options);
+    let elapsed = start.elapsed();
+    assert_finite_and_bounded(&page, "1000 fences");
+    // Read once in each axis (the inline one to know it has no assembly there), not once a fence.
+    assert!(elapsed.as_millis() < 3000, "{elapsed:?}");
+    let cached = font.stretchy_cached();
+    assert!((65535..3 * 65535).contains(&cached), "{cached} variants and parts cached");
+}
+
+#[test]
+fn bisected_variants_find_what_a_scan_finds() {
+    use lilyframe_compiler::math_font::{StretchVariant, Stretchy};
+    let mut state = 0x7661_7269u32;
+    for round in 0..2000 {
+        let count = xorshift(&mut state) as usize % 40;
+        let mut reach = i32::MIN;
+        let variants: Vec<StretchVariant> = (0..count)
+            .map(|i| {
+                // Some empty (0), some smaller than those before, as a forged table gives them.
+                let extent = if xorshift(&mut state) % 5 == 0 { 0 } else { (xorshift(&mut state) % 70_000) as i32 - 2_000 };
+                reach = i32::max(reach, extent);
+                StretchVariant { glyph: i as u32, extent, reach }
+            })
+            .collect();
+        let stretchy = Stretchy { variants, assembly: None, widest: 0 };
+        let ks = [22.0 / 2048.0, 1.0, 1e-300, 1e300, 0.0, -0.5, f64::INFINITY, f64::NAN];
+        let k = ks[round % ks.len()];
+        for _ in 0..8 {
+            let target = (xorshift(&mut state) % 80_000) as f64 * if k.is_finite() && k > 0.0 { k } else { 1.0 } - 1_000.0;
+            let scan = stretchy.variants.iter().position(|v| v.extent as f64 * k >= target);
+            assert_eq!(stretchy.first_reaching(k, target), scan, "round {round}: k {k}, target {target}");
+        }
+        assert_eq!(stretchy.first_reaching(1.0, f64::NAN), None);
+    }
 }
 
 #[test]
