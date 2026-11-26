@@ -334,7 +334,7 @@ pub struct View {
     retired_videos: Vec<crate::video::Video>,
     /// The right end of each line of the blocks that ellipsize (text-overflow), by block and baseline: their text runs'
     /// furthest right edge in this frame's commands.
-    ellipsis_lines: HashMap<(usize, u32), f32>,
+    ellipsis_lines: HashMap<(usize, u32), (f32, f32)>,
     pub(crate) box_drag: Option<(usize, bool, f32, f64)>,
     /// The node the keys scroll from (the last pressed; the C# host's b81b94c1): its innermost box that scrolls that way
     /// moves before the page.
@@ -2083,11 +2083,8 @@ impl View {
                     continue;
                 }
                 if let Some(block) = self.ellipsis_block(owners[k]) {
-                    let right = c.rect.x + c.rect.width;
-                    let known = self.ellipsis_lines.entry((block, c.baseline.to_bits())).or_insert(f32::MIN);
-                    if right > *known {
-                        *known = right;
-                    }
+                    let known = self.ellipsis_lines.entry((block, c.baseline.to_bits())).or_insert((f32::MAX, f32::MIN));
+                    *known = (known.0.min(c.rect.x), known.1.max(c.rect.x + c.rect.width));
                 }
             }
         }
@@ -2377,8 +2374,12 @@ impl View {
     /// The x (in the view) past which a text run's glyphs give way to an ellipsis (CSS Overflow 4 §4, text-overflow): its
     /// line block's content edge less the ellipsis's width, when that block ellipsizes and the line, all of the block's
     /// runs on this baseline, passes the edge; and the node whose style the ellipsis takes (the block's own text leaf, else
-    /// the run's). None otherwise (the C# host's EllipsisCut).
-    fn ellipsis_cut(&self, leaf: Option<usize>, c: &core::PaintCommand) -> Option<(f32, Option<usize>)> {
+    /// the run's). None otherwise (the C# host's EllipsisCut). In a right-to-left block (`direction: rtl`) the line ends
+    /// at the left: the cut is the content's left edge plus the ellipsis's width, the glyphs that start before it give
+    /// way, and the third value is that width (Blink: LineTruncator::TruncateLine walks the line from its end in its
+    /// block's direction, PlaceEllipsisNextTo puts the ellipsis at `InlineOffset() - ellipsis_width_`,
+    /// third_party/blink/renderer/core/layout/inline/line_truncator.cc).
+    fn ellipsis_cut(&self, leaf: Option<usize>, c: &core::PaintCommand) -> Option<(f32, Option<usize>, Option<f32>)> {
         let block = self.ellipsis_block(leaf)?;
         let b = self.doc.box_of(block)?;
         let node = &self.page.nodes[block];
@@ -2389,8 +2390,15 @@ impl View {
             crate::style::Length::Auto => 0.0,
         };
         let content_right = (b.x + b.width - node.style.border()[2] - padding_right) as f32;
-        let line_right = *self.ellipsis_lines.get(&(block, c.baseline.to_bits()))?;
-        if line_right <= content_right + 0.01 {
+        let rtl = node.style.text_direction_rtl();
+        let content_left = match node.style.padding()[0] {
+            crate::style::Length::Percent(p) => p * basis / 100.0,
+            crate::style::Length::Points(v) => v,
+            crate::style::Length::Auto => 0.0,
+        };
+        let content_left = (b.x + node.style.border()[0] + content_left) as f32;
+        let (line_left, line_right) = *self.ellipsis_lines.get(&(block, c.baseline.to_bits()))?;
+        if if rtl { line_left >= content_left - 0.01 } else { line_right <= content_right + 0.01 } {
             return None;
         }
         // In the block's style: its own text's (a text leaf of its own), else this run's; its width as text is measured.
@@ -2399,7 +2407,10 @@ impl View {
         let dots = t
             .and_then(|t| lilyframe_compiler::site::text_width(&t.face, t.font_size, "\u{2026}"))
             .unwrap_or_else(|| t.map_or(16.0, |t| t.font_size));
-        Some((self.bounds.x + content_right - dots as f32, style))
+        if rtl {
+            return Some((self.bounds.x + content_left + dots as f32, style, Some(dots as f32)));
+        }
+        Some((self.bounds.x + content_right - dots as f32, style, None))
     }
 
     /// A clip-path's coverage drawn in `b` (logical pixels) as white, its alpha the coverage: the shape as an SVG image on
@@ -3237,10 +3248,17 @@ impl View {
         // ellipsis are not drawn, and the run where they start draws the ellipsis after its last glyph that shows (the C#
         // host's 6453d461).
         let (mut hidden_from, mut ellipsis_at, mut ellipsis_style) = (usize::MAX, None::<f32>, None::<usize>);
-        if !mask
-            && field_dx == 0.0
-            && let Some((cut, style)) = self.ellipsis_cut(owner, c)
-        {
+        // On a right-to-left line: the x before which a glyph that starts is not drawn.
+        let mut hidden_before = None::<f32>;
+        let cut = if !mask && field_dx == 0.0 { self.ellipsis_cut(owner, c) } else { None };
+        if let Some((cut, style, Some(dots))) = cut {
+            // The glyphs that start before the cut give way, and the run the cut falls in draws the ellipsis, its right
+            // end at the leftmost glyph that shows (at the run's right end when none does).
+            let run_start = self.bounds.x + c.rect.x;
+            let starts = glyphs.iter().map(|g| self.bounds.x + g.x);
+            let (hides, at) = ellipsis_right_to_left(starts, run_start, run_start + c.rect.width, cut, dots);
+            (hidden_before, ellipsis_at, ellipsis_style) = (hides.then_some(cut), at, style);
+        } else if let Some((cut, style, None)) = cut {
             let run_start = self.bounds.x + c.rect.x;
             let run_end = run_start + c.rect.width;
             let leaf_size = owner.map_or(f64::from(size), |n| self.page.nodes[n].text_style.font_size);
@@ -3287,6 +3305,9 @@ impl View {
             }
             glyph_index += 1;
             at += 1;
+            if hidden_before.is_some_and(|cut| self.bounds.x + placed.x < cut - 0.01) {
+                continue;
+            }
             // Beyond the BMP too: an emoji or a Han character of plane 2 drawn from its fallback face.
             let pen = self.bounds.x + placed.x + field_dx;
             let rect = if turned {
@@ -4137,4 +4158,41 @@ pub(crate) fn paint_column_rule(list: &mut DrawList, rgba: u32, style: u64, rect
         _ => return,
     };
     paint::border_sides(list, rect, [0.0, 0.0, 0.0, rect.w], &[left; 4], view);
+}
+
+/// A run of a right-to-left line that passes its block's left content edge, against the cut (that edge plus the
+/// ellipsis's width): whether it has glyphs to hide (those that start before the cut), and where it draws the ellipsis,
+/// when the cut falls in it: its right end at the leftmost glyph that shows, at the run's right end when none does
+/// (Blink's LineTruncator::PlaceEllipsisNextTo: `InlineOffset() - ellipsis_width_`). `starts` are its glyphs' pens.
+fn ellipsis_right_to_left(starts: impl Iterator<Item = f32> + Clone, run_start: f32, run_end: f32, cut: f32, dots: f32) -> (bool, Option<f32>) {
+    if run_start >= cut - 0.01 && !starts.clone().any(|x| x < cut - 0.01) {
+        return (false, None);
+    }
+    if run_end < cut - 0.5 {
+        return (true, None);
+    }
+    (true, Some(starts.filter(|&x| x >= cut - 0.01).fold(run_end, f32::min) - dots))
+}
+
+#[cfg(test)]
+mod ellipsis_tests {
+    use super::ellipsis_right_to_left;
+
+    /// A right-to-left line that passes the left edge at 100 with an ellipsis 12 wide (the cut at 112): the run the cut
+    /// falls in hides the glyphs that start before it and draws the ellipsis left of the leftmost glyph kept; a run
+    /// wholly right of the cut is untouched, one wholly left of it is hidden and draws nothing.
+    #[test]
+    fn a_right_to_left_line_is_cut_at_its_left_end() {
+        let pens = [90.0f32, 100.0, 110.0, 120.0, 130.0];
+        assert_eq!(ellipsis_right_to_left(pens.iter().copied(), 90.0, 140.0, 112.0, 12.0), (true, Some(108.0)));
+        // The glyphs in any order (a reordered run).
+        let mixed = [130.0f32, 90.0, 120.0, 100.0, 110.0];
+        assert_eq!(ellipsis_right_to_left(mixed.iter().copied(), 90.0, 140.0, 112.0, 12.0), (true, Some(108.0)));
+        assert_eq!(ellipsis_right_to_left([150.0f32, 160.0].iter().copied(), 150.0, 170.0, 112.0, 12.0), (false, None));
+        assert_eq!(ellipsis_right_to_left([60.0f32, 70.0].iter().copied(), 60.0, 80.0, 112.0, 12.0), (true, None));
+        // No glyph of the run fits: the ellipsis ends at the run's right end.
+        assert_eq!(ellipsis_right_to_left([95.0f32].iter().copied(), 95.0, 118.0, 112.0, 12.0), (true, Some(106.0)));
+        // A glyph that starts on the cut is kept.
+        assert_eq!(ellipsis_right_to_left([100.0f32, 112.0].iter().copied(), 100.0, 124.0, 112.0, 12.0), (true, Some(100.0)));
+    }
 }
