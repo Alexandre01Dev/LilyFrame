@@ -56,9 +56,10 @@ const PAGE: &str = r#"<!doctype html><html><head><style>
 <iframe id="boxed" sandbox="allow-scripts" src="outer.html" style="position: absolute; left: 600px; top: 300px; width: 150px; height: 120px; border: 0"></iframe>
 <iframe id="farboxed" sandbox src="child.html" style="position: absolute; left: 0; top: 2400px; width: 300px; height: 150px; border: 0"></iframe>
 <iframe id="open" src="outer.html" style="position: absolute; left: 0; top: 100px; width: 150px; height: 120px; border: 0"></iframe>
+<iframe id="sameorigin" sandbox="allow-scripts ALLOW-SAME-ORIGIN" src="child.html" style="position: absolute; left: 200px; top: 100px; width: 150px; height: 120px; border: 0"></iframe>
 </body></html>"#;
 
-/// A page with an iframe of its own (in a frame, its page is opened from a bundle, whose attributes the host cannot read).
+/// A page with an iframe of its own.
 const OUTER: &str = r#"<!doctype html><html><body style="margin: 0"><iframe id="inner" src="child.html" style="display: block; width: 100px; height: 80px; border: 0"></iframe></body></html>"#;
 
 const CHILD: &str = r#"<!doctype html><html><body style="margin: 0"><div style="height: 1200px; background: #9cf"></div></body></html>"#;
@@ -118,6 +119,8 @@ fn an_iframes_page_is_placed_where_the_top_page_shows_it() {
     // The same page in a frame without sandbox: placed, and its own iframe too.
     assert_eq!(place(view, node(view, "open")), (0.0, 100.0, Some((0.0, 100.0, 150.0, 220.0))));
     assert_eq!(inner_of(view, "open"), (false, false));
+    // A `sandbox` with `allow-same-origin` keeps the page's origin: placed (the record's flags 32 and 64 tell it apart).
+    assert_eq!(place(view, node(view, "sameorigin")), (200.0, 100.0, Some((200.0, 100.0, 350.0, 220.0))));
     let (b, f) = (node(view, "box"), node(view, "f"));
     assert!(view.frame_place.is_none(), "the top page is no frame's");
     // One in a box translated and scaled about its centre: where they put it (its page drawn at half its size there).
@@ -166,22 +169,8 @@ fn an_iframes_page_is_placed_where_the_top_page_shows_it() {
     frame_view.frame_place = Some(FramePlace { origin: (55.0, 135.0), visible: None, top: Rect::new(0.0, 0.0, 800.0, 450.0) });
     scripts.call_function(&mut world, frame_view, "host.frame", "");
     assert_eq!(world.answers, ["[55,135,55,150,455,350,800,450]", "[55,900,0,0,-1,-1,800,450]", "", "[]"]);
-
-    // The same page from a bundle file, whose iframe records do not say `sandbox` yet: every frame told nothing (closed
-    // until the record says it).
-    let mut site = lilyframe_host::live::LiveSite::open(&folder, "index.html", 800.0, 450.0).unwrap();
-    let mut bundle = site.compile().unwrap();
-    assert!(bundle.sandboxed.as_ref().is_some_and(|s| s.len() == 2), "compiled here: #boxed and #farboxed");
-    bundle.sandboxed = None;
-    let mut from_file = lilyframe_host::open_bundle(bundle, None).unwrap();
-    let view = &mut from_file.view;
-    view.frame_site = Some(lilyframe_host::frames::FrameSite { root: folder.clone(), directory: folder.clone() });
-    draw(view);
-    draw(view);
-    for id in ["f", "open", "boxed"] {
-        let frame = view.iframe_view(node(view, id)).unwrap_or_else(|| panic!("no view for #{id}"));
-        assert!(frame.frame_withheld && frame.frame_place.is_none(), "#{id} from a bundle file");
-    }
+    // (A record that does not say its origin, an older bundle's, is told nothing too: page.rs's
+    // `an_iframe_record_says_whether_its_origin_is_opaque`.)
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -277,6 +266,8 @@ fn a_frame_just_out_of_the_window_goes_on_and_hears_it_is_out_of_sight() {
 /// A top page's world whose scripts make the given changes, one batch per frame after their run (popped from the end).
 struct Changes {
     batches: Vec<String>,
+    /// Whether the next `__lily_mutations` gives a batch: one per step, whatever the host's calls between.
+    armed: bool,
     ran: bool,
 }
 
@@ -285,7 +276,7 @@ impl JsWorld for Changes {
         if name == "__lily_run" {
             self.ran = true;
         }
-        Ok(if name == "__lily_mutations" && self.ran { self.batches.pop().unwrap_or_else(|| "[]".into()) } else { String::new() })
+        Ok(if name == "__lily_mutations" && self.ran && std::mem::take(&mut self.armed) { self.batches.pop().unwrap_or_else(|| "[]".into()) } else { String::new() })
     }
     fn run_jobs(&mut self) -> Result<(), String> {
         Ok(())
@@ -304,8 +295,8 @@ fn js_id(doc: &str, needle: &str) -> i64 {
 
 #[test]
 fn a_sandboxed_iframe_stays_told_nothing_when_the_pages_tree_changes() {
-    // Audit N1 of step 4 (its probe H3): the page's iframes with a sandbox are known by node place, and a tree change
-    // moves the places. The page's scripts insert a sandboxed iframe before a plain one (taking its old place), then a node before a kept
+    // Audit N1 of step 4 (its probe H3): a tree change moves the nodes, and a sandboxed iframe must stay told nothing
+    // wherever it goes. The page's scripts insert a sandboxed iframe before a plain one (taking its old place), then a node before a kept
     // sandboxed one, then set `sandbox` and a new `src` on a plain one (a new navigation, sandboxed), then remove `sandbox`
     // from a kept one (Chromium keeps a frame's sandbox until it navigates); a lazy sandboxed one is reached last.
     if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
@@ -338,7 +329,7 @@ fn a_sandboxed_iframe_stays_told_nothing_when_the_pages_tree_changes() {
         format!(r#"[{{"o":"insert","p":{body},"b":{top},"n":{{"i":901,"t":"div","a":{{"style":"height: 3px"}},"c":[]}}}}]"#),
         format!(r#"[{{"o":"insert","p":{body},"b":{b},"n":{{"i":900,"t":"iframe","a":{{"id":"new","sandbox":"allow-scripts","src":"child.html","style":"{S}"}},"c":[]}}}}]"#),
     ];
-    let mut world = Changes { batches, ran: false };
+    let mut world = Changes { batches, ran: false, armed: false };
     let view = &mut opened.view;
     draw(view);
     let mut scripts = lilyframe_host::scripts::Scripts::start_with(&mut world, view, &dom, &[], (800.0, 450.0), live);
@@ -352,26 +343,23 @@ fn a_sandboxed_iframe_stays_told_nothing_when_the_pages_tree_changes() {
     let told_nothing = Some((true, false));
     let placed = Some((false, true));
     assert_eq!(["a", "b", "c", "lazybox"].map(|id| withheld(view, id)), [told_nothing, placed, placed, None], "at the start");
-    // Each step: the sandboxed frames told nothing; #b, kept and plain, still placed. #c, plain until step 3, comes out
-    // of the tree change as a new node (its frame started again): not known, so told nothing too, closed until the
-    // iframe's record says it (the compilers' opaque-origin bit) — not asserted before step 3.
-    for (step, c_sandboxed) in [
-        ("a sandboxed iframe inserted", false),
-        ("a div inserted before them", false),
-        ("sandbox and a new src set on #c", true),
-        ("sandbox removed from #a", true),
+    // Each step: the sandboxed frames told nothing (each iframe's record says its origin, wherever the tree change puts
+    // it); #b and #c, plain, still placed, until #c gets a sandbox with a new page; #a keeps its own until it navigates.
+    for (step, c) in [
+        ("a sandboxed iframe inserted", placed),
+        ("a div inserted before them", placed),
+        ("sandbox and a new src set on #c", told_nothing),
+        ("sandbox removed from #a", told_nothing),
     ] {
+        world.armed = true;
         scripts.frame(&mut world, view);
         for _ in 0..3 {
             draw(view);
         }
-        let known = ["new", "a", "b", "c"].map(|id| view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).map(|n| (n, view.page.iframe_sandboxed(n))));
-        let now = ["new", "a", "b", "c"].map(|id| withheld(view, id));
-        assert_eq!(now[..3], [told_nothing, told_nothing, placed], "{step}: nodes and sandbox known {known:?}");
-        if c_sandboxed {
-            assert_eq!(now[3], told_nothing, "{step}: #c sandboxed, its page another");
-        }
+        assert!(!world.armed, "{step}: its batch taken");
+        assert_eq!(["new", "a", "b", "c"].map(|id| withheld(view, id)), [told_nothing, told_nothing, placed, c], "{step}");
     }
+    assert!(world.batches.is_empty());
     view.set_scroll_y(2800.0);
     for _ in 0..3 {
         draw(view);

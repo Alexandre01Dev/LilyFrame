@@ -174,9 +174,9 @@ impl View {
         open.rect = Rect::new(left, top, w, h);
         if open.stale || open.frame.is_none() {
             open.stale = false;
-            let iframe = Iframe { srcdoc: Some(open.picker.html()), no_scrolling: true, ..Default::default() };
-            // (the host's own page, no sandbox)
-            let mut f = Frame::new(iframe, Some(false));
+            // (the host's own page: no sandbox, its origin known)
+            let iframe = Iframe { srcdoc: Some(open.picker.html()), no_scrolling: true, opaque: Some(false), ..Default::default() };
+            let mut f = Frame::new(iframe);
             f.content = open.rect;
             // A srcdoc of its own: the page's site when it has one (it is not read: the picker's page names no file).
             let site = self.frame_site.clone();
