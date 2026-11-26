@@ -6326,6 +6326,292 @@ fn a_float_wider_than_its_block_stays_when_no_float_narrows_it() {
     assert_eq!(rects_of(&document, &ids)[4], (0.0, 0.0, 425.0, 10.0));
 }
 
+/// The boxes of a tree of blocks under a 1000 × 600 root: each entry its parent's index (the root is 0) and its style.
+#[cfg(test)]
+fn float_tree(children: &[(usize, Style)]) -> Vec<(f64, f64, f64, f64)> {
+    let (mut document, _) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut operations = vec![insert(None, root)];
+    for &(parent, child) in children {
+        operations.push(insert(Some(parent), child));
+    }
+    let ids = apply(&mut document, &operations, "");
+    rects_of(&document, &ids)
+}
+
+/// A block (`None`: automatic) for the float tests: static, with margins (top, right, bottom, left).
+#[cfg(test)]
+fn float_block(width: Option<f64>, height: Option<f64>, margins: [f64; 4]) -> Style {
+    let mut style = sized(width.unwrap_or(0.0), height.unwrap_or(0.0));
+    style.layout.display = Display::Block;
+    style.layout.position = crate::flex::Position::Static;
+    if width.is_none() {
+        style.layout.width = Length::Auto;
+    }
+    if height.is_none() {
+        style.layout.height = Length::Auto;
+    }
+    style.layout.margin = EdgeLengths {
+        top: Length::Points(margins[0]),
+        right: Length::Points(margins[1]),
+        bottom: Length::Points(margins[2]),
+        left: Length::Points(margins[3]),
+    };
+    style
+}
+
+/// A float whose margin box is narrower than nothing (a negative margin wider than the box) is placed with that
+/// width, as Chromium 158 places it (`floats_utils.cc`, `PositionFloat`; Edge 158, WPT CSS2
+/// `negative-margin-float-positioning` and `floats-152`): in a 100 wide block, after a left float whose margin box
+/// is 150 wide, a 50 wide left float with a -150 left margin stays on its line, back at 0; a 30 wide right float
+/// with a -100 left margin ends at its block's right edge.
+#[test]
+fn a_float_with_a_negative_margin_box_is_placed_with_it() {
+    use crate::flex::Float;
+    let float = |side: Float, width: f64, margins: [f64; 4]| {
+        let mut style = float_block(Some(width), Some(100.0), margins);
+        style.layout.float = side;
+        style
+    };
+    let rects = float_tree(&[
+        (0, float_block(Some(100.0), None, [0.0; 4])),
+        (1, float(Float::Left, 50.0, [0.0, 50.0, 0.0, 50.0])),
+        (1, float(Float::Left, 50.0, [0.0, 0.0, 0.0, -150.0])),
+    ]);
+    assert_eq!((rects[2], rects[3]), ((50.0, 0.0, 50.0, 100.0), (0.0, 0.0, 50.0, 100.0)));
+    let rects = float_tree(&[
+        (0, float_block(Some(200.0), None, [0.0; 4])),
+        (1, float(Float::Right, 30.0, [0.0, 0.0, 0.0, -100.0])),
+    ]);
+    assert_eq!(rects[2], (170.0, 0.0, 30.0, 100.0));
+}
+
+/// A box that avoids floats takes the layout opportunities in Chromium 158's order and with its rules for margins
+/// (`block_layout_algorithm.cc`, `LayoutNewFormattingContext`), as Edge 158 lays out WPT CSS2 `new-fc-relayout`,
+/// `floats-wrap-bfc-with-margin-006.tentative`, `zero-width-floats-positioning.tentative` and
+/// `floats-wrap-top-below-bfc-001r`:
+/// - beside a 50 × 50 right float with a 75 × 50 one under it in 100, a flow root 60 high does not go below the
+///   first float: it stays at the top, 25 wide (the narrower opportunity at the same height comes before a lower one);
+/// - a flow root with a -50 left margin beside a 25 wide right float in a 50 wide block (50 in) has 25 of room and
+///   would be 50 wide: it goes below the float, where its margin is its own (100 wide from 0);
+/// - a float of no width narrows nothing: the root with the -50 margin stays at the top, but the right float lower
+///   down narrows its opportunity, so its negative margin no longer widens it (100 wide from 0);
+/// - an automatic left margin is resolved in the opportunity the box ends in: 200 wide in 400 beside right floats of
+///   50 then 100, the second root ends at 300.
+#[test]
+fn a_box_that_avoids_floats_takes_the_opportunities_in_chromium_s_order() {
+    use crate::flex::{Clear, Float};
+    let float = |side: Float, clear: Clear, width: f64, height: f64| {
+        let mut style = float_block(Some(width), Some(height), [0.0; 4]);
+        style.layout.float = side;
+        style.layout.clear = clear;
+        style
+    };
+    let root = |width: Option<f64>, height: f64, left: Length| {
+        let mut style = float_block(width, Some(height), [0.0; 4]);
+        style.layout.display = Display::FlowRoot;
+        style.layout.margin.left = left;
+        style
+    };
+    let (left, right) = (Float::Left, Float::Right);
+    let rects = float_tree(&[
+        (0, float_block(Some(100.0), None, [0.0; 4])),
+        (1, float(right, Clear::None, 50.0, 50.0)),
+        (1, float(right, Clear::None, 75.0, 50.0)),
+        (1, root(None, 60.0, Length::Points(0.0))),
+    ]);
+    assert_eq!((rects[3], rects[4]), ((25.0, 50.0, 75.0, 50.0), (0.0, 0.0, 25.0, 60.0)));
+    let rects = float_tree(&[
+        (0, float_block(Some(50.0), None, [0.0, 0.0, 0.0, 50.0])),
+        (1, float(right, Clear::Right, 25.0, 50.0)),
+        (1, root(None, 50.0, Length::Points(-50.0))),
+        (1, float(right, Clear::Right, 25.0, 50.0)),
+        (1, root(Some(75.0), 50.0, Length::Points(-50.0))),
+    ]);
+    assert_eq!(
+        &rects[2..],
+        &[
+            (75.0, 0.0, 25.0, 50.0),
+            (0.0, 50.0, 100.0, 50.0),
+            (75.0, 100.0, 25.0, 50.0),
+            (0.0, 150.0, 75.0, 50.0),
+        ]
+    );
+    let rects = float_tree(&[
+        (0, float_block(Some(125.0), None, [0.0; 4])),
+        (1, float(left, Clear::None, 0.0, 50.0)),
+        (1, float(right, Clear::Left, 25.0, 50.0)),
+        (1, root(None, 100.0, Length::Points(-50.0))),
+    ]);
+    assert_eq!((rects[3], rects[4]), ((100.0, 50.0, 25.0, 50.0), (0.0, 0.0, 100.0, 100.0)));
+    let rects = float_tree(&[
+        (0, float_block(Some(400.0), None, [0.0; 4])),
+        (1, float(right, Clear::Right, 50.0, 75.0)),
+        (1, float(right, Clear::Right, 100.0, 75.0)),
+        (1, root(Some(200.0), 50.0, Length::Auto)),
+        (1, root(Some(200.0), 50.0, Length::Auto)),
+    ]);
+    assert_eq!((rects[4], rects[5]), ((150.0, 0.0, 200.0, 50.0), (100.0, 50.0, 200.0, 50.0)));
+}
+
+/// `clear` applies to block-level boxes only (CSS 2.1 §9.5.2): a table caption no table holds, laid out among a
+/// block's children, stays beside the float before it whatever its `clear` (Edge 158, WPT CSS2
+/// `clear-applies-to-015`: 96 × 96 beside a 320 wide left float).
+#[test]
+fn clear_does_not_apply_to_a_table_part() {
+    use crate::flex::{Clear, Float};
+    let mut float = float_block(Some(320.0), Some(72.0), [0.0; 4]);
+    float.layout.float = Float::Left;
+    let mut caption = float_block(Some(96.0), Some(96.0), [0.0; 4]);
+    caption.layout.display = Display::TableCaption;
+    caption.layout.clear = Clear::Both;
+    let rects = float_tree(&[(0, float), (0, caption)]);
+    assert_eq!(rects[2], (320.0, 0.0, 96.0, 96.0));
+    // A block with the same `clear` goes below the float.
+    let mut block = caption;
+    block.layout.display = Display::Block;
+    let rects = float_tree(&[(0, float), (0, block)]);
+    assert_eq!(rects[2], (0.0, 72.0, 96.0, 96.0));
+}
+
+/// An empty inline box on no line is where an empty line would start beside the floats (Chromium 158 gives a line
+/// its layout opportunity's offset; Edge 158, WPT CSS2 `new-fc-separates-from-float-4` and
+/// `float-in-inline-anonymous-block-with-overflow-hidden`): after a 100 wide left float in a 300 wide block, 100 in.
+#[test]
+fn an_empty_inline_box_is_beside_the_floats() {
+    use crate::flex::Float;
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut root = sized(1000.0, 600.0);
+    root.layout.display = Display::Block;
+    let mut block = float_block(Some(300.0), None, [0.0; 4]);
+    block.strut = Some(Strut { font, style: SET });
+    let mut float = float_block(Some(100.0), Some(50.0), [0.0; 4]);
+    float.layout.float = Float::Left;
+    let mut span = Style::default();
+    span.layout.display = Display::Block;
+    span.layout.inline = true;
+    span.layout.position = crate::flex::Position::Static;
+    span.strut = Some(Strut { font, style: SET });
+    let ids = apply(
+        &mut document,
+        &[insert(None, root), insert(Some(0), block), insert(Some(1), float), insert(Some(1), span)],
+        "",
+    );
+    let rects = rects_of(&document, &ids);
+    assert_eq!((rects[2], rects[3]), ((0.0, 0.0, 100.0, 50.0), (100.0, 0.0, 0.0, 0.0)));
+}
+
+/// A float after content in a run is anchored by the lines as the floats before it leave them (Chromium places each
+/// float while it breaks the lines; Edge 158, WPT CSS2 `floats-137`). In an 80 wide block: "a", a 16 × 36 left
+/// float, a 72 wide word, then left floats 8 × 36 and 8 × 90. The first float pushes the word down to 36, where the
+/// second float fits beside it (72 + 8) and the third does not: it goes below that line, at 54, beside the second
+/// (anchored by the lines broken without floats, on the line at 18, it went to 36 over the word).
+#[test]
+fn a_float_after_content_is_anchored_around_the_floats_before_it() {
+    use crate::flex::{Float, Position};
+    use crate::retained::Strut;
+    let (mut document, font) = document();
+    let mut text = String::new();
+    let mut word = |string: &str| {
+        let mut style = text_leaf(Style::default(), font, &mut text, string);
+        style.layout.display = Display::Block;
+        style.layout.inline = true;
+        style
+    };
+    let mut block = sized(80.0, 0.0);
+    block.layout.display = Display::Block;
+    block.layout.position = Position::Static;
+    block.layout.height = Length::Auto;
+    block.strut = Some(Strut { font, style: SET });
+    let float = |width: f64, height: f64| {
+        let mut float = sized(width, height);
+        float.layout.display = Display::Block;
+        float.layout.float = Float::Left;
+        float
+    };
+    let operations = [
+        insert(None, block),
+        insert(Some(0), word("a ")),
+        insert(Some(0), float(16.0, 36.0)),
+        insert(Some(0), word("aaaaaaaaa ")),
+        insert(Some(0), float(8.0, 36.0)),
+        insert(Some(0), float(8.0, 90.0)),
+    ];
+    let ids = apply(&mut document, &operations, &text);
+    let rects = rects_of(&document, &ids);
+    assert_eq!(
+        (rects[2], rects[4], rects[5]),
+        ((0.0, 0.0, 16.0, 36.0), (0.0, 36.0, 8.0, 36.0), (8.0, 54.0, 8.0, 90.0))
+    );
+    assert_eq!((rects[3].0, rects[3].1), (8.0, 37.0));
+}
+
+/// Clearance and collapsing margins as Chromium 158 has them (`block_layout_algorithm.cc`: `FinishInflow`,
+/// `ComputeInflowPosition`, `FinishLayout`), as Edge 158 lays out WPT CSS2 `no-clearance-due-to-large-margin`,
+/// `no-clearance-adjoining-opposite-float`, `margin-collapse-033` and `margin-collapse-clear-012`:
+/// - a `clear: left` block with a 150 top margin, the first child of a block without border or padding, below a 100
+///   high float: its margin takes it past the float, no clearance, and it collapses through its parent (both at 151,
+///   under a 1 px padding);
+/// - the same with a right float in an earlier sibling the margins collapse through: that float goes down with the
+///   margin (to 168 after an 18 high block), not cleared by `clear: left`;
+/// - an empty `clear: left` block after a 1 high float, then an empty block with a 99 top margin: the margins after
+///   the clearance stay in their parent, 100 high;
+/// - under a 1 px border, a 100 high float, an empty `clear: left` block with margins of 40 and 80, an empty block
+///   with a 140 bottom margin: the second one is 40 below the float, the parent 201 high.
+#[test]
+fn clearance_counts_the_margins_that_adjoin_and_keeps_those_after_it() {
+    use crate::flex::{Clear, Float};
+    let float = |side: Float, width: f64, height: f64| {
+        let mut style = float_block(Some(width), Some(height), [0.0; 4]);
+        style.layout.float = side;
+        style
+    };
+    let cleared = |top: f64, bottom: f64, height: Option<f64>| {
+        let mut style = float_block(None, height, [top, 0.0, bottom, 0.0]);
+        style.layout.clear = Clear::Left;
+        style
+    };
+    let plain = || float_block(None, None, [0.0; 4]);
+    let mut padded = plain();
+    padded.layout.padding.top = Length::Points(1.0);
+    let rects = float_tree(&[
+        (0, float(Float::Left, 100.0, 100.0)),
+        (0, padded),
+        (2, plain()),
+        (3, cleared(150.0, 0.0, Some(10.0))),
+    ]);
+    assert_eq!((rects[3].1, rects[4].1, rects[2].3), (151.0, 151.0, 161.0));
+    let rects = float_tree(&[
+        (0, float_block(None, Some(18.0), [0.0, 0.0, 16.0, 0.0])),
+        (0, float(Float::Left, 10.0, 100.0)),
+        (0, plain()),
+        (3, plain()),
+        (4, float(Float::Right, 10.0, 200.0)),
+        (3, plain()),
+        (6, cleared(150.0, 0.0, None)),
+    ]);
+    assert_eq!((rects[2].1, rects[3].1, rects[5].1, rects[7].1), (34.0, 168.0, 168.0, 168.0));
+    let rects = float_tree(&[
+        (0, float_block(Some(100.0), None, [0.0; 4])),
+        (1, float(Float::Left, 10.0, 1.0)),
+        (1, cleared(0.0, 0.0, None)),
+        (1, float_block(None, None, [99.0, 0.0, 0.0, 0.0])),
+    ]);
+    assert_eq!((rects[1].3, rects[3].1), (100.0, 1.0));
+    let mut bordered = float_block(Some(500.0), None, [0.0; 4]);
+    bordered.layout.border.top = 1.0;
+    let rects = float_tree(&[
+        (0, bordered),
+        (1, float(Float::Left, 100.0, 100.0)),
+        (1, cleared(40.0, 80.0, None)),
+        (1, float_block(None, None, [0.0, 0.0, 140.0, 0.0])),
+        (0, float_block(None, Some(100.0), [0.0; 4])),
+    ]);
+    assert_eq!((rects[1].3, rects[3].1, rects[4].1, rects[5].1), (201.0, 101.0, 141.0, 201.0));
+}
+
 /// A column-wrap flex container's max-content width is its columns side by side (Edge 158, WPT css-flexbox
 /// `intrinsic-size/col-wrap-001`): 100 tall, `width: max-content`, two 50 wide items of 100 base size make two columns:
 /// 100 wide, the items at 0 and 50.
