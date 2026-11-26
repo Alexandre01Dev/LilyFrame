@@ -1,0 +1,158 @@
+//! lilyframe-wpt: the Rust host's web-platform-tests bench (README.md).
+//!
+//!   lilyframe-wpt run  --wpt <checkout> --cache <folder> [--domain css/css-flexbox,…] [--filter <pattern>]
+//!                      [--jobs N] [--timeout seconds] [--out <folder>] [--label <text>] [--causes 20]
+//!   lilyframe-wpt list --wpt <checkout> [--domain …] [--filter …]         the pages a pass tries (for edge-refs.mjs)
+//!   lilyframe-wpt report <results.json> [--causes 20]                      the pass in Markdown
+//!   lilyframe-wpt pages <results.json> [--failures]                        a line a page
+//!   lilyframe-wpt --before a.json --after b.json                           the pages won and lost
+//!   lilyframe-wpt page --wpt <checkout> --page <path> [--ahem <file>]      one page's boxes (what a pass runs)
+
+mod page;
+mod report;
+mod run;
+mod select;
+
+use std::path::Path;
+use std::time::Duration;
+
+struct Args(Vec<String>);
+
+impl Args {
+    fn value(&self, name: &str) -> Option<&str> {
+        self.0.iter().position(|a| a == name).and_then(|i| self.0.get(i + 1)).map(String::as_str)
+    }
+    fn flag(&self, name: &str) -> bool {
+        self.0.iter().any(|a| a == name)
+    }
+    fn need(&self, name: &str) -> &str {
+        self.value(name).unwrap_or_else(|| {
+            eprintln!("lilyframe-wpt: {name} is missing (see the README).");
+            std::process::exit(64)
+        })
+    }
+}
+
+fn git_head(folder: &Path) -> String {
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(folder)
+        .args(["rev-parse", "--short=8", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
+/// The pages of the checkout the arguments choose: the folders of `--domain` (every domain without it), `--filter`.
+fn chosen(args: &Args, wpt: &Path) -> Vec<select::TestPage> {
+    let folders: Vec<String> = match args.value("--domain") {
+        Some(list) => list.split(',').map(|d| d.trim().replace('\\', "/").trim_matches('/').to_string()).filter(|d| !d.is_empty()).collect(),
+        None => select::default_folders(wpt),
+    };
+    for folder in &folders {
+        if !wpt.join(folder).is_dir() {
+            eprintln!("lilyframe-wpt: {folder} is not in the checkout ({}).", wpt.display());
+        }
+    }
+    let mut pages = select::pages(wpt, &folders);
+    if let Some(filter) = args.value("--filter") {
+        pages.retain(|p| select::matches(filter, &p.path));
+    }
+    pages
+}
+
+fn main() {
+    let all: Vec<String> = std::env::args().skip(1).collect();
+    let command = all.first().cloned().unwrap_or_default();
+    let args = Args(all);
+    if args.value("--before").is_some() || args.value("--after").is_some() {
+        let (before, after) = (report::read_results(args.need("--before")), report::read_results(args.need("--after")));
+        match (before, after) {
+            (Ok((_, b)), Ok((_, a))) => print!("{}", report::compare(&b, &a)),
+            (Err(e), _) | (_, Err(e)) => {
+                eprintln!("lilyframe-wpt: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    match command.as_str() {
+        "worker" => page::workers(args.need("--wpt"), args.value("--ahem")),
+        "page" => page::worker(args.need("--wpt"), args.need("--page"), args.value("--ahem")),
+        "list" => {
+            let wpt = Path::new(args.need("--wpt"));
+            for p in chosen(&args, wpt).iter().filter(|p| p.skipped.is_none() || args.flag("--all")) {
+                println!("{}\t{}\t{}\t{}", p.path, p.domain, p.skipped.unwrap_or(""), p.reference.as_deref().unwrap_or(""));
+            }
+        }
+        "report" | "pages" => {
+            let Some(file) = args.0.get(1) else {
+                eprintln!("lilyframe-wpt {command} <results.json>");
+                std::process::exit(64);
+            };
+            match report::read_results(file) {
+                Ok((meta, outcomes)) if command == "report" => {
+                    let causes = args.value("--causes").and_then(|c| c.parse().ok()).unwrap_or(20);
+                    print!("{}", report::markdown(&meta, &outcomes, causes));
+                }
+                Ok((_, outcomes)) => print!("{}", report::page_lines(&outcomes, args.flag("--failures"))),
+                Err(e) => {
+                    eprintln!("lilyframe-wpt: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        "run" => {
+            let wpt = Path::new(args.need("--wpt"));
+            let cache_folder = Path::new(args.need("--cache"));
+            let out = Path::new(args.value("--out").unwrap_or("wpt-report"));
+            let jobs = args.value("--jobs").and_then(|j| j.parse().ok()).unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
+            let timeout = Duration::from_secs(args.value("--timeout").and_then(|t| t.parse().ok()).unwrap_or(20));
+            let causes = args.value("--causes").and_then(|c| c.parse().ok()).unwrap_or(20);
+            let clock = std::time::Instant::now();
+            let pages = chosen(&args, wpt);
+            let tried = pages.iter().filter(|p| p.skipped.is_none()).count();
+            eprintln!("{} pages exist, {tried} are tried, {jobs} at a time (each at most {} s).", pages.len(), timeout.as_secs());
+            let cache = run::read_cache(cache_folder);
+            // Ahem's stand-in while the checkout has no /fonts (edge-refs.mjs wrote it beside the references).
+            let ahem = cache_folder.join("ahem.woff");
+            let settings = run::Settings {
+                wpt: wpt.to_string_lossy().into_owned(),
+                ahem: ahem.is_file().then(|| ahem.to_string_lossy().into_owned()),
+                jobs,
+                timeout,
+            };
+            let outcomes = run::pass(&pages, &cache, settings);
+            let info = std::fs::read_to_string(cache_folder.join("INFO.json")).ok().and_then(|t| lilyframe_host::json::parse(&t));
+            let edge = info.as_ref().and_then(|i| i.get("version")).and_then(|v| v.str()).unwrap_or("?").to_string();
+            let exe = std::env::current_exe().unwrap_or_default();
+            let meta = [
+                ("label", args.value("--label").unwrap_or("").to_string()),
+                ("lilyframe", git_head(Path::new(env!("CARGO_MANIFEST_DIR")))),
+                ("wpt", git_head(wpt)),
+                ("edge", edge),
+                ("domains", args.value("--domain").unwrap_or("all").to_string()),
+                ("filter", args.value("--filter").unwrap_or("").to_string()),
+                ("seconds", format!("{:.0}", clock.elapsed().as_secs_f64())),
+                ("bench", exe.to_string_lossy().into_owned()),
+            ];
+            if let Err(e) = std::fs::create_dir_all(out) {
+                eprintln!("lilyframe-wpt: {}: {e}", out.display());
+                std::process::exit(1);
+            }
+            let results = out.join("results.json");
+            std::fs::write(&results, report::results_json(&meta, &outcomes)).expect("results.json");
+            let meta_map = meta.iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k.to_string(), v.clone())).collect();
+            std::fs::write(out.join("report.md"), report::markdown(&meta_map, &outcomes, causes)).expect("report.md");
+            std::fs::write(out.join("pages.tsv"), report::page_lines(&outcomes, false)).expect("pages.tsv");
+            print!("{}", report::table(&outcomes));
+            println!("{} s. {} (results.json, report.md, pages.tsv)", clock.elapsed().as_secs(), out.display());
+        }
+        _ => {
+            eprintln!("lilyframe-wpt run|list|report|pages|page, or --before a.json --after b.json (see native/lilyframe-wpt/README.md).");
+            std::process::exit(64);
+        }
+    }
+}

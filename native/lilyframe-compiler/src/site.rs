@@ -628,6 +628,12 @@ pub fn register_site_face(face: &str, file: &str) {
     site_face_table().lock().unwrap().insert(face.to_string(), file.to_string());
 }
 
+/// Forgets the sites' faces: a process that compiles unrelated pages one after another (the WPT bench) starts each
+/// without the `@font-face` fonts of those before it.
+pub fn forget_site_faces() {
+    site_face_table().lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
 /// The sites' faces registered so far.
 pub fn site_faces() -> Vec<(String, String)> {
     site_face_table().lock().unwrap().iter().map(|(f, p)| (f.clone(), p.clone())).collect()
