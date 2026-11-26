@@ -727,7 +727,18 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 // percentages resolved against it (§7.2.1), their fractions in it; a maximum height smaller than they
                 // are leaves them as they are (they overflow, as Chromium).
                 let inner = (used - inset_height).max(0.0);
-                let space = inner.max(rows_height);
+                // Rows that depend on the available size (a fraction or a percentage) are sized in the height the
+                // grid has, a maximum height included (CSS Grid 2 §12.7.1; Edge 158, WPT css-grid
+                // `layout-algorithm/flex-sizing-rows-min-max-height-001`: `minmax(10px, 1fr) minmax(10px, 4fr)` with
+                // a gap of 33 under `max-height: 70px` are 10 and 27).
+                let (first_row, row_count) = frame.axis(1);
+                let dependent = self.ws.grid_tracks[first_row..first_row + row_count].iter().any(|track| {
+                    track.flex().is_some()
+                        || [track.template.min, track.template.max].iter().any(|breadth| {
+                            matches!(breadth, Breadth::Percent(_) | Breadth::FitContentPercent(_))
+                        })
+                });
+                let space = if dependent { inner } else { inner.max(rows_height) };
                 self.size_axis(&frame, 1, Space::Definite(space), row_gaps, Some(inner), depth)?;
                 used
             }
