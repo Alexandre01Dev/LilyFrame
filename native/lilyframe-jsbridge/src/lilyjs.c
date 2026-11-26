@@ -839,8 +839,17 @@ static JSValue binary_call(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     return text;
 }
 
+static JSValue global_function(JSContext *ctx, const char *name);
+
 /* __lily_microtasks(): a microtask checkpoint from script (the DOM's event loop runs one after each task). Runs the
-   pending jobs; undefined once none is left, or { error } when one threw (the caller reports it and calls again). */
+   pending jobs; undefined once none is left, { error } when one of the calling realm's threw (the caller reports it
+   and calls again), true when another realm's threw (the caller calls again).
+   The engine keeps one queue of jobs for all the realms of the runtime, and a checkpoint runs them all: an exception is
+   the realm's whose job threw it, reported to that realm's own error event (its __lily_report_exception entry, which
+   every realm's DOM registers), never handed to the realm that ran the checkpoint (an object of the page given to a
+   worker's error event gave the worker the page's global and its powers: the C2-ter audit's "Non vérifié",
+   2026-11-25). A realm with no such entry has nothing to report it to: the exception is dropped, and nothing of it
+   reaches the caller. */
 static JSValue microtasks_call(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
     (void)this_val;
@@ -852,8 +861,22 @@ static JSValue microtasks_call(JSContext *ctx, JSValueConst this_val, int argc, 
         if (ran == 0)
             return JS_UNDEFINED;
         if (ran < 0) {
+            JSValue exception = JS_GetException(job_ctx);
+            if (job_ctx != ctx) {
+                JSValue report = global_function(job_ctx, "__lily_report_exception");
+                if (!JS_IsUndefined(report)) {
+                    JSValue r = JS_Call(job_ctx, report, JS_UNDEFINED, 1, (JSValueConst *)&exception);
+                    if (JS_IsException(r))
+                        JS_FreeValue(job_ctx, JS_GetException(job_ctx));
+                    JS_FreeValue(job_ctx, r);
+                    JS_FreeValue(job_ctx, report);
+                }
+                JS_FreeValue(job_ctx, exception);
+                /* Back to the caller's loop, which bounds the reports a checkpoint makes. */
+                return JS_TRUE;
+            }
             JSValue result = JS_NewObject(ctx);
-            JS_SetPropertyStr(ctx, result, "error", JS_GetException(job_ctx));
+            JS_SetPropertyStr(ctx, result, "error", exception);
             return result;
         }
     }

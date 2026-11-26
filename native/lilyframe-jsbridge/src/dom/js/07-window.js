@@ -32,7 +32,8 @@
         idbCleanup();
         return;
       }
-      reportException(r.error);
+      // (true: another realm's job threw, and that realm was given its exception: nothing of it is this realm's.)
+      if (r !== true) reportException(r.error);
     }
   }
   // (A definition, not push: a page's setter on Array.prototype[0] would take the task of an empty queue.)
