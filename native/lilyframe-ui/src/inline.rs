@@ -1224,7 +1224,14 @@ impl<'s, S: Source> Cursor<'s, S> {
                         && next_style.letter_spacing == style.letter_spacing
                         && next_style.word_spacing == style.word_spacing
                         && next_style.kerning == style.kerning;
-                    return if same { text::kern(font, style, last, ' ') } else { 0.0 };
+                    // Only a space that a word or an atomic inline follows: one that ends the run, or comes before a
+                    // forced break or a block, is not in the text Chromium shapes
+                    // (`InlineItemsBuilderTemplate::RemoveTrailingCollapsibleSpaceIfExists`, from `ExitBlock` and
+                    // `AppendForcedBreak`; Edge 158, WPT css-contain `contain-layout-018`: `<span>FAIL</span>` before
+                    // the white space that ends the block keeps its L's whole advance). One the line wraps at stays
+                    // in it, and the word stays kerned.
+                    peek.spaced = true;
+                    return if same && continues(&peek) { text::kern(font, style, last, ' ') } else { 0.0 };
                 }
                 Some(Piece::Word {
                     text,
