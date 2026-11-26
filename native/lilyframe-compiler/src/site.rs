@@ -153,26 +153,84 @@ fn walk_links(path: &std::path::Path, links: &mut usize) -> Result<(), &'static 
         if leaves_the_drive(&target) {
             return Err("a link to a share or a device");
         }
-        let text = target.to_string_lossy();
-        let target = match text.strip_prefix(r"\??\") {
-            Some(rest) => PathBuf::from(format!(r"\\?\{rest}")),
-            None => target.clone(),
-        };
-        let next = if target.has_root() || target.is_absolute() { target } else { here.parent().map_or(target.clone(), |p| p.join(&target)) };
+        let next = link_target(&here, &target)?;
+        if on_a_network_drive(&next) {
+            return Err("a link to a network drive");
+        }
         walk_links(&next, links)?;
     }
     Ok(())
 }
 
-/// Whether a link's target is off the drive's files: a share (`\\host\…`, `//host/…`, `\\?\UNC\…`, `\??\UNC\…`), a
-/// device or a volume by its name (`\\.\…`, `\\?\Volume{…}`). A drive's path, with or without `\\?\`, and a relative one
-/// are on it.
+/// Where a link at `here` leads, as the system resolves its target (never opened here): a path with a drive or a
+/// volume's name as it is (`\??\` written `\\?\`); one from the root without a drive (`\folder\x`, what `mklink /D link
+/// \folder\x` writes) on the LINK's drive, not the process's current one (N1 of within-root-unc's check: a process
+/// started from D: walked `D:\folder\x`, found nothing, and the system then followed the real link to its share, 21 s a
+/// gate); a relative one from the link's folder. A target relative to a drive's current folder (`C:x`) is refused: what
+/// it names depends on the process.
+pub(crate) fn link_target(here: &std::path::Path, target: &std::path::Path) -> Result<std::path::PathBuf, &'static str> {
+    use std::path::PathBuf;
+    if !cfg!(windows) {
+        return Ok(if target.is_absolute() { target.to_path_buf() } else { here.parent().map_or(target.to_path_buf(), |p| p.join(target)) });
+    }
+    let text = target.to_string_lossy().replace('/', "\\");
+    let text = match text.strip_prefix(r"\??\") {
+        Some(rest) => format!(r"\\?\{rest}"),
+        None => text,
+    };
+    if text.starts_with(r"\\") {
+        return Ok(PathBuf::from(text));
+    }
+    let b = text.as_bytes();
+    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        return if b.get(2) == Some(&b'\\') { Ok(PathBuf::from(text)) } else { Err("a link to a drive's current folder") };
+    }
+    if text.starts_with('\\') {
+        let drive = match here.components().next() {
+            Some(std::path::Component::Prefix(p)) => p.as_os_str().to_string_lossy().into_owned(),
+            _ => return Err("a link from the root of no drive"),
+        };
+        return Ok(PathBuf::from(format!("{drive}{text}")));
+    }
+    Ok(here.parent().map_or(PathBuf::from(&text), |p| p.join(&text)))
+}
+
+/// Whether a path is on a drive letter the user connected to a share (`net use`, `DRIVE_REMOTE`): asked of the system's
+/// table of drives, the share never contacted (F2 of the same check: a link to a drive whose share is dead held the
+/// walk 17 to 21 s). False elsewhere than on Windows, and for a path with no drive letter.
+fn on_a_network_drive(path: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetDriveTypeW(root: *const u16) -> u32;
+        }
+        const DRIVE_REMOTE: u32 = 4;
+        let text = path.to_string_lossy();
+        let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
+        let b = text.as_bytes();
+        if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            let root = [u16::from(b[0]), u16::from(b':'), u16::from(b'\\'), 0];
+            // SAFETY: a NUL-terminated root path of four UTF-16 units, read by the call only.
+            return unsafe { GetDriveTypeW(root.as_ptr()) } == DRIVE_REMOTE;
+        }
+    }
+    let _ = path;
+    false
+}
+
+/// Whether a link's target is off the machine's own disks: a share (`\\host\…`, `//host/…`, `\\?\UNC\…`, `\??\UNC\…`),
+/// a device (`\\.\…`, `\\?\GLOBALROOT\…`, `\\?\pipe\…`), or a path of the kernel's namespace (`\Device\…`,
+/// `\DosDevices\…`, `\GLOBAL??\…`: `\Device\Mup\host\share` is a share; F1 of within-root-unc's check). A drive's path,
+/// with or without `\\?\`, a volume by its name (`\\?\Volume{…}\`: a volume mounted in a folder is a local disk, and a
+/// site under one is read; N2 of the same check, where every such site was refused), and a relative one are on them.
 pub fn leaves_the_drive(target: &std::path::Path) -> bool {
     let s = target.to_string_lossy().replace('/', "\\");
+    let starts = |text: &str, prefix: &str| text.len() >= prefix.len() && text.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes());
     let rest = s.strip_prefix(r"\\?\").or_else(|| s.strip_prefix(r"\??\"));
     match rest {
-        Some(r) => !(r.len() >= 2 && r.as_bytes()[0].is_ascii_alphabetic() && r.as_bytes()[1] == b':'),
-        None => s.starts_with(r"\\"),
+        Some(r) => !(r.len() >= 2 && r.as_bytes()[0].is_ascii_alphabetic() && r.as_bytes()[1] == b':' || starts(r, "Volume{")),
+        None => s.starts_with(r"\\") || [r"\Device\", r"\DosDevices\", r"\GLOBAL??\"].iter().any(|p| starts(&s, p)),
     }
 }
 
@@ -198,7 +256,8 @@ pub fn within_root(root: &str, full: &str) -> bool {
     if no_link_off_the_drive(std::path::Path::new(&*os_path(full))).is_err() {
         return false;
     }
-    let Ok(r) = std::fs::canonicalize(&*os_path(&full_path(root))) else { return true };
+    // A root the system does not resolve (not there, not reachable) holds nothing: it answered "inside" (R5).
+    let Ok(r) = std::fs::canonicalize(&*os_path(&full_path(root))) else { return false };
     let mut at = std::path::PathBuf::from(&*os_path(full));
     loop {
         if let Ok(c) = std::fs::canonicalize(&at) {
@@ -1290,8 +1349,14 @@ mod tests {
     #[test]
     fn paths_and_urls() {
         assert_eq!(full_path("C:/a/b/../c/./d.css"), "C:\\a\\c\\d.css");
-        assert_eq!(resolve("C:\\site", "C:\\site\\css", "../img/a%20b.png?x"), Some("C:\\site\\img\\a b.png".into()));
-        assert_eq!(resolve("C:\\site", "C:\\site", "https://x/y"), None);
+        // (A site's folder is one that is there: a root the system does not resolve holds nothing.)
+        let site = std::env::temp_dir().join(format!("lf-site-paths-{}", std::process::id()));
+        std::fs::create_dir_all(site.join("css")).unwrap();
+        let root = full_path(&site.to_string_lossy());
+        assert_eq!(resolve(&root, &format!("{root}\\css"), "../img/a%20b.png?x"), Some(format!("{root}\\img\\a b.png")));
+        assert_eq!(resolve(&root, &root, "https://x/y"), None);
+        assert_eq!(resolve("C:\\no-such-site-folder", "C:\\no-such-site-folder\\css", "../img/a.png"), None);
+        let _ = std::fs::remove_dir_all(&site);
         assert_eq!(rebase_urls("a{b:url(\"../img/x.png\") url(data:x) url( y.png )}", "C:\\site\\css", "C:\\site"), "a{b:url(\"/img/x.png\") url(data:x) url(/css/y.png)}");
         assert_eq!(base64("aGVsbG8="), Some(b"hello".to_vec()));
     }
@@ -1359,12 +1424,39 @@ mod tests {
     fn a_sites_link_to_a_share_is_refused_without_contacting_it() {
         use std::os::windows::fs::{symlink_dir, symlink_file};
         use std::time::{Duration, Instant};
-        for off in [r"\\host\share", "//host/share", r"\\?\UNC\host\share", r"\??\UNC\host\share", r"\\.\C:", r"\\?\Volume{1}\x"] {
+        for off in [
+            r"\\host\share",
+            "//host/share",
+            r"\\?\UNC\host\share",
+            r"\??\UNC\host\share",
+            r"\\.\C:",
+            r"\\.\pipe\x",
+            r"\\?\GLOBALROOT\Device\Mup\host\share",
+            r"\\?\pipe\x",
+            r"\Device\Mup\host\share",
+            r"\device\mup\host\share",
+            r"\DosDevices\UNC\host\share",
+            r"\GLOBAL??\UNC\host\share",
+        ] {
             assert!(leaves_the_drive(std::path::Path::new(off)), "{off}");
         }
-        for on in [r"C:\x", r"\\?\C:\x", r"\??\D:\x", "x", r"..\x"] {
+        // A volume by its name is a local disk (one mounted in a folder: a site under it was refused whole).
+        for on in [r"C:\x", r"\\?\C:\x", r"\??\D:\x", "x", r"..\x", r"\x\y", r"\\?\Volume{1}\x", r"\??\Volume{ba9a94dc-0000-0000-0000-100000000000}\", r"\Devices\x"] {
             assert!(!leaves_the_drive(std::path::Path::new(on)), "{on}");
         }
+        // Where a link leads: from the root without a drive, on the LINK's drive whatever the process's current one; a
+        // drive's current folder refused; `\??\` as `\\?\`; a relative one from the link's folder.
+        let at = |here: &str, target: &str| link_target(std::path::Path::new(here), std::path::Path::new(target)).map(|p| p.to_string_lossy().into_owned());
+        assert_eq!(at(r"Q:\site\link", r"\folder\x").as_deref(), Ok(r"Q:\folder\x"));
+        assert_eq!(at(r"Q:\site\link", "/folder/x").as_deref(), Ok(r"Q:\folder\x"));
+        assert_eq!(at(r"\\?\Q:\site\link", r"\folder\x").as_deref(), Ok(r"\\?\Q:\folder\x"));
+        assert_eq!(at(r"Q:\site\link", r"R:\folder\x").as_deref(), Ok(r"R:\folder\x"));
+        assert_eq!(at(r"Q:\site\link", r"\??\R:\folder\x").as_deref(), Ok(r"\\?\R:\folder\x"));
+        assert_eq!(at(r"Q:\site\link", r"..\x").as_deref(), Ok(r"Q:\site\..\x"));
+        assert_eq!(at(r"Q:\site\link", "R:x"), Err("a link to a drive's current folder"));
+        assert_eq!(at(r"Q:\site\link", "R:"), Err("a link to a drive's current folder"));
+        // A root the system does not resolve holds nothing.
+        assert!(!within_root(r"Q:\no-such-drive-or-folder\site", r"Q:\no-such-drive-or-folder\site\a.png"));
         let base = std::env::temp_dir().join(format!("lf-site-unc-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let site = base.join("site");
@@ -1388,6 +1480,13 @@ mod tests {
             .output()
             .is_ok_and(|o| o.status.success());
         assert!(junction, "a junction is made without privilege");
+        // A link whose target starts at the root without a drive (what `mklink /D link \folder\x` writes), to the folder
+        // whose link leads to the share; and the site itself named through a link to the share (a link above it).
+        let rootless = base.join("hop").to_string_lossy().into_owned();
+        let rootless = &rootless[rootless.find('\\').unwrap()..];
+        assert!(symlink_dir(rootless, site.join("rooted")).is_ok(), "{rootless}");
+        assert!(symlink_dir(share, base.join("up")).is_ok());
+        let above = full_path(&base.join("up").join("site").to_string_lossy());
         let url = format!("file:///{}", root.replace('\\', "/"));
         let mut worst = Duration::ZERO;
         // The first call must not wait (a contact holds it 21 s, after which Windows remembers the dead share for a
@@ -1406,12 +1505,13 @@ mod tests {
             worst = worst.max(best);
             assert!(best < Duration::from_millis(10), "{what}: {best:?}, a share was waited on");
         };
-        for through in ["share/a.png", "far.png", "again/a.png", "junction/out/a.png", "share", "share/deep/er/a.png"] {
+        for through in ["share/a.png", "far.png", "again/a.png", "junction/out/a.png", "share", "share/deep/er/a.png", "rooted/out/a.png"] {
             let full = full_path(&combine(&root, through));
             timed(&format!("within_root {through}"), &|| !within_root(&root, &full));
             timed(&format!("resolve {through}"), &|| resolve(&root, &root, through).is_none());
             timed(&format!("image_address {through}"), &|| image_address(&root, &root, through).is_none());
-            timed(&format!("image_address file: {through}"), &|| image_address(&root, &root, &format!("{url}/{through}")).is_none());
+            // (An image by a file: URL takes the same gate once lily/image-file-urls is there: not timed here, where
+            // image_address refuses every scheme before any gate.)
             timed(&format!("font_source {through}"), &|| font_source(&root, &root, &format!("{url}/{through}")).is_none());
             timed(&format!("confine {through}"), &|| confine(&roots, &full, true) == Err("EACCES"));
             timed(&format!("no_link_off_the_drive {through}"), &|| no_link_off_the_drive(std::path::Path::new(&full)) == Err("a link to a share or a device"));
@@ -1424,7 +1524,47 @@ mod tests {
         // The link itself may be removed or renamed (nothing is opened through it): its folder is the site's.
         let link = full_path(&combine(&root, "share"));
         timed("confine the link itself", &|| confine(&roots, &link, false).is_ok());
+        // The site named through a link that leads to the share: nothing under it is the site's, at once.
+        timed("within_root, a link above the site", &|| !within_root(&above, &format!(r"{above}\a.png")));
+        timed("resolve, a link above the site", &|| resolve(&above, &above, "a.png").is_none());
+        // The same with the link as near the drive's root as this user may make one (the walk looks at every component
+        // from the first under the drive: one that skipped the first few missed a link there). Removed at once.
+        struct Removed(std::path::PathBuf);
+        impl Drop for Removed {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir(&self.0);
+            }
+        }
+        let ancestors: Vec<std::path::PathBuf> = base.ancestors().map(std::path::Path::to_path_buf).collect();
+        let name = format!("lf-site-unc-up-{}", std::process::id());
+        let high = ancestors.iter().rev().map(|a| a.join(&name)).find(|link| symlink_dir(share, link).is_ok()).map(Removed);
+        if let Some(high) = &high {
+            let depth = high.0.components().count() - 2;
+            let high_site = full_path(&high.0.join("site").to_string_lossy());
+            timed(&format!("within_root, a link {depth} names under the drive"), &|| !within_root(&high_site, &format!(r"{high_site}\a.png")));
+            assert!(depth <= 4, "a link no deeper than the fourth name under the drive could be made: {}", high.0.display());
+        }
+        drop(high);
         eprintln!("the slowest refusal: {worst:?}");
+        // The site named through a junction whose target is a volume by its name (as a volume mounted in a folder is):
+        // read as before.
+        let drive = &root[..2];
+        let volume = std::process::Command::new("mountvol").args([&format!(r"{drive}\"), "/L"]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+        match volume.filter(|v| v.starts_with(r"\\?\Volume{")) {
+            Some(volume) => {
+                let target = format!("{volume}{}", &root[3..]);
+                let made = std::process::Command::new("cmd")
+                    .args(["/c", "mklink", "/J", &base.join("byvolume").to_string_lossy(), &target])
+                    .output()
+                    .is_ok_and(|o| o.status.success());
+                assert!(made, "a junction to {target}");
+                let through = full_path(&base.join("byvolume").to_string_lossy());
+                assert!(within_root(&through, &format!(r"{through}\img\a.png")), "a site under a volume named by its GUID");
+                assert!(resolve(&through, &through, "img/a.png").is_some());
+                assert!(confine(&[std::fs::canonicalize(&site).unwrap()], &format!(r"{through}\img\a.png"), true).is_ok());
+            }
+            None => eprintln!("no volume name for {drive}: the volume case skipped"),
+        }
         // A link to nothing: there, but resolving to nothing: out (it was judged by its folder, the site).
         assert!(symlink_dir(base.join("nowhere"), site.join("dangling")).is_ok());
         assert!(!within_root(&root, &full_path(&combine(&root, "dangling/a.png"))), "below a link to nothing");
@@ -1443,9 +1583,11 @@ mod tests {
         assert_eq!(no_link_off_the_drive(&site.join("loop1").join("x")), Err("too many links"));
         assert!(!within_root(&root, &full_path(&combine(&root, "loop1/x"))));
         // The links removed one by one (each the link, never what it names), then the folder.
-        for l in ["share", "again", "junction", "dangling", "pictures", "loop1", "loop2"] {
+        for l in ["share", "again", "junction", "dangling", "pictures", "loop1", "loop2", "rooted"] {
             let _ = std::fs::remove_dir(site.join(l));
         }
+        let _ = std::fs::remove_dir(base.join("up"));
+        let _ = std::fs::remove_dir(base.join("byvolume"));
         let _ = std::fs::remove_file(site.join("far.png"));
         let _ = std::fs::remove_dir(base.join("hop").join("out"));
         let _ = std::fs::remove_dir_all(&base);
