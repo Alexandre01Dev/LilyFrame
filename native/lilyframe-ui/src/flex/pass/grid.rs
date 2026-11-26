@@ -3790,7 +3790,11 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let style = self.style(entry.node);
         style.height.is_auto()
             && auto_count(&style.margin, false) == 0
-            && matches!(alignment(&self.style(frame.node), &style), Align::Stretch | Align::Normal)
+            && match alignment(&self.style(frame.node), &style) {
+                Align::Stretch => true,
+                Align::Normal => !style.replaced,
+                _ => false,
+            }
     }
 
     /// An item of this grid's own whose writing mode is across the grid's: its block size is along the columns, so
@@ -4265,7 +4269,9 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     && auto_count(&style.margin, false) == 0
                     && match align {
                         Align::Stretch => true,
-                        Align::Normal => !ratio,
+                        // A replaced box keeps its natural height under `normal` (CSS Grid 2 §6.2; Edge 158: an
+                        // `<svg>` in a 250 high row is 150 high, 250 with `align-self: stretch`).
+                        Align::Normal => !ratio && !replaced,
                         _ => false,
                     });
         // A subgrid fills its area in its subgridded axes (CSS Grid 2 §9).

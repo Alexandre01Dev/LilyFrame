@@ -6966,6 +6966,56 @@ fn a_vertical_line_centres_a_box_without_a_baseline() {
     assert_eq!((lines.3, word.1, word.3), (55.0, 0.0, 50.0));
 }
 
+/// A replaced grid item keeps its natural size under `normal` in both axes, and fills its area in an axis with an
+/// explicit `stretch` (CSS Grid 2 §6.2; Chromium's `AxisEdgeFromItemPosition` in `grid_item.cc`: `normal` is
+/// fit-content for a replaced item). As Edge 158 lays out WPT css-grid
+/// `alignment/grid-item-no-aspect-ratio-stretch-1`: an `<svg>` in a 350 by 250 area is 300 by 150, 300 by 250 with
+/// `align-self: stretch`, 350 by 150 with `justify-self: stretch`.
+#[test]
+fn a_replaced_grid_item_is_stretched_by_stretch_only() {
+    use crate::flex::{Justify, JustifyAlign, Position};
+    use crate::retained::grid_part;
+    // Replaced content the host measures 15 wide and 13 tall.
+    let lay_out = |align: Align, justify: Justify| {
+        let (mut document, _) = document();
+        let mut text = String::new();
+        let mut grid = sized(350.0, 250.0);
+        grid.layout.display = Display::Grid;
+        grid.layout.align_items = Align::Normal;
+        grid.layout.justify_content = flex::JustifyContent::Stretch;
+        grid.grid = grid_text(
+            &mut text,
+            &[
+                (grid_part::TEMPLATE_COLUMNS, "100%"),
+                (grid_part::TEMPLATE_ROWS, "100%"),
+            ],
+        );
+        let mut image = Style {
+            content: Some(7),
+            ..Style::default()
+        };
+        image.layout.display = Display::Block;
+        image.layout.position = Position::Static;
+        image.layout.replaced = true;
+        image.layout.align_self = align;
+        image.layout.justify_self = JustifyAlign {
+            value: justify,
+            safe: false,
+        };
+        let ids = apply(
+            &mut document,
+            &[insert(None, grid), insert(Some(0), image)],
+            &text,
+        );
+        let rect = rects_of(&document, &ids)[1];
+        (rect.2, rect.3)
+    };
+    assert_eq!(lay_out(Align::Auto, Justify::Auto), (15.0, 13.0));
+    assert_eq!(lay_out(Align::Stretch, Justify::Auto), (15.0, 250.0));
+    assert_eq!(lay_out(Align::Auto, Justify::Stretch), (350.0, 13.0));
+    assert_eq!(lay_out(Align::Stretch, Justify::Stretch), (350.0, 250.0));
+}
+
 /// What an emulated DOM reads of the layout (document ABI 26): a box where it is drawn in a scrolled container, its
 /// offset parent and offsets as laid out, its client and scroll sizes, used auto margins, and nothing for a node
 /// without a box.
