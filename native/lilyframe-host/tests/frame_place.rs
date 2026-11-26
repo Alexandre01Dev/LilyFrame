@@ -273,3 +273,109 @@ fn a_frame_just_out_of_the_window_goes_on_and_hears_it_is_out_of_sight() {
     assert_eq!(relaid.get(), before + 1, "told once that it moved out of sight");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A top page's world whose scripts make the given changes, one batch per frame after their run (popped from the end).
+struct Changes {
+    batches: Vec<String>,
+    ran: bool,
+}
+
+impl JsWorld for Changes {
+    fn call(&mut self, name: &str, _: &str) -> Result<String, String> {
+        if name == "__lily_run" {
+            self.ran = true;
+        }
+        Ok(if name == "__lily_mutations" && self.ran { self.batches.pop().unwrap_or_else(|| "[]".into()) } else { String::new() })
+    }
+    fn run_jobs(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn load_bytecode(&mut self, _: &[u8]) -> bool {
+        true
+    }
+}
+
+/// The JS id of the element whose JSON holds `needle`.
+fn js_id(doc: &str, needle: &str) -> i64 {
+    let at = doc.find(needle).unwrap_or_else(|| panic!("no {needle}"));
+    let start = doc[..at].rfind("{\"i\":").unwrap();
+    doc[start + 5..].split(|c: char| !c.is_ascii_digit() && c != '-').next().unwrap().parse().unwrap()
+}
+
+#[test]
+fn a_sandboxed_iframe_stays_told_nothing_when_the_pages_tree_changes() {
+    // Audit N1 of step 4 (its probe H3): the page's iframes with a sandbox are known by node place, and a tree change
+    // moves the places. The page's scripts insert a sandboxed iframe before a plain one (taking its old place), then a node before a kept
+    // sandboxed one, then set `sandbox` and a new `src` on a plain one (a new navigation, sandboxed), then remove `sandbox`
+    // from a kept one (Chromium keeps a frame's sandbox until it navigates); a lazy sandboxed one is reached last.
+    if !std::path::Path::new("C:/Windows/Fonts/arial.ttf").exists() {
+        return;
+    }
+    const S: &str = "display: block; width: 300px; height: 40px; border: 0";
+    let page = format!(
+        r#"<!doctype html><html><body style="margin: 0"><div id="top" style="height: 10px"></div>
+<iframe id="a" sandbox="allow-scripts" src="child.html" style="{S}"></iframe>
+<iframe id="b" src="child.html" style="{S}"></iframe>
+<iframe id="c" src="child.html" style="{S}"></iframe>
+<iframe id="lazybox" sandbox="allow-scripts" loading="lazy" src="child.html" style="position: absolute; top: 3000px; {S}"></iframe>
+<div style="height: 4000px"></div><script>var x = 1;</script></body></html>"#
+    );
+    let dir = std::env::temp_dir().join(format!("lilyframe-host-frame-rebase-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, text) in [("index.html", page.as_str()), ("child.html", CHILD), ("child2.html", CHILD)] {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    let folder = dir.to_string_lossy().into_owned();
+    let mut opened = lilyframe_host::open_site(&folder, "index.html", 800.0, 450.0, None).unwrap();
+    opened.view.frame_site = Some(lilyframe_host::frames::FrameSite { root: folder.clone(), directory: folder.clone() });
+    let dom = opened.dom.clone().expect("a DOM");
+    let live = opened.live.take();
+    let doc = &dom.document;
+    let (body, top, a, b, c) = (js_id(doc, "\"t\":\"body\""), js_id(doc, "\"id\":\"top\""), js_id(doc, "\"id\":\"a\""), js_id(doc, "\"id\":\"b\""), js_id(doc, "\"id\":\"c\""));
+    let batches = vec![
+        format!(r#"[{{"o":"attr","i":{a},"n":"sandbox","v":null}}]"#),
+        format!(r#"[{{"o":"attr","i":{c},"n":"sandbox","v":"allow-scripts"}},{{"o":"attr","i":{c},"n":"src","v":"child2.html"}}]"#),
+        format!(r#"[{{"o":"insert","p":{body},"b":{top},"n":{{"i":901,"t":"div","a":{{"style":"height: 3px"}},"c":[]}}}}]"#),
+        format!(r#"[{{"o":"insert","p":{body},"b":{b},"n":{{"i":900,"t":"iframe","a":{{"id":"new","sandbox":"allow-scripts","src":"child.html","style":"{S}"}},"c":[]}}}}]"#),
+    ];
+    let mut world = Changes { batches, ran: false };
+    let view = &mut opened.view;
+    draw(view);
+    let mut scripts = lilyframe_host::scripts::Scripts::start_with(&mut world, view, &dom, &[], (800.0, 450.0), live);
+    // Whether each frame is told nothing (None: no frame yet).
+    let withheld = |view: &View, id: &str| {
+        let n = view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id))?;
+        view.iframe_view(n).map(|f| (f.frame_withheld, f.frame_place.is_some()))
+    };
+    draw(view);
+    draw(view);
+    let told_nothing = Some((true, false));
+    let placed = Some((false, true));
+    assert_eq!(["a", "b", "c", "lazybox"].map(|id| withheld(view, id)), [told_nothing, placed, placed, None], "at the start");
+    // Each step: the sandboxed frames told nothing; #b, kept and plain, still placed. #c, plain until step 3, comes out
+    // of the tree change as a new node (its frame started again): not known, so told nothing too, closed until the
+    // iframe's record says it (the compilers' opaque-origin bit) — not asserted before step 3.
+    for (step, c_sandboxed) in [
+        ("a sandboxed iframe inserted", false),
+        ("a div inserted before them", false),
+        ("sandbox and a new src set on #c", true),
+        ("sandbox removed from #a", true),
+    ] {
+        scripts.frame(&mut world, view);
+        for _ in 0..3 {
+            draw(view);
+        }
+        let known = ["new", "a", "b", "c"].map(|id| view.page.nodes.iter().position(|n| n.name.as_deref() == Some(id)).map(|n| (n, view.page.iframe_sandboxed(n))));
+        let now = ["new", "a", "b", "c"].map(|id| withheld(view, id));
+        assert_eq!(now[..3], [told_nothing, told_nothing, placed], "{step}: nodes and sandbox known {known:?}");
+        if c_sandboxed {
+            assert_eq!(now[3], told_nothing, "{step}: #c sandboxed, its page another");
+        }
+    }
+    view.set_scroll_y(2800.0);
+    for _ in 0..3 {
+        draw(view);
+    }
+    assert_eq!(withheld(view, "lazybox"), told_nothing, "the lazy one, reached after the tree changed");
+    std::fs::remove_dir_all(&dir).ok();
+}
