@@ -6155,14 +6155,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     }
                     _ => cb,
                 };
+                // A row's pending boxes are those of its anonymous cells (CSS 2.1 §17.2.1), left where they stand in
+                // their cell.
+                let in_row = parent_style.display == Display::TableRow;
                 let frame = StaticFrame {
-                    x: x + border.left + padding.left - cb.left,
+                    x: x + border.left + padding.left - cb.left + if in_row { child_record.x } else { 0.0 },
                     y: y + border.top + padding.top - cb.top,
                     width: (parent.width - border.horizontal() - gutter_width).max(0.0)
                         - padding.horizontal(),
                     height: (parent.height - border.vertical() - gutter_height).max(0.0)
                         - padding.vertical(),
-                    block_y: (parent_style.display.is_block())
+                    block_y: (parent_style.display.is_block() || in_row)
                         .then_some(y + child_record.y - cb.top),
                     inline_x: None,
                 };
