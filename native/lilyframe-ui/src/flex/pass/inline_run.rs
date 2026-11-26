@@ -662,6 +662,26 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                         Some(baseline) if style.overflow == Overflow::Visible => {
                             margins.top + baseline
                         }
+                        // In a vertical writing mode a line's baseline is the central one: a box without a baseline of
+                        // its own is centred on it, that is on the middle of its parent's strut (Chromium's
+                        // `LogicalBoxFragment::BaselineMetrics`, `SynthesizeMetrics`; Edge 158, WPT css-grid
+                        // `grid-items/grid-size-with-orthogonal-child-002`: a line of 50 wide inline-blocks is 50 wide).
+                        _ if !block
+                            && matches!(
+                                self.frame.mode,
+                                crate::flex::WritingMode::VerticalRl | crate::flex::WritingMode::VerticalLr
+                            ) =>
+                        {
+                            let strut = match entry.parent {
+                                NONE => self
+                                    .measurer
+                                    .as_deref()
+                                    .and_then(|measurer| measurer.strut(NodeId(self.source_of(container))))
+                                    .and_then(|strut| strut.metrics),
+                                parent => self.ws.inline_entries.get(parent as usize).and_then(|parent| parent.strut),
+                            };
+                            height / 2.0 + strut.map_or(0.0, |strut| strut.baseline - strut.height / 2.0)
+                        }
                         _ => height,
                     };
                     // A block's line is the whole line, as tall as its margin box.

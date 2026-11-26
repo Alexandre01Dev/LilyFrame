@@ -6840,6 +6840,53 @@ fn writing_modes_lay_out_as_edge_does() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// A vertical line's baseline is the central one (CSS Writing Modes 3 §4.2; Chromium's
+/// `LogicalBoxFragment::BaselineMetrics`): an inline-block without a baseline of its own is centred on it, so a line
+/// of 50 wide inline-blocks is 50 wide around its 18 wide strut, where a horizontal line is the box and the strut's
+/// descent high. As Edge 158 lays out WPT css-grid `grid-items/grid-size-with-orthogonal-child-002` (two lines, 100).
+#[test]
+fn a_vertical_line_centres_a_box_without_a_baseline() {
+    use crate::flex::{Position, WritingMode};
+    use crate::retained::Strut;
+    let lay_out = |mode: WritingMode| {
+        let (mut document, font) = document();
+        let block = |width: Option<f64>, height: Option<f64>| {
+            let mut style = sized(0.0, 0.0);
+            style.layout.display = Display::Block;
+            style.layout.position = Position::Static;
+            style.layout.box_sizing = BoxSizing::ContentBox;
+            style.layout.shrink = 1.0;
+            style.layout.align_items = Align::Normal;
+            style.layout.width = width.map_or(Length::Auto, Length::Points);
+            style.layout.height = height.map_or(Length::Auto, Length::Points);
+            style
+        };
+        let mut lines = block(None, None);
+        lines.layout.writing_mode = mode;
+        lines.strut = Some(Strut { font, style: SET });
+        let mut word = block(Some(50.0), Some(50.0));
+        word.layout.display = Display::FlowRoot;
+        let ids = apply(
+            &mut document,
+            &[
+                insert(None, block(Some(300.0), Some(200.0))),
+                insert(Some(0), lines),
+                insert(Some(1), inline_level(word)),
+            ],
+            "",
+        );
+        let rects = rects_of(&document, &ids);
+        (rects[1], rects[2])
+    };
+    let (lines, word) = lay_out(WritingMode::VerticalLr);
+    assert_eq!((lines.2, word.0, word.2), (50.0, 0.0, 50.0));
+    let (lines, word) = lay_out(WritingMode::VerticalRl);
+    assert_eq!((lines.2, word.0 - lines.0, word.2), (50.0, 0.0, 50.0));
+    // A horizontal line keeps its alphabetic baseline: the box on it, the strut's descent (5) below.
+    let (lines, word) = lay_out(WritingMode::HorizontalTb);
+    assert_eq!((lines.3, word.1, word.3), (55.0, 0.0, 50.0));
+}
+
 /// What an emulated DOM reads of the layout (document ABI 26): a box where it is drawn in a scrolled container, its
 /// offset parent and offsets as laid out, its client and scroll sizes, used auto margins, and nothing for a node
 /// without a box.
