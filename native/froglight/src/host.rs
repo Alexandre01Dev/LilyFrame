@@ -344,6 +344,13 @@ impl Host for EngineHost<'_> {
         self.e.optional.engine_ui_shader_modes.is_some_and(|modes| unsafe { modes() } >= 13)
     }
 
+    fn round_clips(&self) -> bool {
+        // The engine's UI shader cuts a run's rounded clip (engine_ui_shader_rounded_clip): a rounded `overflow: hidden`
+        // needs no mask layer. FROG_UI_ROUND_CLIPS=0 keeps the masks (to compare the two).
+        std::env::var("FROG_UI_ROUND_CLIPS").as_deref() != Ok("0")
+            && self.e.optional.engine_ui_shader_rounded_clip.is_some_and(|cuts| unsafe { cuts() } != 0)
+    }
+
     fn blurs_layers(&self) -> bool {
         // The engine's UI shader blurs (mode 8: engine_ui_shader_modes 9 or more), as the renderer decides it.
         std::env::var("FROG_UI_FILTER_COMPOSITE").as_deref() != Ok("0")

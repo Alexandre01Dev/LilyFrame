@@ -43,6 +43,19 @@ pub fn hints(dom: &Dom, element: ElementId) -> Vec<Declaration> {
         }
         return dimensions;
     }
+    // A br's clear attribute (Chromium html_br_element.cc, CollectStyleForPresentationAttribute): `all` is `both`,
+    // another value is given to `clear` as written (a keyword CSS does not know is dropped there); an empty one is
+    // nothing.
+    if e.tag == "br" {
+        let mut out = Vec::new();
+        if let Some(clear) = attribute(element, "clear").map(|c| super::lower_invariant(&c)) {
+            let value = if clear == "all" { "both" } else { clear.as_str() };
+            if matches!(value, "both" | "left" | "right" | "none" | "inline-start" | "inline-end") {
+                add(&mut out, "clear", value.to_string());
+            }
+        }
+        return out;
+    }
     if !matches!(e.tag.as_str(), "table" | "td" | "th" | "tr" | "tbody" | "thead" | "tfoot" | "col" | "colgroup" | "iframe") {
         return Vec::new();
     }
@@ -180,7 +193,24 @@ pub fn dimension(value: Option<&str>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::svg_dimension;
+    use super::{hints, svg_dimension};
+
+    /// A br's clear attribute gives `clear` (Chromium html_br_element.cc): `all` (any case) is `both`, a keyword CSS
+    /// knows as written, anything else (an empty value, a declaration smuggled in) nothing.
+    #[test]
+    fn a_br_s_clear_attribute_is_its_clear() {
+        let clear = |attribute: &str| {
+            let dom = crate::html::parse(&format!("<p>a<br {attribute}>b</p>"), false);
+            let br = dom.find(0, "br").expect("a br");
+            hints(&dom, br).into_iter().map(|d| format!("{}: {}", d.property, d.value)).collect::<Vec<_>>()
+        };
+        assert_eq!(clear("clear=ALL"), ["clear: both"]);
+        assert_eq!(clear("clear=left"), ["clear: left"]);
+        assert_eq!(clear("clear=' Right '"), ["clear: right"]);
+        for nothing in ["", "clear", "clear=''", "clear=top", "clear='both;color:red'"] {
+            assert!(clear(nothing).is_empty(), "{nothing:?}");
+        }
+    }
 
     /// What an svg's width or height attribute gives the sheet of hints: a number and a unit CSS knows, nothing else
     /// (the text goes into a declaration: `1em;color:red` must not).
