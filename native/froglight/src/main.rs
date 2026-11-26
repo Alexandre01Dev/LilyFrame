@@ -1204,6 +1204,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     let scale = if win_w > 0 { fb_w as f32 / win_w as f32 } else { 1.0 };
     let mut host = host::EngineHost::new(e, window, scale, ImageStore::new(std::mem::take(&mut opened.images)));
     host.images.displayed = args.images_displayed;
+    // A page compiled in the process: its raster images read from its site's folder (a bundle carries its own).
+    host.images.set_site(opened.site.clone());
     let mut view = opened.view;
     view.frame_site = frame_site(args.site.as_deref(), &page_file, bundle, &opened.meta);
     // (An SVG the bundle names by its address: read from that folder only.)
