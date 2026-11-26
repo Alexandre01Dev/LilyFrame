@@ -19145,3 +19145,46 @@ fn an_absolute_box_in_an_empty_positioned_inline_box_stays_at_its_static_positio
         }
     }
 }
+
+/// A float after a text that ends with a newline its `white-space` keeps is on the next line, as after a `<br>`
+/// (Chromium 158 `inline/line_breaker.cc`, `LineBreaker::HandleForcedLineBreak`: the line is done at the break;
+/// Edge 158, WPT css-overflow `line-clamp/line-clamp-with-floats-003`, `line-clamp-with-abspos-025`): after "ab\n" it
+/// is at 18 and "cd" goes beside it; after "ab" with collapsing white space, at the first line's top. A float too
+/// wide for the block is there too, the next line below it when the lines wrap (`line-clamp-auto-015`, pre-wrap:
+/// not below where it sent that line).
+#[test]
+fn a_float_after_a_kept_newline_is_on_the_next_line() {
+    use crate::flex::{Float, Position};
+    use crate::retained::Strut;
+    use crate::text::WhiteSpace;
+    for (white_space, width, top, height) in [
+        (WhiteSpace::Pre, 10.0, 18.0, 36.0),
+        (WhiteSpace::PreWrap, 10.0, 18.0, 36.0),
+        (WhiteSpace::Normal, 10.0, 0.0, 18.0),
+        (WhiteSpace::PreWrap, 400.0, 18.0, 46.0),
+        // Lines that do not wrap stay beside it, overflowing (`InlineLayoutAlgorithm::Layout`).
+        (WhiteSpace::Pre, 400.0, 18.0, 36.0),
+    ] {
+        let (mut document, font) = document();
+        let mut text = String::new();
+        let mut block = sized(300.0, 0.0);
+        block.layout.display = Display::Block;
+        block.layout.height = Length::Auto;
+        block.strut = Some(Strut { font, style: SET });
+        let mut first = inline_level(text_leaf(Style::default(), font, &mut text, "ab\n"));
+        first.text.as_mut().unwrap().style.white_space = white_space;
+        let mut float = sized(width, 10.0);
+        float.layout.display = Display::Block;
+        float.layout.position = Position::Static;
+        float.layout.float = Float::Left;
+        let after = inline_level(text_leaf(Style::default(), font, &mut text, "cd"));
+        let ids = apply(
+            &mut document,
+            &[insert(None, block), insert(Some(0), first), insert(Some(0), float), insert(Some(0), after)],
+            &text,
+        );
+        let rects = rects_of(&document, &ids);
+        assert_eq!((rects[2].0, rects[2].1), (0.0, top), "{white_space:?} {width}");
+        assert_eq!(rects[0].3, height, "{white_space:?} {width}");
+    }
+}

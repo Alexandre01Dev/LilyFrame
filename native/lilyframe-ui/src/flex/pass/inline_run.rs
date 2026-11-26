@@ -631,6 +631,24 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
             && style.float == crate::flex::Float::None
     }
 
+    /// Whether the text node `node` ends its line: a `<br>`, or a text that ends with a newline its `white-space`
+    /// keeps (`pre`, `pre-wrap`, `pre-line`, `break-spaces`). What follows it, a float or an absolute box's static
+    /// position, is on the next line (Chromium 158, `inline/line_breaker.cc`, `LineBreaker::HandleForcedLineBreak`: either
+    /// is a line feed that ends the line, before what follows is looked at; Edge 158, WPT css-overflow
+    /// `line-clamp/line-clamp-with-floats-003`: a float after "Line 4\n" of a `pre` block is at the fifth line's
+    /// top).
+    fn ends_in_forced_break(&self, node: u32) -> bool {
+        self.measurer.as_deref().is_some_and(|measurer| {
+            match measurer.inline_content(NodeId(node)) {
+                Some(InlineContent::Break) => true,
+                Some(InlineContent::Text { text, style, .. }) => {
+                    style.white_space.keeps_newlines() && text.ends_with(['\n', '\r'])
+                }
+                None => false,
+            }
+        })
+    }
+
     pub(super) fn inline_kind(&self, node: u32) -> InlineKind {
         let style = self.own_style(node);
         // A float is not on the lines: the container places it (`float.rs`).
@@ -1361,13 +1379,8 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     InlineKind::Text | InlineKind::Atomic | InlineKind::Block
                         if extent.placed && extent.line != NONE =>
                     {
-                        let forced = entry.kind == InlineKind::Text
-                            && self.measurer.as_deref().is_some_and(|measurer| {
-                                matches!(
-                                    measurer.inline_content(NodeId(entry.node)),
-                                    Some(InlineContent::Break)
-                                )
-                            });
+                        let forced =
+                            entry.kind == InlineKind::Text && self.ends_in_forced_break(entry.node);
                         before = Some((extent.line, extent.line_end, forced));
                     }
                     InlineKind::Other
@@ -1544,7 +1557,20 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                     let (at, cleared) = match broken {
                         Some((line, clear)) => {
                             let next = self.ws.run_lines.get(line as usize + 1).copied();
+                            let ended = self.ws.run_lines.get(line as usize).copied();
                             let at = match next {
+                                // Where the next line would start, not where a float too wide for it (this one,
+                                // laid out before) has sent it: right below the line the break ended, with no
+                                // height, so that a float too wide for any line stays there as at the start of an
+                                // empty line (Edge 158, WPT css-overflow `line-clamp/line-clamp-auto-015`, `-016`:
+                                // a 300 wide float after "Line 4\n" in 200 is at the fifth line's place, the line
+                                // below it).
+                                Some(_)
+                                    if clear == crate::flex::Clear::None
+                                        && let Some([top, ended_height, _]) = ended =>
+                                {
+                                    Some([top + ended_height, top + ended_height, 0.0])
+                                }
                                 Some([top, height, _]) => Some([top, top + height, 0.0]),
                                 None => self
                                     .ws
@@ -1614,12 +1640,7 @@ impl<S: LayoutSource> Pass<'_, '_, '_, S> {
                 continue;
             }
             let forced = self.ws.inline_entries[entry].kind == InlineKind::Text
-                && self.measurer.as_deref().is_some_and(|measurer| {
-                    matches!(
-                        measurer.inline_content(NodeId(child)),
-                        Some(InlineContent::Break)
-                    )
-                });
+                && self.ends_in_forced_break(child);
             self.ws.results[result_base + index] = self.ws.inline_entries[entry].record;
             let stop = self.ws.inline_entries[entry].end as usize;
             let mut on_a_line = false;
