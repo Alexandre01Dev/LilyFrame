@@ -1217,7 +1217,7 @@ mod tests {
         for k in 0..120 {
             cache.begin_frame(&mut host);
             let mut list = DrawList::new();
-            paint_outer(&mut cache, &mut host, &mut list, Rect::new(0.0, 0.0, 300.0 + k as f32, 200.0), 0.0, &[shadow(160.0)], 0xFF, 1.0, false);
+            paint_outer(&mut cache, &mut host, &mut list, Rect::new(0.0, 0.0, 300.0 + k as f32, 200.0), [0.0; 4], &[shadow(160.0)], 0xFF, 1.0, false);
             assert!(cache.held().1 <= MAX_CACHED_PIXELS + 1_000_000, "{:?} after {k}", cache.held());
         }
         let made = host.made as usize;
@@ -1228,7 +1228,7 @@ mod tests {
         let kept = Rect::new(0.0, 0.0, 50.0, 40.0);
         for _ in 0..=MAX_IDLE_FRAMES + 1 {
             cache.begin_frame(&mut host);
-            paint_outer(&mut cache, &mut host, &mut DrawList::new(), kept, 0.0, &[shadow(8.0)], 0xFF, 1.0, false);
+            paint_outer(&mut cache, &mut host, &mut DrawList::new(), kept, [0.0; 4], &[shadow(8.0)], 0xFF, 1.0, false);
         }
         assert_eq!(cache.held().0, 1, "the one drawn every frame");
         assert_eq!(host.forgotten.len(), made, "every other one given back");
@@ -1286,12 +1286,12 @@ mod tests {
         let draw = |page: &mut Cache, frame: &mut Cache, host: &mut Named, list: &mut DrawList, frame_draws: bool| {
             list.clear();
             page.begin_frame(host);
-            paint_outer(page, host, list, rect, 0.0, &[shadow(20.0)], 0xFF, 1.0, false);
+            paint_outer(page, host, list, rect, [0.0; 4], &[shadow(20.0)], 0xFF, 1.0, false);
             let forgotten = host.forgotten.len();
             frame.begin_frame(host);
             assert_eq!(host.forgotten.len(), forgotten, "an iframe's frame gives nothing back itself");
             if frame_draws {
-                paint_outer(frame, host, list, rect, 0.0, &[shadow(20.0)], 0xFF, 1.0, false);
+                paint_outer(frame, host, list, rect, [0.0; 4], &[shadow(20.0)], 0xFF, 1.0, false);
             }
             assert_eq!(host.dead_in(list), 0, "a texture drawn that the host no longer has");
         };
@@ -1320,14 +1320,14 @@ mod tests {
         frame.share_returns(&page);
         let rect = Rect::new(0.0, 0.0, 120.0, 80.0);
         frame.begin_frame(&mut host);
-        paint_outer(&mut frame, &mut host, &mut DrawList::new(), rect, 0.0, &[shadow(20.0)], 0xFF, 1.0, false);
+        paint_outer(&mut frame, &mut host, &mut DrawList::new(), rect, [0.0; 4], &[shadow(20.0)], 0xFF, 1.0, false);
         // Idle for long, then the iframe's frame: returned, waiting for the page's frame.
         frame.frame += MAX_IDLE_FRAMES + 1;
         frame.begin_frame(&mut host);
         assert_eq!((frame.held().0, frame.waiting(), host.forgotten.len()), (0, 1, 0));
         // Drawn again in that same frame of the page: the host's texture, found by its name.
         let mut list = DrawList::new();
-        paint_outer(&mut frame, &mut host, &mut list, rect, 0.0, &[shadow(20.0)], 0xFF, 1.0, false);
+        paint_outer(&mut frame, &mut host, &mut list, rect, [0.0; 4], &[shadow(20.0)], 0xFF, 1.0, false);
         assert_eq!((host.made, frame.waiting()), (1, 0));
         page.begin_frame(&mut host);
         assert!(host.forgotten.is_empty(), "{:?}", host.forgotten);
@@ -1345,10 +1345,10 @@ mod tests {
             cache.begin_frame(host);
             let mut pending = false;
             for k in 0..40 {
-                pending |= paint_outer(cache, host, list, Rect::new(0.0, 0.0, 300.0 + k as f32, 200.0), 0.0, &[shadow(160.0)], 0xFF, 1.0, false);
+                pending |= paint_outer(cache, host, list, Rect::new(0.0, 0.0, 300.0 + k as f32, 200.0), [0.0; 4], &[shadow(160.0)], 0xFF, 1.0, false);
             }
             // (An inset one too: its pixels count as an outer one's.)
-            pending |= paint_inset(cache, host, list, Rect::new(0.0, 0.0, 900.0, 700.0), 0.0, &[Shadow { inset: true, ..shadow(40.0) }], 1.0);
+            pending |= paint_inset(cache, host, list, Rect::new(0.0, 0.0, 900.0, 700.0), [0.0; 4], &[Shadow { inset: true, ..shadow(40.0) }], 1.0);
             assert_eq!(host.dead_in(list), 0);
             pending
         };
@@ -1390,15 +1390,15 @@ mod tests {
             frame.share_returns(&page);
             frame.begin_frame(&mut host);
             let shadows = [shadow(8.0 + k as f64), Shadow { inset: true, ..shadow(6.0) }];
-            paint_outer(&mut frame, &mut host, &mut DrawList::new(), Rect::new(0.0, 0.0, 60.0, 40.0), 0.0, &shadows[..1], 0xFF, 1.0, false);
-            paint_inset(&mut frame, &mut host, &mut DrawList::new(), Rect::new(0.0, 0.0, 60.0, 40.0), 0.0, &shadows[1..], 1.0);
+            paint_outer(&mut frame, &mut host, &mut DrawList::new(), Rect::new(0.0, 0.0, 60.0, 40.0), [0.0; 4], &shadows[..1], 0xFF, 1.0, false);
+            paint_inset(&mut frame, &mut host, &mut DrawList::new(), Rect::new(0.0, 0.0, 60.0, 40.0), [0.0; 4], &shadows[1..], 1.0);
             assert_eq!(frame.held().0, 2);
         }
         assert_eq!((host.made, host.by_name.len(), host.forgotten.len()), (40, 40, 0), "kept until the page's frame");
         page.begin_frame(&mut host);
         assert_eq!((host.by_name.len(), host.forgotten.len()), (0, 40), "every texture of the views gone given back");
         // The page's own, when it goes while its host stays.
-        paint_outer(&mut page, &mut host, &mut DrawList::new(), Rect::new(0.0, 0.0, 60.0, 40.0), 0.0, &[shadow(8.0)], 0xFF, 1.0, false);
+        paint_outer(&mut page, &mut host, &mut DrawList::new(), Rect::new(0.0, 0.0, 60.0, 40.0), [0.0; 4], &[shadow(8.0)], 0xFF, 1.0, false);
         assert_eq!(host.by_name.len(), 1);
         page.release(&mut host);
         assert_eq!((host.by_name.len(), page.held(), page.waiting()), (0, (0, 0), 0));
@@ -1418,17 +1418,17 @@ mod tests {
         let padding = Rect::new(0.0, 0.0, 100.0, 60.0);
         let inset = |x: f64, y: f64, spread: f64| Shadow { x, y, blur: 0.0, spread, rgba: Some(0x0000_FFFF), inset: true };
         // The page's cover: a spread past the box fills it.
-        assert!(!paint_inset(&mut cache, &mut host, &mut list, padding, 0.0, &[inset(0.0, 0.0, 200.0)], 1.0));
+        assert!(!paint_inset(&mut cache, &mut host, &mut list, padding, [0.0; 4], &[inset(0.0, 0.0, 200.0)], 1.0));
         assert_eq!((list.items.len(), list.items[0].kind), (1, crate::draw::ItemKind::Rect));
         // A ring, rounded.
         list.clear();
         (list.blur_budget, list.stand_ins) = (0, 0);
-        assert!(!paint_inset(&mut cache, &mut host, &mut list, padding, 12.0, &[inset(0.0, 0.0, 6.0)], 1.0));
+        assert!(!paint_inset(&mut cache, &mut host, &mut list, padding, [12.0; 4], &[inset(0.0, 0.0, 6.0)], 1.0));
         assert_eq!((list.items.len(), list.items[0].kind, list.items[0].thickness), (1, crate::draw::ItemKind::Ring, 6.0));
         // A moved hole in a square box: bands.
         list.clear();
         (list.blur_budget, list.stand_ins) = (0, 0);
-        assert!(!paint_inset(&mut cache, &mut host, &mut list, padding, 0.0, &[inset(4.0, 2.0, 3.0)], 1.0));
+        assert!(!paint_inset(&mut cache, &mut host, &mut list, padding, [0.0; 4], &[inset(4.0, 2.0, 3.0)], 1.0));
         assert!((2..=4).contains(&list.items.len()) && list.items.iter().all(|i| i.kind == crate::draw::ItemKind::Rect), "{}", list.items.len());
         assert_eq!(host.0, 0, "no texture");
     }

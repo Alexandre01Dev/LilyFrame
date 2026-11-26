@@ -1001,7 +1001,7 @@ fn a_restyle_past_the_cores_depth_hides_what_flattening_put_beside_and_a_lost_ef
         let order = page.tree.descendants_and_self(root);
         let x = order.iter().position(|&n| page.tree[n].name.as_deref() == Some("x")).unwrap();
         let index = order.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
-        (LiveStates::new(page, order, index), x)
+        (LiveStates::new(page, order, index, 0), x)
     };
     let (mut live, x) = states("display: none");
     let sent = match live.apply(Some(x), None, None) {
@@ -1053,7 +1053,7 @@ fn a_width_or_an_animation_past_the_cores_depth_is_refused_as_a_state_is() {
         let root = page.root.unwrap();
         let order = page.tree.descendants_and_self(root);
         let index = order.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
-        (LiveStates::new(page, order, index), refusal)
+        (LiveStates::new(page, order, index, 0), refusal)
     };
     for effect in ["opacity: 0", "transform: translateX(-9999px)", "display: none"] {
         let (mut states, refusal) = live(&format!("@media (max-width: 300px) {{ #x {{ {effect} }} }}"));

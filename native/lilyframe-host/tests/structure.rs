@@ -388,7 +388,7 @@ fn past_the_cores_depth_a_hidden_element_hides_what_flattening_put_beside_and_a_
     let x = order.iter().position(|&n| page.tree[n].name.as_deref() == Some("x")).unwrap();
     let secret = order.iter().position(|&n| page.tree[n].text.as_deref() == Some("SECRET")).unwrap();
     let index = order.iter().enumerate().map(|(i, &n)| (n, i as i32)).collect();
-    let mut live = LiveStates::new(page, order, index);
+    let mut live = LiveStates::new(page, order, index, 0);
     let display = |record: &[u8]| {
         // The record's first property is its style (tag 1), whose first member is the display.
         assert_eq!(u16::from_le_bytes([record[2], record[3]]), 1);

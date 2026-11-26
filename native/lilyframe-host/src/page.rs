@@ -1737,6 +1737,8 @@ mod iframe_record_tests {
             suspend_after: Some(2.5),
             unload_after: None,
             keep_alive: false,
+            sandbox_known: false,
+            opaque_origin: false,
         });
         assert_eq!(f.source.as_deref(), Some("frame.html"));
         assert_eq!(f.file.as_deref(), Some("C:\\site\\frame.html"));
