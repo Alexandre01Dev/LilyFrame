@@ -885,9 +885,8 @@ fn self_test(t: &mut SelfTest, view: &lilyframe_host::view::View, title: &str, f
     }
 }
 
-/// A press or a release sent to the page's scripts too: mousedown, mouseup, and click when both were on one element.
-/// What a wheel notch scrolls, in CSS pixels (WheelEvent.deltaY, as Chromium gives it on Windows).
-const WHEEL_PIXELS: f64 = 100.0;
+/// What a wheel notch scrolls, in CSS pixels (WheelEvent.deltaY, as Chromium gives it on Windows): lilyframe-host's.
+use lilyframe_host::session::{Input, WHEEL_PIXELS};
 
 type World = Option<js::JsBridge>;
 type PageScripts = Option<lilyframe_host::scripts::Scripts>;
@@ -969,24 +968,8 @@ fn scripted_key(
     }
 }
 
-/// The user's input, as the page's DOM gets it.
-#[derive(Clone, Copy)]
-enum Input {
-    /// The pointer moved there (the modifiers held).
-    Move((f32, f32), i32),
-    /// A button pressed or released there (GLFW's button: 0 left, 1 right, 2 middle).
-    Button(PointerKind, (f32, f32), u32, i32),
-    /// The wheel there, in CSS pixels down.
-    Wheel((f32, f32), f64, i32),
-    /// A key (GLFW's key, action, modifiers), the character it types when it types one, and whether it is the keyboard's
-    /// (on the user's layout; a scripted key is named by its US place).
-    Key(i32, i32, i32, Option<char>, bool),
-    /// A character typed.
-    Text(u32),
-}
-
-/// Gives the page's scripts the user's input, as a browser makes events of it (the DOM's pointer and text input,
-/// lilyframe_jsbridge 09-host.js); true when the page took it (cancelled it, or its default action did something).
+/// Gives the page's scripts the user's input (lilyframe-host's `session::script_input`, the same the C ABI's live pages
+/// use); true when the page took it (cancelled it, or its default action did something).
 fn script_input(
     world: &mut Option<js::JsBridge>,
     scripts: &mut Option<lilyframe_host::scripts::Scripts>,
@@ -994,47 +977,7 @@ fn script_input(
     input: Input,
 ) -> bool {
     let (Some(w), Some(s)) = (world.as_mut(), scripts.as_mut()) else { return false };
-    match input {
-        Input::Move(at, mods) => {
-            let node = view.node_at(at.0, at.1);
-            s.pointer_input(w, view, "move", node, at, 0, mods, (0.0, 0.0))
-        }
-        Input::Button(kind, at, button, mods) => {
-            let node = view.node_at(at.0, at.1);
-            // The DOM's buttons: 0 left, 1 middle, 2 right.
-            let button = match button {
-                1 => 2,
-                2 => 1,
-                b => b,
-            };
-            let kind = if kind == PointerKind::Down { "down" } else { "up" };
-            s.pointer_input(w, view, kind, node, at, button, mods, (0.0, 0.0))
-        }
-        Input::Wheel(at, dy, mods) => {
-            let node = view.node_at(at.0, at.1);
-            // Shift turns the wheel sideways, as Chromium does.
-            let delta = if mods & keys::MOD_SHIFT != 0 { (dy, 0.0) } else { (0.0, dy) };
-            s.pointer_input(w, view, "wheel", node, at, 0, mods, delta)
-        }
-        Input::Key(key, action, mods, typed, keyboard) => {
-            let printable = keys::printable(key);
-            let (key_code, on_layout) =
-                if printable && keyboard { js::layout_key(key).unwrap_or((keys::key_code(key), None)) } else { (keys::key_code(key), None) };
-            let shift = mods & keys::MOD_SHIFT != 0;
-            let name = match (typed, on_layout) {
-                (Some(c), _) => c.to_string(),
-                (None, Some(c)) => if shift { c.to_uppercase().collect() } else { c.to_lowercase().collect() },
-                _ => keys::name(key, mods),
-            };
-            let kind = if action == keys::RELEASE { "keyup" } else { "keydown" };
-            let k = lilyframe_host::scripts::KeyInput { kind, key: &name, code: keys::code(key), key_code, repeat: action == keys::REPEAT, mods };
-            s.key_event(w, view, &k)
-        }
-        Input::Text(cp) => {
-            let Some(c) = char::from_u32(cp).filter(|&c| (c as u32) >= 0x20 && c != '\u{7F}') else { return false };
-            s.text_input(w, view, &c.to_string())
-        }
-    }
+    lilyframe_host::session::script_input(w, s, view, input)
 }
 
 fn trace(stage: &str) {
@@ -1254,6 +1197,8 @@ fn run(args: Args, bundle: &str) -> Result<(), String> {
     host.images.displayed = args.images_displayed;
     let mut view = opened.view;
     view.frame_site = frame_site(args.site.as_deref(), &page_file, bundle, &opened.meta);
+    // (An SVG the bundle names by its address: read from that folder only.)
+    host.images.set_root(view.frame_site.as_ref().map(|s| s.root.as_str()));
     // A capture runs transitions and animations on a clock of its own, a 60th of a second a frame (as LilyFrameDesktop).
     view.motion_virtual_clock = capture.is_some();
     // The iframes' pages run their scripts each in a world of the JS bridge, when it is there (as the page's own), with
@@ -2321,19 +2266,23 @@ fn frame_site(
     bundle: &str,
     meta: &std::collections::HashMap<String, String>,
 ) -> Option<lilyframe_host::frames::FrameSite> {
-    let of = |root: &str, page: &str| {
-        let file = std::path::Path::new(root).join(page);
-        let directory = file.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| root.to_string());
-        lilyframe_host::frames::FrameSite { root: root.to_string(), directory }
+    // A whole folder, never a relative one: `.` is the drive's root to the host's paths, and a bundle opened by its file
+    // name alone had the whole drive as its site (the host-live audit's R1). Made absolute without following links (a site
+    // reached through a junction keeps the name its pages were compiled under); a drive's root is no site.
+    let whole = |folder: &std::path::Path| -> Option<String> {
+        let folder = if folder.as_os_str().is_empty() { std::path::Path::new(".") } else { folder };
+        lilyframe_host::files::site_root(&std::path::absolute(folder).ok()?.to_string_lossy())
     };
     if let Some(site) = site {
-        return Some(of(site, page));
+        let root = whole(std::path::Path::new(site))?;
+        let file = std::path::Path::new(&root).join(page);
+        let directory = file.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| root.clone());
+        return Some(lilyframe_host::frames::FrameSite { root, directory });
     }
     if let Some(root) = meta.get("site") {
         eprintln!("froglight: the bundle names its site {root}: not taken (its iframes read from the bundle's folder; --site <folder> shows the site)");
     }
-    let folder = std::path::Path::new(bundle).parent()?.to_string_lossy().into_owned();
-    let folder = if folder.is_empty() { ".".to_string() } else { folder };
+    let folder = whole(std::path::Path::new(bundle).parent()?)?;
     Some(lilyframe_host::frames::FrameSite { root: folder.clone(), directory: folder })
 }
 
@@ -2390,7 +2339,33 @@ mod tests {
         }
         // --site, the host's word, is the site.
         let meta = std::collections::HashMap::from([("site".to_string(), r"\\attacker.example\share".to_string())]);
-        assert_eq!(super::frame_site(Some("C:/sites/app"), "index.html", &bundle.to_string_lossy(), &meta).unwrap().root, "C:/sites/app");
+        // (Whole, in the form the host's paths take.)
+        assert_eq!(super::frame_site(Some("C:/sites/app"), "index.html", &bundle.to_string_lossy(), &meta).unwrap().root, r"C:\sites\app");
+    }
+
+    /// R1 (the host-live audit's check, 2026-11-25): a bundle named by its file name alone has the folder the program
+    /// runs in as its site, whole (`.` was the drive's root to the host's paths: its iframes read any file of the
+    /// drive); a relative --site likewise; a drive's root is no site.
+    #[test]
+    fn a_site_is_a_whole_folder_never_a_relative_one() {
+        const SEP: char = '\\';
+        let none = std::collections::HashMap::new();
+        let here = std::env::current_dir().unwrap().to_string_lossy().into_owned();
+        let here = here.strip_prefix(r"\\?\").unwrap_or(&here).trim_end_matches(SEP).to_string();
+        for bundle in ["page.lfb", "./page.lfb", r".\page.lfb"] {
+            let site = super::frame_site(None, "index.html", bundle, &none).expect(bundle);
+            assert_eq!((site.root.trim_end_matches(SEP), site.directory.trim_end_matches(SEP)), (here.as_str(), here.as_str()), "{bundle}");
+            assert!(lilyframe_host::files::site_root(&site.root).is_some());
+        }
+        let below = super::frame_site(Some("pages"), "docs/a.html", "page.lfb", &none).unwrap();
+        assert_eq!(below.root, format!("{here}{SEP}pages"));
+        assert_eq!(below.directory.replace('/', r"\"), format!("{here}{SEP}pages{SEP}docs"));
+        // A drive's root, as a bundle's folder or as --site: no site at all (nothing is read for its iframes).
+        let drive = &here[..2];
+        assert!(super::frame_site(None, "index.html", &format!("{drive}{SEP}page.lfb"), &none).is_none());
+        for site in [format!("{drive}{SEP}"), format!("{drive}/"), SEP.to_string(), "/".to_string()] {
+            assert!(super::frame_site(Some(&site), "index.html", "page.lfb", &none).is_none(), "{site}");
+        }
     }
 
     #[test]

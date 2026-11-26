@@ -127,9 +127,9 @@ pub type RunsFn = unsafe extern "C" fn(
 static ENGINE: OnceLock<Option<RunsFn>> = OnceLock::new();
 
 /// The engine's function, from the host that loaded the engine (FrogLight): what `platform` then answers with.
-/// Only the first call counts.
-pub fn install(runs: Option<RunsFn>) {
-    let _ = ENGINE.set(runs);
+/// Only the first call counts (true: this one), and none once the platform's was looked for.
+pub fn install(runs: Option<RunsFn>) -> bool {
+    ENGINE.set(runs).is_ok()
 }
 
 /// The engine's function: the one installed, else `font_fallback_runs` of the Engine.dll `FROG_ENGINE` names (on
