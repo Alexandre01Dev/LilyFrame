@@ -379,15 +379,19 @@
   // bottom, top viewport width, height], all in the top page's viewport): its viewport's origin there, the part of it
   // the boxes and iframes around it leave visible (a right before its left, or a bottom before its top: none, the frame
   // scrolled out of sight), and the top page's viewport. Null for the top page, a host that does not say, or an answer
-  // that is not eight finite numbers with a top viewport of no negative size. `[]`: a frame that is told nothing of the
-  // page around it (a `sandbox` iframe, or one whose host cannot tell: an opaque origin learns nothing of the page that
-  // embeds it), WITHHELD.
+  // that is not eight finite numbers within ±FRAME_LIMIT, with a top viewport of no negative size and no more than
+  // FRAME_VIEWPORT_LIMIT (a root margin in % of a larger one would make rootBounds infinite), or an answer that is not
+  // JSON at all (it must never keep the frame's observers from their entries). `[]`: a frame that is told nothing of
+  // the page around it (a `sandbox` iframe, or one whose host cannot tell: an opaque origin learns nothing of the page
+  // that embeds it), WITHHELD.
   const WITHHELD = {};
+  const FRAME_LIMIT = 1e9, FRAME_VIEWPORT_LIMIT = 1e7;
   function framePlace() {
-    const r = hostJson('frame');
+    let r;
+    try { r = hostJson('frame'); } catch { return null; }
     if (Array.isArray(r) && r.length === 0) return WITHHELD;
-    if (!Array.isArray(r) || r.length !== 8 || !r.every((v) => typeof v === 'number' && Number.isFinite(v))) return null;
-    if (r[6] < 0 || r[7] < 0) return null;
+    if (!Array.isArray(r) || r.length !== 8 || !r.every((v) => typeof v === 'number' && Math.abs(v) <= FRAME_LIMIT)) return null; // (NaN and the infinities fail too)
+    if (r[6] < 0 || r[7] < 0 || r[6] > FRAME_VIEWPORT_LIMIT || r[7] > FRAME_VIEWPORT_LIMIT) return null;
     const visible = r[4] < r[2] || r[5] < r[3] ? null : [r[2], r[3], r[4], r[5]];
     return { origin: [r[0], r[1]], visible, top: [r[6], r[7]] };
   }

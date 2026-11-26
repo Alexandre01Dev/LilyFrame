@@ -1412,8 +1412,23 @@ fn an_iframes_implicit_root_is_the_top_pages_viewport_seen_through_the_frame() {
     w.call("__lily_relaid", "");
     w.call("__lily_pump", "140");
     assert_eq!(w.eval("log.splice(0).join('\\n')"), "doc s1 true 1.000 rect 0,100,400,100 box 0,100,400,100 root 0,0,400,300");
-    // An answer that is not a frame's (seven numbers, a string, a negative window): the page's own viewport, as before.
-    for (k, raw) in ["[1,2,3,4,5,6,7]", "[0,0,0,0,400,300,\"800\",450]", "[0,0,0,0,400,300,-800,450]"].iter().enumerate() {
+    // An answer that is not a frame's (seven numbers, nine, a string, 1e400, a negative window, a window past 1e7 that a
+    // root margin in % would make infinite, a number past 1e9, not JSON at all): the page's own viewport, as before, its
+    // observers still told (an unreadable answer silences none of them).
+    for (k, raw) in [
+        "[1,2,3,4,5,6,7]",
+        "[1,2,3,4,5,6,7,8,9]",
+        "[0,0,0,0,400,300,\"800\",450]",
+        "[0,0,0,0,400,300,1e400,450]",
+        "[0,0,0,0,400,300,-800,450]",
+        "[0,0,0,0,400,300,1e308,450]",
+        "[0,0,0,0,400,300,800,20000000]",
+        "[-2e9,0,0,0,400,300,800,450]",
+        "55,10",
+    ]
+    .iter()
+    .enumerate()
+    {
         w.host.raw_frame = Some(raw.to_string());
         w.call("__lily_relaid", "");
         w.call("__lily_pump", &(160 + 40 * k).to_string());
@@ -1434,14 +1449,14 @@ fn an_iframes_implicit_root_is_the_top_pages_viewport_seen_through_the_frame() {
     w.host.laid_out.insert("8", Laid { rect: [0.0, 220.0, 100.0, 50.0], around: Some("7"), scrolls: None, drawn: None });
     w.host.raw_frame = Some("[]".to_string());
     w.call("__lily_relaid", "");
-    w.call("__lily_pump", "300");
+    w.call("__lily_pump", "700");
     assert_eq!(
         w.eval("log.splice(0).join('\\n')"),
         "io s1 true 1.000 rect 0,100,400,100 box 0,100,400,100 root null\n\
          margin s1 true 1.000 rect 0,100,400,100 box 0,100,400,100 root null"
     );
     w.eval("var inSeen = []; new IntersectionObserver((es) => { for (const e of es) inSeen.push([e.isIntersecting, e.intersectionRatio, String(e.rootBounds)].join(' ')); }, { scrollMargin: '30px' }).observe(document.getElementById('in'));");
-    w.call("__lily_pump", "320");
+    w.call("__lily_pump", "720");
     assert_eq!(w.eval("inSeen.join('|')"), "false 0 null");
 }
 
