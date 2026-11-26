@@ -680,6 +680,17 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             }
         };
         let inner_width = (used_width - inset_width).max(0.0);
+        // A grid under block-size containment with a `contain-intrinsic-size` height sizes its rows in that height,
+        // within its minimum and maximum, as if it were its own (CSS Contain 2 §3.1; Chromium's `GridLayoutAlgorithm`
+        // constructor and `ComputeIntrinsicBlockSizeIgnoringChildren`; Edge 158, WPT css-sizing
+        // `contain-intrinsic-size/contain-intrinsic-size-023`: `1fr 2fr` rows with a gap of 5 share 80 - 5 as 25 and
+        // 50).
+        let height = height.or_else(|| match style.contain_intrinsic_height {
+            Length::Points(_) => contained(&style, false).map(|content| {
+                clamp_dimension(content + inset_height, &style, false, cb_height, extra_height)
+            }),
+            _ => None,
+        });
         let inner_height = height.map(|height| (height - inset_height).max(0.0));
         let percent_height = inner_height.filter(|_| !indefinite_height);
         let mut gaps = self.grid_gaps(node, &style, Some(inner_width), percent_height);
