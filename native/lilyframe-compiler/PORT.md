@@ -41,7 +41,7 @@ with `LILYFRAME_ROOT` at this worktree and its `native/lilyframe-ui` built in re
 | `LilyMathFont.cs` (OpenType MATH) | `math_font.rs` | ported |
 | `LilyMathOperators.cs`, `.Data.cs` | `math_operators.rs`, `math_operators_data.rs` (generated from the same measurements, `gen-operators.js`) | ported |
 
-## To write: document ABI 45 (the core's `lily/core-abi45`)
+## To write: document ABI 47 (the core's lot of 45 over scroll-geometry's 46, `lily/core-abi47`; it was numbered 45)
 
 The core reads four new members of `lf_ui_style` (976 bytes; `lf_ui_op` 1160: `semantics` 1056, `extras` 1060,
 `math` 1064, `multicol` 1128) and a new paint flag; see `lilyframe_ui.h`. Until a compiler writes them, the Rust host
@@ -86,7 +86,7 @@ whose style is 976 bytes; the host takes a 976-byte style as one whose compiler 
   lattice of at most 54 fills, a break that violates them counting as a column that does not fit (the commit 58ca41b
   said "at most 256 passes": a cap the merge with main replaced by that search).
 - The hosts: the C# host's interop (`lf_ui_style` 976 bytes, `lf_ui_op` 1160, `lf_ui_paint_command` 120 with
-  `radii_y` at 104, `LF_UI_DOCUMENT_ABI_VERSION` 45; the Rust host takes them on `lily/core-abi45`, and its view
+  `radii_y` at 104, `LF_UI_DOCUMENT_ABI_VERSION` 47 (45 before the renumbering); the Rust host takes them on `lily/core-abi45`, and its view
   still draws each corner's horizontal radius on both axes until its renderer reads `radii_y`: releve-h4-froglight's
   analytic shapes).
 

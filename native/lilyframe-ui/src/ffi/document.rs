@@ -153,7 +153,9 @@ pub use pointer::{
 /// Version 46: `lf_ui_box` ends with the border box where it is drawn (`drawn_*` at 232, `lf_ui_box` 264 bytes),
 /// through the box's and its ancestors' transformations (`NodeBoxes::drawn_box`); its `x`..`height` stay the box as
 /// laid out with the scroll offsets.
-pub(crate) const DOCUMENT_ABI_VERSION: u32 = 46;
+/// Version 47: no member changes; 46 with the core's lot of ABI 45 as audited (`lily/core-abi45` ad6c5dc: a clip's
+/// radii, orphans and widows in balanced columns, the stacking-context marker's hit tests, a flipped axis's radii).
+pub(crate) const DOCUMENT_ABI_VERSION: u32 = 47;
 
 /// `LF_UI_MATH_*`: a MathML box's layout (0 is none: only with `LF_UI_EXTRA_MATH` unset).
 const MATH_KINDS: [MathKind; 16] = [

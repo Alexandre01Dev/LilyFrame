@@ -446,10 +446,13 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * ancestors, its scroll containers' offsets between them, as getBoundingClientRect and
  * IntersectionObserver read it (x, y, width and height stay the box as laid out, its size untransformed:
  * offsetWidth, ResizeObserver). Nothing else changes. Document ABIs 1 to 45 are refused.
+ * Document ABI 47: no member changes. It is 46 with the core's lot of ABI 45 as audited (its follow-ups: a
+ * clip's radii, orphans and widows in balanced columns, the stacking-context marker's hit tests, the flipped
+ * axis's radii), so that a host knows it has them. Document ABIs 1 to 46 are refused.
  * The layout recurses once per tree level: the deepest tree (LF_UI_MAX_DEPTH levels) needs about
  * 0.5 MB of stack in a release build of the library (about 1.4 MB in a debug build).
  */
-#define LF_UI_DOCUMENT_ABI_VERSION 46u
+#define LF_UI_DOCUMENT_ABI_VERSION 47u
 #define LF_UI_MAX_OPERATIONS 10000u
 /* Live nodes (and arena slots) of one document; LF_UI_MAX_NODES is the flat layout's. */
 #define LF_UI_DOCUMENT_MAX_NODES 1048576u
