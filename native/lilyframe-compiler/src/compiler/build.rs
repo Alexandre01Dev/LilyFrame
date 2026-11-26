@@ -1219,13 +1219,17 @@ impl Compilation {
                     .filter(|path| std::path::Path::new(&*crate::site::os_path(path)).is_file());
             }
         }
-        // A sandbox without allow-scripts keeps its scripts from running (HTML §4.8.5).
+        // A sandbox without allow-scripts keeps its scripts from running, one without allow-same-origin gives its page an
+        // opaque origin (HTML §4.8.5 and §2.3.3: an unordered set of unique space-separated tokens, ASCII
+        // case-insensitive; Chromium 158 HTMLIFrameElement::ParseAttribute hands the attribute to the network
+        // service's ParseWebSandboxPolicy, not in the reference clone).
         let mut scripts = self.options.iframe_scripts;
-        if let Some(sandbox) = e.attr("sandbox")
-            && !sandbox.split([' ', '\t', '\n', '\r', '\x0C']).filter(|t| !t.is_empty()).any(|t| t.eq_ignore_ascii_case("allow-scripts"))
-        {
+        let sandbox = e.attr("sandbox");
+        let allows = |token: &str| sandbox.is_some_and(|s| s.split([' ', '\t', '\n', '\r', '\x0C']).filter(|t| !t.is_empty()).any(|t| t.eq_ignore_ascii_case(token)));
+        if sandbox.is_some() && !allows("allow-scripts") {
             scripts = false;
         }
+        let opaque_origin = sandbox.is_some() && !allows("allow-same-origin");
         let is = |name: &str, value: &str| e.attr(name).unwrap_or("").trim().eq_ignore_ascii_case(value);
         crate::node::Iframe {
             source: src.filter(|s| !s.is_empty()).map(str::to_string),
@@ -1238,6 +1242,8 @@ impl Compilation {
             no_scrolling: is("scrolling", "no"),
             lazy: is("loading", "lazy"),
             webview: e.has_attr("data-lily-webview"),
+            sandbox_known: true,
+            opaque_origin,
             ..Default::default()
         }
     }

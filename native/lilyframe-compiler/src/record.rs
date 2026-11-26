@@ -366,7 +366,17 @@ pub fn record(tree: &Tree, id: NodeId, index: &HashMap<NodeId, i32>) -> Vec<u8> 
             }
             present |= (f.suspend_after.is_some() as u8) << 6 | (f.unload_after.is_some() as u8) << 7;
             b.u8(present);
-            b.u8((f.scripts as u8) | (f.no_scrolling as u8) << 1 | (f.lazy as u8) << 2 | (f.webview as u8) << 3 | (f.keep_alive as u8) << 4);
+            // Flags: 1 scripts, 2 no scrolling, 4 lazy, 8 web view, 16 kept alive, 32 its sandbox read (always, from
+            // this compiler: a record without it is an older one, its origin unknown), 64 an opaque origin.
+            b.u8(
+                (f.scripts as u8)
+                    | (f.no_scrolling as u8) << 1
+                    | (f.lazy as u8) << 2
+                    | (f.webview as u8) << 3
+                    | (f.keep_alive as u8) << 4
+                    | (f.sandbox_known as u8) << 5
+                    | (f.opaque_origin as u8) << 6,
+            );
             for s in strings.into_iter().flatten() {
                 b.str(Some(s));
             }

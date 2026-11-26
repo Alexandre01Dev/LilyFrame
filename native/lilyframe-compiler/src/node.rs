@@ -388,6 +388,12 @@ pub struct Iframe {
     pub suspend_after: Option<f64>,
     pub unload_after: Option<f64>,
     pub keep_alive: bool,
+    /// Its `sandbox` attribute read (format 7's flag 32, `SANDBOX_KNOWN`): a compiler that writes `opaque_origin` sets
+    /// it always, so that a record without it (an older bundle) is told apart and read as unknown, so closed.
+    pub sandbox_known: bool,
+    /// A `sandbox` attribute without the `allow-same-origin` token (flag 64, `OPAQUE_ORIGIN`): its page's origin is
+    /// opaque, and it may learn nothing of the page around it (HTML §4.8.5, the sandboxed origin browsing context flag).
+    pub opaque_origin: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
