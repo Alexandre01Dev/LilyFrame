@@ -396,8 +396,11 @@ pub fn exports(path: &std::path::Path, name: &str) -> bool {
     if bytes.starts_with(b"MZ") {
         return pe_exports(&bytes).is_some_and(|names| names.iter().any(|n| *n == name.as_bytes()));
     }
-    let wanted: Vec<u8> = [&[0u8][..], name.as_bytes(), &[0u8]].concat();
-    bytes.windows(wanted.len()).any(|w| w == wanted.as_slice())
+    // The name as a NUL-terminated string in the file, and the same with the leading underscore a Mach-O's string
+    // table gives a C symbol (`_font_fallback_runs`): without it no engine of a Mac was ever current, and FrogLight
+    // refused every one of them.
+    let has = |wanted: Vec<u8>| bytes.windows(wanted.len()).any(|w| w == wanted.as_slice());
+    has([&[0u8][..], name.as_bytes(), &[0u8]].concat()) || has([&[0u8][..], b"_", name.as_bytes(), &[0u8]].concat())
 }
 
 /// The names a PE image (a DLL) exports; None when its headers or its export table do not hold together.
@@ -503,6 +506,26 @@ fn first_current(candidates: Vec<std::path::PathBuf>) -> Option<std::path::PathB
 #[cfg(test)]
 mod find_tests {
     use super::*;
+
+    /// A library's exports are read whichever way its string table names a C symbol: bare, as an ELF's, and with the
+    /// leading underscore of a Mach-O's (a Mac's engine, refused by every FrogLight until this was read).
+    #[test]
+    fn an_exported_name_is_read_bare_and_underscored() {
+        let dir = std::env::temp_dir().join(format!("froglight-exports-forms-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(LIBRARY);
+        for name in ["font_fallback_runs", "_font_fallback_runs"] {
+            std::fs::write(&file, [b"\x7fELF padding\0".as_slice(), name.as_bytes(), b"\0 more\0".as_slice()].concat()).unwrap();
+            assert!(exports(&file, CURRENT_EXPORT), "{name} not read");
+            // A name that only starts the same, or is not a string of its own, is not this export.
+            assert!(!exports(&file, "font_fallback_run"));
+            assert!(!exports(&file, "fallback_runs"));
+        }
+        std::fs::write(&file, b"\x7fELF padding\0xfont_fallback_runs\0").unwrap();
+        assert!(!exports(&file, CURRENT_EXPORT));
+        assert!(!exports(&dir.join("missing-engine"), CURRENT_EXPORT));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// The engines this machine has, when it has them: one current, one from before the fonts' faces.
     fn engines() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
