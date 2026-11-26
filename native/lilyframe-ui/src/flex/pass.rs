@@ -2613,6 +2613,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 break record;
             }
             let (wider, taller) = self.overflows(record, &style, padding, gutters);
+            // No automatic scrollbar on a box whose content does not show: no horizontal one while its padding box
+            // has no height, no vertical one while it has no width (Chromium 158 `paint_layer_scrollable_area.cc`,
+            // `PaintLayerScrollableArea::ComputeScrollbarExistence`; Edge 158, WPT css-overflow `scrollbar-empty-002`:
+            // an empty `overflow: auto` box around a 300 x 300 absolute box stays 0 high).
+            let laid = &self.ws.records[record as usize];
+            let wider = wider && laid.height - style.border.vertical() > EPSILON;
+            let taller = taller && laid.width - style.border.horizontal() > EPSILON;
             let next = (
                 if taller && across == Overflow::Auto { scrollbar } else { gutter_width },
                 if wider && along == Overflow::Auto { scrollbar } else { gutter_height },

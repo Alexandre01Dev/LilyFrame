@@ -5059,3 +5059,41 @@ fn a_scroll_container_s_end_padding_follows_its_in_flow_children_s_bounds() {
     assert_eq!(moved(p(0.0), 60.0, vertical(0.0, 50.0), up), (85.0, 100.0));
     assert_eq!(moved(p(0.0), 50.0, vertical(0.0, 50.0), up), (100.0, 100.0));
 }
+
+/// An `overflow: auto` box whose content does not show takes no scrollbar: no horizontal one while its padding box
+/// has no height (Chromium 158 `paint_layer_scrollable_area.cc`, `ComputeScrollbarExistence`). Edge 158, WPT
+/// css-overflow `scrollbar-empty-002`: an automatic height around an empty relative block holding a 300 x 300
+/// absolute box, in 300 of width, has the vertical scrollbar (its content is 285 wide) and stays 0 high.
+#[test]
+fn an_auto_scrollbar_needs_a_box_that_shows_its_content() {
+    let mut tree = FlexTree::new(block(Style {
+        width: p(300.0),
+        ..Style::default()
+    }));
+    let scroller = tree
+        .add(NodeId::ROOT, block(scrolling(Overflow::Auto, Style::default())))
+        .unwrap();
+    let relative = tree
+        .add(
+            scroller,
+            block(Style {
+                height: p(0.0),
+                position: Position::Relative,
+                ..Style::default()
+            }),
+        )
+        .unwrap();
+    tree.add(
+        relative,
+        block(Style {
+            position: Position::Absolute,
+            ..container(300.0, 300.0)
+        }),
+    )
+    .unwrap();
+    let layout = compute_layout(&tree, Constraints::default(), None).unwrap();
+    assert_eq!(
+        boxes(&layout, &[scroller, relative]),
+        [[0.0, 0.0, 300.0, 0.0], [0.0, 0.0, 285.0, 0.0]]
+    );
+}
