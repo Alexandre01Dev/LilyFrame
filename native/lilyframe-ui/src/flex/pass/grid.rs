@@ -161,17 +161,50 @@ pub(super) struct GridCarried {
 
 /// A subgrid its parent is placing or laying out (CSS Grid 2 §9): its node, its span in each axis it is subgridded in
 /// (0 in the others), its parent's gaps, and per subgridded axis once its parent's tracks are sized, where each of its
-/// tracks starts and ends in its content box (a range of `grid_subgrid_lines`, empty before).
+/// tracks starts and ends in its content box (a range of `grid_subgrid_lines`, empty before). All in its own axes and
+/// directions, which may not be its parent's (see [`SubgridTurn`]).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Subgrid {
     node: u32,
     span: [u32; 2],
     gaps: [f64; 2],
     lines: [(u32, u32); 2],
-    /// Its parent's line names and areas (ranges of the pools) and its first line among its parent's explicit lines.
+    /// Its parent's line names and areas (ranges of the pools) and its first line among its parent's explicit lines
+    /// (in its parent's axes).
     names: (u32, u32),
     areas: (u32, u32),
     start: [i32; 2],
+    turn: SubgridTurn,
+}
+
+/// How a subgrid's own axes lie in its parent's (CSS Grid 2 §9: a subgrid in another writing mode or direction maps
+/// its axes to its parent's): `swap` when its columns are its parent's rows (orthogonal writing modes); per own axis,
+/// `flip` when it runs against its parent's axis there (its line 0 is its parent's last line of its span); `names` when
+/// its direction differs from its parent's, which numbers its parent's line names from the far end in both axes.
+/// Chromium 158: `grid_item.cc` (`GridItemData`: `is_parallel_with_root_grid`,
+/// `is_opposite_direction_in_root_grid_columns` / `_rows`), `grid_line_resolver.cc` (`GridLineResolver`'s
+/// `is_opposite_direction_to_parent`, which compares the directions only).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct SubgridTurn {
+    swap: bool,
+    flip: [bool; 2],
+    names: bool,
+}
+
+impl SubgridTurn {
+    /// The parent's axis an own axis lies along.
+    fn parent(self, axis: usize) -> usize {
+        axis ^ usize::from(self.swap)
+    }
+
+    /// Axis bits (bit 0 columns, bit 1 rows) of one grid in the other's (the mapping is its own inverse).
+    fn bits(self, bits: u8) -> u8 {
+        if self.swap {
+            ((bits & 1) << 1) | ((bits >> 1) & 1)
+        } else {
+            bits
+        }
+    }
 }
 
 /// Where a subgrid's track starts and ends in its content box, and the first and last baselines its parent's row
@@ -1664,11 +1697,43 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// track list there is `subgrid`, in this grid's writing mode and direction.
     fn subgrid_axes(&self, child: u32) -> u8 {
         let style = self.style(child);
-        if style.display != Display::Grid || (!self.uniform && self.frame_of(child) != self.frame) {
+        if style.display != Display::Grid {
             return 0;
         }
         let own = parts(self.grid_text(child));
-        u8::from(strings::is_subgrid(own[0])) | (u8::from(strings::is_subgrid(own[1])) << 1)
+        let bits = u8::from(strings::is_subgrid(own[0])) | (u8::from(strings::is_subgrid(own[1])) << 1);
+        let turn = self.subgrid_turn(child);
+        if turn.swap {
+            return 0;
+        }
+        turn.bits(bits)
+    }
+
+    /// How a child grid's own axes lie in this grid's (see [`SubgridTurn`]): its inline axis along this grid's inline
+    /// or block one, each own axis's physical direction against this grid's there.
+    fn subgrid_turn(&self, child: u32) -> SubgridTurn {
+        if self.uniform {
+            return SubgridTurn::default();
+        }
+        let (outer, inner) = (self.frame, self.frame_of(child));
+        // An axis's physical direction: vertical or not, reversed (right to left, bottom to top) or not.
+        let physical = |of: frame::Frame, axis: usize| {
+            if axis == 0 {
+                (of.is_vertical(), of.inline_reversed())
+            } else {
+                (!of.is_vertical(), of.block_reversed())
+            }
+        };
+        let swap = outer.is_vertical() != inner.is_vertical();
+        let turn = SubgridTurn {
+            swap,
+            flip: [false; 2],
+            names: outer.rtl != inner.rtl,
+        };
+        SubgridTurn {
+            flip: [0, 1].map(|axis| physical(inner, axis).1 != physical(outer, turn.parent(axis)).1),
+            ..turn
+        }
     }
 
     /// A subgrid item's edges in an axis: its margin, border and padding before and after its content box.
@@ -1725,13 +1790,16 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 *span = (end - start) as u32;
             }
         }
+        // In its own axes from here on (the axes above are this grid's).
+        let turn = self.subgrid_turn(entry.node);
+        let own_span = [span[turn.parent(0)], span[turn.parent(1)]];
         // Its own gaps, a `normal` one its parent's.
         push(
             &mut self.ws.grid_subgrids,
             Subgrid {
                 node: entry.node,
-                span,
-                gaps,
+                span: own_span,
+                gaps: [gaps[turn.parent(0)], gaps[turn.parent(1)]],
                 lines: [(0, 0); 2],
                 names: (frame.names.0 as u32, frame.names.1 as u32),
                 areas: (frame.areas.0 as u32, frame.areas.1 as u32),
@@ -1739,6 +1807,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     entry.lines[0].0 - frame.leading[0],
                     entry.lines[1].0 - frame.leading[1],
                 ],
+                turn,
             },
         )?;
         let style = self.style(entry.node);
@@ -1752,12 +1821,19 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 *content = Some((area - before - after).max(0.0));
             }
         }
-        let own = self.grid_gaps(entry.node, &style, content[0].or(width), content[1]);
+        let own = if turn.swap {
+            let own = self.grid_gaps(entry.node, &style, content[1], content[0].or(width));
+            [own[1], own[0]]
+        } else {
+            self.grid_gaps(entry.node, &style, content[0].or(width), content[1])
+        };
         let mut lines = [(0u32, 0u32); 2];
         for axis in 0..2 {
             if span[axis] == 0 || !sized[axis] {
                 continue;
             }
+            // Its own axis along this one.
+            let axis_own = turn.parent(axis);
             let (start, end) = entry.lines[axis];
             let (before, after) = self.subgrid_edges(entry.node, axis, width);
             let area_start = self.line_start(frame, axis, start);
@@ -1766,7 +1842,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             let content = (area_end - area_start - before - after).max(0.0);
             let base = self.ws.grid_subgrid_lines.len();
             // A `normal` gap: its parent's gutters as they are, room its content distribution gives included (as Edge).
-            let normal = (if axis == 0 {
+            let normal = (if axis_own == 0 {
                 style.column_gap
             } else {
                 style.row_gap
@@ -1796,7 +1872,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 let low = low.max(0.0);
                 let high = high.max(low);
                 // Its row's shared baselines, from where this track starts and ends.
-                let (first, last) = if axis == 1 {
+                let (first, last) = if axis == 1 && !turn.swap {
                     let (shared_first, shared_last) = self.shared_baselines(frame, track);
                     (
                         shared_first - (origin + low - self.line_start(frame, 1, track)),
@@ -1815,7 +1891,20 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     },
                 )?;
             }
-            lines[axis] = (base as u32, span[axis]);
+            // Against this grid's axis: its first track is this grid's last one of its span, each from its far end.
+            if turn.flip[axis_own] {
+                let tracks = &mut self.ws.grid_subgrid_lines[base..];
+                tracks.reverse();
+                for track in tracks {
+                    *track = SubgridLine {
+                        low: (content - track.high).max(0.0),
+                        high: (content - track.low).max(0.0),
+                        first: track.last,
+                        last: track.first,
+                    };
+                }
+            }
+            lines[axis_own] = (base as u32, span[axis]);
         }
         if let Some(context) = self.ws.grid_subgrids.last_mut() {
             context.lines = lines;
@@ -1829,12 +1918,14 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         for index in first..first + count {
             let name = self.ws.grid_names[index];
             let axis = usize::from(!name.column);
-            if context.span[axis] == 0 {
+            // The subgrid's own axis along that one.
+            let own = context.turn.parent(axis);
+            if context.span[own] == 0 {
                 continue;
             }
             let (low, high) = (
                 i64::from(context.start[axis]),
-                i64::from(context.start[axis]) + i64::from(context.span[axis]),
+                i64::from(context.start[axis]) + i64::from(context.span[own]),
             );
             let (line, period) = (i64::from(name.line), i64::from(name.period));
             let last = name.last() as i64;
@@ -1853,8 +1944,16 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
             if skip > end || line + skip * period > high {
                 continue;
             }
+            // In the other direction, numbered from its parent's last line of its span (Chromium's
+            // `MergeNamedGridLinesWithParent`): the last of them comes first.
+            let line = if context.turn.names {
+                high - (line + end * period)
+            } else {
+                line + skip * period - low
+            };
             let renamed = GridName {
-                line: (line + skip * period - low) as u32,
+                column: own == 0,
+                line: line as u32,
                 times: (end - skip + 1) as u32,
                 ..name
             };
@@ -1866,18 +1965,21 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
     /// A subgrid's lines take its parent's areas' edges on them in its subgridded axes (CSS Grid 2 §9.2).
     fn inherit_areas(&mut self, context: Subgrid) -> Result<(), PassError> {
         let (first, count) = (context.areas.0 as usize, context.areas.1 as usize);
+        // In its own axes; in its parent's order even in the other direction, as Chromium's
+        // `MergeAndClampGridAreasWithParent` (it only transposes them).
         let axes = u8::from(context.span[0] > 0) | (u8::from(context.span[1] > 0) << 1);
         for index in first..first + count {
             let area = self.ws.grid_areas[index];
-            let axes = axes & area.axes;
+            let axes = axes & context.turn.bits(area.axes);
             if axes == 0 {
                 continue;
             }
-            let mut lines = area.lines;
-            for (axis, lines) in lines.iter_mut().enumerate() {
+            let mut lines = [area.lines[context.turn.parent(0)], area.lines[context.turn.parent(1)]];
+            for (own, lines) in lines.iter_mut().enumerate() {
+                let axis = context.turn.parent(own);
                 let (low, high) = (
                     i64::from(context.start[axis]),
-                    i64::from(context.start[axis]) + i64::from(context.span[axis]),
+                    i64::from(context.start[axis]) + i64::from(context.span[own]),
                 );
                 let edge = |line: u32| {
                     let line = i64::from(line);
@@ -1956,36 +2058,50 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 self.ws.grid_subgrids.len(),
                 self.ws.grid_subgrid_lines.len(),
             );
+            // Placed in its own axes and directions (CSS Grid 2 §9), its items' lines then taken into this grid's.
+            let turn = self.subgrid_turn(entry.node);
             push(
                 &mut self.ws.grid_subgrids,
                 Subgrid {
                     node: entry.node,
-                    span,
-                    gaps,
+                    span: [span[turn.parent(0)], span[turn.parent(1)]],
+                    gaps: [gaps[turn.parent(0)], gaps[turn.parent(1)]],
                     lines: [(0, 0); 2],
                     names: (frame.names.0 as u32, frame.names.1 as u32),
                     areas: (frame.areas.0 as u32, frame.areas.1 as u32),
                     start: [entry.lines[0].0, entry.lines[1].0],
+                    turn,
                 },
             )?;
+            let outer = self.frame;
+            if !self.uniform {
+                self.frame = self.frame_of(entry.node);
+            }
             let style = self.style(entry.node);
-            let own = self.grid_gaps(entry.node, &style, None, None);
-            let (child_base, child_count) = self.push_children(entry.node)?;
-            let limits = self.grid_limits(&style, None, None, 0.0, 0.0);
-            let sub = self.grid_frame(
-                entry.node,
-                (child_base, child_count),
-                [None, None],
-                limits,
-                own,
-            )?;
-            self.ws.children.truncate(child_base);
+            let own_gaps = self.grid_gaps(entry.node, &style, None, None);
+            let sub = self.push_children(entry.node).and_then(|(child_base, child_count)| {
+                let limits = self.grid_limits(&style, None, None, 0.0, 0.0);
+                let sub = self.grid_frame(
+                    entry.node,
+                    (child_base, child_count),
+                    [None, None],
+                    limits,
+                    own_gaps,
+                );
+                self.ws.children.truncate(child_base);
+                sub
+            });
+            self.frame = outer;
+            let sub = sub?;
             self.leave_subgrid(Some(marks));
+            // Its gaps along this grid's axes.
+            let own = [own_gaps[turn.parent(0)], own_gaps[turn.parent(1)]];
             let (first, sub_count) = sub.items;
             let mut kept = first;
             for index in first..first + sub_count {
                 let mut carried = self.ws.grid_items[index];
-                carried.axes &= axes;
+                carried.axes = turn.bits(carried.axes) & axes;
+                carried.subgrid = turn.bits(carried.subgrid);
                 if carried.axes == 0 {
                     continue;
                 }
@@ -2000,6 +2116,23 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     },
                     at => self.ws.grid_carried[at as usize],
                 };
+                // Its lines and its subgrids' edges along this grid's axes, from this grid's start.
+                let lines = carried.lines;
+                let (extra, gutter) = (data.extra, data.gutter);
+                for axis in 0..2 {
+                    let own_axis = turn.parent(axis);
+                    let (start, end) = lines[own_axis];
+                    let (extra, gutter) = (extra[own_axis], gutter[own_axis]);
+                    if turn.flip[own_axis] {
+                        carried.lines[axis] = (span[axis] as i32 - end, span[axis] as i32 - start);
+                        data.extra[axis] = (extra.1, extra.0);
+                        data.gutter[axis] = (gutter.1, gutter.0);
+                    } else {
+                        carried.lines[axis] = (start, end);
+                        data.extra[axis] = extra;
+                        data.gutter[axis] = gutter;
+                    }
+                }
                 for axis in 0..2 {
                     if axes & (1 << axis) == 0 {
                         carried.lines[axis] = entry.lines[axis];
@@ -2147,13 +2280,25 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let own = self.grid_gaps(subgrid.node, &style, Some(inner), None);
         let (child_base, child_count) = self.push_children(subgrid.node)?;
         let limits = self.grid_limits(&style, Some(area), None, 0.0, 0.0);
+        // The subgrid in its own writing mode and direction (its columns along this grid's).
+        let outer = self.frame;
+        if !self.uniform {
+            self.frame = self.frame_of(subgrid.node);
+        }
         let sub = self.grid_frame(
             subgrid.node,
             (child_base, child_count),
             [Some(inner), None],
             limits,
             own,
-        )?;
+        );
+        let sub = match sub {
+            Ok(sub) => sub,
+            Err(error) => {
+                self.frame = outer;
+                return Err(error);
+            }
+        };
         // Every item of that subgrid this grid has not measured yet, from the one sizing of its columns.
         let widths = self
             .size_axis(&sub, 0, Space::Definite(inner), own, Some(inner), depth + 1)
@@ -2180,6 +2325,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                 }
                 Ok(())
             });
+        self.frame = outer;
         self.end_grid_frame(&sub);
         self.ws.children.truncate(child_base);
         self.leave_subgrid(mark);
@@ -4116,13 +4262,24 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         let own = self.grid_gaps(subgrid.node, &style, Some(inner), inner_height);
         let (child_base, child_count) = self.push_children(subgrid.node)?;
         let limits = self.grid_limits(&style, Some(area), Some(rows), 0.0, 0.0);
-        let sub = self.grid_frame(
+        // The subgrid in its own writing mode and direction (its rows along this grid's).
+        let outer = self.frame;
+        if !self.uniform {
+            self.frame = self.frame_of(subgrid.node);
+        }
+        let sub = match self.grid_frame(
             subgrid.node,
             (child_base, child_count),
             [Some(inner), inner_height],
             limits,
             own,
-        )?;
+        ) {
+            Ok(sub) => sub,
+            Err(error) => {
+                self.frame = outer;
+                return Err(error);
+            }
+        };
         let space = inner_height.map_or(Space::MaxContent, Space::Definite);
         let height = self
             .size_axis(&sub, 0, Space::Definite(inner), own, Some(inner), depth + 1)
@@ -4135,6 +4292,7 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
                     Ok(0.0)
                 }
             });
+        self.frame = outer;
         self.end_grid_frame(&sub);
         self.ws.children.truncate(child_base);
         self.leave_subgrid(mark);
