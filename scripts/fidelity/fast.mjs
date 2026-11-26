@@ -168,6 +168,7 @@ const results = {};
 const boxes = {};
 if (flag('--boxes')) env.FROGLIGHT_BATCH_BOXES = '1';
 const errors = [];
+const shotDone = new Set();
 await Promise.all(plans.map(async (plan, k) => {
   const file = path.join(config.cache, `plan-${process.pid}-${k}.txt`);
   fs.writeFileSync(file, plan.lines.join('\n'));
@@ -177,6 +178,7 @@ await Promise.all(plans.map(async (plan, k) => {
     if (f[0] === 'RESULT') {
       (results[f[1]] ||= []).push({ fl: +f[3], cs: +f[4], parity: +f[5], ms: +f[6], frames: +f[7] });
       times[`${f[1]}#${f[2]}`] = +f[6];
+      shotDone.add(`${f[1]}#${f[2]}`);
     }
     else if (f[0] === 'ERROR') errors.push(`${f[1]} shot ${f[2]}: ${f[3]}`);
   }, path.join(config.cache, `froglight-${k}.log`));
@@ -184,6 +186,15 @@ await Promise.all(plans.map(async (plan, k) => {
 }));
 const t2 = Date.now();
 fs.writeFileSync(timesFile, JSON.stringify(times));
+// Every page and every shot answered, or the run says so and fails: a page that gave no picture (FrogLight's shot lost
+// under load, a bundle not written) must not leave the corpus silently (2026-11-26: 174 pages counted instead of 175).
+const unshot = shots.filter((s) => !shotDone.has(`${s.key}#${s.index}`)).map((s) => `${s.key} shot ${s.index}`);
+const unbundled = pages.filter((p) => !fs.existsSync(p.bundle)).map((p) => `${p.suite}/${p.name}`);
+if (unshot.length || unbundled.length) {
+  console.error(`INCOMPLETE: ${unbundled.length} pages without a bundle, ${unshot.length} shots without a result; the figures below leave them out`);
+  for (const l of [...unbundled.map((k) => `${k}: no bundle`), ...unshot].slice(0, 40)) console.error(`  ${l}`);
+  process.exitCode = 3;
+}
 
 // Per page: the mean of its shots.
 const mean = (a, k) => a.reduce((s, x) => s + x[k], 0) / a.length;
