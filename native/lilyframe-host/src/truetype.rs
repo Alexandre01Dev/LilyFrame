@@ -12,10 +12,9 @@ pub struct TrueType {
     glyphs: CharacterMap,
     vertical: Vertical,
     kerning: Kerning,
-    /// The sizes (pixels per em) of its embedded bitmap strikes (`EBLC`), and its `gasp` ranges (each one's last size
-    /// and flags, in order): what `gdi_classic` reads.
-    strikes: Vec<u8>,
-    gasp: Vec<(u16, u16)>,
+    /// The sizes (1 to 255 pixels per em, a bit each) Edge measures it at in whole pixels (`gdi_sizes`), found once
+    /// when the font is read: `gdi_classic` reads a bit.
+    gdi: [u64; 4],
 }
 
 /// The sizes of a font's embedded bitmap strikes as Skia counts them (`has_bitmap_strike`): square ones of more than
@@ -39,43 +38,95 @@ fn bitmap_strikes(eblc: &[u8]) -> Vec<u8> {
     strikes
 }
 
-/// A font's family name (`name` table, name 1): the Windows Unicode record in English when there is one, else the
-/// first Windows or Macintosh Roman record.
-fn family_name(name: &[u8]) -> Option<String> {
-    let (count, strings) = (u16_at(name, 2)? as usize, u16_at(name, 4)? as usize);
-    let mut found: Option<(u32, String)> = None;
-    for i in 0..count.min(4096) {
+/// Whether a font's family (`name` table, name 1: the Windows Unicode record in English when there is one, else the
+/// first Windows record, else the first Macintosh one) is one Blink asks no embedded bitmaps of
+/// (`bitmap_glyphs_block_list.cc`, Chromium 158, BSD: Calibri and Courier New). The record is chosen by its rank
+/// before any of its string is read, and the string compared where it lies: nothing is decoded nor allocated (the
+/// audit of lily/edge-line-fit, M2: 4 096 records naming the same 64 KB took 0.9 s a font).
+fn blocked_family(name: &[u8]) -> bool {
+    let (Some(count), Some(strings)) = (u16_at(name, 2), u16_at(name, 4)) else { return false };
+    // (rank, platform, the string's bytes)
+    let mut found: Option<(u32, u32, &[u8])> = None;
+    for i in 0..(count as usize).min(MAX_NAMES) {
         let at = 6 + 12 * i;
-        let (platform, language, id) = (u16_at(name, at)?, u16_at(name, at + 4)?, u16_at(name, at + 6)?);
+        let (Some(platform), Some(language), Some(id)) = (u16_at(name, at), u16_at(name, at + 4), u16_at(name, at + 6))
+        else {
+            break;
+        };
         if id != 1 || !matches!(platform, 1 | 3) {
             continue;
         }
-        let (length, offset) = (u16_at(name, at + 8)? as usize, u16_at(name, at + 10)? as usize);
-        let Some(bytes) = name.get(strings + offset..strings + offset + length) else { continue };
-        let text = if platform == 3 {
-            String::from_utf16_lossy(&bytes.chunks_exact(2).map(|pair| u16::from_be_bytes([pair[0], pair[1]])).collect::<Vec<_>>())
-        } else {
-            bytes.iter().map(|&byte| byte as char).collect()
-        };
         // Windows, English (United States) first; then any Windows record; then Macintosh.
         let rank = match (platform, language) {
             (3, 0x0409) => 0,
             (3, _) => 1,
             _ => 2,
         };
-        if found.as_ref().is_none_or(|&(best, _)| rank < best) {
-            found = Some((rank, text));
+        if found.is_some_and(|(best, ..)| rank >= best) {
+            continue;
+        }
+        let (Some(length), Some(offset)) = (u16_at(name, at + 8), u16_at(name, at + 10)) else { break };
+        let start = strings as usize + offset as usize;
+        if let Some(bytes) = name.get(start..start + length as usize) {
+            found = Some((rank, platform, bytes));
         }
     }
-    found.map(|(_, text)| text)
+    let Some((_, platform, bytes)) = found else { return false };
+    ["Calibri", "Courier New"].iter().any(|family| {
+        if platform == 3 {
+            // UTF-16, big-endian.
+            bytes.len() == 2 * family.len()
+                && bytes.chunks_exact(2).zip(family.bytes()).all(|(pair, letter)| pair[0] == 0 && pair[1] == letter)
+        } else {
+            bytes == family.as_bytes()
+        }
+    })
 }
 
-/// A font's `gasp` ranges: each one's last size and its flags.
-fn gasp_ranges(gasp: &[u8]) -> Vec<(u16, u16)> {
-    let (Some(0 | 1), Some(count)) = (u16_at(gasp, 0), u16_at(gasp, 2)) else { return Vec::new() };
-    (0..count as usize)
-        .map_while(|i| Some((u16_at(gasp, 4 + 4 * i)? as u16, u16_at(gasp, 6 + 4 * i)? as u16)))
-        .collect()
+/// The most `name` records looked at for the family.
+const MAX_NAMES: usize = 4096;
+
+/// The sizes (pixels per em, 1 to 255: bit `ppem` of the four words) at which Skia measures a font as GDI did, from
+/// its bitmap strikes and its `gasp` table (versions 0 and 1): a strike at that size, or anywhere in the size's
+/// `gasp` range when that range is grid-fitted only (`GASP_GRIDFIT` alone; a range is from the one before's last size
+/// plus one to its own last size, the first range a size is not past). One pass over the ranges, whatever their
+/// number (the audit of lily/edge-line-fit, M1: 65 535 ranges were walked again for each advance, 100 µs each).
+fn gdi_sizes(strikes: &[u8], gasp: &[u8]) -> [u64; 4] {
+    let mut has = [0u64; 4];
+    for &strike in strikes {
+        has[usize::from(strike) / 64] |= 1 << (strike % 64);
+    }
+    let strike_in = |from: u32, to: u32| (from.max(1)..=to.min(255)).any(|ppem| has[ppem as usize / 64] >> (ppem % 64) & 1 != 0);
+    let count = match (u16_at(gasp, 0), u16_at(gasp, 2)) {
+        (Some(0 | 1), Some(count)) => count as usize,
+        _ => 0,
+    };
+    let range = |index: usize| (index < count).then(|| (u16_at(gasp, 4 + 4 * index), u16_at(gasp, 6 + 4 * index))).and_then(|(last, flags)| Some((last?, flags?)));
+    let mut sizes = [0u64; 4];
+    // The first range a size is not past is not before the one of a smaller size: the ranges are walked once.
+    let (mut index, mut first) = (0usize, 0u32);
+    // Whether a strike lies in the current range, found once for it.
+    let mut in_range: Option<bool> = None;
+    for ppem in 1u32..=255 {
+        let mut current = range(index);
+        while let Some((last, _)) = current
+            && ppem > last
+        {
+            first = last.saturating_add(1);
+            index += 1;
+            in_range = None;
+            current = range(index);
+        }
+        let classic = match current {
+            // Grid-fitted only: the whole range counts.
+            Some((last, 1)) => *in_range.get_or_insert_with(|| strike_in(first, last)),
+            _ => strike_in(ppem, ppem),
+        };
+        if classic {
+            sizes[ppem as usize / 64] |= 1 << (ppem % 64);
+        }
+    }
+    sizes
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -172,13 +223,12 @@ impl TrueType {
             vertical.win_descent = u16_at(os2, 76)? as i32;
         }
         let kerning = Kerning::read(table(b"GPOS").unwrap_or(&[]), table(b"kern").unwrap_or(&[]));
-        // Blink asks no embedded bitmaps of these two families (`bitmap_glyphs_block_list.cc`, Chromium 158, BSD:
-        // "Calibri is the only font we encountered which has embedded bitmaps and vector outlines for Latin glyphs"):
-        // they keep their fractional advances at every size.
-        let blocked = table(b"name").and_then(family_name).is_some_and(|family| family == "Calibri" || family == "Courier New");
+        // Blink asks no embedded bitmaps of two families (`blocked_family`): they keep their fractional advances at
+        // every size.
+        let blocked = table(b"name").is_some_and(blocked_family);
         let strikes = if blocked { Vec::new() } else { table(b"EBLC").map(bitmap_strikes).unwrap_or_default() };
-        let gasp = table(b"gasp").map(gasp_ranges).unwrap_or_default();
-        Some(TrueType { units_per_em, advances, glyphs: character_map(table(b"cmap")?)?, vertical, kerning, strikes, gasp })
+        let gdi = gdi_sizes(&strikes, table(b"gasp").unwrap_or(&[]));
+        Some(TrueType { units_per_em, advances, glyphs: character_map(table(b"cmap")?)?, vertical, kerning, gdi })
     }
 
     pub fn has(&self, c: u32) -> bool {
@@ -198,28 +248,14 @@ impl TrueType {
     /// took a word less than Edge's: corpus layout-multicol). Calibri has the same strikes, and Blink asks none of it
     /// (`TrueType::load`): its advances stay fractional.
     pub fn gdi_classic(&self, size: f64) -> bool {
-        if self.strikes.is_empty() || !(size > 0.0) {
-            return false;
-        }
-        // The size Skia asks GDI-compatible metrics for, rounded to 1/64, then truncated to pixels per em.
+        // The size Skia asks GDI-compatible metrics for, rounded to 1/64, then truncated to pixels per em (NaN, 0 and
+        // what is past a strike's size are no size of the set).
         let ppem = ((size * 64.0).round() / 64.0).trunc();
         if !(1.0..=255.0).contains(&ppem) {
             return false;
         }
-        let ppem = ppem as u16;
-        let (mut from, mut to) = (ppem, ppem);
-        let mut first = 0u16;
-        for &(last, flags) in &self.gasp {
-            if ppem <= last {
-                // Grid-fitted only (GASP_GRIDFIT alone): the whole range counts.
-                if flags == 1 {
-                    (from, to) = (first, last);
-                }
-                break;
-            }
-            first = last.saturating_add(1);
-        }
-        self.strikes.iter().any(|&strike| (from..=to).contains(&u16::from(strike)))
+        let ppem = ppem as usize;
+        self.gdi[ppem / 64] >> (ppem % 64) & 1 != 0
     }
 
     /// The advance of `c` at `size` pixels, `None` when the font has no glyph for it: a whole number of pixels where
@@ -693,18 +729,177 @@ mod tests {
         assert!((calibri_width - 144.87).abs() < 0.01, "{calibri_width}");
     }
 
+    /// A font of the tables given, in the order given, as `TrueType::parse` reads it.
+    fn font_of(tables: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
+        let mut font = vec![0, 1, 0, 0, 0, tables.len() as u8, 0, 0, 0, 0, 0, 0];
+        let mut offset = 12 + 16 * tables.len();
+        for (tag, data) in tables {
+            font.extend_from_slice(*tag);
+            font.extend_from_slice(&[0; 4]);
+            font.extend_from_slice(&(offset as u32).to_be_bytes());
+            font.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            offset += data.len();
+        }
+        for (_, data) in tables {
+            font.extend_from_slice(data);
+        }
+        font
+    }
+
+    /// An `EBLC` of strikes (ppem x, ppem y, first glyph, last glyph).
+    fn eblc_of(version: u32, strikes: &[(u8, u8, u16, u16)]) -> Vec<u8> {
+        let mut table = version.to_be_bytes().to_vec();
+        table.extend_from_slice(&(strikes.len() as u32).to_be_bytes());
+        for &(x, y, first, last) in strikes {
+            let mut strike = [0u8; 48];
+            strike[40..42].copy_from_slice(&first.to_be_bytes());
+            strike[42..44].copy_from_slice(&last.to_be_bytes());
+            (strike[44], strike[45]) = (x, y);
+            table.extend_from_slice(&strike);
+        }
+        table
+    }
+
+    /// A `gasp` of ranges (last size, flags).
+    fn gasp_of(version: u16, ranges: &[(u16, u16)]) -> Vec<u8> {
+        let mut table = version.to_be_bytes().to_vec();
+        table.extend_from_slice(&(ranges.len() as u16).to_be_bytes());
+        for &(last, flags) in ranges {
+            table.extend_from_slice(&last.to_be_bytes());
+            table.extend_from_slice(&flags.to_be_bytes());
+        }
+        table
+    }
+
+    /// A `name` of records (platform, language, name id, string): Windows strings in UTF-16.
+    fn name_of(records: &[(u16, u16, u16, &str)]) -> Vec<u8> {
+        let mut table = vec![0, 0];
+        table.extend_from_slice(&(records.len() as u16).to_be_bytes());
+        table.extend_from_slice(&((6 + 12 * records.len()) as u16).to_be_bytes());
+        let mut strings = Vec::new();
+        for &(platform, language, id, text) in records {
+            let bytes: Vec<u8> =
+                if platform == 3 { text.encode_utf16().flat_map(u16::to_be_bytes).collect() } else { text.bytes().collect() };
+            for value in [platform, 1, language, id, bytes.len() as u16, strings.len() as u16] {
+                table.extend_from_slice(&value.to_be_bytes());
+            }
+            strings.extend(bytes);
+        }
+        table.extend(strings);
+        table
+    }
+
+    /// A whole font of one glyph for the letters a to z, 1 100 units of 2 048 wide, with these tables besides.
+    fn letters_font(more: Vec<(&'static [u8; 4], Vec<u8>)>) -> TrueType {
+        let mut head = vec![0u8; 54];
+        head[18..20].copy_from_slice(&2048u16.to_be_bytes());
+        let mut hhea = vec![0u8; 36];
+        hhea[34..36].copy_from_slice(&2u16.to_be_bytes());
+        let hmtx = [0u16, 0, 1100, 0].iter().flat_map(|value| value.to_be_bytes()).collect();
+        // A format 12 map: a to z are glyph 1.
+        let mut cmap = vec![0, 0, 0, 1, 0, 3, 0, 10, 0, 0, 0, 12, 0, 12, 0, 0];
+        for value in [28u32, 0, 1, 'a' as u32, 'a' as u32, 1] {
+            cmap.extend_from_slice(&value.to_be_bytes());
+        }
+        // (One group a letter would be the same: every letter is asked for by itself below.)
+        let mut tables: Vec<(&[u8; 4], Vec<u8>)> = vec![(b"head", head), (b"hhea", hhea), (b"hmtx", hmtx), (b"cmap", cmap)];
+        tables.extend(more);
+        TrueType::parse(&font_of(&tables)).expect("the font")
+    }
+
+    /// The sizes of 1 to 40 px a font of these tables is measured at in whole pixels.
+    fn classic_sizes(more: Vec<(&'static [u8; 4], Vec<u8>)>) -> Vec<u32> {
+        let font = letters_font(more);
+        (1..=40).filter(|&size| font.gdi_classic(f64::from(size))).collect()
+    }
+
+    /// The rule on fonts made here, whatever fonts the machine has (the audit of lily/edge-line-fit, F1 and F2): the
+    /// strikes that count are square and of more than three glyphs, in an `EBLC` of version 2.0; a size is measured
+    /// in whole pixels with a strike at it, or anywhere in its `gasp` range when that range is grid-fitted only; and
+    /// there an advance is the advance at the size rounded, rounded.
+    #[test]
+    fn whole_pixel_sizes_follow_the_strikes_and_the_gasp_ranges() {
+        let strike = |ppem: u8| (ppem, ppem, 4u16, 100u16);
+        assert_eq!(classic_sizes(vec![]), [] as [u32; 0]);
+        assert_eq!(classic_sizes(vec![(b"EBLC", eblc_of(0x0002_0000, &[strike(12), strike(15)]))]), [12, 15]);
+        // Another version of the table, a strike that is not square, one of three glyphs (four count).
+        assert_eq!(classic_sizes(vec![(b"EBLC", eblc_of(0x0003_0000, &[strike(12)]))]), [] as [u32; 0]);
+        assert_eq!(classic_sizes(vec![(b"EBLC", eblc_of(0x0002_0000, &[(12, 13, 4, 100), (15, 15, 4, 6), (17, 17, 4, 7)]))]), [17]);
+        // 1 024 strikes are read, 1 025 are none.
+        let many = |count: usize| eblc_of(0x0002_0000, &vec![strike(9); count]);
+        assert_eq!(classic_sizes(vec![(b"EBLC", many(1024))]), [9]);
+        assert_eq!(classic_sizes(vec![(b"EBLC", many(1025))]), [] as [u32; 0]);
+        // gasp: sizes to 8 grid-fitted only, 9 to 20 grid-fitted only, past them smoothed. A strike at 15: its whole
+        // range, 9 to 20, and no size of the range before nor after.
+        let eblc = || eblc_of(0x0002_0000, &[strike(15)]);
+        let ranges = [(8u16, 1u16), (20, 1), (0xFFFF, 15)];
+        assert_eq!(classic_sizes(vec![(b"EBLC", eblc()), (b"gasp", gasp_of(1, &ranges))]), (9..=20).collect::<Vec<u32>>());
+        assert_eq!(classic_sizes(vec![(b"EBLC", eblc()), (b"gasp", gasp_of(0, &ranges))]), (9..=20).collect::<Vec<u32>>());
+        // A gasp of another version is none: the strike's size alone.
+        assert_eq!(classic_sizes(vec![(b"EBLC", eblc()), (b"gasp", gasp_of(2, &ranges))]), [15]);
+        // A range that is not grid-fitted only (smoothed too) gives its strike's size alone, and ends the search: the
+        // sizes to 10 are not of the grid-fitted range after it.
+        let mixed = [(10u16, 3u16), (20, 1)];
+        assert_eq!(classic_sizes(vec![(b"EBLC", eblc()), (b"gasp", gasp_of(1, &mixed))]), (11..=20).collect::<Vec<u32>>());
+        let smoothed = [(20u16, 3u16)];
+        assert_eq!(classic_sizes(vec![(b"EBLC", eblc()), (b"gasp", gasp_of(1, &smoothed))]), [15]);
+        // A range starts after the one before it: a strike at 5, in a smoothed range to 10, is not of the grid-fitted
+        // range from 11 to 20 after it.
+        let early = eblc_of(0x0002_0000, &[strike(5)]);
+        assert_eq!(classic_sizes(vec![(b"EBLC", early), (b"gasp", gasp_of(1, &mixed))]), [5]);
+        // Grid-fitted only up to 0xFFFF: every size to 255 px, none past it (1e9 px, NaN, 0 and negative sizes neither).
+        let all = letters_font(vec![(b"EBLC", eblc()), (b"gasp", gasp_of(1, &[(0xFFFF, 1)]))]);
+        assert!(all.gdi_classic(1.0) && all.gdi_classic(255.9));
+        for size in [256.0, 1e9, f64::INFINITY, f64::NAN, 0.0, 0.99, -15.0] {
+            assert!(!all.gdi_classic(size), "{size}");
+        }
+        // The advance: 1 100 units of 2 048 are 8.056640625 px at 15 px; in whole pixels 8, at 15.5 px (as 16) 9.
+        let font = letters_font(vec![(b"EBLC", eblc())]);
+        assert_eq!(font.advance('a' as u32, 15.0), Some(8.0));
+        assert_eq!(font.advance('a' as u32, 15.5), Some(9.0));
+        assert_eq!(font.advance('a' as u32, 15.9), Some(9.0));
+        assert_eq!(font.advance('a' as u32, 14.0), Some(1100.0 * 14.0 / 2048.0));
+        assert_eq!(font.advance('a' as u32, 16.0), Some(1100.0 * 16.0 / 2048.0));
+    }
+
+    /// Blink asks no embedded bitmaps of Calibri and Courier New: a font of those families keeps its fractional
+    /// advances. The family is the Windows English name 1 when there is one, whatever comes before it; else the
+    /// first Windows one; else the first Macintosh one.
+    #[test]
+    fn the_blocked_families_keep_fractional_advances() {
+        let eblc = || eblc_of(0x0002_0000, &[(15, 15, 4, 100)]);
+        let sizes = |records: &[(u16, u16, u16, &str)]| classic_sizes(vec![(b"EBLC", eblc()), (b"name", name_of(records))]);
+        assert_eq!(sizes(&[(3, 0x0409, 1, "Cambria")]), [15]);
+        for family in ["Calibri", "Courier New"] {
+            assert_eq!(sizes(&[(3, 0x0409, 1, family)]), [] as [u32; 0], "{family}");
+            assert_eq!(sizes(&[(1, 0, 1, family)]), [] as [u32; 0], "{family}, Macintosh");
+        }
+        // Another name's identifier, a longer or a shorter family: not blocked.
+        assert_eq!(sizes(&[(3, 0x0409, 4, "Calibri")]), [15]);
+        assert_eq!(sizes(&[(3, 0x0409, 1, "Calibri Light")]), [15]);
+        assert_eq!(sizes(&[(3, 0x0409, 1, "Calibr")]), [15]);
+        // The English Windows record wins wherever it is; among records of a rank, the first.
+        assert_eq!(sizes(&[(3, 0x040C, 1, "Calibri"), (3, 0x0409, 1, "Cambria")]), [15]);
+        assert_eq!(sizes(&[(1, 0, 1, "Cambria"), (3, 0x040C, 1, "Calibri")]), [] as [u32; 0]);
+        assert_eq!(sizes(&[(3, 0x0409, 1, "Calibri"), (3, 0x0409, 1, "Cambria")]), [] as [u32; 0]);
+        assert_eq!(sizes(&[(3, 0x0409, 1, "Cambria"), (3, 0x0409, 1, "Calibri")]), [15]);
+        assert_eq!(sizes(&[(3, 0x040C, 1, "Cambria"), (3, 0x0407, 1, "Calibri")]), [15]);
+        // 4 096 records are looked at: the family in the 4 096th is found, in the 4 097th not.
+        let mut records = vec![(3u16, 0x0409u16, 2u16, "Regular"); MAX_NAMES - 1];
+        records.push((3, 0x0409, 1, "Calibri"));
+        assert_eq!(sizes(&records), [] as [u32; 0]);
+        records.insert(0, (3, 0x0409, 2, "Regular"));
+        assert_eq!(sizes(&records), [15]);
+    }
+
     /// Security (rule 6b): the tables read for the rule come from a page's own fonts too. Truncated, empty and hostile
     /// `EBLC`, `gasp` and `name` tables (counts past the table, offsets past its end, every byte 0xFF, seeded noise)
-    /// are read without a panic, give no strike past what the bytes hold and at most the counts the readers cap.
+    /// are read without a panic and within their bytes; the audit's two shapes among them: a `gasp` of 65 535 ranges
+    /// (walked once when the font is read; an advance then reads a bit) and 4 096 names of 64 KB each (compared where
+    /// they lie, not decoded).
     #[test]
     fn hostile_bitmap_gasp_and_name_tables_are_read_within_their_bytes() {
-        // A valid EBLC of one strike at 15 px, glyphs 4 to 100.
-        let mut eblc = vec![0u8; 8 + 48];
-        eblc[..4].copy_from_slice(&0x0002_0000u32.to_be_bytes());
-        eblc[4..8].copy_from_slice(&1u32.to_be_bytes());
-        eblc[8 + 40..8 + 42].copy_from_slice(&4u16.to_be_bytes());
-        eblc[8 + 42..8 + 44].copy_from_slice(&100u16.to_be_bytes());
-        (eblc[8 + 44], eblc[8 + 45]) = (15, 15);
+        let mut eblc = eblc_of(0x0002_0000, &[(15, 15, 4, 100)]);
         assert_eq!(bitmap_strikes(&eblc), [15]);
         // Its count says 1 000 strikes, then 2^32 - 1: only what the bytes hold, or nothing past the cap.
         eblc[4..8].copy_from_slice(&1000u32.to_be_bytes());
@@ -714,11 +909,24 @@ mod tests {
         for cut in 0..eblc.len() {
             assert!(bitmap_strikes(&eblc[..cut]).len() <= 1);
         }
-        // gasp: a count past the table gives the ranges that are there.
-        let gasp = [0u8, 1, 0xFF, 0xFF, 0, 8, 0, 1, 0xFF, 0xFF, 0, 15];
-        assert_eq!(gasp_ranges(&gasp), [(8, 1), (0xFFFF, 15)]);
-        assert!(gasp_ranges(&gasp[..5]).is_empty() && gasp_ranges(&[]).is_empty());
-        // name: a record whose string lies past the table is skipped.
+        // gasp: 65 535 ranges below the size, then the same with the last at 0xFFFF grid-fitted only: the sizes are
+        // found (none, then every size from 1: the strike is in the last range, which starts at 1), and the table
+        // truncated anywhere is read within its bytes.
+        let below = gasp_of(1, &vec![(0u16, 1u16); 65_535]);
+        assert_eq!(gdi_sizes(&[15], &below), {
+            let mut only = [0u64; 4];
+            only[0] = 1 << 15;
+            only
+        });
+        let mut last = vec![(0u16, 1u16); 65_534];
+        last.push((0xFFFF, 1));
+        let sizes = gdi_sizes(&[15], &gasp_of(1, &last));
+        assert_eq!(sizes, [u64::MAX - 1, u64::MAX, u64::MAX, u64::MAX]);
+        for cut in [0, 1, 3, 4, 7, 8, 100, 262_143] {
+            let _ = gdi_sizes(&[15], &below[..cut.min(below.len())]);
+        }
+        // name: a record whose string lies past the table is skipped; 4 096 records naming 64 KB each are compared,
+        // not decoded (no family is that long).
         let mut name = vec![0u8; 6 + 12];
         name[2..4].copy_from_slice(&1u16.to_be_bytes());
         name[4..6].copy_from_slice(&18u16.to_be_bytes());
@@ -726,7 +934,17 @@ mod tests {
         name[12..14].copy_from_slice(&1u16.to_be_bytes());
         name[14..16].copy_from_slice(&0xFFFFu16.to_be_bytes());
         name[16..18].copy_from_slice(&0xFFFFu16.to_be_bytes());
-        assert_eq!(family_name(&name), None);
+        assert!(!blocked_family(&name));
+        let mut heavy = vec![0, 0];
+        heavy.extend_from_slice(&4096u16.to_be_bytes());
+        heavy.extend_from_slice(&((6 + 12 * 4096) as u16).to_be_bytes());
+        for _ in 0..4096 {
+            for value in [3u16, 1, 0x0409, 1, 0xFFFE, 0] {
+                heavy.extend_from_slice(&value.to_be_bytes());
+            }
+        }
+        heavy.extend(vec![0x41u8; 0xFFFE]);
+        assert!(!blocked_family(&heavy));
         // Noise, and every byte set, at every length up to 300.
         let mut state = 0x2545_f491_4f6c_dd1du64;
         for length in 0..300usize {
@@ -740,8 +958,8 @@ mod tests {
                 .collect();
             for bytes in [noise, vec![0xFF; length]] {
                 assert!(bitmap_strikes(&bytes).len() <= 1024);
-                assert!(gasp_ranges(&bytes).len() <= length / 4);
-                let _ = family_name(&bytes);
+                let _ = gdi_sizes(&bitmap_strikes(&bytes), &bytes);
+                let _ = blocked_family(&bytes);
             }
         }
     }

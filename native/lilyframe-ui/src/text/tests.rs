@@ -905,8 +905,9 @@ fn lines_break_after_a_hyphen_or_a_slash_before_a_letter() {
         assert!(super::breaks_after(Some('a'), '-', next, false), "a-{next}");
         assert!(super::breaks_after(None, '-', next, true), "-{next}");
     }
-    // ...and before none of these, nor before a space or past the text's ASCII before what is no letter.
-    for next in ".,:;!?)]}/$\\ \t\u{a0}\u{2014}".chars() {
+    // ...and before none of these, nor before a space or past the text's ASCII before what is no letter (a digit of
+    // another script among them: U+0661, U+0967).
+    for next in ".,:;!?)]}/$\\ \t\u{a0}\u{2014}\u{661}\u{967}".chars() {
         assert!(!super::breaks_after(Some('a'), '-', next, false), "a-{next}");
     }
     // Before a digit, only after a letter or a digit: "1--2" is "1-" "-2", "a--1" is "a-" "-1", "(-1" whole.
