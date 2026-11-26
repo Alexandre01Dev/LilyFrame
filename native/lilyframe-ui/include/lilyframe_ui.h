@@ -419,7 +419,11 @@ void lf_ui_context_destroy(lf_ui_context *context);
  * before (a square corner is 0 in radii). The display list gives both: radii_y at 104 of FILL, BORDER and
  * PUSH_CLIP, a corner square when either of its radii is 0; a clip's are each horizontal radius less its
  * side's border, each vertical one less its top's or bottom's (CSS Backgrounds 3 §5.2; before, each
- * less the wider of the two), and hit-testing follows the ellipses. Under LF_UI_FIELD_DISPLAY: orphans and widows
+ * less the wider of the two), and hit-testing follows the ellipses. A clip's radii are not scaled to its
+ * padding box: one corner taking a whole side keeps a radius longer than that side less the border (a
+ * padding box 100 high, radii_y 102 at one corner): the clip is the ellipse cut by the box, and a host
+ * must not take a clip's radius to be at most its side (the audit of document ABI 45, F3). Under a
+ * transformation that flips an axis, radii are scaled by the axis's size: never negative. Under LF_UI_FIELD_DISPLAY: orphans and widows
  * (936, 938; CSS Fragmentation 3 §3.3, 0 for their initial 2, larger values clamped to 65535 by the
  * host), the fewest lines of a block container a column ends with before a break between its lines and
  * starts with after one, when the columns can keep them (as Blink's block fragmentation: otherwise the

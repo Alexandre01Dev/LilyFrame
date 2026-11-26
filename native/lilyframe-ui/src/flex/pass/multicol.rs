@@ -1438,6 +1438,58 @@ mod tests {
     /// on the shapes that take lines back the most: one paragraph of 10 000 lines in columns one line high and one and
     /// a half high (every break violates `orphans` or `widows`), 3 000 paragraphs of three lines (two lines never fit
     /// on both sides) and of two. Every line is placed, in order, each column after the one before.
+    /// A paragraph's lines as column items: `count` lines 20 high from `at`, of block `group`.
+    fn lines_of(count: u32, group: u32, at: f64, orphans: u16, widows: u16) -> Vec<ColumnItem> {
+        (0..count)
+            .map(|line| ColumnItem { group, line, lines: count, orphans, widows, ..item(at + f64::from(line) * 20.0, 20.0) })
+            .collect()
+    }
+
+    /// The audit of document ABI 45, F2: `orphans` 0 reaches `fill` through the Rust API only (the C ABI takes 0 as
+    /// 2), where it is 1 (`line_break`), or a column would start again at its own first line for ever: paragraphs
+    /// of `orphans` 0 and `widows` 0 to 9 000 in columns of every height end, each line placed once, in order.
+    #[test]
+    fn orphans_of_zero_end() {
+        for widows in [0u16, 1, 2, 3, 7, 9_000] {
+            for lines in [1u32, 2, 3, 7, 40] {
+                let items = lines_of(lines, 0, 0.0, 0, widows);
+                for height in [1.0, 19.0, 20.0, 30.0, 40.0, 60.0, 100.0, 1e6] {
+                    let mut placement = vec![(0u32, 0u32); items.len()];
+                    let (used, _, _) = fill(&items, height, &mut placement, None).unwrap();
+                    assert!(used >= 1 && used <= lines, "widows {widows}, {lines} lines in {height}: {used}");
+                    assert!(placement.windows(2).all(|pair| pair[0].0 <= pair[1].0), "widows {widows}, {lines} in {height}");
+                }
+            }
+        }
+    }
+
+    /// The audit of document ABI 45, M14 and M29: a break that violates a block's `orphans` is a column that does not
+    /// fit, in the search of the lattice too (`least_fitting`: seven lines of `orphans` 1 000 fit three columns 60
+    /// high, each break violating: the least height without one is the whole paragraph's, 140), and the break taken
+    /// before a split box's block-end border reports it (two lines of `orphans` 3 and a border 10 high in columns 45
+    /// high: the border takes the second line along, one line left where three are asked).
+    #[test]
+    fn violating_breaks_do_not_fit() {
+        let items = lines_of(7, 0, 0.0, 1_000, 2);
+        let mut placement = vec![(0u32, 0u32); items.len()];
+        assert_eq!(fill(&items, 60.0, &mut placement, None).unwrap(), (3, Some(20.0), true));
+        assert_eq!(least_fitting(&items, 3, 20.0, 140.0, &mut placement).unwrap(), 140.0);
+        // Without the paragraph's wish, 60 fits.
+        let plain = lines_of(7, 0, 0.0, 1, 1);
+        assert_eq!(least_fitting(&plain, 3, 20.0, 140.0, &mut placement).unwrap(), 60.0);
+
+        let mut bordered = lines_of(2, 0, 0.0, 3, 2);
+        bordered.push(ColumnItem::tail(40.0, 10.0, 0.0, 0));
+        let mut placement = vec![(0u32, 0u32); bordered.len()];
+        let (used, _, violating) = fill(&bordered, 45.0, &mut placement, None).unwrap();
+        assert_eq!((used, violating), (2, true));
+        assert_eq!(placement.iter().map(|&(first, _)| first).collect::<Vec<_>>(), [0, 1, 1]);
+        // With lines enough before the break (orphans 1), none.
+        let mut kept = lines_of(2, 0, 0.0, 1, 1);
+        kept.push(ColumnItem::tail(40.0, 10.0, 0.0, 0));
+        assert!(!fill(&kept, 45.0, &mut placement, None).unwrap().2);
+    }
+
     #[test]
     fn line_breaks_take_one_line_back_at_most() {
         let paragraph = |count: u32, group: u32, at: f64| -> Vec<ColumnItem> {

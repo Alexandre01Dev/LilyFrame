@@ -79,6 +79,12 @@ whose style is 976 bytes; the host takes a 976-byte style as one whose compiler 
   `will-change` naming any property that would make one (`opacity`, `transform`, `filter`, `isolation`,
   `mix-blend-mode`, `clip-path`, `mask`, `backdrop-filter`, `perspective`, `contain`, and `z-index` on a positioned
   box). A state that changes one of them (a hover's opacity) patches the background's field.
+- For the hosts' renderers: a PUSH_CLIP's radii may be longer than its rectangle's sides (the clip is the border's
+  ellipse less the border, cut by the padding box; FILL's and BORDER's never are): clamp when drawing, or intersect the
+  ellipse with the box. Radii are never negative.
+- The columns' balancing with `orphans` and `widows` is bounded: 16 stretching passes, then a search of the 1/64 px
+  lattice of at most 54 fills, a break that violates them counting as a column that does not fit (the commit 58ca41b
+  said "at most 256 passes": a cap the merge with main replaced by that search).
 - The hosts: the C# host's interop (`lf_ui_style` 976 bytes, `lf_ui_op` 1160, `lf_ui_paint_command` 120 with
   `radii_y` at 104, `LF_UI_DOCUMENT_ABI_VERSION` 45; the Rust host takes them on `lily/core-abi45`, and its view
   still draws each corner's horizontal radius on both axes until its renderer reads `radii_y`: releve-h4-froglight's
