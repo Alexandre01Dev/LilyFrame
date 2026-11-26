@@ -28,6 +28,7 @@ use super::{
 
 pub(crate) mod float;
 pub(crate) mod frame;
+mod fragment;
 mod grid;
 mod inline_run;
 mod math;
@@ -981,6 +982,11 @@ impl Workspace {
             cells: 0,
             columns_depth: 0,
             span_width: None,
+            fragmentainer: None,
+            resume: None,
+            break_info: fragment::BreakInfo::default(),
+            // An empty vector allocates nothing: a pass with no fragmented box keeps its steady state.
+            fragment_tokens: Vec::new(),
         }
         .run(root, available);
         // A failed pass leaves the entries of rows it opened uncompleted: out, so that the list stays in order and
@@ -1235,6 +1241,15 @@ struct Pass<'s, 'w, 'm, S: LayoutSource> {
     /// container's content box's, while every box from there down lets spanners through
     /// (`multicol::carries_spanners`); `None` elsewhere.
     span_width: Option<f64>,
+    /// The fragmentation by break tokens (`fragment.rs`, lot 0): the column the box being laid out is fragmented in,
+    /// where it resumes (an index in `fragment_tokens`), and what the last fragmented box told its parent. Fields,
+    /// saved and put back around a child's layout, not arguments of `compute`, whose recursion runs on a 1 MiB stack.
+    /// Always `None` in this lot: every layout is the one before it.
+    fragmentainer: Option<fragment::Fragmentainer>,
+    resume: Option<u32>,
+    break_info: fragment::BreakInfo,
+    /// The break tokens of the pass, chained by index (`BreakToken::inner`); empty in this lot.
+    fragment_tokens: Vec<fragment::BreakToken>,
 }
 
 impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
@@ -1788,6 +1803,13 @@ impl<'s, S: LayoutSource> Pass<'s, '_, '_, S> {
         if depth > MAX_FLEX_DEPTH {
             return Err(self.fail(node, FlexError::DepthLimit));
         }
+        // Lot 0 of the break tokens: no box is fragmented yet.
+        debug_assert!(
+            self.fragmentainer.is_none()
+                && self.resume.is_none()
+                && self.fragment_tokens.is_empty()
+                && self.break_info == fragment::BreakInfo::default()
+        );
         if !self.uniform && self.frame_of(node) != self.frame {
             return self.across(
                 node,
