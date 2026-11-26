@@ -7657,8 +7657,27 @@ fn sticky_boxes_lay_out_as_edge_does() {
     row.layout.align_items = Align::FlexStart;
     let mut margined = sticky(None, Some(20.0), None, None);
     margined.layout.margin.top = Length::Points(5.0);
+    // An automatic margin is used (the box is at the far end of its 600 wide block) but does not hold it there:
+    // Chromium takes the specified margins, `auto` as 0 (`ComputeStickyPositionConstraints`; WPT css-position
+    // `sticky/position-sticky-margins-003`).
+    let mut pushed = sticky(Some(20.0), None, None, None);
+    pushed.layout.inset.right = Length::Points(0.0);
+    pushed.layout.margin.left = Length::Auto;
     type Case = (&'static str, Vec<(Option<usize>, Style)>, Vec<[f64; 4]>);
     let cases: Vec<Case> = vec![
+        (
+            "right with an automatic left margin",
+            vec![
+                (None, scroller(200.0, 100.0)),
+                (c, block(Some(600.0), Some(50.0))),
+                (Some(1), pushed),
+            ],
+            vec![
+                [0.0, 0.0, 200.0, 100.0],
+                [0.0, 0.0, 600.0, 50.0],
+                [180.0, 0.0, 20.0, 10.0],
+            ],
+        ),
         (
             "top in a scroller with padding",
             vec![
